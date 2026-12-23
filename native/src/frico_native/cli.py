@@ -133,8 +133,13 @@ def _render_build_text(res: dict[str, Any]) -> str:
         cnt = bc["counts"]
         lines.append(
             f"  Base comparison    : os={bc['os_classification']}, action={bc['recommended_action']}, "
+            f"overlay_review={bc['separate_overlay_review_status']} "
+            f"(suitable={bc['suitable_for_separate_overlay_review']}), "
+            f"subset_ext4=(clean={bc['suitable_for_frico_system_clean_assembly']}, "
+            f"explicit_replace={bc['suitable_for_frico_system_with_explicit_replace']}), "
             f"additions={cnt['clean_additions']}, identical={cnt['identical_entries']}, "
-            f"conflicts={cnt['file_conflicts']} (type_collisions={cnt['blocking_type_collisions']})"
+            f"conflicts={cnt['file_conflicts']} (type_collisions={cnt['blocking_type_collisions']}, "
+            f"unanswered={cnt['unanswered_overlay_entries']})"
         )
     if res.get("combined_rootfs"):
         cr = res["combined_rootfs"]
@@ -152,22 +157,37 @@ def _render_build_text(res: dict[str, Any]) -> str:
 def _render_compare_text(res: dict[str, Any]) -> str:
     mp = res["merge_plan"]
     cnt = mp["counts"]
+    pre = mp["frico_system_limits_preflight"]
+    lim = pre["resource_limits_defaults"]
+    obs = pre["observed"]
     lines = [
         "Frico Native Offline Base Comparison (Read-Only, Confined)",
         f"  Base dir           : {res['base_dir']}",
         f"  OS classification  : {mp['os_classification']}",
         f"  Recommended action : {mp['recommended_action']}",
-        f"  Suitability        : clean={mp['suitable_for_frico_system_clean_assembly']}, "
+        f"  Overlay review     : {mp['separate_overlay_review_status']} "
+        f"(suitable={mp['suitable_for_separate_overlay_review']}; read-only review only, "
+        "does not authorize overwriting owner files or verify boot/runtime)",
+        f"  Subset ext4 elig.  : clean={mp['suitable_for_frico_system_clean_assembly']}, "
         f"with_explicit_replace={mp['suitable_for_frico_system_with_explicit_replace']}",
+        f"  Scan & limits      : complete={pre['scan_complete']} (cap={pre['max_base_entries_scan_cap']}), "
+        f"entries={obs['base_entries_scanned']}/{lim['max_entries']}, "
+        f"est_regular_bytes={obs['estimated_regular_file_bytes']}/{lim['max_uncompressed_bytes']} (lstat sum), "
+        f"largest_file={obs['largest_regular_file_bytes']}/{lim['max_file_bytes']}, "
+        f"sampled_elfs={obs['sampled_elf_count']}/{obs['sampled_elf_cap']}",
         f"  Counts             : checked={cnt['overlay_entries_checked']}, additions={cnt['clean_additions']}, "
         f"identical={cnt['identical_entries']}, conflicts={cnt['file_conflicts']} "
-        f"(blocking_type={cnt['blocking_type_collisions']})",
+        f"(blocking_type={cnt['blocking_type_collisions']}), unanswered={cnt['unanswered_overlay_entries']}",
         f"  Missing base deps  : {', '.join(res['runtime_prerequisites']['missing_runtime_components']) or 'none'}",
         f"  Missing firmware   : {res['runtime_prerequisites']['device_firmware_check']['missing_count']} key paths",
     ]
-    if mp["hard_blockers"]:
-        lines.append("  Hard blockers:")
-        for b in mp["hard_blockers"]:
+    if mp["base_compatibility_blockers"]:
+        lines.append("  Base compatibility blockers (disqualify overlay review and subset ext4 assembly):")
+        for b in mp["base_compatibility_blockers"]:
+            lines.append(f"    - {b}")
+    if mp["rootless_ext4_assembly_blockers"]:
+        lines.append("  Rootless subset ext4 assembly-only blockers (do not disqualify read-only overlay review):")
+        for b in mp["rootless_ext4_assembly_blockers"]:
             lines.append(f"    - {b}")
     if res["file_conflicts"]:
         lines.append("  Per-file conflicts:")
