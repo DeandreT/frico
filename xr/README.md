@@ -95,16 +95,36 @@ python3 xr/tools/real_monado_service_diag.py self-test
 
 ---
 
+## Opt-in PICO 4 OpenXR Identity Check (`--require-pico4`)
+
+Default `frico-xr-probe` behavior is unchanged and continues to succeed on any reachable OpenXR runtime (including simulated runtimes used in offline tests). Passing `--require-pico4` enables a fail-closed positive identity check evaluated directly on OpenXR loader API results (`XrInstanceProperties.runtimeName` and `XrSystemProperties.systemName`), never on logs, environment variables, or config files:
+
+```bash
+frico-xr-probe --format json --require-pico4
+```
+
+- **Verified upstream identity (`pico4-monado-25.1.0-41`):**
+  - `libopenxr_monado.so` (`xrGetInstanceProperties`) formats `runtimeName` as `Monado(XRT) by Collabora et al '<version-tag>'` (`Monado(XRT) by Collabora et al 'v25.1.0'` in pinned `25.1.0-41`).
+  - `monado-service` (`u_system_fill_properties` + `pico4_hmd_create`) formats `systemName` as exact `Monado: PICO 4` (`hmd->base.str = "PICO 4"`; `PICO 4 (SSC IMU)` and `PICO 4 (SLAM)` are written to `serial`, not `str`).
+- **Fail-closed rejections (exit `1`, `pico4_identity_check.passed: false`):**
+  - Missing loader/runtime (`failed_no_runtime`), missing HMD (`failed_no_hmd`), missing/failed/malformed properties (`failed_missing_properties`).
+  - Simulated, dummy, mock, fixture, or synthetic runtime/system names (`rejected_simulated`), including `Monado: Simulated HMD` even when `SIMULATED_ENABLE=false`.
+  - Unrecognized runtimes, non-matching formats, or other PICO/headset variants such as `Monado: PICO 4 Pro`, `Monado: PICO 4 Ultra`, or bare `PICO 4` (`rejected_unrecognized`); broad substring matching is intentionally not used.
+- **Privacy in `--require-pico4` mode:** Emits only fixed status/profile/scope tokens under `pico4_identity_check` (`runtime.name` is set to `null` / `<omitted>`); raw runtime/system names, `systemId`, `vendorId`, serials, filesystem paths, poses, and room data are never emitted.
+- **Explicit limits & unverified runtimes:** Passing `--require-pico4` verifies only the OpenXR runtime/system identity reported through the loader API (`physical_tracking_or_rendering_verified: false`); it does **not** verify live 6DoF tracking, controllers, Vulkan rendering, or display scanout. Exact `runtimeName`/`systemName` pairs for proprietary Valve SteamVR OpenXR and stock PICO OS Android OpenXR runtimes are not verified in Frico's pinned open-source inputs and remain intentionally unaccepted under `--require-pico4`.
+
+---
+
 ## Verification Scope, Limits & Privacy
 
 | Component | Verified Offline | Not Verified Offline |
 |---|---|---|
-| `frico-xr-probe` | Khronos loader (`direct`/`dlopen`), manifest discovery, OpenXR `1.1`→`1.0` negotiation, `xrGetSystem` flags, `PRIMARY_STEREO` recommended sizes, read-only `XR_FB_display_refresh_rate` via `XR_MND_headless`, `xrSuggestInteractionProfileBindings` schema acceptance. | Live 6DoF/3DoF tracking accuracy, SLAM cameras, paired controllers, live input (`xrSyncActions`), Vulkan rendering, physical panel scanout or Hz (`xrRequestDisplayRefreshRateFB` never called). |
+| `frico-xr-probe` | Khronos loader (`direct`/`dlopen`), manifest discovery, OpenXR `1.1`→`1.0` negotiation, `xrGetSystem` flags, `PRIMARY_STEREO` recommended sizes, read-only `XR_FB_display_refresh_rate` via `XR_MND_headless`, `xrSuggestInteractionProfileBindings` schema acceptance, and opt-in `--require-pico4` positive/negative identity gating. | Live 6DoF/3DoF tracking accuracy, SLAM cameras, paired controllers, live input (`xrSyncActions`), Vulkan rendering, physical panel scanout or Hz (`xrRequestDisplayRefreshRateFB` never called), and unverified proprietary SteamVR / stock PICO OS OpenXR identities. |
 | `validate_steamvr_contract.py` | Release package SHA256s, `.PKGINFO` FOSS licenses, ELF64 AArch64 headers/symbols/`DT_NEEDED`, symlinks, mutual consistency across all shipped JSON configs (verbatim fixtures + upstream license texts under `tests/fixtures/overpressure-2026.12.6/`). | Live `driver_monado.so` loading inside Valve's `vrserver`, SLPI/SPI/V4L2 hardware I/O, direct-mode display scanout. |
 | `real_monado_service_diag.py` | Real ARM64 `monado-service` IPC socket handshake, no-ICD Vulkan failure control, `SIMULATED_ENABLE=false` legacy fallback behavior, Lavapipe + null-compositor `XR_MND_headless` session lifecycle and simulated stereo view/space queries. | Physical PICO 4 tracking, controller input, real display Hz, or graphics swapchain rendering (`XR_KHR_vulkan_enable2`). |
 | `frico_pico4_openvr_bridge.cpp` | Offline OpenVR 2.18+ contract fixture: stale/future head pose rejection, honest `poseTimeOffset`, un-tracked IMU-only controller state (`poseIsValid=false`), timeout/EOF release & disconnect. | Production SteamVR execution or hardware control. |
 
-**Privacy & read-only rules:** Probe and diagnostic tools never modify host active runtime files (`~/.config/openxr/1/active_runtime.json`), SteamVR settings, or display refresh rates, never open hardware/camera devices, and omit `systemId`, `vendorId`, `systemName`, serials, room UUIDs, and host paths from `frico-xr-probe` reports.
+**Privacy & read-only rules:** Probe and diagnostic tools never modify host active runtime files (`~/.config/openxr/1/active_runtime.json`), SteamVR settings, or display refresh rates, never open hardware/camera devices, and omit `systemId`, `vendorId`, `systemName`, serials, room UUIDs, and host paths from `frico-xr-probe` reports (and additionally omit raw `runtimeName` when `--require-pico4` is enabled).
 
 ---
 
@@ -170,7 +190,7 @@ make -C xr clean
 
 1. Validate the staged `pico4-monado` + `pico4-session` tree with `validate_steamvr_contract.py --stage-root ... --stage-user-config`.
 2. Capture a known-good Linux reference (`frico-xr-probe --format json > reference_runtime.json`) and, optionally, a stock PICO OS baseline via an owner-built diagnostic APK wrapping `libfrico_xr_probe.so`.
-3. Run `frico-xr-probe-aarch64 --format json > port_runtime.json` on the target ARM64 environment and diff with `python3 xr/tools/compare_reports.py reference_runtime.json port_runtime.json`.
+3. Run `frico-xr-probe-aarch64 --format json > port_runtime.json` on the target ARM64 environment and diff with `python3 xr/tools/compare_reports.py reference_runtime.json port_runtime.json`. To fail closed against simulated HMD fallback on a `pico4-monado` OpenXR target, run `frico-xr-probe-aarch64 --format json --require-pico4`.
 4. Remaining hardware integration covers target OpenCV 4.12 / SteamVR runtime assembly, owner-supplied firmware/calibration bring-up, Vulkan (`XR_KHR_vulkan_enable2`) swapchain rendering, optical controller tracking calibration, and on-headset pose/display-pacing checks.
 
 ---

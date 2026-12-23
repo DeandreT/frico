@@ -113,7 +113,7 @@ if [[ "${RC_BROKEN}" -ne 1 ]]; then
     exit 1
 fi
 
-for profile in steam_frame_ref pico4_baseline hmd_unavailable no_headless headless_refresh_error three_dof_only; do
+for profile in steam_frame_ref pico4_baseline hmd_unavailable no_headless headless_refresh_error three_dof_only monado_simulated_hmd; do
     run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="${profile}" \
         "${TMPD}/frico-xr-probe-direct" --format json > "${TMPD}/${profile}.json"
 done
@@ -127,9 +127,75 @@ run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="ste
 run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="steam_frame_ref" \
     "${TMPD}/frico-xr-probe-direct" --format text > "${TMPD}/steam_frame_ref.txt"
 
+# Opt-in --require-pico4 positive and fail-closed negative runs via real libopenxr_loader.so
+for profile in pico4_monado_identity pico4_monado_git_tag; do
+    run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="${profile}" \
+        "${TMPD}/frico-xr-probe-direct" --format json --require-pico4 > "${TMPD}/req_${profile}.json"
+done
+
+run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="pico4_monado_identity" \
+    "${TMPD}/frico-xr-probe-direct" --format text --require-pico4 > "${TMPD}/req_pico4_monado_identity.txt"
+
+for profile in \
+    monado_simulated_hmd \
+    monado_dummy_hmd \
+    monado_pico4_simulated \
+    mock_claims_pico4 \
+    pico4_baseline \
+    monado_pico4_pro \
+    monado_pico4_ultra \
+    monado_pico4_slam_serial \
+    monado_bare_pico4 \
+    monado_untagged_runtime \
+    steamvr_unverified_pico4 \
+    canary_raw_names \
+    monado_empty_system_name \
+    monado_control_char_system_name \
+    monado_non_nul_system_name \
+    monado_sys_props_error \
+    monado_inst_props_error \
+    hmd_unavailable; do
+    set +e
+    run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" \
+        FRICO_MOCK_PROFILE="${profile}" \
+        SIMULATED_ENABLE="false" \
+        "${TMPD}/frico-xr-probe-direct" --format json --require-pico4 \
+        > "${TMPD}/req_${profile}.json" 2> "${TMPD}/req_${profile}.err"
+    RC_REQ=$?
+    set -e
+    if [[ "${RC_REQ}" -ne 1 ]]; then
+        echo "ERROR: expected exit 1 for --require-pico4 profile=${profile}, got ${RC_REQ}" >&2
+        exit 1
+    fi
+done
+
+set +e
+run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="canary_raw_names" \
+    "${TMPD}/frico-xr-probe-direct" --format text --require-pico4 > "${TMPD}/req_canary_raw_names.txt" 2> "${TMPD}/req_canary_raw_names.err"
+RC_CANARY_TXT=$?
+set -e
+if [[ "${RC_CANARY_TXT}" -ne 1 ]]; then
+    echo "ERROR: expected exit 1 for --require-pico4 text canary_raw_names, got ${RC_CANARY_TXT}" >&2
+    exit 1
+fi
+
+set +e
+run_isolated XR_RUNTIME_JSON="${TMPD}/does_not_exist_runtime.json" \
+    "${TMPD}/frico-xr-probe-direct" --format json --require-pico4 \
+    > "${TMPD}/req_no_runtime.json" 2> "${TMPD}/req_no_runtime.err"
+RC_REQ_NORT=$?
+set -e
+if [[ "${RC_REQ_NORT}" -ne 1 ]]; then
+    echo "ERROR: expected exit 1 for --require-pico4 missing runtime, got ${RC_REQ_NORT}" >&2
+    exit 1
+fi
+
 echo "=== [3/8] Running real libopenxr_loader.so functional tests (dlopen indirect link) ==="
 run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="steam_frame_ref" \
     "${TMPD}/frico-xr-probe-dlopen" --format json > "${TMPD}/dlopen_steam_frame.json"
+
+run_isolated XR_RUNTIME_JSON="${TMPD}/mock_runtime.json" FRICO_MOCK_PROFILE="pico4_monado_identity" \
+    "${TMPD}/frico-xr-probe-dlopen" --format json --require-pico4 > "${TMPD}/dlopen_req_pico4.json"
 
 set +e
 run_isolated "${TMPD}/frico-xr-probe-dlopen" --loader "/nonexistent/libopenxr_loader.so" --format json \
@@ -138,6 +204,16 @@ RC_DL_MISS=$?
 set -e
 if [[ "${RC_DL_MISS}" -ne 1 ]]; then
     echo "ERROR: expected exit 1 for missing dlopen loader, got ${RC_DL_MISS}" >&2
+    exit 1
+fi
+
+set +e
+run_isolated "${TMPD}/frico-xr-probe-dlopen" --loader "/nonexistent/libopenxr_loader.so" --format json --require-pico4 \
+    > "${TMPD}/dlopen_req_missing.json" 2> "${TMPD}/dlopen_req_missing.err"
+RC_DL_REQ_MISS=$?
+set -e
+if [[ "${RC_DL_REQ_MISS}" -ne 1 ]]; then
+    echo "ERROR: expected exit 1 for --require-pico4 missing dlopen loader, got ${RC_DL_REQ_MISS}" >&2
     exit 1
 fi
 
@@ -314,7 +390,110 @@ assert diff_nort["extensions"]["target_count"] == 0
 diff_nohmd = (tmp / "diff_ref_vs_nohmd.txt").read_text(encoding="utf-8")
 assert "hmd=False" in diff_nohmd
 
-print("PASS: all host OpenXR loader, mock profile, privacy guard, and diff assertions succeeded")
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise SystemExit(f"ASSERTION FAILED: {msg}")
+
+# Default mode must preserve simulated profile behavior and omit pico4_identity_check.
+sim_default = load("monado_simulated_hmd.json")
+check(sim_default["runtime"]["available"] is True, "sim_default runtime available")
+check(sim_default["runtime"]["name"] == "Monado(XRT) by Collabora et al 'v25.1.0'", "sim_default runtime name")
+check(sim_default["hmd"]["available"] is True, "sim_default hmd available")
+check("pico4_identity_check" not in sim_default, "default report omits pico4_identity_check")
+check("pico4_identity_check" not in sf, "steam_frame_ref default report omits pico4_identity_check")
+
+# Opt-in --require-pico4 positive and fail-closed negative assertions + raw-name redaction.
+req_forbidden_global = (
+    "Monado(XRT)",
+    "Collabora",
+    "v25.1.0",
+    "g1234abc",
+    "Monado: PICO 4",
+    "Monado: Simulated HMD",
+    "Monado: Dummy HMD",
+    "PICO 4 Simulated",
+    "PICO 4 Pro",
+    "PICO 4 Ultra",
+    "(SLAM)",
+    "Frico Mock",
+    "SteamVR/OpenXR",
+    "CANARY-RT",
+    "CANARY-SYS",
+    "/secret/home",
+    "SN778899",
+    "/dev/hmd",
+    "ROOM-UUID-4455",
+    "XXXXXXXX",
+)
+
+def load_req_json(name: str) -> dict:
+    data = load(name)
+    raw = (tmp / name).read_text(encoding="utf-8")
+    for token in req_forbidden_global:
+        check(token not in raw, f"raw token {token!r} leaked in {name}")
+    check(data["runtime"]["name"] is None, f"{name}: runtime.name must be null in --require-pico4 mode")
+    check(
+        data["validation_scope"]["privacy_and_safety"].get("omits_raw_runtime_and_system_names") is True,
+        f"{name}: omits_raw_runtime_and_system_names must be true",
+    )
+    pic = data.get("pico4_identity_check")
+    check(isinstance(pic, dict), f"{name}: pico4_identity_check object missing")
+    check(pic["requested"] is True, f"{name}: requested must be true")
+    check(pic["evidence_source"] == "openxr_loader_runtime_and_system_properties", f"{name}: evidence_source")
+    check(pic["physical_tracking_or_rendering_verified"] is False, f"{name}: physical proof must be false")
+    return data
+
+for pos_name in ("req_pico4_monado_identity.json", "req_pico4_monado_git_tag.json", "dlopen_req_pico4.json"):
+    rep = load_req_json(pos_name)
+    pic = rep["pico4_identity_check"]
+    check(pic["passed"] is True, f"{pos_name}: expected passed=True")
+    check(pic["status"] == "matched_pico4_monado", f"{pos_name}: expected matched_pico4_monado")
+    check(pic["matched_runtime_profile"] == "pico4_monado_openxr", f"{pos_name}: matched_runtime_profile")
+
+req_pos_txt = (tmp / "req_pico4_monado_identity.txt").read_text(encoding="utf-8")
+check("PICO 4 Identity Check (--require-pico4, opt-in):" in req_pos_txt, "text header present")
+check("passed:          true" in req_pos_txt, "text passed=true")
+check("status:          matched_pico4_monado" in req_pos_txt, "text status matched")
+check("name=<omitted>" in req_pos_txt, "text runtime name omitted")
+for token in req_forbidden_global:
+    check(token not in req_pos_txt, f"raw token {token!r} leaked in req_pico4_monado_identity.txt")
+
+expected_negatives = {
+    "req_monado_simulated_hmd.json": "rejected_simulated",
+    "req_monado_dummy_hmd.json": "rejected_simulated",
+    "req_monado_pico4_simulated.json": "rejected_simulated",
+    "req_mock_claims_pico4.json": "rejected_simulated",
+    "req_pico4_baseline.json": "rejected_simulated",
+    "req_monado_pico4_pro.json": "rejected_unrecognized",
+    "req_monado_pico4_ultra.json": "rejected_unrecognized",
+    "req_monado_pico4_slam_serial.json": "rejected_unrecognized",
+    "req_monado_bare_pico4.json": "rejected_unrecognized",
+    "req_monado_untagged_runtime.json": "rejected_unrecognized",
+    "req_steamvr_unverified_pico4.json": "rejected_unrecognized",
+    "req_canary_raw_names.json": "rejected_unrecognized",
+    "req_monado_empty_system_name.json": "failed_missing_properties",
+    "req_monado_control_char_system_name.json": "failed_missing_properties",
+    "req_monado_non_nul_system_name.json": "failed_missing_properties",
+    "req_monado_sys_props_error.json": "failed_missing_properties",
+    "req_monado_inst_props_error.json": "failed_missing_properties",
+    "req_hmd_unavailable.json": "failed_no_hmd",
+    "req_no_runtime.json": "failed_no_runtime",
+    "dlopen_req_missing.json": "failed_no_runtime",
+}
+for fname, expected_status in expected_negatives.items():
+    rep = load_req_json(fname)
+    pic = rep["pico4_identity_check"]
+    check(pic["passed"] is False, f"{fname}: expected passed=False")
+    check(pic["status"] == expected_status, f"{fname}: expected {expected_status!r}, got {pic['status']!r}")
+    check(pic["matched_runtime_profile"] is None, f"{fname}: matched_runtime_profile must be None")
+
+req_canary_txt = (tmp / "req_canary_raw_names.txt").read_text(encoding="utf-8")
+check("passed:          false" in req_canary_txt, "canary text passed=false")
+check("status:          rejected_unrecognized" in req_canary_txt, "canary text status")
+for token in req_forbidden_global:
+    check(token not in req_canary_txt, f"raw token {token!r} leaked in req_canary_raw_names.txt")
+
+print("PASS: all host OpenXR loader, mock profile, --require-pico4, privacy guard, and diff assertions succeeded")
 PY
 
 echo "=== [5/8] Checking OpenXR Linux ARM64 cross-build and qemu-aarch64 execution ==="

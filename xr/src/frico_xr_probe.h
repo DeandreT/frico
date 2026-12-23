@@ -67,9 +67,24 @@ typedef enum FricoXrProfileStatus {
     FRICO_XR_PROFILE_ERROR = 4
 } FricoXrProfileStatus;
 
+typedef enum FricoXrPico4IdentityStatus {
+    FRICO_XR_PICO4_IDENTITY_NOT_REQUESTED = 0,
+    FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO = 1,
+    FRICO_XR_PICO4_IDENTITY_FAILED_NO_RUNTIME = 2,
+    FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES = 3,
+    FRICO_XR_PICO4_IDENTITY_FAILED_NO_HMD = 4,
+    FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED = 5,
+    FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED = 6
+} FricoXrPico4IdentityStatus;
+
 typedef struct FricoXrProbeOptions {
     FricoXrApiPreference api_preference;
     bool query_headless_refresh_rates;
+    // Opt-in positive PICO 4 OpenXR identity gate (--require-pico4).
+    // Fails closed (non-zero) unless direct loader API runtimeName and systemName
+    // match the pinned upstream pico4-monado identity, and omits raw runtime/system
+    // names from the serialized report.
+    bool require_pico4;
     // Optional explicit loader library path used only when built with FRICO_XR_DLOPEN_LOADER.
     // Never emitted into the serialized capability report.
     const char *loader_library_path;
@@ -173,15 +188,24 @@ typedef struct FricoXrReport {
 
     // Instance-only interaction profile schema checks (never attaches or reads live input)
     FricoXrProfileCheck profile_checks[FRICO_XR_INTERACTION_PROFILE_COUNT];
+
+    // Opt-in positive PICO 4 OpenXR identity check result (direct loader API only;
+    // never stores raw systemName, vendorId, systemId, or --require-pico4 runtimeName)
+    bool pico4_identity_requested;
+    bool pico4_identity_passed;
+    FricoXrPico4IdentityStatus pico4_identity_status;
 } FricoXrReport;
 
 // Initializes options to safe read-only defaults (auto 1.1->1.0 API negotiation,
-// headless read-only refresh query enabled if runtime advertises both required extensions).
+// headless read-only refresh query enabled if runtime advertises both required extensions,
+// opt-in PICO 4 identity gate disabled).
 void frico_xr_default_options(FricoXrProbeOptions *options);
 
 // Runs the read-only OpenXR capability probe and populates *report.
-// Returns 0 if a runtime instance was created and queried (even if no HMD is attached),
+// By default returns 0 if a runtime instance was created and queried (even if no HMD is attached),
 // or non-zero if the OpenXR loader or runtime was unavailable / failed instance creation.
+// When options->require_pico4 is true, returns 0 only if the opt-in PICO 4 identity check passes
+// on direct loader API results, and fails closed (non-zero) otherwise.
 int frico_xr_run_probe(const FricoXrProbeOptions *options, FricoXrReport *report);
 
 // Releases dynamically allocated buffers owned by *report.
@@ -199,6 +223,7 @@ const char *frico_xr_loader_mode_to_string(FricoXrLoaderMode mode);
 const char *frico_xr_loader_status_to_string(FricoXrLoaderStatus status);
 const char *frico_xr_refresh_status_to_string(FricoXrRefreshQueryStatus status);
 const char *frico_xr_profile_status_to_string(FricoXrProfileStatus status);
+const char *frico_xr_pico4_identity_status_to_string(FricoXrPico4IdentityStatus status);
 
 #ifdef __cplusplus
 }

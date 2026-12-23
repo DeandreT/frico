@@ -130,6 +130,112 @@ static int run_profile_case(
     return failures;
 }
 
+static int run_pico4_identity_case(
+    const char *profile_name,
+    int expect_rc,
+    bool expect_passed,
+    FricoXrPico4IdentityStatus expect_status,
+    const char *forbidden_raw_token
+) {
+    if (setenv("FRICO_MOCK_PROFILE", profile_name, 1) != 0) {
+        fprintf(stderr, "FAIL: setenv failed for %s\n", profile_name);
+        return 1;
+    }
+
+    XrNegotiateLoaderInfo loader_info;
+    memset(&loader_info, 0, sizeof(loader_info));
+    loader_info.structType = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO;
+    loader_info.structVersion = XR_LOADER_INFO_STRUCT_VERSION;
+    loader_info.structSize = sizeof(loader_info);
+    loader_info.minInterfaceVersion = XR_CURRENT_LOADER_RUNTIME_VERSION;
+    loader_info.maxInterfaceVersion = XR_CURRENT_LOADER_RUNTIME_VERSION;
+    loader_info.minApiVersion = XR_MAKE_VERSION(1, 0, 0);
+    loader_info.maxApiVersion = XR_CURRENT_API_VERSION;
+
+    XrNegotiateRuntimeRequest req;
+    memset(&req, 0, sizeof(req));
+    req.structType = XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST;
+    req.structVersion = XR_RUNTIME_INFO_STRUCT_VERSION;
+    req.structSize = sizeof(req);
+
+    XrResult nr = xrNegotiateLoaderRuntimeInterface(&loader_info, &req);
+    if (assert_true(XR_SUCCEEDED(nr) && req.getInstanceProcAddr != NULL,
+                    "xrNegotiateLoaderRuntimeInterface succeeded")) {
+        return 1;
+    }
+
+    FricoXrProbeOptions opts;
+    frico_xr_default_options(&opts);
+    opts.require_pico4 = true;
+    opts.injected_get_instance_proc_addr = req.getInstanceProcAddr;
+
+    FricoXrReport report;
+    int rc = frico_xr_run_probe(&opts, &report);
+
+    int failures = 0;
+    failures += assert_true(rc == expect_rc, "require_pico4 rc matched");
+    failures += assert_true(report.pico4_identity_requested, "pico4_identity_requested == true");
+    failures += assert_true(report.pico4_identity_passed == expect_passed, "pico4_identity_passed matched");
+    failures += assert_true(report.pico4_identity_status == expect_status, "pico4_identity_status matched");
+    failures += assert_true(report.runtime_name[0] == '\0', "raw runtime_name omitted in require_pico4");
+
+    char *json = frico_xr_format_json(&report);
+    char *text = frico_xr_format_text(&report);
+    failures += assert_true(json != NULL, "require_pico4 JSON formatted");
+    failures += assert_true(text != NULL, "require_pico4 text formatted");
+    if (json != NULL) {
+        failures += assert_true(
+            strstr(json, "\"pico4_identity_check\"") != NULL,
+            "pico4_identity_check object present"
+        );
+        failures += assert_true(
+            strstr(json, "\"physical_tracking_or_rendering_verified\": false") != NULL,
+            "physical_tracking_or_rendering_verified is false"
+        );
+        failures += assert_true(
+            strstr(json, "\"omits_raw_runtime_and_system_names\": true") != NULL,
+            "omits_raw_runtime_and_system_names is true"
+        );
+        failures += assert_true(
+            strstr(json, "Monado(XRT)") == NULL && strstr(json, "Monado: PICO 4") == NULL &&
+                strstr(json, "Simulated HMD") == NULL && strstr(json, "CANARY-") == NULL,
+            "raw runtime/system names absent from require_pico4 JSON"
+        );
+        if (forbidden_raw_token != NULL) {
+            failures += assert_true(
+                strstr(json, forbidden_raw_token) == NULL,
+                "forbidden token absent from require_pico4 JSON"
+            );
+        }
+        free(json);
+    }
+    if (text != NULL) {
+        failures += assert_true(
+            strstr(text, "PICO 4 Identity Check (--require-pico4, opt-in):") != NULL,
+            "pico4 identity section present in text"
+        );
+        failures += assert_true(
+            strstr(text, "Monado(XRT)") == NULL && strstr(text, "Monado: PICO 4") == NULL &&
+                strstr(text, "Simulated HMD") == NULL && strstr(text, "CANARY-") == NULL,
+            "raw runtime/system names absent from require_pico4 text"
+        );
+        if (forbidden_raw_token != NULL) {
+            failures += assert_true(
+                strstr(text, forbidden_raw_token) == NULL,
+                "forbidden token absent from require_pico4 text"
+            );
+        }
+        free(text);
+    }
+
+    frico_xr_report_free(&report);
+    if (failures == 0) {
+        printf("PASS [aarch64] require_pico4 profile=%s status=%s\n",
+               profile_name, frico_xr_pico4_identity_status_to_string(expect_status));
+    }
+    return failures;
+}
+
 int main(void) {
     int failures = 0;
 
@@ -159,6 +265,69 @@ int main(void) {
     failures += run_profile_case(
         "three_dof_only", 0, 1, 0, 1440, FRICO_XR_REFRESH_SKIPPED_EXTENSION_UNAVAILABLE, 0
     );
+    // Verify default mode still passes on simulated Monado profile without --require-pico4.
+    failures += run_profile_case(
+        "monado_simulated_hmd", 0, 1, 1, 320, FRICO_XR_REFRESH_ENUMERATED_HEADLESS, 0
+    );
+
+    // Verify opt-in --require-pico4 positive and fail-closed negative controls on AArch64.
+    failures += run_pico4_identity_case(
+        "pico4_monado_identity", 0, true, FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "pico4_monado_git_tag", 0, true, FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO, "g1234abc"
+    );
+    failures += run_pico4_identity_case(
+        "monado_simulated_hmd", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED, "Simulated"
+    );
+    failures += run_pico4_identity_case(
+        "monado_dummy_hmd", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED, "Dummy"
+    );
+    failures += run_pico4_identity_case(
+        "monado_pico4_simulated", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED, "PICO 4 Simulated"
+    );
+    failures += run_pico4_identity_case(
+        "mock_claims_pico4", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED, "Frico Mock"
+    );
+    failures += run_pico4_identity_case(
+        "monado_pico4_pro", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "PICO 4 Pro"
+    );
+    failures += run_pico4_identity_case(
+        "monado_pico4_ultra", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "PICO 4 Ultra"
+    );
+    failures += run_pico4_identity_case(
+        "monado_pico4_slam_serial", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "(SLAM)"
+    );
+    failures += run_pico4_identity_case(
+        "monado_bare_pico4", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "monado_untagged_runtime", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "Collabora"
+    );
+    failures += run_pico4_identity_case(
+        "steamvr_unverified_pico4", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "SteamVR/OpenXR"
+    );
+    failures += run_pico4_identity_case(
+        "monado_empty_system_name", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "monado_control_char_system_name", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "monado_non_nul_system_name", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES, "XXXXXXXX"
+    );
+    failures += run_pico4_identity_case(
+        "monado_sys_props_error", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "monado_inst_props_error", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES, "v25.1.0"
+    );
+    failures += run_pico4_identity_case(
+        "hmd_unavailable", 1, false, FRICO_XR_PICO4_IDENTITY_FAILED_NO_HMD, "Frico Mock No-HMD"
+    );
+    failures += run_pico4_identity_case(
+        "canary_raw_names", 1, false, FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED, "SN778899"
+    );
 
     // Also verify missing-loader failure path cleanly returns non-zero & valid JSON.
     {
@@ -185,6 +354,40 @@ int main(void) {
         frico_xr_report_free(&report);
         if (failures == 0) {
             printf("PASS [aarch64] missing_loader\n");
+        }
+    }
+
+    // Verify missing loader with require_pico4 fails closed with failed_no_runtime.
+    {
+        FricoXrProbeOptions opts;
+        frico_xr_default_options(&opts);
+        opts.require_pico4 = true;
+        opts.loader_library_path = "/nonexistent/libopenxr_loader.so.1";
+        FricoXrReport report;
+        int rc = frico_xr_run_probe(&opts, &report);
+        failures += assert_true(rc == 1, "require_pico4 missing loader returns 1");
+        failures += assert_true(report.pico4_identity_requested, "missing loader identity requested");
+        failures += assert_true(!report.pico4_identity_passed, "missing loader identity failed");
+        failures += assert_true(
+            report.pico4_identity_status == FRICO_XR_PICO4_IDENTITY_FAILED_NO_RUNTIME,
+            "missing loader status == failed_no_runtime"
+        );
+        char *json = frico_xr_format_json(&report);
+        failures += assert_true(json != NULL, "require_pico4 missing loader JSON formatted");
+        if (json != NULL) {
+            failures += assert_true(
+                strstr(json, "\"status\": \"failed_no_runtime\"") != NULL,
+                "JSON reports failed_no_runtime"
+            );
+            failures += assert_true(
+                strstr(json, "/nonexistent/libopenxr_loader.so.1") == NULL,
+                "loader path omitted in require_pico4 mode"
+            );
+            free(json);
+        }
+        frico_xr_report_free(&report);
+        if (failures == 0) {
+            printf("PASS [aarch64] require_pico4 missing_loader\n");
         }
     }
 

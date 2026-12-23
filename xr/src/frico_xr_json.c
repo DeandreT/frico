@@ -295,7 +295,7 @@ char *frico_xr_format_json(const FricoXrReport *report) {
         sb_append(&sb, "null");
     }
     sb_append(&sb, ",\n    \"name\": ");
-    if (report->has_instance_properties) {
+    if (report->has_instance_properties && !report->pico4_identity_requested) {
         sb_append_json_string(&sb, report->runtime_name);
     } else {
         sb_append(&sb, "null");
@@ -551,6 +551,28 @@ char *frico_xr_format_json(const FricoXrReport *report) {
     }
     sb_append(&sb, "    ]\n  },\n");
 
+    if (report->pico4_identity_requested) {
+        sb_append(&sb, "  \"pico4_identity_check\": {\n");
+        sb_append(&sb, "    \"requested\": true,\n");
+        sb_append(&sb, "    \"passed\": ");
+        sb_append_bool(&sb, report->pico4_identity_passed);
+        sb_append(&sb, ",\n    \"status\": ");
+        sb_append_json_string(
+            &sb,
+            frico_xr_pico4_identity_status_to_string(report->pico4_identity_status)
+        );
+        sb_append(&sb, ",\n    \"matched_runtime_profile\": ");
+        if (report->pico4_identity_passed) {
+            sb_append(&sb, "\"pico4_monado_openxr\"");
+        } else {
+            sb_append(&sb, "null");
+        }
+        sb_append(&sb, ",\n    \"evidence_source\": \"openxr_loader_runtime_and_system_properties\"");
+        sb_append(&sb, ",\n    \"physical_tracking_or_rendering_verified\": false");
+        sb_append(&sb, ",\n    \"scope_note\": \"Opt-in exact match against pinned upstream pico4-monado OpenXR runtimeName and systemName via loader API only; rejects simulated, dummy, mock, unknown, and other hardware names. Identity alone does not verify physical tracking, controller input, rendering, or panel scanout; proprietary SteamVR and stock PICO OS OpenXR identities remain unverified.\"\n");
+        sb_append(&sb, "  },\n");
+    }
+
     // validation_scope
     sb_append(&sb, "  \"validation_scope\": {\n");
     sb_append(&sb, "    \"verified\": [\n");
@@ -560,7 +582,12 @@ char *frico_xr_format_json(const FricoXrReport *report) {
     sb_append(&sb, "      \"runtime_reported_tracking_capability_flags\",\n");
     sb_append(&sb, "      \"runtime_reported_stereo_view_recommended_and_max_render_sizes\",\n");
     sb_append(&sb, "      \"runtime_advertised_extensions_and_interaction_profile_schemas\",\n");
-    sb_append(&sb, "      \"runtime_reported_refresh_rates_if_headless_supported\"\n");
+    sb_append(&sb, "      \"runtime_reported_refresh_rates_if_headless_supported\"");
+    if (report->pico4_identity_requested) {
+        sb_append(&sb, ",\n      \"pico4_openxr_runtime_and_system_identity_check\"\n");
+    } else {
+        sb_append(&sb, "\n");
+    }
     sb_append(&sb, "    ],\n");
     sb_append(&sb, "    \"not_verified\": [\n");
     sb_append(&sb, "      \"live_6dof_or_3dof_pose_tracking_accuracy_or_drift\",\n");
@@ -572,7 +599,12 @@ char *frico_xr_format_json(const FricoXrReport *report) {
     sb_append(&sb, "    \"privacy_and_safety\": {\n");
     sb_append(&sb, "      \"read_only_no_settings_changes\": true,\n");
     sb_append(&sb, "      \"omits_device_and_system_identifiers\": true,\n");
-    sb_append(&sb, "      \"no_camera_pose_or_room_queries\": true\n");
+    sb_append(&sb, "      \"no_camera_pose_or_room_queries\": true");
+    if (report->pico4_identity_requested) {
+        sb_append(&sb, ",\n      \"omits_raw_runtime_and_system_names\": true\n");
+    } else {
+        sb_append(&sb, "\n");
+    }
     sb_append(&sb, "    }\n");
     sb_append(&sb, "  }\n");
     sb_append(&sb, "}\n");
@@ -630,14 +662,24 @@ char *frico_xr_format_text(const FricoXrReport *report) {
 
     sb_appendf(&sb, "Runtime: available=%s", report->runtime_available ? "true" : "false");
     if (report->has_instance_properties) {
-        sb_appendf(
-            &sb,
-            " name=\"%s\" version=%u.%u.%u",
-            report->runtime_name,
-            (unsigned int)report->runtime_version_major,
-            (unsigned int)report->runtime_version_minor,
-            (unsigned int)report->runtime_version_patch
-        );
+        if (report->pico4_identity_requested) {
+            sb_appendf(
+                &sb,
+                " name=<omitted> version=%u.%u.%u",
+                (unsigned int)report->runtime_version_major,
+                (unsigned int)report->runtime_version_minor,
+                (unsigned int)report->runtime_version_patch
+            );
+        } else {
+            sb_appendf(
+                &sb,
+                " name=\"%s\" version=%u.%u.%u",
+                report->runtime_name,
+                (unsigned int)report->runtime_version_major,
+                (unsigned int)report->runtime_version_minor,
+                (unsigned int)report->runtime_version_patch
+            );
+        }
     }
     if (report->has_negotiated_api_version) {
         sb_appendf(
@@ -673,6 +715,23 @@ char *frico_xr_format_text(const FricoXrReport *report) {
             ? frico_xr_result_to_string(report->get_system_result)
             : "not_called"
     );
+
+    if (report->pico4_identity_requested) {
+        sb_append(&sb, "\nPICO 4 Identity Check (--require-pico4, opt-in):\n");
+        sb_appendf(&sb, "  passed:          %s\n", report->pico4_identity_passed ? "true" : "false");
+        sb_appendf(
+            &sb,
+            "  status:          %s\n",
+            frico_xr_pico4_identity_status_to_string(report->pico4_identity_status)
+        );
+        sb_appendf(
+            &sb,
+            "  matched_profile: %s\n",
+            report->pico4_identity_passed ? "pico4_monado_openxr" : "none"
+        );
+        sb_append(&sb, "  evidence_source: openxr_loader_runtime_and_system_properties\n");
+        sb_append(&sb, "  physical_proof:  false (identity only; NOT tracking, rendering, or scanout)\n");
+    }
 
     sb_append(&sb, "\nReported Tracking Capabilities (API flags only, NOT live tracking):\n");
     sb_appendf(&sb, "  orientation_tracking:           %s\n", tristate_text(report->orientation_tracking));
@@ -808,6 +867,9 @@ char *frico_xr_format_text(const FricoXrReport *report) {
     sb_append(&sb, "\nScope & Privacy Guarantees:\n");
     sb_append(&sb, "  - Read-only OpenXR query; never changes active runtime or display refresh rate.\n");
     sb_append(&sb, "  - Omits systemId, vendorId, systemName, serials, camera feeds, poses, and room data.\n");
+    if (report->pico4_identity_requested) {
+        sb_append(&sb, "  - Opt-in --require-pico4 mode omits raw runtime and system names from output.\n");
+    }
     sb_append(&sb, "  - Does NOT verify live 6DoF tracking, paired controllers, Vulkan/GL rendering, or panel scanout.\n");
 
     if (sb.oom) {
