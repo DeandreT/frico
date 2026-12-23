@@ -153,15 +153,53 @@ typedef struct FricoVkExtensionFlags {
     bool khr_display;
     bool ext_direct_mode_display;
     bool ext_acquire_drm_display;
-    /* Device extensions relevant to SteamVR/Turnip compressed direct scanout. */
+    /* Device extension enumeration state (distinguishes confirmed absent vs unqueried/failed). */
+    bool device_extensions_attempted;
+    bool device_extensions_queried;
+    int32_t device_extensions_enum_result;
+    uint32_t device_extension_count;
+    /* Device extensions relevant to SteamVR/Turnip compressed direct scanout and Gamescope. */
     bool khr_swapchain;
     bool ext_display_control;
     bool ext_image_drm_format_modifier;
     bool ext_physical_device_drm;
     bool khr_external_semaphore_fd;
     bool khr_external_memory_fd;
+    bool ext_external_memory_dma_buf;
+    bool ext_robustness2;
     bool khr_present_wait;
 } FricoVkExtensionFlags;
+
+/*
+ * Mandatory Vulkan device extensions required unconditionally by Gamescope
+ * (ValveSoftware/gamescope commit ea3579ed612151eaa005d526a2533e8932854f58,
+ * src/rendervulkan.cpp lines 575-607). Reports extension presence only; never
+ * implies physical GPU support, scanout, or compositor readiness.
+ */
+#define FRICO_GAMESCOPE_REQUIRED_EXT_COUNT 4u
+
+typedef enum FricoGamescopeExtStatus {
+    FRICO_GAMESCOPE_EXT_UNQUERIED = 0,
+    FRICO_GAMESCOPE_EXT_ENUM_FAILED = 1,
+    FRICO_GAMESCOPE_EXT_MISSING = 2,
+    FRICO_GAMESCOPE_EXT_READY = 3
+} FricoGamescopeExtStatus;
+
+typedef struct FricoGamescopeExtReport {
+    FricoGamescopeExtStatus status;
+    bool queried;
+    bool all_required_present;
+    int32_t device_index;
+    int32_t enum_result;
+    uint32_t device_extension_count;
+    bool khr_external_memory_fd;
+    bool ext_external_memory_dma_buf;
+    bool khr_external_semaphore_fd;
+    bool ext_robustness2;
+    uint32_t missing_count;
+    const char *missing_names[FRICO_GAMESCOPE_REQUIRED_EXT_COUNT];
+    char reason[64];
+} FricoGamescopeExtReport;
 
 typedef struct FricoUbwcProbe {
     bool queried;
@@ -190,6 +228,7 @@ typedef struct FricoVkDeviceInfo {
     char driver_name[256];
     char driver_info[256];
     FricoVkExtensionFlags ext;
+    FricoGamescopeExtReport gamescope_ext;
     FricoUbwcProbe ubwc_bgra8;
     FricoPathClass path_class;
     bool direct_display_extensions_ready;
@@ -322,6 +361,7 @@ typedef struct FricoGfxReport {
     uint32_t enumerated_device_count;
     int32_t selected_device_index;
     FricoIcdProbe icd_probe;
+    FricoGamescopeExtReport gamescope_ext;
     FricoVkDeviceInfo devices[FRICO_MAX_DEVICES];
     FricoRenderResult render;
     FricoDisplayModeList display_input;
@@ -341,8 +381,12 @@ const char *frico_gfx_path_class_name(FricoPathClass cls);
 const char *frico_gfx_verdict_name(FricoVerdict v);
 const char *frico_gfx_device_type_name(uint32_t device_type);
 const char *frico_gfx_driver_id_name(uint32_t driver_id);
+const char *frico_gfx_gamescope_ext_status_name(FricoGamescopeExtStatus status);
 FricoPathClass frico_gfx_classify_device(const FricoVkDeviceInfo *dev);
 bool frico_gfx_direct_display_ext_ready(const FricoVkExtensionFlags *ext);
+void frico_gfx_evaluate_gamescope_extensions(const FricoVkExtensionFlags *ext,
+                                             int32_t device_index,
+                                             FricoGamescopeExtReport *out);
 void frico_gfx_evaluate_report(const FricoGfxConfig *cfg, FricoGfxReport *report);
 
 /* Pure non-mutating display mode selection & validation API. */
