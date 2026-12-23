@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Original minimal MIT test fixture modeling a generic upstream mainline SM8250
+ * reference board (29 MiB ADSP carve-out, no PICO 4 panel/cameras/battery,
+ * no ABL DTBO sink). Used solely for offline dtc + frico_board verification.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	model = "Generic SM8250 Reference Fixture";
+	compatible = "qcom,sm8250-mtp", "qcom,sm8250";
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		adsp_mem: memory@8a100000 {
+			reg = <0x0 0x8a100000 0x0 0x1d00000>;
+			no-map;
+		};
+	};
+
+	soc: soc@0 {
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		tlmm: pinctrl@f100000 {
+			compatible = "qcom,sm8250-pinctrl";
+		};
+
+		spmi_bus: spmi@c440000 {
+			compatible = "qcom,spmi-pmic-arb";
+		};
+
+		gpu@3d00000 {
+			compatible = "qcom,adreno-650.2", "qcom,adreno";
+		};
+
+		adsp: remoteproc@17300000 {
+			compatible = "qcom,sm8250-adsp-pas";
+			firmware-name = "qcom/sm8250/adsp.mbn";
+			status = "okay";
+		};
+
+		venus: video-codec@aa00000 {
+			compatible = "qcom,sm8250-venus";
+			status = "okay";
+		};
+
+		sound {
+			compatible = "qcom,sm8250-sndcard";
+			status = "okay";
+		};
+	};
+};

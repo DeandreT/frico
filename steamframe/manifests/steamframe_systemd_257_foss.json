@@ -1,0 +1,511 @@
+{
+  "schema_version": 1,
+  "name": "steamframe-systemd-257.7-2.2-foss-pico4-lock",
+  "description": "Pinned FOSS ARM64 Steam Frame systemd 257.7-2.2 + systemd-libs 257.7-2.2 and exact Overpressure PICO 4 packages.lock closure booted under an isolated generic ARM64 virt Linux kernel (reused from vm/) for PID 1 verification.",
+  "scope_boundaries": {
+    "execution_target": "host_qemu_system_aarch64_virt",
+    "network_isolated": true,
+    "host_folder_shares": false,
+    "physical_devices": false,
+    "pico4_hardware_booted": false,
+    "steamvr_executed": false,
+    "steam_client_included": false,
+    "proprietary_or_eula_artifacts": false,
+    "firmware_or_keys_included": false,
+    "kernel_provenance": "Generic Debian 13.8 (trixie) ARM64 virt kernel reused read-only from vm/manifests/holo_core_aarch64_preview.json because QEMU virt uses generic ARM64/PSCI drivers whereas PICO 4 hardware requires an SM8250 kernel and device tree."
+  },
+  "primary_sources": {
+    "overpressure_packages_lock": {
+      "url": "https://raw.githubusercontent.com/overpressure/packages/a78867170d00cbc4cfc6854eb6968813da10eaf3/headsets/phoenix/steamos/packages.lock",
+      "commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+      "note": "All 19 userspace FOSS packages in this manifest match their exact SHA-256 entries in this lockfile."
+    },
+    "valve_deckard_hotfixes_0_3_x": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/",
+    "valve_holo_core_preview_root": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/",
+    "vm_kernel_manifest_ref": "vm/manifests/holo_core_aarch64_preview.json",
+    "debian_release": {
+      "url": "https://deb.debian.org/debian/dists/trixie/Release",
+      "sha256sums_url": "https://deb.debian.org/debian/dists/trixie/main/installer-arm64/20250803+deb13u8/images/SHA256SUMS",
+      "sha256sums_sha256": "5bef083e20b874b76404aa67a5dcfd21b601de1d9c40cbeb65463cd869f9ff4b"
+    }
+  },
+  "kernel": {
+    "id": "debian-trixie-arm64-linux",
+    "filename": "debian-trixie-arm64-linux",
+    "description": "Debian 13.8 (trixie) installer-arm64 20250803+deb13u8 generic ARM64 Linux kernel (6.12.117+deb13-arm64, 4 KiB pages, little-endian Image; reused from vm/)",
+    "url": "https://deb.debian.org/debian/dists/trixie/main/installer-arm64/20250803+deb13u8/images/netboot/debian-installer/arm64/linux",
+    "license": "GPL-2.0-only",
+    "size": 37732288,
+    "sha256": "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
+    "upstream_index_entry": "./netboot/debian-installer/arm64/linux",
+    "expected_uname_r_prefix": "6.12.",
+    "provenance": "fallback_generic_virt_kernel_reused_from_vm"
+  },
+  "packages": [
+    {
+      "name": "systemd",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "257.7-2.2",
+      "arch": "aarch64",
+      "filename": "systemd-257.7-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/systemd-257.7-2.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later",
+        "CC0-1.0",
+        "GPL-2.0-or-later",
+        "MIT-0"
+      ],
+      "packager": "Unknown Packager",
+      "size": 9161289,
+      "sha256": "18b6453d3d7eb8b46e5f1b78dc75cf41a37acd98dfb10eb4039f210119b8f12f",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/systemd/systemd",
+        "usr/lib/systemd/systemd-executor",
+        "usr/lib/systemd/systemd-shutdown",
+        "usr/lib/systemd/libsystemd-core-257.7-2.2.so",
+        "usr/lib/systemd/libsystemd-shared-257.7-2.2.so",
+        "usr/bin/systemctl",
+        "usr/lib/systemd/system/basic.target",
+        "usr/lib/systemd/system/sysinit.target",
+        "usr/lib/systemd/system/slices.target",
+        "usr/lib/systemd/system/paths.target",
+        "usr/lib/systemd/system/sockets.target",
+        "usr/lib/systemd/system/timers.target",
+        "usr/lib/systemd/system/local-fs.target",
+        "usr/lib/systemd/system/local-fs-pre.target",
+        "usr/lib/systemd/system/swap.target",
+        "usr/lib/systemd/system/shutdown.target",
+        "usr/lib/systemd/system/umount.target",
+        "usr/lib/systemd/system/final.target",
+        "usr/lib/systemd/system/poweroff.target",
+        "usr/lib/systemd/system/systemd-poweroff.service"
+      ]
+    },
+    {
+      "name": "systemd-libs",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "257.7-2.2",
+      "arch": "aarch64",
+      "filename": "systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later",
+        "CC0-1.0",
+        "GPL-2.0-or-later WITH Linux-syscall-note"
+      ],
+      "packager": "Unknown Packager",
+      "size": 1276306,
+      "sha256": "7d75b02a6b0637f8a5ad8d674b23d748bec456a08b9ed675c83dd8e4176e128d",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libsystemd.so.0",
+        "usr/lib/libsystemd.so.0.40.0"
+      ]
+    },
+    {
+      "name": "glibc",
+      "repo": "core",
+      "version": "2.42+r33+gde1fe81f4714-1",
+      "arch": "aarch64",
+      "filename": "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/glibc-2.42%2Br33%2Bgde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 13572740,
+      "sha256": "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/ld-linux-aarch64.so.1",
+        "usr/lib/libc.so.6",
+        "usr/lib/libm.so.6",
+        "usr/lib/libnss_files.so.2",
+        "usr/bin/getconf"
+      ]
+    },
+    {
+      "name": "gcc-libs",
+      "repo": "core",
+      "version": "15.2.1+r301+gf24307422d1d-1",
+      "arch": "aarch64",
+      "filename": "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/gcc-libs-15.2.1%2Br301%2Bgf24307422d1d-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-3.0-with-GCC-exception",
+        "GFDL-1.3-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 46381708,
+      "sha256": "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libgcc_s.so.1"
+      ]
+    },
+    {
+      "name": "libcap",
+      "repo": "core",
+      "version": "2.77-1",
+      "arch": "aarch64",
+      "filename": "libcap-2.77-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libcap-2.77-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause OR GPL-2.0-only"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 807531,
+      "sha256": "18ff910f9c42ec0a2f5b6212b7858355d187990540996a943fd472804d12fc4f",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libcap.so.2",
+        "usr/lib/libcap.so.2.77"
+      ]
+    },
+    {
+      "name": "acl",
+      "repo": "core",
+      "version": "2.3.2-1.2",
+      "arch": "aarch64",
+      "filename": "acl-2.3.2-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/acl-2.3.2-1.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later AND GPL-2.0-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 154559,
+      "sha256": "57dd0cf474187d1584f2894b1da10449c42cbf24228aceae8eefc253c70029a0",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libacl.so.1",
+        "usr/lib/libacl.so.1.1.2302"
+      ]
+    },
+    {
+      "name": "attr",
+      "repo": "core",
+      "version": "2.5.2-1.2",
+      "arch": "aarch64",
+      "filename": "attr-2.5.2-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/attr-2.5.2-1.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later AND GPL-2.0-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 78189,
+      "sha256": "128ba6da6d6d17392c9c7894f3fe8af994d64e70235714b1a96d55f4d9f0d932",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libattr.so.1",
+        "usr/lib/libattr.so.1.1.2502"
+      ]
+    },
+    {
+      "name": "util-linux-libs",
+      "repo": "core",
+      "version": "2.41.2-1",
+      "arch": "aarch64",
+      "filename": "util-linux-libs-2.41.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/util-linux-libs-2.41.2-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "BSD-4-Clause-UC",
+        "GPL-2.0-only",
+        "GPL-2.0-or-later",
+        "GPL-3.0-or-later",
+        "ISC",
+        "LGPL-2.1-or-later",
+        "LicenseRef-PublicDomain"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 602846,
+      "sha256": "a4eac719491fdcf326590f586072086ced03a14922e77f51d57e775f3e51553b",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libblkid.so.1",
+        "usr/lib/libblkid.so.1.1.0",
+        "usr/lib/libmount.so.1",
+        "usr/lib/libmount.so.1.1.0"
+      ]
+    },
+    {
+      "name": "audit",
+      "repo": "core",
+      "version": "4.1.2-1",
+      "arch": "aarch64",
+      "filename": "audit-4.1.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/audit-4.1.2-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later",
+        "LGPL-2.0-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 454009,
+      "sha256": "c125c2f478bd734a8c817bf49fcd3e4ba9ae0e41b9723d52b6f0a8151a641108",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libaudit.so.1",
+        "usr/lib/libaudit.so.1.0.0"
+      ]
+    },
+    {
+      "name": "libcap-ng",
+      "repo": "core",
+      "version": "0.8.5-3",
+      "arch": "aarch64",
+      "filename": "libcap-ng-0.8.5-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libcap-ng-0.8.5-3-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 48641,
+      "sha256": "961e84390ba6cfed3b975863259753bf3afb4ee2b1765563073ab28e4ad633bb",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libcap-ng.so.0",
+        "usr/lib/libcap-ng.so.0.0.0"
+      ]
+    },
+    {
+      "name": "libxcrypt",
+      "repo": "core",
+      "version": "4.5.2-1",
+      "arch": "aarch64",
+      "filename": "libxcrypt-4.5.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libxcrypt-4.5.2-1-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 105992,
+      "sha256": "0eb7e2fac74c3320306dbded65ce0d1dcfa6fa8c0e4400d7945f84834fc69633",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libcrypt.so.2",
+        "usr/lib/libcrypt.so.2.0.0"
+      ]
+    },
+    {
+      "name": "openssl",
+      "repo": "core",
+      "version": "3.6.0-1",
+      "arch": "aarch64",
+      "filename": "openssl-3.6.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/openssl-3.6.0-1-aarch64.pkg.tar.zst",
+      "license": [
+        "Apache-2.0"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 6831982,
+      "sha256": "37af902b03352be907340f6b481a1e6e34aed7180a20be363ba1e56ecd7c5078",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libcrypto.so.3"
+      ]
+    },
+    {
+      "name": "pam",
+      "repo": "core",
+      "version": "1.7.1-1",
+      "arch": "aarch64",
+      "filename": "pam-1.7.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/pam-1.7.1-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-only"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 745032,
+      "sha256": "153fe6598398c981aaa0ea22f1fde7b09c7c228a005741c3f286ddbd3d52d2ad",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libpam.so.0",
+        "usr/lib/libpam.so.0.85.1"
+      ]
+    },
+    {
+      "name": "libseccomp",
+      "repo": "core",
+      "version": "2.5.6-1.2",
+      "arch": "aarch64",
+      "filename": "libseccomp-2.5.6-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libseccomp-2.5.6-1.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-only"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 105501,
+      "sha256": "314efb962bf132cc2b13226d766fe102de05c74937d548ec36c36f52c230c509",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libseccomp.so.2",
+        "usr/lib/libseccomp.so.2.5.6"
+      ]
+    },
+    {
+      "name": "bash",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "5.3.3-3",
+      "arch": "aarch64",
+      "filename": "bash-5.3.3-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/bash-5.3.3-3-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-3.0-or-later"
+      ],
+      "packager": "Unknown Packager",
+      "size": 1993710,
+      "sha256": "0c2a13ed7fe754dcccdf52419a17f5910eb760eb339be7ef77a21444074822af",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/bin/bash",
+        "usr/bin/sh"
+      ]
+    },
+    {
+      "name": "readline",
+      "repo": "core",
+      "version": "8.3.001-1",
+      "arch": "aarch64",
+      "filename": "readline-8.3.001-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/readline-8.3.001-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-3.0-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 489145,
+      "sha256": "634f4060d127f8c32c516adadfa9ce66295b7dc06bba15a32c70fa7e91afd8d5",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libreadline.so.8",
+        "usr/lib/libreadline.so.8.3"
+      ]
+    },
+    {
+      "name": "ncurses",
+      "repo": "core",
+      "version": "6.5-4",
+      "arch": "aarch64",
+      "filename": "ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT-open-group"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1348626,
+      "sha256": "13251e30eaf6cb4c86a246fe098a2c050f722603c0e186f7f2fa071e9f834cc6",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/libncursesw.so.6",
+        "usr/lib/libncursesw.so.6.5"
+      ]
+    },
+    {
+      "name": "filesystem",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "2021.12.07-1.26",
+      "arch": "aarch64",
+      "filename": "filesystem-2021.12.07-1.26-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/filesystem-2021.12.07-1.26-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL"
+      ],
+      "packager": "Unknown Packager",
+      "size": 80268,
+      "sha256": "04d59d4e0c42260b3614dca6d48ab3b54e0721993bfe2751cc5a063e100e00e7",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/lib/os-release",
+        "etc/passwd",
+        "etc/group"
+      ]
+    },
+    {
+      "name": "coreutils",
+      "repo": "core",
+      "version": "9.9-1",
+      "arch": "aarch64",
+      "filename": "coreutils-9.9-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/coreutils-9.9-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-3.0-or-later",
+        "GFDL-1.3-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 4220436,
+      "sha256": "858d50312a67057ccc739c6d1713e2ef8b30b521fdd026fa4966148915655bdc",
+      "overpressure_lock_match": true,
+      "extract_files": [
+        "usr/bin/uname",
+        "usr/bin/cat",
+        "usr/bin/head",
+        "usr/bin/sha256sum",
+        "usr/bin/readlink",
+        "usr/bin/sleep"
+      ]
+    }
+  ],
+  "expected_member_digests": {
+    "usr/lib/systemd/systemd": {
+      "sha256": "e1c5a7e5631b928d8910164f98bde1b26c7fe1b93e99a3952ed26d189c8e3fa1",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/systemd/systemd-executor": {
+      "sha256": "de19c0a9d52625a19d054a647b8d0aa3266ba0664f99d4beecfd246e61ffba2e",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/systemd/systemd-shutdown": {
+      "sha256": "fc338bce163ce072871aefaa43df78c79de1db7693e4da873c28e51cc7073b42",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/systemd/libsystemd-core-257.7-2.2.so": {
+      "sha256": "6cedd8423432f0dc2efebc80a7e86d21a0917458f3609aca16ef12dd4d0dbd0c",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/systemd/libsystemd-shared-257.7-2.2.so": {
+      "sha256": "02330b1a62446d43311c56061eb38590614bfc60f66f84ec3166eba05a43dbf5",
+      "require_aarch64_elf": true
+    },
+    "usr/bin/systemctl": {
+      "sha256": "7c665d7b34af2978a6f0f100425f486a2a8243bc367ab0e7b44d13c23f7c5b8f",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libsystemd.so.0.40.0": {
+      "sha256": "44d04228d0f76cda78f49889d9b5954ca11e8b6b76b843a72318a7517547b966",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/ld-linux-aarch64.so.1": {
+      "sha256": "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libc.so.6": {
+      "sha256": "ed2e29411d8f82e2860458d0e1f281333a98509f5d47234c9cb5d6e3f925a18e",
+      "require_aarch64_elf": true
+    },
+    "usr/bin/bash": {
+      "sha256": "9aa08703e6362dedea6a1a13b1ef1a37b96fa195c966ff471ed073886046280e",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/os-release": {
+      "sha256": "0c695976070be67822551215fc74a4c2d4e0892665c3cb0c8c64a58b8644b2a3",
+      "require_aarch64_elf": false
+    }
+  },
+  "expected_guest_facts": {
+    "uname_s": "Linux",
+    "uname_m": "aarch64",
+    "pagesize": 4096,
+    "long_bit": 64,
+    "glibc_conf": "glibc 2.42",
+    "os_release_id": "steamos",
+    "os_release_codename": "holo",
+    "pid1_comm": "systemd",
+    "pid1_exe": "/usr/lib/systemd/systemd",
+    "systemd_banner_substring": "systemd 257.7-2.2-arch running in system mode",
+    "systemctl_version_substring": "257.7-2.2-arch",
+    "deliberate_fail_exit_code": 42
+  }
+}

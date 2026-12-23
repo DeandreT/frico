@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+/* Minimal MIT mock board DTS exercising #include <dt-bindings/...> and .dtsi override via cpp+dtc. */
+/dts-v1/;
+
+#include <dt-bindings/arm/mock_ids.h>
+#include "mock-sm8250.dtsi"
+
+/ {
+	model = "Frico Mock Offline Build Board";
+	compatible = "pico,phoenix", "qcom,sm8250";
+	pico4,compatible = "pico,phoenix", "qcom,sm8250";
+	qcom,msm-id = <MOCK_QCOM_ID_SM8250 0x20001>;
+	qcom,board-id = <0 0>;
+
+	pico4-dtbo-sink {
+		tlmm { };
+	};
+
+	__symbols__ {
+		tlmm = "/pico4-dtbo-sink/tlmm";
+	};
+};
+
+&adsp_mem {
+	reg = <0x0 0x8a100000 0x0 0x2800000>;
+};

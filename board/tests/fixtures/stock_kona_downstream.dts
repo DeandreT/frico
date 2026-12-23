@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Original minimal MIT test fixture modeling a stock Android 10 / Linux 4.19
+ * downstream Qualcomm Kona tree with an intentional reserved-memory overlap.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	model = "Downstream Kona Stock Fixture";
+	compatible = "qcom,kona-mtp", "qcom,kona";
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		adsp_region@8a100000 {
+			reg = <0x0 0x8a100000 0x0 0x2800000>;
+			no-map;
+		};
+
+		overlapping_spss@8c000000 {
+			reg = <0x0 0x8c000000 0x0 0x1000000>;
+			no-map;
+		};
+	};
+
+	soc@0 {
+		kgsl-3d0@3d00000 {
+			compatible = "qcom,kgsl-3d0";
+		};
+
+		sde-kms@ae00000 {
+			compatible = "qcom,sde-kms";
+		};
+
+		cnss@18800000 {
+			compatible = "qcom,cnss-qca6390";
+		};
+
+		bluetooth {
+			compatible = "qca,qca6390";
+		};
+	};
+};
