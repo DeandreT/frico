@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "name": "frico-pico4-audio-abi-1.6.8-foss",
+  "description": "Minimal FOSS package and member pins for verifying overpressure-spa-alsa ABI compatibility with Steam Frame PipeWire 1:1.6.8, WirePlumber 0.5.14, ALSA 1.2.14, and PICO 4 audio/camera configs. Reuses base runtime and PICO adaptation pins read-only from existing Frico catalogs.",
+  "reused_sources": {
+    "target_catalog": {
+      "path": "target/src/frico_target/catalog.py",
+      "packages": ["overpressure-spa-alsa", "pico4-audio", "pico4-xr"]
+    },
+    "steamframe_manifest": {
+      "path": "steamframe/manifests/steamframe_systemd_257_foss.json",
+      "packages": ["glibc", "gcc-libs", "systemd-libs", "libcap"]
+    }
+  },
+  "abi_contract": {
+    "overpressure_spa_alsa_pkgver": "1.6.8-1",
+    "required_pipewire_audio_depend": "pipewire-audio=1:1.6.8",
+    "required_pipewire_library_version": "1.6.8",
+    "required_libpipewire_soname_file": "usr/lib/libpipewire-0.3.so.0.1608.0",
+    "expected_spa_alsa_factories": [
+      "api.alsa.pcm.source",
+      "api.alsa.pcm.sink",
+      "api.alsa.enum.udev",
+      "api.alsa.pcm.device",
+      "api.alsa.seq.bridge",
+      "api.alsa.acp.device",
+      "api.alsa.compress.offload.sink",
+      "api.alsa.compress.offload.device"
+    ],
+    "expected_pico4_config": {
+      "pipewire_min_quantum": 1024,
+      "alsa_period_size": 1024,
+      "alsa_headroom": 2048,
+      "alsa_disable_batch": true,
+      "wireplumber_monitor_v4l2": "disabled",
+      "wireplumber_monitor_libcamera": "disabled"
+    },
+    "max_compressed_download_mib": 250
+  },
+  "audio_packages": [
+    {
+      "pkgname": "libpipewire",
+      "version": "1:1.6.8-1.2",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "arch": "aarch64",
+      "filename": "libpipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/libpipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "sha256": "55c9705ff5721f10ca18c42bd15c14b0af88cb5352f5400fda04c944a8b224f1",
+      "size_bytes": 532360,
+      "licenses": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "pkgname": "pipewire",
+      "version": "1:1.6.8-1.2",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "arch": "aarch64",
+      "filename": "pipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/pipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "sha256": "8ea2d900326eaafdd2bbbfa47fa04f5d7515dbdcd9ede04213ba149f44f41da0",
+      "size_bytes": 722774,
+      "licenses": ["MIT", "LGPL-2.1-or-later"],
+      "overpressure_lock_match": true
+    },
+    {
+      "pkgname": "pipewire-audio",
+      "version": "1:1.6.8-1.2",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "arch": "aarch64",
+      "filename": "pipewire-audio-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/pipewire-audio-1:1.6.8-1.2-aarch64.pkg.tar.zst",
+      "sha256": "05f3feb786a7d4259bcc85919fdb31d1b7ee58da26bcd53a1eb56081a1416572",
+      "size_bytes": 1737312,
+      "licenses": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "pkgname": "wireplumber",
+      "version": "0.5.14-1.3",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "arch": "aarch64",
+      "filename": "wireplumber-0.5.14-1.3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/wireplumber-0.5.14-1.3-aarch64.pkg.tar.zst",
+      "sha256": "bf56f040cf09832e0a8135b56b0f6d2b9b29e2bddbd35be73d0bebe603eacafb",
+      "size_bytes": 289920,
+      "licenses": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "pkgname": "alsa-lib",
+      "version": "1.2.14-2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "arch": "aarch64",
+      "filename": "alsa-lib-1.2.14-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/alsa-lib-1.2.14-2-aarch64.pkg.tar.zst",
+      "sha256": "d5bed06296bd6817135a282fcd6b7ef7e4a719af94814e7466c0c3878ef9d0b1",
+      "size_bytes": 623098,
+      "licenses": ["LGPL-2.1-or-later"],
+      "overpressure_lock_match": true
+    },
+    {
+      "pkgname": "alsa-ucm-conf",
+      "version": "1.2.14-2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "arch": "any",
+      "filename": "alsa-ucm-conf-1.2.14-2-any.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/alsa-ucm-conf-1.2.14-2-any.pkg.tar.zst",
+      "sha256": "fcd43d67a74282e76f56f5f5ca7c1dcfad3d12ddd7efc51353f84ba177e89181",
+      "size_bytes": 114820,
+      "licenses": ["BSD-3-Clause"],
+      "overpressure_lock_match": true
+    }
+  ],
+  "mismatch_fixture_packages": [
+    {
+      "pkgname": "libpipewire",
+      "version": "1:1.4.9-1",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "arch": "aarch64",
+      "filename": "libpipewire-1:1.4.9-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libpipewire-1:1.4.9-1-aarch64.pkg.tar.zst",
+      "sha256": "e85332b152c7357a684b0f6d623e80e7aeee839877df17a5e9cad6962e863de2",
+      "size_bytes": 584410,
+      "licenses": ["MIT"],
+      "purpose": "Real Holo Core preview PipeWire 1.4.9 package used to prove version-mismatch refusal against overpressure-spa-alsa 1.6.8"
+    },
+    {
+      "pkgname": "pipewire-audio",
+      "version": "1:1.4.9-1",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "arch": "aarch64",
+      "filename": "pipewire-audio-1:1.4.9-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/pipewire-audio-1:1.4.9-1-aarch64.pkg.tar.zst",
+      "sha256": "de62ae5c7e1afac1a9c49c5fad03ee57531e9d7d210942471bfa84034fe3e2a2",
+      "size_bytes": 2629408,
+      "licenses": ["MIT"],
+      "purpose": "Real Holo Core preview pipewire-audio 1:1.4.9-1 package used to prove strict pipewire-audio=1:1.6.8 ABI-lock refusal"
+    }
+  ],
+  "expected_member_digests": {
+    "usr/lib/overpressure-spa-alsa/libspa-alsa.so": {
+      "sha256": "f478208a2ee6ab31f86163de3d3de6290e98f118f75c0639ac384b9f1a28a560",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/spa-0.2/alsa/libspa-alsa.so": {
+      "sha256": "2bef5badd357f4d16766b641bd5983282b28e455466ba64e59d9e38a1d6be914",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libpipewire-0.3.so.0.1608.0": {
+      "sha256": "d6ba30219199feadc43b97db1b1d57bcbb140c02b139d07f2f5a285e9be1c784",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libasound.so.2.0.0": {
+      "sha256": "f4c769b111ee08181efabcff3aad38ea1a4a775346e93bf259f5a6cd17907e66",
+      "require_aarch64_elf": true
+    },
+    "etc/pipewire/pipewire.conf.d/51-pico4-quantum.conf": {
+      "sha256": "5789e02ea04b1a1100faabd0805891703a8916d00be1ff90f428c16db831308f",
+      "require_aarch64_elf": false
+    },
+    "etc/wireplumber/wireplumber.conf.d/51-pico4-sound-card.conf": {
+      "sha256": "f1e3ca483f05861a826224860af29c377c099d85ed063cd942b9f868a771a5e9",
+      "require_aarch64_elf": false
+    },
+    "etc/wireplumber/wireplumber.conf.d/50-pico4-no-cameras.conf": {
+      "sha256": "4bda117b2136fdfbf7125b51643f6c56558db37b233ae538798ee806e69e1efc",
+      "require_aarch64_elf": false
+    },
+    "usr/share/alsa/ucm2/conf.d/sm8250/PICO4.conf": {
+      "sha256": "e6cce0d239fc1389d007aecb5a00d121076deb72963a79149edf05a009c9c38f",
+      "require_aarch64_elf": false
+    },
+    "usr/share/alsa/ucm2/conf.d/sm8250/PICO4-HiFi.conf": {
+      "sha256": "6e73ec6b6f791a857336992b81c95eaafdc8b221f64eb3f8e090c6bd2bb39c3f",
+      "require_aarch64_elf": false
+    }
+  }
+}

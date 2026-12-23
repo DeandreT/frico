@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Frico — Community Board Drivers Kconfig Request Fragment (PICO 4 / A8110)
+#
+# Target Tree:
+#   Publicly verified against overpressure/linux branch `phoenix/7.2`,
+#   commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f (GPL-2.0-only, based on
+#   Valve linux-valve 7.2).
+#   https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/configs/pico4.config
+#
+# Important Notices:
+#   1. Kconfig fragments are configuration REQUESTS, NOT proof of a resolved
+#      `.config`. Resolve with Kbuild (`scripts/kconfig/merge_config.sh` or
+#      `make ARCH=arm64 olddefconfig`) in your local target kernel tree, then
+#      audit the resolved `.config`.
+#   2. These symbols exist in the overpressure/linux `phoenix/7.2` tree (not in
+#      upstream mainline torvalds/linux or stock Valve gabe_defconfig).
+#   3. Using existing upstream or community GPL-2.0 kernel modules/drivers in
+#      a kernel build is allowed under their upstream licenses; Frico's Rust-only
+#      policy applies strictly to newly authored Frico kernel modules.
+#   4. In overpressure/linux `phoenix/7.2`, `q6calibration-pico4.o` builds under
+#      `CONFIG_SND_SOC_QDSP6_ROUTING=y` (no separate Kconfig symbol).
+
+CONFIG_DRM_PANEL_PICO4_LS026B3SA=y
+CONFIG_VIDEO_PICO4_OV7251=y
+CONFIG_VIDEO_PICO4_IMX471=y
+CONFIG_BATTERY_PICO4_PM8150B=y
+CONFIG_SND_SOC_QDSP6_ROUTING=y

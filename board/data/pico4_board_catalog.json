@@ -1,0 +1,473 @@
+{
+  "schema_version": "1.1.0",
+  "license": "MIT",
+  "target_board": {
+    "name": "PICO 4 (Standard Consumer Edition)",
+    "model_code": "A8110",
+    "codename": "phoenix",
+    "soc_marketing": "Qualcomm Snapdragon XR2 Gen 1 (SXR2130P per community hardware inspection)",
+    "soc_mainline_family": "qcom,sm8250",
+    "qcom_msm_id": 356,
+    "qcom_soc_rev_hex": "0x20001",
+    "qcom_abl_dtbo_board_id_hex": "0x10008",
+    "ram_expected": "8 GB LPDDR4X (8 GB per PICO spec; LPDDR4X/DDR4 observed on A8110 in overpressure/phoenix)",
+    "pmics": ["PM8150", "PM8150B", "PM8150L"],
+    "absent_pmics": ["PM8009"],
+    "board_detail_provenance": "Board-level silicon/DTS details beyond PICO's public spec (A8110, SM8250 v2.1, PMIC set, panel/camera/audio/MCU/Wi-Fi ICs, 0x10008 ABL overlay, 40 MiB ADSP carve-out) are sourced from overpressure/linux phoenix/7.2 commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f and overpressure/phoenix hardware documentation.",
+    "target_kernel_series": "Linux 7.2.0 (SteamOS 3.9.5 rebased to Linux 7.2; Valve linux-72-deckard sm8650-7.2; phoenix/7.2 commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f based on Valve merge-base e5fd177675905f750853ad88149ed44b5a0aca87)",
+    "stock_kernel": "4.19.81-perf+ observed on PICO OS 5.13.7/5.13.8 builds (community IKCONFIG inspection; MODULE_SIG_FORCE=y; other firmware variants not generalized)"
+  },
+  "primary_sources": [
+    {
+      "id": "pico4-specs",
+      "title": "PICO 4 Official Hardware Specifications (SoC class, 8 GB RAM, dual 2160x2160 72/90 Hz LCD, 4 SLAM + color passthrough, Wi-Fi 6, BT 5.1)",
+      "url": "https://www.picoxr.com/global/products/pico4/specs"
+    },
+    {
+      "id": "pico4-recovery",
+      "title": "PICO 4 Official Recovery / Factory Reset Support FAQ",
+      "url": "https://www.picoxr.com/global/support/faq/recovery-restore-factory-settings"
+    },
+    {
+      "id": "pico4-upgrade",
+      "title": "PICO 4 Official System Upgrade & Offline dload Documentation",
+      "url": "https://www.picoxr.com/global/support/faq/system-upgrade"
+    },
+    {
+      "id": "pico4-offline-dload",
+      "title": "PICO Developer Docs — Offline System Version Upgrade",
+      "url": "https://developer-cn.picoxr.com/en/document/unity/offline-upgrade-device-system-version/"
+    },
+    {
+      "id": "bytedance-phoenix-kernel",
+      "title": "ByteDance Official GPL 4.19.81 Kernel Release (phoenix-kernel — generic kona overlays, no production PICO 4 board DTS)",
+      "url": "https://github.com/bytedance/phoenix-kernel"
+    },
+    {
+      "id": "mainline-qcom-dts",
+      "title": "Upstream Mainline Linux arch/arm64/boot/dts/qcom/Makefile",
+      "url": "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/Makefile"
+    },
+    {
+      "id": "linux-72-rust-arch",
+      "title": "Linux 7.2 Kernel Documentation — Rust Architecture Support (arm64 LE Maintained)",
+      "url": "https://docs.kernel.org/7.2/rust/arch-support.html"
+    },
+    {
+      "id": "linux-72-rust-quickstart",
+      "title": "Linux 7.2 Kernel Documentation — Rust Quick Start (LLVM=1, rustavailable)",
+      "url": "https://docs.kernel.org/7.2/rust/quick-start.html"
+    },
+    {
+      "id": "linux-72-license-rules",
+      "title": "Linux 7.2 Kernel Documentation — Licensing Rules (GPL-2.0, SPDX, Dual MIT/GPL, Linux-syscall-note)",
+      "url": "https://docs.kernel.org/7.2/process/license-rules.html"
+    },
+    {
+      "id": "valve-linux-snapshot",
+      "title": "Inspected Valve linux-valve 7.2 Snapshot (overpressure/linux valve/7.2 commit 206339c3d05fb29250fbb7eb2c430d8e8e5e2cbb, gabe_defconfig)",
+      "url": "https://github.com/overpressure/linux/commit/206339c3d05fb29250fbb7eb2c430d8e8e5e2cbb"
+    },
+    {
+      "id": "overpressure-linux",
+      "title": "overpressure/linux (GPL-2.0-only, branch phoenix/7.2 commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f)",
+      "url": "https://github.com/overpressure/linux/commit/dc26a086d9744a3fbc6f0adedd0927ea4422a67f"
+    },
+    {
+      "id": "overpressure-phoenix-dts",
+      "title": "overpressure/linux sm8250-pico4-phoenix.dts (BSD-3-Clause, commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f)",
+      "url": "https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts"
+    },
+    {
+      "id": "overpressure-phoenix-docs",
+      "title": "overpressure/phoenix Community Hardware Bring-Up Documentation (kernel, graphics, audio, XR)",
+      "url": "https://docs.overpressure.org/phoenix/docs/internals/kernel/"
+    },
+    {
+      "id": "mesa-freedreno",
+      "title": "Mesa Freedreno & Turnip Documentation (Adreno 650)",
+      "url": "https://docs.mesa3d.org/drivers/freedreno.html"
+    }
+  ],
+  "abl_overlay_hazards": {
+    "colliding_labels": ["spmi_bus", "tlmm", "soc", "pdc", "intc"],
+    "expected_root_compatibles": ["pico,phoenix", "qcom,sm8250"],
+    "downstream_root_compatibles": ["qcom,kona-mtp", "qcom,kona", "qcom,kona-iot"],
+    "sink_node_prefix": "/pico4-dtbo-sink"
+  },
+  "reserved_memory_rules": {
+    "expected_adsp_min_bytes": 41943040,
+    "mainline_default_adsp_bytes": 30408704,
+    "expected_ramoops_base": 2952790016,
+    "expected_ramoops_size": 2097152,
+    "expected_adsp_rpc_heap_bytes": 12582912
+  },
+  "linux_72_rust_kernel_modules_present": [
+    "acpi",
+    "alloc",
+    "auxiliary",
+    "bitfield",
+    "bitmap",
+    "bits",
+    "block",
+    "clk",
+    "configfs",
+    "cpu",
+    "cpufreq",
+    "cpumask",
+    "cred",
+    "debugfs",
+    "device",
+    "device_id",
+    "devres",
+    "dma",
+    "driver",
+    "drm",
+    "error",
+    "faux",
+    "firmware",
+    "fs",
+    "gpu",
+    "i2c",
+    "io",
+    "ioctl",
+    "iommu",
+    "iov",
+    "irq",
+    "kunit",
+    "maple_tree",
+    "miscdevice",
+    "mm",
+    "module_param",
+    "net",
+    "of",
+    "opp",
+    "page",
+    "pci",
+    "platform",
+    "pwm",
+    "rbtree",
+    "regulator",
+    "scatterlist",
+    "security",
+    "seq_file",
+    "soc",
+    "sync",
+    "task",
+    "time",
+    "tracepoint",
+    "uaccess",
+    "usb",
+    "workqueue",
+    "xarray"
+  ],
+  "linux_72_rust_subsystems_missing_for_pico4": [
+    "drm::panel (drm_panel)",
+    "drm::mipi_dsi (mipi_dsi_driver / mipi_dsi_host)",
+    "drm::dsc (drm_dsc_config / PPS packing)",
+    "backlight (backlight_device)",
+    "gpio / gpiod (gpio_desc consumer)",
+    "media / v4l2_subdev (camera sensors)",
+    "power_supply (battery / charger class)",
+    "regmap / spmi (PM8150B register access)",
+    "sound / asoc / qdsp6 (q6core / q6adm)"
+  ],
+  "subsystems": [
+    {
+      "id": "soc-core",
+      "name": "SM8250 / SXR2130P Core SoC, Clocks, Interconnects, UFS, PMICs",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": [
+        "qcom,sm8250",
+        "qcom,pm8150-rpmh-regulators",
+        "qcom,pm8150l-rpmh-regulators",
+        "qcom,pshold"
+      ],
+      "required_kconfigs": [
+        "CONFIG_ARCH_QCOM",
+        "CONFIG_PINCTRL_SM8250",
+        "CONFIG_INTERCONNECT_QCOM_SM8250",
+        "CONFIG_INTERCONNECT_QCOM_OSM_L3",
+        "CONFIG_PHY_QCOM_QMP_UFS",
+        "CONFIG_SCSI_UFS_QCOM",
+        "CONFIG_QCOM_LLCC",
+        "CONFIG_ARM_QCOM_CPUFREQ_HW",
+        "CONFIG_NVMEM_QCOM_QFPROM",
+        "CONFIG_POWER_RESET_QCOM_PON",
+        "CONFIG_REBOOT_MODE"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "Supported in upstream mainline Linux 7.2 via sm8250.dtsi and pm8150/pm8150b/pm8150l.dtsi (per sm8250-pico4-phoenix.dts). The inspected Valve valve/7.2 gabe_defconfig snapshot omits SM8250 pinctrl/interconnect/UFS clocks because Steam Frame uses SM8650."
+    },
+    {
+      "id": "gpu-adreno650",
+      "name": "Adreno 650 GPU & Display Controller (DRM/MSM + Mesa Turnip/Zink)",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["qcom,adreno-650.2", "qcom,adreno", "qcom,sm8250-mdss", "qcom,sm8250-dpu"],
+      "dts_node_refs": ["gpu", "gmu", "mdss", "gpu_zap_shader"],
+      "required_kconfigs": [
+        "CONFIG_DRM_MSM",
+        "CONFIG_SM_DISPCC_8250",
+        "CONFIG_SM_GPUCC_8250",
+        "CONFIG_REGULATOR_QCOM_REFGEN"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [
+        "a650_gmu.bin",
+        "a650_sqe.fw",
+        "qcom/sm8250/pico/phoenix/a650_zap.mdt"
+      ],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "Mainline drm/msm drives Adreno 650 with Mesa Turnip (Vulkan) and Zink (OpenGL). Community bring-up on Valve linux-valve 7.2 notes msm.dpu_use_planar_cac=0 is needed so Steam Frame planar CAC does not reserve 6 of 8 DPU SSPPs, plus an SM8250 DPU 6.0 refresh-modeset patch."
+    },
+    {
+      "id": "display-panel",
+      "name": "Dual 2160x2160 Sharp LS026B3SA Bonded MIPI-DSI Panels (DSC, 72/90 Hz)",
+      "criticality": "required",
+      "driver_origin": "board-out-of-tree",
+      "dts_compatibles": ["pico,phoenix-ls026b3sa"],
+      "required_kconfigs": ["CONFIG_DRM_PANEL_PICO4_LS026B3SA"],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": true,
+      "rust_72_status": "blocked-missing-abstractions",
+      "rust_missing_abstractions": ["drm::panel", "drm::mipi_dsi", "drm::dsc", "gpio/gpiod", "backlight"],
+      "notes": "Panel model LS026B3SA and bonded dual-DSI DSC timings come from overpressure/linux sm8250-pico4-phoenix.dts & panel-pico4-ls026b3sa.c. Using the existing community GPL-2.0 driver in that tree is allowed; authoring a new Frico module in Rust is blocked by missing Linux 7.2 rust/kernel drm_panel/mipi_dsi/gpiod/backlight abstractions."
+    },
+    {
+      "id": "dsp-remoteproc-imu",
+      "name": "Hexagon DSPs (ADSP/CDSP/SLPI), Head IMU (ICM-42688), Magnetometer & Proximity",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["qcom,sm8250-slpi-pas", "qcom,sm8250-adsp-pas", "qcom,sm8250-cdsp-pas", "qcom,fastrpc"],
+      "dts_node_refs": ["slpi", "adsp", "cdsp"],
+      "required_kconfigs": [
+        "CONFIG_QCOM_Q6V5_PAS",
+        "CONFIG_QCOM_FASTRPC",
+        "CONFIG_QRTR_SMD"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": ["slpi.mdt", "adsp.mdt", "cdsp.mdt"],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-userspace-over-syscall",
+      "notes": "Per overpressure/phoenix XR docs and sm8250-pico4-phoenix.dts, TDK ICM-42688 IMU, AK0991x magnetometer, proximity, and controller ble_mcu run on SLPI Sensor Core via mainline remoteproc + FastRPC + QRTR; userspace hexagonrpcd + QMI client (0x190) can remain MIT-licensed."
+    },
+    {
+      "id": "tracking-cameras-ov7251",
+      "name": "4x OmniVision OV7251 Monochrome Global-Shutter SLAM Tracking Cameras",
+      "criticality": "required",
+      "driver_origin": "board-out-of-tree",
+      "dts_compatibles": ["pico,phoenix-ov7251"],
+      "required_kconfigs": [
+        "CONFIG_SM_CAMCC_8250",
+        "CONFIG_VIDEO_QCOM_CAMSS",
+        "CONFIG_VIDEO_PICO4_OV7251"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": true,
+      "rust_72_status": "blocked-missing-abstractions",
+      "rust_missing_abstractions": ["media/v4l2_subdev", "gpio/gpiod"],
+      "notes": "Per overpressure/linux sm8250-pico4-phoenix.dts & cameras.md, 4x OV7251 (640x481 RAW10 with metadata row) run over CAMSS + community V4L2 subdev driver pico4-ov7251. Linux 7.2 has rust/kernel/i2c.rs but lacks media/v4l2_subdev and gpiod abstractions for any new Frico Rust replacement."
+    },
+    {
+      "id": "passthrough-camera-imx471",
+      "name": "Sony IMX471 Color Passthrough Camera",
+      "criticality": "recommended",
+      "driver_origin": "board-out-of-tree",
+      "dts_compatibles": ["pico,phoenix-imx471"],
+      "required_kconfigs": [
+        "CONFIG_SM_CAMCC_8250",
+        "CONFIG_VIDEO_QCOM_CAMSS",
+        "CONFIG_VIDEO_PICO4_IMX471"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": ["imx471 mode register table (device-owned vendor camera module)"],
+      "custom_kernel_module_needed": true,
+      "rust_72_status": "blocked-missing-abstractions",
+      "rust_missing_abstractions": ["media/v4l2_subdev", "gpio/gpiod"],
+      "notes": "Per overpressure/linux sm8250-pico4-phoenix.dts, Sony IMX471 connects on CCI0 I2C0 through mainline CAMSS + community driver pico4-imx471. Linux 7.2 lacks Rust V4L2 abstractions."
+    },
+    {
+      "id": "controllers-nrf52832-station",
+      "name": "6DoF Controller Radio & Camera Sync Station (nRF52832 on SPI19)",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["linux,spidev", "regulator-output"],
+      "dts_node_refs": ["spi19"],
+      "required_kconfigs": [
+        "CONFIG_SPI_SPIDEV",
+        "CONFIG_REGULATOR_USERSPACE_CONSUMER"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-userspace-over-syscall",
+      "notes": "Per overpressure/linux sm8250-pico4-phoenix.dts & controllers.md, the nRF52832 station uses mainline /dev/spidev0.0 (alias spi0 -> spi19) and regulator-output; controller IMU/inputs arrive via SLPI ble_mcu over QRTR. No custom kernel driver required."
+    },
+    {
+      "id": "mcu-gd32-ipd-fan-backlight",
+      "name": "GD32 Auxiliary MCU (Motorized IPD 58-72 mm, Cooling Fan, Panel Backlight)",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["qcom,geni-uart"],
+      "dts_node_refs": ["uart1"],
+      "required_kconfigs": ["CONFIG_SERIAL_QCOM_GENI"],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-userspace-over-syscall",
+      "notes": "Per overpressure/linux sm8250-pico4-phoenix.dts & lenses.md, the GD32 MCU answers on alias serial1 (/dev/ttyHS1, 115200 8N1) via mainline qcom,geni-uart. No custom kernel driver required."
+    },
+    {
+      "id": "wifi-bt-qca6390",
+      "name": "Qualcomm QCA6390 Wi-Fi 6 (PCIe0 ath11k) & Bluetooth 5.1 (UART6 hci_qca)",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["pci17cb,1101", "qcom,qca6390-pmu", "qcom,qca6390-bt"],
+      "required_kconfigs": [
+        "CONFIG_ATH11K",
+        "CONFIG_ATH11K_PCI",
+        "CONFIG_PCI_PWRCTRL_PWRSEQ",
+        "CONFIG_BT_HCIUART_QCA"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [
+        "ath11k/QCA6390/hw2.0/amss.bin (from device amss20.bin)",
+        "ath11k/QCA6390/hw2.0/m3.bin",
+        "ath11k/QCA6390/hw2.0/board-2.bin (from device bdwlanq.elf)",
+        "qca/htbtfw20.tlv",
+        "qca/htnv20.bin"
+      ],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "QCA6390 silicon and PCIe0/UART6 wiring come from sm8250-pico4-phoenix.dts; mainline ath11k_pci + hci_qca support it cleanly (inspected Valve valve/7.2 gabe_defconfig enables ath12k for Steam Frame Wi-Fi 7). PICO 4 hardware ceiling per official spec is 2.4/5 GHz Wi-Fi 6."
+    },
+    {
+      "id": "audio-sm8250-wcd9380-wsa8810",
+      "name": "SM8250 Audio (ADSP APR, 2x WSA8810 Speakers, WCD9380 Codec, SoundWire)",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": [
+        "qcom,sm8250-sndcard",
+        "qcom,wcd9380-codec",
+        "sdw10217201000",
+        "sdw20217010d00"
+      ],
+      "required_kconfigs": [
+        "CONFIG_SND_SOC_SM8250",
+        "CONFIG_SND_SOC_WSA881X",
+        "CONFIG_SND_SOC_WCD938X_SDW",
+        "CONFIG_PINCTRL_SM8250_LPASS_LPI"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": ["adsp.mdt"],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "Per sm8250-pico4-phoenix.dts & audio.md, audio uses mainline ASoC SM8250 card + SoundWire 2x WSA8810 (sdw10217201000) + WCD9380 (sdw20217010d00) + ALSA UCM2 + hexagonrpcd audiopd."
+    },
+    {
+      "id": "audio-q6-calibration",
+      "name": "ADSP Q6 Audio Calibration Loader (PICO OS SAMI Speaker/Mic Topologies)",
+      "criticality": "recommended",
+      "driver_origin": "board-out-of-tree",
+      "dts_compatibles": ["pico,phoenix-q6-calibration"],
+      "required_kconfigs": ["CONFIG_SND_SOC_QDSP6_ROUTING"],
+      "conflicting_kconfigs": [],
+      "firmware_files": ["qcom/sm8250/pico4/audio-calibration.bin (exported from device calibration DB)"],
+      "custom_kernel_module_needed": true,
+      "rust_72_status": "blocked-missing-abstractions",
+      "rust_missing_abstractions": ["sound/asoc/qdsp6 (q6core, q6adm)"],
+      "notes": "Per overpressure/linux phoenix/7.2 (sound/soc/qcom/qdsp6/Makefile), q6calibration-pico4.o builds under CONFIG_SND_SOC_QDSP6_ROUTING and loads SAMI speaker/mic calibration topologies into ADSP Q6ADM. Linux 7.2 lacks Rust ASoC QDSP6 abstractions."
+    },
+    {
+      "id": "battery-pm8150b",
+      "name": "PM8150B Fuel Gauge, JEITA Thermal Charging & Charge Termination",
+      "criticality": "required",
+      "driver_origin": "board-out-of-tree",
+      "dts_compatibles": ["pico,phoenix-pm8150b-battery"],
+      "required_kconfigs": ["CONFIG_BATTERY_PICO4_PM8150B"],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": true,
+      "rust_72_status": "blocked-missing-abstractions",
+      "rust_missing_abstractions": ["power_supply", "regmap/spmi", "iio"],
+      "notes": "Per overpressure/linux phoenix/7.2, pico4-pm8150b-battery reads PM8150B SPMI fuel gauge/charger registers and enforces JEITA voltage/temperature windows. Closest candidate for a future Frico Rust driver once upstream Linux adds power_supply + regmap abstractions."
+    },
+    {
+      "id": "video-codec-venus",
+      "name": "SM8250 Video Hardware Decode/Encode (QCOM Venus for Steam Link)",
+      "criticality": "recommended",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["qcom,sm8250-venus"],
+      "dts_node_refs": ["venus"],
+      "required_kconfigs": [
+        "CONFIG_SM_VIDEOCC_8250",
+        "CONFIG_V4L_MEM2MEM_DRIVERS",
+        "CONFIG_VIDEO_QCOM_VENUS"
+      ],
+      "conflicting_kconfigs": ["CONFIG_VIDEO_QCOM_IRIS"],
+      "firmware_files": ["venus.mdt"],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "CRITICAL CONFLICT: CONFIG_VIDEO_QCOM_IRIS must be disabled (# CONFIG_VIDEO_QCOM_IRIS is not set) because Venus yields SM8250 when iris is built, while the inspected Valve linux-valve 7.2 iris driver does not support SM8250."
+    },
+    {
+      "id": "usbc-pd-dp-gadget",
+      "name": "USB-C Dual-Role, USB PD (PM8150B), FSA4480 SBU Mux & DisplayPort Alt-Mode",
+      "criticality": "required",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["usb-c-connector", "fcs,fsa4480", "gpio-sbu-mux"],
+      "dts_node_refs": ["pm8150b_typec", "usb_1_dwc3", "mdss_dp"],
+      "required_kconfigs": [
+        "CONFIG_USB_DWC3_QCOM",
+        "CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2",
+        "CONFIG_PHY_QCOM_QMP_COMBO",
+        "CONFIG_TYPEC_MUX_FSA4480",
+        "CONFIG_USB_CONFIGFS_NCM",
+        "CONFIG_USB_CONFIGFS_ACM"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "Per sm8250-pico4-phoenix.dts, USB-C uses mainline dwc3-qcom + pm8150b_typec + fsa4480 (I2C15 0x42) + gpio-sbu-mux + mdss_dp."
+    },
+    {
+      "id": "diagnostics-pstore-watchdog",
+      "name": "Warm-Reboot Diagnostics (ramoops pstore) & Watchdog Bark Panic",
+      "criticality": "recommended",
+      "driver_origin": "upstream-mainline",
+      "dts_compatibles": ["ramoops"],
+      "required_kconfigs": [
+        "CONFIG_PSTORE",
+        "CONFIG_PSTORE_RAM",
+        "CONFIG_PSTORE_CONSOLE",
+        "CONFIG_PSTORE_PMSG",
+        "CONFIG_WATCHDOG_PRETIMEOUT_GOV",
+        "CONFIG_WATCHDOG_PRETIMEOUT_GOV_PANIC",
+        "CONFIG_WATCHDOG_PRETIMEOUT_DEFAULT_GOV_PANIC"
+      ],
+      "conflicting_kconfigs": [],
+      "firmware_files": [],
+      "custom_kernel_module_needed": false,
+      "rust_72_status": "not-needed-mainline",
+      "notes": "Per sm8250-pico4-phoenix.dts & pico4.config, ramoops@b0000000 (2 MiB) preserves warm-reboot console/pmsg logs and watchdog bark pretimeout panics avoid CPU lockups on tested firmware."
+    }
+  ],
+  "downstream_compatibles": {
+    "qcom,kona-mtp": "Downstream Android 4.19 Qualcomm Kona MTP root compatible (requires mainline qcom,sm8250 board DTS).",
+    "qcom,kona": "Downstream Android 4.19 Qualcomm Kona SoC compatible (use mainline qcom,sm8250).",
+    "qcom,kgsl-3d0": "Downstream Qualcomm KGSL GPU driver (incompatible with Mesa Turnip; requires mainline drm/msm).",
+    "qcom,sde-kms": "Downstream Qualcomm SDE techpack display driver (requires mainline drm/msm DPU).",
+    "qcom,cnss-qca6390": "Downstream cnss2/qca_cld3 Wi-Fi stack (requires mainline ath11k_pci + qca6390-pmu).",
+    "qcom,adsprpc-mem": "Downstream adsprpc FastRPC binding (requires mainline qcom,fastrpc + adsp-rpc-heap).",
+    "qca,qca6390": "Downstream Bluetooth binding from bytedance/phoenix-kernel (mainline uses qcom,qca6390-bt)."
+  }
+}

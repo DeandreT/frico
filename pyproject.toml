@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frico"
+version = "0.1.0"
+description = "Owner-authorized compatibility tooling and bring-up readiness framework for porting Steam Frame OS to standard PICO 4 hardware"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+frico = "frico.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "license": "MIT",
+  "name": "holo-core-aarch64-mash-20251118.3-lavapipe-closure",
+  "description": "Minimal pinned FOSS Holo Core aarch64 preview (mash-20251118.3) Vulkan loader + Mesa lavapipe (vulkan-swrast) ELF DT_NEEDED closure for isolated offline qemu-aarch64 + bwrap testing of frico-gfx-check-aarch64.",
+  "max_compressed_bytes": 367001600,
+  "primary_sources": {
+    "holo_core_preview_root": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/",
+    "core_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/core.db.tar.xz",
+      "sha256": "749c5120622a0218a83259e3d3e0d70383e7e29ff710f419f068024a29aa28e5"
+    },
+    "extra_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/extra.db.tar.xz",
+      "sha256": "cca1ced1cf1eb64c4b507c64b968c7a696fd4f67a546e3f35403d56d6a8bbe05"
+    }
+  },
+  "icd_manifest_path": "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+  "icd_library_path": "/usr/lib/libvulkan_lvp.so",
+  "packages": [
+    {
+      "name": "expat",
+      "repo": "core",
+      "version": "2.7.3-1",
+      "arch": "aarch64",
+      "filename": "expat-2.7.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/expat-2.7.3-1-aarch64.pkg.tar.zst",
+      "size": 140963,
+      "sha256": "4e4564fc8bd28f9601c8dbdd96c1410cbeb2ccff555d51e62a684bb8059b5600",
+      "license": ["MIT"]
+    },
+    {
+      "name": "gcc-libs",
+      "repo": "core",
+      "version": "15.2.1+r301+gf24307422d1d-1",
+      "arch": "aarch64",
+      "filename": "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/gcc-libs-15.2.1%2Br301%2Bgf24307422d1d-1-aarch64.pkg.tar.zst",
+      "size": 46381708,
+      "sha256": "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511",
+      "license": ["GPL-3.0-with-GCC-exception", "GFDL-1.3-or-later"]
+    },
+    {
+      "name": "glibc",
+      "repo": "core",
+      "version": "2.42+r33+gde1fe81f4714-1",
+      "arch": "aarch64",
+      "filename": "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/glibc-2.42%2Br33%2Bgde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "size": 13572740,
+      "sha256": "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
+      "license": ["GPL-2.0-or-later", "LGPL-2.1-or-later"]
+    },
+    {
+      "name": "icu",
+      "repo": "core",
+      "version": "78.1-1.1",
+      "arch": "aarch64",
+      "filename": "icu-78.1-1.1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/icu-78.1-1.1-aarch64.pkg.tar.zst",
+      "size": 15711947,
+      "sha256": "03d9e6806a80e12089595ae64df746f311b81d2c5082bddd8db3aa4a4479bf74",
+      "license": ["LicenseRef-Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "NAIST-2003"]
+    },
+    {
+      "name": "libcap",
+      "repo": "core",
+      "version": "2.77-1",
+      "arch": "aarch64",
+      "filename": "libcap-2.77-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libcap-2.77-1-aarch64.pkg.tar.zst",
+      "size": 807531,
+      "sha256": "18ff910f9c42ec0a2f5b6212b7858355d187990540996a943fd472804d12fc4f",
+      "license": ["BSD-3-Clause OR GPL-2.0-only"]
+    },
+    {
+      "name": "libdrm",
+      "repo": "extra",
+      "version": "2.4.129-1",
+      "arch": "aarch64",
+      "filename": "libdrm-2.4.129-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libdrm-2.4.129-1-aarch64.pkg.tar.zst",
+      "size": 430287,
+      "sha256": "3307b5732bdaa2fbe0a0a5ec3d1612b07259df7e608a8180bf6af2e74d4775d8",
+      "license": ["MIT"]
+    },
+    {
+      "name": "libedit",
+      "repo": "core",
+      "version": "20250104_3.1-1",
+      "arch": "aarch64",
+      "filename": "libedit-20250104_3.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libedit-20250104_3.1-1-aarch64.pkg.tar.zst",
+      "size": 140048,
+      "sha256": "5570f44f0ab7649f78d59bfbb41a13e3796e85cfe351597d1ec042cbf168742b",
+      "license": ["BSD-3-Clause"]
+    },
+    {
+      "name": "libffi",
+      "repo": "core",
+      "version": "3.5.2-1",
+      "arch": "aarch64",
+      "filename": "libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "size": 51579,
+      "sha256": "539e42f19a7ce53bfa5ab63c6e2112eba0650cf9d8ed03dfb020570aa9e8553d",
+      "license": ["MIT"]
+    },
+    {
+      "name": "libx11",
+      "repo": "extra",
+      "version": "1.8.12-1",
+      "arch": "aarch64",
+      "filename": "libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "size": 2485046,
+      "sha256": "d8683fa052f946a474f668428986c73120c8ddefde2cbaf97cfe1be3aab1f9bf",
+      "license": ["MIT AND X11"]
+    },
+    {
+      "name": "libxau",
+      "repo": "extra",
+      "version": "1.0.12-1",
+      "arch": "aarch64",
+      "filename": "libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "size": 13946,
+      "sha256": "0ff8f3ed8ce34ffb0058c074029e170dec24dbb10e1d2d62af3bc7c7a2f81da1",
+      "license": ["MIT-open-group"]
+    },
+    {
+      "name": "libxcb",
+      "repo": "extra",
+      "version": "1.17.0-1",
+      "arch": "aarch64",
+      "filename": "libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "size": 1022193,
+      "sha256": "0db12db6b386cf9f009153e560301dc20b32b8950fe8f996394a6ee14a7a9251",
+      "license": ["X11"]
+    },
+    {
+      "name": "libxdmcp",
+      "repo": "extra",
+      "version": "1.1.5-1",
+      "arch": "aarch64",
+      "filename": "libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "size": 27980,
+      "sha256": "2085d8683f5194e84336ca8131181c7a30d5a5efbfede0f74b7f32c160a161ea",
+      "license": ["MIT-open-group"]
+    },
+    {
+      "name": "libxml2",
+      "repo": "core",
+      "version": "2.15.1-4",
+      "arch": "aarch64",
+      "filename": "libxml2-2.15.1-4-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libxml2-2.15.1-4-aarch64.pkg.tar.zst",
+      "size": 966914,
+      "sha256": "c647f72e0192895bae3728f21b7cc696e2bb3cbf589238ef2d8262b7f4b35ab6",
+      "license": ["MIT"]
+    },
+    {
+      "name": "libxshmfence",
+      "repo": "extra",
+      "version": "1.3.3-1",
+      "arch": "aarch64",
+      "filename": "libxshmfence-1.3.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxshmfence-1.3.3-1-aarch64.pkg.tar.zst",
+      "size": 7310,
+      "sha256": "02c67ce63904c360ceaa7c8f406b1211e8257fbc05f7bd26dceb0ba941c8a81e",
+      "license": ["HPND-sell-variant"]
+    },
+    {
+      "name": "llvm-libs",
+      "repo": "extra",
+      "version": "21.1.5-1",
+      "arch": "aarch64",
+      "filename": "llvm-libs-21.1.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/llvm-libs-21.1.5-1-aarch64.pkg.tar.zst",
+      "size": 54592163,
+      "sha256": "7582d9f15d7b58be812eab8fb54fa2b41cad2b9110deffcb8d77fd693fe76346",
+      "license": ["Apache-2.0 WITH LLVM-exception"]
+    },
+    {
+      "name": "ncurses",
+      "repo": "core",
+      "version": "6.5-4",
+      "arch": "aarch64",
+      "filename": "ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "size": 1348626,
+      "sha256": "13251e30eaf6cb4c86a246fe098a2c050f722603c0e186f7f2fa071e9f834cc6",
+      "license": ["MIT-open-group"]
+    },
+    {
+      "name": "spirv-tools",
+      "repo": "extra",
+      "version": "1:1.4.328.1-1",
+      "arch": "aarch64",
+      "filename": "spirv-tools-1:1.4.328.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/spirv-tools-1%3A1.4.328.1-1-aarch64.pkg.tar.zst",
+      "size": 2474645,
+      "sha256": "a2d7159f13cbef707f036161c5ce1029d51716afed2b3402f72e3fbca1488606",
+      "license": ["Apache-2.0"]
+    },
+    {
+      "name": "systemd-libs",
+      "repo": "core",
+      "version": "258.2-2",
+      "arch": "aarch64",
+      "filename": "systemd-libs-258.2-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/systemd-libs-258.2-2-aarch64.pkg.tar.zst",
+      "size": 1552310,
+      "sha256": "0cce448dd881fc70fcdb827801b07f9ea9e382e2d7cfb1189f8f436271d3e343",
+      "license": ["LGPL-2.1-or-later", "CC0-1.0", "GPL-2.0-or-later WITH Linux-syscall-note"]
+    },
+    {
+      "name": "vulkan-icd-loader",
+      "repo": "extra",
+      "version": "1.4.328.1-1",
+      "arch": "aarch64",
+      "filename": "vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "size": 201861,
+      "sha256": "87e4d267ebaa60d73ad2dc03f22b5d2bde21efaeee1265c72e16a72b6e9019ce",
+      "license": ["Apache-2.0"]
+    },
+    {
+      "name": "vulkan-swrast",
+      "repo": "extra",
+      "version": "1:25.2.7-1",
+      "arch": "aarch64",
+      "filename": "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/vulkan-swrast-1%3A25.2.7-1-aarch64.pkg.tar.zst",
+      "size": 2529875,
+      "sha256": "045ed5e1fcda7db1a9455f70776a7c75fc84c35f99ad7644306e32842f406602",
+      "license": ["MIT AND BSD-3-Clause AND SGI-B-2.0"]
+    },
+    {
+      "name": "wayland",
+      "repo": "extra",
+      "version": "1.24.0-1",
+      "arch": "aarch64",
+      "filename": "wayland-1.24.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/wayland-1.24.0-1-aarch64.pkg.tar.zst",
+      "size": 192273,
+      "sha256": "a7869a1679eeb0d8a02e690bf13939a5f103cb354e7f46dca3f5395b14c8f940",
+      "license": ["MIT"]
+    },
+    {
+      "name": "xcb-util-keysyms",
+      "repo": "extra",
+      "version": "0.4.1-5",
+      "arch": "aarch64",
+      "filename": "xcb-util-keysyms-0.4.1-5-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/xcb-util-keysyms-0.4.1-5-aarch64.pkg.tar.zst",
+      "size": 8116,
+      "sha256": "acb7990422b639254cef13828d6ccd7b7e524c6a3caac2cbace9e0937ac206ca",
+      "license": ["X11-distribute-modifications-variant"]
+    },
+    {
+      "name": "zlib",
+      "repo": "core",
+      "version": "1:1.3.1-2",
+      "arch": "aarch64",
+      "filename": "zlib-1:1.3.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zlib-1%3A1.3.1-2-aarch64.pkg.tar.zst",
+      "size": 96637,
+      "sha256": "62ef7145334847a0da382eef9dfb0b8feed80cf6f46fc595087ae137512d4533",
+      "license": ["Zlib"]
+    },
+    {
+      "name": "zstd",
+      "repo": "core",
+      "version": "1.5.7-2",
+      "arch": "aarch64",
+      "filename": "zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "size": 618720,
+      "sha256": "bda10cc210f7a9b0278642027f25dbbbb9f04b7e0ba2621573f93a2cb7915118",
+      "license": ["BSD-3-Clause", "GPL-2.0-only"]
+    }
+  ]
+}

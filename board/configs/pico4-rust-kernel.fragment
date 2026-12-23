@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# Frico — Linux 7.2 ARM64 CONFIG_RUST Enablement Kconfig Fragment
+#
+# Verified against Linux 7.2 init/Kconfig and rust/kernel/lib.rs:
+#   - https://docs.kernel.org/7.2/rust/arch-support.html (arm64 LE: Maintained)
+#   - https://docs.kernel.org/7.2/rust/quick-start.html (build with LLVM=1)
+#
+# Build Prerequisites (must be verified in the target kernel tree):
+#   make LLVM=1 ARCH=arm64 rustavailable
+#   Requires matching clang/LLVM, rustc, rust-src, and bindgen.
+#   Valve's default gabe_defconfig is compiled with GCC 16.2 (CONFIG_CC_IS_GCC=y,
+#   CONFIG_RUST unset); enabling CONFIG_RUST requires switching to LLVM=1 and
+#   satisfying init/Kconfig gates:
+#     - !MODVERSIONS || GENDWARFKSYMS (auto-selects EXTENDED_MODVERSIONS)
+#     - !DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && !LTO)
+#     - !GCC_PLUGIN_RANDSTRUCT && !RANDSTRUCT
+#     - !CFI || HAVE_CFI_ICALL_NORMALIZE_INTEGERS_RUSTC
+#     - !KASAN || CC_IS_CLANG
+#
+# Licensing Reminder:
+#   Any Rust kernel module compiled against this kernel must live in a
+#   GPL-2.0-compatible subtree with kernel SPDX headers (GPL-2.0 or
+#   GPL-2.0 OR MIT) and module! { license: "GPL" | "Dual MIT/GPL" }.
+
+CONFIG_RUST=y
+CONFIG_RUST_FW_LOADER_ABSTRACTIONS=y
+CONFIG_RUST_PWM_ABSTRACTIONS=y
+
+# Disable options incompatible with CONFIG_RUST or DEBUG_INFO_BTF + RUST:
+# CONFIG_LTO_CLANG_THIN is not set
+# CONFIG_LTO_CLANG_FULL is not set
+# CONFIG_RANDSTRUCT is not set
+# CONFIG_GCC_PLUGIN_RANDSTRUCT is not set

@@ -1,0 +1,1268 @@
+{
+  "schema_version": 1,
+  "name": "pico4-driver-monado-arm64-dlopen-closure",
+  "description": "Minimal verified FOSS ARM64 runtime library closure to eagerly load (dlopen(RTLD_NOW)) overpressure/packages 2026.12.6 pico4-monado /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so with matching Steam Frame / Holo Core aarch64 libraries (including OpenCV 4.12 *.so.412) and query HmdDriverFactory via the open ValveSoftware/openvr ABI without calling driver Init(), activating services, or using SteamVR.",
+  "scope_boundaries": {
+    "execution_target": "isolated_bwrap_qemu_aarch64_user",
+    "network_isolated": true,
+    "host_filesystem_exposed_to_target": false,
+    "host_user_config_exposed": false,
+    "physical_devices": false,
+    "driver_init_called": false,
+    "service_activation": false,
+    "steamvr_included": false,
+    "proprietary_or_eula_artifacts": false,
+    "firmware_or_keys_included": false
+  },
+  "primary_sources": {
+    "overpressure_packages_release": {
+      "repository": "https://github.com/overpressure/packages",
+      "tag": "2026.12.6",
+      "commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+      "sha256sums_url": "https://github.com/overpressure/packages/releases/download/2026.12.6/SHA256SUMS",
+      "sha256sums_sha256": "f9537f85957a8a3dda7c318dff34c28239671c569184147c8dc86588921882e8"
+    },
+    "overpressure_packages_lock": {
+      "url": "https://raw.githubusercontent.com/overpressure/packages/a78867170d00cbc4cfc6854eb6968813da10eaf3/headsets/phoenix/steamos/packages.lock",
+      "commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+      "sha256": "381f1e8b33371db26df8d07c4f49c9b90d56b37baaef7e570dfd9f6476fcd5fa",
+      "note": "All 30 Steam Frame / Holo Core ARM64 dependency packages match their exact SHA-256 entries in this lockfile."
+    },
+    "valve_deckard_hotfixes_0_3_x": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/",
+    "valve_holo_core_preview_root": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/",
+    "holo_core_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/core.db.tar.xz",
+      "sha256": "749c5120622a0218a83259e3d3e0d70383e7e29ff710f419f068024a29aa28e5"
+    },
+    "holo_extra_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/extra.db.tar.xz",
+      "sha256": "cca1ced1cf1eb64c4b507c64b968c7a696fd4f67a546e3f35403d56d6a8bbe05"
+    },
+    "openvr_driver_header": {
+      "repository": "https://github.com/ValveSoftware/openvr",
+      "license": "BSD-3-Clause",
+      "header": "openvr_driver.h"
+    },
+    "sibling_manifest_refs": [
+      "steamframe/manifests/steamframe_systemd_257_foss.json",
+      "vm/manifests/holo_core_aarch64_preview.json",
+      "target/src/frico_target/catalog.py"
+    ]
+  },
+  "driver_target": {
+    "package": "pico4-monado",
+    "path": "/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
+    "symbol": "HmdDriverFactory",
+    "dlopen_flags": "RTLD_NOW|RTLD_LOCAL",
+    "direct_dt_needed": [
+      "libudev.so.1",
+      "libusb-1.0.so.0",
+      "libopencv_imgcodecs.so.412",
+      "libopencv_core.so.412",
+      "libsystemd.so.0",
+      "libstdc++.so.6",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ]
+  },
+  "packages": [
+    {
+      "name": "blas",
+      "repo": "extra",
+      "version": "3.12.1-2",
+      "arch": "aarch64",
+      "filename": "blas-3.12.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/blas-3.12.1-2-aarch64.pkg.tar.zst",
+      "license": [
+        "custom"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 212895,
+      "sha256": "4aa9e9e935db768614690cceb3d7565ec670195687ff95dd0eea1571e435f5ae",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libblas.so.3",
+        "usr/lib/libblas.so.3.12.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libblas.so.3",
+        "usr/lib/libblas.so.3.12.0"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "brotli",
+      "repo": "core",
+      "version": "1.1.0-3",
+      "arch": "aarch64",
+      "filename": "brotli-1.1.0-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/brotli-1.1.0-3-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 411002,
+      "sha256": "b44afb9690d2264e25e9da7da8bdddc9e4d6f3ca96c5e5df3791781443b7186b",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libbrotlicommon.so.1",
+        "usr/lib/libbrotlicommon.so.1.1.0",
+        "usr/lib/libbrotlidec.so.1",
+        "usr/lib/libbrotlidec.so.1.1.0",
+        "usr/lib/libbrotlienc.so.1",
+        "usr/lib/libbrotlienc.so.1.1.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libbrotlicommon.so.1",
+        "usr/lib/libbrotlicommon.so.1.1.0",
+        "usr/lib/libbrotlidec.so.1",
+        "usr/lib/libbrotlidec.so.1.1.0",
+        "usr/lib/libbrotlienc.so.1",
+        "usr/lib/libbrotlienc.so.1.1.0"
+      ],
+      "verified_spdx_license": "MIT"
+    },
+    {
+      "name": "cblas",
+      "repo": "extra",
+      "version": "3.12.1-2",
+      "arch": "aarch64",
+      "filename": "cblas-3.12.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/cblas-3.12.1-2-aarch64.pkg.tar.zst",
+      "license": [
+        "custom"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 67484,
+      "sha256": "db0df7eb2d3401c0125e777bdedc1a4d782bf242b11ba4e5c5fde90f4e539f5f",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libcblas.so.3",
+        "usr/lib/libcblas.so.3.12.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libcblas.so.3",
+        "usr/lib/libcblas.so.3.12.0"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "gcc-libs",
+      "repo": "core",
+      "version": "15.2.1+r301+gf24307422d1d-1",
+      "arch": "aarch64",
+      "filename": "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/gcc-libs-15.2.1%2Br301%2Bgf24307422d1d-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-3.0-with-GCC-exception",
+        "GFDL-1.3-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 46381708,
+      "sha256": "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [
+        "steamframe/manifests/steamframe_systemd_257_foss.json",
+        "vm/manifests/holo_core_aarch64_preview.json#xr_profile"
+      ],
+      "extract_files": [
+        "usr/lib/libgcc_s.so.1",
+        "usr/lib/libgfortran.so.5",
+        "usr/lib/libgfortran.so.5.0.0",
+        "usr/lib/libstdc++.so.6",
+        "usr/lib/libstdc++.so.6.0.34"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libgfortran.so.5",
+        "usr/lib/libgfortran.so.5.0.0"
+      ],
+      "verified_spdx_license": "GPL-3.0-with-GCC-exception AND GFDL-1.3-or-later"
+    },
+    {
+      "name": "glibc",
+      "repo": "core",
+      "version": "2.42+r33+gde1fe81f4714-1",
+      "arch": "aarch64",
+      "filename": "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/glibc-2.42%2Br33%2Bgde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 13572740,
+      "sha256": "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [
+        "steamframe/manifests/steamframe_systemd_257_foss.json",
+        "vm/manifests/holo_core_aarch64_preview.json#packages"
+      ],
+      "extract_files": [
+        "usr/lib/ld-linux-aarch64.so.1",
+        "usr/lib/libc.so.6",
+        "usr/lib/libm.so.6"
+      ],
+      "additional_extract_files_over_siblings": [],
+      "verified_spdx_license": "GPL-2.0-or-later AND LGPL-2.1-or-later"
+    },
+    {
+      "name": "highway",
+      "repo": "extra",
+      "version": "1.3.0-1",
+      "arch": "aarch64",
+      "filename": "highway-1.3.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/highway-1.3.0-1-aarch64.pkg.tar.zst",
+      "license": [
+        "Apache-2.0 AND BSD-3-Clause"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1380721,
+      "sha256": "25ed329d20c0e63eb152ec16f4305e2eb1c21df9688518885d2dacffe8752319",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libhwy.so.1",
+        "usr/lib/libhwy.so.1.3.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libhwy.so.1",
+        "usr/lib/libhwy.so.1.3.0"
+      ],
+      "verified_spdx_license": "Apache-2.0 AND BSD-3-Clause"
+    },
+    {
+      "name": "imath",
+      "repo": "extra",
+      "version": "3.2.2-2",
+      "arch": "aarch64",
+      "filename": "imath-3.2.2-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/imath-3.2.2-2-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 4527254,
+      "sha256": "34d0792c932fca7c0ae55120bccd62ec08029b4ddd864ede03f547a6d179c4f1",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libImath-3_2.so.30",
+        "usr/lib/libImath-3_2.so.30.3.2.2"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libImath-3_2.so.30",
+        "usr/lib/libImath-3_2.so.30.3.2.2"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "jbigkit",
+      "repo": "extra",
+      "version": "2.1-8.2",
+      "arch": "aarch64",
+      "filename": "jbigkit-2.1-8.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/jbigkit-2.1-8.2-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 61042,
+      "sha256": "7ab8636db9aead92eee46123469adbd2c72775a45af6aa7a6fc766b36b83e319",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libjbig.so.2.1"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libjbig.so.2.1"
+      ],
+      "verified_spdx_license": "GPL-2.0-or-later"
+    },
+    {
+      "name": "lapack",
+      "repo": "extra",
+      "version": "3.12.1-2",
+      "arch": "aarch64",
+      "filename": "lapack-3.12.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/lapack-3.12.1-2-aarch64.pkg.tar.zst",
+      "license": [
+        "custom"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 6698558,
+      "sha256": "69f552f8254589550e4fb0215a30b975cb9f7827d07f4577163ba36c709dfe6b",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/liblapack.so.3",
+        "usr/lib/liblapack.so.3.12.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/liblapack.so.3",
+        "usr/lib/liblapack.so.3.12.0"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "libcap",
+      "repo": "core",
+      "version": "2.77-1",
+      "arch": "aarch64",
+      "filename": "libcap-2.77-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libcap-2.77-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause OR GPL-2.0-only"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 807531,
+      "sha256": "18ff910f9c42ec0a2f5b6212b7858355d187990540996a943fd472804d12fc4f",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [
+        "steamframe/manifests/steamframe_systemd_257_foss.json"
+      ],
+      "extract_files": [
+        "usr/lib/libcap.so.2",
+        "usr/lib/libcap.so.2.77"
+      ],
+      "additional_extract_files_over_siblings": [],
+      "verified_spdx_license": "BSD-3-Clause OR GPL-2.0-only"
+    },
+    {
+      "name": "libdeflate",
+      "repo": "extra",
+      "version": "1.24-1",
+      "arch": "aarch64",
+      "filename": "libdeflate-1.24-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libdeflate-1.24-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 70113,
+      "sha256": "3f9d7d6e88b00486f91d46acaba0c06205c1cc6e065fc844084431f3f1a873a8",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libdeflate.so.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libdeflate.so.0"
+      ],
+      "verified_spdx_license": "MIT"
+    },
+    {
+      "name": "libglvnd",
+      "repo": "extra",
+      "version": "1.7.0-3",
+      "arch": "aarch64",
+      "filename": "libglvnd-1.7.0-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libglvnd-1.7.0-3-aarch64.pkg.tar.zst",
+      "license": [
+        "custom:BSD-like"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 481690,
+      "sha256": "071bbab48c59c4a546be845ad7ea29d4bd51624b961a7e877fc154a465d868f8",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libGL.so.1",
+        "usr/lib/libGL.so.1.7.0",
+        "usr/lib/libGLX.so.0",
+        "usr/lib/libGLX.so.0.0.0",
+        "usr/lib/libGLdispatch.so.0",
+        "usr/lib/libGLdispatch.so.0.0.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libGL.so.1",
+        "usr/lib/libGL.so.1.7.0",
+        "usr/lib/libGLX.so.0",
+        "usr/lib/libGLX.so.0.0.0",
+        "usr/lib/libGLdispatch.so.0",
+        "usr/lib/libGLdispatch.so.0.0.0"
+      ],
+      "verified_spdx_license": "MIT"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "repo": "extra",
+      "version": "3.1.2-1",
+      "arch": "aarch64",
+      "filename": "libjpeg-turbo-3.1.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libjpeg-turbo-3.1.2-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause",
+        "IJG"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 709903,
+      "sha256": "8511477c4f80dcf368321fb17961a70bf107b7747f7f3a6b594ea69ccbaca1aa",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libjpeg.so.8",
+        "usr/lib/libjpeg.so.8.3.2"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libjpeg.so.8",
+        "usr/lib/libjpeg.so.8.3.2"
+      ],
+      "verified_spdx_license": "BSD-3-Clause AND IJG"
+    },
+    {
+      "name": "libjxl",
+      "repo": "extra",
+      "version": "0.11.1-5",
+      "arch": "aarch64",
+      "filename": "libjxl-0.11.1-5-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libjxl-0.11.1-5-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 2420132,
+      "sha256": "4116e3f9726f23cc1c5af3dd6c48b0120016ca9ccb8230ddf48ff8791c9a9196",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libjxl.so.0.11",
+        "usr/lib/libjxl.so.0.11.1",
+        "usr/lib/libjxl_cms.so.0.11",
+        "usr/lib/libjxl_cms.so.0.11.1",
+        "usr/lib/libjxl_threads.so.0.11",
+        "usr/lib/libjxl_threads.so.0.11.1"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libjxl.so.0.11",
+        "usr/lib/libjxl.so.0.11.1",
+        "usr/lib/libjxl_cms.so.0.11",
+        "usr/lib/libjxl_cms.so.0.11.1",
+        "usr/lib/libjxl_threads.so.0.11",
+        "usr/lib/libjxl_threads.so.0.11.1"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "libpng",
+      "repo": "extra",
+      "version": "1.6.50-1",
+      "arch": "aarch64",
+      "filename": "libpng-1.6.50-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libpng-1.6.50-1-aarch64.pkg.tar.zst",
+      "license": [
+        "custom"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 284762,
+      "sha256": "544406af54d28c118753362219cc6204c5ef75972e61202aa0184ec07589aff8",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libpng16.so.16",
+        "usr/lib/libpng16.so.16.50.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libpng16.so.16",
+        "usr/lib/libpng16.so.16.50.0"
+      ],
+      "verified_spdx_license": "libpng-2.0"
+    },
+    {
+      "name": "libtiff",
+      "repo": "extra",
+      "version": "4.7.1-1",
+      "arch": "aarch64",
+      "filename": "libtiff-4.7.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libtiff-4.7.1-1-aarch64.pkg.tar.zst",
+      "license": [
+        "libtiff"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 450050,
+      "sha256": "b5b7c13e76b6ea63411c69dfb83e5f42bff92b8f8cf082a2986caca9f0eea680",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libtiff.so.6",
+        "usr/lib/libtiff.so.6.2.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libtiff.so.6",
+        "usr/lib/libtiff.so.6.2.0"
+      ],
+      "verified_spdx_license": "libtiff"
+    },
+    {
+      "name": "libusb",
+      "repo": "core",
+      "version": "1.0.29-1",
+      "arch": "aarch64",
+      "filename": "libusb-1.0.29-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libusb-1.0.29-1-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 92858,
+      "sha256": "b3c1ef3cdf547ddc7a852ea426da7d2c920298c5c231537b33c896606b6fb27d",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libusb-1.0.so.0",
+        "usr/lib/libusb-1.0.so.0.5.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libusb-1.0.so.0",
+        "usr/lib/libusb-1.0.so.0.5.0"
+      ],
+      "verified_spdx_license": "LGPL-2.1-or-later"
+    },
+    {
+      "name": "libwebp",
+      "repo": "extra",
+      "version": "1.6.0-2",
+      "arch": "aarch64",
+      "filename": "libwebp-1.6.0-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libwebp-1.6.0-2-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 324307,
+      "sha256": "d9d6e55d480c5688dd5b05530b25b5f59f877814d78231e6277f153c34834c43",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libsharpyuv.so.0",
+        "usr/lib/libsharpyuv.so.0.1.2",
+        "usr/lib/libwebp.so.7",
+        "usr/lib/libwebp.so.7.2.0",
+        "usr/lib/libwebpdemux.so.2",
+        "usr/lib/libwebpdemux.so.2.0.17",
+        "usr/lib/libwebpmux.so.3",
+        "usr/lib/libwebpmux.so.3.1.2"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libsharpyuv.so.0",
+        "usr/lib/libsharpyuv.so.0.1.2",
+        "usr/lib/libwebp.so.7",
+        "usr/lib/libwebp.so.7.2.0",
+        "usr/lib/libwebpdemux.so.2",
+        "usr/lib/libwebpdemux.so.2.0.17",
+        "usr/lib/libwebpmux.so.3",
+        "usr/lib/libwebpmux.so.3.1.2"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "libx11",
+      "repo": "extra",
+      "version": "1.8.12-1",
+      "arch": "aarch64",
+      "filename": "libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT AND X11"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 2485046,
+      "sha256": "d8683fa052f946a474f668428986c73120c8ddefde2cbaf97cfe1be3aab1f9bf",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libX11.so.6",
+        "usr/lib/libX11.so.6.4.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libX11.so.6",
+        "usr/lib/libX11.so.6.4.0"
+      ],
+      "verified_spdx_license": "MIT AND X11"
+    },
+    {
+      "name": "libxau",
+      "repo": "extra",
+      "version": "1.0.12-1",
+      "arch": "aarch64",
+      "filename": "libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT-open-group"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 13946,
+      "sha256": "0ff8f3ed8ce34ffb0058c074029e170dec24dbb10e1d2d62af3bc7c7a2f81da1",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libXau.so.6",
+        "usr/lib/libXau.so.6.0.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libXau.so.6",
+        "usr/lib/libXau.so.6.0.0"
+      ],
+      "verified_spdx_license": "MIT-open-group"
+    },
+    {
+      "name": "libxcb",
+      "repo": "extra",
+      "version": "1.17.0-1",
+      "arch": "aarch64",
+      "filename": "libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "license": [
+        "X11"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1022193,
+      "sha256": "0db12db6b386cf9f009153e560301dc20b32b8950fe8f996394a6ee14a7a9251",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libxcb.so.1",
+        "usr/lib/libxcb.so.1.1.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libxcb.so.1",
+        "usr/lib/libxcb.so.1.1.0"
+      ],
+      "verified_spdx_license": "X11"
+    },
+    {
+      "name": "libxdmcp",
+      "repo": "extra",
+      "version": "1.1.5-1",
+      "arch": "aarch64",
+      "filename": "libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT-open-group"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 27980,
+      "sha256": "2085d8683f5194e84336ca8131181c7a30d5a5efbfede0f74b7f32c160a161ea",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libXdmcp.so.6",
+        "usr/lib/libXdmcp.so.6.0.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libXdmcp.so.6",
+        "usr/lib/libXdmcp.so.6.0.0"
+      ],
+      "verified_spdx_license": "MIT-open-group"
+    },
+    {
+      "name": "onetbb",
+      "repo": "extra",
+      "version": "2022.3.0-2",
+      "arch": "aarch64",
+      "filename": "onetbb-2022.3.0-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/onetbb-2022.3.0-2-aarch64.pkg.tar.zst",
+      "license": [
+        "Apache-2.0"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 461868,
+      "sha256": "f08ac1cad31d7f12c25ab979e214ff22c1b370b7656a29d1b2fd3c011e6cb063",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libtbb.so.12",
+        "usr/lib/libtbb.so.12.17"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libtbb.so.12",
+        "usr/lib/libtbb.so.12.17"
+      ],
+      "verified_spdx_license": "Apache-2.0"
+    },
+    {
+      "name": "opencv",
+      "repo": "extra",
+      "version": "4.12.0-13",
+      "arch": "aarch64",
+      "filename": "opencv-4.12.0-13-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/opencv-4.12.0-13-aarch64.pkg.tar.zst",
+      "license": [
+        "Apache-2.0"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 23915770,
+      "sha256": "94e775dfb72fa050cb237389ea46a7f7a06ed77bb5b3d304b00ab177a54e8cda",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libopencv_core.so.4.12.0",
+        "usr/lib/libopencv_core.so.412",
+        "usr/lib/libopencv_imgcodecs.so.4.12.0",
+        "usr/lib/libopencv_imgcodecs.so.412",
+        "usr/lib/libopencv_imgproc.so.4.12.0",
+        "usr/lib/libopencv_imgproc.so.412"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libopencv_core.so.4.12.0",
+        "usr/lib/libopencv_core.so.412",
+        "usr/lib/libopencv_imgcodecs.so.4.12.0",
+        "usr/lib/libopencv_imgcodecs.so.412",
+        "usr/lib/libopencv_imgproc.so.4.12.0",
+        "usr/lib/libopencv_imgproc.so.412"
+      ],
+      "verified_spdx_license": "Apache-2.0"
+    },
+    {
+      "name": "openexr",
+      "repo": "extra",
+      "version": "3.4.3-1",
+      "arch": "aarch64",
+      "filename": "openexr-3.4.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/openexr-3.4.3-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1303571,
+      "sha256": "ef00433eeacb666d4f4d6af801aeb3351edc411d8960b94eb2a6a63c91819efa",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libIex-3_4.so.33",
+        "usr/lib/libIex-3_4.so.33.3.4.3",
+        "usr/lib/libIlmThread-3_4.so.33",
+        "usr/lib/libIlmThread-3_4.so.33.3.4.3",
+        "usr/lib/libOpenEXR-3_4.so.33",
+        "usr/lib/libOpenEXR-3_4.so.33.3.4.3",
+        "usr/lib/libOpenEXRCore-3_4.so.33",
+        "usr/lib/libOpenEXRCore-3_4.so.33.3.4.3",
+        "usr/lib/libopenjph.so.0.24",
+        "usr/lib/libopenjph.so.0.24.5"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libIex-3_4.so.33",
+        "usr/lib/libIex-3_4.so.33.3.4.3",
+        "usr/lib/libIlmThread-3_4.so.33",
+        "usr/lib/libIlmThread-3_4.so.33.3.4.3",
+        "usr/lib/libOpenEXR-3_4.so.33",
+        "usr/lib/libOpenEXR-3_4.so.33.3.4.3",
+        "usr/lib/libOpenEXRCore-3_4.so.33",
+        "usr/lib/libOpenEXRCore-3_4.so.33.3.4.3",
+        "usr/lib/libopenjph.so.0.24",
+        "usr/lib/libopenjph.so.0.24.5"
+      ],
+      "verified_spdx_license": "BSD-3-Clause"
+    },
+    {
+      "name": "openjpeg2",
+      "repo": "extra",
+      "version": "2.5.4-1",
+      "arch": "aarch64",
+      "filename": "openjpeg2-2.5.4-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/openjpeg2-2.5.4-1-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-2-Clause",
+        "MIT"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1370551,
+      "sha256": "1f5d24b1f8ae967010f553244cd905f2d06e58003f486459c90a654fd4047b90",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libopenjp2.so.2.5.4",
+        "usr/lib/libopenjp2.so.7"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libopenjp2.so.2.5.4",
+        "usr/lib/libopenjp2.so.7"
+      ],
+      "verified_spdx_license": "BSD-2-Clause AND MIT"
+    },
+    {
+      "name": "pico4-monado",
+      "repo": "overpressure-packages-2026.12.6",
+      "version": "25.1.0-41",
+      "arch": "aarch64",
+      "filename": "pico4-monado-25.1.0-41-aarch64.pkg.tar.zst",
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/pico4-monado-25.1.0-41-aarch64.pkg.tar.zst",
+      "license": [
+        "BSL-1.0"
+      ],
+      "packager": "Unknown Packager",
+      "size": 2738504,
+      "sha256": "5fbc4d1fab48983c33dac64876cbaf0fcc550f9d93893fec36111c3bef5395ca",
+      "overpressure_lock_match": false,
+      "already_pinned_in": [
+        "target/src/frico_target/catalog.py"
+      ],
+      "extract_files": [
+        "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
+      ],
+      "additional_extract_files_over_siblings": [],
+      "verified_spdx_license": "BSL-1.0"
+    },
+    {
+      "name": "systemd-libs",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "257.7-2.2",
+      "arch": "aarch64",
+      "filename": "systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "license": [
+        "LGPL-2.1-or-later",
+        "CC0-1.0",
+        "GPL-2.0-or-later WITH Linux-syscall-note"
+      ],
+      "packager": "Unknown Packager",
+      "size": 1276306,
+      "sha256": "7d75b02a6b0637f8a5ad8d674b23d748bec456a08b9ed675c83dd8e4176e128d",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [
+        "steamframe/manifests/steamframe_systemd_257_foss.json"
+      ],
+      "extract_files": [
+        "usr/lib/libsystemd.so.0",
+        "usr/lib/libsystemd.so.0.40.0",
+        "usr/lib/libudev.so.1",
+        "usr/lib/libudev.so.1.7.10"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libudev.so.1",
+        "usr/lib/libudev.so.1.7.10"
+      ],
+      "verified_spdx_license": "LGPL-2.1-or-later AND CC0-1.0 AND GPL-2.0-or-later WITH Linux-syscall-note"
+    },
+    {
+      "name": "xz",
+      "repo": "core",
+      "version": "5.8.1-1.2",
+      "arch": "aarch64",
+      "filename": "xz-5.8.1-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/xz-5.8.1-1.2-aarch64.pkg.tar.zst",
+      "license": [
+        "GPL-2.0-or-later AND 0BSD AND LicenseRef-Public-Domain AND LGPL-2.1-or-later"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 945383,
+      "sha256": "acecfa94b93ebe2b7bedd8c3dae4f3171e0159a6a2e8a2f5107e0892f2970409",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/liblzma.so.5",
+        "usr/lib/liblzma.so.5.8.1"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/liblzma.so.5",
+        "usr/lib/liblzma.so.5.8.1"
+      ],
+      "verified_spdx_license": "GPL-2.0-or-later AND 0BSD AND LicenseRef-Public-Domain AND LGPL-2.1-or-later"
+    },
+    {
+      "name": "zlib",
+      "repo": "core",
+      "version": "1:1.3.1-2",
+      "arch": "aarch64",
+      "filename": "zlib-1:1.3.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zlib-1%3A1.3.1-2-aarch64.pkg.tar.zst",
+      "license": [
+        "Zlib"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 96637,
+      "sha256": "62ef7145334847a0da382eef9dfb0b8feed80cf6f46fc595087ae137512d4533",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libz.so.1",
+        "usr/lib/libz.so.1.3.1"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libz.so.1",
+        "usr/lib/libz.so.1.3.1"
+      ],
+      "verified_spdx_license": "Zlib"
+    },
+    {
+      "name": "zstd",
+      "repo": "core",
+      "version": "1.5.7-2",
+      "arch": "aarch64",
+      "filename": "zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause",
+        "GPL-2.0-only"
+      ],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 618720,
+      "sha256": "bda10cc210f7a9b0278642027f25dbbbb9f04b7e0ba2621573f93a2cb7915118",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libzstd.so.1",
+        "usr/lib/libzstd.so.1.5.7"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libzstd.so.1",
+        "usr/lib/libzstd.so.1.5.7"
+      ],
+      "verified_spdx_license": "BSD-3-Clause AND GPL-2.0-only"
+    }
+  ],
+  "expected_member_digests": {
+    "usr/lib/libblas.so.3.12.0": {
+      "sha256": "08a6a89b99363914b3a07a089d594be6f89b4e28ba1da95a69861c30c29c05e1",
+      "elf_build_id": "f66852eb8b6102da4d7517f3960b37acec6d0cc7",
+      "size": 591720,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libbrotlicommon.so.1.1.0": {
+      "sha256": "7b3d9d8320c6da6831a4caaf2762314cfbd72cd0d0122504fa947e8a0042efa8",
+      "elf_build_id": "e3926479c5c35c1e04d244386f8e47a929329e04",
+      "size": 198584,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libbrotlidec.so.1.1.0": {
+      "sha256": "8243df096a1530253370f3f1944aa610370c2084c01065b41453b3ef1dcd40e4",
+      "elf_build_id": "55b95f607ac15fdd4bc5ac98262ad83b1aebe04a",
+      "size": 67432,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libbrotlienc.so.1.1.0": {
+      "sha256": "0950e7ba7b4c070e681e4e78c40c53dca776e64f319d043cd52274f1c4e646f7",
+      "elf_build_id": "a60b06f9f0dffe88381421633563eadca196c641",
+      "size": 723312,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libcblas.so.3.12.0": {
+      "sha256": "fbe9ef8f264a9a0f70e5ae7cfb21b00f56a95159f65ebb2eb76fa9978369bd35",
+      "elf_build_id": "d659e888779bcd099699bc07408766c93d07e819",
+      "size": 264040,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libgcc_s.so.1": {
+      "sha256": "9c722d8340e2a6f02bd2f901ea547965fb0376a6720789e079983eb6baebe794",
+      "elf_build_id": "a30ed3d70da09f5725c6dad97e66619680331094",
+      "size": 724960,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libgfortran.so.5.0.0": {
+      "sha256": "81d2631e5c9285dbf85d7282d95fbc85c3cd86c88ae18fed0c55170933769183",
+      "elf_build_id": "d8caf9a7d4cda80bac71dc60f4d70191d014855f",
+      "size": 7951752,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libstdc++.so.6.0.34": {
+      "sha256": "63b134b2792b915eaa6b50574e22fb35cd2c1e6fbcc8e4547646eb2a3a06dbd4",
+      "elf_build_id": "70a36ad9273f253b73e13115c3283a9722c9eaff",
+      "size": 22463376,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/ld-linux-aarch64.so.1": {
+      "sha256": "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1",
+      "elf_build_id": "e9b60c72776e36f901ebff38d3b86665fdb56c69",
+      "size": 201824,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libc.so.6": {
+      "sha256": "ed2e29411d8f82e2860458d0e1f281333a98509f5d47234c9cb5d6e3f925a18e",
+      "elf_build_id": "fab1e03e439ba7a0878f925f59028e1c2fe3287b",
+      "size": 1854176,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libm.so.6": {
+      "sha256": "ec15fe0eff89161d7c3144337c207ceb52c6dc2b6c97968af3dd014202bd1a03",
+      "elf_build_id": "73a8d77c3bf781a92840913a76e5e96cb95232f6",
+      "size": 723408,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libhwy.so.1.3.0": {
+      "sha256": "03601bc58ff0154c349731bd4e1fca4285c1e98c0d2f4a4c1ed1b837848af27e",
+      "elf_build_id": "047eb2a6d256d56562023161a0995a2477b30cd9",
+      "size": 67600,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libImath-3_2.so.30.3.2.2": {
+      "sha256": "17c1d2df386ddd2e99ec6add52b723a27dfa6cb1e53f3b643348a60941913582",
+      "elf_build_id": "f50bb295700b6acbb51b8ca4729b77eed8914244",
+      "size": 329592,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libjbig.so.2.1": {
+      "sha256": "c7d83c4a0dd5d81a2ae5f286314cc3413009e59f5de28e2e27b7bc35c99ab4dd",
+      "elf_build_id": "456a4525d62b6b7945d305c9de705878604d57ae",
+      "size": 78520,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/liblapack.so.3.12.0": {
+      "sha256": "33e43be74cc8febc1c715df771a968ff7cb30f7994c40d628b2e654e707265ba",
+      "elf_build_id": "aeb1b255abd500e019dbb8a6277523ccd5a6b7e5",
+      "size": 11077480,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libcap.so.2.77": {
+      "sha256": "fbbc4049f2ae5ea3d570d61bb571e68c87f0319238fd09b215bfbf803ba9e75b",
+      "elf_build_id": "06cd894f04f4b5086d212ccf268fb23e356e83e5",
+      "size": 67632,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libdeflate.so.0": {
+      "sha256": "a8d4a55b8db678bac574b89eee1009724d8baea8f07cf65cde4fae48c7290144",
+      "elf_build_id": "1b37dfe8cef086b4418e97a91e82817d32cbc97d",
+      "size": 133000,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libGL.so.1.7.0": {
+      "sha256": "e311692b60c1ab68ec8f80c30b5e2cb40f1b2af1a9070e3e9325ddd893bb49e1",
+      "elf_build_id": "8b7aad20ed82489d60424d2d55bdaf9992149d4f",
+      "size": 985088,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libGLX.so.0.0.0": {
+      "sha256": "a015a7d88579c6c8a03fc3ca078215d991427b40aa951cc11b21d909aa8056d3",
+      "elf_build_id": "b2da8c4c824fcf698a9431055ab3715764072294",
+      "size": 198584,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libGLdispatch.so.0.0.0": {
+      "sha256": "a0175a0a42544c21b534461f3af476aa4eb3c1ff014ed74e2cb5fb9324290382",
+      "elf_build_id": "1fecb4ad7799cafc3d8f352e0063197c5bcb86bb",
+      "size": 1574992,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libjpeg.so.8.3.2": {
+      "sha256": "71d28c9eb75bd4cf341ba86fc823690aa0d5b5529a9d9c9977fe2a66e0862044",
+      "elf_build_id": "6e92a906da80b0c67e084f1b3cbe361c9f713dd0",
+      "size": 591944,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libjxl.so.0.11.1": {
+      "sha256": "f445af531a15096b22fcf3992674370c3b578e567c5aa8a9340e3712ae3b67bb",
+      "elf_build_id": "2a4a3a9782080286dae53fe94c7914c33c2e15a9",
+      "size": 2295808,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libjxl_cms.so.0.11.1": {
+      "sha256": "9f5a290ea6ac4da8f01d08666e31e922573543a430affc761cd4ee42d1fa0aee",
+      "elf_build_id": "5c6025fb4e5ba8e9f6919a7c33c916ebb7fd0d62",
+      "size": 133048,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libjxl_threads.so.0.11.1": {
+      "sha256": "66a3645fe1311448356cafbf99b349eb13c8f62584979bf615cd2433b0f84a7a",
+      "elf_build_id": "2ee1ac5474696de2ecd43ca8ae3c4139cf671d64",
+      "size": 67592,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libpng16.so.16.50.0": {
+      "sha256": "dc25d2d95236f1d5fded3286766ed0cb03235b369b19a9c156ffb3f88cbf55bf",
+      "elf_build_id": "39978d212974b4807e1bfdbf1a22d34eca2f4ad1",
+      "size": 264200,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libtiff.so.6.2.0": {
+      "sha256": "65d4acce591814f5f9cb21a3b953f310f60b21ddf6e71aaa989c5e2ad90365ec",
+      "elf_build_id": "d8d0f1206eb4789cfd83831cb3299585864037e3",
+      "size": 591888,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libusb-1.0.so.0.5.0": {
+      "sha256": "567a025e20a0e5886fd9075d51ac924040012eb6ab568628c74a53f15bf9c0fc",
+      "elf_build_id": "bb682abd4e11a050c5df685cf9a645c042384ced",
+      "size": 133152,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libsharpyuv.so.0.1.2": {
+      "sha256": "b9545c1f97a0dbbd70f7354b2f5f76f812b52d4e1592fb9a4bd726078843fa35",
+      "elf_build_id": "39a6361a567d7d1289c2ddf74a7eb3d4c641a8f2",
+      "size": 67448,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libwebp.so.7.2.0": {
+      "sha256": "86c670e6e4bcc5587e16acfc9f5e38a5e936086bc99b04f10fa1b153bed5518e",
+      "elf_build_id": "79c5cef1928e401b17e7cc509aa6528bb7dd6d8b",
+      "size": 395384,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libwebpdemux.so.2.0.17": {
+      "sha256": "9b29ec03cce57c3277ddeb04344b3f04fb7c7fe92f8ade5067d2146266cf8fe1",
+      "elf_build_id": "6a529c273b03942f710c684253c34fb9b5c70f29",
+      "size": 67512,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libwebpmux.so.3.1.2": {
+      "sha256": "86105a6a7c5826e765fad81c38242b29d60b6ebde8018e04d7917597e5fe788a",
+      "elf_build_id": "f9454b74272587b7dc878020696cc2be149a11c8",
+      "size": 67432,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libX11.so.6.4.0": {
+      "sha256": "ee4636d069a2f2ba04b312b1096b7839dbee8fd4dc4a6b306f6460e2b6715a8d",
+      "elf_build_id": "bfa37e060d9b6961928c930351223f993310c362",
+      "size": 1389896,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libXau.so.6.0.0": {
+      "sha256": "cf0875de06146105ca28bd007d029379a4f3f4652c002aec37f4d604d3d7b529",
+      "elf_build_id": "6253d6e334e3b2539e4e5945b41a356c3160cda8",
+      "size": 67456,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libxcb.so.1.1.0": {
+      "sha256": "517c57679a9c83e13092212c519d5993e2ead3a418f734671268b3ef6a15167d",
+      "elf_build_id": "7adda322ab7cc377bce6688de52cc03fb79a20f6",
+      "size": 198632,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libXdmcp.so.6.0.0": {
+      "sha256": "219ca2bb4158b76db3e4a04f53b7dd361873737042b1b85dfc78a3df25fc4254",
+      "elf_build_id": "d7c7c42256f050a3ed8af39f90e4be7ec9a0c4fd",
+      "size": 67432,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libtbb.so.12.17": {
+      "sha256": "10829baa1664e191424bd09a73d3d1f539fe3792bb0ad320ff4434ef58e1f988",
+      "elf_build_id": "69ad9c6b01fd8fc4172a1b469432c91760a2a286",
+      "size": 198832,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopencv_core.so.4.12.0": {
+      "sha256": "3bbd537108c8bf5ae8c6c25424c0dbe5eb930631dd7380811891ceaae5187eea",
+      "elf_build_id": "a9a97be7cede8496f1518cf3cbec7a228d3c2abb",
+      "size": 4536392,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopencv_imgcodecs.so.4.12.0": {
+      "sha256": "3853f474d7f14c8190571c1e4914b80463caf8797c7dbbfcd4da3781eb936f49",
+      "elf_build_id": "3e704d5b001aa8c07bf7709fc47e0f8f25409344",
+      "size": 723008,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopencv_imgproc.so.4.12.0": {
+      "sha256": "29db60a965034585e894a967303f4471930774b1ce13b1ac819b28bab605c887",
+      "elf_build_id": "e23b511a09849b22102408b8b7f335d719e4afd7",
+      "size": 4421648,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libIex-3_4.so.33.3.4.3": {
+      "sha256": "9dff741a9e471916073b681688866da2fc6a946064f5b0171f3ad43b1ac8b5da",
+      "elf_build_id": "20e9f27b8c8e09808153c142215a3eb219388fb2",
+      "size": 591904,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libIlmThread-3_4.so.33.3.4.3": {
+      "sha256": "964419ad6c9580131a9ed479a21becc2c3674a3fa8a1fa0757b0d7b8d581e249",
+      "elf_build_id": "25a1016f51428f626fe70b8747d7653b929db493",
+      "size": 67616,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libOpenEXR-3_4.so.33.3.4.3": {
+      "sha256": "2e670d4189c8af01da98357ffe44fb46cabc82df68f5ef07e59aef1eb95231f8",
+      "elf_build_id": "d9c5a5d345eabf120f7e02dcf1e0c1e44131aec9",
+      "size": 1247280,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libOpenEXRCore-3_4.so.33.3.4.3": {
+      "sha256": "0cade48c4b344ab818a2f1f18e2d68d5d94dca721fa1a1741a8d98607cc1edda",
+      "elf_build_id": "6952f2b88dc2e7f4d4ef26b69df1933b5f29967f",
+      "size": 921424,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopenjph.so.0.24.5": {
+      "sha256": "e541e4f6d865525b375be403ec7225f3de420b12cf474f0d3f139db926f72d02",
+      "elf_build_id": "67e4c134557f10d55a5883037815b765219e3b9a",
+      "size": 395344,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopenjp2.so.2.5.4": {
+      "sha256": "86ef7bd31807a57ce34c881f94965b09188ccf89ceecd96ff145b42c9e3d5ae6",
+      "elf_build_id": "1437905cf8da58b9ba65507bdaf68fbd70517e70",
+      "size": 460728,
+      "require_aarch64_elf": true
+    },
+    "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so": {
+      "sha256": "7087f20389855e2d1f7cefde119acef7c74ea3f0389f3a9c61a9076248029906",
+      "elf_build_id": "a03a939d251374efaa83c4d38a0db0bde83af851",
+      "size": 1958544,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libsystemd.so.0.40.0": {
+      "sha256": "44d04228d0f76cda78f49889d9b5954ca11e8b6b76b843a72318a7517547b966",
+      "elf_build_id": "2bc745d1992017d56cbc48dce0dc7c227ad48e95",
+      "size": 1220760,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libudev.so.1.7.10": {
+      "sha256": "186a793c90b942b0c466a26462c3c526cf9d6ff20825ec927471f54ee64b5c39",
+      "elf_build_id": "788a2124cb65b1c368034503db2c2326d95c269e",
+      "size": 292176,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/liblzma.so.5.8.1": {
+      "sha256": "aeb11498e7845cc98713a098fb920f665ed8e6bb73e8100a2f9a5d289d8c8467",
+      "elf_build_id": "cad91f1ae0fce933c0394ca427878e0924a17085",
+      "size": 264192,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libz.so.1.3.1": {
+      "sha256": "6fb396d384eb1cbcfc04907da29bb06990a83a60f29a3351429c9b8864e49056",
+      "elf_build_id": "5b467cdf5eba78a75decb34b4fdd50ca473016ea",
+      "size": 133120,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libzstd.so.1.5.7": {
+      "sha256": "2c5558de093659da08e7c4fe13da824e23e7ff8980e7e5194d4a711b5bc5f027",
+      "elf_build_id": "d39c7969b48ea23e596f906ceb1d626fc25f1aaf",
+      "size": 854032,
+      "require_aarch64_elf": true
+    }
+  },
+  "expected_smoke_facts": {
+    "machine": "aarch64",
+    "page_size": 4096,
+    "server_interface": "IServerTrackedDeviceProvider_004",
+    "watchdog_interface": "IVRWatchdogProvider_001",
+    "unsupported_interface": "IVRDriver_FricoUnsupported_999",
+    "expected_interface_not_found_rc": 105,
+    "init_called": false,
+    "expected_interface_versions": [
+      "IVRSettings_003",
+      "ITrackedDeviceServerDriver_005",
+      "IVRDisplayComponent_003",
+      "IVRDriverDirectModeComponent_007",
+      "IVRCameraComponent_003",
+      "IServerTrackedDeviceProvider_004",
+      "IVRWatchdogProvider_001",
+      "IVRVirtualDisplay_002",
+      "IVRDriverManager_001",
+      "IVRResources_001",
+      "IVRCompositorPluginProvider_001"
+    ],
+    "required_loaded_objects": [
+      "/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
+      "/usr/lib/libopencv_core.so.412",
+      "/usr/lib/libopencv_imgcodecs.so.412",
+      "/usr/lib/libopencv_imgproc.so.412",
+      "/usr/lib/libudev.so.1",
+      "/usr/lib/libsystemd.so.0",
+      "/usr/lib/libusb-1.0.so.0",
+      "/usr/lib/libGL.so.1",
+      "/usr/lib/liblapack.so.3",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libblas.so.3",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libtbb.so.12",
+      "/usr/lib/libOpenEXR-3_4.so.33",
+      "/usr/lib/libopenjph.so.0.24",
+      "/usr/lib/libjxl.so.0.11",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libc.so.6"
+    ]
+  }
+}

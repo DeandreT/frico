@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Original minimal MIT test fixture modeling a Qualcomm ABL kona MTP board
+ * overlay (/plugin/) that overwrites root compatible/model and patches labels
+ * that collide with mainline SM8250 nodes (tlmm, spmi_bus).
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	model = "ABL Kona MTP Overlay Fixture";
+	compatible = "qcom,kona-mtp", "qcom,kona";
+	qcom,board-id = <0x10008 0>;
+};
+
+&tlmm {
+	vendor_pin_state {
+		pins = "gpio0";
+	};
+};
+
+&spmi_bus {
+	vendor_pmic_node {
+		status = "okay";
+	};
+};

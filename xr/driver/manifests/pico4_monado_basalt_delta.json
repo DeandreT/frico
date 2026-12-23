@@ -1,0 +1,378 @@
+{
+  "schema_version": 1,
+  "name": "pico4-monado-service-basalt-arm64-linkage-delta",
+  "description": "Minimal FOSS ARM64 dependency delta over xr/driver/manifests/pico4_driver_monado_closure.json to verify dynamic library & symbol linkage for genuine overpressure/packages 2026.12.6 /usr/bin/monado-service (without launching the daemon) and pico4-basalt /usr/lib/libbasalt.so.2.0.1 (including RTLD_NOW + vit_api_get_version export check only, no tracking/camera APIs).",
+  "scope_boundaries": {
+    "execution_target": "isolated_bwrap_qemu_aarch64_user",
+    "network_isolated": true,
+    "host_filesystem_exposed_to_target": false,
+    "physical_devices": false,
+    "monado_service_launched": false,
+    "basalt_tracking_api_called": false,
+    "proprietary_or_eula_artifacts": false,
+    "firmware_or_keys_included": false
+  },
+  "base_manifest_ref": "xr/driver/manifests/pico4_driver_monado_closure.json",
+  "reused_sibling_pin_refs": [
+    "xr/tools/real_monado_openxr_diag.py#VULKAN_ICD_LOADER_DELTA_PIN",
+    "target/src/frico_target/catalog.py#pico4-basalt"
+  ],
+  "extra_extract_from_base": {
+    "pico4-monado": [
+      "usr/bin/monado-service"
+    ],
+    "opencv": [
+      "usr/lib/libopencv_features2d.so.412",
+      "usr/lib/libopencv_features2d.so.4.12.0",
+      "usr/lib/libopencv_flann.so.412",
+      "usr/lib/libopencv_flann.so.4.12.0"
+    ],
+    "libxcb": [
+      "usr/lib/libxcb-randr.so.0",
+      "usr/lib/libxcb-randr.so.0.1.0"
+    ],
+    "libx11": [
+      "usr/lib/libX11-xcb.so.1",
+      "usr/lib/libX11-xcb.so.1.0.0"
+    ]
+  },
+  "packages": [
+    {
+      "name": "pico4-basalt",
+      "repo": "overpressure-packages-2026.12.6",
+      "version": "2.0.1-3",
+      "arch": "aarch64",
+      "filename": "pico4-basalt-2.0.1-3-aarch64.pkg.tar.zst",
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/pico4-basalt-2.0.1-3-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD-3-Clause"
+      ],
+      "verified_spdx_license": "BSD-3-Clause",
+      "packager": "Unknown Packager",
+      "size": 849059,
+      "sha256": "0525ad2f041913a775067317bba38a02661e1cde2d9ec3e35de7452f86ccba7a",
+      "overpressure_lock_match": false,
+      "already_pinned_in": [
+        "target/src/frico_target/catalog.py"
+      ],
+      "extract_files": [
+        "usr/lib/libbasalt.so",
+        "usr/lib/libbasalt.so.2",
+        "usr/lib/libbasalt.so.2.0.1"
+      ],
+      "additional_extract_files_over_siblings": []
+    },
+    {
+      "name": "vulkan-icd-loader",
+      "repo": "extra",
+      "version": "1.4.328.1-1",
+      "arch": "aarch64",
+      "filename": "vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "license": [
+        "Apache-2.0"
+      ],
+      "verified_spdx_license": "Apache-2.0",
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 201861,
+      "sha256": "87e4d267ebaa60d73ad2dc03f22b5d2bde21efaeee1265c72e16a72b6e9019ce",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [
+        "xr/tools/real_monado_openxr_diag.py"
+      ],
+      "extract_files": [
+        "usr/lib/libvulkan.so.1",
+        "usr/lib/libvulkan.so.1.4.328"
+      ],
+      "additional_extract_files_over_siblings": []
+    },
+    {
+      "name": "fmt",
+      "repo": "extra",
+      "version": "12.1.0-1",
+      "arch": "aarch64",
+      "filename": "fmt-12.1.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/fmt-12.1.0-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 218088,
+      "sha256": "a756a84a5ecdd9a1d545d32c304d60304eb98f49cf9775ae7b788dccf0e5612a",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libfmt.so.12",
+        "usr/lib/libfmt.so.12.1.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libfmt.so.12",
+        "usr/lib/libfmt.so.12.1.0"
+      ]
+    },
+    {
+      "name": "libbsd",
+      "repo": "extra",
+      "version": "0.12.2-2",
+      "arch": "aarch64",
+      "filename": "libbsd-0.12.2-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libbsd-0.12.2-2-aarch64.pkg.tar.zst",
+      "license": [
+        "custom"
+      ],
+      "verified_spdx_license": "BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND Beerware AND LicenseRef-Public-Domain",
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 168478,
+      "sha256": "cdb1d18e09c91d55edc6d452e746f1edf32924aef055fc215cdeaf09c9bf7d0d",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libbsd.so.0",
+        "usr/lib/libbsd.so.0.12.2"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libbsd.so.0",
+        "usr/lib/libbsd.so.0.12.2"
+      ]
+    },
+    {
+      "name": "libdrm",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "2.4.134-1",
+      "arch": "aarch64",
+      "filename": "libdrm-2.4.134-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/libdrm-2.4.134-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "packager": "Unknown Packager",
+      "size": 367189,
+      "sha256": "62437cdbd0a9d388f1720160610ce988c988e1494b837f8444221e5a3d675ccb",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libdrm.so.2",
+        "usr/lib/libdrm.so.2.134.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libdrm.so.2",
+        "usr/lib/libdrm.so.2.134.0"
+      ]
+    },
+    {
+      "name": "libffi",
+      "repo": "core",
+      "version": "3.5.2-1",
+      "arch": "aarch64",
+      "filename": "libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 51579,
+      "sha256": "539e42f19a7ce53bfa5ab63c6e2112eba0650cf9d8ed03dfb020570aa9e8553d",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libffi.so.8",
+        "usr/lib/libffi.so.8.2.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libffi.so.8",
+        "usr/lib/libffi.so.8.2.0"
+      ]
+    },
+    {
+      "name": "libmd",
+      "repo": "extra",
+      "version": "1.1.0-2",
+      "arch": "aarch64",
+      "filename": "libmd-1.1.0-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libmd-1.1.0-2-aarch64.pkg.tar.zst",
+      "license": [
+        "BSD"
+      ],
+      "verified_spdx_license": "BSD-2-Clause AND BSD-3-Clause AND ISC AND Beerware AND LicenseRef-Public-Domain",
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 47513,
+      "sha256": "6055f3a9876ab21f6928109cefcc23d955cabfee000bc2ee237b1fae030c9b7f",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libmd.so.0",
+        "usr/lib/libmd.so.0.1.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libmd.so.0",
+        "usr/lib/libmd.so.0.1.0"
+      ]
+    },
+    {
+      "name": "wayland",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "1.26.0-1",
+      "arch": "aarch64",
+      "filename": "wayland-1.26.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/wayland-1.26.0-1-aarch64.pkg.tar.zst",
+      "license": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "packager": "Unknown Packager",
+      "size": 156492,
+      "sha256": "0419170c5c145d11a245ac800c20b49c4d171b8b37d00388504f958b4c444ba6",
+      "overpressure_lock_match": true,
+      "already_pinned_in": [],
+      "extract_files": [
+        "usr/lib/libwayland-client.so.0",
+        "usr/lib/libwayland-client.so.0.26.0"
+      ],
+      "additional_extract_files_over_siblings": [
+        "usr/lib/libwayland-client.so.0",
+        "usr/lib/libwayland-client.so.0.26.0"
+      ]
+    }
+  ],
+  "expected_member_digests": {
+    "usr/bin/monado-service": {
+      "sha256": "01a0202a919511379178a26f76a7d90c21f705373f85c82fff90fa2fec23d8e6",
+      "elf_build_id": "b04c7e55b8b3499cff8081d5b0e80feccd25f448",
+      "size": 1773216,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopencv_features2d.so.4.12.0": {
+      "sha256": "ec92cb6908cedd3766ad47fd6b39458860dcf71e1e596a49209464c19a4e0b09",
+      "elf_build_id": "4ca9046c106326ad86b6eb67e5383e46364cce43",
+      "size": 792784,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libopencv_flann.so.4.12.0": {
+      "sha256": "93c5708ce6fd520b89f5b29602881a9a247c8f7ebee62428a024302c80cf6a27",
+      "elf_build_id": "dc6ca498e64ceed21a59014419b1312ab9a4f1ef",
+      "size": 592376,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libxcb-randr.so.0.1.0": {
+      "sha256": "fc291a4816e2d0b49db15c578d7ddf65712741365f039a1ec92b47d4fc1e3d0c",
+      "elf_build_id": "ee24feeab713e3dafc39d06972fce216d530c96f",
+      "size": 133064,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libX11-xcb.so.1.0.0": {
+      "sha256": "705f56d7b592f452f4b5f477efff85a942f65851bdcbe3857d7cf63ef185d3c4",
+      "elf_build_id": "51a8c6a43914b901cad820fd5ffd10903e2d12ef",
+      "size": 67208,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libbasalt.so.2.0.1": {
+      "sha256": "939dfe25991dbdc99bbe3e89a407452f0eb8c12c322e49978e037285268d0e3c",
+      "elf_build_id": "344f9472a95d7055c52660607636b7ec3e9814d5",
+      "size": 2099568,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libvulkan.so.1.4.328": {
+      "sha256": "9858a253ce4a125eb0408f5b309657dd96f5f032b630d2cd8a54a8f445eda238",
+      "elf_build_id": "7bfbf997bbfde59ec31724f49f4d414641a9083e",
+      "size": 657480,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libfmt.so.12.1.0": {
+      "sha256": "0c03c21e75a1af5d8e2a487b12b6fd1b2ae1b88fee55bafd721bc215aafd9511",
+      "elf_build_id": "392bf3eec29675ee44a441b972e43edff99692ea",
+      "size": 133144,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libbsd.so.0.12.2": {
+      "sha256": "bc2626c6e5413ba6833f668654fa38daad633e603d65699f35cd55f69d6792a4",
+      "elf_build_id": "17fbcca4f5d3f47f6de47e42ac0e906cec7e1413",
+      "size": 134024,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libdrm.so.2.134.0": {
+      "sha256": "eeb9898c988146a61fd65187d44e6723d061587a1c5688785156db079645f10c",
+      "elf_build_id": "888455f88f61cebad05a9a8ea850186630db8dc7",
+      "size": 95864,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libffi.so.8.2.0": {
+      "sha256": "9acb20185154e26c6fab88666a025b48d6941dc237c9cfc38cac4d09836ffc58",
+      "elf_build_id": "e0ba26ac5e621cdebd7a3c18bdd55e080217b1cf",
+      "size": 67656,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libmd.so.0.1.0": {
+      "sha256": "bfe8667e50262958a1c282a40de57e3461540cdafeef2aa14b48af0be1f96d80",
+      "elf_build_id": "5d524bc7738f3c4ad1d070dcc74a3b5cbba5a9ea",
+      "size": 67656,
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libwayland-client.so.0.26.0": {
+      "sha256": "e6db268b9527a1278ddd831787d8e0e3b6bcb77d96f8ae6420997e38f092fa06",
+      "elf_build_id": "63bf3c5bf4e51d4985512cacafcc6e38946edad8",
+      "size": 67704,
+      "require_aarch64_elf": true
+    }
+  },
+  "expected_linkage_facts": {
+    "monado_service": {
+      "path": "/usr/bin/monado-service",
+      "mode": "ld_list_bind_now_warn",
+      "service_launched": false,
+      "required_resolved_sonames": [
+        "libbsd.so.0",
+        "libmd.so.0",
+        "libudev.so.1",
+        "libusb-1.0.so.0",
+        "libopencv_imgcodecs.so.412",
+        "libopencv_core.so.412",
+        "libsystemd.so.0",
+        "libxcb-randr.so.0",
+        "libX11-xcb.so.1",
+        "libX11.so.6",
+        "libxcb.so.1",
+        "libwayland-client.so.0",
+        "libffi.so.8",
+        "libdrm.so.2",
+        "libvulkan.so.1",
+        "libstdc++.so.6",
+        "libc.so.6"
+      ]
+    },
+    "basalt": {
+      "path": "/usr/lib/libbasalt.so.2.0.1",
+      "soname": "libbasalt.so.2",
+      "mode": "ld_list_and_vit_rtld_now",
+      "tracking_api_called": false,
+      "expected_vit_version": [
+        2,
+        0,
+        1
+      ],
+      "required_vit_exports": [
+        "vit_api_get_version",
+        "vit_tracker_create",
+        "vit_tracker_destroy",
+        "vit_tracker_start",
+        "vit_tracker_stop",
+        "vit_tracker_get_supported_extensions",
+        "vit_tracker_push_imu_sample",
+        "vit_tracker_push_img_sample",
+        "vit_tracker_pop_pose"
+      ],
+      "required_resolved_sonames": [
+        "libopencv_features2d.so.412",
+        "libopencv_flann.so.412",
+        "libopencv_imgproc.so.412",
+        "libopencv_core.so.412",
+        "libtbb.so.12",
+        "libfmt.so.12",
+        "libstdc++.so.6",
+        "libc.so.6"
+      ]
+    }
+  }
+}

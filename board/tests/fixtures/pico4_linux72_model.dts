@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Original minimal MIT test fixture modeling a Linux 7.2 PICO 4 (A8110, phoenix)
+ * board topology with safe ABL DTBO sink routing, 40 MiB ADSP carve-out, 2 MiB
+ * ramoops pstore, 12 MiB FastRPC CMA heap, and verified subsystem compatibles.
+ * Used solely for offline dtc + frico_board verification (not a bootable DTB).
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	model = "PICO 4 (phoenix) Test Fixture";
+	compatible = "pico,phoenix", "qcom,sm8250";
+	pico4,compatible = "pico,phoenix", "qcom,sm8250";
+	pico4,model = "PICO 4 (phoenix) Test Fixture";
+	qcom,msm-id = <356 0x20001>;
+	qcom,board-id = <0 0>;
+
+	aliases {
+		serial1 = "/soc@0/serial@984000";
+		spi0 = "/soc@0/spi@a94000";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		adsp_mem: memory@8a100000 {
+			reg = <0x0 0x8a100000 0x0 0x2800000>;
+			no-map;
+		};
+
+		spss_region: memory@8c900000 {
+			reg = <0x0 0x8c900000 0x0 0x100000>;
+			no-map;
+		};
+
+		cdsp_secure_region: memory@8ca00000 {
+			reg = <0x0 0x8ca00000 0x0 0x4600000>;
+			no-map;
+		};
+
+		cont_splash_region: memory@9c000000 {
+			reg = <0x0 0x9c000000 0x0 0x3400000>;
+			no-map;
+		};
+
+		ramoops@b0000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xb0000000 0x0 0x200000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x100000>;
+			no-map;
+		};
+
+		adsp-rpc-heap {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x0 0xc00000>;
+		};
+	};
+
+	/* Synthetic ABL DTBO sink resolving colliding downstream labels away from live nodes */
+	pico4-dtbo-sink {
+		sink_tlmm: tlmm { };
+		sink_spmi: spmi-bus { };
+		sink_soc: soc { };
+		sink_pdc: pdc { };
+		sink_intc: intc { };
+	};
+
+	__symbols__ {
+		tlmm = "/pico4-dtbo-sink/tlmm";
+		spmi_bus = "/pico4-dtbo-sink/spmi-bus";
+		soc = "/pico4-dtbo-sink/soc";
+		pdc = "/pico4-dtbo-sink/pdc";
+		intc = "/pico4-dtbo-sink/intc";
+	};
+
+	soc@0 {
+		restart@c264000 {
+			compatible = "qcom,pshold";
+		};
+
+		rpmh-regulators-a {
+			compatible = "qcom,pm8150-rpmh-regulators";
+		};
+
+		rpmh-regulators-c {
+			compatible = "qcom,pm8150l-rpmh-regulators";
+		};
+
+		gpu@3d00000 {
+			compatible = "qcom,adreno-650.2", "qcom,adreno";
+			zap-shader {
+				firmware-name = "qcom/sm8250/pico/phoenix/a650_zap.mdt";
+			};
+		};
+
+		dsi@ae94000 {
+			panel@0 {
+				compatible = "pico,phoenix-ls026b3sa";
+				pico4,on-command = [05 01 00 00 00 00 01 11];
+				pico4,off-command = [05 01 00 00 00 00 01 10];
+				status = "okay";
+			};
+		};
+
+		adsp@17300000 {
+			compatible = "qcom,sm8250-adsp-pas";
+			firmware-name = "adsp.mdt";
+			status = "okay";
+		};
+
+		cdsp@8300000 {
+			compatible = "qcom,sm8250-cdsp-pas";
+			firmware-name = "cdsp.mdt";
+			status = "okay";
+		};
+
+		slpi@5c00000 {
+			compatible = "qcom,sm8250-slpi-pas";
+			firmware-name = "slpi.mdt";
+			status = "okay";
+		};
+
+		cam-ov7251@0 {
+			compatible = "pico,phoenix-ov7251";
+			status = "okay";
+		};
+
+		cam-ov7251@1 {
+			compatible = "pico,phoenix-ov7251";
+			status = "okay";
+		};
+
+		cam-ov7251@2 {
+			compatible = "pico,phoenix-ov7251";
+			status = "okay";
+		};
+
+		cam-ov7251@3 {
+			compatible = "pico,phoenix-ov7251";
+			status = "okay";
+		};
+
+		cam-imx471@10 {
+			compatible = "pico,phoenix-imx471";
+			status = "okay";
+		};
+
+		spi@a94000 {
+			station@0 {
+				compatible = "linux,spidev";
+				status = "okay";
+			};
+		};
+
+		station-power {
+			compatible = "regulator-output";
+			status = "okay";
+		};
+
+		serial@984000 {
+			compatible = "qcom,geni-uart";
+			status = "okay";
+		};
+
+		qca6390-pmu {
+			compatible = "qcom,qca6390-pmu";
+			status = "okay";
+		};
+
+		wifi@0 {
+			compatible = "pci17cb,1101";
+			status = "okay";
+		};
+
+		bt-uart6 {
+			compatible = "qcom,qca6390-bt";
+			status = "okay";
+		};
+
+		sound {
+			compatible = "qcom,sm8250-sndcard";
+			status = "okay";
+		};
+
+		wcd9380-codec {
+			compatible = "qcom,wcd9380-codec";
+			status = "okay";
+		};
+
+		speaker-left {
+			compatible = "sdw10217201000";
+			status = "okay";
+		};
+
+		wcd-rx {
+			compatible = "sdw20217010d00";
+			status = "okay";
+		};
+
+		q6-calibration {
+			compatible = "pico,phoenix-q6-calibration";
+			status = "okay";
+		};
+
+		battery-pm8150b {
+			compatible = "pico,phoenix-pm8150b-battery";
+			status = "okay";
+		};
+
+		venus@aa00000 {
+			compatible = "qcom,sm8250-venus";
+			firmware-name = "venus.mdt";
+			status = "okay";
+		};
+
+		fsa4480@42 {
+			compatible = "fcs,fsa4480";
+			status = "okay";
+		};
+
+		usb-sbu-mux {
+			compatible = "gpio-sbu-mux";
+			status = "okay";
+		};
+
+		connector {
+			compatible = "usb-c-connector";
+			status = "okay";
+		};
+	};
+};

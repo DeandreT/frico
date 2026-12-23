@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+/* Minimal MIT mock SoC .dtsi for offline cpp + dtc build-dtb verification. */
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		adsp_mem: memory@8a100000 {
+			reg = <0x0 0x8a100000 0x0 0x1d00000>;
+			no-map;
+		};
+	};
+
+	soc@0 {
+		gpu: gpu@3d00000 {
+			compatible = "qcom,adreno-650.2", "qcom,adreno";
+		};
+	};
+};
