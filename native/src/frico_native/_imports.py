@@ -8,6 +8,7 @@ without modifying or duplicating their implementations.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -25,6 +26,33 @@ def _ensure_sys_path(rel_path: str) -> None:
         text = str(candidate)
         if text not in sys.path:
             sys.path.insert(0, text)
+
+
+def _load_sibling_module(module_name: str, rel_file_path: str) -> ModuleType:
+    """Load a checked-in sibling Python module strictly read-only and cache it."""
+    existing = sys.modules.get(module_name)
+    if existing is not None:
+        return existing
+
+    for rel_dir in ("native/src", "system/src", "target/src", "steamframe/src", "board"):
+        _ensure_sys_path(rel_dir)
+
+    rroot = repo_root().resolve()
+    target = (rroot / rel_file_path).resolve()
+    if not target.is_relative_to(rroot) or not target.is_file():
+        raise ImportError(f"Sibling module not found inside repository: {rel_file_path}")
+
+    spec = importlib.util.spec_from_file_location(module_name, target)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load sibling module spec for {rel_file_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    return mod
 
 
 def import_frico_board() -> tuple[ModuleType, ModuleType, ModuleType, ModuleType]:
@@ -76,3 +104,18 @@ def import_frico_system() -> tuple[ModuleType, ModuleType, ModuleType, ModuleTyp
     import frico_system.vfs as sys_vfs  # type: ignore[import-not-found]
 
     return sys_assembler, sys_ext4, sys_integrity, sys_vfs
+
+
+def import_system_audio() -> ModuleType:
+    """Import ``system/audio/check_audio_stack.py`` read-only."""
+    return _load_sibling_module("_frico_system_audio_check", "system/audio/check_audio_stack.py")
+
+
+def import_system_network() -> ModuleType:
+    """Import ``system/network/check_network.py`` read-only."""
+    return _load_sibling_module("_frico_system_network_check", "system/network/check_network.py")
+
+
+def import_system_power() -> ModuleType:
+    """Import ``system/power/check_power_prereqs.py`` read-only."""
+    return _load_sibling_module("_frico_system_power_check", "system/power/check_power_prereqs.py")

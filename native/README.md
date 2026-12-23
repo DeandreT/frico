@@ -28,32 +28,27 @@ PYTHONPATH=native/src python3 -m frico_native plan \
   --kernel-dir /path/to/phoenix-7.2-15 \
   --pkg-dir /path/to/overpressure-2026.12.6
 
-# Build a fresh private (0700) non-flashable board bundle
+# Build a fresh private (0700) default non-flashable board bundle (all opt-ins disabled)
 PYTHONPATH=native/src python3 -m frico_native build \
   --kernel-dir /path/to/phoenix-7.2-15 \
   --pkg-dir /path/to/overpressure-2026.12.6 \
-  --output /path/to/private/pico4-native-bundle
-
-# Optional: include separate verified identity-only steamos-manager overlay
-PYTHONPATH=native/src python3 -m frico_native build \
-  --inputs-dir /path/to/combined-inputs \
-  --include-manager-profile \
   --output /path/to/private/pico4-native-bundle
 
 # Optional: compare read-only against a clean user-supplied offline ARM64 base
 PYTHONPATH=native/src python3 -m frico_native build \
-  --kernel-dir /path/to/phoenix-7.2-15 \
-  --pkg-dir /path/to/overpressure-2026.12.6 \
+  --inputs-dir /path/to/combined-inputs \
   --base-dir /path/to/offline-arm64-base \
   --output /path/to/private/pico4-native-bundle
 
-# Optional: assemble a private rootless ext4 image via frico_system on a suitable base
+# Optional: enable opt-in native integrations and assemble a private rootless ext4 image
 # (refuses silent file replacement unless --allow-overlay-replace is passed explicitly)
 PYTHONPATH=native/src python3 -m frico_native build \
-  --kernel-dir /path/to/phoenix-7.2-15 \
-  --pkg-dir /path/to/overpressure-2026.12.6 \
+  --inputs-dir /path/to/combined-inputs \
   --base-dir /path/to/offline-arm64-base \
   --include-manager-profile \
+  --include-standalone-session \
+  --include-wifi \
+  --include-audio \
   --assemble-rootfs \
   --output /path/to/private/pico4-native-bundle-ext4
 
@@ -64,14 +59,25 @@ PYTHONPATH=native/src python3 -m frico_native compare-base \
   --base-dir /path/to/offline-arm64-base
 ```
 
+## Opt-In Native Integrations (Disabled by Default)
+
+Leaving all opt-in flags off preserves the default bundle layout and `target/overlay` tree digest unchanged. Every opt-in verifies real kernel/DTB, target, and base prerequisites rather than letting a manifest claim activation, and refuses unsafe combinations cleanly.
+
+- **`--include-manager-profile`:** Stages the verified identity-only `steamos-manager` PICO 4 TOML profile in a separate `manager-profile/` overlay without running `steamos-manager` or enabling hardware tuning. Refuses unsorted DTB profile shadowing against `--base-dir`.
+- **`--include-standalone-session`:** Stages `frico_target`'s guarded, **disabled-by-default** unprivileged Monado+Basalt user unit (`/usr/lib/systemd/user/frico-pico4-monado.service`, no `[Install]`, `Restart=no`, `NoNewPrivileges=yes`) and preflight launcher (`/usr/libexec/frico/pico4-monado-standalone`) after verifying kernel/DTB thermal, PM8150B JEITA, USB-C PD, GD32 fan UART, panel, and `pico4-power` helper prerequisites (`reports/power-prereqs.json`). Staged without `--base-dir`, it remains valid and clearly not launch-ready (`base_prerequisites_verified: false`). With `--base-dir`, requires verified AArch64 Mesa Turnip ICD, OpenXR loader, Basalt sonames, and confined executable AArch64 `/usr/bin/python3` (following normal in-tree symlinks such as `python3 -> python3.13`), `/usr/bin/env`, and `/usr/bin/systemctl` (usable by an unprivileged user), refuses pre-enabled unit links or unsafe `50-pico4-power-key.conf` overrides, and reports firmware, calibration, DRM panel probe, and live `pico4-fan`/`battery-guard` daemon prerequisites.
+- **`--include-wifi`:** Stages the separate MIT NetworkManager backend drop-in (`etc/NetworkManager/conf.d/45-frico-pico4-wifi-backend.conf` setting `[device] wifi.backend=iwd`) under `wifi-overlay/` while preserving all stock files untouched and enabling zero auto-connect or services (`reports/wifi-check.json`). Verifies QCA6390 kernel/DTB enablement, staged `pico4-base` Wi-Fi/`systemd.link` configs, and (with `--base-dir`) real executable AArch64 `NetworkManager` and `iwd` daemons (never satisfied by CLI clients), effective NetworkManager precedence, `10-pico4-wlan.link` precedence, and BlueZ config compatibility. Live hardware still requires owner-supplied QCA6390 firmware, `/mnt/vendor/persist` MACs, and post-mount driver rebind (`ath11k_pci`/`hci_qca` are built-in `=y`).
+- **`--include-audio` (requires `--base-dir`):** Stages a separate non-destructive `SPA_PLUGIN_DIR` overlay under `audio-overlay/` (`usr/lib/overpressure-spa-0.2/alsa/libspa-alsa.so` plus scoped user-service drop-ins for existing PipeWire/WirePlumber units only) via `system/audio`, leaving stock `/usr/lib/spa-0.2/alsa/libspa-alsa.so` untouched and installing zero services or Pacman hooks (`reports/audio-integration.json`). Refuses incompatible (non-`1:1.6.8`), incomplete, or non-pristine bases. Live headset audio still requires ADSP firmware (`adsp.mdt`), device-owned ACDB/SAMI calibration blobs, and `hexagonrpcd`/`pico4-audiocal` runtime provisioning.
+
 ## Output Layout
 
 ```text
 <OUT>/                                 (0700, fresh path outside repository)
 ├── board/                             (0700; verified Image.gz, .dtb, config, version, 0600)
-├── target/                            (0700; unmodified frico_target stage + overlay/)
-├── manager-profile/                   (0700; opt-in --include-manager-profile only, 0755/0644 overlay/)
-├── reports/                           (0700; board/kernel/DTB/target and optional base/merge JSON reports)
+├── target/                            (0700; frico_target stage + overlay/)
+├── manager-profile/                   (0700; opt-in --include-manager-profile, 0755/0644 overlay/)
+├── wifi-overlay/                      (0700; opt-in --include-wifi, 0755/0644 overlay/)
+├── audio-overlay/                     (0700; opt-in --include-audio, SPA_PLUGIN_DIR overlay + manifest)
+├── reports/                           (0700; board/kernel/DTB/target and opt-in/base JSON reports)
 ├── rootfs/                            (0700; opt-in --assemble-rootfs verified ext4 + manifest)
 └── manifest.json                      (0600; provenance, digests, prerequisites, omissions, boundaries)
 ```
@@ -79,10 +85,9 @@ PYTHONPATH=native/src python3 -m frico_native compare-base \
 ## Safety Assumptions & Limits
 
 - **Private output & no concurrent modifications:** `--output` must be a new path outside the repository without symlink ancestors and is created `0700`. Do not modify input, base, or bundle trees concurrently while `build`, `compare-base`, or `verify` runs.
-- **Clean user-supplied base assumptions:** `--base-dir` is read strictly read-only and root-confined (no binaries, daemons, or services are executed; host system paths, user homes, symlink ancestors, and live `/proc`/`/sys` trees are refused). A suitable base must be a clean offline AArch64 OS tree containing a valid `os-release` and verified AArch64 ELF loader, `libc`, and init, with no x86/x86_64 binaries, setuid/setgid files, mixed host ownership, `/home` user data, escaping symlinks, special nodes, or VM/QEMU smoke/mock/synthetic-ID artifacts.
-- **Separate overlays & verified comparison:** Per-file conflicts and runtime checks (OpenXR precedence, Valve foveation layer, PipeWire `1:1.6.8` ABI, Basalt sonames, `steamos-manager` unsorted profile shadowing) are recorded in `reports/merge-plan.json`. Prefer keeping separate overlays over replacing base files; `compare-base` verifies the bundle against production pins before reading overlay manifests or comparing against `--base-dir`.
-- **Offline `steamos-manager` match:** `evaluate_profiles_against_dtb` and opt-in `--include-manager-profile` verify offline FDT matching and identity-only TOML schema without running `steamos-manager` or enabling hardware tuning.
-- **Boot & rollback limits:** Bundles are non-flashable (`boot_ready: false`, `flashable_image: false`) and physical PICO 4 hardware boot is unverified. Standard consumer PICO 4 units have no verified vendor-supported bootloader unlock or OS rollback path; independently verify a real device backup and rollback method before any hardware experimentation.
+- **Clean user-supplied base assumptions:** `--base-dir` is read strictly read-only and root-confined (no binaries, daemons, or services are executed; host system paths, user homes, symlink ancestors, and live `/proc`/`/sys` trees are refused). A suitable base must be a clean offline AArch64 OS tree containing a valid `os-release` and verified AArch64 ELF loader, `libc`, and init, with no x86/x86_64 binaries, setuid/setgid files, mixed host ownership, `/home` user data, escaping symlinks, special nodes, CPU Lavapipe ICD/libraries, or VM/QEMU mock/smoke/synthetic-ID artifacts.
+- **Separate overlays & verified comparison:** Per-file conflicts and runtime checks (OpenXR precedence, Valve foveation layer, PipeWire `1:1.6.8` ABI, Basalt sonames, NetworkManager/`systemd.link`/BlueZ compatibility, `steamos-manager` unsorted profile shadowing) are recorded in `reports/merge-plan.json`. Prefer keeping separate overlays over replacing base files; `compare-base` verifies the bundle against production pins before reading overlay manifests or comparing against `--base-dir`.
+- **Boot & rollback limits:** Bundles are non-flashable (`boot_ready: false`, `flashable_image: false`) and physical PICO 4 hardware boot, live rendering, tracking, wireless, audio, and sustained thermal/battery behavior remain unverified. Standard consumer PICO 4 units have no verified vendor-supported bootloader unlock or OS rollback path; independently verify a real device backup and rollback method before any hardware experimentation.
 
 ## Offline Tests
 

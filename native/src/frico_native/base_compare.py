@@ -10,6 +10,7 @@ the base tree.
 
 from __future__ import annotations
 
+import configparser
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -23,6 +24,8 @@ from ._imports import (
     import_frico_steamframe,
     import_frico_steamframe_extras,
     import_frico_system,
+    import_system_audio,
+    import_system_network,
     repo_root,
 )
 from .pins import KNOWN_OVERLAY_CONFLICT_GUIDANCE
@@ -191,13 +194,30 @@ def _verify_confined_aarch64_elf(
     rel_path: str,
     sys_vfs: Any,
     sf_elf: Any,
+    *,
+    require_executable: bool = False,
+    require_world_executable: bool = False,
 ) -> tuple[bool, str | None, str]:
-    """Verify ``rel_path`` resolves inside ``entries`` to a compatible AArch64 ELF64 LE file."""
+    """Verify ``rel_path`` resolves inside ``entries`` to a compatible AArch64 ELF64 LE file.
+
+    Follows normal confined in-tree symlinks (e.g. ``usr/bin/python3 -> python3.13``)
+    while refusing escaping symlinks and loops. Ordinary shared libraries leave
+    ``require_executable=False`` so ``0644`` ``.so`` files remain valid, while executables
+    and daemons check execute permission bits on the resolved regular file.
+    """
     ent, resolved, err = _resolve_entry_in_base(entries, rel_path, sys_vfs)
     if ent is None or resolved is None:
         return False, None, err or "missing"
     if ent.kind != "file":
         return False, "/" + resolved, f"not_regular_file:{ent.kind}"
+    if require_world_executable:
+        if (ent.mode & 0o111) == 0:
+            return False, "/" + resolved, f"not_executable:mode_{ent.mode:04o}"
+        if (ent.mode & 0o111) != 0o111:
+            return False, "/" + resolved, f"not_executable_for_unprivileged_user:mode_{ent.mode:04o}"
+    elif require_executable:
+        if not (ent.mode & 0o100):
+            return False, "/" + resolved, f"not_executable:mode_{ent.mode:04o}"
     try:
         analysis = sf_elf.analyze_elf(
             ent.host_path, display_path="/" + resolved, follow_symlinks=False
@@ -402,7 +422,7 @@ def _detect_vm_and_smoke_contamination(
     for rel, ent in sorted(entries.items()):
         base_name = rel.rsplit("/", 1)[-1]
 
-        # 1. Frico VM mock OpenXR manifest/library & VM probe binaries
+        # 1. Frico VM mock OpenXR manifest/library, CPU Lavapipe ICD, & VM probe binaries
         if (
             rel == "etc/openxr/frico_mock_runtime.json"
             or (
@@ -420,6 +440,24 @@ def _detect_vm_and_smoke_contamination(
                 "vm_mock_openxr",
                 "/" + rel,
                 "Frico VM/QEMU mock OpenXR shared library must not appear on a native PICO 4 rootfs.",
+            )
+        if (
+            rel.startswith(("usr/share/vulkan/icd.d/", "etc/vulkan/icd.d/"))
+            and base_name.startswith("lvp_icd")
+            and base_name.endswith(".json")
+        ):
+            _add(
+                "emulation_lavapipe",
+                "/" + rel,
+                "CPU software Vulkan Lavapipe ICD must not appear on a native PICO 4 rootfs (requires Mesa Turnip).",
+            )
+        if rel.startswith("usr/lib/") and (
+            base_name == "libvulkan_lvp.so" or base_name.startswith("libvulkan_lvp.so.")
+        ):
+            _add(
+                "emulation_lavapipe",
+                "/" + rel,
+                "CPU software Vulkan Lavapipe library must not appear on a native PICO 4 rootfs (requires Mesa Turnip).",
             )
         if rel in ("usr/bin/frico-xr-probe", "usr/local/bin/frico-xr-probe"):
             _add(
@@ -750,11 +788,11 @@ def _check_base_credibility_and_os(
     )
 
     init_ok, init_res, init_det = _verify_confined_aarch64_elf(
-        entries, "usr/lib/systemd/systemd", sys_vfs, sf_elf
+        entries, "usr/lib/systemd/systemd", sys_vfs, sf_elf, require_executable=True
     )
     if not init_ok:
         alt_ok, alt_res, alt_det = _verify_confined_aarch64_elf(
-            entries, "usr/bin/init", sys_vfs, sf_elf
+            entries, "usr/bin/init", sys_vfs, sf_elf, require_executable=True
         )
         if alt_ok:
             init_ok, init_res, init_det = alt_ok, alt_res, alt_det
@@ -835,12 +873,427 @@ def _check_base_credibility_and_os(
     }
 
 
+def _merge_nm_ini_files(
+    ordered_files: list[tuple[str, str]],
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Merge NetworkManager INI files strictly read-only in precedence order."""
+    merged: dict[str, dict[str, str]] = {}
+    parse_errors: list[str] = []
+    for path_label, text in ordered_files:
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.optionxform = str
+        try:
+            cp.read_string(text)
+        except configparser.Error as exc:
+            parse_errors.append(f"Malformed NetworkManager config {path_label}: {exc}")
+            continue
+        for section in cp.sections():
+            sec_map = merged.setdefault(section, {})
+            for k, v in cp.items(section):
+                sec_map[k.strip()] = v.strip()
+    return merged, parse_errors
+
+
+def _evaluate_base_wifi_integration(
+    entries: dict[str, _BaseEntry],
+    *,
+    nm_ok: bool,
+    nm_detail: str,
+    iwd_daemon_ok: bool,
+    iwd_detail: str,
+    bluetoothd_ok: bool,
+    include_wifi: bool,
+    target_dir: Path | None,
+    sys_vfs: Any,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Read-only base NetworkManager/iwd/systemd.link/BlueZ check reusing ``system/network``."""
+    net_mod = import_system_network()
+    semantic_conflicts: list[dict[str, Any]] = []
+    blocking_errors: list[str] = []
+    warnings: list[str] = []
+
+    # 1. Collect base NetworkManager config files in NetworkManager.conf(5) precedence
+    ordered_nm_files: list[tuple[str, str]] = []
+    observed_nm_paths: list[str] = []
+    base_dropin_by_name: dict[str, tuple[str, str]] = {}
+    has_steamos_defaults = False
+    stock_dropin_conflict = False
+
+    main_ent, main_res, _ = _resolve_entry_in_base(entries, "etc/NetworkManager/NetworkManager.conf", sys_vfs)
+    if main_ent is not None and main_ent.kind == "file":
+        txt = _read_regular_text_nofollow(main_ent.host_path, MAX_TOML_BYTES)
+        if txt is not None:
+            p = "/" + (main_res or "etc/NetworkManager/NetworkManager.conf")
+            ordered_nm_files.append((p, txt))
+            observed_nm_paths.append(p)
+
+    for prefix in ("usr/lib/NetworkManager/conf.d/", "etc/NetworkManager/conf.d/"):
+        for rel, ent in sorted(entries.items()):
+            if not rel.startswith(prefix) or "/" in rel[len(prefix) :] or not rel.endswith(".conf"):
+                continue
+            if ent.kind != "file":
+                continue
+            txt = _read_regular_text_nofollow(ent.host_path, MAX_TOML_BYTES)
+            if txt is None:
+                continue
+            name = rel[len(prefix) :]
+            if name == "10-steamos-defaults.conf":
+                has_steamos_defaults = True
+            base_dropin_by_name[name] = ("/" + rel, txt)
+            observed_nm_paths.append("/" + rel)
+
+    merged_dropin_by_name = dict(base_dropin_by_name)
+    # Layer target/overlay's 50-pico4-wifi-*.conf when target_dir is available
+    if target_dir is not None:
+        ov_nm_dir = target_dir / "overlay" / "etc" / "NetworkManager" / "conf.d"
+        for fname in ("50-pico4-wifi-address.conf", "50-pico4-wifi-autoconnect.conf"):
+            cand = ov_nm_dir / fname
+            if not os.path.islink(cand) and cand.is_file():
+                txt = _read_regular_text_nofollow(cand, MAX_TOML_BYTES)
+                if txt is not None:
+                    merged_dropin_by_name[fname] = (f"target/overlay:/etc/NetworkManager/conf.d/{fname}", txt)
+
+    dropin_basename = net_mod.DROPIN_REL_PATH.rsplit("/", 1)[-1]
+    dropin_text = _read_regular_text_nofollow(net_mod.DROPIN_FILE, MAX_UNIT_BYTES) or ""
+    if include_wifi:
+        existing_45 = entries.get(net_mod.DROPIN_REL_PATH)
+        if existing_45 is not None:
+            existing_txt = (
+                _read_regular_text_nofollow(existing_45.host_path, MAX_UNIT_BYTES)
+                if existing_45.kind == "file"
+                else None
+            )
+            if existing_45.kind != "file" or existing_txt != dropin_text:
+                stock_dropin_conflict = True
+                msg = (
+                    f"Base already contains /{net_mod.DROPIN_REL_PATH} with differing content or kind; "
+                    "refusing to replace existing NetworkManager configuration."
+                )
+                blocking_errors.append(msg)
+        merged_dropin_by_name[dropin_basename] = (f"wifi-overlay:/{net_mod.DROPIN_REL_PATH}", dropin_text)
+
+    for fname in sorted(merged_dropin_by_name):
+        ordered_nm_files.append(merged_dropin_by_name[fname])
+
+    active_nm, nm_parse_errors = _merge_nm_ini_files(ordered_nm_files)
+    parsed_nm = net_mod.ParsedNmConfig(
+        header_files=tuple(p for p, _ in ordered_nm_files),
+        active=active_nm,
+        defaults={"device": {"wifi.backend": "wpa_supplicant"}},
+    )
+    eff_backend_val, eff_backend_src = parsed_nm.get_effective("device", "wifi.backend")
+
+    nm_validation_errors: list[str] = list(nm_parse_errors)
+    if include_wifi:
+        nm_validation_errors.extend(
+            net_mod.validate_nm_effective_config(
+                parsed_nm,
+                require_iwd=True,
+                check_steamos_defaults=has_steamos_defaults,
+            )
+        )
+        if not has_steamos_defaults:
+            warnings.append(
+                "Base lacks /usr/lib/NetworkManager/conf.d/10-steamos-defaults.conf; "
+                "SteamOS DNS/IPv6-privacy/powersave defaults were not verified."
+            )
+    elif observed_nm_paths:
+        # Read-only safety check even when --include-wifi is off
+        polkit_val, _ = parsed_nm.get_effective("main", "auth-polkit")
+        if polkit_val is not None and polkit_val.lower() in ("false", "0", "no"):
+            nm_validation_errors.append(
+                f"[main] auth-polkit={polkit_val!r} weakens NetworkManager authorization controls"
+            )
+        scan_rand_val, _ = parsed_nm.get_effective("device", "wifi.scan-rand-mac-address")
+        if scan_rand_val is not None and scan_rand_val.lower() in ("no", "false", "0"):
+            nm_validation_errors.append(
+                f"[device] wifi.scan-rand-mac-address={scan_rand_val!r} weakens scan MAC randomization privacy"
+            )
+
+    higher_priority_override = [
+        src_path
+        for name, (src_path, txt) in sorted(base_dropin_by_name.items())
+        if name > dropin_basename and "wifi.backend" in txt
+    ]
+    if higher_priority_override and eff_backend_val != "iwd":
+        semantic_conflicts.append(
+            {
+                "id": "networkmanager_wifi_backend_overridden",
+                "severity": "error" if include_wifi else "warning",
+                "paths": higher_priority_override,
+                "detail": (
+                    f"Base NetworkManager drop-in(s) {higher_priority_override} override [device] wifi.backend "
+                    f"to {eff_backend_val!r}, defeating 45-frico-pico4-wifi-backend.conf (wifi.backend=iwd)."
+                ),
+            }
+        )
+
+    # 2. Combined systemd.link(5) precedence check
+    link_files: dict[str, str] = {}
+    for prefix in ("usr/lib/systemd/network/", "etc/systemd/network/"):
+        for rel, ent in sorted(entries.items()):
+            if not rel.startswith(prefix) or "/" in rel[len(prefix) :] or not rel.endswith(".link"):
+                continue
+            if ent.kind != "file":
+                continue
+            txt = _read_regular_text_nofollow(ent.host_path, MAX_UNIT_BYTES)
+            if txt is not None:
+                link_files[rel[len(prefix) :]] = txt
+    if target_dir is not None:
+        tlink = target_dir / "overlay" / "usr" / "lib" / "systemd" / "network" / "10-pico4-wlan.link"
+        if not os.path.islink(tlink) and tlink.is_file():
+            txt = _read_regular_text_nofollow(tlink, MAX_UNIT_BYTES)
+            if txt is not None and "10-pico4-wlan.link" not in link_files:
+                link_files["10-pico4-wlan.link"] = txt
+
+    link_policy: dict[str, Any] | None = None
+    if link_files and ("10-pico4-wlan.link" in link_files or include_wifi):
+        link_policy = net_mod.validate_link_policy(link_files)
+        if not link_policy.get("passed"):
+            semantic_conflicts.append(
+                {
+                    "id": "systemd_link_wlan0_precedence_conflict",
+                    "severity": "error" if include_wifi else "warning",
+                    "paths": [f"/usr/lib/systemd/network/{n}" for n in link_policy.get("evaluated_order", [])],
+                    "detail": "; ".join(link_policy.get("errors", [])),
+                }
+            )
+
+    # 3. BlueZ base config validation (when present in base)
+    bt_main_ent, _, _ = _resolve_entry_in_base(entries, "etc/bluetooth/main.conf", sys_vfs)
+    bt_input_ent, _, _ = _resolve_entry_in_base(entries, "etc/bluetooth/input.conf", sys_vfs)
+    bluez_check: dict[str, Any] | None = None
+    if (bt_main_ent is not None and bt_main_ent.kind == "file") or (
+        bt_input_ent is not None and bt_input_ent.kind == "file"
+    ):
+        main_txt = (
+            _read_regular_text_nofollow(bt_main_ent.host_path, MAX_UNIT_BYTES) or ""
+            if bt_main_ent is not None and bt_main_ent.kind == "file"
+            else "[General]\nPrivacy = device\n"
+        )
+        input_txt = (
+            _read_regular_text_nofollow(bt_input_ent.host_path, MAX_UNIT_BYTES) or ""
+            if bt_input_ent is not None and bt_input_ent.kind == "file"
+            else ""
+        )
+        bluez_check = net_mod.validate_bluez_configs(main_txt, input_txt)
+        if not bluez_check.get("passed"):
+            semantic_conflicts.append(
+                {
+                    "id": "bluez_config_incompatibility",
+                    "severity": "error" if include_wifi else "warning",
+                    "paths": ["/etc/bluetooth/main.conf", "/etc/bluetooth/input.conf"],
+                    "detail": "; ".join(bluez_check.get("errors", [])),
+                }
+            )
+
+    if include_wifi:
+        if not nm_ok:
+            blocking_errors.append(
+                f"--include-wifi requires verified executable AArch64 /usr/bin/NetworkManager daemon in base rootfs ({nm_detail})"
+            )
+        if not iwd_daemon_ok:
+            blocking_errors.append(
+                f"--include-wifi requires verified executable AArch64 /usr/lib/iwd/iwd daemon in base rootfs "
+                f"({iwd_detail}; CLI tools such as iwctl do not satisfy daemon checks)"
+            )
+        if nm_validation_errors:
+            blocking_errors.append(
+                "--include-wifi effective NetworkManager configuration failed validation: "
+                + "; ".join(nm_validation_errors)
+            )
+        if link_policy is not None and not link_policy.get("passed"):
+            blocking_errors.append(
+                "--include-wifi systemd.link precedence failed: "
+                + "; ".join(link_policy.get("errors", []))
+            )
+        if bluez_check is not None and not bluez_check.get("passed"):
+            blocking_errors.append(
+                "--include-wifi base BlueZ configuration failed validation: "
+                + "; ".join(bluez_check.get("errors", []))
+            )
+        if not bluetoothd_ok:
+            warnings.append(
+                "Base lacks verified AArch64 /usr/lib/bluetooth/bluetoothd daemon; "
+                "QCA6390 Bluetooth 5.1 support is absent from base."
+            )
+
+    return (
+        {
+            "opt_in_wifi_included": include_wifi,
+            "base_daemons": {
+                "NetworkManager": nm_ok,
+                "iwd": iwd_daemon_ok,
+                "bluetoothd": bluetoothd_ok,
+            },
+            "nm_config_files_observed": sorted(observed_nm_paths),
+            "has_steamos_defaults": has_steamos_defaults,
+            "effective_wifi_backend": {"value": eff_backend_val, "source": eff_backend_src},
+            "stock_dropin_conflict": stock_dropin_conflict,
+            "nm_validation_errors": nm_validation_errors,
+            "link_policy": link_policy,
+            "bluez_config_check": bluez_check,
+            "blocking_errors": blocking_errors,
+            "warnings": warnings,
+            "wifi_activated": False,
+            "auto_connect_enabled": False,
+            "services_activated": False,
+            "hardware_wifi_bt_verified": False,
+        },
+        semantic_conflicts,
+    )
+
+
+def _evaluate_base_standalone_session_integration(
+    entries: dict[str, _BaseEntry],
+    *,
+    verified_turnip: bool,
+    openxr_loader_ok: bool,
+    basalt_libs_ok: bool,
+    systemctl_ok: bool,
+    systemctl_detail: str,
+    env_ok: bool,
+    env_detail: str,
+    python3_ok: bool,
+    python3_detail: str,
+    include_standalone_session: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Verify actual base runtime prerequisites and safety invariants for standalone Monado+Basalt."""
+    semantic_conflicts: list[dict[str, Any]] = []
+    blocking_errors: list[str] = []
+    warnings: list[str] = []
+
+    pre_enabled_links = sorted(
+        "/" + rel
+        for rel in entries
+        if rel.startswith(("etc/systemd/user/", "usr/lib/systemd/user/"))
+        and (".wants/" in rel or ".requires/" in rel)
+        and rel.rsplit("/", 1)[-1] == "frico-pico4-monado.service"
+    )
+    if pre_enabled_links:
+        semantic_conflicts.append(
+            {
+                "id": "standalone_session_pre_enabled",
+                "severity": "error" if include_standalone_session else "warning",
+                "paths": pre_enabled_links,
+                "detail": (
+                    "Base rootfs pre-enables frico-pico4-monado.service via systemd user wants/requires symlink; "
+                    "standalone session must remain disabled by default."
+                ),
+            }
+        )
+
+    powerkey_conf_present = any(
+        p in entries
+        for p in (
+            "usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf",
+            "etc/systemd/logind.conf.d/50-pico4-power-key.conf",
+        )
+    )
+    powerkey_unit_present = any(
+        p in entries
+        for p in (
+            "usr/lib/systemd/system/pico4-powerkey.service",
+            "etc/systemd/system/pico4-powerkey.service",
+        )
+    )
+    unsafe_power_key_override = powerkey_conf_present and not powerkey_unit_present
+    if unsafe_power_key_override:
+        semantic_conflicts.append(
+            {
+                "id": "unsafe_logind_power_key_override",
+                "severity": "error" if include_standalone_session else "warning",
+                "paths": ["/usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf"],
+                "detail": (
+                    "Base sets HandlePowerKey=ignore via 50-pico4-power-key.conf without pico4-powerkey.service; "
+                    "power button would be silently ignored."
+                ),
+            }
+        )
+
+    graphics_xr_prereqs_met = bool(
+        verified_turnip
+        and openxr_loader_ok
+        and basalt_libs_ok
+        and systemctl_ok
+        and env_ok
+        and python3_ok
+    )
+
+    if include_standalone_session:
+        if not verified_turnip:
+            blocking_errors.append(
+                "--include-standalone-session requires verified AArch64 Mesa Turnip Vulkan ICD "
+                "(/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json -> libvulkan_freedreno.so) in base rootfs"
+            )
+        if not openxr_loader_ok:
+            blocking_errors.append(
+                "--include-standalone-session requires verified AArch64 /usr/lib/libopenxr_loader.so.1 in base rootfs"
+            )
+        if not basalt_libs_ok:
+            blocking_errors.append(
+                "--include-standalone-session requires all pinned AArch64 Basalt runtime shared libraries in base rootfs"
+            )
+        if not python3_ok:
+            blocking_errors.append(
+                f"--include-standalone-session requires confined executable AArch64 /usr/bin/python3 in base rootfs ({python3_detail})"
+            )
+        if not env_ok:
+            blocking_errors.append(
+                f"--include-standalone-session requires confined executable AArch64 /usr/bin/env in base rootfs ({env_detail})"
+            )
+        if not systemctl_ok:
+            blocking_errors.append(
+                f"--include-standalone-session requires confined executable AArch64 /usr/bin/systemctl in base rootfs ({systemctl_detail})"
+            )
+        if pre_enabled_links:
+            blocking_errors.append(
+                f"--include-standalone-session refuses pre-enabled frico-pico4-monado.service symlink(s): {pre_enabled_links}"
+            )
+        if unsafe_power_key_override:
+            blocking_errors.append(
+                "--include-standalone-session refuses unsafe 50-pico4-power-key.conf without pico4-powerkey.service"
+            )
+        warnings.append(
+            "Standalone session remains disabled by default; live operator provisioning of "
+            "pico4-fan.service, pico4-battery-guard.service, firmware, calibration, and DRM panel probe is still required."
+        )
+
+    return (
+        {
+            "opt_in_standalone_session_included": include_standalone_session,
+            "enabled_by_default": False,
+            "services_activated": False,
+            "session_launch_ready": False,
+            "real_hardware_safety_verified": False,
+            "graphics_xr_prereqs_met": graphics_xr_prereqs_met,
+            "python3_runtime_present": python3_ok,
+            "env_runtime_present": env_ok,
+            "systemctl_runtime_present": systemctl_ok,
+            "pre_enabled_unit_links": pre_enabled_links,
+            "unsafe_power_key_override": unsafe_power_key_override,
+            "blocking_errors": blocking_errors,
+            "warnings": warnings,
+        },
+        semantic_conflicts,
+    )
+
+
 def _check_runtime_prerequisites(
     entries: dict[str, _BaseEntry],
     rootfs_audit: dict[str, Any],
     *,
+    base_abs: Path,
     dtb_path: Path | None,
     include_manager_profile: bool,
+    include_standalone_session: bool,
+    include_wifi: bool,
+    include_audio: bool,
+    target_dir: Path | None,
+    audio_overlay_dir: Path | None,
+    expected_target_manifest_sha256: str | None,
+    expected_audio_manifest_sha256: str | None,
+    require_pinned_audio_plugin: bool,
     sf_manager: Any,
     sf_elf: Any,
     sys_vfs: Any,
@@ -854,9 +1307,23 @@ def _check_runtime_prerequisites(
         )
     )
 
-    def _elf_ok(rel_path: str) -> bool:
-        ok, _, _ = _verify_confined_aarch64_elf(entries, rel_path, sys_vfs, sf_elf)
+    def _lib_ok(rel_path: str) -> bool:
+        ok, _, _ = _verify_confined_aarch64_elf(
+            entries, rel_path, sys_vfs, sf_elf, require_executable=False
+        )
         return ok
+
+    def _exec_check(
+        rel_path: str, *, require_world_executable: bool = False
+    ) -> tuple[bool, str | None, str]:
+        return _verify_confined_aarch64_elf(
+            entries,
+            rel_path,
+            sys_vfs,
+            sf_elf,
+            require_executable=True,
+            require_world_executable=require_world_executable,
+        )
 
     verified_turnip = any(
         icd.get("is_turnip_declared") and icd.get("status") == "verified_aarch64_elf"
@@ -867,36 +1334,66 @@ def _check_runtime_prerequisites(
     basalt_missing: list[dict[str, str]] = []
     for soname in required_basalt_sonames:
         ok, resolved, detail = _verify_confined_aarch64_elf(
-            entries, f"usr/lib/{soname}", sys_vfs, sf_elf
+            entries, f"usr/lib/{soname}", sys_vfs, sf_elf, require_executable=False
         )
         if ok:
             basalt_present.append(soname)
         else:
             basalt_missing.append({"soname": soname, "detail": detail})
 
-    nm_ok = _elf_ok("usr/bin/NetworkManager")
-    iwd_daemon_ok = _elf_ok("usr/lib/iwd/iwd")
-    bluetoothd_ok = _elf_ok("usr/lib/bluetooth/bluetoothd")
+    nm_ok, _, nm_detail = _exec_check("usr/bin/NetworkManager")
+    iwd_daemon_ok, _, iwd_detail = _exec_check("usr/lib/iwd/iwd")
+    bluetoothd_ok, _, _ = _exec_check("usr/lib/bluetooth/bluetoothd")
+    openxr_loader_ok = _lib_ok("usr/lib/libopenxr_loader.so.1")
+    systemd_init_ok, _, _ = _exec_check("usr/lib/systemd/systemd")
+    systemctl_ok, systemctl_res, systemctl_detail = _exec_check(
+        "usr/bin/systemctl", require_world_executable=True
+    )
+    env_ok, env_res, env_detail = _exec_check("usr/bin/env", require_world_executable=True)
+    python3_ok, python3_res, python3_detail = _exec_check(
+        "usr/bin/python3", require_world_executable=True
+    )
+    pipewire_ok, _, _ = _exec_check("usr/bin/pipewire")
+    wireplumber_ok, _, _ = _exec_check("usr/bin/wireplumber")
+    gamescope_ok, _, _ = _exec_check("usr/bin/gamescope")
 
     runtime_components: dict[str, dict[str, Any]] = {
         "glibc_aarch64_loader": {
-            "present": _elf_ok("usr/lib/ld-linux-aarch64.so.1") and _elf_ok("usr/lib/libc.so.6"),
+            "present": _lib_ok("usr/lib/ld-linux-aarch64.so.1") and _lib_ok("usr/lib/libc.so.6"),
             "checked": ["/usr/lib/ld-linux-aarch64.so.1", "/usr/lib/libc.so.6"],
         },
         "systemd_init": {
-            "present": _elf_ok("usr/lib/systemd/systemd"),
+            "present": systemd_init_ok,
             "checked": ["/usr/lib/systemd/systemd"],
+        },
+        "systemd_systemctl": {
+            "present": systemctl_ok,
+            "resolved_path": systemctl_res,
+            "detail": systemctl_detail,
+            "checked": ["/usr/bin/systemctl"],
+        },
+        "coreutils_env": {
+            "present": env_ok,
+            "resolved_path": env_res,
+            "detail": env_detail,
+            "checked": ["/usr/bin/env"],
+        },
+        "python3_runtime": {
+            "present": python3_ok,
+            "resolved_path": python3_res,
+            "detail": python3_detail,
+            "checked": ["/usr/bin/python3"],
         },
         "mesa_turnip_vulkan_icd": {
             "present": verified_turnip,
             "checked": ["verified aarch64 Freedreno/Turnip ICD ELF via frico_steamframe.audit_rootfs"],
         },
         "openxr_loader": {
-            "present": _elf_ok("usr/lib/libopenxr_loader.so.1"),
+            "present": openxr_loader_ok,
             "checked": ["/usr/lib/libopenxr_loader.so.1"],
         },
         "pipewire_wireplumber": {
-            "present": _elf_ok("usr/bin/pipewire") and _elf_ok("usr/bin/wireplumber"),
+            "present": pipewire_ok and wireplumber_ok,
             "checked": ["/usr/bin/pipewire", "/usr/bin/wireplumber"],
         },
         "networkmanager_iwd_bluez": {
@@ -911,10 +1408,10 @@ def _check_runtime_prerequisites(
                 "/usr/lib/iwd/iwd",
                 "/usr/lib/bluetooth/bluetoothd",
             ],
-            "note": "Checks actual AArch64 daemon binaries only; CLI tools (iwctl, bluetoothctl) do not satisfy daemon checks.",
+            "note": "Checks actual executable AArch64 daemon binaries only; CLI tools (iwctl, bluetoothctl) do not satisfy daemon checks.",
         },
         "gamescope": {
-            "present": _elf_ok("usr/bin/gamescope"),
+            "present": gamescope_ok,
             "checked": ["/usr/bin/gamescope"],
         },
         "basalt_opencv_runtime_libs": {
@@ -1047,10 +1544,10 @@ def _check_runtime_prerequisites(
     # Actual ARM64 SteamVR binary indicator check (distinct from an empty /opt/steamvr directory)
     steamvr_dir_present = "opt/steamvr" in entries and entries["opt/steamvr"].kind == "dir"
     vrserver_ok, vrserver_res, vrserver_det = _verify_confined_aarch64_elf(
-        entries, "opt/steamvr/bin/linuxarm64/vrserver", sys_vfs, sf_elf
+        entries, "opt/steamvr/bin/linuxarm64/vrserver", sys_vfs, sf_elf, require_executable=True
     )
     vrcomp_ok, vrcomp_res, vrcomp_det = _verify_confined_aarch64_elf(
-        entries, "opt/steamvr/bin/linuxarm64/vrcompositor", sys_vfs, sf_elf
+        entries, "opt/steamvr/bin/linuxarm64/vrcompositor", sys_vfs, sf_elf, require_executable=True
     )
     steamxr_ent, _, _ = _resolve_entry_in_base(entries, "opt/steamvr/steamxr_linuxarm64.json", sys_vfs)
     steamxr_manifest_present = steamxr_ent is not None and steamxr_ent.kind == "file"
@@ -1072,12 +1569,91 @@ def _check_runtime_prerequisites(
         "binaries_executed": False,
     }
 
+    wifi_integration, wifi_sem_conflicts = _evaluate_base_wifi_integration(
+        entries,
+        nm_ok=nm_ok,
+        nm_detail=nm_detail,
+        iwd_daemon_ok=iwd_daemon_ok,
+        iwd_detail=iwd_detail,
+        bluetoothd_ok=bluetoothd_ok,
+        include_wifi=include_wifi,
+        target_dir=target_dir,
+        sys_vfs=sys_vfs,
+    )
+    semantic_conflicts.extend(wifi_sem_conflicts)
+
+    standalone_integration, standalone_sem_conflicts = _evaluate_base_standalone_session_integration(
+        entries,
+        verified_turnip=verified_turnip,
+        openxr_loader_ok=openxr_loader_ok,
+        basalt_libs_ok=runtime_components["basalt_opencv_runtime_libs"]["present"],
+        systemctl_ok=systemctl_ok,
+        systemctl_detail=systemctl_detail,
+        env_ok=env_ok,
+        env_detail=env_detail,
+        python3_ok=python3_ok,
+        python3_detail=python3_detail,
+        include_standalone_session=include_standalone_session,
+    )
+    semantic_conflicts.extend(standalone_sem_conflicts)
+
+    audio_integration: dict[str, Any] | None = None
+    audio_blocking_errors: list[str] = []
+    if target_dir is not None:
+        audio_mod = import_system_audio()
+        audio_state = audio_mod.inspect_audio_integration_state(
+            base_abs,
+            target_dir,
+            optin_overlay=audio_overlay_dir,
+            expected_pico4_manifest_sha256=expected_target_manifest_sha256,
+            expected_optin_manifest_sha256=expected_audio_manifest_sha256,
+            require_pinned_plugin=require_pinned_audio_plugin,
+        )
+        missing_audio_cfgs = list(
+            (audio_state.get("overlay_checks") or {}).get("pico4_configs_missing", [])
+        )
+        if include_audio:
+            expected_status = "selected" if audio_overlay_dir is not None else "staged-only"
+            if missing_audio_cfgs:
+                audio_blocking_errors.append(
+                    "--include-audio requires core PICO 4 audio configs in target/overlay; missing: "
+                    + ", ".join(missing_audio_cfgs)
+                )
+            if audio_state.get("selection_status") != expected_status:
+                detail = "; ".join(audio_state.get("errors", [])) or (
+                    f"selection_status={audio_state.get('selection_status')!r}, expected {expected_status!r}"
+                )
+                audio_blocking_errors.append(f"--include-audio base integration check failed: {detail}")
+        audio_integration = {
+            **audio_state,
+            "opt_in_audio_included": include_audio,
+            "blocking_errors": audio_blocking_errors,
+            "stock_files_replaced": [],
+            "services_activated": False,
+            "hardware_audio_verified": False,
+        }
+    elif include_audio:
+        audio_blocking_errors.append(
+            "--include-audio requires a verified target/ directory to inspect PipeWire 1:1.6.8 integration"
+        )
+        audio_integration = {
+            "opt_in_audio_included": True,
+            "selection_status": "unknown",
+            "blocking_errors": audio_blocking_errors,
+            "stock_files_replaced": [],
+            "services_activated": False,
+            "hardware_audio_verified": False,
+        }
+
     return {
         "runtime_components": runtime_components,
         "missing_runtime_components": missing_runtime_components,
         "semantic_conflicts": semantic_conflicts,
         "pipewire_spa_alsa": pipewire_spa_alsa_status,
         "steamos_manager_profiles_comparison": steamos_manager_comparison,
+        "wifi_network_integration": wifi_integration,
+        "standalone_session_integration": standalone_integration,
+        "audio_integration": audio_integration,
         "device_firmware_check": {
             "present_count": len(present_fw),
             "missing_count": len(missing_fw),
@@ -1099,6 +1675,14 @@ def compare_base_rootfs(
     *,
     dtb_path: Path | None = None,
     include_manager_profile: bool = False,
+    include_standalone_session: bool = False,
+    include_wifi: bool = False,
+    include_audio: bool = False,
+    target_dir: Path | None = None,
+    audio_overlay_dir: Path | None = None,
+    expected_target_manifest_sha256: str | None = None,
+    expected_audio_manifest_sha256: str | None = None,
+    require_pinned_audio_plugin: bool = True,
 ) -> dict[str, Any]:
     """Compare an explicitly supplied offline prepared ARM64 base rootfs against staged overlays.
 
@@ -1307,8 +1891,17 @@ def compare_base_rootfs(
     runtime_prereqs = _check_runtime_prerequisites(
         base_entries,
         rootfs_report,
+        base_abs=base_abs,
         dtb_path=dtb_path,
         include_manager_profile=include_manager_profile,
+        include_standalone_session=include_standalone_session,
+        include_wifi=include_wifi,
+        include_audio=include_audio,
+        target_dir=target_dir,
+        audio_overlay_dir=audio_overlay_dir,
+        expected_target_manifest_sha256=expected_target_manifest_sha256,
+        expected_audio_manifest_sha256=expected_audio_manifest_sha256,
+        require_pinned_audio_plugin=require_pinned_audio_plugin,
         sf_manager=sf_manager,
         sf_elf=sf_elf,
         sys_vfs=sys_vfs,
@@ -1417,6 +2010,13 @@ def compare_base_rootfs(
             "Adding opt-in /usr/share/steamos-manager/devices/pico-phoenix.toml would create unsorted "
             "read_dir shadowing alongside existing matching steamos-manager profile(s) in base."
         )
+    for err in runtime_prereqs["wifi_network_integration"]["blocking_errors"]:
+        hard_blockers.append(err)
+    for err in runtime_prereqs["standalone_session_integration"]["blocking_errors"]:
+        hard_blockers.append(err)
+    if runtime_prereqs["audio_integration"] is not None:
+        for err in runtime_prereqs["audio_integration"]["blocking_errors"]:
+            hard_blockers.append(err)
 
     replace_conflicts = [c for c in file_conflicts if not c["blocking_type_collision"]]
     suitable_clean = len(hard_blockers) == 0 and len(replace_conflicts) == 0

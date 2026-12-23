@@ -93,6 +93,15 @@ def _render_build_text(res: dict[str, Any]) -> str:
         f"({tgt['omitted_entry_count']} omitted), XR contract={'PASS' if tgt['xr_contract_validation']['passed'] else 'FAIL'}",
         f"  Overlay tree SHA256: {tgt['overlay_tree_sha256']}",
     ]
+    if res.get("standalone_session"):
+        ss = res["standalone_session"]
+        lines.append(
+            f"  Standalone session : opt-in disabled-by-default Monado+Basalt user unit "
+            f"(/{ss['user_unit_relative_path']}; enabled_by_default={ss['enabled_by_default']}, "
+            f"services_activated={ss['services_activated']}, base_verified={ss['base_prerequisites_verified']})"
+        )
+    else:
+        lines.append("  Standalone session : not staged (pass --include-standalone-session to opt in)")
     if res.get("manager_profile"):
         mp = res["manager_profile"]
         lines.append(
@@ -101,6 +110,24 @@ def _render_build_text(res: dict[str, Any]) -> str:
         )
     else:
         lines.append("  Manager overlay    : not staged (pass --include-manager-profile to opt in)")
+    if res.get("wifi_overlay"):
+        wf = res["wifi_overlay"]
+        lines.append(
+            f"  Wi-Fi overlay      : opt-in separate MIT drop-in at {wf['overlay_dir']} "
+            f"(/{wf['dropin_relative_path']}; stock_replaced=0, wifi_activated={wf['wifi_activated']}, "
+            f"base_verified={wf['base_prerequisites_verified']})"
+        )
+    else:
+        lines.append("  Wi-Fi overlay      : not staged (pass --include-wifi to opt in)")
+    if res.get("audio_overlay"):
+        au = res["audio_overlay"]
+        lines.append(
+            f"  Audio overlay      : opt-in scoped SPA_PLUGIN_DIR overlay at {au['stage_dir']} "
+            f"(PipeWire {au['required_pipewire_version']}, stock_replaced=0, "
+            f"services_activated={au['services_activated']}, files={len(au['staged_files'])})"
+        )
+    else:
+        lines.append("  Audio overlay      : not staged (pass --include-audio --base-dir <BASE> to opt in)")
     if res.get("base_comparison_summary"):
         bc = res["base_comparison_summary"]
         cnt = bc["counts"]
@@ -161,7 +188,10 @@ def _render_verify_text(res: dict[str, Any]) -> str:
         f"  Verdict boundary   : {res['verdict_status']} (boot_ready={res['boot_ready']})",
         f"  Board verified     : {res['board_verified']}",
         f"  Target verified    : {res['target_verified']}",
+        f"  Standalone session : {res['standalone_session_verified']}",
         f"  Manager overlay    : {res['manager_profile_verified']}",
+        f"  Wi-Fi overlay      : {res['wifi_overlay_verified']}",
+        f"  Audio overlay      : {res['audio_overlay_verified']}",
         f"  Combined rootfs    : {res['combined_rootfs_verified']}",
     ]
     if res["errors"]:
@@ -211,6 +241,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-manager-profile",
         action="store_true",
         help="Opt-in: stage verified identity-only steamos-manager PICO 4 profile in separate manager-profile/ overlay",
+    )
+    p_build.add_argument(
+        "--include-standalone-session",
+        action="store_true",
+        help=(
+            "Opt-in (disabled by default): stage guarded frico_target standalone Monado+Basalt user session "
+            "after verifying kernel/DTB power/thermal and pico4-power prerequisites"
+        ),
+    )
+    p_build.add_argument(
+        "--include-wifi",
+        action="store_true",
+        help=(
+            "Opt-in: stage separate MIT NetworkManager iwd backend drop-in (45-frico-pico4-wifi-backend.conf) "
+            "preserving all stock files after verifying QCA6390 kernel/DTB, pico4-base, and base NM+iwd prereqs"
+        ),
+    )
+    p_build.add_argument(
+        "--include-audio",
+        action="store_true",
+        help=(
+            "Opt-in (requires --base-dir): stage separate non-destructive SPA_PLUGIN_DIR ALSA override "
+            "preserving stock libspa-alsa.so after verifying pristine PipeWire 1:1.6.8 base and user units"
+        ),
     )
     p_build.add_argument(
         "--assemble-rootfs",
@@ -269,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=args.work_dir,
                 base_dir=args.base_dir,
                 include_manager_profile=args.include_manager_profile,
+                include_standalone_session=args.include_standalone_session,
+                include_wifi=args.include_wifi,
+                include_audio=args.include_audio,
                 assemble_rootfs=args.assemble_rootfs,
                 allow_overlay_replace=args.allow_overlay_replace,
             )

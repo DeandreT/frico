@@ -10,7 +10,7 @@ import stat
 from typing import Any, Iterable
 
 from ._imports import repo_root
-from .profiles import FORBIDDEN_EXACT_PATHS, FORBIDDEN_PATH_SUBSTRINGS
+from .profiles import EMPTY_FILE_SHA256, FORBIDDEN_EXACT_PATHS, FORBIDDEN_PATH_SUBSTRINGS
 
 _FORBIDDEN_EXACT_DIRS: frozenset[Path] = frozenset(
     {
@@ -282,13 +282,25 @@ def check_clean_entry_policy(
     *,
     sys_vfs: Any,
     forbidden_target_paths: frozenset[str] = frozenset(),
+    allow_empty_machine_id: bool = False,
+    size_bytes: int | None = None,
+    sha256: str | None = None,
 ) -> None:
     """Enforce clean non-test, non-Lavapipe, non-SUID, root-confined, target-disjoint policy."""
     norm = normalize_relpath(rel_path, context="staged entry")
     if mode & 0o6000:
         raise BaseSafetyError(f"Refusing SUID/SGID mode {mode:04o} at /{norm}")
     if norm in FORBIDDEN_EXACT_PATHS:
-        raise BaseSafetyError(f"Refusing forbidden test/host/policy path in clean base: /{norm}")
+        if (
+            norm == "etc/machine-id"
+            and allow_empty_machine_id
+            and kind == "file"
+            and size_bytes == 0
+            and sha256 == EMPTY_FILE_SHA256
+        ):
+            pass
+        else:
+            raise BaseSafetyError(f"Refusing forbidden test/host/policy path in clean base: /{norm}")
     low = norm.lower()
     for token in FORBIDDEN_PATH_SUBSTRINGS:
         if token.lower() in low:
