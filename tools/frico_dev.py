@@ -22,6 +22,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import ssl
 import stat
@@ -49,6 +50,13 @@ XR_MONADO_BASALT_DELTA_REL = Path("xr/driver/manifests/pico4_monado_basalt_delta
 TURNIP_MANIFEST_REL = Path("graphics/manifests/steamframe_arm64_turnip.json")
 LAVAPIPE_MANIFEST_REL = Path("graphics/manifests/holo_core_arm64_lavapipe.json")
 AUDIO_ABI_PINS_REL = Path("system/audio/audio_abi_pins.json")
+NETWORK_PINS_REL = Path("system/network/network_pins.json")
+PICO4_RUNTIME_DELTA_REL = Path("system/base/manifests/pico4_runtime_delta.json")
+SYSTEM_BASE_MAIN_REL = Path("system/base/src/frico_system_base/__main__.py")
+SYSTEM_BASE_CLI_REL = Path("system/base/src/frico_system_base/cli.py")
+GAMESCOPE_DELTA_REL = Path("system/gamescope/manifests/pico4_gamescope_delta.json")
+SYSTEM_GAMESCOPE_MAIN_REL = Path("system/gamescope/src/frico_system_gamescope/__main__.py")
+SYSTEM_GAMESCOPE_CLI_REL = Path("system/gamescope/src/frico_system_gamescope/cli.py")
 AUDIO_MISMATCH_SUBDIR = "diagnostic-fixtures/audio-mismatch-1.4.9"
 OPTIONAL_INCLUDES = (
     "xr-driver",
@@ -57,6 +65,17 @@ OPTIONAL_INCLUDES = (
     "turnip",
     "audio",
     "audio-mismatch-fixtures",
+    "network",
+    "pico4-runtime",
+    "gamescope",
+)
+CLEAN_BASE_PROFILES = ("minimal", "xr-extended", "pico4-runtime")
+_EMULATION_ONLY_NAME_TOKENS = (
+    "vulkan-swrast",
+    "lavapipe",
+    "libvulkan_lvp",
+    "mock_openxr",
+    "frico-mock",
 )
 
 ALLOWED_INITIAL_HOSTS = frozenset(
@@ -69,6 +88,7 @@ ALLOWED_INITIAL_HOSTS = frozenset(
 ALLOWED_REDIRECT_HOSTS = ALLOWED_INITIAL_HOSTS | frozenset(
     {
         "objects.githubusercontent.com",
+        "raw.githubusercontent.com",
         "release-assets.githubusercontent.com",
         "cdn-fastly.deb.debian.org",
         "debian.map.fastlydns.net",
@@ -94,10 +114,14 @@ ALLOWED_FOSS_LICENSES = frozenset(
         "beerware",
         "bsd-2-clause",
         "bsd-3-clause",
+        "bsd-3-clause-clear",
+        "bsd-3-clause with pcre2-exception",
         "bsd-4-clause-uc",
         "bsl-1.0",
+        "bzip2-1.0.6",
         "cc0-1.0",
         "custom:public_domain",
+        "ftl",
         "gfdl-1.3-or-later",
         "gpl",
         "gpl-2.0-only",
@@ -106,13 +130,19 @@ ALLOWED_FOSS_LICENSES = frozenset(
         "gpl-3.0-only",
         "gpl-3.0-or-later",
         "gpl-3.0-with-gcc-exception",
+        "hpnd",
+        "hpnd-doc",
+        "hpnd-doc-sell",
         "hpnd-sell-variant",
+        "icu",
         "ijg",
         "isc",
         "lgpl",
+        "lgpl-2.0-only",
         "lgpl-2.0-or-later",
         "lgpl-2.1-only",
         "lgpl-2.1-or-later",
+        "lgpl-3.0-or-later",
         "libpng-2.0",
         "libtiff",
         "licenseref-public-domain",
@@ -121,8 +151,13 @@ ALLOWED_FOSS_LICENSES = frozenset(
         "mit",
         "mit-0",
         "mit-open-group",
+        "mpl-2.0",
         "naist-2003",
+        "ntp",
+        "psf-2.0",
         "sgi-b-2.0",
+        "sissl",
+        "smlnj",
         "unlicense",
         "x11",
         "x11-distribute-modifications-variant",
@@ -139,6 +174,60 @@ _NATIVE_REVIEWED_LICENSE_MAP: dict[tuple[str, str], tuple[str, ...]] = {
 _TURNIP_REVIEWED_PKGINFO_CUSTOM: dict[tuple[str, str], tuple[str, ...]] = {
     ("deckard-mesa-linux-aarch64", "custom"): ("MIT", "SGI-B-2.0"),
 }
+_NETWORK_REVIEWED_RAW_LICENSES: dict[tuple[str, str], str] = {
+    ("steamos-customizations-deckard", "lgplv2+"): "LGPL-2.1-or-later",
+    ("keyutils", "gpl2"): "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    ("keyutils", "lgpl2.1"): "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    ("krb5", "custom"): "MIT",
+    ("libidn2", "gpl2"): "GPL-2.0-or-later AND LGPL-3.0-or-later",
+    ("libidn2", "lgpl3"): "GPL-2.0-or-later AND LGPL-3.0-or-later",
+    ("libssh2", "bsd"): "BSD-3-Clause",
+}
+_PICO4_RUNTIME_REVIEWED_PKGINFO: dict[tuple[str, str], str] = {
+    ("bzip2", "bsd"): "bzip2-1.0.6",
+    ("mpdecimal", "bsd"): "BSD-2-Clause",
+    ("sqlite", "licenseref-sqlite"): "LicenseRef-Public-Domain",
+    ("tzdata", "licenseref-tz"): "LicenseRef-Public-Domain AND BSD-3-Clause",
+}
+_GAMESCOPE_REVIEWED_SPDX_EXPRS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("svt-av1", "BSD-3-Clause-Clear AND AOM-Patent-1.0"): ("BSD-3-Clause-Clear",),
+}
+_XORG_XSERVER_VERIFIED_SPDX = (
+    "MIT AND BSD-3-Clause AND ISC AND HPND-sell-variant AND MIT-open-group AND SGI-B-2.0 AND X11"
+)
+_GAMESCOPE_REVIEWED_PKGINFO: dict[tuple[str, str], str] = {
+    ("libavif", "licenseref-libavif"): "BSD-2-Clause",
+    ("libxext", "licenseref-libxext"): "MIT-open-group AND X11",
+    ("libxkbfile", "licenseref-libxkbfile"): "MIT AND X11",
+    ("libyuv", "custom"): "BSD-3-Clause",
+    ("svt-av1", "bsd"): "BSD-3-Clause-Clear AND AOM-Patent-1.0",
+    (
+        "svt-av1",
+        "custom: alliance for open media patent license 1.0",
+    ): "BSD-3-Clause-Clear AND AOM-Patent-1.0",
+    ("xkeyboard-config", "licenseref-xkeyboard-config"): "MIT AND X11",
+    ("xorg-xkbcomp", "licenseref-xkbcomp"): "MIT AND X11",
+    ("xorg-server-common", "licenseref-adobe-display-postscript"): _XORG_XSERVER_VERIFIED_SPDX,
+    ("xorg-server-common", "licenseref-dec-3-clause"): _XORG_XSERVER_VERIFIED_SPDX,
+    (
+        "xorg-server-common",
+        "licenseref-hpnd-sell-mit-disclaimer-xserver",
+    ): _XORG_XSERVER_VERIFIED_SPDX,
+    ("xorg-xwayland", "licenseref-adobe-display-postscript"): _XORG_XSERVER_VERIFIED_SPDX,
+    ("xorg-xwayland", "licenseref-dec-3-clause"): _XORG_XSERVER_VERIFIED_SPDX,
+    (
+        "xorg-xwayland",
+        "licenseref-hpnd-sell-mit-disclaimer-xserver",
+    ): _XORG_XSERVER_VERIFIED_SPDX,
+}
+_LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
+    "FRICO_NETWORK_STAGED_DIR",
+    "FRICO_NETWORK_WORK_DIR",
+    "FRICO_AUDIO_STAGED_DIR",
+    "FRICO_XR_STAGED_DIR",
+    "FRICO_STAGED_DIR",
+    "FRICO_INPUTS_DIR",
+)
 _XR_DRIVER_REVIEWED_CUSTOM_RAW: dict[tuple[str, str], str] = {
     ("blas", "custom"): "BSD-3-Clause",
     ("cblas", "custom"): "BSD-3-Clause",
@@ -189,6 +278,7 @@ class PythonTestSuite:
     name: str
     pythonpath_parts: tuple[str, ...]
     test_dir: str
+    pattern: str | None = None
 
 
 PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
@@ -197,8 +287,16 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite("native", ("native/src", "native/tests"), "native/tests"),
     PythonTestSuite("steamframe", ("steamframe/src", "steamframe"), "steamframe/tests"),
     PythonTestSuite("system", ("system/src", "system"), "system/tests"),
+    PythonTestSuite("system-base", ("system/base/src",), "system/base/tests"),
+    PythonTestSuite("system-gamescope", ("system/gamescope/src",), "system/gamescope/tests"),
+    PythonTestSuite("system-audio", ("system/audio",), "system/audio", pattern="test_*.py"),
+    PythonTestSuite("system-power", ("system/power",), "system/power", pattern="test_*.py"),
+    PythonTestSuite("system-network", ("system/network",), "system/network", pattern="test_*.py"),
     PythonTestSuite("target", ("target/src",), "target/tests"),
     PythonTestSuite("vm", ("vm",), "vm/tests"),
+    PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
+    PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
+    PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
 )
 
 
@@ -396,12 +494,39 @@ def load_staging_plan(
     include_system_subset: bool = False,
     include_steamframe: bool = False,
     include_native: bool = False,
+    include_network_delta: bool = False,
+    include_pico4_runtime_delta: bool = False,
     includes: list[str] | tuple[str, ...] | None = None,
     allowed_hosts: frozenset[str] = ALLOWED_INITIAL_HOSTS,
     allowed_schemes: frozenset[str] = frozenset({"https"}),
 ) -> list[PinnedInput]:
     """Load and validate the fixed shipped manifest pin list (no network I/O)."""
     norm_includes = _normalize_includes(includes)
+    if include_network_delta and include_pico4_runtime_delta:
+        raise DevToolError(
+            "Do not combine --network-delta and --pico4-runtime-delta; stage each delta into its own "
+            "fresh directory or use --steamframe --include pico4-runtime for one combined directory"
+        )
+    if include_network_delta:
+        if include_steamframe or include_native or norm_includes or include_system_subset:
+            raise DevToolError(
+                "--network-delta stages only the network delta files for pairing with an existing "
+                "shared directory; use --steamframe --include network for combined staging"
+            )
+        if not include_xr:
+            raise DevToolError("--network-delta omits VM OpenXR packages; do not combine with --no-xr")
+        if kernel_profile != "phoenix-7.2-15":
+            raise DevToolError("--network-delta omits kernel files; do not override --kernel-profile")
+    if include_pico4_runtime_delta:
+        if include_steamframe or include_native or norm_includes or include_system_subset:
+            raise DevToolError(
+                "--pico4-runtime-delta stages only the 17 pico4-runtime delta files for pairing with "
+                "existing shared/network directories; use --steamframe --include pico4-runtime for combined staging"
+            )
+        if not include_xr:
+            raise DevToolError("--pico4-runtime-delta omits VM OpenXR packages; do not combine with --no-xr")
+        if kernel_profile != "phoenix-7.2-15":
+            raise DevToolError("--pico4-runtime-delta omits kernel files; do not override --kernel-profile")
     if include_steamframe:
         if kernel_profile != "phoenix-7.2-15":
             raise DevToolError(
@@ -579,15 +704,19 @@ def load_staging_plan(
             )
         )
 
-    def add_native_kernel_release() -> None:
+    def add_native_kernel_release(only_canonical_names: set[str] | None = None) -> None:
         # Import pins.py directly without importing unfinished native/__init__.py.
         native_mod = _load_fixed_python_module(repo_root, NATIVE_PINS_REL, "native pins")
         kfiles = getattr(native_mod, "KERNEL_RELEASE_FILES", None)
         if not isinstance(kfiles, (tuple, list)) or len(kfiles) != 4:
             raise DevToolError("Shipped native pins KERNEL_RELEASE_FILES must define 4 kernel release files")
+        matched: set[str] = set()
         for idx, kpin in enumerate(kfiles):
             label = f"native.KERNEL_RELEASE_FILES[{idx}]"
             canonical = _validate_basename(getattr(kpin, "canonical_name", None), f"{label}.canonical_name")
+            if only_canonical_names is not None and canonical not in only_canonical_names:
+                continue
+            matched.add(canonical)
             accepted = getattr(kpin, "accepted_input_names", ())
             if not isinstance(accepted, (tuple, list)) or canonical not in accepted:
                 raise DevToolError(f"{label}.accepted_input_names must include canonical_name {canonical!r}")
@@ -630,8 +759,13 @@ def load_staging_plan(
                     source_manifest=str(NATIVE_PINS_REL),
                 )
             )
+        if only_canonical_names is not None and matched != only_canonical_names:
+            missing_k = sorted(only_canonical_names - matched)
+            raise DevToolError(f"Reused native kernel file(s) missing from {NATIVE_PINS_REL}: {missing_k}")
 
-    include_vm_layer = (not include_native) or include_steamframe
+    include_vm_layer = (
+        not include_native and not include_network_delta and not include_pico4_runtime_delta
+    ) or include_steamframe
     if include_vm_layer:
         vm_data = _load_fixed_json(repo_root, VM_MANIFEST_REL)
         scope = vm_data.get("scope_boundaries")
@@ -769,6 +903,7 @@ def load_staging_plan(
         role: str,
         label_prefix: str,
         required_false_scope_keys: tuple[str, ...],
+        only_filenames: set[str] | None = None,
     ) -> None:
         drv_data = _load_fixed_json(repo_root, rel_path)
         drv_scope = drv_data.get("scope_boundaries")
@@ -781,12 +916,16 @@ def load_staging_plan(
         drv_pkgs = drv_data.get("packages")
         if not isinstance(drv_pkgs, list) or not drv_pkgs:
             raise DevToolError(f"{rel_path} packages list is missing or empty")
+        matched: set[str] = set()
         for idx, pkg in enumerate(drv_pkgs):
             if not isinstance(pkg, dict):
                 raise DevToolError(f"{label_prefix}.packages[{idx}] must be an object")
             label = f"{label_prefix}.packages[{idx}]"
             pkg_name = str(pkg.get("name", "")).strip()
             fname = _validate_basename(pkg.get("filename"), f"{label}.filename")
+            if only_filenames is not None and fname not in only_filenames:
+                continue
+            matched.add(fname)
             sha = _validate_sha256(pkg.get("sha256"), f"{label}.sha256")
             arch = pkg.get("arch")
             if not isinstance(arch, str) or arch not in ALLOWED_PACKAGE_ARCHES:
@@ -846,6 +985,9 @@ def load_staging_plan(
                     source_manifest=str(rel_path),
                 )
             )
+        if only_filenames is not None and matched != only_filenames:
+            missing_f = sorted(only_filenames - matched)
+            raise DevToolError(f"Reused package(s) missing from {rel_path}: {missing_f}")
 
     want_xr_runtime = "xr-runtime" in norm_includes or "xr-service" in norm_includes
     want_xr_driver = "xr-driver" in norm_includes or want_xr_runtime
@@ -1110,6 +1252,682 @@ def load_staging_plan(
                         subdir=AUDIO_MISMATCH_SUBDIR,
                     )
                 )
+
+    if include_network_delta or "network" in norm_includes:
+        net_data = _load_fixed_json(repo_root, NETWORK_PINS_REL)
+        net_scope = net_data.get("scope_boundaries")
+        required_false_net = (
+            "proprietary_or_eula_artifacts",
+            "firmware_or_keys_included",
+            "networkmanager_daemon_launched",
+            "iwd_or_bluez_daemon_launched",
+        )
+        if not isinstance(net_scope, dict) or any(
+            net_scope.get(k) is not False for k in required_false_net
+        ):
+            raise DevToolError(
+                f"{NETWORK_PINS_REL} must declare "
+                + ", ".join(f"{k}=false" for k in required_false_net)
+            )
+        net_pkgs = net_data.get("network_packages")
+        if not isinstance(net_pkgs, list) or not net_pkgs:
+            raise DevToolError(f"{NETWORK_PINS_REL} network_packages list is missing or empty")
+
+        delta_filenames: set[str] = set()
+        for idx, pkg in enumerate(net_pkgs):
+            if not isinstance(pkg, dict):
+                raise DevToolError(f"network.network_packages[{idx}] must be an object")
+            label = f"network.network_packages[{idx}]"
+            pkg_name = str(pkg.get("pkgname", "")).strip()
+            if not pkg_name:
+                raise DevToolError(f"{label}.pkgname must be a non-empty string")
+            fname = _validate_basename(pkg.get("filename"), f"{label}.filename")
+            if fname in delta_filenames:
+                raise DevToolError(f"Duplicate filename in {NETWORK_PINS_REL}: {fname!r}")
+            delta_filenames.add(fname)
+            sha = _validate_sha256(pkg.get("sha256"), f"{label}.sha256")
+            arch = pkg.get("arch")
+            if not isinstance(arch, str) or arch not in ALLOWED_PACKAGE_ARCHES:
+                raise DevToolError(f"{label}.arch must be in {sorted(ALLOWED_PACKAGE_ARCHES)}: {arch!r}")
+            size = pkg.get("size_bytes")
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0 or size > MAX_SINGLE_FILE_BYTES:
+                raise DevToolError(
+                    f"{label}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
+                )
+            if pkg.get("overpressure_lock_match") is not True:
+                raise DevToolError(f"{label} ({fname}) must declare overpressure_lock_match=true")
+
+            vspdx = pkg.get("verified_spdx_license")
+            if not isinstance(vspdx, str) or not vspdx.strip():
+                raise DevToolError(f"{label} is missing verified_spdx_license")
+            _validate_foss_metadata(fname, (vspdx,), f"{label}.verified_spdx_license")
+
+            raw_lics = _normalize_licenses(pkg.get("licenses"), f"{label}.licenses")
+            for raw_entry in raw_lics:
+                low_raw = raw_entry.strip().lower()
+                if not low_raw:
+                    raise DevToolError(f"{label}.licenses contains an empty entry")
+                for token in _FORBIDDEN_LICENSE_TOKENS:
+                    if token in low_raw:
+                        raise DevToolError(f"Refusing non-FOSS raw license in {label}: {raw_entry!r}")
+                expected_spdx = _NETWORK_REVIEWED_RAW_LICENSES.get((pkg_name, low_raw))
+                if expected_spdx is not None:
+                    if (pkg_name, low_raw) == ("krb5", "custom"):
+                        note = pkg.get("license_note")
+                        if not isinstance(note, str) or not note.strip():
+                            raise DevToolError(f"{label} is missing license_note for reviewed krb5 custom license")
+                    if vspdx.strip() != expected_spdx:
+                        raise DevToolError(
+                            f"Unreviewed/modified verified_spdx_license for {pkg_name!r}: "
+                            f"got {vspdx!r}, expected {expected_spdx!r}"
+                        )
+                else:
+                    _validate_foss_metadata(fname, (raw_entry,), f"{label}.licenses")
+
+            url = _validate_url(
+                pkg.get("url"),
+                f"{label}.url",
+                allowed_hosts=allowed_hosts,
+                allowed_schemes=allowed_schemes,
+            )
+            add_item(
+                PinnedInput(
+                    filename=fname,
+                    url=url,
+                    sha256=sha,
+                    expected_size=size,
+                    max_bytes=size,
+                    licenses=(vspdx.strip(),),
+                    role="network-delta",
+                    source_manifest=str(NETWORK_PINS_REL),
+                )
+            )
+
+        lock_obj = net_data.get("packages_lock")
+        if not isinstance(lock_obj, dict):
+            raise DevToolError(f"{NETWORK_PINS_REL} is missing packages_lock")
+        lock_fname = _validate_basename(lock_obj.get("filename"), "network.packages_lock.filename")
+        if lock_fname != "packages.lock":
+            raise DevToolError(f"network.packages_lock.filename must be 'packages.lock': {lock_fname!r}")
+        lock_sha = _validate_sha256(lock_obj.get("sha256"), "network.packages_lock.sha256")
+        lock_size = lock_obj.get("size_bytes")
+        if not isinstance(lock_size, int) or isinstance(lock_size, bool) or lock_size <= 0 or lock_size > MAX_CHECKSUM_FILE_BYTES:
+            raise DevToolError(
+                f"network.packages_lock.size_bytes must be a positive integer <= {MAX_CHECKSUM_FILE_BYTES} bytes"
+            )
+        lock_lics = _normalize_licenses(lock_obj.get("licenses"), "network.packages_lock.licenses")
+        _validate_foss_metadata(lock_fname, lock_lics, "network.packages_lock")
+        lock_url_raw = lock_obj.get("github_raw_url") or lock_obj.get("url")
+        lock_url = _validate_url(
+            lock_url_raw,
+            "network.packages_lock.url",
+            allowed_hosts=allowed_hosts,
+            allowed_schemes=allowed_schemes,
+        )
+        add_item(
+            PinnedInput(
+                filename=lock_fname,
+                url=lock_url,
+                sha256=lock_sha,
+                expected_size=lock_size,
+                max_bytes=lock_size,
+                licenses=lock_lics,
+                role="network-lock",
+                source_manifest=str(NETWORK_PINS_REL),
+            )
+        )
+
+        # Combined `--steamframe --include network` resolves only the declared reused sibling pins
+        # (deduplicating automatically when --native / xr-driver / xr-runtime / xr-service are also enabled).
+        reused = net_data.get("reused_sources")
+        if not isinstance(reused, dict):
+            raise DevToolError(f"{NETWORK_PINS_REL} is missing reused_sources")
+        expected_reused_paths = {
+            "steamframe_systemd_manifest": str(STEAMFRAME_SYSTEMD_MANIFEST_REL),
+            "xr_driver_closure_manifest": str(XR_DRIVER_MANIFEST_REL),
+            "xr_monado_basalt_delta_manifest": str(XR_MONADO_BASALT_DELTA_REL),
+            "target_catalog": str(TARGET_CATALOG_REL),
+            "native_kernel_pins": str(NATIVE_PINS_REL),
+        }
+        unknown_reused = sorted(set(reused) - set(expected_reused_paths))
+        if unknown_reused:
+            raise DevToolError(f"Unsupported reused_sources key(s) in {NETWORK_PINS_REL}: {unknown_reused}")
+
+        for src_key, expected_rel in expected_reused_paths.items():
+            spec = reused.get(src_key)
+            if spec is None:
+                continue
+            if not isinstance(spec, dict) or spec.get("path") != expected_rel:
+                raise DevToolError(
+                    f"{NETWORK_PINS_REL} reused_sources.{src_key}.path must equal {expected_rel!r}"
+                )
+            names_key = "files" if src_key == "native_kernel_pins" else "packages"
+            names_raw = spec.get(names_key)
+            if not isinstance(names_raw, list) or not all(isinstance(n, str) and n for n in names_raw):
+                raise DevToolError(f"{NETWORK_PINS_REL} reused_sources.{src_key}.{names_key} is invalid")
+            overlap = sorted(set(names_raw) & delta_filenames)
+            if overlap:
+                raise DevToolError(
+                    f"Duplicate pin(s) between network_packages and reused_sources.{src_key}: {overlap}"
+                )
+
+            if "network" not in norm_includes:
+                continue
+            if src_key in ("steamframe_systemd_manifest", "target_catalog"):
+                for fn in names_raw:
+                    if (None, fn) not in items_by_key:
+                        raise DevToolError(
+                            f"Reused network pin {fn!r} from {src_key} is not in --steamframe plan"
+                        )
+            elif src_key == "xr_driver_closure_manifest":
+                add_xr_closure_manifest(
+                    XR_DRIVER_MANIFEST_REL,
+                    role="xr-driver",
+                    label_prefix="network.reused_xr_driver",
+                    required_false_scope_keys=(
+                        "proprietary_or_eula_artifacts",
+                        "steamvr_included",
+                        "firmware_or_keys_included",
+                    ),
+                    only_filenames=set(names_raw),
+                )
+            elif src_key == "xr_monado_basalt_delta_manifest":
+                add_xr_closure_manifest(
+                    XR_MONADO_BASALT_DELTA_REL,
+                    role="xr-runtime",
+                    label_prefix="network.reused_xr_runtime",
+                    required_false_scope_keys=(
+                        "proprietary_or_eula_artifacts",
+                        "firmware_or_keys_included",
+                        "monado_service_launched",
+                        "basalt_tracking_api_called",
+                    ),
+                    only_filenames=set(names_raw),
+                )
+            elif src_key == "native_kernel_pins":
+                add_native_kernel_release(only_canonical_names=set(names_raw))
+
+    want_gamescope = "gamescope" in norm_includes
+    want_pico4_runtime = "pico4-runtime" in norm_includes or want_gamescope
+
+    if include_pico4_runtime_delta or want_pico4_runtime:
+        canonical_root = repo_root.resolve(strict=True)
+        # Pre-verify fixed repo manifests and frico_system_base entry modules stay inside repo without symlinks.
+        _resolve_fixed_repo_file(repo_root, SYSTEM_BASE_MAIN_REL, "system base cli")
+        _resolve_fixed_repo_file(repo_root, SYSTEM_BASE_CLI_REL, "system base cli")
+        delta_data = _load_fixed_json(repo_root, PICO4_RUNTIME_DELTA_REL)
+        delta_scope = delta_data.get("scope_boundaries")
+        required_false_rt = (
+            "lavapipe_included",
+            "proprietary_or_eula_artifacts",
+            "firmware_or_keys_included",
+            "target_overlay_included",
+        )
+        if not isinstance(delta_scope, dict) or any(
+            delta_scope.get(k) is not False for k in required_false_rt
+        ):
+            raise DevToolError(
+                f"{PICO4_RUNTIME_DELTA_REL} must declare "
+                + ", ".join(f"{k}=false" for k in required_false_rt)
+            )
+        delta_manifest_pkgs = delta_data.get("packages")
+        if not isinstance(delta_manifest_pkgs, list) or not delta_manifest_pkgs:
+            raise DevToolError(f"{PICO4_RUNTIME_DELTA_REL} packages list is missing or empty")
+        delta_verified_by_fname: dict[str, str] = {}
+        for idx, dpkg in enumerate(delta_manifest_pkgs):
+            if not isinstance(dpkg, dict):
+                raise DevToolError(f"pico4_runtime_delta.packages[{idx}] must be an object")
+            dlabel = f"pico4_runtime_delta.packages[{idx}]"
+            dname = str(dpkg.get("name", "")).strip()
+            dfname = _validate_basename(dpkg.get("filename"), f"{dlabel}.filename")
+            if dpkg.get("overpressure_lock_match") is not True:
+                raise DevToolError(f"{dlabel} ({dfname}) must declare overpressure_lock_match=true")
+            dvspdx = dpkg.get("verified_spdx_license")
+            if not isinstance(dvspdx, str) or not dvspdx.strip():
+                raise DevToolError(f"{dlabel} is missing verified_spdx_license")
+            _validate_foss_metadata(dfname, (dvspdx,), f"{dlabel}.verified_spdx_license")
+            if "pkginfo_licenses" in dpkg:
+                raw_pi = _normalize_licenses(dpkg.get("pkginfo_licenses"), f"{dlabel}.pkginfo_licenses")
+                for pi_entry in raw_pi:
+                    low_pi = pi_entry.strip().lower()
+                    if not low_pi:
+                        raise DevToolError(f"{dlabel}.pkginfo_licenses contains an empty entry")
+                    for token in _FORBIDDEN_LICENSE_TOKENS:
+                        if token in low_pi:
+                            raise DevToolError(f"Refusing non-FOSS pkginfo license in {dlabel}: {pi_entry!r}")
+                    expected_pi = _PICO4_RUNTIME_REVIEWED_PKGINFO.get((dname, low_pi))
+                    if expected_pi is not None:
+                        if dvspdx.strip() != expected_pi:
+                            raise DevToolError(
+                                f"Unreviewed/modified verified_spdx_license for {dname!r}: "
+                                f"got {dvspdx!r}, expected {expected_pi!r}"
+                            )
+                    else:
+                        _validate_foss_metadata(dfname, (pi_entry,), f"{dlabel}.pkginfo_licenses")
+            delta_verified_by_fname[dfname] = dvspdx.strip()
+
+        expected_reused_manifest_rels = {
+            str(STEAMFRAME_SYSTEMD_MANIFEST_REL),
+            str(VM_MANIFEST_REL),
+            str(XR_DRIVER_MANIFEST_REL),
+            str(XR_MONADO_BASALT_DELTA_REL),
+            str(TURNIP_MANIFEST_REL),
+            str(AUDIO_ABI_PINS_REL),
+            str(NETWORK_PINS_REL),
+        }
+        for rel_str in expected_reused_manifest_rels:
+            _resolve_fixed_repo_file(repo_root, Path(rel_str), "manifest")
+
+        # Delegate profile resolution to the canonical frico_system_base profile-inputs CLI (strictly offline).
+        sb_env = os.environ.copy()
+        sb_env.pop("PYTHONPATH", None)
+        sb_env["PYTHONPATH"] = str((canonical_root / "system" / "base" / "src").resolve())
+        sb_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        sb_res = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "frico_system_base",
+                "profile-inputs",
+                "--profile",
+                "pico4-runtime",
+                "--format",
+                "json",
+            ],
+            cwd=str(canonical_root),
+            env=sb_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if sb_res.returncode != 0:
+            detail = (sb_res.stderr or sb_res.stdout or "").strip()
+            raise DevToolError(
+                f"Failed resolving pico4-runtime pins via frico_system_base (rc={sb_res.returncode}): {detail}"
+            )
+        try:
+            rt_info = json.loads(sb_res.stdout)
+        except json.JSONDecodeError as exc:
+            raise DevToolError(f"Invalid JSON from frico_system_base profile-inputs: {exc}") from exc
+        if not isinstance(rt_info, dict) or rt_info.get("profile") != "pico4-runtime":
+            raise DevToolError("frico_system_base profile-inputs returned unexpected profile payload")
+        if rt_info.get("lavapipe_excluded") is not True:
+            raise DevToolError("pico4-runtime profile-inputs must declare lavapipe_excluded=true")
+        if rt_info.get("delta_manifest_relpath") != str(PICO4_RUNTIME_DELTA_REL):
+            raise DevToolError(
+                f"Unexpected pico4-runtime delta_manifest_relpath: {rt_info.get('delta_manifest_relpath')!r}"
+            )
+
+        reused_list = rt_info.get("reused_manifests")
+        if not isinstance(reused_list, list) or not reused_list:
+            raise DevToolError("pico4-runtime profile-inputs is missing reused_manifests")
+        for rm in reused_list:
+            rel_path_str = rm.get("repo_relpath") if isinstance(rm, dict) else None
+            if not isinstance(rel_path_str, str) or rel_path_str not in expected_reused_manifest_rels:
+                raise DevToolError(f"Unsupported reused manifest in pico4-runtime: {rel_path_str!r}")
+
+        all_rt_pkgs = rt_info.get("all_packages")
+        delta_rt_pkgs = rt_info.get("delta_packages")
+        if not isinstance(all_rt_pkgs, list) or not all_rt_pkgs:
+            raise DevToolError("pico4-runtime profile-inputs all_packages is missing or empty")
+        if not isinstance(delta_rt_pkgs, list) or not delta_rt_pkgs:
+            raise DevToolError("pico4-runtime profile-inputs delta_packages is missing or empty")
+        if rt_info.get("package_count") != len(all_rt_pkgs):
+            raise DevToolError("pico4-runtime package_count mismatch")
+        if rt_info.get("delta_package_count") != len(delta_rt_pkgs):
+            raise DevToolError("pico4-runtime delta_package_count mismatch")
+
+        delta_fnames_set = {
+            _validate_basename(p.get("filename"), f"pico4_runtime.delta[{i}].filename")
+            for i, p in enumerate(delta_rt_pkgs)
+            if isinstance(p, dict)
+        }
+        selected_rt_pkgs = delta_rt_pkgs if include_pico4_runtime_delta else all_rt_pkgs
+
+        seen_rt_fnames: set[str] = set()
+        for idx, pkg in enumerate(selected_rt_pkgs):
+            if not isinstance(pkg, dict):
+                raise DevToolError(f"pico4_runtime.packages[{idx}] must be an object")
+            label = f"pico4_runtime.packages[{idx}]"
+            pkg_name = str(pkg.get("name", "")).strip()
+            if not pkg_name:
+                raise DevToolError(f"{label}.name must be a non-empty string")
+            fname = _validate_basename(pkg.get("filename"), f"{label}.filename")
+            if fname in seen_rt_fnames:
+                raise DevToolError(f"Duplicate filename in pico4-runtime pins: {fname!r}")
+            seen_rt_fnames.add(fname)
+            low_fname = fname.lower()
+            for emu_tok in _EMULATION_ONLY_NAME_TOKENS:
+                if emu_tok in low_fname:
+                    raise DevToolError(
+                        f"Refusing emulation-only artifact in pico4-runtime profile ({label}): {fname!r}"
+                    )
+            sha = _validate_sha256(pkg.get("sha256"), f"{label}.sha256")
+            arch = pkg.get("arch")
+            if not isinstance(arch, str) or arch not in ALLOWED_PACKAGE_ARCHES:
+                raise DevToolError(f"{label}.arch must be in {sorted(ALLOWED_PACKAGE_ARCHES)}: {arch!r}")
+            size = pkg.get("size_bytes")
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0 or size > MAX_SINGLE_FILE_BYTES:
+                raise DevToolError(
+                    f"{label}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
+                )
+            raw_lics = _normalize_licenses(pkg.get("licenses"), f"{label}.licenses")
+            validated_lics: list[str] = []
+            for raw_entry in raw_lics:
+                low_raw = raw_entry.strip().lower()
+                if not low_raw:
+                    raise DevToolError(f"{label}.licenses contains an empty entry")
+                for token in _FORBIDDEN_LICENSE_TOKENS:
+                    if token in low_raw:
+                        raise DevToolError(f"Refusing non-FOSS license in {label}: {raw_entry!r}")
+                reviewed = _NETWORK_REVIEWED_RAW_LICENSES.get((pkg_name, low_raw)) or _XR_DRIVER_REVIEWED_CUSTOM_RAW.get(
+                    (pkg_name, low_raw)
+                )
+                if reviewed is not None:
+                    _validate_foss_metadata(fname, (reviewed,), f"{label}.licenses")
+                    validated_lics.append(reviewed)
+                else:
+                    _validate_foss_metadata(fname, (raw_entry,), f"{label}.licenses")
+                    validated_lics.append(raw_entry.strip())
+            url = _validate_url(
+                pkg.get("url"),
+                f"{label}.url",
+                allowed_hosts=allowed_hosts,
+                allowed_schemes=allowed_schemes,
+            )
+            is_delta = fname in delta_fnames_set
+            add_item(
+                PinnedInput(
+                    filename=fname,
+                    url=url,
+                    sha256=sha,
+                    expected_size=size,
+                    max_bytes=size,
+                    licenses=tuple(validated_lics),
+                    role="pico4-runtime-delta" if is_delta else "pico4-runtime",
+                    source_manifest=str(PICO4_RUNTIME_DELTA_REL),
+                )
+            )
+
+    if want_gamescope:
+        canonical_root = repo_root.resolve(strict=True)
+        # Pre-verify fixed repo manifest and frico_system_gamescope CLI entry modules stay inside repo without symlinks.
+        _resolve_fixed_repo_file(repo_root, SYSTEM_GAMESCOPE_MAIN_REL, "system gamescope cli")
+        _resolve_fixed_repo_file(repo_root, SYSTEM_GAMESCOPE_CLI_REL, "system gamescope cli")
+        gs_delta_data = _load_fixed_json(repo_root, GAMESCOPE_DELTA_REL)
+        gs_compat = gs_delta_data.get("compatible_base_profile")
+        if not isinstance(gs_compat, dict) or gs_compat.get("profile") != "pico4-runtime":
+            raise DevToolError(
+                f"{GAMESCOPE_DELTA_REL} compatible_base_profile.profile must equal 'pico4-runtime'"
+            )
+        gs_scope = gs_delta_data.get("scope_boundaries")
+        required_false_gs = (
+            "lavapipe_included",
+            "proprietary_or_eula_artifacts",
+            "steamvr_or_steam_client_included",
+            "firmware_or_keys_included",
+            "target_overlay_included",
+            "service_activation_policy_included",
+            "boot_ready",
+            "flashable_image",
+        )
+        if not isinstance(gs_scope, dict) or any(
+            gs_scope.get(k) is not False for k in required_false_gs
+        ):
+            raise DevToolError(
+                f"{GAMESCOPE_DELTA_REL} must declare "
+                + ", ".join(f"{k}=false" for k in required_false_gs)
+            )
+        gs_sources = gs_delta_data.get("primary_sources")
+        if isinstance(gs_sources, dict):
+            gs_rel_sums = gs_sources.get("overpressure_release_sha256sums")
+            if isinstance(gs_rel_sums, dict) and (None, "SHA256SUMS") in items_by_key:
+                gs_rel_sha = _validate_sha256(
+                    gs_rel_sums.get("sha256"),
+                    "gamescope_delta.primary_sources.overpressure_release_sha256sums.sha256",
+                )
+                if gs_rel_sha != items_by_key[(None, "SHA256SUMS")].sha256:
+                    raise DevToolError(
+                        "Conflicting SHA256SUMS pin between gamescope delta manifest and target catalog"
+                    )
+
+        gs_delta_pkgs = gs_delta_data.get("packages")
+        if not isinstance(gs_delta_pkgs, list) or not gs_delta_pkgs:
+            raise DevToolError(f"{GAMESCOPE_DELTA_REL} packages list is missing or empty")
+        gs_delta_verified_by_fname: dict[str, tuple[str, int, str]] = {}
+        for idx, dpkg in enumerate(gs_delta_pkgs):
+            if not isinstance(dpkg, dict):
+                raise DevToolError(f"gamescope_delta.packages[{idx}] must be an object")
+            dlabel = f"gamescope_delta.packages[{idx}]"
+            dname = str(dpkg.get("name", "")).strip()
+            if not dname:
+                raise DevToolError(f"{dlabel}.name must be a non-empty string")
+            dfname = _validate_basename(dpkg.get("filename"), f"{dlabel}.filename")
+            dsha = _validate_sha256(dpkg.get("sha256"), f"{dlabel}.sha256")
+            dsize = dpkg.get("size_bytes")
+            if (
+                not isinstance(dsize, int)
+                or isinstance(dsize, bool)
+                or dsize <= 0
+                or dsize > MAX_SINGLE_FILE_BYTES
+            ):
+                raise DevToolError(
+                    f"{dlabel}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
+                )
+            drepo = str(dpkg.get("repo", "")).strip()
+            lock_ok = dpkg.get("overpressure_lock_match") is True
+            release_ok = (
+                dname == "overpressure-gamescope"
+                and drepo == "overpressure-packages-2026.12.6"
+                and dpkg.get("overpressure_release_match") is True
+            )
+            if not (lock_ok or release_ok):
+                raise DevToolError(
+                    f"{dlabel} ({dfname}) must declare overpressure_lock_match=true or "
+                    "approved overpressure-gamescope release pin"
+                )
+            dvspdx = dpkg.get("verified_spdx_license")
+            if not isinstance(dvspdx, str) or not dvspdx.strip():
+                raise DevToolError(f"{dlabel} is missing verified_spdx_license")
+            dvspdx_clean = dvspdx.strip()
+            reviewed_spdx = _GAMESCOPE_REVIEWED_SPDX_EXPRS.get((dname, dvspdx_clean))
+            if reviewed_spdx is not None:
+                _validate_foss_metadata(dfname, reviewed_spdx, f"{dlabel}.verified_spdx_license")
+            else:
+                _validate_foss_metadata(dfname, (dvspdx_clean,), f"{dlabel}.verified_spdx_license")
+            if "pkginfo_licenses" in dpkg:
+                raw_pi = _normalize_licenses(dpkg.get("pkginfo_licenses"), f"{dlabel}.pkginfo_licenses")
+                for pi_entry in raw_pi:
+                    low_pi = pi_entry.strip().lower()
+                    if not low_pi:
+                        raise DevToolError(f"{dlabel}.pkginfo_licenses contains an empty entry")
+                    for token in _FORBIDDEN_LICENSE_TOKENS:
+                        if token in low_pi:
+                            raise DevToolError(
+                                f"Refusing non-FOSS pkginfo license in {dlabel}: {pi_entry!r}"
+                            )
+                    expected_pi = _GAMESCOPE_REVIEWED_PKGINFO.get((dname, low_pi))
+                    if expected_pi is not None:
+                        if dvspdx_clean != expected_pi:
+                            raise DevToolError(
+                                f"Unreviewed/modified verified_spdx_license for {dname!r}: "
+                                f"got {dvspdx!r}, expected {expected_pi!r}"
+                            )
+                    else:
+                        _validate_foss_metadata(dfname, (pi_entry,), f"{dlabel}.pkginfo_licenses")
+            gs_delta_verified_by_fname[dfname] = (dsha, dsize, dvspdx_clean)
+
+        expected_gs_reused_manifest_rels = {
+            str(STEAMFRAME_SYSTEMD_MANIFEST_REL),
+            str(XR_MONADO_BASALT_DELTA_REL),
+            str(TURNIP_MANIFEST_REL),
+        }
+        for rel_str in expected_gs_reused_manifest_rels:
+            _resolve_fixed_repo_file(repo_root, Path(rel_str), "manifest")
+
+        # Delegate layer resolution to the canonical frico_system_gamescope layer-inputs CLI (strictly offline).
+        gs_env = os.environ.copy()
+        gs_env.pop("PYTHONPATH", None)
+        gs_env["PYTHONPATH"] = str((canonical_root / "system" / "gamescope" / "src").resolve())
+        gs_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        gs_res = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "frico_system_gamescope",
+                "layer-inputs",
+                "--format",
+                "json",
+            ],
+            cwd=str(canonical_root),
+            env=gs_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if gs_res.returncode != 0:
+            detail = (gs_res.stderr or gs_res.stdout or "").strip()
+            raise DevToolError(
+                f"Failed resolving gamescope pins via frico_system_gamescope (rc={gs_res.returncode}): {detail}"
+            )
+        try:
+            gs_info = json.loads(gs_res.stdout)
+        except json.JSONDecodeError as exc:
+            raise DevToolError(
+                f"Invalid JSON from frico_system_gamescope layer-inputs: {exc}"
+            ) from exc
+        if not isinstance(gs_info, dict) or gs_info.get("layer_name") != "gamescope-xwayland":
+            raise DevToolError(
+                "frico_system_gamescope layer-inputs returned unexpected layer payload"
+            )
+        if gs_info.get("compatible_base_profile") != "pico4-runtime":
+            raise DevToolError(
+                "gamescope layer-inputs compatible_base_profile must equal 'pico4-runtime'"
+            )
+        for req_true in ("lavapipe_excluded", "proprietary_excluded", "steamvr_excluded"):
+            if gs_info.get(req_true) is not True:
+                raise DevToolError(f"gamescope layer-inputs must declare {req_true}=true")
+        for req_false in ("boot_ready", "flashable_image"):
+            if gs_info.get(req_false) is not False:
+                raise DevToolError(f"gamescope layer-inputs must declare {req_false}=false")
+        if gs_info.get("delta_manifest_relpath") != str(GAMESCOPE_DELTA_REL):
+            raise DevToolError(
+                f"gamescope delta_manifest_relpath mismatch: {gs_info.get('delta_manifest_relpath')!r}"
+            )
+        gs_reused_m = gs_info.get("reused_manifests")
+        if not isinstance(gs_reused_m, list) or not gs_reused_m:
+            raise DevToolError("gamescope layer-inputs reused_manifests is missing or empty")
+        for rm in gs_reused_m:
+            if (
+                not isinstance(rm, dict)
+                or rm.get("repo_relpath") not in expected_gs_reused_manifest_rels
+            ):
+                raise DevToolError(
+                    f"Unexpected gamescope reused manifest outside fixed allowlist: {rm!r}"
+                )
+
+        all_gs_pkgs = gs_info.get("all_packages")
+        delta_gs_pkgs = gs_info.get("delta_packages")
+        reused_gs_pkgs = gs_info.get("reused_packages")
+        if not isinstance(all_gs_pkgs, list) or not all_gs_pkgs:
+            raise DevToolError("gamescope layer-inputs all_packages is missing or empty")
+        if not isinstance(delta_gs_pkgs, list) or not delta_gs_pkgs:
+            raise DevToolError("gamescope layer-inputs delta_packages is missing or empty")
+        if not isinstance(reused_gs_pkgs, list) or not reused_gs_pkgs:
+            raise DevToolError("gamescope layer-inputs reused_packages is missing or empty")
+        if gs_info.get("package_count") != len(all_gs_pkgs):
+            raise DevToolError("gamescope package_count mismatch")
+        if gs_info.get("delta_package_count") != len(delta_gs_pkgs):
+            raise DevToolError("gamescope delta_package_count mismatch")
+        if gs_info.get("reused_package_count") != len(reused_gs_pkgs):
+            raise DevToolError("gamescope reused_package_count mismatch")
+        if len(all_gs_pkgs) != len(delta_gs_pkgs) + len(reused_gs_pkgs):
+            raise DevToolError("gamescope all_packages count != delta_packages + reused_packages")
+
+        seen_gs_fnames: set[str] = set()
+        for idx, pkg in enumerate(all_gs_pkgs):
+            if not isinstance(pkg, dict):
+                raise DevToolError(f"gamescope.all_packages[{idx}] must be an object")
+            label = f"gamescope.all_packages[{idx}]"
+            pkg_name = str(pkg.get("name", "")).strip()
+            if not pkg_name:
+                raise DevToolError(f"{label}.name must be a non-empty string")
+            fname = _validate_basename(pkg.get("filename"), f"{label}.filename")
+            if fname in seen_gs_fnames:
+                raise DevToolError(f"Duplicate filename in gamescope pins: {fname!r}")
+            seen_gs_fnames.add(fname)
+            low_fname = fname.lower()
+            for emu_tok in _EMULATION_ONLY_NAME_TOKENS:
+                if emu_tok in low_fname:
+                    raise DevToolError(
+                        f"Refusing emulation-only artifact in gamescope layer ({label}): {fname!r}"
+                    )
+            sha = _validate_sha256(pkg.get("sha256"), f"{label}.sha256")
+            arch = pkg.get("arch")
+            if not isinstance(arch, str) or arch not in ALLOWED_PACKAGE_ARCHES:
+                raise DevToolError(
+                    f"{label}.arch must be in {sorted(ALLOWED_PACKAGE_ARCHES)}: {arch!r}"
+                )
+            size = pkg.get("size_bytes")
+            if (
+                not isinstance(size, int)
+                or isinstance(size, bool)
+                or size <= 0
+                or size > MAX_SINGLE_FILE_BYTES
+            ):
+                raise DevToolError(
+                    f"{label}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
+                )
+            raw_lics = _normalize_licenses(pkg.get("licenses"), f"{label}.licenses")
+            _validate_foss_metadata(fname, raw_lics, f"{label}.licenses")
+            url = _validate_url(
+                pkg.get("url"),
+                f"{label}.url",
+                allowed_hosts=allowed_hosts,
+                allowed_schemes=allowed_schemes,
+            )
+            role = pkg.get("role")
+            if role == "reused_from_base":
+                if (None, fname) not in items_by_key:
+                    raise DevToolError(
+                        f"Reused gamescope pin {fname!r} is missing from implied pico4-runtime plan"
+                    )
+                add_item(
+                    PinnedInput(
+                        filename=fname,
+                        url=url,
+                        sha256=sha,
+                        expected_size=size,
+                        max_bytes=size,
+                        licenses=raw_lics,
+                        role="gamescope-reused",
+                        source_manifest=str(GAMESCOPE_DELTA_REL),
+                    )
+                )
+            elif role == "delta":
+                expected_delta = gs_delta_verified_by_fname.get(fname)
+                if expected_delta is None:
+                    raise DevToolError(
+                        f"Gamescope delta pin {fname!r} is missing from {GAMESCOPE_DELTA_REL}"
+                    )
+                if (sha, size) != expected_delta[:2]:
+                    raise DevToolError(
+                        f"Gamescope delta pin mismatch for {fname!r} between layer-inputs and {GAMESCOPE_DELTA_REL}"
+                    )
+                add_item(
+                    PinnedInput(
+                        filename=fname,
+                        url=url,
+                        sha256=sha,
+                        expected_size=size,
+                        max_bytes=size,
+                        licenses=raw_lics,
+                        role="gamescope-delta",
+                        source_manifest=str(GAMESCOPE_DELTA_REL),
+                    )
+                )
+            else:
+                raise DevToolError(f"Unexpected gamescope package role for {fname!r}: {role!r}")
 
     if include_system_subset:
         sys_data = _load_fixed_json(repo_root, SYSTEM_SUBSET_RECIPE_REL)
@@ -1485,6 +2303,8 @@ def stage_inputs(
     include_system_subset: bool = False,
     include_steamframe: bool = False,
     include_native: bool = False,
+    include_network_delta: bool = False,
+    include_pico4_runtime_delta: bool = False,
     includes: list[str] | tuple[str, ...] | None = None,
     timeout: float = 60.0,
     dry_run: bool = False,
@@ -1506,21 +2326,28 @@ def stage_inputs(
         include_system_subset=include_system_subset,
         include_steamframe=include_steamframe,
         include_native=include_native,
+        include_network_delta=include_network_delta,
+        include_pico4_runtime_delta=include_pico4_runtime_delta,
         includes=norm_includes,
         allowed_hosts=allowed_initial_hosts,
         allowed_schemes=allowed_schemes,
     )
 
+    include_vm_layer = (
+        not include_native and not include_network_delta and not include_pico4_runtime_delta
+    ) or include_steamframe
     if dry_run:
         dest_abs, _anc, _missing = _validate_outside_repo_dest(dest, repo_root)
         return {
             "mode": "dry-run",
             "dest": str(dest_abs),
             "kernel_profile": kernel_profile,
-            "include_xr": include_xr if (not include_native or include_steamframe) else False,
+            "include_xr": include_xr if include_vm_layer else False,
             "include_system_subset": include_system_subset,
             "include_steamframe": include_steamframe,
             "include_native": include_native,
+            "include_network_delta": include_network_delta,
+            "include_pico4_runtime_delta": include_pico4_runtime_delta,
             "includes": list(norm_includes),
             "file_count": len(plan),
             "files": [item.to_dict() for item in plan],
@@ -1587,10 +2414,12 @@ def stage_inputs(
         "mode": "staged",
         "dest": str(dest_dir),
         "kernel_profile": kernel_profile,
-        "include_xr": include_xr if (not include_native or include_steamframe) else False,
+        "include_xr": include_xr if include_vm_layer else False,
         "include_system_subset": include_system_subset,
         "include_steamframe": include_steamframe,
         "include_native": include_native,
+        "include_network_delta": include_network_delta,
+        "include_pico4_runtime_delta": include_pico4_runtime_delta,
         "includes": list(norm_includes),
         "file_count": len(staged_files),
         "total_bytes": total_bytes,
@@ -1753,6 +2582,7 @@ def _check_vm_inputs_present(
     kernel_override: str | None,
     enable_xr: bool,
     steamframe: bool = False,
+    require_xr_runtime: bool = False,
 ) -> list[str]:
     missing: list[str] = []
     seen: set[str] = set()
@@ -1815,6 +2645,13 @@ def _check_vm_inputs_present(
             str(vk_pin["filename"]),
             ("holo", "packages", "overpressure", "p4", str(vk_pin.get("repo", "extra"))),
         )
+        if require_xr_runtime:
+            for rel_manifest in (XR_DRIVER_MANIFEST_REL, XR_MONADO_BASALT_DELTA_REL):
+                manifest_data = _load_fixed_json(repo_root, rel_manifest)
+                for pkg in manifest_data.get("packages") or []:
+                    fname = str(pkg["filename"])
+                    repo = str(pkg.get("repo", ""))
+                    require_file(fname, ("holo", "packages", "overpressure", "p4", repo))
 
     return missing
 
@@ -1941,6 +2778,7 @@ def run_vm_boot(
     include_console: bool = False,
     kernel_override: str | None = None,
     allow_unpinned_kernel: bool = False,
+    xr_driver_probe_bin: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
     """Offline verify/boot the ARM64 system VM (baseline initramfs or joint ext4 --steamframe)."""
@@ -1952,6 +2790,19 @@ def run_vm_boot(
                 "--steamframe requires --kernel-profile phoenix-7.2-15 (generic Debian kernel is not allowed)"
             )
 
+    driver_probe_abs: Path | None = None
+    if xr_driver_probe_bin is not None:
+        if not (steamframe and enable_xr):
+            raise DevToolError(
+                "--xr-driver-probe-bin requires --steamframe with XR enabled (omit --no-xr)"
+            )
+        probe_raw = Path(xr_driver_probe_bin)
+        if probe_raw.is_symlink():
+            raise DevToolError(f"Refusing symlink --xr-driver-probe-bin: {probe_raw}")
+        if not probe_raw.is_file():
+            raise DevToolError(f"--xr-driver-probe-bin file not found: {probe_raw}")
+        driver_probe_abs = Path(os.path.abspath(str(probe_raw)))
+
     effective_timeout = timeout if timeout is not None else (60.0 if steamframe else 30.0)
     if not math.isfinite(effective_timeout) or effective_timeout < 1.0 or effective_timeout > 120.0:
         raise DevToolError("--timeout must be a finite number between 1 and 120 seconds")
@@ -1960,11 +2811,18 @@ def run_vm_boot(
     if smp is not None and (smp < 1 or smp > 4):
         raise DevToolError("--smp must be between 1 and 4")
 
-    fetch_hint = (
-        "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo --steamframe"
-        if steamframe
-        else f"  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo --kernel-profile {kernel_profile}"
-    )
+    if steamframe and driver_probe_abs is not None:
+        fetch_hint = (
+            "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo "
+            "--steamframe --include xr-runtime"
+        )
+    elif steamframe:
+        fetch_hint = "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo --steamframe"
+    else:
+        fetch_hint = (
+            f"  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo "
+            f"--kernel-profile {kernel_profile}"
+        )
 
     if not inputs_dir.is_dir():
         raise DevToolError(
@@ -1982,6 +2840,7 @@ def run_vm_boot(
         kernel_override=kernel_override,
         enable_xr=enable_xr,
         steamframe=steamframe,
+        require_xr_runtime=driver_probe_abs is not None,
     )
     if missing:
         if output_format == "json":
@@ -2080,6 +2939,8 @@ def run_vm_boot(
                     str(mock_lib),
                 ]
             )
+            if driver_probe_abs is not None:
+                vm_cmd.extend(["--xr-driver-probe-bin", str(driver_probe_abs)])
         if not verify_only:
             vm_cmd.extend(
                 ["--workdir", str(vm_work), "--timeout", str(effective_timeout), "--probe-mode", probe_mode]
@@ -2111,11 +2972,14 @@ def run_native_build(
     work_dir: Path | None = None,
     base_dir: Path | None = None,
     include_manager_profile: bool = False,
+    include_standalone_session: bool = False,
+    include_wifi: bool = False,
+    include_audio: bool = False,
     assemble_rootfs: bool = False,
     output_format: str = "text",
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
-    """Offline pass-through to `frico_native build` (never exposes automatic overlay replacement)."""
+    """Offline pass-through to `frico_native build` (never activates services or auto-replaces stock files)."""
     if not inputs_dir.is_dir():
         raise DevToolError(
             f"Offline native inputs directory not found: {inputs_dir}\n"
@@ -2124,6 +2988,8 @@ def run_native_build(
         )
     if assemble_rootfs and base_dir is None:
         raise DevToolError("--assemble-rootfs requires --base-dir")
+    if include_audio and base_dir is None:
+        raise DevToolError("--include-audio requires --base-dir")
 
     # Enforce fresh private destination strictly outside the repository before invoking frico_native.
     out_abs, _anc, _missing = _validate_outside_repo_dest(output_dir, repo_root)
@@ -2151,6 +3017,12 @@ def run_native_build(
         cmd.extend(["--base-dir", str(base_dir)])
     if include_manager_profile:
         cmd.append("--include-manager-profile")
+    if include_standalone_session:
+        cmd.append("--include-standalone-session")
+    if include_wifi:
+        cmd.append("--include-wifi")
+    if include_audio:
+        cmd.append("--include-audio")
     if assemble_rootfs:
         cmd.append("--assemble-rootfs")
 
@@ -2180,6 +3052,268 @@ def run_native_verify(
     ]
     env = os.environ.copy()
     env["PYTHONPATH"] = str((repo_root / "native" / "src").resolve())
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+    return int(res.returncode)
+
+
+def run_native_boot(
+    *,
+    bundle_dir: Path,
+    inputs_dir: Path,
+    repo_root: Path = REPO_ROOT,
+    ext4_image: Path | None = None,
+    ext4_manifest: Path | None = None,
+    xr_probe_bin: str | None = None,
+    xr_driver_probe_bin: str | None = None,
+    ephemeral_overlay: bool = False,
+    verify_only: bool = False,
+    workdir: Path | None = None,
+    qemu_bin: str | None = None,
+    cpu: str | None = None,
+    memory_mb: int | None = None,
+    smp: int | None = None,
+    timeout: float | None = None,
+    probe_mode: str = "normal",
+    nonce: str | None = None,
+    include_console: bool = False,
+    output_format: str = "text",
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> int:
+    """Offline pass-through to `frico_vm native-boot` (external ephemeral initramfs, zero disk mutation)."""
+    if bundle_dir.is_symlink():
+        raise DevToolError(f"Refusing symlink --bundle-dir: {bundle_dir}")
+    if not bundle_dir.is_dir():
+        raise DevToolError(f"Offline native bundle directory not found: {bundle_dir}")
+
+    if inputs_dir.is_symlink():
+        raise DevToolError(f"Refusing symlink --inputs-dir: {inputs_dir}")
+    if not inputs_dir.is_dir():
+        raise DevToolError(
+            f"Offline bootstrap inputs directory not found: {inputs_dir}\n"
+            "Supply pinned Holo Core busybox + glibc archives manually, or explicitly run:\n"
+            "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo --steamframe"
+        )
+
+    if (ext4_image is None) != (ext4_manifest is None):
+        raise DevToolError("--ext4-image and --ext4-manifest must be provided together")
+    ext4_img_abs: Path | None = None
+    ext4_man_abs: Path | None = None
+    if ext4_image is not None and ext4_manifest is not None:
+        if ext4_image.is_symlink():
+            raise DevToolError(f"Refusing symlink --ext4-image: {ext4_image}")
+        if not ext4_image.is_file():
+            raise DevToolError(f"--ext4-image file not found: {ext4_image}")
+        if ext4_manifest.is_symlink():
+            raise DevToolError(f"Refusing symlink --ext4-manifest: {ext4_manifest}")
+        if not ext4_manifest.is_file():
+            raise DevToolError(f"--ext4-manifest file not found: {ext4_manifest}")
+        ext4_img_abs = Path(os.path.abspath(str(ext4_image)))
+        ext4_man_abs = Path(os.path.abspath(str(ext4_manifest)))
+
+    xr_probe_abs: Path | None = None
+    if xr_probe_bin is not None:
+        raw_p = Path(xr_probe_bin)
+        if raw_p.is_symlink():
+            raise DevToolError(f"Refusing symlink --xr-probe-bin: {raw_p}")
+        if not raw_p.is_file():
+            raise DevToolError(f"--xr-probe-bin file not found: {raw_p}")
+        xr_probe_abs = Path(os.path.abspath(str(raw_p)))
+
+    driver_probe_abs: Path | None = None
+    if xr_driver_probe_bin is not None:
+        raw_dp = Path(xr_driver_probe_bin)
+        if raw_dp.is_symlink():
+            raise DevToolError(f"Refusing symlink --xr-driver-probe-bin: {raw_dp}")
+        if not raw_dp.is_file():
+            raise DevToolError(f"--xr-driver-probe-bin file not found: {raw_dp}")
+        driver_probe_abs = Path(os.path.abspath(str(raw_dp)))
+
+    if probe_mode not in ("normal", "force-fail"):
+        raise DevToolError(f"Invalid --probe-mode {probe_mode!r}; expected 'normal' or 'force-fail'")
+    if timeout is not None and (not math.isfinite(timeout) or timeout < 1.0 or timeout > 120.0):
+        raise DevToolError("--timeout must be a finite number between 1 and 120 seconds")
+    if memory_mb is not None and (memory_mb < 128 or memory_mb > 1024):
+        raise DevToolError("--memory-mb must be between 128 and 1024")
+    if smp is not None and (smp < 1 or smp > 4):
+        raise DevToolError("--smp must be between 1 and 4")
+    if nonce is not None and (
+        not nonce or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in nonce)
+    ):
+        raise DevToolError("--nonce must be a non-empty token without whitespace or control characters")
+
+    wd_abs: Path | None = None
+    if workdir is not None:
+        if workdir.is_symlink():
+            raise DevToolError(f"Refusing symlink --workdir: {workdir}")
+        wd_abs = Path(os.path.abspath(str(workdir)))
+        canonical_repo = repo_root.resolve(strict=True)
+        canonical_wd, _wanc, _wmiss = _canonical_path_for_check(wd_abs)
+        if canonical_wd == canonical_repo or canonical_wd.is_relative_to(canonical_repo):
+            raise DevToolError(f"--workdir must be outside the repository tree: {wd_abs}")
+
+    cmd: list[str] = [
+        sys.executable,
+        "-m",
+        "frico_vm",
+        "native-boot",
+        "--bundle-dir",
+        str(Path(os.path.abspath(str(bundle_dir)))),
+        "--inputs-dir",
+        str(Path(os.path.abspath(str(inputs_dir)))),
+        "--format",
+        output_format,
+    ]
+    if ext4_img_abs is not None and ext4_man_abs is not None:
+        cmd.extend(["--ext4-image", str(ext4_img_abs), "--ext4-manifest", str(ext4_man_abs)])
+    if xr_probe_abs is not None:
+        cmd.extend(["--xr-probe-bin", str(xr_probe_abs)])
+    if driver_probe_abs is not None:
+        cmd.extend(["--xr-driver-probe-bin", str(driver_probe_abs)])
+    if ephemeral_overlay:
+        cmd.append("--ephemeral-overlay")
+    if verify_only:
+        cmd.append("--verify-only")
+    else:
+        if wd_abs is not None:
+            cmd.extend(["--workdir", str(wd_abs)])
+        if qemu_bin:
+            cmd.extend(["--qemu-bin", qemu_bin])
+        if cpu:
+            cmd.extend(["--cpu", cpu])
+        if memory_mb is not None:
+            cmd.extend(["--memory-mb", str(memory_mb)])
+        if smp is not None:
+            cmd.extend(["--smp", str(smp)])
+        if timeout is not None:
+            cmd.extend(["--timeout", str(timeout)])
+        if probe_mode != "normal":
+            cmd.extend(["--probe-mode", probe_mode])
+        if nonce is not None:
+            cmd.extend(["--nonce", nonce])
+        if include_console:
+            cmd.append("--include-console")
+
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONPATH"] = str((repo_root / "vm").resolve())
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+    return int(res.returncode)
+
+
+def _normalize_clean_base_inputs_dirs(
+    inputs_dir: Path | list[Path] | tuple[Path, ...],
+    *,
+    profile: str,
+) -> list[Path]:
+    raw_dirs: list[Path] = [inputs_dir] if isinstance(inputs_dir, Path) else list(inputs_dir)
+    if not raw_dirs:
+        raise DevToolError("At least one --inputs-dir path is required")
+    if profile == "minimal":
+        hint = "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo --steamframe"
+    elif profile == "pico4-runtime":
+        hint = (
+            "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo "
+            "--steamframe --native --include pico4-runtime"
+        )
+    else:
+        hint = (
+            "  python3 tools/frico_dev.py fetch-inputs --dest /path/outside/repo "
+            "--steamframe --include xr-runtime"
+        )
+    deduped: list[Path] = []
+    seen_resolved: set[Path] = set()
+    for d in raw_dirs:
+        if d.is_symlink():
+            raise DevToolError(f"Refusing symlink --inputs-dir: {d}")
+        if not d.is_dir():
+            raise DevToolError(
+                f"Offline clean-base inputs directory not found: {d}\n"
+                "Supply the pinned FOSS inputs manually, or explicitly run:\n"
+                f"{hint}"
+            )
+        resolved = d.resolve(strict=True)
+        if resolved not in seen_resolved:
+            seen_resolved.add(resolved)
+            deduped.append(Path(os.path.abspath(str(d))))
+    return deduped
+
+
+def run_clean_base_plan(
+    *,
+    inputs_dir: Path | list[Path] | tuple[Path, ...],
+    profile: str = "minimal",
+    output_format: str = "text",
+    repo_root: Path = REPO_ROOT,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> int:
+    """Strictly read-only offline pass-through to `frico_system_base plan` (repeatable --inputs-dir)."""
+    if profile not in CLEAN_BASE_PROFILES:
+        raise DevToolError(
+            f"Unknown clean-base profile {profile!r}; supported choices: {', '.join(CLEAN_BASE_PROFILES)}"
+        )
+    input_dirs = _normalize_clean_base_inputs_dirs(inputs_dir, profile=profile)
+    cmd = [sys.executable, "-m", "frico_system_base", "plan"]
+    for d in input_dirs:
+        cmd.extend(["--inputs-dir", str(d)])
+    cmd.extend(["--profile", profile, "--format", output_format])
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONPATH"] = str((repo_root / "system" / "base" / "src").resolve())
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+    return int(res.returncode)
+
+
+def run_clean_base_build(
+    *,
+    inputs_dir: Path | list[Path] | tuple[Path, ...],
+    output_dir: Path,
+    profile: str = "minimal",
+    output_format: str = "text",
+    repo_root: Path = REPO_ROOT,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> int:
+    """Offline pass-through to `frico_system_base build` into a fresh private directory outside repo."""
+    if profile not in CLEAN_BASE_PROFILES:
+        raise DevToolError(
+            f"Unknown clean-base profile {profile!r}; supported choices: {', '.join(CLEAN_BASE_PROFILES)}"
+        )
+    input_dirs = _normalize_clean_base_inputs_dirs(inputs_dir, profile=profile)
+    out_abs, _anc, _missing = _validate_outside_repo_dest(output_dir, repo_root)
+    cmd = [sys.executable, "-m", "frico_system_base", "build"]
+    for d in input_dirs:
+        cmd.extend(["--inputs-dir", str(d)])
+    cmd.extend(["--output", str(out_abs), "--profile", profile, "--format", output_format])
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONPATH"] = str((repo_root / "system" / "base" / "src").resolve())
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+    return int(res.returncode)
+
+
+def run_clean_base_verify(
+    *,
+    output_dir: Path,
+    output_format: str = "text",
+    repo_root: Path = REPO_ROOT,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> int:
+    """Strictly read-only offline pass-through to `frico_system_base verify`."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "frico_system_base",
+        "verify",
+        str(output_dir),
+        "--format",
+        output_format,
+    ]
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONPATH"] = str((repo_root / "system" / "base" / "src").resolve())
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     res = runner(cmd, cwd=str(repo_root), env=env, check=False)
     return int(res.returncode)
@@ -2215,7 +3349,8 @@ def run_python_suites(
     if list_only:
         for suite in suites:
             pypath = os.pathsep.join(suite.pythonpath_parts)
-            print(f"{suite.name:12s} PYTHONPATH={pypath:28s} discover -s {suite.test_dir}", file=out)
+            pat = f" -p {suite.pattern}" if suite.pattern else ""
+            print(f"{suite.name:15s} PYTHONPATH={pypath:28s} discover{pat} -s {suite.test_dir}", file=out)
         return 0
 
     failures: list[str] = []
@@ -2223,10 +3358,15 @@ def run_python_suites(
         resolved_pypath = os.pathsep.join(str((repo_root / p).resolve()) for p in suite.pythonpath_parts)
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
+        for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
+            env.pop(live_var, None)
         env["PYTHONPATH"] = resolved_pypath
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-        cmd = [sys.executable, "-m", "unittest", "discover", "-s", suite.test_dir]
+        cmd = [sys.executable, "-m", "unittest", "discover"]
+        if suite.pattern:
+            cmd.extend(["-p", suite.pattern])
+        cmd.extend(["-s", suite.test_dir])
         if verbose:
             cmd.append("-v")
 
@@ -2259,6 +3399,8 @@ def _cmd_fetch_inputs(args: argparse.Namespace) -> int:
         include_system_subset=args.include_system_subset,
         include_steamframe=args.steamframe,
         include_native=args.native,
+        include_network_delta=args.network_delta,
+        include_pico4_runtime_delta=args.pico4_runtime_delta,
         includes=args.include or None,
         timeout=args.timeout,
         dry_run=args.dry_run,
@@ -2286,6 +3428,18 @@ def _cmd_fetch_inputs(args: argparse.Namespace) -> int:
     )
     print("No upstream files were executed, installed, or activated.")
     print("Next offline command(s):")
+    if result.get("include_network_delta"):
+        print(
+            f"  python3 system/network/check_network.py verify-staged "
+            f"--pkg-dir {result['dest']} --pkg-dir /path/to/existing-shared-inputs"
+        )
+        return 0
+    if result.get("include_pico4_runtime_delta"):
+        print(
+            f"  python3 tools/frico_dev.py clean-base-plan --profile pico4-runtime "
+            f"--inputs-dir /path/to/existing-shared-inputs --inputs-dir {result['dest']}"
+        )
+        return 0
     if (not result.get("include_native")) or result.get("include_steamframe"):
         sf_flag = " --steamframe" if result.get("include_steamframe") else ""
         print(
@@ -2331,6 +3485,20 @@ def _cmd_fetch_inputs(args: argparse.Namespace) -> int:
             f"  python3 system/audio/check_audio_stack.py verify-sandbox "
             f"--pkg-dir {result['dest']}{mm_hint} --work-dir /path/to/private-scratch"
         )
+    if "network" in staged_includes:
+        print(
+            f"  python3 system/network/check_network.py verify-staged --pkg-dir {result['dest']}"
+        )
+    if "pico4-runtime" in staged_includes or "gamescope" in staged_includes:
+        print(
+            f"  python3 tools/frico_dev.py clean-base-plan --inputs-dir {result['dest']} --profile pico4-runtime"
+        )
+    if "gamescope" in staged_includes:
+        print(
+            f"  PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope build "
+            f"--inputs-dir {result['dest']} --base-dir /path/to/clean-base/base "
+            "--output /path/to/new-private-gamescope-layer"
+        )
     return 0
 
 
@@ -2354,6 +3522,31 @@ def _cmd_vm_boot(args: argparse.Namespace) -> int:
         include_console=args.include_console,
         kernel_override=args.kernel,
         allow_unpinned_kernel=args.allow_unpinned_kernel,
+        xr_driver_probe_bin=args.xr_driver_probe_bin,
+    )
+
+
+def _cmd_clean_base_plan(args: argparse.Namespace) -> int:
+    return run_clean_base_plan(
+        inputs_dir=[Path(p) for p in args.inputs_dir],
+        profile=args.profile,
+        output_format=args.format,
+    )
+
+
+def _cmd_clean_base_build(args: argparse.Namespace) -> int:
+    return run_clean_base_build(
+        inputs_dir=[Path(p) for p in args.inputs_dir],
+        output_dir=Path(args.output),
+        profile=args.profile,
+        output_format=args.format,
+    )
+
+
+def _cmd_clean_base_verify(args: argparse.Namespace) -> int:
+    return run_clean_base_verify(
+        output_dir=Path(args.output_dir),
+        output_format=args.format,
     )
 
 
@@ -2364,6 +3557,9 @@ def _cmd_native_build(args: argparse.Namespace) -> int:
         work_dir=Path(args.work_dir) if args.work_dir else None,
         base_dir=Path(args.base_dir) if args.base_dir else None,
         include_manager_profile=args.include_manager_profile,
+        include_standalone_session=args.include_standalone_session,
+        include_wifi=args.include_wifi,
+        include_audio=args.include_audio,
         assemble_rootfs=args.assemble_rootfs,
         output_format=args.format,
     )
@@ -2372,6 +3568,29 @@ def _cmd_native_build(args: argparse.Namespace) -> int:
 def _cmd_native_verify(args: argparse.Namespace) -> int:
     return run_native_verify(
         bundle_dir=Path(args.bundle_dir),
+        output_format=args.format,
+    )
+
+
+def _cmd_native_boot(args: argparse.Namespace) -> int:
+    return run_native_boot(
+        bundle_dir=Path(args.bundle_dir),
+        inputs_dir=Path(args.inputs_dir),
+        ext4_image=Path(args.ext4_image) if args.ext4_image else None,
+        ext4_manifest=Path(args.ext4_manifest) if args.ext4_manifest else None,
+        xr_probe_bin=args.xr_probe_bin,
+        xr_driver_probe_bin=args.xr_driver_probe_bin,
+        ephemeral_overlay=args.ephemeral_overlay,
+        verify_only=args.verify_only,
+        workdir=Path(args.workdir) if args.workdir else None,
+        qemu_bin=args.qemu_bin,
+        cpu=args.cpu,
+        memory_mb=args.memory_mb,
+        smp=args.smp,
+        timeout=args.timeout,
+        probe_mode=args.probe_mode,
+        nonce=args.nonce,
+        include_console=args.include_console,
         output_format=args.format,
     )
 
@@ -2388,13 +3607,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_test = sub.add_parser(
         "test",
-        help="Run core offline Python unittest suites with isolated PYTHONPATH per component",
+        help="Run all 15 isolated offline Python unittest suites with no live input requirements",
     )
     p_test.add_argument(
         "--suite",
         action="append",
         choices=[s.name for s in PYTHON_TEST_SUITES],
-        help="Run only selected core suite(s) (repeatable; defaults to all registered core suites)",
+        help="Run only selected offline Python suite(s) (repeatable; defaults to all 15 suites)",
     )
     p_test.add_argument("-v", "--verbose", action="store_true", help="Verbose unittest output")
     p_test.add_argument("--list", action="store_true", help="List isolated suites without running")
@@ -2430,6 +3649,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_fetch.add_argument(
+        "--network-delta",
+        action="store_true",
+        help=(
+            "Stage ONLY the 20 network delta files from system/network/network_pins.json "
+            "(19 network packages + packages.lock) into a separate dir for pairing with an existing "
+            "shared inputs directory without duplicate downloads"
+        ),
+    )
+    p_fetch.add_argument(
+        "--pico4-runtime-delta",
+        action="store_true",
+        help=(
+            "Stage ONLY the 17 pico4-runtime delta packages from frico_system_base profile-inputs "
+            "(zero Lavapipe/emulation packages) into a separate dir for pairing with existing shared "
+            "and network directories without duplicate downloads"
+        ),
+    )
+    p_fetch.add_argument(
         "--steamframe",
         action="store_true",
         help=(
@@ -2448,11 +3685,17 @@ def build_parser() -> argparse.ArgumentParser:
             "'xr-driver' (26 extra driver_monado.so closure pkgs), "
             "'xr-runtime' (xr-driver + 6 incremental monado-service/pico4-basalt linkage pkgs), "
             "'xr-service' (implies xr-runtime; adds emulation-only CPU Lavapipe/LLVM closure for "
-            "isolated monado-service diagnostic—never dormant in a native root), "
+            "isolated monado-service diagnostic—Lavapipe is for emulation only), "
             "'turnip' (Steam Frame Mesa Turnip ICD + Khronos loader closure, works alone or combined), "
             "'audio' (6 matching PipeWire 1:1.6.8/WirePlumber/ALSA pkgs), "
             "'audio-mismatch-fixtures' (requires --include audio; segregates 2 incompatible 1:1.4.9-1 "
-            "diagnostic fixtures under diagnostic-fixtures/audio-mismatch-1.4.9/)"
+            "diagnostic fixtures under diagnostic-fixtures/audio-mismatch-1.4.9/), "
+            "'network' (19 QCA6390/NetworkManager/iwd/BlueZ delta pkgs + packages.lock + 6 reused "
+            "sibling pins deduplicated cleanly with --native / xr-*), "
+            "'pico4-runtime' (all 102 clean-base pico4-runtime FOSS packages via frico_system_base "
+            "profile-inputs; combines cleanly with --steamframe --native and excludes emulation-only Lavapipe), "
+            "'gamescope' (implies pico4-runtime; adds 47 optional ARM64 Gamescope/Xwayland/SDL3 delta pkgs "
+            "via frico_system_gamescope layer-inputs while reusing 3 base pins and excluding Lavapipe/SteamVR)"
         ),
     )
     p_fetch.add_argument(
@@ -2500,6 +3743,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_vm.add_argument("--no-xr", action="store_true", help="Omit OpenXR probe/loader checks")
     p_vm.add_argument(
+        "--xr-driver-probe-bin",
+        help=(
+            "Opt-in (requires --steamframe with XR enabled): path to compiled ARM64 "
+            "frico-driver-smoke binary (OpenVR driver_monado.so + Basalt VIT + monado-service linkage)"
+        ),
+    )
+    p_vm.add_argument(
         "--verify-only",
         action="store_true",
         help="Build xr/ in scratch (when XR enabled) and verify inputs without launching QEMU",
@@ -2542,6 +3792,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt-in: stage identity-only steamos-manager PICO 4 profile in separate overlay",
     )
     p_nb.add_argument(
+        "--include-standalone-session",
+        action="store_true",
+        help=(
+            "Opt-in (disabled by default; no service activation): stage guarded standalone "
+            "Monado+Basalt user unit after verifying kernel/DTB power and pico4-power prerequisites "
+            "(offline bundle only; not hardware-ready)"
+        ),
+    )
+    p_nb.add_argument(
+        "--include-wifi",
+        action="store_true",
+        help=(
+            "Opt-in (no service activation or stock replacement): stage separate MIT NetworkManager "
+            "iwd drop-in after verifying QCA6390 kernel/DTB, pico4-base, and optional --base-dir "
+            "clean-base NetworkManager+iwd prerequisites"
+        ),
+    )
+    p_nb.add_argument(
+        "--include-audio",
+        action="store_true",
+        help=(
+            "Opt-in (requires --base-dir; no activation or stock replacement): stage separate "
+            "SPA_PLUGIN_DIR ALSA override after verifying clean-base PipeWire 1:1.6.8 runtime prerequisites"
+        ),
+    )
+    p_nb.add_argument(
         "--assemble-rootfs",
         action="store_true",
         help="Opt-in (requires --base-dir): assemble combined private ext4 via frico_system",
@@ -2557,12 +3833,168 @@ def build_parser() -> argparse.ArgumentParser:
     p_nv.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
     p_nv.set_defaults(func=_cmd_native_verify)
 
+    p_nboot = sub.add_parser(
+        "native-boot",
+        help=(
+            "Offline: boot a verified unmodified native board bundle + combined ext4 read-only in QEMU "
+            "(external ephemeral initramfs, zero disk mutation, host emulation only)"
+        ),
+    )
+    p_nboot.add_argument(
+        "--bundle-dir",
+        required=True,
+        help="Existing verified private Frico native board bundle directory",
+    )
+    p_nboot.add_argument(
+        "--inputs-dir",
+        required=True,
+        help="Directory holding pinned Holo Core busybox + glibc archives for external ephemeral initramfs only",
+    )
+    p_nboot.add_argument(
+        "--ext4-image",
+        help="Optional explicit clean native ext4 image path (requires --ext4-manifest)",
+    )
+    p_nboot.add_argument(
+        "--ext4-manifest",
+        help="Paired frico_system manifest JSON for --ext4-image",
+    )
+    p_nboot.add_argument(
+        "--xr-probe-bin",
+        help="Opt-in external ARM64 frico-xr-probe binary (staged strictly in ephemeral /run tmpfs)",
+    )
+    p_nboot.add_argument(
+        "--xr-driver-probe-bin",
+        help="Opt-in external ARM64 frico-driver-smoke binary (staged strictly in ephemeral /run tmpfs)",
+    )
+    p_nboot.add_argument(
+        "--ephemeral-overlay",
+        action="store_true",
+        help=(
+            "Opt-in: give only the QEMU guest an empty temporary RAM layer over the read-only disk "
+            "for guest system services and an unprivileged launcher preflight (forwarded for both "
+            "--verify-only and live; zero disk mutation, zero headset activity)"
+        ),
+    )
+    p_nboot.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Offline pre-check: verify native bundle, clean ext4, kernel pin, and bootstrap inputs without booting QEMU",
+    )
+    p_nboot.add_argument(
+        "--workdir",
+        "--work-dir",
+        dest="workdir",
+        help="Optional private scratch parent directory outside the repo for ephemeral bootstrap files",
+    )
+    p_nboot.add_argument("--qemu-bin", help="Explicit qemu-system-aarch64 executable path")
+    p_nboot.add_argument("--cpu", help="QEMU ARM64 CPU model (forwarded to frico_vm)")
+    p_nboot.add_argument("--memory-mb", type=int, help="Guest RAM in MiB (128..1024)")
+    p_nboot.add_argument("--smp", type=int, help="Guest vCPU count (1..4)")
+    p_nboot.add_argument("--timeout", type=float, default=None, help="QEMU timeout in seconds (1..120; default 60)")
+    p_nboot.add_argument(
+        "--probe-mode",
+        choices=("normal", "force-fail"),
+        default="normal",
+        help="Guest probe mode (normal|force-fail)",
+    )
+    p_nboot.add_argument("--nonce", help="Explicit serial handshake nonce (forwarded to frico_vm)")
+    p_nboot.add_argument("--include-console", action="store_true", help="Include raw guest serial console")
+    p_nboot.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+    p_nboot.set_defaults(func=_cmd_native_boot)
+
+    p_cbp = sub.add_parser(
+        "clean-base-plan",
+        help="Offline: read-only verification of staged FOSS inputs for frico_system_base",
+    )
+    p_cbp.add_argument(
+        "--inputs-dir",
+        action="append",
+        required=True,
+        help="Directory holding staged FOSS archives (repeatable to combine shared + delta dirs read-only)",
+    )
+    p_cbp.add_argument(
+        "--profile",
+        choices=CLEAN_BASE_PROFILES,
+        default="minimal",
+        help="Clean base profile (minimal, xr-extended, or pico4-runtime)",
+    )
+    p_cbp.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+    p_cbp.set_defaults(func=_cmd_clean_base_plan)
+
+    p_cbb = sub.add_parser(
+        "clean-base-build",
+        help="Offline: build a fresh private clean ARM64 base tree outside the repo via frico_system_base",
+    )
+    p_cbb.add_argument(
+        "--inputs-dir",
+        action="append",
+        required=True,
+        help="Directory holding staged FOSS archives (repeatable to combine shared + delta dirs read-only)",
+    )
+    p_cbb.add_argument("--output", required=True, help="New private output directory strictly outside the repo")
+    p_cbb.add_argument(
+        "--profile",
+        choices=CLEAN_BASE_PROFILES,
+        default="minimal",
+        help="Clean base profile (minimal, xr-extended, or pico4-runtime)",
+    )
+    p_cbb.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+    p_cbb.set_defaults(func=_cmd_clean_base_build)
+
+    p_cbv = sub.add_parser(
+        "clean-base-verify",
+        help="Offline: strictly read-only verification of an existing clean ARM64 base output",
+    )
+    p_cbv.add_argument("output_dir", help="Existing clean base directory containing manifest.json and base/")
+    p_cbv.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+    p_cbv.set_defaults(func=_cmd_clean_base_verify)
+
     return parser
 
 
+def _expand_extra_args(argv: list[str]) -> list[str]:
+    """Expand optional `--extra-args <str>` via POSIX shlex without shell evaluation."""
+    if not argv:
+        return argv
+    out: list[str] = []
+    extra_tokens: list[str] = []
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--extra-args":
+            if idx + 1 >= len(argv):
+                raise DevToolError("--extra-args requires a string argument")
+            raw = argv[idx + 1]
+            idx += 2
+            if raw.strip():
+                try:
+                    extra_tokens.extend(shlex.split(raw, posix=True))
+                except ValueError as exc:
+                    raise DevToolError(f"Invalid quoting in --extra-args: {exc}") from exc
+            continue
+        if tok.startswith("--extra-args="):
+            raw = tok.split("=", 1)[1]
+            idx += 1
+            if raw.strip():
+                try:
+                    extra_tokens.extend(shlex.split(raw, posix=True))
+                except ValueError as exc:
+                    raise DevToolError(f"Invalid quoting in --extra-args: {exc}") from exc
+            continue
+        out.append(tok)
+        idx += 1
+    return out + extra_tokens
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        expanded = _expand_extra_args(raw_argv)
+    except DevToolError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(expanded)
     try:
         return int(args.func(args))
     except DevToolError as exc:
