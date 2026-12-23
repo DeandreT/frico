@@ -850,13 +850,20 @@ def build_native_bundle(
                 if include_standalone_session or include_wifi or include_audio:
                     cred = base_comparison["base_credibility"]
                     if (
-                        base_comparison["vm_test_contamination"]
+                        base_comparison.get("tree_scan_truncated")
+                        or not merge_plan["scan_complete"]
+                        or base_comparison["vm_test_contamination"]
                         or not cred["credible_arm64_base"]
                         or cred["confirmed_steam_deck_block"]
+                        or merge_plan["base_compatibility_blockers"]
                     ):
+                        reasons = (
+                            merge_plan["base_compatibility_blockers"]
+                            or merge_plan["hard_blockers"]
+                        )
                         raise BundleBuildError(
-                            "Refusing opt-in native integration on unsuitable or contaminated base rootfs: "
-                            + "; ".join(merge_plan["hard_blockers"][:5])
+                            "Refusing opt-in native integration on unsuitable, inconclusive, or contaminated base rootfs: "
+                            + "; ".join(reasons[:5])
                         )
                 if include_standalone_session:
                     ss_base = rt_prereqs["standalone_session_integration"]
@@ -1230,15 +1237,24 @@ def build_native_bundle(
             "base_comparison_summary": (
                 {
                     "base_dir": base_comparison["base_dir"],
+                    "scan_complete": merge_plan["scan_complete"],
+                    "tree_scan_truncated": merge_plan["tree_scan_truncated"],
                     "os_classification": merge_plan["os_classification"],
                     "recommended_action": merge_plan["recommended_action"],
+                    "separate_overlay_review_status": merge_plan["separate_overlay_review_status"],
+                    "suitable_for_separate_overlay_review": merge_plan[
+                        "suitable_for_separate_overlay_review"
+                    ],
                     "suitable_for_frico_system_clean_assembly": merge_plan[
                         "suitable_for_frico_system_clean_assembly"
                     ],
                     "suitable_for_frico_system_with_explicit_replace": merge_plan[
                         "suitable_for_frico_system_with_explicit_replace"
                     ],
+                    "base_compatibility_blockers": merge_plan["base_compatibility_blockers"],
+                    "rootless_ext4_assembly_blockers": merge_plan["rootless_ext4_assembly_blockers"],
                     "hard_blockers": merge_plan["hard_blockers"],
+                    "frico_system_limits_preflight": merge_plan["frico_system_limits_preflight"],
                     "counts": merge_plan["counts"],
                     "missing_runtime_components": base_comparison["runtime_prerequisites"][
                         "missing_runtime_components"

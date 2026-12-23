@@ -264,10 +264,15 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
     non_empty_home_entries: list[str] = []
     distinct_uid_gids: set[tuple[int, int]] = set()
     total_scanned = 0
+    regular_file_count = 0
+    estimated_regular_file_bytes = 0
+    largest_regular_file_bytes = 0
+    largest_regular_file_path: str | None = None
     truncated = False
 
     def _walk(cur_dir: Path, rel_parts: list[str], depth: int) -> None:
-        nonlocal total_scanned, truncated
+        nonlocal total_scanned, regular_file_count, estimated_regular_file_bytes
+        nonlocal largest_regular_file_bytes, largest_regular_file_path, truncated
         if depth > MAX_BASE_DEPTH:
             raise BaseCompareError(
                 f"Base rootfs directory nesting exceeds safety depth ({MAX_BASE_DEPTH}) at /{'/'.join(rel_parts)}"
@@ -280,10 +285,10 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
         for dirent in dirents:
             if dirent.name in (".", ".."):
                 continue
-            total_scanned += 1
-            if total_scanned > MAX_BASE_ENTRIES:
+            if total_scanned >= MAX_BASE_ENTRIES:
                 truncated = True
                 return
+            total_scanned += 1
 
             child = Path(dirent.path)
             st = os.lstat(child)
@@ -343,6 +348,11 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
                         linkname=target,
                     )
             elif stat.S_ISREG(st.st_mode):
+                regular_file_count += 1
+                estimated_regular_file_bytes += st.st_size
+                if largest_regular_file_path is None or st.st_size > largest_regular_file_bytes:
+                    largest_regular_file_bytes = st.st_size
+                    largest_regular_file_path = "/" + raw_rel
                 if mode & 0o6000:
                     suid_sgid_files.append(f"/{raw_rel} (mode {mode:04o})")
                 mapped, viol = _map_usr_merge_path(raw_rel, "file", None, sys_vfs)
@@ -363,10 +373,6 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
                 special_files.append(f"/{raw_rel} (mode {stat.S_IFMT(st.st_mode):#o})")
 
     _walk(base_dir, [], 0)
-    if truncated:
-        raise BaseCompareError(
-            f"Base rootfs entry count exceeded safety bound ({MAX_BASE_ENTRIES} entries): {base_dir}"
-        )
 
     non_root_passwd_accounts: list[str] = []
     passwd_ent, _, _ = _resolve_entry_in_base(entries, "etc/passwd", sys_vfs)
@@ -389,6 +395,11 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
     return {
         "entries": entries,
         "total_scanned": total_scanned,
+        "truncated": truncated,
+        "regular_file_count": regular_file_count,
+        "estimated_regular_file_bytes": estimated_regular_file_bytes,
+        "largest_regular_file_bytes": largest_regular_file_bytes,
+        "largest_regular_file_path": largest_regular_file_path,
         "special_files": sorted(special_files),
         "suid_sgid_files": sorted(suid_sgid_files),
         "escaping_symlinks": sorted(escaping_symlinks),
@@ -750,6 +761,8 @@ def _check_base_credibility_and_os(
     sys_vfs: Any,
     sys_integrity: Any,
     sf_elf: Any,
+    *,
+    truncated: bool = False,
 ) -> dict[str, Any]:
     """Verify minimum credible ARM64 Linux base rootfs and resolve shared SteamOS 3.x branding."""
     sf_manifest = _load_repo_json("steamframe/manifests/steamframe_systemd_257_foss.json")
@@ -797,7 +810,9 @@ def _check_base_credibility_and_os(
         if alt_ok:
             init_ok, init_res, init_det = alt_ok, alt_res, alt_det
 
-    credible_arm64_core = bool(total_scanned > 0 and has_os_release and ld_ok and libc_ok and init_ok)
+    credible_arm64_core = bool(
+        not truncated and total_scanned > 0 and has_os_release and ld_ok and libc_ok and init_ok
+    )
 
     # Check explicit Steam Deck hardware variant or x86_64 Steam Deck mirror in pacman configs
     variant = os_release.get("VARIANT_ID", "").strip().lower()
@@ -820,9 +835,13 @@ def _check_base_credibility_and_os(
 
     elf_summary = rootfs_audit.get("elf_summary") or {}
     verdict_counts = elf_summary.get("verdict_counts") or {}
-    has_foreign_or_incompatible_elf = (
+    has_disqualifying_elf_sample = (
         verdict_counts.get("incompatible", 0) > 0
-        or verdict_counts.get("fex_x86_shard", 0) > 0
+        or verdict_counts.get("compatible", 0) == 0
+    )
+    has_mixed_sampled_x86 = (
+        verdict_counts.get("fex_x86_shard", 0) > 0
+        and verdict_counts.get("compatible", 0) > 0
     )
 
     raw_os_class = rootfs_audit.get("os_classification", "unknown")
@@ -830,13 +849,19 @@ def _check_base_credibility_and_os(
     os_class_note: str | None = None
     confirmed_steam_deck_block = False
 
-    if raw_os_class == "steam_deck_os":
+    if explicit_steam_deck_variant or explicit_steam_deck_mirror:
+        confirmed_steam_deck_block = True
+        effective_os_class = "steam_deck_os"
+        os_class_note = (
+            "Base declares an explicit Steam Deck variant and/or x86_64 Steam Deck Pacman mirror; "
+            "refusing as Steam Deck OS (incompatible with ARM64 PICO 4)."
+        )
+    elif raw_os_class == "steam_deck_os":
         shared_steamos3_frame_compatible = (
-            os_id == str(expected_sf_facts.get("os_release_id", "steamos")).lower()
-            and not explicit_steam_deck_variant
-            and not explicit_steam_deck_mirror
+            not truncated
+            and os_id == str(expected_sf_facts.get("os_release_id", "steamos")).lower()
             and credible_arm64_core
-            and not has_foreign_or_incompatible_elf
+            and not has_disqualifying_elf_sample
             and (
                 os_release_matches_pinned_steamframe
                 or codename == str(expected_sf_facts.get("os_release_codename", "holo")).lower()
@@ -845,17 +870,37 @@ def _check_base_credibility_and_os(
         )
         if shared_steamos3_frame_compatible:
             effective_os_class = "steam_frame_os"
+            if has_mixed_sampled_x86:
+                os_class_note = (
+                    "Base /usr/lib/os-release carries shared SteamOS 3.x / holo branding "
+                    f"(pinned_frame_os_release_sha256_match={os_release_matches_pinned_steamframe}) "
+                    "with verified AArch64 ELF init/loader/libc and zero Steam Deck variant or x86_64 mirror; "
+                    "accepted for ARM64 Steam Frame separate overlay review despite sampled mixed x86/x86_64 "
+                    "binaries (which still block frico_system rootless subset ext4 assembly)."
+                )
+            else:
+                os_class_note = (
+                    "Base /usr/lib/os-release carries shared SteamOS 3.x / holo branding "
+                    f"(pinned_frame_os_release_sha256_match={os_release_matches_pinned_steamframe}) "
+                    "with verified AArch64 ELF init/loader/libc and zero Steam Deck variant, x86_64 mirror, "
+                    "or foreign-arch ELFs; accepted as ARM64 Steam Frame OS rather than x86_64 Steam Deck OS."
+                )
+        elif truncated:
             os_class_note = (
-                "Base /usr/lib/os-release carries shared SteamOS 3.x / holo branding "
-                f"(pinned_frame_os_release_sha256_match={os_release_matches_pinned_steamframe}) "
-                "with verified AArch64 ELF init/loader/libc and zero Steam Deck variant, x86_64 mirror, "
-                "or foreign-arch ELFs; accepted as ARM64 Steam Frame OS rather than x86_64 Steam Deck OS."
+                "Base rootfs scan was capped/truncated before completion; SteamOS 3.x classification "
+                "cannot be confirmed as ARM64 Steam Frame OS and remains inconclusive."
             )
         else:
             confirmed_steam_deck_block = True
+    elif truncated:
+        os_class_note = (
+            "Base rootfs scan was capped/truncated before completion; base credibility is inconclusive."
+        )
 
     return {
         "is_empty": total_scanned == 0,
+        "scan_complete": not truncated,
+        "tree_scan_truncated": truncated,
         "has_os_release": has_os_release,
         "os_release_path": os_rel_source,
         "os_release_sha256": os_rel_sha,
@@ -1294,6 +1339,7 @@ def _check_runtime_prerequisites(
     expected_target_manifest_sha256: str | None,
     expected_audio_manifest_sha256: str | None,
     require_pinned_audio_plugin: bool,
+    scan_truncated: bool = False,
     sf_manager: Any,
     sf_elf: Any,
     sys_vfs: Any,
@@ -1645,7 +1691,20 @@ def _check_runtime_prerequisites(
             "hardware_audio_verified": False,
         }
 
+    if scan_truncated:
+        trunc_msg = (
+            f"Base rootfs scan was capped at {MAX_BASE_ENTRIES} entries (incomplete/inconclusive); "
+            "cannot approve opt-in base integration."
+        )
+        if include_standalone_session:
+            standalone_integration["blocking_errors"].append(trunc_msg)
+        if include_wifi:
+            wifi_integration["blocking_errors"].append(trunc_msg)
+        if include_audio and audio_integration is not None:
+            audio_integration["blocking_errors"].append(trunc_msg)
+
     return {
+        "scan_complete": not scan_truncated,
         "runtime_components": runtime_components,
         "missing_runtime_components": missing_runtime_components,
         "semantic_conflicts": semantic_conflicts,
@@ -1710,6 +1769,7 @@ def compare_base_rootfs(
 
     scan = _scan_base_metadata(base_abs, sys_vfs)
     base_entries: dict[str, _BaseEntry] = scan["entries"]
+    scan_truncated = bool(scan["truncated"])
 
     base_credibility = _check_base_credibility_and_os(
         base_entries,
@@ -1718,6 +1778,7 @@ def compare_base_rootfs(
         sys_vfs,
         sys_integrity,
         sf_elf,
+        truncated=scan_truncated,
     )
     vm_contamination = _detect_vm_and_smoke_contamination(base_entries, sys_vfs, sf_systemd_vm)
 
@@ -1725,6 +1786,7 @@ def compare_base_rootfs(
     identical_entries: list[dict[str, Any]] = []
     file_conflicts: list[dict[str, Any]] = []
     blocking_type_collisions: list[dict[str, Any]] = []
+    unanswered_overlay_paths: list[str] = []
 
     for ov in sorted(overlay_entries, key=lambda r: r["relative_path"]):
         rel = ov["relative_path"]
@@ -1773,15 +1835,18 @@ def compare_base_rootfs(
 
         base_ent = base_entries.get(rel)
         if base_ent is None:
-            clean_additions.append(
-                {
-                    "path": "/" + rel,
-                    "kind": ov_kind,
-                    "mode": ov.get("mode"),
-                    "source_package": ov.get("source_package"),
-                    "overlay_source": ov.get("overlay_source", "target"),
-                }
-            )
+            if scan_truncated:
+                unanswered_overlay_paths.append("/" + rel)
+            else:
+                clean_additions.append(
+                    {
+                        "path": "/" + rel,
+                        "kind": ov_kind,
+                        "mode": ov.get("mode"),
+                        "source_package": ov.get("source_package"),
+                        "overlay_source": ov.get("overlay_source", "target"),
+                    }
+                )
             continue
 
         guidance = KNOWN_OVERLAY_CONFLICT_GUIDANCE.get(
@@ -1815,15 +1880,18 @@ def compare_base_rootfs(
 
         if ov_kind == "symlink":
             if base_ent.linkname == ov.get("linkname"):
-                identical_entries.append(
-                    {
-                        "path": "/" + rel,
-                        "kind": "symlink",
-                        "linkname": base_ent.linkname,
-                        "source_package": ov.get("source_package"),
-                        "overlay_source": ov.get("overlay_source", "target"),
-                    }
-                )
+                if scan_truncated:
+                    unanswered_overlay_paths.append("/" + rel)
+                else:
+                    identical_entries.append(
+                        {
+                            "path": "/" + rel,
+                            "kind": "symlink",
+                            "linkname": base_ent.linkname,
+                            "source_package": ov.get("source_package"),
+                            "overlay_source": ov.get("overlay_source", "target"),
+                        }
+                    )
             else:
                 file_conflicts.append(
                     {
@@ -1856,19 +1924,22 @@ def compare_base_rootfs(
 
         base_mode_str = f"{base_ent.mode:04o}"
         if base_sha == ov.get("sha256"):
-            identical_entries.append(
-                {
-                    "path": "/" + rel,
-                    "kind": "file",
-                    "sha256": base_sha,
-                    "size_bytes": base_size,
-                    "base_mode": base_mode_str,
-                    "overlay_mode": ov.get("mode"),
-                    "mode_differs": base_mode_str != ov.get("mode"),
-                    "source_package": ov.get("source_package"),
-                    "overlay_source": ov.get("overlay_source", "target"),
-                }
-            )
+            if scan_truncated:
+                unanswered_overlay_paths.append("/" + rel)
+            else:
+                identical_entries.append(
+                    {
+                        "path": "/" + rel,
+                        "kind": "file",
+                        "sha256": base_sha,
+                        "size_bytes": base_size,
+                        "base_mode": base_mode_str,
+                        "overlay_mode": ov.get("mode"),
+                        "mode_differs": base_mode_str != ov.get("mode"),
+                        "source_package": ov.get("source_package"),
+                        "overlay_source": ov.get("overlay_source", "target"),
+                    }
+                )
         else:
             file_conflicts.append(
                 {
@@ -1902,22 +1973,34 @@ def compare_base_rootfs(
         expected_target_manifest_sha256=expected_target_manifest_sha256,
         expected_audio_manifest_sha256=expected_audio_manifest_sha256,
         require_pinned_audio_plugin=require_pinned_audio_plugin,
+        scan_truncated=scan_truncated,
         sf_manager=sf_manager,
         sf_elf=sf_elf,
         sys_vfs=sys_vfs,
         sys_integrity=sys_integrity,
     )
 
-    # Evaluate hard suitability blockers (NEVER bypassed by --allow-overlay-replace).
-    hard_blockers: list[str] = []
+    # Separate genuine base compatibility blockers (disqualify read-only separate overlay
+    # review AND ext4 assembly) from rootless frico_system subset ext4 assembly-only blockers.
+    # Aggregate ``hard_blockers`` preserves strict fail-closed semantics for all existing callers
+    # and is NEVER bypassed by ``--allow-overlay-replace``.
+    base_compatibility_blockers: list[str] = []
+    rootless_ext4_assembly_blockers: list[str] = []
+
+    if scan_truncated:
+        base_compatibility_blockers.append(
+            f"Base rootfs scan reached safety cap ({MAX_BASE_ENTRIES} entries) before completing; "
+            "tree inspection is incomplete and inconclusive — refusing to approve overlay review, "
+            "opt-in integration, or ext4 assembly."
+        )
 
     if base_credibility["is_empty"]:
-        hard_blockers.append(
-            "Base directory is empty; refusing to assemble an empty/non-system tree as a native ARM64 rootfs."
+        base_compatibility_blockers.append(
+            "Base directory is empty; refusing to treat an empty/non-system tree as a native ARM64 rootfs."
         )
     else:
         if not base_credibility["has_os_release"]:
-            hard_blockers.append(
+            base_compatibility_blockers.append(
                 "Base rootfs lacks a valid /etc/os-release or /usr/lib/os-release with a non-empty ID."
             )
         missing_core: list[str] = []
@@ -1934,37 +2017,42 @@ def compare_base_rootfs(
                 f"init /usr/lib/systemd/systemd or /usr/bin/init ({base_credibility['aarch64_init']['detail']})"
             )
         if missing_core:
-            hard_blockers.append(
+            base_compatibility_blockers.append(
                 "Base rootfs lacks credible verified AArch64 ELF OS core: " + "; ".join(missing_core)
             )
 
     if base_credibility["confirmed_steam_deck_block"]:
-        hard_blockers.append(
+        base_compatibility_blockers.append(
             "Base rootfs classifies as Steam Deck OS (x86_64 SteamOS 3.x), incompatible with ARM64 PICO 4."
         )
 
     elf_summary = rootfs_report.get("elf_summary") or {}
     verdict_counts = elf_summary.get("verdict_counts") or {}
+    sampled_elf_count = int(elf_summary.get("sampled_count", 0))
+    sampled_elf_cap = int(getattr(sf_rootfs, "DEFAULT_MAX_ELF_SAMPLES", 64))
     if verdict_counts.get("incompatible", 0) > 0:
-        hard_blockers.append(
+        base_compatibility_blockers.append(
             f"Base rootfs contains {verdict_counts['incompatible']} non-aarch64/ABI-incompatible ELF "
-            f"binary sample(s) (verdict_counts={verdict_counts})."
+            f"binary sample(s) (bounded sample of {sampled_elf_count}/{sampled_elf_cap}; "
+            f"verdict_counts={verdict_counts})."
         )
     if verdict_counts.get("fex_x86_shard", 0) > 0:
         if verdict_counts.get("compatible", 0) == 0:
-            hard_blockers.append(
+            base_compatibility_blockers.append(
                 f"Base rootfs sampled system directories contain {verdict_counts['fex_x86_shard']} x86/x86_64 "
                 "ELF binary(ies) and zero native aarch64 ELFs (incompatible architecture)."
             )
         else:
-            hard_blockers.append(
-                f"Base rootfs sampled system directories contain {verdict_counts['fex_x86_shard']} foreign "
-                "x86/x86_64 ELF binary(ies) alongside aarch64 ELFs; frico_system require_aarch64_elf=True "
-                "refuses foreign-arch ELFs."
+            rootless_ext4_assembly_blockers.append(
+                f"Base rootfs bounded ELF sampling ({sampled_elf_count}/{sampled_elf_cap} sampled files across "
+                f"/usr/bin, /bin, /usr/lib, /usr/libexec, /lib) found {verdict_counts['fex_x86_shard']} mixed "
+                "x86/x86_64 ELF binary(ies) alongside native aarch64 ELFs; frico_system require_aarch64_elf=True "
+                "refuses foreign-arch ELFs during rootless subset ext4 assembly (does not disqualify a verified "
+                "AArch64 core from separate read-only overlay review)."
             )
 
     for hit in vm_contamination:
-        hard_blockers.append(
+        base_compatibility_blockers.append(
             f"Non-deployment VM/QEMU test artifact [{hit['category']}] at {hit['path']}: {hit['reason']}"
         )
 
@@ -1972,61 +2060,148 @@ def compare_base_rootfs(
         set(scan["escaping_symlinks"]) | set(rootfs_report.get("rejected_symlinks", []))
     )
     if all_escaping:
-        hard_blockers.append(
+        base_compatibility_blockers.append(
             f"Base rootfs contains {len(all_escaping)} escaping symlink(s) (first: {all_escaping[0]})."
         )
     if scan["special_files"]:
-        hard_blockers.append(
+        base_compatibility_blockers.append(
             f"Base rootfs contains {len(scan['special_files'])} special device/FIFO/socket node(s) "
             f"(first: {scan['special_files'][0]})."
         )
+    if scan["non_empty_home_entries"]:
+        base_compatibility_blockers.append(
+            f"Base rootfs contains user data under /home ({len(scan['non_empty_home_entries'])} entry/entries); "
+            "refusing to ingest or bundle personal user-home files."
+        )
+    if scan["usr_merge_violations"]:
+        base_compatibility_blockers.append(
+            "Base rootfs violates usr-merge layout: " + "; ".join(scan["usr_merge_violations"][:3])
+        )
+    if blocking_type_collisions:
+        base_compatibility_blockers.append(
+            f"Structural type/parent collision(s) between base and overlay ({len(blocking_type_collisions)} path(s), "
+            f"first: {blocking_type_collisions[0]['path']})."
+        )
+    if runtime_prereqs["steamos_manager_profiles_comparison"]["ambiguous_shadowing_with_opt_in_profile"]:
+        base_compatibility_blockers.append(
+            "Adding opt-in /usr/share/steamos-manager/devices/pico-phoenix.toml would create unsorted "
+            "read_dir shadowing alongside existing matching steamos-manager profile(s) in base."
+        )
+    for err in runtime_prereqs["wifi_network_integration"]["blocking_errors"]:
+        base_compatibility_blockers.append(err)
+    for err in runtime_prereqs["standalone_session_integration"]["blocking_errors"]:
+        base_compatibility_blockers.append(err)
+    if runtime_prereqs["audio_integration"] is not None:
+        for err in runtime_prereqs["audio_integration"]["blocking_errors"]:
+            base_compatibility_blockers.append(err)
+
+    # Assembly-only blockers (expected in real full Steam Frame OS trees; block rootless
+    # frico_system subset ext4 assembly without disqualifying read-only overlay review).
     if scan["suid_sgid_files"]:
-        hard_blockers.append(
+        rootless_ext4_assembly_blockers.append(
             f"Base rootfs contains {len(scan['suid_sgid_files'])} setuid/setgid entry/entries "
             f"(first: {scan['suid_sgid_files'][0]}); rootless frico_system assembly (allow_suid=False) "
             "cannot preserve SUID/SGID bits without weakening security policy. Keep separate overlay + merge plan."
         )
     if len(scan["distinct_uid_gids"]) > 1:
-        hard_blockers.append(
+        rootless_ext4_assembly_blockers.append(
             f"Base rootfs has mixed host UID/GID ownership ({len(scan['distinct_uid_gids'])} distinct pairs); "
             "rootless ext4 normalization (uid=0, gid=0) cannot preserve multi-owner permissions."
         )
-    if scan["non_empty_home_entries"]:
-        hard_blockers.append(
-            f"Base rootfs contains user data under /home ({len(scan['non_empty_home_entries'])} entry/entries); "
-            "refusing to ingest or bundle personal user-home files."
+
+    # Check live frico_system ResourceLimits defaults for entries, estimated regular bytes, and largest file.
+    sys_limits = sys_vfs.ResourceLimits()
+    base_canonical_entries = len(base_entries)
+    estimated_combined_entries = (
+        base_canonical_entries + len(clean_additions) if not scan_truncated else None
+    )
+    est_regular_bytes = int(scan["estimated_regular_file_bytes"])
+    largest_file_bytes = int(scan["largest_regular_file_bytes"])
+    largest_file_path = scan["largest_regular_file_path"]
+
+    if scan_truncated:
+        exceeds_max_entries: bool | None = (
+            True
+            if (scan["total_scanned"] >= sys_limits.max_entries or base_canonical_entries > sys_limits.max_entries)
+            else None
         )
-    if scan["usr_merge_violations"]:
-        hard_blockers.append(
-            "Base rootfs violates usr-merge layout: " + "; ".join(scan["usr_merge_violations"][:3])
+        exceeds_max_uncompressed_bytes: bool | None = (
+            True if est_regular_bytes > sys_limits.max_uncompressed_bytes else None
         )
-    if blocking_type_collisions:
-        hard_blockers.append(
-            f"Structural type/parent collision(s) between base and overlay ({len(blocking_type_collisions)} path(s), "
-            f"first: {blocking_type_collisions[0]['path']})."
+        exceeds_max_file_bytes: bool | None = (
+            True if largest_file_bytes > sys_limits.max_file_bytes else None
         )
-    if runtime_prereqs["steamos_manager_profiles_comparison"]["ambiguous_shadowing_with_opt_in_profile"]:
-        hard_blockers.append(
-            "Adding opt-in /usr/share/steamos-manager/devices/pico-phoenix.toml would create unsorted "
-            "read_dir shadowing alongside existing matching steamos-manager profile(s) in base."
+    else:
+        exceeds_max_entries = (
+            base_canonical_entries > sys_limits.max_entries
+            or (estimated_combined_entries is not None and estimated_combined_entries > sys_limits.max_entries)
         )
-    for err in runtime_prereqs["wifi_network_integration"]["blocking_errors"]:
-        hard_blockers.append(err)
-    for err in runtime_prereqs["standalone_session_integration"]["blocking_errors"]:
-        hard_blockers.append(err)
-    if runtime_prereqs["audio_integration"] is not None:
-        for err in runtime_prereqs["audio_integration"]["blocking_errors"]:
-            hard_blockers.append(err)
+        exceeds_max_uncompressed_bytes = est_regular_bytes > sys_limits.max_uncompressed_bytes
+        exceeds_max_file_bytes = largest_file_bytes > sys_limits.max_file_bytes
+
+    if exceeds_max_entries is True:
+        if scan_truncated:
+            rootless_ext4_assembly_blockers.append(
+                f"Base rootfs scanned entries (>= {scan['total_scanned']}, capped) exceed frico_system "
+                f"default ResourceLimits.max_entries ({sys_limits.max_entries}); rootless subset ext4 "
+                "assembly would be refused."
+            )
+        elif base_canonical_entries > sys_limits.max_entries:
+            rootless_ext4_assembly_blockers.append(
+                f"Base rootfs canonical entries ({base_canonical_entries}) exceed frico_system default "
+                f"ResourceLimits.max_entries ({sys_limits.max_entries}); rootless subset ext4 assembly "
+                "would be refused."
+            )
+        else:
+            rootless_ext4_assembly_blockers.append(
+                f"Estimated combined rootfs entries ({estimated_combined_entries} = {base_canonical_entries} "
+                f"base + {len(clean_additions)} additions) exceed frico_system default "
+                f"ResourceLimits.max_entries ({sys_limits.max_entries}); rootless subset ext4 assembly "
+                "would be refused."
+            )
+    if exceeds_max_uncompressed_bytes is True:
+        rootless_ext4_assembly_blockers.append(
+            f"Estimated base regular file bytes ({est_regular_bytes} bytes, lstat sum without hardlink "
+            f"deduplication or overlay bytes) exceed frico_system default ResourceLimits.max_uncompressed_bytes "
+            f"({sys_limits.max_uncompressed_bytes} bytes); rootless subset ext4 assembly would be refused."
+        )
+    if exceeds_max_file_bytes is True:
+        rootless_ext4_assembly_blockers.append(
+            f"Largest base regular file {largest_file_path} ({largest_file_bytes} bytes) exceeds "
+            f"frico_system default ResourceLimits.max_file_bytes ({sys_limits.max_file_bytes} bytes); "
+            "rootless subset ext4 assembly would be refused."
+        )
+    if scan_truncated:
+        rootless_ext4_assembly_blockers.append(
+            f"Base rootfs scan was capped at {MAX_BASE_ENTRIES} entries (incomplete/inconclusive); "
+            "cannot verify frico_system subset ResourceLimits or assemble ext4."
+        )
+
+    hard_blockers = [*base_compatibility_blockers, *rootless_ext4_assembly_blockers]
 
     replace_conflicts = [c for c in file_conflicts if not c["blocking_type_collision"]]
+    suitable_separate_overlay_review = (not scan_truncated) and len(base_compatibility_blockers) == 0
     suitable_clean = len(hard_blockers) == 0 and len(replace_conflicts) == 0
     suitable_with_explicit_replace = len(hard_blockers) == 0
 
-    if hard_blockers:
+    if scan_truncated:
+        separate_overlay_review_status = "inconclusive_scan_capped"
+        recommended_action = "inconclusive_base_scan_capped"
+    elif base_compatibility_blockers:
+        separate_overlay_review_status = "blocked"
         recommended_action = "keep_separate_overlay_and_resolve_blockers"
+    elif rootless_ext4_assembly_blockers:
+        if replace_conflicts:
+            separate_overlay_review_status = "review_conflicts_separate_overlay_only"
+            recommended_action = "keep_separate_overlay_only_and_review_conflicts"
+        else:
+            separate_overlay_review_status = "eligible_for_separate_overlay_review"
+            recommended_action = "keep_separate_overlay_only_ext4_assembly_ineligible"
     elif replace_conflicts:
+        separate_overlay_review_status = "review_conflicts_separate_overlay_only"
         recommended_action = "keep_separate_overlay_and_review_conflicts"
     else:
+        separate_overlay_review_status = "eligible_for_separate_overlay_review"
         recommended_action = "eligible_for_optional_frico_system_assembly"
 
     ownership_warnings: list[str] = []
@@ -2037,19 +2212,68 @@ def compare_base_rootfs(
             "materializes directory inputs as uid=0, gid=0 and cannot restore non-root service/user UIDs "
             "from an unprivileged extracted directory."
         )
+    if scan["suid_sgid_files"] or len(scan["distinct_uid_gids"]) > 1:
+        ownership_warnings.append(
+            "Rootless frico_system ext4 assembly normalizes directory inputs to uid=0:gid=0 with "
+            "allow_suid=False, duplicates local-directory hardlinks, and does not preserve extended "
+            "attributes or Linux file capabilities (e.g. security.capability)."
+        )
+
+    limits_preflight = {
+        "scan_complete": not scan_truncated,
+        "tree_scan_truncated": scan_truncated,
+        "max_base_entries_scan_cap": MAX_BASE_ENTRIES,
+        "resource_limits_defaults": {
+            "max_entries": sys_limits.max_entries,
+            "max_uncompressed_bytes": sys_limits.max_uncompressed_bytes,
+            "max_file_bytes": sys_limits.max_file_bytes,
+            "max_image_mib": sys_limits.max_image_mib,
+        },
+        "observed": {
+            "base_entries_scanned": scan["total_scanned"],
+            "base_canonical_entries": base_canonical_entries,
+            "estimated_combined_entries": estimated_combined_entries,
+            "regular_file_count": int(scan["regular_file_count"]),
+            "estimated_regular_file_bytes": est_regular_bytes,
+            "largest_regular_file_bytes": largest_file_bytes,
+            "largest_regular_file_path": largest_file_path,
+            "sampled_elf_count": sampled_elf_count,
+            "sampled_elf_cap": sampled_elf_cap,
+            "sampled_elf_verdict_counts": dict(verdict_counts),
+        },
+        "exceeded_defaults": {
+            "max_entries": exceeds_max_entries,
+            "max_uncompressed_bytes": exceeds_max_uncompressed_bytes,
+            "max_file_bytes": exceeds_max_file_bytes,
+        },
+        "accuracy_notes": [
+            "estimated_regular_file_bytes sums host lstat st_size across scanned regular files; it does not deduplicate hardlinks, add ext4 metadata/journal overhead, or include overlay bytes.",
+            "If tree_scan_truncated is true, all observed counts and byte totals are partial lower bounds only and comparison is inconclusive.",
+            f"ELF architecture counts come from bounded sampling (up to {sampled_elf_cap} regular files across /usr/bin, /bin, /usr/lib, /usr/libexec, /lib), not an exhaustive whole-tree ELF scan.",
+            "Rootless frico_system subset ext4 assembly normalizes directory inputs to uid=0:gid=0, refuses setuid/setgid and non-aarch64 ELFs, duplicates local-directory hardlinks, and drops extended attributes/Linux file capabilities (e.g. security.capability).",
+            "Separate read-only overlay review does not authorize overwriting owner files and does not establish bootability or runtime execution on PICO 4 hardware.",
+        ],
+    }
 
     effective_os_class = base_credibility["effective_os_classification"]
     merge_plan = {
         "schema_version": 1,
         "base_dir": str(base_abs),
+        "scan_complete": not scan_truncated,
+        "tree_scan_truncated": scan_truncated,
         "os_classification": effective_os_class,
         "raw_os_classification": base_credibility["raw_os_classification"],
         "os_classification_note": base_credibility["os_classification_note"],
         "recommended_action": recommended_action,
+        "separate_overlay_review_status": separate_overlay_review_status,
+        "suitable_for_separate_overlay_review": suitable_separate_overlay_review,
         "suitable_for_frico_system_clean_assembly": suitable_clean,
         "suitable_for_frico_system_with_explicit_replace": suitable_with_explicit_replace,
         "silent_replacement_permitted": False,
+        "base_compatibility_blockers": base_compatibility_blockers,
+        "rootless_ext4_assembly_blockers": rootless_ext4_assembly_blockers,
         "hard_blockers": hard_blockers,
+        "frico_system_limits_preflight": limits_preflight,
         "ownership_and_mode_fidelity": {
             "base_distinct_uid_gid_count": len(scan["distinct_uid_gids"]),
             "base_suid_sgid_count": len(scan["suid_sgid_files"]),
@@ -2063,13 +2287,17 @@ def compare_base_rootfs(
             "clean_additions": len(clean_additions),
             "identical_entries": len(identical_entries),
             "file_conflicts": len(file_conflicts),
+            "unanswered_overlay_entries": len(unanswered_overlay_paths),
             "blocking_type_collisions": len(blocking_type_collisions),
             "replaceable_content_or_symlink_conflicts": len(replace_conflicts),
+            "base_compatibility_blockers": len(base_compatibility_blockers),
+            "rootless_ext4_assembly_blockers": len(rootless_ext4_assembly_blockers),
             "vm_test_contamination": len(vm_contamination),
             "semantic_conflicts": len(runtime_prereqs["semantic_conflicts"]),
             "missing_runtime_components": len(runtime_prereqs["missing_runtime_components"]),
         },
         "conflicts_requiring_review": file_conflicts,
+        "unanswered_overlay_paths": unanswered_overlay_paths,
         "vm_test_contamination": vm_contamination,
         "semantic_conflicts": runtime_prereqs["semantic_conflicts"],
         "boot_ready": False,
@@ -2080,6 +2308,8 @@ def compare_base_rootfs(
         "base_dir": str(base_abs),
         "read_only": True,
         "base_binaries_executed": False,
+        "scan_complete": not scan_truncated,
+        "tree_scan_truncated": scan_truncated,
         "base_entries_scanned": scan["total_scanned"],
         "base_credibility": base_credibility,
         "vm_test_contamination": vm_contamination,
@@ -2087,7 +2317,9 @@ def compare_base_rootfs(
         "clean_additions": clean_additions,
         "identical_entries": identical_entries,
         "file_conflicts": file_conflicts,
+        "unanswered_overlay_paths": unanswered_overlay_paths,
         "runtime_prerequisites": runtime_prereqs,
+        "frico_system_limits_preflight": limits_preflight,
         "merge_plan": merge_plan,
         "boot_ready": False,
     }
