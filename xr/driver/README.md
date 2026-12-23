@@ -1,41 +1,40 @@
-# Isolated ARM64 `driver_monado.so` & Monado/Basalt Linkage Harness (`xr/driver/`)
+# Isolated ARM64 Monado Driver, Linkage & Stereo Frame Harness (`xr/driver/`)
 
-MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closures for testing published `overpressure/packages` `2026.12.6` (commit `a78867170d00cbc4cfc6854eb6968813da10eaf3`) PICO 4 XR binaries against matching Steam Frame / Holo Core ARM64 libraries inside an isolated `bwrap --unshare-all --clearenv` + `qemu-aarch64` user-mode sandbox:
+MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closures for testing published `overpressure/packages` `2026.12.6` (commit `a78867170d00cbc4cfc6854eb6968813da10eaf3`) PICO 4 XR binaries against Steam Frame / Holo Core ARM64 libraries inside closed `bwrap --unshare-all --clearenv` + `qemu-aarch64` user-mode sandboxes:
 
-1. Standalone 31-package `driver_monado.so` closure: verifies `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` loads eagerly via `dlopen(RTLD_NOW | RTLD_LOCAL)` (including OpenCV 4.12 `*.so.412` and transitive libraries) and serves the open `ValveSoftware/openvr` `HmdDriverFactory` ABI without calling `Init()`.
-2. Minimal 8-package `monado-service` + `pico4-basalt` linkage delta: verifies dynamic linkage (`LD_WARN=yes LD_BIND_NOW=yes ld-linux-aarch64.so.1 --list`, without launching the daemon) for `/usr/bin/monado-service` and `/usr/lib/libbasalt.so.2.0.1`, plus `dlopen(RTLD_NOW | RTLD_LOCAL)` and `vit_api_get_version()` export checks on `libbasalt.so.2.0.1` without calling tracking or camera APIs.
+1. **Standalone 31-package `driver_monado.so` closure (`run`):** verifies `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` loads eagerly via `dlopen(RTLD_NOW | RTLD_LOCAL)` (including OpenCV 4.12 `*.so.412`) and serves the Valve OpenVR `HmdDriverFactory` ABI without calling `Init()`.
+2. **8-package `monado-service` + `pico4-basalt` linkage delta (`check-service-basalt`):** verifies eager dynamic linkage (`ld-linux-aarch64.so.1 --list`) for `/usr/bin/monado-service` and `/usr/lib/libbasalt.so.2.0.1`, plus `vit_api_get_version()` export checks on `libbasalt.so.2.0.1` without invoking tracking or camera APIs.
+3. **End-to-end ARM64 `XR_KHR_vulkan_enable2` stereo frame diagnostic (`check-stereo-frame`):** runs genuine ARM64 `/usr/bin/monado-service` (`SIMULATED_ENABLE=1`, `XRT_COMPOSITOR_NULL=1`), Holo Core `libopenxr_loader.so.1.1.53`, `libopenxr_monado.so`, and Mesa Lavapipe (`vulkan-swrast`) to verify full OpenXR session lifecycle transitions, stereo swapchain creation/acquisition, distinct per-eye Vulkan rendering with synchronized GPU→CPU pixel readback, swapchain release, non-empty projection-layer frame submission, negative error controls, and the preserved `XR_MND_headless` path.
 
-## Scope and Boundaries
+## Scope and Emulation Boundaries
 
-- User-mode load and ABI verification only: never calls `IServerTrackedDeviceProvider::Init()`, `IVRWatchdogProvider::Init()`, `monado-service`, or any Basalt tracking/camera/IMU API; never activates services or accesses DRM/SLPI/ADSP/SPI19/UART1 hardware or live SteamVR IPC.
-- No proprietary or redistributed binaries: excludes Valve SteamVR, Steam Client, EULA payloads, and firmware; performs zero network access during execution.
-- Strict staging safety: `stage_verified_sysroot()` requires a fresh empty non-symlink output directory, validates entries and parent-directory collisions in memory before writing, rejects symlink traversal on parent components, and writes regular files with `O_CREAT | O_EXCL | O_NOFOLLOW`.
+- **Emulation vs. physical hardware:** `check-stereo-frame` uses Monado's simulated HMD, null compositor, and CPU Mesa Lavapipe inside isolated user-mode emulation. It never proves physical PICO 4 Adreno 650 GPU rendering, optical tracking, controller hardware, or physical LCD panel scanout.
+- **Explicit software-GPU gate:** `frico-xr-stereo-frame` rejects `VK_PHYSICAL_DEVICE_TYPE_CPU` renderers by default unless `--allow-software-gpu` is explicitly passed; omitting it is verified as a negative control.
+- **No proprietary payloads or host mutation:** excludes Valve SteamVR, Steam Client, firmware, and calibration blobs; performs zero network access during verification; requires a fresh empty non-symlink `--work-dir` outside inputs and rejects symlink traversal (`O_CREAT | O_EXCL | O_NOFOLLOW`).
 
 ## Components
 
-- [src/frico_driver_smoke.cpp](src/frico_driver_smoke.cpp) — Minimal C++17 ARM64/native smoke probe (`zig c++ -target aarch64-linux-gnu.2.34`, linking only `libc.so.6`):
-  - Default mode (`frico-driver-smoke <driver_so>`): `dlopen(RTLD_NOW | RTLD_LOCAL)`, `dlsym("HmdDriverFactory")`, queries `IServerTrackedDeviceProvider_004` and `IVRWatchdogProvider_001`, verifies unsupported interface rejection (`IVRDriver_FricoUnsupported_999` -> `NULL`, `VRInitError_Init_InterfaceNotFound` = `105`), reads `IServerTrackedDeviceProvider::GetInterfaceVersions()`, collects `dl_iterate_phdr()` objects and isolation facts, and calls `dlclose()`.
-  - `--vit` mode (`frico-driver-smoke --vit <libbasalt_so>`): `dlopen(RTLD_NOW | RTLD_LOCAL)`, calls only `vit_api_get_version(&major, &minor, &patch)`, checks core VIT symbol exports via `dlsym()` (`tracking_api_called: false`), collects linkmap and isolation facts, and calls `dlclose()`.
-- [manifests/pico4_driver_monado_closure.json](manifests/pico4_driver_monado_closure.json) — Pinned 31-package / 51-ELF-member FOSS ARM64 closure for `driver_monado.so` (115.23 MB compressed; all 30 Steam Frame / Holo Core packages match `overpressure/packages` commit `a78867170d00cbc4cfc6854eb6968813da10eaf3` `packages.lock`).
-- [manifests/pico4_monado_basalt_delta.json](manifests/pico4_monado_basalt_delta.json) — Pinned 8-package / 13-ELF-member delta (2.06 MB compressed; 117.29 MB combined) for `/usr/bin/monado-service` and `/usr/lib/libbasalt.so.2.0.1`, adding `pico4-basalt`, `vulkan-icd-loader`, and 6 `packages.lock`-matched FOSS libraries (`fmt`, `libbsd`, `libdrm`, `libffi`, `libmd`, `wayland`) plus extra members from base `pico4-monado`, `opencv`, `libxcb`, and `libx11`.
-- [frico_xr_driver/](frico_xr_driver/) — Python 3.10+ stdlib-only package (`python3 -m frico_xr_driver`).
-- [tests/test_driver_smoke.py](tests/test_driver_smoke.py) — Offline `unittest` suite (zero downloads or third-party binaries).
+- [src/frico_driver_smoke.cpp](src/frico_driver_smoke.cpp) — ARM64/native C++17 probe for `driver_monado.so` `HmdDriverFactory` and `libbasalt.so.2.0.1` `--vit` checks.
+- [src/frico_xr_stereo_frame.c](src/frico_xr_stereo_frame.c) — ARM64/native C11 OpenXR `XR_KHR_vulkan_enable2` + Vulkan (`dlopen`) stereo frame render, 100% pixel readback, submission, and negative lifecycle-control verifier (`--mode render`, `--mode negative-missing-graphics-req`, `--mode negative-lifecycle-order`).
+- [manifests/pico4_driver_monado_closure.json](manifests/pico4_driver_monado_closure.json) — Pinned 31-package / 51-ELF-member FOSS ARM64 closure for `driver_monado.so`.
+- [manifests/pico4_monado_basalt_delta.json](manifests/pico4_monado_basalt_delta.json) — Pinned 8-package / 13-ELF-member delta for `monado-service` and `pico4-basalt`.
+- [frico_xr_driver/smoke.py](frico_xr_driver/smoke.py) & [frico_xr_driver/stereo_frame.py](frico_xr_driver/stereo_frame.py) — Python 3.10+ stdlib-only CLI and integration API (`python3 -m frico_xr_driver`).
+- [tests/test_driver_smoke.py](tests/test_driver_smoke.py) & [tests/test_stereo_frame.py](tests/test_stereo_frame.py) — Offline `unittest` suites (zero downloads or third-party binaries).
 
 ## Requirements
 
-- Python 3.10+ (standard library only; `.pkg.tar.zst` requires Python 3.14+ `compression.zstd` or a host `zstd` binary).
-- Sandbox execution (`run`, `check-service-basalt`): `bwrap`, `qemu-aarch64`, `zig` (for ARM64 probe compilation), Valve's open BSD-3-Clause `openvr_driver.h` (default `/usr/include/openvr`), and locally staged verified `.pkg.tar.zst` archives.
+- Python 3.10+ (standard library only; `.pkg.tar.zst` requires Python 3.14+ `compression.zstd` or `zstd`).
+- Sandbox execution (`run`, `check-service-basalt`, `check-stereo-frame`): `bwrap`, `qemu-aarch64`, `zig` (ARM64 compilation), host C/C++ compiler, Khronos OpenXR & Vulkan headers (`/usr/include/openxr`, `/usr/include/vulkan`), Valve BSD-3-Clause `openvr_driver.h` (`/usr/include/openvr`), and locally staged verified `.pkg.tar.zst` archives.
 
 ## CLI Usage
 
 Run from the repository root with `PYTHONPATH=xr/driver` (all commands support `--format json`):
 
 ```bash
-# Inspect the 31-package driver_monado.so delta
+# Inspect pinned deltas and stereo frame contract
 PYTHONPATH=xr/driver python3 -m frico_xr_driver integration-delta --format json
-
-# Inspect the 8-package monado-service + pico4-basalt delta
 PYTHONPATH=xr/driver python3 -m frico_xr_driver service-basalt-delta --format json
+PYTHONPATH=xr/driver python3 -m frico_xr_driver stereo-frame-contract --format json
 
 # Verify local 31-package archives offline against pinned SHA-256 digests
 PYTHONPATH=xr/driver python3 -m frico_xr_driver verify-inputs --pkg-dir /path/to/pkgs
@@ -51,17 +50,40 @@ PYTHONPATH=xr/driver python3 -m frico_xr_driver check-service-basalt \
   --pkg-dir /path/to/pkgs \
   --work-dir /path/to/private/empty-workdir-sb \
   --timeout 30
+
+# Run isolated ARM64 XR_KHR_vulkan_enable2 stereo frame render, readback, submission & negative controls
+PYTHONPATH=xr/driver python3 -m frico_xr_driver check-stereo-frame \
+  --pkg-dir /path/to/51-service-pkgs \
+  --work-dir /path/to/private/empty-workdir-sf \
+  --frames 2 \
+  --timeout 60 \
+  --format json
 ```
+
+## Stereo Frame Verification Cases (`check-stereo-frame`)
+
+- **`stereo_vulkan_render` (positive):** genuine `monado-service` + Lavapipe + `XR_KHR_vulkan_enable2`; verifies lifecycle transitions (`IDLE → READY → SYNCHRONIZED → VISIBLE → FOCUSED → ... → STOPPING`), `VK_FORMAT_R8G8B8A8_UNORM` stereo swapchains (`320×240`), distinct per-eye Vulkan renders (left: red background + blue center quadrant; right: green background + yellow center quadrant), synchronized `vkCmdCopyImageToBuffer` + fence CPU readback of 100% of pixels (`76,800` pixels/eye, `0` mismatches, distinct FNV-1a checksums), swapchain release, monotonic `predictedDisplayTime`, and non-empty 2-view `XrCompositionLayerProjection` submission across multiple frames.
+- **Negative controls:**
+  - `stereo_negative_no_icd`: genuine service without Vulkan ICD fails cleanly with Vulkan error evidence and `0` frames submitted.
+  - `stereo_negative_software_gpu_rejected`: Lavapipe CPU renderer is rejected without `--allow-software-gpu` before `xrCreateSession`.
+  - `stereo_negative_missing_graphics_req`: omitting `xrGetVulkanGraphicsRequirements2KHR` returns `XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING`.
+  - `stereo_negative_lifecycle_order`: out-of-order `xrWaitFrame`/`xrEndSession` before `xrBeginSession` return `XR_ERROR_SESSION_NOT_RUNNING`, and `xrReleaseSwapchainImage` without acquire plus `xrEndFrame` without begin return `XR_ERROR_CALL_ORDER_INVALID`.
+  - `stereo_negative_no_service`: genuine loader + `libopenxr_monado.so` without running `monado-service` returns `XR_ERROR_RUNTIME_FAILURE`.
+- **`preserved_headless_session_control`:** confirms the existing `XR_MND_headless` path remains intact and distinct from Vulkan swapchain rendering.
 
 ## Python Integration API
 
-- `verified_driver_guest_entries(manifest, pkg_dir) -> list[CpioEntry]` — validates archive sizes/SHA-256s, extracts allowlisted driver libraries and `driver_monado.so`, verifies member SHA-256, size, ELF64 AArch64 header, and GNU Build ID in memory, and returns `CpioEntry` objects for initramfs/VM composition.
-- `compile_smoke_probe(output_bin, ..., arch="aarch64")` — cross-compiles `frico_driver_smoke.cpp` for ARM64 (`DT_NEEDED: libc.so.6` only).
-- `validate_smoke_output(manifest, probe_json, *, allow_empty_mnt=False) -> list[str]` — validates probe output; default requires `/mnt` absent, while `allow_empty_mnt=True` permits an empty FHS `/mnt` inside a QEMU guest (`mnt_entry_count == 0`) while still rejecting non-empty `/mnt`, non-empty `/home`, `/dev/dri`, `/dev/bus/usb`, `init_called != False`, or non-sysroot objects.
-- `load_service_basalt_delta()` and `compose_service_basalt_manifest(base_manifest, delta)` — composes the 31-package driver manifest with the 8-package service/Basalt delta into a `DriverClosureManifest`.
+- `verified_driver_guest_entries(manifest, pkg_dir)` — validates archive digests, verifies ELF64 AArch64 members, and returns `CpioEntry` objects for initramfs/VM composition.
+- `compile_smoke_probe(...)`, `validate_smoke_output(...)`, `validate_vit_smoke_output(...)`, `load_service_basalt_delta()`, `compose_service_basalt_manifest(...)`.
+- `stereo_frame_contract()`, `compile_stereo_frame_client(...)`, `evaluate_stereo_frame_outcome(...)`, `run_stereo_frame_diagnostic(...)`.
 
 ## Offline Tests
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=xr/driver python3 -m unittest discover -s xr/driver/tests -v
 ```
+
+## Sources & Licenses
+
+- Original `xr/driver/` source code is licensed under MIT (see repository root `LICENSE`).
+- Upstream pinned FOSS runtime binaries and specs: [overpressure/packages `2026.12.6`](https://github.com/overpressure/packages/releases/tag/2026.12.6), [Monado (`BSL-1.0`)](https://gitlab.freedesktop.org/monado/monado), [Khronos OpenXR 1.1 (`XR_KHR_vulkan_enable2`)](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html), [Khronos Vulkan](https://registry.khronos.org/vulkan/), and [Valve OpenVR (`BSD-3-Clause`)](https://github.com/ValveSoftware/openvr).
