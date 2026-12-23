@@ -110,6 +110,25 @@ req(len(data["devices"]) == 1, data["devices"])
 dev = data["devices"][0]
 req(dev["path_class"] == "software_lavapipe", dev)
 req(dev["driver_id"] == 13 and dev["device_type"] == "cpu", dev)
+req_order = [
+    "VK_KHR_external_memory_fd",
+    "VK_EXT_external_memory_dma_buf",
+    "VK_KHR_external_semaphore_fd",
+    "VK_EXT_robustness2",
+]
+for ge in (dev["gamescope_required_extensions"], data["gamescope_required_extensions"]):
+    req(ge["scope"] == "required_extensions_only", ge)
+    req(ge["queried"] is True and ge["device_extensions_enum_result"] == 0, ge)
+    req(ge["device_extension_count"] > 0, ge)
+    expected_missing = [name for name in req_order if ge["required"][name] is False]
+    for name in req_order:
+        req(isinstance(ge["required"][name], bool), (name, ge))
+        req(dev["extensions"][name] is ge["required"][name], (name, dev["extensions"], ge))
+    req(ge["missing"] == expected_missing, (ge, expected_missing))
+    req(ge["all_required_present"] is (len(expected_missing) == 0), ge)
+    req(ge["status"] == ("ready" if len(expected_missing) == 0 else "missing_required_extensions"), ge)
+req(data["gamescope_required_extensions"]["device_index"] == 0, data["gamescope_required_extensions"])
+req(data["gamescope_required_extensions"]["reason"] == "selected_device", data["gamescope_required_extensions"])
 rr = data["render"]
 req(rr["attempted"] is True and rr["passed"] is True, rr)
 req(rr["native_pico4_geometry"] is True, rr)
@@ -149,6 +168,11 @@ d = json.load(open(sys.argv[1]))
 req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False and d["scanout_verified"] is False, d)
 req(d["verdict"] == "fallback_software_rejected", d["verdict"])
 req(d["render"]["attempted"] is False, d["render"])
+req(d["devices"][0]["gamescope_required_extensions"]["queried"] is True, d["devices"][0])
+ge = d["gamescope_required_extensions"]
+req(ge["status"] == "unqueried" and ge["reason"] == "no_selected_device_for_mode", ge)
+req(ge["queried"] is False and ge["all_required_present"] is False and ge["missing"] == [], ge)
+req(all(v is None for v in ge["required"].values()), ge)
 PY
 done
 echo "PASS: hardware and gpu-only gates strictly rejected Mesa lavapipe"
@@ -234,6 +258,10 @@ d = json.load(open(sys.argv[1]))
 req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False, d)
 req(d["verdict"] == "vulkan_init_failed", d["verdict"])
 req(d["icd_probe"]["attempted"] is True and d["icd_probe"]["manifest_ok"] is False, d["icd_probe"])
+ge = d["gamescope_required_extensions"]
+req(ge["status"] == "unqueried" and ge["reason"] == "vulkan_init_failed", ge)
+req(ge["queried"] is False and ge["all_required_present"] is False and ge["missing"] == [], ge)
+req(all(v is None for v in ge["required"].values()), ge)
 PY
 echo "PASS: missing ICD fails cleanly (verdict=vulkan_init_failed, icd_probe.manifest_ok=false)"
 
@@ -252,6 +280,10 @@ for d, hz, vt, rmhz in [(d90, 90, 2225, 90000), (d72, 72, 2781, 72006)]:
     req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False, d)
     req(d["live_display_mode_advertised"] is False and d["scanout_verified"] is False, d)
     req(d["verdict"] == "display_fixture_ok", d)
+    ge = d["gamescope_required_extensions"]
+    req(ge["status"] == "unqueried" and ge["reason"] == "render_skipped", ge)
+    req(ge["queried"] is False and ge["all_required_present"] is False and ge["missing"] == [], ge)
+    req(all(v is None for v in ge["required"].values()), ge)
     disp = d["display"]
     req(disp["ready"] is True and disp["is_live_source"] is False and disp["mode_advertised"] is False, disp)
     req(disp["driver_is_msm"] is True and disp["connector_is_dsi"] is True, disp)
@@ -321,6 +353,7 @@ if command -v zig >/dev/null 2>&1; then
             -I"${GFX_DIR}/src" \
             "${GFX_DIR}/src/frico_gfx_policy.c" \
             "${GFX_DIR}/src/frico_gfx_display.c" \
+            "${GFX_DIR}/src/frico_gfx_json.c" \
             "${GFX_DIR}/tests/test_aarch64_harness.c" \
             -o "${TMPD}/test_aarch64_harness"
 

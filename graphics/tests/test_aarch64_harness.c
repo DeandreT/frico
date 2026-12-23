@@ -16,6 +16,8 @@
  * SteamVR direct mode, or physical DSI scanout on hardware.
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "frico_pico4_gfx.h"
 
 #include <stdio.h>
@@ -36,12 +38,18 @@ static FricoVkExtensionFlags make_full_direct_exts(void) {
     e.khr_display = true;
     e.ext_direct_mode_display = true;
     e.ext_acquire_drm_display = true;
+    e.device_extensions_attempted = true;
+    e.device_extensions_queried = true;
+    e.device_extensions_enum_result = 0;
+    e.device_extension_count = 160u;
     e.khr_swapchain = true;
     e.ext_display_control = true;
     e.ext_image_drm_format_modifier = true;
     e.ext_physical_device_drm = true;
     e.khr_external_semaphore_fd = true;
     e.khr_external_memory_fd = true;
+    e.ext_external_memory_dma_buf = true;
+    e.ext_robustness2 = true;
     e.khr_present_wait = true;
     return e;
 }
@@ -411,6 +419,285 @@ static int test_display_modes(const char *fixtures_dir) {
     return 0;
 }
 
+static char *render_report_json_mem(const FricoGfxReport *rep) {
+    char *buf = NULL;
+    size_t sz = 0u;
+    FILE *fp = open_memstream(&buf, &sz);
+    if (!fp) {
+        return NULL;
+    }
+    frico_gfx_print_json(fp, rep);
+    fclose(fp);
+    return buf;
+}
+
+static int test_gamescope_required_extensions(void) {
+    /* 1. All 4 mandatory Gamescope extensions present when cleanly enumerated */
+    FricoVkExtensionFlags full = make_full_direct_exts();
+    FricoGamescopeExtReport ge;
+    frico_gfx_evaluate_gamescope_extensions(&full, 0, &ge);
+    ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_READY);
+    ASSERT_TRUE(strcmp(frico_gfx_gamescope_ext_status_name(ge.status), "ready") == 0);
+    ASSERT_TRUE(ge.queried && ge.all_required_present);
+    ASSERT_TRUE(ge.khr_external_memory_fd && ge.ext_external_memory_dma_buf &&
+                ge.khr_external_semaphore_fd && ge.ext_robustness2);
+    ASSERT_TRUE(ge.missing_count == 0u);
+    ASSERT_TRUE(ge.enum_result == 0 && ge.device_extension_count == 160u);
+
+    /* 2. Each single mandatory extension missing (4 distinct cases) */
+    {
+        FricoVkExtensionFlags m = full;
+        m.khr_external_memory_fd = false;
+        frico_gfx_evaluate_gamescope_extensions(&m, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(ge.queried && !ge.all_required_present && ge.missing_count == 1u);
+        ASSERT_TRUE(strcmp(ge.missing_names[0], "VK_KHR_external_memory_fd") == 0);
+    }
+    {
+        FricoVkExtensionFlags m = full;
+        m.ext_external_memory_dma_buf = false;
+        frico_gfx_evaluate_gamescope_extensions(&m, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(ge.queried && !ge.all_required_present && ge.missing_count == 1u);
+        ASSERT_TRUE(strcmp(ge.missing_names[0], "VK_EXT_external_memory_dma_buf") == 0);
+    }
+    {
+        /* Exact pinned Mesa Lavapipe 25.2.7 CPU profile: missing VK_KHR_external_semaphore_fd only */
+        FricoVkExtensionFlags m = full;
+        m.khr_external_semaphore_fd = false;
+        frico_gfx_evaluate_gamescope_extensions(&m, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(strcmp(frico_gfx_gamescope_ext_status_name(ge.status), "missing_required_extensions") == 0);
+        ASSERT_TRUE(ge.queried && !ge.all_required_present && ge.missing_count == 1u);
+        ASSERT_TRUE(strcmp(ge.missing_names[0], "VK_KHR_external_semaphore_fd") == 0);
+    }
+    {
+        FricoVkExtensionFlags m = full;
+        m.ext_robustness2 = false;
+        frico_gfx_evaluate_gamescope_extensions(&m, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(ge.queried && !ge.all_required_present && ge.missing_count == 1u);
+        ASSERT_TRUE(strcmp(ge.missing_names[0], "VK_EXT_robustness2") == 0);
+    }
+
+    /* 3. Cleanly enumerated 0-extension device -> all 4 confirmed missing */
+    {
+        FricoVkExtensionFlags zero_ext;
+        memset(&zero_ext, 0, sizeof(zero_ext));
+        zero_ext.device_extensions_attempted = true;
+        zero_ext.device_extensions_queried = true;
+        zero_ext.device_extensions_enum_result = 0;
+        zero_ext.device_extension_count = 0u;
+        frico_gfx_evaluate_gamescope_extensions(&zero_ext, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(ge.queried && !ge.all_required_present && ge.missing_count == 4u);
+    }
+
+    /* 4. Failed / incomplete enumeration (VK_INCOMPLETE=5 and OOM=-1) must NOT report missing names */
+    {
+        FricoVkExtensionFlags inc;
+        memset(&inc, 0, sizeof(inc));
+        inc.device_extensions_attempted = true;
+        inc.device_extensions_queried = false;
+        inc.device_extensions_enum_result = 5; /* VK_INCOMPLETE */
+        inc.khr_external_memory_fd = true;     /* Stale flag must be ignored when !queried */
+        frico_gfx_evaluate_gamescope_extensions(&inc, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_ENUM_FAILED);
+        ASSERT_TRUE(strcmp(frico_gfx_gamescope_ext_status_name(ge.status), "enumeration_failed") == 0);
+        ASSERT_TRUE(!ge.queried && !ge.all_required_present && ge.missing_count == 0u);
+        ASSERT_TRUE(ge.enum_result == 5);
+        ASSERT_TRUE(!ge.khr_external_memory_fd);
+    }
+    {
+        FricoVkExtensionFlags oom;
+        memset(&oom, 0, sizeof(oom));
+        oom.device_extensions_attempted = true;
+        oom.device_extensions_queried = false;
+        oom.device_extensions_enum_result = -1; /* VK_ERROR_OUT_OF_HOST_MEMORY */
+        frico_gfx_evaluate_gamescope_extensions(&oom, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_ENUM_FAILED);
+        ASSERT_TRUE(!ge.queried && !ge.all_required_present && ge.missing_count == 0u);
+        ASSERT_TRUE(ge.enum_result == -1);
+    }
+
+    /* 5. Unqueried device -> status=unqueried, missing_count=0 */
+    {
+        FricoVkExtensionFlags unq;
+        memset(&unq, 0, sizeof(unq));
+        frico_gfx_evaluate_gamescope_extensions(&unq, 0, &ge);
+        ASSERT_TRUE(ge.status == FRICO_GAMESCOPE_EXT_UNQUERIED);
+        ASSERT_TRUE(strcmp(frico_gfx_gamescope_ext_status_name(ge.status), "unqueried") == 0);
+        ASSERT_TRUE(!ge.queried && !ge.all_required_present && ge.missing_count == 0u);
+    }
+
+    /* 6. Zero physical devices (Turnip no-GPU icd_loaded_no_gpu) -> unqueried, no_physical_devices, JSON nulls */
+    {
+        FricoGfxConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.mode = FRICO_RUN_MODE_HARDWARE;
+        cfg.target_hz = 90u;
+
+        FricoGfxReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.vulkan_loaded = true;
+        rep.enumerated_device_count = 0u;
+        rep.selected_device_index = -1;
+        rep.icd_probe.attempted = true;
+        rep.icd_probe.manifest_ok = true;
+        rep.icd_probe.dlopen_ok = true;
+        rep.icd_probe.negotiate_ok = true;
+        rep.icd_probe.negotiated_version = 5u;
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_ICD_LOADED_NO_GPU);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_UNQUERIED);
+        ASSERT_TRUE(!rep.gamescope_ext.queried && !rep.gamescope_ext.all_required_present);
+        ASSERT_TRUE(rep.gamescope_ext.missing_count == 0u);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.reason, "no_physical_devices") == 0);
+
+        char *json = render_report_json_mem(&rep);
+        ASSERT_TRUE(json != NULL);
+        ASSERT_TRUE(strstr(json, "\"scope\": \"required_extensions_only\"") != NULL);
+        ASSERT_TRUE(strstr(json, "\"status\": \"unqueried\"") != NULL);
+        ASSERT_TRUE(strstr(json, "\"reason\": \"no_physical_devices\"") != NULL);
+        ASSERT_TRUE(strstr(json, "\"VK_KHR_external_semaphore_fd\": null") != NULL);
+        ASSERT_TRUE(strstr(json, "\"missing\": []") != NULL);
+        free(json);
+    }
+
+    /* 7. Vulkan init failed & --skip-render -> unqueried with explicit reasons */
+    {
+        FricoGfxConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.mode = FRICO_RUN_MODE_HARDWARE;
+        cfg.target_hz = 90u;
+
+        FricoGfxReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.vulkan_loaded = false;
+        rep.selected_device_index = -1;
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_VULKAN_INIT_FAILED);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_UNQUERIED);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.reason, "vulkan_init_failed") == 0);
+
+        cfg.skip_render = true;
+        memset(&rep, 0, sizeof(rep));
+        rep.selected_device_index = -1;
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_UNQUERIED);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.reason, "render_skipped") == 0);
+    }
+
+    /* 8. Strict independence: Turnip A650 hardware_ready unaffected by missing Gamescope extensions */
+    {
+        FricoGfxConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.mode = FRICO_RUN_MODE_HARDWARE;
+        cfg.target_hz = 90u;
+        cfg.width = FRICO_PICO4_SURFACE_WIDTH;
+        cfg.height = FRICO_PICO4_SURFACE_HEIGHT;
+
+        FricoVkDeviceInfo a650 = make_turnip_a650_dev();
+        a650.ext.ext_external_memory_dma_buf = false;
+        a650.ext.ext_robustness2 = false;
+        FricoGfxReport rep = make_passed_a650_render_report(&a650);
+        rep.display_input = make_live_drm_pico4_modes(true);
+        frico_gfx_evaluate_report(&cfg, &rep);
+
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_HARDWARE_READY);
+        ASSERT_TRUE(rep.gpu_offscreen_ready && rep.live_display_mode_advertised && rep.hardware_ready);
+        ASSERT_TRUE(!rep.scanout_verified);
+        ASSERT_TRUE(rep.devices[0].gamescope_ext.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(rep.devices[0].gamescope_ext.missing_count == 2u);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(!rep.gamescope_ext.all_required_present && rep.gamescope_ext.queried);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.missing_names[0], "VK_EXT_external_memory_dma_buf") == 0);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.missing_names[1], "VK_EXT_robustness2") == 0);
+
+        /* Also verify failed extension enumeration on selected device serializes nulls and [] */
+        a650.ext.device_extensions_attempted = true;
+        a650.ext.device_extensions_queried = false;
+        a650.ext.device_extensions_enum_result = 5;
+        rep = make_passed_a650_render_report(&a650);
+        rep.display_input = make_live_drm_pico4_modes(true);
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_HARDWARE_READY);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_ENUM_FAILED);
+        ASSERT_TRUE(!rep.gamescope_ext.queried && rep.gamescope_ext.missing_count == 0u);
+        char *json = render_report_json_mem(&rep);
+        ASSERT_TRUE(json != NULL);
+        ASSERT_TRUE(strstr(json, "\"status\": \"enumeration_failed\"") != NULL);
+        ASSERT_TRUE(strstr(json, "\"VK_KHR_external_memory_fd\": null") != NULL);
+        ASSERT_TRUE(strstr(json, "\"missing\": []") != NULL);
+        free(json);
+    }
+
+    /* 9. Strict independence: Lavapipe with all 4 extensions NEVER claims hardware/scanout; missing ext still passes lavapipe-test */
+    {
+        FricoGfxConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.mode = FRICO_RUN_MODE_LAVAPIPE_TEST;
+        cfg.target_hz = 90u;
+        cfg.width = FRICO_PICO4_SURFACE_WIDTH;
+        cfg.height = FRICO_PICO4_SURFACE_HEIGHT;
+
+        FricoVkDeviceInfo lvp;
+        memset(&lvp, 0, sizeof(lvp));
+        lvp.vendor_id = 0x10005u;
+        lvp.device_type = FRICO_VK_DEVICE_TYPE_CPU;
+        lvp.driver_id = FRICO_VK_DRIVER_ID_MESA_LLVMPIPE;
+        snprintf(lvp.device_name, sizeof(lvp.device_name), "llvmpipe (LLVM 21.1.5, 128 bits)");
+        lvp.ext = make_full_direct_exts();
+        lvp.path_class = frico_gfx_classify_device(&lvp);
+
+        FricoGfxReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.vulkan_loaded = true;
+        rep.enumerated_device_count = 1u;
+        rep.selected_device_index = 0;
+        rep.devices[0] = lvp;
+        rep.render.attempted = true;
+        rep.render.passed = true;
+        rep.render.native_pico4_geometry = true;
+        rep.render.width = FRICO_PICO4_SURFACE_WIDTH;
+        rep.render.height = FRICO_PICO4_SURFACE_HEIGHT;
+        rep.render.total_pixels = UINT64_C(9331200);
+        rep.render.verified_pixels = UINT64_C(9331200);
+
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_SOFTWARE_LAVAPIPE_ONLY);
+        ASSERT_TRUE(rep.software_test_passed && !rep.hardware_ready && !rep.gpu_offscreen_ready && !rep.scanout_verified);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_READY && rep.gamescope_ext.all_required_present);
+
+        /* Lavapipe missing VK_KHR_external_semaphore_fd still passes lavapipe-test while reporting exact missing ext */
+        rep.devices[0].ext.khr_external_semaphore_fd = false;
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_SOFTWARE_LAVAPIPE_ONLY && rep.software_test_passed);
+        ASSERT_TRUE(!rep.hardware_ready && !rep.gpu_offscreen_ready && !rep.scanout_verified);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(rep.gamescope_ext.missing_count == 1u);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.missing_names[0], "VK_KHR_external_semaphore_fd") == 0);
+
+        char *json = render_report_json_mem(&rep);
+        ASSERT_TRUE(json != NULL);
+        ASSERT_TRUE(strstr(json, "\"VK_KHR_external_semaphore_fd\": false") != NULL);
+        ASSERT_TRUE(strstr(json, "\"missing\": [\"VK_KHR_external_semaphore_fd\"]") != NULL);
+        free(json);
+
+        /* Rejected software device in hardware mode: device still reports extensions, top-level stays unqueried */
+        cfg.mode = FRICO_RUN_MODE_HARDWARE;
+        rep.selected_device_index = -1;
+        frico_gfx_evaluate_report(&cfg, &rep);
+        ASSERT_TRUE(rep.verdict == FRICO_VERDICT_FALLBACK_SOFTWARE_REJECTED);
+        ASSERT_TRUE(rep.devices[0].gamescope_ext.status == FRICO_GAMESCOPE_EXT_MISSING);
+        ASSERT_TRUE(rep.gamescope_ext.status == FRICO_GAMESCOPE_EXT_UNQUERIED);
+        ASSERT_TRUE(strcmp(rep.gamescope_ext.reason, "no_selected_device_for_mode") == 0);
+        ASSERT_TRUE(!rep.gamescope_ext.all_required_present && rep.gamescope_ext.missing_count == 0u);
+    }
+
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <fixtures_dir>\n", argv[0]);
@@ -425,8 +712,9 @@ int main(int argc, char **argv) {
     if (test_stereo_geometry_and_pixels() != 0) return 1;
     if (test_classification_and_verdict_gates(argv[1]) != 0) return 1;
     if (test_display_modes(argv[1]) != 0) return 1;
+    if (test_gamescope_required_extensions() != 0) return 1;
 
-    printf("PASS: frico graphics harness (arch=%s, ptr_bits=%zu, stereo + A650/gate separation + display modes)\n",
+    printf("PASS: frico graphics harness (arch=%s, ptr_bits=%zu, stereo + A650/gate separation + display modes + Gamescope exts)\n",
            arch, sizeof(void *) * 8u);
     return 0;
 }

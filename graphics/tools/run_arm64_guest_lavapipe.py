@@ -821,6 +821,17 @@ def run_turnip_profile(
         )
         require(data["enumerated_device_count"] == 0 and data["devices"] == [], f"expected 0 GPUs: {data}")
         require(data["verdict"] == "icd_loaded_no_gpu", f"expected icd_loaded_no_gpu, got {data['verdict']}")
+        ge = data["gamescope_required_extensions"]
+        require(ge["scope"] == "required_extensions_only", f"bad gamescope scope: {ge}")
+        require(
+            ge["status"] == "unqueried"
+            and ge["reason"] == "no_physical_devices"
+            and ge["queried"] is False
+            and ge["all_required_present"] is False
+            and ge["missing"] == []
+            and all(v is None for v in ge["required"].values()),
+            f"expected unqueried gamescope extensions on 0-GPU Turnip: {ge}",
+        )
         ip = data["icd_probe"]
         require(ip["attempted"] is True, f"icd_probe not attempted: {ip}")
         require(ip["manifest_ok"] is True, f"icd_probe manifest_ok false: {ip}")
@@ -855,6 +866,12 @@ def run_turnip_profile(
     require(d_nolib["hardware_ready"] is False and d_nolib["vulkan_loaded"] is False, f"expected vulkan_loaded=false: {d_nolib}")
     require(d_nolib["vk_create_instance_result"] != 0, f"expected non-zero vkCreateInstance result: {d_nolib}")
     require(d_nolib["verdict"] == "vulkan_init_failed", f"expected vulkan_init_failed, got {d_nolib['verdict']}")
+    require(
+        d_nolib["gamescope_required_extensions"]["status"] == "unqueried"
+        and d_nolib["gamescope_required_extensions"]["reason"] == "vulkan_init_failed"
+        and d_nolib["gamescope_required_extensions"]["missing"] == [],
+        f"bad gamescope_required_extensions on missing lib: {d_nolib['gamescope_required_extensions']}",
+    )
     ip_nl = d_nolib["icd_probe"]
     require(ip_nl["attempted"] is True and ip_nl["manifest_ok"] is True and ip_nl["dlopen_ok"] is False, f"bad icd_probe: {ip_nl}")
     require("libdisplay-info.so.1" in ip_nl["error"], f"expected missing libdisplay-info.so.1 in error: {ip_nl}")
@@ -876,6 +893,12 @@ def run_turnip_profile(
     require(d_noman["hardware_ready"] is False and d_noman["vulkan_loaded"] is False, f"bad missing-manifest report: {d_noman}")
     require(d_noman["verdict"] == "vulkan_init_failed", f"expected vulkan_init_failed: {d_noman}")
     require(d_noman["icd_probe"]["attempted"] is True and d_noman["icd_probe"]["manifest_ok"] is False, f"bad icd_probe: {d_noman['icd_probe']}")
+    require(
+        d_noman["gamescope_required_extensions"]["status"] == "unqueried"
+        and d_noman["gamescope_required_extensions"]["reason"] == "vulkan_init_failed"
+        and d_noman["gamescope_required_extensions"]["missing"] == [],
+        f"bad gamescope_required_extensions on missing manifest: {d_noman['gamescope_required_extensions']}",
+    )
     print("PASS: [turnip] Negative missing-manifest check failed cleanly (verdict=vulkan_init_failed, manifest_ok=false)")
 
     # T4: Offline display fixture check under Steam Frame ARM64 guest rootfs
@@ -887,6 +910,12 @@ def run_turnip_profile(
     require(res_disp.returncode == 0, f"display fixture check failed: {res_disp.stderr}")
     d_disp = json.loads(res_disp.stdout)
     require(d_disp["verdict"] == "display_fixture_ok" and d_disp["hardware_ready"] is False, f"bad display fixture verdict: {d_disp}")
+    require(
+        d_disp["gamescope_required_extensions"]["status"] == "unqueried"
+        and d_disp["gamescope_required_extensions"]["reason"] == "render_skipped"
+        and d_disp["gamescope_required_extensions"]["missing"] == [],
+        f"bad gamescope_required_extensions on skip-render: {d_disp['gamescope_required_extensions']}",
+    )
     print("PASS: [turnip] Offline Sharp LS026B3SA 90 Hz display fixture validated on Steam Frame ARM64 rootfs")
 
 
@@ -951,6 +980,26 @@ def run_lavapipe_profile(
         dev["path_class"] == "software_lavapipe" and dev["driver_id"] == 13 and dev["device_type"] == "cpu",
         f"unexpected lavapipe device metadata: {dev}",
     )
+    expected_lvp_req = {
+        "VK_KHR_external_memory_fd": True,
+        "VK_EXT_external_memory_dma_buf": True,
+        "VK_KHR_external_semaphore_fd": False,
+        "VK_EXT_robustness2": True,
+    }
+    for ge in (dev["gamescope_required_extensions"], data["gamescope_required_extensions"]):
+        require(ge["scope"] == "required_extensions_only", f"bad gamescope scope: {ge}")
+        require(
+            ge["status"] == "missing_required_extensions"
+            and ge["queried"] is True
+            and ge["all_required_present"] is False
+            and ge["device_extensions_enum_result"] == 0
+            and ge["device_extension_count"] > 0
+            and ge["required"] == expected_lvp_req
+            and ge["missing"] == ["VK_KHR_external_semaphore_fd"],
+            f"unexpected pinned Lavapipe 25.2.7 Gamescope extensions: {ge}",
+        )
+    for ext_name, ext_val in expected_lvp_req.items():
+        require(dev["extensions"][ext_name] is ext_val, f"extensions[{ext_name}] mismatch: {dev['extensions']}")
     rr = data["render"]
     require(rr["passed"] is True and rr["native_pico4_geometry"] is True, f"render failed: {rr}")
     require(rr["surface_width"] == 4320 and rr["surface_height"] == 2160, f"wrong dimensions: {rr}")
@@ -984,6 +1033,16 @@ def run_lavapipe_profile(
         require(d_g["hardware_ready"] is False and d_g["gpu_offscreen_ready"] is False, f"bad flags: {d_g}")
         require(d_g["verdict"] == "fallback_software_rejected", f"expected fallback_software_rejected, got {d_g['verdict']}")
         require(d_g["enumerated_device_count"] == 1, f"expected 1 software device: {d_g}")
+        require(
+            d_g["devices"][0]["gamescope_required_extensions"]["missing"] == ["VK_KHR_external_semaphore_fd"],
+            f"unexpected rejected-device gamescope_required_extensions: {d_g['devices'][0]}",
+        )
+        require(
+            d_g["gamescope_required_extensions"]["status"] == "unqueried"
+            and d_g["gamescope_required_extensions"]["reason"] == "no_selected_device_for_mode"
+            and d_g["gamescope_required_extensions"]["missing"] == [],
+            f"unexpected top-level gamescope_required_extensions on rejected fallback: {d_g['gamescope_required_extensions']}",
+        )
     print("PASS: [lavapipe] ARM64 --mode hardware and --mode gpu-only rejected software fallback (verdict=fallback_software_rejected)")
 
     # L3: Seam bleed regression on real ARM64 lavapipe
@@ -1012,6 +1071,12 @@ def run_lavapipe_profile(
     d_noicd = json.loads(res_noicd.stdout)
     require(d_noicd["verdict"] == "vulkan_init_failed" and d_noicd["hardware_ready"] is False, f"bad missing-ICD report: {d_noicd}")
     require(d_noicd["icd_probe"]["attempted"] is True and d_noicd["icd_probe"]["manifest_ok"] is False, f"bad icd_probe: {d_noicd['icd_probe']}")
+    require(
+        d_noicd["gamescope_required_extensions"]["status"] == "unqueried"
+        and d_noicd["gamescope_required_extensions"]["reason"] == "vulkan_init_failed"
+        and d_noicd["gamescope_required_extensions"]["missing"] == [],
+        f"bad gamescope_required_extensions on lavapipe missing ICD: {d_noicd['gamescope_required_extensions']}",
+    )
     print("PASS: [lavapipe] ARM64 missing ICD failed cleanly (verdict=vulkan_init_failed)")
 
     # L5: Unprobed 1024x768 DSI hazard rejected
@@ -1024,6 +1089,12 @@ def run_lavapipe_profile(
     require(res_unp.returncode != 0, "unprobed 1024x768 DSI hazard unexpectedly passed")
     d_unp = json.loads(res_unp.stdout)
     require(d_unp["display"]["ready"] is False and d_unp["display"]["unprobed_1024x768_hazard"] is True, f"bad hazard report: {d_unp}")
+    require(
+        d_unp["gamescope_required_extensions"]["status"] == "unqueried"
+        and d_unp["gamescope_required_extensions"]["reason"] == "render_skipped"
+        and d_unp["gamescope_required_extensions"]["missing"] == [],
+        f"bad gamescope_required_extensions on skip-render hazard: {d_unp['gamescope_required_extensions']}",
+    )
     print("PASS: [lavapipe] ARM64 unprobed 1024x768 DSI hazard rejected")
 
 

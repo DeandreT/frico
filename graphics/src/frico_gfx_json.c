@@ -38,6 +38,48 @@ static const char *jb(bool v) {
     return v ? "true" : "false";
 }
 
+static const char *jb_or_null(bool queried, bool v) {
+    if (!queried) {
+        return "null";
+    }
+    return v ? "true" : "false";
+}
+
+static void print_gamescope_ext_json(FILE *fp,
+                                     const FricoGamescopeExtReport *g,
+                                     const char *ind,
+                                     bool include_device_index) {
+    fprintf(fp, "{\n");
+    fprintf(fp, "%s  \"scope\": \"required_extensions_only\",\n", ind);
+    fprintf(fp, "%s  \"upstream_ref\": \"ValveSoftware/gamescope@ea3579ed src/rendervulkan.cpp:575-607\",\n", ind);
+    fprintf(fp, "%s  \"status\": ", ind); json_str(fp, frico_gfx_gamescope_ext_status_name(g->status)); fputs(",\n", fp);
+    fprintf(fp, "%s  \"reason\": ", ind); json_str(fp, g->reason); fputs(",\n", fp);
+    fprintf(fp, "%s  \"queried\": %s,\n", ind, jb(g->queried));
+    fprintf(fp, "%s  \"all_required_present\": %s,\n", ind, jb(g->all_required_present));
+    if (include_device_index) {
+        fprintf(fp, "%s  \"device_index\": %" PRId32 ",\n", ind, g->device_index);
+    }
+    fprintf(fp, "%s  \"device_extensions_enum_result\": %" PRId32 ",\n", ind, g->enum_result);
+    fprintf(fp, "%s  \"device_extension_count\": %u,\n", ind, g->device_extension_count);
+    fprintf(fp, "%s  \"required\": {\n", ind);
+    fprintf(fp, "%s    \"VK_KHR_external_memory_fd\": %s,\n", ind, jb_or_null(g->queried, g->khr_external_memory_fd));
+    fprintf(fp, "%s    \"VK_EXT_external_memory_dma_buf\": %s,\n", ind, jb_or_null(g->queried, g->ext_external_memory_dma_buf));
+    fprintf(fp, "%s    \"VK_KHR_external_semaphore_fd\": %s,\n", ind, jb_or_null(g->queried, g->khr_external_semaphore_fd));
+    fprintf(fp, "%s    \"VK_EXT_robustness2\": %s\n", ind, jb_or_null(g->queried, g->ext_robustness2));
+    fprintf(fp, "%s  },\n", ind);
+    fprintf(fp, "%s  \"missing\": [", ind);
+    if (g->queried) {
+        for (uint32_t i = 0u; i < g->missing_count && i < FRICO_GAMESCOPE_REQUIRED_EXT_COUNT; ++i) {
+            if (i > 0u) {
+                fputs(", ", fp);
+            }
+            json_str(fp, g->missing_names[i]);
+        }
+    }
+    fprintf(fp, "]\n");
+    fprintf(fp, "%s}", ind);
+}
+
 static void print_sample_pixel(FILE *fp, const FricoSamplePixel *sp) {
     fprintf(fp, "{\"x\":%u,\"y\":%u,\"rgba\":[%u,%u,%u,%u]}",
             sp->x, sp->y,
@@ -84,8 +126,13 @@ static void print_device_json(FILE *fp, const FricoVkDeviceInfo *d) {
     fprintf(fp, "        \"VK_EXT_physical_device_drm\": %s,\n", jb(d->ext.ext_physical_device_drm));
     fprintf(fp, "        \"VK_KHR_external_semaphore_fd\": %s,\n", jb(d->ext.khr_external_semaphore_fd));
     fprintf(fp, "        \"VK_KHR_external_memory_fd\": %s,\n", jb(d->ext.khr_external_memory_fd));
+    fprintf(fp, "        \"VK_EXT_external_memory_dma_buf\": %s,\n", jb(d->ext.ext_external_memory_dma_buf));
+    fprintf(fp, "        \"VK_EXT_robustness2\": %s,\n", jb(d->ext.ext_robustness2));
     fprintf(fp, "        \"VK_KHR_present_wait\": %s\n", jb(d->ext.khr_present_wait));
     fprintf(fp, "      },\n");
+    fprintf(fp, "      \"gamescope_required_extensions\": ");
+    print_gamescope_ext_json(fp, &d->gamescope_ext, "      ", false);
+    fputs(",\n", fp);
     fprintf(fp, "      \"ubwc_bgra8\": {\n");
     fprintf(fp, "        \"queried\": %s,\n", jb(d->ubwc_bgra8.queried));
     fprintf(fp, "        \"modifier_count\": %u,\n", d->ubwc_bgra8.modifier_count);
@@ -121,6 +168,10 @@ void frico_gfx_print_json(FILE *fp, const FricoGfxReport *r) {
     fprintf(fp, "  \"vk_enum_devices_result\": %" PRId32 ",\n", r->vk_enum_devices_result);
     fprintf(fp, "  \"enumerated_device_count\": %u,\n", r->enumerated_device_count);
     fprintf(fp, "  \"selected_device_index\": %d,\n", (int)r->selected_device_index);
+
+    fprintf(fp, "  \"gamescope_required_extensions\": ");
+    print_gamescope_ext_json(fp, &r->gamescope_ext, "  ", true);
+    fputs(",\n", fp);
 
     const FricoIcdProbe *ip = &r->icd_probe;
     fprintf(fp, "  \"icd_probe\": {\n");
@@ -259,14 +310,33 @@ void frico_gfx_print_text(FILE *fp, const FricoGfxReport *r) {
     if (r->selected_device_index >= 0 &&
         (uint32_t)r->selected_device_index < r->enumerated_device_count) {
         const FricoVkDeviceInfo *d = &r->devices[r->selected_device_index];
-        fprintf(fp, "device[%d]: %s (%s / %s, path=%s, direct_ext=%s)\n",
+        fprintf(fp, "device[%d]: %s (%s / %s, path=%s, direct_ext=%s, gamescope_ext=%s)\n",
                 (int)r->selected_device_index,
                 d->device_name,
                 d->driver_name,
                 frico_gfx_device_type_name(d->device_type),
                 frico_gfx_path_class_name(d->path_class),
-                jb(d->direct_display_extensions_ready));
+                jb(d->direct_display_extensions_ready),
+                frico_gfx_gamescope_ext_status_name(d->gamescope_ext.status));
     }
+    fprintf(fp, "gamescope_ext: status=%s queried=%s all_required_present=%s reason=%s missing=",
+            frico_gfx_gamescope_ext_status_name(r->gamescope_ext.status),
+            jb(r->gamescope_ext.queried),
+            jb(r->gamescope_ext.all_required_present),
+            r->gamescope_ext.reason[0] ? r->gamescope_ext.reason : "none");
+    if (!r->gamescope_ext.queried) {
+        fputs("unqueried", fp);
+    } else if (r->gamescope_ext.missing_count == 0u) {
+        fputs("none", fp);
+    } else {
+        for (uint32_t i = 0u; i < r->gamescope_ext.missing_count && i < FRICO_GAMESCOPE_REQUIRED_EXT_COUNT; ++i) {
+            if (i > 0u) {
+                fputc(',', fp);
+            }
+            fputs(r->gamescope_ext.missing_names[i], fp);
+        }
+    }
+    fputs(" (scope=required_extensions_only)\n", fp);
     if (r->render.attempted) {
         fprintf(fp, "stereo_render: %ux%u (eye=%ux%u) passed=%s verified=%" PRIu64 "/%" PRIu64
                 " left_bad=%" PRIu64 " right_bad=%" PRIu64 " seam_bad=%" PRIu64 "\n",

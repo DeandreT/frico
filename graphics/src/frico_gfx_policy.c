@@ -273,6 +273,16 @@ const char *frico_gfx_driver_id_name(uint32_t driver_id) {
     }
 }
 
+const char *frico_gfx_gamescope_ext_status_name(FricoGamescopeExtStatus status) {
+    switch (status) {
+    case FRICO_GAMESCOPE_EXT_READY:       return "ready";
+    case FRICO_GAMESCOPE_EXT_MISSING:     return "missing_required_extensions";
+    case FRICO_GAMESCOPE_EXT_ENUM_FAILED: return "enumeration_failed";
+    case FRICO_GAMESCOPE_EXT_UNQUERIED:
+    default:                              return "unqueried";
+    }
+}
+
 FricoPathClass frico_gfx_classify_device(const FricoVkDeviceInfo *dev) {
     if (!dev) {
         return FRICO_PATH_NONE;
@@ -326,6 +336,64 @@ bool frico_gfx_direct_display_ext_ready(const FricoVkExtensionFlags *ext) {
            ext->ext_physical_device_drm &&
            ext->khr_external_semaphore_fd &&
            ext->khr_external_memory_fd;
+}
+
+void frico_gfx_evaluate_gamescope_extensions(const FricoVkExtensionFlags *ext,
+                                             int32_t device_index,
+                                             FricoGamescopeExtReport *out) {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->device_index = device_index;
+    out->status = FRICO_GAMESCOPE_EXT_UNQUERIED;
+
+    if (!ext) {
+        snprintf(out->reason, sizeof(out->reason), "device_extensions_unqueried");
+        return;
+    }
+
+    out->enum_result = ext->device_extensions_enum_result;
+    if (!ext->device_extensions_queried) {
+        if (ext->device_extensions_attempted || ext->device_extensions_enum_result != 0) {
+            out->status = FRICO_GAMESCOPE_EXT_ENUM_FAILED;
+            snprintf(out->reason, sizeof(out->reason), "device_extension_enumeration_failed");
+        } else {
+            out->status = FRICO_GAMESCOPE_EXT_UNQUERIED;
+            snprintf(out->reason, sizeof(out->reason), "device_extensions_unqueried");
+        }
+        return;
+    }
+
+    out->queried = true;
+    out->device_extension_count = ext->device_extension_count;
+    out->khr_external_memory_fd = ext->khr_external_memory_fd;
+    out->ext_external_memory_dma_buf = ext->ext_external_memory_dma_buf;
+    out->khr_external_semaphore_fd = ext->khr_external_semaphore_fd;
+    out->ext_robustness2 = ext->ext_robustness2;
+
+    if (!out->khr_external_memory_fd) {
+        out->missing_names[out->missing_count++] = "VK_KHR_external_memory_fd";
+    }
+    if (!out->ext_external_memory_dma_buf) {
+        out->missing_names[out->missing_count++] = "VK_EXT_external_memory_dma_buf";
+    }
+    if (!out->khr_external_semaphore_fd) {
+        out->missing_names[out->missing_count++] = "VK_KHR_external_semaphore_fd";
+    }
+    if (!out->ext_robustness2) {
+        out->missing_names[out->missing_count++] = "VK_EXT_robustness2";
+    }
+
+    if (out->missing_count == 0u) {
+        out->all_required_present = true;
+        out->status = FRICO_GAMESCOPE_EXT_READY;
+        snprintf(out->reason, sizeof(out->reason), "device_extensions_enumerated");
+    } else {
+        out->all_required_present = false;
+        out->status = FRICO_GAMESCOPE_EXT_MISSING;
+        snprintf(out->reason, sizeof(out->reason), "device_extensions_enumerated");
+    }
 }
 
 uint32_t frico_gfx_compute_refresh_mhz(uint32_t clock_khz, uint32_t htotal, uint32_t vtotal) {
@@ -552,6 +620,47 @@ void frico_gfx_evaluate_report(const FricoGfxConfig *cfg, FricoGfxReport *report
     report->hardware_ready = false;
     report->scanout_verified = false; /* Actual panel scanout/presentation is never verified here. */
     report->software_test_passed = false;
+
+    /*
+     * Evaluate Gamescope mandatory Vulkan device extensions per enumerated device
+     * and populate the report-level summary strictly independently of offscreen
+     * stereo rendering, direct-display gates, and hardware_ready verdicts.
+     */
+    for (uint32_t i = 0u; i < report->enumerated_device_count && i < FRICO_MAX_DEVICES; ++i) {
+        frico_gfx_evaluate_gamescope_extensions(&report->devices[i].ext,
+                                                (int32_t)report->devices[i].device_index,
+                                                &report->devices[i].gamescope_ext);
+    }
+    memset(&report->gamescope_ext, 0, sizeof(report->gamescope_ext));
+    report->gamescope_ext.status = FRICO_GAMESCOPE_EXT_UNQUERIED;
+    report->gamescope_ext.device_index = -1;
+    if (cfg->skip_render) {
+        snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "render_skipped");
+    } else if (!report->vulkan_loaded) {
+        snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "vulkan_init_failed");
+    } else if (report->enumerated_device_count == 0u) {
+        snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "no_physical_devices");
+    } else if (report->selected_device_index < 0 ||
+               (uint32_t)report->selected_device_index >= report->enumerated_device_count ||
+               (uint32_t)report->selected_device_index >= FRICO_MAX_DEVICES) {
+        snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "no_selected_device_for_mode");
+    } else {
+        const FricoVkDeviceInfo *sel = &report->devices[report->selected_device_index];
+        bool mode_matches_sel =
+            (cfg->mode == FRICO_RUN_MODE_LAVAPIPE_TEST)
+                ? (sel->path_class == FRICO_PATH_SOFTWARE_LAVAPIPE)
+                : (sel->path_class == FRICO_PATH_HARDWARE_TURNIP_A650);
+        if (!mode_matches_sel) {
+            snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "no_selected_device_for_mode");
+        } else {
+            report->gamescope_ext = sel->gamescope_ext;
+            report->gamescope_ext.device_index = report->selected_device_index;
+            if (sel->gamescope_ext.status == FRICO_GAMESCOPE_EXT_READY ||
+                sel->gamescope_ext.status == FRICO_GAMESCOPE_EXT_MISSING) {
+                snprintf(report->gamescope_ext.reason, sizeof(report->gamescope_ext.reason), "selected_device");
+            }
+        }
+    }
 
     if (report->display_input.populated && !report->display.evaluated) {
         frico_gfx_select_display_mode(&report->display_input, cfg->target_hz, &report->display);

@@ -405,31 +405,57 @@ static void inspect_physical_device(const FricoVkLoader *vk,
         }
     }
 
-    uint32_t dcount = 0u;
-    if (vk->enum_dev_exts(gpu, NULL, &dcount, NULL) == VK_SUCCESS && dcount > 0u) {
+    info->ext.device_extensions_attempted = true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        uint32_t dcount = 0u;
+        VkResult ext_res = vk->enum_dev_exts(gpu, NULL, &dcount, NULL);
+        info->ext.device_extensions_enum_result = (int32_t)ext_res;
+        if (ext_res != VK_SUCCESS) {
+            break;
+        }
+        if (dcount == 0u) {
+            info->ext.device_extensions_queried = true;
+            info->ext.device_extension_count = 0u;
+            break;
+        }
         VkExtensionProperties *dexts = (VkExtensionProperties *)calloc(dcount, sizeof(*dexts));
-        if (dexts) {
-            if (vk->enum_dev_exts(gpu, NULL, &dcount, dexts) == VK_SUCCESS) {
-                for (uint32_t i = 0u; i < dcount; ++i) {
-                    const char *name = dexts[i].extensionName;
-                    if (strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
-                        info->ext.khr_swapchain = true;
-                    } else if (strcmp(name, VK_EXT_DISPLAY_CONTROL_EXTENSION_NAME) == 0) {
-                        info->ext.ext_display_control = true;
-                    } else if (strcmp(name, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0) {
-                        info->ext.ext_image_drm_format_modifier = true;
-                    } else if (strcmp(name, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME) == 0) {
-                        info->ext.ext_physical_device_drm = true;
-                    } else if (strcmp(name, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
-                        info->ext.khr_external_semaphore_fd = true;
-                    } else if (strcmp(name, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0) {
-                        info->ext.khr_external_memory_fd = true;
-                    } else if (strcmp(name, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0) {
-                        info->ext.khr_present_wait = true;
-                    }
+        if (!dexts) {
+            info->ext.device_extensions_enum_result = (int32_t)VK_ERROR_OUT_OF_HOST_MEMORY;
+            break;
+        }
+        ext_res = vk->enum_dev_exts(gpu, NULL, &dcount, dexts);
+        info->ext.device_extensions_enum_result = (int32_t)ext_res;
+        if (ext_res == VK_SUCCESS) {
+            info->ext.device_extensions_queried = true;
+            info->ext.device_extension_count = dcount;
+            for (uint32_t i = 0u; i < dcount; ++i) {
+                const char *name = dexts[i].extensionName;
+                if (strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                    info->ext.khr_swapchain = true;
+                } else if (strcmp(name, VK_EXT_DISPLAY_CONTROL_EXTENSION_NAME) == 0) {
+                    info->ext.ext_display_control = true;
+                } else if (strcmp(name, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0) {
+                    info->ext.ext_image_drm_format_modifier = true;
+                } else if (strcmp(name, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME) == 0) {
+                    info->ext.ext_physical_device_drm = true;
+                } else if (strcmp(name, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
+                    info->ext.khr_external_semaphore_fd = true;
+                } else if (strcmp(name, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0) {
+                    info->ext.khr_external_memory_fd = true;
+                } else if (strcmp(name, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) == 0) {
+                    info->ext.ext_external_memory_dma_buf = true;
+                } else if (strcmp(name, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0) {
+                    info->ext.ext_robustness2 = true;
+                } else if (strcmp(name, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0) {
+                    info->ext.khr_present_wait = true;
                 }
             }
             free(dexts);
+            break;
+        }
+        free(dexts);
+        if (ext_res != VK_INCOMPLETE) {
+            break;
         }
     }
 
@@ -439,6 +465,7 @@ static void inspect_physical_device(const FricoVkLoader *vk,
 
     info->path_class = frico_gfx_classify_device(info);
     info->direct_display_extensions_ready = frico_gfx_direct_display_ext_ready(&info->ext);
+    frico_gfx_evaluate_gamescope_extensions(&info->ext, (int32_t)index, &info->gamescope_ext);
 }
 
 static void probe_vk_display_readonly(const FricoVkLoader *vk,
