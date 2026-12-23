@@ -1,66 +1,112 @@
 # Frico
 
-Frico is an independent, MIT-licensed experimental port of Valve's ARM64 Steam Frame OS to the standard consumer **PICO 4** (`A8110` / `phoenix`). Newly written Frico Linux kernel modules must be written in Rust.
+Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-> **Safety Notice:** Frico has no headset installer, has not been tested on a physical PICO 4, and provides no verified way back to stock PICO OS once replaced. Read the [PICO 4 backup and restore guide](docs/pico4-backup.md) before changing anything on a headset.
+> **Safety Notice:** Frico has no headset installer, has not been tested on a physical PICO 4, and offers no boot-safety guarantee or verified way back to stock PICO OS once replaced. Read the [PICO 4 backup and restore guide](docs/pico4-backup.md) before modifying any headset, and see [docs/first-device-procedure.md](docs/first-device-procedure.md) for the separate owner-authorized read-only USB probe (never run by tests).
 
-On a Linux host today, Frico boots a community PICO 4 kernel in QEMU on a read-only virtual `ext4` disk with FOSS Steam Frame `systemd`, a curated PICO 4 overlay, and OpenXR client checks. It also builds a clean SteamOS XR `ext4` filesystem, reproduces the community kernel DTB offline, and runs a headless simulated Monado session with poses via the null compositor and Lavapipe (Lavapipe is for emulation only).
+What works on a Linux host today vs. what remains unverified:
 
-Physical headset boot, Adreno 650 rendering and panel scanout, a rendered VR frame loop, live camera/IMU tracking, and a VR-capable installation remain unverified.
+- **Emulated ARM64 boot:** Boots the community PICO 4 Linux kernel in QEMU on a read-only virtual `ext4` disk with open ARM64 Steam Frame `systemd` userspace, a curated PICO 4 overlay, and OpenXR client checks.
+- **Offline staging & device tree:** Reproduces the community kernel device tree offline, builds a clean SteamOS XR filesystem and optional Gamescope/Xwayland layer, and assembles non-flashable native board bundles.
+- **Simulated XR checks:** Renders stereo projection frames on a simulated headset via Monado and Mesa Lavapipe (emulation only), and checks PICO 4 OpenXR controller bindings in isolated ARM64 Monado simulation (real PICO 4 bindings are accepted but remain inactive in simulation; opt-in Windows Mixed Reality control is simulated only).
+- **Not verified:** Physical PICO 4 boot, Adreno 650 GPU rendering and panel scanout, live camera/IMU or controller tracking, live SteamVR sessions, service activation on hardware, and any headset-ready installation.
 
 ## Quickstart
 
-### 1. Core Offline Tests (No Network, No Headset)
+### 1. Offline Tests (No Network, No Headset)
 
-Runs the core isolated Python suites (`root`, `board`, `native`, `steamframe`, `system`, `target`, `vm`):
+Runs the isolated offline Python test suites with no live inputs, live sandbox, or headset access:
 
 ```bash
 make test
 ```
 
-Separate offline component suites under `system/` and `xr/driver/`, plus `make test-xr` and `make test-graphics`, live in the component guides below.
+Optional offline C/C++ suites (`make test-xr`, `make test-graphics`) are separate.
 
 ### 2. Optional Online Staging (Opt-In)
 
-Default commands stay offline, and pinned files may be supplied manually. Fetch the pinned public FOSS inputs for the joint QEMU boot into a **new** private directory outside this repo (add `--dry-run` for zero network I/O):
+Default commands stay offline, and pinned archives may be supplied manually. Pick **one** staging profile for a fresh private directory outside this repository (existing paths are never overwritten).
+
+Preview with `--dry-run` inside `EXTRA_ARGS` for zero network I/O, then remove `--dry-run` to download:
 
 ```bash
-make fetch-inputs INPUTS=/tmp/frico-steamframe-inputs EXTRA_ARGS="--steamframe"
+FRICO_INPUTS=/tmp/frico-inputs
+
+make fetch-inputs INPUTS="$FRICO_INPUTS" \
+  EXTRA_ARGS="--steamframe --native --include pico4-runtime --dry-run"
 ```
 
-Pick **one** profile per fresh directory (existing paths are never overwritten). Other single-run profiles for separate fresh directories:
+To stage the optional Gamescope/Xwayland layer in that **same** single directory instead, replace `--include pico4-runtime` with `--include gamescope` (`--include gamescope` implies `pico4-runtime` and still excludes emulation-only Lavapipe and SteamVR).
 
-- Turnip ICD: `EXTRA_ARGS="--steamframe --include turnip"`
+Other single-directory opt-in profiles (use a separate fresh directory for each):
+
+- Joint QEMU boot only: `EXTRA_ARGS="--steamframe"`
+- Native board bundle only: `EXTRA_ARGS="--native"`
+- Turnip Vulkan driver: `EXTRA_ARGS="--steamframe --include turnip"`
 - Monado diagnostic + Turnip (Lavapipe is for emulation only): `EXTRA_ARGS="--steamframe --include xr-service --include turnip"`
-- Native bundle inputs only: `make fetch-inputs INPUTS=/tmp/frico-native-inputs EXTRA_ARGS="--native"`
+- Delta-only directories (paired read-only with existing inputs via repeatable `--inputs-dir` without re-downloading): `EXTRA_ARGS="--network-delta"` or `EXTRA_ARGS="--pico4-runtime-delta"`
 
-### 3. Offline Virtual Boot & Local Checks
+### 3. Offline Clean Base, Optional Gamescope, Native Bundle & QEMU Boot
 
-Using `/tmp/frico-steamframe-inputs` staged above (`qemu-system-aarch64`, `zig`, `e2fsprogs`):
+Host QEMU emulation only—guest `systemd` services run only inside the isolated QEMU VM, never on the host or a physical headset, and no stock OS is replaced. The steps below work directly with **either** `--include pico4-runtime` or `--include gamescope` staged in `FRICO_INPUTS`:
+
+**Step A — Build and verify a fresh clean base:**
 
 ```bash
-make vm-verify INPUTS=/tmp/frico-steamframe-inputs EXTRA_ARGS="--steamframe"
-make vm-boot INPUTS=/tmp/frico-steamframe-inputs EXTRA_ARGS="--steamframe"
+FRICO_INPUTS=/tmp/frico-inputs
+FRICO_BASE=/tmp/frico-clean-base/base
+
+make clean-base-plan INPUTS="$FRICO_INPUTS" PROFILE=pico4-runtime
+make clean-base-build INPUTS="$FRICO_INPUTS" OUTPUT=/tmp/frico-clean-base PROFILE=pico4-runtime
+make clean-base-verify OUTPUT=/tmp/frico-clean-base
 ```
 
-- **Non-flashable native bundle** (`/tmp/frico-native-inputs`): `make native-build INPUTS=/tmp/frico-native-inputs OUTPUT=/tmp/frico-native-bundle` and `make native-verify OUTPUT=/tmp/frico-native-bundle`.
-- **Owner-authorized USB probe:** read-only, never run by tests; see [docs/first-device-procedure.md](docs/first-device-procedure.md).
-- **Prerequisites:** Python 3.11+ (`zstd` or Python 3.14+ for `.zst` archives), optional `make`, and toolchains listed in each guide (`make help`).
+**Step B — Optional Gamescope/Xwayland compose (only when you staged `--include gamescope`; works under `umask 077`):**
+
+```bash
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope build \
+  --inputs-dir "$FRICO_INPUTS" --base-dir "$FRICO_BASE" --output /tmp/frico-gamescope-layer
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope compose-base \
+  --base-out-dir /tmp/frico-clean-base --gamescope-out-dir /tmp/frico-gamescope-layer \
+  --output /tmp/frico-composed-base
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope verify-composed-base \
+  /tmp/frico-composed-base
+FRICO_BASE=/tmp/frico-composed-base/base
+```
+
+**Step C — Build and verify a fresh native bundle, then run the read-only QEMU boot check:**
+
+```bash
+make native-build INPUTS="$FRICO_INPUTS" OUTPUT=/tmp/frico-native-bundle \
+  EXTRA_ARGS="--base-dir $FRICO_BASE --include-manager-profile --include-standalone-session --include-wifi --include-audio --assemble-rootfs"
+make native-verify OUTPUT=/tmp/frico-native-bundle
+make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--verify-only"
+make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS"
+```
+
+- **Optional QEMU guest overlay:** Pass `EXTRA_ARGS="--ephemeral-overlay"` on a live `make native-boot` to give only the QEMU guest a temporary RAM layer over the read-only disk for guest system services and an unprivileged launcher preflight (distinct from host or headset activity; see [vm/README.md](vm/README.md)). Adding `--verify-only` runs only the offline pre-check without starting a guest or creating an overlay.
+- **Optional simulated full-system stereo diagnostic:** See [vm/GUEST_XR.md](vm/GUEST_XR.md) for the opt-in `python3 -m frico_vm.guest_xr` check (`--bundle-dir`, `--inputs-dir`, `--work-dir`, optional `--expected-disk-sha256`), which boots a verified `pico4-runtime` bundle read-only in QEMU with CPU Lavapipe staged only in guest RAM (requires an inputs directory staged with `--include xr-service`, such as `--steamframe --include xr-service` or `--steamframe --native --include pico4-runtime --include xr-service`; simulated HMD only—no physical PICO 4, Adreno GPU, tracking, or deployable-image claims).
+- **Lighter offline paths:** For the joint Steam Frame QEMU check only (`--steamframe`), run `make vm-verify INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"` and `make vm-boot INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"`. For a kernel + overlay-only native bundle (`--native`), omit `EXTRA_ARGS` on `make native-build`.
+- **Combining separate read-only input folders:** Pass `EXTRA_ARGS="--inputs-dir /path/to/delta-dir"` on `clean-base-plan` / `clean-base-build` (or repeatable `--inputs-dir` on `frico_system_gamescope`) instead of copying archives.
+- **Prerequisites:** Python 3.11+ (`zstd` or Python 3.14+ for `.zst` archives), GNU `make` for the `make` recipes above (or invoke `python3 tools/frico_dev.py` directly), `e2fsprogs` for `ext4` assembly, `qemu-system-aarch64` for `native-boot` and `vm-boot`, and `zig` for `vm-verify` and `vm-boot` (see `make help` and each guide).
 
 ## Guides & Components
 
-- [docs/pico4-backup.md](docs/pico4-backup.md) — Official PICO 4 backup, restore, and stock OS limits
+- [docs/pico4-backup.md](docs/pico4-backup.md) — Independent PICO 4 backup, restore, and stock OS limits guide
 - [docs/first-device-procedure.md](docs/first-device-procedure.md) — Owner-authorized read-only USB probe and safety stops
 - [docs/investigation.md](docs/investigation.md) — Primary sources, community findings, and hardware blockers
 - [docs/kernel-rust-policy.md](docs/kernel-rust-policy.md) — Rust requirement for newly written kernel modules
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Issue/PR workflow, checks, licensing, and privacy rules
-- [vm/README.md](vm/README.md) — Isolated ARM64 QEMU boot harness (`ext4 --steamframe` and initramfs)
+- [vm/README.md](vm/README.md) — Isolated ARM64 QEMU boot harness (`ext4 --steamframe`, `native-boot`, and initramfs); [full-system guest XR diagnostic](vm/GUEST_XR.md)
 - [native/README.md](native/README.md) — Non-flashable native board bundle builder and verifier
 - [board/README.md](board/README.md) — Sandboxed ARM64 kernel/DTB build, Kconfig, and Rust audits
 - [steamframe/README.md](steamframe/README.md) — Steam Frame channel, package DB, ELF, and `systemd` audits
-- [system/README.md](system/README.md) — Rootless `ext4` assembly; [base](system/base/README.md), [audio](system/audio/README.md), [network](system/network/README.md), [power](system/power/README.md)
+- [system/README.md](system/README.md) — Rootless `ext4` assembly; [base](system/base/README.md), [gamescope](system/gamescope/README.md), [audio](system/audio/README.md), [network](system/network/README.md), [power](system/power/README.md)
 - [target/README.md](target/README.md) — Curated FOSS PICO 4 overlay staging
-- [xr/README.md](xr/README.md) — OpenXR probe, OpenVR bridge, headless Monado diagnostic, [xr/driver](xr/driver/README.md)
+- [xr/README.md](xr/README.md) — OpenXR probe, OpenVR bridge, and headless Monado diagnostic
+- [xr/driver/README.md](xr/driver/README.md) — Isolated ARM64 Monado driver, Basalt linkage, and simulated stereo frame harness
+- [xr/session/README.md](xr/session/README.md) — Offline SteamVR and Gamescope session prerequisite inspector and config seeder
+- [xr/controllers/README.md](xr/controllers/README.md) — Offline ARM64 OpenXR PICO 4 controller action verifier (simulated Monado only; separate live sandbox)
 - [graphics/README.md](graphics/README.md) — Stereo Vulkan/DRM and ARM64 Turnip/Lavapipe loader checks
 
 ## Licensing & Notices

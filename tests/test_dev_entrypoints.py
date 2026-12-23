@@ -63,11 +63,23 @@ def _write_fake_repo(
     turnip_mesa_bytes: bytes | None = None,
     turnip_disp_bytes: bytes | None = None,
     lavapipe_bytes: bytes | None = None,
+    net_nm_bytes: bytes | None = None,
+    net_krb5_bytes: bytes | None = None,
+    net_lock_bytes: bytes | None = None,
+    pico4_rt_bytes: bytes | None = None,
+    gamescope_bytes: bytes | None = None,
+    gamescope_svt_bytes: bytes | None = None,
+    gamescope_avif_bytes: bytes | None = None,
     sys_pkg_limit: int = 65536,
 ) -> None:
     (root / "vm" / "manifests").mkdir(parents=True)
     (root / "system" / "recipes").mkdir(parents=True)
     (root / "system" / "audio").mkdir(parents=True)
+    (root / "system" / "network").mkdir(parents=True)
+    (root / "system" / "base" / "manifests").mkdir(parents=True)
+    (root / "system" / "base" / "src" / "frico_system_base").mkdir(parents=True)
+    (root / "system" / "gamescope" / "manifests").mkdir(parents=True)
+    (root / "system" / "gamescope" / "src" / "frico_system_gamescope").mkdir(parents=True)
     (root / "steamframe" / "manifests").mkdir(parents=True)
     (root / "target" / "src" / "frico_target").mkdir(parents=True)
     (root / "native" / "src" / "frico_native").mkdir(parents=True)
@@ -91,6 +103,13 @@ def _write_fake_repo(
     turnip_mesa_payload = turnip_mesa_bytes if turnip_mesa_bytes is not None else b"TURNIP-MESA-0123"
     turnip_disp_payload = turnip_disp_bytes if turnip_disp_bytes is not None else b"LIBDISPLAY-INFO-0123"
     lavapipe_payload = lavapipe_bytes if lavapipe_bytes is not None else b"LAVAPIPE-SWRAST-0123"
+    net_nm_payload = net_nm_bytes if net_nm_bytes is not None else b"NETWORKMANAGER-152-0123"
+    net_krb5_payload = net_krb5_bytes if net_krb5_bytes is not None else b"KRB5-MIT-0123"
+    net_lock_payload = net_lock_bytes if net_lock_bytes is not None else b"networkmanager=1.52.1-1.1\n"
+    pico4_rt_payload = pico4_rt_bytes if pico4_rt_bytes is not None else b"PYTHON-313-PSF-0123"
+    gamescope_payload = gamescope_bytes if gamescope_bytes is not None else b"GAMESCOPE-31628-0123"
+    gamescope_svt_payload = gamescope_svt_bytes if gamescope_svt_bytes is not None else b"SVT-AV1-312-0123"
+    gamescope_avif_payload = gamescope_avif_bytes if gamescope_avif_bytes is not None else b"LIBAVIF-130-0123"
 
     vm_manifest = {
         "schema_version": 1,
@@ -602,6 +621,345 @@ def resolve_service_closure_pins(repo_root: Path) -> dict:
 """
     (root / "xr" / "tools" / "real_monado_service_diag.py").write_text(
         xr_service_diag_py, encoding="utf-8"
+    )
+
+    network_manifest = {
+        "schema_version": 1,
+        "name": "test-network-delta",
+        "scope_boundaries": {
+            "execution_target": "isolated_bwrap_qemu_aarch64_user",
+            "network_isolated": True,
+            "host_filesystem_exposed_to_target": False,
+            "physical_devices": False,
+            "networkmanager_daemon_launched": False,
+            "iwd_or_bluez_daemon_launched": False,
+            "proprietary_or_eula_artifacts": False,
+            "firmware_or_keys_included": False,
+        },
+        "reused_sources": {
+            "steamframe_systemd_manifest": {
+                "path": "steamframe/manifests/steamframe_systemd_257_foss.json",
+                "packages": ["systemd-test.pkg.tar.zst"],
+            },
+            "xr_driver_closure_manifest": {
+                "path": "xr/driver/manifests/pico4_driver_monado_closure.json",
+                "packages": ["blas-test.pkg.tar.zst"],
+            },
+            "xr_monado_basalt_delta_manifest": {
+                "path": "xr/driver/manifests/pico4_monado_basalt_delta.json",
+                "packages": ["libbsd-test.pkg.tar.zst"],
+            },
+            "target_catalog": {
+                "path": "target/src/frico_target/catalog.py",
+                "packages": ["pico4-base-test.pkg.tar.zst"],
+            },
+            "native_kernel_pins": {
+                "path": "native/src/frico_native/pins.py",
+                "files": ["config", "sm8250-pico4-phoenix.dtb"],
+            },
+        },
+        "packages_lock": {
+            "filename": "packages.lock",
+            "url": f"{base_url}/packages.lock",
+            "github_raw_url": f"{base_url}/redirect-packages-lock",
+            "sha256": _sha256_bytes(net_lock_payload),
+            "size_bytes": len(net_lock_payload),
+            "licenses": ["Unlicense"],
+            "optional_for_offline_verify": True,
+        },
+        "network_packages": [
+            {
+                "pkgname": "networkmanager",
+                "version": "1.52.1-1.1",
+                "arch": "aarch64",
+                "filename": "networkmanager-test.pkg.tar.zst",
+                "url": f"{base_url}/networkmanager-test.pkg.tar.zst",
+                "sha256": _sha256_bytes(net_nm_payload),
+                "size_bytes": len(net_nm_payload),
+                "licenses": ["LGPL-2.1-or-later", "GPL-2.0-or-later"],
+                "verified_spdx_license": "LGPL-2.1-or-later AND GPL-2.0-or-later",
+                "overpressure_lock_match": True,
+            },
+            {
+                "pkgname": "krb5",
+                "version": "1.21.3-2",
+                "arch": "aarch64",
+                "filename": "krb5-test.pkg.tar.zst",
+                "url": f"{base_url}/krb5-test.pkg.tar.zst",
+                "sha256": _sha256_bytes(net_krb5_payload),
+                "size_bytes": len(net_krb5_payload),
+                "licenses": ["custom"],
+                "verified_spdx_license": "MIT",
+                "license_note": "MIT Kerberos license verified in archive",
+                "overpressure_lock_match": True,
+            },
+        ],
+    }
+    (root / "system" / "network" / "network_pins.json").write_text(
+        json.dumps(network_manifest), encoding="utf-8"
+    )
+
+    pico4_rt_delta = {
+        "schema_version": 1,
+        "license": "MIT",
+        "name": "test-pico4-runtime-delta",
+        "scope_boundaries": {
+            "lavapipe_included": False,
+            "proprietary_or_eula_artifacts": False,
+            "firmware_or_keys_included": False,
+            "target_overlay_included": False,
+            "boot_ready": False,
+            "flashable_image": False,
+        },
+        "packages": [
+            {
+                "name": "python",
+                "repo": "core",
+                "version": "3.13.7-1",
+                "arch": "aarch64",
+                "filename": "python-test.pkg.tar.zst",
+                "url": f"{base_url}/python-test.pkg.tar.zst",
+                "size_bytes": len(pico4_rt_payload),
+                "sha256": _sha256_bytes(pico4_rt_payload),
+                "licenses": ["PSF-2.0"],
+                "pkginfo_licenses": ["PSF-2.0"],
+                "verified_spdx_license": "PSF-2.0",
+                "overpressure_lock_match": True,
+            }
+        ],
+    }
+    (root / "system" / "base" / "manifests" / "pico4_runtime_delta.json").write_text(
+        json.dumps(pico4_rt_delta), encoding="utf-8"
+    )
+
+    fake_sb_cli = f"""from __future__ import annotations
+import argparse, json, sys
+from pathlib import Path
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pi = sub.add_parser("profile-inputs")
+    pi.add_argument("--profile", required=True)
+    pi.add_argument("--format", default="json")
+    args = p.parse_args(argv)
+    repo = Path(__file__).resolve().parents[4]
+    delta_doc = json.loads((repo / "system/base/manifests/pico4_runtime_delta.json").read_text(encoding="utf-8"))
+    delta_pkgs = [
+        {{
+            "name": pkg["name"],
+            "repo": pkg["repo"],
+            "version": pkg["version"],
+            "arch": pkg["arch"],
+            "filename": pkg["filename"],
+            "url": pkg["url"],
+            "size_bytes": pkg["size_bytes"],
+            "sha256": pkg["sha256"],
+            "licenses": list(pkg["licenses"]),
+            "manifest_sources": ["system_base:pico4_runtime_delta"],
+        }}
+        for pkg in delta_doc["packages"]
+    ]
+    shared_pkgs = [
+        {{
+            "name": "systemd",
+            "repo": "archlinux-deckard-hotfixes",
+            "version": "257.7-2.2",
+            "arch": "aarch64",
+            "filename": "systemd-test.pkg.tar.zst",
+            "url": {f"{base_url}/systemd-test.pkg.tar.zst"!r},
+            "size_bytes": {len(systemd_payload)},
+            "sha256": {_sha256_bytes(systemd_payload)!r},
+            "licenses": ["LGPL-2.1-or-later"],
+            "manifest_sources": ["steamframe:systemd_257_foss"],
+        }},
+        {{
+            "name": "krb5",
+            "repo": "core",
+            "version": "1.21.3-2",
+            "arch": "aarch64",
+            "filename": "krb5-test.pkg.tar.zst",
+            "url": {f"{base_url}/krb5-test.pkg.tar.zst"!r},
+            "size_bytes": {len(net_krb5_payload)},
+            "sha256": {_sha256_bytes(net_krb5_payload)!r},
+            "licenses": ["custom"],
+            "manifest_sources": ["system_network:network_pins"],
+        }},
+    ]
+    all_pkgs = shared_pkgs + delta_pkgs
+    out = {{
+        "schema_version": 1,
+        "profile": args.profile,
+        "lavapipe_excluded": not bool(delta_doc.get("scope_boundaries", {{}}).get("lavapipe_included", False)),
+        "delta_manifest_relpath": "system/base/manifests/pico4_runtime_delta.json",
+        "reused_manifests": [
+            {{"role": "steamframe_systemd", "repo_relpath": "steamframe/manifests/steamframe_systemd_257_foss.json"}},
+            {{"role": "system_network", "repo_relpath": "system/network/network_pins.json"}},
+        ],
+        "package_count": len(all_pkgs),
+        "total_compressed_bytes": sum(p["size_bytes"] for p in all_pkgs),
+        "delta_package_count": len(delta_pkgs),
+        "delta_compressed_bytes": sum(p["size_bytes"] for p in delta_pkgs),
+        "delta_packages": delta_pkgs,
+        "all_packages": all_pkgs,
+    }}
+    print(json.dumps(out))
+    return 0
+"""
+    (root / "system" / "base" / "src" / "frico_system_base" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "system" / "base" / "src" / "frico_system_base" / "cli.py").write_text(fake_sb_cli, encoding="utf-8")
+    (root / "system" / "base" / "src" / "frico_system_base" / "__main__.py").write_text(
+        "from .cli import main\nraise SystemExit(main())\n", encoding="utf-8"
+    )
+
+    gamescope_delta = {
+        "schema_version": 1,
+        "license": "MIT",
+        "name": "test-gamescope-delta",
+        "compatible_base_profile": {"component": "system/base", "profile": "pico4-runtime"},
+        "scope_boundaries": {
+            "lavapipe_included": False,
+            "proprietary_or_eula_artifacts": False,
+            "steamvr_or_steam_client_included": False,
+            "firmware_or_keys_included": False,
+            "target_overlay_included": False,
+            "service_activation_policy_included": False,
+            "boot_ready": False,
+            "flashable_image": False,
+        },
+        "primary_sources": {
+            "overpressure_release_sha256sums": {
+                "url": f"{base_url}/SHA256SUMS",
+                "sha256": _sha256_bytes(sums_payload),
+            }
+        },
+        "packages": [
+            {
+                "name": "overpressure-gamescope",
+                "repo": "overpressure-packages-2026.12.6",
+                "version": "3.16.28-1",
+                "arch": "aarch64",
+                "filename": "overpressure-gamescope-test.pkg.tar.zst",
+                "url": f"{base_url}/overpressure-gamescope-test.pkg.tar.zst",
+                "size_bytes": len(gamescope_payload),
+                "sha256": _sha256_bytes(gamescope_payload),
+                "licenses": ["BSD-2-Clause"],
+                "pkginfo_licenses": ["BSD-2-Clause"],
+                "verified_spdx_license": "BSD-2-Clause",
+                "overpressure_lock_match": False,
+                "overpressure_release_match": True,
+            },
+            {
+                "name": "svt-av1",
+                "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+                "version": "3.1.2-1",
+                "arch": "aarch64",
+                "filename": "svt-av1-test.pkg.tar.zst",
+                "url": f"{base_url}/svt-av1-test.pkg.tar.zst",
+                "size_bytes": len(gamescope_svt_payload),
+                "sha256": _sha256_bytes(gamescope_svt_payload),
+                "licenses": ["BSD-3-Clause"],
+                "pkginfo_licenses": ["BSD", "custom: Alliance for Open Media Patent License 1.0"],
+                "verified_spdx_license": "BSD-3-Clause-Clear AND AOM-Patent-1.0",
+                "overpressure_lock_match": True,
+            },
+            {
+                "name": "libavif",
+                "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+                "version": "1.3.0-2",
+                "arch": "aarch64",
+                "filename": "libavif-test.pkg.tar.zst",
+                "url": f"{base_url}/libavif-test.pkg.tar.zst",
+                "size_bytes": len(gamescope_avif_payload),
+                "sha256": _sha256_bytes(gamescope_avif_payload),
+                "licenses": ["BSD-2-Clause"],
+                "pkginfo_licenses": ["LicenseRef-libavif"],
+                "verified_spdx_license": "BSD-2-Clause",
+                "overpressure_lock_match": True,
+            },
+        ],
+    }
+    (root / "system" / "gamescope" / "manifests" / "pico4_gamescope_delta.json").write_text(
+        json.dumps(gamescope_delta), encoding="utf-8"
+    )
+
+    fake_gs_cli = f"""from __future__ import annotations
+import argparse, json
+from pathlib import Path
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    li = sub.add_parser("layer-inputs")
+    li.add_argument("--format", default="json")
+    p.parse_args(argv)
+    repo = Path(__file__).resolve().parents[4]
+    delta_doc = json.loads((repo / "system/gamescope/manifests/pico4_gamescope_delta.json").read_text(encoding="utf-8"))
+    delta_pkgs = [
+        {{
+            "name": pkg["name"],
+            "role": "delta",
+            "repo": pkg["repo"],
+            "version": pkg["version"],
+            "arch": pkg["arch"],
+            "filename": pkg["filename"],
+            "url": pkg["url"],
+            "size_bytes": pkg["size_bytes"],
+            "sha256": pkg["sha256"],
+            "licenses": list(pkg["licenses"]),
+            "manifest_source": "system/gamescope/manifests/pico4_gamescope_delta.json",
+        }}
+        for pkg in delta_doc["packages"]
+    ]
+    reused_pkgs = [
+        {{
+            "name": "systemd",
+            "role": "reused_from_base",
+            "repo": "archlinux-deckard-hotfixes",
+            "version": "257.7-2.2",
+            "arch": "aarch64",
+            "filename": "systemd-test.pkg.tar.zst",
+            "url": {f"{base_url}/systemd-test.pkg.tar.zst"!r},
+            "size_bytes": {len(systemd_payload)},
+            "sha256": {_sha256_bytes(systemd_payload)!r},
+            "licenses": ["LGPL-2.1-or-later"],
+            "manifest_source": "steamframe/manifests/steamframe_systemd_257_foss.json",
+        }}
+    ]
+    all_pkgs = reused_pkgs + delta_pkgs
+    scope = delta_doc.get("scope_boundaries", {{}})
+    out = {{
+        "schema_version": 1,
+        "layer_name": "gamescope-xwayland",
+        "compatible_base_profile": delta_doc.get("compatible_base_profile", {{}}).get("profile", "pico4-runtime"),
+        "lavapipe_excluded": not bool(scope.get("lavapipe_included", False)),
+        "proprietary_excluded": not bool(scope.get("proprietary_or_eula_artifacts", False)),
+        "steamvr_excluded": not bool(scope.get("steamvr_or_steam_client_included", False)),
+        "boot_ready": bool(scope.get("boot_ready", False)),
+        "flashable_image": bool(scope.get("flashable_image", False)),
+        "delta_manifest_relpath": "system/gamescope/manifests/pico4_gamescope_delta.json",
+        "reused_manifests": [
+            {{"role": "steamframe_systemd", "repo_relpath": "steamframe/manifests/steamframe_systemd_257_foss.json"}},
+        ],
+        "package_count": len(all_pkgs),
+        "delta_package_count": len(delta_pkgs),
+        "reused_package_count": len(reused_pkgs),
+        "delta_compressed_bytes": sum(p["size_bytes"] for p in delta_pkgs),
+        "delta_packages": delta_pkgs,
+        "reused_packages": reused_pkgs,
+        "all_packages": all_pkgs,
+    }}
+    print(json.dumps(out))
+    return 0
+"""
+    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "cli.py").write_text(
+        fake_gs_cli, encoding="utf-8"
+    )
+    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__main__.py").write_text(
+        "from .cli import main\nraise SystemExit(main())\n", encoding="utf-8"
     )
 
 
@@ -1328,6 +1686,564 @@ class TestShippedManifestPlan(unittest.TestCase):
             with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked xr service diagnostic"):
                 frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("xr-service",))
 
+    def test_shipped_manifest_network_delta_and_combined_plans(self) -> None:
+        # 1. Standalone --network-delta: 19 network_packages + packages.lock = 20 files, zero overlap with shared 92
+        delta_plan = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_network_delta=True,
+        )
+        delta_names = [i.filename for i in delta_plan]
+        self.assertEqual(len(delta_plan), 20)
+        self.assertEqual(len(delta_names), len(set(delta_names)))
+        self.assertIn("networkmanager-1.52.1-1.1-aarch64.pkg.tar.zst", delta_names)
+        self.assertIn("steamos-customizations-deckard-20260823.1-2-any.pkg.tar.zst", delta_names)
+        self.assertIn("packages.lock", delta_names)
+        self.assertNotIn("phoenix-7.2-15-Image.gz", delta_names)
+        lock_item = next(i for i in delta_plan if i.filename == "packages.lock")
+        self.assertTrue(lock_item.url.startswith("https://github.com/"))
+        self.assertEqual(lock_item.expected_size, 74236)
+
+        shared_92 = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_native=True,
+            include_steamframe=True,
+            includes=("xr-service", "turnip", "audio"),
+        )
+        shared_names = {i.filename for i in shared_92}
+        self.assertEqual(len(shared_92), 92)
+        self.assertEqual(set(delta_names) & shared_names, set())
+
+        # 2. Combined --steamframe --include network: 39 + 19 + 6 reused sibling files + packages.lock = 65
+        sf_net = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            includes=("network",),
+        )
+        sf_net_names = [i.filename for i in sf_net]
+        self.assertEqual(len(sf_net), 65)
+        self.assertEqual(len(sf_net_names), len(set(sf_net_names)))
+        for reused_expected in (
+            "brotli-1.1.0-3-aarch64.pkg.tar.zst",
+            "zlib-1:1.3.1-2-aarch64.pkg.tar.zst",
+            "zstd-1.5.7-2-aarch64.pkg.tar.zst",
+            "libffi-3.5.2-1-aarch64.pkg.tar.zst",
+            "config",
+            "sm8250-pico4-phoenix.dtb",
+            "packages.lock",
+        ):
+            self.assertIn(reused_expected, sf_net_names)
+
+        # 3. Full combined plan deduplicates all 6 reused sibling files -> 92 + 20 = 112 unique files
+        all_net = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_native=True,
+            include_steamframe=True,
+            includes=("xr-service", "turnip", "audio", "network"),
+        )
+        self.assertEqual(len(all_net), 112)
+        self.assertEqual(len({i.filename for i in all_net}), 112)
+        known_total = sum(i.expected_size for i in all_net if i.expected_size is not None)
+        self.assertLessEqual(known_total, frico_dev.MAX_TOTAL_FETCH_BYTES)
+
+        # 4. Mode refusals
+        with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, includes=("network",))
+        with self.assertRaisesRegex(frico_dev.DevToolError, "--network-delta"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_steamframe=True)
+        with self.assertRaisesRegex(frico_dev.DevToolError, "--network-delta"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_native=True)
+        with self.assertRaisesRegex(frico_dev.DevToolError, "--no-xr"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_xr=False)
+
+    def test_network_manifest_negative_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake = Path(td) / "repo"
+            _write_fake_repo(
+                fake,
+                base_url="https://github.com/example",
+                kernel_bytes=b"k" * 16,
+                pkg_bytes=b"p" * 16,
+                xr_bytes=b"x" * 16,
+                sys_bytes=b"s" * 16,
+            )
+            # Baselines pass on fake repo
+            self.assertEqual(len(frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)), 3)
+            self.assertEqual(
+                len(frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("network",))),
+                15,
+            )
+
+            net_path = fake / "system" / "network" / "network_pins.json"
+            net_orig = json.loads(net_path.read_text(encoding="utf-8"))
+
+            # 1. Refuses networkmanager_daemon_launched=True
+            bad = json.loads(json.dumps(net_orig))
+            bad["scope_boundaries"]["networkmanager_daemon_launched"] = True
+            net_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "networkmanager_daemon_launched=false"):
+                frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
+
+            # 2. Refuses missing license_note on krb5 custom license
+            bad = json.loads(json.dumps(net_orig))
+            bad["network_packages"][1].pop("license_note", None)
+            net_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "missing license_note"):
+                frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
+
+            # 3. Refuses unreviewed custom license on another package
+            bad = json.loads(json.dumps(net_orig))
+            bad["network_packages"][0]["licenses"] = ["custom"]
+            net_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
+
+            # 4. Refuses tampered reused_sources path escape
+            bad = json.loads(json.dumps(net_orig))
+            bad["reused_sources"]["native_kernel_pins"]["path"] = "../outside.py"
+            net_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"reused_sources\.native_kernel_pins\.path"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("network",))
+
+            # 5. Refuses duplicate filename between network_packages and reused_sources
+            bad = json.loads(json.dumps(net_orig))
+            bad["reused_sources"]["target_catalog"]["packages"].append("networkmanager-test.pkg.tar.zst")
+            net_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Duplicate pin"):
+                frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
+
+            # 6. Refuses symlinked network_pins.json
+            outside_net = Path(td) / "outside_net.json"
+            outside_net.write_text(json.dumps(net_orig), encoding="utf-8")
+            net_path.unlink()
+            os.symlink(outside_net, net_path)
+            with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
+                frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
+
+    def test_shipped_manifest_pico4_runtime_matches_canonical_profile_and_excludes_lavapipe(self) -> None:
+        # Query canonical frico_system_base profile-inputs read-only for exact comparison
+        sb_env = os.environ.copy()
+        sb_env["PYTHONPATH"] = str((REPO_ROOT / "system" / "base" / "src").resolve())
+        sb_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "frico_system_base",
+                "profile-inputs",
+                "--profile",
+                "pico4-runtime",
+                "--format",
+                "json",
+            ],
+            cwd=str(REPO_ROOT),
+            env=sb_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        canonical = json.loads(res.stdout)
+        self.assertEqual(canonical["package_count"], 102)
+        self.assertEqual(canonical["delta_package_count"], 17)
+        self.assertEqual(canonical["total_compressed_bytes"], 219_968_314)
+        self.assertTrue(canonical["lavapipe_excluded"])
+
+        # 1. --steamframe --include pico4-runtime: 119 unique files, zero Lavapipe/emulation software
+        sf_rt = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            includes=("pico4-runtime",),
+        )
+        sf_rt_by_name = {i.filename: i for i in sf_rt}
+        self.assertEqual(len(sf_rt), 119)
+        self.assertEqual(len(sf_rt_by_name), 119)
+        for pkg in canonical["all_packages"]:
+            fn = pkg["filename"]
+            self.assertIn(fn, sf_rt_by_name)
+            self.assertEqual(sf_rt_by_name[fn].sha256, pkg["sha256"])
+            self.assertEqual(sf_rt_by_name[fn].expected_size, pkg["size_bytes"])
+        for forbidden_emu in (
+            "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst",
+            "llvm-libs-21.1.5-1-aarch64.pkg.tar.zst",
+            "vulkan-freedreno-1:25.2.7-1-aarch64.pkg.tar.zst",
+        ):
+            self.assertNotIn(forbidden_emu, sf_rt_by_name)
+
+        # 2. --steamframe --native --include pico4-runtime: 122 unique files in one selection, zero Lavapipe
+        sf_nat_rt = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            include_native=True,
+            includes=("pico4-runtime",),
+        )
+        sf_nat_rt_names = {i.filename for i in sf_nat_rt}
+        self.assertEqual(len(sf_nat_rt), 122)
+        self.assertEqual(len(sf_nat_rt_names), 122)
+        for required_native in ("sm8250-pico4-phoenix.dtb", "config", "version", "SHA256SUMS", "busybox-1.36.1-2.2-aarch64.pkg.tar.zst"):
+            self.assertIn(required_native, sf_nat_rt_names)
+        self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_rt_names)
+        known_122 = sum(i.expected_size for i in sf_nat_rt if i.expected_size is not None)
+        self.assertLessEqual(known_122, frico_dev.MAX_TOTAL_FETCH_BYTES)
+
+        # 3. Standalone --pico4-runtime-delta matches canonical 17 delta_packages byte-for-byte with 0 overlap vs 112
+        delta_plan = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_pico4_runtime_delta=True,
+        )
+        delta_by_name = {i.filename: i for i in delta_plan}
+        self.assertEqual(len(delta_plan), 17)
+        self.assertEqual(
+            {p["filename"]: (p["sha256"], p["size_bytes"]) for p in canonical["delta_packages"]},
+            {fn: (it.sha256, it.expected_size) for fn, it in delta_by_name.items()},
+        )
+        all_112 = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_native=True,
+            include_steamframe=True,
+            includes=("xr-service", "turnip", "audio", "network"),
+        )
+        self.assertEqual(set(delta_by_name) & {i.filename for i in all_112}, set())
+
+        # 4. Full combined with xr-service + turnip + audio + network + pico4-runtime = 129 unique files <= cap
+        all_129 = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_native=True,
+            include_steamframe=True,
+            includes=("xr-service", "turnip", "audio", "network", "pico4-runtime"),
+        )
+        self.assertEqual(len(all_129), 129)
+        self.assertEqual(len({i.filename for i in all_129}), 129)
+        known_129 = sum(i.expected_size for i in all_129 if i.expected_size is not None)
+        self.assertLessEqual(known_129, frico_dev.MAX_TOTAL_FETCH_BYTES)
+
+        # 5. Mode refusals
+        with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, includes=("pico4-runtime",))
+        with self.assertRaisesRegex(frico_dev.DevToolError, "--pico4-runtime-delta"):
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_pico4_runtime_delta=True, include_steamframe=True
+            )
+        with self.assertRaisesRegex(frico_dev.DevToolError, "Do not combine --network-delta and --pico4-runtime-delta"):
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_network_delta=True, include_pico4_runtime_delta=True
+            )
+        with self.assertRaisesRegex(frico_dev.DevToolError, "--no-xr"):
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_pico4_runtime_delta=True, include_xr=False
+            )
+
+    def test_pico4_runtime_negative_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake = Path(td) / "repo"
+            _write_fake_repo(
+                fake,
+                base_url="https://github.com/example",
+                kernel_bytes=b"k" * 16,
+                pkg_bytes=b"p" * 16,
+                xr_bytes=b"x" * 16,
+                sys_bytes=b"s" * 16,
+            )
+            # Baselines pass on fake repo
+            self.assertEqual(
+                len(frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)), 1
+            )
+            self.assertEqual(
+                len(
+                    frico_dev.load_staging_plan(
+                        repo_root=fake, include_steamframe=True, include_native=True, includes=("pico4-runtime",)
+                    )
+                ),
+                13,
+            )
+
+            delta_path = fake / "system" / "base" / "manifests" / "pico4_runtime_delta.json"
+            delta_orig = json.loads(delta_path.read_text(encoding="utf-8"))
+
+            # 1. Refuses lavapipe_included=True
+            bad = json.loads(json.dumps(delta_orig))
+            bad["scope_boundaries"]["lavapipe_included"] = True
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "lavapipe_included=false"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 2. Refuses emulation-only vulkan-swrast smuggled into pico4-runtime
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["filename"] = "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "emulation-only"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 3. Refuses generic/arbitrary LicenseRef-* token
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["licenses"] = ["LicenseRef-Arbitrary"]
+            bad["packages"][0]["verified_spdx_license"] = "LicenseRef-Arbitrary"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 4. Refuses unreviewed custom pkginfo_licenses
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["pkginfo_licenses"] = ["custom"]
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 5. Refuses modified verified_spdx_license on reviewed pkginfo mapping (sqlite -> LicenseRef-Sqlite)
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["name"] = "sqlite"
+            bad["packages"][0]["pkginfo_licenses"] = ["LicenseRef-Sqlite"]
+            bad["packages"][0]["verified_spdx_license"] = "MIT"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 6. Refuses disallowed host
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["url"] = "https://untrusted.example/python-test.pkg.tar.zst"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "allowlist"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 7. Refuses foreign arch x86_64
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["arch"] = "x86_64"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"\.arch"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 8. Refuses symlinked pico4_runtime_delta.json
+            outside = Path(td) / "outside_rt.json"
+            outside.write_text(json.dumps(delta_orig), encoding="utf-8")
+            delta_path.unlink()
+            os.symlink(outside, delta_path)
+            with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            delta_path.unlink()
+            delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
+
+            # 9. Refuses unknown reused_manifests path escape from profile-inputs CLI
+            cli_path = fake / "system" / "base" / "src" / "frico_system_base" / "cli.py"
+            cli_orig = cli_path.read_text(encoding="utf-8")
+            cli_path.write_text(
+                cli_orig.replace("system/network/network_pins.json", "../outside/evil.json"),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unsupported reused manifest"):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("pico4-runtime",)
+                )
+            cli_path.write_text(cli_orig, encoding="utf-8")
+
+            # 10. Refuses SHA-256 conflict on shared systemd package
+            cli_path.write_text(
+                cli_orig.replace(_sha256_bytes(b"SYSTEMD-BYTES-0123"), "e" * 64),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Conflicting SHA-256"):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("pico4-runtime",)
+                )
+
+    def test_shipped_manifest_gamescope_matches_layer_inputs_implies_pico4_runtime_and_excludes_lavapipe(self) -> None:
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str((REPO_ROOT / "system" / "gamescope" / "src").resolve())
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        res = subprocess.run(
+            [sys.executable, "-m", "frico_system_gamescope", "layer-inputs", "--format", "json"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        canonical = json.loads(res.stdout)
+        self.assertEqual(canonical["layer_name"], "gamescope-xwayland")
+        self.assertEqual(canonical["compatible_base_profile"], "pico4-runtime")
+        self.assertEqual(canonical["package_count"], 50)
+        self.assertEqual(canonical["delta_package_count"], 47)
+        self.assertEqual(canonical["reused_package_count"], 3)
+        self.assertEqual(canonical["delta_compressed_bytes"], 20_086_627)
+        self.assertTrue(canonical["lavapipe_excluded"])
+        self.assertTrue(canonical["proprietary_excluded"])
+        self.assertTrue(canonical["steamvr_excluded"])
+
+        # 1. --steamframe --include gamescope implies pico4-runtime (119 + 47 = 166 unique files), zero Lavapipe
+        sf_gs = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            includes=("gamescope",),
+        )
+        sf_rt_gs = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            includes=("pico4-runtime", "gamescope"),
+        )
+        self.assertEqual([(i.filename, i.sha256) for i in sf_gs], [(i.filename, i.sha256) for i in sf_rt_gs])
+        sf_gs_by_name = {i.filename: i for i in sf_gs}
+        self.assertEqual(len(sf_gs), 166)
+        self.assertEqual(len(sf_gs_by_name), 166)
+        for pkg in canonical["all_packages"]:
+            fn = pkg["filename"]
+            self.assertIn(fn, sf_gs_by_name)
+            self.assertEqual(sf_gs_by_name[fn].sha256, pkg["sha256"])
+            self.assertEqual(sf_gs_by_name[fn].expected_size, pkg["size_bytes"])
+        for forbidden_emu in (
+            "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst",
+            "llvm-libs-21.1.5-1-aarch64.pkg.tar.zst",
+        ):
+            self.assertNotIn(forbidden_emu, sf_gs_by_name)
+
+        # 2. --steamframe --native --include gamescope: 169 unique files, zero Lavapipe, <= cap
+        sf_nat_gs = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            include_native=True,
+            includes=("gamescope",),
+        )
+        sf_nat_gs_names = {i.filename for i in sf_nat_gs}
+        self.assertEqual(len(sf_nat_gs), 169)
+        self.assertEqual(len(sf_nat_gs_names), 169)
+        self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_gs_names)
+        known_169 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
+        self.assertLessEqual(known_169, frico_dev.MAX_TOTAL_FETCH_BYTES)
+
+        # 3. Full combined all-includes (129 + 47 = 176 unique files), <= cap
+        all_176 = frico_dev.load_staging_plan(
+            repo_root=REPO_ROOT,
+            include_steamframe=True,
+            include_native=True,
+            includes=("xr-service", "turnip", "audio", "network", "pico4-runtime", "gamescope"),
+        )
+        self.assertEqual(len(all_176), 176)
+        self.assertEqual(len({i.filename for i in all_176}), 176)
+        known_176 = sum(i.expected_size for i in all_176 if i.expected_size is not None)
+        self.assertLessEqual(known_176, frico_dev.MAX_TOTAL_FETCH_BYTES)
+
+        # 4. Mode refusal without --steamframe
+        with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+            frico_dev.load_staging_plan(repo_root=REPO_ROOT, includes=("gamescope",))
+
+    def test_gamescope_negative_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake = Path(td) / "repo"
+            _write_fake_repo(
+                fake,
+                base_url="https://github.com/example",
+                kernel_bytes=b"K" * 16,
+                pkg_bytes=b"P" * 16,
+                xr_bytes=b"X" * 16,
+                sys_bytes=b"S" * 16,
+            )
+            delta_path = fake / "system" / "gamescope" / "manifests" / "pico4_gamescope_delta.json"
+            delta_orig = json.loads(delta_path.read_text(encoding="utf-8"))
+            cli_path = fake / "system" / "gamescope" / "src" / "frico_system_gamescope" / "cli.py"
+            cli_orig = cli_path.read_text(encoding="utf-8")
+
+            # Sanity: valid fake repo succeeds and implies pico4-runtime
+            ok_plan = frico_dev.load_staging_plan(
+                repo_root=fake, include_steamframe=True, includes=("gamescope",)
+            )
+            ok_names = {i.filename for i in ok_plan}
+            self.assertIn("python-test.pkg.tar.zst", ok_names)
+            self.assertIn("overpressure-gamescope-test.pkg.tar.zst", ok_names)
+            self.assertIn("svt-av1-test.pkg.tar.zst", ok_names)
+            self.assertIn("libavif-test.pkg.tar.zst", ok_names)
+
+            # 1. Refuses lavapipe_included=true in scope_boundaries
+            bad = json.loads(json.dumps(delta_orig))
+            bad["scope_boundaries"]["lavapipe_included"] = True
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "lavapipe_included=false"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 2. Refuses steamvr_or_steam_client_included=true
+            bad = json.loads(json.dumps(delta_orig))
+            bad["scope_boundaries"]["steamvr_or_steam_client_included"] = True
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "steamvr_or_steam_client_included=false"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 3. Refuses smuggled emulation-only package name (vulkan-swrast)
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][2]["filename"] = "vulkan-swrast-smuggled.pkg.tar.zst"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "emulation-only artifact"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 4. Refuses unapproved overpressure_lock_match=False on non-overpressure-gamescope package
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][2]["overpressure_lock_match"] = False
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "overpressure_lock_match=true"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 5. Refuses arbitrary LicenseRef-* wildcard
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][2]["pkginfo_licenses"] = ["LicenseRef-Unreviewed"]
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 6. Refuses modified verified_spdx_license on reviewed pkginfo mapping (libavif)
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][2]["verified_spdx_license"] = "MIT"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 7. Refuses standalone AOM-Patent-1.0 on an unrelated package
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][2]["pkginfo_licenses"] = ["BSD-2-Clause"]
+            bad["packages"][2]["verified_spdx_license"] = "AOM-Patent-1.0"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 8. Refuses disallowed host
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["url"] = "https://evil.example.invalid/overpressure-gamescope-test.pkg.tar.zst"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "outside the pinned public FOSS allowlist"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 9. Refuses foreign arch x86_64
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["arch"] = "x86_64"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"\.arch"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+
+            # 10. Refuses symlinked pico4_gamescope_delta.json
+            outside = Path(td) / "outside_gs.json"
+            outside.write_text(json.dumps(delta_orig), encoding="utf-8")
+            delta_path.unlink()
+            os.symlink(outside, delta_path)
+            with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            delta_path.unlink()
+            delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
+
+            # 11. Refuses unknown reused_manifests escape from layer-inputs CLI
+            cli_path.write_text(
+                cli_orig.replace(
+                    "steamframe/manifests/steamframe_systemd_257_foss.json",
+                    "../outside/evil.json",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unexpected gamescope reused manifest"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            cli_path.write_text(cli_orig, encoding="utf-8")
+
+            # 12. Refuses SHA-256 conflict on reused base package
+            cli_path.write_text(
+                cli_orig.replace(_sha256_bytes(b"SYSTEMD-BYTES-0123"), "f" * 64),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Conflicting SHA-256"):
+                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            cli_path.write_text(cli_orig, encoding="utf-8")
+
     def test_fetch_cli_rejects_arbitrary_manifest_flag(self) -> None:
         parser = frico_dev.build_parser()
         err = io.StringIO()
@@ -1383,6 +2299,13 @@ class TestFetchInputsLoopback(unittest.TestCase):
         self.turnip_mesa_bytes = b"TURNIP-MESA-" + os.urandom(32)
         self.turnip_disp_bytes = b"LIBDISP-INFO-" + os.urandom(32)
         self.lavapipe_bytes = b"LAVAPIPE-SWRAST-" + os.urandom(32)
+        self.net_nm_bytes = b"NM-152-" + os.urandom(32)
+        self.net_krb5_bytes = b"KRB5-MIT-" + os.urandom(32)
+        self.net_lock_bytes = b"networkmanager=1.52.1-1.1\n" + os.urandom(16)
+        self.pico4_rt_bytes = b"PYTHON-313-" + os.urandom(32)
+        self.gamescope_bytes = b"GAMESCOPE-31628-" + os.urandom(32)
+        self.gamescope_svt_bytes = b"SVT-AV1-312-" + os.urandom(32)
+        self.gamescope_avif_bytes = b"LIBAVIF-130-" + os.urandom(32)
         self.sums_bytes = (
             f"{_sha256_bytes(self.sys_bytes)}  pico4-base-test.pkg.tar.zst\n"
             f"{_sha256_bytes(self.target_bytes)}  pico4-monado-test.pkg.tar.zst\n"
@@ -1507,6 +2430,46 @@ class TestFetchInputsLoopback(unittest.TestCase):
                 {"Content-Length": str(len(self.lavapipe_bytes))},
                 self.lavapipe_bytes,
             ),
+            "/redirect-packages-lock": (
+                302,
+                {"Location": f"{self.base_url}/packages.lock"},
+                b"",
+            ),
+            "/packages.lock": (
+                200,
+                {"Content-Length": str(len(self.net_lock_bytes))},
+                self.net_lock_bytes,
+            ),
+            "/networkmanager-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.net_nm_bytes))},
+                self.net_nm_bytes,
+            ),
+            "/krb5-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.net_krb5_bytes))},
+                self.net_krb5_bytes,
+            ),
+            "/python-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.pico4_rt_bytes))},
+                self.pico4_rt_bytes,
+            ),
+            "/overpressure-gamescope-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.gamescope_bytes))},
+                self.gamescope_bytes,
+            ),
+            "/svt-av1-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.gamescope_svt_bytes))},
+                self.gamescope_svt_bytes,
+            ),
+            "/libavif-test.pkg.tar.zst": (
+                200,
+                {"Content-Length": str(len(self.gamescope_avif_bytes))},
+                self.gamescope_avif_bytes,
+            ),
         }
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -1532,6 +2495,13 @@ class TestFetchInputsLoopback(unittest.TestCase):
             turnip_mesa_bytes=self.turnip_mesa_bytes,
             turnip_disp_bytes=self.turnip_disp_bytes,
             lavapipe_bytes=self.lavapipe_bytes,
+            net_nm_bytes=self.net_nm_bytes,
+            net_krb5_bytes=self.net_krb5_bytes,
+            net_lock_bytes=self.net_lock_bytes,
+            pico4_rt_bytes=self.pico4_rt_bytes,
+            gamescope_bytes=self.gamescope_bytes,
+            gamescope_svt_bytes=self.gamescope_svt_bytes,
+            gamescope_avif_bytes=self.gamescope_avif_bytes,
             sys_pkg_limit=512,
         )
 
@@ -1736,6 +2706,157 @@ class TestFetchInputsLoopback(unittest.TestCase):
             )
         self.assertFalse(os.path.lexists(bad_dest))
 
+    def test_stages_network_delta_and_steamframe_network_with_redirect_and_rollback(self) -> None:
+        # 1. Delta-only staging (3 files: networkmanager, krb5, redirected packages.lock)
+        delta_dest = self.root / "staged-net-delta"
+        delta_res = frico_dev.stage_inputs(
+            dest=delta_dest,
+            repo_root=self.fake_repo,
+            include_network_delta=True,
+            allowed_initial_hosts=frozenset({"127.0.0.1"}),
+            allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+            allowed_schemes=frozenset({"http"}),
+        )
+        self.assertEqual(delta_res["mode"], "staged")
+        self.assertTrue(delta_res["include_network_delta"])
+        self.assertFalse(delta_res["include_xr"])
+        self.assertEqual(delta_res["file_count"], 3)
+        self.assertEqual(stat.S_IMODE(delta_dest.stat().st_mode), 0o700)
+        for fname, expected in (
+            ("networkmanager-test.pkg.tar.zst", self.net_nm_bytes),
+            ("krb5-test.pkg.tar.zst", self.net_krb5_bytes),
+            ("packages.lock", self.net_lock_bytes),
+        ):
+            fpath = delta_dest / fname
+            self.assertEqual(stat.S_IMODE(fpath.stat().st_mode), 0o600)
+            self.assertEqual(fpath.read_bytes(), expected)
+        self.assertFalse((delta_dest / "phoenix-7.2-15-Image.gz").exists())
+
+        # 2. Combined --steamframe --include network stages reused sibling files without duplicates
+        comb_dest = self.root / "staged-sf-net"
+        comb_res = frico_dev.stage_inputs(
+            dest=comb_dest,
+            repo_root=self.fake_repo,
+            include_steamframe=True,
+            includes=("network",),
+            allowed_initial_hosts=frozenset({"127.0.0.1"}),
+            allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+            allowed_schemes=frozenset({"http"}),
+        )
+        self.assertEqual(comb_res["file_count"], 15)
+        for reused in ("blas-test.pkg.tar.zst", "libbsd-test.pkg.tar.zst", "config", "sm8250-pico4-phoenix.dtb"):
+            self.assertTrue((comb_dest / reused).is_file())
+
+        # 3. Tampered packages.lock triggers SHA-256 mismatch and clean rollback
+        self.routes["/packages.lock"] = (
+            200,
+            {"Content-Length": str(len(self.net_lock_bytes))},
+            b"Q" * len(self.net_lock_bytes),
+        )
+        bad_dest = self.root / "staged-net-bad"
+        with self.assertRaisesRegex(frico_dev.DevToolError, "SHA-256 mismatch"):
+            frico_dev.stage_inputs(
+                dest=bad_dest,
+                repo_root=self.fake_repo,
+                include_network_delta=True,
+                allowed_initial_hosts=frozenset({"127.0.0.1"}),
+                allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+                allowed_schemes=frozenset({"http"}),
+            )
+        self.assertFalse(os.path.lexists(bad_dest))
+
+    def test_stages_pico4_runtime_and_delta_with_rollback(self) -> None:
+        # 1. Delta-only staging (1 file: python-test.pkg.tar.zst)
+        d_dest = self.root / "staged-rt-delta"
+        d_res = frico_dev.stage_inputs(
+            dest=d_dest,
+            repo_root=self.fake_repo,
+            include_pico4_runtime_delta=True,
+            allowed_initial_hosts=frozenset({"127.0.0.1"}),
+            allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+            allowed_schemes=frozenset({"http"}),
+        )
+        self.assertEqual(d_res["file_count"], 1)
+        self.assertTrue(d_res["include_pico4_runtime_delta"])
+        self.assertFalse(d_res["include_xr"])
+        self.assertEqual((d_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
+
+        # 2. Combined --steamframe --native --include pico4-runtime stages all 13 unique files cleanly
+        c_dest = self.root / "staged-sf-nat-rt"
+        c_res = frico_dev.stage_inputs(
+            dest=c_dest,
+            repo_root=self.fake_repo,
+            include_steamframe=True,
+            include_native=True,
+            includes=("pico4-runtime",),
+            allowed_initial_hosts=frozenset({"127.0.0.1"}),
+            allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+            allowed_schemes=frozenset({"http"}),
+        )
+        self.assertEqual(c_res["file_count"], 13)
+        self.assertEqual((c_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
+        self.assertEqual((c_dest / "krb5-test.pkg.tar.zst").read_bytes(), self.net_krb5_bytes)
+        self.assertFalse((c_dest / "vulkan-swrast-test.pkg.tar.zst").exists())
+
+        # 3. Tampered python archive rolls back cleanly
+        self.routes["/python-test.pkg.tar.zst"] = (
+            200,
+            {"Content-Length": str(len(self.pico4_rt_bytes))},
+            b"P" * len(self.pico4_rt_bytes),
+        )
+        bad_dest = self.root / "staged-rt-bad"
+        with self.assertRaisesRegex(frico_dev.DevToolError, "SHA-256 mismatch"):
+            frico_dev.stage_inputs(
+                dest=bad_dest,
+                repo_root=self.fake_repo,
+                include_pico4_runtime_delta=True,
+                allowed_initial_hosts=frozenset({"127.0.0.1"}),
+                allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+                allowed_schemes=frozenset({"http"}),
+            )
+        self.assertFalse(os.path.lexists(bad_dest))
+
+    def test_stages_gamescope_with_pico4_runtime_and_rollback(self) -> None:
+        # 1. --steamframe --native --include gamescope implies pico4-runtime + adds 3 delta files (13 + 3 = 16)
+        gs_dest = self.root / "staged-sf-nat-gs"
+        gs_res = frico_dev.stage_inputs(
+            dest=gs_dest,
+            repo_root=self.fake_repo,
+            include_steamframe=True,
+            include_native=True,
+            includes=("gamescope",),
+            allowed_initial_hosts=frozenset({"127.0.0.1"}),
+            allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+            allowed_schemes=frozenset({"http"}),
+        )
+        self.assertEqual(gs_res["file_count"], 16)
+        self.assertEqual(stat.S_IMODE(os.lstat(gs_dest).st_mode), 0o700)
+        self.assertEqual((gs_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
+        self.assertEqual((gs_dest / "overpressure-gamescope-test.pkg.tar.zst").read_bytes(), self.gamescope_bytes)
+        self.assertEqual((gs_dest / "svt-av1-test.pkg.tar.zst").read_bytes(), self.gamescope_svt_bytes)
+        self.assertEqual((gs_dest / "libavif-test.pkg.tar.zst").read_bytes(), self.gamescope_avif_bytes)
+        self.assertEqual(stat.S_IMODE(os.lstat(gs_dest / "overpressure-gamescope-test.pkg.tar.zst").st_mode), 0o600)
+        self.assertFalse((gs_dest / "vulkan-swrast-test.pkg.tar.zst").exists())
+
+        # 2. Tampered overpressure-gamescope archive rolls back cleanly
+        self.routes["/overpressure-gamescope-test.pkg.tar.zst"] = (
+            200,
+            {"Content-Length": str(len(self.gamescope_bytes))},
+            b"G" * len(self.gamescope_bytes),
+        )
+        bad_dest = self.root / "staged-gs-bad"
+        with self.assertRaisesRegex(frico_dev.DevToolError, "SHA-256 mismatch"):
+            frico_dev.stage_inputs(
+                dest=bad_dest,
+                repo_root=self.fake_repo,
+                include_steamframe=True,
+                includes=("gamescope",),
+                allowed_initial_hosts=frozenset({"127.0.0.1"}),
+                allowed_redirect_hosts=frozenset({"127.0.0.1"}),
+                allowed_schemes=frozenset({"http"}),
+            )
+        self.assertFalse(os.path.lexists(bad_dest))
+
     def test_refuses_inside_repo_symlink_existing_and_dangling_destinations(self) -> None:
         inside = self.fake_repo / "sub-inputs"
         with self.assertRaisesRegex(frico_dev.DevToolError, "outside the repository"):
@@ -1888,6 +3009,9 @@ class TestNativeEntrypoints(unittest.TestCase):
                     work_dir=work,
                     base_dir=base,
                     include_manager_profile=True,
+                    include_standalone_session=True,
+                    include_wifi=True,
+                    include_audio=True,
                     assemble_rootfs=True,
                     output_format="json",
                     runner=runner,
@@ -1902,7 +3026,8 @@ class TestNativeEntrypoints(unittest.TestCase):
                 sys.executable, "-m", "frico_native", "build",
                 "--inputs-dir", str(inputs), "--output", str(output), "--format", "json",
                 "--work-dir", str(work), "--base-dir", str(base),
-                "--include-manager-profile", "--assemble-rootfs",
+                "--include-manager-profile", "--include-standalone-session",
+                "--include-wifi", "--include-audio", "--assemble-rootfs",
             ])
             self.assertEqual(verify_call.args[0], [
                 sys.executable, "-m", "frico_native", "verify", str(output), "--format", "json",
@@ -1913,6 +3038,44 @@ class TestNativeEntrypoints(unittest.TestCase):
                 self.assertEqual(call.kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
                 self.assertFalse(call.kwargs["check"])
             self.assertFalse(output.exists())
+
+            # Default offline build omits all opt-in overlays (no activation or replacement)
+            default_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+            rc_default = frico_dev.run_native_build(
+                inputs_dir=inputs, output_dir=output, runner=default_runner
+            )
+            self.assertEqual(rc_default, 0)
+            default_cmd = default_runner.call_args.args[0]
+            for opt_flag in (
+                "--include-manager-profile",
+                "--include-standalone-session",
+                "--include-wifi",
+                "--include-audio",
+                "--assemble-rootfs",
+            ):
+                self.assertNotIn(opt_flag, default_cmd)
+
+            # CLI forwarding through main() including --extra-args (Make EXTRA_ARGS path)
+            cli_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 5))
+            orig_run = frico_dev.run_native_build
+            with mock.patch.object(
+                frico_dev,
+                "run_native_build",
+                side_effect=lambda **kwargs: orig_run(runner=cli_runner, **kwargs),
+            ):
+                rc_cli = frico_dev.main([
+                    "--extra-args",
+                    f"--base-dir {base} --include-standalone-session --include-wifi --include-audio",
+                    "native-build",
+                    "--inputs-dir",
+                    str(inputs),
+                    "--output",
+                    str(output),
+                ])
+            self.assertEqual(rc_cli, 5)
+            cli_cmd = cli_runner.call_args.args[0]
+            for opt_flag in ("--base-dir", "--include-standalone-session", "--include-wifi", "--include-audio"):
+                self.assertIn(opt_flag, cli_cmd)
 
     def test_native_build_refuses_invalid_paths_and_missing_base_before_running(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1926,6 +3089,7 @@ class TestNativeEntrypoints(unittest.TestCase):
             for overrides, message in (
                 ({"inputs_dir": root / "missing"}, "Offline native inputs directory not found"),
                 ({"assemble_rootfs": True}, "--assemble-rootfs requires --base-dir"),
+                ({"include_audio": True}, "--include-audio requires --base-dir"),
                 ({"output_dir": repo / "bundle"}, "outside"),
                 ({"output_dir": inputs}, "already exists"),
                 ({"work_dir": repo / "scratch"}, "--work-dir must be outside"),
@@ -1934,6 +3098,38 @@ class TestNativeEntrypoints(unittest.TestCase):
                     with self.assertRaisesRegex(frico_dev.DevToolError, message):
                         frico_dev.run_native_build(**(options | overrides))
             runner.assert_not_called()
+
+            # Real Make EXTRA_ARGS="--include-audio" without --base-dir fails closed cleanly
+            res_make = subprocess.run(
+                [
+                    "make",
+                    "-s",
+                    "native-build",
+                    f"INPUTS={inputs}",
+                    f"OUTPUT={root / 'mk-bundle'}",
+                    "EXTRA_ARGS=--include-audio",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_make.returncode, 0)
+            self.assertIn("--include-audio requires --base-dir", res_make.stderr)
+            self.assertFalse((root / "mk-bundle").exists())
+
+            # Real CLI native-build --help exposes the 3 confirmed opt-in flags and no auto-replace flag
+            res_help = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "native-build", "--help"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_help.returncode, 0, res_help.stderr)
+            for flag in ("--include-standalone-session", "--include-wifi", "--include-audio"):
+                self.assertIn(flag, res_help.stdout)
+            self.assertNotIn("--replace-existing", res_help.stdout)
 
 
 class TestVmBootAndSuiteIsolation(unittest.TestCase):
@@ -2140,41 +3336,96 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 )
 
     def test_python_suite_runner_isolates_pythonpath_without_duplicating_vm(self) -> None:
-        recorded: list[tuple[list[str], str, str, str]] = []
+        recorded: list[tuple[list[str], dict[str, str], str]] = []
 
         def fake_runner(cmd, **kwargs):
             env = kwargs["env"]
-            recorded.append((list(cmd), env["PYTHONPATH"], env["PYTHONDONTWRITEBYTECODE"], kwargs["cwd"]))
+            recorded.append((list(cmd), dict(env), kwargs["cwd"]))
             return subprocess.CompletedProcess(cmd, 0)
 
-        old_pp = os.environ.get("PYTHONPATH")
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("PYTHONPATH", "FRICO_NETWORK_STAGED_DIR", "FRICO_NETWORK_WORK_DIR", "FRICO_STAGED_DIR")
+        }
         os.environ["PYTHONPATH"] = "/polluted/path"
+        os.environ["FRICO_NETWORK_STAGED_DIR"] = "/polluted/live-net"
+        os.environ["FRICO_NETWORK_WORK_DIR"] = "/polluted/live-work"
+        os.environ["FRICO_STAGED_DIR"] = "/polluted/staged"
         try:
             out = io.StringIO()
             rc = frico_dev.run_python_suites(repo_root=REPO_ROOT, runner=fake_runner, stream=out)
         finally:
-            if old_pp is None:
-                os.environ.pop("PYTHONPATH", None)
-            else:
-                os.environ["PYTHONPATH"] = old_pp
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
         self.assertEqual(rc, 0)
-        test_dirs = [cmd[-1] for cmd, _pp, _nb, _cwd in recorded]
+        test_dirs = [cmd[-1] for cmd, _env, _cwd in recorded]
         self.assertEqual(
             test_dirs,
-            ["tests", "board/tests", "native/tests", "steamframe/tests", "system/tests", "target/tests", "vm/tests"],
+            [
+                "tests",
+                "board/tests",
+                "native/tests",
+                "steamframe/tests",
+                "system/tests",
+                "system/base/tests",
+                "system/gamescope/tests",
+                "system/audio",
+                "system/power",
+                "system/network",
+                "target/tests",
+                "vm/tests",
+                "xr/driver/tests",
+                "xr/session/tests",
+                "xr/controllers/tests",
+            ],
         )
+        self.assertEqual(len(test_dirs), 15)
         self.assertEqual(test_dirs.count("vm/tests"), 1)
         native_idx = test_dirs.index("native/tests")
         self.assertEqual(
-            recorded[native_idx][1],
+            recorded[native_idx][1]["PYTHONPATH"],
             os.pathsep.join(str((REPO_ROOT / path).resolve()) for path in ("native/src", "native/tests")),
         )
         target_idx = test_dirs.index("target/tests")
-        self.assertEqual(recorded[target_idx][1], str((REPO_ROOT / "target" / "src").resolve()))
-        for _cmd, pypath, no_pyc, cwd in recorded:
-            self.assertNotIn("/polluted/path", pypath)
-            self.assertEqual(no_pyc, "1")
+        self.assertEqual(recorded[target_idx][1]["PYTHONPATH"], str((REPO_ROOT / "target" / "src").resolve()))
+        base_idx = test_dirs.index("system/base/tests")
+        self.assertEqual(
+            recorded[base_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "system" / "base" / "src").resolve()),
+        )
+        gs_idx = test_dirs.index("system/gamescope/tests")
+        self.assertEqual(
+            recorded[gs_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "system" / "gamescope" / "src").resolve()),
+        )
+        xr_drv_idx = test_dirs.index("xr/driver/tests")
+        self.assertEqual(
+            recorded[xr_drv_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "xr" / "driver").resolve()),
+        )
+        xr_sess_idx = test_dirs.index("xr/session/tests")
+        self.assertEqual(
+            recorded[xr_sess_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "xr" / "session").resolve()),
+        )
+        xr_ctrl_idx = test_dirs.index("xr/controllers/tests")
+        self.assertEqual(
+            recorded[xr_ctrl_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "xr" / "controllers").resolve()),
+        )
+        for sub_dir in ("system/audio", "system/power", "system/network"):
+            idx = test_dirs.index(sub_dir)
+            self.assertIn("-p", recorded[idx][0])
+            self.assertEqual(recorded[idx][0][recorded[idx][0].index("-p") + 1], "test_*.py")
+        for _cmd, env, cwd in recorded:
+            self.assertNotIn("/polluted/path", env["PYTHONPATH"])
+            self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+            for stripped in frico_dev._LIVE_TEST_ENV_VARS_TO_STRIP:
+                self.assertNotIn(stripped, env)
             self.assertEqual(cwd, str(REPO_ROOT))
 
     def test_real_cli_dry_run_and_list_offline(self) -> None:
@@ -2186,8 +3437,37 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_list.returncode, 0, res_list.stderr)
-        self.assertIn("target/tests", res_list.stdout)
-        self.assertIn("vm/tests", res_list.stdout)
+        for expected in (
+            "system/base/tests",
+            "system/gamescope/tests",
+            "system/audio",
+            "system/power",
+            "system/network",
+            "target/tests",
+            "vm/tests",
+            "xr/driver/tests",
+            "xr/session/tests",
+            "xr/controllers/tests",
+        ):
+            self.assertIn(expected, res_list.stdout)
+        self.assertEqual(len(res_list.stdout.strip().splitlines()), 15)
+
+        for suite_name, expected_path, expected_tests in (
+            ("system-gamescope", "system/gamescope/src", "system/gamescope/tests"),
+            ("xr-controllers", "xr/controllers", "xr/controllers/tests"),
+        ):
+            res_one = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "test", "--suite", suite_name, "--list"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_one.returncode, 0, res_one.stderr)
+            lines_one = res_one.stdout.strip().splitlines()
+            self.assertEqual(len(lines_one), 1)
+            self.assertIn(f"PYTHONPATH={expected_path}", lines_one[0])
+            self.assertIn(f"-s {expected_tests}", lines_one[0])
 
         with tempfile.TemporaryDirectory() as td:
             fresh = Path(td) / "dry-dest"
@@ -2344,6 +3624,32 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 ("dry-xr-rt-turnip", ["--steamframe", "--include", "xr-runtime", "--include", "turnip"], 77),
                 ("dry-xr-service", ["--steamframe", "--include", "xr-service"], 80),
                 ("dry-xr-service-turnip", ["--steamframe", "--include", "xr-service", "--include", "turnip"], 83),
+                ("dry-net-delta", ["--network-delta"], 20),
+                ("dry-sf-net", ["--steamframe", "--include", "network"], 65),
+                ("dry-rt-delta", ["--pico4-runtime-delta"], 17),
+                ("dry-sf-nat-rt", ["--steamframe", "--native", "--include", "pico4-runtime"], 122),
+                ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 166),
+                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 169),
+                (
+                    "dry-sf-nat-all",
+                    [
+                        "--steamframe",
+                        "--native",
+                        "--include",
+                        "xr-service",
+                        "--include",
+                        "turnip",
+                        "--include",
+                        "audio",
+                        "--include",
+                        "network",
+                        "--include",
+                        "pico4-runtime",
+                        "--include",
+                        "gamescope",
+                    ],
+                    176,
+                ),
             ):
                 fresh_case = Path(td) / slug
                 res_case = subprocess.run(
@@ -2372,24 +3678,25 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 self.assertEqual(len(set(case_names)), expected_count)
                 self.assertFalse(fresh_case.exists())
 
-            res_bad_turnip = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOL_PATH),
-                    "fetch-inputs",
-                    "--dest",
-                    str(Path(td) / "bad-turnip"),
-                    "--include",
-                    "turnip",
-                    "--dry-run",
-                ],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_bad_turnip.returncode, 1)
-            self.assertIn("requires --steamframe", res_bad_turnip.stderr)
+            for bad_inc in ("turnip", "gamescope"):
+                res_bad_inc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_PATH),
+                        "fetch-inputs",
+                        "--dest",
+                        str(Path(td) / f"bad-{bad_inc}"),
+                        "--include",
+                        bad_inc,
+                        "--dry-run",
+                    ],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_bad_inc.returncode, 1)
+                self.assertIn("requires --steamframe", res_bad_inc.stderr)
 
     def test_vm_boot_verify_only_and_workdir_inside_repo_refused(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2435,7 +3742,104 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             self.assertEqual(calls[0][1:4], ["-m", "frico_vm", "verify-inputs"])
             self.assertNotIn("--workdir", calls[0])
 
-    def test_makefile_help_and_missing_inputs_guard(self) -> None:
+    def test_vm_boot_xr_driver_probe_bin_wiring_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_repo = root / "repo"
+            _write_fake_repo(
+                fake_repo,
+                base_url="https://github.com/example",
+                kernel_bytes=b"k" * 16,
+                pkg_bytes=b"p" * 16,
+                xr_bytes=b"x" * 16,
+                sys_bytes=b"s" * 16,
+            )
+            inputs = root / "inputs"
+            inputs.mkdir()
+            for fname in (
+                "phoenix-7.2-15-Image.gz",
+                "filesystem-test.pkg.tar.zst",
+                "systemd-test.pkg.tar.zst",
+                "pico4-base-test.pkg.tar.zst",
+                "pico4-monado-test.pkg.tar.zst",
+                "SHA256SUMS",
+                "openxr-test.pkg.tar.zst",
+                "vulkan-icd-loader-test.pkg.tar.zst",
+            ):
+                (inputs / fname).write_bytes(b"0" * 16)
+
+            probe = root / "frico-driver-smoke-aarch64"
+            probe.write_bytes(b"\x7fELF-mock-driver-probe")
+            probe_link = root / "probe-symlink"
+            os.symlink(probe, probe_link)
+            oxr_inc = root / "oxr-inc"
+            oxr_inc.mkdir()
+            (oxr_inc / "openxr.h").write_text("/* oxr */\n", encoding="utf-8")
+
+            # Refused without --steamframe, with --no-xr, on symlink, or on missing file
+            with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+                frico_dev.run_vm_boot(
+                    inputs_dir=inputs, repo_root=fake_repo, steamframe=False, xr_driver_probe_bin=str(probe)
+                )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+                frico_dev.run_vm_boot(
+                    inputs_dir=inputs,
+                    repo_root=fake_repo,
+                    steamframe=True,
+                    enable_xr=False,
+                    xr_driver_probe_bin=str(probe),
+                )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Refusing symlink"):
+                frico_dev.run_vm_boot(
+                    inputs_dir=inputs, repo_root=fake_repo, steamframe=True, xr_driver_probe_bin=str(probe_link)
+                )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "file not found"):
+                frico_dev.run_vm_boot(
+                    inputs_dir=inputs,
+                    repo_root=fake_repo,
+                    steamframe=True,
+                    xr_driver_probe_bin=str(root / "missing-probe"),
+                )
+
+            # Missing xr-runtime closure files fail closed with --include xr-runtime hint
+            with self.assertRaisesRegex(frico_dev.DevToolError, "--include xr-runtime"):
+                frico_dev.run_vm_boot(
+                    inputs_dir=inputs,
+                    repo_root=fake_repo,
+                    steamframe=True,
+                    verify_only=True,
+                    xr_driver_probe_bin=str(probe),
+                )
+
+            # Adding the remaining xr-runtime files allows verify-inputs pass-through with --xr-driver-probe-bin
+            (inputs / "blas-test.pkg.tar.zst").write_bytes(b"b" * 16)
+            (inputs / "libbsd-test.pkg.tar.zst").write_bytes(b"l" * 16)
+            calls: list[list[str]] = []
+
+            def fake_runner(cmd, **_kwargs):
+                calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            rc = frico_dev.run_vm_boot(
+                inputs_dir=inputs,
+                repo_root=fake_repo,
+                steamframe=True,
+                verify_only=True,
+                openxr_include_dir=str(oxr_inc),
+                zig_bin="/fake/zig",
+                make_bin="",
+                xr_driver_probe_bin=str(probe),
+                runner=fake_runner,
+            )
+            self.assertEqual(rc, 0)
+            vm_cmd = calls[-1]
+            self.assertEqual(vm_cmd[1:4], ["-m", "frico_vm", "verify-inputs"])
+            self.assertIn("--steamframe", vm_cmd)
+            self.assertIn("--enable-xr", vm_cmd)
+            self.assertIn("--xr-driver-probe-bin", vm_cmd)
+            self.assertEqual(vm_cmd[vm_cmd.index("--xr-driver-probe-bin") + 1], str(probe.resolve()))
+
+    def test_makefile_help_missing_inputs_and_zero_shell_injection(self) -> None:
         res_help = subprocess.run(
             ["make", "help"],
             cwd=str(REPO_ROOT),
@@ -2444,8 +3848,17 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_help.returncode, 0, res_help.stderr)
-        self.assertIn("make vm-boot", res_help.stdout)
-        self.assertIn("make fetch-inputs", res_help.stdout)
+        for token in (
+            "make test",
+            "make clean-base-plan",
+            "make clean-base-build",
+            "make clean-base-verify",
+            "make vm-boot",
+            "make fetch-inputs",
+            "--network-delta",
+            "XR_DRIVER_PROBE_BIN",
+        ):
+            self.assertIn(token, res_help.stdout)
 
         res_no_inputs = subprocess.run(
             ["make", "vm-boot"],
@@ -2456,6 +3869,652 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
         )
         self.assertNotEqual(res_no_inputs.returncode, 0)
         self.assertIn("INPUTS=", res_no_inputs.stderr)
+
+        # Shell & Make injection attempts via INPUTS and EXTRA_ARGS must NEVER execute commands
+        with tempfile.TemporaryDirectory() as td:
+            marker1 = Path(td) / "pwn-make-inputs"
+            marker2 = Path(td) / "pwn-sh-inputs"
+            marker3 = Path(td) / "pwn-make-extra"
+            marker4 = Path(td) / "pwn-sh-extra"
+            evil_inputs = f"{td}/dir$(shell touch {marker1})$(touch {marker2});'q'"
+            evil_extra = f"--dry-run $(shell touch {marker3}) `touch {marker4}`"
+            res_evil = subprocess.run(
+                [
+                    "make",
+                    "fetch-inputs",
+                    f"INPUTS={evil_inputs}",
+                    f"EXTRA_ARGS={evil_extra}",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_evil.returncode, 0)
+            for marker in (marker1, marker2, marker3, marker4):
+                self.assertFalse(marker.exists(), f"Injection executed and created {marker}")
+
+            # Legitimate quoted EXTRA_ARGS and --network-delta dry-run work cleanly through Make
+            dry_dest = Path(td) / "mk-net-delta"
+            res_ok = subprocess.run(
+                [
+                    "make",
+                    "-s",
+                    "fetch-inputs",
+                    f"INPUTS={dry_dest}",
+                    "EXTRA_ARGS=--network-delta --dry-run --format json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            payload = json.loads(res_ok.stdout)
+            self.assertEqual(payload["mode"], "dry-run")
+            self.assertTrue(payload["include_network_delta"])
+            self.assertEqual(payload["file_count"], 20)
+            self.assertFalse(dry_dest.exists())
+
+
+class TestCleanBaseEntrypoints(unittest.TestCase):
+    def test_clean_base_plan_build_verify_forwarding_isolation_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            fresh_out = root / "clean-base-out"
+            calls: list[tuple[list[str], dict[str, str], str]] = []
+
+            def fake_runner(cmd, **kwargs):
+                calls.append((list(cmd), dict(kwargs["env"]), kwargs["cwd"]))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            old_pp = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONPATH"] = "/polluted/clean-base"
+            try:
+                # 1. plan with existing and future pico4-runtime profile
+                for profile in ("minimal", "xr-extended", "pico4-runtime"):
+                    rc = frico_dev.run_clean_base_plan(
+                        inputs_dir=inputs,
+                        profile=profile,
+                        output_format="json",
+                        repo_root=REPO_ROOT,
+                        runner=fake_runner,
+                    )
+                    self.assertEqual(rc, 0)
+                    cmd, env, cwd = calls[-1]
+                    self.assertEqual(
+                        cmd,
+                        [
+                            sys.executable,
+                            "-m",
+                            "frico_system_base",
+                            "plan",
+                            "--inputs-dir",
+                            str(inputs),
+                            "--profile",
+                            profile,
+                            "--format",
+                            "json",
+                        ],
+                    )
+                    self.assertEqual(env["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+                    self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+                    self.assertEqual(cwd, str(REPO_ROOT))
+
+                # 2. build enforces outside-repo fresh output and forwards cleanly
+                rc_b = frico_dev.run_clean_base_build(
+                    inputs_dir=inputs,
+                    output_dir=fresh_out,
+                    profile="pico4-runtime",
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_b, 0)
+                cmd_b, env_b, _cwd_b = calls[-1]
+                self.assertEqual(
+                    cmd_b,
+                    [
+                        sys.executable,
+                        "-m",
+                        "frico_system_base",
+                        "build",
+                        "--inputs-dir",
+                        str(inputs),
+                        "--output",
+                        str(fresh_out.resolve()),
+                        "--profile",
+                        "pico4-runtime",
+                        "--format",
+                        "json",
+                    ],
+                )
+                self.assertEqual(env_b["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+
+                # 3. verify forwards strictly read-only
+                rc_v = frico_dev.run_clean_base_verify(
+                    output_dir=fresh_out,
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_v, 0)
+                cmd_v, env_v, _cwd_v = calls[-1]
+                self.assertEqual(
+                    cmd_v,
+                    [
+                        sys.executable,
+                        "-m",
+                        "frico_system_base",
+                        "verify",
+                        str(fresh_out),
+                        "--format",
+                        "json",
+                    ],
+                )
+                self.assertEqual(env_v["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+            finally:
+                if old_pp is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = old_pp
+
+            # 4. Multiple read-only --inputs-dir paths (including spaces & dedup) + CLI/Make quoting
+            inputs_extra = root / "delta with spaces"
+            inputs_extra.mkdir()
+            inputs_link = root / "inputs-symlink"
+            os.symlink(inputs_extra, inputs_link)
+            rc_multi = frico_dev.run_clean_base_plan(
+                inputs_dir=[inputs, inputs_extra, inputs],
+                profile="pico4-runtime",
+                output_format="json",
+                repo_root=REPO_ROOT,
+                runner=fake_runner,
+            )
+            self.assertEqual(rc_multi, 0)
+            self.assertEqual(
+                calls[-1][0],
+                [
+                    sys.executable,
+                    "-m",
+                    "frico_system_base",
+                    "plan",
+                    "--inputs-dir",
+                    str(inputs.resolve()),
+                    "--inputs-dir",
+                    str(inputs_extra.resolve()),
+                    "--profile",
+                    "pico4-runtime",
+                    "--format",
+                    "json",
+                ],
+            )
+            rc_build_multi = frico_dev.run_clean_base_build(
+                inputs_dir=[inputs, inputs_extra],
+                output_dir=fresh_out,
+                profile="pico4-runtime",
+                output_format="json",
+                repo_root=REPO_ROOT,
+                runner=fake_runner,
+            )
+            self.assertEqual(rc_build_multi, 0)
+            self.assertEqual(
+                calls[-1][0],
+                [
+                    sys.executable,
+                    "-m",
+                    "frico_system_base",
+                    "build",
+                    "--inputs-dir",
+                    str(inputs.resolve()),
+                    "--inputs-dir",
+                    str(inputs_extra.resolve()),
+                    "--output",
+                    str(fresh_out.resolve()),
+                    "--profile",
+                    "pico4-runtime",
+                    "--format",
+                    "json",
+                ],
+            )
+            # CLI --extra-args with quoted path containing spaces (Make EXTRA_ARGS path)
+            orig_plan = frico_dev.run_clean_base_plan
+            with mock.patch.object(
+                frico_dev,
+                "run_clean_base_plan",
+                side_effect=lambda **kwargs: orig_plan(runner=fake_runner, **kwargs),
+            ):
+                rc_cli_multi = frico_dev.main([
+                    "--extra-args",
+                    f'--inputs-dir "{inputs_extra}" --format json',
+                    "clean-base-plan",
+                    "--inputs-dir",
+                    str(inputs),
+                    "--profile",
+                    "pico4-runtime",
+                ])
+            self.assertEqual(rc_cli_multi, 0)
+            self.assertEqual(
+                calls[-1][0][4:8],
+                ["--inputs-dir", str(inputs.resolve()), "--inputs-dir", str(inputs_extra.resolve())],
+            )
+
+            # 5. Negative guards: inside-repo output, existing output, missing/symlink inputs, unknown profile
+            with self.assertRaisesRegex(frico_dev.DevToolError, "outside the repository"):
+                frico_dev.run_clean_base_build(
+                    inputs_dir=inputs, output_dir=REPO_ROOT / "bad-clean-base", repo_root=REPO_ROOT
+                )
+            existing = root / "already-here"
+            existing.mkdir()
+            with self.assertRaisesRegex(frico_dev.DevToolError, "already exists"):
+                frico_dev.run_clean_base_build(
+                    inputs_dir=inputs, output_dir=existing, repo_root=REPO_ROOT
+                )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "inputs directory not found"):
+                frico_dev.run_clean_base_plan(inputs_dir=[inputs, root / "missing-inputs"], repo_root=REPO_ROOT)
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Refusing symlink --inputs-dir"):
+                frico_dev.run_clean_base_plan(inputs_dir=[inputs, inputs_link], repo_root=REPO_ROOT)
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unknown clean-base profile"):
+                frico_dev.run_clean_base_plan(inputs_dir=inputs, profile="bogus", repo_root=REPO_ROOT)
+
+    def test_clean_base_cli_help_and_makefile_targets_offline(self) -> None:
+        for subcmd in ("clean-base-plan", "clean-base-build", "clean-base-verify"):
+            res = subprocess.run(
+                [sys.executable, str(TOOL_PATH), subcmd, "--help"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            if subcmd != "clean-base-verify":
+                self.assertIn("pico4-runtime", res.stdout)
+                self.assertNotIn("when available", res.stdout)
+
+        # Missing required Make variables fail closed without running Python
+        for target, expected in (
+            ("clean-base-plan", "INPUTS="),
+            ("clean-base-build", "INPUTS="),
+            ("clean-base-verify", "OUTPUT="),
+        ):
+            res = subprocess.run(
+                ["make", target],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(expected, res.stderr)
+
+
+class TestNativeBootEntrypoint(unittest.TestCase):
+    def test_native_boot_forwarding_verify_only_and_cli_extra_args(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            inputs = root / "inputs"
+            inputs.mkdir()
+            ext4_img = root / "rootfs.ext4"
+            ext4_img.write_bytes(b"ext4-placeholder")
+            ext4_man = root / "rootfs.manifest.json"
+            ext4_man.write_text("{}", encoding="utf-8")
+            xr_probe = root / "frico-xr-probe-aarch64"
+            xr_probe.write_bytes(b"\x7fELF-xr")
+            drv_probe = root / "frico-driver-smoke-aarch64"
+            drv_probe.write_bytes(b"\x7fELF-drv")
+            work = root / "work"
+
+            calls: list[tuple[list[str], dict[str, str], str]] = []
+
+            def fake_runner(cmd, **kwargs):
+                calls.append((list(cmd), dict(kwargs["env"]), kwargs["cwd"]))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            old_pp = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONPATH"] = "/polluted/native-boot"
+            try:
+                # 1. Minimal default boot forwarding
+                rc = frico_dev.run_native_boot(
+                    bundle_dir=bundle,
+                    inputs_dir=inputs,
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc, 0)
+                cmd, env, cwd = calls[-1]
+                self.assertEqual(
+                    cmd,
+                    [
+                        sys.executable,
+                        "-m",
+                        "frico_vm",
+                        "native-boot",
+                        "--bundle-dir",
+                        str(bundle.resolve()),
+                        "--inputs-dir",
+                        str(inputs.resolve()),
+                        "--format",
+                        "text",
+                    ],
+                )
+                self.assertEqual(env["PYTHONPATH"], str((REPO_ROOT / "vm").resolve()))
+                self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+                self.assertEqual(cwd, str(REPO_ROOT))
+                self.assertNotIn("--ephemeral-overlay", cmd)
+
+                # 2. Verify-only omits runtime QEMU/workdir flags and forwards probes + ext4 (overlay absent by default)
+                rc_v = frico_dev.run_native_boot(
+                    bundle_dir=bundle,
+                    inputs_dir=inputs,
+                    ext4_image=ext4_img,
+                    ext4_manifest=ext4_man,
+                    xr_probe_bin=str(xr_probe),
+                    xr_driver_probe_bin=str(drv_probe),
+                    verify_only=True,
+                    workdir=work,
+                    timeout=45.0,
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_v, 0)
+                cmd_v = calls[-1][0]
+                self.assertIn("--verify-only", cmd_v)
+                self.assertIn("--ext4-image", cmd_v)
+                self.assertIn("--ext4-manifest", cmd_v)
+                self.assertIn("--xr-probe-bin", cmd_v)
+                self.assertIn("--xr-driver-probe-bin", cmd_v)
+                self.assertNotIn("--ephemeral-overlay", cmd_v)
+                self.assertNotIn("--workdir", cmd_v)
+                self.assertNotIn("--timeout", cmd_v)
+
+                # 3. Full boot forwards runtime options + probes + workdir
+                rc_f = frico_dev.run_native_boot(
+                    bundle_dir=bundle,
+                    inputs_dir=inputs,
+                    xr_probe_bin=str(xr_probe),
+                    xr_driver_probe_bin=str(drv_probe),
+                    workdir=work,
+                    qemu_bin="/fake/qemu-system-aarch64",
+                    cpu="cortex-a76",
+                    memory_mb=512,
+                    smp=2,
+                    timeout=75.0,
+                    probe_mode="force-fail",
+                    nonce="frico-test-nonce",
+                    include_console=True,
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_f, 0)
+                cmd_f = calls[-1][0]
+                for flag, expected in (
+                    ("--workdir", str(work.resolve())),
+                    ("--qemu-bin", "/fake/qemu-system-aarch64"),
+                    ("--cpu", "cortex-a76"),
+                    ("--memory-mb", "512"),
+                    ("--smp", "2"),
+                    ("--timeout", "75.0"),
+                    ("--probe-mode", "force-fail"),
+                    ("--nonce", "frico-test-nonce"),
+                ):
+                    self.assertEqual(cmd_f[cmd_f.index(flag) + 1], expected)
+                self.assertIn("--include-console", cmd_f)
+                self.assertNotIn("--verify-only", cmd_f)
+                self.assertNotIn("--ephemeral-overlay", cmd_f)
+
+                # 4. Explicit --ephemeral-overlay forwards for BOTH --verify-only and live
+                rc_ov_verify = frico_dev.run_native_boot(
+                    bundle_dir=bundle,
+                    inputs_dir=inputs,
+                    ephemeral_overlay=True,
+                    verify_only=True,
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_ov_verify, 0)
+                self.assertIn("--ephemeral-overlay", calls[-1][0])
+                self.assertIn("--verify-only", calls[-1][0])
+
+                rc_ov_live = frico_dev.run_native_boot(
+                    bundle_dir=bundle,
+                    inputs_dir=inputs,
+                    ephemeral_overlay=True,
+                    verify_only=False,
+                    workdir=work,
+                    output_format="json",
+                    repo_root=REPO_ROOT,
+                    runner=fake_runner,
+                )
+                self.assertEqual(rc_ov_live, 0)
+                self.assertIn("--ephemeral-overlay", calls[-1][0])
+                self.assertNotIn("--verify-only", calls[-1][0])
+                self.assertIn("--workdir", calls[-1][0])
+
+                # 5. CLI main() with --extra-args forwards cleanly (default, verify+overlay, live+overlay)
+                orig_boot = frico_dev.run_native_boot
+                with mock.patch.object(
+                    frico_dev,
+                    "run_native_boot",
+                    side_effect=lambda **kwargs: orig_boot(runner=fake_runner, **kwargs),
+                ):
+                    rc_cli = frico_dev.main([
+                        "--extra-args",
+                        f"--verify-only --format json --xr-probe-bin {xr_probe}",
+                        "native-boot",
+                        "--bundle-dir",
+                        str(bundle),
+                        "--inputs-dir",
+                        str(inputs),
+                    ])
+                    self.assertEqual(rc_cli, 0)
+                    self.assertIn("--verify-only", calls[-1][0])
+                    self.assertIn("--xr-probe-bin", calls[-1][0])
+                    self.assertNotIn("--ephemeral-overlay", calls[-1][0])
+
+                    rc_cli_ov_v = frico_dev.main([
+                        "--extra-args",
+                        "--verify-only --ephemeral-overlay --format json",
+                        "native-boot",
+                        "--bundle-dir",
+                        str(bundle),
+                        "--inputs-dir",
+                        str(inputs),
+                    ])
+                    self.assertEqual(rc_cli_ov_v, 0)
+                    self.assertIn("--verify-only", calls[-1][0])
+                    self.assertIn("--ephemeral-overlay", calls[-1][0])
+
+                    rc_cli_ov_live = frico_dev.main([
+                        "--extra-args",
+                        "--ephemeral-overlay --format json",
+                        "native-boot",
+                        "--bundle-dir",
+                        str(bundle),
+                        "--inputs-dir",
+                        str(inputs),
+                    ])
+                    self.assertEqual(rc_cli_ov_live, 0)
+                    self.assertNotIn("--verify-only", calls[-1][0])
+                    self.assertIn("--ephemeral-overlay", calls[-1][0])
+            finally:
+                if old_pp is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = old_pp
+
+    def test_native_boot_refuses_invalid_paths_options_and_make_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            inputs = root / "inputs"
+            inputs.mkdir()
+            ext4_img = root / "rootfs.ext4"
+            ext4_img.write_bytes(b"img")
+            ext4_man = root / "rootfs.json"
+            ext4_man.write_text("{}", encoding="utf-8")
+            probe = root / "probe"
+            probe.write_bytes(b"elf")
+
+            bundle_link = root / "bundle-link"
+            os.symlink(bundle, bundle_link)
+            inputs_link = root / "inputs-link"
+            os.symlink(inputs, inputs_link)
+            probe_link = root / "probe-link"
+            os.symlink(probe, probe_link)
+            work_link = root / "work-link"
+            os.symlink(root, work_link)
+
+            runner = mock.Mock()
+            base_opts = {
+                "bundle_dir": bundle,
+                "inputs_dir": inputs,
+                "repo_root": REPO_ROOT,
+                "runner": runner,
+            }
+            for overrides, pattern in (
+                ({"bundle_dir": root / "missing-bundle"}, "bundle directory not found"),
+                ({"bundle_dir": bundle_link}, "Refusing symlink --bundle-dir"),
+                ({"inputs_dir": root / "missing-inputs"}, "inputs directory not found"),
+                ({"inputs_dir": inputs_link}, "Refusing symlink --inputs-dir"),
+                ({"ext4_image": ext4_img}, "must be provided together"),
+                ({"ext4_manifest": ext4_man}, "must be provided together"),
+                ({"ext4_image": root / "no.ext4", "ext4_manifest": ext4_man}, "--ext4-image file not found"),
+                ({"ext4_image": probe_link, "ext4_manifest": ext4_man}, "Refusing symlink --ext4-image"),
+                ({"ext4_image": ext4_img, "ext4_manifest": probe_link}, "Refusing symlink --ext4-manifest"),
+                ({"xr_probe_bin": str(probe_link)}, "Refusing symlink --xr-probe-bin"),
+                ({"xr_probe_bin": str(root / "no-probe")}, "--xr-probe-bin file not found"),
+                ({"xr_driver_probe_bin": str(probe_link)}, "Refusing symlink --xr-driver-probe-bin"),
+                ({"xr_driver_probe_bin": str(root / "no-drv")}, "--xr-driver-probe-bin file not found"),
+                ({"workdir": REPO_ROOT / "bad-work"}, "--workdir must be outside"),
+                ({"workdir": work_link}, "Refusing symlink --workdir"),
+                ({"timeout": float("nan")}, "--timeout must be a finite number"),
+                ({"timeout": 121.0}, "--timeout must be a finite number"),
+                ({"memory_mb": 64}, "--memory-mb must be between 128 and 1024"),
+                ({"smp": 8}, "--smp must be between 1 and 4"),
+                ({"probe_mode": "evil"}, "Invalid --probe-mode"),
+                ({"nonce": "bad nonce"}, "--nonce must be"),
+            ):
+                with self.subTest(overrides=overrides):
+                    with self.assertRaisesRegex(frico_dev.DevToolError, pattern):
+                        frico_dev.run_native_boot(**(base_opts | overrides))
+            runner.assert_not_called()
+
+            # Real CLI help + Make help + missing Make vars + zero Make/shell injection
+            res_help = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "native-boot", "--help"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_help.returncode, 0, res_help.stderr)
+            for flag in (
+                "--bundle-dir",
+                "--inputs-dir",
+                "--ephemeral-overlay",
+                "--verify-only",
+                "--xr-probe-bin",
+                "--xr-driver-probe-bin",
+            ):
+                self.assertIn(flag, res_help.stdout)
+
+            res_make_help = subprocess.run(
+                ["make", "-s", "help"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_make_help.returncode, 0, res_make_help.stderr)
+            self.assertIn("--ephemeral-overlay", res_make_help.stdout)
+
+            # Verify Make EXTRA_ARGS passes --ephemeral-overlay safely to both verify-only and live without running
+            for extra_val in ("--ephemeral-overlay", "--verify-only --ephemeral-overlay"):
+                res_dry = subprocess.run(
+                    [
+                        "make",
+                        "-n",
+                        "native-boot",
+                        f"BUNDLE={bundle}",
+                        f"INPUTS={inputs}",
+                        f"EXTRA_ARGS={extra_val}",
+                    ],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+                self.assertIn(f"--extra-args '{extra_val}'", res_dry.stdout)
+
+            # Reject unknown flags combined with --ephemeral-overlay
+            res_bad_flag = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_PATH),
+                    "--extra-args",
+                    "--ephemeral-overlay --bogus-flag",
+                    "native-boot",
+                    "--bundle-dir",
+                    str(bundle),
+                    "--inputs-dir",
+                    str(inputs),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_bad_flag.returncode, 2)
+            self.assertIn("--bogus-flag", res_bad_flag.stderr)
+
+            res_no_bundle = subprocess.run(
+                ["make", "native-boot", f"INPUTS={inputs}"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_no_bundle.returncode, 0)
+            self.assertIn("BUNDLE=", res_no_bundle.stderr)
+
+            res_no_inputs = subprocess.run(
+                ["make", "native-boot", f"BUNDLE={bundle}"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_no_inputs.returncode, 0)
+            self.assertIn("INPUTS=", res_no_inputs.stderr)
+
+            m1 = root / "pwn-nb-make"
+            m2 = root / "pwn-nb-sh"
+            m3 = root / "pwn-nb-extra"
+            res_inj = subprocess.run(
+                [
+                    "make",
+                    "native-boot",
+                    f"BUNDLE={root}/b$(shell touch {m1})$(touch {m2});'q'",
+                    f"INPUTS={inputs}",
+                    f"EXTRA_ARGS=--verify-only --ephemeral-overlay $(shell touch {m3})",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_inj.returncode, 0)
+            for marker in (m1, m2, m3):
+                self.assertFalse(marker.exists(), f"Injection executed and created {marker}")
 
 
 if __name__ == "__main__":

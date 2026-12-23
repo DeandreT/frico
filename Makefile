@@ -9,36 +9,57 @@
 PYTHON ?= python3
 INPUTS ?=
 OUTPUT ?=
+BUNDLE ?=
 KERNEL_PROFILE ?= phoenix-7.2-15
+PROFILE ?= minimal
 WORKDIR ?=
+XR_PROBE_BIN ?=
+XR_DRIVER_PROBE_BIN ?=
 EXTRA_ARGS ?=
 
-WORKDIR_FLAG := $(if $(strip $(WORKDIR)),--workdir "$(WORKDIR)",)
-NATIVE_WORKDIR_FLAG := $(if $(strip $(WORKDIR)),--work-dir "$(WORKDIR)",)
+# Prevent GNU Make from export-expanding user variables into recipe environments,
+# and single-quote via $(value ...) to prevent both Make and POSIX sh injection.
+unexport INPUTS OUTPUT BUNDLE KERNEL_PROFILE PROFILE WORKDIR XR_PROBE_BIN XR_DRIVER_PROBE_BIN EXTRA_ARGS
+_sq = '$(subst ','\'',$(value $(1)))'
 
-.PHONY: help test test-root test-xr test-graphics fetch-inputs vm-verify vm-boot native-build native-verify
+WORKDIR_FLAG = $(if $(strip $(value WORKDIR)),--workdir $(call _sq,WORKDIR),)
+NATIVE_WORKDIR_FLAG = $(if $(strip $(value WORKDIR)),--work-dir $(call _sq,WORKDIR),)
+XR_PROBE_FLAG = $(if $(strip $(value XR_PROBE_BIN)),--xr-probe-bin $(call _sq,XR_PROBE_BIN),)
+XR_DRIVER_PROBE_FLAG = $(if $(strip $(value XR_DRIVER_PROBE_BIN)),--xr-driver-probe-bin $(call _sq,XR_DRIVER_PROBE_BIN),)
+
+.PHONY: help test test-root test-xr test-graphics fetch-inputs vm-verify vm-boot \
+        native-build native-verify native-boot clean-base-plan clean-base-build clean-base-verify
 
 help:
 	@printf '%s\n' \
 	  'Frico root entry points (offline by default):' \
-	  '  make test                              Run core isolated offline Python suites (see component READMEs for sub-suites)' \
-	  '  make test-root                         Run root Python tests only' \
-	  '  make test-xr                           Run optional offline xr/ C/C++/ARM64 test suite' \
-	  '  make test-graphics                     Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \
-	  '  make fetch-inputs INPUTS=/outside/dir  Explicit opt-in: stage pinned public FOSS inputs into a new private dir' \
-	  '                                         (EXTRA_ARGS="--native", "--steamframe", "--include xr-driver|xr-runtime|xr-service|turnip|audio|audio-mismatch-fixtures", or "--include-system-subset")' \
-	  '  make vm-verify INPUTS=/outside/dir     Offline: build xr/ in temp scratch and verify pinned VM+XR inputs (EXTRA_ARGS="--steamframe" for joint ext4)' \
-	  '  make vm-boot INPUTS=/outside/dir       Offline: verify + boot QEMU ARM64 (baseline initramfs or EXTRA_ARGS="--steamframe" joint ext4 + systemd + target + OpenXR)' \
-	  '  make native-build INPUTS=/dir OUTPUT=/new-dir  Offline: build fresh private non-flashable native board bundle via frico_native' \
-	  '  make native-verify OUTPUT=/bundle-dir          Offline: read-only verification of an existing native board bundle' \
+	  '  make test                                        Run all 15 isolated offline Python test suites' \
+	  '  make test-root                                   Run root Python tests only' \
+	  '  make test-xr                                     Run optional offline xr/ C/C++/ARM64 test suite' \
+	  '  make test-graphics                               Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \
+	  '  make fetch-inputs INPUTS=/outside/dir            Explicit opt-in: stage pinned public FOSS inputs into a new private dir' \
+	  '                                                   (EXTRA_ARGS="--native", "--network-delta", "--pico4-runtime-delta", "--steamframe",' \
+	  '                                                   "--include xr-driver|xr-runtime|xr-service|turnip|audio|audio-mismatch-fixtures|network|pico4-runtime|gamescope", or "--include-system-subset")' \
+	  '  make clean-base-plan INPUTS=/dir                 Offline: verify staged FOSS inputs for clean ARM64 base (PROFILE=minimal|xr-extended|pico4-runtime; EXTRA_ARGS="--inputs-dir ..." for extra read-only dirs)' \
+	  '  make clean-base-build INPUTS=/dir OUTPUT=/new    Offline: build fresh private clean ARM64 base tree via frico_system_base (EXTRA_ARGS="--inputs-dir ..." for extra read-only dirs)' \
+	  '  make clean-base-verify OUTPUT=/base-dir          Offline: read-only verification of an existing clean ARM64 base output' \
+	  '  make vm-verify INPUTS=/outside/dir               Offline: build xr/ in scratch and verify VM+XR inputs (EXTRA_ARGS="--steamframe"; optional XR_DRIVER_PROBE_BIN=/path)' \
+	  '  make vm-boot INPUTS=/outside/dir                 Offline: verify + boot QEMU ARM64 (baseline initramfs or EXTRA_ARGS="--steamframe" joint ext4 + systemd + target + OpenXR)' \
+	  '  make native-build INPUTS=/dir OUTPUT=/new-dir    Offline: build fresh private non-flashable native board bundle via frico_native' \
+	  '                                                   (opt-in EXTRA_ARGS: --base-dir, --include-manager-profile, --include-standalone-session,' \
+	  '                                                   --include-wifi, --include-audio [requires --base-dir], --assemble-rootfs; no activation/replacement)' \
+	  '  make native-verify OUTPUT=/bundle-dir            Offline: read-only verification of an existing native board bundle' \
+	  '  make native-boot BUNDLE=/dir INPUTS=/dir         Offline: boot verified unmodified native bundle + combined ext4 RO in QEMU' \
+	  '                                                   (external ephemeral initramfs, no disk mutation, no hardware; EXTRA_ARGS="--verify-only" / "--ephemeral-overlay",' \
+	  '                                                   optional XR_PROBE_BIN=/elf XR_DRIVER_PROBE_BIN=/elf WORKDIR=/scratch)' \
 	  '' \
-	  'Variables: INPUTS=<path> OUTPUT=<path> KERNEL_PROFILE=phoenix-7.2-15|default WORKDIR=<scratch-dir> EXTRA_ARGS="..."'
+	  'Variables: INPUTS=<path> OUTPUT=<path> BUNDLE=<path> KERNEL_PROFILE=phoenix-7.2-15|default PROFILE=minimal|xr-extended|pico4-runtime WORKDIR=<scratch-dir> XR_PROBE_BIN=<elf> XR_DRIVER_PROBE_BIN=<elf> EXTRA_ARGS="..."'
 
 test:
-	@$(PYTHON) tools/frico_dev.py test $(EXTRA_ARGS)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test
 
 test-root:
-	@$(PYTHON) tools/frico_dev.py test --suite root $(EXTRA_ARGS)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test --suite root
 
 test-xr:
 	@$(MAKE) -C xr test
@@ -47,40 +68,66 @@ test-graphics:
 	@$(MAKE) -C graphics test
 
 fetch-inputs:
-	@test -n "$(strip $(INPUTS))" || { echo "error: set INPUTS=/path/to/new-private-dir-outside-repo" >&2; exit 2; }
-	@$(PYTHON) tools/frico_dev.py fetch-inputs \
-	  --dest "$(INPUTS)" \
-	  --kernel-profile "$(KERNEL_PROFILE)" \
-	  $(EXTRA_ARGS)
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/new-private-dir-outside-repo' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) fetch-inputs \
+	  --dest $(call _sq,INPUTS) \
+	  --kernel-profile $(call _sq,KERNEL_PROFILE)
+
+clean-base-plan:
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-inputs' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) clean-base-plan \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  --profile $(call _sq,PROFILE)
+
+clean-base-build:
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-inputs' >&2; exit 2)
+	@$(if $(strip $(value OUTPUT)),:,printf '%s\n' 'error: set OUTPUT=/path/to/new-private-clean-base-dir' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) clean-base-build \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  --output $(call _sq,OUTPUT) \
+	  --profile $(call _sq,PROFILE)
+
+clean-base-verify:
+	@$(if $(strip $(value OUTPUT)),:,printf '%s\n' 'error: set OUTPUT=/path/to/existing-clean-base-dir' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) clean-base-verify \
+	  $(call _sq,OUTPUT)
 
 vm-verify:
-	@test -n "$(strip $(INPUTS))" || { echo "error: set INPUTS=/path/to/staged-inputs" >&2; exit 2; }
-	@$(PYTHON) tools/frico_dev.py vm-boot \
-	  --inputs-dir "$(INPUTS)" \
-	  --kernel-profile "$(KERNEL_PROFILE)" \
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-inputs' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) vm-boot \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  --kernel-profile $(call _sq,KERNEL_PROFILE) \
 	  --verify-only \
 	  $(WORKDIR_FLAG) \
-	  $(EXTRA_ARGS)
+	  $(XR_DRIVER_PROBE_FLAG)
 
 vm-boot:
-	@test -n "$(strip $(INPUTS))" || { echo "error: set INPUTS=/path/to/staged-inputs" >&2; exit 2; }
-	@$(PYTHON) tools/frico_dev.py vm-boot \
-	  --inputs-dir "$(INPUTS)" \
-	  --kernel-profile "$(KERNEL_PROFILE)" \
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-inputs' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) vm-boot \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  --kernel-profile $(call _sq,KERNEL_PROFILE) \
 	  $(WORKDIR_FLAG) \
-	  $(EXTRA_ARGS)
+	  $(XR_DRIVER_PROBE_FLAG)
 
 native-build:
-	@test -n "$(strip $(INPUTS))" || { echo "error: set INPUTS=/path/to/staged-native-inputs" >&2; exit 2; }
-	@test -n "$(strip $(OUTPUT))" || { echo "error: set OUTPUT=/path/to/new-private-bundle-dir" >&2; exit 2; }
-	@$(PYTHON) tools/frico_dev.py native-build \
-	  --inputs-dir "$(INPUTS)" \
-	  --output "$(OUTPUT)" \
-	  $(NATIVE_WORKDIR_FLAG) \
-	  $(EXTRA_ARGS)
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-native-inputs' >&2; exit 2)
+	@$(if $(strip $(value OUTPUT)),:,printf '%s\n' 'error: set OUTPUT=/path/to/new-private-bundle-dir' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) native-build \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  --output $(call _sq,OUTPUT) \
+	  $(NATIVE_WORKDIR_FLAG)
 
 native-verify:
-	@test -n "$(strip $(OUTPUT))" || { echo "error: set OUTPUT=/path/to/existing-native-bundle-dir" >&2; exit 2; }
-	@$(PYTHON) tools/frico_dev.py native-verify \
-	  "$(OUTPUT)" \
-	  $(EXTRA_ARGS)
+	@$(if $(strip $(value OUTPUT)),:,printf '%s\n' 'error: set OUTPUT=/path/to/existing-native-bundle-dir' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) native-verify \
+	  $(call _sq,OUTPUT)
+
+native-boot:
+	@$(if $(strip $(value BUNDLE))$(strip $(value OUTPUT)),:,printf '%s\n' 'error: set BUNDLE=/path/to/verified-native-bundle-dir' >&2; exit 2)
+	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/staged-inputs' >&2; exit 2)
+	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) native-boot \
+	  --bundle-dir $(if $(strip $(value BUNDLE)),$(call _sq,BUNDLE),$(call _sq,OUTPUT)) \
+	  --inputs-dir $(call _sq,INPUTS) \
+	  $(WORKDIR_FLAG) \
+	  $(XR_PROBE_FLAG) \
+	  $(XR_DRIVER_PROBE_FLAG)
