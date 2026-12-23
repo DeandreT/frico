@@ -1,0 +1,406 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+"""Offline regression tests for isolated ARM64 XR_KHR_vulkan_enable2 stereo frame tooling."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from frico_xr_driver.smoke import DriverSmokeError, REPO_ROOT, main as cli_main
+from frico_xr_driver.stereo_frame import (
+    DEFAULT_OPENXR_INCLUDE_DIR,
+    DEFAULT_STEREO_SRC_PATH,
+    DEFAULT_VULKAN_INCLUDE_DIR,
+    EXPECTED_SIMULATED_SYSTEM_NAME,
+    compile_stereo_frame_client,
+    evaluate_stereo_frame_outcome,
+    run_stereo_frame_diagnostic,
+    stereo_frame_contract,
+)
+
+HAS_OXR_VK_HDRS = (
+    (DEFAULT_OPENXR_INCLUDE_DIR / "openxr.h").is_file()
+    and (DEFAULT_VULKAN_INCLUDE_DIR / "vulkan.h").is_file()
+)
+HAS_HOST_CC = bool(shutil.which("gcc") or shutil.which("clang"))
+HAS_ZIG = bool(shutil.which("zig"))
+
+
+def _sample_render_report() -> dict:
+    def _eye(idx: int, fnv: str) -> dict:
+        return {
+            "acquire_result": "XR_SUCCESS",
+            "image_index": idx,
+            "wait_result": "XR_SUCCESS",
+            "render_submitted": True,
+            "readback_verified": True,
+            "width": 320,
+            "height": 240,
+            "verified_pixel_count": 76800,
+            "bg_pixels_verified": 57600,
+            "center_pixels_verified": 19200,
+            "mismatched_pixels": 0,
+            "pixel_fnv1a": fnv,
+            "release_result": "XR_SUCCESS",
+        }
+
+    def _frame(i: int, t: int) -> dict:
+        return {
+            "frame_index": i,
+            "wait_frame_result": "XR_SUCCESS",
+            "should_render": True,
+            "predicted_display_time": t,
+            "predicted_display_period": 16000000,
+            "begin_frame_result": "XR_SUCCESS",
+            "locate_views_result": "XR_SUCCESS",
+            "located_view_count": 2,
+            "views_orientation_valid": True,
+            "views_position_valid": True,
+            "views_math_valid": True,
+            "stereo_view_separation_m": 0.063,
+            "locate_space_result": "XR_SUCCESS",
+            "space_orientation_valid": True,
+            "space_position_valid": True,
+            "space_math_valid": True,
+            "left_eye": _eye(i, "fe4a921cda97cb25"),
+            "right_eye": _eye(i, "4548b9574a0f7325"),
+            "distinct_eye_renders": True,
+            "submitted_layer_count": 1,
+            "submitted_projection_views": 2,
+            "end_frame_result": "XR_SUCCESS",
+        }
+
+    return {
+        "tool": "frico-xr-stereo-frame",
+        "mode": "render",
+        "session_mode": "vulkan_graphics_stereo",
+        "emulation_boundaries": {
+            "simulated_hmd_system": True,
+            "software_vulkan_renderer": True,
+            "allow_software_gpu": True,
+            "not_physical_pico4_gpu_or_display": True,
+            "scope_note": "emulation only",
+        },
+        "loader_ok": True,
+        "vulkan_loader_ok": True,
+        "enumerate_extensions_result": "XR_SUCCESS",
+        "extension_count": 46,
+        "vulkan_enable2_advertised": True,
+        "create_instance_result": "XR_SUCCESS",
+        "negotiated_api_version": "1.1",
+        "runtime_name": "Monado(XRT) by Collabora et al 'v25.1.0'",
+        "runtime_version": "25.1.0",
+        "get_system_result": "XR_SUCCESS",
+        "get_system_properties_result": "XR_SUCCESS",
+        "system_name": EXPECTED_SIMULATED_SYSTEM_NAME,
+        "orientation_tracking": True,
+        "position_tracking": True,
+        "stereo_view_count": 2,
+        "recommended_view_size": [320, 240],
+        "graphics_requirements_result": "XR_SUCCESS",
+        "xr_create_vulkan_instance_result": "XR_SUCCESS",
+        "vk_create_instance_result": "VK_SUCCESS",
+        "xr_get_vulkan_device_result": "XR_SUCCESS",
+        "vulkan_device_name": "llvmpipe (LLVM 21.1.5, 128 bits)",
+        "vulkan_device_type": "VK_PHYSICAL_DEVICE_TYPE_CPU",
+        "software_renderer": True,
+        "software_renderer_rejected": False,
+        "xr_create_vulkan_device_result": "XR_SUCCESS",
+        "vk_create_device_result": "VK_SUCCESS",
+        "create_session_result": "XR_SUCCESS",
+        "swapchain_format_count": 10,
+        "swapchain_format_selected": "VK_FORMAT_R8G8B8A8_UNORM",
+        "create_swapchain_result": "XR_SUCCESS",
+        "swapchains_created": 2,
+        "session_states": ["IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING"],
+        "begin_session_result": "XR_SUCCESS",
+        "total_wait_frames": 2,
+        "frame_attempts_recorded": 2,
+        "rendered_frames_submitted": 2,
+        "frames": [_frame(0, 492621928), _frame(1, 524621928)],
+        "end_session_result": "XR_SUCCESS",
+        "negative_controls": {
+            "wait_frame_before_begin_result": None,
+            "end_session_before_begin_result": None,
+            "release_without_acquire_result": None,
+            "end_frame_without_begin_result": None,
+            "negative_control_passed": False,
+        },
+        "error_detail": None,
+        "session_lifecycle_ok": True,
+    }
+
+
+class TestStereoFrameDiagnostic(unittest.TestCase):
+    def test_contract_reuses_pinned_closure_and_declares_emulation_boundaries(self) -> None:
+        c = stereo_frame_contract()
+        self.assertEqual(c["graphics_extension"], "XR_KHR_vulkan_enable2")
+        self.assertEqual(c["reused_closure"]["unique_package_count"], 51)
+        self.assertEqual(c["reused_closure"]["total_compressed_bytes"], 197_409_859)
+        self.assertTrue(c["emulation_boundaries"]["simulated_hmd_only"])
+        self.assertTrue(c["emulation_boundaries"]["lavapipe_emulation_only"])
+        self.assertTrue(c["emulation_boundaries"]["software_gpu_requires_explicit_opt_in"])
+        self.assertFalse(c["emulation_boundaries"]["claims_physical_pico4_gpu_or_display"])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli_main(["stereo-frame-contract", "--format", "json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["contract_name"], c["contract_name"])
+
+    def test_evaluator_accepts_valid_stereo_render_and_rejects_headless_or_corrupt_evidence(self) -> None:
+        good = _sample_render_report()
+        ok, errs, summary = evaluate_stereo_frame_outcome("stereo_vulkan_render", 0, good, "", "", True)
+        self.assertTrue(ok, errs)
+        self.assertEqual(summary["rendered_frames_submitted"], 2)
+
+        # Reject headless report masquerading as graphics stereo render
+        headless_fake = dict(good, session_mode="headless_no_swapchain")
+        ok_hl, _, _ = evaluate_stereo_frame_outcome("stereo_vulkan_render", 0, headless_fake, "", "", True)
+        self.assertFalse(ok_hl)
+
+        # Reject missing socket, nonzero rc, wrong system_name, missing STOPPING, un-opted software GPU
+        ok_ns, _, _ = evaluate_stereo_frame_outcome("stereo_vulkan_render", 0, good, "", "", False)
+        self.assertFalse(ok_ns)
+        for key, bad_val in (
+            ("system_name", "Simulated HMD"),
+            ("swapchains_created", 1),
+            ("session_states", ["IDLE", "READY", "FOCUSED"]),
+            ("software_renderer", False),
+            ("vulkan_device_type", "VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"),
+            ("end_session_result", "XR_ERROR_SESSION_NOT_STOPPING"),
+            ("session_lifecycle_ok", False),
+        ):
+            mut = dict(good, **{key: bad_val})
+            ok_m, _, _ = evaluate_stereo_frame_outcome("stereo_vulkan_render", 0, mut, "", "", True)
+            self.assertFalse(ok_m, f"must reject {key}={bad_val!r}")
+
+        # Reject identical left/right eye renders, pixel mismatch, missing release, empty submission, non-monotonic time
+        for mutator_name, mutator in (
+            ("identical_eye_hashes", lambda r: r["frames"][0]["right_eye"].__setitem__("pixel_fnv1a", r["frames"][0]["left_eye"]["pixel_fnv1a"])),
+            ("distinct_flag_false", lambda r: r["frames"][0].__setitem__("distinct_eye_renders", False)),
+            ("pixel_mismatch", lambda r: r["frames"][0]["left_eye"].__setitem__("mismatched_pixels", 1)),
+            ("unreleased_image", lambda r: r["frames"][0]["right_eye"].__setitem__("release_result", None)),
+            ("wait_timeout_expired", lambda r: r["frames"][0]["left_eye"].__setitem__("wait_result", "XR_TIMEOUT_EXPIRED")),
+            ("failed_attempt_mismatch", lambda r: r.__setitem__("frame_attempts_recorded", 3)),
+            ("invalid_view_orientation", lambda r: r["frames"][0].__setitem__("views_orientation_valid", False)),
+            ("invalid_view_position", lambda r: r["frames"][0].__setitem__("views_position_valid", False)),
+            ("empty_layer_submission", lambda r: r["frames"][0].__setitem__("submitted_layer_count", 0)),
+            ("non_monotonic_display_time", lambda r: r["frames"][1].__setitem__("predicted_display_time", r["frames"][0]["predicted_display_time"])),
+            ("false_hardware_boundary", lambda r: r["emulation_boundaries"].__setitem__("not_physical_pico4_gpu_or_display", False)),
+        ):
+            mut = json.loads(json.dumps(good))
+            mutator(mut)
+            ok_m, _, _ = evaluate_stereo_frame_outcome("stereo_vulkan_render", 0, mut, "", "", True)
+            self.assertFalse(ok_m, f"must reject {mutator_name}")
+
+    def test_evaluator_negative_controls_require_genuine_errors(self) -> None:
+        base = _sample_render_report()
+
+        # 1. No ICD control
+        no_icd = dict(
+            base,
+            get_system_result="XR_ERROR_RUNTIME_FAILURE",
+            create_session_result=None,
+            swapchains_created=0,
+            rendered_frames_submitted=0,
+            frames=[],
+            session_lifecycle_ok=False,
+        )
+        ok, errs, _ = evaluate_stereo_frame_outcome("stereo_negative_no_icd", 1, no_icd, "", "XRT_ERROR_VULKAN", True)
+        self.assertTrue(ok, errs)
+        ok_nolog, _, _ = evaluate_stereo_frame_outcome("stereo_negative_no_icd", 1, no_icd, "", "unrelated log", True)
+        self.assertFalse(ok_nolog)
+        ok_fake, _, _ = evaluate_stereo_frame_outcome("stereo_negative_no_icd", 0, base, "", "XRT_ERROR_VULKAN", True)
+        self.assertFalse(ok_fake)
+
+        # 2. Software GPU rejection control
+        sw_rej = json.loads(json.dumps(base))
+        sw_rej["emulation_boundaries"]["allow_software_gpu"] = False
+        sw_rej["software_renderer_rejected"] = True
+        sw_rej["create_session_result"] = None
+        sw_rej["rendered_frames_submitted"] = 0
+        sw_rej["frames"] = []
+        sw_rej["session_lifecycle_ok"] = False
+        ok_sw, errs_sw, _ = evaluate_stereo_frame_outcome("stereo_negative_software_gpu_rejected", 1, sw_rej, "", "", True)
+        self.assertTrue(ok_sw, errs_sw)
+        ok_sw_bad, _, _ = evaluate_stereo_frame_outcome("stereo_negative_software_gpu_rejected", 0, base, "", "", True)
+        self.assertFalse(ok_sw_bad)
+
+        # 3. Missing graphics requirements control
+        miss_req = json.loads(json.dumps(base))
+        miss_req["mode"] = "negative-missing-graphics-req"
+        miss_req["graphics_requirements_result"] = None
+        miss_req["create_session_result"] = "XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING"
+        miss_req["rendered_frames_submitted"] = 0
+        miss_req["frames"] = []
+        miss_req["session_lifecycle_ok"] = False
+        miss_req["negative_controls"]["negative_control_passed"] = True
+        ok_mr, errs_mr, _ = evaluate_stereo_frame_outcome("stereo_negative_missing_graphics_req", 0, miss_req, "", "", True)
+        self.assertTrue(ok_mr, errs_mr)
+        miss_req_bad = dict(miss_req, create_session_result="XR_SUCCESS")
+        ok_mr_bad, _, _ = evaluate_stereo_frame_outcome("stereo_negative_missing_graphics_req", 0, miss_req_bad, "", "", True)
+        self.assertFalse(ok_mr_bad)
+
+        # 4. Lifecycle ordering control
+        neg_lc = json.loads(json.dumps(base))
+        neg_lc["mode"] = "negative-lifecycle-order"
+        neg_lc["rendered_frames_submitted"] = 0
+        neg_lc["frames"] = []
+        neg_lc["session_lifecycle_ok"] = False
+        neg_lc["negative_controls"] = {
+            "wait_frame_before_begin_result": "XR_ERROR_SESSION_NOT_RUNNING",
+            "end_session_before_begin_result": "XR_ERROR_SESSION_NOT_RUNNING",
+            "release_without_acquire_result": "XR_ERROR_CALL_ORDER_INVALID",
+            "end_frame_without_begin_result": "XR_ERROR_CALL_ORDER_INVALID",
+            "negative_control_passed": True,
+        }
+        ok_lc, errs_lc, _ = evaluate_stereo_frame_outcome("stereo_negative_lifecycle_order", 0, neg_lc, "", "", True)
+        self.assertTrue(ok_lc, errs_lc)
+        neg_lc_bad = json.loads(json.dumps(neg_lc))
+        neg_lc_bad["negative_controls"]["release_without_acquire_result"] = "XR_SUCCESS"
+        ok_lc_bad, _, _ = evaluate_stereo_frame_outcome("stereo_negative_lifecycle_order", 0, neg_lc_bad, "", "", True)
+        self.assertFalse(ok_lc_bad)
+
+        # 5. Missing service control
+        no_svc = dict(
+            base,
+            create_instance_result="XR_ERROR_RUNTIME_FAILURE",
+            create_session_result=None,
+            rendered_frames_submitted=0,
+            frames=[],
+            session_lifecycle_ok=False,
+        )
+        ok_ns, errs_ns, _ = evaluate_stereo_frame_outcome("stereo_negative_no_service", 1, no_svc, "", "", False)
+        self.assertTrue(ok_ns, errs_ns)
+        ok_ns_bad, _, _ = evaluate_stereo_frame_outcome("stereo_negative_no_service", 1, no_svc, "", "", True)
+        self.assertFalse(ok_ns_bad)
+
+    def test_work_dir_guards_enforced_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-guard-") as td:
+            p = Path(td)
+            pkgs = p / "pkgs"
+            pkgs.mkdir()
+            with self.assertRaises(DriverSmokeError):
+                run_stereo_frame_diagnostic(pkgs, pkgs, dry_run=True)
+            with self.assertRaises(DriverSmokeError):
+                run_stereo_frame_diagnostic(pkgs, p / "work", frames=0, dry_run=True)
+
+    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR/Vulkan headers")
+    def test_host_compile_and_negative_no_runtime_and_headless_only_rejection(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-host-") as td:
+            tmp = Path(td)
+            host_bin = compile_stereo_frame_client(
+                tmp / "frico-xr-stereo-frame",
+                src_path=DEFAULT_STEREO_SRC_PATH,
+                work_dir=tmp,
+                arch="host",
+            )
+            # 1. Missing XR_RUNTIME_JSON must exit 1 with clean XR_ERROR_RUNTIME_UNAVAILABLE JSON
+            iso_env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(tmp / "empty_home"),
+                "XDG_CONFIG_HOME": str(tmp / "empty_cfg"),
+                "XDG_CONFIG_DIRS": str(tmp / "empty_cfg"),
+                "XDG_DATA_HOME": str(tmp / "empty_data"),
+                "XDG_DATA_DIRS": str(tmp / "empty_data"),
+                "XR_API_LAYER_PATH": str(tmp / "empty_layers"),
+                "XR_RUNTIME_JSON": str(tmp / "missing_runtime.json"),
+            }
+            for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XR_API_LAYER_PATH"):
+                Path(iso_env[k]).mkdir(parents=True, exist_ok=True)
+            proc = subprocess.run([str(host_bin), "--allow-software-gpu"], env=iso_env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 1)
+            rep = json.loads(proc.stdout)
+            self.assertEqual(rep["tool"], "frico-xr-stereo-frame")
+            self.assertEqual(rep["session_mode"], "vulkan_graphics_stereo")
+            self.assertEqual(rep["enumerate_extensions_result"], "XR_ERROR_RUNTIME_UNAVAILABLE")
+            self.assertEqual(rep["rendered_frames_submitted"], 0)
+            self.assertFalse(rep["session_lifecycle_ok"])
+
+            # 2. Against a headless-only mock runtime (no XR_KHR_vulkan_enable2), client must refuse headless fallback
+            mock_src = REPO_ROOT / "xr/tests/mock_openxr_runtime.c"
+            cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+            if mock_src.is_file() and cc:
+                mock_so = tmp / "libmock_oxr.so"
+                subprocess.run(
+                    [
+                        cc,
+                        "-std=c11",
+                        "-shared",
+                        "-fPIC",
+                        "-fvisibility=hidden",
+                        "-I",
+                        str(tmp / "hdr_inc_host"),
+                        str(mock_src),
+                        "-o",
+                        str(mock_so),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                manifest = tmp / "mock_rt.json"
+                manifest.write_text(
+                    json.dumps(
+                        {
+                            "file_format_version": "1.0.0",
+                            "runtime": {"name": "HeadlessOnlyMock", "library_path": str(mock_so)},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                env2 = {**iso_env, "XR_RUNTIME_JSON": str(manifest), "FRICO_MOCK_PROFILE": "steam_frame_ref"}
+                proc2 = subprocess.run([str(host_bin), "--allow-software-gpu"], env=env2, capture_output=True, text=True, timeout=15)
+                self.assertEqual(proc2.returncode, 1)
+                rep2 = json.loads(proc2.stdout)
+                self.assertEqual(rep2["enumerate_extensions_result"], "XR_SUCCESS")
+                self.assertEqual(rep2["error_detail"], "failed resolving XR_KHR_vulkan_enable2 entry points")
+                self.assertIsNone(rep2["create_session_result"])
+                self.assertEqual(rep2["rendered_frames_submitted"], 0)
+                self.assertFalse(rep2["session_lifecycle_ok"])
+
+    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR/Vulkan headers")
+    def test_c_decision_path_regressions_timeout_wait_views_and_failed_endframe(self) -> None:
+        logic_src = REPO_ROOT / "xr/driver/tests/test_stereo_frame_logic.c"
+        self.assertTrue(logic_src.is_file())
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-logic-") as td:
+            tmp = Path(td)
+            logic_bin = compile_stereo_frame_client(
+                tmp / "test-stereo-frame-logic",
+                src_path=logic_src,
+                work_dir=tmp,
+                arch="host",
+            )
+            proc = subprocess.run([str(logic_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+            self.assertIn("PASS: all 7 frico_xr_stereo_frame C lifecycle/wait/submission regression tests succeeded", proc.stdout)
+
+    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_ZIG, "Requires zig and OpenXR/Vulkan headers")
+    def test_arm64_cross_compile_produces_elf64_aarch64(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-arm64-") as td:
+            tmp = Path(td)
+            arm_bin = compile_stereo_frame_client(
+                tmp / "frico-xr-stereo-frame-aarch64",
+                src_path=DEFAULT_STEREO_SRC_PATH,
+                work_dir=tmp,
+                arch="aarch64",
+            )
+            raw = arm_bin.read_bytes()
+            self.assertEqual(raw[:4], b"\x7fELF")
+            self.assertEqual(raw[4], 2)  # ELFCLASS64
+            self.assertEqual(int.from_bytes(raw[18:20], "little"), 183)  # EM_AARCH64
+
+
+if __name__ == "__main__":
+    unittest.main()

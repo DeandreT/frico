@@ -1668,6 +1668,32 @@ def _render_text(command: str, payload: dict[str, Any]) -> str:
             ]
         )
 
+    if command == "stereo-frame-contract":
+        rc = payload["reused_closure"]
+        return "\n".join(
+            [
+                f"Contract         : {payload['contract_name']} ({payload['graphics_extension']})",
+                f"Reused Closure   : {rc['unique_package_count']} packages ({rc['total_compressed_bytes'] / 1e6:.2f} MB compressed)",
+                f"Cases            : {', '.join(payload['cases'])}",
+                "Boundaries       : simulated HMD + null compositor + Lavapipe emulation only (not physical PICO 4 GPU/display)",
+            ]
+        )
+
+    if command == "check-stereo-frame":
+        if payload.get("dry_run"):
+            st = payload["staging_verified"]
+            return f"Dry-run OK : {payload['contract']['contract_name']} ({st['verified_package_count']} verified archives)"
+        lines = [
+            "Frico Isolated ARM64 OpenXR XR_KHR_vulkan_enable2 Stereo Frame Verification",
+            "=" * 74,
+            f"Status           : {'PASS' if payload['passed'] else 'FAIL'} (emulation only; not physical PICO 4 GPU/display)",
+        ]
+        for cname, cdata in payload.get("cases", {}).items():
+            lines.append(f"  - {cname:40s} : {'PASS' if cdata.get('passed') else 'FAIL'}")
+        for err in payload.get("errors", []):
+            lines.append(f"  ERROR: {err}")
+        return "\n".join(lines)
+
     if payload.get("dry_run"):
         return "\n".join(
             [
@@ -1763,6 +1789,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb_check.add_argument("--dry-run", action="store_true", help="Verify all 39 inputs & plan without executing")
     p_sb_check.add_argument("--format", choices=("text", "json"), default="text")
 
+    p_sf_contract = sub.add_parser(
+        "stereo-frame-contract",
+        help="Show isolated ARM64 XR_KHR_vulkan_enable2 stereo frame verification contract and reused closure.",
+    )
+    p_sf_contract.add_argument("--format", choices=("text", "json"), default="text")
+
+    p_sf_check = sub.add_parser(
+        "check-stereo-frame",
+        help="Run isolated ARM64 monado-service + Lavapipe XR_KHR_vulkan_enable2 stereo render, readback & submission checks.",
+    )
+    p_sf_check.add_argument("--pkg-dir", type=Path, required=True, help="Directory holding all 51 verified .pkg.tar.zst archives")
+    p_sf_check.add_argument(
+        "--work-dir",
+        type=Path,
+        required=True,
+        help="Fresh private empty disposable work directory outside inputs (no symlinks)",
+    )
+    p_sf_check.add_argument("--frames", type=int, default=2, help="Number of rendered stereo frames to submit (1-10)")
+    p_sf_check.add_argument("--timeout", type=int, default=60, help="Per-case client timeout in seconds (5-300)")
+    p_sf_check.add_argument("--socket-timeout", type=int, default=20, help="Service socket wait timeout in seconds (5-120)")
+    p_sf_check.add_argument("--qemu-cpu", default="cortex-a76", help="QEMU ARM64 CPU model (default: cortex-a76)")
+    p_sf_check.add_argument("--openxr-include-dir", type=Path, default=Path("/usr/include/openxr"))
+    p_sf_check.add_argument("--vulkan-include-dir", type=Path, default=Path("/usr/include/vulkan"))
+    p_sf_check.add_argument(
+        "--skip-headless-control",
+        action="store_true",
+        help="Skip preserved XR_MND_headless control case",
+    )
+    p_sf_check.add_argument("--dry-run", action="store_true", help="Verify all 51 inputs & plan without executing")
+    p_sf_check.add_argument("--format", choices=("text", "json"), default="text")
+
     return parser
 
 
@@ -1813,6 +1870,31 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(payload, indent=2) if args.format == "json" else _render_text(args.command, payload))
             return 0
+
+        if args.command == "stereo-frame-contract":
+            from .stereo_frame import stereo_frame_contract
+
+            payload = stereo_frame_contract()
+            print(json.dumps(payload, indent=2) if args.format == "json" else _render_text(args.command, payload))
+            return 0
+
+        if args.command == "check-stereo-frame":
+            from .stereo_frame import run_stereo_frame_diagnostic
+
+            payload = run_stereo_frame_diagnostic(
+                pkg_dir=args.pkg_dir,
+                work_dir=args.work_dir,
+                frames=args.frames,
+                timeout_seconds=args.timeout,
+                socket_timeout_s=args.socket_timeout,
+                qemu_cpu=args.qemu_cpu,
+                openxr_include_dir=args.openxr_include_dir,
+                vulkan_include_dir=args.vulkan_include_dir,
+                include_headless_control=not args.skip_headless_control,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps(payload, indent=2) if args.format == "json" else _render_text(args.command, payload))
+            return 0 if payload.get("dry_run") or payload.get("passed") else 1
 
     except (DriverSmokeError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
