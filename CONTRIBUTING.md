@@ -1,0 +1,37 @@
+# Contributing to Frico
+
+Public GitHub issues and focused pull requests are the normal workflow for changes to Frico. No physical PICO 4 headset is required to develop or run the offline test suites.
+
+## Workflow
+
+1. **Open a GitHub issue** to report bugs, share sourced technical findings, or propose changes before large edits.
+2. **Work on a focused branch** scoped to one logical change.
+3. **Run the relevant local checks** before opening a pull request.
+4. **Open a focused pull request** linking the issue, summarizing what was tested, and stating emulation or hardware limits plainly.
+
+## Local Checks & Execution Boundaries
+
+- **Offline test suites (default):** Default builds and tests run offline without touching a headset.
+  ```bash
+  # Core isolated offline Python suites (root, board, native, steamframe, system, target, vm)
+  make test
+
+  # Optional offline C/C++ suites when touching xr/ or graphics/
+  make test-xr
+  make test-graphics
+  ```
+  Separate offline component suites (`system/base/`, `system/audio/`, `system/network/`, `system/power/`, `xr/driver/`) and offline verifiers are documented in each component's README.
+- **Optional online staging:** `make fetch-inputs` explicitly downloads pinned public FOSS archives over HTTPS into a new private directory outside the repository (use `--dry-run` to inspect plans offline).
+- **Optional owner-authorized device probing:** Read-only local USB probing (`frico probe --usb`; see [docs/first-device-procedure.md](docs/first-device-procedure.md)) requires explicit owner invocation and is never run by default tests.
+
+## Licensing & Rust Kernel Policy
+
+- **Original Frico work:** Original code and documentation are contributed under the **MIT License** ([LICENSE](LICENSE)).
+- **Newly written kernel modules:** Any newly authored Frico Linux kernel module must be written in **Rust** (`CONFIG_RUST=y`, ARM64 little-endian, Linux ≥ 6.1) under Linux-compatible kernel licensing; see [docs/kernel-rust-policy.md](docs/kernel-rust-policy.md). Using existing upstream mainline or community C drivers does not require Rust.
+- **Third-party pins & notices:** Upstream packages and fixtures retain their own licenses (see [xr/tests/fixtures/overpressure-2026.12.6/NOTICE.md](xr/tests/fixtures/overpressure-2026.12.6/NOTICE.md)). Do not add unpinned URLs, arbitrary manifest flags, proprietary software, or blanket `"custom"` license exceptions.
+
+## Privacy, Safety & Scope Rules
+
+- **Never upload private or restricted material:** Do not commit or paste device serial numbers, raw ADB outputs, private backups, vendor firmware, `/mnt/vendor/persist` calibration blobs, proprietary Valve/PICO/Qualcomm binaries, or credentials/tokens into issues, pull requests, or commits.
+- **No security bypasses:** Do not submit bootloader exploits, Verified Boot bypasses, or instructions for defeating device security controls.
+- **Honest boundaries:** Frico has no physical headset installer or verified stock OS rollback path. Do not add unverified hardware claims or promises of automated installation.
