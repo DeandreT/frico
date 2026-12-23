@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 from typing import Any
@@ -1150,7 +1151,6 @@ def build_native_bundle(
             }
 
         audio_overlay_summary: dict[str, Any] | None = None
-        audio_inject_flags: list[str] = []
         if audio_manifest is not None:
             assert audio_report is not None
             audio_mod = import_system_audio()
@@ -1159,11 +1159,6 @@ def build_native_bundle(
                 for item in audio_manifest["staged_files"]
                 if item["relative_path"] == audio_mod.OPTIN_SPA_ALSA_REL
             )
-            audio_root = out_abs / "audio-overlay"
-            for item in audio_manifest["staged_files"]:
-                audio_inject_flags.append(
-                    f"--inject-file {audio_root / item['relative_path']}:/{item['relative_path']}:{item['mode']}:{item['sha256']}"
-                )
             audio_overlay_summary = {
                 "included": True,
                 "stage_dir": "audio-overlay",
@@ -1183,12 +1178,48 @@ def build_native_bundle(
                 "audio_integration_report": f"reports/{AUDIO_REPORT[1]}",
             }
 
-        handoff_args = [f"--overlay-dir {out_abs / 'target' / 'overlay'}"]
-        if manager_manifest is not None:
-            handoff_args.append(f"--overlay-dir {out_abs / 'manager-profile' / 'overlay'}")
-        if wifi_manifest is not None:
-            handoff_args.append(f"--overlay-dir {out_abs / 'wifi-overlay' / 'overlay'}")
-        handoff_args.extend(audio_inject_flags)
+        handoff_args = ["python3", "-m", "frico_native"]
+        if (
+            merge_plan is not None
+            and merge_plan["suitable_for_frico_system_clean_assembly"]
+            and not merge_plan["semantic_conflicts"]
+        ):
+            assert base_abs is not None
+            handoff_action = "assemble-rootfs"
+            handoff_guidance = (
+                "Optional rootless subset ext4 assembly. Replace the --output example with a new "
+                "private bundle path outside the repository."
+            )
+            handoff_args.extend(["build", "--base-dir", str(base_abs), "--assemble-rootfs"])
+            if kernel_abs == pkg_abs:
+                handoff_args.extend(["--inputs-dir", str(kernel_abs)])
+            else:
+                handoff_args.extend(["--kernel-dir", str(kernel_abs), "--pkg-dir", str(pkg_abs)])
+            if sha256sums_path is not None:
+                handoff_args.extend(["--sha256sums", str(effective_sums.absolute())])
+            if work_abs is not None:
+                handoff_args.extend(["--work-dir", str(work_abs)])
+            handoff_args.extend(
+                flag
+                for flag, enabled in (
+                    ("--include-manager-profile", include_manager_profile),
+                    ("--include-standalone-session", include_standalone_session),
+                    ("--include-wifi", include_wifi),
+                    ("--include-audio", include_audio),
+                )
+                if enabled
+            )
+            handoff_args.extend(["--output", "/path/to/new-private-native-bundle"])
+        else:
+            handoff_action = "compare-base"
+            handoff_guidance = "Keep the overlay separate and inspect the read-only comparison verdict."
+            if base_abs is None:
+                handoff_guidance += " Replace the --base-dir example with your prepared offline base directory."
+            handoff_args.extend([
+                "compare-base",
+                "--bundle", str(out_abs),
+                "--base-dir", str(base_abs) if base_abs is not None else "/path/to/offline-arm64-base",
+            ])
 
         bundle_manifest: dict[str, Any] = {
             "schema_version": 1,
@@ -1294,12 +1325,9 @@ def build_native_bundle(
                     if audio_manifest is not None
                     else None
                 ),
-                "example_command": (
-                    "PYTHONPATH=system/src python3 -m frico_system assemble "
-                    "--base-dir /path/to/owner/arm64-base-rootfs "
-                    + " ".join(handoff_args)
-                    + " --output /path/to/private/pico4-native.ext4"
-                ),
+                "action": handoff_action,
+                "guidance": handoff_guidance,
+                "example_command": "PYTHONPATH=native/src " + shlex.join(handoff_args),
             },
             "boundaries": dict(NON_READY_BOUNDARIES),
         }

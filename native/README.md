@@ -40,8 +40,7 @@ PYTHONPATH=native/src python3 -m frico_native build \
   --base-dir /path/to/offline-arm64-base \
   --output /path/to/private/pico4-native-bundle
 
-# Optional: enable opt-in native integrations and assemble a private rootless ext4 image
-# (refuses silent file replacement unless --allow-overlay-replace is passed explicitly)
+# Optional, for a clean eligible subset: enable native integrations and assemble a private rootless ext4 image
 PYTHONPATH=native/src python3 -m frico_native build \
   --inputs-dir /path/to/combined-inputs \
   --base-dir /path/to/offline-arm64-base \
@@ -58,6 +57,18 @@ PYTHONPATH=native/src python3 -m frico_native compare-base \
   --bundle /path/to/private/pico4-native-bundle \
   --base-dir /path/to/offline-arm64-base
 ```
+
+A build reports its suggested next command in the text output and in the JSON
+`system_handoff_interface`. With no base or with a blocked, incomplete,
+conflicting, or review-only base, keep the overlays separate and use
+`compare-base`. Exit `0` means the comparison ran successfully; check
+`merge_plan.separate_overlay_review_status`, the blockers and conflicts, and
+`suitable_for_frico_system_clean_assembly` for the actual verdict.
+
+For a clean eligible subset with no reported conflicts, the handoff shows
+`frico_native build --assemble-rootfs` with the same inputs and opt-ins. Supply
+a new private output directory outside the repository. The native builder
+checks the base again and refuses file replacement without explicit approval.
 
 ## Opt-In Native Integrations (Disabled by Default)
 
