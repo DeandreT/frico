@@ -1,0 +1,101 @@
+# Optional ARM64 Gamescope & Xwayland Session Layer (`system/gamescope/`)
+
+MIT-licensed offline builder, read-only verifier, base composer, rootless ext4 handoff, and closed-sandbox verifier that stages an optional, self-contained open-source ARM64 **Gamescope** (`--backend openvr`) + **Xwayland** + **SDL2-compat / SDL3** + **XKB** overlay layer outside the repository.
+
+Designed to compose cleanly atop [`frico_system_base`](../base/README.md) (`pico4-runtime`) for downstream [`frico_native`](../../native/README.md) (`native-build --base-dir`) and [`frico_target`](../../target/README.md) workflows with zero path clobbering, zero modifications to default builds or pristine clean roots, and zero proprietary software.
+
+## Pinned FOSS Delta & Sibling Pin Reuse
+
+No upstream archives or binaries are stored in this repository. Pin metadata lives in [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json):
+
+- **47 new pinned FOSS delta packages** (~19.16 MiB compressed):
+  - `overpressure-gamescope` `3.16.28-1` (`BSD-2-Clause`, `overpressure/packages` `2026.12.6`): `/usr/bin/gamescope` (with compiled `COpenVRBackend` `--backend openvr` and `--vr-overlay-*`), helper utilities, Vulkan WSI implicit layer, and Lua scripts/looks.
+  - `xorg-xwayland` `24.1.9-1`, `xorg-server-common` `21.1.20-1`, `xorg-xkbcomp` `1.4.7-1`, and `xkeyboard-config` `2.46-1` (matched to `overpressure/packages` `packages.lock`).
+  - `sdl2-compat` `2.32.58-1.2` (`Zlib`) and `sdl3` `3.2.26-1` (`Zlib`, required because `sdl2-compat` `dlopen`s `libSDL3.so.0` in its static constructor).
+  - Exact missing transitive `DT_NEEDED` libraries (`seatd` `libseat.so.1`, `libinput`, `libei`/`libeis`/`liboeffis`, `libxkbcommon` without `libxkbregistry`, `libdecor` without Cairo/GTK plugins, `pixman`, `libepoxy`, `libxcvt`, `libxfont2`, `libtirpc`, `nettle`, `luajit`, `lcms2`, `libavif` + AV1 codecs, and X11/XKB/input runtime libraries).
+- **3 already-pinned packages reused read-only via `frico_system_base.describe_profile_inputs("pico4-runtime")` (`all_packages`, zero duplicate pins or redownloads):**
+  - `glibc` (`steamframe/manifests/steamframe_systemd_257_foss.json`): `usr/lib/libmvec.so*` (required by `gamescope`).
+  - `wayland` (`xr/driver/manifests/pico4_monado_basalt_delta.json`): `usr/lib/libwayland-server.so*` (required by `gamescope`).
+  - `deckard-mesa-linux-aarch64` (`graphics/manifests/steamframe_arm64_turnip.json`): `usr/lib/libgbm.so*` (required by `Xwayland`).
+
+## Clean Layer, Verification & Composition Boundaries
+
+- Stages into a brand-new private (`0700`) directory outside the repository, live `$HOME`, system trees, and inputs; refuses to reuse, overwrite, or `chmod` any pre-existing path, while preserving exact internal directory modes (`0755`, plus special base modes like `0555`/`1777` during `compose-base`) even under `umask 077`.
+- Rejects leaf-vs-leaf, leaf-vs-directory, directory-vs-leaf, and ancestor-symlink conflicts at build, verify, and merge time using strictly no-follow confined file descriptors (never mutating `--inputs-dir`, `--base-dir`, `--base-out-dir`, or `--gamescope-out-dir`).
+- Default `verify` enforces shipped canonical provenance (`is_shipped_default_manifest=true`, exact 50-package catalog match, `counts`, `scope_boundaries`, modes, digests, and ARM64 ELF/OpenVR markers). Custom fixtures require explicit `--manifest` to verify and are declined in production `compose-base`, `compose-ext4`, and `verify-sandbox`.
+- `compose-base` emits `<OUT>/base/` (directly usable by `native-build --base-dir <OUT>/base` alongside native manager/audio/Wi-Fi overlays) and a distinct `0600` `<OUT>/composed-manifest.json` so it is never conflated with an unmodified `frico_system_base` `manifest.json`.
+- Strictly excludes Lavapipe (`vulkan-swrast`/`llvm-libs`), proprietary Valve SteamVR (`/opt/steamvr`), Steam Client, device firmware, SUID/SGID files, PAM/polkit/sysusers/tmpfiles/udev/systemd service activation policy, and dev headers. Every manifest records `boot_ready: false` and `flashable_image: false`.
+
+## Stable CLI & Python API (for Root Workflows & Composition)
+
+Run from the repository root with `PYTHONPATH=system/gamescope/src`:
+
+```bash
+# 0. Machine-readable offline pin plan (delegated sibling manifests + 47 delta pins)
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope layer-inputs --format json
+
+# 1. Verify local staged FOSS inputs offline (repeatable --inputs-dir; handles missing pins cleanly)
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope plan \
+  --inputs-dir /path/to/shared-inputs \
+  --inputs-dir /path/to/base-runtime-delta \
+  --inputs-dir /path/to/gamescope-delta \
+  --format json
+
+# 2. Materialize optional layer into a brand-new private (0700) output dir outside the repo
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope build \
+  --inputs-dir /path/to/shared-inputs \
+  --inputs-dir /path/to/base-runtime-delta \
+  --inputs-dir /path/to/gamescope-delta \
+  --base-dir /path/to/pico4-runtime-base/base \
+  --output /path/to/private/gamescope-layer-out
+
+# 3. Verify staged manifest.json, canonical package pins, modes, digests, ARM64 ELFs, and non-clobber
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope verify \
+  /path/to/private/gamescope-layer-out \
+  --base-dir /path/to/pico4-runtime-base/base
+
+# 4. Compose verified shipped pico4-runtime base + Gamescope layer into a fresh private base/
+#    usable directly by `frico_native build --base-dir <OUT>/base` (with manager/audio/Wi-Fi overlays)
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope compose-base \
+  --base-out-dir /path/to/pico4-runtime-base \
+  --gamescope-out-dir /path/to/private/gamescope-layer-out \
+  --output /path/to/private/composed-base-out
+
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope verify-composed-base \
+  /path/to/private/composed-base-out
+
+# 5. Offline ELF viability + xr/session prerequisite check on composed base + target
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope check-viability \
+  --base-dir /path/to/pico4-runtime-base/base \
+  --gamescope-overlay-dir /path/to/private/gamescope-layer-out/overlay \
+  --target-overlay-dir /path/to/staged-target/overlay
+
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope inspect-session \
+  --base-dir /path/to/pico4-runtime-base/base \
+  --gamescope-overlay-dir /path/to/private/gamescope-layer-out/overlay \
+  --target-stage-dir /path/to/staged-target \
+  --format json
+
+# 6. Closed bwrap --unshare-all + qemu-aarch64 proof on VERIFIED inputs only (no compositor/SteamVR)
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope verify-sandbox \
+  --composed-base-dir /path/to/private/composed-base-out \
+  --target-stage-dir /path/to/staged-target \
+  --format json
+```
+
+Importable Python API (`frico_system_gamescope`): `describe_layer_inputs`, `plan_gamescope_layer`, `build_gamescope_layer`, `verify_gamescope_layer`, `compose_base_with_gamescope`, `verify_composed_base`, `check_composed_viability`, `inspect_composed_session`, `compose_and_verify_ext4`, `verify_sandbox_execution`, `LAYER_NAME`, `COMPATIBLE_BASE_PROFILE`, `DELTA_MANIFEST_RELPATH`.
+
+## Offline Tests
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=system/gamescope/src python3 -m unittest discover -s system/gamescope/tests -v
+```
+
+## Limits
+
+- Staging, base composition, and closed sandbox verification prove static integrity, non-clobbering composition, ARM64 ELF linkage, `gamescope --version` / `--help` OpenVR backend flags, `Xwayland -version`, `xkbcomp -version`, and offline `xr/session` FOSS readiness (`foss-ready-pending-owner-steamvr`).
+- No compositor session, Xwayland display server, SteamVR daemon, GPU scanout, or physical PICO 4 hardware test is performed. Owner-supplied `/opt/steamvr` (`vrserver`, `vrcompositor`, controller remapping destination), Steam Client, device firmware, and live user-session bringup remain external prerequisites.
+
+## Licensing
+
+Original code, tests, manifests, and documentation under `system/gamescope/` are **MIT-licensed** ([`LICENSE`](../../LICENSE)). Staged upstream packages retain their respective upstream open-source licenses recorded in [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json) and copied under `/usr/share/licenses/` in the staged overlay.
