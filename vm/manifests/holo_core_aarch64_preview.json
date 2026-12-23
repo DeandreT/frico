@@ -1,0 +1,387 @@
+{
+  "schema_version": 1,
+  "name": "holo-core-aarch64-preview-mash-20251118.3",
+  "description": "Minimal FOSS ARM64 Linux virt kernel + Valve/Collabora Holo Core aarch64 preview userspace manifest (with optional Holo Core OpenXR loader integration, community overpressure/linux phoenix/7.2-15 kernel, and optional direct ext4 root boot via frico_system + pico4-base) for isolated headless QEMU system verification.",
+  "scope_boundaries": {
+    "execution_target": "host_qemu_system_aarch64_virt",
+    "pico4_hardware_booted": false,
+    "steamvr_executed": false,
+    "proprietary_or_eula_artifacts": false
+  },
+  "primary_sources": {
+    "collabora_blog": "https://www.collabora.com/news-and-blog/news-and-events/building-an-arch-linux-aarch64-port-for-holo-core.html",
+    "holo_core_preview_root": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/",
+    "holo_core_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/core.db.tar.xz",
+      "sha256": "749c5120622a0218a83259e3d3e0d70383e7e29ff710f419f068024a29aa28e5"
+    },
+    "holo_extra_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/extra.db.tar.xz",
+      "sha256": "cca1ced1cf1eb64c4b507c64b968c7a696fd4f67a546e3f35403d56d6a8bbe05"
+    },
+    "debian_release": {
+      "url": "https://deb.debian.org/debian/dists/trixie/Release",
+      "sha256sums_url": "https://deb.debian.org/debian/dists/trixie/main/installer-arm64/20250803+deb13u8/images/SHA256SUMS",
+      "sha256sums_sha256": "5bef083e20b874b76404aa67a5dcfd21b601de1d9c40cbeb65463cd869f9ff4b"
+    },
+    "overpressure_phoenix_kernel_json": {
+      "url": "https://raw.githubusercontent.com/overpressure/phoenix/main/kernel.json",
+      "release_tag": "phoenix/7.2-15",
+      "commit": "dc26a086d9744a3fbc6f0adedd0927ea4422a67f",
+      "config_sha256": "1a11b02cfcce1f6b937b1b2958fd9e9a9c0b5c0b26cc0da6f2bb6323b0f981e3",
+      "version_sha256": "09c671222d5f2fced0b46bdcd76e4c98c55b06ab74f1847a95ceb88a61ac1049"
+    },
+    "overpressure_packages": {
+      "repository": "https://github.com/overpressure/packages",
+      "tag": "2026.12.6",
+      "commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+      "sha256sums_url": "https://github.com/overpressure/packages/releases/download/2026.12.6/SHA256SUMS",
+      "sha256sums_sha256": "f9537f85957a8a3dda7c318dff34c28239671c569184147c8dc86588921882e8"
+    }
+  },
+  "kernel": {
+    "id": "debian-trixie-arm64-linux",
+    "filename": "debian-trixie-arm64-linux",
+    "description": "Debian 13.8 (trixie) installer-arm64 20250803+deb13u8 generic ARM64 Linux kernel (6.12.117+deb13-arm64, 4 KiB pages, little-endian Image)",
+    "url": "https://deb.debian.org/debian/dists/trixie/main/installer-arm64/20250803+deb13u8/images/netboot/debian-installer/arm64/linux",
+    "license": "GPL-2.0-only",
+    "size": 37732288,
+    "sha256": "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
+    "upstream_index_entry": "./netboot/debian-installer/arm64/linux",
+    "expected_uname_r_prefix": "6.12.",
+    "compressed": null,
+    "decompressed_size": null,
+    "decompressed_sha256": null,
+    "recommended_memory_mb": 512
+  },
+  "alternate_kernels": {
+    "phoenix-7.2-15": {
+      "id": "phoenix-7.2-15",
+      "filename": "phoenix-7.2-15-Image.gz",
+      "description": "Community overpressure/linux phoenix/7.2-15 prebuilt ARM64 Image.gz (7.2.0-pico4, commit dc26a086d974; not an official PICO kernel) validated against overpressure/phoenix kernel.json with built-in PL011 console, initrd, ext4, PCIe NVMe, GICv3, PSCI, and 4 KiB pages",
+      "url": "https://github.com/overpressure/linux/releases/download/phoenix/7.2-15/Image.gz",
+      "license": "GPL-2.0-only",
+      "size": 28859216,
+      "sha256": "d6dd40013764f7bc4cbc510d892ce82aacc3ccad9a75fdb41df4c7925c80dc89",
+      "upstream_index_entry": "Image.gz",
+      "expected_uname_r_prefix": "7.2.0-pico4",
+      "compressed": "gzip",
+      "decompressed_size": 142133256,
+      "decompressed_sha256": "0a8024d8bec4719f307618d3ea1e2e97e5c6ff01734499c12abc1b87320175dc",
+      "recommended_memory_mb": 768
+    }
+  },
+  "packages": [
+    {
+      "name": "glibc",
+      "repo": "core",
+      "version": "2.42+r33+gde1fe81f4714-1",
+      "arch": "aarch64",
+      "filename": "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/glibc-2.42%2Br33%2Bgde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "license": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 13572740,
+      "sha256": "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
+      "extract_files": [
+        "usr/lib/ld-linux-aarch64.so.1",
+        "usr/lib/libc.so.6",
+        "usr/bin/getconf"
+      ]
+    },
+    {
+      "name": "bash",
+      "repo": "core",
+      "version": "5.3.3-2",
+      "arch": "aarch64",
+      "filename": "bash-5.3.3-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/bash-5.3.3-2-aarch64.pkg.tar.zst",
+      "license": ["GPL-3.0-or-later"],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 2451715,
+      "sha256": "c5a787770d69706d27da3d716c479505d12fb4a51e351ab3e10a6370bd16c0cf",
+      "extract_files": [
+        "usr/bin/bash",
+        "usr/bin/sh"
+      ]
+    },
+    {
+      "name": "readline",
+      "repo": "core",
+      "version": "8.3.001-1",
+      "arch": "aarch64",
+      "filename": "readline-8.3.001-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/readline-8.3.001-1-aarch64.pkg.tar.zst",
+      "license": ["GPL-3.0-or-later"],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 489145,
+      "sha256": "634f4060d127f8c32c516adadfa9ce66295b7dc06bba15a32c70fa7e91afd8d5",
+      "extract_files": [
+        "usr/lib/libreadline.so.8",
+        "usr/lib/libreadline.so.8.3"
+      ]
+    },
+    {
+      "name": "ncurses",
+      "repo": "core",
+      "version": "6.5-4",
+      "arch": "aarch64",
+      "filename": "ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/ncurses-6.5-4-aarch64.pkg.tar.zst",
+      "license": ["MIT-open-group"],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1348626,
+      "sha256": "13251e30eaf6cb4c86a246fe098a2c050f722603c0e186f7f2fa071e9f834cc6",
+      "extract_files": [
+        "usr/lib/libncursesw.so.6",
+        "usr/lib/libncursesw.so.6.5"
+      ]
+    },
+    {
+      "name": "busybox",
+      "repo": "extra",
+      "version": "1.36.1-2.2",
+      "arch": "aarch64",
+      "filename": "busybox-1.36.1-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/busybox-1.36.1-2.2-aarch64.pkg.tar.zst",
+      "license": ["GPL-2.0-only"],
+      "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+      "size": 1029225,
+      "sha256": "4f00454b717148a7bb865be7ac1845124670234f414ac072215e1751fd01eae2",
+      "extract_files": [
+        "usr/bin/busybox"
+      ]
+    },
+    {
+      "name": "filesystem",
+      "repo": "core",
+      "version": "2025.10.12-1",
+      "arch": "any",
+      "filename": "filesystem-2025.10.12-1-any.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/filesystem-2025.10.12-1-any.pkg.tar.zst",
+      "license": ["0BSD"],
+      "packager": "David Runge <dvzrv@archlinux.org>",
+      "size": 15479,
+      "sha256": "6b6c3fee7432204840d3b6afc9bc1a68c28f591a47fb220071715c40cca956df",
+      "extract_files": [
+        "usr/lib/os-release"
+      ]
+    }
+  ],
+  "expected_member_digests": {
+    "usr/bin/bash": {
+      "sha256": "e2c3e8bd1eff2f7b3f867a84cafb7d419ce0d4f627705d81c9bf03a92bee770f",
+      "elf_build_id": "6b5cf11c690122687bb20c169b56aadf44a9aeb6",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/libc.so.6": {
+      "sha256": "ed2e29411d8f82e2860458d0e1f281333a98509f5d47234c9cb5d6e3f925a18e",
+      "require_aarch64_elf": true
+    },
+    "usr/lib/ld-linux-aarch64.so.1": {
+      "sha256": "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1",
+      "require_aarch64_elf": true
+    },
+    "usr/bin/busybox": {
+      "sha256": "29c8eb905313f8a7cac187f827c8911d9b1a3d989f3c0bf5b777458b63a6f0e9",
+      "require_aarch64_elf": true
+    }
+  },
+  "expected_guest_facts": {
+    "uname_s": "Linux",
+    "uname_m": "aarch64",
+    "pagesize": 4096,
+    "long_bit": 64,
+    "glibc_conf": "glibc 2.42",
+    "bash_version_prefix": "5.3.3",
+    "machtype": "aarch64-unknown-linux-gnu",
+    "bash_banner_substrings": [
+      "GNU bash, version 5.3.3",
+      "aarch64-unknown-linux-gnu"
+    ],
+    "ldso_banner_substrings": [
+      "ld.so",
+      "2.42"
+    ],
+    "libc_banner_substrings": [
+      "GNU C Library",
+      "2.42"
+    ],
+    "busybox_banner_substrings": [
+      "BusyBox v1.36.1"
+    ],
+    "required_bash_linked_libs": [
+      "libreadline.so.8",
+      "libc.so.6",
+      "libncursesw.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "controlled_fail_exit_rc": 42,
+    "controlled_fail_missing_rc": 127
+  },
+  "xr_profile": {
+    "description": "Optional Holo Core aarch64 libopenxr_loader 1.1.53 + runtime deps for exercising Frico's Linux ARM64 OpenXR capability probe with the offline mock OpenXR runtime fixture.",
+    "extra_extract_from_base": {
+      "glibc": [
+        "usr/lib/libm.so.6",
+        "usr/lib/libdl.so.2"
+      ]
+    },
+    "packages": [
+      {
+        "name": "openxr",
+        "repo": "extra",
+        "version": "1.1.53-1",
+        "arch": "aarch64",
+        "filename": "openxr-1.1.53-1-aarch64.pkg.tar.zst",
+        "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/openxr-1.1.53-1-aarch64.pkg.tar.zst",
+        "license": ["Apache-2.0"],
+        "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+        "size": 1979687,
+        "sha256": "92cd8be67e351eb0e7cd3800cd9e2b35b5bc4d99c6a3fb3d201a7a89b7c464e7",
+        "extract_files": [
+          "usr/lib/libopenxr_loader.so.1",
+          "usr/lib/libopenxr_loader.so.1.1.53"
+        ]
+      },
+      {
+        "name": "jsoncpp",
+        "repo": "extra",
+        "version": "1.9.6-3",
+        "arch": "aarch64",
+        "filename": "jsoncpp-1.9.6-3-aarch64.pkg.tar.zst",
+        "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/jsoncpp-1.9.6-3-aarch64.pkg.tar.zst",
+        "license": ["MIT", "custom:Public_Domain"],
+        "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+        "size": 218081,
+        "sha256": "cf1dfab22f93ee5b2d6b42001b71374c304c5cf5f19062c8888feb27ca01909c",
+        "extract_files": [
+          "usr/lib/libjsoncpp.so.26"
+        ]
+      },
+      {
+        "name": "gcc-libs",
+        "repo": "core",
+        "version": "15.2.1+r301+gf24307422d1d-1",
+        "arch": "aarch64",
+        "filename": "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst",
+        "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/gcc-libs-15.2.1%2Br301%2Bgf24307422d1d-1-aarch64.pkg.tar.zst",
+        "license": ["GPL-3.0-with-GCC-exception", "GFDL-1.3-or-later"],
+        "packager": "GitLab CI Package Builder <ci-package-builder-1@steamos.cloud>",
+        "size": 46381708,
+        "sha256": "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511",
+        "extract_files": [
+          "usr/lib/libstdc++.so.6",
+          "usr/lib/libstdc++.so.6.0.34",
+          "usr/lib/libgcc_s.so.1"
+        ]
+      }
+    ],
+    "expected_member_digests": {
+      "usr/lib/libopenxr_loader.so.1.1.53": {
+        "sha256": "4bcd5e266abc06e99758e73ea92512332c810be6a19bdcdb43424af99daefc23",
+        "elf_build_id": "b946eb53696b3bf77cc76a6ef38be9bb5bb60089",
+        "require_aarch64_elf": true
+      },
+      "usr/lib/libjsoncpp.so.26": {
+        "sha256": "9936f1ffec1475f25d1ee72a7732158c383a1571c0d003ba873daefdde24d411",
+        "elf_build_id": "b395f26fef23be52b73da4fb045c351e0707fa78",
+        "require_aarch64_elf": true
+      },
+      "usr/lib/libstdc++.so.6.0.34": {
+        "sha256": "63b134b2792b915eaa6b50574e22fb35cd2c1e6fbcc8e4547646eb2a3a06dbd4",
+        "elf_build_id": "70a36ad9273f253b73e13115c3283a9722c9eaff",
+        "require_aarch64_elf": true
+      },
+      "usr/lib/libgcc_s.so.1": {
+        "sha256": "9c722d8340e2a6f02bd2f901ea547965fb0376a6720789e079983eb6baebe794",
+        "elf_build_id": "a30ed3d70da09f5725c6dad97e66619680331094",
+        "require_aarch64_elf": true
+      },
+      "usr/lib/libm.so.6": {
+        "sha256": "ec15fe0eff89161d7c3144337c207ceb52c6dc2b6c97968af3dd014202bd1a03",
+        "require_aarch64_elf": true
+      },
+      "usr/lib/libdl.so.2": {
+        "sha256": "f1769585bed03564cd2f75f490a9e2a50af479fc5f645d9920bea19727883ceb",
+        "require_aarch64_elf": true
+      }
+    },
+    "expected_guest_xr_facts": {
+      "required_loader_linked_libs": [
+        "libjsoncpp.so.26",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "mock_profile": "steam_frame_ref",
+      "expected_runtime_name": "Frico Mock SteamFrame Ref",
+      "expected_runtime_version": "2.19.0",
+      "expected_negotiated_api_version": "1.1",
+      "expected_view_count": 2,
+      "expected_recommended_width": 2160,
+      "expected_recommended_height": 2160,
+      "expected_refresh_rates_hz": [72.0, 90.0, 120.0, 144.0],
+      "expected_accepted_profiles": [
+        "/interaction_profiles/khr/simple_controller",
+        "/interaction_profiles/bytedance/pico4_controller",
+        "/interaction_profiles/valve/index_controller",
+        "/interaction_profiles/khr/generic_controller"
+      ],
+      "expected_no_runtime_rc": 1,
+      "expected_no_runtime_results": [
+        "XR_ERROR_FILE_ACCESS_ERROR",
+        "XR_ERROR_RUNTIME_UNAVAILABLE"
+      ],
+      "forbidden_canary_tokens": [
+        "CANARY-SERIAL-DO-NOT-LEAK",
+        "998877",
+        "3735892305",
+        "dead5151",
+        "5eedbeef",
+        "6840331637184746872"
+      ]
+    }
+  },
+  "ext4_profile": {
+    "description": "Optional direct ext4 rootfs boot via frico_system + pinned community PICO 4 open package (pico4-base from overpressure/packages 2026.12.6, Unlicense) on read-only emulated NVMe.",
+    "default_kernel_profile": "phoenix-7.2-15",
+    "volume_label": "frico-vm-root",
+    "block_device": "/dev/nvme0n1",
+    "packages": [
+      {
+        "name": "pico4-base",
+        "repo": "overpressure",
+        "version": "2026.12.4-1",
+        "arch": "any",
+        "filename": "pico4-base-2026.12.4-1-any.pkg.tar.zst",
+        "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/pico4-base-2026.12.4-1-any.pkg.tar.zst",
+        "license": ["Unlicense"],
+        "packager": "overpressure/packages 2026.12.6 (commit a78867170d00)",
+        "size": 18410,
+        "sha256": "80c90b860b65e80d8141a54d0037ac3c50359941f868c25df5c2aefa0060251c",
+        "extract_files": [
+          "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf",
+          "etc/sysctl.d/50-pico4-memory.conf",
+          "usr/lib/systemd/system-preset/50-pico4-base.preset"
+        ]
+      }
+    ],
+    "expected_member_digests": {
+      "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf": {
+        "sha256": "f37bebf116496cac778724b1270030c500559c54e7b828daff7b28cb4da8ac8a",
+        "require_aarch64_elf": false
+      },
+      "etc/sysctl.d/50-pico4-memory.conf": {
+        "sha256": "335e235d1c7ec9aaf434e07e5b9e8415077cb4c99088ee43765f58abc2d369dc",
+        "require_aarch64_elf": false
+      },
+      "usr/lib/systemd/system-preset/50-pico4-base.preset": {
+        "sha256": "e144487e69f248d0aea93f1b90b0fa5f7e81069effd565760900f2cf4cce9d6e",
+        "require_aarch64_elf": false
+      }
+    }
+  }
+}
