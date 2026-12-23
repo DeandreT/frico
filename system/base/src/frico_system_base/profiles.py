@@ -633,6 +633,12 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
         "usr/lib/systemd/system/dbus.service",
         "usr/lib/systemd/user/dbus.service",
     ),
+    # Stock upstream systemd 257.7-2.2 D-Bus system policies permitting root ownership of
+    # org.freedesktop.systemd1 (PID 1) and org.freedesktop.login1 (systemd-logind) under dbus-broker.
+    "systemd": (
+        "usr/share/dbus-1/system.d/org.freedesktop.systemd1.conf",
+        "usr/share/dbus-1/system.d/org.freedesktop.login1.conf",
+    ),
     # Stock PipeWire 1:1.6.8, WirePlumber 0.5.14, Lua, ALSA 1.2.14 (from system/audio/audio_abi_pins.json + delta).
     "libpipewire": (
         "usr/lib/libpipewire-0.3.so.0",

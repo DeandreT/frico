@@ -68,6 +68,8 @@ from .runner import (
 
 NATIVE_BOOT_TARGET = "frico-native-check.target"
 NATIVE_SYSTEMD_PATH = "/usr/lib/systemd/systemd"
+SYSTEMD_BUS_NAMES = ("org.freedesktop.systemd1", "org.freedesktop.login1")
+LOGIND_UNIT = "systemd-logind.service"
 MAX_NATIVE_EXT4_BYTES = 1024 * 1024 * 1024  # 1 GiB (matches frico_system ResourceLimits)
 MAX_MANIFEST_JSON_BYTES = 32 * 1024 * 1024
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
@@ -234,6 +236,7 @@ class ParsedNativeConsole:
     xr_vit_json_raw: str | None
     standalone_check_json_raw: str | None
     standalone_check_stderr_raw: str | None
+    dbus_list_names_raw: str | None
     systemd_banner_seen: bool
     steamos_welcome_seen: bool
     missing_machine_id_ro_logged: bool
@@ -277,6 +280,8 @@ class NativeBootReport:
     checks: dict[str, bool]
     failures: tuple[str, ...]
     standalone_check_report: dict[str, Any] | None = None
+    ephemeral_overlay: bool = False
+    system_services_report: dict[str, Any] | None = None
     scope_boundaries: dict[str, Any] = field(default_factory=dict)
     console_output: str = ""
 
@@ -314,6 +319,8 @@ class NativeBootReport:
             "external_monado_abi_report": self.external_monado_abi_report,
             "external_driver_smoke_report": self.external_driver_smoke_report,
             "standalone_check_report": self.standalone_check_report,
+            "ephemeral_overlay": self.ephemeral_overlay,
+            "system_services_report": self.system_services_report,
             "checks": dict(self.checks),
             "failures": list(self.failures),
             "scope_boundaries": dict(self.scope_boundaries),
@@ -635,6 +642,37 @@ def audit_native_ext4_manifest(
     has_ld_so_cache = "etc/ld.so.cache" in by_path
     has_manager_profile = "usr/share/steamos-manager/devices/pico-phoenix.toml" in by_path
     has_python3_runtime = "usr/bin/python3" in by_path
+    dbus_markers = (
+        "usr/bin/dbus-broker",
+        "usr/bin/dbus-broker-launch",
+        "usr/bin/dbus-send",
+        "usr/bin/busctl",
+        "usr/lib/systemd/system/dbus.socket",
+        "usr/lib/systemd/system/dbus.service",
+        "usr/lib/systemd/system/dbus-broker.service",
+        "usr/lib/sysusers.d/dbus.conf",
+        "usr/share/dbus-1/system.conf",
+    )
+    has_dbus_system_bus = all(p in by_path for p in dbus_markers)
+    systemd_dbus_policies = {
+        name: f"usr/share/dbus-1/system.d/{name}.conf" in by_path for name in SYSTEMD_BUS_NAMES
+    }
+    has_systemd_dbus_policies = all(systemd_dbus_policies.values())
+    missing_logind_paths = [
+        path for path in ("usr/lib/systemd/systemd-logind", f"usr/lib/systemd/system/{LOGIND_UNIT}")
+        if path not in by_path
+    ]
+    has_mutable_boot_tools = all(
+        p in by_path
+        for p in (
+            "usr/bin/ldconfig",
+            "usr/bin/systemd-sysusers",
+            "usr/lib/systemd/systemd-random-seed",
+            "usr/bin/getent",
+            "usr/bin/stat",
+            "usr/bin/id",
+        )
+    )
     xr_ext_markers = (
         "usr/lib/libvulkan.so.1.4.328",
         "usr/lib/libfmt.so.12.1.0",
@@ -657,11 +695,27 @@ def audit_native_ext4_manifest(
         "has_manager_profile": has_manager_profile,
         "has_standalone_session": has_verified_standalone,
         "has_python3_runtime": has_python3_runtime,
+        "has_dbus_system_bus": has_dbus_system_bus,
+        "has_systemd_dbus_policies": has_systemd_dbus_policies,
+        "systemd_dbus_policies": systemd_dbus_policies,
+        "missing_logind_paths": missing_logind_paths,
+        "has_mutable_boot_tools": has_mutable_boot_tools,
         "ext4_entry_count": len(by_path),
     }
 
     # 4. Static profile gaps observed directly from the manifest
     static_gaps: list[dict[str, str]] = []
+    if has_dbus_system_bus and not has_systemd_dbus_policies:
+        static_gaps.append(
+            {
+                "gap": "missing_systemd_dbus_policies",
+                "detail": "System D-Bus broker is present; missing upstream systemd D-Bus policies: "
+                + ", ".join(
+                    f"/usr/share/dbus-1/system.d/{name}.conf"
+                    for name, present in systemd_dbus_policies.items() if not present
+                ),
+            }
+        )
     if has_verified_standalone and not has_python3_runtime:
         static_gaps.append(
             {
@@ -743,6 +797,11 @@ def audit_native_ext4_manifest(
     return errors, capabilities, expected_digests, tuple(ld_targets), static_gaps
 
 
+def _has_systemd_bus_policy(capabilities: dict[str, Any], name: str) -> bool:
+    policies = capabilities.get("systemd_dbus_policies", {})
+    return bool(policies.get(name, capabilities.get("has_systemd_dbus_policies")))
+
+
 def verify_native_boot_inputs(
     bundle_dir: Path,
     inputs_dir: Path,
@@ -752,6 +811,7 @@ def verify_native_boot_inputs(
     ext4_manifest_path: Path | None = None,
     xr_probe_bin: Path | None = None,
     xr_driver_probe_bin: Path | None = None,
+    ephemeral_overlay: bool = False,
     native_mod: Any | None = None,
     system_ext4_mod: Any | None = None,
 ) -> NativeBootVerification:
@@ -915,6 +975,30 @@ def verify_native_boot_inputs(
             continue
         external_probe_digests[guest_key] = psha
 
+    if ephemeral_overlay and capabilities:
+        missing_ov_reqs = [
+            req_name
+            for req_name in (
+                "has_mount_binary",
+                "has_empty_machine_id_mountpoint",
+                "has_dbus_system_bus",
+                "has_mutable_boot_tools",
+            )
+            if not capabilities.get(req_name)
+        ]
+        if missing_ov_reqs:
+            errors.append(
+                "--ephemeral-overlay requires a pico4-runtime-class native ext4 missing: "
+                + ", ".join(missing_ov_reqs)
+            )
+        if _has_systemd_bus_policy(capabilities, "org.freedesktop.login1"):
+            missing_logind_paths = capabilities["missing_logind_paths"]
+            if missing_logind_paths:
+                errors.append(
+                    "--ephemeral-overlay requires native logind with the login1 policy; missing: "
+                    + ", ".join("/" + path for path in missing_logind_paths)
+                )
+
     return NativeBootVerification(
         passed=len(errors) == 0,
         bundle_dir=str(bundle_dir),
@@ -936,7 +1020,13 @@ def verify_native_boot_inputs(
     )
 
 
-def render_native_bootstrap_init_script(*, has_xr_probe: bool, has_driver_probe: bool) -> str:
+def render_native_bootstrap_init_script(
+    *,
+    has_xr_probe: bool,
+    has_driver_probe: bool,
+    ephemeral_overlay: bool = False,
+    has_standalone_session: bool = False,
+) -> str:
     """Render the tiny external initramfs /init that mounts native ext4 RO and switch_roots to real systemd."""
     copy_bins = ""
     if has_xr_probe or has_driver_probe:
@@ -958,6 +1048,75 @@ def render_native_bootstrap_init_script(*, has_xr_probe: bool, has_driver_probe:
             )
         )
 
+    unit_list = [
+        NATIVE_BOOT_TARGET,
+        "frico-native-ok.service",
+        "frico-native-deliberate-fail.service",
+        "frico-native-probe.service",
+        "frico-native-report.service",
+    ]
+    wants_list = [
+        "frico-native-ok.service",
+        "frico-native-deliberate-fail.service",
+        "frico-native-probe.service",
+        "frico-native-report.service",
+    ]
+    extra_script_copy = ""
+    if ephemeral_overlay and has_standalone_session:
+        unit_list.append("frico-native-standalone-unpriv.service")
+        wants_list.append("frico-native-standalone-unpriv.service")
+        extra_script_copy = (
+            '"$BB" cp /ephemeral-run/frico-native-check/standalone-unpriv.sh '
+            '/run/frico-native-check/standalone-unpriv.sh\n'
+            '"$BB" chmod 0755 /run/frico-native-check/standalone-unpriv.sh\n'
+        )
+
+    if ephemeral_overlay:
+        mount_root_block = """# Mount unmodified native ext4 strictly read-only at /run/frico-native-lower,
+# then overlay an EMPTY in-RAM tmpfs upper/work layer at /sysroot (zero disk mutation).
+"$BB" mkdir -p /run/frico-native-lower /ephemeral-state
+if ! "$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /run/frico-native-lower; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ro_ext4_failed"
+    "$BB" poweroff -f
+fi
+
+if [ ! -f /run/frico-native-lower/usr/lib/systemd/systemd ]; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=missing_native_systemd_on_disk"
+    "$BB" poweroff -f
+fi
+
+if ! "$BB" mount -t tmpfs -o mode=0755,nosuid,nodev,size=128m tmpfs /ephemeral-state; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ephemeral_tmpfs_failed"
+    "$BB" poweroff -f
+fi
+"$BB" mkdir -p /ephemeral-state/upper /ephemeral-state/work
+upper_count=$("$BB" ls -A /ephemeral-state/upper | "$BB" wc -l)
+if [ "$upper_count" -eq 0 ]; then
+    echo "FRICO_NATIVE_OVERLAY_UPPER_EMPTY=1"
+else
+    echo "FRICO_NATIVE_OVERLAY_UPPER_EMPTY=0"
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=overlay_upper_not_empty"
+    "$BB" poweroff -f
+fi
+
+if ! "$BB" mount -t overlay -o "lowerdir=/run/frico-native-lower,upperdir=/ephemeral-state/upper,workdir=/ephemeral-state/work" overlay /sysroot; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_overlay_failed"
+    "$BB" poweroff -f
+fi
+echo "FRICO_NATIVE_BOOTSTRAP_OVERLAY=1"
+"""
+    else:
+        mount_root_block = """if ! "$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ro_ext4_failed"
+    "$BB" poweroff -f
+fi
+
+if [ ! -f /sysroot/usr/lib/systemd/systemd ]; then
+    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=missing_native_systemd_on_disk"
+    "$BB" poweroff -f
+fi
+"""
+
     return f"""#!/usr/bin/busybox sh
 # SPDX-License-Identifier: MIT
 # Ephemeral external bootstrap initramfs: NEVER mutates /dev/nvme0n1 and NEVER substitutes systemd.
@@ -978,31 +1137,85 @@ if [ ! -b /dev/nvme0n1 ]; then
     "$BB" poweroff -f
 fi
 
-if ! "$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ro_ext4_failed"
-    "$BB" poweroff -f
-fi
-
-if [ ! -f /sysroot/usr/lib/systemd/systemd ]; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=missing_native_systemd_on_disk"
-    "$BB" poweroff -f
-fi
-
-# Populate ONLY ephemeral /run tmpfs (zero writes to /sysroot).
+{mount_root_block}
+# Populate ONLY ephemeral /run tmpfs (zero writes to lower disk or overlay upper).
 "$BB" mkdir -p /run/systemd/system/{NATIVE_BOOT_TARGET}.wants /run/frico-native-check/tmp
-for u in {NATIVE_BOOT_TARGET} frico-native-ok.service frico-native-deliberate-fail.service frico-native-probe.service frico-native-report.service; do
+for u in {" ".join(unit_list)}; do
     "$BB" cp "/ephemeral-run/systemd/system/$u" "/run/systemd/system/$u"
 done
-for u in frico-native-ok.service frico-native-deliberate-fail.service frico-native-probe.service frico-native-report.service; do
+for u in {" ".join(wants_list)}; do
     "$BB" ln -s "../$u" "/run/systemd/system/{NATIVE_BOOT_TARGET}.wants/$u"
 done
 "$BB" cp /ephemeral-run/frico-native-check/probe.sh /run/frico-native-check/probe.sh
 "$BB" cp /ephemeral-run/frico-native-check/report.sh /run/frico-native-check/report.sh
 "$BB" chmod 0755 /run/frico-native-check/probe.sh /run/frico-native-check/report.sh
-{copy_bins}
+{extra_script_copy}{copy_bins}
 echo "FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT=1"
 "$BB" mount --move /run /sysroot/run
 exec "$BB" switch_root /sysroot {NATIVE_SYSTEMD_PATH} systemd.unit={NATIVE_BOOT_TARGET} systemd.log_target=console systemd.log_level=info systemd.show_status=true systemd.crash_reboot=no
+"""
+
+
+def render_native_standalone_unpriv_script() -> str:
+    """Render ephemeral /run/frico-native-check/standalone-unpriv.sh for DynamicUser standalone --check."""
+    return f"""#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# Temporary unprivileged standalone preflight runner (DynamicUser=yes; no launch, no fake users).
+set -u
+export PATH=/usr/bin:/bin
+
+cur_euid=$(/usr/bin/id -u 2>/dev/null || echo 0)
+if [ "$cur_euid" != "0" ] && [ -n "$cur_euid" ]; then
+    echo "FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=1"
+else
+    echo "FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=0"
+fi
+
+# Resolve a genuine non-symlink mode-0700 private XDG_RUNTIME_DIR owned by this dynamic user.
+xdg_dir=""
+if [ -n "${{RUNTIME_DIRECTORY:-}}" ] && [ -d "$RUNTIME_DIRECTORY" ] && [ ! -L "$RUNTIME_DIRECTORY" ]; then
+    xdg_dir="$RUNTIME_DIRECTORY"
+elif [ -n "${{RUNTIME_DIRECTORY:-}}" ] && [ -L "$RUNTIME_DIRECTORY" ]; then
+    cand=$(/usr/bin/readlink -f "$RUNTIME_DIRECTORY" 2>/dev/null || true)
+    if [ -n "$cand" ] && [ -d "$cand" ] && [ ! -L "$cand" ] && [ -r "$cand" ] && [ -w "$cand" ] && [ -x "$cand" ]; then
+        xdg_dir="$cand"
+    fi
+fi
+if [ -z "$xdg_dir" ]; then
+    xdg_dir=$(/usr/bin/mktemp -d /tmp/frico-standalone-xdg.XXXXXX 2>/dev/null || true)
+    if [ -n "$xdg_dir" ]; then
+        /usr/bin/chmod 0700 "$xdg_dir" 2>/dev/null || true
+    fi
+fi
+
+xdg_mode=""
+xdg_is_link=1
+if [ -n "$xdg_dir" ]; then
+    xdg_mode=$(/usr/bin/stat -c '%a' "$xdg_dir" 2>/dev/null || true)
+    if [ -d "$xdg_dir" ] && [ ! -L "$xdg_dir" ]; then
+        xdg_is_link=0
+    fi
+fi
+echo "FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE=$xdg_mode"
+echo "FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK=$xdg_is_link"
+
+check_json=$(XDG_RUNTIME_DIR="$xdg_dir" LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json 2>/tmp/frico-standalone-check.stderr)
+rc=$?
+echo "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_BEGIN"
+while IFS= read -r line; do
+    printf 'FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE=%s\\n' "$line"
+done <<< "$check_json"
+echo "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_END"
+echo "FRICO_NATIVE_STANDALONE_CHECK_RC=$rc"
+echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_BEGIN"
+/usr/bin/head -c {MAX_MONADO_STDERR_CHARS} /tmp/frico-standalone-check.stderr 2>/dev/null || true
+echo ""
+echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_END"
+
+if [ "$rc" -eq 2 ]; then
+    exit 0
+fi
+exit 19
 """
 
 
@@ -1013,6 +1226,7 @@ def render_native_guest_probe_script(
     has_xr_probe: bool = False,
     has_driver_probe: bool = False,
     has_standalone_session: bool = False,
+    ephemeral_overlay: bool = False,
 ) -> str:
     """Render the ephemeral /run/frico-native-check/probe.sh using ONLY native rootfs binaries."""
     hash_lines: list[str] = []
@@ -1125,7 +1339,8 @@ echo "FRICO_VM_XR_VIT_RC=$xr_vit_rc"
 
     standalone_block = ""
     standalone_cond = ""
-    if has_standalone_session:
+    # In --ephemeral-overlay mode, standalone --check executes in its own unprivileged DynamicUser service.
+    if has_standalone_session and not ephemeral_overlay:
         standalone_block = f"""
 echo "FRICO_NATIVE_STANDALONE_CHECK_JSON_BEGIN"
 LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json 2>/run/frico-native-check/tmp/standalone.stderr
@@ -1140,6 +1355,141 @@ echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_END"
 """
         standalone_cond = ' && [ "$standalone_check_rc" -eq 2 ]'
 
+    overlay_services_block = ""
+    if ephemeral_overlay:
+        root_mount_checks = """
+lower_fstype=""
+lower_source=""
+lower_majmin=""
+lower_opts=""
+lower_block_dev=""
+if [ -r /proc/self/mountinfo ]; then
+    while IFS= read -r mline; do
+        set -- $mline
+        mp="${5:-}"
+        if [ "$mp" = "/run/frico-native-lower" ]; then
+            majmin="${3:-}"
+            vfs_opts="${6:-}"
+            shift 6
+            while [ "$#" -gt 0 ] && [ "$1" != "-" ]; do shift; done
+            if [ "${1:-}" = "-" ]; then
+                lower_majmin="$majmin"
+                lower_fstype="${2:-}"
+                lower_source="${3:-}"
+                lower_opts="${vfs_opts},${4:-}"
+            fi
+        fi
+    done < /proc/self/mountinfo
+fi
+if [ -n "$lower_majmin" ] && [ -e "/sys/dev/block/$lower_majmin" ]; then
+    sys_target=$(/usr/bin/readlink -f "/sys/dev/block/$lower_majmin" 2>/dev/null || true)
+    lower_block_dev="${sys_target##*/}"
+fi
+echo "FRICO_NATIVE_LOWER_FSTYPE=$lower_fstype"
+echo "FRICO_NATIVE_LOWER_SOURCE=$lower_source"
+echo "FRICO_NATIVE_LOWER_DEV_MAJMIN=$lower_majmin"
+echo "FRICO_NATIVE_LOWER_BLOCK_DEV=$lower_block_dev"
+echo "FRICO_NATIVE_LOWER_OPTS=$lower_opts"
+
+(echo "ro-probe" > /run/frico-native-lower/.frico_ro_probe) 2>/dev/null
+lower_write_rc=$?
+echo "FRICO_NATIVE_LOWER_WRITE_RC=$lower_write_rc"
+
+(echo "overlay-rw-probe" > /var/tmp/.frico_overlay_rw_probe) 2>/dev/null
+overlay_write_rc=$?
+/usr/bin/rm -f /var/tmp/.frico_overlay_rw_probe 2>/dev/null || true
+echo "FRICO_NATIVE_OVERLAY_WRITE_RC=$overlay_write_rc"
+"""
+        overlay_services_block = """
+if /usr/bin/getent passwd dbus >/dev/null 2>&1; then
+    echo "FRICO_NATIVE_SYSUSERS_DBUS_PRESENT=1"
+else
+    echo "FRICO_NATIVE_SYSUSERS_DBUS_PRESENT=0"
+fi
+if [ -f /etc/ld.so.cache ]; then
+    ld_cache_sz=$(/usr/bin/stat -c '%s' /etc/ld.so.cache 2>/dev/null || echo 0)
+else
+    ld_cache_sz=0
+fi
+echo "FRICO_NATIVE_LD_SO_CACHE_SIZE=$ld_cache_sz"
+
+# Report random-seed presence & byte count ONLY; NEVER print seed contents.
+if [ -f /var/lib/systemd/random-seed ]; then
+    rseed_sz=$(/usr/bin/stat -c '%s' /var/lib/systemd/random-seed 2>/dev/null || echo 0)
+else
+    rseed_sz=0
+fi
+echo "FRICO_NATIVE_RANDOM_SEED_SIZE=$rseed_sz"
+
+if [ -S /run/dbus/system_bus_socket ]; then
+    echo "FRICO_NATIVE_DBUS_SOCKET_PRESENT=1"
+else
+    echo "FRICO_NATIVE_DBUS_SOCKET_PRESENT=0"
+fi
+
+dbus_names=$(/usr/bin/dbus-send --system --print-reply --dest=org.freedesktop.DBus --reply-timeout=3000 /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>/dev/null)
+dbus_list_rc=$?
+dbus_unique_count=0
+systemd1_listed=0
+login1_listed=0
+echo "FRICO_NATIVE_DBUS_LIST_NAMES_BEGIN"
+while read -r type value; do
+    case "$type:$value" in
+        'method:return '*)
+            echo "method return"
+            ;;
+        'string:"org.freedesktop.DBus"')
+            echo 'string "org.freedesktop.DBus"'
+            ;;
+        'string:"org.freedesktop.systemd1"')
+            echo 'string "org.freedesktop.systemd1"'
+            systemd1_listed=1
+            ;;
+        'string:"org.freedesktop.login1"')
+            echo 'string "org.freedesktop.login1"'
+            login1_listed=1
+            ;;
+        'string:":'*)
+            ((dbus_unique_count += 1))
+            ;;
+    esac
+done <<< "$dbus_names"
+echo "unique connections: $dbus_unique_count"
+echo "FRICO_NATIVE_DBUS_LIST_NAMES_END"
+echo "FRICO_NATIVE_DBUS_LIST_NAMES_RC=$dbus_list_rc"
+
+# Query only owned names, without activating a service or printing reply bodies or errors.
+if [ "$dbus_list_rc" -eq 0 ] && [ "$systemd1_listed" -eq 1 ]; then
+    systemd1_reply=$(/usr/bin/busctl --system --timeout=3s --auto-start=no call \\
+        org.freedesktop.systemd1 /org/freedesktop/systemd1 \\
+        org.freedesktop.DBus.Properties Get ss org.freedesktop.systemd1.Manager Architecture 2>/dev/null)
+    echo "FRICO_NATIVE_SYSTEMD1_QUERY_RC=$?"
+    if [ "$systemd1_reply" = 'v s "arm64"' ]; then
+        echo "FRICO_NATIVE_SYSTEMD1_REPLY_VALID=1"
+    else
+        echo "FRICO_NATIVE_SYSTEMD1_REPLY_VALID=0"
+    fi
+fi
+if [ "$dbus_list_rc" -eq 0 ] && [ "$login1_listed" -eq 1 ]; then
+    login1_reply=$(/usr/bin/busctl --system --timeout=3s --auto-start=no call \\
+        org.freedesktop.login1 /org/freedesktop/login1 \\
+        org.freedesktop.DBus.Properties Get ss org.freedesktop.login1.Manager IdleHint 2>/dev/null)
+    echo "FRICO_NATIVE_LOGIN1_QUERY_RC=$?"
+    case "$login1_reply" in
+        'v b true'|'v b false') echo "FRICO_NATIVE_LOGIN1_REPLY_VALID=1" ;;
+        *) echo "FRICO_NATIVE_LOGIN1_REPLY_VALID=0" ;;
+    esac
+fi
+"""
+        root_pass_cond = '[ "$root_fstype" = "overlay" ] && [ "$lower_fstype" = "ext4" ] && [ "$lower_write_rc" -ne 0 ] && [ "$overlay_write_rc" -eq 0 ] && [ "$dbus_list_rc" -eq 0 ]'
+    else:
+        root_mount_checks = """
+(echo "ro-probe" > /.frico_ro_probe) 2>/dev/null
+root_write_rc=$?
+echo "FRICO_NATIVE_ROOT_WRITE_RC=$root_write_rc"
+"""
+        root_pass_cond = '[ "$root_fstype" = "ext4" ] && [ "$root_write_rc" -ne 0 ]'
+
     return f"""#!/usr/bin/bash
 # SPDX-License-Identifier: MIT
 # Ephemeral external probe running inside /run tmpfs using ONLY genuine native rootfs binaries.
@@ -1147,7 +1497,11 @@ set -u
 export PATH=/usr/bin:/bin
 
 echo "FRICO_NATIVE_PROBE_START=1"
-echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=${{INVOCATION_ID:-}}"
+if [ -n "${{INVOCATION_ID:-}}" ]; then
+    echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=present"
+else
+    echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID="
+fi
 echo "FRICO_NATIVE_UNAME_S=$(/usr/bin/uname -s)"
 echo "FRICO_NATIVE_UNAME_M=$(/usr/bin/uname -m)"
 echo "FRICO_NATIVE_UNAME_R=$(/usr/bin/uname -r)"
@@ -1162,8 +1516,10 @@ echo "FRICO_NATIVE_BASH_VERSION=$(/usr/bin/bash --version 2>/dev/null | /usr/bin
 echo "FRICO_NATIVE_COREUTILS_VERSION=$(/usr/bin/uname --version 2>/dev/null | /usr/bin/head -n 1 || true)"
 
 if [ -r /proc/version ]; then
-    IFS= read -r proc_ver < /proc/version || proc_ver=""
-    echo "FRICO_NATIVE_PROC_VERSION=$proc_ver"
+    read -r proc_os proc_version proc_release _ < /proc/version || proc_release=""
+    if [ "$proc_os $proc_version" = "Linux version" ]; then
+        echo "FRICO_NATIVE_PROC_VERSION=Linux version $proc_release"
+    fi
 fi
 
 os_id=""
@@ -1235,11 +1591,7 @@ echo "FRICO_NATIVE_ROOT_DEV_MAJMIN=$root_majmin"
 echo "FRICO_NATIVE_ROOT_BLOCK_DEV=$root_block_dev"
 echo "FRICO_NATIVE_ROOT_OPTS=$root_opts"
 echo "FRICO_NATIVE_RUN_FSTYPE=$run_fstype"
-
-(echo "ro-probe" > /.frico_ro_probe) 2>/dev/null
-root_write_rc=$?
-echo "FRICO_NATIVE_ROOT_WRITE_RC=$root_write_rc"
-
+{root_mount_checks}
 clean_root_ok=1
 dirty_paths=""
 {clean_checks}
@@ -1251,7 +1603,7 @@ echo "FRICO_NATIVE_ROOT_DIRTY_PATHS=${{dirty_paths# }}"
 all_ld_ok=1
 {ld_section}
 echo "FRICO_NATIVE_ALL_LD_OK=$all_ld_ok"
-{standalone_block}{ext_xr_block}{ext_drv_block}
+{overlay_services_block}{standalone_block}{ext_xr_block}{ext_drv_block}
 handshake_ok=0
 echo "FRICO_VM_HANDSHAKE_READY"
 if IFS= read -r -t 10 hs_line; then
@@ -1292,7 +1644,7 @@ if [ "$probe_mode" = "force-fail" ]; then
     echo "FRICO_VM_RESULT=FAIL"
     echo "FRICO_NATIVE_PROBE_RAN=1"
     exit 17
-elif [ "$root_fstype" = "ext4" ] && [ "$root_write_rc" -ne 0 ] && [ "$clean_root_ok" -eq 1 ] && [ "$all_ld_ok" -eq 1 ] && [ "$handshake_ok" -eq 1 ]{standalone_cond}{ext_xr_cond}{ext_drv_cond}; then
+elif {root_pass_cond} && [ "$clean_root_ok" -eq 1 ] && [ "$all_ld_ok" -eq 1 ] && [ "$handshake_ok" -eq 1 ]{standalone_cond}{ext_xr_cond}{ext_drv_cond}; then
     echo "FRICO_VM_RESULT=PASS"
     echo "FRICO_NATIVE_PROBE_RAN=1"
     exit 0
@@ -1304,40 +1656,99 @@ fi
 """
 
 
-def render_native_guest_report_script() -> str:
+def render_native_guest_report_script(
+    *,
+    ephemeral_overlay: bool = False,
+    has_standalone_session: bool = False,
+) -> str:
     """Render ephemeral /run/frico-native-check/report.sh to query genuine PID 1 states before poweroff."""
-    return """#!/usr/bin/bash
+    pairs = [
+        '"OK:frico-native-ok.service"',
+        '"FAIL:frico-native-deliberate-fail.service"',
+        '"PROBE:frico-native-probe.service"',
+    ]
+    if ephemeral_overlay:
+        pairs.extend(
+            [
+                '"SYSUSERS:systemd-sysusers.service"',
+                '"LDCONFIG:ldconfig.service"',
+                '"RANDOMSEED:systemd-random-seed.service"',
+                '"DBUSSOCK:dbus.socket"',
+                '"DBUSBROKER:dbus-broker.service"',
+                '"LOGIND:systemd-logind.service"',
+            ]
+        )
+        if has_standalone_session:
+            pairs.append('"UNPRIVSA:frico-native-standalone-unpriv.service"')
+    pair_list = " ".join(pairs)
+    failed_units_status = 'echo "FRICO_NATIVE_FAILED_UNITS_RC=$failed_units_rc"' if ephemeral_overlay else ""
+    return f"""#!/usr/bin/bash
 # SPDX-License-Identifier: MIT
 # Ephemeral report script querying genuine systemd PID 1 unit states before clean poweroff.
 set -u
 export PATH=/usr/bin:/bin
 
-for pair in "OK:frico-native-ok.service" "FAIL:frico-native-deliberate-fail.service" "PROBE:frico-native-probe.service"; do
-    tag="${pair%%:*}"
-    unit="${pair#*:}"
-    echo "FRICO_NATIVE_${tag}_ACTIVE_STATE=$(/usr/bin/systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${tag}_SUB_STATE=$(/usr/bin/systemctl show -p SubState --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${tag}_RESULT=$(/usr/bin/systemctl show -p Result --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${tag}_EXIT_STATUS=$(/usr/bin/systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null || true)"
+for pair in {pair_list}; do
+    tag="${{pair%%:*}}"
+    unit="${{pair#*:}}"
+    echo "FRICO_NATIVE_${{tag}}_ACTIVE_STATE=$(/usr/bin/systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
+    echo "FRICO_NATIVE_${{tag}}_SUB_STATE=$(/usr/bin/systemctl show -p SubState --value "$unit" 2>/dev/null || true)"
+    echo "FRICO_NATIVE_${{tag}}_RESULT=$(/usr/bin/systemctl show -p Result --value "$unit" 2>/dev/null || true)"
+    echo "FRICO_NATIVE_${{tag}}_EXIT_STATUS=$(/usr/bin/systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null || true)"
 done
 
 echo "FRICO_NATIVE_FAILED_UNITS_BEGIN"
-/usr/bin/systemctl list-units --failed --no-legend --no-pager --plain --full 2>/dev/null || true
+/usr/bin/systemctl list-units --failed --no-legend --no-pager --plain --full 2>/dev/null
+failed_units_rc=$?
 echo "FRICO_NATIVE_FAILED_UNITS_END"
+{failed_units_status}
 echo "FRICO_NATIVE_REPORT_COMPLETE=1"
 echo "FRICO_NATIVE_SHUTDOWN_REQUEST=1"
 exit 0
 """
 
 
-def _render_ephemeral_systemd_units() -> dict[str, str]:
-    return {
+def _render_ephemeral_systemd_units(
+    *,
+    ephemeral_overlay: bool = False,
+    has_standalone_session: bool = False,
+    request_logind: bool = False,
+) -> dict[str, str]:
+    target_wants = [
+        "frico-native-ok.service",
+        "frico-native-deliberate-fail.service",
+        "frico-native-probe.service",
+        "frico-native-report.service",
+    ]
+    probe_after = [
+        "basic.target",
+        "frico-native-ok.service",
+        "frico-native-deliberate-fail.service",
+    ]
+    report_deps = [
+        "frico-native-ok.service",
+        "frico-native-deliberate-fail.service",
+        "frico-native-probe.service",
+    ]
+    if ephemeral_overlay:
+        bus_units = ["dbus.socket", "dbus.service"]
+        if request_logind:
+            bus_units.append(LOGIND_UNIT)
+        target_wants = bus_units + target_wants
+        probe_after.extend(bus_units)
+        report_deps = bus_units + report_deps
+        if has_standalone_session:
+            target_wants.append("frico-native-standalone-unpriv.service")
+            probe_after.append("frico-native-standalone-unpriv.service")
+            report_deps.append("frico-native-standalone-unpriv.service")
+
+    units = {
         NATIVE_BOOT_TARGET: f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Unmodified Native Filesystem Boot Check Target
 Requires=basic.target
 After=basic.target
-Wants=frico-native-ok.service frico-native-deliberate-fail.service frico-native-probe.service frico-native-report.service
+Wants={" ".join(target_wants)}
 AllowIsolate=yes
 """,
         "frico-native-ok.service": """# SPDX-License-Identifier: MIT
@@ -1367,10 +1778,10 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console
 """,
-        "frico-native-probe.service": """# SPDX-License-Identifier: MIT
+        "frico-native-probe.service": f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Unmodified Native Userspace and XR Linkage Probe
-After=basic.target frico-native-ok.service frico-native-deliberate-fail.service
+After={" ".join(probe_after)}
 Before=frico-native-report.service
 
 [Service]
@@ -1382,11 +1793,11 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console
 """,
-        "frico-native-report.service": """# SPDX-License-Identifier: MIT
+        "frico-native-report.service": f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Native Systemd Report and Clean Poweroff
-After=basic.target frico-native-ok.service frico-native-deliberate-fail.service frico-native-probe.service
-Wants=frico-native-ok.service frico-native-deliberate-fail.service frico-native-probe.service
+After=basic.target {" ".join(report_deps)}
+Wants={" ".join(report_deps)}
 SuccessAction=poweroff
 FailureAction=poweroff
 
@@ -1398,6 +1809,25 @@ StandardError=tty
 TTYPath=/dev/console
 """,
     }
+    if ephemeral_overlay and has_standalone_session:
+        units["frico-native-standalone-unpriv.service"] = """# SPDX-License-Identifier: MIT
+[Unit]
+Description=Frico Ephemeral Unprivileged Standalone Preflight Check (DynamicUser, No Launch)
+After=basic.target dbus.socket dbus.service frico-native-ok.service frico-native-deliberate-fail.service
+Before=frico-native-probe.service frico-native-report.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+DynamicUser=yes
+RuntimeDirectory=frico-standalone-xdg
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/bash /run/frico-native-check/standalone-unpriv.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+"""
+    return units
 
 
 def build_native_bootstrap_initramfs(
@@ -1410,6 +1840,8 @@ def build_native_bootstrap_initramfs(
     xr_probe_bin: Path | None = None,
     xr_driver_probe_bin: Path | None = None,
     has_standalone_session: bool = False,
+    ephemeral_overlay: bool = False,
+    request_logind: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
     entries: list[CpioEntry] = [
@@ -1469,7 +1901,13 @@ def build_native_bootstrap_initramfs(
             initramfs_sources.append(f"usr/bin/busybox ({pkg.name}-{pkg.version}, initrd-only)")
 
     run_artifacts: list[str] = []
-    for uname, ubody in sorted(_render_ephemeral_systemd_units().items()):
+    for uname, ubody in sorted(
+        _render_ephemeral_systemd_units(
+            ephemeral_overlay=ephemeral_overlay,
+            has_standalone_session=has_standalone_session,
+            request_logind=request_logind,
+        ).items()
+    ):
         entries.append(
             CpioEntry(
                 path=f"ephemeral-run/systemd/system/{uname}",
@@ -1485,8 +1923,12 @@ def build_native_bootstrap_initramfs(
         has_xr_probe=xr_probe_bin is not None,
         has_driver_probe=xr_driver_probe_bin is not None,
         has_standalone_session=has_standalone_session,
+        ephemeral_overlay=ephemeral_overlay,
     )
-    report_sh = render_native_guest_report_script()
+    report_sh = render_native_guest_report_script(
+        ephemeral_overlay=ephemeral_overlay,
+        has_standalone_session=has_standalone_session,
+    )
     entries.append(
         CpioEntry(
             path="ephemeral-run/frico-native-check/probe.sh",
@@ -1504,6 +1946,16 @@ def build_native_bootstrap_initramfs(
     run_artifacts.extend(
         ["/run/frico-native-check/probe.sh", "/run/frico-native-check/report.sh"]
     )
+    if ephemeral_overlay and has_standalone_session:
+        unpriv_sh = render_native_standalone_unpriv_script()
+        entries.append(
+            CpioEntry(
+                path="ephemeral-run/frico-native-check/standalone-unpriv.sh",
+                mode=stat.S_IFREG | 0o755,
+                data=unpriv_sh.encode("utf-8"),
+            )
+        )
+        run_artifacts.append("/run/frico-native-check/standalone-unpriv.sh")
 
     if xr_probe_bin is not None or xr_driver_probe_bin is not None:
         entries.append(
@@ -1531,6 +1983,8 @@ def build_native_bootstrap_initramfs(
     init_sh = render_native_bootstrap_init_script(
         has_xr_probe=xr_probe_bin is not None,
         has_driver_probe=xr_driver_probe_bin is not None,
+        ephemeral_overlay=ephemeral_overlay,
+        has_standalone_session=has_standalone_session,
     )
     entries.append(CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=init_sh.encode("utf-8")))
     initramfs_sources.append("init (ephemeral switch_root bootstrap, discarded on switch_root)")
@@ -1556,10 +2010,18 @@ def build_native_bootstrap_initramfs(
 
     initramfs_sha = hashlib.sha256(gz_bytes).hexdigest()
     disclosure = {
-        "mechanism": "external_ephemeral_initramfs_plus_run_tmpfs",
+        "mechanism": (
+            "external_ephemeral_initramfs_plus_empty_ram_overlay_and_run_tmpfs"
+            if ephemeral_overlay
+            else "external_ephemeral_initramfs_plus_run_tmpfs"
+        ),
+        "ephemeral_overlay": ephemeral_overlay,
+        "lower_disk_mount": "/run/frico-native-lower (ext4 ro,noload)" if ephemeral_overlay else "/ (ext4 ro,noload)",
+        "upper_storage": "empty_ram_tmpfs_128m_discarded_on_poweroff" if ephemeral_overlay else "none_strict_read_only",
         "native_ext4_mutated": False,
         "native_ext4_files_replaced": [],
         "systemd_pid1_substituted": False,
+        "fake_users_or_ids_baked": False,
         "initramfs_sha256": initramfs_sha,
         "initramfs_size_bytes": len(gz_bytes),
         "initramfs_contents": initramfs_sources,
@@ -1679,6 +2141,7 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
     vit_json_lines: list[str] = []
     standalone_json_lines: list[str] = []
     standalone_stderr_lines: list[str] = []
+    dbus_list_lines: list[str] = []
 
     systemd_banner_seen = False
     steamos_welcome_seen = False
@@ -1757,10 +2220,22 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         if clean == "FRICO_NATIVE_STANDALONE_CHECK_JSON_END":
             mode = None
             continue
+        if clean == "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_BEGIN":
+            mode = "standalone_framed_json"
+            continue
+        if clean == "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_END":
+            mode = None
+            continue
         if clean == "FRICO_NATIVE_STANDALONE_CHECK_STDERR_BEGIN":
             mode = "standalone_stderr"
             continue
         if clean == "FRICO_NATIVE_STANDALONE_CHECK_STDERR_END":
+            mode = None
+            continue
+        if clean == "FRICO_NATIVE_DBUS_LIST_NAMES_BEGIN":
+            mode = "dbus_list"
+            continue
+        if clean == "FRICO_NATIVE_DBUS_LIST_NAMES_END":
             mode = None
             continue
 
@@ -1790,8 +2265,16 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         if mode == "standalone_json":
             standalone_json_lines.append(clean)
             continue
+        if mode == "standalone_framed_json":
+            prefix = "FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE="
+            if clean.startswith(prefix):
+                standalone_json_lines.append(clean[len(prefix):])
+            continue
         if mode == "standalone_stderr":
             standalone_stderr_lines.append(clean)
+            continue
+        if mode == "dbus_list":
+            dbus_list_lines.append(clean)
             continue
 
         for prefix in ("FRICO_NATIVE_", "FRICO_VM_"):
@@ -1827,6 +2310,7 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         xr_vit_json_raw="\n".join(vit_json_lines) if vit_json_lines else None,
         standalone_check_json_raw="\n".join(standalone_json_lines) if standalone_json_lines else None,
         standalone_check_stderr_raw=standalone_stderr_raw,
+        dbus_list_names_raw="\n".join(dbus_list_lines) if dbus_list_lines else None,
         systemd_banner_seen=systemd_banner_seen,
         steamos_welcome_seen=steamos_welcome_seen,
         missing_machine_id_ro_logged=missing_machine_id_ro_logged,
@@ -1838,12 +2322,16 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
 def evaluate_standalone_check_output(
     rc_raw: str | None,
     json_raw: str | None,
+    *,
+    require_unprivileged_and_runtime_dir: bool = False,
 ) -> tuple[bool, list[str], dict[str, Any]]:
     """Strictly evaluate in-guest ``pico4-monado-standalone --check --format json`` under QEMU.
 
     Requires exit code ``2`` with valid schema v1 JSON reporting ``ready: false`` and
     ``board_identity`` check ``ok: false`` (no launch/daemon/hardware access). Missing
     interpreter (rc 127), empty/garbage stdout, or malformed JSON fail closed.
+    When ``require_unprivileged_and_runtime_dir=True`` (``--ephemeral-overlay`` mode),
+    also requires ``ordinary_user`` and ``runtime_dir`` checks to report ``ok: true``.
     Emits only compact summary fields.
     """
     issues: list[str] = []
@@ -1852,6 +2340,8 @@ def evaluate_standalone_check_output(
 
     sc_json, sc_err = _try_parse_json_object(json_raw)
     board_id_ok: bool | None = None
+    ordinary_user_ok: bool | None = None
+    runtime_dir_ok: bool | None = None
     passed_count = 0
     failed_names: list[str] = []
     checks_total = 0
@@ -1893,8 +2383,17 @@ def evaluate_standalone_check_output(
                     failed_names.append(cname)
                 if cname == "board_identity":
                     board_id_ok = cok
+                elif cname == "ordinary_user":
+                    ordinary_user_ok = cok
+                elif cname == "runtime_dir":
+                    runtime_dir_ok = cok
             if board_id_ok is not False:
                 issues.append(f"expected board_identity ok=false under QEMU, got {board_id_ok!r}")
+            if require_unprivileged_and_runtime_dir:
+                if ordinary_user_ok is not True:
+                    issues.append(f"expected ordinary_user ok=true under DynamicUser, got {ordinary_user_ok!r}")
+                if runtime_dir_ok is not True:
+                    issues.append(f"expected runtime_dir ok=true with private 0700 XDG_RUNTIME_DIR, got {runtime_dir_ok!r}")
             if not failed_names:
                 issues.append("expected at least one failed preflight check consistent with ready=false")
 
@@ -1904,6 +2403,8 @@ def evaluate_standalone_check_output(
         "schema_version": sc_json.get("schema_version") if isinstance(sc_json, dict) else None,
         "ready": sc_json.get("ready") if isinstance(sc_json, dict) else None,
         "board_identity_ok": board_id_ok,
+        "ordinary_user_ok": ordinary_user_ok,
+        "runtime_dir_ok": runtime_dir_ok,
         "checks_total": checks_total,
         "checks_passed": passed_count,
         "checks_failed": len(failed_names),
@@ -1911,6 +2412,309 @@ def evaluate_standalone_check_output(
         "launched": False,
     }
     return len(issues) == 0, issues, summary
+
+
+_DBUS_STRING_RE = re.compile(r'string\s+"([^"]+)"')
+
+
+def parse_dbus_list_names(raw: str | None) -> dict[str, Any]:
+    """Parse the guest's filtered ListNames reply (or a legacy raw reply)."""
+    if not raw:
+        return {
+            "method_return": False,
+            "well_known_names": (),
+            "unique_connection_count": 0,
+        }
+    method_return = any(line.strip().startswith("method return") for line in raw.splitlines())
+    well_known: list[str] = []
+    unique_count = 0
+    for m in _DBUS_STRING_RE.finditer(raw):
+        name = m.group(1).strip()
+        if name.startswith(":"):
+            unique_count += 1
+        elif name in ("org.freedesktop.DBus", *SYSTEMD_BUS_NAMES) and name not in well_known:
+            well_known.append(name)
+    count = re.search(r"^unique connections: (\d{1,9})$", raw, re.MULTILINE)
+    if count:
+        unique_count = int(count.group(1))
+    well_known.sort()
+    return {
+        "method_return": method_return,
+        "well_known_names": tuple(well_known),
+        "unique_connection_count": unique_count,
+    }
+
+
+def _parse_nonneg_int(raw: str | None) -> int:
+    if raw is None:
+        return -1
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return -1
+    return val if val >= 0 else -1
+
+
+def evaluate_ephemeral_overlay_services(
+    parsed: ParsedNativeConsole,
+    profile_capabilities: dict[str, Any],
+) -> tuple[dict[str, bool], list[str], dict[str, Any]]:
+    """Evaluate --ephemeral-overlay mount invariants, real SteamOS system services, and D-Bus."""
+    f = parsed.fields
+    checks: dict[str, bool] = {}
+    failures: list[str] = []
+
+    def rec(name: str, ok: bool, detail: str) -> None:
+        checks[name] = ok
+        if not ok:
+            failures.append(f"{name}: {detail}")
+
+    root_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",") if tok.strip()]
+    lower_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_LOWER_OPTS", "").split(",") if tok.strip()]
+    lower_has_ro = "ro" in lower_opts_tokens and "rw" not in lower_opts_tokens
+    lower_has_noload = "norecovery" in lower_opts_tokens or "noload" in lower_opts_tokens
+    overlay_rw = "rw" in root_opts_tokens
+
+    rec(
+        "ephemeral_overlay_and_lower_ro_ext4",
+        f.get("FRICO_NATIVE_BOOTSTRAP_OVERLAY") == "1"
+        and f.get("FRICO_NATIVE_OVERLAY_UPPER_EMPTY") == "1"
+        and f.get("FRICO_NATIVE_ROOT_FSTYPE") == "overlay"
+        and overlay_rw
+        and f.get("FRICO_NATIVE_LOWER_FSTYPE") == "ext4"
+        and f.get("FRICO_NATIVE_LOWER_BLOCK_DEV") == "nvme0n1"
+        and lower_has_ro
+        and lower_has_noload
+        and f.get("FRICO_NATIVE_RUN_FSTYPE") == "tmpfs",
+        f"overlay_boot={f.get('FRICO_NATIVE_BOOTSTRAP_OVERLAY')!r}, upper_empty={f.get('FRICO_NATIVE_OVERLAY_UPPER_EMPTY')!r}, "
+        f"root={f.get('FRICO_NATIVE_ROOT_FSTYPE')!r}({f.get('FRICO_NATIVE_ROOT_OPTS')!r}), "
+        f"lower={f.get('FRICO_NATIVE_LOWER_FSTYPE')!r}/{f.get('FRICO_NATIVE_LOWER_BLOCK_DEV')!r}({f.get('FRICO_NATIVE_LOWER_OPTS')!r}), "
+        f"run={f.get('FRICO_NATIVE_RUN_FSTYPE')!r}",
+    )
+    lower_write_blocked = f.get("FRICO_NATIVE_LOWER_WRITE_RC", "0") not in ("", "0")
+    rec(
+        "lower_ro_disk_write_blocked",
+        lower_write_blocked,
+        f"lower_write_rc={f.get('FRICO_NATIVE_LOWER_WRITE_RC')!r} (expected nonzero EROFS)",
+    )
+    overlay_ram_writable = f.get("FRICO_NATIVE_OVERLAY_WRITE_RC") == "0"
+    rec(
+        "ephemeral_overlay_ram_writable",
+        overlay_ram_writable,
+        f"overlay_write_rc={f.get('FRICO_NATIVE_OVERLAY_WRITE_RC')!r} (expected '0')",
+    )
+
+    # Real upstream systemd services exercised on the empty RAM overlay
+    sysusers_ok = (
+        f.get("FRICO_NATIVE_SYSUSERS_ACTIVE_STATE") == "active"
+        and f.get("FRICO_NATIVE_SYSUSERS_SUB_STATE") == "exited"
+        and f.get("FRICO_NATIVE_SYSUSERS_RESULT") == "success"
+        and f.get("FRICO_NATIVE_SYSUSERS_EXIT_STATUS") == "0"
+        and f.get("FRICO_NATIVE_SYSUSERS_DBUS_PRESENT") == "1"
+    )
+    rec(
+        "systemd_sysusers_active",
+        sysusers_ok,
+        f"state={f.get('FRICO_NATIVE_SYSUSERS_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_SYSUSERS_SUB_STATE')!r}/"
+        f"{f.get('FRICO_NATIVE_SYSUSERS_RESULT')!r}/{f.get('FRICO_NATIVE_SYSUSERS_EXIT_STATUS')!r}, "
+        f"dbus_user={f.get('FRICO_NATIVE_SYSUSERS_DBUS_PRESENT')!r}",
+    )
+
+    ld_cache_bytes = _parse_nonneg_int(f.get("FRICO_NATIVE_LD_SO_CACHE_SIZE"))
+    ldconfig_ok = (
+        f.get("FRICO_NATIVE_LDCONFIG_ACTIVE_STATE") == "active"
+        and f.get("FRICO_NATIVE_LDCONFIG_SUB_STATE") == "exited"
+        and f.get("FRICO_NATIVE_LDCONFIG_RESULT") == "success"
+        and f.get("FRICO_NATIVE_LDCONFIG_EXIT_STATUS") == "0"
+        and ld_cache_bytes > 0
+    )
+    rec(
+        "ldconfig_cache_generated",
+        ldconfig_ok,
+        f"state={f.get('FRICO_NATIVE_LDCONFIG_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_LDCONFIG_SUB_STATE')!r}/"
+        f"{f.get('FRICO_NATIVE_LDCONFIG_RESULT')!r}/{f.get('FRICO_NATIVE_LDCONFIG_EXIT_STATUS')!r}, "
+        f"cache_bytes={ld_cache_bytes}",
+    )
+
+    rseed_bytes = _parse_nonneg_int(f.get("FRICO_NATIVE_RANDOM_SEED_SIZE"))
+    random_seed_ok = (
+        f.get("FRICO_NATIVE_RANDOMSEED_ACTIVE_STATE") == "active"
+        and f.get("FRICO_NATIVE_RANDOMSEED_SUB_STATE") == "exited"
+        and f.get("FRICO_NATIVE_RANDOMSEED_RESULT") == "success"
+        and f.get("FRICO_NATIVE_RANDOMSEED_EXIT_STATUS") == "0"
+        and rseed_bytes > 0
+    )
+    rec(
+        "systemd_random_seed_active",
+        random_seed_ok,
+        f"state={f.get('FRICO_NATIVE_RANDOMSEED_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_RANDOMSEED_SUB_STATE')!r}/"
+        f"{f.get('FRICO_NATIVE_RANDOMSEED_RESULT')!r}/{f.get('FRICO_NATIVE_RANDOMSEED_EXIT_STATUS')!r}, "
+        f"seed_bytes={rseed_bytes}",
+    )
+
+    dbus_parsed = parse_dbus_list_names(parsed.dbus_list_names_raw)
+    well_known = dbus_parsed["well_known_names"]
+    list_rc = f.get("FRICO_NATIVE_DBUS_LIST_NAMES_RC")
+    list_ok = list_rc == "0" and dbus_parsed["method_return"]
+    has_org_dbus = list_ok and "org.freedesktop.DBus" in well_known
+    dbus_ok = (
+        f.get("FRICO_NATIVE_DBUSSOCK_ACTIVE_STATE") == "active"
+        and f.get("FRICO_NATIVE_DBUSSOCK_SUB_STATE") in ("running", "listening")
+        and f.get("FRICO_NATIVE_DBUSBROKER_ACTIVE_STATE") == "active"
+        and f.get("FRICO_NATIVE_DBUSBROKER_SUB_STATE") == "running"
+        and f.get("FRICO_NATIVE_DBUS_SOCKET_PRESENT") == "1"
+        and has_org_dbus
+    )
+    rec(
+        "system_dbus_method_verified",
+        dbus_ok,
+        f"sock={f.get('FRICO_NATIVE_DBUSSOCK_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_DBUSSOCK_SUB_STATE')!r}, "
+        f"broker={f.get('FRICO_NATIVE_DBUSBROKER_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_DBUSBROKER_SUB_STATE')!r}, "
+        f"socket_file={f.get('FRICO_NATIVE_DBUS_SOCKET_PRESENT')!r}, "
+        f"list_rc={list_rc!r}, "
+        f"method_return={dbus_parsed['method_return']}, names={list(well_known)}",
+    )
+
+    service_queries: dict[str, dict[str, Any]] = {}
+    for service, prop in (("systemd1", "Architecture"), ("login1", "IdleHint")):
+        name = f"org.freedesktop.{service}"
+        policy_present = _has_systemd_bus_policy(profile_capabilities, name)
+        name_present = list_ok and name in well_known
+        query_rc = f.get(f"FRICO_NATIVE_{service.upper()}_QUERY_RC")
+        reply_valid = f.get(f"FRICO_NATIVE_{service.upper()}_REPLY_VALID") == "1"
+        verified = dbus_ok and name_present and query_rc == "0" and reply_valid
+        status = "untested"
+        if policy_present or name_present:
+            status = "verified" if verified else "failed"
+            rec(
+                f"system_dbus_{service}_query_verified",
+                verified,
+                f"{name}.Manager.{prop}: name present={name_present}, "
+                f"query rc={query_rc!r}, valid reply={reply_valid}",
+            )
+        service_queries[service] = {
+            "bus_name": name,
+            "bus_name_present": name_present,
+            "policy_present": policy_present,
+            "property": prop,
+            "returncode": query_rc,
+            "reply_valid": reply_valid,
+            "status": status,
+        }
+
+    login1 = service_queries["login1"]
+    logind_state = {
+        "active_state": f.get("FRICO_NATIVE_LOGIND_ACTIVE_STATE"),
+        "sub_state": f.get("FRICO_NATIVE_LOGIND_SUB_STATE"),
+        "result": f.get("FRICO_NATIVE_LOGIND_RESULT"),
+        "exit_status": f.get("FRICO_NATIVE_LOGIND_EXIT_STATUS"),
+    }
+    logind_healthy = (
+        logind_state["active_state"] == "active"
+        and logind_state["sub_state"] == "running"
+        and logind_state["result"] == "success"
+        and logind_state["exit_status"] == "0"
+        and LOGIND_UNIT not in parsed.failed_units
+    )
+    if login1["status"] != "untested":
+        rec("systemd_logind_healthy", logind_healthy, f"{LOGIND_UNIT}: {logind_state}")
+
+    unpriv_sa_report: dict[str, Any] | None = None
+    if profile_capabilities.get("has_standalone_session"):
+        unpriv_ok = (
+            f.get("FRICO_NATIVE_UNPRIVSA_ACTIVE_STATE") == "active"
+            and f.get("FRICO_NATIVE_UNPRIVSA_SUB_STATE") == "exited"
+            and f.get("FRICO_NATIVE_UNPRIVSA_RESULT") == "success"
+            and f.get("FRICO_NATIVE_UNPRIVSA_EXIT_STATUS") == "0"
+            and f.get("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO") == "1"
+            and f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE") == "700"
+            and f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK") == "0"
+        )
+        rec(
+            "unprivileged_standalone_service_ran",
+            unpriv_ok,
+            f"state={f.get('FRICO_NATIVE_UNPRIVSA_ACTIVE_STATE')!r}/{f.get('FRICO_NATIVE_UNPRIVSA_SUB_STATE')!r}/"
+            f"{f.get('FRICO_NATIVE_UNPRIVSA_RESULT')!r}/{f.get('FRICO_NATIVE_UNPRIVSA_EXIT_STATUS')!r}, "
+            f"euid_nonzero={f.get('FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO')!r}, "
+            f"xdg_mode={f.get('FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE')!r}, "
+            f"xdg_symlink={f.get('FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK')!r}",
+        )
+        unpriv_sa_report = {
+            "service": "frico-native-standalone-unpriv.service",
+            "dynamic_user": True,
+            "active_state": f.get("FRICO_NATIVE_UNPRIVSA_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_UNPRIVSA_SUB_STATE"),
+            "result": f.get("FRICO_NATIVE_UNPRIVSA_RESULT"),
+            "exit_status": f.get("FRICO_NATIVE_UNPRIVSA_EXIT_STATUS"),
+            "euid_nonzero": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO") == "1",
+            "xdg_runtime_mode": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE"),
+            "xdg_runtime_is_symlink": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK") == "1",
+        }
+
+    summary: dict[str, Any] = {
+        "overlay_mode": "empty_ram_tmpfs_upper_over_ro_nvme_ext4",
+        "upper_started_empty": f.get("FRICO_NATIVE_OVERLAY_UPPER_EMPTY") == "1",
+        "overlay_ram_writable": overlay_ram_writable,
+        "lower_mount": {
+            "path": "/run/frico-native-lower",
+            "fstype": f.get("FRICO_NATIVE_LOWER_FSTYPE"),
+            "block_dev": f.get("FRICO_NATIVE_LOWER_BLOCK_DEV"),
+            "opts": f.get("FRICO_NATIVE_LOWER_OPTS"),
+            "write_blocked": lower_write_blocked,
+        },
+        "systemd_sysusers": {
+            "active_state": f.get("FRICO_NATIVE_SYSUSERS_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_SYSUSERS_SUB_STATE"),
+            "result": f.get("FRICO_NATIVE_SYSUSERS_RESULT"),
+            "exit_status": f.get("FRICO_NATIVE_SYSUSERS_EXIT_STATUS"),
+            "dbus_user_present": f.get("FRICO_NATIVE_SYSUSERS_DBUS_PRESENT") == "1",
+        },
+        "ldconfig": {
+            "active_state": f.get("FRICO_NATIVE_LDCONFIG_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_LDCONFIG_SUB_STATE"),
+            "result": f.get("FRICO_NATIVE_LDCONFIG_RESULT"),
+            "exit_status": f.get("FRICO_NATIVE_LDCONFIG_EXIT_STATUS"),
+            "ld_so_cache_bytes": max(ld_cache_bytes, 0),
+        },
+        "systemd_random_seed": {
+            "active_state": f.get("FRICO_NATIVE_RANDOMSEED_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_RANDOMSEED_SUB_STATE"),
+            "result": f.get("FRICO_NATIVE_RANDOMSEED_RESULT"),
+            "exit_status": f.get("FRICO_NATIVE_RANDOMSEED_EXIT_STATUS"),
+            "random_seed_bytes": max(rseed_bytes, 0),
+        },
+        "dbus_socket": {
+            "active_state": f.get("FRICO_NATIVE_DBUSSOCK_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_DBUSSOCK_SUB_STATE"),
+            "socket_present": f.get("FRICO_NATIVE_DBUS_SOCKET_PRESENT") == "1",
+        },
+        "dbus_broker": {
+            "active_state": f.get("FRICO_NATIVE_DBUSBROKER_ACTIVE_STATE"),
+            "sub_state": f.get("FRICO_NATIVE_DBUSBROKER_SUB_STATE"),
+            "result": f.get("FRICO_NATIVE_DBUSBROKER_RESULT"),
+        },
+        "dbus_list_names": {
+            "returncode": list_rc,
+            "method_return": dbus_parsed["method_return"],
+            "well_known_names": list(well_known),
+            "unique_connection_count": dbus_parsed["unique_connection_count"],
+            "has_org_freedesktop_dbus": has_org_dbus,
+            "has_org_freedesktop_systemd1": service_queries["systemd1"]["bus_name_present"],
+            "has_org_freedesktop_login1": login1["bus_name_present"],
+        },
+        "systemd_logind": {
+            **logind_state,
+            "healthy": logind_healthy,
+            "requested_by_target": login1["policy_present"],
+            "dbus_policy_present": login1["policy_present"],
+        },
+        "systemd1_bus_name_present": service_queries["systemd1"]["bus_name_present"],
+        "login1_bus_name_present": login1["bus_name_present"],
+        "systemd_dbus_policies_present": bool(profile_capabilities.get("has_systemd_dbus_policies")),
+        "system_dbus_service_queries": service_queries,
+        "unprivileged_standalone_service": unpriv_sa_report,
+    }
+    return checks, failures, summary
 
 
 def evaluate_native_boot_console(
@@ -1932,6 +2736,7 @@ def evaluate_native_boot_console(
     external_probe_digests: dict[str, str] | None = None,
     expect_external_xr_probe: bool = False,
     expect_external_driver_probe: bool = False,
+    ephemeral_overlay: bool = False,
     xr_diag_mod: Any | None = None,
     driver_smoke_mod: Any | None = None,
 ) -> tuple[
@@ -1949,6 +2754,7 @@ def evaluate_native_boot_console(
     f = parsed.fields
     checks: dict[str, bool] = {}
     failures: list[str] = []
+    observed_gaps: list[dict[str, str]] = [dict(g) for g in static_profile_gaps]
 
     def record(name: str, ok: bool, detail: str) -> None:
         checks[name] = ok
@@ -2012,25 +2818,41 @@ def evaluate_native_boot_console(
         f"clean={f.get('FRICO_NATIVE_ROOT_CLEAN')!r}, dirty={f.get('FRICO_NATIVE_ROOT_DIRTY_PATHS')!r}",
     )
 
-    # 4. Direct read-only NVMe ext4 root & ephemeral /run tmpfs
-    root_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",") if tok.strip()]
-    has_ro = "ro" in root_opts_tokens and "rw" not in root_opts_tokens
-    has_noload = "norecovery" in root_opts_tokens or "noload" in root_opts_tokens
-    record(
-        "direct_ro_nvme_ext4_root",
-        f.get("FRICO_NATIVE_ROOT_FSTYPE") == "ext4"
-        and f.get("FRICO_NATIVE_ROOT_BLOCK_DEV") == "nvme0n1"
-        and has_ro
-        and has_noload
-        and f.get("FRICO_NATIVE_RUN_FSTYPE") == "tmpfs",
-        f"fstype={f.get('FRICO_NATIVE_ROOT_FSTYPE')!r}, blk={f.get('FRICO_NATIVE_ROOT_BLOCK_DEV')!r}, "
-        f"opts={f.get('FRICO_NATIVE_ROOT_OPTS')!r}, run={f.get('FRICO_NATIVE_RUN_FSTYPE')!r}",
-    )
-    record(
-        "ro_root_write_blocked",
-        f.get("FRICO_NATIVE_ROOT_WRITE_RC", "0") not in ("", "0"),
-        f"write_rc={f.get('FRICO_NATIVE_ROOT_WRITE_RC')!r} (expected nonzero EROFS)",
-    )
+    # 4. Root filesystem & ephemeral overlay / service checks
+    if ephemeral_overlay:
+        ov_checks, ov_failures, services = evaluate_ephemeral_overlay_services(parsed, profile_capabilities)
+        checks.update(ov_checks)
+        failures.extend(ov_failures)
+        untested = [
+            query["bus_name"] for query in services["system_dbus_service_queries"].values()
+            if query["status"] == "untested"
+        ]
+        if untested:
+            observed_gaps.append(
+                {
+                    "gap": "system_dbus_services_untested",
+                    "detail": "No upstream policy and no verified owned system-bus name for: " + ", ".join(untested),
+                }
+            )
+    else:
+        root_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",") if tok.strip()]
+        has_ro = "ro" in root_opts_tokens and "rw" not in root_opts_tokens
+        has_noload = "norecovery" in root_opts_tokens or "noload" in root_opts_tokens
+        record(
+            "direct_ro_nvme_ext4_root",
+            f.get("FRICO_NATIVE_ROOT_FSTYPE") == "ext4"
+            and f.get("FRICO_NATIVE_ROOT_BLOCK_DEV") == "nvme0n1"
+            and has_ro
+            and has_noload
+            and f.get("FRICO_NATIVE_RUN_FSTYPE") == "tmpfs",
+            f"fstype={f.get('FRICO_NATIVE_ROOT_FSTYPE')!r}, blk={f.get('FRICO_NATIVE_ROOT_BLOCK_DEV')!r}, "
+            f"opts={f.get('FRICO_NATIVE_ROOT_OPTS')!r}, run={f.get('FRICO_NATIVE_RUN_FSTYPE')!r}",
+        )
+        record(
+            "ro_root_write_blocked",
+            f.get("FRICO_NATIVE_ROOT_WRITE_RC", "0") not in ("", "0"),
+            f"write_rc={f.get('FRICO_NATIVE_ROOT_WRITE_RC')!r} (expected nonzero EROFS)",
+        )
 
     # 5. In-guest SHA-256 verification of key unmodified native files vs verified ext4 manifest
     digest_mismatches: list[str] = []
@@ -2074,22 +2896,28 @@ def evaluate_native_boot_console(
     )
 
     # 7. Honest classification of systemd failed units (known profile gaps vs unexpected failures)
-    allowed_known_gap_units: set[str] = {
-        "frico-native-deliberate-fail.service",
-        "systemd-random-seed.service",  # strictly RO /var/lib/systemd
-    }
-    if not profile_capabilities.get("has_mount_binary"):
-        allowed_known_gap_units.update(
-            {
-                "dev-hugepages.mount",
-                "dev-mqueue.mount",
-                "sys-kernel-debug.mount",
-                "sys-kernel-tracing.mount",
-                "tmp.mount",
-            }
-        )
-    if not profile_capabilities.get("has_ld_so_cache"):
-        allowed_known_gap_units.add("ldconfig.service")
+    if ephemeral_overlay:
+        # Zero upstream systemd unit failures are masked in --ephemeral-overlay mode.
+        allowed_known_gap_units: set[str] = {
+            "frico-native-deliberate-fail.service",
+        }
+    else:
+        allowed_known_gap_units = {
+            "frico-native-deliberate-fail.service",
+            "systemd-random-seed.service",  # strictly RO /var/lib/systemd
+        }
+        if not profile_capabilities.get("has_mount_binary"):
+            allowed_known_gap_units.update(
+                {
+                    "dev-hugepages.mount",
+                    "dev-mqueue.mount",
+                    "sys-kernel-debug.mount",
+                    "sys-kernel-tracing.mount",
+                    "tmp.mount",
+                }
+            )
+        if not profile_capabilities.get("has_ld_so_cache"):
+            allowed_known_gap_units.add("ldconfig.service")
 
     unexpected_failed = tuple(
         sorted(
@@ -2103,8 +2931,11 @@ def evaluate_native_boot_console(
     )
     record(
         "unexpected_failed_units_absent",
-        len(unexpected_failed) == 0,
-        f"unexpected failed units: {list(unexpected_failed)}" if unexpected_failed else "ok",
+        len(unexpected_failed) == 0 and (
+            not ephemeral_overlay or f.get("FRICO_NATIVE_FAILED_UNITS_RC") == "0"
+        ),
+        f"unexpected failed units: {list(unexpected_failed)}, "
+        f"failed-unit list rc={f.get('FRICO_NATIVE_FAILED_UNITS_RC')!r}",
     )
 
     # Tighten automatically when a future profile ships an empty /etc/machine-id mountpoint
@@ -2117,7 +2948,6 @@ def evaluate_native_boot_console(
             f"ro_err_logged={parsed.missing_machine_id_ro_logged}, present={f.get('FRICO_NATIVE_ETC_MACHINE_ID_PRESENT')!r}, len={f.get('FRICO_NATIVE_ETC_MACHINE_ID_LEN')!r}",
         )
 
-    observed_gaps: list[dict[str, str]] = [dict(g) for g in static_profile_gaps]
     if parsed.missing_machine_id_ro_logged:
         observed_gaps.append(
             {
@@ -2180,6 +3010,7 @@ def evaluate_native_boot_console(
         sc_ok, sc_issues, _ = evaluate_standalone_check_output(
             f.get("FRICO_NATIVE_STANDALONE_CHECK_RC"),
             parsed.standalone_check_json_raw,
+            require_unprivileged_and_runtime_dir=ephemeral_overlay,
         )
         record(
             "standalone_helper_check_blocked",
@@ -2370,6 +3201,7 @@ def run_native_filesystem_boot_check(
     probe_mode: str = "normal",
     nonce: str | None = None,
     workdir: Path | None = None,
+    ephemeral_overlay: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -2384,6 +3216,7 @@ def run_native_filesystem_boot_check(
         ext4_manifest_path=ext4_manifest_path,
         xr_probe_bin=xr_probe_bin,
         xr_driver_probe_bin=xr_driver_probe_bin,
+        ephemeral_overlay=ephemeral_overlay,
     )
     if not ver.passed:
         raise NativeBootError(
@@ -2430,6 +3263,8 @@ def run_native_filesystem_boot_check(
             xr_probe_bin=xr_probe_bin,
             xr_driver_probe_bin=xr_driver_probe_bin,
             has_standalone_session=has_standalone,
+            ephemeral_overlay=ephemeral_overlay,
+            request_logind=_has_systemd_bus_policy(ver.profile_capabilities, "org.freedesktop.login1"),
         )
 
         cmd = build_native_boot_qemu_command(
@@ -2553,6 +3388,7 @@ def run_native_filesystem_boot_check(
         external_probe_digests=ver.external_probe_digests,
         expect_external_xr_probe=xr_probe_bin is not None,
         expect_external_driver_probe=xr_driver_probe_bin is not None,
+        ephemeral_overlay=ephemeral_overlay,
     )
 
     standalone_report: dict[str, Any] | None = None
@@ -2560,17 +3396,31 @@ def run_native_filesystem_boot_check(
         _, _, standalone_report = evaluate_standalone_check_output(
             parsed.fields.get("FRICO_NATIVE_STANDALONE_CHECK_RC"),
             parsed.standalone_check_json_raw,
+            require_unprivileged_and_runtime_dir=ephemeral_overlay,
+        )
+
+    system_services_report: dict[str, Any] | None = None
+    if ephemeral_overlay:
+        _, _, system_services_report = evaluate_ephemeral_overlay_services(
+            parsed, ver.profile_capabilities
         )
 
     overall_passed = bool(checks) and all(checks.values()) and len(failures) == 0
     scope_boundaries = {
-        "execution_target": "host_qemu_system_aarch64_virt_unmodified_native_ext4",
+        "execution_target": (
+            "host_qemu_system_aarch64_virt_unmodified_native_ext4_ephemeral_ram_overlay"
+            if ephemeral_overlay
+            else "host_qemu_system_aarch64_virt_unmodified_native_ext4"
+        ),
         "network_isolated": True,
         "host_folder_shares": False,
         "physical_devices": False,
         "disk_read_only": True,
+        "ephemeral_ram_overlay_used": ephemeral_overlay,
         "native_ext4_mutated": False,
         "systemd_pid1_substituted": False,
+        "fake_users_or_ids_baked": False,
+        "user_login_or_pam_tested": False,
         "mock_openxr_runtime_used": False,
         "fake_apps_injected": False,
         "monado_service_started": False,
@@ -2619,6 +3469,8 @@ def run_native_filesystem_boot_check(
         checks=checks,
         failures=failures,
         standalone_check_report=standalone_report,
+        ephemeral_overlay=ephemeral_overlay,
+        system_services_report=system_services_report,
         scope_boundaries=scope_boundaries,
         console_output=console_text,
     )

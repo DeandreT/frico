@@ -35,7 +35,19 @@ from frico_system_base import (
     verify_clean_base,
 )
 from frico_system_base.cli import main as cli_main
+from frico_system_base.profiles import PICO4_RUNTIME_EXACT_EXTRACT
 from frico_system_base.safety import check_clean_entry_policy
+
+
+SYSTEMD_DBUS_POLICIES = {
+    f"usr/share/dbus-1/system.d/{name}.conf": (
+        "<busconfig>\n"
+        f'  <policy user="root"><allow own="{name}"/></policy>\n'
+        f'  <policy context="default"><deny send_destination="{name}"/></policy>\n'
+        "</busconfig>\n"
+    ).encode("utf-8")
+    for name in ("org.freedesktop.systemd1", "org.freedesktop.login1")
+}
 
 
 def _make_minimal_aarch64_elf(
@@ -221,6 +233,7 @@ def _create_synthetic_fixture(root: Path) -> dict[str, Any]:
                     0o644,
                 ),
                 "usr/lib/systemd/system/default.target": ("symlink", "multi-user.target", 0o777),
+                **{rel: ("file", data, 0o644) for rel, data in SYSTEMD_DBUS_POLICIES.items()},
             },
         ),
         (
@@ -668,6 +681,8 @@ class TestSystemBase(unittest.TestCase):
         self.assertFalse((base_dir / "etc/hostname").exists())
         self.assertFalse((base_dir / "usr/libexec/frico").exists())
         self.assertFalse((base_dir / "etc/systemd/system/default.target").exists())
+        for rel in SYSTEMD_DBUS_POLICIES:
+            self.assertFalse(os.path.lexists(base_dir / rel), rel)
         # Genuine upstream nsswitch.conf replaces systemd_vm's synthetic stub
         self.assertEqual((base_dir / "etc/nsswitch.conf").read_bytes(), self.fx["nsswitch_upstream"])
         # Real Holo OpenXR loader + upstream Frame os-release + multi-user.target present
@@ -699,6 +714,8 @@ class TestSystemBase(unittest.TestCase):
         self.assertTrue((base_dir / "usr/lib/libvulkan.so.1.4.328").is_file())
         self.assertTrue((base_dir / "usr/lib/libdrm.so.2.134.0").is_file())
         self.assertTrue((base_dir / "usr/lib/libwayland-client.so.0.26.0").is_file())
+        for rel in SYSTEMD_DBUS_POLICIES:
+            self.assertFalse(os.path.lexists(base_dir / rel), rel)
         # Target packages/files strictly excluded
         self.assertFalse((base_dir / "usr/bin/monado-service").exists())
         self.assertFalse((base_dir / "usr/lib/libbasalt.so.2.0.1").exists())
@@ -1295,6 +1312,7 @@ class TestSystemBase(unittest.TestCase):
                 "usr/lib/libopencv_calib3d.so.4.12.0",
             ),
             "util-linux": ("usr/bin/mountpoint",),
+            "systemd": PICO4_RUNTIME_EXACT_EXTRACT["systemd"],
         }
         prefix_override = {
             "pipewire": {
@@ -1471,6 +1489,18 @@ class TestSystemBase(unittest.TestCase):
         self.assertIn("etc/machine-id", man["verified_pico4_runtime_members"])
         self.assertIn("usr/bin/mount", man["verified_pico4_runtime_members"])
         self.assertIn("usr/bin/umount", man["verified_pico4_runtime_members"])
+        for rel, data in SYSTEMD_DBUS_POLICIES.items():
+            path = base / rel
+            self.assertEqual(path.lstat().st_mode, stat.S_IFREG | 0o644)
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(
+                man["verified_pico4_runtime_members"][rel],
+                {
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size_bytes": len(data),
+                    "source": "steamframe:systemd_257_foss",
+                },
+            )
         # SUID helper, pycache, test stdlib, and _tkinter strictly excluded
         self.assertFalse((base / "usr/lib/dbus-daemon-launch-helper").exists())
         self.assertFalse((base / "usr/lib/python3.13/__pycache__").exists())
