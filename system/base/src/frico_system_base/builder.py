@@ -1270,7 +1270,7 @@ def _extract_pico4_runtime_entries(
             "source": "system_audio:audio_abi_1.6.8",
         }
 
-    # Verify key Turnip, D-Bus, audio, network/BT, OpenCV calib3d, and Python AArch64 ELFs & ICD JSON.
+    # Verify key runtime members, including stock D-Bus policies from the verified systemd archive.
     key_checks: tuple[tuple[str, bool, str], ...] = (
         ("usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", False, "graphics:steamframe_arm64_turnip"),
         ("usr/lib/libvulkan_freedreno.so", True, "graphics:steamframe_arm64_turnip"),
@@ -1285,6 +1285,8 @@ def _extract_pico4_runtime_entries(
         ("usr/bin/python3.13", True, "system_base:pico4_runtime_delta"),
         ("usr/bin/mount", True, "system_base:pico4_runtime_delta"),
         ("usr/bin/umount", True, "system_base:pico4_runtime_delta"),
+        ("usr/share/dbus-1/system.d/org.freedesktop.systemd1.conf", False, "steamframe:systemd_257_foss"),
+        ("usr/share/dbus-1/system.d/org.freedesktop.login1.conf", False, "steamframe:systemd_257_foss"),
     )
     for rel, require_elf, src in key_checks:
         ent = by_path.get(rel)

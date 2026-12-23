@@ -571,14 +571,48 @@ def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
             f"ok={gf.get('FRICO_NATIVE_OK_ACTIVE_STATE', '-')}/{gf.get('FRICO_NATIVE_OK_EXIT_STATUS', '-')} "
             f"fail={gf.get('FRICO_NATIVE_FAIL_ACTIVE_STATE', '-')}/{gf.get('FRICO_NATIVE_FAIL_EXIT_STATUS', '-')}"
         )
-        print(
-            f"Root Mount   : fstype={gf.get('FRICO_NATIVE_ROOT_FSTYPE', '-')} "
-            f"blk={gf.get('FRICO_NATIVE_ROOT_BLOCK_DEV', '-')} opts={gf.get('FRICO_NATIVE_ROOT_OPTS', '-')} "
-            f"write_rc={gf.get('FRICO_NATIVE_ROOT_WRITE_RC', '-')} run={gf.get('FRICO_NATIVE_RUN_FSTYPE', '-')}"
-        )
+        if getattr(report, "ephemeral_overlay", False):
+            print(
+                f"Root Mount   : overlay={gf.get('FRICO_NATIVE_ROOT_FSTYPE', '-')} "
+                f"lower={gf.get('FRICO_NATIVE_LOWER_FSTYPE', '-')}/{gf.get('FRICO_NATIVE_LOWER_BLOCK_DEV', '-')} "
+                f"lower_opts={gf.get('FRICO_NATIVE_LOWER_OPTS', '-')} "
+                f"lower_w_rc={gf.get('FRICO_NATIVE_LOWER_WRITE_RC', '-')} "
+                f"ram_w_rc={gf.get('FRICO_NATIVE_OVERLAY_WRITE_RC', '-')} "
+                f"run={gf.get('FRICO_NATIVE_RUN_FSTYPE', '-')}"
+            )
+        else:
+            print(
+                f"Root Mount   : fstype={gf.get('FRICO_NATIVE_ROOT_FSTYPE', '-')} "
+                f"blk={gf.get('FRICO_NATIVE_ROOT_BLOCK_DEV', '-')} opts={gf.get('FRICO_NATIVE_ROOT_OPTS', '-')} "
+                f"write_rc={gf.get('FRICO_NATIVE_ROOT_WRITE_RC', '-')} run={gf.get('FRICO_NATIVE_RUN_FSTYPE', '-')}"
+            )
         print(
             f"Handshake    : sent={report.handshake_sent} nonce={report.nonce} "
             f"pong={gf.get('FRICO_VM_HANDSHAKE_PONG', '-')}"
+        )
+    if isinstance(getattr(report, "system_services_report", None), dict):
+        sr = report.system_services_report
+        su = sr.get("systemd_sysusers", {})
+        lc = sr.get("ldconfig", {})
+        rs = sr.get("systemd_random_seed", {})
+        db = sr.get("dbus_broker", {})
+        dl = sr.get("dbus_list_names", {})
+        lg = sr.get("systemd_logind", {})
+        print(
+            f"Sys Services : sysusers={su.get('active_state')}/{su.get('sub_state')}(dbus={su.get('dbus_user_present')}) "
+            f"ldconfig={lc.get('active_state')}/{lc.get('sub_state')}({lc.get('ld_so_cache_bytes')}B) "
+            f"random-seed={rs.get('active_state')}/{rs.get('sub_state')}({rs.get('random_seed_bytes')}B)"
+        )
+        print(
+            f"System D-Bus : broker={db.get('active_state')}/{db.get('sub_state')} "
+            f"list_rc={dl.get('returncode')} names={dl.get('well_known_names')}"
+        )
+        queries = sr.get("system_dbus_service_queries", {})
+        print(
+            f"Bus Queries  : systemd1 Architecture={queries.get('systemd1', {}).get('status')} "
+            f"login1 IdleHint={queries.get('login1', {}).get('status')} "
+            f"logind={lg.get('active_state')}/{lg.get('sub_state')} "
+            f"(target requested={lg.get('requested_by_target')})"
         )
     ld_ok = sum(1 for v in report.ld_list_results.values() if v.get("ok"))
     print(f"Native ELF ld: {ld_ok}/{len(report.ld_list_results)} clean via ld.so --list (executed=False)")
@@ -586,7 +620,8 @@ def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
         sc = report.standalone_check_report
         print(
             f"Standalone   : rc={sc.get('returncode')} ready={sc.get('ready')} "
-            f"board_identity_ok={sc.get('board_identity_ok')} "
+            f"ordinary_user={sc.get('ordinary_user_ok')} runtime_dir={sc.get('runtime_dir_ok')} "
+            f"board_identity={sc.get('board_identity_ok')} "
             f"failed={sc.get('checks_failed')}/{sc.get('checks_total')} launched={sc.get('launched')}"
         )
     if isinstance(report.external_monado_abi_report, dict):
@@ -637,6 +672,7 @@ def _cmd_native_boot(args: argparse.Namespace) -> int:
     ext4_manifest = Path(args.ext4_manifest) if args.ext4_manifest else None
     xr_probe_bin = Path(args.xr_probe_bin) if args.xr_probe_bin else None
     xr_driver_probe_bin = Path(args.xr_driver_probe_bin) if args.xr_driver_probe_bin else None
+    ephemeral_overlay = bool(getattr(args, "ephemeral_overlay", False))
 
     if args.verify_only:
         ver = verify_native_boot_inputs(
@@ -647,12 +683,14 @@ def _cmd_native_boot(args: argparse.Namespace) -> int:
             ext4_manifest_path=ext4_manifest,
             xr_probe_bin=xr_probe_bin,
             xr_driver_probe_bin=xr_driver_probe_bin,
+            ephemeral_overlay=ephemeral_overlay,
         )
         if args.format == "json":
             _emit_json(ver.to_dict())
         else:
             status = "PASS" if ver.passed else "FAIL"
-            print(f"Frico Native Boot Pre-Check: {status} ({ver.bundle_dir})")
+            mode_label = " [ephemeral-overlay]" if ephemeral_overlay else ""
+            print(f"Frico Native Boot Pre-Check{mode_label}: {status} ({ver.bundle_dir})")
             if ver.ext4_path:
                 print(
                     f"  Native Ext4 : {ver.ext4_path} ({ver.ext4_size_bytes} B, "
@@ -681,6 +719,7 @@ def _cmd_native_boot(args: argparse.Namespace) -> int:
         probe_mode=args.probe_mode,
         nonce=args.nonce,
         workdir=Path(args.workdir) if args.workdir else None,
+        ephemeral_overlay=ephemeral_overlay,
     )
     if args.format == "json":
         payload = report.to_dict(include_console=args.include_console)
@@ -874,6 +913,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_native.add_argument(
         "--xr-driver-probe-bin",
         help="Opt-in external ARM64 frico-driver-smoke binary (staged strictly in ephemeral /run tmpfs)",
+    )
+    p_native.add_argument(
+        "--ephemeral-overlay",
+        action="store_true",
+        help=(
+            "Opt-in: mount an EMPTY guest RAM tmpfs upper/work overlay over the strictly read-only "
+            "NVMe ext4 lower disk to exercise real systemd-sysusers, ldconfig, systemd-random-seed, "
+            "system D-Bus (including systemd1/login1 when supported), and unprivileged DynamicUser "
+            "standalone --check without mutating the disk"
+        ),
     )
     p_native.add_argument(
         "--verify-only",
