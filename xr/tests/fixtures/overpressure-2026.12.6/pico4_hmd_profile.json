@@ -1,0 +1,17 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "pico4_hmd",
+  "device_class": "TrackedDeviceClass_HMD",
+  "resource_root": "steamvr-monado",
+  "driver_name": "monado",
+  "input_bindingui_mode": "hmd",
+  "input_source": {
+    "/input/volume_up": {"type": "button", "click": true, "binding_image_point": [0, 0], "order": 1},
+    "/input/volume_down": {"type": "button", "click": true, "binding_image_point": [0, 0], "order": 2},
+    "/input/head_control": {"type": "button", "click": true, "binding_image_point": [0, 0], "order": 3},
+    "/pose/raw": {"type": "pose", "binding_image_point": [0, 0]}
+  },
+  "default_bindings": [
+    {"app_key": "openvr.component.vrcompositor", "binding_url": "pico4_hmd_vrcompositor_bindings.json"}
+  ]
+}

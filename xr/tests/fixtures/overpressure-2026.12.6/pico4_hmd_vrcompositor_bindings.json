@@ -1,0 +1,48 @@
+{
+  "action_manifest_version": 0,
+  "app_key": "openvr.component.vrcompositor",
+  "category": "steamvr_input",
+  "controller_type": "pico4_hmd",
+  "name": "SteamVR dashboard bindings for the PICO 4 headset",
+  "description": "Headset control, while no controller is connected: the head points, the laser moves to the head as headset control comes on (head_control, held while it is on) and with Volume Up, as with the Frame's headset button; Volume Up clicks, Volume Down toggles the dashboard (the driver passes the keys on only then).",
+  "options": {},
+  "simulated_actions": [],
+  "alias_info": {},
+  "bindings": {
+    "/actions/lasermouse": {
+      "poses": [
+        {"path": "/user/head/pose/raw", "output": "/actions/lasermouse/in/Pointer"}
+      ],
+      "sources": [
+        {
+          "path": "/user/head/input/volume_up",
+          "mode": "button",
+          "inputs": {"click": {"output": "/actions/lasermouse/in/LeftClick"}}
+        }
+      ]
+    },
+    "/actions/lasermouse_secondary": {
+      "sources": [
+        {
+          "path": "/user/head/input/head_control",
+          "mode": "button",
+          "inputs": {"click": {"output": "/actions/lasermouse_secondary/in/SwitchLaserHand"}}
+        },
+        {
+          "path": "/user/head/input/volume_up",
+          "mode": "button",
+          "inputs": {"click": {"output": "/actions/lasermouse_secondary/in/SwitchLaserHand"}}
+        }
+      ]
+    },
+    "/actions/system": {
+      "sources": [
+        {
+          "path": "/user/head/input/volume_down",
+          "mode": "button",
+          "inputs": {"click": {"output": "/actions/system/in/ToggleDashboard"}}
+        }
+      ]
+    }
+  }
+}

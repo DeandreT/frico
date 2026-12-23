@@ -1,0 +1,123 @@
+# Native Linux Graphics & Direct-Display Readiness (`graphics/`)
+
+`graphics/` provides `frico-gfx-check`, a MIT-licensed native Linux C11 tool for targeting Steam Frame OS (ARM64) on standard PICO 4 (`A8110` / `phoenix`, Qualcomm `SM8250` / `SXR2130P`, Adreno 650).
+
+Using upstream Khronos Vulkan 1.2+ and Linux DRM UAPI / sysfs interfaces (with no kernel code, upstream rewrites, or proprietary assets), `frico-gfx-check`:
+
+1. Renders and verifies a `4320×2160` bonded dual-eye stereo frame offscreen (left eye `[0, 2160)×[0, 2160)`, right eye `[2160, 4320)×[0, 2160)`) with full in-memory readback of all `9,331,200` RGBA8 pixels, including the `x=2159 | x=2160` inter-eye seam.
+2. Separates offscreen GPU readiness (`gpu_offscreen_ready`), live advertised native-mode verification (`live_display_mode_advertised`), combined gate (`hardware_ready`), and physical panel scanout (`scanout_verified`, always `false`), preventing software fallbacks, Qualcomm KGSL, non-A650 GPUs, or offline fixtures from producing a false hardware pass.
+3. Validates and selects published Sharp `LS026B3SA` bonded dual-DSI `90 Hz` / `72 Hz` modes non-mutatingly from opt-in live DRM UAPI (`--drm-card`), opt-in `VK_KHR_display` (`--probe-vk-display`), read-only DRM sysfs (`--drm-sysfs-dir`), or offline mode-timing fixtures (`--modes-file`).
+
+## Upstream Hardware and Interface Contract
+
+Pinned public FOSS references (technical references only; no upstream code bundled):
+
+- Bonded dual-DSI panels and modes ([`overpressure/linux` `phoenix/7.2` commit `dc26a086d9744a3fbc6f0adedd0927ea4422a67f`](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/panel/panel-pico4-ls026b3sa.c), `panel-pico4-ls026b3sa.c`):
+  - Two Sharp `LS026B3SA` `2160×2160` LCD panels bonded side-by-side over dual 4-lane MIPI-DSI with DSC 1.1 (`4 × 540×16` slices/line, 8 bpc, 8 bpp, 2 slices/packet), exposed as one `4320×2160` (`92×46 mm`) `DRM_MODE_CONNECTOR_DSI` connector on `drm/msm`.
+  - 90 Hz preferred: `clock = 907932 kHz`, `h = 4320 / 4428 / 4468 / 4534`, `v = 2160 / 2217 / 2221 / 2225` (`~90.000 Hz`).
+  - 72 Hz VFP (`dfps_immediate_porch_mode_vfp`): `clock = 907932 kHz`, `h = 4320 / 4428 / 4468 / 4534`, `v = 2160 / 2773 / 2777 / 2781` (`~72.006 Hz`).
+- Adreno 650 / Mesa Turnip identity (upstream Mesa `freedreno_devices.py`, `freedreno_dev_info.c`, `tu_device.cc`, `tu_knl_drm_msm.cc`, and mainline Linux `a6xx_catalog.c`):
+  - Requires `driverID == VK_DRIVER_ID_MESA_TURNIP` (`18`), `deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU` (`1`), `vendorID == 0x5143`, and non-zero `deviceID` matching `(deviceID & 0xFFFFFF00) == 0x06050000` (e.g., `0x06050002` on SM8250 v2.1; excludes `minor != 0` siblings, `deviceID == 0`, Adreno 750 `0x43051401`, and Qualcomm KGSL `driverID == 8`).
+- Direct-mode extensions and UBWC ([`overpressure/packages` commit `a78867170d00cbc4cfc6854eb6968813da10eaf3`](https://github.com/overpressure/packages/tree/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix) and https://docs.overpressure.org/phoenix/docs/internals/graphics/):
+  - Direct-mode extensions checked: `VK_KHR_surface`, `VK_KHR_display`, `VK_EXT_acquire_drm_display`, `VK_KHR_swapchain`, `VK_EXT_display_control`, `VK_EXT_image_drm_format_modifier`, `VK_EXT_physical_device_drm`, `VK_KHR_external_semaphore_fd`, `VK_KHR_external_memory_fd`.
+  - Adreno 650 UBWC (`DRM_FORMAT_MOD_QCOM_COMPRESSED`, `0x0500000000000001`) excludes `VK_IMAGE_USAGE_STORAGE_BIT`; `frico-gfx-check` omits storage usage on its stereo render target and reports UBWC modifier flags.
+  - Unprobed DSI connector hazard: detects `status=unknown` or fallback `1024×768` mode before `pico4-panel-probe` runs.
+
+## Layout
+
+```text
+graphics/
+├── Makefile                               # Native, ARM64 cross-build, shader regen, offline test, guest runner
+├── README.md
+├── manifests/
+│   ├── holo_core_arm64_lavapipe.json      # Pinned Holo Core mash-20251118.3 ARM64 lavapipe closure (24 FOSS pkgs)
+│   └── steamframe_arm64_turnip.json       # Pinned Steam Frame / PICO 4 ARM64 Turnip ICD closure (20 FOSS pkgs)
+├── shaders/
+│   ├── stereo_eye.vert                    # MIT GLSL 450 fullscreen triangle
+│   └── stereo_eye.frag                    # MIT GLSL 450 per-eye quadrant + 4 px seam pattern
+├── src/
+│   ├── frico_pico4_gfx.h                  # PICO 4 display/GPU/Vulkan contract constants & API
+│   ├── frico_stereo_shaders.h             # Embedded Vulkan 1.2 SPIR-V (spirv-val checked)
+│   ├── frico_gfx_policy.c                 # Pure C11 stereo verifier, A650 classifier, mode selector & verdicts
+│   ├── frico_gfx_display.c                # Opt-in display readers: DRM sysfs, mode files, O_RDONLY DRM UAPI
+│   ├── frico_gfx_vulkan.c                 # Vulkan 1.2+ loader, ICD negotiation probe, offscreen stereo render
+│   ├── frico_gfx_json.c                   # JSON (schema v2) and text formatters
+│   └── main.c                             # frico-gfx-check CLI
+├── tools/
+│   ├── gen_shader_header.py               # Reproducible GLSL -> SPIR-V -> C header generator
+│   └── run_arm64_guest_lavapipe.py        # Offline-first bwrap + qemu-aarch64 Turnip & lavapipe guest verifier
+└── tests/
+    ├── test_aarch64_harness.c             # Static ARM64 (qemu-aarch64) core/policy/display unit harness
+    ├── fixtures/                          # Synthetic DRM sysfs trees and mode timing fixtures
+    └── run_tests.sh                       # Self-cleaning offline test suite (uses ${TMPDIR:-/tmp})
+```
+
+## Requirements
+
+- Host build and offline tests: C11 compiler (`gcc` or `clang`), Khronos Vulkan headers (`/usr/include/vulkan/{vulkan.h,vk_icd.h}`), Linux DRM UAPI headers (`<drm/drm.h>`, `<drm/drm_mode.h>`, `<drm/drm_fourcc.h>`), `libvulkan.so.1`, Mesa lavapipe ICD (`/usr/share/vulkan/icd.d/lvp_icd.json`), Python 3.10+. Optional shader regeneration: `glslangValidator` and `spirv-val`.
+- ARM64 cross-compile and static harness: `zig` (`aarch64-linux-gnu.2.31` and `aarch64-linux-musl`) and `qemu-aarch64`.
+- Optional ARM64 guest verification (`test-arm64-guest`): `bwrap`, `bsdtar`, `qemu-aarch64`, and an offline `--inputs-dir` containing the pinned FOSS packages (Turnip profile: 20 packages / 77.37 MiB; lavapipe profile: 24 packages / 138.64 MiB; combined deduplicated: 30 packages / 151.25 MiB, capped at 350 MiB). Explicit opt-in HTTPS staging (`--fetch-only --dest <NEW_DIR>` or `--fetch-ephemeral`) reuses root `tools/frico_dev.py` read-only. Guest execution runs offline and device-isolated under `bwrap --unshare-all`.
+- Target PICO 4 hardware prerequisites: ARM64 Linux (`drm/msm`, `panel-pico4-ls026b3sa`, `msm.dpu_use_planar_cac=0`), device-owned Adreno 650 firmware (`a650_gmu.bin`, `a650_sqe.fw`, `a650_zap.*`), `vulkan-icd-loader`, `overpressure-libdisplay-info` (`libdisplay-info.so.1`), Steam Frame `systemd-libs` (`257.7-2.2`) / `libdrm` / `wayland`, and `deckard-mesa-linux-aarch64` (`/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json` -> `/usr/lib/libvulkan_freedreno.so`).
+
+## Build and Test Commands
+
+```bash
+# Build native (direct -lvulkan and dlopen libvulkan.so.1) and Linux ARM64 binaries
+make -C graphics linux linux-dlopen linux-arm64
+
+# Run offline host-GPU-isolated test suite (uses ${TMPDIR:-/tmp}, self-cleaning)
+make -C graphics test
+
+# Optional: explicitly stage pinned FOSS ARM64 Turnip + lavapipe archives into a new private directory
+python3 graphics/tools/run_arm64_guest_lavapipe.py \
+  --fetch-only --dest /path/to/new-private-dir --profile all
+
+# Run offline ARM64 guest verification (Turnip no-GPU ICD negotiation + lavapipe 4320x2160 stereo)
+make -C graphics test-arm64-guest GUEST_INPUTS_DIR=/path/to/new-private-dir GUEST_PROFILE=all
+
+# One-shot ephemeral fetch + verify + cleanup under ${TMPDIR:-/tmp}
+TMPDIR=/path/to/tmp python3 graphics/tools/run_arm64_guest_lavapipe.py --fetch-ephemeral --profile all
+
+# Remove only project build outputs in OUT_DIR
+make -C graphics clean
+```
+
+### Target PICO 4 Usage (Opt-In Live Probes)
+
+No device node or display API is opened automatically. Pass an explicit display option when running on PICO 4 hardware:
+
+```bash
+# Full hardware gate (Turnip A650 offscreen 4320x2160 stereo + live DRM mode/Hz check)
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+  ./frico-gfx-check-aarch64 --mode hardware --target-hz 90 --drm-card /dev/dri/card0
+
+# Verify live mode/Hz via read-only VK_KHR_display enumeration
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+  ./frico-gfx-check-aarch64 --mode hardware --target-hz 72 --probe-vk-display
+
+# Headless Turnip A650 offscreen GPU check without live display probe (hardware_ready=false)
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+  ./frico-gfx-check-aarch64 --mode gpu-only
+
+# Offline/sysfs display validation without opening /dev/dri/card0 or running Vulkan
+./frico-gfx-check-aarch64 --skip-render --drm-sysfs-dir /sys/class/drm
+```
+
+Note on Linux primary DRM nodes: `--drm-card` opens the node `O_RDONLY` and issues only read-only `DRM_IOCTL_VERSION`, `DRM_IOCTL_MODE_GETRESOURCES`, and probe-free `DRM_IOCTL_MODE_GETCONNECTOR` ioctls (never `SETMASTER`, `SETCRTC`, or atomic commits). On Linux, however, the first opener of a primary `/dev/dri/cardN` node when no master is active can implicitly hold DRM master until closed. Use `--drm-sysfs-dir /sys/class/drm` to avoid opening a primary node (noting kernel sysfs `modes` reports resolution only and cannot verify refresh rate).
+
+## Readiness Semantics and Limits
+
+| Field / Verdict | Meaning |
+|---|---|
+| `gpu_offscreen_ready` | Mesa Turnip Adreno 650 (`0x060500xx`) + required direct-display extensions + verified `4320×2160` offscreen stereo readback. |
+| `live_display_mode_advertised` | Live `--drm-card` or `--probe-vk-display` confirmed a bonded `4320×2160` mode matching `--target-hz` (`90` or `72` Hz within ±1%). Never set by `--modes-file` or `--drm-sysfs-dir`. |
+| `hardware_ready` | True only in `--mode hardware` when both `gpu_offscreen_ready` and `live_display_mode_advertised` are true. |
+| `scanout_verified` | Always `false`. This tool verifies offscreen rendering and advertised modes only; it does not perform KMS atomic commits, `VK_EXT_acquire_drm_display` presentation, DSC scanout, or vblank pacing. |
+| `software_test_passed` | True only in `--mode lavapipe-test` against explicit Mesa lavapipe (`hardware_ready` and `gpu_offscreen_ready` remain `false`). |
+| `icd_loaded_no_gpu` | Khronos Vulkan loader created a `VkInstance` and the explicit ICD passed `dlopen(RTLD_NOW)` and Khronos loader-ICD interface negotiation, with `0` physical GPUs enumerated. Distinct from `vulkan_init_failed` (missing manifest or missing shared library) and `fallback_software_rejected` (software renderer rejected in `hardware`/`gpu-only` mode). Always leaves `hardware_ready=false`. |
+
+### Limits
+
+- Physical PICO 4 hardware is not verified here: live Adreno 650 Turnip execution, Qualcomm GPU firmware, `drm/msm` + `panel-pico4-ls026b3sa` DSI/DSC scanout, UBWC `DRM_FORMAT_MOD_QCOM_COMPRESSED` allocation, and SteamVR direct-mode frame pacing (`pico4-swapchain-usage`) require real hardware.
+- No kernel code, firmware, or proprietary Valve binaries (`deckard-vulkan-layers-*`, SteamVR, Steam Client) are included.
+- `tools/run_arm64_guest_lavapipe.py` runs `frico-gfx-check-aarch64` under `bwrap` + `qemu-aarch64` against two pinned FOSS closures: Steam Frame / PICO 4 Turnip (`deckard-mesa-linux-aarch64`, `vulkan-icd-loader`, `overpressure-libdisplay-info`, `systemd-libs 257.7-2.2`, `libdrm 2.4.134`, `wayland 1.26.0`) verifying ARM64 ELF closure, ICD negotiation, `vkCreateInstance`, 0-GPU enumeration, and negative missing-library/manifest handling with no GPU or simulated device; and Holo Core `mash-20251118.3` lavapipe (`vulkan-swrast`, `systemd-libs 258.2-2`) verifying `4320×2160` stereo readback and software-fallback rejection.

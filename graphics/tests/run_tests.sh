@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+#
+# Offline, host-GPU-isolated test suite for Frico's `graphics/` subtree.
+#
+# Guarantees:
+#   - Uses explicit Mesa lavapipe ICD only (never touches host GPU or display).
+#   - Stages all disposable builds/caches under ${TMPDIR:-/tmp} and cleans them
+#     unconditionally on exit.
+#   - Never claims hardware Turnip/Adreno 650/SteamVR/scanout pass from
+#     software lavapipe or synthetic fixtures.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+GFX_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+VULKAN_INCLUDE_DIR="${VULKAN_INCLUDE_DIR:-/usr/include/vulkan}"
+VK_VIDEO_INCLUDE_DIR="${VK_VIDEO_INCLUDE_DIR:-/usr/include/vk_video}"
+LVP_ICD="${LVP_ICD:-/usr/share/vulkan/icd.d/lvp_icd.json}"
+
+if [[ ! -f "${VULKAN_INCLUDE_DIR}/vulkan.h" ]]; then
+    echo "ERROR: Khronos Vulkan headers not found at ${VULKAN_INCLUDE_DIR}/vulkan.h" >&2
+    exit 1
+fi
+if [[ ! -f "${LVP_ICD}" ]]; then
+    echo "ERROR: Mesa lavapipe ICD manifest not found at ${LVP_ICD}" >&2
+    exit 1
+fi
+
+SCRATCH_PARENT="${TMPDIR:-/tmp}"
+mkdir -p "${SCRATCH_PARENT}"
+TMPD="$(mktemp -d "${SCRATCH_PARENT%/}/frico-gfx-test.XXXXXX")"
+cleanup() {
+    rm -rf "${TMPD}"
+}
+trap cleanup EXIT
+echo "Using disposable scratch directory: ${TMPD}"
+
+mkdir -p "${TMPD}/vk_inc" "${TMPD}/empty_home" "${TMPD}/empty_xdg"
+ln -s "${VULKAN_INCLUDE_DIR}" "${TMPD}/vk_inc/vulkan"
+if [[ -d "${VK_VIDEO_INCLUDE_DIR}" ]]; then
+    ln -s "${VK_VIDEO_INCLUDE_DIR}" "${TMPD}/vk_inc/vk_video"
+fi
+
+# Strictly isolated environment: Mesa lavapipe ICD ONLY, no host GPU ICDs, no display sockets, no implicit layers.
+run_lavapipe_isolated() {
+    env -i \
+        PATH="/usr/bin:/bin" \
+        HOME="${TMPD}/empty_home" \
+        XDG_CONFIG_HOME="${TMPD}/empty_xdg" \
+        XDG_DATA_HOME="${TMPD}/empty_xdg" \
+        XDG_CACHE_HOME="${TMPD}/empty_xdg" \
+        VK_DRIVER_FILES="${LVP_ICD}" \
+        VK_ICD_FILENAMES="${LVP_ICD}" \
+        VK_LOADER_LAYERS_DISABLE="~all~" \
+        "$@"
+}
+
+CFLAGS_STRICT="-std=c11 -Wall -Wextra -Werror -Wpedantic -O2"
+CC_HOST="${CC:-gcc}"
+SRCS=(
+    "${GFX_DIR}/src/frico_gfx_policy.c"
+    "${GFX_DIR}/src/frico_gfx_display.c"
+    "${GFX_DIR}/src/frico_gfx_vulkan.c"
+    "${GFX_DIR}/src/frico_gfx_json.c"
+    "${GFX_DIR}/src/main.c"
+)
+
+echo "=== [1/7] Verifying GLSL -> SPIR-V reproducibility & spirv-val ==="
+if command -v glslangValidator >/dev/null 2>&1; then
+    python3 "${GFX_DIR}/tools/gen_shader_header.py" \
+        --vert "${GFX_DIR}/shaders/stereo_eye.vert" \
+        --frag "${GFX_DIR}/shaders/stereo_eye.frag" \
+        --out "${TMPD}/frico_stereo_shaders.regen.h" \
+        --scratch-dir "${TMPD}"
+    diff -u "${GFX_DIR}/src/frico_stereo_shaders.h" "${TMPD}/frico_stereo_shaders.regen.h"
+    echo "PASS: embedded SPIR-V header matches GLSL sources and passes spirv-val"
+else
+    echo "SKIP: glslangValidator not found; using checked-in SPIR-V header"
+fi
+
+echo "=== [2/7] Building host frico-gfx-check (direct -lvulkan and dlopen) ==="
+${CC_HOST} ${CFLAGS_STRICT} -I"${GFX_DIR}/src" -I"${TMPD}/vk_inc" \
+    "${SRCS[@]}" -lvulkan -ldl -o "${TMPD}/frico-gfx-check-direct"
+${CC_HOST} ${CFLAGS_STRICT} -DFRICO_GFX_DLOPEN_VULKAN -I"${GFX_DIR}/src" -I"${TMPD}/vk_inc" \
+    "${SRCS[@]}" -ldl -o "${TMPD}/frico-gfx-check-dlopen"
+echo "PASS: built direct and dlopen host binaries cleanly"
+
+echo "=== [3/7] Real Vulkan loader + isolated Mesa lavapipe 4320x2160 stereo render + readback ==="
+for bin in "${TMPD}/frico-gfx-check-direct" "${TMPD}/frico-gfx-check-dlopen"; do
+    out_json="${TMPD}/$(basename "${bin}").lavapipe.json"
+    run_lavapipe_isolated "${bin}" --mode lavapipe-test > "${out_json}"
+    python3 -I - "${out_json}" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+data = json.load(open(sys.argv[1]))
+req(data["schema_version"] == 2, data["schema_version"])
+req(data["mode"] == "lavapipe-test", data["mode"])
+req(data["verdict"] == "software_lavapipe_only", data["verdict"])
+req(data["gpu_offscreen_ready"] is False, "gpu_offscreen_ready")
+req(data["live_display_mode_advertised"] is False, "live_display_mode_advertised")
+req(data["hardware_ready"] is False, "hardware_ready")
+req(data["scanout_verified"] is False, "scanout_verified")
+req(data["software_test_passed"] is True, "software_test_passed")
+req(data["vulkan_loaded"] is True, "vulkan_loaded")
+req(len(data["devices"]) == 1, data["devices"])
+dev = data["devices"][0]
+req(dev["path_class"] == "software_lavapipe", dev)
+req(dev["driver_id"] == 13 and dev["device_type"] == "cpu", dev)
+rr = data["render"]
+req(rr["attempted"] is True and rr["passed"] is True, rr)
+req(rr["native_pico4_geometry"] is True, rr)
+req(rr["surface_width"] == 4320 and rr["surface_height"] == 2160, rr)
+req(rr["eye_width"] == 2160 and rr["eye_height"] == 2160, rr)
+req(rr["total_pixels"] == 9331200, rr)
+req(rr["verified_pixels"] == 9331200 and rr["bad_pixels"] == 0, rr)
+req(rr["left_eye_verified"] == 4665600 and rr["left_eye_bad"] == 0, rr)
+req(rr["right_eye_verified"] == 4665600 and rr["right_eye_bad"] == 0, rr)
+req(rr["seam_verified"] == 17280 and rr["seam_bad"] == 0, rr)
+sp = rr["sample_pixels"]
+req(sp["left_outer"]["rgba"] == [255, 64, 32, 255], sp)
+req(sp["left_seam"]["x"] == 2159 and sp["left_seam"]["rgba"] == [64, 64, 96, 255], sp)
+req(sp["right_seam"]["x"] == 2160 and sp["right_seam"]["rgba"] == [96, 192, 255, 255], sp)
+req(sp["right_outer"]["rgba"] == [32, 64, 64, 255], sp)
+PY
+    echo "PASS: $(basename "${bin}") verified 9,331,200/9,331,200 stereo pixels on isolated lavapipe (hardware_ready=false)"
+done
+
+echo "=== [4/7] Negative regressions (no false hardware pass, routing/seam faults, isolation gates) ==="
+# 4a: Hardware & gpu-only gates MUST reject lavapipe
+for gate in hardware gpu-only; do
+    set +e
+    run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode "${gate}" > "${TMPD}/neg_${gate}_lvp.json"
+    rc=$?
+    set -e
+    if [[ "${rc}" -eq 0 ]]; then
+        echo "ERROR: ${gate} mode falsely passed on Mesa lavapipe!" >&2
+        exit 1
+    fi
+    python3 -I - "${TMPD}/neg_${gate}_lvp.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False and d["scanout_verified"] is False, d)
+req(d["verdict"] == "fallback_software_rejected", d["verdict"])
+req(d["render"]["attempted"] is False, d["render"])
+PY
+done
+echo "PASS: hardware and gpu-only gates strictly rejected Mesa lavapipe"
+
+# 4b: Eye-swap fault on real lavapipe MUST fail pixel readback
+set +e
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --inject-corrupt-eye swap > "${TMPD}/neg_swap.json"
+rc=$?
+set -e
+[[ "${rc}" -ne 0 ]] || { echo "ERROR: eye swap fault unexpectedly passed!" >&2; exit 1; }
+python3 -I - "${TMPD}/neg_swap.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["hardware_ready"] is False and d["software_test_passed"] is False, d)
+req(d["verdict"] == "render_failed", d["verdict"])
+req(d["render"]["left_eye_bad"] == 4665600, d["render"])
+req(d["render"]["right_eye_bad"] == 4665600, d["render"])
+PY
+echo "PASS: eye-swap fault caught on real lavapipe (left_bad=4665600, right_bad=4665600)"
+
+# 4c: Cross-eye seam bleed fault (64 cols) on real lavapipe
+set +e
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --inject-corrupt-eye bleed > "${TMPD}/neg_bleed.json"
+rc=$?
+set -e
+[[ "${rc}" -ne 0 ]] || { echo "ERROR: seam bleed fault unexpectedly passed!" >&2; exit 1; }
+python3 -I - "${TMPD}/neg_bleed.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["hardware_ready"] is False and d["verdict"] == "render_failed", d)
+req(d["render"]["left_eye_bad"] == 0, d["render"])
+req(d["render"]["right_eye_bad"] == 64 * 2160, d["render"])
+req(d["render"]["seam_bad"] == 4 * 2160, d["render"])
+PY
+echo "PASS: cross-eye seam bleed caught on real lavapipe (left_bad=0, right_bad=138240, seam_bad=8640)"
+
+# 4d: Blank right-eye fault on real lavapipe
+set +e
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --inject-corrupt-eye zero > "${TMPD}/neg_zero.json"
+rc=$?
+set -e
+[[ "${rc}" -ne 0 ]] || { echo "ERROR: blank right-eye fault unexpectedly passed!" >&2; exit 1; }
+python3 -I - "${TMPD}/neg_zero.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["render"]["left_eye_bad"] == 0 and d["render"]["right_eye_bad"] == 4665600, d["render"])
+PY
+echo "PASS: blank right-eye fault caught on real lavapipe (left_bad=0, right_bad=4665600)"
+
+# 4e: Forbidden live display/DRM probes in lavapipe-test mode refused cleanly (exit 2)
+set +e
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --probe-vk-display >/dev/null 2>&1
+rc_vk=$?
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --drm-card /dev/null >/dev/null 2>&1
+rc_drm=$?
+set -e
+[[ "${rc_vk}" -eq 2 && "${rc_drm}" -eq 2 ]] || { echo "ERROR: lavapipe-test failed to refuse live display probes" >&2; exit 1; }
+echo "PASS: lavapipe-test refuses --probe-vk-display and --drm-card (exit 2)"
+
+# 4f: Missing/invalid ICD fails cleanly without crashing
+set +e
+env -i PATH="/usr/bin:/bin" VK_DRIVER_FILES="${TMPD}/nonexistent_icd.json" VK_ICD_FILENAMES="${TMPD}/nonexistent_icd.json" \
+    VK_LOADER_LAYERS_DISABLE="~all~" \
+    "${TMPD}/frico-gfx-check-dlopen" --mode hardware > "${TMPD}/neg_noicd.json"
+rc=$?
+set -e
+[[ "${rc}" -ne 0 ]] || { echo "ERROR: missing ICD unexpectedly passed!" >&2; exit 1; }
+python3 -I - "${TMPD}/neg_noicd.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False, d)
+req(d["verdict"] == "vulkan_init_failed", d["verdict"])
+req(d["icd_probe"]["attempted"] is True and d["icd_probe"]["manifest_ok"] is False, d["icd_probe"])
+PY
+echo "PASS: missing ICD fails cleanly (verdict=vulkan_init_failed, icd_probe.manifest_ok=false)"
+
+echo "=== [5/7] Non-mutating PICO 4 display mode selection & fixture validation ==="
+FIX="${GFX_DIR}/tests/fixtures"
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --target-hz 90 --modes-file "${FIX}/modes_pico4_full.txt" > "${TMPD}/disp_90.json"
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --target-hz 72 --modes-file "${FIX}/modes_pico4_full.txt" > "${TMPD}/disp_72.json"
+python3 -I - "${TMPD}/disp_90.json" "${TMPD}/disp_72.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d90 = json.load(open(sys.argv[1]))
+d72 = json.load(open(sys.argv[2]))
+for d, hz, vt, rmhz in [(d90, 90, 2225, 90000), (d72, 72, 2781, 72006)]:
+    req(d["hardware_ready"] is False and d["gpu_offscreen_ready"] is False, d)
+    req(d["live_display_mode_advertised"] is False and d["scanout_verified"] is False, d)
+    req(d["verdict"] == "display_fixture_ok", d)
+    disp = d["display"]
+    req(disp["ready"] is True and disp["is_live_source"] is False and disp["mode_advertised"] is False, disp)
+    req(disp["driver_is_msm"] is True and disp["connector_is_dsi"] is True, disp)
+    req(disp["physical_size_matches"] is True and disp["timing_exact_match"] is True, disp)
+    req(disp["has_mode_90hz"] is True and disp["has_mode_72hz"] is True, disp)
+    sm = disp["selected_mode"]
+    req(sm["hdisplay"] == 4320 and sm["vdisplay"] == 2160, sm)
+    req(sm["clock_khz"] == 907932 and sm["htotal"] == 4534 and sm["vtotal"] == vt, sm)
+    req(sm["refresh_mhz"] == rmhz, sm)
+PY
+echo "PASS: published Sharp LS026B3SA 90 Hz (vtotal=2225) and 72 Hz (vtotal=2781) fixture selection"
+
+# Combined lavapipe render + offline display fixture
+run_lavapipe_isolated "${TMPD}/frico-gfx-check-dlopen" --mode lavapipe-test --target-hz 72 \
+    --modes-file "${FIX}/modes_pico4_full.txt" > "${TMPD}/combo_lvp_disp.json"
+python3 -I - "${TMPD}/combo_lvp_disp.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+d = json.load(open(sys.argv[1]))
+req(d["hardware_ready"] is False and d["live_display_mode_advertised"] is False and d["software_test_passed"] is True, d)
+req(d["verdict"] == "software_lavapipe_only", d)
+req(d["render"]["passed"] is True and d["display"]["ready"] is True, d)
+req(d["display"]["selected_mode"]["vtotal"] == 2781, d)
+PY
+echo "PASS: combined lavapipe stereo render + 72 Hz display fixture verification"
+
+# Negative display regressions: unprobed 1024x768 DSI hazard & incompatible modes
+set +e
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --drm-sysfs-dir "${FIX}/drm_sysfs_unprobed" > "${TMPD}/disp_unprobed.json"
+rc_unp=$?
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --modes-file "${FIX}/modes_incompatible.txt" > "${TMPD}/disp_incompat.json"
+rc_inc=$?
+set -e
+[[ "${rc_unp}" -ne 0 && "${rc_inc}" -ne 0 ]] || { echo "ERROR: negative display fixtures unexpectedly passed!" >&2; exit 1; }
+python3 -I - "${TMPD}/disp_unprobed.json" "${TMPD}/disp_incompat.json" <<'PY'
+import json, sys
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+u = json.load(open(sys.argv[1]))
+inc = json.load(open(sys.argv[2]))
+req(u["display"]["ready"] is False and u["display"]["unprobed_1024x768_hazard"] is True, u)
+req(inc["display"]["ready"] is False and inc["display"]["has_mode_90hz"] is False, inc)
+PY
+echo "PASS: unprobed 1024x768 DSI hazard and incompatible modes rejected"
+
+echo "=== [6/7] Cross-compiling Linux ARM64 binary & executing ARM64 harness under qemu-aarch64 ==="
+if command -v zig >/dev/null 2>&1; then
+    export ZIG_LOCAL_CACHE_DIR="${TMPD}/zig-local"
+    export ZIG_GLOBAL_CACHE_DIR="${TMPD}/zig-global"
+
+    zig cc -target aarch64-linux-gnu.2.31 ${CFLAGS_STRICT} -DFRICO_GFX_DLOPEN_VULKAN \
+        -I"${GFX_DIR}/src" -I"${TMPD}/vk_inc" \
+        "${SRCS[@]}" -ldl -o "${TMPD}/frico-gfx-check-aarch64"
+
+    FILE_ARM64="$(file "${TMPD}/frico-gfx-check-aarch64")"
+    echo "Built: ${FILE_ARM64}"
+    echo "${FILE_ARM64}" | grep -q "ELF 64-bit LSB"
+    echo "${FILE_ARM64}" | grep -q "ARM aarch64"
+    readelf -d "${TMPD}/frico-gfx-check-aarch64" | grep -E "NEEDED" || true
+    echo "PASS: Linux ARM64 deliverable frico-gfx-check-aarch64 compiled cleanly"
+
+    if command -v qemu-aarch64 >/dev/null 2>&1; then
+        zig cc -target aarch64-linux-musl -static ${CFLAGS_STRICT} \
+            -I"${GFX_DIR}/src" \
+            "${GFX_DIR}/src/frico_gfx_policy.c" \
+            "${GFX_DIR}/src/frico_gfx_display.c" \
+            "${GFX_DIR}/tests/test_aarch64_harness.c" \
+            -o "${TMPD}/test_aarch64_harness"
+
+        FILE_HARNESS="$(file "${TMPD}/test_aarch64_harness")"
+        echo "Built: ${FILE_HARNESS}"
+        echo "${FILE_HARNESS}" | grep -q "ARM aarch64"
+        qemu-aarch64 "${TMPD}/test_aarch64_harness" "${FIX}"
+    else
+        echo "SKIP: qemu-aarch64 not found; skipped ARM64 runtime execution"
+    fi
+else
+    echo "ERROR: zig not found; cannot cross-compile Linux ARM64 target" >&2
+    exit 1
+fi
+
+echo "=== [7/7] Offline security & manifest checks for ARM64 guest runner (PYTHONOPTIMIZE=1) ==="
+RUNNER="${GFX_DIR}/tools/run_arm64_guest_lavapipe.py"
+PYTHONOPTIMIZE=1 python3 -I -O - "${GFX_DIR}" "${TMPD}" <<'PY'
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+gfx_dir = Path(sys.argv[1])
+tmpd = Path(sys.argv[2])
+runner_path = gfx_dir / "tools" / "run_arm64_guest_lavapipe.py"
+
+prev = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    spec = importlib.util.spec_from_file_location("_guest_runner_chk", runner_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+finally:
+    sys.dont_write_bytecode = prev
+
+# 1. Verify require() is NOT stripped under PYTHONOPTIMIZE=1 / python3 -O
+raised = False
+try:
+    mod.require(False, "must raise under -O")
+except RuntimeError:
+    raised = True
+if not raised:
+    raise SystemExit("FAIL: require(False) did not raise under -O")
+
+# 2. Verify both shipped manifests pass strict FOSS, basename, SHA-256, HTTPS host & 350 MiB cap validation
+frico_dev = mod.load_frico_dev_readonly(gfx_dir.parent)
+loaded, plan, total_bytes = mod.deduplicate_plan(frico_dev, ["turnip", "lavapipe"])
+if len(loaded["turnip"][1]) != 20 or len(loaded["lavapipe"][1]) != 24:
+    raise SystemExit("FAIL: unexpected package counts in shipped manifests")
+if len(plan) != 30 or total_bytes > mod.MAX_COMPRESSED_BYTES:
+    raise SystemExit(f"FAIL: unexpected deduplicated plan len={len(plan)} bytes={total_bytes}")
+
+# 3. Verify CLI refuses silent fetch, removed --manifest, existing/in-repo --dest, and symlinked --inputs-dir
+def expect_fail(args):
+    env = os.environ.copy()
+    env["PYTHONOPTIMIZE"] = "1"
+    res = subprocess.run([sys.executable, "-O", str(runner_path), *args], env=env, capture_output=True, text=True, timeout=30)
+    if res.returncode == 0:
+        raise SystemExit(f"FAIL: expected non-zero exit for args={args}")
+
+existing_dir = tmpd / "existing_dir"
+existing_dir.mkdir()
+sym_dir = tmpd / "sym_dir"
+os.symlink(existing_dir, sym_dir)
+
+expect_fail(["--profile", "turnip"])
+expect_fail(["--manifest", "/etc/passwd", "--inputs-dir", str(existing_dir)])
+expect_fail(["--fetch-only", "--dest", str(existing_dir), "--profile", "turnip"])
+expect_fail(["--fetch-only", "--dest", str(gfx_dir / ".forbidden_dest"), "--profile", "turnip"])
+expect_fail(["--inputs-dir", str(sym_dir), "--profile", "turnip"])
+expect_fail(["--inputs-dir", str(existing_dir), "--fetch-ephemeral", "--profile", "turnip"])
+PY
+echo "PASS: ARM64 guest runner shipped manifests, symlink/path guards, and -O enforcement verified offline"
+
+echo "=== ALL FRICO GRAPHICS OFFLINE TESTS PASSED ==="

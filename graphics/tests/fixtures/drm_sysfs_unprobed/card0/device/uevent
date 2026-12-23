@@ -1,0 +1,4 @@
+DRIVER=msm
+OF_NAME=mdss
+OF_FULLNAME=/soc@0/display-subsystem@ae00000
+OF_COMPATIBLE_0=qcom,sm8250-mdss

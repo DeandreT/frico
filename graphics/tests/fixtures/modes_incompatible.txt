@@ -1,0 +1,8 @@
+# Negative fixture: single-panel 2160x2160 and wrong-refresh 60Hz modes
+driver=msm
+connector=card0-DSI-1
+connector_type=DSI
+status=connected
+size_mm=46x46
+mode name=2160x2160@90 clock_khz=453966 h=2160,2214,2234,2267 v=2160,2217,2221,2225 preferred=1
+mode name=4320x2160@60 clock_khz=605288 h=4320,4428,4468,4534 v=2160,2217,2221,2225 preferred=0

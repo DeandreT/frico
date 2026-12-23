@@ -1,0 +1,294 @@
+{
+  "schema_version": 1,
+  "license": "MIT",
+  "name": "steamframe-pico4-aarch64-turnip-icd-closure",
+  "description": "Pinned FOSS ARM64 Steam Frame / Overpressure PICO 4 Mesa Turnip Vulkan ICD (deckard-mesa-linux-aarch64 26.3.0_devel+git8aa73b4b-1) + Khronos Vulkan loader (vulkan-icd-loader 1.4.328.1-1) + exact ELF DT_NEEDED closure (using Steam Frame systemd-libs 257.7-2.2, libdrm 2.4.134-1, wayland 1.26.0-1, and overpressure-libdisplay-info 0.1.1-1) for isolated no-GPU bwrap + qemu-aarch64 loader/ICD verification.",
+  "scope_boundaries": {
+    "proprietary_or_eula_artifacts": false,
+    "firmware_or_keys_included": false,
+    "simulated_gpu_devices": false,
+    "kgsl_used": false,
+    "scanout_verified": false,
+    "note": "Verifies real ARM64 Vulkan loader + Mesa Turnip ICD loading, symbol closure, Khronos ICD interface negotiation, vkCreateInstance, and clean 0-GPU enumeration with no host devices. Live Adreno 650 rendering and panel scanout require PICO 4 hardware."
+  },
+  "max_compressed_bytes": 367001600,
+  "primary_sources": {
+    "overpressure_packages_commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+    "overpressure_packages_lock_url": "https://raw.githubusercontent.com/overpressure/packages/a78867170d00cbc4cfc6854eb6968813da10eaf3/headsets/phoenix/steamos/packages.lock",
+    "overpressure_release_2026_12_6_sha256sums": {
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/SHA256SUMS",
+      "sha256": "f9537f85957a8a3dda7c318dff34c28239671c569184147c8dc86588921882e8"
+    },
+    "valve_deckard_hotfixes_0_3_x_db": {
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/deckard-arch-hotfixes-release-0.3.db",
+      "sha256": "e9b941abfd840bbbbb8b4b5333db21e14e8467c936191901e90ff1a2d95c40bf"
+    },
+    "holo_core_preview_core_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/core.db.tar.xz",
+      "sha256": "749c5120622a0218a83259e3d3e0d70383e7e29ff710f419f068024a29aa28e5"
+    },
+    "holo_core_preview_extra_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/extra.db.tar.xz",
+      "sha256": "cca1ced1cf1eb64c4b507c64b968c7a696fd4f67a546e3f35403d56d6a8bbe05"
+    }
+  },
+  "icd_manifest_path": "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+  "icd_library_path": "/usr/lib/libvulkan_freedreno.so",
+  "expected_icd_api_version": "1.4.359",
+  "fallback_compatible_turnip_reference": {
+    "name": "vulkan-freedreno",
+    "repo": "extra",
+    "version": "1:25.2.7-1",
+    "filename": "vulkan-freedreno-1:25.2.7-1-aarch64.pkg.tar.zst",
+    "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/vulkan-freedreno-1%3A25.2.7-1-aarch64.pkg.tar.zst",
+    "size": 2236601,
+    "sha256": "a48e918fdc0a7548d06182b0d3ddfc7cdf53a8266fea367509ecdfc0d6def9ac",
+    "license": ["MIT AND BSD-3-Clause AND SGI-B-2.0"],
+    "icd_api_version": "1.4.318",
+    "note": "Secondary Holo Core extra Turnip reference (not installed by PICO 4 packages.lock; primary target is deckard-mesa-linux-aarch64)."
+  },
+  "packages": [
+    {
+      "name": "dbus",
+      "repo": "core",
+      "version": "1.16.2-1",
+      "arch": "aarch64",
+      "filename": "dbus-1.16.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/dbus-1.16.2-1-aarch64.pkg.tar.zst",
+      "size": 426757,
+      "sha256": "99a094819e93c6f22e10ea8eed4daf2fcfefcf7d1535859ad923cf2d3d1b4ef1",
+      "license": ["AFL-2.1 OR GPL-2.0-or-later"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "deckard-mesa-linux-aarch64",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "26.3.0_devel+git8aa73b4b-1",
+      "arch": "aarch64",
+      "filename": "deckard-mesa-linux-aarch64-26.3.0_devel+git8aa73b4b-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/deckard-mesa-linux-aarch64-26.3.0_devel%2Bgit8aa73b4b-1-aarch64.pkg.tar.zst",
+      "size": 10906302,
+      "sha256": "b8f98b3db57ed45aefd06b2b540dc8b67a86c784345661f9aec39d9c5dfbf76d",
+      "license": ["MIT", "SGI-B-2.0"],
+      "pkginfo_license": ["custom"],
+      "license_file": "usr/share/licenses/deckard-mesa-linux-aarch64/LICENSE",
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "expat",
+      "repo": "core",
+      "version": "2.7.3-1",
+      "arch": "aarch64",
+      "filename": "expat-2.7.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/expat-2.7.3-1-aarch64.pkg.tar.zst",
+      "size": 140963,
+      "sha256": "4e4564fc8bd28f9601c8dbdd96c1410cbeb2ccff555d51e62a684bb8059b5600",
+      "license": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "gcc-libs",
+      "repo": "core",
+      "version": "15.2.1+r301+gf24307422d1d-1",
+      "arch": "aarch64",
+      "filename": "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/gcc-libs-15.2.1%2Br301%2Bgf24307422d1d-1-aarch64.pkg.tar.zst",
+      "size": 46381708,
+      "sha256": "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511",
+      "license": ["GPL-3.0-with-GCC-exception", "GFDL-1.3-or-later"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "glibc",
+      "repo": "core",
+      "version": "2.42+r33+gde1fe81f4714-1",
+      "arch": "aarch64",
+      "filename": "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/glibc-2.42%2Br33%2Bgde1fe81f4714-1-aarch64.pkg.tar.zst",
+      "size": 13572740,
+      "sha256": "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
+      "license": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libcap",
+      "repo": "core",
+      "version": "2.77-1",
+      "arch": "aarch64",
+      "filename": "libcap-2.77-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libcap-2.77-1-aarch64.pkg.tar.zst",
+      "size": 807531,
+      "sha256": "18ff910f9c42ec0a2f5b6212b7858355d187990540996a943fd472804d12fc4f",
+      "license": ["BSD-3-Clause OR GPL-2.0-only"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libdrm",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "2.4.134-1",
+      "arch": "aarch64",
+      "filename": "libdrm-2.4.134-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/libdrm-2.4.134-1-aarch64.pkg.tar.zst",
+      "size": 367189,
+      "sha256": "62437cdbd0a9d388f1720160610ce988c988e1494b837f8444221e5a3d675ccb",
+      "license": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libffi",
+      "repo": "core",
+      "version": "3.5.2-1",
+      "arch": "aarch64",
+      "filename": "libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libffi-3.5.2-1-aarch64.pkg.tar.zst",
+      "size": 51579,
+      "sha256": "539e42f19a7ce53bfa5ab63c6e2112eba0650cf9d8ed03dfb020570aa9e8553d",
+      "license": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libx11",
+      "repo": "extra",
+      "version": "1.8.12-1",
+      "arch": "aarch64",
+      "filename": "libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libx11-1.8.12-1-aarch64.pkg.tar.zst",
+      "size": 2485046,
+      "sha256": "d8683fa052f946a474f668428986c73120c8ddefde2cbaf97cfe1be3aab1f9bf",
+      "license": ["MIT AND X11"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libxau",
+      "repo": "extra",
+      "version": "1.0.12-1",
+      "arch": "aarch64",
+      "filename": "libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxau-1.0.12-1-aarch64.pkg.tar.zst",
+      "size": 13946,
+      "sha256": "0ff8f3ed8ce34ffb0058c074029e170dec24dbb10e1d2d62af3bc7c7a2f81da1",
+      "license": ["MIT-open-group"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libxcb",
+      "repo": "extra",
+      "version": "1.17.0-1",
+      "arch": "aarch64",
+      "filename": "libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcb-1.17.0-1-aarch64.pkg.tar.zst",
+      "size": 1022193,
+      "sha256": "0db12db6b386cf9f009153e560301dc20b32b8950fe8f996394a6ee14a7a9251",
+      "license": ["X11"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libxdmcp",
+      "repo": "extra",
+      "version": "1.1.5-1",
+      "arch": "aarch64",
+      "filename": "libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxdmcp-1.1.5-1-aarch64.pkg.tar.zst",
+      "size": 27980,
+      "sha256": "2085d8683f5194e84336ca8131181c7a30d5a5efbfede0f74b7f32c160a161ea",
+      "license": ["MIT-open-group"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "libxshmfence",
+      "repo": "extra",
+      "version": "1.3.3-1",
+      "arch": "aarch64",
+      "filename": "libxshmfence-1.3.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxshmfence-1.3.3-1-aarch64.pkg.tar.zst",
+      "size": 7310,
+      "sha256": "02c67ce63904c360ceaa7c8f406b1211e8257fbc05f7bd26dceb0ba941c8a81e",
+      "license": ["HPND-sell-variant"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "overpressure-libdisplay-info",
+      "repo": "overpressure-2026.12.6",
+      "version": "0.1.1-1",
+      "arch": "aarch64",
+      "filename": "overpressure-libdisplay-info-0.1.1-1-aarch64.pkg.tar.zst",
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/overpressure-libdisplay-info-0.1.1-1-aarch64.pkg.tar.zst",
+      "size": 90147,
+      "sha256": "9f7a7f21b4a535e879e6320dd6e44f513310d65d05e9e68b5dcdfce2c2daedc0",
+      "license": ["MIT"],
+      "overpressure_release_sha256sums_match": true
+    },
+    {
+      "name": "spirv-tools",
+      "repo": "extra",
+      "version": "1:1.4.328.1-1",
+      "arch": "aarch64",
+      "filename": "spirv-tools-1:1.4.328.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/spirv-tools-1%3A1.4.328.1-1-aarch64.pkg.tar.zst",
+      "size": 2474645,
+      "sha256": "a2d7159f13cbef707f036161c5ce1029d51716afed2b3402f72e3fbca1488606",
+      "license": ["Apache-2.0"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "systemd-libs",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "257.7-2.2",
+      "arch": "aarch64",
+      "filename": "systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/systemd-libs-257.7-2.2-aarch64.pkg.tar.zst",
+      "size": 1276306,
+      "sha256": "7d75b02a6b0637f8a5ad8d674b23d748bec456a08b9ed675c83dd8e4176e128d",
+      "license": ["LGPL-2.1-or-later", "CC0-1.0", "GPL-2.0-or-later WITH Linux-syscall-note"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "vulkan-icd-loader",
+      "repo": "extra",
+      "version": "1.4.328.1-1",
+      "arch": "aarch64",
+      "filename": "vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst",
+      "size": 201861,
+      "sha256": "87e4d267ebaa60d73ad2dc03f22b5d2bde21efaeee1265c72e16a72b6e9019ce",
+      "license": ["Apache-2.0"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "wayland",
+      "repo": "archlinux-deckard-hotfixes-0.3.x",
+      "version": "1.26.0-1",
+      "arch": "aarch64",
+      "filename": "wayland-1.26.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/wayland-1.26.0-1-aarch64.pkg.tar.zst",
+      "size": 156492,
+      "sha256": "0419170c5c145d11a245ac800c20b49c4d171b8b37d00388504f958b4c444ba6",
+      "license": ["MIT"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "zlib",
+      "repo": "core",
+      "version": "1:1.3.1-2",
+      "arch": "aarch64",
+      "filename": "zlib-1:1.3.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zlib-1%3A1.3.1-2-aarch64.pkg.tar.zst",
+      "size": 96637,
+      "sha256": "62ef7145334847a0da382eef9dfb0b8feed80cf6f46fc595087ae137512d4533",
+      "license": ["Zlib"],
+      "overpressure_lock_match": true
+    },
+    {
+      "name": "zstd",
+      "repo": "core",
+      "version": "1.5.7-2",
+      "arch": "aarch64",
+      "filename": "zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zstd-1.5.7-2-aarch64.pkg.tar.zst",
+      "size": 618720,
+      "sha256": "bda10cc210f7a9b0278642027f25dbbbb9f04b7e0ba2621573f93a2cb7915118",
+      "license": ["BSD-3-Clause", "GPL-2.0-only"],
+      "overpressure_lock_match": true
+    }
+  ]
+}

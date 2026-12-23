@@ -1,0 +1,10 @@
+# Published PICO 4 bonded dual Sharp LS026B3SA DRM timings
+# Source: overpressure/linux phoenix/7.2 commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f
+#         drivers/gpu/drm/panel/panel-pico4-ls026b3sa.c
+driver=msm
+connector=card0-DSI-1
+connector_type=DSI
+status=connected
+size_mm=92x46
+mode name=4320x2160@90 clock_khz=907932 h=4320,4428,4468,4534 v=2160,2217,2221,2225 preferred=1
+mode name=4320x2160@72 clock_khz=907932 h=4320,4428,4468,4534 v=2160,2773,2777,2781 preferred=0
