@@ -21,6 +21,11 @@ from .ext4_root import (
 )
 from .initramfs import InitramfsError, build_initramfs
 from .manifest import DEFAULT_MANIFEST_PATH, ManifestError, load_manifest, verify_inputs
+from .native_boot import (
+    NativeBootError,
+    run_native_filesystem_boot_check,
+    verify_native_boot_inputs,
+)
 from .runner import ALLOWED_CPUS, ALLOWED_PROBE_MODES, RunnerError, run_qemu_boot_probe
 
 
@@ -534,6 +539,159 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if boot_report.overall_passed else 2
 
 
+def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
+    status = "PASS" if report.overall_passed else "FAIL"
+    print(f"Frico Isolated ARM64 Unmodified Native Filesystem Boot Check: {status}")
+    print("=" * 72)
+    print(f"Bundle       : {report.bundle_dir}")
+    print(f"Kernel       : {report.kernel_path} (sha256={report.kernel_sha256[:16]}...)")
+    print(
+        f"Native Ext4  : {report.ext4_path} ({report.ext4_size_before} B, "
+        f"before={report.ext4_sha256_before[:16]}..., after={report.ext4_sha256_after[:16]}..., "
+        f"byte_identical={report.ext4_byte_identical})"
+    )
+    print(
+        f"Emulator     : {report.qemu_binary} (-machine virt,gic-version=3 -cpu {report.cpu_model} "
+        f"-smp {report.smp} -m {report.memory_mb}M -nic none)"
+    )
+    print(
+        f"Outcome      : exit={report.qemu_exit_code} timed_out={report.timed_out} "
+        f"elapsed={report.elapsed_seconds:.2f}s mode={report.probe_mode}"
+    )
+    gf = report.guest_fields
+    if gf:
+        print(
+            f"Guest Kernel : {gf.get('FRICO_NATIVE_UNAME_S', '-')} {gf.get('FRICO_NATIVE_UNAME_R', '-')} "
+            f"({gf.get('FRICO_NATIVE_UNAME_M', '-')}, pagesize={gf.get('FRICO_NATIVE_PAGESIZE', '-')}, "
+            f"virt={gf.get('FRICO_NATIVE_DETECT_VIRT', '-')})"
+        )
+        print(
+            f"Native PID 1 : {gf.get('FRICO_NATIVE_PID1_COMM', '-')} ({gf.get('FRICO_NATIVE_PID1_EXE', '-')}) "
+            f"os={gf.get('FRICO_NATIVE_OS_ID', '-')}/{gf.get('FRICO_NATIVE_OS_CODENAME', '-')} "
+            f"ok={gf.get('FRICO_NATIVE_OK_ACTIVE_STATE', '-')}/{gf.get('FRICO_NATIVE_OK_EXIT_STATUS', '-')} "
+            f"fail={gf.get('FRICO_NATIVE_FAIL_ACTIVE_STATE', '-')}/{gf.get('FRICO_NATIVE_FAIL_EXIT_STATUS', '-')}"
+        )
+        print(
+            f"Root Mount   : fstype={gf.get('FRICO_NATIVE_ROOT_FSTYPE', '-')} "
+            f"blk={gf.get('FRICO_NATIVE_ROOT_BLOCK_DEV', '-')} opts={gf.get('FRICO_NATIVE_ROOT_OPTS', '-')} "
+            f"write_rc={gf.get('FRICO_NATIVE_ROOT_WRITE_RC', '-')} run={gf.get('FRICO_NATIVE_RUN_FSTYPE', '-')}"
+        )
+        print(
+            f"Handshake    : sent={report.handshake_sent} nonce={report.nonce} "
+            f"pong={gf.get('FRICO_VM_HANDSHAKE_PONG', '-')}"
+        )
+    ld_ok = sum(1 for v in report.ld_list_results.values() if v.get("ok"))
+    print(f"Native ELF ld: {ld_ok}/{len(report.ld_list_results)} clean via ld.so --list (executed=False)")
+    if isinstance(getattr(report, "standalone_check_report", None), dict):
+        sc = report.standalone_check_report
+        print(
+            f"Standalone   : rc={sc.get('returncode')} ready={sc.get('ready')} "
+            f"board_identity_ok={sc.get('board_identity_ok')} "
+            f"failed={sc.get('checks_failed')}/{sc.get('checks_total')} launched={sc.get('launched')}"
+        )
+    if isinstance(report.external_monado_abi_report, dict):
+        mc = report.external_monado_abi_report
+        print(
+            f"Ext Monado   : cls={mc.get('classification')} exts={mc.get('extension_count')} "
+            f"create={mc.get('create_instance_result')} mock={mc.get('mock_runtime_present')} "
+            f"live_inst={mc.get('live_instance_created')}"
+        )
+    if isinstance(report.external_driver_smoke_report, dict):
+        dabi = report.external_driver_smoke_report.get("driver_monado_abi", {})
+        bvit = report.external_driver_smoke_report.get("basalt_vit", {})
+        print(
+            f"Ext Driver   : ok={dabi.get('ok')} ifaces={dabi.get('reported_interface_count')} "
+            f"unsupported_rc={dabi.get('unsupported_rc')} init_called={dabi.get('init_called')}"
+        )
+        print(
+            f"Ext Basalt   : ok={bvit.get('ok')} vit={bvit.get('vit_version')} "
+            f"exports={bvit.get('found_vit_export_count')} tracking_called={bvit.get('tracking_api_called')}"
+        )
+    if report.profile_gaps_observed:
+        print("Profile Gaps Observed (honest non-masked findings):")
+        for gap in report.profile_gaps_observed:
+            print(f"  - {gap.get('gap')}: {gap.get('detail')}")
+    print("Checks:")
+    for name, ok in report.checks.items():
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
+    if report.failures:
+        print("Failures:")
+        for fail in report.failures:
+            print(f"  - {fail}")
+    print(
+        "Boundaries   : host_qemu_system_aarch64_virt only; native_ext4_mutated=False; "
+        "systemd_pid1_substituted=False; mock_openxr_runtime_used=False; "
+        "boot_ready=False; suitable_for_device_deployment=False; pico4_hardware_booted=False"
+    )
+    if include_console:
+        print("\n--- Guest Serial Console ---")
+        print(report.console_output.rstrip("\n"))
+        print("--- End Guest Serial Console ---")
+
+
+def _cmd_native_boot(args: argparse.Namespace) -> int:
+    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    bundle_dir = Path(args.bundle_dir)
+    inputs_dir = Path(args.inputs_dir)
+    ext4_image = Path(args.ext4_image) if args.ext4_image else None
+    ext4_manifest = Path(args.ext4_manifest) if args.ext4_manifest else None
+    xr_probe_bin = Path(args.xr_probe_bin) if args.xr_probe_bin else None
+    xr_driver_probe_bin = Path(args.xr_driver_probe_bin) if args.xr_driver_probe_bin else None
+
+    if args.verify_only:
+        ver = verify_native_boot_inputs(
+            bundle_dir,
+            inputs_dir,
+            manifest=manifest,
+            ext4_image=ext4_image,
+            ext4_manifest_path=ext4_manifest,
+            xr_probe_bin=xr_probe_bin,
+            xr_driver_probe_bin=xr_driver_probe_bin,
+        )
+        if args.format == "json":
+            _emit_json(ver.to_dict())
+        else:
+            status = "PASS" if ver.passed else "FAIL"
+            print(f"Frico Native Boot Pre-Check: {status} ({ver.bundle_dir})")
+            if ver.ext4_path:
+                print(
+                    f"  Native Ext4 : {ver.ext4_path} ({ver.ext4_size_bytes} B, "
+                    f"entries={ver.ext4_entry_count}, sha256={(ver.ext4_sha256 or '-')[:16]}...)"
+                )
+            print(f"  LD Targets  : {len(ver.ld_list_targets)} native ARM64 ELF(s)")
+            for gap in ver.static_profile_gaps:
+                print(f"  [GAP] {gap['gap']}: {gap['detail']}")
+            for err in ver.errors:
+                print(f"  [FAIL] {err}")
+        return 0 if ver.passed else 2
+
+    report = run_native_filesystem_boot_check(
+        bundle_dir,
+        inputs_dir,
+        manifest=manifest,
+        ext4_image=ext4_image,
+        ext4_manifest_path=ext4_manifest,
+        xr_probe_bin=xr_probe_bin,
+        xr_driver_probe_bin=xr_driver_probe_bin,
+        qemu_bin=args.qemu_bin,
+        cpu=args.cpu,
+        memory_mb=args.memory_mb,
+        smp=args.smp,
+        timeout_sec=args.timeout,
+        probe_mode=args.probe_mode,
+        nonce=args.nonce,
+        workdir=Path(args.workdir) if args.workdir else None,
+    )
+    if args.format == "json":
+        payload = report.to_dict(include_console=args.include_console)
+        payload["boot_ready"] = False
+        payload["suitable_for_device_deployment"] = False
+        _emit_json(payload)
+    else:
+        _print_native_boot_report(report, include_console=args.include_console)
+    return 0 if report.overall_passed else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="frico-vm",
@@ -683,6 +841,66 @@ def build_parser() -> argparse.ArgumentParser:
     add_qemu_opts(p_run)
     p_run.set_defaults(func=_cmd_run)
 
+    p_native = sub.add_parser(
+        "native-boot",
+        help=(
+            "Boot an already-verified unmodified Frico native board bundle + clean ARM64 ext4 "
+            "read-only under isolated QEMU with external ephemeral bootstrap instrumentation"
+        ),
+    )
+    add_common(p_native)
+    p_native.add_argument(
+        "--bundle-dir",
+        required=True,
+        help="Path to verified private Frico native board bundle directory (frico_native)",
+    )
+    p_native.add_argument(
+        "--inputs-dir",
+        required=True,
+        help="Directory holding pinned Holo Core busybox + glibc archives for external ephemeral initramfs only",
+    )
+    p_native.add_argument(
+        "--ext4-image",
+        help="Optional explicit clean native ext4 image path (requires --ext4-manifest when bundle lacks rootfs/)",
+    )
+    p_native.add_argument(
+        "--ext4-manifest",
+        help="Paired frico_system manifest JSON for --ext4-image",
+    )
+    p_native.add_argument(
+        "--xr-probe-bin",
+        help="Opt-in external ARM64 frico-xr-probe binary (staged strictly in ephemeral /run tmpfs, no mock runtime)",
+    )
+    p_native.add_argument(
+        "--xr-driver-probe-bin",
+        help="Opt-in external ARM64 frico-driver-smoke binary (staged strictly in ephemeral /run tmpfs)",
+    )
+    p_native.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Verify native bundle, ext4 cleanliness, kernel pin, and bootstrap inputs offline without booting QEMU",
+    )
+    p_native.add_argument("--qemu-bin", help="Explicit qemu-system-aarch64 executable path")
+    p_native.add_argument("--cpu", choices=ALLOWED_CPUS, default="cortex-a76", help="QEMU ARM64 CPU model")
+    p_native.add_argument(
+        "--memory-mb",
+        type=int,
+        default=512,
+        help="Guest RAM in MiB (128..1024; default 512)",
+    )
+    p_native.add_argument("--smp", type=int, default=2, help="Guest vCPU count (1..4)")
+    p_native.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="Wall-clock timeout in seconds (1..120; default 60)",
+    )
+    p_native.add_argument("--probe-mode", choices=ALLOWED_PROBE_MODES, default="normal", help="Guest probe mode")
+    p_native.add_argument("--nonce", help="Explicit serial handshake nonce (defaults to random per-run token)")
+    p_native.add_argument("--include-console", action="store_true", help="Include raw guest serial output")
+    p_native.add_argument("--workdir", help="Parent directory for temporary ephemeral files (cleaned up automatically)")
+    p_native.set_defaults(func=_cmd_native_boot)
+
     return parser
 
 
@@ -691,6 +909,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ManifestError, InitramfsError, Ext4RootError, RunnerError) as exc:
+    except (ManifestError, InitramfsError, Ext4RootError, NativeBootError, RunnerError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

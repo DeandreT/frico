@@ -2,11 +2,12 @@
 
 MIT-licensed, stdlib-only Python harness (**Python 3.11+** for the integrated repository workflow; standalone `vm/` supports Python 3.10+) for booting authentic FOSS **Holo Core / Steam Frame `aarch64`** userspace inside an isolated, headless, network-free `qemu-system-aarch64` (`-machine virt,gic-version=3 -cpu cortex-a76`) system VM.
 
-Supports three offline workflows:
+Supports four offline workflows:
 
-1. **Joint Steam Frame + PICO 4 `ext4` (`--root-mode ext4 --steamframe [--enable-xr] [--xr-driver-probe-bin PATH]`):** Boots the pinned community `overpressure/linux` `phoenix/7.2-15` (`7.2.0-pico4`) kernel from a Frico-assembled read-only NVMe `ext4` rootfs ([`system/`](../system/)) with Steam Frame `systemd 257.7-2.2` PID 1 ([`steamframe/`](../steamframe/)), the curated PICO 4 overlay ([`target/`](../target/)), and optional OpenXR / OpenVR driver / Basalt VIT / `monado-service` linkage checks ([`xr/`](../xr/)).
-2. **Standalone `ext4` (`--root-mode ext4`):** Direct read-only NVMe `ext4` boot with `/init` and optional overlay/init/systemd hooks.
-3. **Baseline initramfs (default):** Minimal deterministic `cpio.gz` initramfs boot with the pinned Debian 13 ARM64 generic kernel and Holo Core userspace.
+1. **Unmodified native filesystem boot check (`native-boot --bundle-dir PATH --inputs-dir PATH`):** Boots an already-verified Frico native board bundle ([`native/`](../native/)) and its unmodified, test-free ARM64 `ext4` rootfs ([`system/base/`](../system/base/) + [`target/`](../target/)) strictly read-only on emulated NVMe with genuine Steam Frame `systemd` PID 1 from the native disk and ephemeral external instrumentation only.
+2. **Joint Steam Frame + PICO 4 `ext4` (`run --root-mode ext4 --steamframe [--enable-xr] [--xr-driver-probe-bin PATH]`):** Assembles an instrumented read-only NVMe `ext4` test root combining the pinned `phoenix/7.2-15` (`7.2.0-pico4`) kernel, Steam Frame `systemd 257.7-2.2` ([`steamframe/`](../steamframe/)), curated PICO 4 overlay ([`target/`](../target/)), and optional OpenXR / OpenVR driver / Basalt VIT / `monado-service` checks ([`xr/`](../xr/)).
+3. **Standalone `ext4` (`run --root-mode ext4`):** Direct read-only NVMe `ext4` boot with `/init` and optional overlay/init/systemd hooks.
+4. **Baseline initramfs (default):** Minimal deterministic `cpio.gz` initramfs boot with the pinned Debian 13 ARM64 generic kernel and Holo Core userspace.
 
 ## Scope & Isolation
 
@@ -110,6 +111,38 @@ PYTHONPATH=vm python3 -m frico_vm run \
 ```
 
 Omitting `--enable-xr` runs the joint kernel + systemd + `ext4` + curated `target/` boot without XR binaries.
+
+## Unmodified Native Filesystem Boot Check (`native-boot`)
+
+Verifies booting a clean, unmodified Frico native ARM64 filesystem (`frico_system_base` + `frico_native --assemble-rootfs`) strictly read-only under QEMU `virt,gic-version=3` using the bundle's pinned `board/Image.gz` (`7.2.0-pico4`).
+
+- **Zero native disk mutation:** Runs `frico_native.verify_native_bundle` read-only, audits the `ext4` manifest to refuse baked-in VM/test/mock/synthetic-ID artifacts, attaches the `ext4` disk read-only at both JSON `-blockdev` layers (`file` and `raw`), and verifies before/after byte-identity (`SHA-256` and size).
+- **External ephemeral instrumentation (fully disclosed):** Builds a temporary private (`0600`) bootstrap initramfs from pinned Holo Core `busybox` + `glibc` archives in `--inputs-dir` (deleted automatically after the run). Its `/init` mounts `/dev/nvme0n1` (`ro,noload`) at `/sysroot`, refuses to boot if `/sysroot/usr/lib/systemd/systemd` is absent (never substituting PID 1), populates ephemeral `/run/systemd/system/` units (`frico-native-check.target`, success/deliberate-failure control services, probe, and `SuccessAction=poweroff` report) and `/run/frico-native-check/` scripts on tmpfs, moves `/run` into `/sysroot/run`, and calls `switch_root /sysroot /usr/lib/systemd/systemd`.
+- **In-guest verification without fake apps:** Runs using only native rootfs binaries (`bash`, GNU `coreutils`, `systemctl`, `getconf`, `ld-linux-aarch64.so.1`) to verify kernel release, genuine `systemd` PID 1, `steamos`/`holo` identity, direct RO NVMe `ext4` mount, zero VM artifacts on `/`, key native file digests, real `ld.so --list` linkage across native PICO 4 XR/Vulkan/Monado/Basalt/HexagonRPC ELF binaries (without executing daemons), serial handshake, and clean `systemd-shutdown` poweroff. When the opt-in verified standalone pair (`/usr/libexec/frico/pico4-monado-standalone` + disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service`) is present in the native image, `native-boot` permits that exact pair (still rejecting unknown/test entries under `/usr/libexec/frico`) and runs `/usr/libexec/frico/pico4-monado-standalone --check --format json` offline in-guest (requiring exit `2`, valid JSON `ready: false`, and `board_identity: false`, no launch). Optional `--xr-probe-bin` and `--xr-driver-probe-bin` stage external ARM64 ABI probes strictly in `/run` tmpfs (no mock runtime, no `Init()`, no tracking calls).
+- **Observed `xr-extended` profile gaps reported honestly:** On the current `system/base` `xr-extended` profile, `native-boot` records (without masking) that `/etc/machine-id` is absent on read-only `/etc` (requiring an empty 0-byte `/etc/machine-id` mountpoint for systemd 257 transient binding), `/usr/bin/mount` (`util-linux`) is absent (causing 5 upstream `.mount` units including `tmp.mount` to exit `203/EXEC`), and `ldconfig.service` / `systemd-random-seed.service` fail on strictly RO `/etc` and `/var`. Any unexpected failed unit fails the run, and checks tighten automatically once a base profile provides `/usr/bin/mount` and an empty `/etc/machine-id`.
+
+```bash
+# Offline pre-check (verifies native bundle, clean ext4, kernel pin, and bootstrap inputs)
+PYTHONPATH=vm python3 -m frico_vm native-boot \
+  --bundle-dir "$BUNDLE" --inputs-dir "$INPUTS" --verify-only
+
+# Boot unmodified native ext4 read-only (zero external probes / fake apps)
+PYTHONPATH=vm python3 -m frico_vm native-boot \
+  --bundle-dir "$BUNDLE" --inputs-dir "$INPUTS" --workdir "$WORK"
+
+# Forced negative control (exits 2 after clean systemd poweroff; ext4 remains byte-identical)
+PYTHONPATH=vm python3 -m frico_vm native-boot \
+  --bundle-dir "$BUNDLE" --inputs-dir "$INPUTS" --probe-mode force-fail --workdir "$WORK"
+
+# Optional: add external ephemeral real-ABI probes in /run tmpfs (no mock runtime)
+PYTHONPATH=vm python3 -m frico_vm native-boot \
+  --bundle-dir "$BUNDLE" --inputs-dir "$INPUTS" \
+  --xr-probe-bin "$XR_OUT/frico-xr-probe-aarch64" \
+  --xr-driver-probe-bin "$XR_OUT/frico-driver-smoke-aarch64" \
+  --workdir "$WORK"
+```
+
+Pass `--ext4-image PATH --ext4-manifest PATH` if `--bundle-dir` was built without `--assemble-rootfs`.
 
 ## Standalone Modes & Tests
 
