@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "name": "frico-pico4-foss-subset",
+  "description": "Small reproducible FOSS-only ARM64 + PICO 4 userspace subset for rootless offline ext4 assembly and read-only VM inspection. Explicitly NOT a complete or bootable OS.",
+  "completeness": "partial_subset",
+  "layout": "usr-merge",
+  "volume_label": "frico-pico4-sub",
+  "source_date_epoch": 1796973319,
+  "license_policy": "foss-only",
+  "allowed_arches": ["aarch64", "any"],
+  "require_aarch64_elf": true,
+  "allow_suid": false,
+  "ensure_runtime_dirs": true,
+  "embed_manifest": true,
+  "limits": {
+    "max_compressed_pkg_bytes": 67108864,
+    "max_uncompressed_bytes": 134217728,
+    "max_file_bytes": 33554432,
+    "max_entries": 20000,
+    "max_image_mib": 256
+  },
+  "packages": [
+    {
+      "filename": "filesystem-2025.10.12-1-any.pkg.tar.zst",
+      "sha256": "6b6c3fee7432204840d3b6afc9bc1a68c28f591a47fb220071715c40cca956df",
+      "license": "0BSD",
+      "origin_url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/filesystem-2025.10.12-1-any.pkg.tar.zst"
+    },
+    {
+      "filename": "which-2.23-1-aarch64.pkg.tar.zst",
+      "sha256": "4adf5ffb639346ee4c5095c0d8bbc525c05d4486069f7df217d7a5e8d5d5356e",
+      "license": "GPL-3.0-or-later",
+      "origin_url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/which-2.23-1-aarch64.pkg.tar.zst"
+    },
+    {
+      "filename": "zlib-1:1.3.1-2-aarch64.pkg.tar.zst",
+      "sha256": "62ef7145334847a0da382eef9dfb0b8feed80cf6f46fc595087ae137512d4533",
+      "license": "Zlib",
+      "origin_url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/zlib-1:1.3.1-2-aarch64.pkg.tar.zst"
+    },
+    {
+      "filename": "evtest-1.36-1-aarch64.pkg.tar.zst",
+      "sha256": "81c84c3732b8f68cf3d86847c391e6e8538285db4f2f3bdc718bcba4df3bf8df",
+      "license": "GPL",
+      "origin_url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/evtest-1.36-1-aarch64.pkg.tar.zst"
+    },
+    {
+      "filename": "overpressure-base-2026.12.4-1-any.pkg.tar.zst",
+      "sha256": "7a4c02127d73fa8f8635948a8e304bb13a36d93d93798a00db640dc9cf4ff4ce",
+      "license": "Unlicense",
+      "origin_url": "https://github.com/overpressure/packages/releases/download/2026.12.6/overpressure-base-2026.12.4-1-any.pkg.tar.zst"
+    },
+    {
+      "filename": "pico4-base-2026.12.4-1-any.pkg.tar.zst",
+      "sha256": "80c90b860b65e80d8141a54d0037ac3c50359941f868c25df5c2aefa0060251c",
+      "license": "Unlicense",
+      "origin_url": "https://github.com/overpressure/packages/releases/download/2026.12.6/pico4-base-2026.12.4-1-any.pkg.tar.zst"
+    },
+    {
+      "filename": "pico4-graphics-tests-2026.11.22-1-aarch64.pkg.tar.zst",
+      "sha256": "5f1be5c6910a1ee503613413c75285a1e0a2ccaae3d1798cddbe6e3f79fc86a1",
+      "license": "Unlicense",
+      "origin_url": "https://github.com/overpressure/packages/releases/download/2026.12.6/pico4-graphics-tests-2026.11.22-1-aarch64.pkg.tar.zst"
+    }
+  ],
+  "directories": [
+    {
+      "path": "/mnt/vendor/persist",
+      "mode": "0755"
+    }
+  ],
+  "symlinks": [
+    {
+      "path": "/usr/bin/steamos-readonly",
+      "target": "/usr/libexec/overpressure/steamos-readonly"
+    }
+  ]
+}
