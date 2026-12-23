@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import tempfile
@@ -25,16 +27,19 @@ from frico_native import (
     verify_native_bundle,
 )
 from frico_native._imports import repo_root
-from frico_native.cli import main as cli_main
+from frico_native.cli import _render_build_text, build_parser, main as cli_main
 from frico_native.safety import (
     create_private_bundle_root,
     validate_existing_input_dir,
     validate_offline_base_dir,
 )
 from fixtures import (
+    build_complete_integration_kernel_dir,
+    build_full_integration_target_pkg_dir,
     build_synthetic_kernel_dir,
     build_synthetic_target_pkg_dir,
     make_minimal_elf64,
+    populate_full_pico4_runtime_base,
     populate_minimal_steamframe_base,
 )
 
@@ -94,6 +99,119 @@ class TestPathSafetyConfinement(unittest.TestCase):
 
 
 class TestBaseComparisonAndCombinedRootfs(unittest.TestCase):
+    def test_build_handoff_only_recommends_assembly_for_a_clean_subset(self) -> None:
+        _require_dtc()
+        from frico_native import base_compare
+
+        with tempfile.TemporaryDirectory(prefix="frico handoff's $-") as td:
+            root = Path(td)
+            kdir, pdir, work = root / "kernel", root / "packages", root / "work"
+            kpin = build_complete_integration_kernel_dir(kdir)
+            selections, sums, sums_sha, _ = build_full_integration_target_pkg_dir(pdir)
+            fixture_build = partial(
+                build_native_bundle,
+                kernel_pin_spec=kpin,
+                target_selections_override=selections,
+                expected_sha256sums_sha256=sums_sha,
+                verify_integration_pins=False,
+            )
+
+            clean, _ = populate_full_pico4_runtime_base(root / "clean base")
+            conflicting = populate_minimal_steamframe_base(root / "conflicting base")
+            (conflicting / "etc/iwd").mkdir(parents=True, exist_ok=True)
+            (conflicting / "etc/iwd/main.conf").write_text("[General]\n", encoding="utf-8")
+            semantic = populate_minimal_steamframe_base(root / "shadowed OpenXR")
+            xr_override = semantic / "etc/xdg/openxr/1/active_runtime.aarch64.json"
+            xr_override.parent.mkdir(parents=True)
+            xr_override.write_text("{}", encoding="utf-8")
+            blocked = populate_minimal_steamframe_base(root / "blocked base")
+            (blocked / "etc/iwd/main.conf").mkdir(parents=True)
+            full = populate_minimal_steamframe_base(root / "full-style base")
+            suid = full / "usr/bin/sudo"
+            suid.write_bytes(make_minimal_elf64())
+            suid.chmod(0o4755)
+
+            cases = (
+                ("absent", None, None),
+                ("clean", clean, "eligible_for_optional_frico_system_assembly"),
+                ("conflicting", conflicting, "keep_separate_overlay_and_review_conflicts"),
+                ("semantic", semantic, "eligible_for_optional_frico_system_assembly"),
+                ("blocked", blocked, "keep_separate_overlay_and_resolve_blockers"),
+                ("full", full, "keep_separate_overlay_only_ext4_assembly_ineligible"),
+                ("capped", clean, "inconclusive_base_scan_capped"),
+            )
+            opt_ins = [
+                "--include-manager-profile", "--include-standalone-session",
+                "--include-wifi", "--include-audio",
+            ]
+            for case, base, verdict in cases:
+                with self.subTest(case=case):
+                    out = root / f"bundle {case}"
+                    build_args = [
+                        "build", "--kernel-dir", str(kdir), "--pkg-dir", str(pdir),
+                        "--sha256sums", str(sums), "--work-dir", str(work), "--output", str(out),
+                        "--format", "json",
+                    ]
+                    if base is not None:
+                        build_args.extend(["--base-dir", str(base)])
+                    if case == "clean":
+                        build_args.extend(opt_ins)
+                    max_entries = 2 if case == "capped" else base_compare.MAX_BASE_ENTRIES
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with (
+                        mock.patch("frico_native.cli.build_native_bundle", side_effect=fixture_build),
+                        mock.patch.object(base_compare, "MAX_BASE_ENTRIES", max_entries),
+                        redirect_stdout(stdout),
+                        redirect_stderr(stderr),
+                    ):
+                        code = cli_main(build_args)
+                    self.assertEqual(code, 0, stderr.getvalue())
+                    payload = json.loads(stdout.getvalue())
+                    plan = payload["base_comparison_summary"]
+                    self.assertEqual(plan["recommended_action"] if plan else None, verdict)
+                    if case == "semantic":
+                        self.assertEqual(plan["counts"]["semantic_conflicts"], 1)
+
+                    handoff = payload["system_handoff_interface"]
+                    manifest_path = out / "manifest.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["system_handoff_interface"], handoff)
+                    self.assertIsNone(payload["combined_rootfs"])
+                    rendered = _render_build_text(payload)
+                    self.assertIn(handoff["guidance"], rendered)
+                    self.assertIn(handoff["example_command"], rendered)
+                    self.assertNotIn("frico_system assemble", rendered)
+                    argv = shlex.split(handoff["example_command"])
+                    self.assertEqual(argv[:4], ["PYTHONPATH=native/src", "python3", "-m", "frico_native"])
+                    self.assertNotIn("--allow-overlay-replace", argv)
+                    parsed = build_parser().parse_args(argv[4:])
+                    if case == "clean":
+                        self.assertEqual(handoff["action"], "assemble-rootfs")
+                        self.assertEqual(parsed.command, "build")
+                        self.assertTrue(parsed.assemble_rootfs)
+                        self.assertEqual(parsed.base_dir, base)
+                        self.assertEqual(
+                            (parsed.kernel_dir, parsed.pkg_dir, parsed.sha256sums, parsed.work_dir),
+                            (kdir, pdir, sums, work),
+                        )
+                        self.assertTrue(all(flag in argv for flag in opt_ins))
+                        self.assertEqual(parsed.output, Path("/path/to/new-private-native-bundle"))
+                        self.assertIn("new private bundle path", handoff["guidance"])
+                    else:
+                        self.assertEqual(handoff["action"], "compare-base")
+                        self.assertEqual(parsed.command, "compare-base")
+                        self.assertEqual(parsed.bundle, out)
+                        self.assertEqual(parsed.base_dir, base or Path("/path/to/offline-arm64-base"))
+
+                    if case == "absent":
+                        # Older manifests contain only the original handoff fields; verify never runs them.
+                        legacy = manifest["system_handoff_interface"]
+                        del legacy["action"], legacy["guidance"]
+                        legacy["example_command"] = "PYTHONPATH=system/src python3 -m frico_system assemble ..."
+                        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                        verified = verify_native_bundle(out, kernel_pin_spec=kpin, verify_integration_pins=False)
+                        self.assertTrue(verified["verified"], verified["errors"])
+
     def test_suitable_base_with_opt_in_manager_profile_assembles_verified_ext4(self) -> None:
         _require_dtc()
         _require_e2fsprogs()
@@ -326,6 +444,7 @@ class TestBaseComparisonAndCombinedRootfs(unittest.TestCase):
             self.assertTrue(man_rep["combined_rootfs"]["verified"])
             self.assertTrue(man_rep["combined_rootfs"]["allow_overlay_replace_used"])
             self.assertGreaterEqual(man_rep["combined_rootfs"]["overridden_paths_count"], 3)
+            self.assertEqual(man_rep["system_handoff_interface"]["action"], "compare-base")
 
     def test_steamos_manager_unsorted_shadowing_and_hard_blockers_always_refuse_assembly(self) -> None:
         _require_dtc()

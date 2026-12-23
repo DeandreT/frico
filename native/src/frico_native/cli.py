@@ -149,8 +149,10 @@ def _render_build_text(res: dict[str, Any]) -> str:
             f"ownership={cr['ownership_policy']})"
         )
     lines.append("")
-    lines.append("System handoff:")
-    lines.append(f"  {res['system_handoff_interface']['example_command']}")
+    handoff = res["system_handoff_interface"]
+    lines.append("Native handoff:")
+    lines.append(f"  {handoff['guidance']}")
+    lines.append(f"  {handoff['example_command']}")
     return "\n".join(lines)
 
 
