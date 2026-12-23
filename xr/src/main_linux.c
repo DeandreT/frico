@@ -26,6 +26,9 @@ static void print_usage(FILE *out) {
         "  --api-version <auto|1.0|1.1>\n"
         "                            Requested OpenXR API version (default: auto)\n"
         "  --no-headless-refresh     Skip optional XR_MND_headless refresh-rate query\n"
+        "  --require-pico4           Opt-in fail-closed PICO 4 OpenXR identity check\n"
+        "                            (exact pinned pico4-monado runtime/system match;\n"
+        "                            rejects simulated HMDs; omits raw names)\n"
 #ifdef FRICO_XR_DLOPEN_LOADER
         "  --loader <path>           Override libopenxr_loader.so path for dlopen\n"
 #endif
@@ -83,6 +86,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--no-headless-refresh") == 0) {
             opts.query_headless_refresh_rates = false;
+            continue;
+        }
+        if (strcmp(argv[i], "--require-pico4") == 0) {
+            opts.require_pico4 = true;
             continue;
         }
         if (strcmp(argv[i], "--loader") == 0) {

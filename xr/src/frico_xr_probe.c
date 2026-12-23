@@ -143,6 +143,180 @@ static bool is_valid_refresh_rate(float hz) {
     return isfinite(hz) && hz > 0.0f && hz <= 10000.0f;
 }
 
+// Pinned upstream pico4-monado (overpressure/packages 2026.12.6, Monado v25.1.0-41)
+// OpenXR loader API identity verified directly from libopenxr_monado.so and monado-service:
+//   XrInstanceProperties.runtimeName == "Monado(XRT) by Collabora et al '<version-tag>'"
+//   XrSystemProperties.systemName    == "Monado: PICO 4"
+// Proprietary SteamVR OpenXR and stock PICO OS OpenXR identities are not verified here
+// and intentionally remain unaccepted rather than matching broad substrings.
+static const char k_pico4_monado_runtime_prefix[] = "Monado(XRT) by Collabora et al '";
+static const char k_pico4_monado_system_name[] = "Monado: PICO 4";
+
+static unsigned char ascii_tolower(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (unsigned char)(c - 'A' + 'a');
+    }
+    return c;
+}
+
+static bool contains_ascii_icase(const char *haystack, const char *needle) {
+    if (haystack == NULL || needle == NULL || needle[0] == '\0') {
+        return false;
+    }
+    size_t needle_len = strlen(needle);
+    size_t hay_len = strlen(haystack);
+    if (needle_len > hay_len) {
+        return false;
+    }
+    for (size_t i = 0; i + needle_len <= hay_len; ++i) {
+        size_t j = 0;
+        while (j < needle_len &&
+               ascii_tolower((unsigned char)haystack[i + j]) ==
+                   ascii_tolower((unsigned char)needle[j])) {
+            ++j;
+        }
+        if (j == needle_len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool extract_valid_xr_name(
+    const char *src,
+    size_t src_size,
+    char *dst,
+    size_t dst_size
+) {
+    if (src == NULL || dst == NULL || src_size == 0 || dst_size == 0) {
+        return false;
+    }
+    dst[0] = '\0';
+    const void *nul = memchr(src, '\0', src_size);
+    if (nul == NULL) {
+        return false;
+    }
+    size_t len = (size_t)((const char *)nul - src);
+    if (len == 0 || len >= dst_size) {
+        return false;
+    }
+    bool has_non_space = false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x20u || c == 0x7fu) {
+            return false;
+        }
+        if (c != ' ') {
+            has_non_space = true;
+        }
+    }
+    if (!has_non_space) {
+        return false;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+    return true;
+}
+
+static bool is_simulated_or_fixture_name(const char *name) {
+    if (name == NULL || name[0] == '\0') {
+        return false;
+    }
+    static const char *const k_sim_tokens[] = {
+        "simulated",
+        "simulator",
+        "dummy",
+        "mock",
+        "fixture",
+        "fake",
+        "stub",
+        "emulat",
+        "synthetic",
+        "virtual hmd",
+        "null hmd",
+        "test hmd"
+    };
+    size_t count = sizeof(k_sim_tokens) / sizeof(k_sim_tokens[0]);
+    for (size_t i = 0; i < count; ++i) {
+        if (contains_ascii_icase(name, k_sim_tokens[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_monado_runtime_name(const char *runtime_name) {
+    if (runtime_name == NULL) {
+        return false;
+    }
+    size_t prefix_len = sizeof(k_pico4_monado_runtime_prefix) - 1u;
+    size_t total_len = strlen(runtime_name);
+    if (total_len <= prefix_len + 1u) {
+        return false;
+    }
+    if (strncmp(runtime_name, k_pico4_monado_runtime_prefix, prefix_len) != 0) {
+        return false;
+    }
+    if (runtime_name[total_len - 1u] != '\'') {
+        return false;
+    }
+    const char *tag = runtime_name + prefix_len;
+    size_t tag_len = total_len - prefix_len - 1u;
+    size_t pos = 0;
+    if (tag[pos] == 'v' || tag[pos] == 'V') {
+        ++pos;
+    }
+    if (pos >= tag_len || tag[pos] < '0' || tag[pos] > '9') {
+        return false;
+    }
+    for (size_t i = pos; i < tag_len; ++i) {
+        unsigned char c = (unsigned char)tag[i];
+        bool ok =
+            (c >= '0' && c <= '9') ||
+            (c >= 'a' && c <= 'z') ||
+            (c >= 'A' && c <= 'Z') ||
+            c == '.' || c == '-' || c == '_' || c == '+';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static FricoXrPico4IdentityStatus classify_pico4_identity(
+    const FricoXrReport *report,
+    const char *runtime_name,
+    const char *system_name
+) {
+    if (!report->loader_available || !report->runtime_available) {
+        return FRICO_XR_PICO4_IDENTITY_FAILED_NO_RUNTIME;
+    }
+    if (!report->has_instance_properties ||
+        XR_FAILED(report->instance_properties_result) ||
+        runtime_name == NULL || runtime_name[0] == '\0') {
+        return FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES;
+    }
+    if (!report->hmd_available ||
+        !report->has_get_system_result ||
+        XR_FAILED(report->get_system_result)) {
+        return FRICO_XR_PICO4_IDENTITY_FAILED_NO_HMD;
+    }
+    if (!report->has_system_properties ||
+        XR_FAILED(report->system_properties_result) ||
+        system_name == NULL || system_name[0] == '\0') {
+        return FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES;
+    }
+    if (is_simulated_or_fixture_name(runtime_name) ||
+        is_simulated_or_fixture_name(system_name)) {
+        return FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED;
+    }
+    if (is_monado_runtime_name(runtime_name) &&
+        strcmp(system_name, k_pico4_monado_system_name) == 0) {
+        return FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO;
+    }
+    return FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED;
+}
+
 void frico_xr_default_options(FricoXrProbeOptions *options) {
     if (options == NULL) {
         return;
@@ -150,6 +324,7 @@ void frico_xr_default_options(FricoXrProbeOptions *options) {
     memset(options, 0, sizeof(*options));
     options->api_preference = FRICO_XR_API_AUTO;
     options->query_headless_refresh_rates = true;
+    options->require_pico4 = false;
     options->loader_library_path = NULL;
     options->injected_get_instance_proc_addr = NULL;
     options->android_vm = NULL;
@@ -185,6 +360,9 @@ static void init_empty_report(FricoXrReport *report) {
     report->eye_gaze_interaction_supported = FRICO_XR_TRISTATE_UNAVAILABLE;
     report->user_presence_supported = FRICO_XR_TRISTATE_UNAVAILABLE;
     report->refresh_query_status = FRICO_XR_REFRESH_SKIPPED_NO_RUNTIME;
+    report->pico4_identity_requested = false;
+    report->pico4_identity_passed = false;
+    report->pico4_identity_status = FRICO_XR_PICO4_IDENTITY_NOT_REQUESTED;
 
     for (uint32_t i = 0; i < FRICO_XR_INTERACTION_PROFILE_COUNT; ++i) {
         report->profile_checks[i].profile_path = k_profile_specs[i].profile_path;
@@ -599,11 +777,21 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
     }
 
     init_empty_report(report);
+    report->pico4_identity_requested = opts.require_pico4;
 
     PFN_xrGetInstanceProcAddr gipa = NULL;
 #ifdef FRICO_XR_DLOPEN_LOADER
     void *dl_handle = NULL;
 #endif
+    int exit_code = 1;
+    XrInstance instance = XR_NULL_HANDLE;
+    PFN_xrDestroyInstance pfn_destroy_instance = NULL;
+    bool has_raw_runtime_name = false;
+    char raw_runtime_name[XR_MAX_RUNTIME_NAME_SIZE];
+    memset(raw_runtime_name, 0, sizeof(raw_runtime_name));
+    bool has_raw_system_name = false;
+    char raw_system_name[XR_MAX_SYSTEM_NAME_SIZE];
+    memset(raw_system_name, 0, sizeof(raw_system_name));
 
     if (opts.injected_get_instance_proc_addr != NULL) {
         report->loader_mode = FRICO_XR_LOADER_INJECTED;
@@ -631,14 +819,13 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
         if (dl_handle == NULL) {
             report->loader_status = FRICO_XR_LOADER_STATUS_OPEN_FAILED;
             report->loader_available = false;
-            return 1;
+            goto cleanup;
         }
         void *sym = dlsym(dl_handle, "xrGetInstanceProcAddr");
         if (sym == NULL) {
             report->loader_status = FRICO_XR_LOADER_STATUS_SYMBOL_MISSING;
             report->loader_available = false;
-            dlclose(dl_handle);
-            return 1;
+            goto cleanup;
         }
         memcpy(&gipa, &sym, sizeof(gipa));
         report->loader_status = FRICO_XR_LOADER_STATUS_OK;
@@ -650,10 +837,6 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
         gipa = xrGetInstanceProcAddr;
 #endif
     }
-
-    int exit_code = 1;
-    XrInstance instance = XR_NULL_HANDLE;
-    PFN_xrDestroyInstance pfn_destroy_instance = NULL;
 
 #ifdef XR_USE_PLATFORM_ANDROID
     if (opts.android_vm != NULL && opts.android_context != NULL) {
@@ -887,11 +1070,19 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
         report->instance_properties_result = r;
         if (XR_SUCCEEDED(r)) {
             report->has_instance_properties = true;
-            sanitize_string_copy(
-                report->runtime_name,
-                sizeof(report->runtime_name),
-                inst_props.runtimeName
+            has_raw_runtime_name = extract_valid_xr_name(
+                inst_props.runtimeName,
+                sizeof(inst_props.runtimeName),
+                raw_runtime_name,
+                sizeof(raw_runtime_name)
             );
+            if (!opts.require_pico4) {
+                sanitize_string_copy(
+                    report->runtime_name,
+                    sizeof(report->runtime_name),
+                    inst_props.runtimeName
+                );
+            }
             report->runtime_version_major = XR_VERSION_MAJOR(inst_props.runtimeVersion);
             report->runtime_version_minor = XR_VERSION_MINOR(inst_props.runtimeVersion);
             report->runtime_version_patch = XR_VERSION_PATCH(inst_props.runtimeVersion);
@@ -973,6 +1164,12 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
         report->system_properties_result = r;
         if (XR_SUCCEEDED(r)) {
             report->has_system_properties = true;
+            has_raw_system_name = extract_valid_xr_name(
+                sys_props.systemName,
+                sizeof(sys_props.systemName),
+                raw_system_name,
+                sizeof(raw_system_name)
+            );
             report->orientation_tracking = sys_props.trackingProperties.orientationTracking
                 ? FRICO_XR_TRISTATE_TRUE
                 : FRICO_XR_TRISTATE_FALSE;
@@ -1142,6 +1339,17 @@ int frico_xr_run_probe(const FricoXrProbeOptions *options_in, FricoXrReport *rep
     );
 
 cleanup:
+    if (opts.require_pico4) {
+        report->pico4_identity_requested = true;
+        report->pico4_identity_status = classify_pico4_identity(
+            report,
+            has_raw_runtime_name ? raw_runtime_name : NULL,
+            has_raw_system_name ? raw_system_name : NULL
+        );
+        report->pico4_identity_passed =
+            (report->pico4_identity_status == FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO);
+        exit_code = report->pico4_identity_passed ? 0 : 1;
+    }
     if (instance != XR_NULL_HANDLE && pfn_destroy_instance != NULL) {
         (void)pfn_destroy_instance(instance);
     }
@@ -1301,6 +1509,19 @@ const char *frico_xr_profile_status_to_string(FricoXrProfileStatus status) {
         case FRICO_XR_PROFILE_ACCEPTED: return "accepted";
         case FRICO_XR_PROFILE_UNSUPPORTED: return "unsupported";
         case FRICO_XR_PROFILE_ERROR: return "error";
+        default: return "unknown";
+    }
+}
+
+const char *frico_xr_pico4_identity_status_to_string(FricoXrPico4IdentityStatus status) {
+    switch (status) {
+        case FRICO_XR_PICO4_IDENTITY_NOT_REQUESTED: return "not_requested";
+        case FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO: return "matched_pico4_monado";
+        case FRICO_XR_PICO4_IDENTITY_FAILED_NO_RUNTIME: return "failed_no_runtime";
+        case FRICO_XR_PICO4_IDENTITY_FAILED_MISSING_PROPERTIES: return "failed_missing_properties";
+        case FRICO_XR_PICO4_IDENTITY_FAILED_NO_HMD: return "failed_no_hmd";
+        case FRICO_XR_PICO4_IDENTITY_REJECTED_SIMULATED: return "rejected_simulated";
+        case FRICO_XR_PICO4_IDENTITY_REJECTED_UNRECOGNIZED: return "rejected_unrecognized";
         default: return "unknown";
     }
 }

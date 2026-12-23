@@ -38,9 +38,13 @@ typedef struct MockExtDef {
 typedef struct MockProfile {
     const char *id;
     const char *runtime_name;
+    const char *system_name; // NULL uses MOCK_CANARY_SYSTEM_NAME
     XrVersion runtime_version;
     bool supports_api_1_1;
     bool hmd_available;
+    bool fail_instance_properties;
+    bool fail_system_properties;
+    bool non_nul_system_name;
     bool orientation_tracking;
     bool position_tracking;
     bool hand_tracking;
@@ -262,6 +266,287 @@ static const MockProfile k_profiles[] = {
         .current_refresh_rate = 0.0f,
         .extensions = k_exts_minimal,
         .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "pico4_monado_identity",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .supports_api_1_1 = false,
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .hand_tracking = false,
+        .eye_gaze = false,
+        .user_presence = false,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .fov_mutable = false,
+        .supports_alpha_blend = false,
+        .headless_refresh_error = false,
+        .accept_index_controller = true,
+        .refresh_rates = k_rates_pico4,
+        .refresh_rate_count = 2,
+        .current_refresh_rate = 90.0f,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "pico4_monado_git_tag",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0-41-g1234abc'",
+        .system_name = "Monado: PICO 4",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .supports_api_1_1 = false,
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_simulated_hmd",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: Simulated HMD",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .supports_api_1_1 = false,
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 320,
+        .rec_height = 240,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_dummy_hmd",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: Dummy HMD",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 640,
+        .rec_height = 480,
+        .max_width = 2048,
+        .max_height = 2048,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "monado_pico4_simulated",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4 Simulated",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "mock_claims_pico4",
+        .runtime_name = "Frico Mock PICO4 Runtime",
+        .system_name = "Monado: PICO 4",
+        .runtime_version = XR_MAKE_VERSION(1, 0, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_pico4_pro",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4 Pro",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_pico4_ultra",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4 Ultra",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_pico4_slam_serial",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4 (SLAM)",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_bare_pico4",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "PICO 4",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "monado_untagged_runtime",
+        .runtime_name = "Monado(XRT) by Collabora et al",
+        .system_name = "Monado: PICO 4",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_pico4,
+        .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
+    },
+    {
+        .id = "steamvr_unverified_pico4",
+        .runtime_name = "SteamVR/OpenXR",
+        .system_name = "PICO 4",
+        .runtime_version = XR_MAKE_VERSION(2, 19, 0),
+        .supports_api_1_1 = true,
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_steam_frame,
+        .extension_count = (uint32_t)(sizeof(k_exts_steam_frame) / sizeof(k_exts_steam_frame[0]))
+    },
+    {
+        .id = "monado_empty_system_name",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "monado_control_char_system_name",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4\n",
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "monado_non_nul_system_name",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = NULL,
+        .non_nul_system_name = true,
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "monado_sys_props_error",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4",
+        .fail_system_properties = true,
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "monado_inst_props_error",
+        .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'",
+        .system_name = "Monado: PICO 4",
+        .fail_instance_properties = true,
+        .runtime_version = XR_MAKE_VERSION(25, 1, 0),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
+    },
+    {
+        .id = "canary_raw_names",
+        .runtime_name = "CANARY-RT-/secret/home/SN778899",
+        .system_name = "CANARY-SYS-/dev/hmd/ROOM-UUID-4455",
+        .runtime_version = XR_MAKE_VERSION(1, 2, 3),
+        .hmd_available = true,
+        .orientation_tracking = true,
+        .position_tracking = true,
+        .rec_width = 2160,
+        .rec_height = 2160,
+        .max_width = 4096,
+        .max_height = 4096,
+        .extensions = k_exts_minimal,
+        .extension_count = (uint32_t)(sizeof(k_exts_minimal) / sizeof(k_exts_minimal[0]))
     }
 };
 
@@ -439,6 +724,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrGetInstanceProperties(
         return XR_ERROR_VALIDATION_FAILURE;
     }
     const MockInstanceState *state = (const MockInstanceState *)instance;
+    if (state->profile->fail_instance_properties) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
     instanceProperties->runtimeVersion = state->profile->runtime_version;
     memset(instanceProperties->runtimeName, 0, sizeof(instanceProperties->runtimeName));
     snprintf(
@@ -490,11 +778,19 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrGetSystemProperties(
 
     const MockInstanceState *state = (const MockInstanceState *)instance;
     const MockProfile *p = state->profile;
+    if (p->fail_system_properties) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
 
     properties->systemId = MOCK_CANARY_SYSTEM_ID;
     properties->vendorId = MOCK_CANARY_VENDOR_ID;
     memset(properties->systemName, 0, sizeof(properties->systemName));
-    snprintf(properties->systemName, sizeof(properties->systemName), "%s", MOCK_CANARY_SYSTEM_NAME);
+    if (p->non_nul_system_name) {
+        memset(properties->systemName, 'X', sizeof(properties->systemName));
+    } else {
+        const char *sys_name = p->system_name != NULL ? p->system_name : MOCK_CANARY_SYSTEM_NAME;
+        snprintf(properties->systemName, sizeof(properties->systemName), "%s", sys_name);
+    }
     properties->graphicsProperties.maxSwapchainImageWidth = p->max_width;
     properties->graphicsProperties.maxSwapchainImageHeight = p->max_height;
     properties->graphicsProperties.maxLayerCount = 16;
