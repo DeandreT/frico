@@ -1,0 +1,1075 @@
+{
+  "schema_version": 1,
+  "license": "MIT",
+  "name": "frico-pico4-gamescope-xwayland-delta-foss",
+  "description": "Pinned FOSS delta packages for the optional ARM64 Gamescope (--backend openvr) and Xwayland session layer designed to compose cleanly atop frico_system_base 'pico4-runtime' without clobbering base files, duplicating sibling pins, or bundling proprietary components.",
+  "scope_boundaries": {
+    "lavapipe_included": false,
+    "proprietary_or_eula_artifacts": false,
+    "steamvr_or_steam_client_included": false,
+    "firmware_or_keys_included": false,
+    "target_overlay_included": false,
+    "service_activation_policy_included": false,
+    "boot_ready": false,
+    "flashable_image": false,
+    "note": "Supplies verified FOSS Gamescope (OpenVR backend), Xwayland, xkbcomp/xkeyboard-config, sdl2-compat + sdl3, and their exact missing runtime DT_NEEDED libraries plus 3 delta libraries extracted from already-pinned sibling archives (glibc libmvec, wayland libwayland-server, deckard-mesa-linux-aarch64 libgbm)."
+  },
+  "compatible_base_profile": {
+    "component": "system/base",
+    "profile": "pico4-runtime",
+    "note": "Composes cleanly with zero path collisions atop frico_system_base 'pico4-runtime' and frico_target curated overlay."
+  },
+  "reused_manifests": {
+    "steamframe_systemd": {
+      "path": "steamframe/manifests/steamframe_systemd_257_foss.json",
+      "fetch_inputs_flag": "--steamframe",
+      "role": "Reuses already-pinned glibc 2.42 archive for usr/lib/libmvec.so* required by gamescope"
+    },
+    "xr_monado_basalt_delta": {
+      "path": "xr/driver/manifests/pico4_monado_basalt_delta.json",
+      "fetch_inputs_flag": "--include xr-runtime",
+      "role": "Reuses already-pinned wayland 1.26.0-1 archive for usr/lib/libwayland-server.so* required by gamescope"
+    },
+    "graphics_turnip": {
+      "path": "graphics/manifests/steamframe_arm64_turnip.json",
+      "fetch_inputs_flag": "--include turnip",
+      "role": "Reuses already-pinned deckard-mesa-linux-aarch64 archive for usr/lib/libgbm.so* required by Xwayland"
+    }
+  },
+  "reused_archive_extracts": [
+    {
+      "name": "glibc",
+      "source_manifest": "steamframe/manifests/steamframe_systemd_257_foss.json",
+      "extract_files": [
+        "usr/lib/libmvec.so",
+        "usr/lib/libmvec.so.1"
+      ],
+      "purpose": "DT_NEEDED libmvec.so.1 for overpressure-gamescope (absent from pico4-runtime base extract)"
+    },
+    {
+      "name": "wayland",
+      "source_manifest": "xr/driver/manifests/pico4_monado_basalt_delta.json",
+      "extract_files": [
+        "usr/lib/libwayland-server.so",
+        "usr/lib/libwayland-server.so.0",
+        "usr/lib/libwayland-server.so.0.26.0"
+      ],
+      "purpose": "DT_NEEDED libwayland-server.so.0 for overpressure-gamescope (absent from pico4-runtime base extract)"
+    },
+    {
+      "name": "deckard-mesa-linux-aarch64",
+      "source_manifest": "graphics/manifests/steamframe_arm64_turnip.json",
+      "extract_files": [
+        "usr/lib/libgbm.so",
+        "usr/lib/libgbm.so.1",
+        "usr/lib/libgbm.so.1.0.0"
+      ],
+      "purpose": "DT_NEEDED libgbm.so.1 for Xwayland (absent from pico4-runtime base extract)"
+    }
+  ],
+  "primary_sources": {
+    "overpressure_packages_commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
+    "overpressure_packages_release": "https://github.com/overpressure/packages/releases/tag/2026.12.6",
+    "overpressure_release_sha256sums": {
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/SHA256SUMS",
+      "sha256": "f9537f85957a8a3dda7c318dff34c28239671c569184147c8dc86588921882e8"
+    },
+    "overpressure_packages_lock": {
+      "url": "https://raw.githubusercontent.com/overpressure/packages/a78867170d00cbc4cfc6854eb6968813da10eaf3/headsets/phoenix/steamos/packages.lock",
+      "sha256": "381f1e8b33371db26df8d07c4f49c9b90d56b37baaef7e570dfd9f6476fcd5fa",
+      "size_bytes": 74236
+    },
+    "valve_deckard_hotfixes_0_3_x_db": {
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/deckard-arch-hotfixes-release-0.3.db",
+      "sha256": "e9b941abfd840bbbbb8b4b5333db21e14e8467c936191901e90ff1a2d95c40bf"
+    },
+    "holo_core_preview_core_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/core.db.tar.xz",
+      "sha256": "749c5120622a0218a83259e3d3e0d70383e7e29ff710f419f068024a29aa28e5"
+    },
+    "holo_core_preview_extra_db": {
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/extra.db.tar.xz",
+      "sha256": "cca1ced1cf1eb64c4b507c64b968c7a696fd4f67a546e3f35403d56d6a8bbe05"
+    }
+  },
+  "packages": [
+    {
+      "name": "aom",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "3.13.1-1",
+      "arch": "aarch64",
+      "filename": "aom-3.13.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/aom-3.13.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 3305273,
+      "sha256": "c0346de420afb4036b8bda7aab4d07f0cb753b2403fecf24bcb78ecc2c03d256",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "pkginfo_licenses": [
+        "BSD-3-Clause"
+      ],
+      "verified_spdx_license": "BSD-3-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libaom.so.3 transitive dependency of libavif"
+    },
+    {
+      "name": "dav1d",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.5.2-1",
+      "arch": "aarch64",
+      "filename": "dav1d-1.5.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/dav1d-1.5.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 452937,
+      "sha256": "7ff03e96707f7be022b88dac8501556dccd91686d39f5eb960016c2deb00488b",
+      "licenses": [
+        "BSD-2-Clause"
+      ],
+      "pkginfo_licenses": [
+        "BSD-2-Clause"
+      ],
+      "verified_spdx_license": "BSD-2-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libdav1d.so.7 transitive dependency of libavif"
+    },
+    {
+      "name": "freetype2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.14.1-1",
+      "arch": "aarch64",
+      "filename": "freetype2-2.14.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/freetype2-2.14.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 648315,
+      "sha256": "41e077053d6227d02217b609dc5dd8d3c478df2148ff6c9ffac7546645615c7f",
+      "licenses": [
+        "GPL-2.0-or-later"
+      ],
+      "pkginfo_licenses": [
+        "FTL OR GPL-2.0-or-later"
+      ],
+      "verified_spdx_license": "FTL OR GPL-2.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libfreetype.so.6 transitive dependency of libXfont2"
+    },
+    {
+      "name": "lcms2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.17-1",
+      "arch": "aarch64",
+      "filename": "lcms2-2.17-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/lcms2-2.17-1-aarch64.pkg.tar.zst",
+      "size_bytes": 280485,
+      "sha256": "5eba0d94a02c830c9639473708e7ac5f2e069dd81b52e7f5c11f3c3b4d9c5375",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED liblcms2.so.2 for gamescope color management"
+    },
+    {
+      "name": "libavif",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.3.0-3",
+      "arch": "aarch64",
+      "filename": "libavif-1.3.0-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libavif-1.3.0-3-aarch64.pkg.tar.zst",
+      "size_bytes": 310219,
+      "sha256": "bbad7ad60ca55057b26a9e720bb7308fd9a151907c437f9737ea5bdb17a82505",
+      "licenses": [
+        "BSD-2-Clause"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-libavif"
+      ],
+      "verified_spdx_license": "BSD-2-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libavif.so.16 for gamescope screenshot/image support"
+    },
+    {
+      "name": "libdecor",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.2.4-1",
+      "arch": "aarch64",
+      "filename": "libdecor-0.2.4-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libdecor-0.2.4-1-aarch64.pkg.tar.zst",
+      "size_bytes": 57040,
+      "sha256": "73380d2f93893078c64859be2d0bd279361f010b685ca1d75858a031b2dbc035",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libdecor-0.so.0 for gamescope and Xwayland (Cairo/GTK plugins omitted)"
+    },
+    {
+      "name": "libei",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.5.0-1",
+      "arch": "aarch64",
+      "filename": "libei-1.5.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libei-1.5.0-1-aarch64.pkg.tar.zst",
+      "size_bytes": 123888,
+      "sha256": "e327b252ec7f484dadc6cc98500d429283e21bf8ad537053e2f75ca5fd81fc34",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libeis.so.1 (gamescope) and libei.so.1/liboeffis.so.1 (Xwayland) emulated input libraries"
+    },
+    {
+      "name": "libepoxy",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.5.10-3",
+      "arch": "aarch64",
+      "filename": "libepoxy-1.5.10-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libepoxy-1.5.10-3-aarch64.pkg.tar.zst",
+      "size_bytes": 344976,
+      "sha256": "e31b35835f495a2cfbc3ffeb001793a56e2cca3b8e2051d00654fb0376916461",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libepoxy.so.0 for Xwayland GL/EGL dispatch"
+    },
+    {
+      "name": "libevdev",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.13.5-1",
+      "arch": "aarch64",
+      "filename": "libevdev-1.13.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libevdev-1.13.5-1-aarch64.pkg.tar.zst",
+      "size_bytes": 78423,
+      "sha256": "166a147c63b838f7b133140ef25982ccbcefb9bf4d9a3b853ca86c15b3824013",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libevdev.so.2 transitive dependency of libinput"
+    },
+    {
+      "name": "libfontenc",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.8-1",
+      "arch": "aarch64",
+      "filename": "libfontenc-1.1.8-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libfontenc-1.1.8-1-aarch64.pkg.tar.zst",
+      "size_bytes": 16003,
+      "sha256": "774e3ef64877a1d75dd922dbe38fb87ab43d8e4e9522b75166d324d92456e142",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libfontenc.so.1 transitive dependency of libXfont2"
+    },
+    {
+      "name": "libgudev",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "238-3",
+      "arch": "aarch64",
+      "filename": "libgudev-238-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libgudev-238-3-aarch64.pkg.tar.zst",
+      "size_bytes": 54867,
+      "sha256": "97bb9ff56b0f600c7083a57ea6579491c1a9d612a48ffb92e68e7420524c5d58",
+      "licenses": [
+        "LGPL-2.1-or-later"
+      ],
+      "pkginfo_licenses": [
+        "LGPL-2.1-or-later"
+      ],
+      "verified_spdx_license": "LGPL-2.1-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libgudev-1.0.so.0 transitive dependency of libwacom"
+    },
+    {
+      "name": "libice",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.2-1",
+      "arch": "aarch64",
+      "filename": "libice-1.1.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libice-1.1.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 98882,
+      "sha256": "022758604c9357e31116fe22841cf05b1984d1b3e1baaa57b0a56fc1ce46568c",
+      "licenses": [
+        "MIT-open-group"
+      ],
+      "pkginfo_licenses": [
+        "MIT-open-group"
+      ],
+      "verified_spdx_license": "MIT-open-group",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libICE.so.6 transitive dependency of libSM/libXt"
+    },
+    {
+      "name": "libinput",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.29.2-1",
+      "arch": "aarch64",
+      "filename": "libinput-1.29.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libinput-1.29.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 402456,
+      "sha256": "845d4340e56d2004c96da6f1661e8ec36e31bbde0e2f9f4375a55a55a6d02216",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libinput.so.10 for gamescope input backend"
+    },
+    {
+      "name": "libsm",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.6-1",
+      "arch": "aarch64",
+      "filename": "libsm-1.2.6-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libsm-1.2.6-1-aarch64.pkg.tar.zst",
+      "size_bytes": 57787,
+      "sha256": "c9e23265d839a78c10d9922018204fbea83fc74b41d9d2d47ab77d4e6af82b49",
+      "licenses": [
+        "MIT",
+        "MIT-open-group"
+      ],
+      "pkginfo_licenses": [
+        "MIT",
+        "MIT-open-group"
+      ],
+      "verified_spdx_license": "MIT AND MIT-open-group",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libSM.so.6 transitive dependency of libXt"
+    },
+    {
+      "name": "libtirpc",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "1.3.7-1",
+      "arch": "aarch64",
+      "filename": "libtirpc-1.3.7-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libtirpc-1.3.7-1-aarch64.pkg.tar.zst",
+      "size_bytes": 201300,
+      "sha256": "b1a0dde910f94ebb37d6df988257432f24cb691282609edd8bae00dbf7166d1c",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "pkginfo_licenses": [
+        "SISSL",
+        "BSD-3-Clause"
+      ],
+      "verified_spdx_license": "BSD-3-Clause AND SISSL",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libtirpc.so.3 for Xwayland XDMCP/RPC transport"
+    },
+    {
+      "name": "libwacom",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.17.0-1",
+      "arch": "aarch64",
+      "filename": "libwacom-2.17.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libwacom-2.17.0-1-aarch64.pkg.tar.zst",
+      "size_bytes": 226156,
+      "sha256": "f30c332d57bb3012498dadd0b4e5bc37e70b632ec541603ea917d4b3dbfb2fb8",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libwacom.so.9 transitive dependency of libinput"
+    },
+    {
+      "name": "libxcomposite",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.4.6-2",
+      "arch": "aarch64",
+      "filename": "libxcomposite-0.4.6-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcomposite-0.4.6-2-aarch64.pkg.tar.zst",
+      "size_bytes": 12069,
+      "sha256": "b669877d0c418bf38673b04eb0459992faff9da91d2d3ac1854f146f0b0eff18",
+      "licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "MIT AND HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXcomposite.so.1 for gamescope"
+    },
+    {
+      "name": "libxcursor",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.3-1",
+      "arch": "aarch64",
+      "filename": "libxcursor-1.2.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcursor-1.2.3-1-aarch64.pkg.tar.zst",
+      "size_bytes": 40166,
+      "sha256": "9c36192309843ff1e00c051c8e1fb5c3d48dbe4d0570d12a745c4b7188470662",
+      "licenses": [
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXcursor.so.1 for gamescope"
+    },
+    {
+      "name": "libxcvt",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.1.3-1",
+      "arch": "aarch64",
+      "filename": "libxcvt-0.1.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxcvt-0.1.3-1-aarch64.pkg.tar.zst",
+      "size_bytes": 12604,
+      "sha256": "e6889e9b094c6455df8a6444c9940476172f3fb89fb9076a304a0a964e64a122",
+      "licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "MIT AND HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libxcvt.so.0 for Xwayland VESA CVT modelines"
+    },
+    {
+      "name": "libxdamage",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.6-2",
+      "arch": "aarch64",
+      "filename": "libxdamage-1.1.6-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxdamage-1.1.6-2-aarch64.pkg.tar.zst",
+      "size_bytes": 7695,
+      "sha256": "7dd0c6f86a7c5d4850dfa4a3d68aa5c0cddad0b9998ef33f540abfb8caf51a35",
+      "licenses": [
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXdamage.so.1 for gamescope"
+    },
+    {
+      "name": "libxext",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.3.6-1",
+      "arch": "aarch64",
+      "filename": "libxext-1.3.6-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxext-1.3.6-1-aarch64.pkg.tar.zst",
+      "size_bytes": 107228,
+      "sha256": "9311483a7e216ce2760baa8b6a3e84f3fea313508df637dddea80f9b0356aa01",
+      "licenses": [
+        "MIT-open-group",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-libxext"
+      ],
+      "verified_spdx_license": "MIT-open-group AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXext.so.6 for gamescope"
+    },
+    {
+      "name": "libxfixes",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "6.0.2-1",
+      "arch": "aarch64",
+      "filename": "libxfixes-6.0.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxfixes-6.0.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 17136,
+      "sha256": "739c5681fb311298e661eaaf76cef39458181b6acfc71d527908446d466326fd",
+      "licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "MIT",
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "MIT AND HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXfixes.so.3 for gamescope"
+    },
+    {
+      "name": "libxfont2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.0.7-1",
+      "arch": "aarch64",
+      "filename": "libxfont2-2.0.7-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxfont2-2.0.7-1-aarch64.pkg.tar.zst",
+      "size_bytes": 114095,
+      "sha256": "bd2671b45d4b5acf8f203a7ff98194750f6f5e3b6b51d1dde36c6c7cf5f4e7ca",
+      "licenses": [
+        "BSD-2-Clause",
+        "BSD-4-Clause-UC",
+        "HPND-sell-variant",
+        "MIT-open-group",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "BSD-2-Clause",
+        "BSD-4-Clause-UC",
+        "HPND-sell-variant",
+        "MIT-open-group",
+        "SMLNJ",
+        "X11"
+      ],
+      "verified_spdx_license": "BSD-2-Clause AND BSD-4-Clause-UC AND HPND-sell-variant AND MIT-open-group AND SMLNJ AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXfont2.so.2 for Xwayland font handling"
+    },
+    {
+      "name": "libxi",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.8.2-1",
+      "arch": "aarch64",
+      "filename": "libxi-1.8.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxi-1.8.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 155010,
+      "sha256": "2ecac1e436f0b5fc249e597d180603097f52b46d43c9175ef53b814a8d9d4bcc",
+      "licenses": [
+        "MIT",
+        "MIT-open-group"
+      ],
+      "pkginfo_licenses": [
+        "MIT-open-group",
+        "SMLNJ",
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT AND MIT-open-group AND SMLNJ",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXi.so.6 for gamescope"
+    },
+    {
+      "name": "libxkbcommon",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "version": "1.13.2-1",
+      "arch": "aarch64",
+      "filename": "libxkbcommon-1.13.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/libxkbcommon-1.13.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 289563,
+      "sha256": "596ec0085cf24555cf9a0760afd6a6b6ad5c0f30377b7769a885f2cf25040670",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libxkbcommon.so.0 for gamescope (libxkbregistry omitted to avoid legacy libxml2.so.2)"
+    },
+    {
+      "name": "libxkbfile",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.3-1",
+      "arch": "aarch64",
+      "filename": "libxkbfile-1.1.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxkbfile-1.1.3-1-aarch64.pkg.tar.zst",
+      "size_bytes": 78483,
+      "sha256": "b7aa2dab4f212d511af47d6d5258196c847a9eba9881417d9ad1f5ac3adc2116",
+      "licenses": [
+        "MIT",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-libxkbfile"
+      ],
+      "verified_spdx_license": "MIT AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libxkbfile.so.1 dependency of xkbcomp"
+    },
+    {
+      "name": "libxmu",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.1-1",
+      "arch": "aarch64",
+      "filename": "libxmu-1.2.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxmu-1.2.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 80089,
+      "sha256": "b01564bbc6e6755e172a7d4e050ee59e38b51c405c8197c03af3eea221c65a1a",
+      "licenses": [
+        "MIT-open-group",
+        "X11",
+        "ISC"
+      ],
+      "pkginfo_licenses": [
+        "MIT-open-group AND SMLNJ AND X11 AND ISC"
+      ],
+      "verified_spdx_license": "MIT-open-group AND SMLNJ AND X11 AND ISC",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXmu.so.6 for gamescope"
+    },
+    {
+      "name": "libxrender",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.9.12-1",
+      "arch": "aarch64",
+      "filename": "libxrender-0.9.12-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxrender-0.9.12-1-aarch64.pkg.tar.zst",
+      "size_bytes": 35907,
+      "sha256": "ef4fd7f2535503bca6956f6d665e02c6c6ff3b48e75a8703dd211aa3af86a673",
+      "licenses": [
+        "HPND-sell-variant"
+      ],
+      "pkginfo_licenses": [
+        "HPND-sell-variant"
+      ],
+      "verified_spdx_license": "HPND-sell-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXrender.so.1 for gamescope"
+    },
+    {
+      "name": "libxres",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.3-1",
+      "arch": "aarch64",
+      "filename": "libxres-1.2.3-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxres-1.2.3-1-aarch64.pkg.tar.zst",
+      "size_bytes": 12376,
+      "sha256": "51e573ffe16b8656684b47ce2c3f4e19d79541c6dfb49715d49c6104eb31c07a",
+      "licenses": [
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "X11"
+      ],
+      "verified_spdx_license": "X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXRes.so.1 for gamescope"
+    },
+    {
+      "name": "libxt",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.3.1-1",
+      "arch": "aarch64",
+      "filename": "libxt-1.3.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxt-1.3.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 638385,
+      "sha256": "e42b25f49f8a453512da92a9c0d6abaf9633f0c1743a93476af775b926787214",
+      "licenses": [
+        "MIT",
+        "HPND-sell-variant",
+        "MIT-open-group",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "MIT",
+        "HPND-sell-variant",
+        "SMLNJ",
+        "MIT-open-group",
+        "X11"
+      ],
+      "verified_spdx_license": "MIT AND HPND-sell-variant AND SMLNJ AND MIT-open-group AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXt.so.6 transitive dependency of libXmu"
+    },
+    {
+      "name": "libxtst",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.5-1",
+      "arch": "aarch64",
+      "filename": "libxtst-1.2.5-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxtst-1.2.5-1-aarch64.pkg.tar.zst",
+      "size_bytes": 30507,
+      "sha256": "a5f7228858f771a19c7eb64f4df41dd2f08579f567b7c7df1b23e58dec9079a8",
+      "licenses": [
+        "MIT-open-group",
+        "HPND-sell-variant",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "MIT-open-group",
+        "HPND-sell-variant",
+        "X11",
+        "HPND-doc",
+        "HPND-doc-sell"
+      ],
+      "verified_spdx_license": "MIT-open-group AND HPND-sell-variant AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXtst.so.6 for gamescope"
+    },
+    {
+      "name": "libxxf86vm",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.6-1",
+      "arch": "aarch64",
+      "filename": "libxxf86vm-1.1.6-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libxxf86vm-1.1.6-1-aarch64.pkg.tar.zst",
+      "size_bytes": 18161,
+      "sha256": "12f5924da46f9c14bc211b6c9bd1e4378786e3aca46449564b000b78c25d8d1f",
+      "licenses": [
+        "X11-distribute-modifications-variant"
+      ],
+      "pkginfo_licenses": [
+        "X11-distribute-modifications-variant"
+      ],
+      "verified_spdx_license": "X11-distribute-modifications-variant",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libXxf86vm.so.1 for gamescope"
+    },
+    {
+      "name": "libyuv",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "r2426+464c51a03-1",
+      "arch": "aarch64",
+      "filename": "libyuv-r2426+464c51a03-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/libyuv-r2426%2B464c51a03-1-aarch64.pkg.tar.zst",
+      "size_bytes": 336178,
+      "sha256": "262963ade7421af529f30aa8e86d1698b493245fcbd9361617ff8c1672d65511",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "pkginfo_licenses": [
+        "custom"
+      ],
+      "verified_spdx_license": "BSD-3-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libyuv.so transitive dependency of libavif"
+    },
+    {
+      "name": "luajit",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.1.1763148144-1",
+      "arch": "aarch64",
+      "filename": "luajit-2.1.1763148144-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/luajit-2.1.1763148144-1-aarch64.pkg.tar.zst",
+      "size_bytes": 394583,
+      "sha256": "720800f582313b84bb6513f84515ce1648c9dd995d6b99b136fc7a0782f60e9c",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libluajit-5.1.so.2 for gamescope display/script engine"
+    },
+    {
+      "name": "mtdev",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.1.7-1",
+      "arch": "aarch64",
+      "filename": "mtdev-1.1.7-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/mtdev-1.1.7-1-aarch64.pkg.tar.zst",
+      "size_bytes": 17983,
+      "sha256": "ddc6848de75a95048baacb5a27f06980dc1f8384f41bd5346d0dd048ee8ebd86",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libmtdev.so.1 transitive dependency of libinput"
+    },
+    {
+      "name": "nettle",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "3.10.2-1",
+      "arch": "aarch64",
+      "filename": "nettle-3.10.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/nettle-3.10.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 539547,
+      "sha256": "5cb3df998f01ea7ff5fed07631c2fe4e17ce3b805e09a1137a5dd9dca2e82acd",
+      "licenses": [
+        "LGPL-3.0-or-later",
+        "GPL-2.0-or-later"
+      ],
+      "pkginfo_licenses": [
+        "LGPL-3.0-or-later OR GPL-2.0-or-later"
+      ],
+      "verified_spdx_license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libnettle.so.8 for Xwayland crypto primitives"
+    },
+    {
+      "name": "overpressure-gamescope",
+      "repo": "overpressure-packages-2026.12.6",
+      "version": "3.16.28-1",
+      "arch": "aarch64",
+      "filename": "overpressure-gamescope-3.16.28-1-aarch64.pkg.tar.zst",
+      "url": "https://github.com/overpressure/packages/releases/download/2026.12.6/overpressure-gamescope-3.16.28-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1544026,
+      "sha256": "8fc066cde3ab95650cbf830f3a51f7495e389fae4e79414a83dabe6c4e6e62dc",
+      "licenses": [
+        "BSD-2-Clause"
+      ],
+      "pkginfo_licenses": [
+        "BSD-2-Clause"
+      ],
+      "verified_spdx_license": "BSD-2-Clause",
+      "overpressure_lock_match": false,
+      "overpressure_release_match": true,
+      "purpose": "PICO 4 ARM64 nested Wayland/Xwayland compositor with compiled OpenVR backend (--backend openvr), WSI implicit Vulkan layer, and ReparentNotify/Xwayland click fixes"
+    },
+    {
+      "name": "pixman",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.46.4-1",
+      "arch": "aarch64",
+      "filename": "pixman-0.46.4-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/pixman-0.46.4-1-aarch64.pkg.tar.zst",
+      "size_bytes": 264705,
+      "sha256": "b2133d3630f753b60d09140d5ba500f82e7bbcba7605b90c027a9900d57be6f7",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libpixman-1.so.0 for gamescope and Xwayland"
+    },
+    {
+      "name": "rav1e",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.8.1-2",
+      "arch": "aarch64",
+      "filename": "rav1e-0.8.1-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/rav1e-0.8.1-2-aarch64.pkg.tar.zst",
+      "size_bytes": 2328955,
+      "sha256": "23c38edb528a8a0622190d7a6c97151bd3cc9bc1fdf1bf80a36b7d42748599f3",
+      "licenses": [
+        "BSD-2-Clause"
+      ],
+      "pkginfo_licenses": [
+        "BSD-2-Clause"
+      ],
+      "verified_spdx_license": "BSD-2-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED librav1e.so.0.8 transitive dependency of libavif"
+    },
+    {
+      "name": "sdl2-compat",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.32.58-1.2",
+      "arch": "aarch64",
+      "filename": "sdl2-compat-2.32.58-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/sdl2-compat-2.32.58-1.2-aarch64.pkg.tar.zst",
+      "size_bytes": 626538,
+      "sha256": "8b3d4429706db6bd1a4f6c120a15b8c178e1b25b072aa329ba56f74d73354f4b",
+      "licenses": [
+        "Zlib"
+      ],
+      "pkginfo_licenses": [
+        "Zlib"
+      ],
+      "verified_spdx_license": "Zlib",
+      "overpressure_lock_match": true,
+      "purpose": "SDL2 compatibility library (libSDL2-2.0.so.0) linked by gamescope; dlopens libSDL3.so.0 at startup"
+    },
+    {
+      "name": "sdl3",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "3.2.26-1",
+      "arch": "aarch64",
+      "filename": "sdl3-3.2.26-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/sdl3-3.2.26-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1820623,
+      "sha256": "575ba9be1c53fb7551fe559bd259323d1b3cc27f2ed231114a4fa66e1ed10ad4",
+      "licenses": [
+        "Zlib"
+      ],
+      "pkginfo_licenses": [
+        "Zlib"
+      ],
+      "verified_spdx_license": "Zlib",
+      "overpressure_lock_match": true,
+      "purpose": "SDL3 runtime library (libSDL3.so.0) required by sdl2-compat constructor at gamescope startup"
+    },
+    {
+      "name": "seatd",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "0.9.1-1",
+      "arch": "aarch64",
+      "filename": "seatd-0.9.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/seatd-0.9.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 46667,
+      "sha256": "b2c1e21f02f72623bb3671c1de5f88510bb7ed915ef3c4c584a5f426e6d0d83f",
+      "licenses": [
+        "MIT"
+      ],
+      "pkginfo_licenses": [
+        "MIT"
+      ],
+      "verified_spdx_license": "MIT",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libseat.so.1 for gamescope (library only; seatd daemon/service/sysusers omitted)"
+    },
+    {
+      "name": "svt-av1",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "3.1.2-1",
+      "arch": "aarch64",
+      "filename": "svt-av1-3.1.2-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/svt-av1-3.1.2-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1691173,
+      "sha256": "24a2530585634d2662d0ecb5c49dc17a1e7f62b002e146480d5b29288ffa3113",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "pkginfo_licenses": [
+        "BSD",
+        "custom: Alliance for Open Media Patent License 1.0"
+      ],
+      "verified_spdx_license": "BSD-3-Clause-Clear AND AOM-Patent-1.0",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libSvtAv1Enc.so.3 transitive dependency of libavif"
+    },
+    {
+      "name": "xkeyboard-config",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "2.46-1",
+      "arch": "any",
+      "filename": "xkeyboard-config-2.46-1-any.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/xkeyboard-config-2.46-1-any.pkg.tar.zst",
+      "size_bytes": 896714,
+      "sha256": "bb05062525f80ac6975f403470644af840ff294e0ddc526d645afa6caa44e18d",
+      "licenses": [
+        "MIT",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-xkeyboard-config"
+      ],
+      "verified_spdx_license": "MIT AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "XKB keyboard geometry, keycodes, rules, and symbols (/usr/share/X11/xkb)"
+    },
+    {
+      "name": "xorg-server-common",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "21.1.20-1",
+      "arch": "aarch64",
+      "filename": "xorg-server-common-21.1.20-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/xorg-server-common-21.1.20-1-aarch64.pkg.tar.zst",
+      "size_bytes": 32334,
+      "sha256": "760de247b3a768d1a4b5c865d6061b6e0f38b6cf739aebd6d98fc7ec8dee032b",
+      "licenses": [
+        "MIT",
+        "BSD-3-Clause",
+        "ISC",
+        "HPND-sell-variant",
+        "MIT-open-group",
+        "SGI-B-2.0",
+        "X11",
+        "X11-distribute-modifications-variant"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-Adobe-Display-PostScript",
+        "BSD-3-Clause",
+        "LicenseRef-DEC-3-Clause",
+        "HPND",
+        "LicenseRef-HPND-sell-MIT-disclaimer-xserver",
+        "HPND-sell-variant",
+        "ICU",
+        "ISC",
+        "MIT",
+        "MIT-open-group",
+        "NTP",
+        "SGI-B-2.0",
+        "SMLNJ",
+        "X11",
+        "X11-distribute-modifications-variant"
+      ],
+      "verified_spdx_license": "MIT AND BSD-3-Clause AND ISC AND HPND-sell-variant AND MIT-open-group AND SGI-B-2.0 AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "Xwayland runtime protocol definition (/usr/lib/xorg/protocol.txt) and /var/lib/xkb metadata"
+    },
+    {
+      "name": "xorg-xkbcomp",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.4.7-1",
+      "arch": "aarch64",
+      "filename": "xorg-xkbcomp-1.4.7-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/xorg-xkbcomp-1.4.7-1-aarch64.pkg.tar.zst",
+      "size_bytes": 89635,
+      "sha256": "feed56f8f498415347eaed46a737b9672fba514f5860e22bcd599e974c99aaa6",
+      "licenses": [
+        "MIT",
+        "X11"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-xkbcomp"
+      ],
+      "verified_spdx_license": "MIT AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "XKB keymap compiler (/usr/bin/xkbcomp) invoked by Xwayland for keyboard maps"
+    },
+    {
+      "name": "xorg-xwayland",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "24.1.9-1",
+      "arch": "aarch64",
+      "filename": "xorg-xwayland-24.1.9-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/xorg-xwayland-24.1.9-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1148485,
+      "sha256": "bfb9cfd9681bb23f4fcc615636b3e19b4c3850978cd7068d7cc81cdbbf851e33",
+      "licenses": [
+        "MIT",
+        "BSD-3-Clause",
+        "ISC",
+        "HPND-sell-variant",
+        "MIT-open-group",
+        "SGI-B-2.0",
+        "X11",
+        "X11-distribute-modifications-variant"
+      ],
+      "pkginfo_licenses": [
+        "LicenseRef-Adobe-Display-PostScript",
+        "BSD-3-Clause",
+        "LicenseRef-DEC-3-Clause",
+        "HPND",
+        "LicenseRef-HPND-sell-MIT-disclaimer-xserver",
+        "HPND-sell-variant",
+        "ICU",
+        "ISC",
+        "MIT",
+        "MIT-open-group",
+        "NTP",
+        "SGI-B-2.0",
+        "SMLNJ",
+        "X11",
+        "X11-distribute-modifications-variant"
+      ],
+      "verified_spdx_license": "MIT AND BSD-3-Clause AND ISC AND HPND-sell-variant AND MIT-open-group AND SGI-B-2.0 AND X11",
+      "overpressure_lock_match": true,
+      "purpose": "Rootless ARM64 Xwayland server (/usr/bin/Xwayland) hosted by Gamescope for X11 client applications"
+    }
+  ]
+}
