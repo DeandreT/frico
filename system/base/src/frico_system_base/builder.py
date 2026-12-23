@@ -13,14 +13,17 @@ manager or duplicating archive extractors:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 from typing import Any
 
@@ -30,17 +33,28 @@ from ._imports import (
     import_frico_target,
     import_frico_vm,
     import_frico_xr_driver,
+    repo_root,
 )
 from .profiles import (
+    AUDIO_PINS_RELPATH,
     BASE_FHS_DIRS,
     COMPAT_SYMLINKS,
     CORE_CLEAN_EXTRA_EXTRACT,
     DELIBERATE_VERSION_CHOICES,
+    EMPTY_FILE_SHA256,
+    FORBIDDEN_PACKAGE_NAMES,
+    NETWORK_PINS_RELPATH,
+    PICO4_RUNTIME_DELTA_RELPATH,
+    PICO4_RUNTIME_EXACT_EXTRACT,
+    PICO4_RUNTIME_PREFIX_EXTRACT,
+    PICO4_RUNTIME_VERSION_CHOICES,
     PREFERRED_FRAME_VERSIONS,
     PROFILE_MINIMAL,
+    PROFILE_PICO4_RUNTIME,
     PROFILE_XR_EXTENDED,
     SUPPORTED_PROFILES,
     SYSTEMD_VM_TEST_ONLY_DROP_PATHS,
+    TURNIP_MANIFEST_RELPATH,
     known_absent_for_profile,
     profile_metadata,
 )
@@ -57,6 +71,7 @@ from .safety import (
 
 MAX_JSON_READ_BYTES = 16 * 1024 * 1024
 MAX_BASE_FILE_BYTES = 64 * 1024 * 1024
+MAX_PKG_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_BASE_ENTRIES = 50_000
 DEFAULT_SOURCE_DATE_EPOCH = 1796973319  # overpressure/packages 2026.12.6 reproducible timestamp
 
@@ -230,6 +245,120 @@ def _filter_xr_driver_base_manifest(
     return filtered, excluded_target_pkgs
 
 
+def _normalize_inputs_dirs(inputs_dir: Path | Sequence[Path]) -> tuple[Path, ...]:
+    """Validate one or more existing non-symlink staged-input directories."""
+    if isinstance(inputs_dir, (str, os.PathLike)):
+        raw_list: list[Path] = [Path(inputs_dir)]
+    else:
+        raw_list = [Path(p) for p in inputs_dir]
+    if not raw_list:
+        raise BaseBuildError("At least one inputs_dir must be provided")
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for idx, raw in enumerate(raw_list):
+        label = "inputs_dir" if len(raw_list) == 1 else f"inputs_dir[{idx}]"
+        try:
+            rd = validate_existing_dir(raw, label)
+        except BaseSafetyError as exc:
+            raise BaseBuildError(str(exc)) from exc
+        if rd not in seen:
+            seen.add(rd)
+            resolved.append(rd)
+    return tuple(resolved)
+
+
+def _read_manifest_json_bounded(path: Path, label: str) -> dict[str, Any]:
+    """Read a JSON manifest file boundedly with O_NOFOLLOW."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise BaseBuildError(f"Cannot safely open {label} {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_JSON_READ_BYTES:
+            raise BaseBuildError(f"{label} is not a regular bounded JSON file: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            raw = fh.read(MAX_JSON_READ_BYTES + 1)
+        if len(raw) > MAX_JSON_READ_BYTES:
+            raise BaseBuildError(f"{label} exceeded size limit: {path}")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise BaseBuildError(f"{label} root must be a JSON object")
+        return data
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise BaseBuildError(f"Failed parsing {label} {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
+def _extract_json_pkg_records(
+    raw_list: Any,
+    *,
+    label: str,
+    name_key: str,
+    size_key: str,
+    license_key: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_list, list) or not raw_list:
+        raise BaseBuildError(f"{label} must define a non-empty package list")
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            raise BaseBuildError(f"{label} entry[{idx}] must be a JSON object")
+        name = item.get(name_key)
+        repo = item.get("repo")
+        version = item.get("version")
+        arch = item.get("arch")
+        filename = item.get("filename")
+        url = item.get("url")
+        size = item.get(size_key)
+        sha256 = item.get("sha256")
+        raw_lic = item.get(license_key)
+        if not isinstance(name, str) or not name.strip():
+            raise BaseBuildError(f"{label} entry[{idx}] missing string {name_key!r}")
+        if not isinstance(repo, str) or not repo.strip():
+            raise BaseBuildError(f"{label} {name!r} missing string 'repo'")
+        if not isinstance(version, str) or not version.strip():
+            raise BaseBuildError(f"{label} {name!r} missing string 'version'")
+        if arch not in ("aarch64", "any"):
+            raise BaseBuildError(f"{label} {name!r} has unsupported arch {arch!r}")
+        if (
+            not isinstance(filename, str)
+            or not filename.strip()
+            or "/" in filename
+            or "\\" in filename
+            or "\x00" in filename
+        ):
+            raise BaseBuildError(f"{label} {name!r} has unsafe filename {filename!r}")
+        if not isinstance(url, str) or not url.strip():
+            raise BaseBuildError(f"{label} {name!r} missing string 'url'")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            raise BaseBuildError(f"{label} {name!r} has invalid positive integer {size_key!r}")
+        if not isinstance(sha256, str) or len(sha256) != 64 or not all(c in "0123456789abcdef" for c in sha256):
+            raise BaseBuildError(f"{label} {name!r} has invalid 64-hex 'sha256'")
+        if isinstance(raw_lic, str) and raw_lic.strip():
+            licenses = (raw_lic.strip(),)
+        elif isinstance(raw_lic, list) and raw_lic and all(isinstance(x, str) and x.strip() for x in raw_lic):
+            licenses = tuple(x.strip() for x in raw_lic)
+        else:
+            raise BaseBuildError(f"{label} {name!r} missing non-empty {license_key!r}")
+        out.append(
+            {
+                "name": name,
+                "repo": repo,
+                "version": version,
+                "arch": arch,
+                "filename": filename,
+                "url": url,
+                "size": size,
+                "sha256": sha256,
+                "licenses": licenses,
+            }
+        )
+    return out
+
+
 def _load_manifest_pins_only(
     *,
     profile: str,
@@ -237,12 +366,18 @@ def _load_manifest_pins_only(
     vm_manifest_path: Path | None = None,
     xr_driver_manifest_path: Path | None = None,
     xr_delta_manifest_path: Path | None = None,
+    turnip_manifest_path: Path | None = None,
+    audio_pins_path: Path | None = None,
+    network_pins_path: Path | None = None,
+    pico4_delta_manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     """Load sibling manifests and cross-check package pin consistency offline (no archive reads)."""
     sf_vm, _, _ = import_frico_steamframe()
     vm_manifest_mod, _ = import_frico_vm()
     target_catalog, _ = import_frico_target()
-    xr_smoke = import_frico_xr_driver() if profile == PROFILE_XR_EXTENDED else None
+    needs_xr = profile in (PROFILE_XR_EXTENDED, PROFILE_PICO4_RUNTIME)
+    needs_pico4_runtime = profile == PROFILE_PICO4_RUNTIME
+    xr_smoke = import_frico_xr_driver() if needs_xr else None
 
     try:
         sf_manifest = sf_vm.load_systemd_manifest(systemd_manifest_path)
@@ -260,7 +395,7 @@ def _load_manifest_pins_only(
 
     xr_base_manifest = None
     excluded_target_pkgs: list[dict[str, Any]] = []
-    if profile == PROFILE_XR_EXTENDED:
+    if needs_xr:
         assert xr_smoke is not None
         try:
             drv_m = xr_smoke.load_manifest(
@@ -278,14 +413,43 @@ def _load_manifest_pins_only(
             xr_smoke, full_m, target_pkg_names, target_exact_paths, target_prefixes
         )
 
+    rroot = repo_root()
+    turnip_data: dict[str, Any] | None = None
+    audio_data: dict[str, Any] | None = None
+    network_data: dict[str, Any] | None = None
+    pico4_delta_data: dict[str, Any] | None = None
+    delta_only_pkg_names: list[str] = []
+
+    if needs_pico4_runtime:
+        turnip_path = turnip_manifest_path if turnip_manifest_path is not None else (rroot / TURNIP_MANIFEST_RELPATH)
+        audio_path = audio_pins_path if audio_pins_path is not None else (rroot / AUDIO_PINS_RELPATH)
+        network_path = network_pins_path if network_pins_path is not None else (rroot / NETWORK_PINS_RELPATH)
+        p4_delta_path = (
+            pico4_delta_manifest_path
+            if pico4_delta_manifest_path is not None
+            else (rroot / PICO4_RUNTIME_DELTA_RELPATH)
+        )
+        turnip_data = _read_manifest_json_bounded(turnip_path, "graphics Turnip manifest")
+        audio_data = _read_manifest_json_bounded(audio_path, "system/audio ABI pins")
+        network_data = _read_manifest_json_bounded(network_path, "system/network pins")
+        pico4_delta_data = _read_manifest_json_bounded(p4_delta_path, "system/base pico4-runtime delta manifest")
+        if pico4_delta_data.get("schema_version") != 1:
+            raise BaseBuildError(
+                f"Unsupported pico4-runtime delta schema_version: {pico4_delta_data.get('schema_version')!r}"
+            )
+
     is_shipped_default = bool(
         sf_manifest.is_shipped_default
         and vm_manifest_path is None
         and xr_driver_manifest_path is None
         and xr_delta_manifest_path is None
+        and turnip_manifest_path is None
+        and audio_pins_path is None
+        and network_pins_path is None
+        and pico4_delta_manifest_path is None
     )
 
-    # Register & cross-check every required package pin across manifests (refuse any conflict).
+    # Register & cross-check every required package pin across manifests (refuse any conflict or Lavapipe/proprietary).
     pins_by_name: dict[str, dict[str, Any]] = {}
 
     def _register_pkg(
@@ -301,6 +465,21 @@ def _load_manifest_pins_only(
         licenses: tuple[str, ...],
         source_label: str,
     ) -> None:
+        low_name = name.lower()
+        low_fn = filename.lower()
+        if (
+            low_name in FORBIDDEN_PACKAGE_NAMES
+            or "lavapipe" in low_name
+            or "vulkan-swrast" in low_fn
+            or "lvp" in low_name
+        ):
+            raise BaseBuildError(
+                f"Refusing forbidden Lavapipe/emulation/proprietary package {name!r} ({filename}) from {source_label}"
+            )
+        if name in target_pkg_names or name.startswith("pico4-"):
+            raise BaseBuildError(
+                f"Refusing PICO target/ overlay package {name!r} inside clean base from {source_label}"
+            )
         existing = pins_by_name.get(name)
         if existing is not None:
             if (
@@ -390,6 +569,47 @@ def _load_manifest_pins_only(
                 source_label="xr_driver:monado_basalt_base_libs",
             )
 
+    if needs_pico4_runtime:
+        assert turnip_data is not None and audio_data is not None
+        assert network_data is not None and pico4_delta_data is not None
+        for rec in _extract_json_pkg_records(
+            turnip_data.get("packages"),
+            label="graphics/manifests/steamframe_arm64_turnip.json",
+            name_key="name",
+            size_key="size",
+            license_key="license",
+        ):
+            _register_pkg(**rec, source_label="graphics:steamframe_arm64_turnip")
+        for rec in _extract_json_pkg_records(
+            audio_data.get("audio_packages"),
+            label="system/audio/audio_abi_pins.json",
+            name_key="pkgname",
+            size_key="size_bytes",
+            license_key="licenses",
+        ):
+            _register_pkg(**rec, source_label="system_audio:audio_abi_1.6.8")
+        for rec in _extract_json_pkg_records(
+            network_data.get("network_packages"),
+            label="system/network/network_pins.json",
+            name_key="pkgname",
+            size_key="size_bytes",
+            license_key="licenses",
+        ):
+            _register_pkg(**rec, source_label="system_network:network_pins")
+
+        sibling_pkg_names = set(pins_by_name)
+        for rec in _extract_json_pkg_records(
+            pico4_delta_data.get("packages"),
+            label="system/base/manifests/pico4_runtime_delta.json",
+            name_key="name",
+            size_key="size_bytes",
+            license_key="licenses",
+        ):
+            if rec["name"] not in sibling_pkg_names:
+                delta_only_pkg_names.append(rec["name"])
+            _register_pkg(**rec, source_label="system_base:pico4_runtime_delta")
+        delta_only_pkg_names.sort()
+
     # Enforce preferred Frame versions on shipped default manifests.
     if is_shipped_default:
         for pkg_name, expected_ver in sorted(PREFERRED_FRAME_VERSIONS.items()):
@@ -404,6 +624,11 @@ def _load_manifest_pins_only(
         "sf_manifest": sf_manifest,
         "vm_manifest": vm_manifest,
         "xr_base_manifest": xr_base_manifest,
+        "turnip_data": turnip_data,
+        "audio_data": audio_data,
+        "network_data": network_data,
+        "pico4_delta_data": pico4_delta_data,
+        "delta_only_pkg_names": delta_only_pkg_names,
         "excluded_target_pkgs": excluded_target_pkgs,
         "target_exact_paths": target_exact_paths,
         "target_prefixes": target_prefixes,
@@ -412,14 +637,32 @@ def _load_manifest_pins_only(
     }
 
 
+def _locate_package_across_dirs(
+    vm_manifest_mod: Any,
+    inputs_dirs: tuple[Path, ...],
+    filename: str,
+    repo: str,
+) -> Path | None:
+    search_subdirs = _SEARCH_SUBDIRS + (repo,)
+    for base_dir in inputs_dirs:
+        cand = vm_manifest_mod.resolve_input_file(base_dir, filename, search_subdirs)
+        if cand is not None:
+            return cand
+    return None
+
+
 def _load_manifests_and_resolve_pins(
-    inputs_dir: Path,
+    inputs_dirs: tuple[Path, ...],
     *,
     profile: str,
     systemd_manifest_path: Path | None = None,
     vm_manifest_path: Path | None = None,
     xr_driver_manifest_path: Path | None = None,
     xr_delta_manifest_path: Path | None = None,
+    turnip_manifest_path: Path | None = None,
+    audio_pins_path: Path | None = None,
+    network_pins_path: Path | None = None,
+    pico4_delta_manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     """Load sibling manifests, verify cross-manifest pin consistency, and verify local archives."""
     vm_manifest_mod, _ = import_frico_vm()
@@ -429,19 +672,22 @@ def _load_manifests_and_resolve_pins(
         vm_manifest_path=vm_manifest_path,
         xr_driver_manifest_path=xr_driver_manifest_path,
         xr_delta_manifest_path=xr_delta_manifest_path,
+        turnip_manifest_path=turnip_manifest_path,
+        audio_pins_path=audio_pins_path,
+        network_pins_path=network_pins_path,
+        pico4_delta_manifest_path=pico4_delta_manifest_path,
     )
     pins_by_name = info["pins_by_name"]
 
     # Resolve and SHA-256 verify every required local package archive before extraction.
     verified_records: list[_PackagePinRecord] = []
     errors: list[str] = []
+    dirs_display = ", ".join(str(d) for d in inputs_dirs)
     for name in sorted(pins_by_name):
         rec = pins_by_name[name]
-        cand = vm_manifest_mod.resolve_input_file(
-            inputs_dir, rec["filename"], _SEARCH_SUBDIRS + (rec["repo"],)
-        )
+        cand = _locate_package_across_dirs(vm_manifest_mod, inputs_dirs, rec["filename"], rec["repo"])
         if cand is None:
-            errors.append(f"Missing pinned package archive {rec['filename']!r} under {inputs_dir}")
+            errors.append(f"Missing pinned package archive {rec['filename']!r} under [{dirs_display}]")
             continue
         if cand.is_symlink() or not cand.is_file():
             errors.append(f"Package archive must be a regular non-symlink file: {cand}")
@@ -482,36 +728,165 @@ def _load_manifests_and_resolve_pins(
     return info
 
 
+def describe_profile_inputs(
+    profile: str = PROFILE_PICO4_RUNTIME,
+    *,
+    systemd_manifest_path: Path | None = None,
+    vm_manifest_path: Path | None = None,
+    xr_driver_manifest_path: Path | None = None,
+    xr_delta_manifest_path: Path | None = None,
+    turnip_manifest_path: Path | None = None,
+    audio_pins_path: Path | None = None,
+    network_pins_path: Path | None = None,
+    pico4_delta_manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return a strictly offline machine-readable pin plan for root workflow integration.
+
+    Delegates reuse of existing sibling manifests and separates out only the genuinely
+    new delta packages owned by ``system/base/`` (empty for ``minimal`` and ``xr-extended``).
+    Performs zero network access and reads no local package archives.
+    """
+    profile = _validate_profile(profile)
+    info = _load_manifest_pins_only(
+        profile=profile,
+        systemd_manifest_path=systemd_manifest_path,
+        vm_manifest_path=vm_manifest_path,
+        xr_driver_manifest_path=xr_driver_manifest_path,
+        xr_delta_manifest_path=xr_delta_manifest_path,
+        turnip_manifest_path=turnip_manifest_path,
+        audio_pins_path=audio_pins_path,
+        network_pins_path=network_pins_path,
+        pico4_delta_manifest_path=pico4_delta_manifest_path,
+    )
+    pins_by_name: dict[str, dict[str, Any]] = info["pins_by_name"]
+    reused_manifests: list[dict[str, str]] = [
+        {
+            "role": "steamframe_systemd",
+            "repo_relpath": "steamframe/manifests/steamframe_systemd_257_foss.json",
+            "fetch_inputs_flag": "--steamframe",
+        },
+        {
+            "role": "vm_openxr",
+            "repo_relpath": "vm/manifests/holo_core_aarch64_preview.json",
+            "fetch_inputs_flag": "--steamframe",
+        },
+    ]
+    if profile in (PROFILE_XR_EXTENDED, PROFILE_PICO4_RUNTIME):
+        reused_manifests.extend(
+            [
+                {
+                    "role": "xr_driver_closure",
+                    "repo_relpath": "xr/driver/manifests/pico4_driver_monado_closure.json",
+                    "fetch_inputs_flag": "--include xr-runtime",
+                },
+                {
+                    "role": "xr_monado_basalt_delta",
+                    "repo_relpath": "xr/driver/manifests/pico4_monado_basalt_delta.json",
+                    "fetch_inputs_flag": "--include xr-runtime",
+                },
+            ]
+        )
+    if profile == PROFILE_PICO4_RUNTIME:
+        reused_manifests.extend(
+            [
+                {
+                    "role": "graphics_turnip",
+                    "repo_relpath": TURNIP_MANIFEST_RELPATH,
+                    "fetch_inputs_flag": "--include turnip",
+                },
+                {
+                    "role": "system_audio",
+                    "repo_relpath": AUDIO_PINS_RELPATH,
+                    "fetch_inputs_flag": "--include audio",
+                },
+                {
+                    "role": "system_network",
+                    "repo_relpath": NETWORK_PINS_RELPATH,
+                    "fetch_inputs_flag": "--include network",
+                },
+            ]
+        )
+
+    def _serialize_pin(rec: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": rec["name"],
+            "repo": rec["repo"],
+            "version": rec["version"],
+            "arch": rec["arch"],
+            "filename": rec["filename"],
+            "url": rec["url"],
+            "size_bytes": rec["size"],
+            "sha256": rec["sha256"],
+            "licenses": list(rec["licenses"]),
+            "manifest_sources": list(rec["manifest_sources"]),
+        }
+
+    all_packages = [_serialize_pin(pins_by_name[n]) for n in sorted(pins_by_name)]
+    delta_names = set(info["delta_only_pkg_names"])
+    delta_packages = [_serialize_pin(pins_by_name[n]) for n in sorted(delta_names)]
+
+    return {
+        "schema_version": 1,
+        "generator": "frico_system_base",
+        **profile_metadata(profile),
+        "is_shipped_default_manifests": info["is_shipped_default"],
+        "lavapipe_excluded": True,
+        "target_overlay_excluded": True,
+        "reused_manifests": reused_manifests,
+        "delta_manifest_relpath": (
+            PICO4_RUNTIME_DELTA_RELPATH if profile == PROFILE_PICO4_RUNTIME else None
+        ),
+        "package_count": len(all_packages),
+        "total_compressed_bytes": sum(p["size_bytes"] for p in all_packages),
+        "delta_package_count": len(delta_packages),
+        "delta_compressed_bytes": sum(p["size_bytes"] for p in delta_packages),
+        "delta_packages": delta_packages,
+        "all_packages": all_packages,
+        "excluded_target_packages": info["excluded_target_pkgs"],
+        "boot_ready": False,
+        "flashable_image": False,
+    }
+
+
 def plan_clean_base(
-    inputs_dir: Path,
+    inputs_dir: Path | Sequence[Path],
     *,
     profile: str = PROFILE_MINIMAL,
     systemd_manifest_path: Path | None = None,
     vm_manifest_path: Path | None = None,
     xr_driver_manifest_path: Path | None = None,
     xr_delta_manifest_path: Path | None = None,
+    turnip_manifest_path: Path | None = None,
+    audio_pins_path: Path | None = None,
+    network_pins_path: Path | None = None,
+    pico4_delta_manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     """Validate required pinned FOSS inputs offline without writing any output files."""
     profile = _validate_profile(profile)
-    try:
-        resolved_inputs = validate_existing_dir(inputs_dir, "inputs_dir")
-    except BaseSafetyError as exc:
-        raise BaseBuildError(str(exc)) from exc
+    resolved_dirs = _normalize_inputs_dirs(inputs_dir)
 
     info = _load_manifests_and_resolve_pins(
-        resolved_inputs,
+        resolved_dirs,
         profile=profile,
         systemd_manifest_path=systemd_manifest_path,
         vm_manifest_path=vm_manifest_path,
         xr_driver_manifest_path=xr_driver_manifest_path,
         xr_delta_manifest_path=xr_delta_manifest_path,
+        turnip_manifest_path=turnip_manifest_path,
+        audio_pins_path=audio_pins_path,
+        network_pins_path=network_pins_path,
+        pico4_delta_manifest_path=pico4_delta_manifest_path,
     )
     total_bytes = sum(r["size"] for r in info["pins_by_name"].values())
-    return {
+    choices = list(DELIBERATE_VERSION_CHOICES)
+    if profile == PROFILE_PICO4_RUNTIME:
+        choices.extend(PICO4_RUNTIME_VERSION_CHOICES)
+    res: dict[str, Any] = {
         "schema_version": 1,
         "generator": "frico_system_base",
         **profile_metadata(profile),
-        "inputs_dir": str(resolved_inputs),
+        "inputs_dir": str(resolved_dirs[0]),
+        "inputs_dirs": [str(d) for d in resolved_dirs],
         "is_shipped_default_manifests": info["is_shipped_default"],
         "ready": len(info["errors"]) == 0,
         "expected_package_count": len(info["pins_by_name"]),
@@ -519,12 +894,13 @@ def plan_clean_base(
         "total_compressed_bytes": total_bytes,
         "packages": [r.to_dict() for r in info["verified_records"]],
         "excluded_target_packages": info["excluded_target_pkgs"],
-        "deliberate_version_choices": list(DELIBERATE_VERSION_CHOICES),
+        "deliberate_version_choices": choices,
         "known_absent": known_absent_for_profile(profile),
         "errors": info["errors"],
         "boot_ready": False,
         "flashable_image": False,
     }
+    return res
 
 
 def _compute_base_tree_sha256(entries: list[_StagedEntry], *, profile: str) -> str:
@@ -702,8 +1078,279 @@ def _extract_core_clean_expansions(
     return extracted
 
 
+def _extract_prefix_filtered_entries(
+    pkg_path: Path,
+    vm_initramfs: Any,
+    *,
+    allow_prefixes: tuple[str, ...] = (),
+    allow_exact: tuple[str, ...] = (),
+    strip_suid_exact: tuple[str, ...] = (),
+    exclude_prefixes: tuple[str, ...] = (),
+    exclude_substrings: tuple[str, ...] = (),
+    exclude_suffixes: tuple[str, ...] = (),
+) -> list[Any]:
+    """Bounded tar extraction reusing vm_initramfs decompression & CpioEntry with prefix/exclude filters.
+
+    Handles in-archive tar hardlinks cleanly (e.g. tzdata UTC -> Etc/UCT) without touching host paths,
+    skips package metadata dotfiles (.PKGINFO/.MTREE/.BUILDINFO/.INSTALL), strips SUID/SGID only on
+    explicitly allowlisted paths (e.g., util-linux mount/umount for rootless allow_suid=False images),
+    and refuses any other SUID/SGID or special device/FIFO members.
+    """
+    tar_bytes = vm_initramfs._decompress_package_tar(pkg_path)
+    exact_set = set(allow_exact)
+    strip_suid_set = set(strip_suid_exact)
+    matched_exact: set[str] = set()
+    extracted: list[Any] = []
+    regular_by_path: dict[str, tuple[int, bytes]] = {}
+    deferred_hardlinks: list[tuple[str, str]] = []
+
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
+        for member in tf.getmembers():
+            raw_name = member.name
+            if raw_name in (".", "./") or raw_name.startswith(".") and not raw_name.startswith("./"):
+                continue
+            rel = raw_name[2:] if raw_name.startswith("./") else raw_name
+            rel = rel.lstrip("/")
+            if not rel or rel.startswith("."):
+                continue
+            norm = normalize_relpath(rel, context=f"{pkg_path.name} member")
+
+            # Cache regular file bytes for potential in-archive hardlink resolution (e.g., tzdata).
+            if member.isfile():
+                if (member.mode & 0o6000) and norm not in strip_suid_set:
+                    # Only refuse SUID/SGID if matched by allowlist below; never cache unexpected SUID files.
+                    pass
+                else:
+                    fh = tf.extractfile(member)
+                    file_bytes = fh.read() if fh is not None else b""
+                    eff_mode = stat.S_IMODE(member.mode) & ~0o6000 if norm in strip_suid_set else stat.S_IMODE(member.mode)
+                    regular_by_path[norm] = (eff_mode, file_bytes)
+
+            is_allowed = norm in exact_set or any(norm.startswith(p) for p in allow_prefixes)
+            if not is_allowed:
+                continue
+            if any(norm.startswith(ep) for ep in exclude_prefixes):
+                continue
+            if any(sub in norm for sub in exclude_substrings):
+                continue
+            if any(norm.endswith(suf) for suf in exclude_suffixes):
+                continue
+
+            if member.isdir():
+                if member.mode & 0o6000:
+                    raise BaseBuildError(f"Refusing SUID/SGID directory mode in {pkg_path.name}: /{norm}")
+                extracted.append(
+                    vm_initramfs.CpioEntry(path=norm, mode=stat.S_IFDIR | stat.S_IMODE(member.mode))
+                )
+            elif member.isfile():
+                if (member.mode & 0o6000) and norm not in strip_suid_set:
+                    raise BaseBuildError(f"Refusing SUID/SGID file mode in {pkg_path.name}: /{norm}")
+                mode_bits, file_bytes = regular_by_path[norm]
+                extracted.append(
+                    vm_initramfs.CpioEntry(path=norm, mode=stat.S_IFREG | mode_bits, data=file_bytes)
+                )
+                matched_exact.add(norm)
+            elif member.issym():
+                extracted.append(
+                    vm_initramfs.CpioEntry(
+                        path=norm,
+                        mode=stat.S_IFLNK | 0o777,
+                        data=member.linkname.encode("utf-8"),
+                    )
+                )
+                matched_exact.add(norm)
+            elif member.islnk():
+                raw_target = member.linkname
+                tgt = raw_target[2:] if raw_target.startswith("./") else raw_target
+                tgt_norm = normalize_relpath(tgt.lstrip("/"), context=f"{pkg_path.name} hardlink target")
+                deferred_hardlinks.append((norm, tgt_norm))
+                matched_exact.add(norm)
+            else:
+                raise BaseBuildError(
+                    f"Refusing special file type {member.type!r} in {pkg_path.name}: /{norm}"
+                )
+
+    for link_path, tgt_norm in deferred_hardlinks:
+        target_info = regular_by_path.get(tgt_norm)
+        if target_info is None:
+            raise BaseBuildError(
+                f"Unresolved in-archive hardlink /{link_path} -> /{tgt_norm} in {pkg_path.name}"
+            )
+        mode_bits, file_bytes = target_info
+        extracted.append(
+            vm_initramfs.CpioEntry(path=link_path, mode=stat.S_IFREG | mode_bits, data=file_bytes)
+        )
+
+    missing_exact = sorted(exact_set - matched_exact)
+    if missing_exact:
+        raise BaseBuildError(
+            f"Expected exact member(s) missing from {pkg_path.name}: {', '.join(missing_exact)}"
+        )
+    return extracted
+
+
+def _extract_pico4_runtime_entries(
+    info: dict[str, Any],
+    vm_manifest_mod: Any,
+    vm_initramfs: Any,
+    records_by_name: dict[str, _PackagePinRecord],
+    *,
+    exact_extract_override: dict[str, tuple[str, ...]] | None = None,
+    prefix_extract_override: dict[str, dict[str, tuple[str, ...]]] | None = None,
+) -> tuple[list[tuple[str, Any]], dict[str, dict[str, Any]]]:
+    """Extract & verify native Turnip, audio, network/BT, D-Bus, calib3d, and Python 3.13 entries."""
+    exact_map = (
+        exact_extract_override if exact_extract_override is not None else PICO4_RUNTIME_EXACT_EXTRACT
+    )
+    prefix_map = (
+        prefix_extract_override if prefix_extract_override is not None else PICO4_RUNTIME_PREFIX_EXTRACT
+    )
+    extracted: list[tuple[str, Any]] = []
+
+    for pkg_name in sorted(exact_map):
+        rec = records_by_name.get(pkg_name)
+        if rec is None:
+            raise BaseBuildError(
+                f"pico4-runtime exact extraction references unverified package {pkg_name!r}"
+            )
+        allow = exact_map[pkg_name]
+        if not allow:
+            continue
+        entries = vm_initramfs.extract_allowlisted_entries(rec.resolved_path, allow)
+        for ent in entries:
+            extracted.append((f"pico4_runtime:{pkg_name}", ent))
+
+    for pkg_name in sorted(prefix_map):
+        rec = records_by_name.get(pkg_name)
+        if rec is None:
+            raise BaseBuildError(
+                f"pico4-runtime prefix extraction references unverified package {pkg_name!r}"
+            )
+        rule = prefix_map[pkg_name]
+        entries = _extract_prefix_filtered_entries(
+            rec.resolved_path,
+            vm_initramfs,
+            allow_prefixes=tuple(rule.get("allow_prefixes", ())),
+            allow_exact=tuple(rule.get("allow_exact", ())),
+            strip_suid_exact=tuple(rule.get("strip_suid_exact", ())),
+            exclude_prefixes=tuple(rule.get("exclude_prefixes", ())),
+            exclude_substrings=tuple(rule.get("exclude_substrings", ())),
+            exclude_suffixes=tuple(rule.get("exclude_suffixes", ())),
+        )
+        for ent in entries:
+            extracted.append((f"pico4_runtime:{pkg_name}", ent))
+
+    by_path = {ent.path: ent for _, ent in extracted}
+    verified_members: dict[str, dict[str, Any]] = {}
+
+    # Cross-check stock audio member digests from system/audio/audio_abi_pins.json when present.
+    audio_data = info.get("audio_data") or {}
+    audio_expected = audio_data.get("expected_member_digests") or {}
+    for rel in (
+        "usr/lib/spa-0.2/alsa/libspa-alsa.so",
+        "usr/lib/libpipewire-0.3.so.0.1608.0",
+        "usr/lib/libasound.so.2.0.0",
+    ):
+        spec = audio_expected.get(rel)
+        if not isinstance(spec, dict) or not isinstance(spec.get("sha256"), str):
+            continue
+        ent = by_path.get(rel)
+        if ent is None or not stat.S_ISREG(ent.mode):
+            raise BaseBuildError(f"Expected stock audio ABI member missing in pico4-runtime: /{rel}")
+        actual_sha = hashlib.sha256(ent.data).hexdigest()
+        if actual_sha != spec["sha256"]:
+            raise BaseBuildError(
+                f"Stock audio ABI SHA-256 mismatch for /{rel}: got {actual_sha}, expected {spec['sha256']}"
+            )
+        if spec.get("require_aarch64_elf"):
+            vm_manifest_mod.validate_aarch64_elf_bytes(ent.data, rel)
+        verified_members[rel] = {
+            "sha256": actual_sha,
+            "size_bytes": len(ent.data),
+            "source": "system_audio:audio_abi_1.6.8",
+        }
+
+    # Verify key Turnip, D-Bus, audio, network/BT, OpenCV calib3d, and Python AArch64 ELFs & ICD JSON.
+    key_checks: tuple[tuple[str, bool, str], ...] = (
+        ("usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", False, "graphics:steamframe_arm64_turnip"),
+        ("usr/lib/libvulkan_freedreno.so", True, "graphics:steamframe_arm64_turnip"),
+        ("usr/lib/libdbus-1.so.3.38.3", True, "graphics:steamframe_arm64_turnip"),
+        ("usr/bin/dbus-broker", True, "system_base:pico4_runtime_delta"),
+        ("usr/bin/pipewire", True, "system_audio:audio_abi_1.6.8"),
+        ("usr/bin/wireplumber", True, "system_audio:audio_abi_1.6.8"),
+        ("usr/bin/NetworkManager", True, "system_network:network_pins"),
+        ("usr/lib/iwd/iwd", True, "system_network:network_pins"),
+        ("usr/lib/bluetooth/bluetoothd", True, "system_network:network_pins"),
+        ("usr/lib/libopencv_calib3d.so.4.12.0", True, "xr_driver:monado_basalt_base_libs"),
+        ("usr/bin/python3.13", True, "system_base:pico4_runtime_delta"),
+        ("usr/bin/mount", True, "system_base:pico4_runtime_delta"),
+        ("usr/bin/umount", True, "system_base:pico4_runtime_delta"),
+    )
+    for rel, require_elf, src in key_checks:
+        ent = by_path.get(rel)
+        if ent is None or not stat.S_ISREG(ent.mode):
+            if exact_extract_override is not None:
+                continue
+            raise BaseBuildError(f"Required pico4-runtime member missing after extraction: /{rel}")
+        if require_elf:
+            vm_manifest_mod.validate_aarch64_elf_bytes(ent.data, rel)
+        elif rel.endswith(".json"):
+            try:
+                icd_doc = json.loads(ent.data.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise BaseBuildError(f"Invalid Vulkan ICD JSON at /{rel}: {exc}") from exc
+            lib_path = str((icd_doc.get("ICD") or {}).get("library_path") or "")
+            if "lvp" in lib_path.lower() or "freedreno" not in lib_path.lower():
+                raise BaseBuildError(
+                    f"Vulkan ICD /{rel} must reference native freedreno Turnip library, got {lib_path!r}"
+                )
+        verified_members[rel] = {
+            "sha256": hashlib.sha256(ent.data).hexdigest(),
+            "size_bytes": len(ent.data),
+            "source": src,
+        }
+
+    return extracted, verified_members
+
+
+def _find_dir_covering_packages(
+    inputs_dirs: tuple[Path, ...],
+    pkg_names: set[str],
+    records_by_name: dict[str, _PackagePinRecord],
+) -> Path | None:
+    """Return the first inputs_dir containing every archive for ``pkg_names``, or None if split."""
+    for d in inputs_dirs:
+        if all(records_by_name[n].resolved_path.is_relative_to(d) for n in pkg_names):
+            return d
+    return None
+
+
+def _extract_xr_base_entries_split(
+    xr_base_manifest: Any,
+    vm_manifest_mod: Any,
+    vm_initramfs: Any,
+    records_by_name: dict[str, _PackagePinRecord],
+) -> list[Any]:
+    """Extract verified base-only xr/driver entries when archives span multiple read-only inputs_dirs."""
+    extracted: list[Any] = []
+    for pkg in xr_base_manifest.packages:
+        rec = records_by_name[pkg.name]
+        extracted.extend(vm_initramfs.extract_allowlisted_entries(rec.resolved_path, pkg.extract_files))
+    by_path = {ent.path: ent for ent in extracted}
+    for rel, spec in sorted(xr_base_manifest.expected_member_digests.items()):
+        ent = by_path.get(rel)
+        if ent is None or not stat.S_ISREG(ent.mode):
+            raise BaseBuildError(f"Expected xr/driver base member missing: /{rel}")
+        actual_sha = hashlib.sha256(ent.data).hexdigest()
+        if actual_sha != spec.sha256 or len(ent.data) != spec.size:
+            raise BaseBuildError(f"xr/driver base member digest/size mismatch for /{rel}")
+        if spec.require_aarch64_elf:
+            vm_manifest_mod.validate_aarch64_elf_bytes(ent.data, rel)
+    return extracted
+
+
 def build_clean_base(
-    inputs_dir: Path,
+    inputs_dir: Path | Sequence[Path],
     out_dir: Path,
     *,
     profile: str = PROFILE_MINIMAL,
@@ -712,27 +1359,35 @@ def build_clean_base(
     vm_manifest_path: Path | None = None,
     xr_driver_manifest_path: Path | None = None,
     xr_delta_manifest_path: Path | None = None,
+    turnip_manifest_path: Path | None = None,
+    audio_pins_path: Path | None = None,
+    network_pins_path: Path | None = None,
+    pico4_delta_manifest_path: Path | None = None,
     extra_extract_override: dict[str, tuple[str, ...]] | None = None,
+    pico4_exact_extract_override: dict[str, tuple[str, ...]] | None = None,
+    pico4_prefix_extract_override: dict[str, dict[str, tuple[str, ...]]] | None = None,
 ) -> dict[str, Any]:
     """Build a fresh, private (0700), test-free ARM64 SteamOS base tree outside the repo."""
     profile = _validate_profile(profile)
     sf_vm, _, _ = import_frico_steamframe()
     vm_manifest_mod, vm_initramfs = import_frico_vm()
     _, _, _, sys_vfs = import_frico_system()
-    xr_smoke = import_frico_xr_driver() if profile == PROFILE_XR_EXTENDED else None
+    needs_xr = profile in (PROFILE_XR_EXTENDED, PROFILE_PICO4_RUNTIME)
+    xr_smoke = import_frico_xr_driver() if needs_xr else None
 
-    try:
-        resolved_inputs = validate_existing_dir(inputs_dir, "inputs_dir")
-    except BaseSafetyError as exc:
-        raise BaseBuildError(str(exc)) from exc
+    resolved_inputs_dirs = _normalize_inputs_dirs(inputs_dir)
 
     info = _load_manifests_and_resolve_pins(
-        resolved_inputs,
+        resolved_inputs_dirs,
         profile=profile,
         systemd_manifest_path=systemd_manifest_path,
         vm_manifest_path=vm_manifest_path,
         xr_driver_manifest_path=xr_driver_manifest_path,
         xr_delta_manifest_path=xr_delta_manifest_path,
+        turnip_manifest_path=turnip_manifest_path,
+        audio_pins_path=audio_pins_path,
+        network_pins_path=network_pins_path,
+        pico4_delta_manifest_path=pico4_delta_manifest_path,
     )
     if info["errors"]:
         raise BaseBuildError(
@@ -747,10 +1402,17 @@ def build_clean_base(
     records_by_name = {r.name: r for r in info["verified_records"]}
 
     # 1. Core 19-package Frame systemd/bash/filesystem/coreutils via public systemd_vm helper.
+    sf_pkg_names = {p.name for p in sf_manifest.packages}
+    sf_dir = _find_dir_covering_packages(resolved_inputs_dirs, sf_pkg_names, records_by_name)
+    if sf_dir is None:
+        raise BaseBuildError(
+            "All 19 Steam Frame systemd packages must reside in one inputs_dir for "
+            "frico_steamframe.systemd_vm.verified_systemd_guest_entries"
+        )
     try:
         sf_entries = sf_vm.verified_systemd_guest_entries(
             sf_manifest,
-            resolved_inputs,
+            sf_dir,
             include_smoke_units=False,
             include_test_machine_id=False,
         )
@@ -814,10 +1476,17 @@ def build_clean_base(
 
     # 4. Optional extended XR library closure via frico_xr_driver.smoke.verified_driver_guest_entries.
     xr_extended_verified_members: dict[str, dict[str, Any]] = {}
-    if profile == PROFILE_XR_EXTENDED:
+    if needs_xr:
         assert xr_smoke is not None and xr_base_manifest is not None
+        xr_pkg_names = {p.name for p in xr_base_manifest.packages}
+        xr_dir = _find_dir_covering_packages(resolved_inputs_dirs, xr_pkg_names, records_by_name)
         try:
-            drv_entries = xr_smoke.verified_driver_guest_entries(xr_base_manifest, resolved_inputs)
+            if xr_dir is not None:
+                drv_entries = xr_smoke.verified_driver_guest_entries(xr_base_manifest, xr_dir)
+            else:
+                drv_entries = _extract_xr_base_entries_split(
+                    xr_base_manifest, vm_manifest_mod, vm_initramfs, records_by_name
+                )
         except Exception as exc:
             raise BaseBuildError(
                 f"xr/driver verified base library extraction failed: {exc}"
@@ -838,6 +1507,60 @@ def build_clean_base(
                 "elf_build_id": spec.elf_build_id,
                 "source": "xr_driver:monado_basalt_base_libs",
             }
+
+    # 4b. Optional pico4-runtime native Turnip, audio, network/BT, D-Bus, calib3d, Python 3.13 & mount stack.
+    pico4_runtime_verified_members: dict[str, dict[str, Any]] = {}
+    if profile == PROFILE_PICO4_RUNTIME:
+        p4_entries, pico4_runtime_verified_members = _extract_pico4_runtime_entries(
+            info,
+            vm_manifest_mod,
+            vm_initramfs,
+            records_by_name,
+            exact_extract_override=pico4_exact_extract_override,
+            prefix_extract_override=pico4_prefix_extract_override,
+        )
+        for src_label, ent in p4_entries:
+            _merge_cpio_entry(
+                staged,
+                ent,
+                source_label=src_label,
+                sys_vfs=sys_vfs,
+                target_exact_paths=target_exact_paths,
+                target_prefixes=target_prefixes,
+            )
+
+        # Stage empty zero-byte /etc/machine-id mountpoint (mode 0444) per systemd machine-id(5)
+        # so systemd can bind-mount a transient /run/machine-id on read-only roots without any
+        # pre-populated/static/test ID. Never emitted in minimal or xr-extended profiles.
+        if "etc/machine-id" in staged:
+            raise BaseBuildError(
+                "Refusing pre-existing /etc/machine-id from upstream package inside pico4-runtime"
+            )
+        check_clean_entry_policy(
+            "etc/machine-id",
+            "file",
+            0o444,
+            None,
+            sys_vfs=sys_vfs,
+            forbidden_target_paths=target_exact_paths,
+            allow_empty_machine_id=True,
+            size_bytes=0,
+            sha256=EMPTY_FILE_SHA256,
+        )
+        staged["etc/machine-id"] = _StagedEntry(
+            path="etc/machine-id",
+            kind="file",
+            mode=0o444,
+            data=b"",
+            size=0,
+            sha256=EMPTY_FILE_SHA256,
+            sources=["frico_system_base:systemd_ro_machine_id_mountpoint"],
+        )
+        pico4_runtime_verified_members["etc/machine-id"] = {
+            "sha256": EMPTY_FILE_SHA256,
+            "size_bytes": 0,
+            "source": "frico_system_base:systemd_ro_machine_id_mountpoint",
+        }
 
     # 5. Ensure canonical FHS directories & usr-merge compatibility symlinks (never overriding upstream).
     for dpath, dmode in BASE_FHS_DIRS:
@@ -909,10 +1632,14 @@ def build_clean_base(
 
     # 6. Atomically create fresh private output root outside repo & materialize base/ confined.
     try:
+        overlaps = [
+            (d, "inputs_dir" if len(resolved_inputs_dirs) == 1 else f"inputs_dir[{idx}]")
+            for idx, d in enumerate(resolved_inputs_dirs)
+        ]
         root_fd, abs_out = create_private_fresh_dir(
             out_dir,
             label="output",
-            forbidden_overlaps=[(resolved_inputs, "inputs_dir")],
+            forbidden_overlaps=overlaps,
         )
     except BaseSafetyError as exc:
         raise BaseBuildError(str(exc)) from exc
@@ -983,6 +1710,9 @@ def build_clean_base(
         tree_sha = _compute_base_tree_sha256(sorted_entries, profile=profile)
 
         dropped_test_artifacts.sort(key=lambda item: item["path"])
+        version_choices = list(DELIBERATE_VERSION_CHOICES)
+        if profile == PROFILE_PICO4_RUNTIME:
+            version_choices.extend(PICO4_RUNTIME_VERSION_CHOICES)
         manifest: dict[str, Any] = {
             "schema_version": 1,
             "generator": "frico_system_base",
@@ -1003,7 +1733,12 @@ def build_clean_base(
             "packages": [r.to_dict() for r in info["verified_records"]],
             "verified_openxr_members": verified_openxr_members,
             "verified_xr_extended_members": xr_extended_verified_members,
-            "deliberate_version_choices": list(DELIBERATE_VERSION_CHOICES),
+            **(
+                {"verified_pico4_runtime_members": pico4_runtime_verified_members}
+                if profile == PROFILE_PICO4_RUNTIME
+                else {}
+            ),
+            "deliberate_version_choices": version_choices,
             "excluded_test_artifacts": dropped_test_artifacts,
             "excluded_target_packages": info["excluded_target_pkgs"],
             "known_absent": known_absent_for_profile(profile),
@@ -1258,12 +1993,26 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
     if profile not in SUPPORTED_PROFILES:
         errors.append(f"Unsupported or non-string profile in manifest: {raw_profile!r}")
     else:
-        expected_xr_flag = profile_metadata(profile)["includes_xr_extended_libs"]
+        meta = profile_metadata(profile)
+        expected_xr_flag = meta["includes_xr_extended_libs"]
         actual_xr_flag = manifest.get("includes_xr_extended_libs")
         if not isinstance(actual_xr_flag, bool) or actual_xr_flag is not expected_xr_flag:
             errors.append(
                 f"Manifest includes_xr_extended_libs={actual_xr_flag!r} does not match "
                 f"profile {profile!r} (expected {expected_xr_flag!r})"
+            )
+        expected_p4_flag = bool(meta.get("includes_pico4_runtime_stack", False))
+        if profile == PROFILE_PICO4_RUNTIME:
+            actual_p4_flag = manifest.get("includes_pico4_runtime_stack")
+            if not isinstance(actual_p4_flag, bool) or actual_p4_flag is not True:
+                errors.append(
+                    f"Manifest includes_pico4_runtime_stack={actual_p4_flag!r} must be True for "
+                    f"profile {profile!r}"
+                )
+        elif "includes_pico4_runtime_stack" in manifest and manifest.get("includes_pico4_runtime_stack") is not False:
+            errors.append(
+                f"Manifest includes_pico4_runtime_stack={manifest.get('includes_pico4_runtime_stack')!r} "
+                f"does not match profile {profile!r} (expected {expected_p4_flag!r})"
             )
 
     raw_shipped = manifest.get("is_shipped_default_manifests")
@@ -1292,7 +2041,10 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
         if not isinstance(manifest.get(list_field), list):
             errors.append(f"Manifest {list_field!r} must be a list")
 
-    for dict_field in ("verified_openxr_members", "verified_xr_extended_members"):
+    dict_fields = ["verified_openxr_members", "verified_xr_extended_members"]
+    if profile == PROFILE_PICO4_RUNTIME:
+        dict_fields.append("verified_pico4_runtime_members")
+    for dict_field in dict_fields:
         if not isinstance(manifest.get(dict_field), dict):
             errors.append(f"Manifest {dict_field!r} must be an object")
 
@@ -1448,6 +2200,9 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
                     linkname,
                     sys_vfs=sys_vfs,
                     forbidden_target_paths=target_exact_paths,
+                    allow_empty_machine_id=(profile == PROFILE_PICO4_RUNTIME),
+                    size_bytes=size if kind == "file" else None,
+                    sha256=sha if kind == "file" else None,
                 )
             except BaseSafetyError as exc:
                 errors.append(str(exc))
@@ -2001,12 +2756,29 @@ def verify_sandbox_binaries(
             run_root = merged_root
 
         version_checks: dict[str, Any] = {}
-        for label, argv in (
+        base_version_probes: list[tuple[str, list[str]]] = [
             ("bash", ["/usr/bin/bash", "--version"]),
             ("systemctl", ["/usr/bin/systemctl", "--version"]),
             ("uname", ["/usr/bin/uname", "--version"]),
             ("getconf_glibc", ["/usr/bin/getconf", "GNU_LIBC_VERSION"]),
-        ):
+        ]
+        optional_version_probes: tuple[tuple[str, str, list[str]], ...] = (
+            ("python3", "usr/bin/python3", ["/usr/bin/python3", "--version"]),
+            ("pipewire", "usr/bin/pipewire", ["/usr/bin/pipewire", "--version"]),
+            ("wireplumber", "usr/bin/wireplumber", ["/usr/bin/wireplumber", "--version"]),
+            ("NetworkManager", "usr/bin/NetworkManager", ["/usr/bin/NetworkManager", "--version"]),
+            ("dbus_daemon", "usr/bin/dbus-daemon", ["/usr/bin/dbus-daemon", "--version"]),
+            ("dbus_broker", "usr/bin/dbus-broker", ["/usr/bin/dbus-broker", "--version"]),
+            ("iwd", "usr/lib/iwd/iwd", ["/usr/lib/iwd/iwd", "--version"]),
+            ("bluetoothd", "usr/lib/bluetooth/bluetoothd", ["/usr/lib/bluetooth/bluetoothd", "--version"]),
+            ("mount", "usr/bin/mount", ["/usr/bin/mount", "--version"]),
+            ("umount", "usr/bin/umount", ["/usr/bin/umount", "--version"]),
+            ("env", "usr/bin/env", ["/usr/bin/env", "--version"]),
+        )
+        for label, rel_check, argv in optional_version_probes:
+            if (run_root / rel_check).exists():
+                base_version_probes.append((label, argv))
+        for label, argv in base_version_probes:
             res = _run_in_sandbox(run_root, argv)
             first_line = res["stdout"].splitlines()[0] if res["stdout"] else ""
             version_checks[label] = {
@@ -2018,12 +2790,28 @@ def verify_sandbox_binaries(
 
         ld_checks: dict[str, Any] = {}
         candidates = ["/usr/lib/libopenxr_loader.so.1.1.53", "/usr/lib/systemd/systemd"]
+        for extra_base in (
+            "/usr/lib/libvulkan_freedreno.so",
+            "/usr/bin/pipewire",
+            "/usr/bin/wireplumber",
+            "/usr/bin/NetworkManager",
+            "/usr/lib/iwd/iwd",
+            "/usr/lib/bluetooth/bluetoothd",
+            "/usr/bin/python3.13",
+            "/usr/bin/mount",
+            "/usr/bin/umount",
+            "/usr/lib/spa-0.2/alsa/libspa-alsa.so",
+        ):
+            if (run_root / extra_base.lstrip("/")).exists():
+                candidates.append(extra_base)
         if resolved_target is not None:
             for extra in (
                 "/usr/lib/libopenxr_monado.so",
                 "/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
                 "/usr/bin/monado-service",
+                "/usr/bin/monado-cli",
                 "/usr/lib/libbasalt.so.2.0.1",
+                "/usr/lib/overpressure-spa-alsa/libspa-alsa.so",
             ):
                 if (run_root / extra.lstrip("/")).exists():
                     candidates.append(extra)

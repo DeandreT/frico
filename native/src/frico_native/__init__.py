@@ -13,6 +13,7 @@ from .builder import (
     plan_native_bundle,
     verify_native_bundle,
 )
+from .integrations import IntegrationError
 from .kernel import KernelVerifyError, verify_kernel_inputs
 from .pins import KERNEL_PIN, KERNEL_RELEASE_FILES, KernelFilePin, KernelPinSpec
 from .safety import PathSafetyError
@@ -26,6 +27,7 @@ __all__ = [
     "BaseCompareError",
     "BundleBuildError",
     "BundleVerifyError",
+    "IntegrationError",
     "KernelVerifyError",
     "PathSafetyError",
     "plan_native_bundle",

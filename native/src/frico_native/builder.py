@@ -28,12 +28,26 @@ from ._imports import (
     import_frico_steamframe,
     import_frico_system,
     import_frico_target,
+    import_system_audio,
+    import_system_network,
 )
 from .base_compare import BaseCompareError, compare_base_rootfs
+from .integrations import (
+    IntegrationError,
+    audit_standalone_session_kernel,
+    audit_wifi_dropin_and_kernel,
+    audit_wifi_target_and_kernel,
+    evaluate_standalone_session_prerequisites,
+    stage_and_verify_audio_overlay,
+    stage_verified_wifi_overlay,
+    verify_audio_overlay,
+    verify_wifi_overlay,
+)
 from .kernel import KernelVerifyError, plan_kernel_inputs, verify_kernel_inputs
 from .pins import (
     KERNEL_PIN,
     NON_READY_BOUNDARIES,
+    OPTIN_INTEGRATION_LIMITATIONS,
     UNPRIVILEGED_VS_PRIVILEGED_PREREQUISITES,
     KernelPinSpec,
 )
@@ -57,6 +71,9 @@ REQUIRED_REPORTS = {
     "target_verify": "target-verify.json",
 }
 BASE_REPORTS = {"base_comparison": "base-comparison.json", "merge_plan": "merge-plan.json"}
+STANDALONE_SESSION_REPORT = ("power_prereqs", "power-prereqs.json")
+WIFI_REPORT = ("wifi_check", "wifi-check.json")
+AUDIO_REPORT = ("audio_integration", "audio-integration.json")
 ROOTFS_IMAGE = "rootfs/pico4-native-combined.ext4"
 ROOTFS_MANIFEST = ROOTFS_IMAGE + ".manifest.json"
 
@@ -483,6 +500,8 @@ def plan_native_bundle(
 def _collect_bundle_overlay_entries(
     target_manifest: dict[str, Any],
     manager_manifest: dict[str, Any] | None,
+    wifi_manifest: dict[str, Any] | None = None,
+    audio_manifest: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for item in target_manifest.get("staged_files", []):
@@ -493,6 +512,18 @@ def _collect_bundle_overlay_entries(
         for item in manager_manifest.get("staged_files", []):
             copy = dict(item)
             copy["overlay_source"] = "manager-profile"
+            entries.append(copy)
+    if wifi_manifest is not None:
+        for item in wifi_manifest.get("staged_files", []):
+            copy = dict(item)
+            copy["overlay_source"] = "wifi-overlay"
+            entries.append(copy)
+    if audio_manifest is not None:
+        for item in audio_manifest.get("staged_files", []):
+            copy = dict(item)
+            copy.setdefault("kind", "file")
+            copy.setdefault("source_package", "frico-audio-spa-alsa-optin")
+            copy["overlay_source"] = "audio-overlay"
             entries.append(copy)
     return entries
 
@@ -506,14 +537,22 @@ def build_native_bundle(
     work_dir: Path | None = None,
     base_dir: Path | None = None,
     include_manager_profile: bool = False,
+    include_standalone_session: bool = False,
+    include_wifi: bool = False,
+    include_audio: bool = False,
     assemble_rootfs: bool = False,
     allow_overlay_replace: bool = False,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     target_selections_override: list[Any] | None = None,
     expected_sha256sums_sha256: str | None = None,
+    verify_integration_pins: bool = True,
 ) -> dict[str, Any]:
-    """Build a fresh private (0700) non-flashable native PICO 4 Linux board bundle offline."""
+    """Build a fresh private (0700) non-flashable native PICO 4 Linux board bundle offline.
+
+    CLI callers always enforce pinned production hashes (``kernel_pin_spec=KERNEL_PIN`` and
+    ``verify_integration_pins=True``); override parameters are Python-only test hooks.
+    """
     target_catalog, target_stager, target_verifier = import_frico_target()
     sys_assembler, _, sys_integrity, _ = import_frico_system()
 
@@ -521,6 +560,12 @@ def build_native_bundle(
         raise BundleBuildError("--assemble-rootfs requires an explicitly specified --base-dir")
     if allow_overlay_replace and not assemble_rootfs:
         raise BundleBuildError("--allow-overlay-replace requires --assemble-rootfs")
+    if include_audio and base_dir is None:
+        raise BundleBuildError(
+            "--include-audio requires an explicitly specified --base-dir so PipeWire 1:1.6.8 ABI, "
+            "pristine stock SPA-ALSA, and existing user units can be verified before staging the scoped "
+            "SPA_PLUGIN_DIR overlay"
+        )
 
     try:
         kernel_abs = validate_existing_input_dir(kernel_dir, "kernel_dir")
@@ -555,6 +600,33 @@ def build_native_bundle(
         kernel_res = verify_kernel_inputs(kernel_abs, pin_spec=kernel_pin_spec)
     except KernelVerifyError as exc:
         raise BundleBuildError(str(exc)) from exc
+
+    input_config_path = Path(kernel_res["files"]["config"]["input_path"])
+    input_dtb_path = Path(kernel_res["files"]["sm8250-pico4-phoenix.dtb"]["input_path"])
+
+    # Fail-fast kernel/DTB integration gates before creating any output directory
+    if include_standalone_session:
+        try:
+            pre_pwr = audit_standalone_session_kernel(
+                input_config_path, input_dtb_path, verify_pins=verify_integration_pins
+            )
+        except IntegrationError as exc:
+            raise BundleBuildError(str(exc)) from exc
+        if not pre_pwr.get("passed"):
+            raise BundleBuildError(
+                "Refusing --include-standalone-session: kernel/DTB power & thermal prerequisites failed: "
+                + "; ".join(pre_pwr.get("blocking_reasons", []))
+            )
+
+    if include_wifi:
+        _, _, wifi_pre_errs = audit_wifi_dropin_and_kernel(
+            input_config_path, input_dtb_path, verify_pins=verify_integration_pins
+        )
+        if wifi_pre_errs:
+            raise BundleBuildError(
+                "Refusing --include-wifi: QCA6390 kernel/DTB or checked-in drop-in audit failed: "
+                + "; ".join(wifi_pre_errs)
+            )
 
     # 2. Create fresh private 0700 output root
     try:
@@ -605,6 +677,7 @@ def build_native_bundle(
                 profile="default",
                 work_dir=work_abs,
                 validate_xr=validate_xr,
+                include_standalone_session=include_standalone_session,
                 selections_override=target_selections_override,
                 expected_sha256sums_sha256=expected_sha256sums_sha256,
             )
@@ -620,15 +693,38 @@ def build_native_bundle(
                 + "; ".join(target_verify.get("errors", [])[:5])
             )
 
-        # 5. Optional separate opt-in steamos-manager identity-only overlay (never touches target/)
-        manager_manifest: dict[str, Any] | None = None
-        bundle_dtb_path = out_abs / "board" / "sm8250-pico4-phoenix.dtb"
-        if include_manager_profile:
-            epoch = int(
-                target_manifest.get("upstream_pin", {}).get(
-                    "source_date_epoch", target_catalog.UPSTREAM_PIN["source_date_epoch"]
-                )
+        target_man_sha = target_verify["manifest_sha256"]
+        epoch = int(
+            target_manifest.get("upstream_pin", {}).get(
+                "source_date_epoch", target_catalog.UPSTREAM_PIN["source_date_epoch"]
             )
+        )
+        bundle_dtb_path = out_abs / "board" / "sm8250-pico4-phoenix.dtb"
+        bundle_config_path = out_abs / "board" / "config"
+
+        # 5a. Optional standalone session power/thermal & pico4-power prerequisite evaluation
+        power_prereqs_report: dict[str, Any] | None = None
+        if include_standalone_session:
+            try:
+                power_prereqs_report = evaluate_standalone_session_prerequisites(
+                    bundle_config_path,
+                    bundle_dtb_path,
+                    target_out_dir,
+                    verify_pins=verify_integration_pins,
+                )
+            except IntegrationError as exc:
+                raise BundleBuildError(str(exc)) from exc
+            if not power_prereqs_report.get("passed"):
+                raise BundleBuildError(
+                    "Standalone session power/thermal prerequisites failed: "
+                    + "; ".join(power_prereqs_report.get("blocking_reasons", []))
+                )
+            power_prereqs_report["base_prerequisites_verified"] = False
+            power_prereqs_report["base_standalone_session_check"] = None
+
+        # 5b. Optional separate opt-in steamos-manager identity-only overlay (never touches target/)
+        manager_manifest: dict[str, Any] | None = None
+        if include_manager_profile:
             manager_manifest = _stage_verified_manager_overlay(
                 out_abs / "manager-profile",
                 dtb_path=bundle_dtb_path,
@@ -644,6 +740,61 @@ def build_native_bundle(
                     "Post-stage verification of manager-profile overlay failed: "
                     + "; ".join(man_check["errors"])
                 )
+
+        # 5c. Optional separate opt-in MIT Wi-Fi backend drop-in overlay (preserves all stock files)
+        wifi_manifest: dict[str, Any] | None = None
+        wifi_report: dict[str, Any] | None = None
+        if include_wifi:
+            wifi_report = audit_wifi_target_and_kernel(
+                bundle_config_path,
+                bundle_dtb_path,
+                target_out_dir / "overlay",
+                verify_pins=verify_integration_pins,
+            )
+            if not wifi_report.get("passed"):
+                raise BundleBuildError(
+                    "Refusing --include-wifi: target/kernel Wi-Fi prerequisites failed: "
+                    + "; ".join(wifi_report.get("errors", []))
+                )
+            try:
+                wifi_manifest = stage_verified_wifi_overlay(
+                    out_abs / "wifi-overlay",
+                    source_date_epoch=epoch,
+                    verify_pins=verify_integration_pins,
+                )
+            except IntegrationError as exc:
+                raise BundleBuildError(str(exc)) from exc
+            wifi_check = verify_wifi_overlay(
+                out_abs / "wifi-overlay",
+                config_path=bundle_config_path,
+                dtb_path=bundle_dtb_path,
+                target_overlay_dir=target_out_dir / "overlay",
+                expected_manifest_sha256=wifi_manifest["manifest_sha256"],
+                verify_pins=verify_integration_pins,
+            )
+            if not wifi_check["verified"]:
+                raise BundleBuildError(
+                    "Post-stage verification of wifi-overlay failed: "
+                    + "; ".join(wifi_check["errors"])
+                )
+            wifi_report["base_prerequisites_verified"] = False
+            wifi_report["base_wifi_check"] = None
+
+        # 5d. Optional separate opt-in scoped SPA_PLUGIN_DIR audio overlay (preserves stock SPA-ALSA)
+        audio_manifest: dict[str, Any] | None = None
+        audio_report: dict[str, Any] | None = None
+        if include_audio:
+            assert base_abs is not None
+            try:
+                audio_manifest, audio_report = stage_and_verify_audio_overlay(
+                    base_abs,
+                    target_out_dir,
+                    out_abs / "audio-overlay",
+                    expected_target_manifest_sha256=target_man_sha,
+                    require_pinned_plugin=verify_integration_pins,
+                )
+            except IntegrationError as exc:
+                raise BundleBuildError(str(exc)) from exc
 
         # 6. Write structured reports into <OUT>/reports/
         os.mkdir("reports", 0o700, dir_fd=root_fd)
@@ -669,18 +820,72 @@ def build_native_bundle(
 
             # 7. Optional strictly read-only base comparison & merge plan
             if base_abs is not None:
-                overlay_entries = _collect_bundle_overlay_entries(target_manifest, manager_manifest)
+                overlay_entries = _collect_bundle_overlay_entries(
+                    target_manifest, manager_manifest, wifi_manifest, audio_manifest
+                )
                 try:
                     base_comparison = compare_base_rootfs(
                         base_abs,
                         overlay_entries,
                         dtb_path=bundle_dtb_path,
                         include_manager_profile=include_manager_profile,
+                        include_standalone_session=include_standalone_session,
+                        include_wifi=include_wifi,
+                        include_audio=include_audio,
+                        target_dir=target_out_dir,
+                        audio_overlay_dir=(out_abs / "audio-overlay" if include_audio else None),
+                        expected_target_manifest_sha256=target_man_sha,
+                        expected_audio_manifest_sha256=(
+                            audio_manifest["manifest_sha256"] if audio_manifest is not None else None
+                        ),
+                        require_pinned_audio_plugin=verify_integration_pins,
                     )
                 except BaseCompareError as exc:
                     raise BundleBuildError(str(exc)) from exc
 
                 merge_plan = base_comparison["merge_plan"]
+                rt_prereqs = base_comparison["runtime_prerequisites"]
+
+                # Reject unsafe opt-in integration + base combinations cleanly even before ext4 assembly
+                if include_standalone_session or include_wifi or include_audio:
+                    cred = base_comparison["base_credibility"]
+                    if (
+                        base_comparison["vm_test_contamination"]
+                        or not cred["credible_arm64_base"]
+                        or cred["confirmed_steam_deck_block"]
+                    ):
+                        raise BundleBuildError(
+                            "Refusing opt-in native integration on unsuitable or contaminated base rootfs: "
+                            + "; ".join(merge_plan["hard_blockers"][:5])
+                        )
+                if include_standalone_session:
+                    ss_base = rt_prereqs["standalone_session_integration"]
+                    if ss_base["blocking_errors"]:
+                        raise BundleBuildError(
+                            "Refusing --include-standalone-session on base rootfs: "
+                            + "; ".join(ss_base["blocking_errors"])
+                        )
+                    assert power_prereqs_report is not None
+                    power_prereqs_report["base_prerequisites_verified"] = True
+                    power_prereqs_report["base_standalone_session_check"] = ss_base
+                if include_wifi:
+                    wifi_base = rt_prereqs["wifi_network_integration"]
+                    if wifi_base["blocking_errors"]:
+                        raise BundleBuildError(
+                            "Refusing --include-wifi on base rootfs: "
+                            + "; ".join(wifi_base["blocking_errors"])
+                        )
+                    assert wifi_report is not None
+                    wifi_report["base_prerequisites_verified"] = True
+                    wifi_report["base_wifi_check"] = wifi_base
+                if include_audio:
+                    aud_base = rt_prereqs["audio_integration"]
+                    if aud_base is None or aud_base["blocking_errors"]:
+                        errs = aud_base["blocking_errors"] if aud_base else ["audio integration missing"]
+                        raise BundleBuildError(
+                            "Refusing --include-audio on base rootfs: " + "; ".join(errs)
+                        )
+
                 reports_index["base_comparison"] = _write_json_report(
                     reports_fd, BASE_REPORTS["base_comparison"], base_comparison
                 )
@@ -688,6 +893,20 @@ def build_native_bundle(
                     reports_fd, BASE_REPORTS["merge_plan"], merge_plan
                 )
 
+            if power_prereqs_report is not None:
+                reports_index[STANDALONE_SESSION_REPORT[0]] = _write_json_report(
+                    reports_fd, STANDALONE_SESSION_REPORT[1], power_prereqs_report
+                )
+            if wifi_report is not None:
+                reports_index[WIFI_REPORT[0]] = _write_json_report(
+                    reports_fd, WIFI_REPORT[1], wifi_report
+                )
+            if audio_report is not None:
+                reports_index[AUDIO_REPORT[0]] = _write_json_report(
+                    reports_fd, AUDIO_REPORT[1], audio_report
+                )
+
+            if base_abs is not None:
                 # 8. Optional combined rootless ext4 assembly via frico_system
                 if assemble_rootfs:
                     assert merge_plan is not None
@@ -731,16 +950,49 @@ def build_native_bundle(
                                 default_gid=0,
                             )
                         )
+                    if wifi_manifest is not None:
+                        overlay_specs.append(
+                            sys_assembler.DirectoryLayerSpec(
+                                path=out_abs / "wifi-overlay" / "overlay",
+                                layer_kind="overlay",
+                                preserve_host_ownership=False,
+                                default_uid=0,
+                                default_gid=0,
+                            )
+                        )
+                    inject_specs: list[Any] = []
+                    if audio_manifest is not None:
+                        audio_root = out_abs / "audio-overlay"
+                        for item in audio_manifest["staged_files"]:
+                            inject_specs.append(
+                                sys_assembler.InjectFileSpec(
+                                    src=audio_root / item["relative_path"],
+                                    dest="/" + item["relative_path"],
+                                    mode=int(item["mode"], 8),
+                                    uid=0,
+                                    gid=0,
+                                    sha256=item["sha256"],
+                                )
+                            )
+
+                    optin_desc_parts: list[str] = []
+                    if manager_manifest is not None:
+                        optin_desc_parts.append("identity-only steamos-manager profile")
+                    if include_standalone_session:
+                        optin_desc_parts.append("disabled-by-default standalone Monado session")
+                    if wifi_manifest is not None:
+                        optin_desc_parts.append("NetworkManager iwd backend drop-in")
+                    if audio_manifest is not None:
+                        optin_desc_parts.append("scoped SPA_PLUGIN_DIR ALSA override")
+                    desc_suffix = (
+                        " and opt-in " + ", ".join(optin_desc_parts) if optin_desc_parts else ""
+                    )
+
                     asm_cfg = sys_assembler.AssemblyConfig(
                         name="frico-pico4-native-combined",
                         description=(
                             "Offline private rootless ext4 rootfs combining an explicitly supplied "
-                            "ARM64 base with Frico's curated FOSS PICO 4 overlay"
-                            + (
-                                " and opt-in identity-only steamos-manager profile"
-                                if manager_manifest is not None
-                                else ""
-                            )
+                            "ARM64 base with Frico's curated FOSS PICO 4 overlay" + desc_suffix
                         ),
                         completeness="base_plus_pico4_overlay",
                         layout="usr-merge",
@@ -755,6 +1007,7 @@ def build_native_bundle(
                             default_gid=0,
                         ),
                         overlays=overlay_specs,
+                        inject_files=inject_specs,
                     )
                     try:
                         asm_manifest = sys_assembler.assemble_ext4(
@@ -787,6 +1040,9 @@ def build_native_bundle(
                         "allow_overlay_replace_used": allow_overlay_replace,
                         "ownership_policy": "rootless_uid0_gid0_allow_suid_false",
                         "includes_manager_profile": manager_manifest is not None,
+                        "includes_standalone_session": include_standalone_session,
+                        "includes_wifi_overlay": wifi_manifest is not None,
+                        "includes_audio_overlay": audio_manifest is not None,
                         "boot_ready": False,
                         "flashable_image": False,
                     }
@@ -794,7 +1050,6 @@ def build_native_bundle(
             os.close(reports_fd)
 
         # 9. Emit top-level bundle manifest.json (mode 0600)
-        target_man_sha = target_verify["manifest_sha256"]
         target_summary = {
             "stage_dir": "target",
             "overlay_dir": "target/overlay",
@@ -802,6 +1057,7 @@ def build_native_bundle(
             "manifest_sha256": target_man_sha,
             "overlay_tree_sha256": target_manifest["overlay_tree_sha256"],
             "profile": target_manifest["profile"],
+            "include_standalone_session": bool(include_standalone_session),
             "upstream_pin": target_manifest["upstream_pin"],
             "sha256sums": target_manifest["sha256sums"],
             "package_count": len(target_manifest["packages"]),
@@ -827,6 +1083,24 @@ def build_native_bundle(
             "verified": target_verify["verified"],
         }
 
+        standalone_session_summary: dict[str, Any] | None = None
+        if include_standalone_session:
+            assert power_prereqs_report is not None
+            standalone_session_summary = {
+                "included": True,
+                "enabled_by_default": False,
+                "services_activated": False,
+                "session_launch_ready": False,
+                "real_hardware_safety_verified": False,
+                "slam_backend": "basalt",
+                "helper_relative_path": "usr/libexec/frico/pico4-monado-standalone",
+                "user_unit_relative_path": "usr/lib/systemd/user/frico-pico4-monado.service",
+                "license": "MIT",
+                "base_prerequisites_verified": bool(power_prereqs_report["base_prerequisites_verified"]),
+                "power_prereqs_report": f"reports/{STANDALONE_SESSION_REPORT[1]}",
+                "required_live_operator_daemons": ["pico4-fan.service", "pico4-battery-guard.service"],
+            }
+
         manager_overlay_summary: dict[str, Any] | None = None
         if manager_manifest is not None:
             manager_overlay_summary = {
@@ -844,9 +1118,70 @@ def build_native_bundle(
                 "frico_system_overlay_flag": f"--overlay-dir {out_abs / 'manager-profile' / 'overlay'}",
             }
 
-        handoff_overlays = [f"--overlay-dir {out_abs / 'target' / 'overlay'}"]
+        wifi_overlay_summary: dict[str, Any] | None = None
+        if wifi_manifest is not None:
+            assert wifi_report is not None
+            wifi_overlay_summary = {
+                "included": True,
+                "stage_dir": "wifi-overlay",
+                "overlay_dir": "wifi-overlay/overlay",
+                "manifest_relative_path": "wifi-overlay/manifest.json",
+                "manifest_sha256": wifi_manifest["manifest_sha256"],
+                "dropin_relative_path": wifi_manifest["staged_files"][0]["relative_path"],
+                "dropin_sha256": wifi_manifest["staged_files"][0]["sha256"],
+                "license": "MIT",
+                "non_destructive": True,
+                "stock_files_replaced": [],
+                "wifi_activated": False,
+                "auto_connect_enabled": False,
+                "services_activated": False,
+                "hardware_wifi_bt_verified": False,
+                "separate_from_target_overlay": True,
+                "base_prerequisites_verified": bool(wifi_report["base_prerequisites_verified"]),
+                "wifi_check_report": f"reports/{WIFI_REPORT[1]}",
+                "frico_system_overlay_flag": f"--overlay-dir {out_abs / 'wifi-overlay' / 'overlay'}",
+            }
+
+        audio_overlay_summary: dict[str, Any] | None = None
+        audio_inject_flags: list[str] = []
+        if audio_manifest is not None:
+            assert audio_report is not None
+            audio_mod = import_system_audio()
+            plugin_rec = next(
+                item
+                for item in audio_manifest["staged_files"]
+                if item["relative_path"] == audio_mod.OPTIN_SPA_ALSA_REL
+            )
+            audio_root = out_abs / "audio-overlay"
+            for item in audio_manifest["staged_files"]:
+                audio_inject_flags.append(
+                    f"--inject-file {audio_root / item['relative_path']}:/{item['relative_path']}:{item['mode']}:{item['sha256']}"
+                )
+            audio_overlay_summary = {
+                "included": True,
+                "stage_dir": "audio-overlay",
+                "manifest_relative_path": "audio-overlay/manifest.json",
+                "manifest_sha256": audio_manifest["manifest_sha256"],
+                "mechanism": "SPA_PLUGIN_DIR",
+                "spa_plugin_dir": audio_mod.OPTIN_SPA_PLUGIN_DIR_VALUE,
+                "required_pipewire_version": audio_report["required_pipewire_version"],
+                "plugin_relative_path": audio_mod.OPTIN_SPA_ALSA_REL,
+                "plugin_sha256": plugin_rec["sha256"],
+                "staged_files": [item["relative_path"] for item in audio_manifest["staged_files"]],
+                "non_destructive": True,
+                "stock_files_replaced": [],
+                "services_activated": False,
+                "hardware_audio_verified": False,
+                "separate_from_target_overlay": True,
+                "audio_integration_report": f"reports/{AUDIO_REPORT[1]}",
+            }
+
+        handoff_args = [f"--overlay-dir {out_abs / 'target' / 'overlay'}"]
         if manager_manifest is not None:
-            handoff_overlays.append(f"--overlay-dir {out_abs / 'manager-profile' / 'overlay'}")
+            handoff_args.append(f"--overlay-dir {out_abs / 'manager-profile' / 'overlay'}")
+        if wifi_manifest is not None:
+            handoff_args.append(f"--overlay-dir {out_abs / 'wifi-overlay' / 'overlay'}")
+        handoff_args.extend(audio_inject_flags)
 
         bundle_manifest: dict[str, Any] = {
             "schema_version": 1,
@@ -888,7 +1223,10 @@ def build_native_bundle(
                 },
             },
             "target": target_summary,
+            "standalone_session": standalone_session_summary,
             "manager_profile": manager_overlay_summary,
+            "wifi_overlay": wifi_overlay_summary,
+            "audio_overlay": audio_overlay_summary,
             "base_comparison_summary": (
                 {
                     "base_dir": base_comparison["base_dir"],
@@ -921,6 +1259,7 @@ def build_native_bundle(
                 "persist_prerequisites": list(target_catalog.PERSIST_PREREQUISITES),
                 "native_session_conditions": list(target_catalog.NATIVE_SESSION_CONDITIONS),
                 "unprivileged_vs_privileged": UNPRIVILEGED_VS_PRIVILEGED_PREREQUISITES,
+                "optin_integration_limitations": OPTIN_INTEGRATION_LIMITATIONS,
             },
             "system_handoff_interface": {
                 "target_overlay_dir": str(target_out_dir / "overlay"),
@@ -929,10 +1268,20 @@ def build_native_bundle(
                     if manager_manifest is not None
                     else None
                 ),
+                "wifi_overlay_dir": (
+                    str(out_abs / "wifi-overlay" / "overlay")
+                    if wifi_manifest is not None
+                    else None
+                ),
+                "audio_overlay_dir": (
+                    str(out_abs / "audio-overlay")
+                    if audio_manifest is not None
+                    else None
+                ),
                 "example_command": (
                     "PYTHONPATH=system/src python3 -m frico_system assemble "
                     "--base-dir /path/to/owner/arm64-base-rootfs "
-                    + " ".join(handoff_overlays)
+                    + " ".join(handoff_args)
                     + " --output /path/to/private/pico4-native.ext4"
                 ),
             },
@@ -956,16 +1305,19 @@ def compare_bundle_to_base(
     *,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
+    verify_integration_pins: bool = True,
 ) -> dict[str, Any]:
     """Verify an existing native bundle first, then compare it read-only to an offline base.
 
-    CLI callers always enforce the pinned production ``KERNEL_PIN``; ``kernel_pin_spec``
-    is a Python-only injection hook for offline synthetic fixture tests.
+    CLI callers always enforce the pinned production ``KERNEL_PIN`` and integration pins;
+    ``kernel_pin_spec`` and ``verify_integration_pins`` are Python-only injection hooks
+    for offline synthetic fixture tests.
     """
     verification = verify_native_bundle(
         bundle_dir,
         validate_xr=validate_xr,
         kernel_pin_spec=kernel_pin_spec,
+        verify_integration_pins=verify_integration_pins,
     )
     if not verification.get("verified"):
         raise BundleVerifyError(
@@ -974,7 +1326,7 @@ def compare_bundle_to_base(
         )
 
     bundle_manifest, _ = _read_json_nofollow(bundle_dir / "manifest.json", "bundle manifest.json")
-    target_manifest, _ = _read_json_nofollow(
+    target_manifest, target_man_sha = _read_json_nofollow(
         bundle_dir / "target" / "manifest.json", "target/manifest.json"
     )
 
@@ -986,13 +1338,42 @@ def compare_bundle_to_base(
             "manager-profile/manifest.json",
         )
 
+    wifi_manifest: dict[str, Any] | None = None
+    include_wifi = bundle_manifest.get("wifi_overlay") is not None
+    if include_wifi:
+        wifi_manifest, _ = _read_json_nofollow(
+            bundle_dir / "wifi-overlay" / "manifest.json",
+            "wifi-overlay/manifest.json",
+        )
+
+    audio_manifest: dict[str, Any] | None = None
+    audio_man_sha: str | None = None
+    include_audio = bundle_manifest.get("audio_overlay") is not None
+    if include_audio:
+        audio_manifest, audio_man_sha = _read_json_nofollow(
+            bundle_dir / "audio-overlay" / "manifest.json",
+            "audio-overlay/manifest.json",
+        )
+
+    include_standalone = bundle_manifest.get("standalone_session") is not None
+
     dtb_path = bundle_dir / "board" / "sm8250-pico4-phoenix.dtb"
-    overlay_entries = _collect_bundle_overlay_entries(target_manifest, manager_manifest)
+    overlay_entries = _collect_bundle_overlay_entries(
+        target_manifest, manager_manifest, wifi_manifest, audio_manifest
+    )
     return compare_base_rootfs(
         base_dir,
         overlay_entries,
         dtb_path=dtb_path,
         include_manager_profile=include_manager,
+        include_standalone_session=include_standalone,
+        include_wifi=include_wifi,
+        include_audio=include_audio,
+        target_dir=bundle_dir / "target",
+        audio_overlay_dir=(bundle_dir / "audio-overlay" if include_audio else None),
+        expected_target_manifest_sha256=target_man_sha,
+        expected_audio_manifest_sha256=audio_man_sha,
+        require_pinned_audio_plugin=verify_integration_pins,
     )
 
 
@@ -1043,12 +1424,43 @@ def _validate_bundle_manifest(
         "stage_dir": "target", "overlay_dir": "target/overlay",
         "manifest_relative_path": "target/manifest.json", "verified": True,
     }, "target")
+    if type(target.get("include_standalone_session")) is not bool:
+        raise BundleVerifyError("target.include_standalone_session must be a boolean")
     require_digest(target, "manifest_sha256", "target")
     require_digest(target, "overlay_tree_sha256", "target")
 
-    for key in ("manager_profile", "base_comparison_summary", "combined_rootfs"):
+    for key in (
+        "standalone_session",
+        "manager_profile",
+        "wifi_overlay",
+        "audio_overlay",
+        "base_comparison_summary",
+        "combined_rootfs",
+    ):
         if key not in manifest or (manifest[key] is not None and not isinstance(manifest[key], dict)):
             raise BundleVerifyError(f"{key} must be an object or null")
+
+    standalone = manifest["standalone_session"]
+    if (standalone is not None) != target["include_standalone_session"]:
+        raise BundleVerifyError(
+            "standalone_session presence must match target.include_standalone_session"
+        )
+    if standalone is not None:
+        require(standalone, {
+            "included": True,
+            "enabled_by_default": False,
+            "services_activated": False,
+            "session_launch_ready": False,
+            "real_hardware_safety_verified": False,
+            "slam_backend": "basalt",
+            "helper_relative_path": "usr/libexec/frico/pico4-monado-standalone",
+            "user_unit_relative_path": "usr/lib/systemd/user/frico-pico4-monado.service",
+            "license": "MIT",
+            "power_prereqs_report": f"reports/{STANDALONE_SESSION_REPORT[1]}",
+        }, "standalone_session")
+        if type(standalone.get("base_prerequisites_verified")) is not bool:
+            raise BundleVerifyError("standalone_session.base_prerequisites_verified must be a boolean")
+
     manager = manifest["manager_profile"]
     if manager is not None:
         _, _, sf_manager = import_frico_steamframe()
@@ -1063,7 +1475,57 @@ def _validate_bundle_manifest(
         require_digest(manager, "manifest_sha256", "manager_profile")
         require_digest(manager, "profile_sha256", "manager_profile")
 
+    wifi = manifest["wifi_overlay"]
+    if wifi is not None:
+        net_mod = import_system_network()
+        require(wifi, {
+            "included": True,
+            "stage_dir": "wifi-overlay",
+            "overlay_dir": "wifi-overlay/overlay",
+            "manifest_relative_path": "wifi-overlay/manifest.json",
+            "dropin_relative_path": net_mod.DROPIN_REL_PATH,
+            "license": "MIT",
+            "non_destructive": True,
+            "stock_files_replaced": [],
+            "wifi_activated": False,
+            "auto_connect_enabled": False,
+            "services_activated": False,
+            "hardware_wifi_bt_verified": False,
+            "separate_from_target_overlay": True,
+            "wifi_check_report": f"reports/{WIFI_REPORT[1]}",
+        }, "wifi_overlay")
+        if type(wifi.get("base_prerequisites_verified")) is not bool:
+            raise BundleVerifyError("wifi_overlay.base_prerequisites_verified must be a boolean")
+        require_digest(wifi, "manifest_sha256", "wifi_overlay")
+        require_digest(wifi, "dropin_sha256", "wifi_overlay")
+
     has_base = manifest["base_comparison_summary"] is not None
+    audio = manifest["audio_overlay"]
+    if audio is not None:
+        if not has_base:
+            raise BundleVerifyError("audio_overlay requires a verified base comparison")
+        audio_mod = import_system_audio()
+        expected_pw_ver = str(
+            audio_mod.load_resolved_pins()["abi_contract"]["required_pipewire_library_version"]
+        )
+        require(audio, {
+            "included": True,
+            "stage_dir": "audio-overlay",
+            "manifest_relative_path": "audio-overlay/manifest.json",
+            "mechanism": "SPA_PLUGIN_DIR",
+            "spa_plugin_dir": audio_mod.OPTIN_SPA_PLUGIN_DIR_VALUE,
+            "required_pipewire_version": expected_pw_ver,
+            "plugin_relative_path": audio_mod.OPTIN_SPA_ALSA_REL,
+            "non_destructive": True,
+            "stock_files_replaced": [],
+            "services_activated": False,
+            "hardware_audio_verified": False,
+            "separate_from_target_overlay": True,
+            "audio_integration_report": f"reports/{AUDIO_REPORT[1]}",
+        }, "audio_overlay")
+        require_digest(audio, "manifest_sha256", "audio_overlay")
+        require_digest(audio, "plugin_sha256", "audio_overlay")
+
     rootfs = manifest["combined_rootfs"]
     if rootfs is not None:
         if not has_base:
@@ -1071,14 +1533,24 @@ def _validate_bundle_manifest(
         require(rootfs, {
             "relative_path": ROOTFS_IMAGE, "manifest_relative_path": ROOTFS_MANIFEST,
             "verified": True, "e2fsck_clean": True,
-            "includes_manager_profile": manager is not None, **non_ready,
+            "includes_manager_profile": manager is not None,
+            "includes_standalone_session": standalone is not None,
+            "includes_wifi_overlay": wifi is not None,
+            "includes_audio_overlay": audio is not None,
+            **non_ready,
         }, "combined_rootfs")
         for key in ("sha256", "manifest_sha256", "tree_sha256"):
             require_digest(rootfs, key, "combined_rootfs")
         for key in ("size_bytes", "manifest_size_bytes"):
             require_size(rootfs, key, "combined_rootfs")
 
-    expected_reports = {**REQUIRED_REPORTS, **(BASE_REPORTS if has_base else {})}
+    expected_reports = {
+        **REQUIRED_REPORTS,
+        **(BASE_REPORTS if has_base else {}),
+        **({STANDALONE_SESSION_REPORT[0]: STANDALONE_SESSION_REPORT[1]} if standalone is not None else {}),
+        **({WIFI_REPORT[0]: WIFI_REPORT[1]} if wifi is not None else {}),
+        **({AUDIO_REPORT[0]: AUDIO_REPORT[1]} if audio is not None else {}),
+    }
     reports = manifest.get("reports")
     if not isinstance(reports, dict) or reports.keys() != expected_reports.keys():
         raise BundleVerifyError("reports must contain exactly the expected report keys")
@@ -1113,6 +1585,7 @@ def verify_native_bundle(
     *,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
+    verify_integration_pins: bool = True,
 ) -> dict[str, Any]:
     """Strictly read-only verification of an existing ``frico_native`` bundle directory."""
     _, _, target_verifier = import_frico_target()
@@ -1139,7 +1612,10 @@ def verify_native_bundle(
         "flashable_image": False,
         "board_verified": False,
         "target_verified": False,
+        "standalone_session_verified": None,
         "manager_profile_verified": None,
+        "wifi_overlay_verified": None,
+        "audio_overlay_verified": None,
         "combined_rootfs_verified": None,
         "errors": errors,
     }
@@ -1154,6 +1630,17 @@ def verify_native_bundle(
         errors.append(str(exc))
     if errors:
         return result
+
+    # Reject stray unexpected top-level entries inside bundle_dir (preserving named optional-dir errors below)
+    known_optional_top = {"manager-profile", "wifi-overlay", "audio-overlay", "rootfs"}
+    allowed_top = {"manifest.json", "board", "target", "reports"} | known_optional_top
+    try:
+        with os.scandir(bundle_dir) as top_entries:
+            for ent in sorted(top_entries, key=lambda e: e.name):
+                if ent.name not in allowed_top:
+                    errors.append(f"Unexpected top-level entry in bundle root: {ent.name}")
+    except OSError as exc:
+        errors.append(f"Cannot scan bundle root: {exc}")
 
     board_dir = bundle_dir / "board"
     reports_dir = bundle_dir / "reports"
@@ -1181,9 +1668,35 @@ def verify_native_bundle(
         for key in ("manifest_sha256", "overlay_tree_sha256"):
             if target_check.get(key) != man_target[key]:
                 raise BundleVerifyError(f"target/ {key} does not match bundle manifest.json")
+        tgt_man, _ = _read_json_nofollow(target_dir / "manifest.json", "target/manifest.json")
+        if bool(tgt_man.get("include_standalone_session", False)) != man_target["include_standalone_session"]:
+            raise BundleVerifyError(
+                "target/manifest.json include_standalone_session does not match bundle manifest.json"
+            )
         result["target_verified"] = True
     except Exception as exc:
         errors.append(f"target/ verification error: {exc}")
+
+    # 2b. Verify opt-in standalone session power/thermal prerequisites if declared
+    man_ss = manifest["standalone_session"]
+    if man_ss is not None:
+        result["standalone_session_verified"] = False
+        try:
+            if not result["board_verified"] or not result["target_verified"]:
+                raise BundleVerifyError(
+                    "Cannot verify standalone session without verified board/ and target/"
+                )
+            ss_recheck = evaluate_standalone_session_prerequisites(
+                board_dir / "config",
+                board_dir / "sm8250-pico4-phoenix.dtb",
+                target_dir,
+                verify_pins=verify_integration_pins,
+            )
+            if not ss_recheck.get("passed"):
+                raise BundleVerifyError("; ".join(ss_recheck.get("blocking_reasons", [])))
+            result["standalone_session_verified"] = True
+        except Exception as exc:
+            errors.append(f"standalone_session verification error: {exc}")
 
     # 3. Verify optional manager-profile/ overlay if present or declared
     man_mgr = manifest["manager_profile"]
@@ -1208,6 +1721,59 @@ def verify_native_bundle(
             result["manager_profile_verified"] = True
         except Exception as exc:
             errors.append(f"manager-profile/ verification error: {exc}")
+
+    # 3b. Verify optional wifi-overlay/ if present or declared
+    man_wifi = manifest["wifi_overlay"]
+    wifi_dir = bundle_dir / "wifi-overlay"
+    if man_wifi is None:
+        if os.path.lexists(wifi_dir):
+            errors.append("Unexpected wifi-overlay/ not recorded in bundle manifest.json")
+    else:
+        result["wifi_overlay_verified"] = False
+        try:
+            if not result["board_verified"] or not result["target_verified"]:
+                raise BundleVerifyError(
+                    "Cannot verify wifi-overlay without verified board/ and target/"
+                )
+            wifi_check = verify_wifi_overlay(
+                wifi_dir,
+                config_path=board_dir / "config",
+                dtb_path=board_dir / "sm8250-pico4-phoenix.dtb",
+                target_overlay_dir=target_dir / "overlay",
+                expected_manifest_sha256=man_wifi["manifest_sha256"],
+                verify_pins=verify_integration_pins,
+            )
+            if not wifi_check["verified"]:
+                raise BundleVerifyError("; ".join(wifi_check["errors"]))
+            if wifi_check["dropin_sha256"] != man_wifi["dropin_sha256"]:
+                raise BundleVerifyError("Wi-Fi drop-in SHA-256 does not match bundle manifest.json")
+            result["wifi_overlay_verified"] = True
+        except Exception as exc:
+            errors.append(f"wifi-overlay/ verification error: {exc}")
+
+    # 3c. Verify optional audio-overlay/ if present or declared
+    man_audio = manifest["audio_overlay"]
+    audio_dir = bundle_dir / "audio-overlay"
+    if man_audio is None:
+        if os.path.lexists(audio_dir):
+            errors.append("Unexpected audio-overlay/ not recorded in bundle manifest.json")
+    else:
+        result["audio_overlay_verified"] = False
+        try:
+            if not result["target_verified"]:
+                raise BundleVerifyError("Cannot verify audio-overlay without a verified target/")
+            audio_check = verify_audio_overlay(
+                audio_dir,
+                target_dir=target_dir,
+                expected_manifest_sha256=man_audio["manifest_sha256"],
+                expected_plugin_sha256=man_audio["plugin_sha256"],
+                require_pinned_plugin=verify_integration_pins,
+            )
+            if not audio_check["verified"]:
+                raise BundleVerifyError("; ".join(audio_check["errors"]))
+            result["audio_overlay_verified"] = True
+        except Exception as exc:
+            errors.append(f"audio-overlay/ verification error: {exc}")
 
     # 4. Verify recorded report digests
     try:

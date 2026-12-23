@@ -196,6 +196,49 @@ KNOWN_OVERLAY_CONFLICT_GUIDANCE: dict[str, str] = {
         "Review both profiles carefully (steamos-manager scans /usr/share/steamos-manager/devices/*.toml unsorted, "
         "first match wins) and keep the separate management overlay rather than silently replacing an existing profile."
     ),
+    "etc/NetworkManager/conf.d/45-frico-pico4-wifi-backend.conf": (
+        "Opt-in PICO 4 Wi-Fi backend drop-in must never replace an existing base file; inspect the existing "
+        "NetworkManager drop-in and keep stock files untouched."
+    ),
+    "usr/libexec/frico/pico4-monado-standalone": (
+        "Opt-in standalone Monado launcher conflicts with an existing file in base; review before merging."
+    ),
+    "usr/lib/systemd/user/frico-pico4-monado.service": (
+        "Opt-in disabled-by-default standalone Monado user unit conflicts with an existing file in base; "
+        "ensure the unit stays disabled by default with no [Install] section."
+    ),
+    "usr/lib/overpressure-spa-0.2/alsa/libspa-alsa.so": (
+        "Opt-in scoped SPA_PLUGIN_DIR ALSA plugin prefix already exists in base; base is not pristine."
+    ),
+    "etc/systemd/user/pipewire.service.d/52-pico4-overpressure-spa-alsa.conf": (
+        "Opt-in PipeWire SPA_PLUGIN_DIR drop-in already exists in base; base is not pristine."
+    ),
+    "etc/systemd/user/wireplumber.service.d/52-pico4-overpressure-spa-alsa.conf": (
+        "Opt-in WirePlumber SPA_PLUGIN_DIR drop-in already exists in base; base is not pristine."
+    ),
+    "etc/systemd/user/wireplumber@.service.d/52-pico4-overpressure-spa-alsa.conf": (
+        "Opt-in templated WirePlumber SPA_PLUGIN_DIR drop-in already exists in base; base is not pristine."
+    ),
+}
+
+OPTIN_INTEGRATION_LIMITATIONS: dict[str, list[str]] = {
+    "standalone_session": [
+        "Disabled by default (no [Install] section, Restart=no, NoNewPrivileges=yes); staging never activates or starts the session.",
+        "Kernel thermal throttling (110 C SoC / 145 C PMIC) and PM8150B JEITA charging do NOT control the GD32 blower fan or shut down on battery >59.0 C / <1% SoC; live non-dry-run pico4-fan.service, /usr/lib/systemd/system-sleep/pico4-fan, and pico4-battery-guard.service must be provisioned by the operator.",
+        "Requires device-owned firmware (a650_*, slpi.mdt), live hexagonrpcd, read-only /mnt/vendor/persist calibration (/usr/share/qcom/pico4/calibration, /mnt/vendor/persist/pvr/, /mnt/vendor/persist/falcon/sn), DRM panel probe ('detect'), kernel cmdline msm.dpu_use_planar_cac=0, AArch64 /usr/bin/python3, and operator-configured device-node permissions.",
+        "Offline checks do not prove Vulkan rendering, DSI/DSC panel scanout, live QRTR IMU streaming, Basalt 6DoF convergence, or sustained physical thermal/battery safety.",
+    ],
+    "wifi": [
+        "Preserves all stock NetworkManager, iwd, BlueZ, and systemd.link files untouched; sets only [device] wifi.backend=iwd at priority 45 without auto-connecting or starting services.",
+        "phoenix/7.2-15 builds ath11k_pci and hci_qca into the kernel (=y), so live hardware requires owner-supplied QCA6390 firmware (ath11k/QCA6390/hw2.0/{amss,m3,board}.bin, qca/{htbtfw20.tlv,htnv20.bin}), persist MACs (/mnt/vendor/persist/{wlan_mac.bin,pico_bt_mac}), and post-mount driver rebind.",
+        "wireless-regdb is absent from overpressure packages.lock; optional kernel symbols (CONFIG_KEY_DH_OPERATIONS, CONFIG_PKCS8_PRIVATE_KEY_PARSER, CONFIG_CRYPTO_USER, CONFIG_BT_HIDP, CONFIG_BT_BNEP, CONFIG_CFG80211_WEXT) remain unset in phoenix/7.2-15.",
+        "Offline config and kernel/DTB verification never runs live NetworkManager, iwd, or bluetoothd daemons and does not prove RF association, DHCP, or Bluetooth pairing on hardware.",
+    ],
+    "audio": [
+        "Preserves stock /usr/lib/spa-0.2/alsa/libspa-alsa.so untouched; selects overpressure-spa-alsa 1.6.8 solely via SPA_PLUGIN_DIR=/usr/lib/overpressure-spa-0.2:/usr/lib/spa-0.2 user drop-ins on existing base units without creating/enabling services or installing pacman hooks.",
+        "ABI-locked to PipeWire 1:1.6.8; incompatible or non-pristine bases are refused.",
+        "Live headset audio requires SM8250 ADSP remoteproc firmware (adsp.mdt), device-owned Qualcomm/PICO ACDB/SAMI calibration blobs (/usr/share/qcom/pico4-audio, /usr/lib/pico4-audio, audio-calibration.bin), live hexagonrpcd and pico4-audiocal provisioning, WSA8810 speakers, WCD9380 microphones, and physical suspend/resume validation.",
+    ],
 }
 
 UNPRIVILEGED_VS_PRIVILEGED_PREREQUISITES: dict[str, list[str]] = {

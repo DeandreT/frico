@@ -14,7 +14,40 @@ from typing import Any
 
 PROFILE_MINIMAL = "minimal"
 PROFILE_XR_EXTENDED = "xr-extended"
-SUPPORTED_PROFILES: tuple[str, ...] = (PROFILE_MINIMAL, PROFILE_XR_EXTENDED)
+PROFILE_PICO4_RUNTIME = "pico4-runtime"
+SUPPORTED_PROFILES: tuple[str, ...] = (
+    PROFILE_MINIMAL,
+    PROFILE_XR_EXTENDED,
+    PROFILE_PICO4_RUNTIME,
+)
+
+# Relative paths from repo root for sibling manifests and our delta pin manifest.
+TURNIP_MANIFEST_RELPATH = "graphics/manifests/steamframe_arm64_turnip.json"
+AUDIO_PINS_RELPATH = "system/audio/audio_abi_pins.json"
+NETWORK_PINS_RELPATH = "system/network/network_pins.json"
+PICO4_RUNTIME_DELTA_RELPATH = "system/base/manifests/pico4_runtime_delta.json"
+
+# Packages strictly forbidden in any clean native base profile (emulation/CPU Lavapipe or proprietary).
+FORBIDDEN_PACKAGE_NAMES: frozenset[str] = frozenset(
+    {
+        "vulkan-swrast",
+        "llvm-libs",
+        "spirv-llvm-translator",
+        "deckard-steam",
+        "steamvr",
+        "steamclient",
+        "steamos-firmware",
+        "linux-firmware",
+        "holo-firmware",
+    }
+)
+
+# Remaining 3 GNU coreutils 9.9-1 binaries enabled only in pico4-runtime (where gmp provides libgmp.so.10).
+COREUTILS_GMP_BINS: tuple[str, ...] = (
+    "usr/bin/basenc",
+    "usr/bin/expr",
+    "usr/bin/factor",
+)
 
 # Test-only artifacts still emitted by frico_steamframe.systemd_vm.verified_systemd_guest_entries
 # even when include_smoke_units=False and include_test_machine_id=False.
@@ -459,6 +492,543 @@ DELIBERATE_VERSION_CHOICES: tuple[dict[str, str], ...] = (
     },
 )
 
+PICO4_RUNTIME_VERSION_CHOICES: tuple[dict[str, str], ...] = (
+    {
+        "package": "deckard-mesa-linux-aarch64",
+        "selected": "deckard-mesa-linux-aarch64-26.3.0_devel+git8aa73b4b-1 (archlinux-deckard-hotfixes-0.3.x)",
+        "over": "vulkan-swrast / Lavapipe CPU emulation or unpinned Mesa",
+        "reason": "Native Steam Frame / Overpressure Mesa Turnip ICD (freedreno_icd.aarch64.json + libvulkan_freedreno.so); Lavapipe is strictly excluded.",
+    },
+    {
+        "package": "pipewire & pipewire-audio",
+        "selected": "1:1.6.8-1.2 (archlinux-deckard-hotfixes-release-0.3, stock unmodified libspa-alsa.so)",
+        "over": "holo-core preview 1:1.4.9-1 or destructive base replacement",
+        "reason": "Matches overpressure-spa-alsa 1.6.8-1 ABI while keeping base stock /usr/lib/spa-0.2/alsa/libspa-alsa.so pristine for system/audio opt-in selection.",
+    },
+    {
+        "package": "dbus-broker & dbus-broker-units",
+        "selected": "dbus-broker 37-2 + dbus-broker-units 37-2 (with SUID dbus-daemon-launch-helper omitted)",
+        "over": "legacy SUID dbus-daemon-launch-helper",
+        "reason": "Provides systemd-native D-Bus activation and libdbus-1.so.3 without introducing any SUID binary into the clean base.",
+    },
+    {
+        "package": "steamos-customizations-deckard",
+        "selected": "NetworkManager conf.d defaults only (10-steamos-defaults, 20-wlanap-unmanaged, 30-wifi-no-power-save)",
+        "over": "Deckard offload/oobe/rauc/polkit policy files or baking system/network opt-in drop-in into base",
+        "reason": "Supplies clean upstream Steam Frame NM defaults while leaving system/network's 45-frico-pico4-wifi-backend.conf strictly opt-in.",
+    },
+    {
+        "package": "util-linux",
+        "selected": "util-linux-2.41.2-1 mount/umount (SUID bit stripped to 0755) + findmnt/mountpoint/blkid/fsck/swapon/swapoff",
+        "over": "SUID 4755 binaries or omitting /usr/bin/mount",
+        "reason": "Satisfies systemd PID 1 .mount units (tmp.mount, dev-hugepages.mount, dev-mqueue.mount, sys-kernel-debug.mount, sys-kernel-tracing.mount) running as root while preserving zero-SUID rootless ext4 assembly (allow_suid=False).",
+    },
+    {
+        "package": "etc/machine-id",
+        "selected": "empty zero-byte regular file (mode 0444, pico4-runtime only)",
+        "over": "pre-populated/synthetic machine-id or omitting mountpoint on read-only root",
+        "reason": "Per systemd machine-id(5), an empty 0-byte /etc/machine-id allows systemd on a read-only root to bind-mount a transient /run/machine-id without pre-populating any static/host/test ID.",
+    },
+)
+
+EMPTY_FILE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+# Clean allowlisted exact files/symlinks extracted ONLY in the optional pico4-runtime profile.
+# Every listed ELF binary/library is 100% DT_NEEDED-satisfied by the 102-package pico4-runtime closure;
+# zero SUID binaries, zero Lavapipe files, and zero PICO target/ overlay paths are included.
+PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
+    # Coreutils libgmp completion + base runtime SONAME additions from already-pinned packages.
+    "coreutils": COREUTILS_GMP_BINS,
+    "gmp": (
+        "usr/lib/libgmp.so.10",
+        "usr/lib/libgmp.so.10.5.0",
+        "usr/lib/libgmpxx.so.4",
+        "usr/lib/libgmpxx.so.4.7.0",
+    ),
+    "util-linux-libs": (
+        "usr/lib/libsmartcols.so.1",
+        "usr/lib/libsmartcols.so.1.1.0",
+        "usr/lib/libuuid.so.1",
+        "usr/lib/libuuid.so.1.3.0",
+    ),
+    "util-linux": (
+        "usr/bin/blkid",
+        "usr/bin/findmnt",
+        "usr/bin/fsck",
+        "usr/bin/mountpoint",
+        "usr/bin/swapoff",
+        "usr/bin/swapon",
+    ),
+    "ncurses": (
+        "usr/lib/libpanelw.so.6",
+        "usr/lib/libpanelw.so.6.5",
+    ),
+    "opencv": (
+        "usr/lib/libopencv_calib3d.so.412",
+        "usr/lib/libopencv_calib3d.so.4.12.0",
+    ),
+    # Native Mesa Turnip Vulkan ICD + exact DT_NEEDED deps (from graphics/manifests/steamframe_arm64_turnip.json).
+    "deckard-mesa-linux-aarch64": (
+        "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+        "usr/lib/libvulkan_freedreno.so",
+        "usr/share/licenses/deckard-mesa-linux-aarch64/LICENSE",
+    ),
+    "expat": (
+        "usr/lib/libexpat.so.1",
+        "usr/lib/libexpat.so.1.11.1",
+    ),
+    "libxshmfence": (
+        "usr/lib/libxshmfence.so.1",
+        "usr/lib/libxshmfence.so.1.0.0",
+    ),
+    "overpressure-libdisplay-info": (
+        "usr/lib/libdisplay-info.so.1",
+        "usr/lib/libdisplay-info.so.0.1.1",
+    ),
+    "spirv-tools": (
+        "usr/lib/libSPIRV-Tools.so",
+    ),
+    "libxcb": (
+        "usr/lib/libxcb-dri3.so.0",
+        "usr/lib/libxcb-dri3.so.0.1.0",
+        "usr/lib/libxcb-present.so.0",
+        "usr/lib/libxcb-present.so.0.0.0",
+        "usr/lib/libxcb-randr.so.0",
+        "usr/lib/libxcb-randr.so.0.1.0",
+        "usr/lib/libxcb-shm.so.0",
+        "usr/lib/libxcb-shm.so.0.0.0",
+        "usr/lib/libxcb-sync.so.1",
+        "usr/lib/libxcb-sync.so.1.0.0",
+        "usr/lib/libxcb-xfixes.so.0",
+        "usr/lib/libxcb-xfixes.so.0.0.0",
+    ),
+    # D-Bus runtime + systemd-native dbus-broker (deliberately omits SUID dbus-daemon-launch-helper & dbus-test-tool).
+    "dbus": (
+        "usr/lib/libdbus-1.so.3",
+        "usr/lib/libdbus-1.so.3.38.3",
+        "usr/bin/dbus-cleanup-sockets",
+        "usr/bin/dbus-daemon",
+        "usr/bin/dbus-monitor",
+        "usr/bin/dbus-run-session",
+        "usr/bin/dbus-send",
+        "usr/bin/dbus-update-activation-environment",
+        "usr/bin/dbus-uuidgen",
+        "usr/lib/systemd/system/dbus.socket",
+        "usr/lib/systemd/system/multi-user.target.wants/dbus.service",
+        "usr/lib/systemd/system/sockets.target.wants/dbus.socket",
+        "usr/lib/systemd/user/dbus.socket",
+        "usr/lib/systemd/user/sockets.target.wants/dbus.socket",
+        "usr/lib/sysusers.d/dbus.conf",
+        "usr/lib/tmpfiles.d/dbus.conf",
+        "usr/share/dbus-1/session.conf",
+        "usr/share/dbus-1/system.conf",
+    ),
+    "dbus-broker": (
+        "usr/bin/dbus-broker",
+        "usr/bin/dbus-broker-launch",
+        "usr/lib/systemd/system/dbus-broker.service",
+        "usr/lib/systemd/user/dbus-broker.service",
+    ),
+    "dbus-broker-units": (
+        "usr/lib/systemd/system/dbus.service",
+        "usr/lib/systemd/user/dbus.service",
+    ),
+    # Stock PipeWire 1:1.6.8, WirePlumber 0.5.14, Lua, ALSA 1.2.14 (from system/audio/audio_abi_pins.json + delta).
+    "libpipewire": (
+        "usr/lib/libpipewire-0.3.so.0",
+        "usr/lib/libpipewire-0.3.so.0.1608.0",
+    ),
+    "pipewire": (
+        "usr/bin/pipewire",
+        "usr/bin/pw-cli",
+        "usr/bin/pw-config",
+        "usr/bin/pw-container",
+        "usr/bin/pw-dot",
+        "usr/bin/pw-dump",
+        "usr/bin/pw-link",
+        "usr/bin/pw-metadata",
+        "usr/bin/pw-mon",
+        "usr/bin/pw-profiler",
+        "usr/bin/pw-reserve",
+        "usr/bin/pw-top",
+        "usr/bin/spa-inspect",
+        "usr/bin/spa-json-dump",
+        "usr/bin/spa-monitor",
+        "usr/lib/spa-0.2/control/libspa-control.so",
+        "usr/lib/spa-0.2/support/libspa-dbus.so",
+        "usr/lib/spa-0.2/support/libspa-journal.so",
+        "usr/lib/spa-0.2/support/libspa-support.so",
+        "usr/lib/spa-0.2/v4l2/libspa-v4l2.so",
+        "usr/lib/spa-0.2/videoconvert/libspa-videoconvert.so",
+        "usr/lib/spa-0.2/videotestsrc/libspa-videotestsrc.so",
+        "usr/lib/systemd/user/pipewire.service",
+        "usr/lib/systemd/user/pipewire.socket",
+    ),
+    "pipewire-audio": (
+        "usr/bin/pipewire-aes67",
+        "usr/bin/pipewire-avb",
+        "usr/bin/pw-loopback",
+        "usr/bin/pw-mididump",
+        "usr/bin/spa-acp-tool",
+        "usr/lib/alsa-lib/libasound_module_ctl_pipewire.so",
+        "usr/lib/alsa-lib/libasound_module_pcm_pipewire.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-avb.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-echo-cancel.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-fallback-sink.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-filter-chain.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-loopback.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-parametric-equalizer.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-pipe-tunnel.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-protocol-simple.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-rtp-sap.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-vban-recv.so",
+        "usr/lib/pipewire-0.3/libpipewire-module-vban-send.so",
+        "usr/lib/spa-0.2/aec/libspa-aec-null.so",
+        "usr/lib/spa-0.2/alsa/libspa-alsa.so",
+        "usr/lib/spa-0.2/audioconvert/libspa-audioconvert.so",
+        "usr/lib/spa-0.2/audiomixer/libspa-audiomixer.so",
+        "usr/lib/spa-0.2/audiotestsrc/libspa-audiotestsrc.so",
+        "usr/lib/spa-0.2/avb/libspa-avb.so",
+        "usr/lib/spa-0.2/bluez5/libspa-bluez5.so",
+        "usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-g722.so",
+        "usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-hfp-cvsd.so",
+        "usr/lib/spa-0.2/filter-graph/libspa-filter-graph-plugin-ladspa.so",
+        "usr/lib/systemd/user/filter-chain.service",
+        "usr/share/alsa/alsa.conf.d/50-pipewire.conf",
+        "usr/share/alsa/alsa.conf.d/99-pipewire-default.conf",
+        "usr/share/pipewire/filter-chain.conf",
+        "usr/share/pipewire/pipewire-aes67.conf",
+        "usr/share/pipewire/pipewire-avb.conf",
+        "usr/share/spa-0.2/bluez5/bluez-hardware.conf",
+    ),
+    "libwireplumber": (
+        "usr/lib/libwireplumber-0.5.so.0",
+        "usr/lib/libwireplumber-0.5.so.0.514.0",
+    ),
+    "wireplumber": (
+        "usr/bin/wireplumber",
+        "usr/bin/wpctl",
+        "usr/bin/wpexec",
+        "usr/lib/systemd/user/wireplumber.service",
+        "usr/lib/systemd/user/wireplumber@.service",
+    ),
+    "lua": (
+        "usr/lib/liblua.so.5.4",
+        "usr/lib/liblua.so.5.4.8",
+        "usr/lib/liblua++.so.5.4",
+        "usr/lib/liblua++.so.5.4.8",
+    ),
+    "alsa-lib": (
+        "usr/lib/libasound.so.2",
+        "usr/lib/libasound.so.2.0.0",
+        "usr/lib/libatopology.so.2",
+        "usr/lib/libatopology.so.2.0.0",
+    ),
+    "alsa-card-profiles": (
+        "usr/lib/udev/rules.d/90-pipewire-alsa.rules",
+    ),
+    # NetworkManager 1.52.1-1.1, Steam Frame NM defaults, iwd 3.10-1, BlueZ 5.79-1.3 & transitive libs.
+    "networkmanager": (
+        "etc/NetworkManager/NetworkManager.conf",
+        "usr/bin/NetworkManager",
+        "usr/bin/nm-online",
+        "usr/bin/nmcli",
+        "usr/lib/NetworkManager/1.52.1-1.1/libnm-device-plugin-adsl.so",
+        "usr/lib/NetworkManager/1.52.1-1.1/libnm-device-plugin-wifi.so",
+        "usr/lib/NetworkManager/1.52.1-1.1/libnm-ppp-plugin.so",
+        "usr/lib/NetworkManager/conf.d/20-connectivity.conf",
+        "usr/lib/nm-daemon-helper",
+        "usr/lib/nm-dhcp-helper",
+        "usr/lib/nm-dispatcher",
+        "usr/lib/nm-initrd-generator",
+        "usr/lib/nm-priv-helper",
+        "usr/lib/systemd/system/NetworkManager-dispatcher.service",
+        "usr/lib/systemd/system/NetworkManager-wait-online.service",
+        "usr/lib/systemd/system/NetworkManager.service",
+        "usr/lib/systemd/system/nm-priv-helper.service",
+        "usr/lib/udev/rules.d/84-nm-drivers.rules",
+        "usr/lib/udev/rules.d/85-nm-unmanaged.rules",
+        "usr/lib/udev/rules.d/90-nm-thunderbolt.rules",
+        "usr/share/dbus-1/system-services/org.freedesktop.nm_dispatcher.service",
+        "usr/share/dbus-1/system-services/org.freedesktop.nm_priv_helper.service",
+        "usr/share/dbus-1/system.d/nm-dispatcher.conf",
+        "usr/share/dbus-1/system.d/nm-priv-helper.conf",
+        "usr/share/dbus-1/system.d/org.freedesktop.NetworkManager.conf",
+    ),
+    "libnm": (
+        "usr/lib/libnm.so.0",
+        "usr/lib/libnm.so.0.1.0",
+    ),
+    "steamos-customizations-deckard": (
+        "usr/lib/NetworkManager/conf.d/10-steamos-defaults.conf",
+        "usr/lib/NetworkManager/conf.d/20-wlanap-unmanaged.conf",
+        "usr/lib/NetworkManager/conf.d/30-wifi-no-power-save.conf",
+    ),
+    "iwd": (
+        "usr/bin/iwctl",
+        "usr/bin/iwmon",
+        "usr/lib/iwd/ead",
+        "usr/lib/iwd/iwd",
+        "usr/lib/systemd/network/80-iwd.link",
+        "usr/lib/systemd/system/ead.service",
+        "usr/lib/systemd/system/iwd.service",
+        "usr/share/dbus-1/system-services/net.connman.ead.service",
+        "usr/share/dbus-1/system-services/net.connman.iwd.service",
+        "usr/share/dbus-1/system.d/ead-dbus.conf",
+        "usr/share/dbus-1/system.d/iwd-dbus.conf",
+    ),
+    "ell": (
+        "usr/lib/libell.so.0",
+        "usr/lib/libell.so.0.0.2",
+    ),
+    "bluez": (
+        "etc/bluetooth/input.conf",
+        "etc/bluetooth/main.conf",
+        "etc/bluetooth/network.conf",
+        "etc/bluetooth/wake-policy.conf",
+        "usr/lib/bluetooth/bluetoothd",
+        "usr/lib/systemd/system/bluetooth.service",
+        "usr/share/dbus-1/system-services/org.bluez.service",
+        "usr/share/dbus-1/system.d/bluetooth.conf",
+    ),
+    "bluez-libs": (
+        "usr/lib/libbluetooth.so.3",
+        "usr/lib/libbluetooth.so.3.19.15",
+    ),
+    "bluez-utils": (
+        "usr/bin/bluetooth-player",
+        "usr/bin/bluetoothctl",
+        "usr/bin/btattach",
+        "usr/bin/btmgmt",
+        "usr/bin/btmon",
+        "usr/bin/hid2hci",
+        "usr/bin/mpris-proxy",
+        "usr/lib/systemd/user/mpris-proxy.service",
+    ),
+    "curl": (
+        "usr/lib/libcurl.so.4",
+        "usr/lib/libcurl.so.4.8.0",
+    ),
+    "e2fsprogs": (
+        "usr/lib/libcom_err.so.2",
+        "usr/lib/libcom_err.so.2.1",
+        "usr/lib/libe2p.so.2",
+        "usr/lib/libe2p.so.2.3",
+        "usr/lib/libext2fs.so.2",
+        "usr/lib/libext2fs.so.2.4",
+        "usr/lib/libss.so.2",
+        "usr/lib/libss.so.2.0",
+    ),
+    "glib2": (
+        "usr/lib/libgio-2.0.so.0",
+        "usr/lib/libgio-2.0.so.0.8600.1",
+        "usr/lib/libgirepository-2.0.so.0",
+        "usr/lib/libgirepository-2.0.so.0.8600.1",
+        "usr/lib/libglib-2.0.so.0",
+        "usr/lib/libglib-2.0.so.0.8600.1",
+        "usr/lib/libgmodule-2.0.so.0",
+        "usr/lib/libgmodule-2.0.so.0.8600.1",
+        "usr/lib/libgobject-2.0.so.0",
+        "usr/lib/libgobject-2.0.so.0.8600.1",
+        "usr/lib/libgthread-2.0.so.0",
+        "usr/lib/libgthread-2.0.so.0.8600.1",
+    ),
+    "keyutils": (
+        "usr/lib/libkeyutils.so.1",
+        "usr/lib/libkeyutils.so.1.10",
+    ),
+    "krb5": (
+        "usr/lib/libgssapi_krb5.so.2",
+        "usr/lib/libgssapi_krb5.so.2.2",
+        "usr/lib/libk5crypto.so.3",
+        "usr/lib/libk5crypto.so.3.1",
+        "usr/lib/libkrb5.so.3",
+        "usr/lib/libkrb5.so.3.3",
+        "usr/lib/libkrb5support.so.0",
+        "usr/lib/libkrb5support.so.0.1",
+    ),
+    "libidn2": (
+        "usr/lib/libidn2.so.0",
+        "usr/lib/libidn2.so.0.4.0",
+    ),
+    "libndp": (
+        "usr/lib/libndp.so.0",
+        "usr/lib/libndp.so.0.3.0",
+    ),
+    "libnghttp2": (
+        "usr/lib/libnghttp2.so.14",
+        "usr/lib/libnghttp2.so.14.29.2",
+    ),
+    "libnghttp3": (
+        "usr/lib/libnghttp3.so.9",
+        "usr/lib/libnghttp3.so.9.4.0",
+    ),
+    "libpsl": (
+        "usr/lib/libpsl.so.5",
+        "usr/lib/libpsl.so.5.3.5",
+    ),
+    "libssh2": (
+        "usr/lib/libssh2.so.1",
+        "usr/lib/libssh2.so.1.0.1",
+    ),
+    "libunistring": (
+        "usr/lib/libunistring.so.5",
+        "usr/lib/libunistring.so.5.2.0",
+    ),
+    "nspr": (
+        "usr/lib/libnspr4.so",
+        "usr/lib/libplc4.so",
+        "usr/lib/libplds4.so",
+    ),
+    "nss": (
+        "usr/lib/libfreebl3.so",
+        "usr/lib/libfreeblpriv3.so",
+        "usr/lib/libnss3.so",
+        "usr/lib/libnssckbi.so",
+        "usr/lib/libnssutil3.so",
+        "usr/lib/libsmime3.so",
+        "usr/lib/libsoftokn3.so",
+        "usr/lib/libssl3.so",
+    ),
+    "pcre2": (
+        "usr/lib/libpcre2-16.so.0",
+        "usr/lib/libpcre2-16.so.0.15.0",
+        "usr/lib/libpcre2-32.so.0",
+        "usr/lib/libpcre2-32.so.0.15.0",
+        "usr/lib/libpcre2-8.so.0",
+        "usr/lib/libpcre2-8.so.0.15.0",
+        "usr/lib/libpcre2-posix.so.3",
+        "usr/lib/libpcre2-posix.so.3.0.7",
+    ),
+    # Python 3.13 runtime + C-extension library deps + UTC zoneinfo.
+    "python": (
+        "usr/bin/python",
+        "usr/bin/python3",
+        "usr/bin/python3.13",
+        "usr/lib/libpython3.so",
+        "usr/lib/libpython3.13.so",
+        "usr/lib/libpython3.13.so.1.0",
+    ),
+    "mpdecimal": (
+        "usr/lib/libmpdec.so.4",
+        "usr/lib/libmpdec.so.4.0.1",
+        "usr/lib/libmpdec++.so.4",
+        "usr/lib/libmpdec++.so.4.0.1",
+    ),
+    "bzip2": (
+        "usr/lib/libbz2.so.1",
+        "usr/lib/libbz2.so.1.0",
+        "usr/lib/libbz2.so.1.0.8",
+    ),
+    "gdbm": (
+        "usr/lib/libgdbm.so.6",
+        "usr/lib/libgdbm.so.6.0.0",
+        "usr/lib/libgdbm_compat.so.4",
+        "usr/lib/libgdbm_compat.so.4.0.0",
+    ),
+    "sqlite": (
+        "usr/lib/libsqlite3.so.0",
+        "usr/lib/libsqlite3.so.3.51.0",
+    ),
+}
+
+# Bounded prefix-filtered extraction rules for larger upstream data/stdlib trees in pico4-runtime.
+# (tzdata uses exact-with-hardlink-resolution inside the same bounded tar helper.)
+PICO4_RUNTIME_PREFIX_EXTRACT: dict[str, dict[str, tuple[str, ...]]] = {
+    "pipewire": {
+        "allow_prefixes": ("usr/lib/pipewire-0.3/", "usr/share/pipewire/"),
+        "allow_exact": (),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "pipewire-audio": {
+        "allow_prefixes": (),
+        "allow_exact": ("etc/alsa/conf.d/50-pipewire.conf",),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "wireplumber": {
+        "allow_prefixes": ("usr/lib/wireplumber-0.5/", "usr/share/wireplumber/"),
+        "allow_exact": (),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "alsa-lib": {
+        "allow_prefixes": ("usr/share/alsa/",),
+        "allow_exact": (),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "alsa-ucm-conf": {
+        "allow_prefixes": ("usr/share/alsa/ucm2/",),
+        "allow_exact": (),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "alsa-card-profiles": {
+        "allow_prefixes": ("usr/share/alsa-card-profile/",),
+        "allow_exact": (),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "python": {
+        "allow_prefixes": ("usr/lib/python3.13/",),
+        "allow_exact": (),
+        "exclude_prefixes": (
+            "usr/lib/python3.13/test/",
+            "usr/lib/python3.13/idlelib/",
+            "usr/lib/python3.13/tkinter/",
+            "usr/lib/python3.13/turtledemo/",
+            "usr/lib/python3.13/ensurepip/",
+            "usr/lib/python3.13/pydoc_data/",
+            "usr/lib/python3.13/Tools/",
+            "usr/lib/python3.13/config-3.13-aarch64-linux-gnu/",
+        ),
+        "exclude_substrings": (
+            "__pycache__/",
+            "/_tkinter.cpython-",
+        ),
+        "exclude_suffixes": (".pyc", ".pyo"),
+    },
+    "tzdata": {
+        "allow_prefixes": (),
+        "allow_exact": (
+            "usr/share/zoneinfo/Etc/UCT",
+            "usr/share/zoneinfo/Etc/UTC",
+            "usr/share/zoneinfo/UTC",
+            "usr/share/zoneinfo/Etc/GMT",
+            "usr/share/zoneinfo/GMT",
+            "usr/share/zoneinfo/tzdata.zi",
+            "usr/share/zoneinfo/zone1970.tab",
+            "usr/share/zoneinfo/iso3166.tab",
+            "usr/share/licenses/tzdata/LICENSE",
+        ),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+    "util-linux": {
+        "allow_prefixes": (),
+        "allow_exact": (
+            "usr/bin/mount",
+            "usr/bin/umount",
+        ),
+        "strip_suid_exact": (
+            "usr/bin/mount",
+            "usr/bin/umount",
+        ),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
+}
+
 # Paths/substrings forbidden inside any clean native base tree.
 FORBIDDEN_PATH_SUBSTRINGS: tuple[str, ...] = (
     "frico-steamframe-",
@@ -485,6 +1055,60 @@ FORBIDDEN_EXACT_PATHS: frozenset[str] = frozenset(
 
 def known_absent_for_profile(profile: str) -> list[dict[str, str]]:
     """Return an honest, profile-specific inventory of absent OS/hardware components."""
+    if profile == PROFILE_PICO4_RUNTIME:
+        return [
+            {
+                "component": "gamescope_compositor",
+                "detail": (
+                    "gamescope (/usr/bin/gamescope) and its full GL/EGL/DRM/Wayland/XWayland/seatd "
+                    "compositor closure are absent from pico4-runtime."
+                ),
+            },
+            {
+                "component": "optional_pipewire_codecs_and_dsp_plugins",
+                "detail": (
+                    "Optional PipeWire Bluetooth audio codec plugins (SBC/AAC/LDAC/aptX/LC3/Opus), "
+                    "WebRTC AEC, pw-cat/libsndfile, and filter-graph DSP plugins (fftw/lilv/ebur128/mysofa) "
+                    "are omitted because those extra codec/DSP libraries are not pinned. Core PipeWire 1:1.6.8, "
+                    "stock libspa-alsa.so (ABI-matched to overpressure-spa-alsa), audioconvert, audiomixer, "
+                    "WirePlumber, ALSA 1.2.14, and UCM/card-profiles are present."
+                ),
+            },
+            {
+                "component": "optional_networkmanager_plugins_and_optin_dropins",
+                "detail": (
+                    "Optional NetworkManager plugins requiring extra libraries (nmtui/newt, ovs/team/jansson, "
+                    "wwan/ModemManager) are omitted; WiFi plugin, iwd, bluetoothd, nmcli, and Steam Frame "
+                    "NM defaults are present. Opt-in integration drop-ins (system/network "
+                    "45-frico-pico4-wifi-backend.conf and system/audio stage-optin SPA-ALSA override) "
+                    "remain external and opt-in rather than baked into base/."
+                ),
+            },
+            {
+                "component": "python_gui_and_test_stdlib_modules",
+                "detail": (
+                    "Python 3.13 tkinter/_tkinter (Tcl/Tk), idlelib, test, turtledemo, ensurepip, and "
+                    "pydoc_data are omitted; all 11 curated target/ PICO 4 Python helper scripts use core "
+                    "stdlib modules included in pico4-runtime."
+                ),
+            },
+            {
+                "component": "proprietary_steamvr_and_firmware",
+                "detail": (
+                    "Valve Steam Client, SteamVR (/opt/steamvr), and device-owned Qualcomm/PICO firmware "
+                    "blobs (/usr/lib/firmware/*) and /mnt/vendor/persist calibration data are excluded."
+                ),
+            },
+            {
+                "component": "offline_hooks_and_optional_kernel_modules",
+                "detail": (
+                    "Offline assembly never executes .INSTALL scripts, ldconfig (/etc/ld.so.cache), "
+                    "systemd-sysusers, systemd-tmpfiles, or systemctl preset-all, and supplies no "
+                    "loadable .ko kernel modules or bootloader/rollback unlock."
+                ),
+            },
+        ]
+
     items: list[dict[str, str]] = [
         {
             "component": "coreutils_libgmp_utilities",
@@ -585,6 +1209,19 @@ def profile_metadata(profile: str) -> dict[str, Any]:
                 "Monado and Basalt (zero PICO target/ overlay files, zero Lavapipe/mock files)."
             ),
             "includes_xr_extended_libs": True,
+        }
+    if profile == PROFILE_PICO4_RUNTIME:
+        return {
+            "profile": PROFILE_PICO4_RUNTIME,
+            "description": (
+                "Clean, test-free ARM64 Steam Frame OS / Holo Core userspace base extended with "
+                "verified native Mesa Turnip Vulkan ICD, stock PipeWire 1:1.6.8 / WirePlumber / ALSA, "
+                "NetworkManager / iwd / BlueZ, systemd-native D-Bus broker, libopencv_calib3d, and "
+                "ARM64 Python 3.13 runtime for PICO 4 target/ helpers (zero Lavapipe, zero target/ files, "
+                "zero proprietary or firmware files)."
+            ),
+            "includes_xr_extended_libs": True,
+            "includes_pico4_runtime_stack": True,
         }
     raise ValueError(
         f"Unknown profile {profile!r}; expected one of: {', '.join(SUPPORTED_PROFILES)}"

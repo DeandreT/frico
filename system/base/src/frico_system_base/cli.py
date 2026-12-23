@@ -16,11 +16,12 @@ from .builder import (
     assemble_with_target_ext4,
     build_clean_base,
     check_merged_viability,
+    describe_profile_inputs,
     plan_clean_base,
     verify_clean_base,
     verify_sandbox_binaries,
 )
-from .profiles import PROFILE_MINIMAL, SUPPORTED_PROFILES
+from .profiles import PROFILE_MINIMAL, PROFILE_PICO4_RUNTIME, SUPPORTED_PROFILES
 from .safety import BaseSafetyError
 
 
@@ -42,13 +43,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_inputs = sub.add_parser(
+        "profile-inputs",
+        help="Emit offline machine-readable delegated manifest refs & delta pins for a profile",
+    )
+    p_inputs.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_PICO4_RUNTIME)
+    p_inputs.add_argument("--format", choices=("text", "json"), default="text")
+
     p_plan = sub.add_parser("plan", help="Verify pinned FOSS inputs offline without writing output")
-    p_plan.add_argument("--inputs-dir", required=True, type=Path, help="Local staged FOSS packages dir")
+    p_plan.add_argument(
+        "--inputs-dir",
+        action="append",
+        required=True,
+        type=Path,
+        help="Local staged FOSS packages dir (repeatable to combine shared + delta dirs read-only)",
+    )
     p_plan.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL)
     p_plan.add_argument("--format", choices=("text", "json"), default="text")
 
     p_build = sub.add_parser("build", help="Materialize a fresh private (0700) clean base tree")
-    p_build.add_argument("--inputs-dir", required=True, type=Path, help="Local staged FOSS packages dir")
+    p_build.add_argument(
+        "--inputs-dir",
+        action="append",
+        required=True,
+        type=Path,
+        help="Local staged FOSS packages dir (repeatable to combine shared + delta dirs read-only)",
+    )
     p_build.add_argument("--output", required=True, type=Path, help="New non-existent private output dir outside repo")
     p_build.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL)
     p_build.add_argument("--format", choices=("text", "json"), default="text")
@@ -87,8 +107,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "profile-inputs":
+            res = describe_profile_inputs(profile=args.profile)
+            lines = [
+                f"Profile: {res['profile']} (packages={res['package_count']}, delta={res['delta_package_count']}, "
+                f"total={res['total_compressed_bytes']} B, lavapipe_excluded={res['lavapipe_excluded']})",
+                f"Delta manifest: {res['delta_manifest_relpath'] or 'none'}",
+                "Reused manifests: " + ", ".join(m["repo_relpath"] for m in res["reused_manifests"]),
+            ]
+            _emit(res, args.format, lines)
+            return 0
+
         if args.command == "plan":
-            res = plan_clean_base(args.inputs_dir, profile=args.profile)
+            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            res = plan_clean_base(in_dirs, profile=args.profile)
             lines = [
                 f"Profile: {res['profile']} (ready={res['ready']}, boot_ready={res['boot_ready']})",
                 f"Packages: {res['verified_package_count']}/{res['expected_package_count']} verified "
@@ -100,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ready"] else 1
 
         if args.command == "build":
-            res = build_clean_base(args.inputs_dir, args.output, profile=args.profile)
+            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            res = build_clean_base(in_dirs, args.output, profile=args.profile)
             c = res["counts"]
             lines = [
                 f"Built clean ARM64 base ({res['profile']}) at {res['base_dir']}",
