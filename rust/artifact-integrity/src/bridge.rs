@@ -52,6 +52,8 @@ enum Request {
         path_hex: String,
         expected_sha256: String,
         max_bytes: u64,
+        #[serde(default)]
+        reject_symlink_ancestry: bool,
     },
 }
 
@@ -193,6 +195,7 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
             path_hex,
             expected_sha256,
             max_bytes,
+            reject_symlink_ancestry,
         } => {
             let Some(stream) = stream else {
                 return invalid_request();
@@ -201,6 +204,7 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
                 &path_hex,
                 &expected_sha256,
                 max_bytes,
+                reject_symlink_ancestry,
                 stream,
             ) {
                 Ok(result) => success(result),
@@ -324,6 +328,49 @@ mod tests {
             } else {
                 assert_eq!(body["result"]["sha256"], pin);
                 assert_eq!(body["result"]["bytes"], data.len());
+            }
+        }
+    }
+
+    #[test]
+    fn strict_archive_paths_refuse_symlinked_ancestors_before_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let genuine = temp.path().join("genuine");
+        let alias = temp.path().join("alias");
+        let data = b"synthetic data";
+        fs::create_dir(&genuine).unwrap();
+        fs::write(genuine.join("input.tar"), data).unwrap();
+        std::os::unix::fs::symlink(&genuine, &alias).unwrap();
+        let path_hex = hex::encode(alias.join("input.tar").as_os_str().as_bytes());
+        let pin = Sha256Digest::of(data).to_hex();
+
+        let request = serde_json::to_vec(&serde_json::json!({
+            "operation": "hash_files",
+            "files": [{
+                "path_hex": path_hex, "max_bytes": data.len(),
+                "follow_symlinks": false, "reject_symlink_ancestry": true
+            }]
+        }))
+        .unwrap();
+        let hash = run_request(&request, None);
+        let body: serde_json::Value = serde_json::from_slice(&hash.stdout).unwrap();
+        assert_eq!(body["result"][0]["error"]["code"], "FILE_OPEN_FAILED");
+
+        for strict in [true, false] {
+            let request = serde_json::to_vec(&serde_json::json!({
+                "operation": "stage_pinned_package", "path_hex": path_hex,
+                "expected_sha256": pin, "max_bytes": data.len(),
+                "reject_symlink_ancestry": strict
+            }))
+            .unwrap();
+            let mut candidate = Vec::new();
+            let response = run_request(&request, Some(&mut candidate));
+            if strict {
+                assert_eq!(response.exit_code, EXIT_REFUSED);
+                assert!(candidate.is_empty());
+            } else {
+                assert_eq!(response.exit_code, EXIT_OK);
+                assert_eq!(candidate, data);
             }
         }
     }

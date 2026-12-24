@@ -34,6 +34,7 @@ class FileCheck:
     expected_sha256: str | None = None
     label: str = "input"
     follow_symlinks: bool = False
+    reject_symlink_ancestry: bool = False
 
 
 def file_batches(entries: Iterable[_Entry]) -> Iterator[list[_Entry]]:
@@ -124,12 +125,15 @@ def _wire_file(check: FileCheck) -> dict[str, object]:
     path = os.fsencode(check.path)
     limit = check.max_bytes
     pin = check.expected_sha256
-    return {
+    request: dict[str, object] = {
         "path_hex": path.hex(),
         "max_bytes": None if limit is None else min(limit, _UINT64_MAX),
         "expected_sha256": None if pin is None else _wire_pin(pin),
         "follow_symlinks": check.follow_symlinks,
     }
+    if check.reject_symlink_ancestry:
+        request["reject_symlink_ancestry"] = True
+    return request
 
 
 def _refusal(error: object, check: FileCheck) -> IntegrityError:
@@ -266,14 +270,10 @@ def verified_lockfile_pins(check: FileCheck, *, limit: int) -> dict[str, str]:
 
 def _receive_package(check: FileCheck, limit: int, snapshot: BinaryIO) -> FileDigest:
     request = _wire_file(check)
-    payload = _serialize(
-        {
-            "operation": "stage_pinned_package",
-            "path_hex": request["path_hex"],
-            "expected_sha256": request["expected_sha256"],
-            "max_bytes": limit,
-        }
-    )
+    request.pop("follow_symlinks")  # Package snapshots always refuse leaf symlinks.
+    request["operation"] = "stage_pinned_package"
+    request["max_bytes"] = limit
+    payload = _serialize(request)
     if len(payload) > bridge._REQUEST_LIMIT:
         raise bridge.ArtifactEngineUnavailable()
     code, _ = bridge._run_request(
@@ -308,12 +308,24 @@ def _receive_package(check: FileCheck, limit: int, snapshot: BinaryIO) -> FileDi
 
 @contextmanager
 def verified_package_snapshot(
-    path: Path, expected_sha256: str, *, max_bytes: int, directory: Path
+    path: Path,
+    expected_sha256: str,
+    *,
+    max_bytes: int,
+    directory: Path,
+    label: str | None = None,
+    reject_symlink_ancestry: bool = False,
 ) -> Generator[tuple[BinaryIO, FileDigest], None, None]:
     """Expose only the verified payload from the paired engine's stdout stream."""
     if max_bytes < 0:
         raise IntegrityError(f"Invalid size limit for file {path}: {max_bytes}")
-    check = FileCheck(path, max_bytes, expected_sha256, f"package {path.name}")
+    check = FileCheck(
+        path,
+        max_bytes,
+        expected_sha256,
+        f"package {path.name}" if label is None else label,
+        reject_symlink_ancestry=reject_symlink_ancestry,
+    )
     with ExitStack() as files:
         try:
             snapshot = files.enter_context(
@@ -334,5 +346,7 @@ def verified_package_snapshot(
         except bridge.ArtifactEngineUnavailable as exc:
             raise IntegrityError(str(exc)) from None
         except OSError:
-            raise IntegrityError(f"Cannot stage package {path.name} in scratch") from None
+            raise IntegrityError(
+                f"Cannot stage package {path.name} in scratch"
+            ) from None
         yield verified, digest
