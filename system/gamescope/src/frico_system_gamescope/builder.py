@@ -169,7 +169,7 @@ def verify_gamescope_layer(
         base_dir=base_dir,
         delta_manifest_path=delta_manifest_path,
         load_catalog=_load_pin_catalog,
-        hash_file=_hash_regular_file_bounded,
+        max_file_bytes=MAX_ARCHIVE_FILE_BYTES,
         verify_runtime=_verify_gamescope_runtime_artifacts,
         trusted_overlay_sha=TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
     )
@@ -179,7 +179,7 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
     """Verify a composed base read-only against the trusted shipped digests."""
     return _verification.verify_composed_base(
         output_dir,
-        hash_file=_hash_regular_file_bounded,
+        max_file_bytes=MAX_ARCHIVE_FILE_BYTES,
         verify_runtime=_verify_gamescope_runtime_artifacts,
         trusted_base_sha=TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256,
         trusted_overlay_sha=TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
