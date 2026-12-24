@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Flag, auto
 from fnmatch import fnmatchcase
@@ -12,14 +12,21 @@ import json
 import os
 from pathlib import Path
 import platform
+import signal
 import stat
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
+from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Literal
 
-from .policy import DevToolError, _load_fixed_python_module
-from .rust_engine import _run_tool, _ToolRunner
+from .fixture_verify import _OUTPUT_LIMIT
+from .policy import DevToolError, _resolve_fixed_repo_file
+from .rust_engine import FRICO_RS_BIN_ENV, _run_tool, _ToolRunner
 
 _TARGET_SRC = Path("target/src/frico_target")
+_VERIFIER = Path("tools/_frico_dev_parts/fixture_verify.py")
+_VERIFY_TIMEOUT = 30
+_Role = Literal["dsp-runtime", "standalone-session", "standalone-test", "pair"]
 _TARGET = "aarch64-unknown-linux-musl"
 _QEMU = Path("/usr/bin/qemu-aarch64")
 _RUSTC_PIN = {
@@ -171,7 +178,6 @@ def _standalone_libtest(
     work: Path,
     env: Mapping[str, str],
     run_tool: _ToolRunner,
-    is_static_elf: Callable[[bytes], bool],
 ) -> Path:
     output = _cargo(
         checkout,
@@ -220,8 +226,8 @@ def _standalone_libtest(
             and executable.resolve(strict=True) == executable
             and stat.S_ISREG(executable.lstat().st_mode)
             and os.access(executable, os.X_OK)
-            and is_static_elf(executable.read_bytes())
         ):
+            _verify_fixture(checkout, work, "", "standalone-test", executable)
             return executable
     except (OSError, ValueError) as exc:
         raise DevToolError(
@@ -232,21 +238,92 @@ def _standalone_libtest(
     )
 
 
+def _verify_fixture(
+    checkout: Path, work: Path, pairing: str, role: _Role, source: Path
+) -> bytes:
+    """Only fixed checkout imports and the selected engine reach the reader."""
+    refusal = f"Offline {role} fixture refused the helper"
+    if role != "standalone-test" and not pairing:
+        raise DevToolError(f"{refusal}: missing paired Rust engine.")
+    script = _resolve_fixed_repo_file(checkout, _VERIFIER, "fixture verifier")
+    roots = ("src", "system/src", "target/src")
+    if os.pathsep in str(checkout):
+        raise DevToolError(
+            "Offline fixture verifier needs an unambiguous checkout path."
+        )
+    for root, package in zip(
+        roots, ("frico", "frico_system", "frico_target"), strict=True
+    ):
+        _resolve_fixed_repo_file(
+            checkout, Path(root) / package / "__init__.py", "fixture package"
+        )
+    if role != "pair":
+        module = (
+            "standalone_session.py"
+            if role == "standalone-session"
+            else "dsp_helper_asset.py"
+        )
+        _resolve_fixed_repo_file(checkout, _TARGET_SRC / module, "fixture asset")
+    env = {
+        FRICO_RS_BIN_ENV: pairing,
+        "PYTHONPATH": os.pathsep.join(str(checkout / root) for root in roots),
+        "TMPDIR": str(work),
+    }
+    try:
+        with (
+            TemporaryFile(dir=work) as reply,
+            subprocess.Popen(
+                (sys.executable, "-P", "-S", "-B", str(script), role, str(source)),
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=reply,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ) as process,
+        ):
+            try:
+                status = process.wait(timeout=_VERIFY_TIMEOUT)
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
+            reply.seek(0)
+            payload = reply.read(_OUTPUT_LIMIT + 1)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise DevToolError(f"{refusal}: verifier failed or timed out.") from None
+    expects_payload = role in {"dsp-runtime", "standalone-session"}
+    if (
+        status == 0
+        and len(payload) <= _OUTPUT_LIMIT
+        and bool(payload) == expects_payload
+    ):
+        return payload
+    if status == 1 and 0 < len(payload) <= 1024:
+        reason = payload.decode("utf-8", errors="replace")
+        if reason.isprintable():
+            raise DevToolError(f"{refusal}: {reason}")
+    raise DevToolError(f"{refusal}: invalid verifier reply.")
+
+
 @dataclass(frozen=True)
 class _PinnedAsset:
-    binary: str
+    binary: Literal["dsp-runtime", "standalone-session"]
     variable: str
-    mode: int
-    loader: Callable[[Path], bytes]
-    asset_error: type[Exception]
 
-    def read(self, source: Path) -> bytes:
-        try:
-            return self.loader(source)
-        except (self.asset_error, ValueError) as exc:
-            raise DevToolError(
-                f"Offline {self.binary} fixture refused the helper: {exc}"
-            ) from exc
+
+_PINNED_ASSETS = (
+    (
+        FixtureNeeds.DSP,
+        _PinnedAsset("dsp-runtime", FIXTURE_ENV_VARS[FixtureNeeds.DSP][0]),
+    ),
+    (
+        FixtureNeeds.STANDALONE,
+        _PinnedAsset(
+            "standalone-session", FIXTURE_ENV_VARS[FixtureNeeds.STANDALONE][0]
+        ),
+    ),
+)
 
 
 @contextmanager
@@ -291,45 +368,8 @@ def offline_dsp_env(
             "Offline DSP fixtures need an existing TMPDIR outside the checkout."
         )
 
-    assets: list[_PinnedAsset] = []
-    dsp_asset = (
-        _load_fixed_python_module(
-            checkout, _TARGET_SRC / "dsp_helper_asset.py", "DSP helper asset"
-        )
-        if needed & (FixtureNeeds.DSP | FixtureNeeds.STANDALONE_TEST)
-        else None
-    )
-    if dsp_asset is not None and needed & FixtureNeeds.DSP:
-        load_dsp: Callable[[Path], tuple[bytes, str]] = (
-            dsp_asset.load_trusted_dsp_runtime_payload
-        )
-
-        def read_dsp(source: Path) -> bytes:
-            payload, _ = load_dsp(source)
-            return payload
-
-        assets.append(
-            _PinnedAsset(
-                "dsp-runtime",
-                dsp_asset.DSP_RUNTIME_INPUT_ENV,
-                dsp_asset.DSP_RUNTIME_HELPER_MODE,
-                read_dsp,
-                dsp_asset.DspHelperAssetError,
-            )
-        )
-    if needed & FixtureNeeds.STANDALONE:
-        standalone = _load_fixed_python_module(
-            checkout, _TARGET_SRC / "standalone_session.py", "standalone helper asset"
-        )
-        assets.append(
-            _PinnedAsset(
-                "standalone-session",
-                standalone.STANDALONE_INPUT_ENV,
-                0o755,
-                standalone.load_trusted_standalone_helper,
-                standalone.StandaloneAssetError,
-            )
-        )
+    assets = [asset for flag, asset in _PINNED_ASSETS if needed & flag]
+    pairing = child_env.get(FRICO_RS_BIN_ENV, "")
     try:
         staging = TemporaryDirectory(prefix="frico-test-dsp-", dir=temp_root)
     except OSError as exc:
@@ -349,7 +389,11 @@ def offline_dsp_env(
                 raise DevToolError(
                     f"{asset.variable} is empty; supply the pinned offline ARM64 ELF."
                 )
-            explicit[asset.binary] = asset.read(checkout / configured)
+            explicit[asset.binary] = _verify_fixture(
+                checkout, work, pairing, asset.binary, checkout / configured
+            )
+        if bins and not explicit:
+            _verify_fixture(checkout, work, pairing, "pair", checkout)
         build_env = (
             _build_environment(checkout, work, child_env, run_tool)
             if bins or needed & FixtureNeeds.STANDALONE_TEST
@@ -369,12 +413,16 @@ def offline_dsp_env(
             executable = work / asset.binary
             payload = explicit.get(asset.binary)
             if payload is None:
-                payload = asset.read(
-                    work / "target" / _TARGET / "release" / asset.binary
+                payload = _verify_fixture(
+                    checkout,
+                    work,
+                    pairing,
+                    asset.binary,
+                    work / "target" / _TARGET / "release" / asset.binary,
                 )
             try:
                 executable.write_bytes(payload)
-                executable.chmod(asset.mode)
+                executable.chmod(0o755)
             except OSError as exc:
                 raise DevToolError(
                     f"Could not write the verified offline {asset.binary} fixture."
@@ -382,14 +430,13 @@ def offline_dsp_env(
             child_env[asset.variable] = str(executable)
             if asset.binary == "dsp-runtime":
                 child_env["DSP_RUNTIME_BIN"] = str(executable)
-        if dsp_asset is not None and needed & FixtureNeeds.STANDALONE_TEST:
+        if needed & FixtureNeeds.STANDALONE_TEST:
             child_env[_TEST_BINARY] = str(
                 _standalone_libtest(
                     checkout,
                     work,
                     build_env,
                     run_tool,
-                    dsp_asset.is_static_aarch64_dsp_elf,
                 )
             )
         yield child_env

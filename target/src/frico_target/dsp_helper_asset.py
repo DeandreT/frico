@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import os
 from pathlib import Path
 import stat
@@ -91,28 +90,43 @@ def is_static_aarch64_dsp_elf(raw: bytes) -> bool:
     return executable_entry
 
 
-def load_trusted_dsp_runtime_payload(source_path: Path | None = None) -> tuple[bytes, str]:
+def load_trusted_dsp_runtime_payload(
+    source_path: Path | None = None,
+) -> tuple[bytes, str]:
     """Read the exact static Rust ELF for staging; the source path is not a trust pin."""
     if source_path is None:
         configured_path = os.environ.get(DSP_RUNTIME_INPUT_ENV)
         if not configured_path:
-            raise DspHelperAssetError(f"Set {DSP_RUNTIME_INPUT_ENV} to the offline-built static AArch64 DSP helper.")
+            raise DspHelperAssetError(
+                f"Set {DSP_RUNTIME_INPUT_ENV} to the offline-built static AArch64 DSP helper."
+            )
         source_path = Path(configured_path)
     try:
         fd = os.open(source_path, os.O_PATH | os.O_NOFOLLOW)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size != DSP_RUNTIME_ELF.size:
-                raise DspHelperAssetError("DSP helper is not a regular file of the pinned size.")
-            with open(f"/proc/self/fd/{fd}", "rb") as file:
-                raw = file.read(MAX_DSP_RUNTIME_HELPER_BYTES + 1)
+                raise DspHelperAssetError(
+                    "DSP helper is not a regular file of the pinned size."
+                )
         finally:
             os.close(fd)
     except OSError as exc:
-        raise DspHelperAssetError(f"Cannot read DSP helper without following links: {exc.strerror or type(exc).__name__}.") from exc
-    digest = hashlib.sha256(raw).hexdigest()
-    if len(raw) != DSP_RUNTIME_ELF.size or digest != DSP_RUNTIME_ELF.sha256:
-        raise DspHelperAssetError("DSP helper SHA-256 or size does not match the independent Rust pin.")
+        raise DspHelperAssetError(
+            f"Cannot read DSP helper without following links: {exc.strerror or type(exc).__name__}."
+        ) from exc
+    try:
+        from frico_target._imports import read_verified_helper
+
+        raw = read_verified_helper(
+            source_path, sha256=DSP_RUNTIME_ELF.sha256, size=DSP_RUNTIME_ELF.size
+        )
+    except (ImportError, OSError, ValueError):
+        raise DspHelperAssetError(
+            "DSP helper SHA-256 or size does not match the independent Rust pin."
+        ) from None
     if not is_static_aarch64_dsp_elf(raw):
-        raise DspHelperAssetError("Pinned DSP helper is not a static AArch64 executable.")
-    return raw, digest
+        raise DspHelperAssetError(
+            "Pinned DSP helper is not a static AArch64 executable."
+        )
+    return raw, DSP_RUNTIME_ELF.sha256

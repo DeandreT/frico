@@ -143,20 +143,21 @@ def load_trusted_standalone_helper(source: Path | None = None) -> bytes:
                 raise StandaloneAssetError(
                     "Standalone helper is not a regular file of the pinned Rust asset size."
                 )
-            with open(f"/proc/self/fd/{fd}", "rb") as handle:
-                data = handle.read(STANDALONE_RUST.size + 1)
         finally:
             os.close(fd)
     except OSError as exc:
         raise StandaloneAssetError(f"Cannot read standalone helper: {exc}") from exc
-    if (
-        len(data) != STANDALONE_RUST.size
-        or hashlib.sha256(data).hexdigest() != STANDALONE_RUST.sha256
-        or not _static_aarch64_exec(data)
-    ):
-        raise StandaloneAssetError(
-            "Standalone helper does not match the pinned static AArch64 ELF."
+    mismatch = "Standalone helper does not match the pinned static AArch64 ELF."
+    try:
+        from frico_target._imports import read_verified_helper
+
+        data = read_verified_helper(
+            source, sha256=STANDALONE_RUST.sha256, size=STANDALONE_RUST.size
         )
+    except (ImportError, OSError, ValueError):
+        raise StandaloneAssetError(mismatch) from None
+    if not _static_aarch64_exec(data):
+        raise StandaloneAssetError(mismatch)
     return data
 
 
