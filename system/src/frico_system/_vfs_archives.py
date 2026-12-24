@@ -14,8 +14,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast
 
+from ._file_integrity import FileDigest
 from ._vfs_paths import NormalizePath
 from ._vfs_records import PackageRecord, VfsEntry, VfsError
 
@@ -44,19 +45,13 @@ class ReadableStream(Protocol):
 
 
 class ZstdReader(Protocol):
-    def open(self, path: Path, *, mode: str) -> ReadableStream: ...
+    def open(self, path: Path | BinaryIO, *, mode: str) -> ReadableStream: ...
 
 
 ArchiveStream = tuple[
     ReadableStream, subprocess.Popen[bytes] | None, ReadableStream | None
 ]
 ArchiveOpener = Callable[[Path], ArchiveStream]
-
-
-class _VerifyPin(Protocol):
-    def __call__(
-        self, path: Path, expected_sha256: str, *, max_bytes: int, label: str
-    ) -> tuple[str, int]: ...
 
 
 class _ValidateLicenses(Protocol):
@@ -112,21 +107,26 @@ def _open_archive_stream(
     *,
     stdlib_zstd: ZstdReader | None,
     find_binary: Callable[[str], Path | None],
+    snapshot: BinaryIO | None = None,
 ) -> ArchiveStream:
-    """Open a streaming decompressor for a verified ``.pkg.tar.*`` or ``.tar`` archive."""
+    """Choose a codec by the archive name, reading from the snapshot when supplied."""
     name = pkg_path.name.lower()
+    source = pkg_path if snapshot is None else snapshot
     if name.endswith((".zst", ".zstd")):
         if stdlib_zstd is not None:
-            zf = stdlib_zstd.open(pkg_path, mode="rb")
+            zf = stdlib_zstd.open(source, mode="rb")
             return zf, None, zf
         zstd_bin = find_binary("zstd")
         if zstd_bin is None:
             raise VfsError(
                 "Cannot decompress .zst archive: Python lacks compression.zstd and zstd binary not found"
             )
+        args = [str(zstd_bin), "-dc", "--no-progress"]
+        if snapshot is None:
+            args.extend(("--", str(pkg_path)))
         proc = subprocess.Popen(
-            [str(zstd_bin), "-dc", "--no-progress", "--", str(pkg_path)],
-            stdin=subprocess.DEVNULL,
+            args,
+            stdin=subprocess.DEVNULL if snapshot is None else snapshot,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -134,15 +134,17 @@ def _open_archive_stream(
         return proc.stdout, proc, None
     # These streams are returned open; the ingestion caller closes them.
     if name.endswith(".xz"):
-        xf = lzma.open(pkg_path, mode="rb")  # noqa: SIM115
+        xf = lzma.open(source, mode="rb")  # noqa: SIM115
         return xf, None, xf
     if name.endswith((".gz", ".tgz")):
-        gf = gzip.open(pkg_path, mode="rb")  # noqa: SIM115
+        gf = gzip.open(source, mode="rb")  # noqa: SIM115
         return gf, None, gf
     if name.endswith(".bz2"):
-        bf = bz2.open(pkg_path, mode="rb")  # noqa: SIM115
+        bf = bz2.BZ2File(source, mode="rb")
         return bf, None, bf
     if name.endswith(".tar"):
+        if snapshot is not None:
+            return snapshot, None, None
         rf = open(pkg_path, "rb")  # noqa: SIM115
         return rf, None, rf
     raise VfsError(f"Unsupported archive compression/format: {pkg_path.name}")
@@ -160,9 +162,8 @@ def _find_system_binary(name: str) -> Path | None:
 def ingest_arch_package(
     root: VirtualRootFS,
     pkg_path: Path,
-    expected_sha256: str,
+    package_digest: FileDigest,
     *,
-    verify_pin: _VerifyPin,
     open_stream: ArchiveOpener,
     limit_stream: Callable[[ReadableStream, list[int], int], io.RawIOBase],
     parse_metadata: Callable[[bytes], dict[str, Any]],
@@ -173,16 +174,8 @@ def ingest_arch_package(
     pin_source: str = "inline",
     allow_override: bool = True,
 ) -> PackageRecord:
-    """Verify an Arch ``.pkg.tar.*`` archive against its SHA-256 pin and ingest it."""
-    if root._finalized:
-        raise VfsError("Cannot add inputs after finalize()")
-
-    actual_sha, compressed_size = verify_pin(
-        pkg_path,
-        expected_sha256,
-        max_bytes=root.limits.max_compressed_pkg_bytes,
-        label=f"package {pkg_path.name}",
-    )
+    """Ingest an independently pinned and snapshotted Arch package."""
+    actual_sha, compressed_size = package_digest
 
     # First pass metadata holders (Arch packages always put .PKGINFO/.MTREE/.BUILDINFO first,
     # but we still validate policy even if .PKGINFO appears later by staging into a per-package batch.)

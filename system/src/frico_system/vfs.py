@@ -17,6 +17,7 @@ import stat
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from . import _vfs_archives, _vfs_local, _vfs_paths, _vfs_records, _vfs_tar
+from ._file_integrity import verified_package_snapshot
 from ._vfs_archives import ArchiveStream, ReadableStream
 from ._vfs_records import PackageRecord, ResourceLimits, VfsEntry, VfsError
 from .contract import DEFAULT_SOURCE_DATE_EPOCH, validate_package_license_policy
@@ -83,9 +84,14 @@ def parse_pkginfo(raw: bytes) -> dict[str, Any]:
     return _vfs_archives.parse_pkginfo(raw, MAX_PKGINFO_BYTES)
 
 
-def _open_archive_stream(pkg_path: Path) -> ArchiveStream:
+def _open_archive_stream(
+    pkg_path: Path, *, snapshot: BinaryIO | None = None
+) -> ArchiveStream:
     return _vfs_archives._open_archive_stream(
-        pkg_path, stdlib_zstd=_stdlib_zstd, find_binary=_find_system_binary
+        pkg_path,
+        stdlib_zstd=_stdlib_zstd,
+        find_binary=_find_system_binary,
+        snapshot=snapshot,
     )
 
 
@@ -418,21 +424,28 @@ class VirtualRootFS:
         allow_override: bool = True,
     ) -> PackageRecord:
         """Verify an Arch ``.pkg.tar.*`` archive against its SHA-256 pin and ingest it."""
-        return _vfs_archives.ingest_arch_package(
-            self,
+        if self._finalized:
+            raise VfsError("Cannot add inputs after finalize()")
+        with verified_package_snapshot(
             pkg_path,
             expected_sha256,
-            pin_source=pin_source,
-            allow_override=allow_override,
-            verify_pin=verify_file_sha256,
-            open_stream=_open_archive_stream,
-            limit_stream=_BoundedReader,
-            parse_metadata=parse_pkginfo,
-            normalize_path=normalize_virtual_path,
-            validate_licenses=validate_package_license_policy,
-            metadata_files=ARCH_PKG_META_FILES,
-            metadata_limit=MAX_PKGINFO_BYTES,
-        )
+            max_bytes=self.limits.max_compressed_pkg_bytes,
+            directory=self.blob_dir,
+        ) as (snapshot, digest):
+            return _vfs_archives.ingest_arch_package(
+                self,
+                pkg_path,
+                digest,
+                pin_source=pin_source,
+                allow_override=allow_override,
+                open_stream=lambda path: _open_archive_stream(path, snapshot=snapshot),
+                limit_stream=_BoundedReader,
+                parse_metadata=parse_pkginfo,
+                normalize_path=normalize_virtual_path,
+                validate_licenses=validate_package_license_policy,
+                metadata_files=ARCH_PKG_META_FILES,
+                metadata_limit=MAX_PKGINFO_BYTES,
+            )
 
     def add_local_directory(
         self,

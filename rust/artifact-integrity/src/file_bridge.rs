@@ -2,6 +2,7 @@
 //! Explicit host-file inputs for the Python artifact bridge. Paths are never returned.
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -9,8 +10,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::confined::{
-    BoundedReadError, RegularOpenError, hash_regular_bounded, open_regular_path,
-    read_regular_bounded,
+    BoundedReadError, CopyRegularError, RegularOpenError, copy_regular_bounded,
+    hash_regular_bounded, open_regular_path, read_regular_bounded,
 };
 use crate::digest::Sha256Digest;
 use crate::lockfile::{self, LockfileError, LockfilePins};
@@ -42,6 +43,7 @@ pub(crate) enum FileError {
     FileReadFailed {
         errno: i32,
     },
+    SnapshotWriteFailed,
     FileTooLarge {
         size: u64,
         limit: u64,
@@ -114,6 +116,23 @@ pub(crate) fn digest_file(request: &FileRequest) -> Result<FileDigest, FileError
     if let Some(pin) = expected {
         match_pin(pin, sha256)?;
     }
+    Ok(FileDigest { sha256, bytes })
+}
+
+pub(crate) fn stage_pinned_package(
+    path_hex: &str,
+    value: &str,
+    limit: u64,
+    output: &mut dyn Write,
+) -> Result<FileDigest, FileError> {
+    let expected = parse_pin(value)?;
+    let fd = open(path_hex, false)?;
+    let (sha256, bytes) =
+        copy_regular_bounded(fd.as_fd(), limit, output).map_err(|error| match error {
+            CopyRegularError::Read(error) => FileError::from_read(error, limit),
+            CopyRegularError::Write => FileError::SnapshotWriteFailed,
+        })?;
+    match_pin(expected, sha256)?;
     Ok(FileDigest { sha256, bytes })
 }
 

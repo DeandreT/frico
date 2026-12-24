@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Final, NoReturn, TypedDict
+from typing import BinaryIO, Final, NoReturn, TypedDict
 
 _PROTOCOL: Final = "frico.artifact.bridge.v1"
 _REQUEST_LIMIT: Final = 64 * 1024
@@ -67,7 +67,10 @@ def verify_overlay_manifest(
 
 
 def _run_request(
-    payload: bytes, *, output_limit: int | None = None
+    payload: bytes,
+    *,
+    output_limit: int | None = None,
+    stdout_sink: BinaryIO | None = None,
 ) -> tuple[int, bytes]:
     # Standalone `PYTHONPATH=system/src` commands use the checkout's sibling
     # package even when invoked from another directory.
@@ -91,6 +94,7 @@ def _run_request(
             payload=payload,
             timeout=_TIMEOUT_SECONDS,
             output_limit=_RESPONSE_LIMIT if output_limit is None else output_limit,
+            stdout_sink=stdout_sink,
         )
     except EngineUnavailable:
         raise ArtifactEngineUnavailable() from None

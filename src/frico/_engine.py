@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 from time import monotonic
-from typing import Literal
+from typing import BinaryIO, Literal
 
 
 class EngineUnavailable(RuntimeError):
@@ -200,11 +200,13 @@ def _exchange(
     payload: bytes,
     deadline: float,
     output_limit: int,
+    stdout_sink: BinaryIO | None,
 ) -> EngineResult:
     reader, writer = process.stdout, process.stdin
     if reader is None or writer is None:
         raise EngineUnavailable()
     output = bytearray()
+    received = 0
     remaining = memoryview(payload)
     with DefaultSelector() as selector:
         os.set_blocking(reader.fileno(), False)
@@ -223,14 +225,23 @@ def _exchange(
                 try:
                     if key.fileobj is reader:
                         chunk = os.read(
-                            reader.fileno(), min(65536, output_limit - len(output) + 1)
+                            reader.fileno(), min(65536, output_limit - received + 1)
                         )
                         if not chunk:
                             selector.unregister(reader)
                             reader.close()
-                        output.extend(chunk)
-                        if len(output) > output_limit:
+                        received += len(chunk)
+                        if received > output_limit:
                             raise EngineUnavailable()
+                        if stdout_sink is None:
+                            output.extend(chunk)
+                        else:
+                            try:
+                                written = stdout_sink.write(chunk)
+                            except OSError:
+                                raise EngineUnavailable() from None
+                            if written != len(chunk):
+                                raise EngineUnavailable()
                     else:
                         try:
                             sent = os.write(writer.fileno(), remaining[:65536])
@@ -255,6 +266,8 @@ def _run_pinned(
     deadline: float,
     output_limit: int,
     directory_fds: tuple[int, ...] = (),
+    *,
+    stdout_sink: BinaryIO | None = None,
 ) -> EngineResult:
     try:
         with subprocess.Popen(
@@ -267,7 +280,7 @@ def _run_pinned(
             pass_fds=(executable, *directory_fds),
         ) as process:
             try:
-                return _exchange(process, payload, deadline, output_limit)
+                return _exchange(process, payload, deadline, output_limit, stdout_sink)
             except BaseException:
                 process.kill()
                 raise
@@ -283,13 +296,16 @@ def run_engine(
     output_limit: int,
     spec: EngineSpec = EngineSpec.FRICO_RS,
     directory_verification: VerifyArchiveAt | VerifyExportReadbackAt | None = None,
+    stdout_sink: BinaryIO | None = None,
 ) -> EngineResult:
     """Run a trusted subcommand, returning its exit status and capped stdout.
 
     ``arguments`` excludes the executable and is visible in the process list.
     Pass private data through ``payload`` and validate the command's response
     schema and exit status in the caller. Stderr and the caller's environment
-    are never forwarded. Transport errors raise only ``EngineUnavailable``.
+    are never forwarded. The artifact bridge may spool capped stdout to a
+    caller-owned file; it is never inherited by the child, and the result then
+    has empty ``stdout``. Transport errors raise only ``EngineUnavailable``.
     """
     if (
         not isinstance(spec, EngineSpec)
@@ -299,6 +315,10 @@ def run_engine(
     ):
         raise EngineUnavailable()
     args = tuple(arguments)
+    if stdout_sink is not None and (
+        spec is not EngineSpec.FRICO_RS or args != ("artifact", "python-v1")
+    ):
+        raise EngineUnavailable()
     argv = (spec.value[0], *args)
     directory_fds: tuple[int, ...] = ()
     if directory_verification is not None:
@@ -327,5 +347,11 @@ def run_engine(
             ):
                 raise EngineUnavailable()
         return _run_pinned(
-            executable, argv, payload or b"", deadline, output_limit, directory_fds
+            executable,
+            argv,
+            payload or b"",
+            deadline,
+            output_limit,
+            directory_fds,
+            stdout_sink=stdout_sink,
         )

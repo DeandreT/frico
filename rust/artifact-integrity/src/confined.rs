@@ -134,12 +134,12 @@ enum Start {
     Beginning,
 }
 
-fn stream_bounded(
+fn stream_bounded<E: From<BoundedReadError>>(
     fd: BorrowedFd<'_>,
     limit: u64,
     start: Start,
-    mut sink: impl FnMut(&[u8]),
-) -> Result<u64, BoundedReadError> {
+    mut sink: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<u64, E> {
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut total: u64 = 0;
     loop {
@@ -153,7 +153,7 @@ fn stream_bounded(
         let n = match result {
             Ok(n) => n,
             Err(Errno::INTR) => continue,
-            Err(err) => return Err(BoundedReadError::Read(err)),
+            Err(err) => return Err(BoundedReadError::Read(err).into()),
         };
         if n == 0 {
             return Ok(total);
@@ -162,9 +162,9 @@ fn stream_bounded(
             .checked_add(n as u64)
             .ok_or(BoundedReadError::CountOverflow)?;
         if total > limit {
-            return Err(BoundedReadError::GrewPastLimit);
+            return Err(BoundedReadError::GrewPastLimit.into());
         }
-        sink(&buf[..n]);
+        sink(&buf[..n])?;
     }
 }
 
@@ -189,9 +189,44 @@ fn hash_regular(
     limit: u64,
     start: Start,
 ) -> Result<(Sha256Digest, u64), BoundedReadError> {
+    hash_regular_to(fd, limit, start, |_| Ok(()))
+}
+
+pub(crate) enum CopyRegularError {
+    Read(BoundedReadError),
+    Write,
+}
+
+impl From<BoundedReadError> for CopyRegularError {
+    fn from(value: BoundedReadError) -> Self {
+        Self::Read(value)
+    }
+}
+
+/// Copy and hash the same chunks in a single bounded read. The caller must
+/// withhold the output until the returned digest has been checked.
+pub(crate) fn copy_regular_bounded(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+    output: &mut dyn std::io::Write,
+) -> Result<(Sha256Digest, u64), CopyRegularError> {
+    hash_regular_to(fd, limit, Start::Current, |chunk| {
+        output.write_all(chunk).map_err(|_| CopyRegularError::Write)
+    })
+}
+
+fn hash_regular_to<E: From<BoundedReadError>>(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+    start: Start,
+    mut sink: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(Sha256Digest, u64), E> {
     checked_size(fd, limit)?;
     let mut hasher = Sha256::new();
-    let total = stream_bounded(fd, limit, start, |chunk| hasher.update(chunk))?;
+    let total = stream_bounded(fd, limit, start, |chunk| {
+        hasher.update(chunk);
+        sink(chunk)
+    })?;
     Ok((Sha256Digest::from_bytes(hasher.finalize().into()), total))
 }
 
@@ -212,7 +247,10 @@ fn read_regular(fd: BorrowedFd<'_>, limit: u64, start: Start) -> Result<Vec<u8>,
     let size = checked_size(fd, limit)?;
     usize::try_from(limit).map_err(|_| BoundedReadError::Capacity)?;
     let mut out = Vec::with_capacity(usize::try_from(size.min(1024 * 1024)).unwrap_or(0));
-    stream_bounded(fd, limit, start, |chunk| out.extend_from_slice(chunk))?;
+    stream_bounded::<BoundedReadError>(fd, limit, start, |chunk| {
+        out.extend_from_slice(chunk);
+        Ok(())
+    })?;
     Ok(out)
 }
 
