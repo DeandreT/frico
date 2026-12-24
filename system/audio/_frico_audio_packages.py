@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import io
 import json
@@ -14,7 +15,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from typing import Any
+from tempfile import TemporaryFile, gettempdir
+from typing import Any, BinaryIO
 
 from _frico_audio_contract import (
     _DEPEND_EQ_RE,
@@ -23,12 +25,10 @@ from _frico_audio_contract import (
     MAX_PKG_UNCOMPRESSED_BYTES,
     AudioDiagError,
 )
+
+from frico_system._file_integrity import FileDigest, verified_package_snapshot
 from frico_system.contract import validate_package_license_policy
-from frico_system.integrity import (
-    IntegrityError,
-    sha256_file_bounded,
-    verify_file_sha256,
-)
+from frico_system.integrity import IntegrityError, sha256_file_bounded
 from frico_system.vfs import (
     MAX_PKGINFO_BYTES,
     normalize_virtual_path,
@@ -188,55 +188,80 @@ def resolve_audio_pins(pins_json_path: Path, repo_root: Path) -> dict[str, Any]:
 def _decompress_pkg_tar_bounded(
     pkg_path: Path, *, max_bytes: int = MAX_PKG_UNCOMPRESSED_BYTES
 ) -> bytes:
-    """Decompress a verified local ``.pkg.tar.zst`` (or ``.xz``/``.gz``/``.tar``) within a strict byte cap."""
-    name = pkg_path.name.lower()
+    """Read an unpinned local archive through a verified snapshot and a bounded decoder."""
+    raw_tar, _ = _read_verified_pkg_tar(pkg_path, None, max_bytes=max_bytes)
+    return raw_tar
+
+
+def _read_verified_pkg_tar(
+    pkg_path: Path,
+    expected_sha256: str | None,
+    *,
+    max_bytes: int = MAX_PKG_UNCOMPRESSED_BYTES,
+) -> tuple[bytes, FileDigest]:
+    if expected_sha256 is None:
+        expected_sha256, _ = sha256_file_bounded(
+            pkg_path, max_bytes=MAX_PKG_COMPRESSED_BYTES, follow_symlinks=False
+        )
+    with verified_package_snapshot(
+        pkg_path,
+        expected_sha256,
+        max_bytes=MAX_PKG_COMPRESSED_BYTES,
+        directory=Path(gettempdir()),
+    ) as (snapshot, digest):
+        return _decode_pkg_snapshot(snapshot, pkg_path.name, max_bytes), digest
+
+
+def _read_bounded_zstd(
+    read: Callable[[int], bytes], filename: str, max_bytes: int
+) -> bytes:
+    out = bytearray()
+    while chunk := read(min(65536, max(0, max_bytes - len(out)) + 1)):
+        out.extend(chunk)
+        if len(out) > max_bytes:
+            raise AudioDiagError(
+                f"Decompression of {filename} exceeded {max_bytes} bytes"
+            )
+    return bytes(out)
+
+
+def _decode_pkg_snapshot(snapshot: BinaryIO, filename: str, max_bytes: int) -> bytes:
+    name = filename.lower()
     if name.endswith((".zst", ".zstd")):
         if _stdlib_zstd is not None:
-            out = bytearray()
-            with _stdlib_zstd.open(pkg_path, "rb") as fh:
-                while True:
-                    chunk = fh.read(65536)
-                    if not chunk:
-                        break
-                    out.extend(chunk)
-                    if len(out) > max_bytes:
-                        raise AudioDiagError(
-                            f"Decompression of {pkg_path.name} exceeded {max_bytes} bytes"
-                        )
-            return bytes(out)
+            with _stdlib_zstd.open(snapshot, "rb") as fh:
+                return _read_bounded_zstd(fh.read, filename, max_bytes)
         zstd_bin = shutil.which("zstd")
         if not zstd_bin:
             raise AudioDiagError(
                 "Cannot decompress .zst: Python lacks compression.zstd and zstd not found"
             )
-        with subprocess.Popen(
-            [zstd_bin, "-dc", "--no-progress", "--", str(pkg_path)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ) as proc:
-            assert proc.stdout is not None and proc.stderr is not None
-            out = bytearray()
-            while True:
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                out.extend(chunk)
-                if len(out) > max_bytes:
+        with (
+            TemporaryFile() as stderr,
+            subprocess.Popen(
+                [zstd_bin, "-dc", "--no-progress"],
+                stdin=snapshot,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+            ) as proc,
+        ):
+            assert proc.stdout is not None
+            try:
+                raw = _read_bounded_zstd(proc.stdout.read, filename, max_bytes)
+                if proc.wait(timeout=30) != 0:
+                    stderr.seek(0)
+                    err = stderr.read(65536).decode("utf-8", errors="replace").strip()
+                    raise AudioDiagError(f"zstd failed on {filename}: {err}")
+                return raw
+            finally:
+                if proc.poll() is None:
                     proc.kill()
-                    raise AudioDiagError(
-                        f"Decompression of {pkg_path.name} exceeded {max_bytes} bytes"
-                    )
-            err = proc.stderr.read().decode("utf-8", errors="replace")
-            if proc.wait(timeout=30) != 0:
-                raise AudioDiagError(f"zstd failed on {pkg_path.name}: {err.strip()}")
-            return bytes(out)
     if name.endswith(".tar"):
-        raw = pkg_path.read_bytes()
+        raw = snapshot.read(max(0, max_bytes) + 1)
         if len(raw) > max_bytes:
-            raise AudioDiagError(f"Archive {pkg_path.name} exceeded {max_bytes} bytes")
+            raise AudioDiagError(f"Archive {filename} exceeded {max_bytes} bytes")
         return raw
-    raise AudioDiagError(f"Unsupported package extension: {pkg_path.name}")
+    raise AudioDiagError(f"Unsupported package extension: {filename}")
 
 
 def _is_valid_aarch64_elf(elf: dict[str, Any] | None) -> bool:
@@ -260,19 +285,7 @@ def inspect_arch_pkg_metadata(
     expected_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Read-only inspection of .PKGINFO (including depends), ELF headers, and key member hashes."""
-    if expected_sha256 is not None:
-        pkg_sha, comp_size = verify_file_sha256(
-            pkg_path,
-            expected_sha256,
-            max_bytes=MAX_PKG_COMPRESSED_BYTES,
-            label=f"package {pkg_path.name}",
-        )
-    else:
-        pkg_sha, comp_size = sha256_file_bounded(
-            pkg_path, max_bytes=MAX_PKG_COMPRESSED_BYTES, follow_symlinks=False
-        )
-
-    raw_tar = _decompress_pkg_tar_bounded(pkg_path)
+    raw_tar, (pkg_sha, comp_size) = _read_verified_pkg_tar(pkg_path, expected_sha256)
     pkginfo: dict[str, Any] = {
         "pkgname": "",
         "pkgver": "",
@@ -569,13 +582,7 @@ def _safe_extract_into_private_root(
     expected_member_digests: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Verify archive SHA-256, enforce FOSS license, and safely extract allowlisted runtime files."""
-    verify_file_sha256(
-        pkg_path,
-        expected_sha256,
-        max_bytes=MAX_PKG_COMPRESSED_BYTES,
-        label=f"package {pkg_path.name}",
-    )
-    raw_tar = _decompress_pkg_tar_bounded(pkg_path)
+    raw_tar, _ = _read_verified_pkg_tar(pkg_path, expected_sha256)
     seen_digests: dict[str, str] = {}
     pkg_licenses: list[str] = []
     pkgname = pkg_path.name
