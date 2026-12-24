@@ -11,6 +11,8 @@ use crate::common::{FricoError, MAX_JSON_BYTES, TextRender, parse_strict_json};
 
 use super::{AssessArgs, GateEvidence, GateStatus, evaluate_probe, parse_kernel_version};
 
+mod identity_intake;
+
 const PROTOCOL: &str = "frico.assessment.bridge.v1";
 
 #[derive(Deserialize)]
@@ -54,6 +56,9 @@ enum Request {
     PowerMatrixFindings {
         inputs: crate::power::matrix::MatrixRequest,
     },
+    ClassifyIntakeIdentity {
+        inputs: identity_intake::IdentityInput,
+    },
 }
 
 #[derive(Serialize)]
@@ -64,6 +69,7 @@ enum Report {
     PowerKernel(Box<crate::power::kernel::KernelReport>),
     PowerOverlay(crate::power::overlay::OverlayReport),
     PowerMatrix(crate::power::matrix::MatrixFindings),
+    IntakeIdentity(identity_intake::IdentityReport),
 }
 
 #[derive(Serialize)]
@@ -114,6 +120,12 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
         return Err(invalid_request());
     }
     let result = match request {
+        Request::ClassifyIntakeIdentity { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::IntakeIdentity(inputs.evaluate(raw.len())?),
+            });
+        }
         Request::AssessPowerTree { inputs } => {
             return Ok(Response {
                 protocol: PROTOCOL,

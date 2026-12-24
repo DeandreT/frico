@@ -86,11 +86,134 @@ pub struct IdentityVerdict {
     pub reason: &'static str,
 }
 
-/// Strictly classify standard consumer PICO 4 identity from observed properties and DT metadata.
-///
-/// Mirrors `src/frico/probe.py::classify_target_identity`: fails closed on non-PICO vendors,
-/// missing or conflicting vendor proof, sibling PICO models/variants, unrecognized models,
-/// ABI/architecture mismatches, or conflicting SoC/device-tree fields. Never echoes raw inputs.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum IdentityReason {
+    MissingCore,
+    OtherVendor,
+    Manufacturer,
+    Brand,
+    Ultra,
+    Enterprise,
+    Pro,
+    OtherGeneration,
+    Model,
+    Device,
+    ProductName,
+    Abi,
+    AbiList,
+    Machine,
+    ConflictingSoc,
+    BoardPlatform,
+    Hardware,
+    BootHardware,
+    DtCompatible,
+    CandidateA8110,
+    Candidate,
+    Insufficient,
+}
+
+impl IdentityReason {
+    fn saved_message(self) -> &'static str {
+        match self {
+            Self::MissingCore => {
+                "Core product identity properties are absent; refusing to assume target hardware."
+            }
+            Self::OtherVendor => "Observed identity matches a non-PICO vendor.",
+            Self::Manufacturer => "Reported ro.product.manufacturer is not PICO or ByteDance.",
+            Self::Brand => "Reported ro.product.brand is not PICO or ByteDance.",
+            Self::Ultra => "Detected sibling PICO 4 Ultra variant, not standard PICO 4.",
+            Self::Enterprise => "Detected sibling PICO 4 Enterprise variant, not standard PICO 4.",
+            Self::Pro => "Detected sibling PICO 4 Pro variant, not standard PICO 4.",
+            Self::OtherGeneration => {
+                "Detected another PICO headset generation, not standard PICO 4."
+            }
+            Self::Model => {
+                "Reported ro.product.model does not match standard PICO 4 ('PICO 4' or 'A8110')."
+            }
+            Self::Device => {
+                "Reported ro.product.device does not match a standard PICO 4 identifier."
+            }
+            Self::ProductName => {
+                "Reported ro.product.name does not match a standard PICO 4 identifier."
+            }
+            Self::Abi => "Primary CPU ABI is not ARM64 Little Endian (expected arm64-v8a).",
+            Self::AbiList => {
+                "Reported ro.product.cpu.abilist conflicts with ARM64 Little Endian ABI."
+            }
+            Self::Machine => {
+                "Observed runtime machine architecture conflicts with ARM64 Little Endian."
+            }
+            Self::ConflictingSoc => {
+                "Reported SoC or hardware platform conflicts with SM8250/Kona-class hardware."
+            }
+            Self::BoardPlatform => {
+                "Reported ro.board.platform does not match SM8250/Kona-class hardware."
+            }
+            Self::Hardware => "Reported ro.hardware does not match SM8250/Kona-class hardware.",
+            Self::BootHardware => {
+                "Reported ro.boot.hardware does not match SM8250/Kona-class hardware."
+            }
+            Self::DtCompatible => {
+                "Device-tree compatible strings do not match standard PICO 4 / SM8250-class hardware."
+            }
+            Self::CandidateA8110 => {
+                "Observed fields match standard PICO 4 (A8110 family) candidate criteria; \
+                 A8110/Phoenix identifiers alone do not disambiguate Pro or Enterprise editions."
+            }
+            Self::Candidate => {
+                "Observed fields match standard PICO 4 candidate criteria with no detected conflicts."
+            }
+            Self::Insufficient => {
+                "Observed fields are insufficient to confirm standard PICO 4 \
+                 (requires PICO/ByteDance vendor, standard PICO 4/A8110/phoenix marker, and ARM64 ABI)."
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct IdentityDecision {
+    status: IdentityStatus,
+    allowed: bool,
+    matched_signals: Vec<&'static str>,
+    reason: IdentityReason,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum IdentitySource {
+    SavedReport,
+    Intake,
+}
+
+impl IdentitySource {
+    fn normalize(self, value: &str) -> String {
+        match self {
+            Self::SavedReport => value.trim().to_ascii_lowercase(),
+            Self::Intake => value.trim().to_lowercase(),
+        }
+    }
+
+    fn matches_dt_model(self, value: &str) -> bool {
+        match self {
+            Self::SavedReport => {
+                contains_token(value, "pico4") || has_adjacent_tokens(value, "pico", "4")
+            }
+            // The intake's historical DT model match uses Unicode word boundaries,
+            // including underscores as word characters. Other markers use ASCII tokens.
+            Self::Intake => value.match_indices("pico").any(|(start, prefix)| {
+                let is_word = |ch: char| ch == '_' || ch.is_alphanumeric();
+                let suffix = value[start + prefix.len()..].trim_start();
+                !value[..start].chars().next_back().is_some_and(is_word)
+                    && suffix
+                        .strip_prefix('4')
+                        .is_some_and(|rest| !rest.chars().next().is_some_and(is_word))
+            }),
+        }
+    }
+}
+
+/// Strictly reclassify sanitized saved reports without trusting their identity flags.
 #[must_use]
 pub fn classify_target_identity(
     props: &BTreeMap<String, String>,
@@ -98,25 +221,52 @@ pub fn classify_target_identity(
     dt_model: Option<&str>,
     machine_arch: Option<&str>,
 ) -> IdentityVerdict {
-    let manufacturer = get_norm_prop(props, "ro.product.manufacturer");
-    let brand = get_norm_prop(props, "ro.product.brand");
-    let model = get_norm_prop(props, "ro.product.model");
-    let device = get_norm_prop(props, "ro.product.device");
-    let name = get_norm_prop(props, "ro.product.name");
-    let platform = get_norm_prop(props, "ro.board.platform");
-    let hardware = get_norm_prop(props, "ro.hardware");
-    let boot_hardware = get_norm_prop(props, "ro.boot.hardware");
-    let abi = get_norm_prop(props, "ro.product.cpu.abi");
-    let abilist_raw = get_norm_prop(props, "ro.product.cpu.abilist");
+    let decision = classify(
+        props,
+        dt_compatible,
+        dt_model,
+        machine_arch,
+        IdentitySource::SavedReport,
+    );
+    IdentityVerdict {
+        status: decision.status,
+        allowed: decision.allowed,
+        matched_signals: decision.matched_signals,
+        reason: decision.reason.saved_message(),
+    }
+}
+
+pub(super) fn classify(
+    props: &BTreeMap<String, String>,
+    dt_compatible: &[String],
+    dt_model: Option<&str>,
+    machine_arch: Option<&str>,
+    source: IdentitySource,
+) -> IdentityDecision {
+    let prop = |key| {
+        props
+            .get(key)
+            .map_or_else(String::new, |value| source.normalize(value))
+    };
+    let manufacturer = prop("ro.product.manufacturer");
+    let brand = prop("ro.product.brand");
+    let model = prop("ro.product.model");
+    let device = prop("ro.product.device");
+    let name = prop("ro.product.name");
+    let platform = prop("ro.board.platform");
+    let hardware = prop("ro.hardware");
+    let boot_hardware = prop("ro.boot.hardware");
+    let abi = prop("ro.product.cpu.abi");
+    let abilist_raw = prop("ro.product.cpu.abilist");
 
     let dt_comp_list: Vec<String> = dt_compatible
         .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| source.normalize(s))
         .filter(|s| !s.is_empty())
         .collect();
     let dt_comp_text = dt_comp_list.join(" ");
-    let dt_model_text = dt_model.unwrap_or("").trim().to_ascii_lowercase();
-    let arch = machine_arch.unwrap_or("").trim().to_ascii_lowercase();
+    let dt_model_text = source.normalize(dt_model.unwrap_or(""));
+    let arch = source.normalize(machine_arch.unwrap_or(""));
 
     let identity_blob = join_non_empty(&[
         &manufacturer,
@@ -132,7 +282,7 @@ pub fn classify_target_identity(
     if identity_blob.is_empty() {
         return reject_identity(
             IdentityStatus::UnverifiedIdentity,
-            "Core product identity properties are absent; refusing to assume target hardware.",
+            IdentityReason::MissingCore,
         );
     }
 
@@ -141,24 +291,15 @@ pub fn classify_target_identity(
         .iter()
         .any(|vendor| contains_token(&identity_blob, vendor))
     {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Observed identity matches a non-PICO vendor.",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::OtherVendor);
     }
 
     // 2. Require independent PICO/ByteDance vendor proof from manufacturer or brand.
     if !manufacturer.is_empty() && !is_pico_vendor(&manufacturer) {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Reported ro.product.manufacturer is not PICO or ByteDance.",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::Manufacturer);
     }
     if !brand.is_empty() && !is_pico_vendor(&brand) {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Reported ro.product.brand is not PICO or ByteDance.",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::Brand);
     }
     let has_pico_vendor = !manufacturer.is_empty() || !brand.is_empty();
 
@@ -174,42 +315,24 @@ pub fn classify_target_identity(
         IdentityStatus::NonPicoDevice
     };
     if !model.is_empty() && !is_standard_pico4_model(&model) {
-        return reject_identity(
-            mismatch_status,
-            "Reported ro.product.model does not match standard PICO 4 ('PICO 4' or 'A8110').",
-        );
+        return reject_identity(mismatch_status, IdentityReason::Model);
     }
     if !device.is_empty() && !is_standard_pico4_product_token(&device) {
-        return reject_identity(
-            mismatch_status,
-            "Reported ro.product.device does not match a standard PICO 4 identifier.",
-        );
+        return reject_identity(mismatch_status, IdentityReason::Device);
     }
     if !name.is_empty() && !is_standard_pico4_product_token(&name) {
-        return reject_identity(
-            mismatch_status,
-            "Reported ro.product.name does not match a standard PICO 4 identifier.",
-        );
+        return reject_identity(mismatch_status, IdentityReason::ProductName);
     }
 
     // 5. Reject ABI, abilist, and runtime machine architecture mismatches.
     if !abi.is_empty() && !is_arm64_abi(&abi) {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Primary CPU ABI is not ARM64 Little Endian (expected arm64-v8a).",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::Abi);
     }
     if !abilist_raw.is_empty() && !is_valid_arm64_abilist(&abilist_raw, &abi) {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Reported ro.product.cpu.abilist conflicts with ARM64 Little Endian ABI.",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::AbiList);
     }
     if !arch.is_empty() && !is_arm64_machine_arch(&arch) {
-        return reject_identity(
-            IdentityStatus::NonPicoDevice,
-            "Observed runtime machine architecture conflicts with ARM64 Little Endian.",
-        );
+        return reject_identity(IdentityStatus::NonPicoDevice, IdentityReason::Machine);
     }
 
     // 6. Reject conflicting or incompatible SoC, hardware, or device-tree fields.
@@ -217,24 +340,12 @@ pub fn classify_target_identity(
         .iter()
         .any(|conflict| platform_blob.contains(conflict))
     {
-        return reject_identity(
-            mismatch_status,
-            "Reported SoC or hardware platform conflicts with SM8250/Kona-class hardware.",
-        );
+        return reject_identity(mismatch_status, IdentityReason::ConflictingSoc);
     }
     for (field_val, reason) in [
-        (
-            platform.as_str(),
-            "Reported ro.board.platform does not match SM8250/Kona-class hardware.",
-        ),
-        (
-            hardware.as_str(),
-            "Reported ro.hardware does not match SM8250/Kona-class hardware.",
-        ),
-        (
-            boot_hardware.as_str(),
-            "Reported ro.boot.hardware does not match SM8250/Kona-class hardware.",
-        ),
+        (platform.as_str(), IdentityReason::BoardPlatform),
+        (hardware.as_str(), IdentityReason::Hardware),
+        (boot_hardware.as_str(), IdentityReason::BootHardware),
     ] {
         if !field_val.is_empty()
             && !COMPATIBLE_PLATFORM_HINTS
@@ -245,10 +356,7 @@ pub fn classify_target_identity(
         }
     }
     if !dt_comp_list.is_empty() && !dt_matches_pico4_family(&dt_comp_list) {
-        return reject_identity(
-            mismatch_status,
-            "Device-tree compatible strings do not match standard PICO 4 / SM8250-class hardware.",
-        );
+        return reject_identity(mismatch_status, IdentityReason::DtCompatible);
     }
 
     // 7. Require independent vendor proof, standard PICO 4 / A8110 / phoenix marker, and ARM64 ABI.
@@ -260,8 +368,7 @@ pub fn classify_target_identity(
     let has_pico4_label = is_pico4_exact(&model)
         || is_pico4_exact(&device)
         || is_pico4_exact(&name)
-        || contains_token(&dt_model_text, "pico4")
-        || has_adjacent_tokens(&dt_model_text, "pico", "4");
+        || source.matches_dt_model(&dt_model_text);
     let has_a8110_marker =
         is_a8110_token(&model) || is_a8110_token(&device) || is_a8110_token(&name);
     let has_phoenix_codename = is_phoenix_token(&device)
@@ -293,26 +400,23 @@ pub fn classify_target_identity(
         && (has_pico4_label || has_a8110_marker || has_phoenix_codename)
         && has_arm64_abi
     {
-        let reason = if has_a8110_marker {
-            "Observed fields match standard PICO 4 (A8110 family) candidate criteria; \
-             A8110/Phoenix identifiers alone do not disambiguate Pro or Enterprise editions."
-        } else {
-            "Observed fields match standard PICO 4 candidate criteria with no detected conflicts."
-        };
-        return IdentityVerdict {
+        return IdentityDecision {
             status: IdentityStatus::ConfirmedPico4Candidate,
             allowed: true,
             matched_signals: signals,
-            reason,
+            reason: if has_a8110_marker {
+                IdentityReason::CandidateA8110
+            } else {
+                IdentityReason::Candidate
+            },
         };
     }
 
-    IdentityVerdict {
+    IdentityDecision {
         status: IdentityStatus::UnverifiedIdentity,
         allowed: false,
         matched_signals: signals,
-        reason: "Observed fields are insufficient to confirm standard PICO 4 \
-                 (requires PICO/ByteDance vendor, standard PICO 4/A8110/phoenix marker, and ARM64 ABI).",
+        reason: IdentityReason::Insufficient,
     }
 }
 
@@ -351,8 +455,8 @@ pub(super) fn dt_matches_pico4_family(dt_comp_list: &[String]) -> bool {
         .any(|entry| DT_COMPATIBLE_HINTS.iter().any(|tok| entry.contains(tok)))
 }
 
-fn reject_identity(status: IdentityStatus, reason: &'static str) -> IdentityVerdict {
-    IdentityVerdict {
+fn reject_identity(status: IdentityStatus, reason: IdentityReason) -> IdentityDecision {
+    IdentityDecision {
         status,
         allowed: false,
         matched_signals: Vec::new(),
@@ -470,14 +574,14 @@ fn is_standard_pico4_product_token(s: &str) -> bool {
     is_pico4_exact(s) || is_a8110_token(s) || is_phoenix_token(s)
 }
 
-fn detect_sibling_pico_variant(variant_blob: &str) -> Option<&'static str> {
+fn detect_sibling_pico_variant(variant_blob: &str) -> Option<IdentityReason> {
     if contains_token(variant_blob, "ultra")
         || contains_token(variant_blob, "pico4u")
         || contains_token(variant_blob, "pico4ultra")
         || contains_token(variant_blob, "4ultra")
         || contains_token(variant_blob, "a9210")
     {
-        return Some("Detected sibling PICO 4 Ultra variant, not standard PICO 4.");
+        return Some(IdentityReason::Ultra);
     }
     if contains_token(variant_blob, "enterprise")
         || contains_token(variant_blob, "pico4enterprise")
@@ -488,13 +592,13 @@ fn detect_sibling_pico_variant(variant_blob: &str) -> Option<&'static str> {
         || contains_token(variant_blob, "a8110-e")
         || contains_token(variant_blob, "a8110_e")
     {
-        return Some("Detected sibling PICO 4 Enterprise variant, not standard PICO 4.");
+        return Some(IdentityReason::Enterprise);
     }
     if contains_token(variant_blob, "pro")
         || contains_token(variant_blob, "pico4pro")
         || has_adjacent_tokens(variant_blob, "pico", "4pro")
     {
-        return Some("Detected sibling PICO 4 Pro variant, not standard PICO 4.");
+        return Some(IdentityReason::Pro);
     }
     if contains_token(variant_blob, "neo")
         || contains_token(variant_blob, "neo2")
@@ -510,7 +614,7 @@ fn detect_sibling_pico_variant(variant_blob: &str) -> Option<&'static str> {
             .iter()
             .any(|digit| has_adjacent_tokens(variant_blob, "pico", digit))
     {
-        return Some("Detected another PICO headset generation, not standard PICO 4.");
+        return Some(IdentityReason::OtherGeneration);
     }
     None
 }
