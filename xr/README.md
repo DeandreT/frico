@@ -58,6 +58,24 @@ Both diagnostics run strictly offline once pinned FOSS `.pkg.tar.zst` archives a
 
 ### 1. Client-ABI Diagnostic (`tools/real_monado_openxr_diag.py`)
 
+Both Monado diagnostics use the paired `frico-rs` artifact verifier for local
+archive and optional `packages.lock` pins. For direct `verify-inputs`, `run`,
+or service `self-test` invocations, use the executable in the Python
+environment's `bin` directory or set `FRICO_RS_BIN` to its absolute path.
+Diagnostic applications use a prebuilt engine. Help, `pins`, and contract
+reporting work without it.
+
+The XR developer test runner shares one pairing across both Monado self-tests
+and the synthetic input tests. It honors an explicit `FRICO_RS_BIN`, including
+an invalid value, or builds the missing host engine once in private scratch
+with the installed nightly toolchain and cached Cargo dependencies.
+
+Archive paths reject final-component symlinks; the optional lock follows
+symlinks to bounded regular files and keeps the diagnostic lock syntax. The
+service prechecks every archive before extraction. Extractors consume the
+verified snapshots, with private regular-file copies for the existing driver
+stage. Scratch uses the requested work directory where applicable, or `TMPDIR`.
+
 Loads genuine Holo Core `libopenxr_loader.so.1.1.53` and `libopenxr_monado.so` without a running service:
 
 - Verifies loader negotiation, exact 46 advertised Monado extensions (including `XR_BD_controller_interaction`, `XR_FB_display_refresh_rate`, `XR_MND_headless`, `XR_KHR_vulkan_enable{,2}`), honest `XR_ERROR_RUNTIME_FAILURE` on `xrCreateInstance` when `/run/monado_comp_ipc` is absent, and distinct negative controls for missing/malformed manifest, missing `libvulkan.so.1`, and missing loader.

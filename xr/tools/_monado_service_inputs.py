@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+from typing import BinaryIO
 
 import real_monado_openxr_diag as client_diag
 
@@ -40,6 +41,7 @@ def _extract_pkg_to_tree(
     icd_root: Path,
     seen_paths: dict[str, str],
     *,
+    verified: BinaryIO,
     select_member: Callable[[str, str], bool],
     store_member: Callable[[Path, str, str, bytes | str, dict[str, str], str], None],
     icd_files: frozenset[str],
@@ -55,7 +57,8 @@ def _extract_pkg_to_tree(
         )
 
     proc = subprocess.Popen(
-        ["zstd", "-dc", "--", str(pkg_path)],
+        ["zstd", "-dc", "--"],
+        stdin=verified,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )

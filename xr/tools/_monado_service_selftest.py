@@ -381,8 +381,9 @@ def run_self_test(
         os.mkfifo(fifo)
         try:
             verify_inputs(td_path, td_path / "b", td_path / "i", repo_root=repo_root)
-        except (ServiceDiagError, client_diag.DiagError):
-            pass
+        except (ServiceDiagError, client_diag.DiagError) as exc:
+            if fifo.name not in str(exc) or "non-regular file" not in str(exc):
+                raise
         else:
             raise AssertionError(
                 "verify_and_stage_service_inputs must reject FIFO without blocking"

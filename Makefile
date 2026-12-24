@@ -43,7 +43,7 @@ help:
 	  '  make test-bringup-kernel                         Run synthetic diagnostic Kconfig tests (Python libfdt required)' \
 	  '  make test-bringup-firmware                       Run synthetic firmware tests (Brotli, e2fsprogs, pinned DSP ELF or offline build tools, and qemu-aarch64 on x86-64)' \
 	  '  make test-bringup-rust RUST_TARGET_DIR=/outside/dir  Run offline diagnostic init policy tests (nightly nextest)' \
-	  '  make test-xr                                     Run optional offline xr/ C/C++/ARM64 test suite' \
+	  '  make test-xr                                     Run optional offline xr/ Rust/OpenXR and C++ ABI tests on ARM64' \
 	  '  make test-graphics                               Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \
 	  '  make test-rust [RUST_TARGET_DIR=/outside/dir]    Run the offline Rust host workspace tests (nightly nextest)' \
 	  '  make fetch-inputs INPUTS=/outside/dir            Explicit opt-in: stage pinned public FOSS inputs into a new private dir' \

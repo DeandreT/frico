@@ -28,6 +28,7 @@ Design boundaries:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import importlib.util
 import json
 import os
@@ -36,7 +37,7 @@ import re
 import sys
 import tempfile
 from types import ModuleType
-from typing import Any
+from typing import Any, BinaryIO
 
 # Direct scripts and importlib consumers need the same sibling module search path.
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
@@ -47,6 +48,7 @@ import _monado_client_evidence
 import _monado_client_inputs
 import _monado_client_sandbox
 import _monado_input_files
+import _monado_verified_inputs as _verified_inputs
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -143,12 +145,12 @@ ALLOWED_EXACT_SYMLINKS: dict[str, str] = {
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_LOCK_FILE_BYTES = 8 * 1024 * 1024
-_MAX_PKG_FILE_BYTES = 128 * 1024 * 1024
 
 # Keep the former entrypoint names available to VM, service, and other XR callers.
 DiagError = _monado_input_files.DiagError
 _sha256_bytes = _monado_input_files._sha256_bytes
 _read_regular_file_bytes = _monado_input_files._read_regular_file_bytes
+# The controller verifier still uses this for its separate pthread staging.
 _sha256_regular_file = _monado_input_files._sha256_regular_file
 _parse_aarch64_elf_info = _monado_input_files._parse_aarch64_elf_info
 _normalize_tar_path = _monado_client_inputs._normalize_tar_path
@@ -180,10 +182,12 @@ def _validate_symlink_target(member_path: str, target: str) -> str:
 def _extract_allowlisted_from_pkg(
     pkg_path: Path,
     allow_files: set[str],
+    verified: BinaryIO | None = None,
 ) -> tuple[list[str], dict[str, tuple[str, bytes | str]]]:
     return _monado_client_inputs._extract_allowlisted_from_pkg(
         pkg_path,
         allow_files,
+        verified=verified,
         normalize_path=_normalize_tar_path,
         validate_symlink=_validate_symlink_target,
         parse_licenses=_parse_pkginfo_licenses,
@@ -410,18 +414,12 @@ def guest_contract(repo_root: Path = DEFAULT_REPO_ROOT) -> dict[str, Any]:
     }
 
 
-def _parse_packages_lock(lock_path: Path, expected_sha256: str) -> dict[str, str]:
-    raw_bytes = _read_regular_file_bytes(
-        lock_path,
-        max_bytes=_MAX_LOCK_FILE_BYTES,
-        nofollow=False,
-        label=f"packages.lock ({lock_path})",
+def _parse_packages_lock(
+    lock_path: Path, expected_sha256: str, *, scratch_dir: Path | None = None
+) -> dict[str, str]:
+    raw_bytes = _verified_inputs.read_pinned_lock(
+        lock_path, expected_sha256, limit=_MAX_LOCK_FILE_BYTES, scratch_dir=scratch_dir
     )
-    actual = _sha256_bytes(raw_bytes)
-    if actual != expected_sha256:
-        raise DiagError(
-            f"packages.lock SHA-256 mismatch: expected {expected_sha256}, got {actual}"
-        )
     entries: dict[str, str] = {}
     for raw_line in raw_bytes.decode("utf-8").splitlines():
         line = raw_line.strip()
@@ -438,6 +436,7 @@ def verify_inputs_dir(
     *,
     packages_lock: Path | None = None,
     repo_root: Path = DEFAULT_REPO_ROOT,
+    scratch_dir: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, tuple[str, bytes | str]]]:
     """Verify all 6 pinned .pkg.tar.zst inputs, FOSS licenses, and extracted member digests."""
     pins = resolve_diagnostic_pins(repo_root)
@@ -446,89 +445,32 @@ def verify_inputs_dir(
         lock_entries = _parse_packages_lock(
             packages_lock,
             pins["pin_references"]["overpressure_packages_lock"]["sha256"],
+            scratch_dir=scratch_dir,
         )
 
-    verified_packages: list[dict[str, Any]] = []
-    all_extracted: dict[str, tuple[str, bytes | str]] = {}
+    with tempfile.TemporaryDirectory(
+        prefix="frico-monado-client-inputs-", dir=scratch_dir
+    ) as td:
+        return _verify_input_packages(inputs_dir, pins, lock_entries, Path(td))
 
-    for pkg in pins["packages"]:
-        pkg_path = inputs_dir / pkg["filename"]
-        actual_size, actual_sha = _sha256_regular_file(
-            pkg_path,
-            max_bytes=_MAX_PKG_FILE_BYTES,
-            nofollow=True,
-            label=pkg["filename"],
-        )
-        if actual_size != pkg["size"]:
-            raise DiagError(
-                f"{pkg['filename']}: size mismatch (expected {pkg['size']}, got {actual_size})"
-            )
-        if actual_sha != pkg["sha256"]:
-            raise DiagError(
-                f"{pkg['filename']}: SHA-256 mismatch (expected {pkg['sha256']}, got {actual_sha})"
-            )
-        if lock_entries is not None and pkg["repo"] in ("core", "extra"):
-            lock_sha = lock_entries.get(pkg["filename"])
-            if lock_sha != actual_sha:
-                raise DiagError(
-                    f"{pkg['filename']}: packages.lock mismatch (lock={lock_sha!r}, actual={actual_sha!r})"
-                )
 
-        licenses, members = _extract_allowlisted_from_pkg(
-            pkg_path, set(pkg["extract_files"])
-        )
-        if not licenses:
-            raise DiagError(f"{pkg['filename']}: .PKGINFO declared no license")
-        bad_lic = [lic for lic in licenses if lic not in ALLOWED_FOSS_LICENSES]
-        if bad_lic:
-            raise DiagError(f"{pkg['filename']}: non-allowlisted license(s): {bad_lic}")
-
-        for rel, entry in members.items():
-            if rel in all_extracted:
-                raise DiagError(f"Duplicate extracted member across packages: {rel}")
-            all_extracted[rel] = entry
-
-        verified_packages.append(
-            {
-                "name": pkg["name"],
-                "filename": pkg["filename"],
-                "sha256": actual_sha,
-                "size": actual_size,
-                "licenses": licenses,
-                "pin_source": pkg["pin_source"],
-            }
-        )
-
-    verified_members: dict[str, dict[str, Any]] = {}
-    for rel, spec in pins["expected_member_digests"].items():
-        if rel not in all_extracted:
-            raise DiagError(f"Expected member missing from extraction: {rel}")
-        kind, payload = all_extracted[rel]
-        if kind != "file" or not isinstance(payload, bytes):
-            raise DiagError(
-                f"Expected regular file for digested member {rel}, got {kind}"
-            )
-        actual_sha = _sha256_bytes(payload)
-        if actual_sha != spec["sha256"]:
-            raise DiagError(
-                f"Member {rel}: SHA-256 mismatch (expected {spec['sha256']}, got {actual_sha})"
-            )
-        info: dict[str, Any] = {"sha256": actual_sha, "size": len(payload)}
-        if spec.get("require_aarch64_elf"):
-            elf = _parse_aarch64_elf_info(payload, rel)
-            if spec.get("elf_build_id") and elf["elf_build_id"] != spec["elf_build_id"]:
-                raise DiagError(
-                    f"Member {rel}: Build-ID mismatch (expected {spec['elf_build_id']}, got {elf['elf_build_id']})"
-                )
-            info["elf_build_id"] = elf["elf_build_id"]
-        verified_members[rel] = info
-
-    report = {
-        "packages_lock_verified": lock_entries is not None,
-        "verified_packages": verified_packages,
-        "verified_member_digests": verified_members,
-    }
-    return report, all_extracted
+def _verify_input_packages(
+    inputs_dir: Path,
+    pins: dict[str, Any],
+    lock_entries: dict[str, str] | None,
+    scratch_dir: Path,
+    *,
+    snapshots: Mapping[str, _verified_inputs.PackageSnapshot] | None = None,
+) -> tuple[dict[str, Any], dict[str, tuple[str, bytes | str]]]:
+    return _monado_client_inputs.verify_input_packages(
+        inputs_dir,
+        pins,
+        lock_entries,
+        scratch_dir,
+        extract=_extract_allowlisted_from_pkg,
+        allowed_licenses=ALLOWED_FOSS_LICENSES,
+        snapshots=snapshots,
+    )
 
 
 def _write_rootfs_tree(
@@ -564,7 +506,10 @@ def run_isolated_diagnostic(
         raise DiagError(f"Missing ARM64 frico-xr-probe binary: {probe_bin}")
 
     input_verification, extracted = verify_inputs_dir(
-        inputs_dir, packages_lock=packages_lock, repo_root=repo_root
+        inputs_dir,
+        packages_lock=packages_lock,
+        repo_root=repo_root,
+        scratch_dir=work_dir,
     )
     ldso_host, emu_binds = _collect_host_qemu_emu_binds()
 
