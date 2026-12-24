@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
-//! Synthetic offline integration tests for `frico_rs::device` and `frico-rs device assess`.
+//! Synthetic offline integration tests for `device_tools::device` and `frico-rs device assess`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,8 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use frico_rs::common::TextRender;
-use frico_rs::device::{
+use device_tools::common::TextRender;
+use device_tools::device::{
     ASSESSMENT_SCHEMA_VERSION, AssessArgs, AssessmentReport, GateStatus, IdentityStatus,
     OverallStatus, assess, assess_probe_value, assess_with_recovery_manifest,
     classify_target_identity, parse_kernel_version,
@@ -179,7 +179,7 @@ fn valid_locked_stock_pico4_and_a8110_probes_assess_honestly() {
     assert_eq!(report.exit_code(), 0);
     assert_eq!(
         report.observed_boot_state,
-        frico_rs::device::ObservedBootState::Locked
+        device_tools::device::ObservedBootState::Locked
     );
     assert!(!report.already_unlocked);
     assert!(!report.native_boot_ready);
@@ -286,7 +286,7 @@ fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
         assert!(!assessed.already_unlocked);
         assert_eq!(
             assessed.observed_boot_state,
-            frico_rs::device::ObservedBootState::Unknown
+            device_tools::device::ObservedBootState::Unknown
         );
         assert!(!assessed.device_installation_allowed);
     }
@@ -294,7 +294,7 @@ fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
 
 #[test]
 fn unlocked_stock_candidate_recognized_without_oem_eligibility() {
-    use frico_rs::device::ObservedBootState;
+    use device_tools::device::ObservedBootState;
 
     let mut probe = sample_probe_json();
     let identity = &mut probe["properties"]["identity"];

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use frico_diag_init::early::{Terminal, console, mount_virtual, read_sys};
-use frico_diag_init::policy::{ATTR_MAX, Charge, Stop, attribute, ncm_status};
+use diag_init::early::{Terminal, console, mount_virtual, read_sys};
+use diag_init::policy::{ATTR_MAX, Charge, Stop, attribute, ncm_status};
 
 use crate::physical::{allowed_gadget_window, summary};
 
@@ -206,7 +206,7 @@ fn configure(
 }
 
 fn read_setting(path: PathBuf) -> io::Result<Vec<u8>> {
-    frico_diag_init::early::read_small(
+    diag_init::early::read_small(
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)

@@ -7,8 +7,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use frico_rs::common::{MAX_PATH_DEPTH, TextRender};
-use frico_rs::firmware::{
+use device_tools::common::{MAX_PATH_DEPTH, TextRender};
+use device_tools::firmware::{
     self, EntryIssueKind, MAX_CHECKSUMS_BYTES, MAX_CHECKSUMS_LINES, VerifyArgs, VerifyManifestArgs,
 };
 use sha2::{Digest, Sha256};

@@ -1,6 +1,6 @@
 # Frico Offline Rust CLI (`rust/`)
 
-MIT-licensed native Rust verification and read-only inspection tooling (`frico-rs` binary, `frico_rs` library) coexisting alongside the Python `frico` CLI with no changes to Python APIs.
+MIT-licensed native Rust verification and read-only inspection tooling (`device-tools` package, `device_tools` library, `frico-rs` binary) coexisting alongside the Python `frico` CLI with no changes to Python APIs.
 
 ## Scope & Limits
 
@@ -14,7 +14,7 @@ MIT-licensed native Rust verification and read-only inspection tooling (`frico-r
 - **Offline hardware registration:** `hardware registration --root <snapshot>` correlates the Phoenix device tree, Linux driver bindings, and sysfs class ancestry for the four OV7251 slots, IMX471, ALSA playback/capture, and QCA6390 Wi-Fi/Bluetooth. It accepts only a caller-supplied offline tree, refuses `/` and linked or mounted `sys` trees, and opens no `/dev` nodes. See [registration evidence](#registration-evidence).
 - **Static kernel checks only:** `kernel check` inspects static `.config` text and optional `.ko` ELF/`.modinfo` metadata only. It performs **no cryptographic module signature trust verification and never loads kernel modules**.
 - **Privacy defaults:** Error responses and reports use static codes and aggregate counts without echoing raw host paths, personal filenames, device serials, untrusted JSON snippets, or invalid CLI argument values.
-- **Safety lints:** `#![deny(unsafe_code)]` on `frico_rs` (narrowly audited UAPI calls only in `hardware::video`); `#![forbid(unsafe_code)]` on the `frico-rs` binary and `common`.
+- **Safety lints:** `#![deny(unsafe_code)]` on `device_tools` (narrowly audited UAPI calls only in `hardware::video`); `#![forbid(unsafe_code)]` on the `frico-rs` binary and `common`.
 
 ## Required Input Schemas
 
@@ -32,11 +32,11 @@ a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447  hello.txt
 - `hardware video`: explicit canonical Linux V4L2 character device path (`--device`, e.g., `/dev/video0`).
 - `kernel check`: Kbuild-resolved Linux `.config` file (`--config`), plus optional uncompressed `.ko` module (`--module`) and expected target release (`--release`). Linux 7.2's `CONFIG_BINDGEN_VERSION_TEXT` (for example, `"bindgen 0.71.1"`) is reported as `config_bindgen_version: 7101` when no numeric bindgen version is set. This reads recorded metadata without running bindgen.
 
-## Building
+## Userspace Workspace & Builds
 
-Requires Rust `>= 1.88` (edition 2024) and an out-of-tree `--target-dir` (top-level `target/` in this repository is the Python `frico_target` package; `/rust/target/` is gitignored).
+`rust/Cargo.toml` is the userspace workspace root (Cargo resolver 3), and `rust/Cargo.lock` stays here. `device-tools` is the default package and `cargo run` selects the `frico-rs` CLI. Select any additional binary in this package with `--bin NAME`. Add a workspace member only when a real shared userspace crate is needed. The `diag-init` package in `bringup/init/` keeps its own manifest and lockfile; Linux kernel builds remain under Kbuild.
 
-- `--offline` requires all locked crates from `rust/Cargo.lock` to already exist in your local Cargo cache. On a fresh machine with network access, omit `--offline` on the first build (keeping `--locked`).
+Requires Rust `>= 1.88` (edition 2024) and an out-of-tree `--target-dir`. The repository's top-level `target/` is the Python `frico_target` package, not a Cargo output directory. `--offline --locked` requires the workspace's locked dependencies to be available in the local Cargo cache.
 
 ```bash
 WORK_DIR=$(mktemp -d -t frico-work.XXXXXX)
@@ -44,11 +44,11 @@ TARGET_DIR=$(mktemp -d -t frico-rust-target.XXXXXX)
 chmod 700 "$WORK_DIR" "$TARGET_DIR"
 
 # Offline build (when local Cargo cache already holds rust/Cargo.lock crates)
-cargo build --manifest-path rust/Cargo.toml --offline --locked --release \
+cargo build --manifest-path rust/Cargo.toml --bin frico-rs --offline --locked --release \
   --target-dir "$TARGET_DIR"
 
 # Static ARM64 build (requires `rustup target add aarch64-unknown-linux-musl`; uses bundled `rust-lld`)
-cargo build --manifest-path rust/Cargo.toml --offline --locked --release \
+cargo build --manifest-path rust/Cargo.toml --bin frico-rs --offline --locked --release \
   --target aarch64-unknown-linux-musl --target-dir "$TARGET_DIR" \
   --config 'target.aarch64-unknown-linux-musl.rustflags=["-C","linker=rust-lld","-C","linker-flavor=ld.lld","-C","target-feature=+crt-static"]'
 ```

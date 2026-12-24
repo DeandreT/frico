@@ -19,11 +19,11 @@ mod guest {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    use frico_diag_init::early::{
+    use diag_init::early::{
         ROOT_COMPATIBLE, Sampler, Terminal, boot_environment, boottime, console, mount_sys,
         read_small, read_sys, refuse_environment, supervise,
     };
-    use frico_diag_init::policy::{
+    use diag_init::policy::{
         Charge, DT_MAX, PMIC, SAMPLE_PERIOD, Stop, TSENS, Temperatures, compatible_tokens,
         is_phoenix,
     };

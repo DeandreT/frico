@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
-//! Offline synthetic integration tests for `frico_rs::kernel`.
+//! Offline synthetic integration tests for `device_tools::kernel`.
 
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use frico_rs::common::TextRender;
-use frico_rs::kernel::{
+use device_tools::common::TextRender;
+use device_tools::kernel::{
     self, CheckArgs, ConfigState, ElfClass, ElfEndianness, ElfKind, ElfMachine,
     KERNEL_CHECK_SCHEMA_VERSION, KERNEL_CHECK_SCOPE, KernelArch, KernelVersion, LicenseStatus,
     MAX_CONFIG_BYTES, MAX_MODULE_BYTES, ModinfoFieldStatus, ModuleLicenseClass,

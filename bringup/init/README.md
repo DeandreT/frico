@@ -1,6 +1,6 @@
 # Frico ARM64 diagnostic init
 
-This is a short-lived, MIT-licensed Linux PID 1 for an initramfs-only diagnostics image. The image builder and kernel remain separate; this directory emits no Android container, uses no kernel modules, and contains no firmware.
+The standalone `diag-init` Cargo package provides a short-lived, MIT-licensed Linux PID 1 for an initramfs-only diagnostics image. It keeps its own lockfile and the `diag_init` library. The image builder and kernel remain separate; this directory emits no Android container, uses no kernel modules, and contains no firmware.
 
 ## Physical image contract
 

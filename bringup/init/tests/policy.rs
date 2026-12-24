@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use frico_diag_init::policy::{
+use diag_init::policy::{
     Charge, Declaration, FIRST_SAMPLE_LIMIT, HARD_DEADLINE, OUTPUT_BUDGET, PMIC, SAMPLE_FRESHNESS,
     Stop, TSENS, Temperatures, clock_stop, dt_node_enabled, gadget_window, is_phoenix, ncm_status,
     sample_is_fresh,
