@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use artifact_integrity::digest::Sha256Digest;
 use clap::ValueEnum;
@@ -32,7 +32,7 @@ const BUNDLE_NAMES: &[&[u8]] = &[
 ];
 
 /// The encoding stored in Android's kernel section.
-#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum KernelFormat {
     Raw,
@@ -52,10 +52,10 @@ pub enum Action {
 }
 
 /// Paths and independent pins established by the caller.
-pub struct Options {
+pub struct Options<Audit = PathBuf> {
     pub kernel_bundle: PathBuf,
-    /// Receipt from the independently run kernel audit; the caller must establish its provenance.
-    pub kernel_audit: PathBuf,
+    /// Independently issued audit receipt; the caller establishes its provenance.
+    pub kernel_audit: Audit,
     pub init: PathBuf,
     pub init_sha256: String,
     pub kernel_format: KernelFormat,
@@ -85,7 +85,7 @@ pub struct Report {
 }
 
 #[derive(Deserialize)]
-struct KernelAudit {
+pub(crate) struct KernelAudit {
     verified: bool,
     sha256: AuditedHashes,
 }
@@ -129,12 +129,9 @@ fn checked_member(
     Ok(bytes)
 }
 
-fn read_bundle(options: &Options) -> Result<Bundle> {
-    let raw = read_file(&options.kernel_audit, MAX_AUDIT)?;
-    let audit: KernelAudit = serde_json::from_slice(&raw)
-        .map_err(|_| Error("kernel audit: invalid or missing verified digest bindings"))?;
+fn read_bundle(bundle_path: &Path, audit: KernelAudit) -> Result<Bundle> {
     require(audit.verified, "kernel audit did not verify the bundle")?;
-    let dir = open_directory(&options.kernel_bundle)?;
+    let dir = open_directory(bundle_path)?;
     let entries = Dir::read_from(&dir).map_err(|_| Error("could not list kernel bundle"))?;
     let mut count = 0;
     for entry in entries {
@@ -185,7 +182,23 @@ fn payload_files<'a>(
 }
 
 /// Pack or verify independently pinned local bytes without contacting a device or external service.
+/// The caller must establish the provenance of the independently issued audit receipt.
 pub fn run(options: Options) -> Result<Report> {
+    run_inner(options, |audit_path| {
+        let raw = read_file(&audit_path, MAX_AUDIT)?;
+        serde_json::from_slice(&raw)
+            .map_err(|_| Error("kernel audit: invalid or missing verified digest bindings"))
+    })
+}
+
+pub(crate) fn run_audited(options: Options<KernelAudit>) -> Result<Report> {
+    run_inner(options, Ok)
+}
+
+fn run_inner<Audit>(
+    options: Options<Audit>,
+    read_audit: impl FnOnce(Audit) -> Result<KernelAudit>,
+) -> Result<Report> {
     require(
         !matches!(
             &options.action,
@@ -200,7 +213,7 @@ pub fn run(options: Options) -> Result<Report> {
     boot_args(&options.cmdline, true)?;
     let init_pin = Sha256Digest::parse_strict(&options.init_sha256)
         .map_err(|_| Error("init: expected an explicit lowercase SHA-256 digest"))?;
-    let bundle = read_bundle(&options)?;
+    let bundle = read_bundle(&options.kernel_bundle, read_audit(options.kernel_audit)?)?;
     let init = read_file(&options.init, MAX_INIT)?;
     check_init(&init, init_pin)?;
     check_config(&bundle.config)?;
@@ -261,7 +274,19 @@ pub fn run(options: Options) -> Result<Report> {
         .map(|path| {
             let evidence = read_file(path, MAX_EVIDENCE)
                 .map_err(|_| Error("handoff evidence: expected a readable bounded regular file"))?;
-            compare_handoff(&evidence, &kernel, ramdisk.len(), &dtb)
+            compare_handoff(&evidence, &kernel, ramdisk.len(), &dtb).map_err(|error| {
+                match error.0 {
+                    "kernel address must equal a 2 MiB base plus ARM64 text_offset" => {
+                        Error("handoff evidence: kernel address must use a 2 MiB base")
+                    }
+                    "load region overlaps another component"
+                    | "load region outside the 48-bit physical address space"
+                    | "kernel and initramfs exceed the ARM64 joint 32 GiB window" => {
+                        Error("handoff evidence: invalid or overlapping load ranges")
+                    }
+                    _ => error,
+                }
+            })
         })
         .transpose()?;
     if let Some(path) = extraction {

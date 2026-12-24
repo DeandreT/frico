@@ -1,184 +1,63 @@
 # SPDX-License-Identifier: MIT
 """Pack and verify Frico's offline Android v2 diagnostics image."""
 
+from __future__ import annotations
+
 import argparse
-import hashlib
-import json
-import struct
-import sys
-import zlib
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+import os
 from pathlib import Path
+import sys
+from typing import Literal, NoReturn, cast
 
-from layout import (
-    PAGE,
-    aligned,
-    check_layout,
-    compare_handoff,
-    read_handoff,
-    read_layout,
-)
-from paths import ImageError, read_file, write_extracted, write_fresh
-from payload import (
-    DEFAULT_ARGS,
-    MAX_CONFIG,
-    MAX_CPIO,
-    MAX_DTB,
-    MAX_IMAGE,
-    MAX_IMAGE_GZ,
-    MAX_INIT,
-    MAX_RAMDISK,
-    MIB,
-    boot_args,
-    check_config,
-    check_dtb,
-    check_init,
-    compress_ramdisk,
-    digest,
-    gunzip_one,
-    kernel_header,
-    ramdisk_bytes,
+_ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(_ROOT / "bringup" / "image"), str(_ROOT / "src")]
+
+from _bridge import (
+    PROTOCOL,
+    Action,
+    AuditReceipt,
+    BootImageError,
+    KernelFormat,
+    PackRequest,
+    Report,
+    VerifyRequest,
+    at_path,
+    checked_receipt,
+    invoke,
 )
 
-MAGIC = b"ANDROID!"
-HEADER = struct.Struct("<8s10I16s512s32s1024sIQIIQ")
-MAX_BOOT = 96 * MIB
-DTB_NAME = "sm8250-pico4-phoenix.dtb"
-KERNEL_FILES = {
-    "Image": MAX_IMAGE, "Image.gz": MAX_IMAGE_GZ, DTB_NAME: MAX_DTB, "config": MAX_CONFIG,
-}
-LABEL = b"frico-offline"
+DEFAULT_ARGS = "rdinit=/init debugfs=off loglevel=7"
 
 
-def read_kernel_bundle(bundle, audit_bundle):
-    """Use only descriptor-read bytes identical to the bytes accepted by the kernel audit."""
-    parts = {
-        name: read_file(bundle / name, limit, name)
-        for name, limit in KERNEL_FILES.items()
-    }
-    # Check the manifest path is also an ordinary, bounded input before invoking the audit.
-    read_file(bundle / "artifacts.json", 64 * 1024, "kernel artifact manifest")
-    report = audit_bundle(bundle)
-    if not isinstance(report, dict) or report.get("verified") is not True:
-        raise ImageError("kernel bundle audit did not verify the bundle")
-    verified = report.get("sha256")
-    if not isinstance(verified, dict):
-        raise ImageError("kernel bundle audit did not return checked digests")
-    for name, data in parts.items():
-        if verified.get(name) != digest(data):
-            raise ImageError(f"kernel bundle audit digest mismatch for {name}")
-    return parts
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse diagnostics can otherwise echo private values from the command line.
+        super().error("invalid arguments; see --help")
 
 
-@dataclass(frozen=True)
-class Payloads:
-    image: bytes
-    kernel: bytes
-    dtb: bytes
-    cpio: bytes
-    ramdisk: bytes
+@dataclass
+class Parsed(argparse.Namespace):
+    mode: Literal["pack", "verify"] = "verify"
+    kernel_bundle: Path = Path()
+    init: Path = Path()
+    init_sha256: str = ""
+    kernel_format: KernelFormat = "raw"
+    layout: Path | None = None
+    handoff_evidence: Path | None = None
+    cmdline: str = DEFAULT_ARGS
+    output: Path | None = None
+    boot_image: Path | None = None
+    extract_to: Path | None = None
 
 
-def make_payloads(parts, init, expected, kernel_format):
-    check_config(parts["config"])
-    image = parts["Image"]
-    zipped = parts["Image.gz"]
-    if gunzip_one(zipped, MAX_IMAGE, "Image.gz") != image:
-        raise ImageError("Image.gz does not expand to the audited Image")
-    check_init(init, expected)
-    cpio = ramdisk_bytes(init)
-    return Payloads(image, image if kernel_format == "raw" else zipped, parts[DTB_NAME],
-                    cpio, compress_ramdisk(cpio))
-
-
-def legacy_image_id(kernel, ramdisk, dtb):
-    # AOSP v2's legacy identification field; this is not used as an integrity proof.
-    sha = hashlib.sha1(usedforsecurity=False)
-    for data in (kernel, ramdisk, b"", b"", dtb):
-        sha.update(data)
-        sha.update(struct.pack("<I", len(data)))
-    return sha.digest().ljust(32, b"\0")
-
-
-def pack(payloads, layout, args):
-    kernel, ramdisk, dtb = payloads.kernel, payloads.ramdisk, payloads.dtb
-    header = HEADER.pack(
-        MAGIC, len(kernel), layout.kernel_addr, len(ramdisk), layout.ramdisk_addr,
-        0, 0, layout.tags_addr, layout.page_size, 2, 0, LABEL, boot_args(args),
-        legacy_image_id(kernel, ramdisk, dtb), b"", 0, 0, HEADER.size, len(dtb), layout.dtb_addr,
-    )
-    pieces = (header, kernel, ramdisk, dtb)
-    total = sum(aligned(len(piece), PAGE) for piece in pieces)
-    if total > MAX_BOOT:
-        raise ImageError("boot image exceeds the 96 MiB size ceiling")
-    return b"".join(piece.ljust(aligned(len(piece), PAGE), b"\0") for piece in pieces)
-
-
-def verify(data, expected, layout, args, kernel_format):
-    if len(data) < PAGE or len(data) > MAX_BOOT:
-        raise ImageError("boot image size outside allowed bounds")
-    (
-        magic, kernel_size, kernel_addr, ramdisk_size, ramdisk_addr, second_size, second_addr,
-        tags_addr, page, version, os_version, board, cmdline, image_id, extra,
-        recovery_size, recovery_offset, header_size, dtb_size, dtb_addr,
-    ) = HEADER.unpack_from(data)
-    if (
-        (magic, version, page, header_size) != (MAGIC, 2, PAGE, HEADER.size)
-        or any((second_size, second_addr, recovery_size, recovery_offset, os_version))
-        or board != LABEL.ljust(16, b"\0") or any(extra)
-    ):
-        raise ImageError("unexpected Android v2 format, identifier, or forbidden section")
-    if (kernel_addr, ramdisk_addr, tags_addr, dtb_addr) != (
-        layout.kernel_addr, layout.ramdisk_addr, layout.tags_addr, layout.dtb_addr
-    ):
-        raise ImageError("boot header addresses do not match the supplied layout")
-    if cmdline != boot_args(args).ljust(512, b"\0"):
-        raise ImageError("boot image cmdline differs from the approved diagnostic args")
-    kernel_limit = MAX_IMAGE if kernel_format == "raw" else MAX_IMAGE_GZ
-    if not (
-        0 < kernel_size <= kernel_limit and 0 < ramdisk_size <= MAX_RAMDISK
-        and 0 < dtb_size <= MAX_DTB
-    ):
-        raise ImageError("boot component size outside allowed bounds")
-    if any(data[HEADER.size:PAGE]):
-        raise ImageError("boot header contains nonzero page padding")
-
-    offset = PAGE
-    unpacked = {}
-    for name, size in (("kernel", kernel_size), ("initramfs.cpio.gz", ramdisk_size),
-                       (DTB_NAME, dtb_size)):
-        end = offset + size
-        next_offset = aligned(end, PAGE)
-        if next_offset > len(data):
-            raise ImageError(f"boot image truncated in {name} or its padding")
-        if any(data[end:next_offset]):
-            raise ImageError(f"nonzero padding after {name}")
-        unpacked[name] = data[offset:end]
-        offset = next_offset
-    if offset != len(data):
-        raise ImageError("unexpected data after the sole DTB section")
-
-    kernel_bytes = unpacked.pop("kernel")
-    ramdisk = unpacked["initramfs.cpio.gz"]
-    dtb = unpacked[DTB_NAME]
-    if image_id != legacy_image_id(kernel_bytes, ramdisk, dtb):
-        raise ImageError("Android v2 legacy image ID mismatch")
-    if kernel_bytes != expected.kernel or dtb != expected.dtb:
-        raise ImageError("boot kernel or DTB differs from the audited exact bytes")
-    if gunzip_one(ramdisk, MAX_CPIO, "ramdisk") != expected.cpio:
-        raise ImageError("ramdisk newc differs from the exact six-entry production archive")
-    if ramdisk != expected.ramdisk:
-        raise ImageError("ramdisk gzip differs from the deterministic encoding")
-    if kernel_format == "gzip":
-        unpacked["Image.gz"] = kernel_bytes
-        unpacked["Image"] = gunzip_one(kernel_bytes, MAX_IMAGE, "boot kernel")
-    else:
-        unpacked["Image"] = kernel_bytes
-    return unpacked
-
-
-def cli():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def cli() -> argparse.ArgumentParser:
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in ("pack", "verify"):
         command = modes.add_parser(mode, allow_abbrev=False)
@@ -200,61 +79,106 @@ def cli():
     return parser
 
 
-def run(args, audit_bundle):
-    if args.handoff_evidence and (args.mode != "verify" or args.extract_to):
-        raise ImageError("handoff evidence: requires read-only verify without --extract-to")
-    boot_args(args.cmdline)
-    parts = read_kernel_bundle(args.kernel_bundle, audit_bundle)
-    init = read_file(args.init, MAX_INIT, "production init")
-    payloads = make_payloads(parts, init, args.init_sha256, args.kernel_format)
-    kernel = kernel_header(payloads.image)
-    dtb = check_dtb(payloads.dtb)
-    layout = read_layout(args.layout, kernel.text_offset)
-    layout_report = check_layout(layout, kernel, len(payloads.kernel), len(payloads.ramdisk), dtb,
-                                 len(payloads.dtb), args.layout is not None)
-
-    def readback(data):
-        unpacked = verify(data, payloads, layout, args.cmdline, args.kernel_format)
-        return data, unpacked
-
-    handoff = {}
-    if args.mode == "pack":
-        data, unpacked = write_fresh(args.output, pack(payloads, layout, args.cmdline), readback)
-    else:
-        data, unpacked = readback(read_file(args.boot_image, MAX_BOOT, "boot image"))
-        if args.handoff_evidence:
-            evidence = read_handoff(args.handoff_evidence)
-            handoff["handoff_comparison"] = compare_handoff(evidence, kernel, len(payloads.ramdisk), dtb)
-        if args.extract_to:
-            write_extracted(args.extract_to, unpacked)
-    return {
-        "verified": True,
-        "offline_only": True,
-        "header_version": 2,
-        "boot_size": len(data),
-        "boot_sha256": digest(data),
-        "kernel_format": args.kernel_format,
-        "kernel_arm64_image_size": kernel.image_size,
-        "kernel_efi_image_size": kernel.efi_size or None,
-        "layout": layout_report,
-        "kernel_bundle_sha256": {name: digest(value) for name, value in parts.items()},
-        "init_sha256": args.init_sha256,
-        "payload_sha256": {name: digest(value) for name, value in unpacked.items()},
-        "cmdline": args.cmdline,
-        **handoff,
-    }
-
-
-def main(argv=None):
-    args = cli().parse_args(argv)
+@contextmanager
+def _bundle_directory(path: Path) -> Generator[int, None, None]:
+    absolute = path.absolute()
+    if absolute.anchor != "/" or ".." in absolute.parts:
+        raise BootImageError("kernel bundle path must not contain '..' or a non-local root")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags | os.O_PATH)
     try:
-        from bringup.kernel.phoenix_kernel import audit_bundle
+        for component in absolute.parts[1:]:
+            child = os.open(component, flags | os.O_PATH, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        directory = os.open(".", flags, dir_fd=fd)
+        try:
+            yield directory
+        finally:
+            os.close(directory)
+    finally:
+        os.close(fd)
 
-        print(json.dumps(run(args, audit_bundle), indent=2, sort_keys=True))
+
+@cache
+def _load_audit() -> Callable[[int], object]:
+    # The repository's bringup directories are namespace packages. Loading from
+    # the sibling file prevents another bringup package from supplying the audit.
+    spec = spec_from_file_location(
+        "_frico_phoenix_kernel_audit", _ROOT / "bringup" / "kernel" / "phoenix_kernel.py",
+    )
+    if spec is None or spec.loader is None:
+        raise BootImageError("the independent kernel audit is unavailable")
+    try:
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        audit = getattr(module, "audit_bundle_fd", None)
+    except (ImportError, OSError):
+        raise BootImageError("the independent kernel audit is unavailable") from None
+    if not callable(audit):
+        raise BootImageError("the independent kernel audit is unavailable")
+    return cast(Callable[[int], object], audit)
+
+
+def _audit(path: Path) -> AuditReceipt:
+    try:
+        audit = _load_audit()
+        with _bundle_directory(path) as fd:
+            result = audit(fd)
+    except BootImageError:
+        raise
+    except EOFError:
+        raise BootImageError("kernel bundle audit: gzip ended before the end-of-stream marker") from None
+    # The pinned audit can raise parser/decompression errors with raw values; no such output is public.
+    except Exception:  # noqa: BLE001 - libfdt and other audit parsers use unrelated exception types.
+        raise BootImageError("kernel bundle audit did not verify the bundle") from None
+    return checked_receipt(result)
+
+
+def _action(args: Parsed) -> Action:
+    if args.handoff_evidence is not None and (args.mode != "verify" or args.extract_to is not None):
+        raise BootImageError("handoff evidence: requires read-only verify without --extract-to")
+    output = args.output if args.mode == "pack" else args.extract_to
+    if output is not None and output.is_absolute() and output.is_relative_to(_ROOT):
+        raise BootImageError("output must be outside the repository")
+    if args.mode == "pack" and args.output is not None:
+        pack: PackRequest = {"mode": "pack", "output": at_path(args.output)}
+        return pack
+    if args.mode == "verify" and args.boot_image is not None:
+        verify: VerifyRequest = {
+            "mode": "verify", "boot_image": at_path(args.boot_image),
+            "extract_to": at_path(args.extract_to) if args.extract_to is not None else None,
+            "handoff_evidence": at_path(args.handoff_evidence) if args.handoff_evidence is not None else None,
+        }
+        return verify
+    raise BootImageError("missing the boot image or output path")
+
+
+def run(args: Parsed) -> Report:
+    action = _action(args)
+    bundle = at_path(args.kernel_bundle)
+    init = at_path(args.init)
+    layout = at_path(args.layout) if args.layout is not None else None
+    receipt = _audit(args.kernel_bundle)
+    return invoke({
+        "protocol": PROTOCOL,
+        "action": action, "kernel_bundle": bundle, "receipt": receipt, "init": init,
+        "init_sha256": args.init_sha256, "kernel_format": args.kernel_format,
+        "layout": layout, "cmdline": args.cmdline,
+    })
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = Parsed()
+    cli().parse_args(argv, namespace=args)
+    try:
+        print(json.dumps(run(args), indent=2, sort_keys=True))
         return 0
-    except (EOFError, ImportError, OSError, ValueError, RuntimeError, struct.error, zlib.error) as exc:
+    except BootImageError as exc:
         print(f"frico bootimg: {exc}", file=sys.stderr)
-        return 1
+    except OSError:
+        print("frico bootimg: could not write the verification report", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

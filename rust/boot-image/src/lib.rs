@@ -7,6 +7,7 @@ use std::fmt;
 
 mod arm64;
 mod binary;
+mod bridge;
 mod container;
 mod engine;
 mod fdt;
@@ -14,6 +15,7 @@ mod filesystem;
 mod layout;
 mod payload;
 
+pub use bridge::python_v1;
 pub use engine::{Action, KernelFormat, Options, Report, run};
 pub use payload::DEFAULT_ARGS;
 

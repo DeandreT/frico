@@ -21,6 +21,9 @@ from tools._frico_dev_parts.policy import DevToolError
 from tools._frico_dev_parts.rust_engine import offline_engine_env
 
 _HOST = "x86_64-unknown-linux-gnu"
+_FRICO = "FRICO_RS_BIN"
+_BOOT = "FRICO_BOOT_IMAGE_BIN"
+_FRICO_SUITES = ("root", "native", "system", "system-audio", "target", "vm")
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,9 @@ class _Call:
 class _Tools:
     toolchain_exit: int = 0
     build_exit: int = 0
-    produce_binary: bool = True
+    omit_binary: str | None = None
+    directory_instead: str | None = None
+    build_timeout: bool = False
     calls: list[_Call] = field(default_factory=list)
 
     def __call__(
@@ -53,11 +58,20 @@ class _Tools:
             )
         if command[0] != "cargo":
             raise AssertionError("unexpected tool")
-        if self.build_exit == 0 and self.produce_binary:
+        if self.build_timeout:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if self.build_exit == 0:
             target = Path(command[command.index("--target-dir") + 1])
-            executable = target / _HOST / "debug" / "frico-rs"
-            executable.parent.mkdir(parents=True)
-            executable.touch(mode=0o700)
+            for index, flag in enumerate(command):
+                if flag != "--bin" or command[index + 1] == self.omit_binary:
+                    continue
+                binary = command[index + 1]
+                executable = target / _HOST / "debug" / binary
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                if binary == self.directory_instead:
+                    executable.mkdir()
+                else:
+                    executable.touch(mode=0o700)
         return subprocess.CompletedProcess(command, self.build_exit, "")
 
 
@@ -65,27 +79,33 @@ class OfflineEngineTests(unittest.TestCase):
     def test_suite_selection_shares_one_host_engine_without_widening_imports(
         self,
     ) -> None:
-        affected = ("root", "native", "system", "system-audio", "target", "vm")
         selections = [
-            *(([suite], False, False, True) for suite in affected),
-            (["system", "native", "vm", "system", "root"], False, False, True),
-            (["board"], False, False, False),
-            (list(affected), True, False, False),
-            (list(affected), False, True, False),
+            *(([suite], False, False, (_FRICO,)) for suite in _FRICO_SUITES),
+            (["system", "vm", "system", "root"], False, False, (_FRICO,)),
+            (["bringup-init", "bringup-image"], False, False, (_BOOT,)),
+            (
+                ["root", "bringup-image", "board", "native"],
+                False,
+                False,
+                (_FRICO, _BOOT),
+            ),
+            (["board", "bringup-init"], False, False, ()),
+            (["root", "bringup-image"], True, False, ()),
+            (["root", "bringup-image"], False, True, ()),
         ]
-        for names, list_only, injected, expected_build in selections:
+        for names, list_only, injected, built in selections:
             with self.subTest(names=names, list_only=list_only, injected=injected):
-                self._check_selection(names, list_only, injected, expected_build)
+                self._check_selection(names, list_only, injected, built)
 
     def _check_selection(
-        self, names: list[str], list_only: bool, injected: bool, expected_build: bool
+        self, names: list[str], list_only: bool, injected: bool, built: tuple[str, ...]
     ) -> None:
         registry = {suite.test_dir: suite for suite in suites.PYTHON_TEST_SUITES}
         with TemporaryDirectory() as tmp:
             checkout = Path(tmp) / "checkout"
             checkout.mkdir()
             tools = _Tools()
-            engine_paths: list[Path] = []
+            engine_paths: dict[str, set[Path]] = {}
             launched: list[str] = []
 
             def launch(
@@ -102,12 +122,16 @@ class OfflineEngineTests(unittest.TestCase):
                     ),
                 )
                 self.assertNotIn("FRICO_STAGED_DIR", env)
-                if expected_build:
-                    engine = Path(env["FRICO_RS_BIN"])
-                    self.assertTrue(engine.is_file())
-                    engine_paths.append(engine)
-                else:
-                    self.assertNotIn("FRICO_RS_BIN", env)
+                for variable, applies in (
+                    (_FRICO, suite.name in _FRICO_SUITES),
+                    (_BOOT, suite.name == "bringup-image"),
+                ):
+                    if variable in built and applies:
+                        engine = Path(env[variable])
+                        self.assertTrue(engine.is_file())
+                        engine_paths.setdefault(variable, set()).add(engine)
+                    else:
+                        self.assertNotIn(variable, env)
                 return subprocess.CompletedProcess(argv, 0)
 
             with (
@@ -141,23 +165,31 @@ class OfflineEngineTests(unittest.TestCase):
                 )
                 self.assertEqual(result, 0)
                 self.assertEqual(provision.call_count, 0 if list_only else 1)
+                self.assertNotIn(_FRICO, os.environ)
+                self.assertNotIn(_BOOT, os.environ)
             self.assertEqual(launched, [] if list_only else list(dict.fromkeys(names)))
-            self.assertEqual(len(tools.calls), 2 if expected_build else 0)
-            if expected_build:
-                self.assertEqual(len(set(engine_paths)), 1)
-                self.assertFalse(engine_paths[0].exists())
+            self.assertEqual(len(tools.calls), 2 if built else 0)
+            self.assertEqual(set(engine_paths), set(built))
+            for paths in engine_paths.values():
+                self.assertEqual(len(paths), 1)
+                self.assertFalse(next(iter(paths)).exists())
 
     def test_unneeded_or_explicit_pair_never_provisions_rust(self) -> None:
         fake = _Tools()
-        for needed, env in (
-            (False, {}),
-            (True, {"FRICO_RS_BIN": "/fixed/trusted/frico-rs"}),
-            (True, {"FRICO_RS_BIN": ""}),
+        for needed, needs_boot_image, env in (
+            (False, False, {}),
+            (True, False, {_FRICO: "/fixed/trusted/frico-rs"}),
+            (False, True, {_BOOT: ""}),
+            (True, True, {_FRICO: "", _BOOT: "/fixed/trusted/boot-image"}),
         ):
             with (
                 self.subTest(needed=needed, env=env),
                 offline_engine_env(
-                    Path("/not-a-checkout"), env, needed=needed, run_tool=fake
+                    Path("/not-a-checkout"),
+                    env,
+                    needed=needed,
+                    needs_boot_image=needs_boot_image,
+                    run_tool=fake,
                 ) as child,
             ):
                 self.assertEqual(child, env)
@@ -190,6 +222,32 @@ class OfflineEngineTests(unittest.TestCase):
         self.assertEqual(fake.calls, [])
 
     def test_one_locked_offline_host_build_and_cleanup(self) -> None:
+        for explicit, selections in (
+            (
+                {},
+                (
+                    "--package",
+                    "device-tools",
+                    "--bin",
+                    "frico-rs",
+                    "--package",
+                    "boot-image",
+                    "--bin",
+                    "boot-image",
+                ),
+            ),
+            ({_BOOT: ""}, ("--package", "device-tools", "--bin", "frico-rs")),
+            (
+                {_FRICO: "/invalid/frico-rs"},
+                ("--package", "boot-image", "--bin", "boot-image"),
+            ),
+        ):
+            with self.subTest(explicit=explicit):
+                self._check_locked_build(explicit, selections)
+
+    def _check_locked_build(
+        self, explicit: dict[str, str], selections: tuple[str, ...]
+    ) -> None:
         with TemporaryDirectory() as tmp:
             checkout = Path(tmp).resolve() / "checkout"
             checkout.mkdir()
@@ -201,12 +259,14 @@ class OfflineEngineTests(unittest.TestCase):
                 "CARGO_BUILD_TARGET": "aarch64-unknown-linux-musl",
                 "RUSTUP_AUTO_INSTALL": "1",
                 "CARGO_NET_OFFLINE": "false",
+                **explicit,
             }
-            with offline_engine_env(checkout, env, needed=True, run_tool=fake) as child:
+            with offline_engine_env(
+                checkout, env, needed=True, needs_boot_image=True, run_tool=fake
+            ) as child:
                 compiler, cargo = fake.calls
                 work = cargo.cwd
                 target = work / "target"
-                engine = target / _HOST / "debug" / "frico-rs"
                 self.assertEqual(compiler.command, ("rustc", "+nightly", "-vV"))
                 self.assertEqual(compiler.cwd, work)
                 self.assertTrue(work.is_relative_to(temp_root))
@@ -219,8 +279,7 @@ class OfflineEngineTests(unittest.TestCase):
                         "build",
                         "--offline",
                         "--locked",
-                        "--bin",
-                        "frico-rs",
+                        *selections,
                         "--manifest-path",
                         str(checkout / "rust/Cargo.toml"),
                         "--target",
@@ -238,9 +297,18 @@ class OfflineEngineTests(unittest.TestCase):
                         call.env["CARGO_BUILD_BUILD_DIR"], str(work / "build")
                     )
                     self.assertGreater(call.timeout, 0)
-                self.assertEqual(child, env | {"FRICO_RS_BIN": str(engine)})
-                self.assertTrue(engine.is_file())
-                self.assertNotIn("FRICO_RS_BIN", env)
+                automatic = {
+                    variable: str(target / _HOST / "debug" / binary)
+                    for variable, binary in (
+                        (_FRICO, "frico-rs"),
+                        (_BOOT, "boot-image"),
+                    )
+                    if variable not in env
+                }
+                self.assertEqual(child, env | automatic)
+                for executable in automatic.values():
+                    self.assertTrue(Path(executable).is_file())
+                self.assertEqual({_FRICO, _BOOT}.intersection(env), set(explicit))
                 self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "1")
             self.assertFalse(work.exists())
             self.assertEqual(list(temp_root.iterdir()), [])
@@ -267,7 +335,9 @@ class OfflineEngineTests(unittest.TestCase):
             for fake, message, calls in (
                 (_Tools(toolchain_exit=1), "already installed nightly", 1),
                 (_Tools(build_exit=101), "build failed", 2),
-                (_Tools(produce_binary=False), "did not produce", 2),
+                (_Tools(build_timeout=True), "timed out", 2),
+                (_Tools(omit_binary="boot-image"), "did not produce.*boot-image", 2),
+                (_Tools(directory_instead="frico-rs"), "did not produce.*frico-rs", 2),
             ):
                 with (
                     self.subTest(message=message),
@@ -276,9 +346,30 @@ class OfflineEngineTests(unittest.TestCase):
                         checkout,
                         {"TMPDIR": str(temp_root)},
                         needed=True,
+                        needs_boot_image=True,
                         run_tool=fake,
                     ),
                 ):
                     self.fail("failed build was accepted")
                 self.assertEqual(len(fake.calls), calls)
                 self.assertEqual(list(temp_root.iterdir()), [])
+
+    def test_interrupted_suite_cleans_both_binaries(self) -> None:
+        with TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "checkout"
+            checkout.mkdir()
+            tools = _Tools()
+            with (
+                self.assertRaises(KeyboardInterrupt),
+                offline_engine_env(
+                    checkout,
+                    {"TMPDIR": tmp},
+                    needed=True,
+                    needs_boot_image=True,
+                    run_tool=tools,
+                ) as env,
+            ):
+                self.assertTrue(Path(env[_FRICO]).is_file())
+                self.assertTrue(Path(env[_BOOT]).is_file())
+                raise KeyboardInterrupt
+            self.assertEqual(list(Path(tmp).iterdir()), [checkout])
