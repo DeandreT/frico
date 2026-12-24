@@ -102,6 +102,116 @@ class TestPathSafetyConfinement(unittest.TestCase):
 
 
 class TestBaseComparisonAndCombinedRootfs(unittest.TestCase):
+    def test_private_stage_paths_are_rejected_before_bundle_or_base_contents(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-firmware-paths-") as tmp:
+            root = Path(tmp)
+            bundle, base = root / "bundle", root / "base"
+            stage_name = "private-stage-sentinel"
+            leaf_name = "private-firmware-filename-sentinel"
+            separate = root / stage_name
+            in_bundle = bundle / "target/overlay" / stage_name
+            in_base = base / "usr/lib" / stage_name
+            for path in (separate, in_bundle, in_base):
+                path.mkdir(parents=True)
+                (path / leaf_name).write_text("synthetic private marker", encoding="ascii")
+            nested_input = separate / "nested-input"
+            nested_input.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+
+            overlap = "separate from the base and bundle"
+            spelling = "single leading slash and no '..' components"
+            confined = "without symlink components"
+            cases = (
+                ("stage inside target overlay", bundle, base, in_bundle, overlap),
+                ("stage inside base", bundle, base, in_base, overlap),
+                ("bundle inside stage", nested_input, base, separate, overlap),
+                ("base inside stage", bundle, nested_input, separate, overlap),
+                ("dot in nested stage", bundle, base, f"{in_bundle.parent}/./{stage_name}", overlap),
+                ("double-slash stage", bundle, base, f"/{in_bundle}", spelling),
+                ("double-slash bundle", f"/{bundle}", base, in_bundle, spelling),
+                ("double-slash base", bundle, f"/{base}", in_base, spelling),
+                ("parent component in stage", bundle, base, f"{alias}/../{stage_name}", spelling),
+                ("parent component in bundle", f"{base}/../bundle", base, separate, spelling),
+                ("parent component in base", bundle, f"{bundle}/../base", separate, spelling),
+                ("symlink component in external stage", bundle, base, alias / stage_name, confined),
+                ("symlink component in external bundle", alias / bundle.name, base, separate, confined),
+                ("symlink component in external base", bundle, alias / base.name, separate, confined),
+            )
+
+            def args(b, a, s):
+                return ["compare-base", "--bundle", str(b), "--base-dir", str(a),
+                        "--firmware-stage", str(s), "--format", "json"]
+
+            with (
+                mock.patch("frico_native.builder.verify_native_bundle", return_value={"verified": False}) as verify,
+                mock.patch("frico_native.builder.compare_base_rootfs") as compare_base,
+                mock.patch("frico_native.firmware_stage.check_firmware_stage") as check_stage,
+            ):
+                for label, b, a, s, expected in cases:
+                    with self.subTest(label=label):
+                        output, error = io.StringIO(), io.StringIO()
+                        with redirect_stdout(output), redirect_stderr(error):
+                            self.assertEqual(cli_main(args(b, a, s)), 2)
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertIn(expected, error.getvalue())
+                        self.assertNotIn(stage_name, error.getvalue())
+                        self.assertNotIn(leaf_name, error.getvalue())
+                verify.assert_not_called()
+                compare_base.assert_not_called()
+                check_stage.assert_not_called()
+
+                # A legal external path with a dot still reaches pinned verification,
+                # which must finish successfully before any stage or base content reads.
+                error = io.StringIO()
+                with redirect_stderr(error):
+                    self.assertEqual(cli_main(args(bundle, base, f"{root}/./{stage_name}")), 2)
+                self.assertIn("invalid or unverified bundle", error.getvalue())
+                self.assertNotIn(stage_name, error.getvalue())
+                self.assertNotIn(leaf_name, error.getvalue())
+                self.assertEqual(verify.call_count, 1)
+                self.assertEqual(verify.call_args.args, (bundle,))
+                compare_base.assert_not_called()
+                check_stage.assert_not_called()
+
+    def test_default_compare_does_not_load_private_firmware_tools(self) -> None:
+        _require_dtc()
+        with tempfile.TemporaryDirectory(prefix="frico-native-no-firmware-") as tmp:
+            root = Path(tmp)
+            kdir, pdir, bundle = root / "kernel", root / "packages", root / "bundle"
+            kpin = build_synthetic_kernel_dir(kdir)
+            selections, sums, sums_sha = build_synthetic_target_pkg_dir(pdir)
+            base = populate_minimal_steamframe_base(root / "base")
+            build_native_bundle(
+                kernel_dir=kdir, pkg_dir=pdir, out_dir=bundle, sha256sums_path=sums,
+                kernel_pin_spec=kpin, target_selections_override=selections,
+                expected_sha256sums_sha256=sums_sha,
+            )
+            args = ["compare-base", "--bundle", str(bundle), "--base-dir", str(base), "--format", "json"]
+            with (
+                mock.patch("frico_native.cli.compare_bundle_to_base", side_effect=partial(compare_bundle_to_base, kernel_pin_spec=kpin)),
+                mock.patch("frico_native.firmware_stage._load_sibling_module") as load_producer,
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(cli_main(args), 0)
+                self.assertNotIn("firmware_stage", json.loads(output.getvalue()))
+
+                error = io.StringIO()
+                with redirect_stderr(error):
+                    self.assertEqual(cli_main([*args, "--firmware-stage", str(base)]), 2)
+                self.assertIn("separate from the base and bundle", error.getvalue())
+                self.assertNotIn(str(base), error.getvalue())
+
+                (base / "etc/os-release").write_text("ID=steamos\nVARIANT_ID=steamdeck\n", encoding="ascii")
+                stage = root / "private-stage"
+                stage.mkdir(mode=0o700)
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(cli_main([*args, "--firmware-stage", str(stage)]), 2)
+                self.assertFalse(json.loads(output.getvalue())["firmware_stage"]["passed"])
+                load_producer.assert_not_called()
+
     def test_build_handoff_only_recommends_assembly_for_a_clean_subset(self) -> None:
         _require_dtc()
         from frico_native import base_compare

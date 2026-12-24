@@ -1347,6 +1347,7 @@ def compare_bundle_to_base(
     bundle_dir: Path,
     base_dir: Path,
     *,
+    firmware_stage: Path | None = None,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
@@ -1357,6 +1358,13 @@ def compare_bundle_to_base(
     ``kernel_pin_spec`` and ``verify_integration_pins`` are Python-only injection hooks
     for offline synthetic fixture tests.
     """
+    if firmware_stage is not None:
+        from .firmware_stage import validate_stage_locations
+
+        bundle_dir, base_dir, firmware_stage = validate_stage_locations(
+            bundle=bundle_dir, base=base_dir, stage=firmware_stage,
+        )
+
     verification = verify_native_bundle(
         bundle_dir,
         validate_xr=validate_xr,
@@ -1418,6 +1426,7 @@ def compare_bundle_to_base(
         expected_target_manifest_sha256=target_man_sha,
         expected_audio_manifest_sha256=audio_man_sha,
         require_pinned_audio_plugin=verify_integration_pins,
+        firmware_stage=firmware_stage,
     )
 
 
