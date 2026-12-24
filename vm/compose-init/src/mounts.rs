@@ -129,7 +129,7 @@ fn btrfs_identity(expected_subvolid: u64) -> Check<()> {
     Ok(())
 }
 
-fn check_mountinfo(text: &str, subvolid: u64) -> Check<()> {
+fn check_mountinfo(text: &str, subvolid: u64, composed: bool) -> Check<()> {
     let expected_id = format!("subvolid={subvolid}");
     let mut seen = [0u32; 3];
     for line in text.lines() {
@@ -185,7 +185,7 @@ fn check_mountinfo(text: &str, subvolid: u64) -> Check<()> {
         }
         seen[slot] += 1;
     }
-    if seen != [1, 1, 1] {
+    if seen != [1, 1, u32::from(composed)] {
         return Err("mount_contract");
     }
     Ok(())
@@ -246,10 +246,15 @@ impl Mounts {
         )
         .map_err(|_| "overlay_mount")?;
         self.mounted.push(MERGED);
+        Self::verify_mounts(subvolid, true)
+    }
+
+    pub(crate) fn verify_mounts(subvolid: u64, composed: bool) -> Check<()> {
         let raw = bounded_read("/proc/self/mountinfo", 64 * 1024).map_err(|_| "mount_contract")?;
         check_mountinfo(
             std::str::from_utf8(&raw).map_err(|_| "mount_contract")?,
             subvolid,
+            composed,
         )
     }
 
@@ -297,7 +302,14 @@ mod tests {
             "11 1 0:2 /target /work/target ro,nosuid,nodev,noexec - rootfs rootfs rw\n",
             "12 1 0:3 / /work/merged ro,nosuid,nodev,noexec - overlay overlay ro,lowerdir=/work/system:/work/target\n",
         );
-        assert_eq!(check_mountinfo(mountinfo, 5), Ok(()));
+        assert_eq!(check_mountinfo(mountinfo, 5, true), Ok(()));
+        let lower_only = mountinfo.split("12 1 0:3").next().unwrap();
+        assert_eq!(check_mountinfo(lower_only, 5, false), Ok(()));
+        assert_eq!(check_mountinfo(mountinfo, 5, false), Err("mount_contract"));
+        assert_eq!(
+            check_mountinfo(&lower_only.replace("noexec", "exec"), 5, false),
+            Err("mount_contract")
+        );
         for (value, replacement) in [
             ("rescue=nologreplay,", ""),
             ("rescue=nologreplay,", "rescue=nologreplay:ignorebadroots,"),
@@ -314,7 +326,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                check_mountinfo(&mountinfo.replace(value, replacement), 5),
+                check_mountinfo(&mountinfo.replace(value, replacement), 5, true),
                 Err("mount_contract")
             );
         }

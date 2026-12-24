@@ -23,4 +23,5 @@ pub mod overlay;
 pub mod relpath;
 pub mod staged_tree;
 mod staged_tree_bridge;
+pub mod system_observation;
 mod tree_digest;

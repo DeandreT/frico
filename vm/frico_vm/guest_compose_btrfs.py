@@ -19,6 +19,8 @@ import stat
 import tempfile
 from typing import TypedDict
 
+from . import _system_observation as observation_wire
+from ._session_binding import MARKER, POLICY, BindingRequest, SessionBinding
 from .ext4_root import _import_frico_target
 from .guest_compose import (
     MAX_ENTRIES,
@@ -37,7 +39,6 @@ from .guest_compose import (
 )
 from .initramfs import CpioEntry, encode_cpio_newc
 from .manifest import load_manifest
-from ._session_binding import MARKER, POLICY, BindingRequest, SessionBinding
 
 MIB = 1024 * 1024
 MAX_VOLUME_BYTES = 5 * 1024 * MIB
@@ -61,6 +62,7 @@ GUEST_FAILURES = frozenset(
         "fixture_metadata",
         "loader_fixture",
         "session_binding",
+        "system_observation",
         "write_probe",
         "unmount",
         "target_index",
@@ -209,6 +211,7 @@ class BtrfsReport(_ReportBase, total=False):
     session_pins_sha256: str
     installed_system_verified: bool
     runtime_verified: bool
+    system_observation: observation_wire.ObservationReport
     lower_and_merge_writes_refused: bool
 
 
@@ -300,6 +303,7 @@ def _initramfs(
     output: Path,
     *,
     binding: BindingRequest | None = None,
+    observation: observation_wire.ObservationRequest | None = None,
 ) -> None:
     with directory(bootstrap.init.parent) as parent:
         init, _ = read_at(parent, bootstrap.init.name, MAX_INIT_BYTES)
@@ -326,6 +330,10 @@ def _initramfs(
     )
     if binding is not None:
         entries.append(CpioEntry("session-binding", stat.S_IFREG | 0o400, binding.context + binding.pins))
+    if observation is not None:
+        entries.append(CpioEntry(
+            "system-observation", stat.S_IFREG | 0o400, observation.context + observation.profile
+        ))
     entries.extend(target.entries)
     output.write_bytes(
         gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
@@ -339,6 +347,7 @@ class _Evidence:
     shared: int = 0
     loader_fixture_sha256: str | None = None
     session_binding: tuple[str, str] | None = None
+    observation: observation_wire.ObservationReport | None = None
 
 
 def _evidence(
@@ -348,6 +357,7 @@ def _evidence(
     target: TargetSnapshot,
     metadata_fixture: bool,
     binding: BindingRequest | None = None,
+    observation: observation_wire.ObservationRequest | None = None,
 ) -> _Evidence:
     prefix = f"FRICO_COMPOSE_BTRFS {nonce} ".encode()
     lines = console.splitlines()
@@ -366,6 +376,14 @@ def _evidence(
     session_events = [(i, line) for i, line in enumerate(lines) if line.startswith(MARKER)]
     if binding is None and session_events:
         return _Evidence("invalid_evidence", clean_shutdown)
+    observations = [(i, line) for i, line in enumerate(lines) if line.startswith(observation_wire.MARKER)]
+    observed = None
+    if observations:
+        if observation is None:
+            return _Evidence("invalid_evidence", clean_shutdown)
+        observed = observation.evidence(observations, events[0][0])
+        if observed is None:
+            return _Evidence("invalid_evidence", clean_shutdown)
     loader_prefix = f"FRICO_LOADER_FIXTURE {nonce} ".encode()
     loader_events = [
         (i, line.removeprefix(loader_prefix))
@@ -393,12 +411,12 @@ def _evidence(
         and int(match[4]) == int(metadata_fixture)
     ):
         receipt = binding.evidence(session_events, events[0][0]) if binding is not None else None
-        if binding is not None and receipt is None:
+        if (binding is not None and receipt is None) or (observation is not None and observed is None):
             return _Evidence("invalid_evidence", clean_shutdown)
-        return _Evidence("pass", clean_shutdown, int(match[3]), loader_digest, receipt)
+        return _Evidence("pass", clean_shutdown, int(match[3]), loader_digest, receipt, observed)
     reason = result.removeprefix(b"fail ").decode("ascii", "replace")
     if result.startswith(b"fail ") and reason in GUEST_FAILURES:
-        return _Evidence(reason, clean_shutdown and reason != "unmount")
+        return _Evidence(reason, clean_shutdown and reason != "unmount", observation=observed)
     return _Evidence("invalid_evidence", clean_shutdown)
 
 
@@ -439,6 +457,7 @@ def compose_verified_volume(
     timeout: int = 35,
     metadata_fixture: bool = False,
     session_binding: SessionBinding | None = None,
+    observation_profile: observation_wire.SystemObservation | None = None,
 ) -> BtrfsReport:
     """Use only the borrowed sealed FD, with no public FD or QEMU CLI option."""
     report = empty_report()
@@ -472,6 +491,10 @@ def compose_verified_volume(
                     nonce = secrets.token_hex(16)
                     binding = (session_binding.request(nonce, volume.sha256, volume.subvolid, target.index)
                                if session_binding is not None else None)
+                    observation = (
+                        observation_profile.request(nonce, volume.sha256, volume.subvolid, target.index)
+                        if observation_profile is not None else None
+                    )
                     _kernel_image(bootstrap.kernel_gzip, image)
                     _initramfs(
                         bootstrap,
@@ -481,6 +504,7 @@ def compose_verified_volume(
                         metadata_fixture,
                         initrd,
                         binding=binding,
+                        observation=observation,
                     )
                     phase = "qemu"
                     command = qemu_command(
@@ -491,7 +515,7 @@ def compose_verified_volume(
                         command, fd=fd, cwd=scratch, timeout=timeout
                     )
                     evidence = _evidence(
-                        console, nonce, volume.subvolid, target, metadata_fixture, binding
+                        console, nonce, volume.subvolid, target, metadata_fixture, binding, observation
                     )
                     clean = evidence.shutdown and stop is None and rc == 0
                     report.update(
@@ -527,6 +551,8 @@ def compose_verified_volume(
                 if _fingerprint(fd, volume) != before:
                     raise ComposeError("volume_changed")
                 report["system_byte_identical"] = True
+            if clean and evidence.observation is not None:
+                report["system_observation"] = evidence.observation
     except ComposeError as exc:
         report["error"] = str(exc)
     except (OSError, ValueError, RuntimeError, ImportError, EOFError):

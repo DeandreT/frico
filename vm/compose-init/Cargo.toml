@@ -8,6 +8,7 @@ publish = false
 
 [features]
 loader-preflight-fixture = ["dep:artifact-integrity", "dep:serde_json"]
+system-observation = ["dep:artifact-integrity"]
 
 [dependencies]
 artifact-integrity = { path = "../../rust/artifact-integrity", optional = true }
