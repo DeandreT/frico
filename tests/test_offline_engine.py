@@ -23,7 +23,22 @@ from tools._frico_dev_parts.rust_engine import offline_engine_env
 _HOST = "x86_64-unknown-linux-gnu"
 _FRICO = "FRICO_RS_BIN"
 _BOOT = "FRICO_BOOT_IMAGE_BIN"
-_FRICO_SUITES = ("root", "native", "system", "system-audio", "target", "vm")
+_INTEGRITY_SUITES = (
+    "system-base",
+    "system-gamescope",
+    "system-network",
+    "system-power",
+    "bringup-firmware",
+)
+_FRICO_SUITES = (
+    "root",
+    "native",
+    "system",
+    "system-audio",
+    "target",
+    "vm",
+    *_INTEGRITY_SUITES,
+)
 
 
 @dataclass(frozen=True)
@@ -82,6 +97,12 @@ class OfflineEngineTests(unittest.TestCase):
         selections = [
             *(([suite], False, False, (_FRICO,)) for suite in _FRICO_SUITES),
             (["system", "vm", "system", "root"], False, False, (_FRICO,)),
+            (
+                [*_INTEGRITY_SUITES, "board", "bringup-image", "system-network"],
+                False,
+                False,
+                (_FRICO, _BOOT),
+            ),
             (["bringup-init", "bringup-image"], False, False, (_BOOT,)),
             (
                 ["root", "bringup-image", "board", "native"],
@@ -153,7 +174,7 @@ class OfflineEngineTests(unittest.TestCase):
                     suites,
                     "offline_dsp_env",
                     side_effect=lambda _checkout, env, *, needed: nullcontext(env),
-                ),
+                ) as provision_dsp,
                 patch.object(subprocess, "run", subprocess.run if injected else launch),
             ):
                 result = suites.run_python_suites(
@@ -165,6 +186,10 @@ class OfflineEngineTests(unittest.TestCase):
                 )
                 self.assertEqual(result, 0)
                 self.assertEqual(provision.call_count, 0 if list_only else 1)
+                expects_dsp = not (list_only or injected) and bool(
+                    {"target", "bringup-firmware"}.intersection(names)
+                )
+                self.assertEqual(provision_dsp.call_count, int(expects_dsp))
                 self.assertNotIn(_FRICO, os.environ)
                 self.assertNotIn(_BOOT, os.environ)
             self.assertEqual(launched, [] if list_only else list(dict.fromkeys(names)))

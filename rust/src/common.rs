@@ -9,22 +9,23 @@ use std::fmt;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
+use artifact_integrity::confined::{
+    BoundedReadError, hash_regular_from_start, read_regular_from_start,
+};
+use artifact_integrity::digest::Sha256Digest;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
-use rustix::io::{Errno, pread};
+use rustix::io::Errno;
 use rustix::process::geteuid;
 use serde::de::{self, Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize as DeriveDeserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_BACKUP_FILES: usize = 50_000;
 pub const MAX_PATH_DEPTH: usize = 32;
 
-const STREAM_CHUNK_BYTES: usize = 65_536;
 const MAX_RELPATH_CHARS: usize = 1024;
 const MAX_SEGMENT_UTF8_BYTES: usize = 255;
-const MAX_PREALLOC_BYTES: u64 = 1024 * 1024;
 
 /// Sanitized, fail-closed error type using static codes and messages only so raw paths,
 /// serials, OS error strings, and untrusted JSON snippets can never leak into outputs.
@@ -440,150 +441,77 @@ pub fn open_confined_regular_ro(
     Ok((file_fd, size))
 }
 
-fn pread_retry(fd: BorrowedFd<'_>, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
-    loop {
-        match pread(fd, &mut *buf, offset) {
-            Ok(n) => return Ok(n),
-            Err(Errno::INTR) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-/// Stream-hash an open regular file descriptor from byte 0 using `sha2::Sha256` with fixed
-/// chunk buffering and strict runtime enforcement of `max_bytes` when supplied.
+/// Stream-hash an open regular descriptor from byte zero, without changing its position.
 pub fn hash_open_regular_fd(
     fd: BorrowedFd<'_>,
     max_bytes: Option<u64>,
 ) -> Result<FileDigest, FricoError> {
-    let st = fstat(fd).map_err(|_| {
-        FricoError::new(
-            "UNSAFE_FILE_TYPE",
-            "Unable to inspect file descriptor before hashing.",
-        )
-    })?;
-    if !FileType::from_raw_mode(st.st_mode).is_file() {
-        return Err(FricoError::new(
-            "UNSAFE_FILE_TYPE",
-            "Refusing to hash a non-regular file descriptor.",
-        ));
-    }
-    let st_size = u64::try_from(st.st_size).map_err(|_| {
-        FricoError::new(
-            "INVALID_FILE_METADATA",
-            "File reported a negative byte size.",
-        )
-    })?;
-    if let Some(limit) = max_bytes
-        && st_size > limit
-    {
-        return Err(FricoError::new(
-            "FILE_SIZE_LIMIT_EXCEEDED",
-            "File size exceeds configured hashing byte limit.",
-        ));
-    }
-
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut total: u64 = 0;
-
-    loop {
-        let to_read = match max_bytes {
-            Some(limit) => {
-                let allowed_plus_one = limit.saturating_sub(total).saturating_add(1);
-                usize::try_from(allowed_plus_one)
-                    .map_or(STREAM_CHUNK_BYTES, |cap| cap.min(STREAM_CHUNK_BYTES))
-            }
-            None => STREAM_CHUNK_BYTES,
-        };
-        let n = pread_retry(fd, &mut buf[..to_read], total).map_err(|_| {
-            FricoError::new(
-                "IO_READ_FAILED",
-                "Failed reading file while computing SHA-256.",
-            )
-        })?;
-        if n == 0 {
-            break;
-        }
-        let next_total = total.checked_add(n as u64).ok_or_else(|| {
-            FricoError::new("FILE_SIZE_LIMIT_EXCEEDED", "File byte count overflowed.")
-        })?;
-        if let Some(limit) = max_bytes
-            && next_total > limit
-        {
-            return Err(FricoError::new(
-                "FILE_SIZE_LIMIT_EXCEEDED",
-                "File stream exceeded configured hashing byte limit.",
-            ));
-        }
-        hasher.update(&buf[..n]);
-        total = next_total;
-    }
-
+    let (digest, bytes) = hash_open_regular(fd, max_bytes)?;
     Ok(FileDigest {
-        bytes: total,
-        sha256: hex::encode(hasher.finalize()),
+        bytes,
+        sha256: digest.to_hex(),
     })
 }
 
-/// Read an open regular file descriptor from byte 0 into memory with a strict upper bound of
-/// `max_bytes`, failing closed with `code` if the file is non-regular or exceeds `max_bytes`.
+pub(crate) fn hash_open_regular(
+    fd: BorrowedFd<'_>,
+    max_bytes: Option<u64>,
+) -> Result<(Sha256Digest, u64), FricoError> {
+    hash_regular_from_start(fd, max_bytes.unwrap_or(u64::MAX)).map_err(|error| {
+        let (code, reason) = match error {
+            BoundedReadError::Inspect(_) => (
+                "UNSAFE_FILE_TYPE",
+                "Unable to inspect file descriptor before hashing.",
+            ),
+            BoundedReadError::NotRegular => (
+                "UNSAFE_FILE_TYPE",
+                "Refusing to hash a non-regular file descriptor.",
+            ),
+            BoundedReadError::InvalidSize => (
+                "INVALID_FILE_METADATA",
+                "File reported a negative byte size.",
+            ),
+            BoundedReadError::TooLarge { .. } => (
+                "FILE_SIZE_LIMIT_EXCEEDED",
+                "File size exceeds configured hashing byte limit.",
+            ),
+            BoundedReadError::Read(_) => (
+                "IO_READ_FAILED",
+                "Failed reading file while computing SHA-256.",
+            ),
+            BoundedReadError::CountOverflow => {
+                ("FILE_SIZE_LIMIT_EXCEEDED", "File byte count overflowed.")
+            }
+            BoundedReadError::GrewPastLimit | BoundedReadError::Capacity => (
+                "FILE_SIZE_LIMIT_EXCEEDED",
+                "File stream exceeded configured hashing byte limit.",
+            ),
+        };
+        FricoError::new(code, reason)
+    })
+}
+
+/// Read a bounded regular file from byte zero without changing the descriptor's position.
 pub fn read_bounded_bytes(
     fd: BorrowedFd<'_>,
     max_bytes: u64,
     code: &'static str,
 ) -> Result<Vec<u8>, FricoError> {
-    let st = fstat(fd).map_err(|_| {
-        FricoError::new(
-            code,
-            "Unable to inspect file descriptor before bounded read.",
-        )
-    })?;
-    if !FileType::from_raw_mode(st.st_mode).is_file() {
-        return Err(FricoError::new(
-            code,
-            "Refusing bounded read on non-regular file descriptor.",
-        ));
-    }
-    let st_size = u64::try_from(st.st_size)
-        .map_err(|_| FricoError::new(code, "File reported a negative byte size."))?;
-    if st_size > max_bytes {
-        return Err(FricoError::new(
-            code,
-            "Input file exceeds bounded byte limit.",
-        ));
-    }
-    let max_usize = usize::try_from(max_bytes)
-        .map_err(|_| FricoError::new(code, "Configured byte limit exceeds platform capacity."))?;
-
-    let initial_cap = usize::try_from(st_size.min(max_bytes).min(MAX_PREALLOC_BYTES)).unwrap_or(0);
-    let mut out = Vec::with_capacity(initial_cap);
-    let mut chunk = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut offset: u64 = 0;
-
-    loop {
-        let allowed_plus_one = max_bytes.saturating_sub(offset).saturating_add(1);
-        let to_read = usize::try_from(allowed_plus_one)
-            .map_or(STREAM_CHUNK_BYTES, |cap| cap.min(STREAM_CHUNK_BYTES));
-        let n = pread_retry(fd, &mut chunk[..to_read], offset)
-            .map_err(|_| FricoError::new(code, "Failed reading bounded input file."))?;
-        if n == 0 {
-            break;
-        }
-        let next_offset = offset
-            .checked_add(n as u64)
-            .ok_or_else(|| FricoError::new(code, "Input byte count overflowed."))?;
-        if next_offset > max_bytes || out.len().saturating_add(n) > max_usize {
-            return Err(FricoError::new(
-                code,
-                "Input stream exceeded bounded byte limit.",
-            ));
-        }
-        out.extend_from_slice(&chunk[..n]);
-        offset = next_offset;
-    }
-
-    Ok(out)
+    read_regular_from_start(fd, max_bytes).map_err(|error| {
+        let reason = match error {
+            BoundedReadError::Inspect(_) => {
+                "Unable to inspect file descriptor before bounded read."
+            }
+            BoundedReadError::NotRegular => "Refusing bounded read on non-regular file descriptor.",
+            BoundedReadError::InvalidSize => "File reported a negative byte size.",
+            BoundedReadError::TooLarge { .. } => "Input file exceeds bounded byte limit.",
+            BoundedReadError::Capacity => "Configured byte limit exceeds platform capacity.",
+            BoundedReadError::Read(_) => "Failed reading bounded input file.",
+            BoundedReadError::CountOverflow => "Input byte count overflowed.",
+            BoundedReadError::GrewPastLimit => "Input stream exceeded bounded byte limit.",
+        };
+        FricoError::new(code, reason)
+    })
 }
 
 struct StrictJsonValidator;

@@ -42,7 +42,10 @@ run together with `python3 -m unittest tests.test_dev_entrypoints`.
 ### Offline Rust pairing for developer suites
 
 Any real developer test invocation that selects `root`, `system`,
-`system-audio`, `native`, `target`, or `vm` uses the host `frico-rs` executable.
+`system-audio`, `system-base`, `system-gamescope`, `system-network`,
+`system-power`, `native`, `target`, or `vm` uses the host `frico-rs`
+executable. The opt-in `bringup-firmware` suite, selected by
+`make test-bringup-firmware`, also needs it for its native bundle checks.
 The opt-in `bringup-image` suite, included in `make test-bringup`, uses the
 host `boot-image` executable. To reuse prebuilt executables, set
 `FRICO_RS_BIN` or `FRICO_BOOT_IMAGE_BIN` to an absolute path to the matching,
@@ -57,9 +60,9 @@ checkout (default `/tmp`); the runner removes it even when tests fail. Listing
 suites and injected test runners do not build anything.
 
 Direct `unittest` invocations that include assessment, recovery, backup
-verification or export, image inspection, or verified overlay tests need
-`FRICO_RS_BIN` or the installed pairing. Direct bring-up image tests need
-the equivalent `boot-image` pairing. Application
+verification or export, image inspection, verified overlays, or file and
+lockfile verification need `FRICO_RS_BIN` or the installed pairing. Direct
+bring-up image tests need the equivalent `boot-image` pairing. Application
 commands remain prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md)
 for discovery and trust rules.
 

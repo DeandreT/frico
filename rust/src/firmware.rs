@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
+use artifact_integrity::digest::Sha256Digest;
 use clap::Args;
 use serde::Serialize;
 
@@ -190,33 +191,28 @@ struct ChecksumEntry {
     line: usize,
     index: usize,
     marker: ChecksumMarker,
-    expected_bytes: [u8; 32],
+    expected_sha256: Sha256Digest,
     canonical_relpath: String,
 }
 
 /// Verify a single regular artifact file against an independent owner-supplied SHA-256 hex digest.
 pub fn verify(args: &VerifyArgs) -> Result<VerifyReport, FricoError> {
-    let (expected_bytes, expected_sha256) =
-        parse_sha256_hex(&args.sha256, "firmware_invalid_sha256")?;
+    let expected_sha256 = parse_sha256_hex(&args.sha256, "firmware_invalid_sha256")?;
     let (file_fd, _) = open_standalone_regular_ro(&args.file, "firmware_invalid_file_path")?;
-    let digest = common::hash_open_regular_fd(file_fd.as_fd(), None)?;
-    if digest.bytes == 0 {
+    let (actual_sha256, checked_bytes) = common::hash_open_regular(file_fd.as_fd(), None)?;
+    if checked_bytes == 0 {
         return Err(FricoError::new(
             "firmware_empty_artifact",
             "artifact file is empty (0 bytes)",
         ));
     }
-    let (actual_bytes, actual_sha256) =
-        parse_sha256_hex(&digest.sha256, "firmware_invalid_computed_sha256")?;
-    let matched = digests_equal(&expected_bytes, &actual_bytes);
-
     Ok(VerifyReport {
-        verified: matched,
+        verified: expected_sha256.ct_eq(&actual_sha256),
         scope: SCOPE_SINGLE_FILE,
         signature_verified: false,
-        checked_bytes: digest.bytes,
-        expected_sha256,
-        actual_sha256,
+        checked_bytes,
+        expected_sha256: expected_sha256.to_hex(),
+        actual_sha256: actual_sha256.to_hex(),
     })
 }
 
@@ -273,7 +269,7 @@ pub fn verify_manifest(args: &VerifyManifestArgs) -> Result<ManifestReport, Fric
             }
         };
 
-        let digest = match common::hash_open_regular_fd(file_fd.as_fd(), None) {
+        let (actual_sha256, file_bytes) = match common::hash_open_regular(file_fd.as_fd(), None) {
             Ok(d) => d,
             Err(err) => {
                 unreadable_or_unsafe_entries += 1;
@@ -287,7 +283,7 @@ pub fn verify_manifest(args: &VerifyManifestArgs) -> Result<ManifestReport, Fric
             }
         };
 
-        if digest.bytes == 0 {
+        if file_bytes == 0 {
             empty_entries += 1;
             issues.push(ManifestEntryIssue {
                 line: entry.line,
@@ -298,10 +294,8 @@ pub fn verify_manifest(args: &VerifyManifestArgs) -> Result<ManifestReport, Fric
             continue;
         }
 
-        checked_bytes = checked_bytes.saturating_add(digest.bytes);
-        let (actual_bytes, _) =
-            parse_sha256_hex(&digest.sha256, "firmware_invalid_computed_sha256")?;
-        if digests_equal(&entry.expected_bytes, &actual_bytes) {
+        checked_bytes = checked_bytes.saturating_add(file_bytes);
+        if entry.expected_sha256.ct_eq(&actual_sha256) {
             matched_entries += 1;
         } else {
             mismatched_entries += 1;
@@ -335,24 +329,13 @@ pub fn verify_manifest(args: &VerifyManifestArgs) -> Result<ManifestReport, Fric
     })
 }
 
-fn parse_sha256_hex(input: &str, code: &'static str) -> Result<([u8; 32], String), FricoError> {
-    if input.len() != 64 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(FricoError::new(
+fn parse_sha256_hex(input: &str, code: &'static str) -> Result<Sha256Digest, FricoError> {
+    Sha256Digest::parse_hex(input).map_err(|_| {
+        FricoError::new(
             code,
             "expected exactly 64 ASCII hexadecimal characters for SHA-256",
-        ));
-    }
-    let mut bytes = [0u8; 32];
-    hex::decode_to_slice(input, &mut bytes)
-        .map_err(|_| FricoError::new(code, "invalid hexadecimal SHA-256 digest"))?;
-    Ok((bytes, hex::encode(bytes)))
-}
-
-fn digests_equal(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (&x, &y)| acc | (x ^ y))
-        == 0
+        )
+    })
 }
 
 fn validate_explicit_dir_path(path: &Path, code: &'static str) -> Result<(), FricoError> {
@@ -493,7 +476,7 @@ fn parse_gnu_sha256_line(
             "checksum digest prefix is not ASCII hexadecimal",
         )
     })?;
-    let (expected_bytes, _) = parse_sha256_hex(hex_part, "firmware_malformed_manifest")?;
+    let expected_sha256 = parse_sha256_hex(hex_part, "firmware_malformed_manifest")?;
 
     if bytes[64] != b' ' {
         return Err(FricoError::new(
@@ -537,7 +520,7 @@ fn parse_gnu_sha256_line(
         line: line_no,
         index,
         marker,
-        expected_bytes,
+        expected_sha256,
         canonical_relpath,
     })
 }

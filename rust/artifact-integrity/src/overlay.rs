@@ -191,13 +191,20 @@ fn read_error(file: &FileRef, err: BoundedReadError) -> OverlayError {
     let file = file.clone();
     let limit = MAX_OVERLAY_FILE_BYTES;
     match err {
-        BoundedReadError::Io(e) => OverlayError::FileReadFailed {
+        BoundedReadError::Inspect(e) | BoundedReadError::Read(e) => OverlayError::FileReadFailed {
             file,
             errno: errno(e),
         },
         BoundedReadError::NotRegular => OverlayError::FileNotRegular { file },
         BoundedReadError::TooLarge { size } => OverlayError::FileTooLarge { file, size, limit },
-        BoundedReadError::GrewPastLimit => OverlayError::FileGrewPastLimit { file, limit },
+        BoundedReadError::InvalidSize => OverlayError::FileTooLarge {
+            file,
+            size: u64::MAX,
+            limit,
+        },
+        BoundedReadError::GrewPastLimit
+        | BoundedReadError::CountOverflow
+        | BoundedReadError::Capacity => OverlayError::FileGrewPastLimit { file, limit },
     }
 }
 

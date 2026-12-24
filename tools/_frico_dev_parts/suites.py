@@ -51,9 +51,14 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite(
         "system", ("system/src", "system"), "system/tests", needs_engine=True
     ),
-    PythonTestSuite("system-base", ("system/base/src",), "system/base/tests"),
     PythonTestSuite(
-        "system-gamescope", ("system/gamescope/src",), "system/gamescope/tests"
+        "system-base", ("system/base/src",), "system/base/tests", needs_engine=True
+    ),
+    PythonTestSuite(
+        "system-gamescope",
+        ("system/gamescope/src",),
+        "system/gamescope/tests",
+        needs_engine=True,
     ),
     PythonTestSuite(
         "system-audio",
@@ -63,10 +68,18 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
         needs_engine=True,
     ),
     PythonTestSuite(
-        "system-power", ("system/power",), "system/power", pattern="test_*.py"
+        "system-power",
+        ("system/power",),
+        "system/power",
+        pattern="test_*.py",
+        needs_engine=True,
     ),
     PythonTestSuite(
-        "system-network", ("system/network",), "system/network", pattern="test_*.py"
+        "system-network",
+        ("system/network",),
+        "system/network",
+        pattern="test_*.py",
+        needs_engine=True,
     ),
     # Target and VM fixtures exercise sibling native/system assembly paths.
     PythonTestSuite("target", ("target/src",), "target/tests", needs_engine=True),
@@ -86,7 +99,11 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
         "bringup-kernel", ("bringup/kernel",), "bringup/kernel", opt_in=True
     ),
     PythonTestSuite(
-        "bringup-firmware", ("bringup/firmware",), "bringup/firmware", opt_in=True
+        "bringup-firmware",
+        ("bringup/firmware",),
+        "bringup/firmware",
+        opt_in=True,
+        needs_engine=True,
     ),
 )
 
