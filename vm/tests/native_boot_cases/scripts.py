@@ -4,24 +4,48 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+import gzip
+import hashlib
+import io
 import json
 from pathlib import Path
+import stat
+import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_vm import _native_boot_bootstrap as bootstrap
+from frico_vm._native_boot_init import _validate_init_elf
+from frico_vm.cli import main as cli_main
+from frico_vm.manifest import RuntimeManifest, load_manifest
 from frico_vm.native_boot import (
     NATIVE_BOOT_TARGET,
     NATIVE_LD_LIST_BASE_TARGETS,
-    NATIVE_SYSTEMD_PATH,
     STANDALONE_HELPER_REL,
+    NativeBootError,
+    NativeBootVerification,
     _render_ephemeral_systemd_units,
     build_native_boot_qemu_command,
-    render_native_bootstrap_init_script,
     render_native_guest_probe_script,
     render_native_guest_report_script,
     render_native_standalone_unpriv_script,
 )
+
+
+def _synthetic_static_elf() -> bytes:
+    data = bytearray(128)
+    data[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into(
+        "<HHIQQQIHHHHHH", data, 16, 2, 183, 1, 0x400078, 64, 0, 0, 64, 56, 1, 0, 0, 0
+    )
+    struct.pack_into(
+        "<IIQQQQQQ", data, 64, 1, 5, 0, 0x400000, 0, len(data), len(data), 4096
+    )
+    return bytes(data)
 
 
 class NativeBootScriptCases(unittest.TestCase):
@@ -47,77 +71,200 @@ class NativeBootScriptCases(unittest.TestCase):
             self.assertIn("rdinit=/init", append)
             self.assertIn(f"systemd.unit={NATIVE_BOOT_TARGET}", append)
 
-        init_sh = render_native_bootstrap_init_script(has_xr_probe=False, has_driver_probe=False)
-        self.assertIn("mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot", init_sh)
-        self.assertIn("missing_native_systemd_on_disk", init_sh)
-        self.assertIn("mount --move /run /sysroot/run", init_sh)
-        self.assertIn(f"exec \"$BB\" switch_root /sysroot {NATIVE_SYSTEMD_PATH}", init_sh)
-
         probe_sh = render_native_guest_probe_script(
             expected_digest_paths=("usr/lib/systemd/systemd",),
             ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
             has_xr_probe=False,
             has_driver_probe=False,
         )
-        code = "\n".join(l for l in probe_sh.splitlines() if not l.lstrip().startswith("#"))
+        code = "\n".join(
+            l for l in probe_sh.splitlines() if not l.lstrip().startswith("#")
+        )
         self.assertNotIn("poweroff", code)
-        self.assertNotIn("frico_mock_runtime", code.replace("/etc/openxr/frico_mock_runtime.json", ""))
+        self.assertNotIn(
+            "frico_mock_runtime",
+            code.replace("/etc/openxr/frico_mock_runtime.json", ""),
+        )
         self.assertNotIn("monado-service &", code)
-        self.assertIn("LD_WARN=yes LD_BIND_NOW=yes /usr/lib/ld-linux-aarch64.so.1 --list", code)
+        self.assertIn(
+            "LD_WARN=yes LD_BIND_NOW=yes /usr/lib/ld-linux-aarch64.so.1 --list", code
+        )
 
     def test_ephemeral_overlay_scripts_units_and_default_ro_unchanged(self) -> None:
-        # 1. Default strict RO scripts & units remain free of overlay/D-Bus/DynamicUser wiring
-        ro_init = render_native_bootstrap_init_script(
-            has_xr_probe=False, has_driver_probe=False, ephemeral_overlay=False
-        )
-        self.assertIn("mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot", ro_init)
-        self.assertNotIn("-t overlay", ro_init)
-        self.assertNotIn("standalone-unpriv.sh", ro_init)
+        # Default strict RO scripts & units remain free of overlay/D-Bus/DynamicUser wiring.
         ro_units = _render_ephemeral_systemd_units(
             ephemeral_overlay=False, has_standalone_session=True, request_logind=True
         )
         self.assertNotIn("frico-native-standalone-unpriv.service", ro_units)
         self.assertNotIn("dbus.service", ro_units[NATIVE_BOOT_TARGET])
         self.assertNotIn("systemd-logind.service", ro_units[NATIVE_BOOT_TARGET])
-        ro_rep = render_native_guest_report_script(ephemeral_overlay=False, has_standalone_session=True)
+        ro_rep = render_native_guest_report_script(
+            ephemeral_overlay=False, has_standalone_session=True
+        )
         self.assertNotIn("DBUSBROKER", ro_rep)
-
-        # 2. Opt-in --ephemeral-overlay mounts empty RAM upper over RO NVMe ext4 lower
-        ov_init = render_native_bootstrap_init_script(
-            has_xr_probe=False,
-            has_driver_probe=False,
-            ephemeral_overlay=True,
-            has_standalone_session=True,
-        )
-        self.assertIn("mount -t ext4 -o ro,noload /dev/nvme0n1 /run/frico-native-lower", ov_init)
-        self.assertIn("FRICO_NATIVE_OVERLAY_UPPER_EMPTY=1", ov_init)
-        self.assertIn(
-            'mount -t overlay -o "lowerdir=/run/frico-native-lower,upperdir=/ephemeral-state/upper,workdir=/ephemeral-state/work" overlay /sysroot',
-            ov_init,
-        )
-        self.assertIn("standalone-unpriv.sh", ov_init)
-        self.assertIn(f"exec \"$BB\" switch_root /sysroot {NATIVE_SYSTEMD_PATH}", ov_init)
 
         legacy_units = _render_ephemeral_systemd_units(ephemeral_overlay=True)
         self.assertNotIn("systemd-logind.service", legacy_units[NATIVE_BOOT_TARGET])
         ov_units = _render_ephemeral_systemd_units(
             ephemeral_overlay=True, has_standalone_session=True, request_logind=True
         )
-        self.assertIn("Wants=dbus.socket dbus.service systemd-logind.service ", ov_units[NATIVE_BOOT_TARGET])
-        self.assertRegex(ov_units["frico-native-probe.service"], r"(?m)^After=.*\bsystemd-logind\.service\b")
+        self.assertIn(
+            "Wants=dbus.socket dbus.service systemd-logind.service ",
+            ov_units[NATIVE_BOOT_TARGET],
+        )
+        self.assertRegex(
+            ov_units["frico-native-probe.service"],
+            r"(?m)^After=.*\bsystemd-logind\.service\b",
+        )
         self.assertNotIn("systemd-logind.service", ov_units)
         self.assertIn("frico-native-standalone-unpriv.service", ov_units)
         unpriv_unit = ov_units["frico-native-standalone-unpriv.service"]
         self.assertIn("DynamicUser=yes", unpriv_unit)
         self.assertIn("RuntimeDirectory=frico-standalone-xdg", unpriv_unit)
         self.assertIn("RuntimeDirectoryMode=0700", unpriv_unit)
-        self.assertIn("Before=frico-native-probe.service frico-native-report.service", unpriv_unit)
+        self.assertIn(
+            "Before=frico-native-probe.service frico-native-report.service", unpriv_unit
+        )
+        self._check_overlay_probe_and_report()
 
+    def test_bootstrap_packages_static_init_and_fixed_options(self) -> None:
+        manifest = replace(load_manifest(), packages=())
+        init = _synthetic_static_elf()
+        _validate_init_elf(init)
+        for index, bad_value in ((18, 62), (64, 2), (64, 3), (68, 4), (24, 121)):
+            invalid = bytearray(init)
+            invalid[index] = bad_value
+            with (
+                self.subTest(index=index, value=bad_value),
+                self.assertRaises(NativeBootError),
+            ):
+                _validate_init_elf(bytes(invalid))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            probe = root / "probe"
+            probe.write_bytes(init)
+            for overlay in (False, True):
+                with (
+                    self.subTest(overlay=overlay),
+                    patch.object(
+                        bootstrap, "_build_native_guest_init", return_value=init
+                    ) as build,
+                    patch.object(
+                        bootstrap, "encode_cpio_newc", wraps=bootstrap.encode_cpio_newc
+                    ) as encode,
+                ):
+                    path, _, _, disclosure = bootstrap.build_native_bootstrap_initramfs(
+                        manifest,
+                        root,
+                        root / f"boot-{overlay}.gz",
+                        expected_digest_paths=(),
+                        ld_list_targets=(),
+                        ephemeral_overlay=overlay,
+                        has_standalone_session=True,
+                        xr_probe_bin=probe,
+                        xr_driver_probe_bin=probe,
+                    )
+                    build.assert_called_once_with(root)
+                    entries = {entry.path: entry for entry in encode.call_args.args[0]}
+                    self.assertEqual(entries["init"].data, init)
+                    self.assertEqual(entries["init"].mode, stat.S_IFREG | 0o755)
+                    self.assertEqual(
+                        entries["native-boot-options-v1"].data,
+                        bytes([15 if overlay else 6]),
+                    )
+                    self.assertEqual(
+                        entries["native-boot-options-v1"].mode, stat.S_IFREG | 0o400
+                    )
+                    self.assertEqual("ephemeral-state" in entries, overlay)
+                    check = "frico-native-check/standalone-unpriv.sh"
+                    self.assertEqual(f"ephemeral-run/{check}" in entries, overlay)
+                    self.assertEqual(
+                        f"/run/{check}" in disclosure["run_tmpfs_artifacts"], overlay
+                    )
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_native_cli_provisions_init_only_after_live_preflight(self) -> None:
+        manifest: RuntimeManifest = replace(load_manifest(), packages=())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            kernel = root / "Image.gz"
+            kernel.write_bytes(gzip.compress(b"synthetic kernel fixture"))
+            disk = root / "root.ext4"
+            disk.write_bytes(b"synthetic disk fixture")
+            verification = NativeBootVerification(
+                passed=True,
+                bundle_dir=temp,
+                kernel_path=str(kernel),
+                kernel_sha256="0" * 64,
+                ext4_path=str(disk),
+                ext4_manifest_path=None,
+                ext4_sha256=hashlib.sha256(disk.read_bytes()).hexdigest(),
+                ext4_size_bytes=disk.stat().st_size,
+                ext4_entry_count=1,
+                bundle_manifest_sha256=None,
+                profile_capabilities={},
+                expected_guest_digests={},
+                ld_list_targets=(),
+                static_profile_gaps=(),
+                external_probe_digests={},
+                bootstrap_packages=(),
+                errors=(),
+            )
+            args = [
+                "native-boot",
+                "--bundle-dir",
+                temp,
+                "--inputs-dir",
+                temp,
+                "--qemu-bin",
+                "/unused/qemu",
+                "--workdir",
+                temp,
+                "--format",
+                "json",
+            ]
+            with (
+                patch("frico_vm.cli.load_manifest", return_value=manifest),
+                patch(
+                    "frico_vm.cli.verify_native_boot_inputs", return_value=verification
+                ),
+                patch(
+                    "frico_vm.native_boot.verify_native_boot_inputs",
+                    return_value=verification,
+                ) as verify,
+                patch.object(
+                    bootstrap,
+                    "_build_native_guest_init",
+                    side_effect=NativeBootError("fixture build refusal"),
+                ) as build,
+            ):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli_main([*args, "--verify-only"]), 0)
+                build.assert_not_called()
+                with (
+                    redirect_stderr(io.StringIO()) as error,
+                    redirect_stdout(io.StringIO()),
+                    patch("frico_vm.native_boot.subprocess.Popen") as start_qemu,
+                ):
+                    self.assertEqual(cli_main(args), 1)
+                self.assertIn("fixture build refusal", error.getvalue())
+                verify.assert_called_once()
+                build.assert_called_once()
+                start_qemu.assert_not_called()
+
+    def _check_overlay_probe_and_report(self) -> None:
         unpriv_sh = render_native_standalone_unpriv_script()
         self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=", unpriv_sh)
         self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE=", unpriv_sh)
-        self.assertIn(f'XDG_RUNTIME_DIR="$xdg_dir" LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json', unpriv_sh)
-        self.assertIn('printf \'FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE=%s\\n\' "$line"', unpriv_sh)
+        self.assertIn(
+            f'XDG_RUNTIME_DIR="$xdg_dir" LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json',
+            unpriv_sh,
+        )
+        self.assertIn(
+            "printf 'FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE=%s\\n' \"$line\"",
+            unpriv_sh,
+        )
         self.assertNotIn("systemctl start", unpriv_sh)
 
         ov_probe = render_native_guest_probe_script(
@@ -131,10 +278,21 @@ class NativeBootScriptCases(unittest.TestCase):
         self.assertIn("getent passwd dbus", ov_probe)
         self.assertIn("FRICO_NATIVE_LD_SO_CACHE_SIZE=", ov_probe)
         self.assertIn("FRICO_NATIVE_RANDOM_SEED_SIZE=", ov_probe)
-        self.assertIn("dbus-send --system --print-reply --dest=org.freedesktop.DBus --reply-timeout=3000", ov_probe)
-        self.assertEqual(ov_probe.count("busctl --system --timeout=3s --auto-start=no call"), 2)
-        self.assertIn("org.freedesktop.DBus.Properties Get ss org.freedesktop.systemd1.Manager Architecture", ov_probe)
-        self.assertIn("org.freedesktop.DBus.Properties Get ss org.freedesktop.login1.Manager IdleHint", ov_probe)
+        self.assertIn(
+            "dbus-send --system --print-reply --dest=org.freedesktop.DBus --reply-timeout=3000",
+            ov_probe,
+        )
+        self.assertEqual(
+            ov_probe.count("busctl --system --timeout=3s --auto-start=no call"), 2
+        )
+        self.assertIn(
+            "org.freedesktop.DBus.Properties Get ss org.freedesktop.systemd1.Manager Architecture",
+            ov_probe,
+        )
+        self.assertIn(
+            "org.freedesktop.DBus.Properties Get ss org.freedesktop.login1.Manager IdleHint",
+            ov_probe,
+        )
         # Never print raw invocation ID, machine-id, or random-seed bytes
         self.assertIn('echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=present"', ov_probe)
         self.assertNotIn("cat /etc/machine-id", ov_probe)
@@ -142,8 +300,18 @@ class NativeBootScriptCases(unittest.TestCase):
         # Inline root standalone check is delegated to DynamicUser service in overlay mode
         self.assertNotIn(f"/{STANDALONE_HELPER_REL} --check --format json", ov_probe)
 
-        ov_rep = render_native_guest_report_script(ephemeral_overlay=True, has_standalone_session=True)
-        for tag in ("SYSUSERS", "LDCONFIG", "RANDOMSEED", "DBUSSOCK", "DBUSBROKER", "LOGIND", "UNPRIVSA"):
+        ov_rep = render_native_guest_report_script(
+            ephemeral_overlay=True, has_standalone_session=True
+        )
+        for tag in (
+            "SYSUSERS",
+            "LDCONFIG",
+            "RANDOMSEED",
+            "DBUSSOCK",
+            "DBUSBROKER",
+            "LOGIND",
+            "UNPRIVSA",
+        ):
             self.assertIn(f'"{tag}:', ov_rep)
 
     def test_guest_bus_probe_checks_reply_types_and_redacts_list_names(self) -> None:
@@ -152,8 +320,10 @@ class NativeBootScriptCases(unittest.TestCase):
         )
         start = script.index("dbus_names=")
         end = script.index("handshake_ok=", start)
-        probe = script[start:end].replace("/usr/bin/dbus-send", "fixture_list_names").replace(
-            "/usr/bin/busctl", "fixture_get_property"
+        probe = (
+            script[start:end]
+            .replace("/usr/bin/dbus-send", "fixture_list_names")
+            .replace("/usr/bin/busctl", "fixture_get_property")
         )
         fixture = """
 fixture_list_names() {
@@ -180,11 +350,31 @@ login1_reply=$2
         ):
             with self.subTest(expected=expected):
                 result = subprocess.run(
-                    ["bash", "-eu", "-c", fixture + probe, "guest-bus-probe", architecture, idle_hint],
-                    capture_output=True, text=True, timeout=5, check=True,
+                    [
+                        "bash",
+                        "-eu",
+                        "-c",
+                        fixture + probe,
+                        "guest-bus-probe",
+                        architecture,
+                        idle_hint,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=True,
                 )
-                self.assertIn(f"FRICO_NATIVE_SYSTEMD1_REPLY_VALID={expected[0]}", result.stdout)
-                self.assertIn(f"FRICO_NATIVE_LOGIN1_REPLY_VALID={expected[1]}", result.stdout)
+                self.assertIn(
+                    f"FRICO_NATIVE_SYSTEMD1_REPLY_VALID={expected[0]}", result.stdout
+                )
+                self.assertIn(
+                    f"FRICO_NATIVE_LOGIN1_REPLY_VALID={expected[1]}", result.stdout
+                )
                 self.assertIn("unique connections: 1", result.stdout)
-                for raw_value in (":1.42", "org.example.Unrelated", architecture, idle_hint):
+                for raw_value in (
+                    ":1.42",
+                    "org.example.Unrelated",
+                    architecture,
+                    idle_hint,
+                ):
                     self.assertNotIn(raw_value, result.stdout)

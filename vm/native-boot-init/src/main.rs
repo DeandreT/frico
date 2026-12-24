@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Deandre Thomas and Frico contributors
+
+//! PID 1 for the external, QEMU-only native boot initramfs.
+
+use std::ffi::CStr;
+use std::fs;
+use std::io::{self, Write};
+use std::mem::MaybeUninit;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode};
+use std::thread;
+use std::time::{Duration, Instant};
+
+mod payload;
+
+type BootResult<T = ()> = Result<T, &'static str>;
+
+const NVME: &str = "/dev/nvme0n1";
+const SYSTEMD: &str = "/usr/lib/systemd/systemd";
+const RAMFS_MAGIC: u64 = 0x8584_58f6; // Linux UAPI linux/magic.h
+const RUN_TMPFS: &CStr = c"mode=0755,size=32m";
+const OVERLAY_TMPFS: &CStr = c"mode=0755,size=128m";
+const TMPFS_FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV;
+
+fn main() -> ExitCode {
+    // SAFETY: geteuid takes no arguments.
+    if !cfg!(target_arch = "aarch64") || std::process::id() != 1 || unsafe { libc::geteuid() } != 0
+    {
+        return ExitCode::FAILURE;
+    }
+    if let Err(reason) = check_guest() {
+        stop(reason, false);
+    }
+    let Err(reason) = boot();
+    stop(reason, true)
+}
+
+fn emit(key: &str, value: &str) {
+    let mut console = io::stdout().lock();
+    let _ = writeln!(console, "{key}={value}");
+    let _ = console.flush();
+}
+
+fn stop(reason: &str, guest_verified: bool) -> ! {
+    emit("FRICO_NATIVE_BOOTSTRAP_ERROR", reason);
+    if guest_verified {
+        // SAFETY: the root/PID 1 and QEMU virt checks passed.
+        unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF) };
+    }
+    // Never exit PID 1 or attempt a handoff after a failed prerequisite.
+    loop {
+        thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn check_guest() -> BootResult {
+    let mut info = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the path is NUL-terminated and statfs initializes info on success.
+    if unsafe { libc::statfs(c"/".as_ptr(), info.as_mut_ptr()) } != 0 {
+        return Err("not_initramfs");
+    }
+    // SAFETY: statfs succeeded.
+    let root_fs = unsafe { info.assume_init() }.f_type;
+    if root_fs as u64 != RAMFS_MAGIC && root_fs as u64 != libc::TMPFS_MAGIC as u64 {
+        return Err("not_initramfs");
+    }
+
+    mount(c"sysfs", c"/sys", c"sysfs", 0, c"").map_err(|_| "mount_sys_failed")?;
+    let compatible = payload::read_bounded("/sys/firmware/devicetree/base/compatible", 256)
+        .map_err(|_| "not_qemu_virt")?;
+    if !compatible
+        .split(|byte| *byte == 0)
+        .any(|id| id == b"linux,dummy-virt")
+    {
+        return Err("not_qemu_virt");
+    }
+    Ok(())
+}
+
+fn boot() -> BootResult<std::convert::Infallible> {
+    emit("FRICO_NATIVE_BOOTSTRAP_START", "1");
+    mount(c"proc", c"/proc", c"proc", 0, c"").map_err(|_| "mount_proc_failed")?;
+    mount(c"devtmpfs", c"/dev", c"devtmpfs", 0, c"").map_err(|_| "mount_dev_failed")?;
+    mount(c"tmpfs", c"/run", c"tmpfs", TMPFS_FLAGS, RUN_TMPFS).map_err(|_| "mount_run_failed")?;
+    wait_for_nvme()?;
+    let options = payload::Options::read()?;
+    mount_root(options.overlay)?;
+    if !real_dir("/sysroot/run") {
+        return Err("invalid_native_run_mountpoint");
+    }
+    payload::stage(options)?;
+
+    mount(c"/run", c"/sysroot/run", c"", libc::MS_MOVE, c"").map_err(|_| "move_run_failed")?;
+    emit("FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT", "1");
+    // BusyBox supplies the established initramfs cleanup and root switch; exec keeps PID 1.
+    // No option, payload, or disk data can supply the command line or the target.
+    let _error = Command::new("/usr/bin/busybox")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "switch_root",
+            "/sysroot",
+            SYSTEMD,
+            &format!("systemd.unit={}", payload::TARGET),
+            "systemd.log_target=console",
+            "systemd.log_level=info",
+            "systemd.show_status=true",
+            "systemd.crash_reboot=no",
+        ])
+        .exec();
+    Err("switch_root_exec_failed")
+}
+
+fn mount(
+    source: &CStr,
+    to: &CStr,
+    kind: &CStr,
+    flags: libc::c_ulong,
+    data: &CStr,
+) -> io::Result<()> {
+    // SAFETY: all strings are live and NUL-terminated for this syscall.
+    let result = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            to.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            data.as_ptr().cast(),
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn wait_for_nvme() -> BootResult {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match fs::symlink_metadata(NVME) {
+            Ok(meta) if meta.file_type().is_block_device() => return Ok(()),
+            Ok(_) => return Err("invalid_nvme0n1"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("inspect_nvme0n1_failed"),
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("no_nvme0n1");
+        }
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
+fn real_dir(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn mount_root(overlay: bool) -> BootResult {
+    let lower = if overlay {
+        fs::create_dir("/run/frico-native-lower").map_err(|_| "create_lower_mountpoint_failed")?;
+        c"/run/frico-native-lower"
+    } else {
+        c"/sysroot"
+    };
+    mount(c"/dev/nvme0n1", lower, c"ext4", libc::MS_RDONLY, c"noload")
+        .map_err(|_| "mount_ro_ext4_failed")?;
+
+    let lower = lower.to_str().map_err(|_| "invalid_lower_mountpoint")?;
+    // The stock usr-merged tree has real /usr and /usr/lib/systemd directories.
+    // Check ancestors before inspecting the executable, without following lower links.
+    if ["/usr", "/usr/lib", "/usr/lib/systemd"]
+        .iter()
+        .any(|part| !real_dir(&format!("{lower}{part}")))
+        || !fs::symlink_metadata(format!("{lower}{SYSTEMD}"))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    {
+        return Err("missing_native_systemd_on_disk");
+    }
+    if overlay {
+        mount(
+            c"tmpfs",
+            c"/ephemeral-state",
+            c"tmpfs",
+            TMPFS_FLAGS,
+            OVERLAY_TMPFS,
+        )
+        .map_err(|_| "mount_ephemeral_tmpfs_failed")?;
+        fs::create_dir("/ephemeral-state/upper").map_err(|_| "create_overlay_upper_failed")?;
+        fs::create_dir("/ephemeral-state/work").map_err(|_| "create_overlay_work_failed")?;
+        match fs::read_dir("/ephemeral-state/upper")
+            .map_err(|_| "inspect_overlay_upper_failed")?
+            .next()
+        {
+            None => emit("FRICO_NATIVE_OVERLAY_UPPER_EMPTY", "1"),
+            Some(Err(_)) => return Err("inspect_overlay_upper_failed"),
+            Some(Ok(_)) => {
+                emit("FRICO_NATIVE_OVERLAY_UPPER_EMPTY", "0");
+                return Err("overlay_upper_not_empty");
+            }
+        }
+        mount(
+            c"overlay",
+            c"/sysroot",
+            c"overlay",
+            0,
+            c"lowerdir=/run/frico-native-lower,upperdir=/ephemeral-state/upper,workdir=/ephemeral-state/work",
+        )
+        .map_err(|_| "mount_overlay_failed")?;
+        emit("FRICO_NATIVE_BOOTSTRAP_OVERLAY", "1");
+    }
+    Ok(())
+}

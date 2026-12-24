@@ -14,15 +14,16 @@ import stat
 from typing import Any
 
 from ._native_boot_contract import NATIVE_BOOT_TARGET, NativeBootError
+from ._native_boot_init import _build_native_guest_init
 from ._native_boot_inputs import _verify_file_digest
 from ._native_boot_scripts import (
     _render_ephemeral_systemd_units,
-    render_native_bootstrap_init_script,
     render_native_guest_probe_script,
     render_native_guest_report_script,
     render_native_standalone_unpriv_script,
 )
 from .initramfs import (
+    MAX_EXTRACTED_FILE_BYTES,
     CpioEntry,
     InitramfsError,
     encode_cpio_newc,
@@ -64,8 +65,16 @@ def build_native_bootstrap_initramfs(
             "ephemeral-run/frico-native-check",
         )
     ]
+    if ephemeral_overlay:
+        entries.append(CpioEntry(path="ephemeral-state", mode=stat.S_IFDIR | 0o755))
     entries.extend(
         [
+            CpioEntry(
+                path="dev/console",
+                mode=stat.S_IFCHR | 0o600,
+                rdev_major=5,
+                rdev_minor=1,
+            ),
             CpioEntry(path="bin", mode=stat.S_IFLNK | 0o777, data=b"usr/bin"),
             CpioEntry(path="lib", mode=stat.S_IFLNK | 0o777, data=b"usr/lib"),
         ]
@@ -74,9 +83,13 @@ def build_native_bootstrap_initramfs(
     initramfs_sources: list[str] = []
     for pkg in manifest.packages:
         if pkg.name == "glibc":
-            pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
+            pkg_path = resolve_input_file(
+                inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+            )
             if pkg_path is None:
-                raise NativeBootError(f"Missing verified bootstrap package {pkg.filename!r}")
+                raise NativeBootError(
+                    f"Missing verified bootstrap package {pkg.filename!r}"
+                )
             ok, msg, _, _ = _verify_file_digest(pkg_path, pkg.size, pkg.sha256)
             if not ok:
                 raise NativeBootError(f"Bootstrap glibc verification failed: {msg}")
@@ -88,20 +101,32 @@ def build_native_bootstrap_initramfs(
                 )
             except InitramfsError as exc:
                 raise NativeBootError(str(exc)) from exc
-            initramfs_sources.append(f"usr/lib/ld-linux-aarch64.so.1 ({pkg.name}-{pkg.version}, initrd-only)")
-            initramfs_sources.append(f"usr/lib/libc.so.6 ({pkg.name}-{pkg.version}, initrd-only)")
+            initramfs_sources.append(
+                f"usr/lib/ld-linux-aarch64.so.1 ({pkg.name}-{pkg.version}, initrd-only)"
+            )
+            initramfs_sources.append(
+                f"usr/lib/libc.so.6 ({pkg.name}-{pkg.version}, initrd-only)"
+            )
         elif pkg.name == "busybox":
-            pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
+            pkg_path = resolve_input_file(
+                inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+            )
             if pkg_path is None:
-                raise NativeBootError(f"Missing verified bootstrap package {pkg.filename!r}")
+                raise NativeBootError(
+                    f"Missing verified bootstrap package {pkg.filename!r}"
+                )
             ok, msg, _, _ = _verify_file_digest(pkg_path, pkg.size, pkg.sha256)
             if not ok:
                 raise NativeBootError(f"Bootstrap busybox verification failed: {msg}")
             try:
-                entries.extend(extract_allowlisted_entries(pkg_path, ("usr/bin/busybox",)))
+                entries.extend(
+                    extract_allowlisted_entries(pkg_path, ("usr/bin/busybox",))
+                )
             except InitramfsError as exc:
                 raise NativeBootError(str(exc)) from exc
-            initramfs_sources.append(f"usr/bin/busybox ({pkg.name}-{pkg.version}, initrd-only)")
+            initramfs_sources.append(
+                f"usr/bin/busybox ({pkg.name}-{pkg.version}, initrd-only)"
+            )
 
     run_artifacts: list[str] = []
     for uname, ubody in sorted(
@@ -163,35 +188,60 @@ def build_native_bootstrap_initramfs(
 
     if xr_probe_bin is not None or xr_driver_probe_bin is not None:
         entries.append(
-            CpioEntry(path="ephemeral-run/frico-native-check/bin", mode=stat.S_IFDIR | 0o755)
-        )
-    if xr_probe_bin is not None:
-        entries.append(
             CpioEntry(
-                path="ephemeral-run/frico-native-check/bin/frico-xr-probe",
-                mode=stat.S_IFREG | 0o755,
-                data=xr_probe_bin.read_bytes(),
+                path="ephemeral-run/frico-native-check/bin", mode=stat.S_IFDIR | 0o755
             )
         )
-        run_artifacts.append("/run/frico-native-check/bin/frico-xr-probe")
-    if xr_driver_probe_bin is not None:
+    for probe, name in (
+        (xr_probe_bin, "frico-xr-probe"),
+        (xr_driver_probe_bin, "frico-driver-smoke"),
+    ):
+        if probe is None:
+            continue
+        fd = os.open(probe, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise NativeBootError(f"Bootstrap probe {name} must be a regular file")
+            data = stream.read(MAX_EXTRACTED_FILE_BYTES + 1)
+        if not 0 < len(data) <= MAX_EXTRACTED_FILE_BYTES:
+            raise NativeBootError(f"Bootstrap probe {name} exceeds its file bounds")
+        path = f"frico-native-check/bin/{name}"
         entries.append(
             CpioEntry(
-                path="ephemeral-run/frico-native-check/bin/frico-driver-smoke",
+                path=f"ephemeral-run/{path}",
                 mode=stat.S_IFREG | 0o755,
-                data=xr_driver_probe_bin.read_bytes(),
+                data=data,
             )
         )
-        run_artifacts.append("/run/frico-native-check/bin/frico-driver-smoke")
+        run_artifacts.append(f"/run/{path}")
 
-    init_sh = render_native_bootstrap_init_script(
-        has_xr_probe=xr_probe_bin is not None,
-        has_driver_probe=xr_driver_probe_bin is not None,
-        ephemeral_overlay=ephemeral_overlay,
-        has_standalone_session=has_standalone_session,
+    # One byte; bits and fixed artifact names are interpreted by native-boot-init.
+    flags = (
+        int(ephemeral_overlay)
+        | (int(xr_probe_bin is not None) << 1)
+        | (int(xr_driver_probe_bin is not None) << 2)
+        | (int(ephemeral_overlay and has_standalone_session) << 3)
     )
-    entries.append(CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=init_sh.encode("utf-8")))
-    initramfs_sources.append("init (ephemeral switch_root bootstrap, discarded on switch_root)")
+    entries.extend(
+        (
+            CpioEntry(
+                path="native-boot-options-v1",
+                mode=stat.S_IFREG | 0o400,
+                data=bytes([flags]),
+            ),
+            CpioEntry(
+                path="init",
+                mode=stat.S_IFREG | 0o755,
+                data=_build_native_guest_init(output_path.parent),
+            ),
+        )
+    )
+    initramfs_sources.extend(
+        (
+            "native-boot-options-v1 (bounded initrd-only staging options)",
+            "init (static ARM64 switch_root bootstrap, discarded on switch_root)",
+        )
+    )
 
     cpio_bytes = encode_cpio_newc(entries)
     gz_buf = io.BytesIO()
@@ -205,12 +255,16 @@ def build_native_bootstrap_initramfs(
     try:
         fd = os.open(str(output_path), flags, 0o600)
     except OSError as exc:
-        raise NativeBootError(f"Failed creating fresh bootstrap initramfs {output_path}: {exc}") from exc
+        raise NativeBootError(
+            f"Failed creating fresh bootstrap initramfs {output_path}: {exc}"
+        ) from exc
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(gz_bytes)
     except OSError as exc:
-        raise NativeBootError(f"Failed writing bootstrap initramfs {output_path}: {exc}") from exc
+        raise NativeBootError(
+            f"Failed writing bootstrap initramfs {output_path}: {exc}"
+        ) from exc
 
     initramfs_sha = hashlib.sha256(gz_bytes).hexdigest()
     disclosure = {
@@ -220,8 +274,12 @@ def build_native_bootstrap_initramfs(
             else "external_ephemeral_initramfs_plus_run_tmpfs"
         ),
         "ephemeral_overlay": ephemeral_overlay,
-        "lower_disk_mount": "/run/frico-native-lower (ext4 ro,noload)" if ephemeral_overlay else "/ (ext4 ro,noload)",
-        "upper_storage": "empty_ram_tmpfs_128m_discarded_on_poweroff" if ephemeral_overlay else "none_strict_read_only",
+        "lower_disk_mount": "/run/frico-native-lower (ext4 ro,noload)"
+        if ephemeral_overlay
+        else "/ (ext4 ro,noload)",
+        "upper_storage": "empty_ram_tmpfs_128m_discarded_on_poweroff"
+        if ephemeral_overlay
+        else "none_strict_read_only",
         "native_ext4_mutated": False,
         "native_ext4_files_replaced": [],
         "systemd_pid1_substituted": False,
@@ -253,9 +311,13 @@ def build_native_boot_qemu_command(
 ) -> list[str]:
     """Construct isolated headless QEMU ARM64 argv attaching native ext4 strictly read-only + external initrd."""
     if cpu not in ALLOWED_CPUS:
-        raise NativeBootError(f"Unsupported CPU model {cpu!r}; allowed: {', '.join(ALLOWED_CPUS)}")
+        raise NativeBootError(
+            f"Unsupported CPU model {cpu!r}; allowed: {', '.join(ALLOWED_CPUS)}"
+        )
     if not (128 <= memory_mb <= 1024):
-        raise NativeBootError(f"memory_mb must be between 128 and 1024, got {memory_mb}")
+        raise NativeBootError(
+            f"memory_mb must be between 128 and 1024, got {memory_mb}"
+        )
     if not (1 <= smp <= 4):
         raise NativeBootError(f"smp must be between 1 and 4, got {smp}")
     if probe_mode not in ALLOWED_PROBE_MODES:
