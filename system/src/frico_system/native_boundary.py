@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import BinaryIO, Final, NoReturn, TypedDict
+from typing import BinaryIO, Final, Literal, NoReturn, TypedDict
 
 _PROTOCOL: Final = "frico.artifact.bridge.v1"
 _REQUEST_LIMIT: Final = 64 * 1024
@@ -71,6 +71,7 @@ def _run_request(
     *,
     output_limit: int | None = None,
     stdout_sink: BinaryIO | None = None,
+    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
 ) -> tuple[int, bytes]:
     # Standalone `PYTHONPATH=system/src` commands use the checkout's sibling
     # package even when invoked from another directory.
@@ -90,7 +91,7 @@ def _run_request(
 
     try:
         completed = run_engine(
-            ("artifact", "python-v1"),
+            ("artifact", command),
             payload=payload,
             timeout=_TIMEOUT_SECONDS,
             output_limit=_RESPONSE_LIMIT if output_limit is None else output_limit,

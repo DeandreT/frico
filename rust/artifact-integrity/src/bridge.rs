@@ -254,6 +254,26 @@ pub fn serve_stdio() -> u8 {
     output.exit_code
 }
 
+/// Hash one complete metadata-only tree stream, without inspecting the filesystem.
+#[must_use]
+pub fn serve_tree_digest_stdio() -> u8 {
+    let output = match crate::tree_digest::read_digest(std::io::stdin().lock()) {
+        Ok(digest) => success(digest),
+        Err(_) => refusal(FailureBody::Request {
+            code: "INVALID_TREE_DIGEST_STREAM",
+        }),
+    };
+    let mut stdout = std::io::stdout().lock();
+    if stdout
+        .write_all(&output.stdout)
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
+        return 70;
+    }
+    output.exit_code
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

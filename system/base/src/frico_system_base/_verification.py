@@ -15,6 +15,7 @@ from typing import Any, TypeGuard
 from ._base_contract import (
     MAX_BASE_FILE_BYTES,
     MAX_JSON_READ_BYTES,
+    BaseBuildError,
     BaseVerifyError,
     _compute_base_tree_sha256,
     _is_target_path,
@@ -561,11 +562,15 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
 
     walk_ok = entries_schema_ok and len(errors) == walk_errors_before
     if walk_ok and profile in SUPPORTED_PROFILES and _is_hex64(declared_tree_sha):
-        actual_tree_sha = _compute_base_tree_sha256(rebuilt_entries, profile=profile)
-        if actual_tree_sha != declared_tree_sha:
-            errors.append(
-                f"base_tree_sha256 mismatch: expected {declared_tree_sha}, got {actual_tree_sha}"
-            )
+        try:
+            actual_tree_sha = _compute_base_tree_sha256(rebuilt_entries, profile=profile)
+        except BaseBuildError as exc:
+            errors.append(str(exc))
+        else:
+            if actual_tree_sha != declared_tree_sha:
+                errors.append(
+                    f"base_tree_sha256 mismatch: expected {declared_tree_sha}, got {actual_tree_sha}"
+                )
 
     # Validate manifest['counts'] against actual observed tree & package counts.
     raw_counts = manifest.get("counts")

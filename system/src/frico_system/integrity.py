@@ -15,6 +15,7 @@ from ._file_integrity import (
     normalize_pins,
     verified_lockfile_pins,
 )
+from ._tree_digest import TreeDigestEntry, canonical_tree_sha256
 
 __all__ = [
     "CHUNK_SIZE",
@@ -22,6 +23,8 @@ __all__ = [
     "MAX_MANIFEST_BYTES",
     "FileCheck",
     "IntegrityError",
+    "TreeDigestEntry",
+    "canonical_tree_sha256",
     "check_files",
     "file_batches",
     "load_pinned_lockfile",
