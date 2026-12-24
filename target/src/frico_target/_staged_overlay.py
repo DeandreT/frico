@@ -48,6 +48,7 @@ class OverlayReport:
     symlinks: int
     overlay_stamp: FileStamp
     files: list[OverlayFile]
+    tree_pin_matched: bool | None = None
 
 
 class StagedTreeRefusal(ValueError):
@@ -112,6 +113,8 @@ def verify_target_tree(
     paths: Sequence[str],
     file_indexes: Sequence[int],
     file_limit: tuple[int, int] | None,
+    *,
+    expected_tree_sha256: str | None = None,
 ) -> OverlayReport:
     from frico_system.native_boundary import (
         ArtifactEngineUnavailable,
@@ -122,16 +125,16 @@ def verify_target_tree(
     root = os.fsencode(stage.absolute())
     if len(root) > 4096:
         raise StagedTreeRefusal("Staged target path exceeds the tree path limit")
-    payload = json.dumps(
-        {
-            "operation": "verify_staged_tree",
-            "policy": "target_overlay",
-            "root_hex": root.hex(),
-            "manifest_sha256": manifest_sha256,
-            "file_limit": file_limit,
-        },
-        separators=(",", ":"),
-    ).encode("ascii")
+    request: dict[str, object] = {
+        "operation": "verify_staged_tree",
+        "policy": "target_overlay",
+        "root_hex": root.hex(),
+        "manifest_sha256": manifest_sha256,
+        "file_limit": file_limit,
+    }
+    if expected_tree_sha256 is not None:
+        request["expected_tree_sha256"] = expected_tree_sha256
+    payload = json.dumps(request, separators=(",", ":")).encode("ascii")
     code, output = _run_request(payload, output_limit=_OUTPUT_LIMIT)
     ok, body = _response(code, output, output_limit=_OUTPUT_LIMIT)
     if not ok:
@@ -155,14 +158,25 @@ def verify_target_tree(
                 "files": list(files),
                 **extra,
             } if (
-                not extra
-                and _DIGEST.fullmatch(digest)
+                _DIGEST.fullmatch(digest)
                 and type(dirs) is int
                 and 1 <= dirs <= 32_769
                 and type(links) is int
                 and links == len(paths) - len(file_indexes)
                 and len(files) == len(file_indexes)
             ):
+                if expected_tree_sha256 is None:
+                    if extra:
+                        raise ArtifactEngineUnavailable()
+                    tree_pin_matched = None
+                else:
+                    match extra:
+                        case {"tree_pin_matched": bool(matched), **fields} if (
+                            not fields
+                        ):
+                            tree_pin_matched = matched
+                        case _:
+                            raise ArtifactEngineUnavailable()
                 records: list[OverlayFile] = []
                 for entry, expected_index in zip(files, file_indexes, strict=True):
                     match entry:
@@ -186,7 +200,12 @@ def verify_target_tree(
                         case _:
                             raise ArtifactEngineUnavailable()
                 return OverlayReport(
-                    digest, dirs, links, _decode_stamp(root_stamp), records
+                    digest,
+                    dirs,
+                    links,
+                    _decode_stamp(root_stamp),
+                    records,
+                    tree_pin_matched,
                 )
     raise ArtifactEngineUnavailable()
 

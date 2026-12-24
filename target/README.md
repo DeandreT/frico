@@ -65,6 +65,8 @@ For complete `default` staging, set `FRICO_DSP_RUNTIME_BIN` to the [offline-buil
 
 Verification requires the paired `frico-rs` artifact engine (set `FRICO_RS_BIN` for an offline source checkout). One request binds the overlay check to the exact outer manifest Python parsed. Rust verifies the exact set of staged entries, their types, modes, sizes and digests, and virtual-root symlink targets. Target keeps the independent profile, content, helper identity and XR checks. Keep the private stage quiescent during verification. An unavailable engine is an error; a refused overlay is unverified, and XR checks are skipped when the overlay structure or XR link paths could not safely be checked.
 
+A well-formed external manifest pin is checked against the same bytes Python parses. If the paired engine is unavailable, that check exits 1 without a pinned report, even when the parsed manifest also fails schema checks.
+
 ## System Assembly Integration
 
 Pass `<OUT>/overlay/` directly to [`system/`](../system/):
