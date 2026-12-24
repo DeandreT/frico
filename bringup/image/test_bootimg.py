@@ -3,6 +3,7 @@
 
 import gzip
 import io
+import json
 import os
 import shutil
 import struct
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import bootimg
+from layout import MAX_EVIDENCE, compare_handoff, read_handoff
 from paths import ImageError, read_file, write_fresh
 from payload import (
     DEFAULT_ARGS,
@@ -79,7 +81,7 @@ def synthetic_kernel(efi=False):
 
 def synthetic_dtb(
     *, board=b"pico,phoenix", status=b"disabled", args=None, reservations=(),
-    ram=None, duplicate=False, reserve_regs=(),
+    ram=None, duplicate=False, reserve_regs=(), dynamic=False,
 ):
     # A small raw v17 FDT exercises the tree parser without dtc or a kernel tree.
     strings = bytearray()
@@ -114,14 +116,20 @@ def synthetic_dtb(
         prop(b"device_type", b"memory\0")
         prop(b"reg", b"".join(struct.pack(">QQ", *pair) for pair in ram))
         emit(cells(2))
-    if reserve_regs:
+    if reserve_regs or dynamic:
         begin(b"reserved-memory")
         prop(b"#address-cells", cells(2))
         prop(b"#size-cells", cells(2))
         prop(b"ranges", b"")
-        begin(b"example@4000000")
-        prop(b"reg", b"".join(struct.pack(">QQ", *pair) for pair in reserve_regs))
-        emit(cells(2, 2))
+        if reserve_regs:
+            begin(b"example@4000000")
+            prop(b"reg", b"".join(struct.pack(">QQ", *pair) for pair in reserve_regs))
+            emit(cells(2))
+        if dynamic:
+            begin(b"dynamic-heap")
+            prop(b"size", cells(0, 0x200000))
+            emit(cells(2))
+        emit(cells(2))
     begin(b"soc@0")
     begin(b"ufshc@1d84000")
     prop(b"compatible", b"qcom,sm8250-ufshc\0jedec,ufs-2.0\0")
@@ -335,6 +343,153 @@ class ImageTests(unittest.TestCase):
         dtb = synthetic_dtb(reservations=((self.layout.dtb_addr + (1 << 20), 4096),))
         with self.assertRaisesRegex(ImageError, "reserved overlap"):
             self.check_layout(dtb=dtb, reference=True)
+
+    def test_dtb_coverage_without_banks_and_with_bank_boundaries(self):
+        dtb = synthetic_dtb(ram=((0x80000000, 0),), reservations=((0x90000000, 4096),), dynamic=True)
+        report = self.check_layout(dtb=dtb, reference=True)
+        self.assertEqual(report["dtb_ram_coverage"], "unknown")
+        self.assertEqual(report["outside_described_dtb_ram"], [])
+        self.assertEqual(report["dtb_static_reservations"], 1)
+        self.assertEqual(report["dtb_dynamic_reservations"], 1)
+
+        # The Image footprint crosses the boundary. Adjacent banks cover it, separated banks don't.
+        banks = ((0x02000000, 0x200000), (0x02200000, 0x10E00000))
+        report = self.check_layout(dtb=synthetic_dtb(ram=banks))
+        self.assertEqual(report["dtb_ram_coverage"], "covered")
+        gap = (banks[0], (0x02201000, 0x10DFF000))
+        report = self.check_layout(dtb=synthetic_dtb(ram=gap))
+        self.assertEqual(report["dtb_ram_coverage"], "conflicting")
+        self.assertEqual(report["outside_described_dtb_ram"], ["kernel"])
+        with self.assertRaisesRegex(ImageError, "outside DT RAM"):
+            self.check_layout(dtb=synthetic_dtb(ram=gap), reference=True)
+
+    def test_dtb_mapping_checks_both_granules_not_just_blob(self):
+        layout = replace(self.layout, dtb_addr=0x127FFF00)
+        dtb = synthetic_dtb(ram=((0x02000000, 0x10400000), (0x12600000, 0x201000)))
+        report = self.check_layout(layout, dtb)
+        self.assertLessEqual(report["load_intervals_end_exclusive"]["dtb"][1], 0x12801000)
+        self.assertEqual(report["dtb_mapping_interval_end_exclusive"], (0x12600000, 0x12A00000))
+        self.assertEqual(report["dtb_ram_coverage"], "conflicting")
+        self.assertEqual(report["outside_described_dtb_ram"], ["dtb"])
+        with self.assertRaisesRegex(ImageError, "outside DT RAM"):
+            self.check_layout(layout, dtb, reference=True)
+
+    def handoff_values(self):
+        # Synthetic ARM64 destinations above 4 GiB cannot be copied from Android's 32-bit kernel field.
+        base = 1 << 32
+        ramdisk = base + 0x1000010
+        return {
+            "kernel_addr": base + 0x80000,
+            "ramdisk_span": [ramdisk, ramdisk + len(self.payload().ramdisk)],
+            "dtb_span": [base + 0x1FFFFF8, base + 0x2002000],
+            "ram_banks": [[base, base + 0x100000], [base + 0x100000, base + 0x2400000]],
+            "reserved_ranges": [[base + 0x900000, base + 0x901000]],
+        }
+
+    def test_handoff_rejects_ambiguous_or_incomplete_metadata(self):
+        valid = self.handoff_values()
+        invalid = (
+            {}, {**valid, "kernel_size": 4096}, {**valid, "kernel_addr": False},
+            {**valid, "kernel_addr": "0x100080000"}, {**valid, "ram_banks": []},
+            {**valid, "ram_banks": [[1, 100], [90, 200]]},
+            {**valid, "ram_banks": [[value, value + 1] for value in range(129)]},
+            {**valid, "reserved_ranges": [[64, 65], [64, 65]]},
+            {**valid, "reserved_ranges": [[1, 1 << 49]]},
+            {**valid, "dtb_span": [4096, 4096]}, {**valid, "ramdisk_span": [4, 3]},
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "handoff.json"
+            malformed = (b"{", b'{"x": 1, "x": 2}', b"[" * 1500, b" " * (MAX_EVIDENCE + 1))
+            for data in (*malformed, *(json.dumps(value).encode("ascii") for value in invalid)):
+                with self.subTest(data=data[:38]), self.assertRaisesRegex(ImageError, "handoff evidence"):
+                    path.write_bytes(data)
+                    read_handoff(path)
+
+    def test_handoff_compares_runtime_footprints_and_exclusions(self):
+        payload = self.payload()
+        kernel = kernel_header(synthetic_kernel(efi=True))
+        values = self.handoff_values()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "handoff.json"
+            path.write_text(json.dumps(values))
+            evidence = read_handoff(path)
+        base = 1 << 32
+        dtb = check_dtb(synthetic_dtb(dynamic=True))
+        good = compare_handoff(evidence, kernel, len(payload.ramdisk), dtb)
+        self.assertFalse(good["physical_handoff_verified"])
+        self.assertEqual(good["load_intervals_end_exclusive"]["kernel"], (base + 0x80000, base + 0x880000))
+        self.assertEqual(good["dtb_mapping_interval_end_exclusive"], (base + 0x1E00000, base + 0x2200000))
+        self.assertEqual(good["ramdisk_page_interval_end_exclusive"], (base + 0x1000000, base + 0x1001000))
+        actual_size = len(payload.ramdisk)
+        for mutant, error in (
+            (replace(evidence, kernel_addr=base + 0x81000), "2 MiB base"),
+            (replace(evidence, ramdisk_span=(base + 0x700000, base + 0x700000 + actual_size)), "overlaps"),
+            (replace(evidence, ramdisk_span=(base + 0x1000010, base + 0x1000020)), "gzip ramdisk length"),
+            (replace(evidence, dtb_span=(base + 0x1FFFFF9, base + 0x2002000)), "DTB alignment"),
+            (replace(evidence, ram_banks=((base, base + 0x2100000),)), "outside supplied RAM: dtb"),
+            (replace(evidence, ram_banks=((base, base + 0x100000), (base + 0x101000, base + 0x2400000))),
+             "outside supplied RAM: kernel"),
+            (replace(evidence, reserved_ranges=((base + 0x2100000, base + 0x2101000),)), "supplied reservations"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ImageError, error):
+                compare_handoff(mutant, kernel, actual_size, dtb)
+        known = check_dtb(synthetic_dtb(reservations=((base + 0x2100000, 4096),)))
+        with self.assertRaisesRegex(ImageError, "packaged DT static reservations"):
+            compare_handoff(evidence, kernel, actual_size, known)
+
+    def test_cli_handoff_is_separate_read_only_and_does_not_echo_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, contents in self.parts.items():
+                (root / name).write_bytes(contents)
+            (root / "artifacts.json").write_text("{}")
+            init, image = root / "init", root / "boot.img"
+            init.write_bytes(self.init)
+            original = bootimg.pack(self.payload(), self.layout, DEFAULT_ARGS)
+            image.write_bytes(original)
+            source = root / "evidence-do-not-echo.json"
+            extraction = root / "never-extracted"
+            spare_image = root / "never-created.img"
+            common = ["--kernel-bundle", str(root), "--init", str(init), "--init-sha256", self.sha,
+                      "--handoff-evidence", str(source)]
+            verify = ["verify", *common, "--boot-image", str(image)]
+            audit = SimpleNamespace(audit_bundle=lambda _: {
+                "verified": True, "sha256": {key: digest(data) for key, data in self.parts.items()},
+            })
+            for data, args, code in (
+                (json.dumps(self.handoff_values()), verify, 0),
+                (None, verify, 1),
+                ('{"value-do-not-echo": true}', verify, 1),
+                ("{}", [*verify, "--extract-to", str(extraction)], 1),
+                ("{}", ["pack", *common, "--output", str(spare_image)], 1),
+            ):
+                with self.subTest(args=args[0], code=code):
+                    if data is None:
+                        source.unlink()
+                    else:
+                        source.write_text(data)
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with (
+                        patch.dict(sys.modules, {"bringup.kernel.phoenix_kernel": audit}),
+                        redirect_stdout(stdout), redirect_stderr(stderr),
+                    ):
+                        self.assertEqual(bootimg.main(args), code)
+                    emitted = stdout.getvalue() + stderr.getvalue()
+                    self.assertNotIn("do-not-echo", emitted)
+                    self.assertNotIn("Traceback", emitted)
+                    if code:
+                        self.assertEqual(stdout.getvalue(), "")
+                        self.assertIn("handoff evidence:", stderr.getvalue())
+                    else:
+                        report = json.loads(stdout.getvalue())
+                        self.assertTrue(report["offline_only"])
+                        self.assertEqual(report["layout"]["dtb_ram_coverage"], "unknown")
+                        self.assertFalse(report["layout"]["physical_handoff_verified"])
+                        self.assertFalse(report["handoff_comparison"]["physical_handoff_verified"])
+                        self.assertNotEqual(report["layout"]["fields"]["kernel_addr"], self.handoff_values()["kernel_addr"])
+            self.assertEqual(image.read_bytes(), original)
+            self.assertFalse(extraction.exists())
+            self.assertFalse(spare_image.exists())
 
     def test_gzip_is_bounded_and_single_member(self):
         valid = gzip.compress(b"a" * 100, mtime=0)

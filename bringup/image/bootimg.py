@@ -4,17 +4,23 @@
 import argparse
 import hashlib
 import json
-import re
 import struct
 import sys
 import zlib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 
+from layout import (
+    PAGE,
+    aligned,
+    check_layout,
+    compare_handoff,
+    read_handoff,
+    read_layout,
+)
 from paths import ImageError, read_file, write_extracted, write_fresh
 from payload import (
     DEFAULT_ARGS,
-    M2,
     MAX_CONFIG,
     MAX_CPIO,
     MAX_DTB,
@@ -23,7 +29,6 @@ from payload import (
     MAX_INIT,
     MAX_RAMDISK,
     MIB,
-    PHYS_LIMIT,
     boot_args,
     check_config,
     check_dtb,
@@ -36,7 +41,6 @@ from payload import (
 )
 
 MAGIC = b"ANDROID!"
-PAGE = 4096
 HEADER = struct.Struct("<8s10I16s512s32s1024sIQIIQ")
 MAX_BOOT = 96 * MIB
 DTB_NAME = "sm8250-pico4-phoenix.dtb"
@@ -44,120 +48,6 @@ KERNEL_FILES = {
     "Image": MAX_IMAGE, "Image.gz": MAX_IMAGE_GZ, DTB_NAME: MAX_DTB, "config": MAX_CONFIG,
 }
 LABEL = b"frico-offline"
-
-
-def aligned(value, alignment):
-    return (value + alignment - 1) & -alignment
-
-
-@dataclass(frozen=True)
-class Layout:
-    page_size: int
-    kernel_addr: int
-    ramdisk_addr: int
-    tags_addr: int
-    dtb_addr: int
-    window_start: int
-    window_size: int
-
-
-def unique_object(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ImageError("layout: duplicate JSON field")
-    return result
-
-
-def read_layout(path, text_offset):
-    if path is None:
-        return Layout(PAGE, 0x02000000 + text_offset, 0x12200000, 0, 0x12600000,
-                      0x02000000, 0x11000000)
-    raw = read_file(path, PAGE, "layout")
-    values = json.loads(raw, object_pairs_hook=unique_object)
-    if not isinstance(values, dict) or set(values) != {field.name for field in fields(Layout)}:
-        raise ImageError("layout: expected the seven documented numeric fields")
-    for key, value in values.items():
-        if isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]{1,12}", value):
-            value = int(value, 16)
-        if type(value) is not int or not 0 <= value < PHYS_LIMIT:
-            raise ImageError(f"layout: invalid numeric field {key}")
-        values[key] = value
-    return Layout(**values)
-
-
-def covers(container, interval):
-    return container[0] <= interval[0] < interval[1] <= container[1]
-
-
-def overlaps(first, second):
-    return max(first[0], second[0]) < min(first[1], second[1])
-
-
-def check_layout(layout, kernel, stored_kernel_size, ramdisk_size, dtb, dtb_size, reference):
-    # Android file alignment and ARM64 memory alignment are independent.
-    if layout.page_size != PAGE:
-        raise ImageError("layout: boot image pages must be 4096 bytes")
-    base = layout.kernel_addr - kernel.text_offset
-    if layout.kernel_addr >= 1 << 32 or base < 0 or base % M2:
-        raise ImageError("layout: kernel address must equal a 2 MiB base plus ARM64 text_offset")
-    if not 0 < layout.ramdisk_addr < 1 << 32 or layout.ramdisk_addr % PAGE:
-        raise ImageError("layout: ramdisk address must be a nonzero 32-bit 4 KiB-aligned address")
-    if not 0 <= layout.tags_addr < 1 << 32 or layout.tags_addr % 4:
-        raise ImageError("layout: tags address must be a 32-bit word-aligned address")
-    if not 0 < layout.dtb_addr < PHYS_LIMIT or layout.dtb_addr % 8:
-        raise ImageError("layout: DTB address must be a nonzero 8-byte-aligned address")
-    window = layout.window_start, layout.window_start + layout.window_size
-    if (
-        layout.window_start % PAGE or layout.window_size % PAGE
-        or not 0 <= window[0] < window[1] <= PHYS_LIMIT or layout.window_size > 32 * 1024 * MIB
-    ):
-        raise ImageError("layout: invalid declared address window")
-    if not window[0] <= base < window[1]:
-        raise ImageError("layout: ARM64 kernel base outside the declared address window")
-
-    regions = {
-        "kernel": (layout.kernel_addr, layout.kernel_addr + aligned(
-            max(kernel.ram_size, stored_kernel_size), PAGE)),
-        "ramdisk": (layout.ramdisk_addr, layout.ramdisk_addr + aligned(ramdisk_size, PAGE)),
-        "dtb": (layout.dtb_addr, layout.dtb_addr + dtb_size),
-    }
-    if layout.tags_addr:
-        regions["tags"] = layout.tags_addr, layout.tags_addr + PAGE
-    initrd_window_start = min(regions["kernel"][0], regions["ramdisk"][0]) & -(1024 * MIB)
-    if max(regions["kernel"][1], regions["ramdisk"][1]) > initrd_window_start + 32 * 1024 * MIB:
-        raise ImageError("layout: kernel and initramfs exceed the ARM64 joint 32 GiB window")
-    for name, region in regions.items():
-        if not covers(window, region):
-            raise ImageError(f"layout: {name} outside the declared address window")
-        for key, other in regions.items():
-            if key != name and overlaps(region, other):
-                raise ImageError(f"layout: {name} overlaps {key}")
-
-    # Map the whole 2 MiB granule(s) around the DTB when checking reservations.
-    dtb_granules = layout.dtb_addr & -M2, aligned(regions["dtb"][1], M2)
-    collisions = [
-        name for name, region in {**regions, "dtb": dtb_granules}.items()
-        if any(overlaps(region, reserved) for reserved in dtb.reserved)
-    ]
-    outside = [
-        name for name, region in regions.items()
-        if dtb.ram and not any(covers(bank, region) for bank in dtb.ram)
-    ]
-    if dtb.ram and not any(bank[0] <= base < bank[1] for bank in dtb.ram):
-        outside.append("kernel-base")
-    if reference and (collisions or outside):
-        raise ImageError("layout: DTB memory contradicts the reference "
-                         f"(reserved overlap: {collisions}; outside DT RAM: {outside})")
-    return {
-        "kind": "caller-numeric-reference" if reference else "synthetic-file-test",
-        "fields": vars(layout),
-        "load_intervals_end_exclusive": regions,
-        "dtb_ram_banks": len(dtb.ram),
-        "outside_described_dtb_ram": outside,
-        "dtb_reservation_overlaps": collisions,
-        "dtb_dynamic_reservations": dtb.dynamic_reservations,
-        "physical_handoff_verified": False,
-    }
 
 
 def read_kernel_bundle(bundle, audit_bundle):
@@ -297,6 +187,10 @@ def cli():
         command.add_argument("--init-sha256", required=True)
         command.add_argument("--kernel-format", choices=("raw", "gzip"), default="raw")
         command.add_argument("--layout", type=Path, help="numeric JSON reference, offline only")
+        command.add_argument(
+            "--handoff-evidence", type=Path,
+            help="compare separately supplied numeric runtime ranges" if mode == "verify" else argparse.SUPPRESS,
+        )
         command.add_argument("--cmdline", default=DEFAULT_ARGS)
         if mode == "pack":
             command.add_argument("--output", type=Path, required=True)
@@ -307,6 +201,8 @@ def cli():
 
 
 def run(args, audit_bundle):
+    if args.handoff_evidence and (args.mode != "verify" or args.extract_to):
+        raise ImageError("handoff evidence: requires read-only verify without --extract-to")
     boot_args(args.cmdline)
     parts = read_kernel_bundle(args.kernel_bundle, audit_bundle)
     init = read_file(args.init, MAX_INIT, "production init")
@@ -321,10 +217,14 @@ def run(args, audit_bundle):
         unpacked = verify(data, payloads, layout, args.cmdline, args.kernel_format)
         return data, unpacked
 
+    handoff = {}
     if args.mode == "pack":
         data, unpacked = write_fresh(args.output, pack(payloads, layout, args.cmdline), readback)
     else:
         data, unpacked = readback(read_file(args.boot_image, MAX_BOOT, "boot image"))
+        if args.handoff_evidence:
+            evidence = read_handoff(args.handoff_evidence)
+            handoff["handoff_comparison"] = compare_handoff(evidence, kernel, len(payloads.ramdisk), dtb)
         if args.extract_to:
             write_extracted(args.extract_to, unpacked)
     return {
@@ -341,6 +241,7 @@ def run(args, audit_bundle):
         "init_sha256": args.init_sha256,
         "payload_sha256": {name: digest(value) for name, value in unpacked.items()},
         "cmdline": args.cmdline,
+        **handoff,
     }
 
 
