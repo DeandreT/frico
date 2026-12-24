@@ -150,6 +150,25 @@ PYTHONPATH=vm python3 -m frico_vm native-boot \
 
 Pass `--ext4-image PATH --ext4-manifest PATH` if `--bundle-dir` was built without `--assemble-rootfs`.
 
+## Guest-only additive composition
+
+Use a clean system-only **raw ext4 file** and its independently recorded whole-file SHA-256, plus the standard verified native bundle built without opt-ins or a combined rootfs. Pin the bundle with the independently recorded SHA-256 of its top-level `manifest.json`.
+
+```bash
+PYTHONPATH=vm python3 -B -m frico_vm.guest_compose \
+  --system "$SYSTEM_EXT4" --system-sha256 "$SYSTEM_SHA256" \
+  --bundle-dir "$BUNDLE" --bundle-manifest-sha256 "$BUNDLE_MANIFEST_SHA256" \
+  --inputs-dir "$INPUTS" --work-dir "$WORK"
+```
+
+`$WORK` is an existing caller-owned `0700` scratch directory outside the checkout. Keep inputs unchanged during the run. The separate bootstrap uses the existing `phoenix/7.2-15` kernel pins and checks the pinned `busybox-1.36.1-2.2-aarch64.pkg.tar.zst`, `glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst`, and `attr-2.5.2-1.2-aarch64.pkg.tar.zst` archives. Host checks require `e2fsck`; guest checks use headless, network-free `qemu-system-aarch64`.
+
+The system file must be an unpartitioned, clean 4 KiB-block ext4 image of at most 1 GiB. The verifier uses `e2fsck -fn` and hands QEMU the same open read-only file, with read-only file and raw block nodes. It never host-mounts or resizes the image. The guest mounts it `ro,noload` and composes it ahead of the verified target as a second read-only OverlayFS lower, without an upper or work directory. Shared real directories keep system metadata; leaf conflicts, symlink ancestors, incompatible directory structure, special inodes, and OverlayFS control xattrs are refused.
+
+The guest checks the merged target file hashes, modes and symlink targets, plus shared system directory ownership and mode. It checks that writes fail on both views, then unmounts and powers off without switching root or running either layer's programs. The JSON result includes shutdown and timeout evidence and before/after system hashes, including on failed guest checks. `--metadata-fixture` additionally checks the fixed inert test data, ACLs, xattrs, stored capability, hardlink and symlink described by the fixture generator. This is evidence for those synthetic entries, not a generic metadata audit of arbitrary volumes.
+
+This is an additive filesystem check, not a bootability or Steam Frame OS qualification. The command has no linkage, service activation, device, or slot-selection mode.
+
 ## Standalone Modes & Tests
 
 - **Baseline initramfs:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS"`
