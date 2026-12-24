@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
+from .dsp_helper_asset import DSP_RUNTIME_HELPER_REL
 from .standalone_session import (
     STANDALONE_HELPER_REL,
     STANDALONE_UNIT_REL,
@@ -125,6 +126,7 @@ def check_path_safety(
     rel_path: str,
     *,
     allow_opt_in_standalone_session: bool = False,
+    allow_dsp_runtime_helper: bool = False,
 ) -> list[str]:
     """Return safety violations for a normalized virtual rootfs path (no leading '/')."""
     violations: list[str] = []
@@ -149,6 +151,10 @@ def check_path_safety(
     if rel_path == STANDALONE_HELPER_REL and not allow_opt_in_standalone_session:
         violations.append(
             f"/{rel_path} blocked unless opt-in standalone session is explicitly enabled"
+        )
+    if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
+        violations.append(
+            f"/{rel_path} blocked unless manual DSP runtime helper is permitted for this profile"
         )
     return violations
 
@@ -203,6 +209,7 @@ def scan_file_content_safety(
     data: bytes,
     *,
     allow_opt_in_standalone_session: bool = False,
+    allow_dsp_runtime_helper: bool = False,
 ) -> list[str]:
     """Scan staged text/config/script payloads for forbidden rules, credentials, or broken hooks."""
     violations: list[str] = []
@@ -223,6 +230,9 @@ def scan_file_content_safety(
         if not allow_opt_in_standalone_session:
             return [f"/{rel_path}: opt-in standalone helper not enabled"]
         return validate_standalone_helper_content(text)
+
+    if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
+        return [f"/{rel_path}: manual DSP runtime helper not permitted for this profile"]
 
     if rel_path.endswith(".rules"):
         for line in _non_comment_lines(text):

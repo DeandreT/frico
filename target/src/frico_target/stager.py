@@ -30,6 +30,16 @@ from .catalog import (
     PackageSelection,
     resolve_package_selection,
 )
+from .dsp_helper_asset import (
+    DSP_RUNTIME_HELPER_MODE,
+    DSP_RUNTIME_HELPER_MODE_STR,
+    DSP_RUNTIME_HELPER_REL,
+    DSP_RUNTIME_REQUIRED_FILES,
+    DSP_RUNTIME_REQUIRED_PACKAGES,
+    DspHelperAssetError,
+    build_dsp_runtime_helper_metadata,
+    load_trusted_dsp_runtime_payload,
+)
 from .safety import (
     SafetyPolicyError,
     check_entry_mode_and_kind,
@@ -499,11 +509,16 @@ def plan_target_staging(
             all_ready = False
         pkg_statuses.append(rec)
 
+    effective_profile = (
+        "custom" if (selections_override is not None or package_names) else profile
+    )
+
     return {
         "schema_version": 1,
         "generator": "frico_target",
         "license": "MIT",
-        "profile": profile if not package_names else "custom",
+        "profile": effective_profile,
+        "include_dsp_runtime_helper": effective_profile == "default",
         "upstream_pin": dict(UPSTREAM_PIN),
         "sha256sums": sha256sums_status,
         "pkg_dir": str(pkg_dir) if pkg_dir is not None else None,
@@ -568,6 +583,7 @@ def stage_pico4_target(
     effective_profile = (
         "custom" if (selections_override is not None or package_names) else profile
     )
+    include_dsp_runtime_helper = effective_profile == "default"
 
     if include_standalone_session:
         selected_names = {sel.pkgname for sel in selections}
@@ -577,6 +593,28 @@ def stage_pico4_target(
                 "Opt-in standalone Monado (Basalt) session requires packages "
                 f"{sorted(STANDALONE_REQUIRED_PACKAGES)}; missing: {missing_for_session}"
             )
+
+    dsp_helper_bytes: bytes | None = None
+    dsp_helper_sha256: str | None = None
+    if include_dsp_runtime_helper:
+        missing_for_dsp = sorted(DSP_RUNTIME_REQUIRED_PACKAGES - {sel.pkgname for sel in selections})
+        if missing_for_dsp:
+            raise StageError(
+                "Default profile DSP runtime helper requires packages "
+                f"{sorted(DSP_RUNTIME_REQUIRED_PACKAGES)}; missing: {missing_for_dsp}"
+            )
+        try:
+            dsp_helper_bytes, dsp_helper_sha256 = load_trusted_dsp_runtime_payload()
+        except DspHelperAssetError as exc:
+            raise StageError(str(exc)) from exc
+        dsp_p_errs = check_path_safety(DSP_RUNTIME_HELPER_REL, allow_dsp_runtime_helper=True)
+        if dsp_p_errs:
+            raise SafetyPolicyError("; ".join(dsp_p_errs))
+        dsp_c_errs = scan_file_content_safety(
+            DSP_RUNTIME_HELPER_REL, dsp_helper_bytes, allow_dsp_runtime_helper=True
+        )
+        if dsp_c_errs:
+            raise SafetyPolicyError("; ".join(dsp_c_errs))
 
     sha256sums_record = _verify_optional_sha256sums(
         sha256sums_path, selections, expected_sha256sums_sha256=expected_sha256sums_sha256
@@ -857,6 +895,46 @@ def stage_pico4_target(
                         }
                     )
 
+            # Manual, disabled-by-default MIT DSP/SLPI/ADSP helper for complete default PICO 4 overlays
+            if include_dsp_runtime_helper:
+                assert dsp_helper_bytes is not None and dsp_helper_sha256 is not None
+                staged_by_rel = {r["relative_path"]: r for r in staged_file_records}
+                for req_rel, req_mode, req_pkg in DSP_RUNTIME_REQUIRED_FILES:
+                    rec = staged_by_rel.get(req_rel)
+                    if (
+                        rec is None
+                        or rec.get("kind") != "file"
+                        or rec.get("mode") != req_mode
+                        or rec.get("source_package") != req_pkg
+                    ):
+                        raise StageError(
+                            f"Default profile DSP runtime helper requires mode-{req_mode} /{req_rel} staged from {req_pkg}"
+                        )
+                if DSP_RUNTIME_HELPER_REL in staged_by_rel:
+                    raise SafetyPolicyError(
+                        f"/{DSP_RUNTIME_HELPER_REL} collided with an upstream package entry"
+                    )
+                _write_confined_file_bytes(
+                    overlay_fd,
+                    DSP_RUNTIME_HELPER_REL,
+                    dsp_helper_bytes,
+                    mode=DSP_RUNTIME_HELPER_MODE,
+                    mtime=epoch,
+                    created_dirs=created_dirs,
+                )
+                staged_file_records.append(
+                    {
+                        "relative_path": DSP_RUNTIME_HELPER_REL,
+                        "kind": "file",
+                        "mode": DSP_RUNTIME_HELPER_MODE_STR,
+                        "size_bytes": len(dsp_helper_bytes),
+                        "sha256": dsp_helper_sha256,
+                        "source_package": "frico_target",
+                        "license": "MIT",
+                        "elf_arch": None,
+                    }
+                )
+
             # Opt-in MIT standalone open Monado (Basalt) user session assets (disabled by default)
             if include_standalone_session:
                 staged_by_rel = {r["relative_path"]: r for r in staged_file_records}
@@ -928,6 +1006,11 @@ def stage_pico4_target(
                     "autologin, credentials, permission grants, or auto-started privileged services."
                 ),
             }
+            if include_dsp_runtime_helper:
+                assert dsp_helper_sha256 is not None
+                in_overlay_payload["dsp_runtime_helper"] = build_dsp_runtime_helper_metadata(
+                    dsp_helper_sha256
+                )
             if include_standalone_session:
                 in_overlay_payload["standalone_session"] = {
                     "opt_in": True,
@@ -993,6 +1076,12 @@ def stage_pico4_target(
             "frico_license": "MIT",
             "profile": effective_profile,
             "include_standalone_session": bool(include_standalone_session),
+            "include_dsp_runtime_helper": bool(include_dsp_runtime_helper),
+            **(
+                {"dsp_runtime_helper": build_dsp_runtime_helper_metadata(dsp_helper_sha256)}
+                if include_dsp_runtime_helper and dsp_helper_sha256 is not None
+                else {}
+            ),
             "boot_ready": False,
             "flashable_image": False,
             "output_dir": str(out_abs),

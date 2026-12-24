@@ -917,25 +917,41 @@ FIRMWARE_PREREQUISITES: tuple[dict[str, Any], ...] = (
     },
     {
         "subsystem": "dsp-slpi-imu",
-        "driver": "qcom_q6v5_pas + qcom_fastrpc + qrtr + hexagonrpcd",
+        "driver": "qcom_q6v5_pas + qcom_fastrpc + qrtr + hexagonrpcd (-d sdsp -s -R <sensors-root>)",
         "linux_paths": [
-            "/usr/lib/firmware/slpi.mdt (+ slpi.b00..b20, slpir.jsn, slpius.jsn)",
-            "/usr/share/qcom/pico4/sensors/config/*",
+            "/usr/lib/firmware/slpi.mdt (required; conditional split segments slpi.b00..b20 and PD maps slpir.jsn, slpius.jsn)",
+            "/usr/share/qcom/pico4/sensors/config/ (required flat directory)",
+            "/usr/share/qcom/pico4/sensors/sns_reg.conf (required regular file)",
+            "/usr/share/qcom/pico4/sensors/registry -> /mnt/vendor/persist/sensors/registry/registry (required in-root persist flat directory)",
+            "/usr/share/qcom/pico4/sensors/sns_reg_version -> /mnt/vendor/persist/sensors/registry/sns_reg_version (required in-root persist regular file)",
         ],
-        "stock_origin": "Device modem /image/slpi.* and vendor /etc/sensors/config.",
-        "required_for": "Head IMU (ICM-42688), wear/proximity sensor, and controller ble_mcu packets.",
+        "stock_origin": (
+            "Device modem /image/slpi.*, vendor /etc/sensors/{config,sns_reg.conf}, and "
+            "read-only /mnt/vendor/persist/sensors/registry/{registry,sns_reg_version}."
+        ),
+        "required_for": (
+            "Head IMU (ICM-42688), wear/proximity sensor, and controller ble_mcu packets. "
+            "Manual helper /usr/libexec/frico/pico4-dsp-runtime (0755, inert; staged in complete default "
+            "overlays and omitted from xr-core) checks prerequisites and prepares a fresh private "
+            "<root>/run/ sensors-root (translated socinfo + confined sensor symlinks) for operator-managed hexagonrpcd."
+        ),
     },
     {
         "subsystem": "dsp-adsp-audio",
-        "driver": "qcom_q6v5_pas + snd_soc_sm8250 + q6calibration-pico4 + hexagonrpcd",
+        "driver": "qcom_q6v5_pas + snd_soc_sm8250 + q6calibration-pico4 + hexagonrpcd (-d adsp -P audiopd -R /usr/share/qcom/pico4-audio)",
         "linux_paths": [
-            "/usr/lib/firmware/adsp.mdt (+ adsp.b00..b18, adspr.jsn, adspua.jsn)",
-            "/usr/share/qcom/pico4-audio/* (adsp_avs_config.acdb, sami_audio_config.json, ADSP CAPI modules)",
-            "/usr/lib/pico4-audio/* (vendor acdbdata/wsa8810/base/MTP/*_cal.acdb)",
-            "/usr/lib/firmware/qcom/sm8250/pico4/audio-calibration.bin (exported at runtime by pico4-audiocal)",
+            "/usr/lib/firmware/adsp.mdt (required; conditional split segments adsp.b00..b18 and PD maps adspr.jsn, adspua.jsn)",
+            "/usr/share/qcom/pico4-audio/acdb/adsp_avs_config.acdb (required regular file)",
+            "/usr/share/qcom/pico4-audio/dsp/adsp/ (required flat directory of ADSP CAPI modules; optional sami_audio_config.json)",
+            "/usr/lib/pico4-audio/acdb/*.acdb (required flat directory containing QCMSNDDB GCDB + AVDB databases)",
+            "/usr/lib/firmware/qcom/sm8250/pico4/audio-calibration.bin (conditional runtime P4AC v2 export by pico4-audiocal for speaker 0xB000/1 + mic 0xB037/2, typically symlinked to /run/pico4/audio-calibration.bin)",
         ],
-        "stock_origin": "Device modem /image/adsp.* and vendor audio calibration / ADSP rfsa libraries.",
-        "required_for": "Dual WSA8810 speakers and WCD9380 microphone under ALSA UCM2 'PICO4' and PipeWire.",
+        "stock_origin": "Device modem /image/adsp.*, vendor ADSP AVS/DSP rfsa libraries, and vendor acdbdata/wsa8810/base/MTP/*.acdb.",
+        "required_for": (
+            "Dual WSA8810 speakers and WCD9380 microphone under ALSA UCM2 'PICO4' and PipeWire. "
+            "Operator exports audio-calibration.bin via pico4-audiocal before ADSP/calibration binding and "
+            "binds LPASS VA macro (3370000.codec) and q6calibration-pico4 (*:calibration) after audiopd is running."
+        ),
     },
     {
         "subsystem": "video-codec-venus",
@@ -980,9 +996,17 @@ PERSIST_PREREQUISITES: tuple[dict[str, str], ...] = (
         "purpose": "Per-unit camera, IMU, lens polynomial calibration, and controller gyro bias tables.",
     },
     {
-        "path": "/mnt/vendor/persist/sensors/registry/",
-        "consumer": "hexagonrpcd (SLPI sensorspd)",
-        "purpose": "Per-unit SLPI sensor registry calibration (served read-only; writes dropped in hexagonrpcd).",
+        "path": "/mnt/vendor/persist/sensors/registry/{registry/,sns_reg_version}",
+        "consumer": "hexagonrpcd (SLPI sensorspd) via /usr/share/qcom/pico4/sensors/{registry,sns_reg_version}",
+        "purpose": (
+            "Required per-unit SLPI sensor registry flat directory and version file "
+            "(served read-only; writes dropped in hexagonrpcd)."
+        ),
+    },
+    {
+        "path": "/mnt/vendor/persist/picoconfig/audiotype",
+        "consumer": "pico4-audiocal / samivolume (optional; defaults to 10002 when absent)",
+        "purpose": "Optional per-unit stock SAMI audio profile selector (S0/S1 -> 10002, S2 -> 10003).",
     },
     {
         "path": "/mnt/vendor/persist/wlan_mac.bin",
@@ -1021,6 +1045,12 @@ NATIVE_SESSION_CONDITIONS: tuple[str, ...] = (
     "and manage remoteproc SLPI/ADSP, hexagonrpcd, pico4-fan, possible ath11k_pci / hci_qca post-mount rebinds, and "
     "(for optional Venus hardware decode) possible post-mount qcom-venus reprobe of aa00000.video-codec if early probe "
     "failed before owner-supplied venus.mdt and segments were available.",
+    "DSP Bring-Up & Manual Helper: Newly staged complete default overlays (including native default bundles, "
+    "with or without --include-standalone-session) stage /usr/libexec/frico/pico4-dsp-runtime (0755, MIT, inert, "
+    "no systemd units; omitted from xr-core). Operators use it to check static/conditional/operating prerequisites "
+    "and prepare a fresh private <root>/run/ sensors-root (socinfo + confined sensor symlinks) before manually "
+    "starting SLPI hexagonrpcd, exporting P4AC v2 audio-calibration.bin via pico4-audiocal, starting ADSP audiopd, "
+    "and then binding LPASS VA macro (3370000.codec) and q6calibration-pico4 (*:calibration) (see target/docs/pico4-dsp-runtime.md).",
     "DRM Panel Probe: On mainline drm/msm, the dual-DSI panel connector remains unprobed until 'detect' is written to "
     "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode.",
     "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "
