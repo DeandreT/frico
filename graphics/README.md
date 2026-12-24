@@ -67,6 +67,12 @@ graphics/
 
 ## Build and Test Commands
 
+Offline archive verification needs the checkout's matching, trusted prebuilt
+`frico-rs`. Set `FRICO_RS_BIN=/absolute/path/to/frico-rs` before running
+`test-arm64-guest` or `--fetch-ephemeral`; see
+[offline Rust pairing](../docs/python-tooling.md#offline-rust-pairing-for-developer-suites).
+Help, manifest planning, and `--fetch-only` do not need an engine.
+
 ```bash
 # Build native (direct -lvulkan and dlopen libvulkan.so.1) and Linux ARM64 binaries
 make -C graphics linux linux-dlopen linux-arm64 OUT_DIR=/path/to/build

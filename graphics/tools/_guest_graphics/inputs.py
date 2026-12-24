@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -143,35 +142,20 @@ def load_frico_dev_readonly(repo_root: Path) -> DevTools:
         sys.dont_write_bytecode = prev_dont_write
 
 
-def sha256_regular_nofollow(path: Path, expected_size: int) -> tuple[int, str]:
-    """Check metadata before data-opening, then hash the same held inode."""
-    if path.is_symlink():
-        raise RuntimeError(f"Refusing symlinked input file: {path}")
-    flags = os.O_PATH | os.O_NOFOLLOW
+def _check_archive_metadata(path: Path, expected_size: int) -> None:
+    """Keep the archive-specific refusals before the paired verifier reads data."""
     try:
-        fd = os.open(path, flags)
+        st = path.lstat()
     except OSError as exc:
         raise RuntimeError(f"Failed opening regular input file {path}: {exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise RuntimeError(f"Input path is not a regular file: {path}")
-        if st.st_size != expected_size:
-            raise RuntimeError(
-                f"Size mismatch for {path.name}: got {st.st_size}, expected {expected_size}"
-            )
-        h = hashlib.sha256()
-        total = 0
-        with Path(f"/proc/self/fd/{fd}").open("rb") as f:
-            while total <= expected_size:
-                chunk = f.read(min(1024 * 1024, expected_size + 1 - total))
-                if not chunk:
-                    break
-                total += len(chunk)
-                h.update(chunk)
-        return total, h.hexdigest()
-    finally:
-        os.close(fd)
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(f"Refusing symlinked input file: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"Input path is not a regular file: {path}")
+    if st.st_size != expected_size:
+        raise RuntimeError(
+            f"Size mismatch for {path.name}: got {st.st_size}, expected {expected_size}"
+        )
 
 
 def validate_graphics_foss_license(
@@ -390,6 +374,20 @@ def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
             f"Offline --inputs-dir is not a real directory: {checked_dir}"
         )
 
+    # Load the checkout's artifact boundary only for real offline verification.
+    # The standalone runner also works from a foreign cwd with Python -I.
+    system_src = REPO_ROOT / "system" / "src"
+    sys.path.insert(0, str(system_src))
+    try:
+        spec = importlib.util.find_spec("frico_system")
+        if spec is None or spec.origin != str(
+            system_src / "frico_system" / "__init__.py"
+        ):
+            raise RuntimeError("Expected the checkout's local frico_system package.")
+        from frico_system.integrity import IntegrityError, sha256_file_bounded
+    finally:
+        sys.path.pop(0)
+
     total_bytes = 0
     for item in items:
         pkg_path = checked_dir / item.filename
@@ -398,7 +396,15 @@ def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
                 f"Missing required pinned archive in --inputs-dir: {item.filename}\n"
                 "Stage pinned inputs first with --fetch-only --dest <NEW_DIR> or run with --fetch-ephemeral."
             )
-        actual_size, actual_sha = sha256_regular_nofollow(pkg_path, item.expected_size)
+        _check_archive_metadata(pkg_path, item.expected_size)
+        try:
+            # The Rust reader independently opens only a regular file without
+            # following the leaf and reports the byte count from the hashed read.
+            actual_sha, actual_size = sha256_file_bounded(
+                pkg_path, max_bytes=item.expected_size, follow_symlinks=False
+            )
+        except IntegrityError as exc:
+            raise RuntimeError(str(exc)) from None
         if actual_size != item.expected_size:
             raise RuntimeError(
                 f"Size mismatch for {item.filename}: got {actual_size}, expected {item.expected_size}"
