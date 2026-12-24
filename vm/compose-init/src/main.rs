@@ -3,6 +3,7 @@
 
 mod fixture;
 mod mounts;
+mod session_binding;
 mod tree;
 
 use std::fs::{self, File};
@@ -75,6 +76,7 @@ fn inspect(mounts: &mut Mounts, options: Options<'_>) -> Check<Counts> {
         #[cfg(feature = "loader-preflight-fixture")]
         loader_fixture_digest(merged, options.nonce)?;
     }
+    session_binding::inspect(merged, options, &raw_index)?;
     Ok(counts)
 }
 

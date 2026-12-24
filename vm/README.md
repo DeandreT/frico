@@ -244,6 +244,32 @@ conflict/unsafe-lower refusals, target metadata checks, and guest-only
 unmount/poweroff. Neither layer executes. The observations for activation,
 physical boot, DRM, and Steam remain false.
 
+#### Synthetic effective-session binding
+
+For the opt-in `synthetic-steam-session-v1` policy, use a `compose-init`
+build with `loader-preflight-fixture` and pass both `--session-binding-pins`
+and `--session-binding-sha256` to the Btrfs launcher. The pinned ASCII file
+has five `sha256 path` lines, in this order (root-relative paths):
+
+- `usr/bin/gamescope`
+- `opt/steamvr/bin/linuxarm64/vrstartup`
+- `usr/lib/steam/steamrtarm64/steam`
+- `opt/steamvr/bin/linuxarm64/vrserver`
+- `opt/steamvr/bin/linuxarm64/vrcompositor`
+
+After verifying the composed mount, trusted PID 1 resolves
+`gamescope-session.target` and the three fixed persistent system-provided
+user services. It accepts only the declared direct argument forms,
+unit-specific drop-ins, exact aliases, and loader search policy; it does not
+read home units, run systemd, resolve wrappers or translators, or generalize
+the service graph. The loader reader checks the very files opened for
+identity verification. Its redacted result binds the volume hash, subvolume,
+target manifest and index, role pins, and run nonce. A refusal yields a
+failed host verdict even when composition and shutdown succeed.
+`tests.guest_session_binding_wired` uses `mkfs.btrfs --rootdir` on fabricated
+files and checks the valid graph and an unrelated fully linkable replacement
+without mounting anything on the host.
+
 For the synthetic Steam loader comparison, build `compose-init` with
 `--features loader-preflight-fixture` and record that static init's SHA-256.
 With the paired trusted host `frico-rs` available (`FRICO_RS_BIN` for a trusted

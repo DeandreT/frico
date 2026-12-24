@@ -8,7 +8,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::{self, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{self, Dir, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use super::{ARCHIVE, Budget, Status};
@@ -41,6 +41,7 @@ pub(super) enum Leaves<'a> {
     Library,
     Interpreter,
     Archive,
+    Unit { suffix: &'a str },
 }
 
 impl Leaves<'_> {
@@ -54,6 +55,7 @@ impl Leaves<'_> {
                 )
             }
             Self::Archive => path == ARCHIVE,
+            Self::Unit { suffix } => super::session::unit_path(path, suffix),
             Self::Library => path
                 .rsplit_once('/')
                 .is_some_and(|(dir, name)| LIB_DIRS.contains(&dir) && library_name(name)),
@@ -72,6 +74,9 @@ impl Leaves<'_> {
                 prefix_of("lib/ld-linux-aarch64.so.1") || prefix_of("usr/lib/ld-linux-aarch64.so.1")
             }
             Self::Archive => prefix_of(ARCHIVE),
+            Self::Unit { suffix } => super::session::UNIT_DIRS
+                .iter()
+                .any(|dir| prefix_of(&format!("{dir}/{suffix}"))),
             Self::Library => LIB_DIRS.iter().any(|dir| *dir == path || prefix_of(dir)),
         }
     }
@@ -159,6 +164,52 @@ impl Root {
         Ok(Self(fd))
     }
 
+    // Unit directories and dependency-link names are fixed by the session
+    // policy. Open only beneath this root, without crossing mounts or links.
+    fn unit_at(&self, path: &str, flags: OFlags, budget: &mut Budget) -> Result<OwnedFd, Status> {
+        budget.lookup()?;
+        fs::openat2(
+            &self.0,
+            path,
+            flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(|error| match error {
+            Errno::NOENT => Status::Missing,
+            Errno::XDEV | Errno::LOOP => Status::UnsafePath,
+            _ => Status::Unreadable,
+        })
+    }
+
+    pub fn unit_directory(&self, path: &str, budget: &mut Budget) -> Result<Dir, Status> {
+        Dir::new(self.unit_at(path, OFlags::RDONLY | OFlags::DIRECTORY, budget)?)
+            .map_err(|_| Status::Unreadable)
+    }
+
+    pub fn unit_link(&self, path: &str, budget: &mut Budget) -> Result<String, Status> {
+        let fd = self.unit_at(path, OFlags::PATH, budget)?;
+        if FileType::from_raw_mode(fs::fstat(&fd).map_err(|_| Status::Unreadable)?.st_mode)
+            != FileType::Symlink
+        {
+            return Err(Status::WrongKind);
+        }
+        let dest = fs::readlinkat(&fd, "", Vec::new()).map_err(|_| Status::Unreadable)?;
+        let text = dest.to_str().map_err(|_| Status::UnsafePath)?;
+        if text.len() > MAX_PATH {
+            return Err(Status::UnsafePath);
+        }
+        Ok(text.to_owned())
+    }
+
+    pub fn unit_present(&self, path: &str, budget: &mut Budget) -> Result<bool, Status> {
+        match self.unit_at(path, OFlags::PATH, budget) {
+            Ok(_) => Ok(true),
+            Err(Status::Missing) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn resolve(
         &self,
         path: &str,
@@ -224,6 +275,12 @@ impl Root {
                     let dest =
                         fs::readlinkat(&fd, "", Vec::new()).map_err(|_| Status::Unreadable)?;
                     let text = dest.to_str().map_err(|_| Status::UnsafePath)?;
+                    if matches!(leaves, Leaves::Unit { .. })
+                        && pending.is_empty()
+                        && text == "/dev/null"
+                    {
+                        return Err(Status::Masked);
+                    }
                     let target = path_parts(text)?;
                     if text.starts_with('/') {
                         names.clear();

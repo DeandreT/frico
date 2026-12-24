@@ -18,6 +18,7 @@ import tempfile
 import time
 from typing import NoReturn
 
+from ._session_binding import SessionBinding
 from .guest_compose import SHA256, ComposeError, directory, read_at
 from .guest_compose_btrfs import (
     Bootstrap,
@@ -133,6 +134,8 @@ def compose_with_selector(
     selector_timeout: int = 120,
     guest_timeout: int = 35,
     metadata_fixture: bool = False,
+    session_binding_pins: Path | None = None,
+    session_binding_sha256: str | None = None,
 ) -> BtrfsReport:
     """Launch a pinned selector and compose only a verified target after a successful exit."""
     result = empty_report()
@@ -141,6 +144,11 @@ def compose_with_selector(
         if not 1 <= selector_timeout <= 180 or not 1 <= guest_timeout <= 80:
             raise ComposeError("invalid_timeout")
         work_dir = private_work_dir(work_dir)
+        if (session_binding_pins is None) != (session_binding_sha256 is None):
+            raise ComposeError("session_pins")
+        binding = None
+        if session_binding_pins is not None and session_binding_sha256 is not None:
+            binding = SessionBinding.read(session_binding_pins, session_binding_sha256, target_manifest_sha256)
         snapshot = TargetSnapshot.from_verified_target(
             target_stage, target_manifest_sha256
         )
@@ -159,6 +167,7 @@ def compose_with_selector(
                     work_dir,
                     timeout=guest_timeout,
                     metadata_fixture=metadata_fixture,
+                    session_binding=binding,
                 )
     except ComposeError as exc:
         result["error"] = str(exc)
@@ -281,6 +290,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="add the stricter inert fixture metadata assertions",
     )
+    parser.add_argument("--session-binding-pins", type=Path, help="opt in with the five synthetic main digests")
+    parser.add_argument("--session-binding-sha256", type=_pin, help="independent SHA-256 of the synthetic pins file")
     return parser
 
 
@@ -313,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
             selector_timeout=args.selector_timeout,
             guest_timeout=args.guest_timeout,
             metadata_fixture=args.metadata_fixture,
+            session_binding_pins=args.session_binding_pins,
+            session_binding_sha256=args.session_binding_sha256,
         )
     print(json.dumps(report, sort_keys=True))
     return 0 if report["passed"] else 2
