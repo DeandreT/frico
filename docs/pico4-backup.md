@@ -52,6 +52,21 @@ PYTHONPATH=src python3 -m frico backup plan --usb --dest "$BACKUP_DIR"
 PYTHONPATH=src python3 -m frico backup create --usb --dest "$BACKUP_DIR"
 ```
 
+### Offline Shared-Storage Snapshot Verification & Export
+
+For an existing private owner shared-storage snapshot (`$SNAPSHOT_DIR` outside this repository), Frico supports strictly offline verification and host-only export (zero ADB/USB contact, no snapshot capture, never writes to a headset):
+
+```bash
+# 1. Verify local snapshot integrity read-only (add --format json for JSON output)
+PYTHONPATH=src python3 -m frico backup verify-snapshot "$SNAPSHOT_DIR"
+
+# 2. Verify and export files to a different brand-new private host folder with readback
+PYTHONPATH=src python3 -m frico backup export-snapshot "$SNAPSHOT_DIR" --dest "$EXPORT_DIR"
+```
+
+- **Layout & format (`frico.owner_shared_snapshot.v1`):** Private owner-only directory (`0700` dirs, `0600` files) containing only `snapshot-manifest.json` and `files/`. The manifest pins `schema_version`, `payload_root="files"`, `source_root="/storage/emulated/0"`, exact `file_count` / `total_bytes`, false boundary flags (`full_os_or_internal_data_backup`, `is_frico_allowlist_backup`, `implies_install_readiness`), and `files[]` records (`relpath`, `size`, `sha256`, `source_digest_status` + `source_sha256_verified`, optional `transient_size_changed`). Snapshots may contain top-level files, hidden files, and `Android/data` or `Android/obb` where present; unrelated metadata is ignored and never echoed.
+- **Limits:** Reports show local file integrity separately from capture-time source digest status using safe aggregate counts only (no paths, filenames, or folder names). Snapshot reports are not accepted as standard `frico backup verify` reports for `frico assess --backup-verify-json`, do not cover private internal app data (`/data/data`) or OS recovery, and never permit OS installation.
+
 ## 3. Platform Limits & Critical Distinctions
 
 - **Shared storage vs. private app saves:** Standard [Android shared media storage](https://developer.android.com/training/data-storage/shared/media) holds visible user media/documents, whereas [Android app-specific storage](https://developer.android.com/training/data-storage/app-specific) isolates private internal app data from USB transfer and Android 11+ scoped storage also restricts `Android/data/` and `Android/obb/`.

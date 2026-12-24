@@ -11,7 +11,14 @@ from typing import Any, NoReturn, Sequence
 
 from . import __version__
 from .adb import SafetyStopError
-from .backup import create_backup, export_backup, plan_backup, verify_backup
+from .backup import (
+    create_backup,
+    export_backup,
+    export_shared_snapshot,
+    plan_backup,
+    verify_backup,
+    verify_shared_snapshot,
+)
 from .compat import COMPATIBILITY_MATRIX, assess_probe_report
 from .image_inspect import ImageInspectionError, inspect_local_artifact
 from .probe import run_read_only_probe
@@ -263,6 +270,66 @@ def _format_backup_text(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_snapshot_text(result: dict[str, Any]) -> str:
+    op = result["operation"]
+    titles = {
+        "verify-snapshot": "Frico Offline Shared-Storage Snapshot Verification (Read-Only)",
+        "export-snapshot": "Frico Offline Shared-Storage Snapshot Export (Host-Only)",
+    }
+    title = titles.get(op, "Frico Offline Shared-Storage Snapshot")
+    local = result["local_integrity"]
+    src = result["recorded_source_digests"]
+    cov = result["coverage"]
+    lines: list[str] = [
+        title,
+        "=" * len(title),
+        f"Operation              : {op}",
+        f"Manifest schema        : {result['manifest_schema_version']}",
+    ]
+    if op == "verify-snapshot":
+        lines.append(
+            f"Local integrity        : verified={local['verified']}, "
+            f"files={local['verified_files']} ({local['verified_bytes']} bytes)"
+        )
+    else:
+        lines.append(
+            f"Local integrity        : source_verified={local['source_verified']}, "
+            f"readback_verified={local['readback_verified']}, "
+            f"exported={local['exported_files']} ({local['exported_bytes']} bytes)"
+        )
+        lines.append(
+            f"Private permissions    : dir={local['destination_permissions']}, "
+            f"file={local['file_permissions']}"
+        )
+        lines.append(f"Restore method         : {result['restore_method']}")
+        lines.append(f"Device write attempted : {result['device_write_attempted']}")
+
+    lines.append(
+        "Recorded source digests: "
+        f"matched={src['matched_count']}, "
+        f"changed_on_device_after_pull={src['changed_on_device_after_pull_count']}, "
+        f"transient_size_changed={src['transient_size_changed_count']} "
+        f"(rechecked_against_device={src['rechecked_against_device']})"
+    )
+    lines.append(f"Coverage scope         : {cov['scope']} (source_root={cov['source_root']})")
+    lines.append(
+        f"Coverage limits        : is_frico_allowlist_backup={cov['is_frico_allowlist_backup']}, "
+        f"full_os_or_internal_data_backup={cov['full_os_or_internal_data_backup']}, "
+        f"private_internal_app_save_backup={cov['private_internal_app_save_backup']}, "
+        f"supports_stock_os_rollback={cov['supports_stock_os_rollback']}"
+    )
+    lines.append(
+        f"Install readiness      : implies_install_readiness={result['implies_install_readiness']}, "
+        f"eligible_for_frico_assess_backup_gate={cov['eligible_for_frico_assess_backup_gate']} "
+        "(verifying or exporting a snapshot never permits OS installation)"
+    )
+    if result.get("warnings"):
+        lines.append("Warnings               :")
+        for warn in result["warnings"]:
+            lines.append(f"  - {warn}")
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _PrivateArgumentParser(
         prog="frico",
@@ -472,6 +539,41 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format (default: text).",
     )
+
+    p_sverify = backup_sub.add_parser(
+        "verify-snapshot",
+        help=(
+            "Verify an existing private owner shared-storage snapshot offline against "
+            "snapshot-manifest.json (frico.owner_shared_snapshot.v1; read-only, zero ADB)."
+        ),
+    )
+    p_sverify.add_argument("snapshot_dir", help="Path to existing private shared-storage snapshot directory.")
+    p_sverify.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Output format (default: text).",
+    )
+
+    p_sexport = backup_sub.add_parser(
+        "export-snapshot",
+        help=(
+            "Verify a private owner shared-storage snapshot and export its files offline to a "
+            "different fresh private host directory with readback verification (zero ADB)."
+        ),
+    )
+    p_sexport.add_argument("snapshot_dir", help="Path to existing private shared-storage snapshot directory.")
+    p_sexport.add_argument(
+        "--dest",
+        required=True,
+        help="Different brand-new, non-existent private host directory outside the repository.",
+    )
+    p_sexport.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Output format (default: text).",
+    )
     return parser
 
 
@@ -584,6 +686,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = verify_backup(args.backup_dir)
             elif args.backup_command == "export":
                 result = export_backup(args.backup_dir, dest=args.dest)
+            elif args.backup_command == "verify-snapshot":
+                result = verify_shared_snapshot(args.snapshot_dir)
+            elif args.backup_command == "export-snapshot":
+                result = export_shared_snapshot(args.snapshot_dir, dest=args.dest)
             else:
                 return 2
         except SafetyStopError as exc:
@@ -599,7 +705,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.format == "json":
             _emit_json(result)
         else:
-            print(_format_backup_text(result))
+            if args.backup_command in ("verify-snapshot", "export-snapshot"):
+                print(_format_snapshot_text(result))
+            else:
+                print(_format_backup_text(result))
         return 0
 
     if args.command == "inspect-image":
