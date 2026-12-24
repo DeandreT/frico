@@ -32,7 +32,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import TypedDict, cast
+from typing import BinaryIO, TypedDict, cast
 
 if sys.version_info >= (3, 14):
     try:
@@ -118,7 +118,7 @@ from power_sandbox import (
 
 from frico_system.integrity import (
     IntegrityError,
-    verify_file_sha256,
+    verified_package_snapshot,
 )
 from frico_system.vfs import VfsError, normalize_virtual_path
 
@@ -174,13 +174,13 @@ __all__ = [
 
 
 def _decompress_pkg_tar_bounded(
-    pkg_path: Path, *, max_bytes: int = MAX_PKG_UNCOMPRESSED_BYTES
+    pkg_path: Path, snapshot: BinaryIO, *, max_bytes: int = MAX_PKG_UNCOMPRESSED_BYTES
 ) -> bytes:
     name = pkg_path.name.lower()
     if name.endswith((".zst", ".zstd")):
         if _stdlib_zstd is not None:
             out = bytearray()
-            with _stdlib_zstd.open(pkg_path, "rb") as fh:
+            with _stdlib_zstd.open(snapshot, "rb") as fh:
                 while True:
                     chunk = fh.read(65536)
                     if not chunk:
@@ -197,8 +197,8 @@ def _decompress_pkg_tar_bounded(
                 "Cannot decompress .zst: Python lacks compression.zstd and zstd not found"
             )
         with subprocess.Popen(
-            [zstd_bin, "-dc", "--no-progress", "--", str(pkg_path)],
-            stdin=subprocess.DEVNULL,
+            [zstd_bin, "-dc", "--no-progress"],
+            stdin=snapshot,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         ) as proc:
@@ -219,7 +219,7 @@ def _decompress_pkg_tar_bounded(
                 raise PowerPrereqError(f"zstd failed on {pkg_path.name}: {err.strip()}")
             return bytes(out)
     if name.endswith(".tar"):
-        raw = pkg_path.read_bytes()
+        raw = snapshot.read(max_bytes + 1)
         if len(raw) > max_bytes:
             raise PowerPrereqError(
                 f"Archive {pkg_path.name} exceeded {max_bytes} bytes"
@@ -532,13 +532,15 @@ def _extract_helpers_from_pkg(
 ) -> None:
     """Safely extract ONLY pico4-fan and battery-guard from verified pico4-power package into dest_dir."""
     pkg_sel = CURATED_BY_NAME["pico4-power"]
-    verify_file_sha256(
+    with verified_package_snapshot(
         pkg_path,
         pkg_sel.sha256,
         max_bytes=MAX_PKG_COMPRESSED_BYTES,
+        directory=dest_dir.parent,
         label=pkg_sel.filename,
-    )
-    raw_tar = _decompress_pkg_tar_bounded(pkg_path)
+        reject_symlink_ancestry=True,
+    ) as (snapshot, _):
+        raw_tar = _decompress_pkg_tar_bounded(pkg_path, snapshot)
     want = {
         "usr/bin/pico4-fan": (
             "pico4-fan",
@@ -566,9 +568,13 @@ def _extract_helpers_from_pkg(
                 continue
             ef = tf.extractfile(m)
             assert ef is not None
-            data = ef.read(2 * 1024 * 1024)
+            max_bytes = 2 * 1024 * 1024
+            data = ef.read(max_bytes + 1)
             out_name, expected_sha = want[norm]
-            if hashlib.sha256(data).hexdigest() != expected_sha:
+            if (
+                len(data) > max_bytes
+                or hashlib.sha256(data).hexdigest() != expected_sha
+            ):
                 raise PowerPrereqError(
                     f"Digest mismatch extracting {norm} from {pkg_path.name}"
                 )

@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 import hashlib
 import io
 from pathlib import Path
 import tarfile
-from typing import TypedDict, cast
+import tempfile
+from typing import BinaryIO, TypedDict, cast
 
 from frico_target.catalog import PackageSelection
 from power_bridge import PowerCheck, request_power
@@ -20,9 +22,10 @@ from power_contract import (
 )
 
 from frico_system.integrity import (
+    FileCheck,
     IntegrityError,
-    sha256_file_bounded,
-    verify_file_sha256,
+    check_files,
+    verified_package_snapshot,
 )
 from frico_system.vfs import MAX_PKGINFO_BYTES, VfsError, normalize_virtual_path
 
@@ -59,12 +62,18 @@ class OverlayReport(TypedDict):
 
 
 def _archive(
-    path: Path, sha256: str, size: int, decompress: Callable[[Path], bytes]
+    path: Path,
+    snapshot: BinaryIO,
+    sha256: str,
+    size: int,
+    decompress: Callable[[Path, BinaryIO], bytes],
 ) -> _PackageInput:
     depends: list[str] = []
     member_names: set[str] = set()
     helper_hashes: dict[str, str] = {}
-    with tarfile.open(fileobj=io.BytesIO(decompress(path)), mode="r:") as archive:
+    with tarfile.open(
+        fileobj=io.BytesIO(decompress(path, snapshot)), mode="r:"
+    ) as archive:
         for member in archive:
             name = member.name.removeprefix("./")
             if not member.isreg():
@@ -115,7 +124,7 @@ def assess_overlay(
     pkg_path: Path | None,
     verify_hashes: bool,
     package: PackageSelection,
-    decompress: Callable[[Path], bytes],
+    decompress: Callable[[Path, BinaryIO], bytes],
 ) -> OverlayReport:
     if overlay_dir is None and pkg_path is None:
         raise PowerPrereqError("Supply at least one of overlay_dir or pkg_path")
@@ -123,25 +132,42 @@ def assess_overlay(
     pin_error = None
     if pkg_path is not None:
         path = _ensure_private_offline_path(pkg_path, label="pico4-power package")
-        if verify_hashes:
+        expected = package.sha256
+        if not verify_hashes:
+            # An observed digest binds the inspection to exactly one byte
+            # sequence. It is not an independent package pin.
+            observed = next(
+                check_files(
+                    [
+                        FileCheck(
+                            path,
+                            MAX_PKG_COMPRESSED_BYTES,
+                            reject_symlink_ancestry=True,
+                        )
+                    ]
+                )
+            )
+            if isinstance(observed, IntegrityError):
+                raise observed
+            expected, _ = observed
+        with ExitStack() as files:
             try:
-                digest, size = verify_file_sha256(
-                    path,
-                    package.sha256,
-                    max_bytes=MAX_PKG_COMPRESSED_BYTES,
-                    label=package.filename,
+                snapshot, (digest, size) = files.enter_context(
+                    verified_package_snapshot(
+                        path,
+                        expected,
+                        max_bytes=MAX_PKG_COMPRESSED_BYTES,
+                        directory=Path(tempfile.gettempdir()),
+                        label=package.filename,
+                        reject_symlink_ancestry=True,
+                    )
                 )
             except IntegrityError as exc:
+                if not verify_hashes:
+                    raise
                 pin_error = str(exc)
             else:
-                observation = _archive(path, digest, size, decompress)
-        else:
-            digest, size = sha256_file_bounded(
-                path,
-                max_bytes=MAX_PKG_COMPRESSED_BYTES,
-                follow_symlinks=False,
-            )
-            observation = _archive(path, digest, size, decompress)
+                observation = _archive(path, snapshot, digest, size, decompress)
     overlay = None
     if overlay_dir is not None and pin_error is None:
         path = _ensure_private_offline_path(overlay_dir, label="overlay_dir")

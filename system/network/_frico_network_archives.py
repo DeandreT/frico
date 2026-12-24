@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 import os
 from pathlib import Path
 import tarfile
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from _frico_network_pins import (
     _MIT_KRB5_PINNED_SHA256,
@@ -74,16 +74,29 @@ def _extract_verified_members(
     dest_root: Path,
 ) -> dict[str, Any]:
     """Verify SHA-256 + FOSS license and stream only allowlisted members into private scratch."""
-    sys_contract, sys_integrity, sys_vfs, _, _, _, _, _ = _import_sibling_apis()
-    actual_sha, comp_bytes = sys_integrity.verify_file_sha256(
+    _, sys_integrity, _, _, _, _, _, _ = _import_sibling_apis()
+    with sys_integrity.verified_package_snapshot(
         pkg_path,
         expected_sha256,
         max_bytes=_MAX_PKG_BYTES,
-        label=f"package {pkg_path.name}",
-    )
+        directory=dest_root,
+    ) as (snapshot, digest):
+        return _extract_snapshot(pkg_path, snapshot, digest, keep_fn, dest_root)
 
+
+def _extract_snapshot(
+    pkg_path: Path,
+    snapshot: BinaryIO,
+    digest: tuple[str, int],
+    keep_fn: Callable[[str], bool],
+    dest_root: Path,
+) -> dict[str, Any]:
+    sys_contract, _, sys_vfs, _, _, _, _, _ = _import_sibling_apis()
+    actual_sha, comp_bytes = digest
     budget = [0]
-    raw_stream, proc, closable = sys_vfs._open_archive_stream(pkg_path)
+    raw_stream, proc, closable = sys_vfs._open_archive_stream(
+        pkg_path, snapshot=snapshot
+    )
     bounded = sys_vfs._BoundedReader(raw_stream, budget, _MAX_UNCOMPRESSED_STREAM_BYTES)
     pkginfo: dict[str, Any] | None = None
     extracted: list[str] = []
@@ -128,10 +141,11 @@ def _extract_verified_members(
                         f"Refusing special member /{norm} in {pkg_path.name}"
                     )
 
+                target = dest_real / norm
                 target = (
-                    (dest_real / norm).resolve()
-                    if not member.issym()
-                    else (dest_real / norm)
+                    target.parent.resolve() / target.name
+                    if member.issym()
+                    else target.resolve()
                 )
                 if dest_real not in target.parents:
                     raise NetworkCompatError(f"Member /{norm} escapes destination root")

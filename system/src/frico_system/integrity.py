@@ -14,6 +14,7 @@ from ._file_integrity import (
     file_batches,
     normalize_pins,
     verified_lockfile_pins,
+    verified_package_snapshot,
 )
 from ._tree_digest import TreeDigestEntry, canonical_tree_sha256
 
@@ -31,6 +32,7 @@ __all__ = [
     "normalize_pins",
     "normalize_sha256",
     "sha256_file_bounded",
+    "verified_package_snapshot",
     "verify_file_sha256",
     "verify_overlay_manifest",
 ]
