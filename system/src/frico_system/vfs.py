@@ -13,8 +13,10 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil as _shutil
 import stat
-from typing import TYPE_CHECKING, Any, BinaryIO, cast
+import tarfile as _tarfile
+from typing import Any, BinaryIO
 
 from . import _vfs_archives, _vfs_local, _vfs_paths, _vfs_records, _vfs_tar
 from ._file_integrity import verified_package_snapshot
@@ -26,9 +28,6 @@ from .integrity import (
     _verify_overlay_files,
     verify_file_sha256,
 )
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # Public imports and archive-reader hooks remain available at this module boundary.
 ARCH_PKG_META_FILES = _vfs_archives.ARCH_PKG_META_FILES
@@ -48,10 +47,10 @@ resolve_virtual_symlink = _vfs_paths.resolve_virtual_symlink
 bz2 = _vfs_archives.bz2
 gzip = _vfs_archives.gzip
 lzma = _vfs_archives.lzma
-shutil = _vfs_archives.shutil
+shutil = _shutil
 struct = _vfs_records.struct
 subprocess = _vfs_archives.subprocess
-tarfile = _vfs_archives.tarfile
+tarfile = _tarfile
 
 
 def _rewrite_usr_merge_path(path: str) -> tuple[str, str | None]:
@@ -93,38 +92,6 @@ def _open_archive_stream(
         find_binary=_find_system_binary,
         snapshot=snapshot,
     )
-
-
-class _BoundedReader(io.RawIOBase):
-    """Stream wrapper that enforces a shared uncompressed byte budget on read()."""
-
-    def __init__(
-        self, wrapped: ReadableStream, budget: list[int], max_total: int
-    ) -> None:
-        self._wrapped = wrapped
-        self._budget = budget
-        self._max_total = max_total
-
-    def readable(self) -> bool:
-        return True
-
-    def read(self, size: int = -1) -> bytes:
-        chunk = self._wrapped.read(CHUNK_SIZE if size is None or size < 0 else size)
-        if chunk:
-            self._budget[0] += len(chunk)
-            if self._budget[0] > self._max_total:
-                raise VfsError(
-                    f"Uncompressed input stream exceeded resource limit ({self._max_total} bytes)"
-                )
-        return chunk
-
-    def readinto(self, b: WriteableBuffer) -> int:
-        # Keep the byte-buffer slice behavior of the original raw reader.
-        buffer = cast("bytearray", b)
-        data = self.read(len(buffer))
-        n = len(data)
-        buffer[:n] = data
-        return n
 
 
 class VirtualRootFS:
@@ -439,12 +406,7 @@ class VirtualRootFS:
                 pin_source=pin_source,
                 allow_override=allow_override,
                 open_stream=lambda path: _open_archive_stream(path, snapshot=snapshot),
-                limit_stream=_BoundedReader,
-                parse_metadata=parse_pkginfo,
-                normalize_path=normalize_virtual_path,
                 validate_licenses=validate_package_license_policy,
-                metadata_files=ARCH_PKG_META_FILES,
-                metadata_limit=MAX_PKGINFO_BYTES,
             )
 
     def add_local_directory(

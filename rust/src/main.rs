@@ -40,6 +40,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     #[command(hide = true)]
+    ArchTarIndexV1,
+    #[command(hide = true)]
     InspectImageV1,
     #[command(hide = true)]
     ElfSessionV1 { role: elf_session::Role },
@@ -224,6 +226,10 @@ fn main() -> ExitCode {
 
     let format = cli.format;
     match cli.command {
+        Command::ArchTarIndexV1 => ExitCode::from(artifact_integrity::arch_tar::serve(
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )),
         Command::InspectImageV1 => ExitCode::from(device_tools::image_inspect::serve_stdio()),
         Command::ElfSessionV1 { role } => ExitCode::from(elf_session::serve(
             role,

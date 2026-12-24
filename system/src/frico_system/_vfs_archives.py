@@ -4,20 +4,21 @@
 from __future__ import annotations
 
 import bz2
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 import gzip
 from importlib import import_module
-import io
 import lzma
 import os
 from pathlib import Path
-import shutil
 import subprocess
-import tarfile
+from tempfile import TemporaryFile
+from time import monotonic
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast
+import zlib
 
+from . import _arch_index
 from ._file_integrity import FileDigest
-from ._vfs_paths import NormalizePath
 from ._vfs_records import PackageRecord, VfsEntry, VfsError
 
 if TYPE_CHECKING:
@@ -44,8 +45,88 @@ class ReadableStream(Protocol):
     def close(self) -> None: ...
 
 
+class _Decoder(Protocol):
+    @property
+    def needs_input(self) -> bool: ...
+    @property
+    def eof(self) -> bool: ...
+    @property
+    def unused_data(self) -> bytes: ...
+    def decompress(self, data: bytes, max_length: int, /) -> bytes: ...
+
+
+class _ZstdParameters(Protocol):
+    window_log_max: int
+
+
 class ZstdReader(Protocol):
-    def open(self, path: Path | BinaryIO, *, mode: str) -> ReadableStream: ...
+    DecompressionParameter: _ZstdParameters
+    ZstdError: type[Exception]
+
+    def ZstdDecompressor(self, *, options: dict[int, int]) -> _Decoder: ...
+
+
+class _FrameReader:
+    """Decode bounded chunks and require every compressed frame to finish."""
+
+    def __init__(
+        self,
+        source: BinaryIO,
+        decoder: Callable[[], _Decoder],
+        error: type[Exception],
+        *,
+        xz_padding: bool = False,
+    ) -> None:
+        self.source = source
+        self.decoder = decoder
+        self.error = error
+        self.xz_padding = xz_padding
+        self.frame = decoder()
+        self.deadline = monotonic() + _arch_index._TIMEOUT
+
+    def _next_frame(self) -> bytes:
+        data = self.frame.unused_data or self.source.read(_arch_index.CHUNK)
+        if self.xz_padding:
+            padding = 0
+            while data:
+                _arch_index.time_left(self.deadline)
+                unpadded = data.lstrip(b"\0")
+                padding += len(data) - len(unpadded)
+                if unpadded:
+                    data = unpadded
+                    break
+                data = self.source.read(_arch_index.CHUNK)
+            if padding % 4:
+                raise VfsError("Invalid XZ stream padding")
+        if data:
+            self.frame = self.decoder()
+        return data
+
+    def read(self, size: int = -1, /) -> bytes:
+        if size == 0:
+            return b""
+        size = _arch_index.CHUNK if size < 0 else size
+        while True:
+            _arch_index.time_left(self.deadline)
+            if self.frame.eof:
+                data = self._next_frame()
+                if not data:
+                    return b""
+            elif self.frame.needs_input:
+                data = self.source.read(_arch_index.CHUNK)
+                if not data:
+                    raise VfsError("Truncated compressed frame")
+            else:
+                data = b""
+            try:
+                chunk = self.frame.decompress(data, size)
+            except self.error as exc:
+                raise VfsError("Invalid compressed frame") from exc
+            if chunk:
+                return chunk
+
+    def close(self) -> None:
+        self.source.close()
 
 
 ArchiveStream = tuple[
@@ -111,43 +192,60 @@ def _open_archive_stream(
 ) -> ArchiveStream:
     """Choose a codec by the archive name, reading from the snapshot when supplied."""
     name = pkg_path.name.lower()
-    source = pkg_path if snapshot is None else snapshot
-    if name.endswith((".zst", ".zstd")):
-        if stdlib_zstd is not None:
-            zf = stdlib_zstd.open(source, mode="rb")
-            return zf, None, zf
+    if name.endswith((".zst", ".zstd")) and stdlib_zstd is None:
         zstd_bin = find_binary("zstd")
         if zstd_bin is None:
             raise VfsError(
                 "Cannot decompress .zst archive: Python lacks compression.zstd and zstd binary not found"
             )
-        args = [str(zstd_bin), "-dc", "--no-progress"]
+        args = [str(zstd_bin), "-dc", "--no-progress", "-M256MB"]
         if snapshot is None:
             args.extend(("--", str(pkg_path)))
         proc = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL if snapshot is None else snapshot,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
         )
         assert proc.stdout is not None
         return proc.stdout, proc, None
-    # These streams are returned open; the ingestion caller closes them.
-    if name.endswith(".xz"):
-        xf = lzma.open(source, mode="rb")  # noqa: SIM115
-        return xf, None, xf
+    if not name.endswith((".tar", ".xz", ".gz", ".tgz", ".bz2", ".zst", ".zstd")):
+        raise VfsError(f"Unsupported archive compression/format: {pkg_path.name}")
     if name.endswith((".gz", ".tgz")):
-        gf = gzip.open(source, mode="rb")  # noqa: SIM115
+        gf = gzip.open(pkg_path if snapshot is None else snapshot, mode="rb")  # noqa: SIM115
         return gf, None, gf
+    source = open(pkg_path, "rb") if snapshot is None else snapshot  # noqa: SIM115
+    owner: ReadableStream | None = source if snapshot is None else None
+    if name.endswith((".zst", ".zstd")):
+        assert stdlib_zstd is not None
+        return (
+            _FrameReader(
+                source,
+                lambda: stdlib_zstd.ZstdDecompressor(
+                    options={stdlib_zstd.DecompressionParameter.window_log_max: 28},
+                ),
+                stdlib_zstd.ZstdError,
+            ),
+            None,
+            owner,
+        )
+    if name.endswith(".xz"):
+        return (
+            _FrameReader(
+                source,
+                lambda: lzma.LZMADecompressor(
+                    format=lzma.FORMAT_XZ, memlimit=256 * 1024**2
+                ),
+                lzma.LZMAError,
+                xz_padding=True,
+            ),
+            None,
+            owner,
+        )
     if name.endswith(".bz2"):
-        bf = bz2.BZ2File(source, mode="rb")
-        return bf, None, bf
-    if name.endswith(".tar"):
-        if snapshot is not None:
-            return snapshot, None, None
-        rf = open(pkg_path, "rb")  # noqa: SIM115
-        return rf, None, rf
-    raise VfsError(f"Unsupported archive compression/format: {pkg_path.name}")
+        return _FrameReader(source, bz2.BZ2Decompressor, OSError), None, owner
+    return source, None, owner
 
 
 def _find_system_binary(name: str) -> Path | None:
@@ -155,8 +253,50 @@ def _find_system_binary(name: str) -> Path | None:
         cand = Path(prefix) / name
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand
-    found = shutil.which(name)
-    return Path(found) if found else None
+    return None
+
+
+@contextmanager
+def _decoded_spool(
+    root: VirtualRootFS, path: Path, open_stream: ArchiveOpener
+) -> Generator[tuple[BinaryIO, int], None, None]:
+    limit = root.limits.max_uncompressed_bytes
+    available = min(limit - root._uncompressed_budget[0], _arch_index.STREAM_LIMIT)
+    limit_error = f"Uncompressed input stream exceeded resource limit ({limit} bytes)"
+    if available < 0:
+        raise VfsError(limit_error)
+    count = 0
+    with TemporaryFile(dir=root.blob_dir) as writable:
+        stream, process, owner = open_stream(path)
+        try:
+            if process is not None:
+                with process:
+                    status, count = _arch_index.copy_process_output(
+                        process, writable, available, limit_error
+                    )
+                if status != 0:
+                    raise VfsError(
+                        f"zstd decompression failed for {path.name} (rc={status})"
+                    )
+            else:
+                deadline = monotonic() + _arch_index._TIMEOUT
+                while True:
+                    _arch_index.time_left(deadline)
+                    data = stream.read(min(_arch_index.CHUNK, available - count + 1))
+                    if not data:
+                        break
+                    count += len(data)
+                    if count > available:
+                        raise VfsError(limit_error)
+                    writable.write(data)
+        finally:
+            if owner is not None:
+                owner.close()
+        # The Rust helper receives only this read-only view, positioned at zero.
+        writable.flush()
+        with open(f"/proc/self/fd/{writable.fileno()}", "rb", buffering=0) as spool:
+            writable.close()
+            yield spool, count
 
 
 def ingest_arch_package(
@@ -165,233 +305,124 @@ def ingest_arch_package(
     package_digest: FileDigest,
     *,
     open_stream: ArchiveOpener,
-    limit_stream: Callable[[ReadableStream, list[int], int], io.RawIOBase],
-    parse_metadata: Callable[[bytes], dict[str, Any]],
-    normalize_path: NormalizePath,
     validate_licenses: _ValidateLicenses,
-    metadata_files: frozenset[str],
-    metadata_limit: int,
     pin_source: str = "inline",
     allow_override: bool = True,
 ) -> PackageRecord:
     """Ingest an independently pinned and snapshotted Arch package."""
     actual_sha, compressed_size = package_digest
-
-    # First pass metadata holders (Arch packages always put .PKGINFO/.MTREE/.BUILDINFO first,
-    # but we still validate policy even if .PKGINFO appears later by staging into a per-package batch.)
-    pkginfo: dict[str, Any] | None = None
-    has_install = False
     alpm_hooks: list[str] = []
     staged_entries: list[VfsEntry] = []
-    seen_in_pkg: set[str] = set()
     layer_name = f"pkg:{pkg_path.name}"
 
-    raw_stream, proc, closable = open_stream(pkg_path)
-    bounded = limit_stream(
-        raw_stream, root._uncompressed_budget, root.limits.max_uncompressed_bytes
-    )
     try:
-        with tarfile.open(fileobj=bounded, mode="r|") as tf:
-            for member in tf:
-                raw_name = member.name
-                meta_name = raw_name.removeprefix("./")
-                if meta_name in metadata_files:
-                    if meta_name == ".PKGINFO":
-                        if not member.isreg():
-                            raise VfsError(f"Non-regular .PKGINFO in {pkg_path.name}")
-                        if member.size > metadata_limit:
-                            raise VfsError(f".PKGINFO exceeds limit in {pkg_path.name}")
-                        ef = tf.extractfile(member)
-                        if ef is None:
-                            raise VfsError(f"Cannot read .PKGINFO from {pkg_path.name}")
-                        pkginfo = parse_metadata(ef.read(metadata_limit + 1))
-                    elif meta_name == ".INSTALL":
-                        has_install = True
-                        root.skipped_install_scripts.append(pkg_path.name)
-                    continue
-
-                norm_path = normalize_path(raw_name, max_len=root.limits.max_path_len)
-                if not norm_path:
-                    continue
-
-                if (
-                    member.isdev()
-                    or member.isfifo()
-                    or member.ischr()
-                    or member.isblk()
-                ):
-                    raise VfsError(
-                        f"Refusing special device/FIFO member /{norm_path} in {pkg_path.name}"
-                    )
-
-                uid = int(member.uid)
-                gid = int(member.gid)
-                mtime = root._clamp_mtime(member.mtime)
-
-                if member.isdir():
-                    kind = "dir"
-                    mapped_path, mapped_kind, _ = root._map_entry_for_layout(
-                        norm_path, kind, None, layer_name
-                    )
-                    mode = root._validate_mode(member.mode, mapped_kind, mapped_path)
-                    staged_entries.append(
-                        VfsEntry(
-                            path=mapped_path,
-                            kind="dir",
-                            mode=mode,
-                            uid=uid,
-                            gid=gid,
-                            mtime=mtime,
-                            source_layer=layer_name,
-                        )
-                    )
-                elif member.issym():
-                    mapped_path, mapped_kind, mapped_target = (
-                        root._map_entry_for_layout(
-                            norm_path, "symlink", member.linkname, layer_name
-                        )
-                    )
-                    assert mapped_target is not None
-                    staged_entries.append(
-                        VfsEntry(
-                            path=mapped_path,
-                            kind="symlink",
-                            mode=0o777,
-                            uid=uid,
-                            gid=gid,
-                            mtime=mtime,
-                            size=len(mapped_target.encode("utf-8")),
-                            linkname=mapped_target,
-                            source_layer=layer_name,
-                        )
-                    )
-                elif member.islnk():
-                    mapped_path, mapped_kind, mapped_target = (
-                        root._map_entry_for_layout(
-                            norm_path, "hardlink", member.linkname, layer_name
-                        )
-                    )
-                    assert mapped_target is not None
-                    staged_entries.append(
-                        VfsEntry(
-                            path=mapped_path,
-                            kind="hardlink",
-                            mode=0o644,
-                            uid=uid,
-                            gid=gid,
-                            mtime=mtime,
-                            linkname=mapped_target,
-                            source_layer=layer_name,
-                        )
-                    )
-                elif member.isreg():
-                    mapped_path, mapped_kind, _ = root._map_entry_for_layout(
-                        norm_path, "file", None, layer_name
-                    )
-                    mode = root._validate_mode(member.mode, "file", mapped_path)
-                    ef = tf.extractfile(member)
-                    if ef is None:
-                        raise VfsError(
-                            f"Cannot extract file stream for /{norm_path} in {pkg_path.name}"
-                        )
-                    blob_path, digest, fsize, elf_info = root._store_blob_stream(
-                        ef, member.size, mapped_path
-                    )
-                    if mapped_path.startswith(
-                        "usr/share/libalpm/hooks/"
-                    ) and mapped_path.endswith(".hook"):
-                        alpm_hooks.append("/" + mapped_path)
-                    staged_entries.append(
-                        VfsEntry(
-                            path=mapped_path,
-                            kind="file",
-                            mode=mode,
-                            uid=uid,
-                            gid=gid,
-                            mtime=mtime,
-                            size=fsize,
-                            sha256=digest,
-                            content_path=blob_path,
-                            source_layer=layer_name,
-                            elf_info=elf_info,
-                        )
-                    )
-                else:
-                    raise VfsError(
-                        f"Refusing unsupported tar member type {member.type!r} at /{norm_path} in {pkg_path.name}"
-                    )
-    except (tarfile.TarError, lzma.LZMAError, OSError) as exc:
-        if isinstance(exc, VfsError):
-            raise
-        raise VfsError(f"Failed to read archive {pkg_path.name}: {exc}") from exc
-    finally:
-        if closable is not None:
+        with ExitStack() as archive:
             try:
-                closable.close()
-            except OSError:
-                pass
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                _, err = proc.communicate(timeout=5)
-            except Exception:  # noqa: BLE001 - Preserve the original read failure during cleanup.
-                err = b""
-            if proc.returncode not in (0, None, -9):
-                raise VfsError(
-                    f"zstd decompression failed for {pkg_path.name} (rc={proc.returncode}): "
-                    f"{err.decode('utf-8', errors='replace').strip()}"
+                spool, size = archive.enter_context(
+                    _decoded_spool(root, pkg_path, open_stream)
                 )
+                info, members = archive.enter_context(
+                    _arch_index.index_spool(spool, size, root.blob_dir)
+                )
+            except VfsError as exc:
+                raise VfsError(
+                    f"Failed to read archive {pkg_path.name}: {exc}"
+                ) from exc
+            pkgname = info.pkgname or pkg_path.name
+            if info.arch not in root.allowed_arches:
+                raise VfsError(
+                    f"Package {pkgname!r} ({pkg_path.name}) has disallowed architecture {info.arch!r}; "
+                    f"allowed: {sorted(root.allowed_arches)}"
+                )
+            violations = validate_licenses(
+                pkgname, info.licenses, policy=root.license_policy
+            )
+            if violations:
+                raise VfsError("; ".join(violations))
+            root._uncompressed_budget[0] += size
+            for member in members:
+                if member.path_chars > root.limits.max_path_len:
+                    raise VfsError(
+                        f"Path exceeds maximum length ({root.limits.max_path_len}): {member.path[:80]!r}..."
+                    )
+                entry = _project_member(root, spool, member, layer_name)
+                if (
+                    entry.kind == "file"
+                    and entry.path.startswith("usr/share/libalpm/hooks/")
+                    and entry.path.endswith(".hook")
+                ):
+                    alpm_hooks.append("/" + entry.path)
+                staged_entries.append(entry)
+    except (
+        OSError,
+        EOFError,
+        lzma.LZMAError,
+        zlib.error,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        raise VfsError(f"Failed to read archive {pkg_path.name}: {exc}") from exc
 
-    if pkginfo is None:
-        raise VfsError(
-            f"Package {pkg_path.name} is missing .PKGINFO metadata (required for arch and license validation)"
-        )
-
-    pkgname = pkginfo["pkgname"] or pkg_path.name
-    pkgver = pkginfo["pkgver"]
-    arch = pkginfo["arch"]
-    licenses = pkginfo["licenses"]
-    pkgdesc = pkginfo["pkgdesc"]
-
-    if arch not in root.allowed_arches:
-        raise VfsError(
-            f"Package {pkgname!r} ({pkg_path.name}) has disallowed architecture {arch!r}; "
-            f"allowed: {sorted(root.allowed_arches)}"
-        )
-
-    policy_violations = validate_licenses(pkgname, licenses, policy=root.license_policy)
-    if policy_violations:
-        raise VfsError("; ".join(policy_violations))
-
+    seen_in_pkg: set[str] = set()
     for entry in staged_entries:
         root._put_entry(entry, allow_override=allow_override, seen_in_layer=seen_in_pkg)
 
+    root.skipped_install_scripts.extend([pkg_path.name] * info.install_scripts)
     root.unexecuted_alpm_hooks.extend(alpm_hooks)
-    rec = PackageRecord(
+    record = PackageRecord(
         filename=pkg_path.name,
         sha256=actual_sha,
         compressed_bytes=compressed_size,
         pkgname=pkgname,
-        pkgver=pkgver,
-        arch=arch,
-        licenses=licenses,
-        pkgdesc=pkgdesc,
+        pkgver=info.pkgver,
+        arch=info.arch,
+        licenses=info.licenses,
+        pkgdesc=info.pkgdesc,
         entry_count=len(staged_entries),
-        has_install_script=has_install,
+        has_install_script=bool(info.install_scripts),
         alpm_hooks=alpm_hooks,
         pin_source=pin_source,
     )
-    root.packages.append(rec)
+    root.packages.append(record)
     root.layers_applied.append(
         {
             "kind": "arch_package",
             "name": pkg_path.name,
             "pkgname": pkgname,
-            "pkgver": pkgver,
-            "arch": arch,
+            "pkgver": info.pkgver,
+            "arch": info.arch,
             "sha256": actual_sha,
             "entries": len(staged_entries),
         }
     )
-    return rec
+    return record
+
+
+def _project_member(
+    root: VirtualRootFS, spool: BinaryIO, member: _arch_index.Member, layer: str
+) -> VfsEntry:
+    path, kind, target = root._map_entry_for_layout(
+        member.path, member.kind, member.link, layer
+    )
+    entry = VfsEntry(
+        path=path,
+        kind=kind,
+        mode=root._validate_mode(member.mode, kind, path)
+        if kind in ("file", "dir")
+        else 0o644,
+        uid=member.uid,
+        gid=member.gid,
+        mtime=root._clamp_mtime(member.mtime),
+        linkname=target,
+        source_layer=layer,
+    )
+    if kind == "symlink":
+        assert target is not None
+        entry.mode = 0o777
+        entry.size = len(target.encode("utf-8"))
+    elif kind == "file":
+        entry.content_path, entry.sha256, entry.size, entry.elf_info = (
+            root._store_blob_stream(
+                _arch_index.RangeReader(spool, member), member.size, path
+            )
+        )
+    return entry
