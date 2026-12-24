@@ -452,8 +452,8 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
         subsystem="network",
         purpose=(
             "QCA6390 ath11k Wi-Fi interface/NetworkManager/iwd hardware quirks (zero credentials), "
-            "standalone Wi-Fi/BT MAC & hci_qca rebind helpers, 8 GB RAM zstd zram-generator config, "
-            "and SM8250 Venus V4L2 node lookup (vrdevice_path)."
+            "standalone Wi-Fi/BT MAC & hci_qca rebind helpers (wlan-address uses grep, sed, and iproute2 ip), "
+            "8 GB RAM zstd zram-generator config, and SM8250 Venus V4L2 node lookup (vrdevice_path, using v4l2-ctl and grep)."
         ),
         allow_exact=(
             "etc/NetworkManager/conf.d/50-pico4-wifi-address.conf",
@@ -474,7 +474,7 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf",
             "usr/local/bin/vrdevice_path",
         ),
-        runtime_depends=("bash", "python", "networkmanager", "iwd", "v4l-utils"),
+        runtime_depends=("bash", "python", "networkmanager", "iwd", "v4l-utils", "grep", "sed", "iproute2"),
         conflicts=(
             "/etc/iwd/main.conf overrides base rootfs /etc/iwd/main.conf if present (merge manually if base adds [General] keys).",
             "/usr/lib/systemd/zram-generator.conf.d/50-pico4.conf overrides holo-zram-swap's half-RAM lzo-rle default.",
@@ -571,7 +571,8 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
         subsystem="sm8250",
         purpose=(
             "Standalone POSIX read-only persist partition mount helper (/usr/libexec/sm8250/persist, "
-            "mounts /mnt/vendor/persist with ro,noload,nodev,nosuid,noexec when explicitly invoked)."
+            "mounts /mnt/vendor/persist with ro,noload,nodev,nosuid,noexec only when manually invoked "
+            "after the operator independently identifies the unique internal /dev/block/by-name/persist partition)."
         ),
         allow_exact=(
             "usr/libexec/sm8250/persist",
@@ -938,12 +939,17 @@ FIRMWARE_PREREQUISITES: tuple[dict[str, Any], ...] = (
     },
     {
         "subsystem": "video-codec-venus",
-        "driver": "qcom-venus (platform aa00000.video-codec; requires CONFIG_VIDEO_QCOM_IRIS disabled)",
+        "driver": "qcom-venus (CONFIG_VIDEO_QCOM_VENUS=y with CONFIG_VIDEO_QCOM_IRIS disabled; platform aa00000.video-codec)",
         "linux_paths": [
             "/usr/lib/firmware/venus.mdt (+ venus.b00..b10, venus.b19)",
         ],
         "stock_origin": "Device modem /image/venus.*.",
-        "required_for": "Hardware V4L2 video decode/encode (/usr/local/bin/vrdevice_path).",
+        "required_for": (
+            "Optional hardware V4L2 video decode/encode (/usr/local/bin/vrdevice_path, using v4l-utils "
+            "v4l2-ctl and grep — staged in system/base pico4-runtime, still needed from alternative bases); "
+            "may require operator post-mount qcom-venus reprobe of aa00000.video-codec if early probe failed "
+            "before firmware was available."
+        ),
     },
     {
         "subsystem": "camera-passthrough-imx471",
@@ -998,16 +1004,23 @@ PERSIST_PREREQUISITES: tuple[dict[str, str], ...] = (
 # Conditions, conflicts, and owner inputs required for a native Linux/XR session on real hardware.
 NATIVE_SESSION_CONDITIONS: tuple[str, ...] = (
     "Kernel & DTB: ARM64 Linux kernel with SM8250 + PICO 4 board drivers and sm8250-pico4-phoenix.dtb "
-    "(board/ verified against overpressure/linux phoenix/7.2), CONFIG_VIDEO_QCOM_IRIS disabled (so Venus binds), "
+    "(board/ verified against overpressure/linux phoenix/7.2), CONFIG_VIDEO_QCOM_VENUS=y with "
+    "CONFIG_VIDEO_QCOM_IRIS disabled (for optional Venus hardware decode), "
     "and kernel cmdline msm.dpu_use_planar_cac=0 so Steam Frame planar CAC does not exhaust SM8250 DPU SSPPs.",
     "Base ARM64 Rootfs: Complete ARM64 Holo Core / Steam Frame OS base tree providing glibc, systemd, Mesa Turnip/Zink "
     "(with Vulkan ICD freedreno_icd.aarch64.json), PipeWire/WirePlumber, NetworkManager + iwd, BlueZ, OpenXR loader, "
-    "OpenCV + Qt6 (required by OpenCV highgui linked into Monado/Basalt), onetbb, fmt, lz4, Python 3, and gamescope.",
-    "Operator-Provisioned Device Access & Services: Frico deliberately stages ZERO udev permission grants, ZERO polkit "
-    "rules, ZERO PAM/autologin configs, and ZERO auto-enabled privileged systemd services. Before launching a native "
-    "unprivileged XR session on an owner-authorized headset, the owner must explicitly configure non-root access to "
+    "OpenCV + Qt6 (required by OpenCV highgui linked into Monado/Basalt), onetbb, fmt, lz4, Python 3, v4l-utils "
+    "(v4l2-ctl), grep, sed, and iproute2 (ip) for pico4-base helpers (vrdevice_path and wlan-address; staged in "
+    "system/base pico4-runtime, still needed from alternative bases), and gamescope.",
+    "Operator-Provisioned Device Access, Persist & Services: Frico deliberately stages ZERO udev permission grants, "
+    "ZERO automatic /dev/block/by-name/* aliases, ZERO polkit rules, ZERO PAM/autologin configs, and ZERO auto-enabled "
+    "privileged systemd services. Before launching a native unprivileged XR session on an owner-authorized headset, the "
+    "operator must independently identify the correct unique internal /dev/block/by-name/persist partition for manual "
+    "read-only /mnt/vendor/persist mounting (ro,noload,nodev,nosuid,noexec), explicitly configure non-root access to "
     "/dev/dri/card*, /dev/dma_heap/*, /dev/video*, /dev/media*, /dev/spidev0.0, /dev/ttyHS1, and backlight sysfs, "
-    "and explicitly start required DSP/fan/audio daemons (remoteproc SLPI/ADSP, hexagonrpcd, pico4-fan, wlan/bt probe).",
+    "and manage remoteproc SLPI/ADSP, hexagonrpcd, pico4-fan, possible ath11k_pci / hci_qca post-mount rebinds, and "
+    "(for optional Venus hardware decode) possible post-mount qcom-venus reprobe of aa00000.video-codec if early probe "
+    "failed before owner-supplied venus.mdt and segments were available.",
     "DRM Panel Probe: On mainline drm/msm, the dual-DSI panel connector remains unprobed until 'detect' is written to "
     "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode.",
     "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "

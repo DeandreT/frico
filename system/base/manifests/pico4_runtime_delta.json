@@ -2,7 +2,7 @@
   "schema_version": 1,
   "license": "MIT",
   "name": "frico-pico4-runtime-base-delta-foss",
-  "description": "Pinned FOSS delta packages required by the optional frico_system_base 'pico4-runtime' profile beyond existing sibling Frico manifests (steamframe/, vm/, xr/driver/, graphics/manifests/steamframe_arm64_turnip.json, system/audio/audio_abi_pins.json, and system/network/network_pins.json). All 17 packages match overpressure/packages packages.lock and Valve/Collabora public ARM64 repositories with zero proprietary, firmware, or Lavapipe components.",
+  "description": "Pinned FOSS delta packages required by the optional frico_system_base 'pico4-runtime' profile beyond existing sibling Frico manifests (steamframe/, vm/, xr/driver/, graphics/manifests/steamframe_arm64_turnip.json, system/audio/audio_abi_pins.json, and system/network/network_pins.json). All 25 packages match overpressure/packages packages.lock and Valve/Collabora public ARM64 repositories with zero proprietary, firmware, or Lavapipe components.",
   "scope_boundaries": {
     "lavapipe_included": false,
     "proprietary_or_eula_artifacts": false,
@@ -10,7 +10,7 @@
     "target_overlay_included": false,
     "boot_ready": false,
     "flashable_image": false,
-    "note": "Supplies verified FOSS userspace runtime dependencies only (Python 3.13 stdlib, dbus-broker, WirePlumber/Lua/ALSA-card-profiles, iwd ell, libnm, BlueZ CLI/libs, sqlite, gmp, UTC tzdata, util-linux mount/umount). Reuses existing sibling manifests read-only without duplicating pins."
+    "note": "Supplies verified FOSS userspace runtime dependencies only (Python 3.13 stdlib, dbus-broker, WirePlumber/Lua/ALSA-card-profiles, iwd ell, libnm, BlueZ CLI/libs, sqlite, gmp, UTC tzdata, util-linux mount/umount/blockdev, and curated PICO 4 script command providers grep, sed, iproute2 + libbpf/libelf/libmnl, alsa-utils amixer, and v4l-utils v4l2-ctl + libv4l2/libv4lconvert). Reuses existing sibling manifests read-only without duplicating pins."
   },
   "reused_manifests": {
     "steamframe_systemd": {
@@ -77,6 +77,21 @@
       "verified_spdx_license": "LGPL-2.1-or-later",
       "overpressure_lock_match": true,
       "purpose": "Upstream PipeWire 1:1.6.8 ALSA card profile sets and udev rule for WirePlumber/libspa-alsa"
+    },
+    {
+      "name": "alsa-utils",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1.2.14-1",
+      "arch": "aarch64",
+      "filename": "alsa-utils-1.2.14-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/alsa-utils-1.2.14-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1373359,
+      "sha256": "f048dd5a4085f819c20b33589a622723c6ac2f9ab88260c5e93c65a4f4893bf5",
+      "licenses": ["GPL-2.0-or-later"],
+      "pkginfo_licenses": ["GPL-2.0-or-later"],
+      "verified_spdx_license": "GPL-2.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "ARM64 usr/bin/amixer required by curated pico4-audio /usr/libexec/pico4/samivolume helper (links only libasound.so.2, libm.so.6, libc.so.6; omits alsamixer/alsactl/udev/systemd units)"
     },
     {
       "name": "bluez-libs",
@@ -199,6 +214,81 @@
       "purpose": "DT_NEEDED libgmp.so.10 completing GNU coreutils basenc, expr, and factor"
     },
     {
+      "name": "grep",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "3.12-2.2",
+      "arch": "aarch64",
+      "filename": "grep-3.12-2.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/grep-3.12-2.2-aarch64.pkg.tar.zst",
+      "size_bytes": 287295,
+      "sha256": "0915f2004376a6600d9d07ca1cdb7982fa012636b813eaa79f3d40e74ab6b448",
+      "licenses": ["GPL-3.0-or-later"],
+      "pkginfo_licenses": ["GPL-3.0-or-later"],
+      "verified_spdx_license": "GPL-3.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "ARM64 usr/bin/grep required by curated pico4-base wlan-address and vrdevice_path helpers (links pinned pcre2 libpcre2-8.so.0)"
+    },
+    {
+      "name": "iproute2",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "6.17.0-1",
+      "arch": "aarch64",
+      "filename": "iproute2-6.17.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/iproute2-6.17.0-1-aarch64.pkg.tar.zst",
+      "size_bytes": 1393005,
+      "sha256": "b05e855eb60c40f2b353f7e3ab24e24e6093bd7ac80e733c3b579555c8182e55",
+      "licenses": ["GPL-2.0-or-later"],
+      "pkginfo_licenses": ["GPL-2.0-or-later"],
+      "verified_spdx_license": "GPL-2.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "ARM64 usr/bin/ip required by curated pico4-base /usr/libexec/pico4/wlan-address helper (omits tc/iptables/ss/netns services)"
+    },
+    {
+      "name": "libbpf",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "1.5.1-1",
+      "arch": "aarch64",
+      "filename": "libbpf-1.5.1-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libbpf-1.5.1-1-aarch64.pkg.tar.zst",
+      "size_bytes": 317600,
+      "sha256": "130e09fb57d4b26342829793d62f9b56814d2b8da1e53252fed66c05445e2f17",
+      "licenses": ["LGPL-2.1-only OR BSD-2-Clause"],
+      "pkginfo_licenses": ["LGPL-2.1-only OR BSD-2-Clause"],
+      "verified_spdx_license": "LGPL-2.1-only OR BSD-2-Clause",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libbpf.so.1 and BSD-2-Clause license notice for iproute2 usr/bin/ip (holo-core packages.lock match)"
+    },
+    {
+      "name": "libelf",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "0.194-1",
+      "arch": "aarch64",
+      "filename": "libelf-0.194-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libelf-0.194-1-aarch64.pkg.tar.zst",
+      "size_bytes": 859158,
+      "sha256": "f39923cd0cefb9fb23eb1fe1f17fbcf795012dacb0c3ccf6ea7f7451350baa9f",
+      "licenses": ["GPL-2.0-or-later OR LGPL-3.0-or-later"],
+      "pkginfo_licenses": ["GPL-2.0-or-later OR LGPL-3.0-or-later"],
+      "verified_spdx_license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libelf.so.1 for iproute2 usr/bin/ip and libbpf.so.1 (libelf-0.194.so links only libz, libzstd, libc; omits debuginfod)"
+    },
+    {
+      "name": "libmnl",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "1.0.5-2",
+      "arch": "aarch64",
+      "filename": "libmnl-1.0.5-2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/libmnl-1.0.5-2-aarch64.pkg.tar.zst",
+      "size_bytes": 11713,
+      "sha256": "fa3c76a8c9072cbf32dcf59245a0cd9a4a2922f00c84a21cb01f7495aa8c190d",
+      "licenses": ["LGPL-2.1-or-later"],
+      "pkginfo_licenses": ["LGPL2.1"],
+      "verified_spdx_license": "LGPL-2.1-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libmnl.so.0 for iproute2 usr/bin/ip"
+    },
+    {
       "name": "libnm",
       "repo": "archlinux-deckard-hotfixes-release-0.3",
       "version": "1.52.1-1.1",
@@ -274,6 +364,21 @@
       "purpose": "ARM64 Python 3.13.7 runtime and stdlib for curated target/ PICO 4 helper scripts"
     },
     {
+      "name": "sed",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
+      "version": "4.9-3",
+      "arch": "aarch64",
+      "filename": "sed-4.9-3-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/core/os/aarch64/sed-4.9-3-aarch64.pkg.tar.zst",
+      "size_bytes": 213915,
+      "sha256": "a26361ef76878c9d599d2d5df8dd25c4cd331a915f2992512e689cde362fe6f9",
+      "licenses": ["GPL-3.0-or-later"],
+      "pkginfo_licenses": ["GPL3"],
+      "verified_spdx_license": "GPL-3.0-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "ARM64 GNU usr/bin/sed required by curated pico4-base /usr/libexec/pico4/wlan-address helper (links pinned acl libacl.so.1)"
+    },
+    {
       "name": "sqlite",
       "repo": "holo-core-aarch64-preview/mash-20251118.3/core",
       "version": "3.51.0-1",
@@ -336,7 +441,22 @@
       ],
       "verified_spdx_license": "BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause-UC AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later AND ISC AND LGPL-2.1-or-later AND LicenseRef-PublicDomain",
       "overpressure_lock_match": true,
-      "purpose": "ARM64 util-linux mount, umount, findmnt, mountpoint, blkid, fsck, swapon, and swapoff for systemd .mount units (paired with pinned util-linux-libs 2.41.2-1)"
+      "purpose": "ARM64 util-linux mount, umount, findmnt, mountpoint, blkid, blockdev, fsck, swapon, swapoff, and upstream license notices (paired with pinned util-linux-libs 2.41.2-1)"
+    },
+    {
+      "name": "v4l-utils",
+      "repo": "archlinux-deckard-hotfixes-release-0.3",
+      "version": "1.33.0-1",
+      "arch": "aarch64",
+      "filename": "v4l-utils-1.33.0-1-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/v4l-utils-1.33.0-1-aarch64.pkg.tar.zst",
+      "size_bytes": 2127619,
+      "sha256": "c5e1b11ce50b3816036bb52881380bcb8489c88b0dd119b288aa8f852fb5c548",
+      "licenses": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
+      "pkginfo_licenses": ["LGPL"],
+      "verified_spdx_license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+      "overpressure_lock_match": true,
+      "purpose": "ARM64 usr/bin/v4l2-ctl (GPL-2.0-or-later) and libv4l2/libv4lconvert (LGPL-2.1-or-later) required by curated pico4-base /usr/local/bin/vrdevice_path Venus codec lookup (deckard hotfix packages.lock pin; links pinned libjpeg-turbo)"
     }
   ]
 }

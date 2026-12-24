@@ -185,9 +185,12 @@ _NETWORK_REVIEWED_RAW_LICENSES: dict[tuple[str, str], str] = {
 }
 _PICO4_RUNTIME_REVIEWED_PKGINFO: dict[tuple[str, str], str] = {
     ("bzip2", "bsd"): "bzip2-1.0.6",
+    ("libmnl", "lgpl2.1"): "LGPL-2.1-or-later",
     ("mpdecimal", "bsd"): "BSD-2-Clause",
+    ("sed", "gpl3"): "GPL-3.0-or-later",
     ("sqlite", "licenseref-sqlite"): "LicenseRef-Public-Domain",
     ("tzdata", "licenseref-tz"): "LicenseRef-Public-Domain AND BSD-3-Clause",
+    ("v4l-utils", "lgpl"): "GPL-2.0-or-later AND LGPL-2.1-or-later",
 }
 _GAMESCOPE_REVIEWED_SPDX_EXPRS: dict[tuple[str, str], tuple[str, ...]] = {
     ("svt-av1", "BSD-3-Clause-Clear AND AOM-Patent-1.0"): ("BSD-3-Clause-Clear",),
@@ -520,7 +523,7 @@ def load_staging_plan(
     if include_pico4_runtime_delta:
         if include_steamframe or include_native or norm_includes or include_system_subset:
             raise DevToolError(
-                "--pico4-runtime-delta stages only the 17 pico4-runtime delta files for pairing with "
+                "--pico4-runtime-delta stages only the 25 pico4-runtime delta files for pairing with "
                 "existing shared/network directories; use --steamframe --include pico4-runtime for combined staging"
             )
         if not include_xr:
@@ -1473,38 +1476,55 @@ def load_staging_plan(
         delta_manifest_pkgs = delta_data.get("packages")
         if not isinstance(delta_manifest_pkgs, list) or not delta_manifest_pkgs:
             raise DevToolError(f"{PICO4_RUNTIME_DELTA_REL} packages list is missing or empty")
-        delta_verified_by_fname: dict[str, str] = {}
+        delta_verified_by_fname: dict[str, tuple[str, int, str]] = {}
         for idx, dpkg in enumerate(delta_manifest_pkgs):
             if not isinstance(dpkg, dict):
                 raise DevToolError(f"pico4_runtime_delta.packages[{idx}] must be an object")
             dlabel = f"pico4_runtime_delta.packages[{idx}]"
             dname = str(dpkg.get("name", "")).strip()
+            if not dname:
+                raise DevToolError(f"{dlabel}.name must be a non-empty string")
             dfname = _validate_basename(dpkg.get("filename"), f"{dlabel}.filename")
+            if dfname in delta_verified_by_fname:
+                raise DevToolError(f"Duplicate filename in {PICO4_RUNTIME_DELTA_REL}: {dfname!r}")
+            dsha = _validate_sha256(dpkg.get("sha256"), f"{dlabel}.sha256")
+            dsize = dpkg.get("size_bytes")
+            if (
+                not isinstance(dsize, int)
+                or isinstance(dsize, bool)
+                or dsize <= 0
+                or dsize > MAX_SINGLE_FILE_BYTES
+            ):
+                raise DevToolError(
+                    f"{dlabel}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
+                )
             if dpkg.get("overpressure_lock_match") is not True:
                 raise DevToolError(f"{dlabel} ({dfname}) must declare overpressure_lock_match=true")
             dvspdx = dpkg.get("verified_spdx_license")
             if not isinstance(dvspdx, str) or not dvspdx.strip():
                 raise DevToolError(f"{dlabel} is missing verified_spdx_license")
-            _validate_foss_metadata(dfname, (dvspdx,), f"{dlabel}.verified_spdx_license")
-            if "pkginfo_licenses" in dpkg:
-                raw_pi = _normalize_licenses(dpkg.get("pkginfo_licenses"), f"{dlabel}.pkginfo_licenses")
-                for pi_entry in raw_pi:
-                    low_pi = pi_entry.strip().lower()
-                    if not low_pi:
-                        raise DevToolError(f"{dlabel}.pkginfo_licenses contains an empty entry")
-                    for token in _FORBIDDEN_LICENSE_TOKENS:
-                        if token in low_pi:
-                            raise DevToolError(f"Refusing non-FOSS pkginfo license in {dlabel}: {pi_entry!r}")
-                    expected_pi = _PICO4_RUNTIME_REVIEWED_PKGINFO.get((dname, low_pi))
-                    if expected_pi is not None:
-                        if dvspdx.strip() != expected_pi:
-                            raise DevToolError(
-                                f"Unreviewed/modified verified_spdx_license for {dname!r}: "
-                                f"got {dvspdx!r}, expected {expected_pi!r}"
-                            )
-                    else:
-                        _validate_foss_metadata(dfname, (pi_entry,), f"{dlabel}.pkginfo_licenses")
-            delta_verified_by_fname[dfname] = dvspdx.strip()
+            dvspdx_clean = dvspdx.strip()
+            _validate_foss_metadata(dfname, (dvspdx_clean,), f"{dlabel}.verified_spdx_license")
+            raw_pi = _normalize_licenses(dpkg.get("pkginfo_licenses"), f"{dlabel}.pkginfo_licenses")
+            if not raw_pi:
+                raise DevToolError(f"{dlabel}.pkginfo_licenses must not be empty")
+            for pi_entry in raw_pi:
+                low_pi = pi_entry.strip().lower()
+                if not low_pi:
+                    raise DevToolError(f"{dlabel}.pkginfo_licenses contains an empty entry")
+                for token in _FORBIDDEN_LICENSE_TOKENS:
+                    if token in low_pi:
+                        raise DevToolError(f"Refusing non-FOSS pkginfo license in {dlabel}: {pi_entry!r}")
+                expected_pi = _PICO4_RUNTIME_REVIEWED_PKGINFO.get((dname, low_pi))
+                if expected_pi is not None:
+                    if dvspdx_clean != expected_pi:
+                        raise DevToolError(
+                            f"Unreviewed/modified verified_spdx_license for {dname!r}: "
+                            f"got {dvspdx!r}, expected {expected_pi!r}"
+                        )
+                else:
+                    _validate_foss_metadata(dfname, (pi_entry,), f"{dlabel}.pkginfo_licenses")
+            delta_verified_by_fname[dfname] = (dsha, dsize, dvspdx_clean)
 
         expected_reused_manifest_rels = {
             str(STEAMFRAME_SYSTEMD_MANIFEST_REL),
@@ -1612,6 +1632,8 @@ def load_staging_plan(
                     f"{label}.size_bytes must be a positive integer <= {MAX_SINGLE_FILE_BYTES} bytes"
                 )
             raw_lics = _normalize_licenses(pkg.get("licenses"), f"{label}.licenses")
+            if not raw_lics:
+                raise DevToolError(f"{label}.licenses must not be empty")
             validated_lics: list[str] = []
             for raw_entry in raw_lics:
                 low_raw = raw_entry.strip().lower()
@@ -1636,6 +1658,21 @@ def load_staging_plan(
                 allowed_schemes=allowed_schemes,
             )
             is_delta = fname in delta_fnames_set
+            if is_delta:
+                expected_delta = delta_verified_by_fname.get(fname)
+                if expected_delta is None:
+                    raise DevToolError(
+                        f"pico4-runtime delta pin {fname!r} is missing from {PICO4_RUNTIME_DELTA_REL}"
+                    )
+                if (sha, size) != expected_delta[:2]:
+                    raise DevToolError(
+                        f"pico4-runtime delta pin mismatch for {fname!r} between profile-inputs and {PICO4_RUNTIME_DELTA_REL}"
+                    )
+                if " AND ".join(validated_lics) != expected_delta[2]:
+                    raise DevToolError(
+                        f"pico4-runtime delta license mismatch for {fname!r}: "
+                        f"got {validated_lics!r}, expected {expected_delta[2]!r}"
+                    )
             add_item(
                 PinnedInput(
                     filename=fname,
@@ -1647,6 +1684,12 @@ def load_staging_plan(
                     role="pico4-runtime-delta" if is_delta else "pico4-runtime",
                     source_manifest=str(PICO4_RUNTIME_DELTA_REL),
                 )
+            )
+        missing_delta_from_cli = sorted(set(delta_verified_by_fname) - delta_fnames_set)
+        if missing_delta_from_cli:
+            raise DevToolError(
+                f"pico4-runtime profile-inputs omitted delta pin(s) from {PICO4_RUNTIME_DELTA_REL}: "
+                f"{missing_delta_from_cli}"
             )
 
     if want_gamescope:
@@ -3662,7 +3705,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--pico4-runtime-delta",
         action="store_true",
         help=(
-            "Stage ONLY the 17 pico4-runtime delta packages from frico_system_base profile-inputs "
+            "Stage ONLY the 25 pico4-runtime delta packages from frico_system_base profile-inputs "
             "(zero Lavapipe/emulation packages) into a separate dir for pairing with existing shared "
             "and network directories without duplicate downloads"
         ),
@@ -3693,7 +3736,7 @@ def build_parser() -> argparse.ArgumentParser:
             "diagnostic fixtures under diagnostic-fixtures/audio-mismatch-1.4.9/), "
             "'network' (19 QCA6390/NetworkManager/iwd/BlueZ delta pkgs + packages.lock + 6 reused "
             "sibling pins deduplicated cleanly with --native / xr-*), "
-            "'pico4-runtime' (all 102 clean-base pico4-runtime FOSS packages via frico_system_base "
+            "'pico4-runtime' (all 110 clean-base pico4-runtime FOSS packages via frico_system_base "
             "profile-inputs; combines cleanly with --steamframe --native and excludes emulation-only Lavapipe), "
             "'gamescope' (implies pico4-runtime; adds 48 optional ARM64 Gamescope/Xwayland/SDL3/EGL-Zink delta pkgs "
             "via frico_system_gamescope layer-inputs while reusing 5 base pins and excluding Lavapipe/SteamVR)"

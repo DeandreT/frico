@@ -1843,20 +1843,20 @@ class TestShippedManifestPlan(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         canonical = json.loads(res.stdout)
-        self.assertEqual(canonical["package_count"], 102)
-        self.assertEqual(canonical["delta_package_count"], 17)
-        self.assertEqual(canonical["total_compressed_bytes"], 219_968_314)
+        self.assertEqual(canonical["package_count"], 110)
+        self.assertEqual(canonical["delta_package_count"], 25)
+        self.assertEqual(canonical["total_compressed_bytes"], 226_551_978)
         self.assertTrue(canonical["lavapipe_excluded"])
 
-        # 1. --steamframe --include pico4-runtime: 119 unique files, zero Lavapipe/emulation software
+        # 1. --steamframe --include pico4-runtime: 127 unique files, zero Lavapipe/emulation software
         sf_rt = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
             includes=("pico4-runtime",),
         )
         sf_rt_by_name = {i.filename: i for i in sf_rt}
-        self.assertEqual(len(sf_rt), 119)
-        self.assertEqual(len(sf_rt_by_name), 119)
+        self.assertEqual(len(sf_rt), 127)
+        self.assertEqual(len(sf_rt_by_name), 127)
         for pkg in canonical["all_packages"]:
             fn = pkg["filename"]
             self.assertIn(fn, sf_rt_by_name)
@@ -1869,7 +1869,7 @@ class TestShippedManifestPlan(unittest.TestCase):
         ):
             self.assertNotIn(forbidden_emu, sf_rt_by_name)
 
-        # 2. --steamframe --native --include pico4-runtime: 122 unique files in one selection, zero Lavapipe
+        # 2. --steamframe --native --include pico4-runtime: 130 unique files in one selection, zero Lavapipe
         sf_nat_rt = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
@@ -1877,21 +1877,32 @@ class TestShippedManifestPlan(unittest.TestCase):
             includes=("pico4-runtime",),
         )
         sf_nat_rt_names = {i.filename for i in sf_nat_rt}
-        self.assertEqual(len(sf_nat_rt), 122)
-        self.assertEqual(len(sf_nat_rt_names), 122)
+        self.assertEqual(len(sf_nat_rt), 130)
+        self.assertEqual(len(sf_nat_rt_names), 130)
         for required_native in ("sm8250-pico4-phoenix.dtb", "config", "version", "SHA256SUMS", "busybox-1.36.1-2.2-aarch64.pkg.tar.zst"):
             self.assertIn(required_native, sf_nat_rt_names)
         self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_rt_names)
-        known_122 = sum(i.expected_size for i in sf_nat_rt if i.expected_size is not None)
-        self.assertLessEqual(known_122, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        known_130 = sum(i.expected_size for i in sf_nat_rt if i.expected_size is not None)
+        self.assertLessEqual(known_130, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
-        # 3. Standalone --pico4-runtime-delta matches canonical 17 delta_packages byte-for-byte with 0 overlap vs 112
+        # 3. Standalone --pico4-runtime-delta matches canonical 25 delta_packages byte-for-byte with 0 overlap vs 112
         delta_plan = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_pico4_runtime_delta=True,
         )
         delta_by_name = {i.filename: i for i in delta_plan}
-        self.assertEqual(len(delta_plan), 17)
+        self.assertEqual(len(delta_plan), 25)
+        for req_delta_fn in (
+            "alsa-utils-1.2.14-1-aarch64.pkg.tar.zst",
+            "grep-3.12-2.2-aarch64.pkg.tar.zst",
+            "iproute2-6.17.0-1-aarch64.pkg.tar.zst",
+            "libbpf-1.5.1-1-aarch64.pkg.tar.zst",
+            "libelf-0.194-1-aarch64.pkg.tar.zst",
+            "libmnl-1.0.5-2-aarch64.pkg.tar.zst",
+            "sed-4.9-3-aarch64.pkg.tar.zst",
+            "v4l-utils-1.33.0-1-aarch64.pkg.tar.zst",
+        ):
+            self.assertIn(req_delta_fn, delta_by_name)
         self.assertEqual(
             {p["filename"]: (p["sha256"], p["size_bytes"]) for p in canonical["delta_packages"]},
             {fn: (it.sha256, it.expected_size) for fn, it in delta_by_name.items()},
@@ -1904,17 +1915,17 @@ class TestShippedManifestPlan(unittest.TestCase):
         )
         self.assertEqual(set(delta_by_name) & {i.filename for i in all_112}, set())
 
-        # 4. Full combined with xr-service + turnip + audio + network + pico4-runtime = 129 unique files <= cap
-        all_129 = frico_dev.load_staging_plan(
+        # 4. Full combined with xr-service + turnip + audio + network + pico4-runtime = 137 unique files <= cap
+        all_137 = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_native=True,
             include_steamframe=True,
             includes=("xr-service", "turnip", "audio", "network", "pico4-runtime"),
         )
-        self.assertEqual(len(all_129), 129)
-        self.assertEqual(len({i.filename for i in all_129}), 129)
-        known_129 = sum(i.expected_size for i in all_129 if i.expected_size is not None)
-        self.assertLessEqual(known_129, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        self.assertEqual(len(all_137), 137)
+        self.assertEqual(len({i.filename for i in all_137}), 137)
+        known_137 = sum(i.expected_size for i in all_137 if i.expected_size is not None)
+        self.assertLessEqual(known_137, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 5. Mode refusals
         with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
@@ -1997,6 +2008,23 @@ class TestShippedManifestPlan(unittest.TestCase):
             with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
                 frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
 
+            # 5b. Refuses legacy LGPL2.1 / GPL3 on unreviewed package (no broad allowlist widening)
+            for legacy_token in ("LGPL2.1", "GPL3"):
+                bad = json.loads(json.dumps(delta_orig))
+                bad["packages"][0]["pkginfo_licenses"] = [legacy_token]
+                delta_path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
+                    frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            # 5c. Refuses narrowed v4l-utils verified_spdx_license omitting GPL-2.0-or-later
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["name"] = "v4l-utils"
+            bad["packages"][0]["pkginfo_licenses"] = ["LGPL"]
+            bad["packages"][0]["verified_spdx_license"] = "LGPL-2.1-or-later"
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
             # 6. Refuses disallowed host
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["url"] = "https://untrusted.example/python-test.pkg.tar.zst"
@@ -2043,6 +2071,50 @@ class TestShippedManifestPlan(unittest.TestCase):
                 frico_dev.load_staging_plan(
                     repo_root=fake, include_steamframe=True, includes=("pico4-runtime",)
                 )
+            cli_path.write_text(cli_orig, encoding="utf-8")
+
+            # 11. Refuses missing or empty pkginfo_licenses and empty licenses metadata
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0].pop("pkginfo_licenses", None)
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"pkginfo_licenses"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["pkginfo_licenses"] = []
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"pkginfo_licenses must not be empty"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            bad = json.loads(json.dumps(delta_orig))
+            bad["packages"][0]["licenses"] = []
+            delta_path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(frico_dev.DevToolError, r"\.licenses must not be empty"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
+
+            # 12. Refuses delta pin/license mismatch or unverified delta filename from profile-inputs CLI
+            cli_path.write_text(
+                cli_orig.replace('"sha256": pkg["sha256"],', '"sha256": "a" * 64,'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "pico4-runtime delta pin mismatch"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            cli_path.write_text(
+                cli_orig.replace('"filename": pkg["filename"],', '"filename": "rogue-delta.pkg.tar.zst",'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "is missing from"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+
+            cli_path.write_text(
+                cli_orig.replace('"licenses": list(pkg["licenses"]),', '"licenses": ["MIT"],'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(frico_dev.DevToolError, "pico4-runtime delta license mismatch"):
+                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            cli_path.write_text(cli_orig, encoding="utf-8")
 
     def test_shipped_manifest_gamescope_matches_layer_inputs_implies_pico4_runtime_and_excludes_lavapipe(self) -> None:
         env = os.environ.copy()
@@ -2067,7 +2139,7 @@ class TestShippedManifestPlan(unittest.TestCase):
         self.assertTrue(canonical["proprietary_excluded"])
         self.assertTrue(canonical["steamvr_excluded"])
 
-        # 1. --steamframe --include gamescope implies pico4-runtime (119 + 48 = 167 unique files), zero Lavapipe
+        # 1. --steamframe --include gamescope implies pico4-runtime (127 + 48 = 175 unique files), zero Lavapipe
         sf_gs = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
@@ -2080,8 +2152,8 @@ class TestShippedManifestPlan(unittest.TestCase):
         )
         self.assertEqual([(i.filename, i.sha256) for i in sf_gs], [(i.filename, i.sha256) for i in sf_rt_gs])
         sf_gs_by_name = {i.filename: i for i in sf_gs}
-        self.assertEqual(len(sf_gs), 167)
-        self.assertEqual(len(sf_gs_by_name), 167)
+        self.assertEqual(len(sf_gs), 175)
+        self.assertEqual(len(sf_gs_by_name), 175)
         self.assertIn("lm_sensors-1:3.6.2-1.2-aarch64.pkg.tar.zst", sf_gs_by_name)
         for pkg in canonical["all_packages"]:
             fn = pkg["filename"]
@@ -2094,7 +2166,7 @@ class TestShippedManifestPlan(unittest.TestCase):
         ):
             self.assertNotIn(forbidden_emu, sf_gs_by_name)
 
-        # 2. --steamframe --native --include gamescope: 170 unique files, zero Lavapipe, <= cap
+        # 2. --steamframe --native --include gamescope: 178 unique files, zero Lavapipe, <= cap
         sf_nat_gs = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
@@ -2102,23 +2174,23 @@ class TestShippedManifestPlan(unittest.TestCase):
             includes=("gamescope",),
         )
         sf_nat_gs_names = {i.filename for i in sf_nat_gs}
-        self.assertEqual(len(sf_nat_gs), 170)
-        self.assertEqual(len(sf_nat_gs_names), 170)
+        self.assertEqual(len(sf_nat_gs), 178)
+        self.assertEqual(len(sf_nat_gs_names), 178)
         self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_gs_names)
-        known_170 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
-        self.assertLessEqual(known_170, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        known_178 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
+        self.assertLessEqual(known_178, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
-        # 3. Full combined all-includes (129 + 48 = 177 unique files), <= cap
-        all_177 = frico_dev.load_staging_plan(
+        # 3. Full combined all-includes (137 + 48 = 185 unique files), <= cap
+        all_185 = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
             include_native=True,
             includes=("xr-service", "turnip", "audio", "network", "pico4-runtime", "gamescope"),
         )
-        self.assertEqual(len(all_177), 177)
-        self.assertEqual(len({i.filename for i in all_177}), 177)
-        known_177 = sum(i.expected_size for i in all_177 if i.expected_size is not None)
-        self.assertLessEqual(known_177, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        self.assertEqual(len(all_185), 185)
+        self.assertEqual(len({i.filename for i in all_185}), 185)
+        known_185 = sum(i.expected_size for i in all_185 if i.expected_size is not None)
+        self.assertLessEqual(known_185, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 4. Mode refusal without --steamframe
         with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
@@ -3627,10 +3699,10 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 ("dry-xr-service-turnip", ["--steamframe", "--include", "xr-service", "--include", "turnip"], 83),
                 ("dry-net-delta", ["--network-delta"], 20),
                 ("dry-sf-net", ["--steamframe", "--include", "network"], 65),
-                ("dry-rt-delta", ["--pico4-runtime-delta"], 17),
-                ("dry-sf-nat-rt", ["--steamframe", "--native", "--include", "pico4-runtime"], 122),
-                ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 167),
-                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 170),
+                ("dry-rt-delta", ["--pico4-runtime-delta"], 25),
+                ("dry-sf-nat-rt", ["--steamframe", "--native", "--include", "pico4-runtime"], 130),
+                ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 175),
+                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 178),
                 (
                     "dry-sf-nat-all",
                     [
@@ -3649,7 +3721,7 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                         "--include",
                         "gamescope",
                     ],
-                    177,
+                    185,
                 ),
             ):
                 fresh_case = Path(td) / slug

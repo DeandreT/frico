@@ -234,6 +234,24 @@ def _create_synthetic_fixture(root: Path) -> dict[str, Any]:
                 ),
                 "usr/lib/systemd/system/default.target": ("symlink", "multi-user.target", 0o777),
                 **{rel: ("file", data, 0o644) for rel, data in SYSTEMD_DBUS_POLICIES.items()},
+                "usr/lib/udev/ata_id": ("file", elf_bash, 0o755),
+                "usr/lib/udev/scsi_id": ("file", elf_bash, 0o755),
+                "usr/lib/udev/rules.d/60-drm.rules": ("file", b'SUBSYSTEM=="drm", IMPORT{builtin}="path_id"\n', 0o644),
+                "usr/lib/udev/rules.d/60-input-id.rules": ("file", b'SUBSYSTEM=="input", IMPORT{builtin}="input_id"\n', 0o644),
+                "usr/lib/udev/rules.d/60-persistent-alsa.rules": ("file", b'SUBSYSTEM=="sound", IMPORT{builtin}="path_id"\n', 0o644),
+                "usr/lib/udev/rules.d/60-persistent-input.rules": ("file", b'SUBSYSTEM=="input", IMPORT{builtin}="path_id"\n', 0o644),
+                "usr/lib/udev/rules.d/60-persistent-storage.rules": (
+                    "file",
+                    b'SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="disk/by-partlabel/$env{ID_PART_ENTRY_NAME}"\n',
+                    0o644,
+                ),
+                "usr/lib/udev/rules.d/75-net-description.rules": ("file", b'SUBSYSTEM=="net", IMPORT{builtin}="net_id"\n', 0o644),
+                "usr/lib/udev/rules.d/80-net-setup-link.rules": (
+                    "file",
+                    b'SUBSYSTEM=="net", IMPORT{builtin}="net_setup_link"\n',
+                    0o644,
+                ),
+                "usr/lib/udev/rules.d/70-uaccess.rules": ("file", b'TAG+="uaccess"\n', 0o644),
             },
         ),
         (
@@ -1368,8 +1386,8 @@ class TestSystemBase(unittest.TestCase):
         self.assertEqual(m_xr["delta_package_count"], 0)
         self.assertIsNone(m_xr["delta_manifest_relpath"])
 
-        self.assertEqual(m_p4["package_count"], 102)
-        self.assertEqual(m_p4["delta_package_count"], 17)
+        self.assertEqual(m_p4["package_count"], 110)
+        self.assertEqual(m_p4["delta_package_count"], 25)
         self.assertEqual(m_p4["delta_manifest_relpath"], "system/base/manifests/pico4_runtime_delta.json")
         self.assertTrue(m_p4["lavapipe_excluded"])
         self.assertTrue(m_p4["target_overlay_excluded"])
@@ -1388,6 +1406,15 @@ class TestSystemBase(unittest.TestCase):
             "python",
             "dbus-broker",
             "util-linux",
+            "e2fsprogs",
+            "alsa-utils",
+            "grep",
+            "iproute2",
+            "libbpf",
+            "libelf",
+            "libmnl",
+            "sed",
+            "v4l-utils",
         ):
             self.assertIn(required, all_names)
 
@@ -1414,8 +1441,8 @@ class TestSystemBase(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         parsed = json.loads(proc.stdout)
-        self.assertEqual(parsed["package_count"], 102)
-        self.assertEqual(parsed["delta_package_count"], 17)
+        self.assertEqual(parsed["package_count"], 110)
+        self.assertEqual(parsed["delta_package_count"], 25)
 
     def test_pico4_runtime_split_inputs_build_verify_viability_and_hardlinks(self) -> None:
         addon = self._make_pico4_runtime_addon()
@@ -1670,6 +1697,178 @@ class TestSystemBase(unittest.TestCase):
                 pico4_prefix_extract_override=addon["prefix_override"],
             )
         self.assertFalse((self.root / "out-bad-icd").exists())
+
+    def test_issue40_helper_commands_licenses_udev_allowlist_and_omissions(self) -> None:
+        from frico_system_base.profiles import (
+            CORE_CLEAN_EXTRA_EXTRACT,
+            PICO4_RUNTIME_DELTA_RELPATH,
+            PICO4_RUNTIME_EXACT_EXTRACT,
+            PICO4_RUNTIME_PREFIX_EXTRACT,
+            known_absent_for_profile,
+        )
+
+        repo_root = Path(__file__).resolve().parents[3]
+        delta_doc = json.loads((repo_root / PICO4_RUNTIME_DELTA_RELPATH).read_text(encoding="utf-8"))
+        pkgs_by_name = {p["name"]: p for p in delta_doc["packages"]}
+        self.assertEqual(len(pkgs_by_name), 25)
+
+        # 1. Accurate licenses for all 8 added packages (including GPL-2.0-or-later for v4l2-ctl)
+        expected_licenses = {
+            "alsa-utils": ["GPL-2.0-or-later"],
+            "grep": ["GPL-3.0-or-later"],
+            "iproute2": ["GPL-2.0-or-later"],
+            "libbpf": ["LGPL-2.1-only OR BSD-2-Clause"],
+            "libelf": ["GPL-2.0-or-later OR LGPL-3.0-or-later"],
+            "libmnl": ["LGPL-2.1-or-later"],
+            "sed": ["GPL-3.0-or-later"],
+            "v4l-utils": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
+        }
+        for name, exp_lic in expected_licenses.items():
+            self.assertIn(name, pkgs_by_name)
+            rec = pkgs_by_name[name]
+            self.assertEqual(rec["licenses"], exp_lic)
+            self.assertTrue(rec["overpressure_lock_match"])
+            self.assertEqual(len(rec["sha256"]), 64)
+            self.assertGreater(rec["size_bytes"], 0)
+        self.assertEqual(pkgs_by_name["v4l-utils"]["verified_spdx_license"], "GPL-2.0-or-later AND LGPL-2.1-or-later")
+
+        # 2. All curated script commands, transitive libs, notices, and minimal intact udev rules selected
+        all_p4_exact: set[str] = set()
+        for paths in PICO4_RUNTIME_EXACT_EXTRACT.values():
+            all_p4_exact.update(paths)
+        for rule in PICO4_RUNTIME_PREFIX_EXTRACT.values():
+            all_p4_exact.update(rule.get("allow_exact", ()))
+
+        for req_path in (
+            "usr/bin/blockdev",
+            "usr/bin/e2fsck",
+            "usr/bin/fsck.ext4",
+            "usr/bin/grep",
+            "usr/bin/sed",
+            "usr/bin/ip",
+            "usr/bin/amixer",
+            "usr/bin/v4l2-ctl",
+            "usr/lib/libv4l2.so.0",
+            "usr/lib/libv4lconvert.so.0",
+            "usr/lib/libbpf.so.1",
+            "usr/lib/libelf.so.1",
+            "usr/lib/libmnl.so.0",
+            "usr/share/licenses/bzip2/LICENSE",
+            "usr/share/licenses/e2fsprogs/MIT-LICENSE",
+            "usr/share/licenses/libbpf/LICENSE.BSD-2-Clause",
+            "usr/share/licenses/libwireplumber/LICENSE",
+            "usr/share/licenses/lua/LICENSE",
+            "usr/share/licenses/mpdecimal/COPYRIGHT.txt",
+            "usr/share/licenses/sqlite/license.txt",
+            "usr/share/licenses/tzdata/LICENSE",
+            "usr/share/licenses/util-linux/COPYING.BSD-2-Clause",
+            "usr/lib/udev/rules.d/60-drm.rules",
+            "usr/lib/udev/rules.d/60-input-id.rules",
+            "usr/lib/udev/rules.d/60-persistent-alsa.rules",
+            "usr/lib/udev/rules.d/60-persistent-input.rules",
+            "usr/lib/udev/rules.d/60-persistent-storage.rules",
+            "usr/lib/udev/rules.d/75-net-description.rules",
+            "usr/lib/udev/rules.d/80-net-setup-link.rules",
+            "usr/lib/udev/ata_id",
+            "usr/lib/udev/scsi_id",
+        ):
+            self.assertIn(req_path, all_p4_exact, f"Missing required pico4-runtime extract /{req_path}")
+
+        # 3. Strict negative omissions: no fsck services, no 99-default.link, no perm/seat/camera/RUN udev rules, no minimal leakage
+        all_core_exact: set[str] = set()
+        for paths in CORE_CLEAN_EXTRA_EXTRACT.values():
+            all_core_exact.update(paths)
+        all_selected = all_p4_exact | all_core_exact
+        for forbidden_path in (
+            "usr/lib/systemd/network/99-default.link",
+            "usr/lib/systemd/systemd-fsck",
+            "usr/lib/systemd/system/systemd-fsck-root.service",
+            "usr/lib/systemd/system/systemd-fsck@.service",
+            "usr/lib/udev/rules.d/50-udev-default.rules",
+            "usr/lib/udev/rules.d/60-block.rules",
+            "usr/lib/udev/rules.d/60-evdev.rules",
+            "usr/lib/udev/rules.d/60-persistent-v4l.rules",
+            "usr/lib/udev/rules.d/70-power-switch.rules",
+            "usr/lib/udev/rules.d/70-uaccess.rules",
+            "usr/lib/udev/rules.d/71-seat.rules",
+            "usr/lib/udev/rules.d/73-seat-late.rules",
+            "usr/lib/udev/rules.d/78-sound-card.rules",
+            "usr/lib/udev/rules.d/80-drivers.rules",
+            "usr/lib/udev/rules.d/99-systemd.rules",
+            "usr/lib/udev/v4l_id",
+            "usr/bin/alsamixer",
+            "usr/bin/alsactl",
+            "usr/bin/tc",
+            "usr/bin/ss",
+            "usr/bin/v4l2-compliance",
+            "usr/bin/mke2fs",
+        ):
+            self.assertNotIn(forbidden_path, all_selected, f"Forbidden path selected: /{forbidden_path}")
+
+        # Minimal/xr-extended extraction must not pull in the new pico4-runtime systemd udev rules
+        self.assertFalse(any(p.startswith("usr/lib/udev/rules.d/") for p in all_core_exact))
+
+        # 4. Honest disclosure in known_absent (udev boundaries, persist by-name prerequisite, omitted fsck services)
+        absent_map = {item["component"]: item["detail"] for item in known_absent_for_profile(PROFILE_PICO4_RUNTIME)}
+        self.assertIn("systemd_udev_device_and_seat_rules", absent_map)
+        self.assertIn("80-net-setup-link", absent_map["systemd_udev_device_and_seat_rules"])
+        self.assertIn("99-default.link", absent_map["systemd_udev_device_and_seat_rules"])
+        self.assertIn("persist_by_name_udev_alias", absent_map)
+        self.assertIn("/dev/block/by-name/persist", absent_map["persist_by_name_udev_alias"])
+        self.assertIn("/dev/disk/by-partlabel/persist", absent_map["persist_by_name_udev_alias"])
+        self.assertIn("systemd_fsck_services_omitted", absent_map)
+
+        # 5. Synthetic build exercising e2fsprogs hardlink (fsck.ext4 -> e2fsck), executable modes, and safe udev rule contents
+        addon = self._make_pico4_runtime_addon()
+        elf_exec = _make_minimal_aarch64_elf(
+            interp="/lib/ld-linux-aarch64.so.1",
+            needed=("libc.so.6", "ld-linux-aarch64.so.1"),
+        )
+        safe_rule = (
+            b'SUBSYSTEM!="net", GOTO="net_setup_link_end"\n'
+            b'IMPORT{builtin}="path_id"\n'
+            b'IMPORT{builtin}="net_setup_link"\n'
+            b'NAME=="", ENV{ID_NET_NAME}!="", NAME="$env{ID_NET_NAME}"\n'
+            b'LABEL="net_setup_link_end"\n'
+        )
+        e2fs_pkg = addon["delta_dir"] / "e2fsprogs-synth.pkg.tar.zst"
+        _write_pkg_tar_zst(
+            e2fs_pkg,
+            {
+                "usr/bin/e2fsck": ("file", elf_exec, 0o755),
+                "usr/bin/fsck.ext4": ("hardlink", "usr/bin/e2fsck", 0o755),
+                "usr/share/licenses/e2fsprogs/MIT-LICENSE": ("file", b"MIT\n", 0o644),
+                "usr/lib/udev/rules.d/80-net-setup-link.rules": ("file", safe_rule, 0o644),
+                "usr/lib/udev/rules.d/70-uaccess.rules": ("file", b'TAG+="uaccess"\n', 0o644),
+            },
+        )
+        from frico_system_base.builder import _extract_prefix_filtered_entries
+        from frico_system_base._imports import import_frico_vm
+
+        _, vm_initramfs = import_frico_vm()
+        entries = _extract_prefix_filtered_entries(
+            e2fs_pkg,
+            vm_initramfs,
+            allow_exact=(
+                "usr/bin/e2fsck",
+                "usr/bin/fsck.ext4",
+                "usr/share/licenses/e2fsprogs/MIT-LICENSE",
+                "usr/lib/udev/rules.d/80-net-setup-link.rules",
+            ),
+        )
+        by_path = {e.path: e for e in entries}
+        self.assertEqual(set(by_path), {
+            "usr/bin/e2fsck",
+            "usr/bin/fsck.ext4",
+            "usr/share/licenses/e2fsprogs/MIT-LICENSE",
+            "usr/lib/udev/rules.d/80-net-setup-link.rules",
+        })
+        self.assertEqual(by_path["usr/bin/fsck.ext4"].data, elf_exec)
+        self.assertEqual(stat.S_IMODE(by_path["usr/bin/fsck.ext4"].mode), 0o755)
+        self.assertNotIn("usr/lib/udev/rules.d/70-uaccess.rules", by_path)
+        rule_txt = by_path["usr/lib/udev/rules.d/80-net-setup-link.rules"].data.decode("utf-8")
+        for forbidden_tok in ("MODE=", "GROUP=", "OWNER=", "TAG+=", "SYSTEMD_WANTS", "RUN+"):
+            self.assertNotIn(forbidden_tok, rule_txt)
 
 
 if __name__ == "__main__":
