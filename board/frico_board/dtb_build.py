@@ -17,14 +17,25 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import TypedDict
 
 from .fdt import DeviceTreeDocument, load_devicetree
 
 DEFAULT_PICO4_DTS_REL = Path("arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts")
 
+
+class _UpstreamReference(TypedDict):
+    repository: str
+    branch: str
+    commit: str
+    dts_path: str
+    dts_license: str
+    included_pico4_dtsi_licenses: dict[str, str]
+    base_kernel_tree_license: str
+
+
 # Upstream reference provenance tested by Frico (informational only; never fetched here)
-TESTED_UPSTREAM_SOURCE: Dict[str, Any] = {
+TESTED_UPSTREAM_SOURCE: _UpstreamReference = {
     "repository": "https://github.com/overpressure/linux",
     "branch": "phoenix/7.2",
     "commit": "dc26a086d9744a3fbc6f0adedd0927ea4422a67f",
@@ -38,7 +49,7 @@ TESTED_UPSTREAM_SOURCE: Dict[str, Any] = {
 }
 
 # Matching Linux 7.2 scripts/Makefile.dtbs default warning suppressions
-LINUX_72_DTC_WARN_FLAGS: List[str] = [
+LINUX_72_DTC_WARN_FLAGS: list[str] = [
     "-Wno-unique_unit_address",
     "-Wno-unit_address_vs_reg",
     "-Wno-avoid_unnecessary_addr_size",
@@ -52,18 +63,43 @@ class DtbBuildError(RuntimeError):
     """Raised when offline cpp/dtc compilation fails or inputs/tools are invalid."""
 
 
+class _FdtSummary(TypedDict):
+    fdt_version: int | None
+    total_size: int | None
+    root_model: str | None
+    root_compatibles: list[str]
+    qcom_msm_id: list[list[int | str]]
+    qcom_board_id: list[list[str]]
+    node_count: int
+    symbol_count: int
+    reserved_region_count: int
+
+
+class _DtbBuildReport(TypedDict):
+    dts_path: str
+    output_dtb: str
+    dtb_size_bytes: int
+    dtb_sha256: str
+    cpp_command: list[str]
+    dtc_command: list[str]
+    dtc_warning_count: int
+    dtc_warnings: list[str]
+    tested_upstream_reference: _UpstreamReference
+    parsed_fdt_summary: _FdtSummary | None
+
+
 @dataclass
 class DtbBuildResult:
     dts_path: Path
     output_dtb: Path
     dtb_size_bytes: int
     dtb_sha256: str
-    cpp_command: List[str]
-    dtc_command: List[str]
-    dtc_warnings: List[str] = field(default_factory=list)
-    parsed_document: Optional[DeviceTreeDocument] = None
+    cpp_command: list[str]
+    dtc_command: list[str]
+    dtc_warnings: list[str] = field(default_factory=list)
+    parsed_document: DeviceTreeDocument | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> _DtbBuildReport:
         doc = self.parsed_document
         return {
             "dts_path": str(self.dts_path),
@@ -82,7 +118,9 @@ class DtbBuildResult:
                     "root_model": doc.root_model,
                     "root_compatibles": doc.root_compatibles,
                     "qcom_msm_id": [[s, f"0x{r:x}"] for s, r in doc.qcom_msm_id],
-                    "qcom_board_id": [[f"0x{b:x}", f"0x{r:x}"] for b, r in doc.qcom_board_id],
+                    "qcom_board_id": [
+                        [f"0x{b:x}", f"0x{r:x}"] for b, r in doc.qcom_board_id
+                    ],
                     "node_count": len(doc.nodes),
                     "symbol_count": len(doc.symbols),
                     "reserved_region_count": len(doc.reserved_regions),
@@ -93,7 +131,7 @@ class DtbBuildResult:
         }
 
 
-def _resolve_preprocessor(cpp_bin: Optional[str] = None) -> List[str]:
+def _resolve_preprocessor(cpp_bin: str | None = None) -> list[str]:
     if cpp_bin:
         found = shutil.which(cpp_bin)
         if not found:
@@ -111,7 +149,7 @@ def _resolve_preprocessor(cpp_bin: Optional[str] = None) -> List[str]:
     raise DtbBuildError("No C preprocessor found on PATH (tried: cpp, gcc, clang).")
 
 
-def _resolve_dtc(dtc_bin: Optional[str] = None) -> str:
+def _resolve_dtc(dtc_bin: str | None = None) -> str:
     candidate = dtc_bin or "dtc"
     found = shutil.which(candidate)
     if not found:
@@ -121,12 +159,12 @@ def _resolve_dtc(dtc_bin: Optional[str] = None) -> str:
 
 def build_dtb_offline(
     output_dtb: Path,
-    kernel_tree: Optional[Path] = None,
-    dts_path: Optional[Path] = None,
-    extra_include_dirs: Optional[List[Path]] = None,
+    kernel_tree: Path | None = None,
+    dts_path: Path | None = None,
+    extra_include_dirs: list[Path] | None = None,
     emit_symbols: bool = False,
-    cpp_bin: Optional[str] = None,
-    dtc_bin: Optional[str] = None,
+    cpp_bin: str | None = None,
+    dtc_bin: str | None = None,
 ) -> DtbBuildResult:
     """Preprocess and compile a local .dts into a binary .dtb using cpp + dtc.
 
@@ -151,16 +189,22 @@ def build_dtb_offline(
     if kernel_tree is None and dts_path is None:
         raise DtbBuildError("Either --kernel-tree or --dts must be specified.")
 
-    resolved_tree: Optional[Path] = None
+    resolved_tree: Path | None = None
     if kernel_tree is not None:
         resolved_tree = kernel_tree.resolve()
         if not resolved_tree.is_dir():
-            raise DtbBuildError(f"Local kernel tree directory does not exist: {kernel_tree}")
+            raise DtbBuildError(
+                f"Local kernel tree directory does not exist: {kernel_tree}"
+            )
 
     if dts_path is None:
         assert resolved_tree is not None
         resolved_dts = resolved_tree / DEFAULT_PICO4_DTS_REL
-    elif not dts_path.is_absolute() and resolved_tree is not None and not dts_path.exists():
+    elif (
+        not dts_path.is_absolute()
+        and resolved_tree is not None
+        and not dts_path.exists()
+    ):
         resolved_dts = (resolved_tree / dts_path).resolve()
     else:
         resolved_dts = dts_path.resolve()
@@ -168,7 +212,7 @@ def build_dtb_offline(
     if not resolved_dts.is_file():
         raise DtbBuildError(f"Devicetree source (.dts) file not found: {resolved_dts}")
 
-    include_dirs: List[Path] = [resolved_dts.parent]
+    include_dirs: list[Path] = [resolved_dts.parent]
     if resolved_tree is not None:
         for rel in (
             Path("scripts/dtc/include-prefixes"),
@@ -196,7 +240,7 @@ def build_dtb_offline(
     with tempfile.TemporaryDirectory(prefix="frico-dtb-build-") as tmpdir:
         tmp_dts = Path(tmpdir) / f"{resolved_dts.stem}.dts.tmp"
 
-        cpp_cmd: List[str] = [
+        cpp_cmd: list[str] = [
             *cpp_base,
             "-nostdinc",
             "-undef",
@@ -208,13 +252,13 @@ def build_dtb_offline(
             cpp_cmd.extend(["-I", str(inc)])
         cpp_cmd.extend(["-o", str(tmp_dts), str(resolved_dts)])
 
-        cpp_proc = subprocess.run(cpp_cmd, capture_output=True, text=True)
+        cpp_proc = subprocess.run(cpp_cmd, capture_output=True, text=True, check=False)
         if cpp_proc.returncode != 0:
             raise DtbBuildError(
                 f"Preprocessor failed (exit {cpp_proc.returncode}):\n{cpp_proc.stderr.strip()}"
             )
 
-        dtc_cmd: List[str] = [
+        dtc_cmd: list[str] = [
             dtc_exe,
             "-I",
             "dts",
@@ -230,7 +274,7 @@ def build_dtb_offline(
             dtc_cmd.append("-@")
         dtc_cmd.extend(["-o", str(resolved_out), str(tmp_dts)])
 
-        dtc_proc = subprocess.run(dtc_cmd, capture_output=True, text=True)
+        dtc_proc = subprocess.run(dtc_cmd, capture_output=True, text=True, check=False)
         if dtc_proc.returncode != 0:
             raise DtbBuildError(
                 f"dtc failed (exit {dtc_proc.returncode}):\n{dtc_proc.stderr.strip()}"
