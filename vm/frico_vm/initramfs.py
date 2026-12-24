@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 from typing import Any
 
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .manifest import (
     ManifestError,
     MemberDigestSpec,
@@ -671,7 +672,11 @@ def collect_verified_holo_entries(
         pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
         if pkg_path is None:
             raise InitramfsError(f"Package {pkg.filename} missing under {inputs_dir}")
-        pkg_entries = extract_allowlisted_entries(pkg_path, allowlist)
+        try:
+            with verified_package_path(pkg_path, pkg.size, pkg.sha256, follow_symlinks=True) as archive:
+                pkg_entries = extract_allowlisted_entries(archive, allowlist)
+        except PackageSnapshotError as exc:
+            raise InitramfsError(str(exc)) from exc
         for entry in pkg_entries:
             if entry.path in seen_paths:
                 raise InitramfsError(f"Duplicate extracted path: {entry.path}")

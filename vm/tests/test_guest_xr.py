@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Offline checks of #24's disk/payload integrity and guest evidence contract."""
 
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -132,11 +133,20 @@ class GuestXRIntegrityTests(unittest.TestCase):
             path = Path(directory) / "package.tar"
             _archive(path, [b"xyz"])
             contents = path.read_bytes()
-            guest_xr._verify_archive(path, len(contents), hashlib.sha256(contents).hexdigest())
-            self.assertEqual(guest_xr._extract_pinned_members(path, {"usr/lib/only.so": 3}),
-                             {"usr/lib/only.so": b"xyz"})
-            with self.assertRaisesRegex(guest_xr.GuestXRError, "SHA-256 mismatch"):
-                guest_xr._verify_archive(path, len(contents), "0" * 64)
+            digest = hashlib.sha256(contents).hexdigest()
+            with guest_xr._verify_archive(path, len(contents), digest) as admitted:
+                replacement = path.with_suffix(".replacement")
+                _archive(replacement, [b"bad"])
+                replacement.replace(path)
+                self.assertEqual(admitted.name, path.name)
+                self.assertEqual(guest_xr._extract_pinned_members(admitted, {"usr/lib/only.so": 3}),
+                                 {"usr/lib/only.so": b"xyz"})
+            self.assertFalse(admitted.exists())
+            with (
+                self.assertRaisesRegex(guest_xr.GuestXRError, "SHA-256 mismatch"),
+                guest_xr._verify_archive(path, len(contents), "0" * 64),
+            ):
+                self.fail("unverified archive was admitted")
             for members in ([b"xy"], [None], [b"xyz", b"xyz"], []):
                 with self.subTest(members=members):
                     _archive(path, members)
@@ -716,7 +726,7 @@ class GuestXRZinkTests(unittest.TestCase):
 
             with (
                 patch.object(guest_xr, "resolve_input_file", return_value=fake_archive),
-                patch.object(guest_xr, "_verify_archive"),
+                patch.object(guest_xr, "_verify_archive", return_value=nullcontext(fake_archive)),
                 patch.object(guest_xr, "extract_allowlisted_entries", return_value=[]),
                 patch.object(guest_xr, "_lavapipe_payload", side_effect=fake_lavapipe),
             ):

@@ -157,7 +157,9 @@ def add_xr_payload(layer, scratch, pins, busybox, stock_target, stereo):
     bootstrap = Bootstrap()
     gfx.extract_package(scratch / "pinned" / busybox["filename"], busybox, bootstrap, pins["expected_members"])
     require(bootstrap.data is not None, "busybox_member")
-    software, _ = guest_xr._lavapipe_payload(scratch / "holo", decompress=decompress_holo)
+    software, _ = guest_xr._lavapipe_payload(
+        scratch / "holo", decompress=decompress_holo, private_inputs=True,
+    )
     client = client_bytes(scratch, stereo)
     original_size = layer.size
     for name, suffix in (("guest-display", "display.sh"), ("wire", "wire.sh"),
