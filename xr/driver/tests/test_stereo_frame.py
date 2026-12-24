@@ -12,9 +12,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from typing import Any
 import unittest
 
-from frico_xr_driver.smoke import DriverSmokeError, REPO_ROOT, main as cli_main
+from frico_xr_driver.smoke import REPO_ROOT, DriverSmokeError
+from frico_xr_driver.smoke import main as cli_main
 from frico_xr_driver.stereo_frame import (
     DEFAULT_OPENXR_INCLUDE_DIR,
     DEFAULT_STEREO_SRC_PATH,
@@ -32,10 +34,11 @@ HAS_OXR_VK_HDRS = (
 )
 HAS_HOST_CC = bool(shutil.which("gcc") or shutil.which("clang"))
 HAS_ZIG = bool(shutil.which("zig"))
+HAS_CARGO = bool(shutil.which("cargo"))
 
 
-def _sample_render_report() -> dict:
-    def _eye(idx: int, fnv: str) -> dict:
+def _sample_render_report() -> dict[str, Any]:
+    def _eye(idx: int, fnv: str) -> dict[str, Any]:
         return {
             "acquire_result": "XR_SUCCESS",
             "image_index": idx,
@@ -52,7 +55,7 @@ def _sample_render_report() -> dict:
             "release_result": "XR_SUCCESS",
         }
 
-    def _frame(i: int, t: int) -> dict:
+    def _frame(i: int, t: int) -> dict[str, Any]:
         return {
             "frame_index": i,
             "wait_frame_result": "XR_SUCCESS",
@@ -295,7 +298,7 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
             with self.assertRaises(DriverSmokeError):
                 run_stereo_frame_diagnostic(pkgs, p / "work", frames=0, dry_run=True)
 
-    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR/Vulkan headers")
+    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_HOST_CC and HAS_CARGO, "Requires nightly Cargo, a host linker, and Khronos headers")
     def test_host_compile_and_negative_no_runtime_and_headless_only_rejection(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-stereo-host-") as td:
             tmp = Path(td)
@@ -318,7 +321,10 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
             }
             for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XR_API_LAYER_PATH"):
                 Path(iso_env[k]).mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run([str(host_bin), "--allow-software-gpu"], env=iso_env, capture_output=True, text=True, timeout=15)
+            proc = subprocess.run(
+                [str(host_bin), "--allow-software-gpu"], env=iso_env, capture_output=True,
+                text=True, timeout=15, check=False,
+            )
             self.assertEqual(proc.returncode, 1)
             rep = json.loads(proc.stdout)
             self.assertEqual(rep["tool"], "frico-xr-stereo-frame")
@@ -361,7 +367,10 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
                     encoding="utf-8",
                 )
                 env2 = {**iso_env, "XR_RUNTIME_JSON": str(manifest), "FRICO_MOCK_PROFILE": "steam_frame_ref"}
-                proc2 = subprocess.run([str(host_bin), "--allow-software-gpu"], env=env2, capture_output=True, text=True, timeout=15)
+                proc2 = subprocess.run(
+                    [str(host_bin), "--allow-software-gpu"], env=env2, capture_output=True,
+                    text=True, timeout=15, check=False,
+                )
                 self.assertEqual(proc2.returncode, 1)
                 rep2 = json.loads(proc2.stdout)
                 self.assertEqual(rep2["enumerate_extensions_result"], "XR_SUCCESS")
@@ -370,23 +379,7 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
                 self.assertEqual(rep2["rendered_frames_submitted"], 0)
                 self.assertFalse(rep2["session_lifecycle_ok"])
 
-    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR/Vulkan headers")
-    def test_c_decision_path_regressions_timeout_wait_views_and_failed_endframe(self) -> None:
-        logic_src = REPO_ROOT / "xr/driver/tests/test_stereo_frame_logic.c"
-        self.assertTrue(logic_src.is_file())
-        with tempfile.TemporaryDirectory(prefix="frico-stereo-logic-") as td:
-            tmp = Path(td)
-            logic_bin = compile_stereo_frame_client(
-                tmp / "test-stereo-frame-logic",
-                src_path=logic_src,
-                work_dir=tmp,
-                arch="host",
-            )
-            proc = subprocess.run([str(logic_bin)], capture_output=True, text=True, timeout=15)
-            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-            self.assertIn("PASS: all 7 frico_xr_stereo_frame C lifecycle/wait/submission regression tests succeeded", proc.stdout)
-
-    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_ZIG, "Requires zig and OpenXR/Vulkan headers")
+    @unittest.skipUnless(HAS_OXR_VK_HDRS and HAS_ZIG and HAS_CARGO, "Requires nightly Cargo, Zig, and Khronos headers")
     def test_arm64_cross_compile_produces_elf64_aarch64(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-stereo-arm64-") as td:
             tmp = Path(td)
@@ -395,11 +388,14 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
                 src_path=DEFAULT_STEREO_SRC_PATH,
                 work_dir=tmp,
                 arch="aarch64",
+                timeout_seconds=90,
             )
             raw = arm_bin.read_bytes()
             self.assertEqual(raw[:4], b"\x7fELF")
-            self.assertEqual(raw[4], 2)  # ELFCLASS64
+            self.assertEqual(raw[4:6], b"\x02\x01")  # ELFCLASS64, little-endian
             self.assertEqual(int.from_bytes(raw[18:20], "little"), 183)  # EM_AARCH64
+            self.assertLessEqual(len(raw), 2 * 1024**2)
+            self.assertIn(b"/lib/ld-linux-aarch64.so.1\0", raw)
 
 
 if __name__ == "__main__":

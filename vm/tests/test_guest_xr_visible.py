@@ -127,6 +127,37 @@ class VisibleEvidenceTests(unittest.TestCase):
 
 
 class VisibleOfflineTests(unittest.TestCase):
+    def test_visible_client_uses_only_fixed_rust_capture_build(self) -> None:
+        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
+        stereo = Mock()
+
+        def build(output: Path, **_kwargs: object) -> None:
+            output.write_bytes(elf)
+
+        stereo.compile_stereo_frame_client.side_effect = build
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            self.assertEqual(visible.client_bytes(scratch, stereo), elf)
+            stereo.compile_stereo_frame_client.assert_called_once_with(
+                scratch / "stereo-client", work_dir=scratch, timeout_seconds=90, visible_capture=True,
+            )
+
+    def test_visible_client_refuses_compiler_failure_and_oversize(self) -> None:
+        stereo = Mock()
+        stereo.compile_stereo_frame_client.side_effect = RuntimeError("private compiler diagnostic")
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            with self.assertRaisesRegex(SmokeError, "^compile_client$"):
+                visible.client_bytes(scratch, stereo)
+
+            def build_oversize(output: Path, **_kwargs: object) -> None:
+                with output.open("wb") as stream:
+                    stream.truncate(2 * visible.MIB + 1)
+
+            stereo.compile_stereo_frame_client.side_effect = build_oversize
+            with self.assertRaisesRegex(SmokeError, "^client_size$"):
+                visible.client_bytes(scratch, stereo)
+
     def test_holo_tar_receives_only_trusted_bounded_decompression(self):
         path = Path("/synthetic/pinned.pkg.tar.zst")
         payload = io.BytesIO()

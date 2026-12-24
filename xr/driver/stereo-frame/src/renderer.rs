@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: MIT
+//! Render-pass clears and synchronized full-image readback for two swapchains.
+
+use alloc::vec::Vec;
+use core::ptr::{null, null_mut};
+
+use crate::{
+    abi::*,
+    dispatch::call,
+    gpu::Gpu,
+    lifecycle::{Draw, Swapchain},
+    pixels::Pattern,
+    report::EyeReport,
+};
+
+#[derive(Default)]
+pub(crate) struct EyeImages {
+    pub swapchain: Swapchain,
+    pub images: Vec<VkImage>,
+}
+
+#[derive(Default)]
+struct Attachment {
+    image: VkImage,
+    view: VkImageView,
+    framebuffer: VkFramebuffer,
+}
+
+pub(crate) struct Renderer<'a> {
+    gpu: &'a Gpu<'a>,
+    format: VkFormat,
+    render_pass: VkRenderPass,
+    command_pool: VkCommandPool,
+    command: VkCommandBuffer,
+    fence: VkFence,
+    buffer: VkBuffer,
+    memory: VkDeviceMemory,
+    coherent: bool,
+    eyes: [Vec<Attachment>; 2],
+}
+
+impl<'a> Renderer<'a> {
+    pub(crate) fn create(
+        gpu: &'a Gpu<'a>,
+        format: VkFormat,
+        eyes: &[EyeImages; 2],
+    ) -> Result<Self, &'static str> {
+        let mut renderer = Self {
+            gpu,
+            format,
+            render_pass: null_mut(),
+            command_pool: null_mut(),
+            command: null_mut(),
+            fence: null_mut(),
+            buffer: null_mut(),
+            memory: null_mut(),
+            coherent: false,
+            eyes: [Vec::new(), Vec::new()],
+        };
+        renderer.create_pass()?;
+        for (eye, images) in eyes.iter().enumerate() {
+            renderer.create_attachments(eye, images)?;
+        }
+        let bytes = eyes
+            .iter()
+            .map(|eye| eye_bytes(eye.swapchain))
+            .max()
+            .unwrap_or(0);
+        renderer.create_staging(bytes)?;
+        renderer.create_commands()?;
+        Ok(renderer)
+    }
+
+    fn create_pass(&mut self) -> Result<(), &'static str> {
+        let attachment = VkAttachmentDescription {
+            format: self.format,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            ..Default::default()
+        };
+        let color = VkAttachmentReference {
+            attachment: 0,
+            layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        let subpass = VkSubpassDescription {
+            pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+            colorAttachmentCount: 1,
+            pColorAttachments: &color,
+            ..Default::default()
+        };
+        let dependency = VkSubpassDependency {
+            srcSubpass: 0,
+            dstSubpass: VK_SUBPASS_EXTERNAL as u32,
+            srcStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dstStageMask: VK_PIPELINE_STAGE_TRANSFER_BIT,
+            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_TRANSFER_READ_BIT,
+            ..Default::default()
+        };
+        let info = VkRenderPassCreateInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            attachmentCount: 1,
+            pAttachments: &attachment,
+            subpassCount: 1,
+            pSubpasses: &subpass,
+            dependencyCount: 1,
+            pDependencies: &dependency,
+            ..Default::default()
+        };
+        check(
+            call!(self.gpu.fns().create_render_pass; self.gpu.device, &info, null(), &mut self.render_pass),
+            "vkCreateRenderPass failed",
+        )
+    }
+
+    fn create_attachments(&mut self, eye: usize, input: &EyeImages) -> Result<(), &'static str> {
+        let vk = self.gpu.fns();
+        for &image in &input.images {
+            let info = VkImageViewCreateInfo {
+                sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                image,
+                viewType: VK_IMAGE_VIEW_TYPE_2D,
+                format: self.format,
+                subresourceRange: color_range(),
+                ..Default::default()
+            };
+            self.eyes[eye].push(Attachment {
+                image,
+                ..Default::default()
+            });
+            let attachment = self.eyes[eye].last_mut().expect("attachment just inserted");
+            check(
+                call!(vk.create_image_view; self.gpu.device, &info, null(), &mut attachment.view),
+                "vkCreateImageView failed",
+            )?;
+            let info = VkFramebufferCreateInfo {
+                sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                renderPass: self.render_pass,
+                attachmentCount: 1,
+                pAttachments: &attachment.view,
+                width: input.swapchain.width,
+                height: input.swapchain.height,
+                layers: 1,
+                ..Default::default()
+            };
+            check(
+                call!(vk.create_framebuffer; self.gpu.device, &info, null(), &mut attachment.framebuffer),
+                "vkCreateFramebuffer failed",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn create_staging(&mut self, size: VkDeviceSize) -> Result<(), &'static str> {
+        let vk = self.gpu.fns();
+        let info = VkBufferCreateInfo {
+            sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            size,
+            usage: VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+            ..Default::default()
+        };
+        check(
+            call!(vk.create_buffer; self.gpu.device, &info, null(), &mut self.buffer),
+            "vkCreateBuffer(staging) failed",
+        )?;
+        let mut requirements = VkMemoryRequirements::default();
+        call!(vk.buffer_requirements; self.gpu.device, self.buffer, &mut requirements);
+        let properties = self.gpu.memory_props();
+        let memory = |mask| {
+            properties
+                .memoryTypes
+                .iter()
+                .take(properties.memoryTypeCount as usize)
+                .enumerate()
+                .position(|(i, kind)| {
+                    requirements.memoryTypeBits & (1 << i) != 0 && kind.propertyFlags & mask == mask
+                })
+        };
+        let coherent =
+            memory(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        self.coherent = coherent.is_some();
+        let index = coherent
+            .or_else(|| memory(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            .ok_or("no host-visible Vulkan memory type for readback")?;
+        let info = VkMemoryAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            allocationSize: requirements.size,
+            memoryTypeIndex: index as u32,
+            ..Default::default()
+        };
+        let msg = "staging buffer memory allocation/bind failed";
+        check(
+            call!(vk.allocate_memory; self.gpu.device, &info, null(), &mut self.memory),
+            msg,
+        )?;
+        check(
+            call!(vk.bind_buffer_memory; self.gpu.device, self.buffer, self.memory, 0),
+            msg,
+        )
+    }
+
+    fn create_commands(&mut self) -> Result<(), &'static str> {
+        let vk = self.gpu.fns();
+        let pool = VkCommandPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            queueFamilyIndex: self.gpu.queue_family,
+            ..Default::default()
+        };
+        check(
+            call!(vk.create_pool; self.gpu.device, &pool, null(), &mut self.command_pool),
+            "vkCreateCommandPool failed",
+        )?;
+        let command = VkCommandBufferAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            commandPool: self.command_pool,
+            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            commandBufferCount: 1,
+            ..Default::default()
+        };
+        check(
+            call!(vk.allocate_commands; self.gpu.device, &command, &mut self.command),
+            "vkAllocateCommandBuffers failed",
+        )?;
+        let fence = VkFenceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            ..Default::default()
+        };
+        check(
+            call!(vk.create_fence; self.gpu.device, &fence, null(), &mut self.fence),
+            "vkCreateFence failed",
+        )
+    }
+
+    pub(crate) fn render(
+        &self,
+        eye: usize,
+        index: u32,
+        swapchain: Swapchain,
+        report: &mut EyeReport,
+    ) -> Draw {
+        let Some(attachment) = self.eyes[eye].get(index as usize) else {
+            return Draw::Complete(false);
+        };
+        let (width, height) = (swapchain.width, swapchain.height);
+        if width == 0 || height == 0 {
+            return Draw::Complete(false);
+        }
+        let pattern = Pattern::new(eye, width, height);
+        if !self.record(attachment, &pattern, width, height) {
+            return Draw::Complete(false);
+        }
+        let vk = self.gpu.fns();
+        let submit = VkSubmitInfo {
+            sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            commandBufferCount: 1,
+            pCommandBuffers: &self.command,
+            ..Default::default()
+        };
+        if call!(vk.submit; self.gpu.queue, 1, &submit, self.fence) != VK_SUCCESS {
+            return Draw::Complete(false);
+        }
+        report.render_submitted = true;
+        if call!(vk.wait_fence; self.gpu.device, 1, &self.fence, VK_TRUE, 15_000_000_000)
+            != VK_SUCCESS
+        {
+            return Draw::Pending;
+        }
+
+        let bytes = eye_bytes(swapchain);
+        let mapped_size = if self.coherent {
+            bytes
+        } else {
+            VK_WHOLE_SIZE as VkDeviceSize
+        };
+        let mut mapped = null_mut();
+        if call!(vk.map_memory; self.gpu.device, self.memory, 0, mapped_size, 0, &mut mapped)
+            != VK_SUCCESS
+        {
+            return Draw::Complete(false);
+        }
+        let verified = !mapped.is_null() && self.invalidate_if_needed() && {
+            // SAFETY: the host-read barrier, fence and any invalidation have
+            // completed; the mapped allocation covers the entire packed image.
+            let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), bytes as usize) };
+            let bgra = matches!(
+                self.format,
+                VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB
+            );
+            pattern.verify(data, width, height, bgra, report)
+        };
+        call!(vk.unmap_memory; self.gpu.device, self.memory);
+        Draw::Complete(verified)
+    }
+
+    fn invalidate_if_needed(&self) -> bool {
+        if self.coherent {
+            return true;
+        }
+        if self.gpu.invalidate.is_none() {
+            return false;
+        }
+        let range = VkMappedMemoryRange {
+            sType: VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            memory: self.memory,
+            offset: 0,
+            size: VK_WHOLE_SIZE as VkDeviceSize,
+            ..Default::default()
+        };
+        call!(self.gpu.invalidate; self.gpu.device, 1, &range) == VK_SUCCESS
+    }
+
+    fn record(&self, attachment: &Attachment, pattern: &Pattern, width: u32, height: u32) -> bool {
+        let vk = self.gpu.fns();
+        if call!(vk.reset_fence; self.gpu.device, 1, &self.fence) != VK_SUCCESS
+            || call!(vk.reset_command; self.command, 0) != VK_SUCCESS
+        {
+            return false;
+        }
+        let begin = VkCommandBufferBeginInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            ..Default::default()
+        };
+        if call!(vk.begin_command; self.command, &begin) != VK_SUCCESS {
+            return false;
+        }
+        let background = VkClearValue {
+            color: VkClearColorValue {
+                float32: pattern.background,
+            },
+        };
+        let pass = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            renderPass: self.render_pass,
+            framebuffer: attachment.framebuffer,
+            renderArea: rect(0, 0, width, height),
+            clearValueCount: 1,
+            pClearValues: &background,
+            ..Default::default()
+        };
+        call!(vk.begin_render_pass; self.command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        let center = VkClearAttachment {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            colorAttachment: 0,
+            clearValue: VkClearValue {
+                color: VkClearColorValue {
+                    float32: pattern.center,
+                },
+            },
+        };
+        let area = VkClearRect {
+            rect: rect(pattern.x, pattern.y, pattern.width, pattern.height),
+            baseArrayLayer: 0,
+            layerCount: 1,
+        };
+        call!(vk.clear_attachments; self.command, 1, &center, 1, &area);
+        call!(vk.end_render_pass; self.command);
+        let copy = VkBufferImageCopy {
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            imageExtent: VkExtent3D {
+                width,
+                height,
+                depth: 1,
+            },
+            ..Default::default()
+        };
+        call!(vk.copy_image_to_buffer; self.command, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.buffer, 1, &copy);
+        // Restore the layout expected by the OpenXR compositor before release.
+        let barrier = VkImageMemoryBarrier {
+            sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            srcAccessMask: VK_ACCESS_TRANSFER_READ_BIT,
+            dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            oldLayout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            newLayout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED as u32,
+            dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED as u32,
+            image: attachment.image,
+            subresourceRange: color_range(),
+            ..Default::default()
+        };
+        let readback = VkBufferMemoryBarrier {
+            sType: VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            srcAccessMask: VK_ACCESS_TRANSFER_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_HOST_READ_BIT,
+            srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED as u32,
+            dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED as u32,
+            buffer: self.buffer,
+            offset: 0,
+            size: u64::from(width) * u64::from(height) * 4,
+            ..Default::default()
+        };
+        call!(vk.barrier; self.command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, null(), 1, &readback, 1, &barrier);
+        call!(vk.end_command; self.command) == VK_SUCCESS
+    }
+}
+
+impl Drop for Renderer<'_> {
+    fn drop(&mut self) {
+        let vk = self.gpu.fns();
+        let device = self.gpu.device;
+        call!(vk.idle; device);
+        if !self.fence.is_null() {
+            call!(vk.destroy_fence; device, self.fence, null());
+        }
+        if !self.command_pool.is_null() {
+            call!(vk.destroy_pool; device, self.command_pool, null());
+        }
+        if !self.buffer.is_null() {
+            call!(vk.destroy_buffer; device, self.buffer, null());
+        }
+        if !self.memory.is_null() {
+            call!(vk.free_memory; device, self.memory, null());
+        }
+        for attachment in self.eyes.iter().flatten() {
+            if !attachment.framebuffer.is_null() {
+                call!(vk.destroy_framebuffer; device, attachment.framebuffer, null());
+            }
+            if !attachment.view.is_null() {
+                call!(vk.destroy_image_view; device, attachment.view, null());
+            }
+        }
+        if !self.render_pass.is_null() {
+            call!(vk.destroy_render_pass; device, self.render_pass, null());
+        }
+    }
+}
+
+fn eye_bytes(swapchain: Swapchain) -> u64 {
+    u64::from(swapchain.width) * u64::from(swapchain.height) * 4
+}
+
+fn color_range() -> VkImageSubresourceRange {
+    VkImageSubresourceRange {
+        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+        baseMipLevel: 0,
+        levelCount: 1,
+        baseArrayLayer: 0,
+        layerCount: 1,
+    }
+}
+
+fn rect(x: u32, y: u32, width: u32, height: u32) -> VkRect2D {
+    VkRect2D {
+        offset: VkOffset2D {
+            x: x as i32,
+            y: y as i32,
+        },
+        extent: VkExtent2D { width, height },
+    }
+}
+
+fn check(code: VkResult, message: &'static str) -> Result<(), &'static str> {
+    if code == VK_SUCCESS {
+        Ok(())
+    } else {
+        Err(message)
+    }
+}
