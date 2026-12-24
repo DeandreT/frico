@@ -187,7 +187,7 @@ class StandaloneContractCases(unittest.TestCase):
     def test_installed_cli_refuses_sandbox_root_and_checks_real_host_safely(
         self,
     ) -> None:
-        """Run installed readiness, stub exec and refusal through one synthetic namespace."""
+        """Reject regular DRM placeholders and unsafe telemetry using the installed ELF."""
         with tempfile.TemporaryDirectory(prefix="frico-standalone-cli-") as td:
             assert_installed_lifecycle(self, Path(td))
 
@@ -757,18 +757,35 @@ raise SystemExit(0)
             (unit["sha256"], unit["size_bytes"], unit["mode"]),
             (STANDALONE_UNIT.sha256, STANDALONE_UNIT.size, "0644"),
         )
-        for digest, size in (
-            ("22da9094f55ed484dfd0779c9b34e79f8c00829469e3432667dadcfc43c62d1e", 72165),
-            ("c8c3a4fcce0262a15a9e7f3badc0041a75e26d5f1fb299a589144338ad2ed364", 80183),
-            ("d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121", 80659),
+        for digest, size, arch in (
+            (
+                "22da9094f55ed484dfd0779c9b34e79f8c00829469e3432667dadcfc43c62d1e",
+                72165,
+                None,
+            ),
+            (
+                "c8c3a4fcce0262a15a9e7f3badc0041a75e26d5f1fb299a589144338ad2ed364",
+                80183,
+                None,
+            ),
+            (
+                "d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121",
+                80659,
+                None,
+            ),
+            (
+                "946a6bd3b74b471745a9bdb5db0abb2a41e5cca3759240568c763d0efbede009",
+                560880,
+                "aarch64",
+            ),
         ):
             with self.subTest(historical_digest=digest):
                 identity = standalone_asset_identity(
                     STANDALONE_HELPER_REL, digest, size
                 )
                 assert identity is not None
-                self.assertIsNone(identity.elf_arch)
-                helper.update(sha256=digest, size_bytes=size, elf_arch=None)
+                self.assertEqual(identity.elf_arch, arch)
+                helper.update(sha256=digest, size_bytes=size, elf_arch=arch)
                 path.write_text(json.dumps(manifest), encoding="utf-8")
                 result = verify_staged_target(stage)
                 self.assertFalse(result["verified"])

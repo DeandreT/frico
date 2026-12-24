@@ -266,7 +266,9 @@ def matrix() -> list[Scenario]:
             remove("usr/lib/firmware/qcom/a650_gmu.bin"),
             "required alongside",
         ),
-        Scenario("missing-card", gpu, remove("dev/dri/card0"), "card* node"),
+        Scenario(
+            "missing-card", gpu, remove("dev/dri/card0"), "missing path /dev/dri/card0"
+        ),
         Scenario(
             "wrong-dsi-mode",
             gpu,
@@ -395,13 +397,15 @@ def _positive_details(case: str, temp: str) -> dict[str, str]:
             "AArch64 libvulkan_freedreno.so, and pico4-power helpers present (file/ELF checks only; does not prove runtime rendering)."
         ),
         "slpi_sensor_dsp": (
-            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; does not prove "
-            "live QRTR IMU streaming or prevent upstream Monado simulated_prober fallback on runtime probe failure)."
+            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; "
+            "operator-run hexagonrpcd readiness and live QRTR IMU streaming are unverified, and upstream Monado "
+            "can still fall back to simulated_prober on runtime probe failure)."
         ),
         "gpu_and_panel": (
             f"Adreno 650 firmware presence (zap=/{ZAP}, ucode={mode} [{firmware_dir}/a650_sqe.fw, {firmware_dir}/a650_gmu.bin]; "
-            "presence only, contents/split segments/signatures not validated), user DRM access, and connected DSI connector "
-            "card0-DSI-1 advertising 4320x2160 verified in sysfs (resolution only; does not verify refresh rate, rendering, or scanout)."
+            "contents, split segments, and signatures unverified). Caller read/write access verified for DPU primary "
+            "card0 (226:0) and render renderD128 (226:128); connected card0-DSI-1 advertises 4320x2160. "
+            "Phoenix Adreno and bonded DSI panel bindings observed; GPU initialization, active mode, refresh rate, rendering, and scanout are unverified."
         ),
         "basalt_6dof_hardware": (
             "Basalt 4-camera calibration (/usr/share/qcom/pico4/calibration), spidev0.0, ttyHS1, 4 video nodes, and "

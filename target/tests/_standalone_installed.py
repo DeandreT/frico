@@ -104,7 +104,7 @@ def _namespace(root: Path) -> list[str]:
 
 
 def assert_installed_lifecycle(test: TestCase, directory: Path) -> None:
-    """Check positive, report-only and refused execution using the real CLI."""
+    """Verify the installed ELF refuses namespace placeholders; see standalone_guest.py for the positive lifecycle."""
     root = directory / "installed-root"
     _build_complete_pico4_sandbox(root)
     stub = _native_stub(directory)
@@ -136,11 +136,19 @@ def assert_installed_lifecycle(test: TestCase, directory: Path) -> None:
     ):
         with test.subTest(options=options):
             result = run(*options)
-            test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            test.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             report = json.loads(result.stdout)
-            test.assertTrue(report["ready"])
+            test.assertFalse(report["ready"])
             test.assertEqual(len(report["checks"]), 13)
-            test.assertTrue(all(check["ok"] for check in report["checks"]))
+            failed = {
+                check["check"]: check["detail"]
+                for check in report["checks"]
+                if not check["ok"]
+            }
+            test.assertEqual(set(failed), {"gpu_and_panel"}, failed)
+            test.assertIn(
+                "/dev/dri/card0 is not a character device", failed["gpu_and_panel"]
+            )
             test.assertEqual(report["forwarded_args"], forwarded)
             test.assertEqual(
                 report["exec_wrapper"], "/usr/libexec/pico4/monado-service"
@@ -148,12 +156,10 @@ def assert_installed_lifecycle(test: TestCase, directory: Path) -> None:
             test.assertFalse(report["proves_runtime_rendering_or_tracking"])
             test.assertFalse(report["proves_physical_thermal_or_battery_safety"])
 
-    launched = run("--", "--fixture", "forwarded")
-    test.assertEqual(launched.returncode, 73, launched.stdout + launched.stderr)
-    test.assertEqual(
-        launched.stdout.strip(),
-        "Synthetic wrapper observed fixed argv and sanitized environment.",
-    )
+    refused = run("--", "--fixture", "forwarded")
+    test.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+    test.assertIn("/dev/dri/card0 is not a character device", refused.stderr)
+    test.assertNotIn("Synthetic wrapper", refused.stdout)
 
     battery = root / "sys/class/power_supply/battery/temp"
     battery.write_text("-502\n", encoding="ascii")

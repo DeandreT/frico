@@ -281,10 +281,30 @@ class StandalonePreflightCases(unittest.TestCase):
             )
             self.assertTrue(rep_ok["ready"], rep_ok["checks"])
             gpu_chk = next(c for c in rep_ok["checks"] if c["check"] == "gpu_and_panel")
-            self.assertIn("resolution only", gpu_chk["detail"])
             self.assertIn(
-                "contents/split segments/signatures not validated", gpu_chk["detail"]
+                "active mode, refresh rate, rendering, and scanout are unverified",
+                gpu_chk["detail"],
             )
+            self.assertIn(
+                "contents, split segments, and signatures unverified", gpu_chk["detail"]
+            )
+            for metadata, diagnostic in (
+                ({}, "not a character device"),
+                ({"/dev/dri/card0": (226, 7)}, "device number does not match"),
+            ):
+                with self.subTest(drm_metadata=metadata):
+                    refusal = mod.run_preflight(
+                        root=sandbox, env=base_env, now=fixed_now, drm_nodes=metadata
+                    )
+                    self.assertFalse(refusal["ready"])
+                    self.assertIsNone(refusal["_fixture_exec"])
+                    failed = {
+                        check["check"]: check["detail"]
+                        for check in refusal["checks"]
+                        if not check["ok"]
+                    }
+                    self.assertEqual(set(failed), {"gpu_and_panel"}, failed)
+                    self.assertIn(diagnostic, failed["gpu_and_panel"])
 
     def test_adreno650_firmware_lookup_layouts_and_confinement(self) -> None:
         """Verify DT zap path, qcom/legacy SQE+GMU latching, unsplit .mdt, and symlink confinement."""
