@@ -567,11 +567,19 @@ pub(super) fn evaluate_backup_gate(
             "No local recovery manifest was checked.",
             "Use --recovery-manifest to check owner-selected stock archive, layout, or partition references.",
         ),
-        Some(evidence) if evidence.checklist_complete => (
+        Some(RecoveryEvidence::Scoped(evidence)) if evidence.scope_complete => (
+            "All requested partition roles matched their recorded file sizes and digests.",
+            "Establish stock provenance and a usable restore method independently.",
+        ),
+        Some(RecoveryEvidence::Scoped(_)) => (
+            "Requested partition evidence is partial.",
+            "Supply independently recorded evidence for the missing requested roles.",
+        ),
+        Some(RecoveryEvidence::Checklist(evidence)) if evidence.checklist_complete => (
             "All recovery checklist roles matched their recorded file sizes and digests.",
             "Independently establish stock provenance, complete backup coverage, and a usable restore method.",
         ),
-        Some(_) => (
+        Some(RecoveryEvidence::Checklist(_)) => (
             "All listed recovery files matched, but the recovery checklist is partial.",
             "Review the archive, layout, and missing partition roles before relying on this recovery evidence.",
         ),

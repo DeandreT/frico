@@ -4,13 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use frico_rs::common::TextRender;
 use frico_rs::device::{
     ASSESSMENT_SCHEMA_VERSION, AssessArgs, AssessmentReport, GateStatus, IdentityStatus,
-    OverallStatus, assess, assess_probe_value, classify_target_identity, parse_kernel_version,
+    OverallStatus, assess, assess_probe_value, assess_with_recovery_manifest,
+    classify_target_identity, parse_kernel_version,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -108,6 +110,57 @@ fn gate_json_evidence(report: &AssessmentReport, gate_id: &str) -> Value {
 fn write_json(path: &Path, value: &Value) {
     let bytes = serde_json::to_vec_pretty(value).expect("serialize fixture JSON");
     fs::write(path, bytes).expect("write fixture JSON");
+}
+
+#[test]
+fn scoped_recovery_manifest_matches_exact_requested_roles() {
+    let workspace = TempDir::new().expect("fixture directory");
+    let root = workspace.path().canonicalize().expect("canonical fixture");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
+        .expect("private directory fixture");
+    let probe = root.join("probe.json");
+    write_json(&probe, &sample_probe_json());
+    let args = AssessArgs {
+        probe_json: probe,
+        backup_verify_json: None,
+    };
+    let recovery = root.join("reference.fixture");
+    fs::write(&recovery, b"abc").expect("write reference fixture");
+    let manifest = root.join("manifest.json");
+    let mut doc = json!({
+        "schema_version": "frico.recovery.manifest.v2",
+        "requested_partition_roles": ["recovery", "boot"],
+        "files": [{
+            "role": "recovery",
+            "path": "reference.fixture",
+            "size": 3,
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }]
+    });
+    write_json(&manifest, &doc);
+    for path in [&manifest, &recovery] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("private fixture file");
+    }
+    let assessment =
+        assess_with_recovery_manifest(&args, Some(&manifest)).expect("scoped manifest assesses");
+    let report = serde_json::to_value(&assessment).expect("serialize assessment");
+    let evidence = &report["recovery_evidence"];
+    assert_eq!(evidence["matched_partition_roles"], json!(["recovery"]));
+    assert_eq!(evidence["missing_partition_roles"], json!(["boot"]));
+    assert_eq!(evidence["scope_complete"], json!(false));
+    assert!(evidence.get("checklist_complete").is_none());
+    assert_eq!(
+        gate_status(&assessment, "pre_install_backup_and_recovery"),
+        GateStatus::Blocked
+    );
+    assert!(!assessment.device_installation_allowed);
+    assert!(!assessment.privacy_guarantees.authorization_granted);
+
+    doc["files"][0]["role"] = json!("recovery_a");
+    write_json(&manifest, &doc);
+    let err = assess_with_recovery_manifest(&args, Some(&manifest))
+        .expect_err("slotted evidence cannot satisfy an unsuffixed request");
+    assert_eq!(err.code(), "INVALID_RECOVERY_MANIFEST");
 }
 
 #[test]

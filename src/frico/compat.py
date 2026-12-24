@@ -679,6 +679,13 @@ def assess_probe_report(
     if recovery_evidence is None:
         recovery_summary = "No local recovery manifest was checked."
         recovery_next_action = "Use --recovery-manifest to check owner-selected stock archive, layout, or partition references."
+    elif "scope_complete" in recovery_evidence:
+        if recovery_evidence["scope_complete"]:
+            recovery_summary = "All requested partition roles matched their recorded file sizes and digests."
+            recovery_next_action = "Establish stock provenance and a usable restore method independently."
+        else:
+            recovery_summary = "Requested partition evidence is partial."
+            recovery_next_action = "Supply independently recorded evidence for the missing requested roles."
     elif recovery_evidence["checklist_complete"]:
         recovery_summary = "All recovery checklist roles matched their recorded file sizes and digests."
         recovery_next_action = "Independently establish stock provenance, complete backup coverage, and a usable restore method."

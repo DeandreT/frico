@@ -22,7 +22,7 @@ use crate::common::{FricoError, MAX_JSON_BYTES, TextRender, parse_bounded_json};
 
 pub use gates::parse_kernel_version;
 pub use identity::{IdentityStatus, IdentityVerdict, classify_target_identity};
-pub use recovery::RecoveryEvidence;
+pub use recovery::{RecoveryChecklistEvidence, RecoveryEvidence, ScopedRecoveryEvidence};
 
 pub const PROBE_SCHEMA_VERSION: &str = "frico.probe.v1";
 pub const ASSESSMENT_SCHEMA_VERSION: &str = "frico.assessment.v1";
@@ -282,8 +282,35 @@ impl TextRender for AssessmentReport {
         if let Some(evidence) = &self.recovery_evidence {
             lines.push(format!(
                 "Recovery Evidence     : {} listed file(s) matched",
-                evidence.matched_file_count
+                evidence.matched_file_count()
             ));
+            if let RecoveryEvidence::Scoped(scoped) = evidence {
+                for (label, roles) in [
+                    ("Requested roles", &scoped.requested_partition_roles),
+                    ("Matched roles", &scoped.matched_partition_roles),
+                    ("Missing roles", &scoped.missing_partition_roles),
+                ] {
+                    let value = if roles.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        roles.join(", ")
+                    };
+                    lines.push(format!("  {label}: {value}"));
+                }
+                let mut references = Vec::new();
+                if scoped.stock_archive_reference_matched {
+                    references.push("stock_archive");
+                }
+                if scoped.gpt_layout_reference_matched {
+                    references.push("gpt_layout");
+                }
+                if !references.is_empty() {
+                    lines.push(format!(
+                        "  Matched archive/layout references: {}",
+                        references.join(", ")
+                    ));
+                }
+            }
         }
         lines.push(String::new());
         lines.push("Gates:".to_string());
