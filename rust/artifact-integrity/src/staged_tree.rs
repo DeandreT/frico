@@ -88,6 +88,9 @@ pub enum TreeError {
         index: usize,
     },
     EntryKind,
+    TargetKind {
+        index: usize,
+    },
     EntryMode {
         index: usize,
     },
@@ -123,6 +126,32 @@ pub struct TreeReport {
     pub mismatched_files: Vec<usize>,
     /// Identifies canonical target manifest records; independent trust is not implied.
     pub canonical_tree_sha256: Option<Sha256Digest>,
+    #[serde(skip)]
+    pub(crate) target_files: Vec<TargetFile>,
+}
+
+/// Bind a subsequent caller-local content inspection to the file Rust hashed.
+pub(crate) type FileStamp = [i128; 8];
+
+pub(crate) fn file_stamp(stat: &Stat) -> FileStamp {
+    [
+        stat.st_dev.into(),
+        stat.st_ino.into(),
+        stat.st_mode.into(),
+        stat.st_size.into(),
+        stat.st_mtime.into(),
+        stat.st_mtime_nsec.into(),
+        stat.st_ctime.into(),
+        stat.st_ctime_nsec.into(),
+    ]
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct TargetFile {
+    index: usize,
+    stamp: FileStamp,
+    /// Emit the observed digest only for a mismatched listed file.
+    wrong_sha256: Option<Sha256Digest>,
 }
 
 impl TreeReport {
@@ -143,6 +172,16 @@ pub fn verify_staged_tree(
     policy: TreePolicy,
     expected: &[ExpectedEntry<'_>],
     max_file_bytes: u64,
+) -> Result<TreeReport, TreeError> {
+    verify_staged_tree_with_file_limit(root, policy, expected, max_file_bytes, None)
+}
+
+pub(crate) fn verify_staged_tree_with_file_limit(
+    root: BorrowedFd<'_>,
+    policy: TreePolicy,
+    expected: &[ExpectedEntry<'_>],
+    max_file_bytes: u64,
+    file_limit: Option<(usize, u64)>,
 ) -> Result<TreeReport, TreeError> {
     if max_file_bytes == 0 || max_file_bytes > MAX_FILE_BYTES {
         return Err(TreeError::InvalidFileLimit);
@@ -177,6 +216,7 @@ pub fn verify_staged_tree(
         mismatched_files: Vec::new(),
         canonical_tree_sha256: (policy == TreePolicy::TargetOverlay)
             .then(|| canonical_tree_digest(expected)),
+        target_files: Vec::new(),
     };
     let mut remaining_bytes = MAX_TOTAL_FILE_BYTES;
     for (index, entry) in expected.iter().enumerate() {
@@ -185,20 +225,32 @@ pub fn verify_staged_tree(
             .ok_or(TreeError::MissingEntry { index })?;
         match entry.node {
             ExpectedNode::File { mode, sha256, size } => {
+                if mode.is_some_and(|mode| u32::from(mode) != seen.st_mode & 0o7777) {
+                    return Err(TreeError::EntryMode { index });
+                }
                 let actual_size = u64::try_from(seen.st_size).map_err(|_| TreeError::Changed)?;
                 if actual_size > remaining_bytes {
                     return Err(TreeError::ByteLimit);
                 }
                 let cap = remaining_bytes.min(max_file_bytes);
+                let cap = match file_limit {
+                    Some((limited_index, limit)) if limited_index == index => cap.min(limit),
+                    _ => cap,
+                };
                 let (actual_sha256, n) =
                     verify_file(root, &walk.dirs, index, entry.path, seen, cap)?;
-                if mode.is_some_and(|mode| u32::from(mode) != seen.st_mode & 0o7777) {
-                    return Err(TreeError::EntryMode { index });
-                }
                 remaining_bytes -= n;
                 report.checked_files += 1;
-                if !actual_sha256.ct_eq(&sha256) || n != size {
+                let wrong_sha = !actual_sha256.ct_eq(&sha256);
+                if wrong_sha || n != size {
                     report.mismatched_files.push(index);
+                }
+                if policy == TreePolicy::TargetOverlay {
+                    report.target_files.push(TargetFile {
+                        index,
+                        stamp: file_stamp(seen),
+                        wrong_sha256: wrong_sha.then_some(actual_sha256),
+                    });
                 }
             }
             ExpectedNode::Symlink { .. } => report.checked_symlinks += 1,
@@ -331,8 +383,8 @@ impl Walk<'_> {
             let meta = lstat_at(dir, name).map_err(TreeError::Io)?;
             let kind = file_type(&meta);
             if kind == FileType::Directory && self.policy == TreePolicy::TargetOverlay {
-                if self.by_name.contains_key(rel.as_slice()) {
-                    return Err(TreeError::EntryKind);
+                if let Some(&index) = self.by_name.get(rel.as_slice()) {
+                    return Err(TreeError::TargetKind { index });
                 }
                 if meta.st_mode & 0o7777 != 0o755 {
                     return Err(TreeError::DirectoryMode);
@@ -351,12 +403,18 @@ impl Walk<'_> {
             match (self.expected[index].node, kind) {
                 (ExpectedNode::File { .. }, FileType::RegularFile) => (),
                 (ExpectedNode::Symlink { target }, FileType::Symlink) => {
+                    if meta.st_mode & 0o7777 != 0o777 {
+                        return Err(TreeError::EntryMode { index });
+                    }
                     let mut buf = [0; MAX_LINK_BYTES + 1];
                     let len = readlinkat_raw(dir, name, &mut buf[..]).map_err(TreeError::Io)?;
                     if &buf[..len] != target.as_bytes() {
                         return Err(TreeError::LinkTarget { index });
                     }
                     same_stat(&meta, &lstat_at(dir, name).map_err(TreeError::Io)?)?;
+                }
+                _ if self.policy == TreePolicy::TargetOverlay => {
+                    return Err(TreeError::TargetKind { index });
                 }
                 _ => return Err(TreeError::EntryKind),
             }
@@ -367,25 +425,7 @@ impl Walk<'_> {
 }
 
 pub(crate) fn same_stat(before: &Stat, after: &Stat) -> Result<(), TreeError> {
-    if (
-        before.st_dev,
-        before.st_ino,
-        before.st_mode,
-        before.st_size,
-        before.st_mtime,
-        before.st_mtime_nsec,
-        before.st_ctime,
-        before.st_ctime_nsec,
-    ) == (
-        after.st_dev,
-        after.st_ino,
-        after.st_mode,
-        after.st_size,
-        after.st_mtime,
-        after.st_mtime_nsec,
-        after.st_ctime,
-        after.st_ctime_nsec,
-    ) {
+    if file_stamp(before) == file_stamp(after) {
         Ok(())
     } else {
         Err(TreeError::Changed)

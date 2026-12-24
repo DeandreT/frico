@@ -18,15 +18,24 @@ against an independently trusted tree/manifest SHA-256 pin).
 
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from typing import Any
+from types import ModuleType
+from typing import Any, TypeGuard
 
 from ._imports import import_frico_system
+from ._staged_overlay import (
+    OverlayReport,
+    StagedTreeRefusal,
+    file_stamp,
+    read_confined_regular,
+    verify_target_tree,
+)
 from .catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN
 from .dsp_helper_asset import (
     DSP_RUNTIME_HELPER_MODE_STR,
@@ -38,14 +47,13 @@ from .dsp_helper_asset import (
     is_static_aarch64_dsp_elf,
 )
 from .safety import (
-    check_entry_mode_and_kind,
     check_overlay_dir_mode,
     check_path_safety,
     scan_file_content_safety,
 )
 from .stager import (
     IN_OVERLAY_MANIFEST_REL,
-    compute_overlay_tree_sha256,
+    XR_CONTRACT_FILES,
     validate_staged_xr_contract,
 )
 from .standalone_session import (
@@ -58,11 +66,22 @@ from .standalone_session import (
 )
 
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
-MAX_STAGED_FILE_BYTES = 64 * 1024 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MODE_RE = re.compile(r"^[0-7]{4}$")
 _VALID_PROFILES = frozenset(set(PROFILES) | {"custom"})
 _VALID_FILE_MODES = frozenset({"0644", "0755"})
+_XR_DRIVER_MANIFEST = "usr/share/steamvr-monado/driver.vrdrivermanifest"
+_XR_FULL_READS = (
+    "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
+    "usr/lib/libopenxr_monado.so",
+    "usr/share/openxr/1/openxr_monado.json",
+    "usr/share/steamvr-monado/resources/rendermodels",
+    "usr/share/steamvr-monado/resources/input/pico4_vrlink_bindings.json",
+    "usr/share/steamvr-monado/resources/input/pico4_hmd_profile.json",
+    "usr/share/steamvr-monado/resources/input/pico4_hmd_vrcompositor_bindings.json",
+    "usr/lib/libbasalt.so.2.0.1",
+    "usr/share/pico4-basalt/pico4-vio.json",
+)
 
 _AUTHENTICITY_NOTE_SELF = (
     "Matching a self-supplied manifest.json proves internal overlay/manifest coherence, "
@@ -82,131 +101,27 @@ class VerifyError(ValueError):
     """Raised when a staged target directory cannot be safely opened for verification."""
 
 
-def _is_strict_int(val: Any) -> bool:
+def _is_strict_int(val: object) -> TypeGuard[int]:
     return type(val) is int
 
 
-def _is_nonempty_str(val: Any) -> bool:
+def _is_nonempty_str(val: object) -> TypeGuard[str]:
     return isinstance(val, str) and bool(val.strip())
 
 
-def _is_sha256(val: Any) -> bool:
-    return isinstance(val, str) and bool(_SHA256_RE.match(val))
+def _is_sha256(val: object) -> TypeGuard[str]:
+    return isinstance(val, str) and bool(_SHA256_RE.fullmatch(val))
 
 
-def _is_canonical_rel_path(val: Any) -> bool:
+def _is_canonical_rel_path(val: object) -> TypeGuard[str]:
     if not isinstance(val, str) or not val or val.startswith("/") or val.endswith("/") or "\x00" in val:
         return False
     parts = val.split("/")
     return not any(p in ("", ".", "..") for p in parts)
 
 
-def _read_bytes_from_fd_bounded(
-    fd: int,
-    label: str,
-    max_bytes: int,
-) -> tuple[bytes | None, str | None]:
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None, f"not a regular file: {label}"
-        if st.st_size > max_bytes:
-            return None, f"{label} exceeds size limit ({st.st_size} > {max_bytes} bytes)"
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                return None, f"{label} exceeded size limit while reading"
-            chunks.append(chunk)
-        return b"".join(chunks), None
-    except OSError as exc:
-        return None, f"cannot read {label}: {exc}"
-
-
-def _read_json_confined_from_dir_fd(
-    root_fd: int,
-    rel_path: str,
-    max_bytes: int,
-) -> tuple[Any | None, str | None]:
-    """Read a JSON regular file strictly beneath ``root_fd`` without following any symlinks."""
-    if not _is_canonical_rel_path(rel_path):
-        return None, f"non-canonical relative path: {rel_path!r}"
-    parts = rel_path.split("/")
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-
-    opened_fds: list[int] = []
-    cur_fd = root_fd
-    try:
-        for seg in parts[:-1]:
-            try:
-                nxt_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
-            except OSError as exc:
-                return None, f"refused or missing intermediate directory {seg!r} for /{rel_path}: {exc}"
-            opened_fds.append(nxt_fd)
-            cur_fd = nxt_fd
-
-        try:
-            leaf_fd = os.open(parts[-1], file_flags, dir_fd=cur_fd)
-        except OSError as exc:
-            return None, f"missing, non-regular, or symlinked file /{rel_path}: {exc}"
-        opened_fds.append(leaf_fd)
-        raw, err = _read_bytes_from_fd_bounded(leaf_fd, f"/{rel_path}", max_bytes)
-        if err is not None or raw is None:
-            return None, err
-    finally:
-        for fd in reversed(opened_fds):
-            os.close(fd)
-
-    try:
-        return json.loads(raw.decode("utf-8")), None
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return None, f"invalid UTF-8/JSON in /{rel_path}: {exc}"
-
-
-def _hash_and_read_from_dir_fd(
-    parent_fd: int,
-    name: str,
-    *,
-    max_bytes: int,
-    capture_limit: int,
-) -> tuple[str, int, bytes | None, int]:
-    """Open regular file ``name`` in ``parent_fd`` without following symlinks and hash it."""
-    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(name, file_flags, dir_fd=parent_fd)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(f"{name!r} is not a regular file")
-        if st.st_size > max_bytes:
-            raise ValueError(f"{name!r} exceeds size limit ({st.st_size} > {max_bytes} bytes)")
-        h = hashlib.sha256()
-        total = 0
-        captured: list[bytes] | None = [] if st.st_size <= capture_limit else None
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(f"{name!r} exceeded size limit while reading")
-            h.update(chunk)
-            if captured is not None:
-                if total <= capture_limit:
-                    captured.append(chunk)
-                else:
-                    captured = None
-        return h.hexdigest(), total, (b"".join(captured) if captured is not None else None), st.st_mode
-    finally:
-        os.close(fd)
-
-
 def _validate_dsp_helper_metadata(
-    meta: Any,
+    meta: object,
     label: str,
     *,
     expected_sha256: str | None = None,
@@ -235,9 +150,9 @@ def _validate_dsp_helper_metadata(
 
 
 def _validate_manifest_schema(
-    manifest: Any,
+    manifest: object,
     *,
-    sys_contract: Any,
+    sys_contract: ModuleType,
 ) -> tuple[
     list[str],
     str | None,
@@ -414,7 +329,7 @@ def _validate_manifest_schema(
             if kind not in ("file", "symlink"):
                 errors.append(f"manifest.json: /{rel} has invalid kind {kind!r} (expected 'file' or 'symlink')")
                 entry_ok = False
-            if not isinstance(mode, str) or not _MODE_RE.match(mode):
+            if not isinstance(mode, str) or not _MODE_RE.fullmatch(mode):
                 errors.append(f"manifest.json: /{rel} has invalid octal mode {mode!r}")
                 entry_ok = False
             elif kind == "symlink" and mode != "0777":
@@ -684,15 +599,19 @@ def _verify_embedded_provenance(
     include_standalone_session: bool,
     include_dsp_runtime_helper: bool = False,
     expected_dsp_sha256: str | None = None,
+    raw: bytes | None = None,
 ) -> list[str]:
     """Verify overlay/usr/share/frico/pico4-target-manifest.json coheres with outer manifest.json.
 
     Strictly traverses from ``overlay_fd`` using ``O_DIRECTORY | O_NOFOLLOW`` at every
     intermediate path component so symlinked parent directories can never redirect reads.
     """
-    emb, err = _read_json_confined_from_dir_fd(overlay_fd, IN_OVERLAY_MANIFEST_REL, MAX_MANIFEST_BYTES)
-    if err is not None:
-        return [f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: {err}"]
+    try:
+        if raw is None:
+            raw = read_confined_regular(overlay_fd, IN_OVERLAY_MANIFEST_REL, MAX_MANIFEST_BYTES)
+        emb = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        return [f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: {exc}"]
     if not isinstance(emb, dict):
         return [f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: root JSON must be an object"]
 
@@ -779,6 +698,107 @@ def _verify_embedded_provenance(
     return errors
 
 
+def _inspect_overlay_files(
+    overlay_fd: int,
+    report: OverlayReport,
+    records: list[dict[str, Any]],
+    errors: list[str],
+    *,
+    allow_standalone: bool,
+    allow_dsp: bool,
+) -> bytes | None:
+    """Apply target content policy to confined reopens, using Rust's file observations."""
+    embedded = None
+    for file in report.files:
+        record = records[file.index]
+        rel = record["relative_path"]
+        size = file.stamp[3]
+        if file.wrong_sha256 is not None:
+            errors.append(
+                f"SHA-256 mismatch at /{rel}: expected {record['sha256']!r}, got {file.wrong_sha256}"
+            )
+        if size != record["size_bytes"]:
+            errors.append(f"Size mismatch at /{rel}: expected {record['size_bytes']!r}, got {size}")
+        limit = 2 * 1024 * 1024
+        if rel == DSP_RUNTIME_HELPER_REL:
+            limit = MAX_DSP_RUNTIME_HELPER_BYTES
+        elif rel == IN_OVERLAY_MANIFEST_REL:
+            limit = MAX_MANIFEST_BYTES
+        if size > limit:
+            if rel in STANDALONE_SESSION_PATHS or rel == IN_OVERLAY_MANIFEST_REL:
+                errors.append(f"Cannot capture bounded policy input /{rel}")
+            continue
+        try:
+            raw = read_confined_regular(overlay_fd, rel, limit, file.stamp)
+        except (OSError, ValueError) as exc:
+            errors.append(f"Cannot read policy input /{rel}: {exc}")
+            continue
+        if rel == IN_OVERLAY_MANIFEST_REL:
+            embedded = raw
+        errors.extend(
+            scan_file_content_safety(
+                rel, raw,
+                allow_opt_in_standalone_session=allow_standalone,
+                allow_dsp_runtime_helper=allow_dsp,
+            )
+        )
+        if rel == DSP_RUNTIME_HELPER_REL and allow_dsp:
+            identity = dsp_helper_identity(record["sha256"])
+            if identity is None or file.wrong_sha256 is not None or size != identity.size:
+                errors.append(f"Content mismatch at /{rel}: staged bytes do not match an independent pin")
+            elif identity.elf_arch is not None and not is_static_aarch64_dsp_elf(raw):
+                errors.append(f"Invalid static AArch64 ELF at /{rel}")
+    return embedded
+
+
+def _xr_symlink_safe(
+    records: list[dict[str, Any]],
+) -> bool:
+    """An XR host-path read may follow a relative contained alias, never a virtual absolute one."""
+    symlinks = {
+        record["relative_path"]: record["linkname"]
+        for record in records if record["kind"] == "symlink"
+    }
+    files = {record["relative_path"] for record in records if record["kind"] == "file"}
+
+    def resolve(rel: str, *, readlink_only: bool = False) -> str | None:
+        pending = deque(rel.split("/"))
+        resolved: list[str] = []
+        remaining_links = 40
+        while pending:
+            part = pending.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not resolved:
+                    return None
+                resolved.pop()
+                continue
+            path = "/".join((*resolved, part))
+            target = symlinks.get(path)
+            if target is None or (not pending and readlink_only):
+                resolved.append(part)
+                continue
+            if target.startswith("/") or remaining_links == 0:
+                return None
+            remaining_links -= 1
+            pending.extendleft(reversed(target.split("/")))
+        return "/".join(resolved)
+
+    probes = {key: resolve(rel, readlink_only=True) for key, rel in XR_CONTRACT_FILES.items()}
+    driver = resolve(_XR_DRIVER_MANIFEST)
+    if driver is None or any(path is None for path in probes.values()):
+        return False
+    if driver not in files or not any(probes[key] in files for key in ("openvrpaths", "vrsettings")):
+        return True
+    return all(resolve(path) is not None for path in _XR_FULL_READS) and all(
+        resolve(path, readlink_only=True) is not None for path in (
+            "etc/openxr/1/active_runtime.json",
+            "usr/share/steamvr-monado/resources/input/default_pico_controller_remapping.json",
+        )
+    )
+
+
 def verify_staged_target(
     stage_dir: Path,
     *,
@@ -801,7 +821,7 @@ def verify_staged_target(
          with exact size, SHA-256, safe POSIX mode, symlink confinement, and safety content scan.
       6. Re-runs ``xr/bridge/validate_steamvr_contract.py`` if OpenVR/SteamVR artifacts are present.
     """
-    sys_contract, sys_integrity, sys_vfs = import_frico_system()
+    sys_contract, _, _ = import_frico_system()
     errors: list[str] = []
 
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -824,12 +844,8 @@ def verify_staged_target(
         overlay_dir = stage_dir / "overlay"
 
         try:
-            manifest_sha, _, manifest_raw, _ = _hash_and_read_from_dir_fd(
-                stage_fd,
-                "manifest.json",
-                max_bytes=MAX_MANIFEST_BYTES,
-                capture_limit=MAX_MANIFEST_BYTES,
-            )
+            manifest_raw = read_confined_regular(stage_fd, "manifest.json", MAX_MANIFEST_BYTES)
+            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
         except (OSError, ValueError) as exc:
             raise VerifyError(f"Missing or invalid manifest.json in {stage_dir}: {exc}") from exc
 
@@ -855,11 +871,9 @@ def verify_staged_target(
                 )
                 pin_matched = False
 
-        if manifest_raw is None:
-            raise VerifyError(f"Cannot read {manifest_path}: exceeds size limit")
         try:
             manifest = json.loads(manifest_raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise VerifyError(f"Cannot parse {manifest_path}: invalid UTF-8/JSON: {exc}") from exc
 
         (
@@ -877,141 +891,43 @@ def verify_staged_target(
         dsp_record = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
         dsp_identity = dsp_helper_identity(dsp_record.get("sha256")) if allow_dsp_helper and dsp_record else None
 
-        # Walk overlay/ strictly via dir_fd + O_DIRECTORY|O_NOFOLLOW (never dereferencing symlinks)
-        observed_paths: set[str] = set()
-        verified_regular_files: set[str] = set()
-        has_unexpected_symlink = False
-        checked_files = 0
-        checked_symlinks = 0
-        checked_dirs = 1  # includes overlay/ itself
+        for rel in expected_by_path:
+            errors.extend(check_path_safety(
+                rel,
+                allow_opt_in_standalone_session=include_standalone_session,
+                allow_dsp_runtime_helper=allow_dsp_helper,
+            ))
 
-        def _walk(cur_fd: int, rel_parts: list[str]) -> None:
-            nonlocal checked_files, checked_symlinks, checked_dirs, has_unexpected_symlink
-            for name in sorted(os.listdir(cur_fd)):
-                st = os.stat(name, dir_fd=cur_fd, follow_symlinks=False)
-                child_rel_parts = rel_parts + [name]
-                child_rel = "/".join(child_rel_parts)
-
-                if stat.S_ISDIR(st.st_mode):
-                    try:
-                        sub_fd = os.open(name, dir_flags, dir_fd=cur_fd)
-                    except OSError as exc:
-                        errors.append(f"Refused directory /{child_rel}: {exc}")
-                        has_unexpected_symlink = True
-                        continue
-                    try:
-                        sub_st = os.fstat(sub_fd)
-                        checked_dirs += 1
-                        errors.extend(check_overlay_dir_mode(child_rel, sub_st.st_mode))
-                        _walk(sub_fd, child_rel_parts)
-                    finally:
-                        os.close(sub_fd)
-                    continue
-
-                observed_paths.add(child_rel)
-                errors.extend(
-                    check_path_safety(
-                        child_rel,
-                        allow_opt_in_standalone_session=include_standalone_session,
-                        allow_dsp_runtime_helper=allow_dsp_helper,
-                    )
-                )
-
-                exp = expected_by_path.get(child_rel)
-                if exp is None:
-                    if stat.S_ISLNK(st.st_mode):
-                        has_unexpected_symlink = True
-                    errors.append(f"Unexpected unstaged/untracked entry in overlay/: /{child_rel}")
-                    continue
-
-                if stat.S_ISLNK(st.st_mode):
-                    checked_symlinks += 1
-                    if exp.get("kind") != "symlink":
-                        has_unexpected_symlink = True
-                        errors.append(f"Kind mismatch at /{child_rel}: expected {exp.get('kind')!r}, found symlink")
-                        continue
-                    target = os.readlink(name, dir_fd=cur_fd)
-                    if target != exp.get("linkname"):
-                        errors.append(
-                            f"Symlink target mismatch at /{child_rel}: expected {exp.get('linkname')!r}, got {target!r}"
-                        )
-                    try:
-                        sys_vfs.resolve_virtual_symlink(child_rel, target)
-                    except Exception as exc:
-                        has_unexpected_symlink = True
-                        errors.append(f"Escaping symlink at /{child_rel} -> {target!r}: {exc}")
-                elif stat.S_ISREG(st.st_mode):
-                    checked_files += 1
-                    if exp.get("kind") != "file":
-                        errors.append(f"Kind mismatch at /{child_rel}: expected {exp.get('kind')!r}, found file")
-                        continue
-                    dsp_file = child_rel == DSP_RUNTIME_HELPER_REL
-                    try:
-                        actual_sha, actual_size, raw, f_mode = _hash_and_read_from_dir_fd(
-                            cur_fd,
-                            name,
-                            max_bytes=MAX_DSP_RUNTIME_HELPER_BYTES if dsp_file else MAX_STAGED_FILE_BYTES,
-                            capture_limit=MAX_DSP_RUNTIME_HELPER_BYTES if dsp_file else 2 * 1024 * 1024,
-                        )
-                    except Exception as exc:
-                        errors.append(f"Cannot read/hash /{child_rel}: {exc}")
-                        continue
-                    verified_regular_files.add(child_rel)
-                    errors.extend(check_entry_mode_and_kind(child_rel, "file", f_mode))
-                    actual_mode = f"{stat.S_IMODE(f_mode):04o}"
-                    if actual_mode != exp.get("mode"):
-                        errors.append(
-                            f"Mode mismatch at /{child_rel}: expected {exp.get('mode')!r}, got {actual_mode!r}"
-                        )
-                    if actual_sha != exp.get("sha256"):
-                        errors.append(
-                            f"SHA-256 mismatch at /{child_rel}: expected {exp.get('sha256')!r}, got {actual_sha}"
-                        )
-                    if actual_size != exp.get("size_bytes"):
-                        errors.append(
-                            f"Size mismatch at /{child_rel}: expected {exp.get('size_bytes')!r}, got {actual_size}"
-                        )
-                    if raw is None and child_rel in STANDALONE_SESSION_PATHS:
-                        errors.append(f"Cannot capture bounded standalone session asset /{child_rel}")
-                    if raw is not None:
-                        errors.extend(
-                            scan_file_content_safety(
-                                child_rel,
-                                raw,
-                                allow_opt_in_standalone_session=include_standalone_session,
-                                allow_dsp_runtime_helper=allow_dsp_helper,
-                            )
-                        )
-                    if dsp_file and allow_dsp_helper:
-                        if actual_mode != DSP_RUNTIME_HELPER_MODE_STR:
-                            errors.append(
-                                f"Role mode mismatch at /{DSP_RUNTIME_HELPER_REL}: "
-                                f"expected {DSP_RUNTIME_HELPER_MODE_STR}, got {actual_mode}"
-                            )
-                        if dsp_identity is None or actual_sha != dsp_identity.sha256 or actual_size != dsp_identity.size:
-                            errors.append(f"Content mismatch at /{DSP_RUNTIME_HELPER_REL}: staged bytes do not match an independent pin")
-                        elif dsp_identity.elf_arch is not None and (raw is None or not is_static_aarch64_dsp_elf(raw)):
-                            errors.append(f"Invalid static AArch64 ELF at /{DSP_RUNTIME_HELPER_REL}")
-                else:
-                    errors.append(f"Forbidden special file type in overlay/: /{child_rel}")
-
-        _walk(overlay_fd, [])
-
-        if checked_files < 1:
+        report = None
+        embedded = None
+        file_indexes = [i for i, record in enumerate(valid_staged_records) if record["kind"] == "file"]
+        if not file_indexes:
             errors.append("overlay/ contains zero regular files (empty staged overlay is invalid)")
-
-        missing = sorted(set(expected_by_path) - observed_paths)
-        for rel in missing:
-            errors.append(f"Manifest entry missing from overlay/: /{rel}")
-
-        if include_dsp_runtime_helper and DSP_RUNTIME_HELPER_REL not in verified_regular_files:
+        elif len(valid_staged_records) == len(expected_by_path):
+            paths = [record["relative_path"] for record in valid_staged_records]
+            file_limit = (
+                (paths.index(DSP_RUNTIME_HELPER_REL), MAX_DSP_RUNTIME_HELPER_BYTES)
+                if dsp_record and dsp_record.get("kind") == "file" else None
+            )
+            try:
+                report = verify_target_tree(stage_dir, manifest_sha, paths, file_indexes, file_limit)
+                if report.overlay_stamp != file_stamp(os.fstat(overlay_fd)):
+                    raise StagedTreeRefusal("overlay/ changed during staged-tree verification")
+            except StagedTreeRefusal as exc:
+                errors.append(str(exc))
+                report = None
+            if report is not None:
+                embedded = _inspect_overlay_files(
+                    overlay_fd, report, valid_staged_records, errors,
+                    allow_standalone=include_standalone_session, allow_dsp=allow_dsp_helper,
+                )
+        if include_dsp_runtime_helper and (report is None or not dsp_record or dsp_record.get("kind") != "file"):
             errors.append(
                 f"Claimed /{DSP_RUNTIME_HELPER_REL}: not encountered as a real regular file during verified no-follow walk"
             )
 
-        # Cross-check embedded provenance ONLY if its real regular file was encountered in the verified walk
         if isinstance(manifest, dict):
-            if IN_OVERLAY_MANIFEST_REL not in verified_regular_files:
+            if embedded is None:
                 errors.append(
                     f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: not encountered as a real regular file during verified no-follow walk"
                 )
@@ -1024,23 +940,22 @@ def verify_staged_target(
                         include_standalone_session=include_standalone_session,
                         include_dsp_runtime_helper=include_dsp_runtime_helper,
                         expected_dsp_sha256=dsp_identity.sha256 if dsp_identity else None,
+                        raw=embedded,
                     )
                 )
 
-        # Recompute overlay_tree_sha256 strictly over schema-valid records (never raises KeyError)
-        recomputed_tree_sha: str | None = None
+        recomputed_tree_sha = report.tree_sha256 if report is not None else None
         manifest_tree_sha = manifest.get("overlay_tree_sha256") if isinstance(manifest, dict) else None
         if not _is_sha256(manifest_tree_sha):
             errors.append(
                 f"manifest.json: overlay_tree_sha256 must be 64 lowercase hex chars, got {manifest_tree_sha!r}"
             )
-        if valid_staged_records and len(valid_staged_records) == len(expected_by_path):
-            recomputed_tree_sha = compute_overlay_tree_sha256(valid_staged_records)
+        if recomputed_tree_sha is not None:
             if _is_sha256(manifest_tree_sha) and manifest_tree_sha != recomputed_tree_sha:
                 errors.append(
                     f"overlay_tree_sha256 mismatch: manifest={manifest_tree_sha}, recomputed={recomputed_tree_sha}"
                 )
-        elif expected_by_path:
+        elif len(valid_staged_records) != len(expected_by_path):
             errors.append("Cannot compute canonical overlay_tree_sha256 because staged_files contains malformed records")
 
         if expected_tree_sha256 is not None:
@@ -1056,17 +971,25 @@ def verify_staged_target(
 
         if not validate_xr:
             xr_result = {"checked": False, "passed": True, "errors": []}
-        elif has_unexpected_symlink:
+        elif report is None or not _xr_symlink_safe(valid_staged_records):
             xr_result = {
                 "checked": False,
                 "passed": False,
-                "errors": ["skipped XR contract validation because overlay/ contains unexpected or escaping symlinks"],
+                "errors": ["skipped XR contract validation because the staged overlay or its XR symlinks were refused"],
             }
             errors.extend(f"XR contract: {e}" for e in xr_result["errors"])
         else:
-            xr_result = validate_staged_xr_contract(overlay_dir)
+            xr_result = validate_staged_xr_contract(Path(f"/proc/self/fd/{overlay_fd}"))
             if not xr_result["passed"]:
                 errors.extend(f"XR contract: {e}" for e in xr_result["errors"])
+        if report is not None:
+            try:
+                overlay_now = file_stamp(os.stat("overlay", dir_fd=stage_fd, follow_symlinks=False))
+                stage_now = file_stamp(os.stat(stage_dir, follow_symlinks=False))
+                if report.overlay_stamp != overlay_now or stage_now != file_stamp(root_st):
+                    errors.append("overlay/ changed after staged-tree verification")
+            except OSError:
+                errors.append("overlay/ changed after staged-tree verification")
     finally:
         if overlay_fd is not None:
             os.close(overlay_fd)
@@ -1088,9 +1011,9 @@ def verify_staged_target(
         "overlay_dir": str(overlay_dir),
         "manifest_sha256": manifest_sha,
         "overlay_tree_sha256": recomputed_tree_sha,
-        "checked_dirs": checked_dirs,
-        "checked_files": checked_files,
-        "checked_symlinks": checked_symlinks,
+        "checked_dirs": report.directories if report is not None else 0,
+        "checked_files": len(report.files) if report is not None else 0,
+        "checked_symlinks": report.symlinks if report is not None else 0,
         "xr_contract_validation": xr_result,
         "errors": errors,
     }

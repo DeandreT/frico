@@ -1028,6 +1028,7 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
             for mod_name in (
                 "__init__.py",
                 "_imports.py",
+                "_staged_overlay.py",
                 "catalog.py",
                 "dsp_helper_asset.py",
                 "standalone_session.py",

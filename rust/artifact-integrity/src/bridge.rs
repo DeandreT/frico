@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::digest::Sha256Digest;
 use crate::file_bridge::{self, FileError, FileRequest};
 use crate::overlay::{OverlayError, verify_overlay_manifest};
-use crate::staged_tree_bridge::{self, ReportRequest};
+use crate::staged_tree_bridge::{self, TreeRequest};
 
 pub const PROTOCOL: &str = "frico.artifact.bridge.v1";
 /// Requests carry a path and a pin; anything larger is not a valid request.
@@ -47,12 +47,7 @@ enum Request {
         expected_sha256: String,
         max_bytes: u64,
     },
-    VerifyStagedTree {
-        root_hex: String,
-        policy: staged_tree_bridge::Policy,
-        files: Vec<ReportRequest>,
-        max_file_bytes: u64,
-    },
+    VerifyStagedTree(TreeRequest),
     StagePinnedPackage {
         path_hex: String,
         expected_sha256: String,
@@ -178,12 +173,19 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
             Ok(result) => success(result),
             Err(error) => refusal(FailureBody::File(&error)),
         },
-        Request::VerifyStagedTree {
+        Request::VerifyStagedTree(TreeRequest::NativeReports {
             root_hex,
-            policy,
             files,
             max_file_bytes,
-        } => match staged_tree_bridge::verify(&root_hex, policy, &files, max_file_bytes) {
+        }) => match staged_tree_bridge::verify_reports(&root_hex, &files, max_file_bytes) {
+            Ok(report) => success(report),
+            Err(error) => refusal(FailureBody::StagedTree(&error)),
+        },
+        Request::VerifyStagedTree(TreeRequest::TargetOverlay {
+            root_hex,
+            manifest_sha256,
+            file_limit,
+        }) => match staged_tree_bridge::verify_target(&root_hex, &manifest_sha256, file_limit) {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
         },
