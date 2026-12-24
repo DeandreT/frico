@@ -68,6 +68,7 @@ RELEASED_PICO4_DTB_SHA256 = (
     "d084fcacf2960c4ba52f7479c530b2f073efa57dadd421e19fea1e0d01466e69"
 )
 RELEASED_PICO4_DTB_SIZE = 156848
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 DEVICE_MODEL_RE = re.compile(r'Manager2\.DeviceModel:\s*\("([^"]*)",\s*"([^"]*)"\)')
 HOST_LIB_SEARCH_DIRS: tuple[Path, ...] = (
@@ -969,6 +970,8 @@ def verify_profile_with_manager_binary(
             "--library-path",
             "/host-emu/lib",
             "/host-emu/bin/qemu-aarch64",
+            "-cpu",
+            DEFAULT_QEMU_CPU,
             "-L",
             "/guest",
             f"/guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH}",
@@ -997,6 +1000,7 @@ def verify_profile_with_manager_binary(
     reached_closed_dbus = "Error connecting to DBus" in combined and not toml_error
     return {
         "sandbox": "bwrap_unshare_all_qemu_aarch64",
+        "qemu_cpu": DEFAULT_QEMU_CPU,
         "profile_path": str(profile_path),
         "pinned_manager_sha256": PINNED_STEAMOS_MANAGER_BIN_SHA256,
         "return_code": proc.returncode,
@@ -1185,6 +1189,7 @@ def verify_automatic_selection_in_sandbox(
             f"""set -eu
 LD=/host-emu/lib/{interp_real.name}
 QEMU=/host-emu/bin/qemu-aarch64
+QEMU_CPU={DEFAULT_QEMU_CPU}
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/run/system-bus
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/run/session-bus
 
@@ -1204,14 +1209,14 @@ while {{ [ ! -S /tmp/run/system-bus ] || [ ! -S /tmp/run/session-bus ]; }} && [ 
 done
 
 # Start pinned steamos-manager 26.4.1-2 with NO --device-config (default automatic discovery)
-"$LD" --library-path /host-emu/lib "$QEMU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} -r >/tmp/sm-root.log 2>&1 &
+"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} -r >/tmp/sm-root.log 2>&1 &
 "$LD" --library-path /host-emu/lib /host-emu/bin/sleep 0.3
-"$LD" --library-path /host-emu/lib "$QEMU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} >/tmp/sm-user.log 2>&1 &
+"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} >/tmp/sm-user.log 2>&1 &
 
 out=""
 i=0
 while [ $i -lt 40 ]; do
-    out=$("$LD" --library-path /host-emu/lib "$QEMU" -L /guest /guest/{PINNED_STEAMOSCTL_BIN_RELPATH} get-all-properties 2>/tmp/ctl.err || true)
+    out=$("$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOSCTL_BIN_RELPATH} get-all-properties 2>/tmp/ctl.err || true)
     case "$out" in
         *DeviceModel*) break ;;
     esac
@@ -1310,6 +1315,7 @@ exit 0
     device_model = [match.group(1), match.group(2)]
     return {
         "sandbox": "bwrap_unshare_all_qemu_aarch64_ephemeral_dbus",
+        "qemu_cpu": DEFAULT_QEMU_CPU,
         "pinned_manager_sha256": PINNED_STEAMOS_MANAGER_BIN_SHA256,
         "pinned_steamosctl_sha256": PINNED_STEAMOSCTL_BIN_SHA256,
         "default_search_path_used": True,

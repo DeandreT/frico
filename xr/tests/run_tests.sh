@@ -14,6 +14,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 XR_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 OPENXR_INCLUDE_DIR="${OPENXR_INCLUDE_DIR:-/usr/include/openxr}"
 OPENVR_INCLUDE_DIR="${OPENVR_INCLUDE_DIR:-/usr/include/openvr}"
+QEMU_CPU="cortex-a76"
 
 if [[ ! -f "${OPENXR_INCLUDE_DIR}/openxr.h" ]]; then
     echo "ERROR: Khronos OpenXR headers not found at ${OPENXR_INCLUDE_DIR}/openxr.h" >&2
@@ -522,7 +523,7 @@ if command -v zig >/dev/null 2>&1; then
             "${XR_DIR}/tests/mock_openxr_runtime.c" \
             "${XR_DIR}/tests/test_aarch64_harness.c" \
             -o "${TMPD}/test_aarch64_harness"
-        qemu-aarch64 "${TMPD}/test_aarch64_harness"
+        qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/test_aarch64_harness"
     else
         echo "SKIP: qemu-aarch64 not found; skipped OpenXR ARM64 emulated execution"
     fi
@@ -646,7 +647,7 @@ if command -v zig >/dev/null 2>&1; then
             "${XR_DIR}/tests/test_pico4_contract_aarch64.c" \
             -lm \
             -o "${TMPD}/test_pico4_contract_aarch64"
-        qemu-aarch64 "${TMPD}/test_pico4_contract_aarch64"
+        qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/test_pico4_contract_aarch64"
     fi
 else
     echo "SKIP: zig not found; skipped ARM64 OpenVR fixture cross-build"

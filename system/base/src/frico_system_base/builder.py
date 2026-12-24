@@ -74,6 +74,7 @@ MAX_BASE_FILE_BYTES = 64 * 1024 * 1024
 MAX_PKG_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_BASE_ENTRIES = 50_000
 DEFAULT_SOURCE_DATE_EPOCH = 1796973319  # overpressure/packages 2026.12.6 reproducible timestamp
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 _SEARCH_SUBDIRS: tuple[str, ...] = ("holo", "packages", "overpressure", "p4", "core", "extra")
 _ELF_SEARCH_DIRS: tuple[str, ...] = ("usr/lib", "usr/lib/systemd")
@@ -2650,6 +2651,7 @@ def verify_sandbox_binaries(
     timeout: int = 30,
     bwrap_bin: str = "bwrap",
     qemu_bin: str = "qemu-aarch64",
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> dict[str, Any]:
     """Check real ARM64 binary versions & ld.so linkage strictly inside closed bwrap + qemu-aarch64.
 
@@ -2736,6 +2738,8 @@ def verify_sandbox_binaries(
                 "--library-path",
                 "/_emu/lib",
                 "/_emu/qemu-aarch64",
+                "-cpu",
+                qemu_cpu,
                 *target_argv,
             ]
         )
@@ -2841,7 +2845,8 @@ def verify_sandbox_binaries(
 
     return {
         "schema_version": 1,
-        "isolation": "bwrap --unshare-all --clearenv + ro /_emu qemu-aarch64 + synthetic /dev",
+        "isolation": f"bwrap --unshare-all --clearenv + ro /_emu qemu-aarch64 -cpu {qemu_cpu} + synthetic /dev",
+        "qemu_cpu": qemu_cpu,
         "daemons_or_services_started": False,
         "version_checks": version_checks,
         "ld_bind_now_checks": ld_checks,

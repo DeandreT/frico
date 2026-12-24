@@ -89,6 +89,7 @@ MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024
 MAX_PKG_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_LAYER_ENTRIES = 15_000
 DEFAULT_SOURCE_DATE_EPOCH = 1796973319  # overpressure/packages 2026.12.6 reproducible timestamp
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 COMPOSED_MANIFEST_NAME = "composed-manifest.json"
 COMPOSED_ARTIFACT_KIND = "composed_pico4_runtime_plus_gamescope_base"
@@ -2072,6 +2073,7 @@ def verify_sandbox_execution(
     timeout: int = 30,
     bwrap_bin: str = "bwrap",
     qemu_bin: str = "qemu-aarch64",
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> dict[str, Any]:
     """Run closed ``bwrap --unshare-all --clearenv`` + ``qemu-aarch64`` checks on VERIFIED shipped inputs only.
 
@@ -2248,6 +2250,8 @@ def verify_sandbox_execution(
                     "--library-path",
                     "/_emu/lib",
                     "/_emu/qemu-aarch64",
+                    "-cpu",
+                    qemu_cpu,
                     *target_argv,
                 ]
             )
@@ -2344,7 +2348,8 @@ def verify_sandbox_execution(
         "inputs_verified_before_exec": True,
         "trusted_shipped_digest_verified": True,
         "trusted_composed_base_tree_sha256": TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
-        "isolation": "bwrap --unshare-all --clearenv --die-with-parent + ro /_emu/qemu-aarch64 + synthetic /dev + empty tmpfs /home /tmp /run (no display, no D-Bus, no network, no SteamVR)",
+        "isolation": f"bwrap --unshare-all --clearenv --die-with-parent + ro /_emu/qemu-aarch64 -cpu {qemu_cpu} + synthetic /dev + empty tmpfs /home /tmp /run (no display, no D-Bus, no network, no SteamVR)",
+        "qemu_cpu": qemu_cpu,
         "compositor_started": False,
         "steamvr_started": False,
         "hardware_touched": False,

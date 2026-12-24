@@ -40,6 +40,7 @@ DEFAULT_SERVICE_BASALT_DELTA_PATH = DRIVER_DIR / "manifests" / "pico4_monado_bas
 DEFAULT_SMOKE_SRC_PATH = DRIVER_DIR / "src" / "frico_driver_smoke.cpp"
 DEFAULT_OPENVR_INCLUDE_DIR = Path("/usr/include/openvr")
 DEFAULT_GLIBC_TARGET = "aarch64-linux-gnu.2.34"
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 SPDX_SPLIT_RE = re.compile(r"\s+(?:and|or)\s+", re.IGNORECASE)
@@ -1038,13 +1039,14 @@ def build_isolated_qemu_cmd(
     *,
     bwrap_bin: str = "bwrap",
     qemu_bin: str = "qemu-aarch64",
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> list[str]:
     """Construct an airtight ``bwrap --unshare-all --clearenv`` + ``qemu-aarch64`` command.
 
     The target ARM64 sysroot is bound read-only at ``/usr`` (with ``/lib`` -> ``usr/lib``,
     ``/lib64`` -> ``usr/lib``, ``/bin`` -> ``usr/bin``). Host ``qemu-aarch64`` and its
     exact x86_64 dynamic dependencies are bound read-only under ``/_emu/`` and invoked via
-    ``/_emu/ld-linux-x86-64.so.2 --library-path /_emu/lib /_emu/qemu-aarch64``.
+    ``/_emu/ld-linux-x86-64.so.2 --library-path /_emu/lib /_emu/qemu-aarch64 -cpu <qemu_cpu>``.
     No host ``/usr``, ``/home``, ``/etc``, ``/mnt``, hardware devices, or network exist
     inside the sandbox.
     """
@@ -1121,6 +1123,8 @@ def build_isolated_qemu_cmd(
             "--library-path",
             "/_emu/lib",
             "/_emu/qemu-aarch64",
+            "-cpu",
+            qemu_cpu,
             *target_argv,
         ]
     )
