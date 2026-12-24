@@ -16,6 +16,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -54,11 +55,14 @@ MIB = 1024 * 1024
 MAX_INITRD_BYTES = 80 * MIB
 MAX_UNPACKED_INITRD_BYTES = 212 * MIB
 MAX_CLIENT_BYTES = 2 * MIB
+MAX_SUPERVISOR_BYTES = 512 * 1024
 GUEST_MEMORY_MIB = 1024
 GUEST_TIMEOUT_SECONDS = 120
 ZINK_GUEST_TIMEOUT_SECONDS = 180
 ZINK_SERVICE_TIMEOUT_SECONDS = 155
 MAX_EXT4_MANIFEST_BYTES = 64 * MIB
+SUPERVISOR_CRATE = REPO / "vm/guest-xr"
+SUPERVISOR_TARGET = "aarch64-unknown-linux-musl"
 ZINK_PROBE_SOURCE = REPO / "vm/zink-probe/src/main.rs"
 ZINK_GLIBC_TARGET = "aarch64-linux-gnu.2.34"
 ZINK_RUST_TARGET = "aarch64-unknown-linux-gnu"
@@ -187,7 +191,7 @@ StandardInput=null
 StandardOutput=tty
 StandardError=inherit
 TTYPath=/dev/console
-ExecStart=/run/frico-native-xr/check.sh
+ExecStart=/run/frico-native-xr/bin/guest-xr
 TimeoutStartSec=95s
 TimeoutStopSec=4s
 KillMode=control-group
@@ -364,6 +368,7 @@ def _build_bootstrap(
     inputs: Path,
     verification: Any,
     client: bytes,
+    supervisor: bytes,
     *,
     zink_probe: bytes | None = None,
     extra_disk_digests: dict[str, str] | None = None,
@@ -387,6 +392,7 @@ def _build_bootstrap(
         entries.extend(extract_allowlisted_entries(archive, allowed))
     payload, provenance = _lavapipe_payload(inputs)
     payload.append(CpioEntry("payload/bin/frico-xr-stereo-frame", stat.S_IFREG | 0o755, data=client))
+    payload.append(CpioEntry("payload/bin/guest-xr", stat.S_IFREG | 0o755, data=supervisor))
     if zink_probe is not None:
         payload.append(CpioEntry("payload/bin/frico-zink-probe", stat.S_IFREG | 0o755, data=zink_probe))
     payload_hashes = {f"{XR_RUN}/{p.path.removeprefix('payload/')}": hashlib.sha256(p.data).hexdigest() for p in payload}
@@ -394,8 +400,6 @@ def _build_bootstrap(
     entries.extend(payload)
     entries.append(_text_entry("payload/SHA256SUMS", "".join(f"{digest}  {path}\n" for path, digest in hashes.items())))
     entries.append(_text_entry("init", INIT, executable=True))
-    guest = Path(__file__).with_name("guest_xr_guest.sh").read_text(encoding="utf-8")
-    entries.append(_text_entry("payload/check.sh", guest, executable=True))
     units = _units_for_mode(zink_probe is not None)
     entries.extend(_text_entry(f"units/{name}", body) for name, body in units.items())
     archive_data = encode_cpio_newc(entries)
@@ -438,6 +442,52 @@ def _build_client(stereo: Any, scratch: Path) -> bytes:
     if len(data) > MAX_CLIENT_BYTES:
         raise GuestXRError("Stereo client exceeds its dedicated byte cap")
     validate_aarch64_elf_bytes(data, "stereo client")
+    return data
+
+
+def _validate_supervisor_elf(data: bytes) -> None:
+    validate_aarch64_elf_bytes(data, "guest XR supervisor")
+    if len(data) < 64:
+        raise GuestXRError("Truncated guest XR supervisor ELF header")
+    elf_type, = struct.unpack_from("<H", data, 16)
+    entries, = struct.unpack_from("<Q", data, 32)
+    entry_size, count = struct.unpack_from("<HH", data, 54)
+    if (elf_type != 2 or entry_size != 56 or not 0 < count <= 32
+            or entries < 64 or entries + entry_size * count > len(data)):
+        raise GuestXRError("Expected a static ARM64 guest XR executable")
+    types = {struct.unpack_from("<I", data, entries + entry_size * index)[0] for index in range(count)}
+    if 1 not in types or types & {2, 3}:  # PT_LOAD, PT_DYNAMIC, PT_INTERP
+        raise GuestXRError("Guest XR supervisor must not require a dynamic loader")
+
+
+def _build_supervisor(scratch: Path) -> bytes:
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise GuestXRError("Cached nightly Cargo is required for the guest XR supervisor")
+    manifest = SUPERVISOR_CRATE / "Cargo.toml"
+    env = os.environ.copy()
+    for name in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
+        env.pop(name, None)
+    env.update(
+        RUSTUP_AUTO_INSTALL="0", CARGO_NET_OFFLINE="true", LC_ALL="C",
+        TMPDIR=str(scratch), CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="rust-lld",
+        RUSTFLAGS="-Zthreads=4 -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static",
+    )
+    timeout = 90
+    with tempfile.TemporaryDirectory(prefix="guest-xr-build-", dir=scratch) as temporary:
+        build = Path(temporary)
+        target_dir = build / "target"
+        _run_guest_build(
+            [cargo, "+nightly", "build", "--release", "--locked", "--offline",
+             "--manifest-path", str(manifest), "--target-dir", str(target_dir),
+             "--target", SUPERVISOR_TARGET, "--bin", "guest-xr", "-j", "4"],
+            env, build, time.monotonic() + timeout, timeout, label="Guest XR supervisor",
+        )
+        with (target_dir / SUPERVISOR_TARGET / "release/guest-xr").open("rb") as stream:
+            data = stream.read(MAX_SUPERVISOR_BYTES + 1)
+    if len(data) > MAX_SUPERVISOR_BYTES:
+        raise GuestXRError("Guest XR supervisor exceeds its dedicated byte cap")
+    _validate_supervisor_elf(data)
     return data
 
 
@@ -510,7 +560,7 @@ def compile_zink_probe(
         ]
         # Like the stereo client, use installed GNU std if present; otherwise
         # combine Cargo's locked dependency closure with the installed rust-src vendor.
-        sysroot = _run_zink_build(
+        sysroot = _run_guest_build(
             [tools["rustc"], "+nightly", "--print", "sysroot"], env, build, deadline, timeout_seconds,
         ).strip()
         rustlib = Path(sysroot) / "lib/rustlib"
@@ -519,7 +569,7 @@ def compile_zink_probe(
             if not std_vendor.is_dir():
                 raise GuestXRError("ARM64 GNU Rust std or matching vendored nightly rust-src is required for Zink")
             vendor = build / "vendor"
-            config = _run_zink_build(
+            config = _run_guest_build(
                 [tools["cargo"], "+nightly", "vendor", "--offline", "--locked", "--versioned-dirs",
                  "--manifest-path", str(manifest.resolve()), str(vendor)],
                 env, build, deadline, timeout_seconds,
@@ -532,14 +582,14 @@ def compile_zink_probe(
             config_path.write_text(config, encoding="utf-8")
             cmd.extend(("-Z", "build-std=std,panic_abort", "--config", str(config_path)))
 
-        _run_zink_build(cmd, env, build, deadline, timeout_seconds)
+        _run_guest_build(cmd, env, build, deadline, timeout_seconds)
         artifact = build / "target" / ZINK_RUST_TARGET / "release/zink-probe"
         with artifact.open("rb") as stream:
             data = stream.read(MAX_CLIENT_BYTES + 1)
         if len(data) > MAX_CLIENT_BYTES:
             raise GuestXRError("Zink probe exceeds its dedicated byte cap")
         validate_aarch64_elf_bytes(data, "zink probe")
-        abi = _run_zink_build(
+        abi = _run_guest_build(
             [tools["readelf"], "-dVW", str(artifact)], env, build, deadline, timeout_seconds,
         )
         _verify_zink_probe_abi(abi)
@@ -549,25 +599,28 @@ def compile_zink_probe(
     return data
 
 
-def _run_zink_build(
+def _run_guest_build(
     cmd: list[str], env: dict[str, str], cwd: Path, deadline: float, timeout: int,
+    *, label: str = "Zink probe",
 ) -> str:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise GuestXRError(f"Zink probe compilation timed out after {timeout}s")
+        raise GuestXRError(f"{label} compilation timed out after {timeout}s")
     with subprocess.Popen(
         cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, start_new_session=True,
     ) as proc:
         try:
             output, diagnostic = proc.communicate(timeout=remaining)
-        except subprocess.TimeoutExpired as exc:
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
             _terminate_process_group(proc)
             proc.communicate()
-            raise GuestXRError(f"Zink probe compilation timed out after {timeout}s") from exc
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            raise GuestXRError(f"{label} compilation timed out after {timeout}s") from exc
     if proc.returncode != 0:
         detail = (diagnostic or output).decode("utf-8", "replace").strip()
-        raise GuestXRError(f"Zink probe compilation failed (rc={proc.returncode}): {detail[-1000:]}")
+        raise GuestXRError(f"{label} compilation failed (rc={proc.returncode}): {detail[-1000:]}")
     return output.decode("utf-8", "replace")
 
 
@@ -876,6 +929,7 @@ def run_check(
         initrd = scratch / "bootstrap.cpio.gz"
         _decompress_gzip_kernel(Path(verification.kernel_path), kernel)
         client = _build_client(stereo, scratch)
+        supervisor = _build_supervisor(scratch)
         zink_probe = (
             compile_zink_probe(scratch / "frico-zink-probe", work_dir=scratch)
             if check_zink
@@ -886,6 +940,7 @@ def run_check(
             inputs,
             verification,
             client,
+            supervisor,
             zink_probe=zink_probe,
             extra_disk_digests=zink_disk_digests,
         )

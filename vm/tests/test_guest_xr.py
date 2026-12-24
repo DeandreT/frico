@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -102,6 +103,22 @@ class GuestXREvidenceTests(unittest.TestCase):
 
 
 class GuestXRIntegrityTests(unittest.TestCase):
+    def test_supervisor_rejects_dynamic_or_truncated_arm64_elf(self) -> None:
+        data = bytearray(120)
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHIQQQ", data, 16, 2, 183, 1, 0x400000, 64, 0)
+        struct.pack_into("<HHH", data, 52, 64, 56, 1)
+        struct.pack_into("<I", data, 64, 1)
+        guest_xr._validate_supervisor_elf(bytes(data))
+        with self.assertRaisesRegex(guest_xr.GuestXRError, "static ARM64"):
+            guest_xr._validate_supervisor_elf(bytes(data[:-1]))
+        for kind in (2, 3):
+            dynamic = data + data[64:]
+            struct.pack_into("<H", dynamic, 56, 2)
+            struct.pack_into("<I", dynamic, 120, kind)
+            with self.subTest(kind=kind), self.assertRaisesRegex(guest_xr.GuestXRError, "dynamic loader"):
+                guest_xr._validate_supervisor_elf(bytes(dynamic))
+
     def test_requires_pinned_native_member_and_systemd_digest(self):
         pins = {path.lstrip("/"): digest for path, digest in guest_xr.DISK_RUNTIME.items()}
         pins["usr/lib/systemd/systemd"] = "1" * 64
@@ -497,12 +514,14 @@ class GuestXRZinkTests(unittest.TestCase):
             # 1. --check-zink fails preflight cleanly on a plain disk BEFORE compiling or booting.
             with (
                 patch.object(guest_xr, "verify_native_boot_inputs", return_value=ver),
+                patch.object(guest_xr, "_build_supervisor") as mock_supervisor,
                 patch.object(guest_xr, "compile_zink_probe") as mock_compile,
                 patch.object(guest_xr, "_run_qemu") as mock_qemu,
             ):
                 with self.assertRaisesRegex(guest_xr.GuestXRError, "Gamescope-enabled native disk"):
                     guest_xr.run_check(bundle, inputs, work, check_zink=True)
                 mock_compile.assert_not_called()
+                mock_supervisor.assert_not_called()
                 mock_qemu.assert_not_called()
 
             # 2. Default mode (check_zink=False) remains unchanged on the plain disk.
@@ -512,6 +531,7 @@ class GuestXRZinkTests(unittest.TestCase):
                 patch.object(guest_xr.shutil, "which", return_value="/usr/bin/qemu-system-aarch64"),
                 patch.object(guest_xr, "_decompress_gzip_kernel"),
                 patch.object(guest_xr, "_build_client", return_value=b"ELF"),
+                patch.object(guest_xr, "_build_supervisor", return_value=b"SUPERVISOR"),
                 patch.object(guest_xr, "compile_zink_probe") as mock_compile,
                 patch.object(guest_xr, "_build_bootstrap", return_value=(1234, {"/run/frico-native-xr/bin/frico-xr-stereo-frame": "4" * 64}, [])) as mock_boot,
                 patch.object(guest_xr, "_run_qemu", return_value=(0, False, _console(self.stereo_reports))) as mock_qemu,
@@ -527,6 +547,7 @@ class GuestXRZinkTests(unittest.TestCase):
             self.assertNotIn("check_zink", report)
             mock_compile.assert_not_called()
             self.assertIsNone(mock_boot.call_args.kwargs["zink_probe"])
+            self.assertEqual(mock_boot.call_args.args[4], b"SUPERVISOR")
             self.assertEqual(mock_qemu.call_args.kwargs["timeout_seconds"], guest_xr.GUEST_TIMEOUT_SECONDS)
 
             # 3. With pinned Gamescope providers present, --check-zink wires probe, digests, timeout, and report.
@@ -536,6 +557,7 @@ class GuestXRZinkTests(unittest.TestCase):
                 patch.object(guest_xr.shutil, "which", return_value="/usr/bin/qemu-system-aarch64"),
                 patch.object(guest_xr, "_decompress_gzip_kernel"),
                 patch.object(guest_xr, "_build_client", return_value=b"ELF1"),
+                patch.object(guest_xr, "_build_supervisor", return_value=b"SUPERVISOR"),
                 patch.object(guest_xr, "compile_zink_probe", return_value=b"ELF2") as mock_compile,
                 patch.object(guest_xr, "_build_bootstrap", return_value=(1235, {"/run/frico-native-xr/bin/frico-zink-probe": "5" * 64}, [])) as mock_boot,
                 patch.object(guest_xr, "_run_qemu", return_value=(0, False, _console_with_zink(self.stereo_reports, self.zink_entries))) as mock_qemu,
@@ -551,6 +573,7 @@ class GuestXRZinkTests(unittest.TestCase):
             self.assertEqual(tuple(report["cases"]), guest_xr.CASES + guest_xr.ZINK_CASES)
             mock_compile.assert_called_once()
             self.assertEqual(mock_boot.call_args.kwargs["zink_probe"], b"ELF2")
+            self.assertEqual(mock_boot.call_args.args[4], b"SUPERVISOR")
             self.assertEqual(mock_boot.call_args.kwargs["extra_disk_digests"], guest_xr.DISK_ZINK_PROVIDERS)
             self.assertEqual(mock_qemu.call_args.kwargs["timeout_seconds"], guest_xr.ZINK_GUEST_TIMEOUT_SECONDS)
 
@@ -698,8 +721,25 @@ class GuestXRZinkTests(unittest.TestCase):
                 patch.object(guest_xr, "_lavapipe_payload", side_effect=fake_lavapipe),
             ):
                 out_default = root / "default.cpio.gz"
-                _, payload_def, prov_def = guest_xr._build_bootstrap(out_default, root, ver, b"STEREO")
+                _, payload_def, prov_def = guest_xr._build_bootstrap(
+                    out_default, root, ver, b"STEREO", b"SUPERVISOR",
+                )
                 def_entries = parse_cpio_newc(gzip.decompress(out_default.read_bytes()))
+                self.assertEqual(def_entries["payload/bin/guest-xr"], b"SUPERVISOR")
+                self.assertNotIn("payload/check.sh", def_entries)
+                unit = def_entries["units/frico-guest-xr.service"]
+                for setting in (
+                    b"ExecStart=/run/frico-native-xr/bin/guest-xr\n", b"DynamicUser=yes",
+                    b"RuntimeDirectoryMode=0700", b"UMask=0077", b"KillMode=control-group",
+                    b"TimeoutStopSec=4s", b"LimitCORE=0",
+                ):
+                    self.assertIn(setting, unit)
+                supervisor_hash = hashlib.sha256(b"SUPERVISOR").hexdigest()
+                self.assertEqual(payload_def["/run/frico-native-xr/bin/guest-xr"], supervisor_hash)
+                self.assertIn(
+                    f"{supervisor_hash}  /run/frico-native-xr/bin/guest-xr\n".encode(),
+                    def_entries["payload/SHA256SUMS"],
+                )
                 self.assertNotIn("payload/bin/frico-zink-probe", def_entries)
                 self.assertNotIn(b"FRICO_GUEST_XR_CHECK_ZINK=1", def_entries["units/frico-guest-xr.service"])
                 self.assertIn(b"TimeoutStartSec=95s", def_entries["units/frico-guest-xr.service"])
@@ -712,6 +752,7 @@ class GuestXRZinkTests(unittest.TestCase):
                     root,
                     ver,
                     b"STEREO",
+                    b"SUPERVISOR",
                     zink_probe=b"ZINKPROBE",
                     extra_disk_digests=guest_xr.DISK_ZINK_PROVIDERS,
                 )
