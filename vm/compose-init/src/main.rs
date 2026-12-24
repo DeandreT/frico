@@ -4,6 +4,7 @@
 mod fixture;
 mod mounts;
 mod session_binding;
+mod system_observation;
 mod tree;
 
 use std::fs::{self, File};
@@ -64,6 +65,7 @@ fn inspect(mounts: &mut Mounts, options: Options<'_>) -> Check<Counts> {
     let lower = Path::new(LOWER);
     let merged = Path::new(MERGED);
     mounts.prepare(options.subvolid)?;
+    system_observation::inspect(lower, options, &raw_index)?;
     index.check_conflicts(lower)?;
     tree::check_lower(lower)?;
     mounts.compose(options.subvolid)?;

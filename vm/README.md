@@ -244,6 +244,69 @@ conflict/unsafe-lower refusals, target metadata checks, and guest-only
 unmount/poweroff. Neither layer executes. The observations for activation,
 physical boot, DRM, and Steam remain false.
 
+#### Opt-in system observation
+
+Use a trusted static ARM64 `compose-init` built with `--features system-observation`.
+Run the same selected Btrfs command above, adding
+`--system-observation-profile "$PROFILE" --system-observation-sha256 "$PROFILE_SHA256"`.
+The flags are paired. Pin the host profile independently and keep it private.
+The profile is a versioned, five-line ASCII file with a final newline:
+
+```text
+steam-frame-system-observation-v1
+config SHA256 /etc/sddm.conf
+desktop SHA256 /usr/share/wayland-sessions/example.desktop
+launcher /usr/bin/example-launcher
+client -
+```
+
+These are example paths for an explicitly declared layout. This profile does
+not encode a known stock Steam Frame configuration. The two in-volume file
+pins are lowercase SHA-256; each pinned text file is limited to 16 KiB of
+ASCII. The only supported selector is a nominated
+`/etc/sddm.conf` or single `.conf` under `/etc/sddm.conf.d` or
+`/usr/lib/sddm/sddm.conf.d`, containing `[Autologin]` and one plain
+`Session=<basename>.desktop`. Any other `.conf` in those directories, an
+additional `/etc/sddm.conf`, or other selection directives are refused. The
+named desktop entry must be in `/usr/share/wayland-sessions` or
+`/usr/share/xsessions`, without a second match. Its `[Desktop Entry]` requires
+exactly `Type=Application`, `Name=…`, and `Exec=<declared absolute launcher>`.
+Arguments, variables, field codes, other keys and shell forms are unsupported.
+This reports a selection relationship in the pinned files; it does not infer
+SDDM runtime, saved session state, generated config, or per-user overrides.
+
+`launcher` and an optional `client` candidate use canonical absolute paths
+under `/usr/bin/`, `/usr/libexec/`, `/usr/lib/steam/` or `/opt/steamvr/bin/`.
+Each component uses letters, digits, `.`, `_`, and `-`, with no leading dot;
+paths are limited to 240 bytes.
+An explicit client path must end in `/steam`; use `-` if no path is known.
+Only the three documented `/opt/steamvr/bin/linuxarm64/` roles are inspected.
+Executable evidence requires an execute bit, a regular single-link node, and
+little-endian AArch64 ELF64 with an aligned entry backed by an executable load
+segment. All symlinks, mount and nested-subvolume crossings, unstable inodes,
+and special nodes at inspected paths are refused. Shell wrappers are
+classified from their header and never interpreted; foreign ISA is reported
+separately from native evidence. No home path or archive member is read.
+
+`system_observation` emits only fixed role/status fields. `direct_aarch64`
+means the pinned selection directly names the owner-declared native client
+candidate. `native_unselected` means a native candidate was observed without
+that selection, and `bootstrap_only` means the bounded Zstandard header check
+passed with no observed installed main. Other layouts can remain unresolved.
+The profile does not assert upstream provenance, Steam readiness, loader or
+symbol closure, or that any software was run.
+
+Use a system-only selection without owner data. The observation opens only
+the declared system files; the existing composition step still checks the
+whole selected lower's filesystem metadata for unsafe objects.
+PID 1 observes only the verified `ro,nosuid,nodev,noexec` system lower, before
+checking overlay conflicts. The launcher verifies the receipt against the
+volume, subvolume, target, profile and nonce, and publishes its statuses only
+after unchanged-volume and clean-shutdown checks. A composition collision
+still exits `2` even if an observation is present; composition exit `0` never
+means that observation established a native client. Neither input layer
+executes. This opt-in is independent of the synthetic policy below.
+
 #### Synthetic effective-session binding
 
 For the opt-in `synthetic-steam-session-v1` policy, use a `compose-init`
