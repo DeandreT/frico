@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+
+[package]
+name = "boot-image"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Host-only offline packer and verifier for Frico's Android v2 diagnostics boot image."
+publish = false
+
+[lib]
+name = "boot_image"
+path = "src/lib.rs"
+
+[[bin]]
+name = "boot-image"
+path = "src/main.rs"
+
+[dependencies]
+artifact-integrity = { path = "../artifact-integrity" }
+clap = { version = "4.6", features = ["derive"] }
+# The system zlib backend reproduces CPython's deflate bytes; other backends change the ramdisk hash.
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+tempfile = "3.27"

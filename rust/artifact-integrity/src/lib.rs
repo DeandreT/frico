@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Deandre Thomas and Frico contributors
+//! Offline artifact integrity primitives shared by Frico's Rust and Python tooling.
+//!
+//! - [`digest`]: SHA-256 values with strict manifest and lenient pin parsing.
+//! - [`relpath`]: canonical relative-path policies.
+//! - [`confined`]: descriptor-relative, no-follow opening, bounded hashing and listing.
+//! - [`overlay`]: fail-closed verification of `manifest.json` overlay trees.
+//! - [`bridge`]: the versioned JSON protocol used by the typed Python boundary.
+
+#![deny(unsafe_code)]
+
+pub mod bridge;
+pub mod confined;
+pub mod digest;
+pub mod overlay;
+pub mod relpath;

@@ -1,0 +1,44 @@
+# Offline Rust diagnostics image engine
+
+`boot-image` is a Linux host package for Frico's deterministic Android v2
+diagnostics container. It is a separate workspace member, outside the
+default device-tool build. The production entry point remains the Python
+packer until its wrapper is deliberately switched over.
+
+```sh
+boot-image pack --kernel-bundle "$bundle" --kernel-audit "$receipt" \
+  --init "$init" --init-sha256 "$init_sha256" --output "$private/boot.img"
+
+boot-image verify --kernel-bundle "$bundle" --kernel-audit "$receipt" \
+  --init "$init" --init-sha256 "$init_sha256" --boot-image "$private/boot.img"
+```
+
+The caller must establish trust in the receipt from the independently run
+kernel audit. `verified: true` and four SHA-256s bind the receipt to the exact
+bounded reads of `Image`, `Image.gz`, `sm8250-pico4-phoenix.dtb`, and `config`.
+`artifacts.json` is a required bundle member and cannot replace the audit
+receipt. The `--init-sha256` pin must come from the separate production init
+handoff. Matching inputs do not authenticate their provenance by themselves.
+
+Both commands default to raw `Image`. Select `--kernel-format gzip` on both
+commands for the gzip-kernel container. The initramfs is always deterministic
+gzip over the exact six-entry root-owned newc archive. The host system zlib
+backend is intentional: the compressed bytes must match Python's reference.
+
+`--layout` is the existing arithmetic-only numeric reference. Without it,
+the report uses the synthetic layout. `verify` can optionally read
+`--handoff-evidence` for a separate comparison of submitted RAM ranges; it
+cannot combine that option with `--extract-to`. A range comparison establishes
+neither actual loader behavior nor hardware safety or boot authorization.
+`physical_handoff_verified` remains `false`.
+
+An output or extraction parent must already be private (`0700`), caller
+owned, absolute, and outside Git worktrees. Destinations are created fresh;
+inputs and parent traversal reject symlinks. Extraction writes only
+verified section files and never expands a filesystem archive.
+
+The host `boot-image` tests compare raw and gzip images and JSON reports
+against the unchanged Python test fixtures. They also use installed AOSP
+tools when available to independently unpack and reproduce the image. The
+reference fixture's audit double is synthetic and is never an approval for
+production inputs.
