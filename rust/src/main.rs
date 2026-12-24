@@ -37,6 +37,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     #[command(hide = true)]
+    InspectImageV1,
+    #[command(hide = true)]
     Artifact {
         #[command(subcommand)]
         command: ArtifactCommand,
@@ -209,6 +211,7 @@ fn main() -> ExitCode {
 
     let format = cli.format;
     match cli.command {
+        Command::InspectImageV1 => ExitCode::from(device_tools::image_inspect::serve_stdio()),
         Command::Artifact {
             command: ArtifactCommand::PythonV1,
         } => ExitCode::from(artifact_integrity::bridge::serve_stdio()),

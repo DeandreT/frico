@@ -9,4 +9,5 @@ pub mod common;
 pub mod device;
 pub mod firmware;
 pub mod hardware;
+pub mod image_inspect;
 pub mod kernel;
