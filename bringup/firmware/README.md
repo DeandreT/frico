@@ -8,7 +8,9 @@
 
 The component size and SHA-256 facts are from the [Overpressure Phoenix public firmware catalog](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/tooling/stock/firmware.json). Component verification does not independently verify the complete ZIP or its other contents. Neither mode establishes manufacturer authenticity, physical edition, rollback readiness, or release eligibility.
 
-Run as an unprivileged owner on Linux with Python 3.11+, libbrotli (`/usr/lib/libbrotlidec.so.1`), bubblewrap with user namespaces, and e2fsprogs `debugfs` (`/usr/bin/debugfs`). This optional tool requires Python's descriptor-anchored directory cleanup; Frico's core Python requirement is unchanged. The installed paths match the Arch Linux host. Allow about 2 GiB of memory headroom. Vendor reconstruction uses anonymous memory, and `debugfs` reads the sealed image in a network-isolated sandbox. The OTA must be an owner-readable regular file on a supported local filesystem.
+Run as an unprivileged owner on Linux with the trusted prebuilt `firmware-image` ELF, libbrotli (`libbrotlidec.so.1`), bubblewrap with user namespaces, and e2fsprogs `debugfs` (`/usr/bin/debugfs`). The Python launcher uses the standard paired-engine mechanism: a trusted absolute `FRICO_FIRMWARE_IMAGE_BIN` with basename `firmware-image`, or the installed `sys.prefix/bin/firmware-image`. It does not build or search `PATH`. The native stage consumer uses the same engine for bounded MDT inspection.
+
+Allow about 2 GiB of memory headroom. Vendor reconstruction uses anonymous memory, and `debugfs` reads the sealed image in a network-isolated sandbox. The OTA must be an owner-readable regular file on a supported local filesystem.
 
 ```bash
 python3 -B /path/to/frico/bringup/firmware/stage.py inventory \
@@ -30,7 +32,7 @@ The allowlist reads the Qualcomm modem FAT16 and the vendor v4 transfer-list/Bro
 
 The per-unit SLPI registry, camera/IMU/lens calibration, optional audio profile, and runtime P4AC export are separate inputs. The tool does not read device state, mount filesystems, run vendor binaries, or write to the headset or source OTA. Keep the staged tree private; its vendor payloads retain their original terms. Frico's staging code is MIT-licensed.
 
-Offline synthetic tests also require the `brotli` CLI and `mkfs.ext4`:
+Offline synthetic tests also require the `brotli` CLI and `mkfs.ext4`, plus the paired native and DSP executables for the consumer handoffs:
 
 ```bash
 python3 -B -m unittest discover -s /path/to/frico/bringup/firmware -v

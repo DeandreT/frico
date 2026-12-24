@@ -333,7 +333,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp = sub.add_parser("compare-base", help="Read-only confined comparison of a bundle against an offline base")
     p_cmp.add_argument("--bundle", type=Path, required=True, help="Existing frico_native bundle directory")
     p_cmp.add_argument("--base-dir", type=Path, required=True, help="Offline prepared ARM64 base directory")
-    p_cmp.add_argument("--firmware-stage", type=Path, help="Also check an absolute private PICO 4 firmware stage (read-only)")
+    p_cmp.add_argument(
+        "--firmware-stage",
+        type=Path,
+        help=(
+            "Check an absolute private PICO 4 firmware stage read-only. Requires the trusted prebuilt "
+            "firmware-image (FRICO_FIRMWARE_IMAGE_BIN or sys.prefix/bin/firmware-image)."
+        ),
+    )
     p_cmp.add_argument("--check-steam-session", action="store_true",
                        help="Check the static Steam user launch graph on the proposed offline overlay")
     p_cmp.add_argument("--format", choices=("text", "json"), default="text")

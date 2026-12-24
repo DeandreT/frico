@@ -1,6 +1,12 @@
 # Check a private PICO 4 firmware stage
 
-`frico_native compare-base` can check an already-created [private firmware stage](../bringup/firmware/README.md) beside a verified PICO 4 bundle and a prepared offline ARM64 base:
+`frico_native compare-base` can check an already-created [private firmware stage](../bringup/firmware/README.md) beside a verified PICO 4 bundle and a prepared offline ARM64 base.
+
+The `--firmware-stage` check also requires the trusted prebuilt `firmware-image`
+for MDT inspection. Set `FRICO_FIRMWARE_IMAGE_BIN` to its absolute path (the
+file must be named `firmware-image`), or use the paired
+`sys.prefix/bin/firmware-image`. The direct entrypoint uses this pairing
+without searching `PATH` or building the executable.
 
 ```bash
 PYTHONPATH=native/src python3 -B -m frico_native compare-base \

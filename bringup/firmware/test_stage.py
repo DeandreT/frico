@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Offline end-to-end cases with invented FAT16, ext4 and OTA data."""
+"""Synthetic OTA builders shared by the firmware and unchanged consumer tests."""
 
-from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import replace
+from __future__ import annotations
+
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -13,17 +12,26 @@ import struct
 import subprocess
 import sys
 import tempfile
+from typing import TypeAlias
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from component_sets import ComponentSet
-from containers import BLUETOOTH, METADATA, MODEM, ImageReference, Refused
-import stage
-import vendor as vendor_reader
-from vendor import _decoded
-
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "src"))
+
+from frico import _firmware_image
+from frico._engine import (
+    EngineResult,
+    EngineSpec,
+    EngineUnavailable,
+    VerifyArchiveAt,
+    run_engine,
+)
+
+BLUETOOTH = "firmware-update/BTFM.bin"
+METADATA = "META-INF/com/android/metadata"
+MODEM = "firmware-update/NON-HLOS.bin"
 BLOCK = 4096
 ELF = b"\x7fELF synthetic Wi-Fi record"
 SEGMENT = b"synthetic DSP load segment"
@@ -32,9 +40,23 @@ METADATA_BODY = (
     b"ota-type=BLOCK\npre-device=PICOA8110\n"
     b"post-build=synthetic/Phoenix_ovs/PICOA8110:10/demo/5.13.8-release:user/test-keys\n"
 )
+FatTree: TypeAlias = dict[str, "bytes | FatTree"]
+_FW = "usr/lib/firmware"
+_WIFI = f"{_FW}/ath11k/QCA6390/hw2.0"
+_ZAP = f"{_FW}/qcom/sm8250/pico/phoenix"
+_AUDIO = "usr/share/qcom/pico4-audio"
+_SENSORS = "usr/share/qcom/pico4/sensors"
+_EXTERNAL = [
+    "per-unit SLPI registry and registry version",
+    "per-unit camera, IMU, and lens calibration",
+    "runtime P4AC audio export and optional per-unit audio profile",
+]
+_COUNTS = {
+    "adreno650": 3, "audio": 5, "dsp-adsp": 2, "dsp-cdsp": 2, "dsp-slpi": 2, "sensors": 2, "wifi-qca6390": 3,
+}
 
 
-def mdt(*, unsplit=False):
+def mdt(*, unsplit: bool = False) -> bytes:
     header = bytearray(84)
     header[:7] = b"\x7fELF\x01\x01\x01"
     struct.pack_into("<I", header, 28, 52)
@@ -44,76 +66,133 @@ def mdt(*, unsplit=False):
     return bytes(header) + (SEGMENT if unsplit else b"")
 
 
-def fat16(tree):
-    """Synthetic short FAT16 with 8.3 names and nontrivial regular-file chains."""
-    sector, fat_sectors, root_entries, total_sectors = 512, 32, 32, 8192
+def fat16(tree: FatTree) -> bytes:
+    sector, fat_sectors, root_entries = 512, 32, 32
     root = (1 + fat_sectors) * sector
     data = root + root_entries * 32
     image = bytearray(data)
-    image[:3] = b"\xeb\x3c\x90"
-    image[3:11] = b"FRICOFAT"
     image[510:512] = b"\x55\xaa"
-    struct.pack_into("<HBHBHHBHHHII", image, 11, sector, 1, 1, 1, root_entries,
-                     total_sectors, 0xf8, fat_sectors, 32, 64, 0, 0)
+    struct.pack_into("<HBHBHHBH", image, 11, sector, 1, 1, 1, root_entries, 8192, 0xf8, fat_sectors)
     struct.pack_into("<2H", image, sector, 0xfff8, 0xffff)
     next_cluster = 2
 
-    def allocate(size):
+    def directory(entries: FatTree, offset: int) -> None:
         nonlocal next_cluster
-        count = max(1, (size + sector - 1) // sector)
-        first = next_cluster
-        next_cluster += count
-        for cluster in range(first, next_cluster):
-            end = 0xffff if cluster + 1 == next_cluster else cluster + 1
-            struct.pack_into("<H", image, sector + cluster * 2, end)
-        image.extend(b"\0" * (count * sector))
-        return first, data + (first - 2) * sector
-
-    def directory(entries, offset):
         assert len(entries) < 16
-        for i, (name, value) in enumerate(entries.items()):
-            label, _, suffix = name.upper().partition(".")
-            record = offset + i * 32
-            image[record:record + 11] = (label.ljust(8) + suffix.ljust(3)).encode("ascii")
-            nested = isinstance(value, dict)
-            size = 0 if nested else len(value)
-            first, position = allocate(size)
-            image[record + 11] = 16 if nested else 32
+        for index, (name, value) in enumerate(entries.items()):
+            leaf, _, suffix = name.upper().partition(".")
+            record = offset + index * 32
+            size = len(value) if isinstance(value, bytes) else 0
+            clusters = max(1, (size + sector - 1) // sector)
+            first = next_cluster
+            next_cluster += clusters
+            for current in range(first, next_cluster):
+                following = 0xffff if current + 1 == next_cluster else current + 1
+                struct.pack_into("<H", image, sector + current * 2, following)
+            image.extend(b"\0" * (clusters * sector))
+            image[record:record + 11] = (leaf.ljust(8) + suffix.ljust(3)).encode("ascii")
+            image[record + 11] = 32 if isinstance(value, bytes) else 16
             struct.pack_into("<HI", image, record + 26, first, size)
-            if nested:
-                directory(value, position)
-            else:
+            position = data + (first - 2) * sector
+            if isinstance(value, bytes):
                 image[position:position + size] = value
+            else:
+                directory(value, position)
 
     directory(tree, root)
     return bytes(image)
 
 
-def vendor_image(root):
+def vendor_image(root: Path) -> bytes:
     fd = os.memfd_create("frico-synthetic-ext4")
-    with os.fdopen(fd, "r+b") as file:
-        file.truncate(8 * 1024**2)
-        command = ["/usr/bin/mkfs.ext4", "-q", "-F", "-b", "4096", "-d", str(root),
-                   f"/proc/self/fd/{fd}"]
-        subprocess.run(command, pass_fds=(fd,), check=True, capture_output=True)
-        return file.read()
+    with os.fdopen(fd, "r+b") as stream:
+        stream.truncate(8 * 1024**2)
+        subprocess.run(
+            ["/usr/bin/mkfs.ext4", "-q", "-F", "-b", "4096", "-d", str(root), f"/proc/self/fd/{fd}"],
+            pass_fds=(fd,), check=True, capture_output=True,
+        )
+        return stream.read()
 
 
-def compressed(data):
-    return subprocess.run(["/usr/bin/brotli", "-q", "1", "-c"], input=data, capture_output=True,
-                          check=True).stdout
+def compressed(data: bytes) -> bytes:
+    return subprocess.run(
+        ["/usr/bin/brotli", "-q", "1", "-c"], input=data, capture_output=True, check=True,
+    ).stdout
+
+
+def expected_files(bluetooth: bool) -> dict[str, bytes]:
+    files = {
+        f"{_ZAP}/a650_zap.mdt": mdt(unsplit=True),
+        f"{_FW}/qcom/a650_sqe.fw": b"dummy SQE",
+        f"{_FW}/qcom/a650_gmu.bin": b"dummy GMU",
+        f"{_SENSORS}/sns_reg.conf": b"synthetic sensor config",
+        f"{_SENSORS}/config/synthetic.json": b'{"test":true}',
+        f"{_AUDIO}/acdb/adsp_avs_config.acdb": b"synthetic AVS config",
+        f"{_AUDIO}/dsp/adsp/libcapi_synthetic.so": b"synthetic CAPI",
+        f"{_AUDIO}/dsp/adsp/sami_audio_config.json": b'{"test":true}',
+        "usr/lib/pico4-audio/acdb/global.acdb": b"QCMSNDDB" + b"\0" * 8 + b"GCDB" + b"\0" * 12,
+        "usr/lib/pico4-audio/acdb/device.acdb": b"QCMSNDDB" + b"\0" * 8 + b"AVDB" + b"\0" * 12,
+        f"{_WIFI}/amss.bin": b"\x7fELF synthetic Wi-Fi record" * 60,
+        f"{_WIFI}/m3.bin": b"\x7fELF synthetic Wi-Fi record",
+        f"{_WIFI}/board.bin": b"\x7fELF synthetic Wi-Fi record",
+    }
+    for name in ("adsp", "cdsp", "slpi"):
+        files[f"{_FW}/{name}.mdt"] = mdt()
+        files[f"{_FW}/{name}.b00"] = b"synthetic DSP load segment"
+    if bluetooth:
+        files[f"{_FW}/qca/htbtfw20.tlv"] = b"bt"
+        files[f"{_FW}/qca/htnv20.bin"] = b"nv"
+    return files
+
+
+def expected_summary(mode: str, bluetooth: bool) -> dict[str, object]:
+    counts = dict(_COUNTS)
+    if bluetooth:
+        counts["bluetooth-qca6390"] = 2
+    return {
+        "schema": "frico.private_firmware.v1", "mode": mode, "target": "phoenix_ovs", "version": "5.13.8",
+        "files_by_subsystem": dict(sorted(counts.items())), "external_inputs": _EXTERNAL,
+    }
+
+
+def _invoke(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-B", str(HERE / "stage.py"), *args], cwd="/",
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
+def component_fixture(root: Path) -> dict[str, tuple[int, str]]:
+    """Return independent synthetic reference facts for the Rust unit test."""
+    case = StageTests()
+    case.root = root
+    pins: dict[str, tuple[int, str]] = {}
+    build_image = vendor_image
+
+    def image_with_pin(source: Path) -> bytes:
+        image = build_image(source)
+        size = len(image) + BLOCK
+        pins["vendor"] = (size, hashlib.sha256(image + bytes(BLOCK)).hexdigest())
+        return image
+
+    with patch(f"{__name__}.vendor_image", new=image_with_pin):
+        path = case.fixture()
+    with zipfile.ZipFile(path) as ota:
+        for name, member in (("modem", MODEM), ("bt", BLUETOOTH)):
+            data = ota.read(member)
+            pins[name] = (len(data), hashlib.sha256(data).hexdigest())
+    return pins
 
 
 class StageTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.scratch = tempfile.TemporaryDirectory(prefix="frico-firmware-test-")
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
         self.output = self.root / "new-output"
 
-    def fixture(self, *, delta=False, duplicate=False, missing_split=False, symlink=False,
-                bad_crc=False, reference=False, gap=False, metadata=METADATA_BODY):
-        vendor = self.root / "vendor"
+    def fixture(self, *, delta: bool = False, duplicate: bool = False, missing_split: bool = False,
+                symlink: bool = False, bad_crc: bool = False, bad_brotli: bool = False,
+                bad_identity: bool = False) -> Path:
+        source = self.root / "vendor"
         files = {
             "firmware/a650_zap.mdt": mdt(unsplit=True),
             "firmware/a650_sqe.fw": b"dummy SQE",
@@ -129,259 +208,208 @@ class StageTests(unittest.TestCase):
             "lib/rfsa/adsp/unrelated.so": b"ignored",
         }
         for relative, payload in files.items():
-            path = vendor / relative
+            path = source / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)
         if symlink:
-            path = vendor / "firmware/a650_sqe.fw"
-            path.unlink()
-            path.symlink_to("/untrusted/firmware")
-        image = vendor_image(vendor)
-        total = len(image) // BLOCK
-        split = total // 2
+            target = source / "firmware/a650_sqe.fw"
+            target.unlink()
+            target.symlink_to("/synthetic/not-readable")
+        image = vendor_image(source)
+        blocks = len(image) // BLOCK
+        halfway = blocks // 2
+        modem: FatTree = {"qca6390": {"amss20.bin": ELF * 60, "m3.bin": ELF, "bdwlanq.elf": ELF}}
+        for name in ("adsp", "slpi", "cdsp"):
+            modem[f"{name}.mdt"] = mdt()
+            if not (name == "slpi" and missing_split):
+                modem[f"{name}.b00"] = SEGMENT
         pack = self.root / "input.zip"
-        modem = {}
-        for dsp in ("adsp", "slpi", "cdsp"):
-            modem[f"{dsp}.mdt"] = mdt()
-            if not (dsp == "slpi" and missing_split):
-                modem[f"{dsp}.b00"] = SEGMENT
-        modem["qca6390"] = {"amss20.bin": ELF * 60, "m3.bin": ELF, "bdwlanq.elf": ELF}
-        modem_image = fat16({"image": modem})
-        bt_image = fat16({"image": {"htbtfw20.tlv": b"bt", "htnv20.bin": b"nv"}})
-        zero_start = total + int(gap)
-        with zipfile.ZipFile(pack, "w", zipfile.ZIP_STORED) as zip_file:
-            zip_file.writestr(METADATA, metadata)
-            zip_file.writestr(MODEM, modem_image, compress_type=zipfile.ZIP_DEFLATED)
-            zip_file.writestr(BLUETOOTH, bt_image)
-            first_op = "move" if delta else "new"
-            zip_file.writestr("vendor.transfer.list",
-                              f"4\n{total + 1}\n0\n0\n{first_op} 2,{split},{total}\n"
-                              f"new 2,0,{split}\nzero 2,{zero_start},{zero_start + 1}\n")
-            zip_file.writestr("vendor.patch.dat", b"")
-            zip_file.writestr("vendor.new.dat.br", compressed(image[split * BLOCK:] + image[:split * BLOCK]))
-            zip_file.writestr("unrelated.bin", b"synthetic unused content")
+        with zipfile.ZipFile(pack, "w") as ota:
+            ota.writestr(METADATA, METADATA_BODY.replace(b"5.13.8", b"5.13.7") if bad_identity else METADATA_BODY)
+            ota.writestr(MODEM, fat16({"image": modem}), compress_type=zipfile.ZIP_DEFLATED)
+            ota.writestr(BLUETOOTH, fat16({"image": {"htbtfw20.tlv": b"bt", "htnv20.bin": b"nv"}}))
+            opcode = "move" if delta else "new"
+            ota.writestr("vendor.transfer.list",
+                         f"4\n{blocks + 1}\n0\n0\n{opcode} 2,{halfway},{blocks}\n"
+                         f"new 2,0,{halfway}\nzero 2,{blocks},{blocks + 1}\n")
+            ota.writestr("vendor.patch.dat", b"")
+            vendor_stream = compressed(image[halfway * BLOCK:] + image[:halfway * BLOCK])
+            ota.writestr("vendor.new.dat.br", vendor_stream[:-1] if bad_brotli else vendor_stream)
+            ota.writestr("unrelated.bin", b"invented separate payload")
             if duplicate:
-                zip_file.writestr("VENDOR.PATCH.DAT", b"")
+                ota.writestr("VENDOR.PATCH.DAT", b"")
         if bad_crc:
-            with zipfile.ZipFile(pack) as zip_file:
-                entry_offset = zip_file.getinfo("unrelated.bin").header_offset
-            with pack.open("r+b") as file:
-                file.seek(entry_offset + 30 + len("unrelated.bin"))
-                file.write(b"!")
-        if reference:
-            images = (modem_image, bt_image, image + b"\0" * (BLOCK * (1 + int(gap))))
-            refs = [ImageReference(len(data), hashlib.sha256(data).hexdigest()) for data in images]
-            return pack, ComponentSet(pack.stat().st_size, *refs)
+            with zipfile.ZipFile(pack) as ota:
+                start = ota.getinfo("unrelated.bin").header_offset
+            with pack.open("r+b") as stream:
+                stream.seek(start + 30 + len("unrelated.bin"))
+                stream.write(b"!")
         return pack
 
-    def cli(self, pack, mode="stage", *, expected=None, bluetooth=False, output=None):
-        if expected is None:
-            expected = hashlib.sha256(pack.read_bytes()).hexdigest()
-        args = [sys.executable, "-B", str(HERE / "stage.py"), mode, "--ota", str(pack),
-                "--expected-sha256", expected, "--expected-target", "phoenix_ovs",
-                "--expected-version", "5.13.8"]
+    def cli(self, pack: Path, mode: str = "stage", *, expected: str | None = None,
+            bluetooth: bool = False, output: Path | None = None) -> subprocess.CompletedProcess[str]:
+        pin = hashlib.sha256(pack.read_bytes()).hexdigest() if expected is None else expected
+        args = [mode, "--ota", str(pack),
+                "--expected-sha256", pin, "--expected-target", "phoenix_ovs", "--expected-version", "5.13.8"]
         if mode == "stage":
             args.extend(("--output", str(output or self.output)))
         if bluetooth:
             args.append("--bluetooth")
-        return subprocess.run(args, cwd="/", capture_output=True, text=True, timeout=30)
+        return _invoke(args)
 
-    def _component_args(self, pack, mode="stage"):
-        args = [mode, "--ota", str(pack), "--expected-component-set", "b10113",
-                "--expected-target", "phoenix_ovs", "--expected-version", "5.13.8"]
-        if mode == "stage":
-            args.extend(("--output", str(self.output)))
-        return args
-
-    def _component_cli(self, args, reference):
-        with (patch.dict(stage.COMPONENT_SETS, {"b10113": reference}),
-              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
-            code = stage.main(args)
-        return code, out.getvalue(), err.getvalue()
-
-    def test_inventory_and_stage_from_nested_ota(self):
+    def test_complete_inventory_and_private_tree_match_fixed_bytes(self) -> None:
         pack = self.fixture()
-        inventory = self.cli(pack, "inventory")
-        self.assertEqual(inventory.returncode, 0, inventory.stderr)
-        self.assertFalse(self.output.exists())
-        self.assertNotIn("bluetooth-qca6390", json.loads(inventory.stdout)["files_by_subsystem"])
-
-        staged = self.cli(pack, bluetooth=True)
-        self.assertEqual(staged.returncode, 0, staged.stderr)
-        summary = json.loads(staged.stdout)
-        self.assertNotIn("verification", summary)
-        self.assertEqual(json.loads((self.output / "firmware-manifest.json").read_bytes()), summary)
-        self.assertNotIn(str(self.root), staged.stdout)
-        self.assertIn("bluetooth-qca6390", summary["files_by_subsystem"])
-        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o700)
-        for path in self.output.rglob("*"):
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600)
-            self.assertFalse(path.is_symlink())
-        fw = self.output / stage.FW
-        self.assertEqual((fw / "slpi.b00").read_bytes(), SEGMENT)
-        self.assertEqual((self.output / stage.WIFI / "board.bin").read_bytes(), ELF)
-        self.assertFalse((self.output / stage.WIFI / "board-2.bin").exists())
-        self.assertEqual((self.output / stage.SENSORS / "sns_reg.conf").read_bytes(),
-                         b"synthetic sensor config")
-        self.assertFalse(any(p.name in {"ignored.bin", "unrelated.so", "unrelated.bin"}
-                             for p in self.output.rglob("*")))
-        refused = self.cli(pack, output=self.output)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertTrue((fw / "slpi.b00").is_file())
-
-    def test_component_inventory_and_stage_keep_manifest_contract(self):
-        pack, reference = self.fixture(reference=True)
-        with patch.object(stage, "verify_digest", side_effect=AssertionError("unexpected whole ZIP hash")):
-            code, out, err = self._component_cli(self._component_args(pack, "inventory"), reference)
-            self.assertEqual(code, 0, err)
-            inventory = json.loads(out)
-            self.assertEqual(inventory["verification"], {
-                "scope": "firmware_component_sha256",
-                "component_set": "b10113",
-                "whole_zip_sha256_verified": False,
-            })
-            self.assertNotIn("bluetooth-qca6390", inventory["files_by_subsystem"])
-            self.assertFalse(self.output.exists())
-
-            code, out, err = self._component_cli(self._component_args(pack) + ["--bluetooth"], reference)
-            self.assertEqual(code, 0, err)
-            summary = json.loads(out)
-            self.assertEqual(summary.pop("verification"), inventory["verification"])
-            self.assertEqual(json.loads((self.output / "firmware-manifest.json").read_bytes()), summary)
-            self.assertIn("bluetooth-qca6390", summary["files_by_subsystem"])
-
-    def test_each_component_mismatch_stops_before_filesystem_reads_or_publish(self):
-        pack, reference = self.fixture(reference=True)
-        for field, label in (("modem", "Modem"), ("bluetooth", "Bluetooth"), ("vendor", "Raw vendor")):
-            altered = replace(getattr(reference, field), sha256="0" * 64)
-            with (self.subTest(field=field), patch.object(stage, "Fat16") as fat,
-                  patch.object(vendor_reader, "_ext4_extent") as ext4, patch.object(stage, "publish") as publish):
-                # Bluetooth is not selected for output, but still has to match.
-                code, out, err = self._component_cli(self._component_args(pack),
-                                                     replace(reference, **{field: altered}))
-                self.assertEqual(code, 1)
-                self.assertEqual(out, "")
-                self.assertIn(f"{label} size or SHA-256 did not match", err)
-                fat.assert_not_called()
-                ext4.assert_not_called()
-                publish.assert_not_called()
+        for enabled in (False, True):
+            with self.subTest(bluetooth=enabled):
+                inventory = self.cli(pack, "inventory", bluetooth=enabled)
+                self.assertEqual(inventory.returncode, 0, inventory.stderr)
+                self.assertEqual(inventory.stdout, json.dumps(expected_summary("inventory", enabled), sort_keys=True) + "\n")
                 self.assertFalse(self.output.exists())
+                output = self.root / f"private-stage-{enabled}"
+                result = self.cli(pack, bluetooth=enabled, output=output)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = expected_summary("stage", enabled)
+                self.assertEqual(result.stdout, json.dumps(report, sort_keys=True) + "\n")
+                expected = expected_files(enabled)
+                expected["firmware-manifest.json"] = (json.dumps(report, indent=2) + "\n").encode("ascii")
+                directories = {parent.as_posix() for leaf in expected for parent in Path(leaf).parents}
+                actual: dict[str, bytes] = {}
+                actual_dirs: set[str] = set()
+                for path in (output, *output.rglob("*")):
+                    attrs = path.lstat()
+                    self.assertEqual(attrs.st_uid, os.geteuid())
+                    name = path.relative_to(output).as_posix()
+                    if stat.S_ISDIR(attrs.st_mode):
+                        self.assertEqual(stat.S_IMODE(attrs.st_mode), 0o700)
+                        actual_dirs.add(name)
+                    else:
+                        self.assertTrue(stat.S_ISREG(attrs.st_mode))
+                        self.assertEqual(stat.S_IMODE(attrs.st_mode), 0o600)
+                        self.assertEqual(attrs.st_nlink, 1)
+                        actual[name] = path.read_bytes()
+                self.assertEqual(actual, expected)
+                self.assertEqual(actual_dirs, directories)
+                refused = self.cli(pack, bluetooth=enabled, output=output)
+                self.assertEqual(refused.returncode, 1)
+                self.assertEqual((output / f"{_FW}/slpi.b00").read_bytes(), SEGMENT)
 
-    def test_component_wrong_length_and_verification_argument_gates(self):
-        pack, reference = self.fixture(reference=True)
-        args = self._component_args(pack)
-        with patch.object(stage, "zip_entry_count") as envelope:
-            code, _, err = self._component_cli(args, replace(reference, archive_size=reference.archive_size + 1))
-            self.assertEqual(code, 1)
-            self.assertIn("ZIP length did not match", err)
-            envelope.assert_not_called()
-        for invalid in (args[:3] + args[5:], args + ["--expected-sha256", "0" * 64]):
-            with redirect_stderr(io.StringIO()), patch.object(stage, "open_ota") as opened:
-                with self.assertRaises(SystemExit) as error:
-                    stage.main(invalid)
-                self.assertEqual(error.exception.code, 2)
-                opened.assert_not_called()
+    def _refused(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
         self.assertFalse(self.output.exists())
+        self.assertNotIn(str(self.root), result.stderr)
+        self.assertEqual(list(self.output.parent.glob(".firmware-image-*")), [])
 
-    def test_component_mode_refuses_implicit_vendor_zeroes(self):
-        pack, reference = self.fixture(reference=True, gap=True)
-        with patch.object(vendor_reader, "_ext4_extent") as ext4:
-            code, _, err = self._component_cli(self._component_args(pack), reference)
-            self.assertEqual(code, 1)
-            self.assertIn("complete vendor coverage", err)
-            ext4.assert_not_called()
-        self.assertFalse(self.output.exists())
-
-    def test_component_mode_keeps_identity_and_unused_zip_crc_checks(self):
-        for fixture_args, message in (
-            ({"metadata": METADATA_BODY.replace(b"5.13.8", b"5.13.7")}, "OTA identity"),
-            ({"bad_crc": True}, "invalid input"),
-        ):
-            with self.subTest(fixture_args=fixture_args):
-                pack, reference = self.fixture(reference=True, **fixture_args)
-                with patch.object(stage, "_collect_component_set") as collect:
-                    code, _, err = self._component_cli(self._component_args(pack), reference)
-                    self.assertEqual(code, 1)
-                    self.assertIn(message, err)
-                    collect.assert_not_called()
-                self.assertFalse(self.output.exists())
-
-    def test_delta_conflict_missing_split_symlink_and_unused_bad_crc(self):
-        for option in ("delta", "duplicate", "missing_split", "symlink", "bad_crc"):
-            with self.subTest(option=option), tempfile.TemporaryDirectory(dir=self.root) as scratch:
-                previous = self.root
-                self.root = Path(scratch)
+    def test_invalid_archive_and_selected_firmware_never_publish(self) -> None:
+        for name in ("delta", "duplicate", "missing_split", "symlink", "bad_crc", "bad_brotli", "bad_identity"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=self.root) as source:
+                parent = self.root
+                self.root = Path(source)
                 try:
-                    pack = self.fixture(**{option: True})
-                    process = self.cli(pack)
-                    self.assertNotEqual(process.returncode, 0)
-                    self.assertFalse(self.output.exists())
-                    self.assertNotIn(str(pack), process.stderr)
+                    self._refused(self.cli(self.fixture(**{name: True})))
                 finally:
-                    self.root = previous
+                    self.root = parent
 
-    def test_digest_and_input_path_gates(self):
+    def test_whole_zip_pin_and_linux_input_gates(self) -> None:
         pack = self.fixture()
-        bad = self.cli(pack, expected="0" * 64)
-        self.assertIn("SHA-256 did not match", bad.stderr)
-        self.assertNotIn("0" * 64, bad.stderr)
-        symlink = self.root / "link.zip"
-        symlink.symlink_to(pack)
-        self.assertNotEqual(self.cli(symlink).returncode, 0)
+        for bad in ("0" * 64, "0" * 32):
+            self._refused(self.cli(pack, expected=bad))
+        expected = hashlib.sha256(pack.read_bytes()).hexdigest()
+        link = self.root / "linked.zip"
+        link.symlink_to(pack)
+        fifo = self.root / "fifo.zip"
+        os.mkfifo(fifo, 0o600)
+        for blocked in (link, fifo):
+            self._refused(self.cli(blocked, expected=expected))
+        truncated = self.root / "truncated.zip"
+        truncated.write_bytes(pack.read_bytes()[:-12])
+        self._refused(self.cli(truncated))
+        with pack.open("r+b") as stream:
+            stream.seek(-10, os.SEEK_END)
+            stream.write(struct.pack("<I", 2 * 1024 * 1024))
+        self._refused(self.cli(pack))
+
+    def test_pairing_refuses_missing_executable_before_opening_an_ota(self) -> None:
+        with patch.dict(os.environ, {"FRICO_FIRMWARE_IMAGE_BIN": str(self.root / "missing/firmware-image")}):
+            result = self.cli(self.root / "missing.zip", expected="0" * 64)
+            self._refused(result)
+            self.assertIn("offline Rust firmware engine is unavailable or incompatible", result.stderr)
+            help_reply = _invoke(["--help"])
+            self.assertEqual(help_reply.returncode, 0)
+            self.assertIn("--expected-component-set", help_reply.stdout)
+
+    def test_checkout_destination_is_refused_before_engine_resolution(self) -> None:
+        output = HERE.parents[1] / self.root.name
+        with patch.dict(os.environ, {"FRICO_FIRMWARE_IMAGE_BIN": str(self.root / "missing/firmware-image")}):
+            result = self.cli(self.root / "missing.zip", expected="0" * 64, output=output)
+        self._refused(result)
+        self.assertIn("Output must be outside the Frico checkout", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_public_verification_modes_require_one_explicit_pin(self) -> None:
+        path = self.fixture()
+        args = ["stage", "--ota", str(path), "--output", str(self.output),
+                "--expected-target", "phoenix_ovs", "--expected-version", "5.13.8"]
+        pin = ["--expected-component-set", "b10113"]
+        self._refused(_invoke(args + pin))
+        for invalid in (args, args + pin + ["--expected-sha256", "0" * 64]):
+            response = _invoke(invalid)
+            self.assertEqual(response.returncode, 2)
+            self.assertNotIn(str(path), response.stderr)
         self.assertFalse(self.output.exists())
 
-    def test_rejects_an_oversized_central_directory_before_open(self):
-        pack = self.fixture()
-        with pack.open("r+b") as source:
-            source.seek(-22 + 12, os.SEEK_END)
-            source.write(struct.pack("<I", 2 * 1024**2))
-        process = self.cli(pack)
-        self.assertIn("Unsupported ZIP envelope or central directory", process.stderr)
-        self.assertFalse(self.output.exists())
-
-    def test_publish_cleans_up_its_own_incomplete_tree(self):
-        saved = stage.Payloads()
-        relative = "usr/lib/firmware/dummy.bin"
-        saved.add("test", relative, b"invented")
-        sibling = self.root / "unrelated"
-        sibling.write_bytes(b"preserve")
-        put = stage._put
-
-        def fail_on_manifest(root, path, data):
-            if path == "firmware-manifest.json":
-                self.assertEqual((self.output / relative).read_bytes(), b"invented")
-                raise OSError("synthetic manifest write failure")
-            put(root, path, data)
-
-        with patch.object(stage, "_put", side_effect=fail_on_manifest):
-            with self.assertRaises(OSError):
-                stage.publish(str(self.output), saved)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(sibling.read_bytes(), b"preserve")
-
-    def test_runtime_guard_runs_before_opening_user_inputs(self):
-        for guard, message in (
-            (patch.object(stage.sys, "version_info", (3, 10, 0)), "Python 3.11 or newer"),
-            (patch.object(stage.shutil.rmtree, "avoids_symlink_attacks", False),
-             "descriptor-anchored cleanup is unavailable"),
+    def test_engine_frame_hides_paths_and_preserves_exclusive_backup_fd_roles(self) -> None:
+        private = str(self.root / "synthetic private ota.zip")
+        request: _firmware_image.Inventory = {
+            "operation": "inventory",
+            "input": {
+                "ota_hex": _firmware_image.encode_path(private), "target": "phoenix_ovs", "version": "5.13.8",
+                "bluetooth": False, "verification": {"kind": "whole-archive", "sha256": "1" * 64},
+            },
+        }
+        report = expected_summary("inventory", False)
+        response = json.dumps({"protocol": "frico.firmware-image.bridge.v1", "result": report}).encode()
+        with patch.object(_firmware_image, "run_engine", return_value=EngineResult(0, response)) as launch:
+            self.assertEqual(_firmware_image.firmware(request), report)
+        call = launch.call_args
+        self.assertEqual(call.args, (("python-v1",),))
+        self.assertIs(call.kwargs["spec"], EngineSpec.FIRMWARE_IMAGE)
+        self.assertNotIn("directory_verification", call.kwargs)
+        frame = call.kwargs["payload"]
+        length = int.from_bytes(frame[:4], "big")
+        self.assertEqual(len(frame), 4 + length)
+        self.assertEqual(json.loads(frame[4:])["command"], request)
+        self.assertNotIn(private.encode(), frame)
+        for wrong in (
+            EngineResult(1, b'{"protocol":"frico.firmware-image.bridge.v1","stop_code":"unknown"}'),
+            EngineResult(0, response[:-1] + b',"result":null}'),
         ):
-            with self.subTest(message=message), guard, redirect_stderr(io.StringIO()) as stderr:
-                with patch.object(stage.QuietParser, "parse_args") as parse_args:
-                    self.assertEqual(stage.main([]), 1)
-                    parse_args.assert_not_called()
-                self.assertIn(message, stderr.getvalue())
-        self.assertFalse(self.output.exists())
+            with (patch.object(_firmware_image, "run_engine", return_value=wrong),
+                  self.assertRaises(_firmware_image.FirmwareEngineError)):
+                _firmware_image.firmware(request)
+        with patch("frico._engine._pinned_engine") as open_engine, self.assertRaises(EngineUnavailable):
+            run_engine(
+                ("python-v1",), timeout=1, output_limit=4096, spec=EngineSpec.FIRMWARE_IMAGE,
+                directory_verification=VerifyArchiveAt("frico_allowlist_backup_v1", 3, 4, "0" * 64),
+            )
+        open_engine.assert_not_called()
 
-    def test_brotli_stream_boundaries(self):
-        data = b"A" * (20 * 1024**2)
-        encoded = compressed(data)
-        stream = _decoded(io.BytesIO(encoded))
-        sizes = [len(chunk) for chunk in stream]
-        self.assertEqual(sum(sizes), len(data))
-        self.assertLessEqual(max(sizes), 1024**2)
-        for broken in (encoded[:-1], encoded + b"trailing"):
-            with self.assertRaises(Refused):
-                list(_decoded(io.BytesIO(broken)))
+    def test_native_mdt_request_reads_a_noncontiguous_program_table(self) -> None:
+        metadata = bytearray(mdt())
+        struct.pack_into("<I", metadata, 28, 8192)
+        struct.pack_into("<I", metadata, 56, 32768)
+        with tempfile.TemporaryFile(dir=self.root) as file:
+            file.write(metadata[:52])
+            file.seek(8192)
+            file.write(metadata[52:])
+            file.flush()
+            size = file.tell()
+            self.assertEqual(_firmware_image.mdt_segments(file, size), {0: len(SEGMENT)})
+            file.seek(0)
+            file.write(b"invalid")
+            file.flush()
+            with self.assertRaisesRegex(_firmware_image.FirmwareEngineError, "refused the MDT structure"):
+                _firmware_image.mdt_segments(file, size)
 
 
 if __name__ == "__main__":

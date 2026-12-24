@@ -39,6 +39,7 @@ class EngineSpec(Enum):
 
     FRICO_RS = ("frico-rs", "FRICO_RS_BIN")
     BOOT_IMAGE = ("boot-image", "FRICO_BOOT_IMAGE_BIN")
+    FIRMWARE_IMAGE = ("firmware-image", "FRICO_FIRMWARE_IMAGE_BIN")
 
 
 _BackupFormat = Literal["frico_allowlist_backup_v1", "owner_shared_snapshot_v1"]

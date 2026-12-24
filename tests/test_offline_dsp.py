@@ -118,6 +118,8 @@ class OfflineDspTests(unittest.TestCase):
     def test_runner_opens_one_dsp_context_and_only_routes_affected_suites(self) -> None:
         inherited = {key: "/unused/inherited" for key in _FIXTURE_VARS}
         inherited["FRICO_RS_BIN"] = "/test/host-engine"
+        inherited["FRICO_FIRMWARE_IMAGE_BIN"] = "/test/firmware-image"
+        inherited["FRICO_INPUTS_DIR"] = "/unused/private-inputs"
         verified = dict.fromkeys(_FIXTURE_VARS, "/test/verified")
         verified["DSP_RUNTIME_RUNNER"] = "/usr/bin/qemu-aarch64"
         active = False
@@ -144,17 +146,26 @@ class OfflineDspTests(unittest.TestCase):
             self.assertTrue(active)
             directory = argv[argv.index("-s") + 1]
             launched.append(directory)
-            supplied = {key: env[key] for key in _FIXTURE_VARS if key in env}
+            pythonpath, fixtures = {
+                "target/tests": (("target/src",), _FIXTURE_VARS),
+                "native/tests": (
+                    ("native/src", "native/tests"),
+                    (*_DSP_VARS, _SESSION_INPUT),
+                ),
+                "bringup/firmware": (("bringup/firmware",), _DSP_VARS),
+                "board/tests": (("board",), ()),
+            }[directory]
             expected = {
-                "target/tests": _FIXTURE_VARS,
-                "native/tests": (*_DSP_VARS, _SESSION_INPUT),
-                "bringup/firmware": _DSP_VARS,
-                "board/tests": (),
+                "FRICO_RS_BIN": inherited["FRICO_RS_BIN"],
+                "PYTHONPATH": os.pathsep.join(str(_REPO / part) for part in pythonpath),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                **{key: verified[key] for key in fixtures},
             }
-            self.assertEqual(
-                supplied, {key: verified[key] for key in expected[directory]}
-            )
-            self.assertEqual(env["FRICO_RS_BIN"], inherited["FRICO_RS_BIN"])
+            if directory == "bringup/firmware":
+                expected["FRICO_FIRMWARE_IMAGE_BIN"] = inherited[
+                    "FRICO_FIRMWARE_IMAGE_BIN"
+                ]
+            self.assertEqual(env, expected)
             return subprocess.CompletedProcess(argv, 0)
 
         with (

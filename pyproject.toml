@@ -39,6 +39,7 @@ src = ["src", "system/src", "tools"]
 "src/frico/_backup_policy.py" = "py310"
 "src/frico/_elf_session.py" = "py310"
 "src/frico/_engine.py" = "py310"
+"src/frico/_firmware_image.py" = "py310"
 "src/frico/_probe_identity.py" = "py310"
 "src/frico/adb.py" = "py310"
 "src/frico/backup.py" = "py310"

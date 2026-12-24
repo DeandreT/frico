@@ -45,26 +45,30 @@ Any real developer test invocation that selects `root`, `system`,
 `system-audio`, `system-base`, `system-gamescope`, `system-network`,
 `system-power`, `native`, `steamframe`, `xr-session`, `target`, or `vm` uses
 the host `frico-rs` executable. The opt-in `bringup-firmware` suite, selected by
-`make test-bringup-firmware`, also needs it for its native bundle checks.
+`make test-bringup-firmware`, needs `frico-rs` for its native bundle checks
+and `firmware-image` for its synthetic staging and MDT fixtures. It also uses
+the existing offline DSP fixture pairing.
 The opt-in `bringup-image` suite, included in `make test-bringup`, uses the
 host `boot-image` executable. To reuse prebuilt executables, set
-`FRICO_RS_BIN` or `FRICO_BOOT_IMAGE_BIN` to an absolute path to the matching,
-trusted executable. An explicit but invalid pairing fails the affected tests
-without a fallback build for that executable.
+`FRICO_RS_BIN`, `FRICO_BOOT_IMAGE_BIN`, or `FRICO_FIRMWARE_IMAGE_BIN` to an
+absolute path to the matching trusted executable. An explicit but invalid
+pairing fails the affected tests without a fallback build for that executable.
 
 The runner builds any missing host executables together in one
 `cargo +nightly build --offline --locked` invocation, using installed nightly
 Rust and cached dependencies. It passes automatic pairings only to the suites
-that need them. The build uses a disposable target under `TMPDIR` outside the
-checkout (default `/tmp`); the runner removes it even when tests fail. Listing
-suites and injected test runners do not build anything.
+that need them, and forwards `FRICO_FIRMWARE_IMAGE_BIN` only to
+`bringup-firmware`. The build uses a disposable target under `TMPDIR` outside
+the checkout (default `/tmp`); the runner removes it even when tests fail.
+Listing suites and injected test runners do not build anything.
 
 Direct `unittest` invocations that include assessment, recovery, backup
 verification or export, image inspection, verified overlays, or file and
 lockfile verification need `FRICO_RS_BIN` or the installed pairing. Direct
-bring-up image tests need the equivalent `boot-image` pairing. Application
-commands remain prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md)
-for discovery and trust rules.
+bring-up image and firmware tests need the equivalent `boot-image` and
+`firmware-image` pairings, respectively. Application commands remain
+prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md) for
+discovery and trust rules.
 
 ### Offline AArch64 fixtures
 
