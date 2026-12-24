@@ -19,12 +19,12 @@ import subprocess
 import tempfile
 from typing import Any
 
+from ._ext4_input import Ext4Error, Ext4Input, open_ext4_input
 from .integrity import (
     CHUNK_SIZE,
     IntegrityError,
     normalize_pins,
     normalize_sha256,
-    sha256_file_bounded,
 )
 from .vfs import USR_MERGE_SYMLINKS, ResourceLimits, VfsEntry, VirtualRootFS
 
@@ -40,10 +40,6 @@ _STAT_LINKS_RE = re.compile(r"^Links:\s+(\d+)\s+")
 _STAT_FASTLINK_RE = re.compile(r'^Fast link dest:\s+"(.*)"\s*$')
 
 
-class Ext4Error(RuntimeError):
-    """Raised when ext4 assembly or read-only verification fails."""
-
-
 @dataclass(frozen=True)
 class E2fsTools:
     mke2fs: Path
@@ -52,6 +48,13 @@ class E2fsTools:
     mke2fs_version: tuple[int, int, int] | None
     supports_tarball_input: bool
     is_android_fork: bool
+
+
+@dataclass(frozen=True)
+class Ext4ImagePin:
+    sha256: str
+    size_bytes: int
+    label: str = "Ext4 image"
 
 
 def _locate_e2fs_tool(name: str, override: Path | None = None) -> Path:
@@ -776,6 +779,9 @@ def verify_ext4_image(
     max_byte_checks: int = 256,
     max_single_file_read: int = 128 * 1024 * 1024,
     tools: E2fsTools | None = None,
+    expected_image: Ext4ImagePin | None = None,
+    max_image_bytes: int | None = None,
+    require_ext4_magic: bool = False,
 ) -> dict[str, Any]:
     """Verify an ext4 image strictly read-only via ``e2fsck -fn`` and ``debugfs``.
 
@@ -787,6 +793,8 @@ def verify_ext4_image(
       manifest (raising :class:`Ext4Error` if malformed/empty/unsupported) and
       verifies whole-image hash, superblock fields, every inode stat, symlinks,
       hardlinks, and regular file byte SHA-256 digests.
+    - An optional independent image pin and the manifest's image identity
+      are both checked against one measurement before e2fsprogs reads the image.
     """
     if check_all_bytes and manifest is None:
         raise Ext4Error(
@@ -797,20 +805,46 @@ def verify_ext4_image(
     if manifest is not None:
         validated_manifest = _validate_frico_manifest(manifest)
 
-    if os.path.islink(image_path):
-        raise Ext4Error(f"Refusing to verify symlink image path: {image_path}")
-    if not image_path.exists():
-        raise Ext4Error(f"Image file does not exist: {image_path}")
-    st = os.lstat(image_path)
-    if not stat.S_ISREG(st.st_mode):
-        raise Ext4Error(f"Refusing non-regular image path (must be ordinary file): {image_path}")
+    with open_ext4_input(image_path) as image:
+        return _verify_ext4_input(
+            image, validated_manifest, check_all_bytes=check_all_bytes,
+            max_byte_checks=max_byte_checks, max_single_file_read=max_single_file_read,
+            tools=tools, expected_image=expected_image, max_image_bytes=max_image_bytes,
+            require_ext4_magic=require_ext4_magic,
+        )
 
-    e2tools = tools or discover_e2fs_tools()
+
+def measure_native_ext4_image(image_path: Path, *, max_image_bytes: int) -> tuple[str, int]:
+    """Independently measure a native ext4 file at a consumer's ownership boundary."""
+    with open_ext4_input(image_path) as image:
+        return image.measure(max_image_bytes, require_ext4_magic=True)
+
+
+def _verify_ext4_input(
+    image: Ext4Input,
+    validated_manifest: dict[str, Any] | None,
+    *,
+    check_all_bytes: bool,
+    max_byte_checks: int,
+    max_single_file_read: int,
+    tools: E2fsTools | None,
+    expected_image: Ext4ImagePin | None,
+    max_image_bytes: int | None,
+    require_ext4_magic: bool,
+) -> dict[str, Any]:
+    independent_identity: tuple[str, int] | None = None
+    if expected_image is not None:
+        if type(expected_image.size_bytes) is not int or expected_image.size_bytes <= 0:
+            raise Ext4Error(f"Invalid byte count for {expected_image.label}")
+        independent_identity = (
+            normalize_sha256(expected_image.sha256, context=f"{expected_image.label} pin"),
+            expected_image.size_bytes,
+        )
     errors: list[str] = []
 
-    actual_image_sha256, actual_image_size = sha256_file_bounded(
-        image_path, follow_symlinks=False
-    )
+    actual_image_sha256, actual_image_size = image.measure(max_image_bytes, require_ext4_magic=require_ext4_magic)
+    if expected_image is not None and independent_identity != (actual_image_sha256, actual_image_size):
+        errors.append(f"{expected_image.label} SHA-256/size mismatch")
     image_sha256_verified: bool | None = None
     if validated_manifest is not None:
         exp_img_sha = validated_manifest["image_sha256"]
@@ -827,6 +861,33 @@ def verify_ext4_image(
         else:
             image_sha256_verified = True
 
+    entries = validated_manifest["entries"] if validated_manifest is not None else []
+    expected_regular_files = sum(1 for entry in entries if entry["kind"] == "file")
+    report = {
+        "verified": False,
+        "manifest_supplied": validated_manifest is not None,
+        "check_all_bytes": check_all_bytes,
+        "image_path": str(image.path),
+        "image_size_bytes": actual_image_size,
+        "image_sha256": actual_image_sha256,
+        "image_sha256_verified": image_sha256_verified,
+        "e2fsck_clean": False,
+        "superblock": {},
+        "checked_stat_entries": 0,
+        "expected_regular_files": expected_regular_files,
+        "checked_file_bytes": 0,
+        "checked_symlinks": 0,
+        "checked_hardlinks": 0,
+        "usr_merge_verified": False,
+        "errors": errors,
+    }
+    if errors:
+        return report
+
+    e2tools = tools or discover_e2fs_tools()
+    image.check_unchanged()
+    image_path = image.tool_path
+
     # 1. Read-only e2fsck -fn
     fsck = subprocess.run(
         [str(e2tools.e2fsck), "-fn", str(image_path)],
@@ -841,6 +902,7 @@ def verify_ext4_image(
         )
 
     # 2. Read-only debugfs superblock stats
+    image.check_unchanged()
     stats_proc = subprocess.run(
         [str(e2tools.debugfs), "-R", "stats", str(image_path)],
         stdin=subprocess.DEVNULL,
@@ -861,7 +923,6 @@ def verify_ext4_image(
 
     checked_stats = 0
     checked_file_bytes = 0
-    expected_regular_files = 0
     checked_symlinks = 0
     checked_hardlinks = 0
     usr_merge_verified = False
@@ -883,8 +944,6 @@ def verify_ext4_image(
                 f"Hash seed mismatch: expected {expected_seed}, got {superblock.get('Directory Hash Seed')}"
             )
 
-        entries: list[dict[str, Any]] = validated_manifest["entries"]
-        expected_regular_files = sum(1 for e in entries if e["kind"] == "file")
         stat_paths: list[str] = ["/"] + [str(e["path"]) for e in entries]
 
         # Batch stat all entries in one read-only debugfs invocation
@@ -893,6 +952,7 @@ def verify_ext4_image(
             tf.write("\n".join(cmd_lines) + "\n")
             cmd_file = Path(tf.name)
         try:
+            image.check_unchanged()
             batch = subprocess.run(
                 [str(e2tools.debugfs), "-f", str(cmd_file), str(image_path)],
                 stdin=subprocess.DEVNULL,
@@ -962,6 +1022,7 @@ def verify_ext4_image(
                     actual_target = fast_dest
                 else:
                     # Slow symlink (> 60 bytes): read target string via read-only debugfs cat
+                    image.check_unchanged()
                     _, sym_len, sym_bytes = _debugfs_cat_hash(
                         e2tools.debugfs,
                         image_path,
@@ -1024,6 +1085,7 @@ def verify_ext4_image(
                         "cannot complete check_all_bytes verification"
                     )
                 continue
+            image.check_unchanged()
             try:
                 got_sha, got_size, _ = _debugfs_cat_hash(
                     e2tools.debugfs,
@@ -1062,13 +1124,8 @@ def verify_ext4_image(
                 usr_merge_verified = True
 
     return {
+        **report,
         "verified": len(errors) == 0,
-        "manifest_supplied": validated_manifest is not None,
-        "check_all_bytes": check_all_bytes,
-        "image_path": str(image_path),
-        "image_size_bytes": actual_image_size,
-        "image_sha256": actual_image_sha256,
-        "image_sha256_verified": image_sha256_verified,
         "e2fsck_clean": fsck.returncode == 0,
         "superblock": superblock,
         "checked_stat_entries": checked_stats,
@@ -1077,5 +1134,4 @@ def verify_ext4_image(
         "checked_symlinks": checked_symlinks,
         "checked_hardlinks": checked_hardlinks,
         "usr_merge_verified": usr_merge_verified,
-        "errors": errors,
     }
