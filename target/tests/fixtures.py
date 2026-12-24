@@ -132,13 +132,19 @@ def valid_steamvr_contract_blobs() -> dict[str, bytes]:
     }
     openvrpaths = {
         "jsonid": "vrpathreg",
+        "config": ["/home/steamos/.local/share/Steam/config"],
         "external_drivers": ["/usr/share/steamvr-monado"],
+        "log": ["/home/steamos/.local/share/Steam/logs"],
         "runtime": ["/opt/steamvr"],
         "version": 1,
     }
     vrsettings = {
         "jsonid": "vrsettings",
-        "steamvr": {"forcedDriver": "monado"},
+        "steamvr": {
+            "forcedDriver": "monado",
+            "enableLinuxVulkanAsync": True,
+            "activateMultipleDrivers": False,
+        },
         "driver_monado": {"enable": True},
         "driver_cv": {"enable": False},
         "driver_frame_hmd": {"enable": False},

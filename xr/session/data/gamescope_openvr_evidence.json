@@ -94,6 +94,13 @@
       "runtime_dlopen_target": "50_mesa.json -> libEGL_mesa.so.0, libGLX_mesa.so.0, /usr/lib/gbm/dri_gbm.so -> libgallium-*.so (-> libsensors.so.5)",
       "runtime_provider_package": "deckard-mesa-linux-aarch64 + lm_sensors",
       "impact": "GLVND and Mesa 26.3 libgbm.so.1 dynamically dlopen Mesa EGL/GLX/GBM providers that directly link libgallium-*.so (no legacy usr/lib/dri/zink_dri.so required); missing any provider or Gallium dependency such as libsensors.so.5 breaks MESA_LOADER_DRIVER_OVERRIDE=zink dispatch."
+    },
+    {
+      "library": "driver_monado.so",
+      "provider_package": "pico4-monado",
+      "runtime_dlopen_target": "/usr/lib/libbasalt.so (-> libbasalt.so.2.0.1 -> libopencv_{features2d,flann,imgproc,core}.so.412, libtbb.so.12, libfmt.so.12)",
+      "runtime_provider_package": "pico4-basalt + opencv + onetbb + fmt",
+      "impact": "Upstream pico4_slam.c defaults PICO4_SLAM_BACKEND to 'stock' (omitted proprietary pico4-slamd). Setting PICO4_SLAM=1, PICO4_SLAM_BACKEND=basalt, VIT_SYSTEM_LIBRARY_PATH=/usr/lib/libbasalt.so, and PICO4_SLAM_VIO_CONFIG=/usr/share/pico4-basalt/pico4-vio.json switches driver_monado.so to FOSS Basalt via VIT dlopen."
     }
   ],
   "component_consumers": [
@@ -107,7 +114,13 @@
       "path": "/home/<user>/.local/share/Steam/config/steamvr.vrsettings",
       "origin": "Seeded from /usr/share/pico4/steamvr.vrsettings (pico4-session)",
       "consumers": ["vrserver", "vrcompositor"],
-      "role": "Sets steamvr.forcedDriver='monado', enables driver_monado, disables conflicting Steam Frame drivers (driver_cv, driver_frame_hmd, driver_frame_controller), and configures PICO 4 Facet/standby settings."
+      "role": "Sets steamvr.forcedDriver='monado', enableLinuxVulkanAsync=true (Turnip compute queue), activateMultipleDrivers=false, enables driver_monado, disables conflicting Steam Frame drivers (driver_cv, driver_frame_hmd, driver_frame_controller), and configures PICO 4 Facet/standby settings."
+    },
+    {
+      "path": "/home/<user>/.config/systemd/user/steamvr.service.d/60-pico4-env.conf",
+      "origin": "Opt-in private seed (inert Environment= drop-in only; never staged in base/target or auto-activated)",
+      "consumers": ["systemd --user (owner-supplied steamvr.service)"],
+      "role": "Selects FOSS Basalt 6DoF VIO (PICO4_SLAM_BACKEND=basalt, VIT_SYSTEM_LIBRARY_PATH, PICO4_SLAM_VIO_CONFIG) and reviewed PICO 4 SteamVR pacing environment variables."
     },
     {
       "path": "/usr/share/steamvr-monado/driver.vrdrivermanifest",
@@ -122,6 +135,18 @@
       "role": "ELF64 AArch64 SteamVR HmdDriverFactory plugin supplying PICO 4 HMD + 6DoF controllers (links OpenCV 4.12, libudev, libusb, libsystemd)."
     },
     {
+      "path": "/usr/lib/libbasalt.so + /usr/share/pico4-basalt/pico4-vio.json",
+      "origin": "pico4-basalt",
+      "consumers": ["driver_monado.so (VIT dlopen)", "monado-service (VIT dlopen)"],
+      "role": "FOSS Basalt 2.0.1 visual-inertial odometry shared object (9 VIT exports) and PICO 4 VIO config selected via PICO4_SLAM_BACKEND=basalt."
+    },
+    {
+      "path": "/usr/share/vulkan/implicit_layer.d/VkLayer_PICO4_swapchain_usage.json + /usr/lib/libVkLayer_PICO4_swapchain_usage.so",
+      "origin": "pico4-swapchain-usage",
+      "consumers": ["vrcompositor (Vulkan loader implicit layer)"],
+      "role": "Adreno 650 / Turnip implicit Vulkan layer adjusting VR compositor swapchain usage and pacing (disabled via PICO4_SWAPCHAIN_USAGE_DISABLE=1; conflicts with Steam Frame XrApiLayer_VALVE_fdm_injection.json)."
+    },
+    {
       "path": "/usr/share/steamvr-monado/resources/input/pico4_controller_profile.json",
       "origin": "pico4-monado",
       "consumers": ["vrserver", "vrcompositor"],
@@ -131,13 +156,13 @@
       "path": "/usr/share/steamvr-monado/resources/input/default_pico_controller_remapping.json",
       "origin": "pico4-monado symlink -> /opt/steamvr/resources/input/default_pico_controller_remapping.json",
       "consumers": ["vrserver"],
-      "role": "Maps pico_controller inputs to Touch/Index/Vive/Frame controller bindings inside owner's /opt/steamvr runtime."
+      "role": "Multi-layout ('layouts' array) mapping of pico_controller inputs to Touch/Index/Vive/Frame controller bindings inside owner's /opt/steamvr runtime."
     },
     {
       "path": "/usr/share/pico4/frame-controller-remapping.json",
       "origin": "pico4-session",
       "consumers": ["owner provisioning into /opt/steamvr/resources/input/default_pico_controller_remapping.json"],
-      "role": "Reference remapping adding Steam Frame controller (frame_controller) layout for pico_controller."
+      "role": "Reference remapping adding Steam Frame controller (frame_controller) layout into layouts[] for pico_controller."
     },
     {
       "path": "/usr/lib/systemd/user/gamescope-session.service.d/50-pico4.conf",
@@ -169,6 +194,10 @@
     "PICO4_FRAMES_AHEAD": "1",
     "PICO4_VSYNC_LEAD_US": "5000",
     "PICO4_LAZY_DEPTH_CLEAR": "1",
-    "SDL_VIDEO_ALLOW_SCREENSAVER": "1"
+    "SDL_VIDEO_ALLOW_SCREENSAVER": "1",
+    "PICO4_SLAM": "1",
+    "PICO4_SLAM_BACKEND": "basalt",
+    "PICO4_SLAM_VIO_CONFIG": "/usr/share/pico4-basalt/pico4-vio.json",
+    "VIT_SYSTEM_LIBRARY_PATH": "/usr/lib/libbasalt.so"
   }
 }

@@ -132,10 +132,21 @@ def _load_json_safe(path: Path, label: str) -> tuple[Any | None, list[str]]:
         return None, [f"{label}: malformed JSON in {path}: {exc}"]
 
 
+def _is_safe_abs_posix_path(raw: Any) -> bool:
+    if not isinstance(raw, str) or not raw.startswith("/") or "\x00" in raw or "\\" in raw:
+        return False
+    parts = [p for p in raw.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return False
+    return True
+
+
 def validate_openvrpaths(
     doc: Any,
     expected_driver_root: str = EXPECTED_DRIVER_ROOT,
     expected_runtime: str = EXPECTED_STEAMVR_RUNTIME,
+    *,
+    require_user_dirs: bool = False,
 ) -> list[str]:
     if not isinstance(doc, dict):
         return ["openvrpaths.vrpath: root JSON value must be an object"]
@@ -144,27 +155,37 @@ def validate_openvrpaths(
         errors.append("openvrpaths.vrpath: jsonid must be 'vrpathreg'")
     ver = doc.get("version")
     if type(ver) is not int or ver != 1:
-        errors.append(f"openvrpaths.vrpath: version must be 1, got {ver!r}")
+        errors.append("openvrpaths.vrpath: version must be integer 1")
 
     ext = doc.get("external_drivers")
-    if not isinstance(ext, list) or not all(isinstance(p, str) and p.startswith("/") for p in ext):
-        errors.append("openvrpaths.vrpath: external_drivers must be a list of absolute paths")
+    if not isinstance(ext, list) or not all(_is_safe_abs_posix_path(p) for p in ext):
+        errors.append("openvrpaths.vrpath: external_drivers must be a list of safe absolute paths")
     elif expected_driver_root not in ext:
         errors.append(
-            f"openvrpaths.vrpath: external_drivers must register {expected_driver_root!r} (got {ext!r})"
+            f"openvrpaths.vrpath: external_drivers must register {expected_driver_root!r}"
         )
 
     runtime = doc.get("runtime")
-    if not isinstance(runtime, list) or not all(isinstance(p, str) and p.startswith("/") for p in runtime):
-        errors.append("openvrpaths.vrpath: runtime must be a list of absolute paths")
+    if not isinstance(runtime, list) or not all(_is_safe_abs_posix_path(p) for p in runtime):
+        errors.append("openvrpaths.vrpath: runtime must be a list of safe absolute paths")
     elif expected_runtime and expected_runtime not in runtime:
         errors.append(
-            f"openvrpaths.vrpath: runtime must include {expected_runtime!r} (got {runtime!r})"
+            f"openvrpaths.vrpath: runtime must include {expected_runtime!r}"
         )
+
+    for key in ("config", "log"):
+        if key in doc or require_user_dirs:
+            vals = doc.get(key)
+            if not isinstance(vals, list) or not vals or not all(_is_safe_abs_posix_path(p) for p in vals):
+                errors.append(f"openvrpaths.vrpath: {key} must be a non-empty list of safe absolute paths")
     return errors
 
 
-def validate_steamvr_settings(doc: Any) -> list[str]:
+def validate_steamvr_settings(
+    doc: Any,
+    *,
+    require_runtime_flags: bool = True,
+) -> list[str]:
     if not isinstance(doc, dict):
         return ["steamvr.vrsettings: root JSON value must be an object"]
     errors: list[str] = []
@@ -177,7 +198,15 @@ def validate_steamvr_settings(doc: Any) -> list[str]:
     else:
         forced = steamvr.get("forcedDriver")
         if forced != "monado":
-            errors.append(f"steamvr.vrsettings: steamvr.forcedDriver expected 'monado', got {forced!r}")
+            errors.append("steamvr.vrsettings: steamvr.forcedDriver must be 'monado'")
+        if "enableLinuxVulkanAsync" in steamvr or require_runtime_flags:
+            if steamvr.get("enableLinuxVulkanAsync") is not True:
+                errors.append(
+                    "steamvr.vrsettings: steamvr.enableLinuxVulkanAsync must be true (required for Turnip compute queue)"
+                )
+        if "activateMultipleDrivers" in steamvr or require_runtime_flags:
+            if steamvr.get("activateMultipleDrivers") is not False:
+                errors.append("steamvr.vrsettings: steamvr.activateMultipleDrivers must be false")
 
     monado_sec = doc.get("driver_monado")
     if not isinstance(monado_sec, dict) or monado_sec.get("enable") is not True:
@@ -384,10 +413,16 @@ def validate_remapping(profile: Any, remapping: Any) -> list[str]:
         errors.append("remapping: autoremappings must be a non-empty list")
         return errors
     for item in entries:
-        if not isinstance(item, dict) or not isinstance(item.get("to"), str):
-            errors.append("remapping: entry missing string 'to' path")
+        if not isinstance(item, dict):
+            errors.append("remapping: entry must be an object")
             continue
-        to_path = item["to"]
+        from_path = item.get("from")
+        if not isinstance(from_path, str) or not from_path.startswith("/") or "\x00" in from_path:
+            errors.append("remapping: entry missing valid string 'from' path")
+        to_path = item.get("to")
+        if not isinstance(to_path, str) or not to_path.startswith("/") or "\x00" in to_path:
+            errors.append("remapping: entry missing valid string 'to' path")
+            continue
         role, rel = _strip_user_prefix(to_path)
         if rel not in sources:
             errors.append(f"remapping: target {to_path!r} ({rel!r}) absent from controller_profile")
@@ -396,6 +431,117 @@ def validate_remapping(profile: Any, remapping: Any) -> list[str]:
             if declared_side is not None and declared_side != role:
                 errors.append(f"remapping: target {to_path!r} violates side={declared_side!r}")
     return errors
+
+
+def validate_remapping_collection(profile: Any, doc: Any) -> dict[str, Any]:
+    """Validate SteamVR ``default_pico_controller_remapping.json`` multi-layout structure and Frame merge.
+
+    Requires a non-empty ``layouts`` array of valid controller layout objects (rejecting empty ``{}``
+    and flat single-layout JSON). Enforces full ``validate_remapping()`` checks on every
+    ``frame_controller`` layout and enforces known-source hand/side constraints on other layouts
+    without overconstraining unrelated SteamVR controller types.
+    """
+    errors: list[str] = []
+    frame_errors: list[str] = []
+    controller_types: list[str] = []
+    frame_layouts: list[dict[str, Any]] = []
+
+    if not isinstance(profile, dict) or not isinstance(profile.get("input_source"), dict):
+        return {
+            "valid_schema": False,
+            "layout_count": 0,
+            "controller_types": [],
+            "frame_controller_found": False,
+            "frame_controller_valid": False,
+            "errors": ["remapping_collection: valid controller_profile with input_source object is required"],
+            "frame_errors": [],
+        }
+
+    if not isinstance(doc, dict):
+        return {
+            "valid_schema": False,
+            "layout_count": 0,
+            "controller_types": [],
+            "frame_controller_found": False,
+            "frame_controller_valid": False,
+            "errors": ["remapping_collection: root JSON value must be an object"],
+            "frame_errors": [],
+        }
+
+    layouts = doc.get("layouts")
+    if not isinstance(layouts, list) or not layouts:
+        return {
+            "valid_schema": False,
+            "layout_count": 0,
+            "controller_types": [],
+            "frame_controller_found": False,
+            "frame_controller_valid": False,
+            "errors": ["remapping_collection: 'layouts' must be a non-empty array of layout objects"],
+            "frame_errors": [],
+        }
+
+    sources = profile["input_source"]
+    for idx, layout in enumerate(layouts):
+        if not isinstance(layout, dict):
+            errors.append(f"remapping_collection: layouts[{idx}] must be a JSON object")
+            continue
+        ctype = layout.get("from_controller_type")
+        if not isinstance(ctype, str) or not ctype.strip() or "\x00" in ctype:
+            errors.append(f"remapping_collection: layouts[{idx}] missing non-empty string 'from_controller_type'")
+            continue
+        controller_types.append(ctype)
+
+        if ctype == "frame_controller":
+            frame_layouts.append(layout)
+            frame_errors.extend(validate_remapping(profile, layout))
+            continue
+
+        auto = layout.get("autoremappings")
+        if auto is not None:
+            if not isinstance(auto, list):
+                errors.append(f"remapping_collection: layouts[{idx}] ({ctype}) 'autoremappings' must be a list")
+                continue
+            for m_idx, item in enumerate(auto):
+                if not isinstance(item, dict):
+                    errors.append(
+                        f"remapping_collection: layouts[{idx}] ({ctype}) autoremappings[{m_idx}] must be an object"
+                    )
+                    continue
+                if "from" in item and (not isinstance(item["from"], str) or not item["from"].strip()):
+                    errors.append(
+                        f"remapping_collection: layouts[{idx}] ({ctype}) autoremappings[{m_idx}] has invalid 'from'"
+                    )
+                if "to" in item:
+                    to_val = item["to"]
+                    if not isinstance(to_val, str) or not to_val.strip():
+                        errors.append(
+                            f"remapping_collection: layouts[{idx}] ({ctype}) autoremappings[{m_idx}] has invalid 'to'"
+                        )
+                        continue
+                    role, rel = _strip_user_prefix(to_val)
+                    if role in ("left", "right") and rel in sources and isinstance(sources[rel], dict):
+                        declared_side = sources[rel].get("side")
+                        if declared_side is not None and declared_side != role:
+                            errors.append(
+                                f"remapping_collection: layouts[{idx}] ({ctype}) target {to_val!r} "
+                                f"violates side={declared_side!r}"
+                            )
+
+    if len(frame_layouts) > 1:
+        frame_errors.append("remapping_collection: duplicate 'frame_controller' layout entries found")
+
+    valid_schema = len(errors) == 0
+    frame_found = len(frame_layouts) >= 1
+    frame_valid = valid_schema and frame_found and len(frame_errors) == 0
+    return {
+        "valid_schema": valid_schema,
+        "layout_count": len(layouts),
+        "controller_types": controller_types,
+        "frame_controller_found": frame_found,
+        "frame_controller_valid": frame_valid,
+        "errors": errors,
+        "frame_errors": frame_errors,
+    }
 
 
 def inspect_elf_aarch64_so(path: Path) -> list[str]:
@@ -631,13 +777,13 @@ def stage_steamvr_user_config(stage_root: Path, user_home_rel: str = "home/steam
             root_fd, ("usr", "share", "pico4", "openvrpaths.vrpath"), "openvrpaths.vrpath"
         )
         if not errs:
-            errs.extend(validate_openvrpaths(vrpath_doc))
+            errs.extend(validate_openvrpaths(vrpath_doc, require_user_dirs=True))
 
         vrsettings_doc, s_errs = _read_json_nofollow(
             root_fd, ("usr", "share", "pico4", "steamvr.vrsettings"), "steamvr.vrsettings"
         )
         if not s_errs:
-            s_errs.extend(validate_steamvr_settings(vrsettings_doc))
+            s_errs.extend(validate_steamvr_settings(vrsettings_doc, require_runtime_flags=True))
         errs.extend(s_errs)
         if errs:
             raise ValueError("refusing to stage invalid SteamVR configs: " + "; ".join(errs))
@@ -715,12 +861,12 @@ def validate_staged_root(stage_root: Path) -> tuple[list[str], dict[str, Any]]:
         errors.append("proprietary stock controller render models must not be bundled in open stage")
 
     vrpath_doc, e = _load_json_safe(root / "usr/share/pico4/openvrpaths.vrpath", "openvrpaths.vrpath")
-    errors.extend(e or validate_openvrpaths(vrpath_doc))
+    errors.extend(e or validate_openvrpaths(vrpath_doc, require_user_dirs=True))
 
     vrsettings_doc, e = _load_json_safe(
         root / "usr/share/pico4/steamvr.vrsettings", "steamvr.vrsettings"
     )
-    errors.extend(e or validate_steamvr_settings(vrsettings_doc))
+    errors.extend(e or validate_steamvr_settings(vrsettings_doc, require_runtime_flags=True))
 
     ctrl_prof, e = _load_json_safe(
         root / "usr/share/steamvr-monado/resources/input/pico4_controller_profile.json",
@@ -802,13 +948,73 @@ def run_self_test(fixture_dir: Path | None = None) -> int:
         }
     ), "must reject conflicting driver_cv enabled"
 
+    assert validate_steamvr_settings(
+        {
+            "jsonid": "vrsettings",
+            "steamvr": {"forcedDriver": "monado", "enableLinuxVulkanAsync": False, "activateMultipleDrivers": False},
+            "driver_monado": {"enable": True},
+            "driver_cv": {"enable": False},
+            "driver_frame_hmd": {"enable": False},
+            "driver_frame_controller": {"enable": False},
+        }
+    ), "must reject explicit enableLinuxVulkanAsync=false"
+
+    assert validate_steamvr_settings(
+        {
+            "jsonid": "vrsettings",
+            "steamvr": {"forcedDriver": "monado", "enableLinuxVulkanAsync": True, "activateMultipleDrivers": True},
+            "driver_monado": {"enable": True},
+            "driver_cv": {"enable": False},
+            "driver_frame_hmd": {"enable": False},
+            "driver_frame_controller": {"enable": False},
+        }
+    ), "must reject explicit activateMultipleDrivers=true"
+
+    assert validate_steamvr_settings(
+        {
+            "jsonid": "vrsettings",
+            "steamvr": {"forcedDriver": "monado"},
+            "driver_monado": {"enable": True},
+            "driver_cv": {"enable": False},
+            "driver_frame_hmd": {"enable": False},
+            "driver_frame_controller": {"enable": False},
+        },
+        require_runtime_flags=True,
+    ), "must reject missing enableLinuxVulkanAsync/activateMultipleDrivers when require_runtime_flags=True"
+
+    assert validate_openvrpaths(
+        {
+            "jsonid": "vrpathreg",
+            "version": 1,
+            "external_drivers": ["/usr/share/steamvr-monado"],
+            "runtime": ["/opt/steamvr"],
+        },
+        require_user_dirs=True,
+    ), "must reject missing config/log when require_user_dirs=True"
+
+    assert validate_openvrpaths(
+        {
+            "jsonid": "vrpathreg",
+            "version": 1,
+            "external_drivers": ["/usr/share/steamvr-monado"],
+            "runtime": ["/opt/steamvr"],
+            "config": ["/home/steamos/../../etc"],
+            "log": ["/home/steamos/.local/share/Steam/logs"],
+        },
+        require_user_dirs=True,
+    ), "must reject parent traversal in openvrpaths config"
+
     # 2. If pinned 2026.12.6 JSON fixtures are provided, validate every single real file + staging helper
     if fixture_dir is not None:
         vrpath_doc, e = _load_json_safe(fixture_dir / "openvrpaths.vrpath", "openvrpaths.vrpath")
-        assert not e and not validate_openvrpaths(vrpath_doc), f"pinned openvrpaths failed: {e or validate_openvrpaths(vrpath_doc)}"
+        assert not e and not validate_openvrpaths(vrpath_doc, require_user_dirs=True), (
+            f"pinned openvrpaths failed: {e or validate_openvrpaths(vrpath_doc, require_user_dirs=True)}"
+        )
 
         vrset_doc, e = _load_json_safe(fixture_dir / "steamvr.vrsettings", "steamvr.vrsettings")
-        assert not e and not validate_steamvr_settings(vrset_doc), f"pinned steamvr.vrsettings failed"
+        assert not e and not validate_steamvr_settings(vrset_doc, require_runtime_flags=True), (
+            "pinned steamvr.vrsettings failed"
+        )
 
         drv_doc, e = _load_json_safe(fixture_dir / "driver.vrdrivermanifest", "driver.vrdrivermanifest")
         assert not e and not validate_driver_manifest(drv_doc), "pinned driver.vrdrivermanifest failed"
@@ -862,6 +1068,80 @@ def run_self_test(fixture_dir: Path | None = None) -> int:
             ],
         }
         assert validate_remapping(ctrl_doc, bad_remap), "must reject undeclared /input/thumbstick target"
+
+        # Multi-layout default_pico_controller_remapping.json contract regressions
+        assert not validate_remapping_collection(ctrl_doc, {})["valid_schema"], "must reject empty {}"
+        assert not validate_remapping_collection(
+            ctrl_doc,
+            {"jsonid": "input_remapping", "from_controller_type": "frame_controller", "autoremappings": []},
+        )["valid_schema"], "must reject flat non-layouts schema"
+        assert not validate_remapping_collection(ctrl_doc, {"layouts": []})["valid_schema"], (
+            "must reject empty layouts array"
+        )
+        unmerged_col = validate_remapping_collection(
+            ctrl_doc,
+            {
+                "layouts": [
+                    {
+                        "from_controller_type": "oculus_touch",
+                        "autoremappings": [
+                            {"from": "/user/hand/left/input/thumbstick", "to": "/user/hand/left/input/joystick"},
+                            {"from": "/user/hand/left/input/legacy_pad", "to": "/user/hand/left/input/legacy_pad"},
+                        ],
+                    }
+                ]
+            },
+        )
+        assert unmerged_col["valid_schema"] and not unmerged_col["frame_controller_found"], (
+            "valid unrelated controller layout must pass schema without overconstraining legacy targets"
+        )
+        bad_side_col = validate_remapping_collection(
+            ctrl_doc,
+            {
+                "layouts": [
+                    {
+                        "from_controller_type": "oculus_touch",
+                        "autoremappings": [
+                            {"from": "/user/hand/left/input/x", "to": "/user/hand/left/input/a"}
+                        ],
+                    }
+                ]
+            },
+        )
+        assert not bad_side_col["valid_schema"], "must reject wrong-hand known target in unrelated layout"
+
+        bad_frame_col = validate_remapping_collection(
+            ctrl_doc,
+            {
+                "layouts": [
+                    {"from_controller_type": "oculus_touch", "autoremappings": []},
+                    {"from_controller_type": "frame_controller", "autoremappings": []},
+                ]
+            },
+        )
+        assert bad_frame_col["frame_controller_found"] and not bad_frame_col["frame_controller_valid"], (
+            "must reject empty frame_controller autoremappings"
+        )
+
+        merged_col = validate_remapping_collection(
+            ctrl_doc,
+            {
+                "layouts": [
+                    {
+                        "from_controller_type": "oculus_touch",
+                        "autoremappings": [
+                            {"from": "/user/hand/right/input/a", "to": "/user/hand/right/input/a"}
+                        ],
+                    },
+                    remap_doc,
+                ]
+            },
+        )
+        assert (
+            merged_col["valid_schema"]
+            and merged_col["frame_controller_found"]
+            and merged_col["frame_controller_valid"]
+        ), f"merged layouts with pinned frame remap failed: {merged_col}"
 
         # Verify stage_steamvr_user_config: normal fresh private stage + full negative safety regressions
         def _expect_stage_error(stage_path: Path, rel: str = "home/steamos", msg: str = "") -> None:
@@ -1060,10 +1340,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.openvrpaths:
         doc, e = _load_json_safe(args.openvrpaths, "openvrpaths.vrpath")
-        errors.extend(e or validate_openvrpaths(doc))
+        errors.extend(e or validate_openvrpaths(doc, require_user_dirs=True))
     if args.vrsettings:
         doc, e = _load_json_safe(args.vrsettings, "steamvr.vrsettings")
-        errors.extend(e or validate_steamvr_settings(doc))
+        errors.extend(e or validate_steamvr_settings(doc, require_runtime_flags=True))
     if args.profile:
         profile_doc, e = _load_json_safe(args.profile, "controller_profile")
         errors.extend(e or validate_controller_profile(profile_doc))

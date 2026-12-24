@@ -742,6 +742,11 @@ class TestSystemGamescope(unittest.TestCase):
                 "libusb-1.0.so.0",
                 "libopencv_imgcodecs.so.412",
                 "libopencv_core.so.412",
+                "libopencv_features2d.so.412",
+                "libopencv_flann.so.412",
+                "libopencv_imgproc.so.412",
+                "libtbb.so.12",
+                "libfmt.so.12",
                 "libsystemd.so.0",
                 "libstdc++.so.6",
                 "libm.so.6",
@@ -785,7 +790,8 @@ class TestSystemGamescope(unittest.TestCase):
             gs_out = tmp / "gs-out"
             build_gamescope_layer(inputs, gs_out, base_dir=base, delta_manifest_path=manifest)
 
-            # Build authentic frico_target overlay (without owner /opt/steamvr)
+            # Build authentic frico_target overlay (without owner /opt/steamvr or user home)
+            xrs = import_frico_xr_session()
             tgt = tmp / "target"
             for rel in (
                 "usr/share/steamvr-monado/bin/linuxarm64",
@@ -793,6 +799,9 @@ class TestSystemGamescope(unittest.TestCase):
                 "usr/share/openxr/1",
                 "etc/openxr/1",
                 "usr/share/pico4",
+                "usr/share/pico4-basalt",
+                "usr/share/vulkan/implicit_layer.d",
+                "usr/lib",
                 "usr/lib/systemd/user/gamescope-session.service.d",
                 "usr/bin",
                 "usr/libexec/pico4",
@@ -803,6 +812,56 @@ class TestSystemGamescope(unittest.TestCase):
                     dt_needed=["libc.so.6", "libopencv_core.so.412"],
                     exported_symbols=["HmdDriverFactory"],
                 )
+            )
+            # FOSS pico4-basalt DSO (relative versioned symlinks + 9 VIT exports) and VIO config
+            (tgt / "usr/lib/libbasalt.so.2.0.1").write_bytes(
+                _make_loadable_elf64_aarch64(
+                    dt_needed=[
+                        "libopencv_features2d.so.412",
+                        "libopencv_flann.so.412",
+                        "libopencv_imgproc.so.412",
+                        "libopencv_core.so.412",
+                        "libtbb.so.12",
+                        "libfmt.so.12",
+                        "libstdc++.so.6",
+                        "libc.so.6",
+                    ],
+                    exported_symbols=list(xrs.REQUIRED_BASALT_VIT_EXPORTS),
+                )
+            )
+            os.symlink("libbasalt.so.2.0.1", tgt / "usr/lib/libbasalt.so.2")
+            os.symlink("libbasalt.so.2", tgt / "usr/lib/libbasalt.so")
+            (tgt / "usr/share/pico4-basalt/pico4-vio.json").write_text(
+                json.dumps({"config": {"optical_flow_type": "frame_to_frame", "vio_max_states": 3}}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # FOSS pico4-swapchain-usage implicit Vulkan layer manifest + AArch64 DSO
+            (tgt / "usr/lib/libVkLayer_PICO4_swapchain_usage.so").write_bytes(
+                _make_loadable_elf64_aarch64(
+                    dt_needed=["libc.so.6", "ld-linux-aarch64.so.1"],
+                    exported_symbols=["pico4_swapchain_usage_negotiate"],
+                )
+            )
+            (tgt / "usr/share/vulkan/implicit_layer.d/VkLayer_PICO4_swapchain_usage.json").write_text(
+                json.dumps(
+                    {
+                        "file_format_version": "1.1.2",
+                        "layer": {
+                            "name": "VK_LAYER_PICO4_swapchain_usage",
+                            "type": "GLOBAL",
+                            "library_path": "/usr/lib/libVkLayer_PICO4_swapchain_usage.so",
+                            "api_version": "1.3.0",
+                            "implementation_version": "1",
+                            "functions": {
+                                "vkNegotiateLoaderLayerInterfaceVersion": "pico4_swapchain_usage_negotiate"
+                            },
+                            "disable_environment": {"PICO4_SWAPCHAIN_USAGE_DISABLE": "1"},
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
             )
             shutil.copyfile(UPSTREAM_XR_FIXTURES / "driver.vrdrivermanifest", tgt / "usr/share/steamvr-monado/driver.vrdrivermanifest")
             shutil.copyfile(UPSTREAM_XR_FIXTURES / "openxr_monado.json", tgt / "usr/share/openxr/1/openxr_monado.json")
@@ -826,14 +885,28 @@ class TestSystemGamescope(unittest.TestCase):
                 "[Service]\nEnvironment=WLR_LIBINPUT_NO_DEVICES=1\nEnvironment=MESA_LOADER_DRIVER_OVERRIDE=zink\n",
                 encoding="utf-8",
             )
+            drm_helper = tgt / "usr/bin/displays_turn_off_drm_master"
+            drm_helper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(drm_helper, 0o755)
+            monado_wrap = tgt / "usr/libexec/pico4/monado-service"
+            monado_wrap.write_text("#!/bin/sh\nexec /usr/bin/monado-service\n", encoding="utf-8")
+            os.chmod(monado_wrap, 0o755)
 
             rep = inspect_composed_session(base, gs_out / "overlay", tgt, redact_paths=True)
             self.assertEqual(rep["overall_status"], "foss-ready-pending-owner-steamvr")
             self.assertEqual(rep["foss_integration_status"], "ready")
             self.assertEqual(rep["owner_steamvr_status"], "absent_owner_prerequisite")
             self.assertEqual(rep["foss_errors"], [])
-            # Verify shared #32 EGL/GLX/GBM/Gallium-Zink contract with frico_xr_session
-            xrs = import_frico_xr_session()
+            # Verify shared #32 EGL/GLX/GBM/Gallium-Zink and #42 Basalt/swapchain-layer contracts
+            self.assertEqual(rep["basalt_slam"]["status"], "ok_aarch64")
+            self.assertEqual(
+                rep["nested_compositor_and_graphics"]["swapchain_usage_layer"]["status"],
+                "ok_aarch64",
+            )
+            self.assertEqual(
+                rep["active_user_config"]["status"],
+                "absent_not_required_for_foss_stage",
+            )
             self.assertEqual(len(xrs.REQUIRED_EGL_GLX_DISPATCH_SONAMES), 9)
             glz = rep["nested_compositor_and_graphics"]["opengl_egl_zink"]
             self.assertEqual(glz["egl_vendor"]["status"], "ok_aarch64")
