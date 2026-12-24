@@ -95,6 +95,32 @@ EOF
   --module "$WORK_DIR/sample.ko" --release 7.2.0-pico4
 ```
 
+### Synthetic Steam Session Loader Preflight
+
+`frico-rs steam-loader-preflight --policy synthetic-arm64-v1 --root <synthetic-tree> --format json`
+checks the fixed synthetic Gamescope, SteamVR launcher/server/compositor, and
+Steam Client roles. `--client-entry usr-bin-steam` accepts the fixed
+`/usr/bin/steam` alias when it resolves to the synthetic direct client main.
+Wrapper refusal and bootstrap archive presence are reported separately. Only
+the Zstandard magic is checked; archive members are not opened.
+
+The policy checks the native ELF entry, the declared GNU ARM64 interpreter and
+the bounded transitive `DT_NEEDED` closure. For each needing object it searches
+supported `DT_RUNPATH` entries in order, then `/lib` and `/usr/lib`. Accepted
+runpaths are literal `$ORIGIN` at a declared library directory, or the absolute
+directories `/lib`, `/usr/lib`, `/usr/lib/steam/steamrtarm64`,
+`/opt/steamvr/bin/linuxarm64` and `/opt/steamvr/lib/linuxarm64`. A symlink alias
+to the same resolved file is allowed; distinct candidates are ambiguous.
+Legacy `RPATH`, other tokens, relative directories, and environment- and
+cache-dependent search are outside this model.
+
+Exit `0` (`passed: true`) means the synthetic static prerequisites passed;
+exit `2` means the preflight or invocation was refused. Every inspection
+report leaves `installed_system_verified`, `symbol_binding_verified`,
+`inputs_executed`, and `runtime_verified` false. The preflight does not
+establish real client or translation readiness, runtime-loaded plugins,
+systemd activation, or selected Btrfs volume identity.
+
 ### Registration evidence
 
 Run `frico-rs --format json hardware registration --root "$SNAPSHOT_ROOT"` with an offline root that has a `sys/` subtree and relative Linux-style links. An exact `pico,phoenix` / `qcom,sm8250` compatible list is required. The observer checks:

@@ -17,6 +17,7 @@ pub mod digest;
 pub mod elf;
 mod file_bridge;
 pub mod gpt;
+pub mod loader_preflight;
 mod lockfile;
 pub mod overlay;
 pub mod relpath;

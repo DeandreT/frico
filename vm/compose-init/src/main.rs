@@ -72,8 +72,24 @@ fn inspect(mounts: &mut Mounts, options: Options<'_>) -> Check<Counts> {
     if options.metadata_fixture {
         fixture::verify(lower)?;
         fixture::verify(merged)?;
+        #[cfg(feature = "loader-preflight-fixture")]
+        loader_fixture_digest(merged, options.nonce)?;
     }
     Ok(counts)
+}
+
+#[cfg(feature = "loader-preflight-fixture")]
+fn loader_fixture_digest(root: &Path, nonce: &str) -> Check<()> {
+    use artifact_integrity::digest::Sha256Digest;
+    use artifact_integrity::loader_preflight::{ClientEntry, inspect_synthetic_arm64_v1};
+
+    // PID 1 runs the Rust policy directly after verifying the noexec mount;
+    // neither the selected volume nor the target layer supplies executables.
+    let report =
+        inspect_synthetic_arm64_v1(root, ClientEntry::Direct).map_err(|_| "loader_fixture")?;
+    let bytes = serde_json::to_vec(&report).map_err(|_| "loader_fixture")?;
+    println!("FRICO_LOADER_FIXTURE {nonce} {}", Sha256Digest::of(&bytes));
+    Ok(())
 }
 
 fn main() {
