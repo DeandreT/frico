@@ -311,7 +311,7 @@ def _compile_xr_artifacts_in_scratch(
     scratch_dir: Path,
     openxr_include_dir: Path,
     zig_bin: str,
-    make_bin: str | None,
+    make_bin: str,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> tuple[Path, Path]:
     """Cross-compile xr/ ARM64 probe + mock runtime strictly inside `scratch_dir`."""
@@ -323,60 +323,48 @@ def _compile_xr_artifacts_in_scratch(
     zig_local.mkdir(parents=True, exist_ok=True)
     zig_global.mkdir(parents=True, exist_ok=True)
 
-    build_env = os.environ.copy()
-    build_env["ZIG_LOCAL_CACHE_DIR"] = str(zig_local)
-    build_env["ZIG_GLOBAL_CACHE_DIR"] = str(zig_global)
+    build_env = dict(
+        os.environ,
+        ZIG_LOCAL_CACHE_DIR=str(zig_local),
+        ZIG_GLOBAL_CACHE_DIR=str(zig_global),
+        CARGO_BUILD_BUILD_DIR=str(xr_out / "cargo"),
+        CARGO_NET_OFFLINE="true",
+        RUSTUP_AUTO_INSTALL="0",
+        TMPDIR=str(scratch_dir),
+    )
 
     oxr_inc_parent = xr_out / "oxr_inc"
     probe_bin = xr_out / "frico-xr-probe-aarch64"
     mock_lib = xr_out / "libfrico_mock_openxr_runtime.so"
 
-    if make_bin:
-        probe_cmd = [
+    def compile_artifact(command: list[str], label: str) -> None:
+        try:
+            result = runner(
+                command, env=build_env, capture_output=True, text=True, check=False
+            )
+        except OSError as exc:
+            raise DevToolError(
+                f"Cannot run {command[0]!r} to cross-compile xr/ ARM64 {label}: {exc}"
+            ) from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise DevToolError(
+                f"Failed cross-compiling xr/ ARM64 {label} (rc={result.returncode}): {detail}"
+            )
+
+    compile_artifact(
+        [
             make_bin,
             "-C",
             str(xr_dir),
             "linux-arm64",
             f"OUT_DIR={xr_out}",
+            f"RUST_OUT={xr_out / 'cargo'}",
             f"OPENXR_INCLUDE_DIR={openxr_include_dir}",
             f"ZIG={zig_bin}",
-        ]
-    else:
-        oxr_inc_parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(openxr_include_dir, oxr_inc_parent / "openxr")
-        probe_cmd = [
-            zig_bin,
-            "cc",
-            "-target",
-            "aarch64-linux-gnu.2.31",
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wpedantic",
-            "-O2",
-            "-DFRICO_XR_DLOPEN_LOADER",
-            f"-I{xr_dir / 'src'}",
-            f"-I{oxr_inc_parent}",
-            str(xr_dir / "src" / "frico_xr_probe.c"),
-            str(xr_dir / "src" / "frico_xr_json.c"),
-            str(xr_dir / "src" / "main_linux.c"),
-            "-ldl",
-            "-o",
-            str(probe_bin),
-        ]
-
-    res = runner(probe_cmd, env=build_env, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        detail = (res.stderr or res.stdout or "").strip()
-        raise DevToolError(
-            f"Failed cross-compiling xr/ ARM64 probe (rc={res.returncode}): {detail}"
-        )
-
-    # `make -C xr linux-arm64` already creates `<xr_out>/oxr_inc/openxr`; ensure it exists for direct mocks too.
-    if not (oxr_inc_parent / "openxr").exists():
-        oxr_inc_parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(openxr_include_dir, oxr_inc_parent / "openxr")
+        ],
+        "probe",
+    )
 
     mock_cmd = [
         zig_bin,
@@ -397,14 +385,7 @@ def _compile_xr_artifacts_in_scratch(
         "-o",
         str(mock_lib),
     ]
-    res_mock = runner(
-        mock_cmd, env=build_env, capture_output=True, text=True, check=False
-    )
-    if res_mock.returncode != 0:
-        detail = (res_mock.stderr or res_mock.stdout or "").strip()
-        raise DevToolError(
-            f"Failed cross-compiling xr/ ARM64 mock OpenXR runtime (rc={res_mock.returncode}): {detail}"
-        )
+    compile_artifact(mock_cmd, "mock OpenXR runtime")
 
     return probe_bin, mock_lib
 
@@ -562,7 +543,12 @@ def run_vm_boot(
                 raise DevToolError(
                     "Missing `zig` compiler required to cross-compile xr/ ARM64 probe + mock runtime"
                 )
-            resolved_make = make_bin if make_bin is not None else shutil.which("make")
+            resolved_make = make_bin or shutil.which("make")
+            if not resolved_make:
+                raise DevToolError(
+                    "Missing `make` required to cross-compile the Rust ARM64 OpenXR "
+                    "probe (`make -C xr linux-arm64`)"
+                )
             resolved_oxr_dir = _resolve_openxr_headers(
                 explicit_dir=openxr_include_dir,
                 inputs_dir=inputs_dir,

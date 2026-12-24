@@ -36,14 +36,93 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from types import ModuleType
+from typing import Protocol, TypedDict, cast
 
-CONTROLLERS_DIR = Path(__file__).resolve().parent.parent
+from .build import (
+    CONTROLLERS_DIR,
+    DEFAULT_GLIBC_TARGET,
+    DEFAULT_OPENXR_INCLUDE_DIR,
+    DEFAULT_SRC_PATH,
+    ControllerActionsError,
+    compile_controller_actions_client,
+)
+
 REPO_ROOT = CONTROLLERS_DIR.parent.parent
-DEFAULT_SRC_PATH = CONTROLLERS_DIR / "src" / "frico_xr_controller_actions.c"
-DEFAULT_OPENXR_INCLUDE_DIR = Path("/usr/include/openxr")
 DEFAULT_QEMU_CPU = "cortex-a76"
-DEFAULT_GLIBC_TARGET = "aarch64-linux-gnu.2.31"
+
+JsonObject = dict[str, object]
+__all__ = [
+    "CONTROLLERS_DIR", "DEFAULT_GLIBC_TARGET", "DEFAULT_OPENXR_INCLUDE_DIR", "DEFAULT_QEMU_CPU", "DEFAULT_SRC_PATH",
+    "EXPECTED_PICO4_PROFILE", "EXPECTED_SIMULATED_FALLBACK_PROFILE", "REPO_ROOT",
+    "ControllerActionsError", "JsonObject", "compile_controller_actions_client",
+    "controller_actions_contract", "evaluate_controller_actions_outcome", "main",
+    "run_controller_actions_diagnostic",
+]
+
+
+class _PackagePin(TypedDict):
+    name: str
+    filename: str
+    size: int
+    sha256: str
+
+
+class _ServicePins(TypedDict):
+    icd_manifest_path: str
+    packages: list[_PackagePin]
+
+
+class _StageResult(TypedDict, total=False):
+    verified_package_count: int
+
+
+class _ServiceResult(TypedDict, total=False):
+    client_stdout: str
+    client_rc: int
+    socket_ready: bool
+    service_rc: int
+    supervisor_rc: int
+    client_timed_out: bool
+
+
+class _ServiceDiag(Protocol):
+    def resolve_service_closure_pins(self, repo_root: Path) -> _ServicePins: ...
+
+    def verify_and_stage_service_inputs(
+        self, inputs_dir: Path, base_root: Path, icd_root: Path, *, repo_root: Path
+    ) -> _StageResult: ...
+
+    def _build_hardlinked_usr_with_icd(self, base_usr: Path, icd_usr: Path, out_usr: Path) -> None: ...
+
+    def _compile_sandbox_supervisor(self, out_path: Path) -> None: ...
+
+    def _run_service_case_in_bwrap(
+        self,
+        *,
+        usr_root: Path,
+        etc_root: Path,
+        supervisor_bin: Path,
+        ldso_host: str,
+        emu_binds: list[str],
+        qemu_cpu: str,
+        client_argv: list[str],
+        extra_env: dict[str, str],
+        socket_timeout_s: int,
+        client_timeout_s: int,
+    ) -> _ServiceResult: ...
+
+
+class _ClientDiag(Protocol):
+    def _collect_host_qemu_emu_binds(self) -> tuple[str, list[str]]: ...
+
+    def _sha256_regular_file(
+        self, path: Path, *, max_bytes: int, nofollow: bool, label: str
+    ) -> tuple[int, str]: ...
+
+    def _extract_allowlisted_from_pkg(
+        self, pkg_path: Path, allow_files: set[str]
+    ) -> tuple[list[str], dict[str, tuple[str, bytes | str]]]: ...
 
 EXPECTED_PICO4_PROFILE = "/interaction_profiles/bytedance/pico4_controller"
 EXPECTED_SIMULATED_FALLBACK_PROFILE = "/interaction_profiles/microsoft/motion_controller"
@@ -83,11 +162,12 @@ _ALLOWED_CLASSIFICATIONS: frozenset[str] = frozenset(
 )
 
 
-class ControllerActionsError(RuntimeError):
-    """Raised on invalid local inputs, missing tools, or safety violations (path/log-free)."""
+def _object(value: object) -> JsonObject | None:
+    # JSON object keys are strings; values remain untrusted until validated.
+    return cast(JsonObject, value) if isinstance(value, dict) else None
 
 
-def _safe_xr_token(value: Any) -> str:
+def _safe_xr_token(value: object) -> str:
     if isinstance(value, str) and _XR_RESULT_RE.match(value):
         return value
     return "<redacted>"
@@ -106,7 +186,7 @@ def _validate_existing_dir(path: Path, *, label: str) -> Path:
         raise ControllerActionsError(f"{label} is not accessible") from None
 
 
-def _load_module_readonly(module_name: str, file_path: Path) -> Any:
+def _load_module_readonly(module_name: str, file_path: Path) -> ModuleType:
     """Import a sibling repo Python module read-only without creating __pycache__."""
     try:
         if not file_path.is_file() or file_path.is_symlink():
@@ -129,21 +209,48 @@ def _load_module_readonly(module_name: str, file_path: Path) -> Any:
         return mod
     except ControllerActionsError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 -- Imported helpers may raise path-bearing errors.
         raise ControllerActionsError("failed importing required helper module") from None
     finally:
         sys.dont_write_bytecode = prev
 
 
-def _load_service_and_client_diag(repo_root: Path = REPO_ROOT) -> tuple[Any, Any]:
+def _load_service_and_client_diag(repo_root: Path = REPO_ROOT) -> tuple[_ServiceDiag, _ClientDiag]:
     cli_path = repo_root / "xr/tools/real_monado_openxr_diag.py"
     svc_path = repo_root / "xr/tools/real_monado_service_diag.py"
     client_mod = _load_module_readonly("_frico_ctrl_oxr_client_diag_ro", cli_path)
     svc_mod = _load_module_readonly("_frico_ctrl_oxr_svc_diag_ro", svc_path)
-    return svc_mod, client_mod
+    return cast(_ServiceDiag, svc_mod), cast(_ClientDiag, client_mod)
 
 
-def controller_actions_contract() -> dict[str, Any]:
+def _stage_guest_pthread(
+    inputs_dir: Path, base_root: Path, pins: _ServicePins, client: _ClientDiag
+) -> None:
+    # GNU Rust std linked against the same glibc 2.31 ABI also needs the
+    # pthread SONAME. Stage it from the existing verified glibc archive.
+    member = "usr/lib/libpthread.so.0"
+    dest = base_root / member
+    glibc = next(pin for pin in pins["packages"] if pin["name"] == "glibc")
+    archive = inputs_dir / glibc["filename"]
+    size, digest = client._sha256_regular_file(
+        archive, max_bytes=128 * 1024 * 1024, nofollow=True, label=glibc["filename"]
+    )
+    if size != glibc["size"] or digest != glibc["sha256"]:
+        raise ControllerActionsError("pinned glibc archive failed controller dependency verification")
+    _, files = client._extract_allowlisted_from_pkg(archive, {member})
+    kind, payload = files[member]
+    if kind != "file" or not isinstance(payload, bytes) or len(payload) < 64 or (
+        payload[:6] != b"\x7fELF\x02\x01" or payload[16:20] != b"\x03\x00\xb7\x00"
+    ):
+        raise ControllerActionsError("controller pthread dependency is not an ARM64 ELF shared object")
+    if dest.is_symlink() or (dest.exists() and dest.read_bytes() != payload):
+        raise ControllerActionsError("controller pthread dependency conflicts with guest staging")
+    if not dest.exists():
+        with dest.open("xb") as output:
+            output.write(payload)
+
+
+def controller_actions_contract() -> JsonObject:
     """Return machine-readable contract for isolated ARM64 PICO 4 controller verification."""
     return {
         "schema_version": 1,
@@ -198,91 +305,9 @@ def controller_actions_contract() -> dict[str, Any]:
     }
 
 
-def compile_controller_actions_client(
-    output_bin: Path,
-    *,
-    src_path: Path = DEFAULT_SRC_PATH,
-    openxr_include_dir: Path = DEFAULT_OPENXR_INCLUDE_DIR,
-    work_dir: Path,
-    arch: str = "aarch64",
-) -> Path:
-    """Strictly compile frico_xr_controller_actions.c for host or ARM64 Linux."""
-    if arch not in ("host", "aarch64"):
-        raise ControllerActionsError("unsupported target arch; expected 'host' or 'aarch64'")
-    try:
-        if not src_path.is_file() or src_path.is_symlink():
-            raise ControllerActionsError("controller actions C source missing or symlinked")
-        if not (openxr_include_dir / "openxr.h").is_file():
-            raise ControllerActionsError("missing Khronos OpenXR headers")
-        hdr_dir = work_dir / f"oxr_inc_{arch}"
-        hdr_dir.mkdir(parents=True, exist_ok=True)
-        oxr_link = hdr_dir / "openxr"
-        if not oxr_link.exists():
-            oxr_link.symlink_to(openxr_include_dir.resolve())
-    except ControllerActionsError:
-        raise
-    except OSError:
-        raise ControllerActionsError("failed staging isolated OpenXR headers for build") from None
-
-    cflags = [
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wpedantic",
-        "-O2",
-        f"-I{hdr_dir}",
-    ]
-
-    env = dict(os.environ)
-    if arch == "aarch64":
-        zig = shutil.which("zig")
-        if not zig:
-            raise ControllerActionsError("zig is required to cross-compile ARM64 client")
-        env["ZIG_LOCAL_CACHE_DIR"] = str(work_dir / "zig-local")
-        env["ZIG_GLOBAL_CACHE_DIR"] = str(work_dir / "zig-global")
-        cmd = [
-            zig,
-            "cc",
-            "-target",
-            DEFAULT_GLIBC_TARGET,
-            *cflags,
-            str(src_path),
-            "-ldl",
-            "-lm",
-            "-o",
-            str(output_bin),
-        ]
-    else:
-        cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
-        if not cc:
-            raise ControllerActionsError("host C compiler (gcc/clang) not found")
-        cmd = [cc, *cflags, str(src_path), "-ldl", "-lm", "-o", str(output_bin)]
-
-    try:
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, timeout=90)
-    except subprocess.TimeoutExpired:
-        raise ControllerActionsError(f"compilation timed out ({arch})") from None
-    except OSError:
-        raise ControllerActionsError(f"failed invoking compiler ({arch})") from None
-
-    if proc.returncode != 0:
-        raise ControllerActionsError(f"compilation failed ({arch}, rc={proc.returncode})")
-
-    if arch == "aarch64":
-        try:
-            raw = output_bin.read_bytes()
-        except OSError:
-            raise ControllerActionsError("failed reading compiled ARM64 binary") from None
-        if len(raw) < 20 or raw[:4] != b"\x7fELF" or raw[4] != 2 or int.from_bytes(raw[18:20], "little") != 183:
-            raise ControllerActionsError("compiled binary is not ELF64 AArch64")
-
-    return output_bin
-
-
 def _check_privacy_invariants(
     case_name: str,
-    report: dict[str, Any],
+    report: JsonObject,
     errors: list[str],
     *,
     extra_forbidden: tuple[str, ...] = (),
@@ -296,8 +321,8 @@ def _check_privacy_invariants(
             errors.append(f"{case_name}: forbidden raw or private token detected in report")
             break
 
-    bounds = report.get("emulation_boundaries")
-    if not isinstance(bounds, dict):
+    bounds = _object(report.get("emulation_boundaries"))
+    if bounds is None:
         errors.append(f"{case_name}: missing emulation_boundaries object")
         return False
     if bounds.get("physical_pico4_controllers_verified") is not False:
@@ -318,12 +343,13 @@ def _check_privacy_invariants(
 def _check_bool_action(
     case_name: str,
     label: str,
-    action: Any,
+    value: object,
     *,
     expect_active: bool,
     errors: list[str],
 ) -> None:
-    if not isinstance(action, dict):
+    action = _object(value)
+    if action is None:
         errors.append(f"{case_name}: missing {label} report")
         return
     if action.get("queried") is not True or action.get("result") != "XR_SUCCESS":
@@ -335,12 +361,13 @@ def _check_bool_action(
 def _check_float_action(
     case_name: str,
     label: str,
-    action: Any,
+    value: object,
     *,
     expect_active: bool,
     errors: list[str],
 ) -> None:
-    if not isinstance(action, dict):
+    action = _object(value)
+    if action is None:
         errors.append(f"{case_name}: missing {label} report")
         return
     if action.get("queried") is not True or action.get("result") != "XR_SUCCESS":
@@ -354,12 +381,13 @@ def _check_float_action(
 def _check_pose_action(
     case_name: str,
     label: str,
-    action: Any,
+    value: object,
     *,
     expect_active: bool,
     errors: list[str],
 ) -> None:
-    if not isinstance(action, dict):
+    action = _object(value)
+    if action is None:
         errors.append(f"{case_name}: missing {label} report")
         return
     if action.get("state_queried") is not True or action.get("state_result") != "XR_SUCCESS":
@@ -390,17 +418,17 @@ def _check_pose_action(
 def _check_positive_common(
     case_name: str,
     client_rc: int,
-    report: dict[str, Any],
+    report: JsonObject,
     *,
     socket_ready: bool,
     expect_fallback: bool,
     errors: list[str],
 ) -> None:
     """Shared strict checks for both positive controller action pipeline cases."""
-    bounds = report.get("emulation_boundaries")
-    bindings = report.get("bindings")
-    session = report.get("session")
-    if not isinstance(bounds, dict) or not isinstance(bindings, dict) or not isinstance(session, dict):
+    bounds = _object(report.get("emulation_boundaries"))
+    bindings = _object(report.get("bindings"))
+    session = _object(report.get("session"))
+    if bounds is None or bindings is None or session is None:
         errors.append(f"{case_name}: missing emulation_boundaries, bindings, or session section")
         return
 
@@ -477,11 +505,11 @@ def _check_positive_common(
 def evaluate_controller_actions_outcome(
     case_name: str,
     client_rc: int,
-    report: dict[str, Any] | None,
+    report: JsonObject | None,
     *,
     socket_ready: bool = True,
     extra_forbidden: tuple[str, ...] = (),
-) -> tuple[bool, list[str], dict[str, Any]]:
+) -> tuple[bool, list[str], JsonObject]:
     """Evaluate a single controller action test case strictly (fail closed, privacy-safe)."""
     errors: list[str] = []
     if not isinstance(report, dict):
@@ -507,10 +535,10 @@ def evaluate_controller_actions_outcome(
     if report.get("tool") != "frico-xr-controller-actions":
         errors.append(f"{case_name}: unexpected tool identifier")
 
-    bounds = report.get("emulation_boundaries") if isinstance(report.get("emulation_boundaries"), dict) else {}
-    bindings = report.get("bindings") if isinstance(report.get("bindings"), dict) else {}
-    session = report.get("session") if isinstance(report.get("session"), dict) else {}
-    hands = report.get("hands") if isinstance(report.get("hands"), dict) else {}
+    bounds = _object(report.get("emulation_boundaries")) or {}
+    bindings = _object(report.get("bindings")) or {}
+    session = _object(report.get("session")) or {}
+    hands = _object(report.get("hands")) or {}
 
     if case_name == "pico4_profile_only":
         _check_positive_common(
@@ -519,8 +547,8 @@ def evaluate_controller_actions_outcome(
         if bounds.get("controller_input_classification") != "accepted_bindings_no_active_controllers":
             errors.append(f"{case_name}: unexpected controller_input_classification")
         for hand_name in ("left", "right"):
-            h = hands.get(hand_name)
-            if not isinstance(h, dict):
+            h = _object(hands.get(hand_name))
+            if h is None:
                 errors.append(f"{case_name}: missing {hand_name} hand report")
                 continue
             if h.get("profile_queried") is not True or h.get("profile_result") != "XR_SUCCESS":
@@ -545,8 +573,8 @@ def evaluate_controller_actions_outcome(
         if session.get("saw_interaction_profile_changed") is not True:
             errors.append(f"{case_name}: expected interaction profile changed event")
         for hand_name in ("left", "right"):
-            h = hands.get(hand_name)
-            if not isinstance(h, dict):
+            h = _object(hands.get(hand_name))
+            if h is None:
                 errors.append(f"{case_name}: missing {hand_name} hand report")
                 continue
             if h.get("profile_queried") is not True or h.get("profile_result") != "XR_SUCCESS":
@@ -570,7 +598,7 @@ def evaluate_controller_actions_outcome(
             errors.append(f"{case_name}: monado-service socket not ready")
         if client_rc != 0 or report.get("overall_ok") is not True:
             errors.append(f"{case_name}: expected rc=0 overall_ok=True")
-        neg = report.get("negative_profile_checks") if isinstance(report.get("negative_profile_checks"), dict) else {}
+        neg = _object(report.get("negative_profile_checks")) or {}
         if neg.get("pico4_without_bd_extension_result") != "XR_ERROR_PATH_UNSUPPORTED":
             errors.append(
                 f"{case_name}: pico4_without_bd_extension_result expected XR_ERROR_PATH_UNSUPPORTED, got {_safe_xr_token(neg.get('pico4_without_bd_extension_result'))}"
@@ -581,7 +609,7 @@ def evaluate_controller_actions_outcome(
             errors.append(f"{case_name}: monado-service socket not ready")
         if client_rc != 0 or report.get("overall_ok") is not True:
             errors.append(f"{case_name}: expected rc=0 overall_ok=True")
-        neg = report.get("negative_profile_checks") if isinstance(report.get("negative_profile_checks"), dict) else {}
+        neg = _object(report.get("negative_profile_checks")) or {}
         for key in (
             "unknown_profile_result",
             "wrong_hand_component_result",
@@ -597,7 +625,7 @@ def evaluate_controller_actions_outcome(
             errors.append(f"{case_name}: monado-service socket not ready")
         if client_rc != 0 or report.get("overall_ok") is not True:
             errors.append(f"{case_name}: expected rc=0 overall_ok=True")
-        neg = report.get("negative_sequence_checks") if isinstance(report.get("negative_sequence_checks"), dict) else {}
+        neg = _object(report.get("negative_sequence_checks")) or {}
         expected_codes = {
             "sync_before_attach_result": "XR_ERROR_ACTIONSET_NOT_ATTACHED",
             "get_profile_before_attach_result": "XR_ERROR_ACTIONSET_NOT_ATTACHED",
@@ -636,6 +664,7 @@ def evaluate_controller_actions_outcome(
         errors.append("unknown controller action case")
 
     # Never carry untrusted or privacy-violating strings into summary fields.
+    summary: JsonObject
     if not privacy_ok:
         summary = {
             "client_rc": client_rc,
@@ -650,22 +679,22 @@ def evaluate_controller_actions_outcome(
     else:
         raw_class = bounds.get("controller_input_classification")
         raw_sync = session.get("sync_actions_result")
-        left_h = hands.get("left") if isinstance(hands.get("left"), dict) else {}
-        right_h = hands.get("right") if isinstance(hands.get("right"), dict) else {}
+        left_h = _object(hands.get("left")) or {}
+        right_h = _object(hands.get("right")) or {}
         raw_left_p = left_h.get("current_interaction_profile")
         raw_right_p = right_h.get("current_interaction_profile")
         summary = {
             "client_rc": client_rc,
             "overall_ok": report.get("overall_ok") if isinstance(report.get("overall_ok"), bool) else None,
-            "controller_input_classification": raw_class if raw_class in _ALLOWED_CLASSIFICATIONS else None,
+            "controller_input_classification": raw_class if isinstance(raw_class, str) and raw_class in _ALLOWED_CLASSIFICATIONS else None,
             "pico4_profile_bindings_accepted": (
                 bindings.get("pico4_profile_bindings_accepted")
                 if isinstance(bindings.get("pico4_profile_bindings_accepted"), bool)
                 else None
             ),
             "sync_actions_result": raw_sync if isinstance(raw_sync, str) and _XR_RESULT_RE.match(raw_sync) else None,
-            "left_active_profile": raw_left_p if raw_left_p in _ALLOWED_PROFILES else None,
-            "right_active_profile": raw_right_p if raw_right_p in _ALLOWED_PROFILES else None,
+            "left_active_profile": raw_left_p if isinstance(raw_left_p, str) and raw_left_p in _ALLOWED_PROFILES else None,
+            "right_active_profile": raw_right_p if isinstance(raw_right_p, str) and raw_right_p in _ALLOWED_PROFILES else None,
             "report_redacted": False,
         }
     return not errors, errors, summary
@@ -760,7 +789,7 @@ def run_controller_actions_diagnostic(
     socket_timeout_s: int = 20,
     client_timeout_s: int = 45,
     repo_root: Path = REPO_ROOT,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Run all 6 isolated ARM64 Monado PICO 4 controller action cases."""
     verified_inputs = _validate_existing_dir(inputs_dir, label="inputs_dir")
     base_tmp: str | None = None
@@ -776,11 +805,11 @@ def run_controller_actions_diagnostic(
         icd_path = pins["icd_manifest_path"]
     except ControllerActionsError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 -- Do not serialize helper exception details.
         raise ControllerActionsError("emulation runtime discovery or pin resolution failed") from None
 
     all_errors: list[str] = []
-    cases: dict[str, Any] = {}
+    cases: dict[str, JsonObject] = {}
 
     try:
         temp_ctx = tempfile.TemporaryDirectory(prefix="frico-xr-ctrl-", dir=base_tmp)
@@ -814,9 +843,10 @@ def run_controller_actions_diagnostic(
             staging = svc_mod.verify_and_stage_service_inputs(
                 verified_inputs, base_root, icd_root, repo_root=repo_root
             )
+            _stage_guest_pthread(verified_inputs, base_root, pins, client_mod)
         except ControllerActionsError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 -- Staging may expose paths in helper errors.
             raise ControllerActionsError("inputs verification or staging failed") from None
 
         try:
@@ -828,7 +858,7 @@ def run_controller_actions_diagnostic(
             usr_with_icd = td_path / "usr_with_icd"
             svc_mod._build_hardlinked_usr_with_icd(base_root / "usr", icd_root / "usr", usr_with_icd)
             etc_root = base_root / "etc"
-        except Exception:
+        except Exception:  # noqa: BLE001 -- Do not serialize overlay exception details.
             raise ControllerActionsError("sysroot overlay assembly failed") from None
 
         supervisor_bin = td_path / "supervisor"
@@ -836,7 +866,7 @@ def run_controller_actions_diagnostic(
             svc_mod._compile_sandbox_supervisor(supervisor_bin)
         except subprocess.TimeoutExpired:
             raise ControllerActionsError("sandbox supervisor compilation timed out") from None
-        except Exception:
+        except Exception:  # noqa: BLE001 -- Compiler diagnostics may contain paths.
             raise ControllerActionsError("sandbox supervisor compilation failed") from None
 
         base_lavapipe_env = {
@@ -849,10 +879,9 @@ def run_controller_actions_diagnostic(
             "LP_NUM_THREADS": "2",
         }
 
-        def _parse_json(text: str) -> dict[str, Any] | None:
+        def _parse_json(text: str) -> JsonObject | None:
             try:
-                obj = json.loads(text)
-                return obj if isinstance(obj, dict) else None
+                return _object(json.loads(text))
             except json.JSONDecodeError:
                 return None
 
@@ -905,7 +934,7 @@ def run_controller_actions_diagnostic(
                 )
             except subprocess.TimeoutExpired:
                 raise ControllerActionsError(f"{name}: isolated service execution timed out") from None
-            except Exception:
+            except Exception:  # noqa: BLE001 -- Service output may contain identifiers.
                 raise ControllerActionsError(f"{name}: isolated service execution failed") from None
 
             rep = _parse_json(res.get("client_stdout", ""))
@@ -916,8 +945,9 @@ def run_controller_actions_diagnostic(
                 socket_ready=bool(res.get("socket_ready", False)),
                 extra_forbidden=forbidden_paths,
             )
-            if res.get("supervisor_rc", 0) != 0:
-                errs.append(f"{name}: sandbox supervisor exited {int(res['supervisor_rc'])}")
+            supervisor_rc = res.get("supervisor_rc", 0)
+            if supervisor_rc != 0:
+                errs.append(f"{name}: sandbox supervisor exited {supervisor_rc}")
             if res.get("client_timed_out"):
                 errs.append(f"{name}: client timed out")
             all_errors.extend(errs)
@@ -1024,7 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
     except ControllerActionsError as exc:
         print(json.dumps({"passed": False, "status": "error", "error": str(exc)}, indent=2))
         return 2
-    except Exception:
+    except Exception:  # noqa: BLE001 -- The CLI fails closed without private diagnostics.
         print(
             json.dumps(
                 {

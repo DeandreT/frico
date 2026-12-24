@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "xr-capability"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+path = "lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "frico-xr-probe"
+path = "probe_cli.rs"
+
+[[test]]
+name = "probe-contract"
+path = "../tests/probe_contract.rs"
+
+[features]
+default = ["dlopen"]
+dlopen = []
+linked-loader = []
+gnu-cli = ["dlopen"]
+
+[build-dependencies]
+bindgen = { version = "=0.71.1", default-features = false, features = ["runtime"] }

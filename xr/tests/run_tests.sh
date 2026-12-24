@@ -54,21 +54,17 @@ CFLAGS_STRICT="-std=c11 -Wall -Wextra -Werror -Wpedantic -O2"
 CXXFLAGS_STRICT="-std=c++17 -Wall -Wextra -Werror -O2"
 CC_HOST="${CC:-gcc}"
 CXX_HOST="${CXX:-g++}"
+PYTHON="${PYTHON:-python3}"
+MAKE_BIN="${MAKE:-make}"
+make_probe() {
+    "$MAKE_BIN" -C "${XR_DIR}" "$@" "OUT_DIR=${TMPD}/probe" \
+        "OPENXR_INCLUDE_DIR=${OPENXR_INCLUDE_DIR}" "CC=${CC_HOST}"
+}
 
 echo "=== [1/8] Building host OpenXR probe (direct + dlopen) and Khronos-ABI mock runtime ==="
-${CC_HOST} ${CFLAGS_STRICT} -I"${XR_DIR}/src" -I"${TMPD}/oxr_inc" \
-    "${XR_DIR}/src/frico_xr_probe.c" \
-    "${XR_DIR}/src/frico_xr_json.c" \
-    "${XR_DIR}/src/main_linux.c" \
-    -lopenxr_loader \
-    -o "${TMPD}/frico-xr-probe-direct"
-
-${CC_HOST} ${CFLAGS_STRICT} -DFRICO_XR_DLOPEN_LOADER -I"${XR_DIR}/src" -I"${TMPD}/oxr_inc" \
-    "${XR_DIR}/src/frico_xr_probe.c" \
-    "${XR_DIR}/src/frico_xr_json.c" \
-    "${XR_DIR}/src/main_linux.c" \
-    -ldl \
-    -o "${TMPD}/frico-xr-probe-dlopen"
+make_probe linux linux-dlopen
+ln -s "${TMPD}/probe/frico-xr-probe" "${TMPD}/frico-xr-probe-direct"
+ln -s "${TMPD}/probe/frico-xr-probe-dlopen" "${TMPD}/frico-xr-probe-dlopen"
 
 ${CC_HOST} ${CFLAGS_STRICT} -shared -fPIC -fvisibility=hidden -I"${TMPD}/oxr_inc" \
     "${XR_DIR}/tests/mock_openxr_runtime.c" \
@@ -219,23 +215,23 @@ if [[ "${RC_DL_REQ_MISS}" -ne 1 ]]; then
 fi
 
 echo "=== [4/8] Validating JSON reports, privacy/canary guards, and compare_reports.py ==="
-python3 "${XR_DIR}/tools/compare_reports.py" \
+"${PYTHON}" "${XR_DIR}/tools/compare_reports.py" \
     "${TMPD}/steam_frame_ref.json" "${TMPD}/pico4_baseline.json" \
     --format json > "${TMPD}/diff_ref_vs_pico4.json"
 
-python3 "${XR_DIR}/tools/compare_reports.py" \
+"${PYTHON}" "${XR_DIR}/tools/compare_reports.py" \
     "${TMPD}/steam_frame_ref.json" "${TMPD}/pico4_baseline.json" \
     --format text > "${TMPD}/diff_ref_vs_pico4.txt"
 
-python3 "${XR_DIR}/tools/compare_reports.py" \
+"${PYTHON}" "${XR_DIR}/tools/compare_reports.py" \
     "${TMPD}/steam_frame_ref.json" "${TMPD}/no_runtime.json" \
     --format json > "${TMPD}/diff_ref_vs_nort.json"
 
-python3 "${XR_DIR}/tools/compare_reports.py" \
+"${PYTHON}" "${XR_DIR}/tools/compare_reports.py" \
     "${TMPD}/steam_frame_ref.json" "${TMPD}/hmd_unavailable.json" \
     --format text > "${TMPD}/diff_ref_vs_nohmd.txt"
 
-python3 - "${TMPD}" <<'PY'
+"${PYTHON}" - "${TMPD}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -502,28 +498,28 @@ if command -v zig >/dev/null 2>&1; then
     export ZIG_LOCAL_CACHE_DIR="${TMPD}/zig-local"
     export ZIG_GLOBAL_CACHE_DIR="${TMPD}/zig-global"
 
-    zig cc -target aarch64-linux-gnu.2.31 ${CFLAGS_STRICT} -DFRICO_XR_DLOPEN_LOADER \
-        -I"${XR_DIR}/src" -I"${TMPD}/oxr_inc" \
-        "${XR_DIR}/src/frico_xr_probe.c" \
-        "${XR_DIR}/src/frico_xr_json.c" \
-        "${XR_DIR}/src/main_linux.c" \
-        -ldl \
-        -o "${TMPD}/frico-xr-probe-aarch64-linux-gnu"
+    make_probe linux-arm64
 
-    FILE_ARM64="$(file "${TMPD}/frico-xr-probe-aarch64-linux-gnu")"
+    FILE_ARM64="$(file "${TMPD}/probe/frico-xr-probe-aarch64")"
     echo "Built: ${FILE_ARM64}"
     echo "${FILE_ARM64}" | grep -q "ELF 64-bit LSB"
     echo "${FILE_ARM64}" | grep -q "ARM aarch64"
+    glibc_versions="$(readelf --version-info "${TMPD}/probe/frico-xr-probe-aarch64" |
+        awk '/Name: GLIBC_[0-9]/ { sub(/^.*Name: GLIBC_/, ""); print $1 }' | sort -Vu)"
+    glibc_latest="${glibc_versions##*$'\n'}"
+    test -n "${glibc_latest}"
+    echo "ARM64 GNU probe's newest required glibc symbol version: ${glibc_latest}"
+    # The current VM initramfs intentionally carries a narrow library set.
+    unexpected_libs="$(readelf --dynamic "${TMPD}/probe/frico-xr-probe-aarch64" |
+        awk -F'[][]' '/\(NEEDED\)/ && $2 !~ /^(libc\.so\.6|libdl\.so\.2|libgcc_s\.so\.1|libm\.so\.6|ld-linux-aarch64\.so\.1)$/ { print $2 }')"
+    if [[ -n "$unexpected_libs" ]]; then
+        echo "ERROR: ARM64 GNU probe needs libraries outside the VM fixture: ${unexpected_libs}" >&2
+        exit 1
+    fi
 
     if command -v qemu-aarch64 >/dev/null 2>&1; then
-        zig cc -target aarch64-linux-musl -static ${CFLAGS_STRICT} -DFRICO_XR_DLOPEN_LOADER \
-            -I"${XR_DIR}/src" -I"${TMPD}/oxr_inc" \
-            "${XR_DIR}/src/frico_xr_probe.c" \
-            "${XR_DIR}/src/frico_xr_json.c" \
-            "${XR_DIR}/tests/mock_openxr_runtime.c" \
-            "${XR_DIR}/tests/test_aarch64_harness.c" \
-            -o "${TMPD}/test_aarch64_harness"
-        qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/test_aarch64_harness"
+        make_probe test-arm64-openxr-abi
+        run_isolated qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/probe/test_aarch64_harness"
     else
         echo "SKIP: qemu-aarch64 not found; skipped OpenXR ARM64 emulated execution"
     fi
@@ -545,20 +541,13 @@ else
 fi
 
 if [[ -n "${ANDROID_CLANG}" ]]; then
-    "${ANDROID_CLANG}" -shared -fPIC ${CFLAGS_STRICT} \
-        -DXR_USE_PLATFORM_ANDROID -DFRICO_XR_DLOPEN_LOADER \
-        -I"${XR_DIR}/src" -I"${TMPD}/oxr_inc" \
-        "${XR_DIR}/src/frico_xr_probe.c" \
-        "${XR_DIR}/src/frico_xr_json.c" \
-        "${XR_DIR}/android/frico_xr_android_jni.c" \
-        -ldl \
-        -o "${TMPD}/libfrico_xr_probe.so"
+    make_probe android-arm64 "ANDROID_CC=${ANDROID_CLANG}"
 
-    FILE_AND="$(file "${TMPD}/libfrico_xr_probe.so")"
+    FILE_AND="$(file "${TMPD}/probe/libfrico_xr_probe.so")"
     echo "Built: ${FILE_AND}"
     echo "${FILE_AND}" | grep -q "ELF 64-bit LSB shared object"
     echo "${FILE_AND}" | grep -q "ARM aarch64"
-    nm -D --defined-only "${TMPD}/libfrico_xr_probe.so" | grep -q "Java_dev_frico_xr_FricoXrProbe_nativeRunProbeJson"
+    nm -D --defined-only "${TMPD}/probe/libfrico_xr_probe.so" | grep -q "Java_dev_frico_xr_FricoXrProbe_nativeRunProbeJson"
     echo "PASS: Android arm64-v8a JNI library compiled and exports nativeRunProbeJson"
 else
     echo "SKIP: Android NDK aarch64-linux-android29-clang not found; skipped Android baseline compile check"
@@ -593,12 +582,12 @@ else
     echo "SKIP: openvr_driver.h not found at ${OPENVR_INCLUDE_DIR}; skipped OpenVR fixture build/test"
 fi
 
-python3 "${XR_DIR}/bridge/validate_steamvr_contract.py" \
+"${PYTHON}" "${XR_DIR}/bridge/validate_steamvr_contract.py" \
     --self-test \
     --fixture-dir "${XR_DIR}/tests/fixtures/overpressure-2026.12.6"
 
-python3 "${XR_DIR}/tools/real_monado_openxr_diag.py" self-test
-python3 "${XR_DIR}/tools/real_monado_service_diag.py" self-test
+"${PYTHON}" "${XR_DIR}/tools/real_monado_openxr_diag.py" self-test
+"${PYTHON}" "${XR_DIR}/tools/real_monado_service_diag.py" self-test
 
 ${CC_HOST} ${CFLAGS_STRICT} \
     "${XR_DIR}/tests/frico_xr_sandbox_exec.c" \
