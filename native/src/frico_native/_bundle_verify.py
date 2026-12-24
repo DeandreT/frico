@@ -29,6 +29,7 @@ from ._imports import (
     import_system_audio,
     import_system_network,
 )
+from ._staged_reports import ReportPin, staged_report_mismatches
 from .integrations import (
     evaluate_standalone_session_prerequisites,
     verify_audio_overlay,
@@ -523,14 +524,34 @@ def verify_native_bundle(
 
     # 4. Verify recorded report digests
     try:
-        _check_regular_files(reports_dir, set(expected_reports.values()))
-        for rkey, name in expected_reports.items():
-            rmeta = manifest["reports"][rkey]
-            r_sha, r_size = sys_integrity.sha256_file_bounded(
-                reports_dir / name, max_bytes=max_json_bytes, follow_symlinks=False
-            )
-            if r_sha != rmeta["sha256"] or r_size != rmeta["size_bytes"]:
-                errors.append(f"Report reports/{name} digest/size mismatch")
+        report_pins: list[ReportPin] = [
+            {
+                "name": name,
+                "sha256": manifest["reports"][key]["sha256"],
+                "size_bytes": manifest["reports"][key]["size_bytes"],
+            }
+            for key, name in expected_reports.items()
+        ]
+        mismatched = staged_report_mismatches(reports_dir, report_pins, max_json_bytes)
+        if mismatched is None:
+            # Preserve the existing path-specific diagnostics without returning raw
+            # paths over the transport. A later clean view never cancels a refusal.
+            _check_regular_files(reports_dir, set(expected_reports.values()))
+            error_count = len(errors)
+            for pin in report_pins:
+                name = pin["name"]
+                r_sha, r_size = sys_integrity.sha256_file_bounded(
+                    reports_dir / name, max_bytes=max_json_bytes, follow_symlinks=False
+                )
+                if r_sha != pin["sha256"] or r_size != pin["size_bytes"]:
+                    errors.append(f"Report reports/{name} digest/size mismatch")
+            if len(errors) == error_count:
+                raise BundleVerifyError("Staged report tree changed or was refused")
+        else:
+            for index in mismatched:
+                errors.append(
+                    f"Report reports/{report_pins[index]['name']} digest/size mismatch"
+                )
     except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
         errors.append(f"reports/ verification error: {exc}")
 
