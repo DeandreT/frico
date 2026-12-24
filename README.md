@@ -2,7 +2,7 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-> **Safety Notice:** Frico has no headset installer, has not been tested on a physical PICO 4, and offers no boot-safety guarantee or verified way back to stock PICO OS once replaced. Read the [PICO 4 backup and restore guide](docs/pico4-backup.md) before modifying any headset, and see [docs/first-device-procedure.md](docs/first-device-procedure.md) for the separate owner-authorized read-only USB probe (never run by tests).
+> **Safety Notice:** Frico has no headset installer, its OS port has not booted on physical PICO 4 hardware, and it offers no boot-safety guarantee or verified way back to stock PICO OS once replaced. The optional owner-authorized read-only USB check ([docs/first-device-procedure.md](docs/first-device-procedure.md)) and local file-copying or snapshot verification tools ([docs/pico4-backup.md](docs/pico4-backup.md)) are separate capabilities (never run by tests), and backing up or verifying files never permits OS installation.
 
 What works on a Linux host today vs. what remains unverified:
 

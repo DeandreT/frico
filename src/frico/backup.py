@@ -32,7 +32,7 @@ import shutil
 import stat
 import subprocess
 import time
-from typing import Any, Final, Iterable
+from typing import Any, Callable, Final, Iterable
 
 from .adb import ReadOnlyAdbClient, SafetyStopError, build_local_adb_env
 from .probe import IdentityVerdict, classify_target_identity
@@ -47,6 +47,11 @@ from .sanitize import (
 BACKUP_MANIFEST_SCHEMA_VERSION: Final[str] = "frico.backup.manifest.v1"
 BACKUP_REPORT_SCHEMA_VERSION: Final[str] = "frico.backup.v1"
 MANIFEST_FILENAME: Final[str] = "backup-manifest.json"
+SNAPSHOT_MANIFEST_SCHEMA_VERSION: Final[str] = "frico.owner_shared_snapshot.v1"
+SNAPSHOT_REPORT_SCHEMA_VERSION: Final[str] = "frico.owner_shared_snapshot.report.v1"
+SNAPSHOT_MANIFEST_FILENAME: Final[str] = "snapshot-manifest.json"
+SNAPSHOT_SOURCE_DIGEST_MATCHED: Final[str] = "matched"
+SNAPSHOT_SOURCE_DIGEST_CHANGED: Final[str] = "changed_on_device_after_pull"
 PAYLOAD_DIRNAME: Final[str] = "files"
 STAGING_DIRNAME: Final[str] = ".frico-staging"
 REMOTE_STORAGE_ROOT: Final[str] = "/storage/emulated/0"
@@ -271,70 +276,87 @@ def _assert_no_private_leak(
             )
 
 
-def validate_allowlisted_relpath(relpath: str) -> str:
-    """Strictly validate a POSIX relative path under ALLOWED_SHARED_FOLDERS."""
+def _validate_posix_relpath_parts(
+    relpath: str,
+    *,
+    min_depth: int,
+    error_code: str,
+    remediation: str,
+) -> list[str]:
+    """Validate bounded, normalized POSIX relative path segments (no traversal/control/bidi)."""
     if not isinstance(relpath, str) or not relpath:
         raise SafetyStopError(
-            code="UNSAFE_FILENAME",
+            code=error_code,
             reason="Encountered an empty or non-string relative file path.",
-            remediation="Inspect source folders and remove invalid entries before retrying.",
+            remediation=remediation,
         )
     if len(relpath) > MAX_RELPATH_CHARS:
         raise SafetyStopError(
-            code="UNSAFE_FILENAME",
+            code=error_code,
             reason="Encountered a file path exceeding Frico's bounded relative path length.",
-            remediation="Shorten deeply nested filenames before backing up.",
+            remediation=remediation,
         )
     if relpath.startswith("/") or relpath.endswith("/") or "\\" in relpath:
         raise SafetyStopError(
-            code="UNSAFE_FILENAME",
+            code=error_code,
             reason="Refusing absolute, trailing-slash, or backslash-containing relative file path.",
-            remediation="Only normalized POSIX relative paths under allowlisted folders are permitted.",
+            remediation=remediation,
         )
     try:
         relpath.encode("utf-8", errors="strict")
     except UnicodeEncodeError as exc:
         raise SafetyStopError(
-            code="UNSAFE_FILENAME",
-            reason="Encountered a non-UTF-8 or lone-surrogate filename.",
-            remediation="Rename the affected file to valid UTF-8 before retrying.",
+            code=error_code,
+            reason="Encountered a non-UTF-8 or lone-surrogate relative path.",
+            remediation=remediation,
         ) from exc
 
     for ch in relpath:
         code_pt = ord(ch)
         if code_pt < 0x20 or code_pt == 0x7F or ch in _BIDI_FORMAT_CHARS:
             raise SafetyStopError(
-                code="UNSAFE_FILENAME",
+                code=error_code,
                 reason="Encountered a filename containing control or bidirectional override characters.",
-                remediation="Remove or rename files with control characters before retrying.",
+                remediation=remediation,
             )
 
     parts = relpath.split("/")
-    if len(parts) < 2 or len(parts) > MAX_PATH_DEPTH:
+    if len(parts) < min_depth or len(parts) > MAX_PATH_DEPTH:
         raise SafetyStopError(
-            code="UNSAFE_FILENAME",
-            reason="Encountered a file path outside allowlisted depth bounds.",
-            remediation="Files must reside directly inside an allowlisted shared folder (depth <= 32).",
+            code=error_code,
+            reason="Encountered a file path outside allowed nesting depth bounds.",
+            remediation=remediation,
         )
+    for part in parts:
+        if not part or part in (".", ".."):
+            raise SafetyStopError(
+                code=error_code,
+                reason="Encountered a path traversal or empty path component.",
+                remediation=remediation,
+            )
+        if len(part.encode("utf-8")) > MAX_SEGMENT_UTF8_BYTES:
+            raise SafetyStopError(
+                code=error_code,
+                reason="Encountered a filename component exceeding 255 UTF-8 bytes.",
+                remediation=remediation,
+            )
+    return parts
+
+
+def validate_allowlisted_relpath(relpath: str) -> str:
+    """Strictly validate a POSIX relative path under ALLOWED_SHARED_FOLDERS."""
+    parts = _validate_posix_relpath_parts(
+        relpath,
+        min_depth=2,
+        error_code="UNSAFE_FILENAME",
+        remediation="Only valid normalized POSIX relative paths inside allowlisted shared folders are permitted.",
+    )
     if parts[0] not in _ALLOWED_SHARED_FOLDER_SET:
         raise SafetyStopError(
             code="DISALLOWED_STORAGE_PATH",
             reason="Encountered a path outside Frico's fixed shared-media/document/download allowlist.",
             remediation="Only files inside allowlisted shared folders may be included.",
         )
-    for part in parts:
-        if not part or part in (".", ".."):
-            raise SafetyStopError(
-                code="UNSAFE_FILENAME",
-                reason="Encountered a path traversal or empty path component.",
-                remediation="Refusing traversal or malformed path segments.",
-            )
-        if len(part.encode("utf-8")) > MAX_SEGMENT_UTF8_BYTES:
-            raise SafetyStopError(
-                code="UNSAFE_FILENAME",
-                reason="Encountered a filename component exceeding 255 UTF-8 bytes.",
-                remediation="Shorten overly long filenames before retrying.",
-            )
     return "/".join(parts)
 
 
@@ -884,7 +906,14 @@ def _stream_copy_fd_to_new_file(
     try:
         os.fchmod(dst_fd, 0o600)
         while True:
-            chunk = os.read(src_fd, STREAM_CHUNK_BYTES)
+            try:
+                chunk = os.read(src_fd, STREAM_CHUNK_BYTES)
+            except OSError as exc:
+                raise SafetyStopError(
+                    code="SOURCE_READ_FAILED",
+                    reason="I/O error while reading source file during copy.",
+                    remediation="Verify source storage health and retry.",
+                ) from exc
             if not chunk:
                 break
             total_written += len(chunk)
@@ -1687,7 +1716,11 @@ def _open_relpath_confined_readonly(base_fd: int, relpath: str) -> int:
             next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
             os.close(cur_fd)
             cur_fd = next_fd
-        file_fd = os.open(parts[-1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=cur_fd)
+        file_fd = os.open(
+            parts[-1],
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=cur_fd,
+        )
         os.close(cur_fd)
         return file_fd
     except Exception:
@@ -2136,7 +2169,6 @@ def create_backup(
                 remediation="Inspect destination storage health and retry into a new directory.",
             )
 
-        cleanup_needed = False
         result: dict[str, Any] = {
             "schema_version": BACKUP_REPORT_SCHEMA_VERSION,
             "operation": "create",
@@ -2167,6 +2199,7 @@ def create_backup(
             raw_paths=(from_export, dest, adb_bin, src_abs, dest_abs),
             relpaths=(item.relpath for item in planned),
         )
+        cleanup_needed = False
         return result
     finally:
         if root_fd >= 0:
@@ -2182,60 +2215,91 @@ def create_backup(
             pass
 
 
-def _load_and_validate_manifest_from_fd(root_fd: int) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
-    """Open, permission-check, parse, and strictly validate backup-manifest.json inside root_fd."""
+def _reject_json_constant(_token: str) -> Any:
+    raise ValueError("Non-standard JSON constant")
+
+
+def _read_confined_manifest_json(
+    root_fd: int,
+    *,
+    filename: str,
+    kind: str,
+    code_prefix: str,
+) -> tuple[dict[str, Any], int]:
+    """Open, permission-check, stream-read, and parse a private manifest JSON inside root_fd.
+
+    Uses O_NOFOLLOW | O_NONBLOCK so symlinks, FIFOs, sockets, device nodes, directories,
+    and hardlinks fail closed immediately without blocking, and catches parser ValueError
+    (e.g., oversized integers) / RecursionError and mid-stream read OSError safely.
+    """
+    label = kind.capitalize()
     permission_issues = 0
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        mfd = os.open(MANIFEST_FILENAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=root_fd)
+        mfd = os.open(filename, open_flags, dir_fd=root_fd)
     except FileNotFoundError as exc:
         raise SafetyStopError(
-            code="BACKUP_MANIFEST_MISSING",
-            reason="Private backup manifest (backup-manifest.json) is missing.",
-            remediation="Verify you pointed to a completed Frico backup directory.",
+            code=f"{code_prefix}_MANIFEST_MISSING",
+            reason=f"Private {kind} manifest ({filename}) is missing.",
+            remediation=f"Verify you pointed to a completed {kind} directory.",
         ) from exc
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
+        is_unsafe = exc.errno in (errno.ELOOP, errno.ENXIO, errno.ENODEV, errno.EISDIR)
+        if not is_unsafe:
+            try:
+                lst = os.lstat(filename, dir_fd=root_fd)
+                is_unsafe = stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode)
+            except OSError:
+                is_unsafe = False
+        if is_unsafe:
             raise SafetyStopError(
-                code="BACKUP_TAMPER_DETECTED",
-                reason="Backup manifest is a symlink rather than a regular file.",
-                remediation="Treat this backup directory as untrusted/tampered.",
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"{label} manifest is a symlink or non-regular special file.",
+                remediation=f"Treat this {kind} directory as untrusted or tampered.",
                 details={"unsafe_entry_count": 1},
             ) from exc
         raise SafetyStopError(
-            code="BACKUP_MANIFEST_UNREADABLE",
-            reason="Unable to open private backup manifest.",
-            remediation="Verify backup directory permissions and integrity.",
+            code=f"{code_prefix}_MANIFEST_UNREADABLE",
+            reason=f"Unable to open private {kind} manifest.",
+            remediation=f"Verify {kind} directory permissions and integrity.",
         ) from exc
 
     try:
         st = os.fstat(mfd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             raise SafetyStopError(
-                code="BACKUP_TAMPER_DETECTED",
-                reason="Backup manifest is not a single-link regular file.",
-                remediation="Treat this backup directory as untrusted/tampered.",
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"{label} manifest is not a single-link regular file.",
+                remediation=f"Treat this {kind} directory as untrusted or tampered.",
                 details={"unsafe_entry_count": 1},
             )
         if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
             permission_issues += 1
         if st.st_size <= 0 or st.st_size > MAX_MANIFEST_BYTES:
             raise SafetyStopError(
-                code="BACKUP_MANIFEST_INVALID",
-                reason="Backup manifest size is empty or exceeds Frico's bounded manifest limit.",
-                remediation="Treat this backup directory as corrupted.",
+                code=f"{code_prefix}_MANIFEST_INVALID",
+                reason=f"{label} manifest size is empty or exceeds Frico's bounded manifest limit.",
+                remediation=f"Treat this {kind} directory as corrupted.",
             )
         chunks: list[bytes] = []
         total = 0
         while True:
-            chunk = os.read(mfd, STREAM_CHUNK_BYTES)
+            try:
+                chunk = os.read(mfd, STREAM_CHUNK_BYTES)
+            except OSError as exc:
+                raise SafetyStopError(
+                    code=f"{code_prefix}_MANIFEST_UNREADABLE",
+                    reason=f"I/O error while reading private {kind} manifest.",
+                    remediation="Verify local storage health and retry.",
+                ) from exc
             if not chunk:
                 break
             total += len(chunk)
             if total > MAX_MANIFEST_BYTES:
                 raise SafetyStopError(
-                    code="BACKUP_MANIFEST_INVALID",
-                    reason="Backup manifest exceeded Frico's bounded manifest read cap.",
-                    remediation="Treat this backup directory as corrupted.",
+                    code=f"{code_prefix}_MANIFEST_INVALID",
+                    reason=f"{label} manifest exceeded Frico's bounded manifest read cap.",
+                    remediation=f"Treat this {kind} directory as corrupted.",
                 )
             chunks.append(chunk)
         raw_bytes = b"".join(chunks)
@@ -2243,20 +2307,34 @@ def _load_and_validate_manifest_from_fd(root_fd: int) -> tuple[dict[str, Any], l
         os.close(mfd)
 
     try:
-        parsed = json.loads(raw_bytes.decode("utf-8", errors="strict"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(
+            raw_bytes.decode("utf-8", errors="strict"),
+            parse_constant=_reject_json_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise SafetyStopError(
-            code="BACKUP_MANIFEST_INVALID",
-            reason="Backup manifest is not valid UTF-8 JSON.",
-            remediation="Treat this backup directory as corrupted or tampered.",
+            code=f"{code_prefix}_MANIFEST_INVALID",
+            reason=f"{label} manifest is not valid bounded UTF-8 JSON.",
+            remediation=f"Treat this {kind} directory as corrupted or tampered.",
         ) from exc
 
     if not isinstance(parsed, dict):
         raise SafetyStopError(
-            code="BACKUP_MANIFEST_INVALID",
-            reason="Backup manifest root must be a JSON object.",
-            remediation="Treat this backup directory as corrupted.",
+            code=f"{code_prefix}_MANIFEST_INVALID",
+            reason=f"{label} manifest root must be a JSON object.",
+            remediation=f"Treat this {kind} directory as corrupted.",
         )
+    return parsed, permission_issues
+
+
+def _load_and_validate_manifest_from_fd(root_fd: int) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """Open, permission-check, parse, and strictly validate backup-manifest.json inside root_fd."""
+    parsed, permission_issues = _read_confined_manifest_json(
+        root_fd,
+        filename=MANIFEST_FILENAME,
+        kind="backup",
+        code_prefix="BACKUP",
+    )
     if parsed.get("schema_version") != BACKUP_MANIFEST_SCHEMA_VERSION:
         raise SafetyStopError(
             code="BACKUP_MANIFEST_INVALID",
@@ -2392,7 +2470,12 @@ def _verify_payload_tree_against_entries(
         if depth > MAX_PATH_DEPTH + 1:
             counts["unsafe_entry_count"] += 1
             return
-        for name in sorted(os.listdir(dir_fd)):
+        try:
+            names = sorted(os.listdir(dir_fd))
+        except OSError:
+            counts["unsafe_entry_count"] += 1
+            return
+        for name in names:
             rel = f"{rel_prefix}/{name}" if rel_prefix else name
             try:
                 st = os.lstat(name, dir_fd=dir_fd)
@@ -2431,7 +2514,11 @@ def _verify_payload_tree_against_entries(
             seen_files.add(rel)
             expected = expected_map[rel]
             try:
-                ffd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+                ffd = os.open(
+                    name,
+                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                    dir_fd=dir_fd,
+                )
             except OSError:
                 counts["unsafe_entry_count"] += 1
                 continue
@@ -2442,7 +2529,11 @@ def _verify_payload_tree_against_entries(
                     continue
                 if fst.st_uid != os.geteuid() or (stat.S_IMODE(fst.st_mode) & 0o077) != 0:
                     counts["permission_issue_count"] += 1
-                actual_size, actual_sha = _hash_open_regular_fd(ffd)
+                try:
+                    actual_size, actual_sha = _hash_open_regular_fd(ffd)
+                except OSError:
+                    counts["unsafe_entry_count"] += 1
+                    continue
                 size_ok = actual_size == expected["size"]
                 hash_ok = actual_sha == expected["sha256"]
                 if not size_ok:
@@ -2460,13 +2551,20 @@ def _verify_payload_tree_against_entries(
     return counts
 
 
-def _verify_backup_internal(
-    backup_dir: str | Path,
-) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
-    """Perform full offline verification and return (abs_dir, manifest, entries)."""
-    abs_dir = _validate_basic_host_path(backup_dir, "backup directory")
-    _assert_allowed_host_location(abs_dir, "backup directory")
-    root_fd = _walk_confined_dir_fd(abs_dir, "backup directory")
+def _verify_archive_dir(
+    archive_dir: str | Path,
+    *,
+    kind: str,
+    manifest_filename: str,
+    code_prefix: str,
+    load_manifest_fn: Callable[[int], tuple[Any, list[dict[str, Any]], int]],
+) -> tuple[Path, Any, list[dict[str, Any]]]:
+    """Confined, bounded, read-only verification of a private archive dir (manifest + files/)."""
+    label = f"{kind} directory"
+    cap = kind.capitalize()
+    abs_dir = _validate_basic_host_path(archive_dir, label)
+    _assert_allowed_host_location(abs_dir, label)
+    root_fd = _walk_confined_dir_fd(abs_dir, label)
 
     try:
         root_st = os.fstat(root_fd)
@@ -2474,8 +2572,16 @@ def _verify_backup_internal(
         if root_st.st_uid != os.geteuid() or (stat.S_IMODE(root_st.st_mode) & 0o077) != 0:
             permission_issues += 1
 
-        top_entries = set(os.listdir(root_fd))
-        unexpected_top = sorted(top_entries - {MANIFEST_FILENAME, PAYLOAD_DIRNAME})
+        try:
+            top_entries = set(os.listdir(root_fd))
+        except OSError as exc:
+            raise SafetyStopError(
+                code=f"{code_prefix}_UNREADABLE",
+                reason=f"Unable to list {kind} directory entries.",
+                remediation=f"Verify owner permissions on the {kind} directory and retry.",
+            ) from exc
+
+        unexpected_top = sorted(top_entries - {manifest_filename, PAYLOAD_DIRNAME})
         unexpected_count = 0
         unsafe_entry_count = 0
         for extra in unexpected_top:
@@ -2490,28 +2596,43 @@ def _verify_backup_internal(
             except OSError:
                 unsafe_entry_count += 1
 
-        manifest, entries, manifest_perm_issues = _load_and_validate_manifest_from_fd(root_fd)
+        manifest_meta, entries, manifest_perm_issues = load_manifest_fn(root_fd)
         permission_issues += manifest_perm_issues
 
         try:
             pst = os.lstat(PAYLOAD_DIRNAME, dir_fd=root_fd)
         except FileNotFoundError as exc:
             raise SafetyStopError(
-                code="BACKUP_TAMPER_DETECTED",
-                reason="Backup payload directory (`files`) is missing.",
-                remediation="Treat this backup directory as incomplete or tampered.",
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"{cap} payload directory (`files`) is missing.",
+                remediation=f"Treat this {kind} directory as incomplete or tampered.",
                 details={"missing_count": len(entries)},
+            ) from exc
+        except OSError as exc:
+            raise SafetyStopError(
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"Unable to inspect {kind} payload directory (`files`).",
+                remediation=f"Treat this {kind} directory as untrusted or unreadable.",
+                details={"unsafe_entry_count": 1},
             ) from exc
 
         if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
             raise SafetyStopError(
-                code="BACKUP_TAMPER_DETECTED",
-                reason="Backup payload root (`files`) is a symlink or non-directory.",
-                remediation="Treat this backup directory as tampered.",
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"{cap} payload root (`files`) is a symlink or non-directory.",
+                remediation=f"Treat this {kind} directory as tampered.",
                 details={"unsafe_entry_count": 1},
             )
 
-        payload_fd = os.open(PAYLOAD_DIRNAME, _dir_open_flags(), dir_fd=root_fd)
+        try:
+            payload_fd = os.open(PAYLOAD_DIRNAME, _dir_open_flags(), dir_fd=root_fd)
+        except OSError as exc:
+            raise SafetyStopError(
+                code=f"{code_prefix}_TAMPER_DETECTED",
+                reason=f"Unable to securely open {kind} payload directory (`files`).",
+                remediation=f"Treat this {kind} directory as untrusted or tampered.",
+                details={"unsafe_entry_count": 1},
+            ) from exc
         try:
             tree_counts = _verify_payload_tree_against_entries(payload_fd, entries)
         finally:
@@ -2538,28 +2659,41 @@ def _verify_backup_internal(
         )
         if has_tamper:
             raise SafetyStopError(
-                code="BACKUP_TAMPER_DETECTED",
+                code=f"{code_prefix}_TAMPER_DETECTED",
                 reason=(
-                    "Offline backup verification failed: detected missing, extra, modified, "
-                    "symlink, or special entries."
+                    f"Offline {kind} verification failed: detected missing, extra, modified, "
+                    "symlink, hardlink, or special entries."
                 ),
-                remediation="Do not trust or export this backup; inspect integrity counts and create a fresh backup.",
+                remediation=f"Do not trust or export this {kind}; inspect aggregate counts and recover from another copy.",
                 details=details,
             )
         if details["permission_issue_count"] > 0:
             raise SafetyStopError(
-                code="BACKUP_PERMISSIONS_NOT_PRIVATE",
+                code=f"{code_prefix}_PERMISSIONS_NOT_PRIVATE",
                 reason=(
-                    "Offline backup verification failed: one or more backup files or directories "
+                    f"Offline {kind} verification failed: one or more {kind} files or directories "
                     "do not have private owner-only permissions (0700/0600)."
                 ),
-                remediation="Restrict backup permissions to owner-only (`0700` dirs, `0600` files) or recreate privately.",
+                remediation=f"Restrict {kind} permissions to owner-only (`0700` dirs, `0600` files) before retrying.",
                 details=details,
             )
 
-        return abs_dir, manifest, entries
+        return abs_dir, manifest_meta, entries
     finally:
         os.close(root_fd)
+
+
+def _verify_backup_internal(
+    backup_dir: str | Path,
+) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
+    """Perform full offline verification and return (abs_dir, manifest, entries)."""
+    return _verify_archive_dir(
+        backup_dir,
+        kind="backup",
+        manifest_filename=MANIFEST_FILENAME,
+        code_prefix="BACKUP",
+        load_manifest_fn=_load_and_validate_manifest_from_fd,
+    )
 
 
 def verify_backup(backup_dir: str | Path) -> dict[str, Any]:
@@ -2601,27 +2735,33 @@ def verify_backup(backup_dir: str | Path) -> dict[str, Any]:
     return result
 
 
-def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]:
-    """Verify an existing private backup and export its files to a different fresh private host dir.
-
-    Strictly host-to-host offline export for subsequent owner-controlled transfer;
-    never communicates with or writes onto any device.
-    """
-    abs_backup = _validate_basic_host_path(backup_dir, "backup directory")
+def _run_offline_export_transaction(
+    source_dir: str | Path,
+    *,
+    dest: str | Path,
+    kind: str,
+    code_prefix: str,
+    verify_source_fn: Callable[[Path], tuple[Path, Any, list[dict[str, Any]]]],
+    build_report_fn: Callable[[Path, Path, Any, list[dict[str, Any]], dict[str, int]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Shared offline host-only export transaction with exclusive create, readback, and late-error cleanup."""
+    src_label = f"{kind} directory"
+    cap = kind.capitalize()
+    abs_source = _validate_basic_host_path(source_dir, src_label)
     abs_dest_pre = _validate_basic_host_path(dest, "export destination")
-    _assert_allowed_host_location(abs_backup, "backup directory")
+    _assert_allowed_host_location(abs_source, src_label)
     _assert_allowed_host_location(abs_dest_pre, "export destination")
-    _assert_non_overlapping(abs_dest_pre, "export destination", abs_backup, "backup directory")
+    _assert_non_overlapping(abs_dest_pre, "export destination", abs_source, src_label)
 
-    # Gate 1: Full offline verification of source backup BEFORE touching destination.
-    verified_backup_abs, manifest, entries = _verify_backup_internal(abs_backup)
+    # Gate 1: Full offline verification of source BEFORE touching destination.
+    verified_src_abs, meta, entries = verify_source_fn(abs_source)
     total_bytes = sum(int(e["size"]) for e in entries)
 
     # Gate 2: Preflight destination & free disk space BEFORE creating destination.
     dest_check, check_parent_fd, _ = _validate_new_dest_readonly(
         dest,
         label="export destination",
-        forbidden_overlaps=((verified_backup_abs, "backup directory"),),
+        forbidden_overlaps=((verified_src_abs, src_label),),
     )
     os.close(check_parent_fd)
     _require_sufficient_disk_space(dest_check.parent, payload_bytes=total_bytes)
@@ -2629,14 +2769,21 @@ def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]
     dest_abs, parent_fd, root_fd, leaf = _create_exclusive_private_dest(
         dest,
         label="export destination",
-        forbidden_overlaps=((verified_backup_abs, "backup directory"),),
+        forbidden_overlaps=((verified_src_abs, src_label),),
     )
     cleanup_needed = True
 
     try:
-        backup_root_fd = _walk_confined_dir_fd(verified_backup_abs, "backup directory")
+        src_root_fd = _walk_confined_dir_fd(verified_src_abs, src_label)
         try:
-            src_payload_fd = os.open(PAYLOAD_DIRNAME, _dir_open_flags(), dir_fd=backup_root_fd)
+            try:
+                src_payload_fd = os.open(PAYLOAD_DIRNAME, _dir_open_flags(), dir_fd=src_root_fd)
+            except OSError as exc:
+                raise SafetyStopError(
+                    code=f"{code_prefix}_TAMPER_DETECTED",
+                    reason=f"{cap} payload directory (`files`) became inaccessible during offline export.",
+                    remediation=f"Re-verify the {kind} directory before retrying export.",
+                ) from exc
             try:
                 for entry in entries:
                     rel = entry["relpath"]
@@ -2648,16 +2795,22 @@ def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]
                     except OSError as exc:
                         raise SafetyStopError(
                             code="SOURCE_MODIFIED_DURING_BACKUP",
-                            reason="Backup source file changed or disappeared during offline export.",
-                            remediation="Re-verify the backup directory before retrying export.",
+                            reason=f"{cap} source file changed or disappeared during offline export.",
+                            remediation=f"Re-verify the {kind} directory before retrying export.",
                         ) from exc
                     try:
                         st = os.fstat(src_fd)
                         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                             raise SafetyStopError(
-                                code="BACKUP_TAMPER_DETECTED",
-                                reason="Backup source file is no longer a single-link regular file.",
-                                remediation="Re-verify the backup directory before retrying.",
+                                code=f"{code_prefix}_TAMPER_DETECTED",
+                                reason=f"{cap} source file is no longer a single-link regular file.",
+                                remediation=f"Re-verify the {kind} directory before retrying export.",
+                            )
+                        if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+                            raise SafetyStopError(
+                                code=f"{code_prefix}_PERMISSIONS_NOT_PRIVATE",
+                                reason=f"{cap} source file no longer has private owner-only permissions.",
+                                remediation=f"Restrict {kind} permissions to owner-only before retrying export.",
                             )
                         parts = rel.split("/")
                         dst_dir_fd = _ensure_confined_subdirs(root_fd, parts[:-1])
@@ -2673,15 +2826,15 @@ def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]
                         if actual_size != expected_size or actual_sha != expected_sha:
                             raise SafetyStopError(
                                 code="EXPORT_VERIFICATION_FAILED",
-                                reason="Exported file checksum or size did not match verified manifest.",
-                                remediation="Inspect source backup and destination storage health.",
+                                reason=f"Exported {kind} file checksum or size did not match verified manifest.",
+                                remediation=f"Inspect source {kind} and destination storage health.",
                             )
                     finally:
                         os.close(src_fd)
             finally:
                 os.close(src_payload_fd)
         finally:
-            os.close(backup_root_fd)
+            os.close(src_root_fd)
 
         os.fsync(root_fd)
         os.close(root_fd)
@@ -2705,12 +2858,44 @@ def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]
         if any(tree_counts[k] > 0 for k in failure_keys):
             raise SafetyStopError(
                 code="EXPORT_VERIFICATION_FAILED",
-                reason="Independent readback verification of exported directory failed.",
+                reason=f"Independent readback verification of exported {kind} directory failed.",
                 remediation="Verify destination storage health and retry export into a new directory.",
                 details={k: tree_counts[k] for k in failure_keys},
             )
 
+        # Build and validate the entire final report BEFORE committing destination ownership,
+        # so any late report/privacy failure cleans up the fresh export directory cleanly.
+        result = build_report_fn(verified_src_abs, dest_abs, meta, entries, tree_counts)
         cleanup_needed = False
+        return result
+    finally:
+        if root_fd >= 0:
+            try:
+                os.close(root_fd)
+            except OSError:
+                pass
+        if cleanup_needed:
+            _remove_confined_tree(parent_fd, leaf)
+        try:
+            os.close(parent_fd)
+        except OSError:
+            pass
+
+
+def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]:
+    """Verify an existing private backup and export its files to a different fresh private host dir.
+
+    Strictly host-to-host offline export for subsequent owner-controlled transfer;
+    never communicates with or writes onto any device.
+    """
+
+    def _build_v1_export_report(
+        verified_backup_abs: Path,
+        dest_abs: Path,
+        manifest: dict[str, Any],
+        entries: list[dict[str, Any]],
+        tree_counts: dict[str, int],
+    ) -> dict[str, Any]:
         folder_summary = _summarize_by_folder((e["relpath"], int(e["size"])) for e in entries)
         result: dict[str, Any] = {
             "schema_version": BACKUP_REPORT_SCHEMA_VERSION,
@@ -2740,15 +2925,311 @@ def export_backup(backup_dir: str | Path, *, dest: str | Path) -> dict[str, Any]
             relpaths=(e["relpath"] for e in entries),
         )
         return result
-    finally:
-        if root_fd >= 0:
-            try:
-                os.close(root_fd)
-            except OSError:
-                pass
-        if cleanup_needed:
-            _remove_confined_tree(parent_fd, leaf)
-        try:
-            os.close(parent_fd)
-        except OSError:
-            pass
+
+    return _run_offline_export_transaction(
+        backup_dir,
+        dest=dest,
+        kind="backup",
+        code_prefix="BACKUP",
+        verify_source_fn=_verify_backup_internal,
+        build_report_fn=_build_v1_export_report,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Offline verification and host-only export for owner shared-storage snapshots
+# (schema: frico.owner_shared_snapshot.v1; strictly offline, zero ADB)
+# ---------------------------------------------------------------------------
+
+
+def snapshot_coverage_statement() -> dict[str, Any]:
+    """Return an explicit boundary declaration for an owner shared-storage snapshot."""
+    return {
+        "scope": "owner_shared_storage_snapshot_only",
+        "source_root": REMOTE_STORAGE_ROOT,
+        "is_frico_allowlist_backup": False,
+        "full_os_or_internal_data_backup": False,
+        "full_os_backup": False,
+        "private_internal_app_save_backup": False,
+        "supports_stock_os_rollback": False,
+        "implies_install_readiness": False,
+        "eligible_for_frico_assess_backup_gate": False,
+        "restore_method": "offline_host_export_only_for_owner_controlled_transfer",
+    }
+
+
+def validate_snapshot_relpath(relpath: str) -> str:
+    """Strictly validate a normalized POSIX relative path inside a shared-storage snapshot.
+
+    Snapshots may include top-level files (depth >= 1), hidden files/dirs, and
+    `Android/data` or `Android/obb` entries where present without widening v1 allowlists.
+    """
+    parts = _validate_posix_relpath_parts(
+        relpath,
+        min_depth=1,
+        error_code="SNAPSHOT_MANIFEST_INVALID",
+        remediation="Only normalized POSIX relative paths (depth 1..32) are permitted inside snapshots.",
+    )
+    return "/".join(parts)
+
+
+def _load_and_validate_snapshot_manifest_from_fd(
+    root_fd: int,
+) -> tuple[dict[str, int], list[dict[str, Any]], int]:
+    """Open, permission-check, parse, and validate snapshot-manifest.json inside root_fd.
+
+    Treats optional unrelated top-level and per-record fields as untrusted/opaque and
+    never retains or echoes them. Returns (source_digest_summary, validated_entries, permission_issues).
+    """
+
+    def _invalid(reason: str, remediation: str = "Treat this snapshot directory as corrupted or tampered.") -> SafetyStopError:
+        return SafetyStopError(code="SNAPSHOT_MANIFEST_INVALID", reason=reason, remediation=remediation)
+
+    parsed, permission_issues = _read_confined_manifest_json(
+        root_fd,
+        filename=SNAPSHOT_MANIFEST_FILENAME,
+        kind="snapshot",
+        code_prefix="SNAPSHOT",
+    )
+    if parsed.get("schema_version") != SNAPSHOT_MANIFEST_SCHEMA_VERSION:
+        raise _invalid(
+            "Snapshot manifest schema_version is missing or unsupported.",
+            "Expected schema_version='frico.owner_shared_snapshot.v1'.",
+        )
+    if parsed.get("payload_root") != PAYLOAD_DIRNAME:
+        raise _invalid("Snapshot manifest payload_root must equal 'files'.")
+    if parsed.get("source_root") != REMOTE_STORAGE_ROOT:
+        raise _invalid("Snapshot manifest source_root must equal '/storage/emulated/0'.")
+    if (
+        parsed.get("full_os_or_internal_data_backup") is not False
+        or parsed.get("is_frico_allowlist_backup") is not False
+        or parsed.get("implies_install_readiness") is not False
+    ):
+        raise _invalid(
+            "Snapshot manifest boundary flags are missing or invalid.",
+            "Snapshot manifests must declare full_os_or_internal_data_backup=false, "
+            "is_frico_allowlist_backup=false, and implies_install_readiness=false.",
+        )
+
+    raw_files = parsed.get("files")
+    if not isinstance(raw_files, list) or len(raw_files) == 0:
+        raise SafetyStopError(
+            code="SNAPSHOT_MANIFEST_EMPTY",
+            reason="Snapshot manifest has no file entries; refusing to verify an empty snapshot.",
+            remediation="Provide a non-empty owner shared-storage snapshot directory.",
+        )
+    if len(raw_files) > MAX_BACKUP_FILES:
+        raise _invalid("Snapshot manifest entry count exceeds Frico's bounded safety limit.")
+
+    validated_entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    dir_prefixes: set[str] = set()
+    summed_bytes = 0
+    matched_count = 0
+    changed_after_pull_count = 0
+    transient_size_changed_count = 0
+    required_keys = {"relpath", "size", "sha256", "source_digest_status", "source_sha256_verified"}
+
+    for entry in raw_files:
+        if not isinstance(entry, dict) or not required_keys.issubset(entry.keys()):
+            raise _invalid("Snapshot manifest contains a malformed or incomplete file record.")
+        rel = validate_snapshot_relpath(entry["relpath"])
+        size = entry["size"]
+        sha = entry["sha256"]
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise _invalid("Snapshot manifest contains an invalid file byte size.")
+        if not isinstance(sha, str) or not _SHA256_HEX_RE.fullmatch(sha):
+            raise _invalid("Snapshot manifest contains a malformed SHA-256 digest.")
+
+        digest_status = entry["source_digest_status"]
+        digest_verified = entry["source_sha256_verified"]
+        if digest_status == SNAPSHOT_SOURCE_DIGEST_MATCHED and digest_verified is True:
+            matched_count += 1
+        elif digest_status == SNAPSHOT_SOURCE_DIGEST_CHANGED and digest_verified is False:
+            changed_after_pull_count += 1
+        else:
+            raise _invalid("Snapshot manifest contains an unsupported or contradictory source digest status.")
+
+        if "transient_size_changed" in entry:
+            raw_transient = entry["transient_size_changed"]
+            if not isinstance(raw_transient, bool):
+                raise _invalid("Snapshot manifest transient_size_changed field must be a JSON boolean.")
+            if raw_transient:
+                transient_size_changed_count += 1
+
+        if rel in seen:
+            raise _invalid("Snapshot manifest contains duplicate relative file paths.")
+        seen.add(rel)
+        parts = rel.split("/")
+        for depth in range(1, len(parts)):
+            dir_prefixes.add("/".join(parts[:depth]))
+        summed_bytes += size
+        validated_entries.append({"relpath": rel, "size": size, "sha256": sha})
+
+    if seen & dir_prefixes:
+        raise _invalid("Snapshot manifest contains conflicting file and directory prefix paths.")
+
+    declared_count = parsed.get("file_count")
+    declared_bytes = parsed.get("total_bytes")
+    if (
+        isinstance(declared_count, bool)
+        or not isinstance(declared_count, int)
+        or declared_count != len(validated_entries)
+        or isinstance(declared_bytes, bool)
+        or not isinstance(declared_bytes, int)
+        or declared_bytes != summed_bytes
+    ):
+        raise _invalid("Snapshot manifest summary totals do not match its file entries.")
+
+    source_digest_summary = {
+        "matched_count": matched_count,
+        "changed_on_device_after_pull_count": changed_after_pull_count,
+        "transient_size_changed_count": transient_size_changed_count,
+    }
+    return source_digest_summary, validated_entries, permission_issues
+
+
+def _verify_snapshot_internal(
+    snapshot_dir: str | Path,
+) -> tuple[Path, dict[str, int], list[dict[str, Any]]]:
+    """Perform confined, bounded, read-only local verification of a shared-storage snapshot."""
+    return _verify_archive_dir(
+        snapshot_dir,
+        kind="snapshot",
+        manifest_filename=SNAPSHOT_MANIFEST_FILENAME,
+        code_prefix="SNAPSHOT",
+        load_manifest_fn=_load_and_validate_snapshot_manifest_from_fd,
+    )
+
+
+def _build_snapshot_warnings(source_digest_summary: dict[str, int]) -> list[str]:
+    """Build fixed safe aggregate warnings from recorded capture-time source digest counts."""
+    warnings: list[str] = []
+    changed = source_digest_summary["changed_on_device_after_pull_count"]
+    transient = source_digest_summary["transient_size_changed_count"]
+    if changed > 0:
+        warnings.append(
+            f"Manifest recorded {changed} file(s) with source_digest_status='changed_on_device_after_pull' "
+            "(source_sha256_verified=false); local snapshot files match the manifest SHA-256 digests, "
+            "but those files changed on the device after pull."
+        )
+    if transient > 0:
+        warnings.append(
+            f"Manifest recorded {transient} file(s) with transient_size_changed=true during capture; "
+            "verify point-in-time consistency even where post-pull digests matched."
+        )
+    return warnings
+
+
+def _build_snapshot_report(
+    *,
+    operation: str,
+    file_count: int,
+    total_bytes: int,
+    source_digest_summary: dict[str, int],
+) -> dict[str, Any]:
+    """Construct a fixed-schema aggregate snapshot report that is private by construction.
+
+    Accepts only fixed operation tokens and integer aggregate counts — never host paths,
+    relative filenames, folder names, or opaque manifest metadata.
+    """
+    if operation not in ("verify-snapshot", "export-snapshot"):
+        raise ValueError(f"Unsupported snapshot report operation: {operation!r}")
+    matched = int(source_digest_summary["matched_count"])
+    changed = int(source_digest_summary["changed_on_device_after_pull_count"])
+    transient = int(source_digest_summary["transient_size_changed_count"])
+    count = int(file_count)
+    nbytes = int(total_bytes)
+
+    report: dict[str, Any] = {
+        "schema_version": SNAPSHOT_REPORT_SCHEMA_VERSION,
+        "manifest_schema_version": SNAPSHOT_MANIFEST_SCHEMA_VERSION,
+        "operation": operation,
+        "source_kind": "owner_shared_snapshot",
+        "local_integrity_verified": True,
+        "file_count": count,
+        "total_bytes": nbytes,
+    }
+    if operation == "verify-snapshot":
+        report["local_integrity"] = {
+            "verified": True,
+            "verified_files": count,
+            "verified_bytes": nbytes,
+            "checks": {
+                "missing_count": 0,
+                "unexpected_count": 0,
+                "size_mismatch_count": 0,
+                "hash_mismatch_count": 0,
+                "unsafe_entry_count": 0,
+                "permission_issue_count": 0,
+            },
+        }
+    else:
+        report["readback_verified"] = True
+        report["exported_files"] = count
+        report["exported_bytes"] = nbytes
+        report["local_integrity"] = {
+            "source_verified": True,
+            "readback_verified": True,
+            "exported_files": count,
+            "exported_bytes": nbytes,
+            "destination_permissions": "0700",
+            "file_permissions": "0600",
+        }
+        report["destination_permissions"] = "0700"
+        report["file_permissions"] = "0600"
+        report["restore_method"] = "offline_host_export_only_for_owner_controlled_transfer"
+        report["device_write_attempted"] = False
+
+    report["recorded_source_digests"] = {
+        "rechecked_against_device": False,
+        "matched_count": matched,
+        "changed_on_device_after_pull_count": changed,
+        "transient_size_changed_count": transient,
+        "all_source_digests_matched": changed == 0,
+    }
+    report["coverage"] = snapshot_coverage_statement()
+    report["is_frico_allowlist_backup"] = False
+    report["implies_install_readiness"] = False
+    report["warnings"] = _build_snapshot_warnings(source_digest_summary)
+    report["privacy_guarantees"] = {
+        "serial_emitted": False,
+        "raw_paths_emitted": False,
+        "private_filenames_emitted": False,
+        "opaque_metadata_emitted": False,
+        "device_write_attempted": False,
+        "adb_invoked": False,
+    }
+    return report
+
+
+def verify_shared_snapshot(snapshot_dir: str | Path) -> dict[str, Any]:
+    """Offline, strictly read-only verification of a private owner shared-storage snapshot."""
+    _abs_dir, source_digest_summary, entries = _verify_snapshot_internal(snapshot_dir)
+    return _build_snapshot_report(
+        operation="verify-snapshot",
+        file_count=len(entries),
+        total_bytes=sum(int(e["size"]) for e in entries),
+        source_digest_summary=source_digest_summary,
+    )
+
+
+def export_shared_snapshot(snapshot_dir: str | Path, *, dest: str | Path) -> dict[str, Any]:
+    """Verify a private owner shared-storage snapshot and export its files to a fresh private host dir.
+
+    Strictly offline host-to-host export for owner-controlled recovery; never invokes ADB,
+    never modifies the source snapshot, and requires independent readback verification.
+    """
+    return _run_offline_export_transaction(
+        snapshot_dir,
+        dest=dest,
+        kind="snapshot",
+        code_prefix="SNAPSHOT",
+        verify_source_fn=_verify_snapshot_internal,
+        build_report_fn=lambda _src, _dst, source_digest_summary, _entries, tree_counts: _build_snapshot_report(
+            operation="export-snapshot",
+            file_count=tree_counts["verified_files"],
+            total_bytes=tree_counts["verified_bytes"],
+            source_digest_summary=source_digest_summary,
+        ),
+    )

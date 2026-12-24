@@ -30,11 +30,17 @@ from frico.backup import (
     BACKUP_REPORT_SCHEMA_VERSION,
     MANIFEST_FILENAME,
     PAYLOAD_DIRNAME,
+    SNAPSHOT_MANIFEST_FILENAME,
+    SNAPSHOT_MANIFEST_SCHEMA_VERSION,
+    SNAPSHOT_REPORT_SCHEMA_VERSION,
     _REMOTE_INVENTORY_SCRIPT,
     create_backup,
     export_backup,
+    export_shared_snapshot,
     plan_backup,
+    validate_allowlisted_relpath,
     verify_backup,
+    verify_shared_snapshot,
 )
 from frico.cli import main
 from frico.compat import assess_probe_report
@@ -1721,6 +1727,1009 @@ class BackupCliAndProtocolTests(unittest.TestCase):
         self.assertEqual(backup_rows[0]["readiness"], "HARD_BLOCKER")
         for folder in ALLOWED_SHARED_FOLDERS:
             self.assertIn(folder, backup_rows[0]["pico4_confirmed_fact"])
+
+
+def _write_synthetic_snapshot(
+    snap_dir: Path,
+    files: dict[str, bytes],
+    *,
+    per_file_meta: dict[str, dict[str, object]] | None = None,
+    extra_top_meta: dict[str, object] | None = None,
+    manifest_overrides: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Create a private (0700/0600) synthetic owner shared-storage snapshot fixture."""
+    snap_dir.mkdir(mode=0o700)
+    os.chmod(snap_dir, 0o700)
+    files_root = snap_dir / PAYLOAD_DIRNAME
+    files_root.mkdir(mode=0o700)
+    os.chmod(files_root, 0o700)
+
+    records: list[dict[str, object]] = []
+    total_bytes = 0
+    meta_map = per_file_meta or {}
+
+    for relpath, content in sorted(files.items()):
+        parts = relpath.split("/")
+        cur = files_root
+        for subdir in parts[:-1]:
+            cur = cur / subdir
+            cur.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(cur, 0o700)
+        fpath = cur / parts[-1]
+        fpath.write_bytes(content)
+        os.chmod(fpath, 0o600)
+
+        rec: dict[str, object] = {
+            "relpath": relpath,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "source_digest_status": "matched",
+            "source_sha256_verified": True,
+        }
+        if relpath in meta_map:
+            rec.update(meta_map[relpath])
+        records.append(rec)
+        total_bytes += len(content)
+
+    manifest: dict[str, object] = {
+        "schema_version": SNAPSHOT_MANIFEST_SCHEMA_VERSION,
+        "payload_root": PAYLOAD_DIRNAME,
+        "source_root": "/storage/emulated/0",
+        "full_os_or_internal_data_backup": False,
+        "is_frico_allowlist_backup": False,
+        "implies_install_readiness": False,
+        "file_count": len(records),
+        "total_bytes": total_bytes,
+        "files": records,
+    }
+    if extra_top_meta:
+        manifest.update(extra_top_meta)
+    if manifest_overrides:
+        manifest.update(manifest_overrides)
+
+    manifest_path = snap_dir / SNAPSHOT_MANIFEST_FILENAME
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.chmod(manifest_path, 0o600)
+    return manifest
+
+
+class TestSharedSnapshotVerifyExport(unittest.TestCase):
+    def test_verify_and_export_valid_snapshot_hidden_toplevel_android_data_obb_and_privacy(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="frico-snap-ok-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+            snap_dir = root / "private-owner-snapshot-SECRETDIR"
+            export_dir = root / "private-export-DESTSECRET"
+            export_dir_cli = root / "private-export-CLIDEST"
+
+            payload = {
+                ".nomedia": b"",
+                "top_notes_SECRET_FILE.txt": b"TOP-LEVEL-NOTE\n",
+                ".hidden_dir/.secret_cfg.json": b'{"k":"v"}\n',
+                "Android/data/com.example.vrgame/files/save_slot_1.dat": b"SAVE-DATA-1234",
+                "Android/obb/com.example.vrgame/main.1.obb": b"OBB-PAYLOAD-987654321",
+                "CustomPrivateFolder/sub/diary_99.txt": b"PRIVATE-DIARY-BYTES",
+            }
+            per_file_meta = {
+                rel: {
+                    "category": "PrivateOpaqueCategory",
+                    "transfer_source": f"opaque_adb_pull_{idx}",
+                }
+                for idx, rel in enumerate(sorted(payload))
+            }
+            extra_top = {
+                "created_utc": "2026-12-23T00:00:00Z",
+                "category_summary": {"PrivateOpaqueCategory": {"file_count": len(payload)}},
+                "exclusions": ["/storage/emulated/0/OpaqueExcludedSecret"],
+                "target_identity": {
+                    "serial": "OPAQUE_SERIAL_7777",
+                    "model": "OPAQUE_MODEL_XYZ",
+                },
+            }
+            _write_synthetic_snapshot(
+                snap_dir,
+                payload,
+                per_file_meta=per_file_meta,
+                extra_top_meta=extra_top,
+            )
+
+            expected_bytes = sum(len(v) for v in payload.values())
+            forbidden_leaks = (
+                str(snap_dir),
+                str(export_dir),
+                str(export_dir_cli),
+                "SECRETDIR",
+                "DESTSECRET",
+                "CLIDEST",
+                ".nomedia",
+                "top_notes_SECRET_FILE.txt",
+                ".hidden_dir",
+                ".secret_cfg.json",
+                "com.example.vrgame",
+                "save_slot_1.dat",
+                "main.1.obb",
+                "CustomPrivateFolder",
+                "diary_99.txt",
+                "PrivateOpaqueCategory",
+                "opaque_adb_pull_",
+                "2026-12-23T00:00:00Z",
+                "OpaqueExcludedSecret",
+                "OPAQUE_SERIAL_7777",
+                "OPAQUE_MODEL_XYZ",
+            )
+
+            # 1. API + CLI (JSON & text) verify-snapshot
+            v_report = verify_shared_snapshot(snap_dir)
+            self.assertEqual(v_report["schema_version"], SNAPSHOT_REPORT_SCHEMA_VERSION)
+            self.assertEqual(v_report["manifest_schema_version"], SNAPSHOT_MANIFEST_SCHEMA_VERSION)
+            self.assertEqual(v_report["operation"], "verify-snapshot")
+            self.assertTrue(v_report["local_integrity_verified"])
+            self.assertTrue(v_report["local_integrity"]["verified"])
+            self.assertEqual(v_report["file_count"], len(payload))
+            self.assertEqual(v_report["total_bytes"], expected_bytes)
+            self.assertEqual(v_report["recorded_source_digests"]["matched_count"], len(payload))
+            self.assertEqual(
+                v_report["recorded_source_digests"]["changed_on_device_after_pull_count"], 0
+            )
+            self.assertEqual(v_report["recorded_source_digests"]["transient_size_changed_count"], 0)
+            self.assertTrue(v_report["recorded_source_digests"]["all_source_digests_matched"])
+            self.assertFalse(v_report["recorded_source_digests"]["rechecked_against_device"])
+            self.assertFalse(v_report["is_frico_allowlist_backup"])
+            self.assertFalse(v_report["implies_install_readiness"])
+            self.assertFalse(v_report["coverage"]["eligible_for_frico_assess_backup_gate"])
+            self.assertNotIn("folder_summary", v_report)
+            self.assertNotIn("target_identity", v_report)
+            self.assertEqual(v_report["warnings"], [])
+
+            for fmt in ("json", "text"):
+                rc, out, err = _run_cli(["backup", "verify-snapshot", str(snap_dir), "--format", fmt])
+                self.assertEqual(rc, 0, err)
+                combined = out + err
+                for secret in forbidden_leaks:
+                    self.assertNotIn(secret, combined)
+                if fmt == "json":
+                    self.assertEqual(json.loads(out), v_report)
+                else:
+                    self.assertIn("Local integrity", out)
+                    self.assertIn("Recorded source digests", out)
+                    self.assertIn("implies_install_readiness=False", out)
+
+            # 2. Export-snapshot (API + CLI text/json + real subprocess) with full preservation
+            e_report = export_shared_snapshot(snap_dir, dest=export_dir)
+            self.assertEqual(e_report["schema_version"], SNAPSHOT_REPORT_SCHEMA_VERSION)
+            self.assertEqual(e_report["operation"], "export-snapshot")
+            self.assertTrue(e_report["local_integrity_verified"])
+            self.assertTrue(e_report["readback_verified"])
+            self.assertEqual(e_report["exported_files"], len(payload))
+            self.assertEqual(e_report["exported_bytes"], expected_bytes)
+            self.assertFalse(e_report["device_write_attempted"])
+            self.assertFalse(e_report["implies_install_readiness"])
+            self.assertNotIn("folder_summary", e_report)
+            self.assertFalse((export_dir / SNAPSHOT_MANIFEST_FILENAME).exists())
+            self.assertEqual(stat.S_IMODE(os.lstat(export_dir).st_mode), 0o700)
+
+            for rel, content in payload.items():
+                exported_file = export_dir / rel
+                self.assertEqual(exported_file.read_bytes(), content)
+                self.assertEqual(stat.S_IMODE(os.lstat(exported_file).st_mode), 0o600)
+                parent = exported_file.parent
+                while parent != export_dir:
+                    self.assertEqual(stat.S_IMODE(os.lstat(parent).st_mode), 0o700)
+                    parent = parent.parent
+
+            # Source snapshot remains completely unmodified and still verifies cleanly
+            self.assertEqual(verify_shared_snapshot(snap_dir), v_report)
+
+            # Real subprocess CLI for both verify-snapshot and export-snapshot
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(repo_root / "src")
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            for cmd_args in (
+                ["backup", "verify-snapshot", str(snap_dir), "--format", "json"],
+                [
+                    "backup",
+                    "export-snapshot",
+                    str(snap_dir),
+                    "--dest",
+                    str(export_dir_cli),
+                    "--format",
+                    "text",
+                ],
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-m", "frico", *cmd_args],
+                    cwd=str(repo_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for secret in forbidden_leaks:
+                    self.assertNotIn(secret, proc.stdout + proc.stderr)
+            self.assertEqual(
+                (export_dir_cli / "Android" / "obb" / "com.example.vrgame" / "main.1.obb").read_bytes(),
+                payload["Android/obb/com.example.vrgame/main.1.obb"],
+            )
+
+    def test_snapshot_source_digest_changed_and_transient_size_warnings(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-snap-warn-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+
+            # Case A: post-pull matched, yet transient_size_changed=True must still warn
+            snap_transient = root / "snap-transient"
+            _write_synthetic_snapshot(
+                snap_transient,
+                {"DCIM/vid.mp4": b"VIDEO-BYTES", ".nomedia": b""},
+                per_file_meta={
+                    "DCIM/vid.mp4": {
+                        "source_digest_status": "matched",
+                        "source_sha256_verified": True,
+                        "transient_size_changed": True,
+                    },
+                    ".nomedia": {
+                        "source_digest_status": "matched",
+                        "source_sha256_verified": True,
+                        "transient_size_changed": False,
+                    },
+                },
+            )
+            vt = verify_shared_snapshot(snap_transient)
+            self.assertTrue(vt["local_integrity_verified"])
+            self.assertEqual(vt["recorded_source_digests"]["matched_count"], 2)
+            self.assertEqual(vt["recorded_source_digests"]["changed_on_device_after_pull_count"], 0)
+            self.assertEqual(vt["recorded_source_digests"]["transient_size_changed_count"], 1)
+            self.assertTrue(vt["recorded_source_digests"]["all_source_digests_matched"])
+            self.assertEqual(len(vt["warnings"]), 1)
+            self.assertIn("transient_size_changed=true", vt["warnings"][0])
+            self.assertNotIn("vid.mp4", vt["warnings"][0])
+
+            # Case B: changed_on_device_after_pull + transient_size_changed -> local verify & export succeed with both warnings
+            snap_changed = root / "snap-changed"
+            _write_synthetic_snapshot(
+                snap_changed,
+                {
+                    "Android/data/com.app/live.db": b"DB-SNAPSHOT-BYTES",
+                    "notes.txt": b"STATIC-NOTE",
+                },
+                per_file_meta={
+                    "Android/data/com.app/live.db": {
+                        "source_digest_status": "changed_on_device_after_pull",
+                        "source_sha256_verified": False,
+                        "transient_size_changed": True,
+                    },
+                },
+            )
+            vc = verify_shared_snapshot(snap_changed)
+            self.assertTrue(vc["local_integrity_verified"])
+            self.assertEqual(vc["recorded_source_digests"]["matched_count"], 1)
+            self.assertEqual(vc["recorded_source_digests"]["changed_on_device_after_pull_count"], 1)
+            self.assertEqual(vc["recorded_source_digests"]["transient_size_changed_count"], 1)
+            self.assertFalse(vc["recorded_source_digests"]["all_source_digests_matched"])
+            self.assertEqual(len(vc["warnings"]), 2)
+            self.assertIn("changed_on_device_after_pull", vc["warnings"][0])
+            self.assertIn("transient_size_changed=true", vc["warnings"][1])
+
+            exp_changed = root / "exp-changed"
+            rc, out, err = _run_cli(
+                ["backup", "export-snapshot", str(snap_changed), "--dest", str(exp_changed), "--format", "text"]
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("changed_on_device_after_pull=1", out)
+            self.assertIn("transient_size_changed=1", out)
+            self.assertIn("Warnings", out)
+            self.assertNotIn("live.db", out + err)
+            self.assertEqual(
+                (exp_changed / "Android" / "data" / "com.app" / "live.db").read_bytes(),
+                b"DB-SNAPSHOT-BYTES",
+            )
+
+    def test_snapshot_zero_adb_v1_allowlist_unchanged_and_assess_rejects_snapshot_report(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-snap-iso-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+            snap_dir = root / "snap"
+            exp_dir = root / "exp"
+            _write_synthetic_snapshot(
+                snap_dir,
+                {
+                    ".nomedia": b"",
+                    "Android/data/com.vr/save.bin": b"SAVE",
+                },
+            )
+
+            # 1. Zero ADB / subprocess execution during verify-snapshot and export-snapshot
+            with (
+                mock.patch.object(
+                    frico_backup, "ReadOnlyAdbClient", side_effect=AssertionError("ADB must never be used")
+                ),
+                mock.patch.object(
+                    frico_backup.subprocess, "run", side_effect=AssertionError("subprocess.run forbidden")
+                ),
+                mock.patch.object(
+                    frico_backup.subprocess, "Popen", side_effect=AssertionError("subprocess.Popen forbidden")
+                ),
+            ):
+                v_rep = verify_shared_snapshot(snap_dir)
+                e_rep = export_shared_snapshot(snap_dir, dest=exp_dir)
+            self.assertTrue(v_rep["local_integrity_verified"])
+            self.assertTrue(e_rep["readback_verified"])
+
+            # 2. v1 allowlist validator is NOT widened
+            for non_allowlisted in (
+                ".nomedia",
+                "top.txt",
+                "Android/data/com.vr/save.bin",
+                "Android/obb/com.vr/main.obb",
+                "CustomDir/file.txt",
+            ):
+                with self.subTest(relpath=non_allowlisted):
+                    with self.assertRaises(SafetyStopError):
+                        validate_allowlisted_relpath(non_allowlisted)
+
+            # 3. Standard `backup verify` refuses snapshot dir; `verify-snapshot` refuses standard v1 backup dir
+            with self.assertRaises(SafetyStopError) as ctx_v1:
+                verify_backup(snap_dir)
+            self.assertEqual(ctx_v1.exception.code, "BACKUP_MANIFEST_MISSING")
+
+            src_v1 = root / "v1-src"
+            (src_v1 / "DCIM").mkdir(parents=True)
+            (src_v1 / "DCIM" / "a.png").write_bytes(b"IMG")
+            bkp_v1 = root / "v1-bkp"
+            create_backup(from_export=src_v1, dest=bkp_v1)
+            with self.assertRaises(SafetyStopError) as ctx_sn:
+                verify_shared_snapshot(bkp_v1)
+            self.assertEqual(ctx_sn.exception.code, "SNAPSHOT_MANIFEST_MISSING")
+
+            # 4. `frico assess --backup-verify-json` NEVER treats a snapshot verify report as verified standard backup
+            probe_report = _sample_probe_report(
+                flash_locked="0",
+                vbmeta_state="unlocked",
+                vboot_state="orange",
+                kernel_release="6.12.0-sm8250+",
+            )
+            assessed = assess_probe_report(probe_report, backup_verification=v_rep)
+            gate = {g["gate_id"]: g for g in assessed["gates"]}["pre_install_backup_and_recovery"]
+            self.assertEqual(gate["status"], "BLOCKED")
+            self.assertFalse(gate["evidence"]["shared_file_backup_verified"])
+            self.assertFalse(assessed["native_boot_ready"])
+
+            probe_file = root / "probe.json"
+            probe_file.write_text(json.dumps(probe_report), encoding="utf-8")
+            snap_rep_file = root / "snap-verify.json"
+            snap_rep_file.write_text(json.dumps(v_rep), encoding="utf-8")
+            rc_a, out_a, err_a = _run_cli(
+                [
+                    "assess",
+                    str(probe_file),
+                    "--backup-verify-json",
+                    str(snap_rep_file),
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(rc_a, 0, err_a)
+            cli_gate = {g["gate_id"]: g for g in json.loads(out_a)["gates"]}[
+                "pre_install_backup_and_recovery"
+            ]
+            self.assertEqual(cli_gate["status"], "BLOCKED")
+            self.assertFalse(cli_gate["evidence"]["shared_file_backup_verified"])
+
+    def test_snapshot_manifest_and_path_validation_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-snap-inv-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+
+            def _make_manifest_case(name: str, mutate) -> Path:
+                sdir = root / name
+                manifest = _write_synthetic_snapshot(sdir, {"a.txt": b"HELLO"})
+                mutate(manifest, sdir)
+                mpath = sdir / SNAPSHOT_MANIFEST_FILENAME
+                if mpath.exists() and not mpath.is_symlink():
+                    mpath.write_text(json.dumps(manifest), encoding="utf-8")
+                    os.chmod(mpath, 0o600)
+                return sdir
+
+            # Schema, boundary flags, empty files, totals, and digest status checks
+            bad_cases: list[tuple[str, object, str]] = [
+                ("bad-schema", lambda m, _d: m.__setitem__("schema_version", "frico.backup.manifest.v1"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-payload-root", lambda m, _d: m.__setitem__("payload_root", "data"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-source-root", lambda m, _d: m.__setitem__("source_root", "/data/data"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-full-os", lambda m, _d: m.__setitem__("full_os_or_internal_data_backup", True), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-allowlist-flag", lambda m, _d: m.__setitem__("is_frico_allowlist_backup", True), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-install-flag", lambda m, _d: m.__setitem__("implies_install_readiness", True), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-bool-flag-int", lambda m, _d: m.__setitem__("implies_install_readiness", 0), "SNAPSHOT_MANIFEST_INVALID"),
+                ("empty-files", lambda m, _d: (m.__setitem__("files", []), m.__setitem__("file_count", 0), m.__setitem__("total_bytes", 0)), "SNAPSHOT_MANIFEST_EMPTY"),
+                ("bad-count", lambda m, _d: m.__setitem__("file_count", 2), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-count-bool", lambda m, _d: m.__setitem__("file_count", True), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-total-bytes", lambda m, _d: m.__setitem__("total_bytes", 999), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-size-neg", lambda m, _d: m["files"][0].__setitem__("size", -1), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-size-bool", lambda m, _d: m["files"][0].__setitem__("size", True), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-sha-upper", lambda m, _d: m["files"][0].__setitem__("sha256", "A" * 64), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-sha-short", lambda m, _d: m["files"][0].__setitem__("sha256", "abcd"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-status-unknown", lambda m, _d: m["files"][0].__setitem__("source_digest_status", "skipped"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-status-matched-false", lambda m, _d: m["files"][0].__setitem__("source_sha256_verified", False), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-status-changed-true", lambda m, _d: m["files"][0].__setitem__("source_digest_status", "changed_on_device_after_pull"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-transient-str", lambda m, _d: m["files"][0].__setitem__("transient_size_changed", "true"), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-transient-int", lambda m, _d: m["files"][0].__setitem__("transient_size_changed", 1), "SNAPSHOT_MANIFEST_INVALID"),
+                ("bad-missing-field", lambda m, _d: m["files"][0].pop("source_digest_status"), "SNAPSHOT_MANIFEST_INVALID"),
+            ]
+            for name, mutator, expected_code in bad_cases:
+                with self.subTest(case=name):
+                    sdir = _make_manifest_case(name, mutator)
+                    with self.assertRaises(SafetyStopError) as ctx:
+                        verify_shared_snapshot(sdir)
+                    self.assertEqual(ctx.exception.code, expected_code)
+
+            # Unsafe relpaths: traversal, absolute, trailing slash, backslash, empty segment, control/bidi, depth, segment len
+            for idx, bad_rel in enumerate(
+                (
+                    "",
+                    "../escape.txt",
+                    "a/../b.txt",
+                    "a/./b.txt",
+                    ".",
+                    "..",
+                    "/etc/passwd",
+                    "dir/",
+                    "a\\b.txt",
+                    "a//b.txt",
+                    "bad\nname.txt",
+                    "bad\x00name.txt",
+                    "bidi\u202ename.txt",
+                    "/".join(f"d{i}" for i in range(33)),
+                    "x" * 256,
+                )
+            ):
+                with self.subTest(bad_rel=bad_rel):
+                    sdir = _make_manifest_case(
+                        f"bad-rel-{idx}",
+                        lambda m, _d, r=bad_rel: m["files"][0].__setitem__("relpath", r),
+                    )
+                    with self.assertRaises(SafetyStopError) as ctx:
+                        verify_shared_snapshot(sdir)
+                    self.assertEqual(ctx.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            # Duplicate relpath & prefix collision (both orders)
+            def _dup_case(m, _d):
+                rec = dict(m["files"][0])
+                m["files"] = [rec, dict(rec)]
+                m["file_count"] = 2
+                m["total_bytes"] = rec["size"] * 2
+
+            with self.assertRaises(SafetyStopError) as ctx_dup:
+                verify_shared_snapshot(_make_manifest_case("dup-rel", _dup_case))
+            self.assertEqual(ctx_dup.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            for order_name, pair in (
+                ("prefix-file-first", ("foo", "foo/bar.txt")),
+                ("prefix-nested-first", ("foo/bar.txt", "foo")),
+            ):
+                def _prefix_case(m, _d, p=pair):
+                    base = dict(m["files"][0])
+                    r1 = dict(base, relpath=p[0])
+                    r2 = dict(base, relpath=p[1])
+                    m["files"] = [r1, r2]
+                    m["file_count"] = 2
+                    m["total_bytes"] = base["size"] * 2
+
+                with self.assertRaises(SafetyStopError) as ctx_pfx:
+                    verify_shared_snapshot(_make_manifest_case(order_name, _prefix_case))
+                self.assertEqual(ctx_pfx.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            # Corrupt JSON / empty manifest file
+            s_corrupt = root / "corrupt-json"
+            _write_synthetic_snapshot(s_corrupt, {"a.txt": b"A"})
+            (s_corrupt / SNAPSHOT_MANIFEST_FILENAME).write_text("{not-json", encoding="utf-8")
+            os.chmod(s_corrupt / SNAPSHOT_MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_cj:
+                verify_shared_snapshot(s_corrupt)
+            self.assertEqual(ctx_cj.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            s_empty_file = root / "empty-manifest-bytes"
+            _write_synthetic_snapshot(s_empty_file, {"a.txt": b"A"})
+            (s_empty_file / SNAPSHOT_MANIFEST_FILENAME).write_bytes(b"")
+            os.chmod(s_empty_file / SNAPSHOT_MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_ef:
+                verify_shared_snapshot(s_empty_file)
+            self.assertEqual(ctx_ef.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+    def test_snapshot_tamper_fifo_manifest_symlinks_hardlinks_permissions_and_dest_guards(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="frico-snap-sec-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+
+            base_files = {
+                ".nomedia": b"",
+                "Android/data/com.app/save.bin": b"SAVE-CONTENT-ABCD",
+            }
+
+            def _fresh_snap(name: str) -> Path:
+                s = root / name
+                _write_synthetic_snapshot(s, base_files)
+                return s
+
+            # 1. FIFO manifest must fail closed immediately without blocking!
+            s_fifo_man = _fresh_snap("snap-fifo-manifest")
+            (s_fifo_man / SNAPSHOT_MANIFEST_FILENAME).unlink()
+            os.mkfifo(s_fifo_man / SNAPSHOT_MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_fifo_man)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unsafe_entry_count"], 1)
+
+            # 2. Symlink manifest, hardlinked manifest, and directory manifest
+            s_sym_man = _fresh_snap("snap-sym-manifest")
+            ext_man = root / "ext-snap-manifest.json"
+            ext_man.write_bytes((s_sym_man / SNAPSHOT_MANIFEST_FILENAME).read_bytes())
+            os.chmod(ext_man, 0o600)
+            (s_sym_man / SNAPSHOT_MANIFEST_FILENAME).unlink()
+            os.symlink(ext_man, s_sym_man / SNAPSHOT_MANIFEST_FILENAME)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_sym_man)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+
+            s_hl_man = _fresh_snap("snap-hl-manifest")
+            os.link(s_hl_man / SNAPSHOT_MANIFEST_FILENAME, root / "hardlink-snap-manifest.json")
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_hl_man)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+
+            s_dir_man = _fresh_snap("snap-dir-manifest")
+            (s_dir_man / SNAPSHOT_MANIFEST_FILENAME).unlink()
+            (s_dir_man / SNAPSHOT_MANIFEST_FILENAME).mkdir(mode=0o700)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_dir_man)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+
+            # 3. Hash mismatch, size mismatch, missing file, extra payload file, extra top-level file, missing/symlink files/
+            s_hash = _fresh_snap("snap-hash")
+            f_save = s_hash / PAYLOAD_DIRNAME / "Android" / "data" / "com.app" / "save.bin"
+            f_save.write_bytes(b"SAVE-CONTENT-ABCX")
+            os.chmod(f_save, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_hash)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["hash_mismatch_count"], 1)
+            # Export refuses tampered snapshot BEFORE touching destination
+            no_dest = root / "must-not-exist"
+            with self.assertRaises(SafetyStopError) as ctx_e:
+                export_shared_snapshot(s_hash, dest=no_dest)
+            self.assertEqual(ctx_e.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertFalse(no_dest.exists())
+
+            s_size = _fresh_snap("snap-size")
+            f_sz = s_size / PAYLOAD_DIRNAME / "Android" / "data" / "com.app" / "save.bin"
+            f_sz.write_bytes(b"SHORT")
+            os.chmod(f_sz, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_size)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["size_mismatch_count"], 1)
+
+            s_miss = _fresh_snap("snap-miss")
+            (s_miss / PAYLOAD_DIRNAME / ".nomedia").unlink()
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_miss)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["missing_count"], 1)
+
+            s_extra = _fresh_snap("snap-extra")
+            ex = s_extra / PAYLOAD_DIRNAME / "stray.bin"
+            ex.write_bytes(b"EXTRA")
+            os.chmod(ex, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_extra)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unexpected_count"], 1)
+
+            s_top = _fresh_snap("snap-top-extra")
+            top_ex = s_top / "notes.txt"
+            top_ex.write_bytes(b"STRAY-TOP")
+            os.chmod(top_ex, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_top)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unexpected_count"], 1)
+
+            s_no_files = _fresh_snap("snap-no-files")
+            shutil.rmtree(s_no_files / PAYLOAD_DIRNAME)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_no_files)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["missing_count"], len(base_files))
+
+            s_sym_files = _fresh_snap("snap-sym-files")
+            alt_files = root / "alt-files-dir"
+            shutil.move(str(s_sym_files / PAYLOAD_DIRNAME), str(alt_files))
+            os.symlink(alt_files, s_sym_files / PAYLOAD_DIRNAME)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_sym_files)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unsafe_entry_count"], 1)
+
+            # 4. Payload symlink, hardlink, and FIFO
+            s_psym = _fresh_snap("snap-payload-sym")
+            os.symlink("/etc/hosts", s_psym / PAYLOAD_DIRNAME / "evil.lnk")
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_psym)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unsafe_entry_count"], 1)
+
+            s_phl = _fresh_snap("snap-payload-hl")
+            os.link(
+                s_phl / PAYLOAD_DIRNAME / "Android" / "data" / "com.app" / "save.bin",
+                root / "outside-snap-hl",
+            )
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_phl)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unsafe_entry_count"], 1)
+
+            s_pfifo = _fresh_snap("snap-payload-fifo")
+            os.mkfifo(s_pfifo / PAYLOAD_DIRNAME / "pipe.fifo", 0o600)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(s_pfifo)
+            self.assertEqual(ctx.exception.code, "SNAPSHOT_TAMPER_DETECTED")
+            self.assertEqual(ctx.exception.details["unsafe_entry_count"], 1)
+
+            # 5. Non-private permissions on root, manifest, files/, nested dir, or payload file
+            for perm_name, target_fn, bad_mode in (
+                ("perm-root", lambda s: s, 0o755),
+                ("perm-manifest", lambda s: s / SNAPSHOT_MANIFEST_FILENAME, 0o644),
+                ("perm-files-dir", lambda s: s / PAYLOAD_DIRNAME, 0o755),
+                ("perm-nested-dir", lambda s: s / PAYLOAD_DIRNAME / "Android", 0o755),
+                ("perm-payload-file", lambda s: s / PAYLOAD_DIRNAME / ".nomedia", 0o644),
+            ):
+                with self.subTest(perm_case=perm_name):
+                    sp = _fresh_snap(perm_name)
+                    target = target_fn(sp)
+                    os.chmod(target, bad_mode)
+                    try:
+                        with self.assertRaises(SafetyStopError) as ctx:
+                            verify_shared_snapshot(sp)
+                        self.assertEqual(ctx.exception.code, "SNAPSHOT_PERMISSIONS_NOT_PRIVATE")
+                        self.assertGreaterEqual(ctx.exception.details["permission_issue_count"], 1)
+                    finally:
+                        os.chmod(target, 0o700 if target.is_dir() else 0o600)
+
+            # 6. Export destination safety: existing, overlapping (both directions), symlink snapshot root,
+            # inside repo, symlink parent, world-writable parent, CLI error privacy
+            s_ok = _fresh_snap("snap-valid-for-dest-checks")
+            sym_snap = root / "sym-snapshot-root"
+            os.symlink(s_ok, sym_snap)
+            with self.assertRaises(SafetyStopError) as ctx:
+                verify_shared_snapshot(sym_snap)
+            self.assertEqual(ctx.exception.code, "SYMLINK_PATH_REFUSED")
+
+            nested_parent = root / "outer-container"
+            nested_parent.mkdir(mode=0o700)
+            nested_snap = nested_parent / "inner-snap"
+            _write_synthetic_snapshot(nested_snap, base_files)
+            with self.assertRaises(SafetyStopError) as ctx:
+                export_shared_snapshot(nested_snap, dest=nested_parent)
+            self.assertEqual(ctx.exception.code, "OVERLAPPING_PATHS")
+
+            # CLI error privacy: tampering error never leaks raw secret snapshot path in text or JSON
+            s_secret_err = _fresh_snap("SECRET_ERR_SNAP_999")
+            (s_secret_err / PAYLOAD_DIRNAME / ".nomedia").unlink()
+            for fmt in ("json", "text"):
+                rc_err, out_err, stderr_err = _run_cli(
+                    ["backup", "verify-snapshot", str(s_secret_err), "--format", fmt]
+                )
+                self.assertEqual(rc_err, 2)
+                self.assertNotIn("SECRET_ERR_SNAP_999", out_err + stderr_err)
+                self.assertNotIn(str(s_secret_err), out_err + stderr_err)
+                if fmt == "json":
+                    err_obj = json.loads(out_err)
+                    self.assertEqual(err_obj["stop_code"], "SNAPSHOT_TAMPER_DETECTED")
+                    self.assertEqual(err_obj["details"]["missing_count"], 1)
+
+            existing = root / "already-exists"
+            existing.mkdir(mode=0o700)
+            with self.assertRaises(SafetyStopError) as ctx:
+                export_shared_snapshot(s_ok, dest=existing)
+            self.assertEqual(ctx.exception.code, "DESTINATION_ALREADY_EXISTS")
+
+            dangling = root / "dangling-dest"
+            os.symlink(root / "does-not-exist", dangling)
+            with self.assertRaises(SafetyStopError) as ctx:
+                export_shared_snapshot(s_ok, dest=dangling)
+            self.assertEqual(ctx.exception.code, "DESTINATION_ALREADY_EXISTS")
+
+            for bad_overlap in (s_ok, s_ok / "sub-export"):
+                with self.assertRaises(SafetyStopError) as ctx:
+                    export_shared_snapshot(s_ok, dest=bad_overlap)
+                self.assertEqual(ctx.exception.code, "OVERLAPPING_PATHS")
+
+            with self.assertRaises(SafetyStopError) as ctx:
+                export_shared_snapshot(s_ok, dest=repo_root / "should-never-exist-snap")
+            self.assertEqual(ctx.exception.code, "PATH_INSIDE_PROJECT_REPO")
+
+            sym_parent = root / "sym-parent-snap"
+            os.symlink(existing, sym_parent)
+            with self.assertRaises(SafetyStopError) as ctx:
+                export_shared_snapshot(s_ok, dest=sym_parent / "out")
+            self.assertEqual(ctx.exception.code, "SYMLINK_PATH_REFUSED")
+
+            ww_parent = root / "ww-parent-snap"
+            ww_parent.mkdir()
+            os.chmod(ww_parent, 0o777)
+            try:
+                with self.assertRaises(SafetyStopError) as ctx:
+                    export_shared_snapshot(s_ok, dest=ww_parent / "out")
+                self.assertEqual(ctx.exception.code, "UNSAFE_PARENT_PERMISSIONS")
+            finally:
+                os.chmod(ww_parent, 0o700)
+
+            # CLI option error privacy on export-snapshot (missing --dest, unknown --force)
+            for argv, secret in (
+                (["backup", "export-snapshot", str(s_ok), "--format", "json"], str(s_ok)),
+                (
+                    ["backup", "export-snapshot", str(s_ok), "--dest", str(existing), "--force", "--format", "json"],
+                    str(existing),
+                ),
+            ):
+                rc, out, err = _run_cli(argv)
+                self.assertEqual(rc, 2)
+                self.assertNotIn(secret, out + err)
+                self.assertEqual(json.loads(out)["status"], "SAFETY_STOP")
+
+            # 7. Rollback removes partial export destination on readback verification failure
+            rb_dest = root / "rollback-dest"
+            real_verify_tree = frico_backup._verify_payload_tree_against_entries
+            call_count = 0
+
+            def _fail_second_verify(payload_fd, entries):
+                nonlocal call_count
+                call_count += 1
+                if call_count == 2:
+                    return {
+                        "verified_files": 0,
+                        "verified_bytes": 0,
+                        "missing_count": 0,
+                        "unexpected_count": 0,
+                        "size_mismatch_count": 0,
+                        "hash_mismatch_count": 1,
+                        "unsafe_entry_count": 0,
+                        "permission_issue_count": 0,
+                    }
+                return real_verify_tree(payload_fd, entries)
+
+            with mock.patch.object(
+                frico_backup, "_verify_payload_tree_against_entries", side_effect=_fail_second_verify
+            ):
+                with self.assertRaises(SafetyStopError) as ctx_rb:
+                    export_shared_snapshot(s_ok, dest=rb_dest)
+            self.assertEqual(ctx_rb.exception.code, "EXPORT_VERIFICATION_FAILED")
+            self.assertFalse(os.path.lexists(rb_dest))
+            # Source snapshot still intact after failed export rollback
+            self.assertTrue(verify_shared_snapshot(s_ok)["local_integrity_verified"])
+
+    def test_snapshot_common_names_and_relative_cli_paths_succeed_without_false_leak_stop(
+        self,
+    ) -> None:
+        """Regression for finding (1): ordinary names colliding with fixed report keys and relative paths work."""
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="frico-snap-common-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+            snap_dir = root / "snapshot"
+            export_dir = root / "export"
+
+            payload = {
+                "a": b"ONE-LETTER-FILE",
+                "files": b"TOP-LEVEL-NAMED-FILES",
+                "0": b"ZERO-NAMED-FILE",
+                "true": b"BOOL-NAMED-FILE",
+                "storage/emulated/0": b"NESTED-STORAGE-FILE",
+                "UNIQUE_PRIV_FILE_888.dat": b"PRIVATE-BYTES",
+            }
+            _write_synthetic_snapshot(
+                snap_dir,
+                payload,
+                extra_top_meta={"target_identity": {"serial": "UNIQUE_OPAQUE_SECRET_888"}},
+                per_file_meta={"a": {"category": "UNIQUE_OPAQUE_CAT_888"}},
+            )
+
+            # Direct API with absolute paths
+            v_abs = verify_shared_snapshot(snap_dir)
+            self.assertTrue(v_abs["local_integrity_verified"])
+            self.assertEqual(v_abs["file_count"], len(payload))
+
+            # Real subprocess CLI with relative paths `snapshot` and `--dest export`
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(repo_root / "src")
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            for cmd_args in (
+                ["backup", "verify-snapshot", "snapshot", "--format", "json"],
+                ["backup", "verify-snapshot", "snapshot", "--format", "text"],
+                ["backup", "export-snapshot", "snapshot", "--dest", "export", "--format", "json"],
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-m", "frico", *cmd_args],
+                    cwd=str(root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                combined = proc.stdout + proc.stderr
+                for secret in (
+                    str(root),
+                    "UNIQUE_PRIV_FILE_888.dat",
+                    "UNIQUE_OPAQUE_SECRET_888",
+                    "UNIQUE_OPAQUE_CAT_888",
+                ):
+                    self.assertNotIn(secret, combined)
+
+            for rel, content in payload.items():
+                self.assertEqual((export_dir / rel).read_bytes(), content)
+                self.assertEqual(stat.S_IMODE(os.lstat(export_dir / rel).st_mode), 0o600)
+
+    def test_export_late_report_failure_cleans_up_dest_and_preserves_original(self) -> None:
+        """Regression for finding (2): late report/privacy error cleans up fresh dest in both v1 and snapshot export."""
+        with tempfile.TemporaryDirectory(prefix="frico-late-cleanup-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+
+            # 1. Standard v1 export_backup late _assert_no_private_leak failure
+            v1_src = root / "v1-src"
+            (v1_src / "DCIM").mkdir(parents=True)
+            (v1_src / "DCIM" / "pic.jpg").write_bytes(b"V1-JPG-BYTES")
+            v1_bkp = root / "v1-bkp"
+            create_backup(from_export=v1_src, dest=v1_bkp)
+            v1_exp = root / "v1-exp"
+
+            with mock.patch.object(
+                frico_backup,
+                "_assert_no_private_leak",
+                side_effect=SafetyStopError(
+                    code="REDACTION_INVARIANT_VIOLATION",
+                    reason="Simulated late leak failure.",
+                    remediation="Abort cleanly.",
+                ),
+            ):
+                rc, out, _err = _run_cli(
+                    ["backup", "export", str(v1_bkp), "--dest", str(v1_exp), "--format", "json"]
+                )
+            self.assertEqual(rc, 2)
+            self.assertEqual(json.loads(out)["stop_code"], "REDACTION_INVARIANT_VIOLATION")
+            self.assertFalse(os.path.lexists(v1_exp), "v1 export must remove dest on late report failure")
+            # Retry into the same destination succeeds cleanly and original backup is intact
+            retry_v1 = export_backup(v1_bkp, dest=v1_exp)
+            self.assertTrue(retry_v1["readback_verified"])
+            self.assertTrue(verify_backup(v1_bkp)["verified"])
+
+            # 2. Snapshot export_shared_snapshot late report-builder failure
+            snap_dir = root / "snap-orig"
+            _write_synthetic_snapshot(snap_dir, {"a.txt": b"SNAP-ORIG-BYTES"})
+            snap_exp = root / "snap-exp"
+
+            with mock.patch.object(
+                frico_backup,
+                "_build_snapshot_report",
+                side_effect=SafetyStopError(
+                    code="SIMULATED_LATE_REPORT_ERROR",
+                    reason="Simulated late snapshot report failure.",
+                    remediation="Abort cleanly.",
+                ),
+            ):
+                rc_s, out_s, _err_s = _run_cli(
+                    [
+                        "backup",
+                        "export-snapshot",
+                        str(snap_dir),
+                        "--dest",
+                        str(snap_exp),
+                        "--format",
+                        "json",
+                    ]
+                )
+            self.assertEqual(rc_s, 2)
+            self.assertEqual(json.loads(out_s)["stop_code"], "SIMULATED_LATE_REPORT_ERROR")
+            self.assertFalse(
+                os.path.lexists(snap_exp), "snapshot export must remove dest on late report failure"
+            )
+            # Retry into the same destination succeeds cleanly and original snapshot is intact
+            retry_snap = export_shared_snapshot(snap_dir, dest=snap_exp)
+            self.assertTrue(retry_snap["readback_verified"])
+            self.assertTrue(verify_shared_snapshot(snap_dir)["local_integrity_verified"])
+            self.assertEqual((snap_dir / PAYLOAD_DIRNAME / "a.txt").read_bytes(), b"SNAP-ORIG-BYTES")
+
+    def test_oversized_json_int_deep_nesting_and_midstream_read_oserror_fail_closed(self) -> None:
+        """Regression for finding (3): 5000-digit ints, deep JSON nesting, and mid-stream read OSError."""
+        with tempfile.TemporaryDirectory(prefix="frico-json-eio-") as td:
+            root = Path(td)
+            os.chmod(root, 0o700)
+
+            # Build valid v1 backup and snapshot bases
+            v1_src = root / "v1-src"
+            (v1_src / "DCIM").mkdir(parents=True)
+            (v1_src / "DCIM" / "img.bin").write_bytes(b"V1-DATA")
+            v1_big = root / "v1-big-int"
+            create_backup(from_export=v1_src, dest=v1_big)
+            v1_nest = root / "v1-deep-nest"
+            create_backup(from_export=v1_src, dest=v1_nest)
+
+            snap_big = root / "snap-big-int"
+            _write_synthetic_snapshot(snap_big, {"a.bin": b"SNAP-DATA"})
+            snap_nest = root / "snap-deep-nest"
+            _write_synthetic_snapshot(snap_nest, {"a.bin": b"SNAP-DATA"})
+            snap_ok = root / "snap-eio"
+            _write_synthetic_snapshot(snap_ok, {"a.bin": b"SNAP-DATA"})
+
+            # 1. 5000-digit integer in JSON (triggers ValueError in Python 3.11+ int_max_str_digits)
+            big_json = '{"schema_version":"x","huge":' + ("9" * 5000) + "}"
+            (v1_big / MANIFEST_FILENAME).write_text(big_json, encoding="utf-8")
+            os.chmod(v1_big / MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_vb:
+                verify_backup(v1_big)
+            self.assertEqual(ctx_vb.exception.code, "BACKUP_MANIFEST_INVALID")
+
+            (snap_big / SNAPSHOT_MANIFEST_FILENAME).write_text(big_json, encoding="utf-8")
+            os.chmod(snap_big / SNAPSHOT_MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_sb:
+                verify_shared_snapshot(snap_big)
+            self.assertEqual(ctx_sb.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            # 2. Deeply nested JSON (triggers RecursionError)
+            deep_json = ("[" * 2500) + ("]" * 2500)
+            (v1_nest / MANIFEST_FILENAME).write_text(deep_json, encoding="utf-8")
+            os.chmod(v1_nest / MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_vn:
+                verify_backup(v1_nest)
+            self.assertEqual(ctx_vn.exception.code, "BACKUP_MANIFEST_INVALID")
+
+            (snap_nest / SNAPSHOT_MANIFEST_FILENAME).write_text(deep_json, encoding="utf-8")
+            os.chmod(snap_nest / SNAPSHOT_MANIFEST_FILENAME, 0o600)
+            with self.assertRaises(SafetyStopError) as ctx_sn:
+                verify_shared_snapshot(snap_nest)
+            self.assertEqual(ctx_sn.exception.code, "SNAPSHOT_MANIFEST_INVALID")
+
+            # 3. Mid-stream read OSError during manifest read -> safe generic error (no raw OSError/path)
+            with mock.patch.object(
+                frico_backup.os,
+                "read",
+                side_effect=OSError(errno.EIO, "simulated EIO on /secret/device/path"),
+            ):
+                with self.assertRaises(SafetyStopError) as ctx_me:
+                    verify_shared_snapshot(snap_ok)
+            self.assertEqual(ctx_me.exception.code, "SNAPSHOT_MANIFEST_UNREADABLE")
+            self.assertNotIn("/secret/device/path", ctx_me.exception.reason)
+
+            # 4. Mid-stream read OSError during export copy -> safe generic error + clean rollback
+            exp_eio = root / "exp-eio"
+            real_read = os.read
+            read_calls = 0
+
+            def _fail_on_export_copy_read(fd: int, n: int) -> bytes:
+                nonlocal read_calls
+                read_calls += 1
+                # First 2 reads occur during Gate 1 (manifest + payload verify); fail on export copy read.
+                if read_calls >= 5:
+                    raise OSError(errno.EIO, "simulated EIO on /secret/copy/path")
+                return real_read(fd, n)
+
+            with mock.patch.object(frico_backup.os, "read", side_effect=_fail_on_export_copy_read):
+                with self.assertRaises(SafetyStopError) as ctx_ce:
+                    export_shared_snapshot(snap_ok, dest=exp_eio)
+            self.assertEqual(ctx_ce.exception.code, "SOURCE_READ_FAILED")
+            self.assertNotIn("/secret/copy/path", ctx_ce.exception.reason)
+            self.assertFalse(os.path.lexists(exp_eio))
+            self.assertTrue(verify_shared_snapshot(snap_ok)["local_integrity_verified"])
 
 
 if __name__ == "__main__":
