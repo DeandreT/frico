@@ -5,7 +5,10 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path, PurePosixPath
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -64,11 +67,16 @@ class SourceSizeTests(unittest.TestCase):
             "toolchain.mk",
             "CMakeLists.txt",
             "Dockerfile",
+            ".gitignore",
+            ".python-version",
             "pointer.S",
             "cpp/header.HPP",
             "test.C",
             "test.cxx",
             "main.java",
+            "graphics/native/tests/render.rs",
+            "xr/src/src/probe.rs",
+            "xr/controllers/Cargo.toml",
             "board.dts",
             "board.dtsi",
             "board.dtso",
@@ -76,6 +84,7 @@ class SourceSizeTests(unittest.TestCase):
             "kernel.fragment",
             "effect.vert",
             "effect.frag",
+            "xr/android/probe_exports.map",
             "AndroidManifest.xml.example",
             "config/runtime.json",
             "script.sh.in",
@@ -246,6 +255,54 @@ class SourceSizeTests(unittest.TestCase):
             code, out, err = self.run_check()
         self.assertEqual((code, out), (2, ""))
         self.assertIn("Git listing failed (128): cannot read index", err)
+
+    @unittest.skipUnless(shutil.which("make"), "GNU Make is required for this test")
+    def test_make_test_targets_share_the_source_size_prerequisite(self) -> None:
+        shutil.copyfile(checker.ROOT / "Makefile", self.root / "Makefile")
+        (self.root / "tools").mkdir()
+        shutil.copyfile(
+            Path(checker.__file__), self.root / "tools/check_source_size.py"
+        )
+        sentinel = self.write("xr/controllers/tests/fixture.rs", b"\n" * 1200 + b"last")
+        env = os.environ.copy()
+        for name in ("GNUMAKEFLAGS", "MAKEFLAGS", "MFLAGS"):
+            env.pop(name, None)
+        command = (
+            "make",
+            "--no-print-directory",
+            f"PYTHON={shlex.quote(sys.executable)}",
+            "SOURCE_EXPORT=1",
+        )
+        failed = subprocess.run(
+            (*command, "-j2", "test", "test-root"),
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertEqual(
+            failed.stdout.count("xr/controllers/tests/fixture.rs: 1201 lines"),
+            1,
+        )
+        self.assertIn("[Makefile:", failed.stderr)
+        self.assertIn("check-source-size]", failed.stderr)
+        self.assertNotIn("frico_dev.py", failed.stderr)
+
+        sentinel.write_bytes(b"\n" * 1199 + b"last")
+        passed = subprocess.run(
+            (*command, "check-source-size"),
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("0 over 1200 lines, 0 errors.", passed.stdout)
 
 
 if __name__ == "__main__":
