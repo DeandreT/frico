@@ -9,6 +9,7 @@
 
 mod gates;
 mod identity;
+pub mod python_bridge;
 mod recovery;
 
 use std::collections::BTreeMap;
@@ -143,6 +144,8 @@ pub struct TargetIdentityEvidence {
     pub a8110_edition_disambiguated: Option<bool>,
     pub canonical_vendor_matched: bool,
     pub canonical_platform_matched: bool,
+    #[serde(skip)]
+    pub(crate) re_evaluated_reason: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -337,20 +340,37 @@ pub fn assess_with_recovery_manifest(
     args: &AssessArgs,
     recovery_manifest: Option<&Path>,
 ) -> Result<AssessmentReport, FricoError> {
-    let probe: Value = parse_bounded_json(
-        args.probe_json.as_path(),
-        MAX_JSON_BYTES,
-        "INVALID_PROBE_JSON",
-    )?;
-    let backup = match &args.backup_verify_json {
-        Some(path) => Some(parse_bounded_json::<Value>(
-            path.as_path(),
-            MAX_JSON_BYTES,
-            "INVALID_BACKUP_VERIFY_JSON",
-        )?),
-        None => None,
-    };
+    let (probe, backup) = read_assessment_inputs(args, false)?;
     evaluate_probe(&probe, backup.as_ref(), recovery_manifest)
+}
+
+fn read_assessment_inputs(
+    args: &AssessArgs,
+    python_cli: bool,
+) -> Result<(Value, Option<Value>), FricoError> {
+    let read = |path: &Path, code| {
+        parse_bounded_json(path, MAX_JSON_BYTES, code).map_err(|err| {
+            if python_cli {
+                FricoError::new(code, "Assessment input could not be read as strict JSON.")
+            } else {
+                err
+            }
+        })
+    };
+    let probe = read(&args.probe_json, "INVALID_PROBE_JSON")?;
+    let backup = args
+        .backup_verify_json
+        .as_deref()
+        .map(|path| read(path, "INVALID_BACKUP_VERIFY_JSON"))
+        .transpose()?;
+    Ok((probe, backup))
+}
+
+fn invalid_backup_schema() -> FricoError {
+    FricoError::new(
+        "INVALID_BACKUP_VERIFY_SCHEMA",
+        "Backup verification JSON must be a JSON object.",
+    )
 }
 
 /// Evaluate an in-memory `frico.probe.v1` JSON value against Frico readiness gates.
@@ -368,10 +388,7 @@ fn evaluate_probe(
 ) -> Result<AssessmentReport, FricoError> {
     let parsed = parse_probe_document(probe)?;
     if backup_verification.is_some_and(|bv| !bv.is_object()) {
-        return Err(FricoError::new(
-            "INVALID_BACKUP_VERIFY_SCHEMA",
-            "Backup verification JSON must be a JSON object.",
-        ));
+        return Err(invalid_backup_schema());
     }
 
     let id_gate = gates::evaluate_target_identity_gate(&parsed);

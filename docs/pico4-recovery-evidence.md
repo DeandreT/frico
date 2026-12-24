@@ -1,11 +1,29 @@
 # PICO 4 offline recovery evidence
 
-Both assessors can verify an owner-maintained manifest against local files:
+Both commands use the same Rust assessor to verify an owner-maintained manifest against local files:
 
 ```sh
 frico assess probe.sanitized.json --recovery-manifest ./private/recovery.json --format json
 frico-rs --format json device assess probe.sanitized.json --recovery-manifest ./private/recovery.json
 ```
+
+The Python `frico assess` and `frico probe` commands require the matching `frico-rs`
+executable. Pair it at `<Python installation prefix>/bin/frico-rs`, or set
+`FRICO_RS_BIN` to the absolute path of a trusted, already built `frico-rs`
+for an out-of-tree build (`PYTHONPATH=src` for a source checkout). The path
+cannot use symlinks, and the executable and path must be controlled by the
+current user or the system administrator. No `PATH` lookup, implicit build,
+download, or Python assessment fallback occurs. The Python report still uses
+`frico.assessment.v1`; a completed incompatible assessment exits 0 in Python
+and 2 in the direct Rust CLI. An input or engine failure exits 2 in both.
+
+Python tools can reuse `frico._engine` from an installed package or by adding
+the fixed checkout `src` directory to their import path. Use
+`run_engine(arguments, payload=bytes_on_stdin, timeout=seconds, output_limit=bytes)`
+to get an `EngineResult` with `returncode` and `stdout`. Callers own the subcommand's
+request and response validation; keep private data off the argument list.
+`require_engine()` checks the pairing without launching anything. Both functions
+raise `EngineUnavailable` with a fixed diagnostic on transport failure.
 
 `observed_boot_state` describes a sanitized probe, not the state of a connected device. A standard PICO 4 candidate with exactly `ro.boot.flash.locked=0`, `ro.boot.vbmeta.device_state=unlocked`, and `ro.boot.verifiedbootstate=orange` reports `unlocked` and `already_unlocked: true`. A coherent locked triple reports `locked`. Incomplete, invalid, contradictory, or wrong-target evidence reports `unknown`; the Bootloader & Verified Boot gate distinguishes the reasons. `oem_unlock_allowed` displays the separately reported OEM eligibility flag (`"0"`, `"1"`, or `null`).
 

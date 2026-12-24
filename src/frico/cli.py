@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import json
-import math
-import sys
 from pathlib import Path
-from typing import Any, NoReturn, Sequence
+import sys
+from typing import Any, NoReturn
 
 from . import __version__
+from ._assessment import AssessmentError, AssessmentReport, require_assessment_engine
 from .adb import SafetyStopError
 from .backup import (
     create_backup,
@@ -20,7 +21,7 @@ from .backup import (
     verify_backup,
     verify_shared_snapshot,
 )
-from .compat import COMPATIBILITY_MATRIX, assess_probe_report
+from .compat import COMPATIBILITY_MATRIX, assess_probe_report, assess_saved_probe
 from .image_inspect import ImageInspectionError, inspect_local_artifact
 from .probe import run_read_only_probe
 from .recovery import RecoveryError
@@ -81,38 +82,11 @@ def _requested_json_format(argv: Sequence[str]) -> bool:
     return False
 
 
-def _emit_json(data: dict[str, Any]) -> None:
+def _emit_json(data: object) -> None:
     print(json.dumps(data, indent=2, sort_keys=False))
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Assessment input contains duplicate JSON keys.")
-    return result
-
-
-def _reject_nonfinite(_: str) -> NoReturn:
-    raise ValueError("Assessment input contains a non-finite JSON number.")
-
-
-def _finite_json_float(raw: str) -> float:
-    value = float(raw)
-    if not math.isfinite(value):
-        _reject_nonfinite(raw)
-    return value
-
-
-def _read_assessment_json(path: str) -> Any:
-    return json.loads(
-        Path(path).read_text(encoding="utf-8"),
-        object_pairs_hook=_reject_duplicate_keys,
-        parse_constant=_reject_nonfinite,
-        parse_float=_finite_json_float,
-    )
-
-
-def _format_probe_text(report: dict[str, Any], assessment: dict[str, Any]) -> str:
+def _format_probe_text(report: dict[str, Any], assessment: AssessmentReport) -> str:
     lines: list[str] = [
         "Frico Read-Only PICO 4 First Probe (Sanitized)",
         "==============================================",
@@ -134,7 +108,7 @@ def _format_probe_text(report: dict[str, Any], assessment: dict[str, Any]) -> st
     return "\n".join(lines)
 
 
-def _format_assessment_text(assessment: dict[str, Any]) -> str:
+def _format_assessment_text(assessment: AssessmentReport) -> str:
     lines: list[str] = [
         "Frico Offline Compatibility Gate Assessment",
         "===========================================",
@@ -150,16 +124,18 @@ def _format_assessment_text(assessment: dict[str, Any]) -> str:
     recovery = assessment["recovery_evidence"]
     if recovery is not None:
         lines.insert(-2, f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched")
-        if "requested_partition_roles" in recovery:
-            for key, label in (
-                ("requested_partition_roles", "Requested roles"),
-                ("matched_partition_roles", "Matched roles"),
-                ("missing_partition_roles", "Missing roles"),
+        if recovery["scope"] == "requested_partition_roles":
+            for roles, label in (
+                (recovery["requested_partition_roles"], "Requested roles"),
+                (recovery["matched_partition_roles"], "Matched roles"),
+                (recovery["missing_partition_roles"], "Missing roles"),
             ):
-                lines.insert(-2, f"  {label}: {', '.join(recovery[key]) or 'none'}")
+                lines.insert(-2, f"  {label}: {', '.join(roles) or 'none'}")
             extra_references = [
-                role for role in ("stock_archive", "gpt_layout")
-                if recovery[f"{role}_reference_matched"]
+                role for role, matched in (
+                    ("stock_archive", recovery["stock_archive_reference_matched"]),
+                    ("gpt_layout", recovery["gpt_layout_reference_matched"]),
+                ) if matched
             ]
             if extra_references:
                 lines.insert(-2, f"  Matched archive/layout references: {', '.join(extra_references)}")
@@ -659,6 +635,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "probe":
         try:
+            require_assessment_engine()
             report = run_read_only_probe(
                 args.serial,
                 usb=args.usb,
@@ -666,7 +643,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 timeout=args.timeout,
             )
             assessment = assess_probe_report(report)
-        except SafetyStopError as exc:
+        except (SafetyStopError, AssessmentError) as error:
+            exc = error if isinstance(error, SafetyStopError) else SafetyStopError(
+                error.code, str(error), "Provide the paired offline frico-rs executable and retry.",
+            )
             if args.format == "json":
                 _emit_json(exc.to_dict())
             else:
@@ -683,40 +663,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "assess":
-        json_stop_code = "INVALID_PROBE_JSON"
         try:
-            parsed = _read_assessment_json(args.probe_json)
-            json_stop_code = "INVALID_BACKUP_VERIFY_JSON"
-            backup_ver = (
-                _read_assessment_json(args.backup_verify_json) if args.backup_verify_json is not None else None
+            assessment = assess_saved_probe(
+                args.probe_json,
+                backup_verify_json=args.backup_verify_json,
+                recovery_manifest=args.recovery_manifest,
             )
-        except (OSError, ValueError, RecursionError):
-            reason = "Assessment input could not be read as strict JSON."
+        except AssessmentError as exc:
+            is_stop = isinstance(exc, RecoveryError) or exc.code in {
+                "INVALID_PROBE_JSON", "INVALID_BACKUP_VERIFY_JSON", "ASSESSMENT_ENGINE_UNAVAILABLE",
+            }
             if args.format == "json":
-                _emit_json({"status": "SAFETY_STOP", "stop_code": json_stop_code, "stop_reason": reason})
+                if is_stop:
+                    _emit_json({"status": "SAFETY_STOP", "stop_code": exc.code, "stop_reason": str(exc)})
+                else:
+                    _emit_json({"status": "ERROR", "reason": str(exc)})
             else:
-                print(f"Assessment error ({json_stop_code}): {reason}", file=sys.stderr)
-            return 2
-
-        try:
-            if args.backup_verify_json is not None and not isinstance(backup_ver, dict):
-                raise ValueError("Backup verification JSON must be a JSON object.")
-            assessment = assess_probe_report(
-                parsed, backup_verification=backup_ver, recovery_manifest=args.recovery_manifest
-            )
-        except RecoveryError as exc:
-            if args.format == "json":
-                _emit_json({"status": "SAFETY_STOP", "stop_code": exc.code, "stop_reason": str(exc)})
-            else:
-                print(f"Assessment error ({exc.code}): {exc}", file=sys.stderr)
-            return 2
-        except ValueError as exc:
-            reason = str(exc)
-            err = {"status": "ERROR", "reason": reason}
-            if args.format == "json":
-                _emit_json(err)
-            else:
-                print(f"Assessment error: {reason}", file=sys.stderr)
+                code = f" ({exc.code})" if is_stop else ""
+                print(f"Assessment error{code}: {exc}", file=sys.stderr)
             return 2
 
         if args.format == "json":

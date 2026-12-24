@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 
@@ -176,11 +177,13 @@ def _run_cli(
     args: list[str],
     *,
     cwd: Path | None = None,
+    payload: str | None = None,
 ) -> tuple[int, str, str]:
     cmd = [*qemu_wrapper, str(bin_path), *args]
     proc = subprocess.run(
         cmd,
-        stdin=subprocess.DEVNULL,
+        input=payload,
+        stdin=subprocess.DEVNULL if payload is None else None,
         capture_output=True,
         text=True,
         check=False,
@@ -390,6 +393,16 @@ def _check_assessment_input_boundaries(
         probe_path.write_text(json.dumps(wrong_sibling), encoding="utf-8")
         (py_rc, py_out), (rs_rc, rs_out) = run([str(probe_path)])
         _assert(py_rc == 0 and rs_rc == 2, "wrong sibling changed established CLI exit semantics")
+        stdin_rc, stdin_out, stdin_err = _run_cli(
+            bin_path, wrapper, ["device", "python-v1"],
+            payload=json.dumps({"operation": "probe", "probe": wrong_sibling}),
+        )
+        _assert_no_leaks(stdin_out + stdin_err, sentinels, "stdin assessment bridge")
+        projection = _parse_json_stdout(stdin_out, "stdin assessment bridge")
+        _assert(stdin_rc == 0 and projection["protocol"] == "frico.assessment.bridge.v1",
+                "wrong stdin assessment protocol or status")
+        _assert(projection["result"] == _parse_json_stdout(py_out, "Python sibling assessment"),
+                "stdin and saved Python assessments differ across runtimes")
         for out in (py_out, rs_out):
             assessment = _parse_json_stdout(out, "wrong device-tree sibling")
             _assert(assessment["observed_boot_state"] == "unknown" and not assessment["already_unlocked"],
@@ -867,6 +880,10 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Optional experimental wrapper command prefix placed last (e.g. `--qemu-wrapper bwrap ... -- qemu-aarch64`).",
     )
+    parser.add_argument(
+        "--host-bin", type=Path,
+        help="Native frico-rs for Python when --bin runs under an emulation wrapper.",
+    )
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     qemu_wrapper: list[str] = []
     if "--qemu-wrapper" in raw_argv:
@@ -877,13 +894,23 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--qemu-wrapper requires at least one command token")
 
     args = parser.parse_args(raw_argv)
-    bin_path = Path(args.bin_path)
+    bin_path = Path(args.bin_path).absolute()
     if not bin_path.exists() or not stat.S_ISREG(bin_path.stat().st_mode):
         print("interop error: --bin must point to an existing regular compiled executable.", file=sys.stderr)
         return 2
 
+    host_bin = args.host_bin
+    if host_bin is None:
+        if qemu_wrapper:
+            configured = os.environ.get("FRICO_RS_BIN")
+            if configured is None:
+                parser.error("emulated interop requires --host-bin or FRICO_RS_BIN for the Python facade")
+            host_bin = Path(configured)
+        else:
+            host_bin = bin_path
     try:
-        checks = run_interop_suite(bin_path, qemu_wrapper)
+        with patch.dict(os.environ, {"FRICO_RS_BIN": str(host_bin.absolute())}):
+            checks = run_interop_suite(bin_path, qemu_wrapper)
     except AssertionError as exc:
         print(f"INTEROP FAIL: {exc}", file=sys.stderr)
         return 1

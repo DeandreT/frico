@@ -87,6 +87,7 @@ pub(super) fn evaluate_target_identity_gate(parsed: &ParsedProbe) -> GateResult 
                 a8110_edition_disambiguated: if uses_a8110 { Some(false) } else { None },
                 canonical_vendor_matched: vendor_matched,
                 canonical_platform_matched: platform_matched,
+                re_evaluated_reason: observed.reason,
             }),
             next_action,
         }
@@ -122,6 +123,7 @@ pub(super) fn evaluate_target_identity_gate(parsed: &ParsedProbe) -> GateResult 
                 a8110_edition_disambiguated: None,
                 canonical_vendor_matched: vendor_matched,
                 canonical_platform_matched: platform_matched,
+                re_evaluated_reason: observed.reason,
             }),
             next_action: "Stop port activity for this report; verify a fresh sanitized probe from a standard PICO 4.",
         }

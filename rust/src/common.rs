@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::env;
 use std::error::Error;
 use std::fmt;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
@@ -141,7 +141,7 @@ fn dir_open_flags() -> OFlags {
 }
 
 fn regular_open_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK
+    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK
 }
 
 fn check_private_owner(st: &Stat) -> Result<(), FricoError> {
@@ -339,7 +339,7 @@ pub(crate) fn open_confined_dir_with_safe_ancestors(path: &Path) -> Result<Owned
     open_dir_chain_from_root(&abs_dir, true)
 }
 
-/// Open a regular file read-only relative to `dir_fd` using component-wise `O_NOFOLLOW | O_NONBLOCK`.
+/// Open a regular file read-only relative to `dir_fd`, checking its inode before any data-open.
 /// When `require_private_owner` is true, enforces current-UID ownership and mode `& 0o077 == 0` on
 /// `dir_fd` itself, every intermediate directory, and the target regular file.
 /// When `require_single_link` is true, rejects regular files with hardlink count != 1.
@@ -396,11 +396,19 @@ pub fn open_confined_regular_ro(
     }
 
     let parent = owned_cur.as_ref().map_or(dir_fd, OwnedFd::as_fd);
-    let file_fd = openat(parent, leaf.as_str(), regular_open_flags(), Mode::empty())
-        .map_err(|err| map_open_component_error(parent, leaf, err))?;
-    let st = fstat(&file_fd)
+    let metadata_fd = openat(
+        parent,
+        leaf.as_str(),
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| map_open_component_error(parent, leaf, err))?;
+    let st = fstat(&metadata_fd)
         .map_err(|_| FricoError::new("UNSAFE_PATH", "Unable to inspect opened file descriptor."))?;
 
+    if FileType::from_raw_mode(st.st_mode).is_symlink() {
+        return Err(map_open_component_error(parent, leaf, Errno::LOOP));
+    }
     if !FileType::from_raw_mode(st.st_mode).is_file() {
         return Err(FricoError::new(
             "UNSAFE_FILE_TYPE",
@@ -423,6 +431,12 @@ pub fn open_confined_regular_ro(
             "File reported a negative byte size.",
         )
     })?;
+    let file_fd = rustix::fs::open(
+        format!("/proc/self/fd/{}", metadata_fd.as_raw_fd()),
+        regular_open_flags(),
+        Mode::empty(),
+    )
+    .map_err(|_| FricoError::new("UNSAFE_PATH", "Unable to read the inspected regular file."))?;
     Ok((file_fd, size))
 }
 
@@ -658,7 +672,14 @@ pub fn parse_bounded_json_fd<T: DeserializeOwned>(
     code: &'static str,
 ) -> Result<T, FricoError> {
     let raw = read_bounded_bytes(fd, max_bytes, code)?;
-    let text = std::str::from_utf8(&raw)
+    parse_strict_json(&raw, code)
+}
+
+pub(crate) fn parse_strict_json<T: DeserializeOwned>(
+    raw: &[u8],
+    code: &'static str,
+) -> Result<T, FricoError> {
+    let text = std::str::from_utf8(raw)
         .map_err(|_| FricoError::new(code, "JSON input is not valid UTF-8."))?;
     validate_strict_json_text(text, code)?;
     serde_json::from_str::<T>(text)

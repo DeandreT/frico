@@ -23,11 +23,12 @@ commands do not need uv.
 The enforced files are the keys of `[tool.ruff.per-file-target-version]` in
 `pyproject.toml`, and each value is that file's Python floor:
 
-`tools/frico_dev.py` and its implementation under `tools/_frico_dev_parts/`
-use Python 3.11; `tools/python_quality.py` uses 3.15. All enforced files must
-pass Ruff formatting and annotation lint. ty checks each file against its
-floor's standard library with selected stricter rules and treats warnings as
-failures. The default Ruff target remains Python 3.10 for package code.
+The packaged Rust bridge (`src/frico/_engine.py` and `src/frico/_assessment.py`)
+uses Python 3.10. `tools/frico_dev.py` and its implementation under
+`tools/_frico_dev_parts/` use Python 3.11; `tools/python_quality.py` uses 3.15.
+All enforced files must pass Ruff formatting and annotation lint. ty checks
+each file against its floor's standard library with selected stricter rules
+and treats warnings as failures.
 To extend coverage, add a fully annotated tool to the per-file target table;
 add an explicit source root first for a component with a different layout.
 
@@ -35,6 +36,22 @@ The developer entry point owns CLI dispatch. Its implementation modules
 separate manifest planning and policy, verified transfers, VM and bundle
 handoffs, and isolated suite discovery. The original developer tests still
 run together with `python3 -m unittest tests.test_dev_entrypoints`.
+
+### Offline Rust pairing for the root suite
+
+`make test-root` and any real developer test invocation that selects the
+root suite use one host `frico-rs` for the entire invocation. Set
+`FRICO_RS_BIN` to an absolute path to a trusted, already built executable to
+reuse it. An explicit but invalid pairing fails the tests instead of starting
+a build. Without a pairing, the runner uses installed nightly Rust and
+cached dependencies to build with `cargo +nightly build --offline --locked
+--bin frico-rs`. The build uses a disposable target under `TMPDIR` outside
+the checkout (default `/tmp`); the runner removes it even when tests fail.
+Listing suites and injected test runners do not build anything.
+
+Direct `unittest` invocations that include assessment or recovery tests need
+the same prebuilt pairing. Application commands remain prebuilt-only; see
+the [recovery guide](pico4-recovery-evidence.md) for discovery and trust rules.
 
 `uv.lock` resolves the development packages, not uv or CPython. After an
 intentional pin update, regenerate it with the pinned `uv lock` and verify it
