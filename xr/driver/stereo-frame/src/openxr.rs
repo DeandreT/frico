@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! OpenXR instance negotiation and the graphics-enabled session boundary.
 
-use alloc::{format, string::String, vec};
+use alloc::{format, vec};
 use core::{
-    ffi::{CStr, c_char},
+    ffi::CStr,
     ptr::{null, null_mut},
 };
 
+pub(crate) use crate::xr_values::name;
 use crate::{
     abi::*,
     dispatch::{XrLoader, call, dispatch_table, proc_address},
     options::Mode,
     report::{Report, XrCode, succeeded},
+    xr_values::{chars, copy_name},
 };
 
 pub(crate) const MAX_VIEW_DIMENSION: u32 = 8192;
@@ -269,28 +271,4 @@ impl Drop for Instance<'_> {
             call!(self.destroy; self.handle);
         }
     }
-}
-
-fn copy_name(dst: &mut [c_char], text: &[u8]) {
-    let limit = dst.len().saturating_sub(1);
-    for (dst, src) in dst[..limit].iter_mut().zip(text) {
-        *dst = *src as c_char;
-    }
-}
-
-fn chars(chars: &[c_char]) -> &[u8] {
-    let end = chars.iter().position(|c| *c == 0).unwrap_or(chars.len());
-    // SAFETY: c_char is one byte, and end is bounded by the header array.
-    unsafe { core::slice::from_raw_parts(chars.as_ptr().cast(), end) }
-}
-
-pub(crate) fn name(text: &[c_char]) -> Option<String> {
-    let limit = text.len().saturating_sub(1);
-    let text = chars(&text[..limit]);
-    (!text.is_empty()).then(|| {
-        String::from_utf8_lossy(text)
-            .chars()
-            .map(|ch| if ch < ' ' || ch == '\u{7f}' { ' ' } else { ch })
-            .collect()
-    })
 }

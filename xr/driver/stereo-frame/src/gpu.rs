@@ -5,13 +5,37 @@ use core::{
     ffi::CStr,
     ptr::{null, null_mut},
 };
+use libloading::os::unix::Library;
 
 use crate::{
     abi::*,
-    dispatch::{VkLoader, call, dispatch_table, proc_address},
+    dispatch::{self, call, dispatch_table, proc_address},
     openxr::{GraphicsFns, Instance, name},
     report::{Report, VkCode, XrCode, device_type_name, succeeded},
 };
+
+pub(crate) struct VkLoader {
+    _library: Library,
+    pub get: PFN_vkGetInstanceProcAddr,
+}
+
+impl VkLoader {
+    pub(crate) fn open() -> Option<Self> {
+        let library = dispatch::open("libvulkan.so.1", "libvulkan.so")?;
+        // SAFETY: Khronos declares the loader entry point with this ABI.
+        let get =
+            *unsafe { library.get::<PFN_vkGetInstanceProcAddr>(b"vkGetInstanceProcAddr") }.ok()?;
+        get?;
+        Some(Self {
+            _library: library,
+            get,
+        })
+    }
+
+    pub(crate) fn proc(&self, instance: VkInstance, name: &CStr) -> PFN_vkVoidFunction {
+        call!(self.get; instance, name.as_ptr())
+    }
+}
 
 dispatch_table!(InstanceFns {
     props: PFN_vkGetPhysicalDeviceProperties = c"vkGetPhysicalDeviceProperties",

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "sandbox-exec"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "frico-xr-sandbox-exec"
+path = "src/main.rs"
+
+[dependencies]
+libc = "=0.2.191"
+
+[profile.release]
+panic = "abort"
+strip = "symbols"

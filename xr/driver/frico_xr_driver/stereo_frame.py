@@ -94,17 +94,19 @@ def _stage_isolated_headers(
     hdr_dir: Path,
     *,
     openxr_include_dir: Path,
-    vulkan_include_dir: Path,
+    vulkan_include_dir: Path | None,
 ) -> Path:
     if not (openxr_include_dir / "openxr.h").is_file():
         raise DriverSmokeError(f"Missing Khronos OpenXR headers: {openxr_include_dir / 'openxr.h'}")
-    if not (vulkan_include_dir / "vulkan.h").is_file():
-        raise DriverSmokeError(f"Missing Khronos Vulkan headers: {vulkan_include_dir / 'vulkan.h'}")
+    headers = {"openxr": openxr_include_dir.resolve()}
+    if vulkan_include_dir is not None:
+        if not (vulkan_include_dir / "vulkan.h").is_file():
+            raise DriverSmokeError(f"Missing Khronos Vulkan headers: {vulkan_include_dir / 'vulkan.h'}")
+        headers["vulkan"] = vulkan_include_dir.resolve()
+        vk_video = headers["vulkan"].parent / "vk_video"
+        if vk_video.is_dir():
+            headers["vk_video"] = vk_video
     hdr_dir.mkdir(parents=True, exist_ok=True)
-    vk_video = vulkan_include_dir.resolve().parent / "vk_video"
-    headers = {"openxr": openxr_include_dir.resolve(), "vulkan": vulkan_include_dir.resolve()}
-    if vk_video.is_dir():
-        headers["vk_video"] = vk_video
     for name, path in headers.items():
         link = hdr_dir / name
         if link.is_symlink():
@@ -136,23 +138,44 @@ def compile_stereo_frame_client(
         or src_path.is_symlink() or manifest.is_symlink()
     ):
         raise DriverSmokeError(f"Stereo frame client source missing: {src_path}")
-    if arch not in ("aarch64", "host"):
-        raise DriverSmokeError(f"Unsupported arch {arch!r}; expected 'aarch64' or 'host'")
-    cargo = _system_stereo_tool("cargo") if visible_capture else shutil.which("cargo")
-    if not cargo:
-        raise DriverSmokeError("Cached nightly Cargo is required for the stereo frame client")
-    if timeout_seconds <= 0:
-        raise DriverSmokeError("Stereo frame build timeout must be positive")
     if visible_capture and (
         arch != "aarch64" or glibc_target != DEFAULT_GLIBC_TARGET
         or src_path.resolve() != DEFAULT_STEREO_SRC_PATH.resolve()
     ):
         raise DriverSmokeError("Visible capture requires the shipped ARM64 stereo client")
 
+    return _compile_openxr_client(
+        output_bin, manifest=manifest, bin_name="stereo-frame", features=(),
+        openxr_include_dir=openxr_include_dir, vulkan_include_dir=vulkan_include_dir,
+        work_dir=work_dir, arch=arch, glibc_target=glibc_target,
+        timeout_seconds=timeout_seconds, visible_capture=visible_capture,
+    )
+
+
+def _compile_openxr_client(
+    output_bin: Path,
+    *,
+    manifest: Path,
+    bin_name: str,
+    features: tuple[str, ...],
+    openxr_include_dir: Path,
+    vulkan_include_dir: Path | None,
+    work_dir: Path,
+    arch: str,
+    glibc_target: str,
+    timeout_seconds: int,
+    visible_capture: bool = False,
+) -> Path:
+    if arch not in ("aarch64", "host"):
+        raise DriverSmokeError(f"Unsupported arch {arch!r}; expected 'aarch64' or 'host'")
+    if timeout_seconds <= 0:
+        raise DriverSmokeError("OpenXR client build timeout must be positive")
+    cargo = _system_stereo_tool("cargo") if visible_capture else shutil.which("cargo")
+    if not cargo:
+        raise DriverSmokeError("Cached nightly Cargo is required for the OpenXR client")
     hdr_dir = _stage_isolated_headers(
-        work_dir / f"hdr_inc_{arch}",
-        openxr_include_dir=openxr_include_dir,
-        vulkan_include_dir=vulkan_include_dir,
+        work_dir / ("oxr_inc_headless" if vulkan_include_dir is None else f"hdr_inc_{arch}"),
+        openxr_include_dir=openxr_include_dir, vulkan_include_dir=vulkan_include_dir,
     )
     output_bin.parent.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
@@ -193,7 +216,7 @@ def compile_stereo_frame_client(
         cmd = [
             cargo, "+nightly", "build", "--release", "--locked", "--offline",
             "--manifest-path", str(manifest.resolve()), "--target-dir", str(build / "target"),
-            "--bin", "stereo-frame",
+            "--bin", bin_name, *features,
         ]
         artifact = build / "target"
         if arch == "aarch64":
@@ -222,7 +245,7 @@ def compile_stereo_frame_client(
             env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
         if visible_capture:
             cmd.extend(("--features", "visible-capture"))
-        artifact /= "release/stereo-frame"
+        artifact = artifact / "release" / bin_name
         _run_stereo_build(cmd, env, build, arch, deadline, timeout_seconds)
         if not artifact.is_file() or not 0 < artifact.stat().st_size <= 2 * 1024**2:
             raise DriverSmokeError("Stereo client exceeds its dedicated byte cap or is missing")
@@ -303,55 +326,35 @@ def _compile_headless_client_arm64(
     glibc_target: str = DEFAULT_GLIBC_TARGET,
     timeout_seconds: int = 60,
 ) -> Path:
-    src = repo_root / "xr/tests/frico_xr_headless_session_check.c"
-    if not src.is_file():
-        raise DriverSmokeError(f"Headless check source missing: {src}")
-    zig = shutil.which("zig")
-    if not zig:
-        raise DriverSmokeError("zig compiler is required to compile ARM64 headless check")
-    oxr_inc = work_dir / "oxr_inc_headless"
-    oxr_inc.mkdir(parents=True, exist_ok=True)
-    link = oxr_inc / "openxr"
-    if not link.exists():
-        link.symlink_to(openxr_include_dir.resolve())
-
-    env = os.environ.copy()
-    env["ZIG_LOCAL_CACHE_DIR"] = str(work_dir / "zig-local-cache")
-    env["ZIG_GLOBAL_CACHE_DIR"] = str(work_dir / "zig-global-cache")
-    (work_dir / "zig-local-cache").mkdir(parents=True, exist_ok=True)
-    (work_dir / "zig-global-cache").mkdir(parents=True, exist_ok=True)
-
-    output_bin.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [
-            zig,
-            "cc",
-            "-target",
-            glibc_target,
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wpedantic",
-            "-O2",
-            "-I",
-            str(oxr_inc),
-            str(src),
-            "-ldl",
-            "-lm",
-            "-o",
-            str(output_bin),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        check=False,
+    return _compile_headless_client(
+        output_bin, work_dir=work_dir, arch="aarch64", repo_root=repo_root,
+        openxr_include_dir=openxr_include_dir, glibc_target=glibc_target,
+        timeout_seconds=timeout_seconds,
     )
-    if proc.returncode != 0:
-        raise DriverSmokeError(f"Failed compiling headless session check: {proc.stderr.strip()}")
-    os.chmod(output_bin, 0o755)
-    return output_bin
+
+
+def _compile_headless_client(
+    output_bin: Path,
+    *,
+    work_dir: Path,
+    arch: str,
+    repo_root: Path = REPO_ROOT,
+    openxr_include_dir: Path = DEFAULT_OPENXR_INCLUDE_DIR,
+    glibc_target: str = DEFAULT_GLIBC_TARGET,
+    timeout_seconds: int = 60,
+) -> Path:
+    crate = repo_root / "xr/driver/stereo-frame"
+    manifest = crate / "Cargo.toml"
+    source = crate / "src/headless/main.rs"
+    if any(not path.is_file() or path.is_symlink() for path in (manifest, source)):
+        raise DriverSmokeError(f"Headless check source missing: {source}")
+    return _compile_openxr_client(
+        output_bin, manifest=manifest, bin_name="frico-xr-headless-session-check",
+        features=("--no-default-features", "--features", "headless-session"),
+        openxr_include_dir=openxr_include_dir, vulkan_include_dir=None,
+        work_dir=work_dir, arch=arch, glibc_target=glibc_target,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def stereo_frame_contract(repo_root: Path = REPO_ROOT) -> dict[str, Any]:

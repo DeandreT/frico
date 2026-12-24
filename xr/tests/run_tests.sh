@@ -581,12 +581,21 @@ fi
 "${PYTHON}" "${XR_DIR}/tools/real_monado_openxr_diag.py" self-test
 "${PYTHON}" "${XR_DIR}/tools/real_monado_service_diag.py" self-test
 
-${CC_HOST} ${CFLAGS_STRICT} \
-    "${XR_DIR}/tests/frico_xr_sandbox_exec.c" \
-    -o "${TMPD}/frico-xr-sandbox-exec"
-${CC_HOST} ${CFLAGS_STRICT} -I"${TMPD}/oxr_inc" \
-    "${XR_DIR}/tests/frico_xr_headless_session_check.c" \
-    -ldl -lm -o "${TMPD}/frico-xr-headless-session-check"
+PYTHONPATH="${XR_DIR}/tools" "${PYTHON}" -B -c \
+    'from pathlib import Path; from _monado_service_sandbox import _compile_sandbox_supervisor; import sys; _compile_sandbox_supervisor(Path(sys.argv[1]))' \
+    "${TMPD}/frico-xr-sandbox-exec"
+build_headless() {
+    PYTHONPATH="${XR_DIR}/driver" "${PYTHON}" -B -c '
+from pathlib import Path
+import sys
+from frico_xr_driver.stereo_frame import _compile_headless_client
+
+work, headers, output, arch = sys.argv[1:]
+_compile_headless_client(Path(output), work_dir=Path(work), openxr_include_dir=Path(headers),
+                         arch=arch, glibc_target="aarch64-linux-gnu.2.31")
+' "${TMPD}" "${OPENXR_INCLUDE_DIR}" "$1" "$2"
+}
+build_headless "${TMPD}/frico-xr-headless-session-check" host
 echo "PASS: sandbox supervisor and headless session check compile cleanly on host"
 
 echo "=== [8/8] Checking PICO 4 OpenVR fixture Linux ARM64 cross-build & qemu-aarch64 contract test ==="
@@ -594,9 +603,7 @@ if command -v zig >/dev/null 2>&1; then
     export ZIG_LOCAL_CACHE_DIR="${TMPD}/zig-local"
     export ZIG_GLOBAL_CACHE_DIR="${TMPD}/zig-global"
 
-    zig cc -target aarch64-linux-gnu.2.31 ${CFLAGS_STRICT} -I"${TMPD}/oxr_inc" \
-        "${XR_DIR}/tests/frico_xr_headless_session_check.c" \
-        -ldl -lm -o "${TMPD}/frico-xr-headless-session-check-aarch64"
+    build_headless "${TMPD}/frico-xr-headless-session-check-aarch64" aarch64
     file "${TMPD}/frico-xr-headless-session-check-aarch64" | grep -q "ARM aarch64"
     echo "PASS: frico-xr-headless-session-check-aarch64 cross-compiled cleanly"
 

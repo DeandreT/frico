@@ -70,30 +70,7 @@ impl XrLoader {
     }
 }
 
-pub(crate) struct VkLoader {
-    _library: Library,
-    pub get: PFN_vkGetInstanceProcAddr,
-}
-
-impl VkLoader {
-    pub(crate) fn open() -> Option<Self> {
-        let library = open("libvulkan.so.1", "libvulkan.so")?;
-        // SAFETY: Khronos declares the loader entry point with this ABI.
-        let get =
-            *unsafe { library.get::<PFN_vkGetInstanceProcAddr>(b"vkGetInstanceProcAddr") }.ok()?;
-        get?;
-        Some(Self {
-            _library: library,
-            get,
-        })
-    }
-
-    pub(crate) fn proc(&self, instance: VkInstance, name: &CStr) -> PFN_vkVoidFunction {
-        call!(self.get; instance, name.as_ptr())
-    }
-}
-
-fn open(versioned: &str, fallback: &str) -> Option<Library> {
+pub(crate) fn open(versioned: &str, fallback: &str) -> Option<Library> {
     // SAFETY: the harness sets trusted library paths for the isolated runtime.
     unsafe { Library::open(Some(versioned), RTLD_NOW | RTLD_LOCAL) }
         .or_else(|_| unsafe { Library::open(Some(fallback), RTLD_NOW | RTLD_LOCAL) })

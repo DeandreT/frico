@@ -78,7 +78,7 @@ Runs genuine ARM64 `/usr/bin/monado-service` (`pico4-monado-25.1.0-41`) alongsid
 - **Observed behavior (`qemu-aarch64 -cpu cortex-a76`, null compositor, no GPU/HMD):**
   - **No-ICD control:** `monado-service` opens `/run/monado_comp_ipc`, the loader negotiates `libopenxr_monado.so` (46 extensions) and creates an instance, and `xrGetSystem` fails cleanly (`XR_ERROR_RUNTIME_FAILURE`) with Vulkan ICD initialization error evidence in logs.
   - **Native preflight control (`SIMULATED_ENABLE=false`):** Disabling `SIMULATED_ENABLE` alone does **not** prevent simulated fallback when hardware probing fails; Monado's `legacy` prober still instantiates `Monado: Simulated HMD`. Native preflight checks must inspect `systemName` or hardware indicators rather than relying on `SIMULATED_ENABLE=false`.
-  - **Lavapipe + null compositor (`SIMULATED_ENABLE=1`, `XRT_COMPOSITOR_NULL=1`):** `frico-xr-probe` and test-only `tests/frico_xr_headless_session_check.c` verify `xrGetSystem`, `systemName == "Monado: Simulated HMD"`, stereo view config (`2` views, `320x240`), `simple_controller` and `pico4_controller` profile acceptance, `xrCreateSession` (`XR_MND_headless`), `xrEnumerateDisplayRefreshRatesFB` (`[20.0]`), `xrBeginSession`, `xrConvertTimespecTimeToTimeKHR`, stereo `xrLocateViews` (`0.063 m` eye separation), `xrLocateSpace`, and `xrEndSession`.
+  - **Lavapipe + null compositor (`SIMULATED_ENABLE=1`, `XRT_COMPOSITOR_NULL=1`):** `frico-xr-probe` and the test-only Rust `frico-xr-headless-session-check` verify `xrGetSystem`, `systemName == "Monado: Simulated HMD"`, stereo view config (`2` views, `320x240`), `simple_controller` and `pico4_controller` profile acceptance, `xrCreateSession` (`XR_MND_headless`), `xrEnumerateDisplayRefreshRatesFB` (`[20.0]`), `xrBeginSession`, `xrConvertTimespecTimeToTimeKHR`, stereo `xrLocateViews` (`0.063 m` eye separation), `xrLocateSpace`, and `xrEndSession`.
 - **Unsupported under `XR_MND_headless`:** Headless sessions have no graphics swapchain binding, so Monado's `xrWaitFrame` returns `XR_SUCCESS` with `shouldRender=false, predictedDisplayTime=0, predictedDisplayPeriod=0` and `xrBeginFrame` returns `XR_ERROR_CALL_ORDER_INVALID`. A full swapchain frame loop requires `XR_KHR_vulkan_enable2`. Also note `P_OVERRIDE_ACTIVE_CONFIG=simulated` logs an unknown active config in Monado `v25.1.0`; `SIMULATED_ENABLE=1` selects the simulated builder.
 
 ```bash
@@ -152,8 +152,7 @@ xr/
 │   └── real_monado_service_diag.py              # Isolated ARM64 monado-service + client (Lavapipe/null-compositor) diagnostic
 └── tests/
     ├── fixtures/overpressure-2026.12.6/         # Verbatim open-source JSON configs + NOTICE.md + LICENSES/{BSL-1.0,Unlicense}.txt
-    ├── frico_xr_headless_session_check.c        # Test-only XR_MND_headless session/view/pose verifier
-    ├── frico_xr_sandbox_exec.c                  # In-sandbox service/client supervisor with bounded timeouts
+    ├── sandbox-exec/                          # In-sandbox service/client supervisor with bounded timeouts
     ├── mock_openxr_runtime.c                    # Khronos-ABI deterministic mock OpenXR runtime
     ├── mock_openxr_profiles.h                   # Synthetic profile data for the mock runtime
     ├── test_aarch64_harness.c                   # OpenXR AArch64 ABI/probe harness (qemu-aarch64)

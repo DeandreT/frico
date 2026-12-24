@@ -16,6 +16,7 @@ use crate::{
     report::{
         EyeReport, FORMATS, FrameReport, Report, XrCode, format_name, session_state_name, succeeded,
     },
+    xr_values::{fov_valid, pose_valid},
 };
 
 const MAX_SWAPCHAIN_IMAGES: u32 = 16;
@@ -584,22 +585,6 @@ impl EyeOps for LiveEyes<'_> {
         };
         call!(self.session.fns().release; self.session.eyes[eye].swapchain.handle, &info)
     }
-}
-
-fn pose_valid(pose: XrPosef) -> bool {
-    let q = pose.orientation;
-    let p = pose.position;
-    let [x, y, z, w] = [q.x, q.y, q.z, q.w].map(f64::from);
-    let length = (x * x + y * y + z * z + w * w).sqrt();
-    [p.x, p.y, p.z].into_iter().all(f32::is_finite) && (length - 1.0).abs() <= 1e-2
-}
-
-fn fov_valid(fov: XrFovf) -> bool {
-    [fov.angleLeft, fov.angleRight, fov.angleDown, fov.angleUp]
-        .into_iter()
-        .all(f32::is_finite)
-        && fov.angleLeft < fov.angleRight
-        && fov.angleDown < fov.angleUp
 }
 
 #[cfg(feature = "visible-capture")]

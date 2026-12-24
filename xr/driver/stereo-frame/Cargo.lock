@@ -233,6 +233,7 @@ name = "stereo-frame"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "libc",
  "libloading",
  "serde",
  "serde_json",

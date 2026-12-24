@@ -7,39 +7,10 @@ use crate::{
     abi::*,
     lifecycle::frames_ok,
     options::{Mode, Options},
+    xr_values::named_code,
 };
 
-macro_rules! named_code {
-    ($name:ident, $raw:ty, $fallback:literal; $($constant:ident),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-        pub(crate) struct $name(pub $raw);
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                match self.0 {
-                    $($constant => serializer.serialize_str(stringify!($constant)),)+
-                    unknown => serializer.collect_str(&format_args!($fallback, unknown)),
-                }
-            }
-        }
-    };
-}
-
-named_code!(XrCode, XrResult, "XR_RESULT({})";
-    XR_SUCCESS, XR_TIMEOUT_EXPIRED, XR_SESSION_LOSS_PENDING, XR_EVENT_UNAVAILABLE,
-    XR_SESSION_NOT_FOCUSED, XR_FRAME_DISCARDED, XR_ERROR_VALIDATION_FAILURE,
-    XR_ERROR_RUNTIME_FAILURE, XR_ERROR_OUT_OF_MEMORY, XR_ERROR_API_VERSION_UNSUPPORTED,
-    XR_ERROR_INITIALIZATION_FAILED, XR_ERROR_FUNCTION_UNSUPPORTED, XR_ERROR_FEATURE_UNSUPPORTED,
-    XR_ERROR_EXTENSION_NOT_PRESENT, XR_ERROR_LIMIT_REACHED, XR_ERROR_SIZE_INSUFFICIENT,
-    XR_ERROR_HANDLE_INVALID, XR_ERROR_INSTANCE_LOST, XR_ERROR_SESSION_RUNNING,
-    XR_ERROR_SESSION_NOT_RUNNING, XR_ERROR_SESSION_LOST, XR_ERROR_SYSTEM_INVALID,
-    XR_ERROR_PATH_INVALID, XR_ERROR_PATH_UNSUPPORTED, XR_ERROR_FORM_FACTOR_UNSUPPORTED,
-    XR_ERROR_FORM_FACTOR_UNAVAILABLE, XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED,
-    XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED, XR_ERROR_REFERENCE_SPACE_UNSUPPORTED,
-    XR_ERROR_GRAPHICS_DEVICE_INVALID, XR_ERROR_CALL_ORDER_INVALID, XR_ERROR_LAYER_INVALID,
-    XR_ERROR_LAYER_LIMIT_EXCEEDED, XR_ERROR_SWAPCHAIN_RECT_INVALID, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED,
-    XR_ERROR_POSE_INVALID, XR_ERROR_RUNTIME_UNAVAILABLE, XR_ERROR_SESSION_NOT_READY,
-    XR_ERROR_SESSION_NOT_STOPPING, XR_ERROR_TIME_INVALID, XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING,
-);
+pub(crate) use crate::xr_values::{XrCode, succeeded};
 
 named_code!(VkCode, VkResult, "VK_RESULT({})";
     VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY,
@@ -47,10 +18,6 @@ named_code!(VkCode, VkResult, "VK_RESULT({})";
     VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_INCOMPATIBLE_DRIVER,
     VK_ERROR_FORMAT_NOT_SUPPORTED,
 );
-
-pub(crate) fn succeeded(code: XrResult) -> bool {
-    code >= 0
-}
 
 pub(crate) fn device_type_name(kind: VkPhysicalDeviceType) -> &'static str {
     match kind {
