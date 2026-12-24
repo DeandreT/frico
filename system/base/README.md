@@ -36,6 +36,11 @@ No upstream archives or third-party binaries are stored in this repository. All 
 
 Run from the repository root with `PYTHONPATH=system/base/src`. Both `plan` and `build` accept `--inputs-dir` one or more times so callers can combine a shared staged input directory with an external delta directory read-only without copying archives:
 
+`plan --inputs-dir` and `build` validate local archives with a matching,
+trusted prebuilt Linux `frico-rs` (`FRICO_RS_BIN` or the Python environment's
+`bin/frico-rs`). For manifest-only planning without a paired executable,
+use `profile-inputs`.
+
 ```bash
 # 0. Emit offline machine-readable delegated manifest refs & delta pins (for root workflows)
 PYTHONPATH=system/base/src python3 -m frico_system_base profile-inputs \

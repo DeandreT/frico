@@ -273,6 +273,15 @@ Its user namespace is for populating synthetic metadata; there is no host mount.
 
 ## Standalone Modes & Tests
 
+Help and manifest inspection need only the VM package. `verify-inputs` and
+the input checks in `run` also need the matching Python adapters from
+`system/src` and `src` and a trusted prebuilt Linux `frico-rs` from the same
+checkout. In a full checkout `PYTHONPATH=vm` finds the sibling adapters.
+For a VM-only export, supply both adapter source roots on `PYTHONPATH`.
+Python 3.10+ and its standard library suffice; set `FRICO_RS_BIN` to the
+absolute executable path if it is outside the Python environment's `bin`.
+Input validation fails closed if the adapters or engine cannot be used.
+
 - **Baseline initramfs:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS"`
 - **Standalone direct `ext4`:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS" --root-mode ext4 [--enable-xr ...] [--overlay-dir DIR[:PREFIX]] [--verified-overlay-dir DIR[:PREFIX]] [--init-path /init] [--systemd-unit UNIT]`
 - **`build-initramfs --output`:** Fresh-only (`O_CREAT | O_EXCL | O_NOFOLLOW`; refuses overwriting existing files or symlinks).

@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import gzip
 import hashlib
+from itertools import chain
 import json
 from pathlib import Path
 import struct
+import sys
 from typing import Any
 
 DEFAULT_MANIFEST_PATH = (
@@ -341,6 +344,59 @@ def sha256_file(path: Path) -> tuple[int, str]:
     return total, digest.hexdigest()
 
 
+def archive_file_digests(
+    paths: Iterable[Path], *, follow_symlinks: bool
+) -> Iterator[tuple[int, str] | ManifestError]:
+    """Hash local inputs with the paired adapter; leave pin diagnostics to each caller."""
+    remaining = iter(paths)
+    first = next(remaining, None)
+    if first is None:
+        return
+    ordered = chain((first,), remaining)
+    # As with the other VM sibling imports, support the fixed checkout layout
+    # as well as explicitly supplied adapter packages in a standalone export.
+    system_src = Path(__file__).resolve().parents[2] / "system" / "src"
+    if (
+        (system_src / "frico_system" / "_file_integrity.py").is_file()
+        and str(system_src) not in sys.path
+    ):
+        sys.path.insert(0, str(system_src))
+    unavailable = "The offline Rust artifact adapter is unavailable."
+    try:
+        from frico_system._file_integrity import (
+            FileCheck,
+            IntegrityError,
+            check_files,
+            file_batches,
+        )
+    except ImportError:
+        yield from (ManifestError(unavailable) for _ in ordered)
+        return
+
+    for batch in file_batches(ordered):
+        # Keep the streamed length even when a digest is wrong: some callers
+        # report both mismatches and others report only the first.
+        checks = [FileCheck(path, follow_symlinks=follow_symlinks) for path in batch]
+        try:
+            results = list(check_files(checks))
+        except ImportError:
+            yield from (ManifestError(unavailable) for _ in batch)
+            continue
+        for result in results:
+            if isinstance(result, IntegrityError):
+                yield ManifestError(str(result))
+            else:
+                digest, size = result
+                yield size, digest
+
+
+def _paired_kernel_digest(path: Path) -> tuple[int, str]:
+    result = next(archive_file_digests((path,), follow_symlinks=True))
+    if isinstance(result, ManifestError):
+        raise result
+    return result
+
+
 def _parse_arm64_header_bytes(header: bytes, label: str) -> tuple[bool, str, int]:
     if len(header) < ARM64_IMAGE_HEADER_SIZE:
         raise ManifestError(f"Kernel image too small ({len(header)} bytes) for ARM64 Image header: {label}")
@@ -360,11 +416,16 @@ def _parse_arm64_header_bytes(header: bytes, label: str) -> tuple[bool, str, int
     return little_endian, page_hint, image_size
 
 
-def inspect_arm64_kernel_image(path: Path, *, allow_gzip: bool = True) -> KernelHeaderInfo:
+def inspect_arm64_kernel_image(
+    path: Path,
+    *,
+    allow_gzip: bool = True,
+    _file_digest: Callable[[Path], tuple[int, str]] | None = None,
+) -> KernelHeaderInfo:
     """Validate an uncompressed or gzip-compressed ARM64 Linux kernel Image header (read-only)."""
     if not path.is_file():
         raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
-    size, digest = sha256_file(path)
+    size, digest = (sha256_file if _file_digest is None else _file_digest)(path)
     try:
         with path.open("rb") as handle:
             prefix = handle.read(ARM64_IMAGE_HEADER_SIZE)
@@ -424,10 +485,11 @@ def verify_kernel_file(
     kernel_path: Path,
     *,
     allow_unpinned_kernel: bool = False,
+    _file_digest: Callable[[Path], tuple[int, str]] | None = None,
 ) -> tuple[KernelHeaderInfo, bool, list[str]]:
     """Validate an ARM64 kernel file against header invariants and (unless overridden) pinned SHA-256."""
     errors: list[str] = []
-    header = inspect_arm64_kernel_image(kernel_path, allow_gzip=True)
+    header = inspect_arm64_kernel_image(kernel_path, allow_gzip=True, _file_digest=_file_digest)
 
     # Support matching either the pinned compressed Image.gz OR its pinned decompressed Image
     matches_primary = header.size == kernel_spec.size and header.sha256 == kernel_spec.sha256
@@ -768,6 +830,7 @@ def verify_inputs(
                 kernel_spec,
                 kernel_path,
                 allow_unpinned_kernel=allow_unpinned_kernel and not steamframe,
+                _file_digest=_paired_kernel_digest,
             )
         except ManifestError as exc:
             errors.append(str(exc))
@@ -811,18 +874,28 @@ def verify_inputs(
             for pkg in manifest.ext4_profile.packages:
                 packages_to_verify.append(("pico4_open_package", pkg))
 
-    for role, pkg in packages_to_verify:
-        pkg_path = resolve_input_file(
-            inputs_dir, pkg.filename, ("holo", "packages", "overpressure", "p4", pkg.repo)
+    packages = [
+        (
+            role,
+            pkg,
+            resolve_input_file(
+                inputs_dir, pkg.filename, ("holo", "packages", "overpressure", "p4", pkg.repo)
+            ),
         )
+        for role, pkg in packages_to_verify
+    ]
+    digests = archive_file_digests(
+        (path for _, _, path in packages if path is not None), follow_symlinks=True
+    )
+    for role, pkg, pkg_path in packages:
         if pkg_path is None:
             errors.append(f"Missing package {pkg.filename!r} under {inputs_dir}")
             continue
-        try:
-            size, digest = sha256_file(pkg_path)
-        except ManifestError as exc:
-            errors.append(str(exc))
+        result = next(digests)
+        if isinstance(result, ManifestError):
+            errors.append(str(result))
             continue
+        size, digest = result
         pkg_ok = True
         if size != pkg.size:
             errors.append(

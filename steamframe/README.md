@@ -87,6 +87,11 @@ Overpressure's pinned PICO 4 `packages.lock` (`a78867170d00cbc4cfc6854eb6968813d
 
 ## Python Composition API (`systemd_vm.py`)
 
+Systemd archive verification uses the checkout's paired artifact adapters
+and matching prebuilt Linux `frico-rs`. Use the Python environment's
+`bin/frico-rs` or set `FRICO_RS_BIN` to its trusted absolute path.
+`systemd-manifest` and `--help` do not require pairing.
+
 - `verified_systemd_guest_entries(manifest, inputs_dir, *, include_smoke_units=True, include_test_machine_id=True)` verifies manifest package SHA-256 digests, extracted member digests, and AArch64 ELF headers offline, returning deterministic `CpioEntry` objects without requiring a kernel file or emitting device nodes (`/dev` is populated by `devtmpfs` at runtime, compatible with rootless `ext4` assembly).
 - `build_systemd_initramfs(..., extra_entries=...)` validates the ARM64 kernel header and SHA-256, adds only `/dev/console` and `/dev/null` plus optional `extra_entries`, and writes via `O_CREAT | O_EXCL | O_NOFOLLOW`.
 - `evaluate_systemd_console(manifest, parsed, *, qemu_exit_code, timed_out, check_kernel_prefix=True)` supports callers booting a separately verified kernel by setting `check_kernel_prefix=False` while keeping all userspace, PID 1, member digest, service, and clean poweroff checks enabled.
