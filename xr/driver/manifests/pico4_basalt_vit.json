@@ -1,0 +1,288 @@
+{
+  "schema": 1,
+  "provenance": {
+    "base_ext4_sha256": "d190c65ff9fa7b2c7175e6c43fa96a874fdf69602b51cc43b8a278d09e72cf76",
+    "native_bundle_manifest_sha256": "669db0e81e683d85231d5afbe0daa0c5080906d6462424fd408559347c3e2a38",
+    "target_overlay_tree_sha256": "69c78a7d667b04ed4e3bb8445cba397d8aa048d2f7e36f98f82d28d407bdce6b"
+  },
+  "header": {
+    "size": 15679,
+    "sha256": "5b15713785fcba7892032ca97910d34fa1be2d2bf8993e76828d493e023b2d86"
+  },
+  "target": {
+    "usr/lib/libbasalt.so.2.0.1": {
+      "size": 2099568,
+      "sha256": "939dfe25991dbdc99bbe3e89a407452f0eb8c12c322e49978e037285268d0e3c",
+      "needed": [
+        "libopencv_features2d.so.412",
+        "libopencv_imgproc.so.412",
+        "libopencv_core.so.412",
+        "libtbb.so.12",
+        "libfmt.so.12",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "usr/share/pico4-basalt/pico4-vio.json": {
+      "size": 2964,
+      "sha256": "b3ede56a7d3e83a2e32734753eaeddba1deeceb0c2f0f8c5c84d829ffee64ae1"
+    }
+  },
+  "base": {
+    "ld-linux-aarch64.so.1": {
+      "size": 201824,
+      "sha256": "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1",
+      "needed": []
+    },
+    "libGL.so.1.7.0": {
+      "size": 985088,
+      "sha256": "e311692b60c1ab68ec8f80c30b5e2cb40f1b2af1a9070e3e9325ddd893bb49e1",
+      "needed": [
+        "libGLdispatch.so.0",
+        "libGLX.so.0",
+        "libc.so.6"
+      ]
+    },
+    "libGLX.so.0.0.0": {
+      "size": 198584,
+      "sha256": "a015a7d88579c6c8a03fc3ca078215d991427b40aa951cc11b21d909aa8056d3",
+      "needed": [
+        "libGLdispatch.so.0",
+        "libX11.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libGLdispatch.so.0.0.0": {
+      "size": 1574992,
+      "sha256": "a0175a0a42544c21b534461f3af476aa4eb3c1ff014ed74e2cb5fb9324290382",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libX11.so.6.4.0": {
+      "size": 1389896,
+      "sha256": "ee4636d069a2f2ba04b312b1096b7839dbee8fd4dc4a6b306f6460e2b6715a8d",
+      "needed": [
+        "libxcb.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libXau.so.6.0.0": {
+      "size": 67456,
+      "sha256": "cf0875de06146105ca28bd007d029379a4f3f4652c002aec37f4d604d3d7b529",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libXdmcp.so.6.0.0": {
+      "size": 67432,
+      "sha256": "219ca2bb4158b76db3e4a04f53b7dd361873737042b1b85dfc78a3df25fc4254",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libblas.so.3.12.0": {
+      "size": 591720,
+      "sha256": "08a6a89b99363914b3a07a089d594be6f89b4e28ba1da95a69861c30c29c05e1",
+      "needed": [
+        "libgfortran.so.5",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libc.so.6": {
+      "interpreter": "/usr/lib/ld-linux-aarch64.so.1",
+      "size": 1854176,
+      "sha256": "ed2e29411d8f82e2860458d0e1f281333a98509f5d47234c9cb5d6e3f925a18e",
+      "needed": [
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libcblas.so.3.12.0": {
+      "size": 264040,
+      "sha256": "fbe9ef8f264a9a0f70e5ae7cfb21b00f56a95159f65ebb2eb76fa9978369bd35",
+      "needed": [
+        "libblas.so.3",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libfmt.so.12.1.0": {
+      "size": 133144,
+      "sha256": "0c03c21e75a1af5d8e2a487b12b6fd1b2ae1b88fee55bafd721bc215aafd9511",
+      "needed": [
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libgcc_s.so.1": {
+      "size": 724960,
+      "sha256": "9c722d8340e2a6f02bd2f901ea547965fb0376a6720789e079983eb6baebe794",
+      "needed": [
+        "libc.so.6"
+      ]
+    },
+    "libgfortran.so.5.0.0": {
+      "size": 7951752,
+      "sha256": "81d2631e5c9285dbf85d7282d95fbc85c3cd86c88ae18fed0c55170933769183",
+      "needed": [
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "liblapack.so.3.12.0": {
+      "size": 11077480,
+      "sha256": "33e43be74cc8febc1c715df771a968ff7cb30f7994c40d628b2e654e707265ba",
+      "needed": [
+        "libblas.so.3",
+        "libgfortran.so.5",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libm.so.6": {
+      "size": 723408,
+      "sha256": "ec15fe0eff89161d7c3144337c207ceb52c6dc2b6c97968af3dd014202bd1a03",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libopencv_core.so.4.12.0": {
+      "runpath": "/usr/lib",
+      "size": 4536392,
+      "sha256": "3bbd537108c8bf5ae8c6c25424c0dbe5eb930631dd7380811891ceaae5187eea",
+      "needed": [
+        "libz.so.1",
+        "libGL.so.1",
+        "liblapack.so.3",
+        "libcblas.so.3",
+        "libtbb.so.12",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libopencv_features2d.so.4.12.0": {
+      "runpath": "/usr/lib",
+      "size": 792784,
+      "sha256": "ec92cb6908cedd3766ad47fd6b39458860dcf71e1e596a49209464c19a4e0b09",
+      "needed": [
+        "libopencv_flann.so.412",
+        "libopencv_imgproc.so.412",
+        "libopencv_core.so.412",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libopencv_flann.so.4.12.0": {
+      "runpath": "/usr/lib",
+      "size": 592376,
+      "sha256": "93c5708ce6fd520b89f5b29602881a9a247c8f7ebee62428a024302c80cf6a27",
+      "needed": [
+        "libopencv_core.so.412",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libopencv_imgproc.so.4.12.0": {
+      "runpath": "/usr/lib",
+      "size": 4421648,
+      "sha256": "29db60a965034585e894a967303f4471930774b1ce13b1ac819b28bab605c887",
+      "needed": [
+        "libopencv_core.so.412",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libstdc++.so.6.0.34": {
+      "size": 22463376,
+      "sha256": "63b134b2792b915eaa6b50574e22fb35cd2c1e6fbcc8e4547646eb2a3a06dbd4",
+      "needed": [
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1",
+        "libgcc_s.so.1"
+      ]
+    },
+    "libtbb.so.12.17": {
+      "size": 198832,
+      "sha256": "10829baa1664e191424bd09a73d3d1f539fe3792bb0ad320ff4434ef58e1f988",
+      "needed": [
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libxcb.so.1.1.0": {
+      "size": 198632,
+      "sha256": "517c57679a9c83e13092212c519d5993e2ead3a418f734671268b3ef6a15167d",
+      "needed": [
+        "libXau.so.6",
+        "libXdmcp.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    },
+    "libz.so.1.3.1": {
+      "size": 133120,
+      "sha256": "6fb396d384eb1cbcfc04907da29bb06990a83a60f29a3351429c9b8864e49056",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ]
+    }
+  },
+  "sonames": {
+    "ld-linux-aarch64.so.1": "ld-linux-aarch64.so.1",
+    "libGL.so.1": "libGL.so.1.7.0",
+    "libGLX.so.0": "libGLX.so.0.0.0",
+    "libGLdispatch.so.0": "libGLdispatch.so.0.0.0",
+    "libX11.so.6": "libX11.so.6.4.0",
+    "libXau.so.6": "libXau.so.6.0.0",
+    "libXdmcp.so.6": "libXdmcp.so.6.0.0",
+    "libblas.so.3": "libblas.so.3.12.0",
+    "libc.so.6": "libc.so.6",
+    "libcblas.so.3": "libcblas.so.3.12.0",
+    "libfmt.so.12": "libfmt.so.12.1.0",
+    "libgcc_s.so.1": "libgcc_s.so.1",
+    "libgfortran.so.5": "libgfortran.so.5.0.0",
+    "liblapack.so.3": "liblapack.so.3.12.0",
+    "libm.so.6": "libm.so.6",
+    "libopencv_core.so.412": "libopencv_core.so.4.12.0",
+    "libopencv_features2d.so.412": "libopencv_features2d.so.4.12.0",
+    "libopencv_flann.so.412": "libopencv_flann.so.4.12.0",
+    "libopencv_imgproc.so.412": "libopencv_imgproc.so.4.12.0",
+    "libstdc++.so.6": "libstdc++.so.6.0.34",
+    "libtbb.so.12": "libtbb.so.12.17",
+    "libxcb.so.1": "libxcb.so.1.1.0",
+    "libz.so.1": "libz.so.1.3.1"
+  }
+}
