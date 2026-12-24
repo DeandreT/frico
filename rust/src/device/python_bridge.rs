@@ -2,15 +2,19 @@
 //! Versioned transport and legacy report projection for the Python entry points.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::common::{FricoError, MAX_JSON_BYTES, TextRender, parse_strict_json};
 
-use super::{AssessArgs, GateEvidence, GateStatus, evaluate_probe, parse_kernel_version};
+use super::{
+    AssessArgs, AssessmentReport, GateEvidence, GateStatus, evaluate_probe, matrix,
+    parse_kernel_version,
+};
 
+mod cli;
 mod identity_intake;
 
 const PROTOCOL: &str = "frico.assessment.bridge.v1";
@@ -27,6 +31,10 @@ enum Request {
         probe_json: PathBuf,
         backup_verify_json: Option<PathBuf>,
         recovery_manifest: Option<PathBuf>,
+        format: Option<cli::Format>,
+    },
+    Matrix {
+        format: cli::Format,
     },
     Recovery {
         recovery_manifest: PathBuf,
@@ -65,6 +73,8 @@ enum Request {
 #[serde(untagged)]
 enum Report {
     Legacy(Value),
+    SavedCli(cli::ResultEnvelope),
+    Matrix(matrix::MatrixReport),
     PowerTree(crate::power::tree::TreeReport),
     PowerKernel(Box<crate::power::kernel::KernelReport>),
     PowerOverlay(crate::power::overlay::OverlayReport),
@@ -159,18 +169,33 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
             probe_json,
             backup_verify_json,
             recovery_manifest,
+            format,
         } => {
-            let (probe, backup) = super::read_assessment_inputs(
+            let assessed = assess_saved(
                 &AssessArgs {
                     probe_json,
                     backup_verify_json,
                 },
-                true,
-            )?;
-            if backup.as_ref().is_some_and(|value| !value.is_object()) {
-                return Err(super::invalid_backup_schema());
+                recovery_manifest.as_deref(),
+            );
+            if let Some(format) = format {
+                return Ok(Response {
+                    protocol: PROTOCOL,
+                    result: Report::SavedCli(cli::saved(assessed, format)?),
+                });
             }
-            assessment(&probe, backup.as_ref(), recovery_manifest)?
+            let (probe, report) = assessed?;
+            project_assessment(&probe, &report)?
+        }
+        Request::Matrix { format } => {
+            let matrix = matrix::report()?;
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: match format {
+                    cli::Format::Text => Report::Legacy(json!(matrix.render_text())),
+                    cli::Format::Json => Report::Matrix(matrix),
+                },
+            });
         }
         Request::Recovery { recovery_manifest } => {
             serde_json::to_value(super::recovery::verify_manifest(&recovery_manifest)?)
@@ -214,17 +239,36 @@ fn assessment(
     recovery: Option<PathBuf>,
 ) -> Result<Value, FricoError> {
     let report = evaluate_probe(probe, backup, recovery.as_deref())?;
-    let mut output = serde_json::to_value(&report).map_err(|_| projection_error())?;
+    project_assessment(probe, &report)
+}
+
+fn assess_saved(
+    args: &AssessArgs,
+    recovery: Option<&Path>,
+) -> Result<(Value, AssessmentReport), FricoError> {
+    let (probe, backup) = super::read_assessment_inputs(args, true)?;
+    if backup.as_ref().is_some_and(|value| !value.is_object()) {
+        return Err(super::invalid_backup_schema());
+    }
+    let report = evaluate_probe(&probe, backup.as_ref(), recovery)?;
+    Ok((probe, report))
+}
+
+fn legacy_summary(report: &AssessmentReport) -> String {
+    format!(
+        "{} hard blocker(s), {} warning(s), {} unknown(s). Native Steam Frame OS boot is NOT ready.",
+        report.blocked_gates.len(),
+        report.warning_gates.len(),
+        report.unknown_gates.len(),
+    )
+}
+
+fn project_assessment(probe: &Value, report: &AssessmentReport) -> Result<Value, FricoError> {
+    let mut output = serde_json::to_value(report).map_err(|_| projection_error())?;
     let root = output.as_object_mut().ok_or_else(projection_error)?;
     root.remove("target_compatible");
     root.remove("privacy_guarantees");
-    root.insert(
-        "summary".to_owned(),
-        json!(format!(
-            "{} hard blocker(s), {} warning(s), {} unknown(s). Native Steam Frame OS boot is NOT ready.",
-            report.blocked_gates.len(), report.warning_gates.len(), report.unknown_gates.len(),
-        )),
-    );
+    root.insert("summary".to_owned(), json!(legacy_summary(report)));
     let emitted = root
         .get_mut("gates")
         .and_then(Value::as_array_mut)
@@ -374,6 +418,17 @@ mod tests {
             br#"{"operation":"probe","probe":{"identity":{"allowed":false,"allowed":true}}}"#;
         let err = run(&request[..]).err().expect("duplicate key must fail");
         assert_eq!(err.code(), "INVALID_ASSESSMENT_REQUEST");
+    }
+
+    #[test]
+    fn matrix_refuses_paths_and_descriptors() {
+        for request in [
+            br#"{"operation":"matrix","format":"text","probe_json":"fixture.json"}"#.as_slice(),
+            br#"{"operation":"matrix","format":"text","input_fd":3}"#.as_slice(),
+        ] {
+            let err = run(request).err().expect("matrix has no input file");
+            assert_eq!(err.code(), "INVALID_ASSESSMENT_REQUEST");
+        }
     }
 
     #[test]

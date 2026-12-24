@@ -1,0 +1,126 @@
+{
+  "python-matrix-help": [
+    "usage: frico matrix [-h] [--format {text,json}]\n\noptions:\n  -h, --help            show this help message and exit\n  --format {text,json}  Output format (default: text).\n",
+    ""
+  ],
+  "python-assess-help": [
+    "usage: frico assess [-h] [--backup-verify-json BACKUP_VERIFY_JSON]\n                    [--recovery-manifest RECOVERY_MANIFEST]\n                    [--format {text,json}]\n                    probe_json\n\npositional arguments:\n  probe_json            Path to sanitized `frico.probe.v1` JSON report.\n\noptions:\n  -h, --help            show this help message and exit\n  --backup-verify-json BACKUP_VERIFY_JSON\n                        Optional path to a sanitized `frico backup verify\n                        --format json` report (verifying shared files alone\n                        never unlocks device installation).\n  --recovery-manifest RECOVERY_MANIFEST\n                        Verify listed local recovery references read-only;\n                        does not establish restore capability.\n  --format {text,json}  Output format (default: text).\n",
+    ""
+  ],
+  "rust-assess-help": [
+    "Evaluate compatibility gates offline from a sanitized probe JSON file\n\nUsage: frico-rs device assess [OPTIONS] <PROBE_JSON>\n\nArguments:\n  <PROBE_JSON>  Path to a sanitized `frico.probe.v1` JSON report\n\nOptions:\n      --backup-verify-json <BACKUP_VERIFY_JSON>\n          Optional path to a `frico.backup.v1` or allowlist `frico.rs.backup.verify.v1` JSON report\n      --format <FORMAT>\n          [default: text] [possible values: text, json]\n      --recovery-manifest <RECOVERY_MANIFEST>\n          Verify listed local recovery references read-only; does not establish restore capability\n  -h, --help\n          Print help\n",
+    ""
+  ],
+  "rust-matrix-help": [
+    "Display the offline PICO 4 vs. Steam Frame OS compatibility matrix\n\nUsage: frico-rs device matrix [OPTIONS]\n\nOptions:\n      --format <FORMAT>  [default: text] [possible values: text, json]\n  -h, --help             Print help\n",
+    ""
+  ],
+  "python-matrix-invalid": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_CLI_OPTIONS\",\n  \"stop_reason\": \"Invalid command-line arguments for `frico`. Run `frico --help` for usage.\",\n  \"remediation\": \"Run `frico --help` or `frico probe --help` for valid read-only options.\",\n  \"details\": {}\n}\n",
+    ""
+  ],
+  "python-assess-invalid": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_CLI_OPTIONS\",\n  \"stop_reason\": \"Invalid command-line arguments for `frico assess`. Run `frico assess --help` for usage.\",\n  \"remediation\": \"Run `frico --help` or `frico probe --help` for valid read-only options.\",\n  \"details\": {}\n}\n",
+    ""
+  ],
+  "python-assess-invalid-text": [
+    "",
+    "SAFETY STOP [INVALID_CLI_OPTIONS]: Invalid command-line arguments for `frico assess`. Run `frico assess --help` for usage.\n"
+  ],
+  "rust-assess-invalid": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_CLI_OPTIONS\",\n  \"stop_reason\": \"Invalid command-line arguments. Run `frico-rs --help` for usage.\"\n}\n",
+    ""
+  ],
+  "rust-matrix-invalid": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_CLI_OPTIONS\",\n  \"stop_reason\": \"Invalid command-line arguments. Run `frico-rs --help` for usage.\"\n}\n",
+    ""
+  ],
+  "rust-assess-invalid-text": [
+    "",
+    "SAFETY STOP [INVALID_CLI_OPTIONS]: Invalid command-line arguments. Run `frico-rs --help` for usage.\n"
+  ],
+  "python-assess-unpaired": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"ASSESSMENT_ENGINE_UNAVAILABLE\",\n  \"stop_reason\": \"The offline Rust assessment engine is unavailable or incompatible.\"\n}\n",
+    ""
+  ],
+  "python-bad-json-text": [
+    "",
+    "Assessment error (INVALID_PROBE_JSON): Assessment input could not be read as strict JSON.\n"
+  ],
+  "python-bad-json-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_PROBE_JSON\",\n  \"stop_reason\": \"Assessment input could not be read as strict JSON.\"\n}\n",
+    ""
+  ],
+  "python-invalid-schema-text": [
+    "",
+    "Assessment error: Unsupported or missing probe schema_version (expected frico.probe.v1).\n"
+  ],
+  "python-invalid-schema-json": [
+    "{\n  \"status\": \"ERROR\",\n  \"reason\": \"Unsupported or missing probe schema_version (expected frico.probe.v1).\"\n}\n",
+    ""
+  ],
+  "python-missing-input-text": [
+    "",
+    "Assessment error (INVALID_PROBE_JSON): Assessment input could not be read as strict JSON.\n"
+  ],
+  "python-missing-input-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_PROBE_JSON\",\n  \"stop_reason\": \"Assessment input could not be read as strict JSON.\"\n}\n",
+    ""
+  ],
+  "python-backup-schema-text": [
+    "",
+    "Assessment error: Backup verification JSON must be a JSON object.\n"
+  ],
+  "python-backup-schema-json": [
+    "{\n  \"status\": \"ERROR\",\n  \"reason\": \"Backup verification JSON must be a JSON object.\"\n}\n",
+    ""
+  ],
+  "python-recovery-mismatch-text": [
+    "",
+    "Assessment error (RECOVERY_REFERENCE_MISMATCH): A recovery file failed its size or SHA-256 check.\n"
+  ],
+  "python-recovery-mismatch-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"RECOVERY_REFERENCE_MISMATCH\",\n  \"stop_reason\": \"A recovery file failed its size or SHA-256 check.\"\n}\n",
+    ""
+  ],
+  "rust-bad-json-text": [
+    "",
+    "SAFETY STOP [INVALID_PROBE_JSON]: JSON input is malformed, exceeds nesting limits, or contains duplicate object keys.\n"
+  ],
+  "rust-bad-json-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_PROBE_JSON\",\n  \"stop_reason\": \"JSON input is malformed, exceeds nesting limits, or contains duplicate object keys.\"\n}\n",
+    ""
+  ],
+  "rust-invalid-schema-text": [
+    "",
+    "SAFETY STOP [UNSUPPORTED_PROBE_SCHEMA]: Unsupported or missing probe schema_version (expected frico.probe.v1).\n"
+  ],
+  "rust-invalid-schema-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"UNSUPPORTED_PROBE_SCHEMA\",\n  \"stop_reason\": \"Unsupported or missing probe schema_version (expected frico.probe.v1).\"\n}\n",
+    ""
+  ],
+  "rust-missing-input-text": [
+    "",
+    "SAFETY STOP [PATH_NOT_FOUND]: Requested path does not exist.\n"
+  ],
+  "rust-missing-input-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"PATH_NOT_FOUND\",\n  \"stop_reason\": \"Requested path does not exist.\"\n}\n",
+    ""
+  ],
+  "rust-backup-schema-text": [
+    "",
+    "SAFETY STOP [INVALID_BACKUP_VERIFY_SCHEMA]: Backup verification JSON must be a JSON object.\n"
+  ],
+  "rust-backup-schema-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"INVALID_BACKUP_VERIFY_SCHEMA\",\n  \"stop_reason\": \"Backup verification JSON must be a JSON object.\"\n}\n",
+    ""
+  ],
+  "rust-recovery-mismatch-text": [
+    "",
+    "SAFETY STOP [RECOVERY_REFERENCE_MISMATCH]: A recovery file failed its size or SHA-256 check.\n"
+  ],
+  "rust-recovery-mismatch-json": [
+    "{\n  \"status\": \"SAFETY_STOP\",\n  \"stop_code\": \"RECOVERY_REFERENCE_MISMATCH\",\n  \"stop_reason\": \"A recovery file failed its size or SHA-256 check.\"\n}\n",
+    ""
+  ]
+}
