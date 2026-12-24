@@ -203,9 +203,10 @@ AndroidManifest.xml
 *.asc
 *.gpg
 
-# Native C/C++/Zig build outputs and compiled shader binaries
+# Native C/C++/Zig/Rust build outputs and compiled shader binaries
 # Note: top-level target/ is an intentional source directory (frico_target), not a build dir.
 # Note: graphics/src/frico_stereo_shaders.h is an intentional MIT shader source header.
+/rust/target/
 out/
 .zig-cache/
 zig-out/

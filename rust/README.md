@@ -1,0 +1,119 @@
+# Frico Offline Rust CLI (`rust/`)
+
+MIT-licensed native Rust verification and read-only inspection tooling (`frico-rs` binary, `frico_rs` library) coexisting alongside the Python `frico` CLI with no changes to Python APIs.
+
+## Scope & Limits
+
+- **No OS installer or unlock tooling:** Frico never unlocks bootloaders, bypasses Verified Boot, extracts proprietary firmware, flashes partitions, writes to a headset, or downloads packages.
+- **Validity of trust reference:** `firmware verify` and `firmware verify-manifest` check only that local non-empty regular files match the SHA-256 digest or checksum manifest you supply. Even when your digest reference comes from a trusted source, a SHA-256 match cannot prove cryptographic publisher signatures or hardware compatibility.
+- **Partial backups and snapshots vs. boot/restore readiness:** Both `frico.backup.manifest.v1` (allowlisted shared folders) and `frico.owner_shared_snapshot.v1` (owner shared-storage snapshots) cover user-accessible shared files only. Neither backs up app-private `/data/data`, keys, factory calibration, or stock PICO OS, and verifying a backup, snapshot, or restored copy never implies boot or OS installation readiness or provides stock OS rollback.
+- **Read-only hardware commands:** `hardware inspect` and `hardware video` are read-only, and **may access real, explicitly selected Linux interfaces**:
+  - `hardware inspect --root ...` accepts offline fixture trees as well as an explicitly chosen `/` for read-only Linux sysfs/procfs inspection.
+  - `hardware video --device ...` probes read-only V4L2 driver capabilities, formats, and frame sizes only (no buffer allocation, control writes, or frame streaming); capability reporting alone does not prove camera/decoder operation on physical hardware.
+  - Automated tests run solely against synthetic temporary fixtures and never access real hardware.
+- **Static kernel checks only:** `kernel check` inspects static `.config` text and optional `.ko` ELF/`.modinfo` metadata only. It performs **no cryptographic module signature trust verification and never loads kernel modules**.
+- **Privacy defaults:** Error responses and reports use static codes and aggregate counts without echoing raw host paths, personal filenames, device serials, untrusted JSON snippets, or invalid CLI argument values.
+- **Safety lints:** `#![deny(unsafe_code)]` on `frico_rs` (narrowly audited UAPI calls only in `hardware::video`); `#![forbid(unsafe_code)]` on the `frico-rs` binary and `common`.
+
+## Required Input Schemas
+
+- `device assess`: sanitized `frico.probe.v1` JSON (produced by Python `frico probe --format json`), with optional allowlist backup verification JSON (`frico.backup.v1` from Python `frico backup verify --format json`, or `frico.rs.backup.verify.v1` from `frico-rs --format json backup verify`; shared-storage snapshots and failed/contradictory reports are never accepted as allowlist backups).
+- `backup verify`: private owner-only (`0700`/`0600`) directory containing either `backup-manifest.json` (`frico.backup.manifest.v1`) or `snapshot-manifest.json` (`frico.owner_shared_snapshot.v1`) plus `files/`, with optional `--restored` directory containing exported files.
+- `firmware verify`: non-empty regular local file and a 64-character lowercase hexadecimal SHA-256 digest (empty zero-byte files are rejected by design).
+- `firmware verify-manifest`: explicit directory of non-empty regular files and a GNU `SHA256SUMS` file (64 lowercase hex digits, two spaces or ` *`, clean relative POSIX path; no leading `/` or `..`). Example matching `printf 'hello world\n'` and `printf 'frico-sample\n'`:
+
+```text
+a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447  hello.txt
+0c531c61b5fa0e1649d7d6fdc100f20753376dc236303c492b64b3fcdac1a2a9  notes/manifest-note.txt
+```
+
+- `hardware inspect`: explicit root directory (`--root`), either an offline sysfs/procfs fixture directory or an explicitly chosen `/`.
+- `hardware video`: explicit canonical Linux V4L2 character device path (`--device`, e.g., `/dev/video0`).
+- `kernel check`: Kbuild-resolved Linux `.config` file (`--config`), plus optional uncompressed `.ko` module (`--module`) and expected target release (`--release`). Linux 7.2's `CONFIG_BINDGEN_VERSION_TEXT` (for example, `"bindgen 0.71.1"`) is reported as `config_bindgen_version: 7101` when no numeric bindgen version is set. This reads recorded metadata without running bindgen.
+
+## Building
+
+Requires Rust `>= 1.88` (edition 2024) and an out-of-tree `--target-dir` (top-level `target/` in this repository is the Python `frico_target` package; `/rust/target/` is gitignored).
+
+- `--offline` requires all locked crates from `rust/Cargo.lock` to already exist in your local Cargo cache. On a fresh machine with network access, omit `--offline` on the first build (keeping `--locked`).
+
+```bash
+WORK_DIR=$(mktemp -d -t frico-work.XXXXXX)
+TARGET_DIR=$(mktemp -d -t frico-rust-target.XXXXXX)
+chmod 700 "$WORK_DIR" "$TARGET_DIR"
+
+# Offline build (when local Cargo cache already holds rust/Cargo.lock crates)
+cargo build --manifest-path rust/Cargo.toml --offline --locked --release \
+  --target-dir "$TARGET_DIR"
+
+# Static ARM64 build (requires `rustup target add aarch64-unknown-linux-musl`; uses bundled `rust-lld`)
+cargo build --manifest-path rust/Cargo.toml --offline --locked --release \
+  --target aarch64-unknown-linux-musl --target-dir "$TARGET_DIR" \
+  --config 'target.aarch64-unknown-linux-musl.rustflags=["-C","linker=rust-lld","-C","linker-flavor=ld.lld","-C","target-feature=+crt-static"]'
+```
+
+## CLI Examples
+
+Global option: `--format text` (default) or `--format json`.
+
+```bash
+BIN="$TARGET_DIR/release/frico-rs"
+
+# Offline compatibility assessment from a sanitized probe report (optional backup verify JSON)
+"$BIN" --format json device assess "$WORK_DIR/probe.json" \
+  --backup-verify-json "$WORK_DIR/backup-verify.json"
+
+# Offline verification of a private backup or shared snapshot (and optional restored copy)
+"$BIN" --format json backup verify "$WORK_DIR/pico4-backup" \
+  --restored "$WORK_DIR/restored-copy"
+
+# Offline SHA-256 verification using verified non-empty sample files
+mkdir -p "$WORK_DIR/artifacts/notes"
+printf 'hello world\n' > "$WORK_DIR/artifacts/hello.txt"
+printf 'frico-sample\n' > "$WORK_DIR/artifacts/notes/manifest-note.txt"
+cat > "$WORK_DIR/SHA256SUMS" <<'EOF'
+a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447  hello.txt
+0c531c61b5fa0e1649d7d6fdc100f20753376dc236303c492b64b3fcdac1a2a9  notes/manifest-note.txt
+EOF
+
+"$BIN" firmware verify "$WORK_DIR/artifacts/hello.txt" \
+  --sha256 a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447
+"$BIN" firmware verify-manifest --dir "$WORK_DIR/artifacts" \
+  --checksums "$WORK_DIR/SHA256SUMS"
+
+# Read-only hardware telemetry (offline fixture tree, or explicit `/` on Linux) and V4L2 capabilities
+"$BIN" hardware inspect --root "$WORK_DIR/sysfs-fixture"
+"$BIN" hardware inspect --root /
+"$BIN" hardware video --device /dev/video0
+
+# Static Linux .config and optional .ko module metadata check (no signature trust or loading)
+"$BIN" kernel check --config "$WORK_DIR/kernel.config" \
+  --module "$WORK_DIR/sample.ko" --release 7.2.0-pico4
+```
+
+### Exit Codes
+
+- `0`: Verification passed, or compatible offline device assessment completed cleanly (`native_boot_ready: false` and `device_installation_allowed: false` still block OS installation).
+- `2`: Safety stop, invalid CLI options, refused path/permissions, unverified/mismatched artifact or backup, or incompatible target.
+
+## Offline Tests & Python Interoperability
+
+Automated suites use synthetic temporary fixtures only and never touch real hardware or owner data:
+
+```bash
+# Rust unit and integration tests via cargo-nextest (requires pre-populated cache for --offline)
+make test-rust RUST_TARGET_DIR="$TARGET_DIR"
+
+# Standalone offline Python <-> Rust interoperability check against an already-built binary
+PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/interop.py \
+  --bin "$TARGET_DIR/release/frico-rs"
+
+# Optional experimental ARM64 user-mode QEMU check (private local runs only)
+PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/interop.py \
+  --bin "$TARGET_DIR/aarch64-unknown-linux-musl/release/frico-rs" \
+  --qemu-wrapper qemu-aarch64
+```
+
+## Licensing
+
+Original code, tests, and documentation under `rust/` are **MIT-licensed** ([LICENSE](../LICENSE)). Newly written Linux kernel modules remain governed separately by [docs/kernel-rust-policy.md](../docs/kernel-rust-policy.md).

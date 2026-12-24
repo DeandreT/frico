@@ -15,19 +15,21 @@ PROFILE ?= minimal
 WORKDIR ?=
 XR_PROBE_BIN ?=
 XR_DRIVER_PROBE_BIN ?=
+RUST_TARGET_DIR ?=
 EXTRA_ARGS ?=
 
 # Prevent GNU Make from export-expanding user variables into recipe environments,
 # and single-quote via $(value ...) to prevent both Make and POSIX sh injection.
-unexport INPUTS OUTPUT BUNDLE KERNEL_PROFILE PROFILE WORKDIR XR_PROBE_BIN XR_DRIVER_PROBE_BIN EXTRA_ARGS
+unexport INPUTS OUTPUT BUNDLE KERNEL_PROFILE PROFILE WORKDIR XR_PROBE_BIN XR_DRIVER_PROBE_BIN RUST_TARGET_DIR EXTRA_ARGS
 _sq = '$(subst ','\'',$(value $(1)))'
 
 WORKDIR_FLAG = $(if $(strip $(value WORKDIR)),--workdir $(call _sq,WORKDIR),)
 NATIVE_WORKDIR_FLAG = $(if $(strip $(value WORKDIR)),--work-dir $(call _sq,WORKDIR),)
 XR_PROBE_FLAG = $(if $(strip $(value XR_PROBE_BIN)),--xr-probe-bin $(call _sq,XR_PROBE_BIN),)
 XR_DRIVER_PROBE_FLAG = $(if $(strip $(value XR_DRIVER_PROBE_BIN)),--xr-driver-probe-bin $(call _sq,XR_DRIVER_PROBE_BIN),)
+RUST_TARGET_FLAG = $(if $(strip $(value RUST_TARGET_DIR)),--target-dir $(call _sq,RUST_TARGET_DIR),)
 
-.PHONY: help test test-root test-xr test-graphics fetch-inputs vm-verify vm-boot \
+.PHONY: help test test-root test-xr test-graphics test-rust fetch-inputs vm-verify vm-boot \
         native-build native-verify native-boot clean-base-plan clean-base-build clean-base-verify
 
 help:
@@ -37,6 +39,7 @@ help:
 	  '  make test-root                                   Run root Python tests only' \
 	  '  make test-xr                                     Run optional offline xr/ C/C++/ARM64 test suite' \
 	  '  make test-graphics                               Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \
+	  '  make test-rust [RUST_TARGET_DIR=/outside/dir]    Run optional offline rust/ (frico-rs) nextest suite' \
 	  '  make fetch-inputs INPUTS=/outside/dir            Explicit opt-in: stage pinned public FOSS inputs into a new private dir' \
 	  '                                                   (EXTRA_ARGS="--native", "--network-delta", "--pico4-runtime-delta", "--steamframe",' \
 	  '                                                   "--include xr-driver|xr-runtime|xr-service|turnip|audio|audio-mismatch-fixtures|network|pico4-runtime|gamescope", or "--include-system-subset")' \
@@ -66,6 +69,9 @@ test-xr:
 
 test-graphics:
 	@$(MAKE) -C graphics test
+
+test-rust:
+	@cargo nextest run --manifest-path rust/Cargo.toml --offline --locked $(RUST_TARGET_FLAG)
 
 fetch-inputs:
 	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/new-private-dir-outside-repo' >&2; exit 2)

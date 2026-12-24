@@ -27,6 +27,7 @@ Users obtain the community kernel tree separately under its upstream licenses:
 - Offline auditing, catalog, and tests: Python 3.10+ (standard library only).
 - Offline DTB build (`build-dtb`): `cpp` and `dtc`.
 - Sandboxed ARM64 kernel build (`build-kernel`): `bwrap`, `clang`, `ld.lld`, `llvm-*`, `pahole`, `flex`, `bison`, `bc`, `perl`, `openssl`, `dtc`.
+- Optional `CONFIG_RUST=y` Kbuild: a Rust toolchain sysroot containing `bin/rustc` and `rust-src` (`lib/rustlib/src/rust/library/core/src/lib.rs`), and a `bindgen` executable compatible with the target kernel and libclang. A known working combination for `phoenix/7.2-15` is clang, LLD, and libclang 21.1.8 with Rust 1.99.0-nightly and bindgen 0.71.1. Use LLVM 21 for the example below: bindgen 0.71.1 with libclang 22 can generate opaque bindings for forward-declared kernel structs.
 
 ## Usage
 
@@ -49,6 +50,20 @@ PYTHONPATH=board python3 -m frico_board build-kernel \
   --jobs 4 \
   --rustavailable
 
+# 2b. Optional: build an ARM64 vmlinux and modules with Rust enabled.
+#     Use a fresh output directory and the LLVM 21 toolchain described above.
+PYTHONPATH=board python3 -m frico_board build-kernel \
+  --kernel-tree /path/to/local/overpressure-linux \
+  --build-dir /path/to/private/empty-build-dir \
+  --fragment /path/to/local/overpressure-linux/arch/arm64/configs/pico4.config \
+  --fragment board/configs/pico4-rust-kernel.fragment \
+  --rust-toolchain-dir /path/to/rust-toolchain-sysroot \
+  --bindgen /path/to/bindgen \
+  --llvm-dir /usr/lib/llvm21 \
+  --target vmlinux \
+  --target modules \
+  --jobs 4
+
 # 3. Standalone offline DTB compile (cpp + dtc without -@) and FDT verification
 PYTHONPATH=board python3 -m frico_board build-dtb \
   --kernel-tree /path/to/local/overpressure-linux \
@@ -68,8 +83,10 @@ Additional subcommands: `merge-config` (deterministic textual merge of a base `.
 
 ### Sandbox and Build Notes
 
-- `build-kernel` isolates `make` via `bwrap --unshare-all --clearenv` without mounting `/home`. Consequently, `--rustavailable` (`make LLVM=1 ARCH=arm64 rustavailable`) sees only read-only system paths (`/usr/bin`) and will not find home-directory toolchains such as `~/.rustup`.
-- When upstream `CONFIG_MODULE_SIG=y` / `CONFIG_MODULE_SIG_ALL=y` uses the default `CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"`, Kbuild generates an ephemeral signing key inside `--build-dir`. Keep `--build-dir` private (`0700`), outside any repository, and delete it when finished; never commit or transfer temporary signing keys.
+- `build-kernel` runs `make` in a network-isolated `bwrap --unshare-all --clearenv` sandbox without mounting `/home`. For a Rust build, supply both `--rust-toolchain-dir` and `--bindgen`. Only the selected sysroot's `bin/` and `lib/` and the single bindgen executable are mounted read-only.
+- By default, all Kbuild steps use `LLVM=1` and resolve tools on `/usr/bin`. `--llvm-dir` selects a complete prefix under `/usr`: it must provide `clang`, `clang++`, `ld.lld`, `llvm-ar`, `llvm-link`, `llvm-nm`, `llvm-objcopy`, `llvm-objdump`, `llvm-readelf`, `llvm-strip`, and `lib/libclang.so*`. The wrapper passes `LLVM=<dir>/bin/`, prepends `<dir>/bin` to `PATH`, and sets `LIBCLANG_PATH` and `CLANG_PATH` for `rustavailable`, configuration, and compilation.
+- The wrapper uses the base config and fragments in order to decide whether Rust was requested and reject incompatible requests. Before compiling targets for `CONFIG_RUST=y`, it requires `rustavailable` to pass and checks the resolved `.config` for surviving fragment options, Rust readiness blockers, and a positive `CONFIG_RUSTC_VERSION`.
+- With upstream module signing configured to use `CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"`, Kbuild may generate a key inside `--build-dir` during compilation. Keep that directory private (`0700`) and disposable. The example builds `.ko` files without running `modules_install`, the step that signs modules when `CONFIG_MODULE_SIG_ALL=y`. A trailing signature marker alone proves neither trust by a device keyring nor hardware loading.
 - Kconfig fragments are configuration requests; resolve them through Kbuild `olddefconfig` before relying on an audit.
 
 ## Offline Tests

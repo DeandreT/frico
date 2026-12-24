@@ -200,8 +200,15 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
         f"Fragments   : {', '.join(plan['fragments']) or '<none>'}",
         f"Targets     : {' '.join(plan['targets'])}",
         f"Parallelism : -j{plan['jobs']} (BTF JOBS=1)",
+        f"Rust Build  : requested={plan.get('rust_requested', False)}, toolchain_configured={plan.get('rust_toolchain_configured', False)}",
         f"Mode        : {'dry-run (plan only)' if payload.get('dry_run') else 'executed'}",
     ]
+    if plan.get("llvm_dir"):
+        lines.append(f"LLVM Dir    : {plan['llvm_dir']} ({plan.get('llvm_make_var', 'LLVM=1')})")
+    if plan.get("rust_toolchain_dir"):
+        lines.append(f"Rust Sysroot: {plan['rust_toolchain_dir']} -> /frico-rust ({{bin,lib}} ro)")
+    if plan.get("bindgen_bin"):
+        lines.append(f"Bindgen Bin : {plan['bindgen_bin']} -> /frico-tools/bindgen (ro)")
     if payload.get("rustavailable") is not None:
         ra = payload["rustavailable"]
         if ra["available"]:
@@ -209,13 +216,26 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
         else:
             ra_str = f"UNAVAILABLE (exit {ra['returncode']}, missing_bindgen={ra['missing_bindgen']})"
         lines.append(f"rustavailable: {ra_str}")
+    if payload.get("rust_readiness") is not None and not (payload.get("artifacts") or {}).get("rust_readiness"):
+        rr = payload["rust_readiness"]
+        lines.append(
+            f"Rust Audit  : {rr['status']} (rustc={rr.get('config_rustc_version')}, blockers={len(rr['blockers'])})"
+        )
     if payload.get("artifacts"):
         art = payload["artifacts"]
+        if "kernel_release" in art:
+            lines.append(f"Kernel Rel  : {art['kernel_release']}")
         if "resolved_config" in art:
             rcfg = art["resolved_config"]
             lines.append(
                 f"Resolved Cfg: {rcfg['builtin_count']} built-ins (=y), "
-                f"{rcfg['module_count']} modules (=m), sha256={rcfg['sha256']}"
+                f"{rcfg['module_count']} modules (=m), CONFIG_RUST={rcfg.get('config_rust') or 'unset'}, "
+                f"sha256={rcfg['sha256']}"
+            )
+        if "rust_readiness" in art:
+            rr = art["rust_readiness"]
+            lines.append(
+                f"Rust Audit  : {rr['status']} (rustc={rr.get('config_rustc_version')}, blockers={len(rr['blockers'])})"
             )
         if "image" in art:
             im = art["image"]
@@ -239,6 +259,15 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
             lines.append(
                 f"Modules     : {mods['verified_ko_count']}/{mods['modules_order_count']} ELF64 AArch64 .ko verified"
             )
+        if "verified_ko_modules" in art:
+            for ko in art["verified_ko_modules"]:
+                mi = ko.get("modinfo", {})
+                lines.append(
+                    f"Verified .ko: {ko['path']} ({ko['file_size_bytes']} B, "
+                    f"sig_marker={ko['signature_marker_present']}, "
+                    f"license={mi.get('license') or '<none>'}, "
+                    f"vermagic={mi.get('vermagic') or '<none>'}, sha256={ko['sha256']})"
+                )
         if "elf_targets" in art:
             lines.append(f"ELF Targets : {len(art['elf_targets'])} AArch64 ELF object(s) verified")
     elif payload.get("dry_run"):
@@ -380,7 +409,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_kbuild.add_argument(
         "--rustavailable",
         action="store_true",
-        help="Also run `make LLVM=1 ARCH=arm64 rustavailable` inside the no-/home sandbox (/usr only)",
+        help="Also run Kbuild rustavailable with the selected toolchain inside the no-/home sandbox",
+    )
+    p_kbuild.add_argument(
+        "--rust-toolchain-dir",
+        type=Path,
+        default=None,
+        help="Opt-in single Rust toolchain sysroot dir (containing bin/rustc and rust-src); narrowly ro-bound to /frico-rust/{bin,lib} (requires --bindgen)",
+    )
+    p_kbuild.add_argument(
+        "--bindgen",
+        type=Path,
+        default=None,
+        help="Opt-in single bindgen executable file; narrowly ro-bound to /frico-tools/bindgen (requires --rust-toolchain-dir)",
+    )
+    p_kbuild.add_argument(
+        "--llvm-dir",
+        type=Path,
+        default=None,
+        help="Opt-in complete system LLVM prefix under /usr (e.g. /usr/lib/llvm21); validates full LLVM bin/ toolset + libclang.so* and passes LLVM=<dir>/bin/ (replaces LLVM=1)",
     )
     p_kbuild.add_argument("--format", choices=("text", "json"), default="text")
 
@@ -469,6 +516,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 fragments=args.fragment or None,
                 targets=args.target or None,
                 jobs=args.jobs,
+                rust_toolchain_dir=args.rust_toolchain_dir,
+                bindgen_bin=args.bindgen,
+                llvm_dir=args.llvm_dir,
             )
             if args.dry_run:
                 payload: Dict[str, Any] = {"dry_run": True, "plan": plan.to_dict()}
