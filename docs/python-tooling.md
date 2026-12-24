@@ -23,8 +23,9 @@ commands do not need uv.
 The enforced files are the keys of `[tool.ruff.per-file-target-version]` in
 `pyproject.toml`, and each value is that file's Python floor:
 
-The packaged Rust bridge (`src/frico/_engine.py` and `src/frico/_assessment.py`)
-uses Python 3.10. `tools/frico_dev.py` and its implementation under
+The assessment bridge (`src/frico/_engine.py` and `src/frico/_assessment.py`)
+and the overlay bridge (`system/src/frico_system/native_boundary.py`) use Python
+3.10. `tools/frico_dev.py` and its implementation under
 `tools/_frico_dev_parts/` use Python 3.11; `tools/python_quality.py` uses 3.15.
 All enforced files must pass Ruff formatting and annotation lint. ty checks
 each file against its floor's standard library with selected stricter rules
@@ -37,10 +38,11 @@ separate manifest planning and policy, verified transfers, VM and bundle
 handoffs, and isolated suite discovery. The original developer tests still
 run together with `python3 -m unittest tests.test_dev_entrypoints`.
 
-### Offline Rust pairing for the root suite
+### Offline Rust pairing for developer suites
 
-`make test-root` and any real developer test invocation that selects the
-root suite use one host `frico-rs` for the entire invocation. Set
+Any real developer test invocation that selects `root`, `system`,
+`system-audio`, `native`, `target`, or `vm` uses one host `frico-rs` for the
+entire invocation, including `make test-root` and combined `make test` runs. Set
 `FRICO_RS_BIN` to an absolute path to a trusted, already built executable to
 reuse it. An explicit but invalid pairing fails the tests instead of starting
 a build. Without a pairing, the runner uses installed nightly Rust and
@@ -49,9 +51,10 @@ cached dependencies to build with `cargo +nightly build --offline --locked
 the checkout (default `/tmp`); the runner removes it even when tests fail.
 Listing suites and injected test runners do not build anything.
 
-Direct `unittest` invocations that include assessment or recovery tests need
-the same prebuilt pairing. Application commands remain prebuilt-only; see
-the [recovery guide](pico4-recovery-evidence.md) for discovery and trust rules.
+Direct `unittest` invocations that include assessment, recovery, or verified
+overlay tests need the same prebuilt pairing. Application commands remain
+prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md) for discovery
+and trust rules.
 
 `uv.lock` resolves the development packages, not uv or CPython. After an
 intentional pin update, regenerate it with the pinned `uv lock` and verify it

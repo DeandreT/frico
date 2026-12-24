@@ -4,8 +4,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::{env, io};
 use std::process::ExitCode;
+use std::{env, io};
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -36,6 +36,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    Artifact {
+        #[command(subcommand)]
+        command: ArtifactCommand,
+    },
     /// Offline PICO 4 compatibility detection and readiness assessment.
     Device {
         #[command(subcommand)]
@@ -61,6 +66,11 @@ enum Command {
         #[command(subcommand)]
         command: KernelCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ArtifactCommand {
+    PythonV1,
 }
 
 #[derive(Debug, Subcommand)]
@@ -199,6 +209,9 @@ fn main() -> ExitCode {
 
     let format = cli.format;
     match cli.command {
+        Command::Artifact {
+            command: ArtifactCommand::PythonV1,
+        } => ExitCode::from(artifact_integrity::bridge::serve_stdio()),
         Command::Device { command } => match command {
             DeviceCommand::Assess(args) => emit_result(
                 device::assess_with_recovery_manifest(

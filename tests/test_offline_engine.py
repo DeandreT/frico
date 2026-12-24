@@ -5,12 +5,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
+import io
+import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from tools._frico_dev_parts import suites
 from tools._frico_dev_parts.policy import DevToolError
 from tools._frico_dev_parts.rust_engine import offline_engine_env
 
@@ -56,6 +61,86 @@ class _Tools:
 
 
 class OfflineEngineTests(unittest.TestCase):
+    def test_suite_selection_shares_one_host_engine_without_widening_imports(
+        self,
+    ) -> None:
+        affected = ("root", "native", "system", "system-audio", "target", "vm")
+        selections = [
+            *(([suite], False, False, True) for suite in affected),
+            (["system", "native", "vm", "system", "root"], False, False, True),
+            (["board"], False, False, False),
+            (list(affected), True, False, False),
+            (list(affected), False, True, False),
+        ]
+        for names, list_only, injected, expected_build in selections:
+            with self.subTest(names=names, list_only=list_only, injected=injected):
+                self._check_selection(names, list_only, injected, expected_build)
+
+    def _check_selection(
+        self, names: list[str], list_only: bool, injected: bool, expected_build: bool
+    ) -> None:
+        registry = {suite.test_dir: suite for suite in suites.PYTHON_TEST_SUITES}
+        with TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "checkout"
+            checkout.mkdir()
+            tools = _Tools()
+            engine_paths: list[Path] = []
+            launched: list[str] = []
+
+            def launch(
+                argv: list[str], *, cwd: str, env: dict[str, str], check: bool
+            ) -> subprocess.CompletedProcess[str]:
+                suite = registry[argv[argv.index("-s") + 1]]
+                launched.append(suite.name)
+                self.assertEqual(cwd, str(checkout))
+                self.assertFalse(check)
+                self.assertEqual(
+                    env["PYTHONPATH"],
+                    os.pathsep.join(
+                        str(checkout / part) for part in suite.pythonpath_parts
+                    ),
+                )
+                self.assertNotIn("FRICO_STAGED_DIR", env)
+                if expected_build:
+                    engine = Path(env["FRICO_RS_BIN"])
+                    self.assertTrue(engine.is_file())
+                    engine_paths.append(engine)
+                else:
+                    self.assertNotIn("FRICO_RS_BIN", env)
+                return subprocess.CompletedProcess(argv, 0)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "TMPDIR": tmp,
+                        "FRICO_STAGED_DIR": "/unused",
+                        "PYTHONPATH": "/unused",
+                    },
+                    clear=True,
+                ),
+                patch.object(
+                    suites,
+                    "offline_engine_env",
+                    side_effect=partial(offline_engine_env, run_tool=tools),
+                ) as provision,
+                patch.object(subprocess, "run", subprocess.run if injected else launch),
+            ):
+                result = suites.run_python_suites(
+                    repo_root=checkout,
+                    selected=names,
+                    list_only=list_only,
+                    runner=launch,
+                    stream=io.StringIO(),
+                )
+                self.assertEqual(result, 0)
+                self.assertEqual(provision.call_count, 0 if list_only else 1)
+            self.assertEqual(launched, [] if list_only else list(dict.fromkeys(names)))
+            self.assertEqual(len(tools.calls), 2 if expected_build else 0)
+            if expected_build:
+                self.assertEqual(len(set(engine_paths)), 1)
+                self.assertFalse(engine_paths[0].exists())
+
     def test_unneeded_or_explicit_pair_never_provisions_rust(self) -> None:
         fake = _Tools()
         for needed, env in (
