@@ -95,6 +95,8 @@ Every generated manifest records `boot_ready: false` and `flashable_image: false
   - `gamescope` compositor and Xwayland/seatd compositor closure (owned separately).
   - Optional PipeWire Bluetooth audio codec plugins (SBC/AAC/LDAC/aptX/LC3/Opus), WebRTC AEC, `pw-cat`/`libsndfile`, and filter-graph DSP plugins (`fftw`/`lilv`/`ebur128`/`mysofa`).
   - Optional NetworkManager plugins (`nmtui`/`newt`, `ovs`/`team`/`jansson`, `wwan`/`ModemManager`) and opt-in drop-in overlays (`system/network/overlay` `45-frico-pico4-wifi-backend.conf` and `system/audio` `stage-optin` SPA-ALSA override remain external and opt-in).
+  - Upstream `systemd` `/usr/lib/udev/rules.d/` device-permission, seat/uaccess, and service-triggering rules (`50-udev-default.rules`, `70-uaccess.rules`, `71-seat.rules`, `73-seat-late.rules`, `99-systemd.rules`) — deliberately omitted so clean base staging never grants hardware device access or auto-activates privileged services; unprivileged seat/device permissions remain explicit operator prerequisites.
+  - `systemd-zram-generator` (`/usr/lib/systemd/system-generators/zram-generator`); staging `target/`'s `/usr/lib/systemd/zram-generator.conf.d/50-pico4.conf` onto `pico4-runtime` provides static configuration only and does not provide or activate zram swap.
   - Python `tkinter`/`_tkinter`, `idlelib`, `test`, `turtledemo`, `ensurepip`, and `pydoc_data`.
 - **All profiles:** Exclude proprietary Valve Steam Client, SteamVR (`/opt/steamvr`), Qualcomm/PICO device firmware (`/usr/lib/firmware/*`), `/mnt/vendor/persist` calibration data, loadable `.ko` kernel modules, and offline ALPM/`ldconfig`/`sysusers`/`tmpfiles` hook execution.
 

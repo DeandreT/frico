@@ -238,7 +238,18 @@ class MatrixAndPinTests(unittest.TestCase):
             "abb1514d3c88219625ede1b01eaeaf0181bff7bd40ee1a12834130704c749ef6",
         )
         self.assertFalse(pkg_pin["included_in_xr_core_profile"])
+        self.assertTrue(pkg_pin["required_by_standalone_session"])
         self.assertEqual(pkg_pin["actual_pkginfo_depends"], ["python", "systemd"])
+        self.assertEqual(pkg_pin["target_catalog_runtime_depends"], ["python", "systemd"])
+        self.assertEqual(
+            pkg_pin["standalone_required_power_files"],
+            ["usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard"],
+        )
+        preflight_meta = pkg_pin["standalone_session_preflight"]
+        self.assertTrue(preflight_meta["checks_staged_power_helpers"])
+        self.assertTrue(preflight_meta["checks_live_fan_service_and_state_json"])
+        self.assertTrue(preflight_meta["checks_live_battery_guard_and_sysfs_telemetry"])
+        self.assertFalse(preflight_meta["proves_physical_thermal_or_battery_safety"])
 
         vm_manifest = json.loads((REPO_ROOT / "vm/manifests/holo_core_aarch64_preview.json").read_text("utf-8"))
         kjson = vm_manifest["primary_sources"]["overpressure_phoenix_kernel_json"]
@@ -246,7 +257,33 @@ class MatrixAndPinTests(unittest.TestCase):
         self.assertEqual(matrix["upstream_pins"]["kernel"]["config_sha256"], kjson["config_sha256"])
         self.assertGreaterEqual(len(matrix["kernel_only_protections"]), 4)
         self.assertEqual(len(matrix["mandatory_userspace_protections"]), 2)
-        self.assertGreaterEqual(len(matrix["known_gaps_and_unsafe_assumptions"]), 5)
+        gaps = matrix["known_gaps_and_unsafe_assumptions"]
+        self.assertGreaterEqual(len(gaps), 5)
+        gaps_blob = "\n".join(gaps)
+        self.assertNotIn("zero cooling or battery safety checks", gaps_blob)
+        self.assertNotIn("labels pico4-fan and battery-guard as 'Optional'", gaps_blob)
+        self.assertNotIn("omits pico4-power from STANDALONE_REQUIRED_PACKAGES", gaps_blob)
+        self.assertNotIn("upower", gaps_blob)
+        self.assertIn("do not prove physical cooling or battery safety", gaps_blob)
+        self.assertIn("system-sleep/pico4-fan", gaps_blob)
+        self.assertIn("flock(LOCK_EX)", gaps_blob)
+        self.assertIn("CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000", gaps_blob)
+        self.assertIn("PMIC BCL", gaps_blob)
+
+    def test_matrix_dynamically_flags_catalog_depends_or_standalone_drift(self) -> None:
+        drifted_pin = replace(
+            mod.CURATED_BY_NAME["pico4-power"],
+            runtime_depends=("python", "upower"),
+        )
+        with (
+            mock.patch.dict(mod.CURATED_BY_NAME, {"pico4-power": drifted_pin}),
+            mock.patch.object(mod, "STANDALONE_REQUIRED_PACKAGES", frozenset({"pico4-monado"})),
+        ):
+            matrix = mod.build_prerequisite_matrix()
+        gaps_blob = "\n".join(matrix["known_gaps_and_unsafe_assumptions"])
+        self.assertIn("upower", gaps_blob)
+        self.assertIn("omits pico4-power from STANDALONE_REQUIRED_PACKAGES", gaps_blob)
+        self.assertFalse(matrix["upstream_pins"]["pico4_power_package"]["required_by_standalone_session"])
 
 
 class KernelArtifactAuditTests(unittest.TestCase):
@@ -301,7 +338,12 @@ class KernelArtifactAuditTests(unittest.TestCase):
 
 
 class StagedOverlayTests(unittest.TestCase):
-    def _build_synthetic_pkg_and_overlay(self, root: Path) -> tuple[Path, Path]:
+    def _build_synthetic_pkg_and_overlay(
+        self,
+        root: Path,
+        *,
+        pkginfo_depends: tuple[str, ...] = ("python", "systemd"),
+    ) -> tuple[Path, Path]:
         overlay = root / "overlay"
         for rel in mod.PICO4_POWER_STAGED_HELPER_SHA256:
             p = overlay / rel
@@ -311,7 +353,8 @@ class StagedOverlayTests(unittest.TestCase):
 
         pkg_tar = root / "pico4-power-test.tar"
         with tarfile.open(pkg_tar, mode="w") as tf:
-            pkginfo = b"pkgname = pico4-power\ndepend = python\ndepend = systemd\n"
+            dep_lines = "".join(f"depend = {d}\n" for d in pkginfo_depends)
+            pkginfo = f"pkgname = pico4-power\n{dep_lines}".encode("utf-8")
             ti = tarfile.TarInfo(".PKGINFO")
             ti.size = len(pkginfo)
             tf.addfile(ti, io.BytesIO(pkginfo))
@@ -348,7 +391,22 @@ class StagedOverlayTests(unittest.TestCase):
             self.assertFalse(res["services_activated"])
             self.assertFalse(res["session_launch_ready"])
             self.assertTrue(any("Pin verification skipped" in w for w in res["warnings"]))
-            self.assertTrue(any("upower" in w for w in res["warnings"]))
+            self.assertFalse(any("differ from target/src/frico_target/catalog.py" in w for w in res["warnings"]))
+
+    def test_overlay_warns_when_pkginfo_depends_drift_from_catalog(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-pwr-ov-drift-") as tmp:
+            overlay, pkg_tar = self._build_synthetic_pkg_and_overlay(
+                Path(tmp),
+                pkginfo_depends=("python", "upower"),
+            )
+            res = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=pkg_tar, verify_hashes=False)
+            self.assertTrue(res["passed"], res["blocking_reasons"])
+            self.assertTrue(
+                any(
+                    "differ from target/src/frico_target/catalog.py" in w and "upower" in w
+                    for w in res["warnings"]
+                )
+            )
 
     def test_overlay_rejects_unexpected_service_unit_and_bad_permissions(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-pwr-ov-bad-") as tmp:

@@ -12,6 +12,7 @@ import uuid
 import zlib
 
 from frico_steamframe.elf_audit import (
+    DT_FLAGS_1,
     DT_NEEDED,
     DT_NULL,
     EI_CLASS_64,
@@ -19,8 +20,10 @@ from frico_steamframe.elf_audit import (
     EI_DATA_MSB,
     ELF_MAGIC,
     EM_AARCH64,
+    ET_DYN,
     GNU_PROPERTY_AARCH64_FEATURE_1_AND,
     NT_GNU_PROPERTY_TYPE_0,
+    PT_DYNAMIC,
     PT_INTERP,
     PT_LOAD,
     PT_NOTE,
@@ -42,6 +45,11 @@ def build_elf64_bytes(
     load_offset: int = 0x1000,
     load_vaddr: int = 0x1000,
     load_align: int = 0x1000,
+    elf_type: int = ET_DYN,
+    entry_point: int | None = None,
+    include_pt_load: bool = True,
+    dt_flags_1: int = 0,
+    include_section_headers: bool = True,
 ) -> bytes:
     """Construct a spec-valid, tiny synthetic ELF64 binary with PT_LOAD/PT_INTERP/PT_NOTE/DYNAMIC/VERNEED."""
     endian = "<" if little_endian else ">"
@@ -65,10 +73,12 @@ def build_elf64_bytes(
         add_str(ver)
     libc_name_off = add_str("libc.so.6") if glibc_versions else 0
 
-    # Build SHT_DYNAMIC bytes
+    # Build SHT_DYNAMIC / PT_DYNAMIC bytes
     dyn_buf = bytearray()
     for lib in needed_libs:
         dyn_buf.extend(struct.pack(f"{endian}qQ", DT_NEEDED, str_offsets[lib]))
+    if dt_flags_1:
+        dyn_buf.extend(struct.pack(f"{endian}qQ", DT_FLAGS_1, dt_flags_1))
     dyn_buf.extend(struct.pack(f"{endian}qQ", DT_NULL, 0))
 
     # Build SHT_GNU_verneed bytes
@@ -95,12 +105,12 @@ def build_elf64_bytes(
 
     # Layout:
     # 0x0000: ELF64 Header (64 B)
-    # 0x0040: Program Headers (up to 3 * 56 B = 168 B)
-    # 0x0100: interp, note, strtab, dynamic, verneed
+    # 0x0040: Program Headers (up to 4 * 56 B = 224 B)
+    # 0x0180: interp, note, strtab, dynamic, verneed
     # Section Headers placed cleanly after payload
     phdrs: list[tuple[int, int, int, int, int, int, int, int]] = []
     # Dummy payload starts at 0x1000 if load_offset == 0x1000; ensure file is large enough
-    payload_pos = 0x100
+    payload_pos = 0x180
     body = bytearray(b"\x00" * payload_pos)
 
     def append_blob(blob: bytes, align: int = 8) -> tuple[int, int]:
@@ -117,37 +127,45 @@ def build_elf64_bytes(
     dyn_off, dyn_sz = append_blob(bytes(dyn_buf), 8)
     vn_off, vn_sz = append_blob(bytes(vn_buf), 8) if vn_buf else (0, 0)
 
-    # Program headers: PT_LOAD, optional PT_INTERP, optional PT_NOTE
-    phdrs.append((PT_LOAD, 5, load_offset, load_vaddr, load_vaddr, 0x20, 0x20, load_align))
+    # Program headers: optional PT_LOAD, optional PT_INTERP, optional PT_DYNAMIC, optional PT_NOTE
+    if include_pt_load:
+        phdrs.append((PT_LOAD, 5, load_offset, load_vaddr, load_vaddr, 0x20, 0x20, load_align))
     if interp_sz:
         phdrs.append((PT_INTERP, 4, interp_off, interp_off, interp_off, interp_sz, interp_sz, 1))
+    if dt_flags_1 or needed_libs:
+        phdrs.append((PT_DYNAMIC, 6, dyn_off, dyn_off, dyn_off, dyn_sz, dyn_sz, 8))
     if note_sz:
         phdrs.append((PT_NOTE, 4, note_off, note_off, note_off, note_sz, note_sz, 8))
 
     # Section headers: [0]=NULL, [1]=.dynstr, [2]=.dynamic, [3]=.gnu.version_r (optional)
-    shdrs: list[tuple[int, int, int, int, int, int, int, int, int, int]] = [
-        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-        (0, SHT_STRTAB, 2, strtab_off, strtab_off, strtab_sz, 0, 0, 1, 0),
-        (0, SHT_DYNAMIC, 3, dyn_off, dyn_off, dyn_sz, 1, 0, 8, 16),
-    ]
-    if vn_sz:
-        shdrs.append((0, SHT_GNU_VERNEED, 2, vn_off, vn_off, vn_sz, 1, 1, 8, 0))
-
-    shoff, _ = append_blob(b"".join(struct.pack(f"{endian}IIQQQQIIQQ", *s) for s in shdrs), 8)
+    shdrs: list[tuple[int, int, int, int, int, int, int, int, int, int]] = []
+    shoff = 0
+    if include_section_headers:
+        shdrs = [
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (0, SHT_STRTAB, 2, strtab_off, strtab_off, strtab_sz, 0, 0, 1, 0),
+            (0, SHT_DYNAMIC, 3, dyn_off, dyn_off, dyn_sz, 1, 0, 8, 16),
+        ]
+        if vn_sz:
+            shdrs.append((0, SHT_GNU_VERNEED, 2, vn_off, vn_off, vn_sz, 1, 1, 8, 0))
+        shoff, _ = append_blob(b"".join(struct.pack(f"{endian}IIQQQQIIQQ", *s) for s in shdrs), 8)
 
     # Ensure file covers load_offset + 0x20
-    if len(body) < load_offset + 0x20:
+    if include_pt_load and len(body) < load_offset + 0x20:
         body.extend(b"\x00" * (load_offset + 0x20 - len(body)))
+
+    e_entry = load_vaddr if entry_point is None else entry_point
+    e_phoff = 64 if phdrs else 0
 
     # Write ELF64 Header at offset 0
     e_ident = ELF_MAGIC + bytes([EI_CLASS_64, ei_data, 1, 0]) + (b"\x00" * 8)
     ehdr = e_ident + struct.pack(
         f"{endian}HHIQQQIHHHHHH",
-        3,  # ET_DYN
+        elf_type,
         machine,
         1,  # EV_CURRENT
-        load_vaddr,
-        64,  # e_phoff
+        e_entry,
+        e_phoff,
         shoff,
         0,
         64,  # e_ehsize
@@ -160,8 +178,9 @@ def build_elf64_bytes(
     body[0:64] = ehdr
 
     # Write Program Headers at offset 64
-    ph_bytes = b"".join(struct.pack(f"{endian}IIQQQQQQ", *p) for p in phdrs)
-    body[64 : 64 + len(ph_bytes)] = ph_bytes
+    if phdrs:
+        ph_bytes = b"".join(struct.pack(f"{endian}IIQQQQQQ", *p) for p in phdrs)
+        body[64 : 64 + len(ph_bytes)] = ph_bytes
 
     return bytes(body)
 

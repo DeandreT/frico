@@ -8,9 +8,13 @@ import tempfile
 import unittest
 
 from frico_steamframe.elf_audit import (
+    DF_1_PIE,
     ELFParseError,
     EM_AARCH64,
     EM_X86_64,
+    ET_DYN,
+    ET_EXEC,
+    ET_REL,
     GNU_PROPERTY_AARCH64_FEATURE_1_BTI,
     GNU_PROPERTY_AARCH64_FEATURE_1_PAC,
     analyze_elf,
@@ -105,6 +109,43 @@ class TestElfAudit(unittest.TestCase):
                 analyze_elf(p_short)
             with self.assertRaises(ELFParseError):
                 analyze_elf(p_txt)
+
+    def test_elf_type_entry_point_pt_load_and_pie_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p_rel = Path(td) / "obj.o"
+            p_rel.write_bytes(
+                build_elf64_bytes(machine=EM_AARCH64, interp=None, elf_type=ET_REL, entry_point=0, include_pt_load=False)
+            )
+            r_rel = analyze_elf(p_rel)
+            self.assertEqual(r_rel.elf_type, ET_REL)
+            self.assertEqual(r_rel.elf_type_name, "ET_REL")
+            self.assertEqual(r_rel.entry_point, 0)
+            self.assertFalse(r_rel.has_pt_load)
+            self.assertFalse(r_rel.is_pie)
+
+            p_static_pie = Path(td) / "static_pie"
+            p_static_pie.write_bytes(
+                build_elf64_bytes(
+                    machine=EM_AARCH64,
+                    interp=None,
+                    elf_type=ET_DYN,
+                    dt_flags_1=DF_1_PIE,
+                    include_section_headers=False,
+                )
+            )
+            r_sp = analyze_elf(p_static_pie)
+            self.assertEqual(r_sp.elf_type, ET_DYN)
+            self.assertTrue(r_sp.has_pt_load)
+            self.assertTrue(r_sp.is_pie)
+            self.assertFalse(r_sp.has_dynamic_deps)
+
+            p_exec = Path(td) / "static_exec"
+            p_exec.write_bytes(build_elf64_bytes(machine=EM_AARCH64, interp=None, elf_type=ET_EXEC))
+            r_ex = analyze_elf(p_exec)
+            self.assertEqual(r_ex.elf_type, ET_EXEC)
+            self.assertEqual(r_ex.elf_type_name, "ET_EXEC")
+            self.assertNotEqual(r_ex.entry_point, 0)
+            self.assertTrue(r_ex.has_pt_load)
 
 
 if __name__ == "__main__":

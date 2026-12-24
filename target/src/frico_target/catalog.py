@@ -513,7 +513,7 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "usr/libexec/pico4/powerkey",
             "usr/libexec/pico4/status-led",
         ),
-        runtime_depends=("python", "upower"),
+        runtime_depends=("python", "systemd"),
         conflicts=(
             "Do not enable /usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf unless "
             "pico4-powerkey is explicitly started by the operator.",

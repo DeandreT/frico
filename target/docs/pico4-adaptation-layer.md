@@ -94,7 +94,7 @@ The staged overlay expects an existing ARM64 Holo Core / Steam Frame OS rootfs p
 - Core userspace: `glibc`, `gcc-libs`, `systemd`, `dbus`, `bash`, `python`, `util-linux`, `xz`, `libcap`, `libusb`, `libbsd`, `v4l-utils`
 - Graphics & display: `mesa` (Turnip Vulkan ICD `/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json` + Zink), `vulkan-icd-loader`, `libdrm`, `wayland`, `gamescope`, `xorg-xwayland`
 - OpenXR & 6DoF tracking libs: `openxr`, `opencv`, `qt6-base` (required by Arch OpenCV's `highgui` module), `onetbb`, `fmt`, `lz4`, `cairo`, `pango`, `fontconfig`, `librsvg`, `glib2`
-- Audio & networking: `pipewire`, `pipewire-pulse`, `wireplumber`, `alsa-lib`, `alsa-utils`, `networkmanager`, `iwd`, `bluez`, `bluez-utils`, `upower`
+- Audio & networking: `pipewire`, `pipewire-pulse`, `wireplumber`, `alsa-lib`, `alsa-utils`, `networkmanager`, `iwd`, `bluez`, `bluez-utils`
 
 ### Known Conflicts Against Steam Frame / Holo Core Bases
 - **`/etc/iwd/main.conf`:** Sets `[DriverQuirks] DefaultInterface=ath11k_pci`. Merge manually if the base rootfs sets additional `[General]` options in `/etc/iwd/main.conf`.
