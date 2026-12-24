@@ -5,6 +5,7 @@ MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closu
 1. **Standalone 31-package `driver_monado.so` closure (`run`):** verifies `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` loads eagerly via `dlopen(RTLD_NOW | RTLD_LOCAL)` (including OpenCV 4.12 `*.so.412`) and serves the Valve OpenVR `HmdDriverFactory` ABI without calling `Init()`.
 2. **8-package `monado-service` + `pico4-basalt` linkage delta (`check-service-basalt`):** verifies eager dynamic linkage (`ld-linux-aarch64.so.1 --list`) for `/usr/bin/monado-service` and `/usr/lib/libbasalt.so.2.0.1`, plus `vit_api_get_version()` export checks on `libbasalt.so.2.0.1` without invoking tracking or camera APIs.
 3. **End-to-end ARM64 `XR_KHR_vulkan_enable2` stereo frame diagnostic (`check-stereo-frame`):** runs genuine ARM64 `/usr/bin/monado-service` (`SIMULATED_ENABLE=1`, `XRT_COMPOSITOR_NULL=1`), Holo Core `libopenxr_loader.so.1.1.53`, `libopenxr_monado.so`, and Mesa Lavapipe (`vulkan-swrast`) to verify full OpenXR session lifecycle transitions, stereo swapchain creation/acquisition, distinct per-eye Vulkan rendering with synchronized GPU→CPU pixel readback, swapchain release, non-empty projection-layer frame submission, negative error controls, and the preserved `XR_MND_headless` path.
+4. **[Direct Basalt VIT diagnostic](BASALT_VIT.md) (`vit-diagnostic`):** opt-in Rust stereo/IMU motion and control checks against the pinned ARM64 estimator in isolated user-mode QEMU.
 
 ## Scope and Emulation Boundaries
 
