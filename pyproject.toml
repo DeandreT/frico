@@ -58,6 +58,7 @@ src = ["src", "system/src", "tools"]
 "src/frico/recovery.py" = "py310"
 "src/frico/sanitize.py" = "py310"
 "system/src/frico_system/native_boundary.py" = "py310"
+"tests/test_offline_engine.py" = "py311"
 "tools/frico_dev.py" = "py311"
 "tools/_frico_dev_parts/__init__.py" = "py311"
 "tools/_frico_dev_parts/clean_base.py" = "py311"
@@ -82,7 +83,7 @@ extend-select = ["ANN", "I", "PYI"]
 force-sort-within-sections = true
 
 [tool.ty.environment]
-root = ["src", "system/src", "tools"]
+root = ["src", "system/src", "tools", "."]
 python-version = "3.15"
 
 [tool.ty.rules]
