@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import ModuleType
 
 from . import guest_gamescope as gfx, guest_xr
 from .guest_compose import ComposeError, directory, regular_at, stamp
@@ -126,24 +127,13 @@ def pinned_target(path):
     return result
 
 
-def client_bytes(scratch, stereo):
-    # Test-only macro; the regular source and default binary behavior are
-    # unchanged. The caller cannot supply a source, compiler or binary path.
-    headers = stereo._stage_isolated_headers(
-        scratch / "headers", openxr_include_dir=stereo.DEFAULT_OPENXR_INCLUDE_DIR,
-        vulkan_include_dir=stereo.DEFAULT_VULKAN_INCLUDE_DIR,
-    )
+def client_bytes(scratch: Path, stereo: ModuleType) -> bytes:
+    # This private build alone enables progress publication to the guest supervisor.
     client = scratch / "stereo-client"
-    env = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(scratch), "TMPDIR": str(scratch),
-           "ZIG_LOCAL_CACHE_DIR": str(scratch / "zig-local"), "ZIG_GLOBAL_CACHE_DIR": str(scratch / "zig-global")}
-    process = subprocess.run(
-        [gfx.trusted_tool("zig"), "cc", "-target", stereo.DEFAULT_GLIBC_TARGET, "-O2", "-std=c11",
-         "-Wall", "-Wextra", "-Werror", "-Wpedantic", "-DFRICO_XR_VISIBLE_TEST", "-I", str(headers),
-         str(stereo.DEFAULT_STEREO_SRC_PATH), "-ldl", "-lm", "-o", str(client)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=env, cwd=scratch, timeout=90, check=False,
-    )
-    require(process.returncode == 0, "compile_client")
+    try:
+        stereo.compile_stereo_frame_client(client, work_dir=scratch, timeout_seconds=90, visible_capture=True)
+    except (OSError, RuntimeError):
+        raise SmokeError("compile_client") from None
     with client.open("rb") as stream:
         data = stream.read(2 * MIB + 1)
     require(len(data) <= 2 * MIB, "client_size")

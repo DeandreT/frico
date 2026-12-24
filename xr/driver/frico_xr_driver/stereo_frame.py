@@ -26,10 +26,16 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
+import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from types import ModuleType
 from typing import Any
 
 from .smoke import (
@@ -40,7 +46,7 @@ from .smoke import (
     _validate_work_dir,
 )
 
-DEFAULT_STEREO_SRC_PATH = DRIVER_DIR / "src" / "frico_xr_stereo_frame.c"
+DEFAULT_STEREO_SRC_PATH = DRIVER_DIR / "stereo-frame" / "src" / "main.rs"
 DEFAULT_OPENXR_INCLUDE_DIR = Path("/usr/include/openxr")
 DEFAULT_VULKAN_INCLUDE_DIR = Path("/usr/include/vulkan")
 DEFAULT_QEMU_CPU = "cortex-a76"
@@ -55,7 +61,7 @@ SUPPORTED_SWAPCHAIN_FORMATS: frozenset[str] = frozenset(
 )
 
 
-def _load_module_readonly(module_name: str, file_path: Path) -> Any:
+def _load_module_readonly(module_name: str, file_path: Path) -> ModuleType:
     """Import a sibling repo Python module read-only without writing bytecode."""
     if not file_path.is_file() or file_path.is_symlink():
         raise DriverSmokeError(f"Required helper module missing or symlinked: {file_path}")
@@ -76,7 +82,7 @@ def _load_module_readonly(module_name: str, file_path: Path) -> Any:
         sys.dont_write_bytecode = prev
 
 
-def _load_service_and_client_diag(repo_root: Path = REPO_ROOT) -> tuple[Any, Any]:
+def _load_service_and_client_diag(repo_root: Path = REPO_ROOT) -> tuple[ModuleType, ModuleType]:
     svc_path = repo_root / "xr/tools/real_monado_service_diag.py"
     cli_path = repo_root / "xr/tools/real_monado_openxr_diag.py"
     client_mod = _load_module_readonly("_frico_oxr_client_diag_ro", cli_path)
@@ -95,16 +101,19 @@ def _stage_isolated_headers(
     if not (vulkan_include_dir / "vulkan.h").is_file():
         raise DriverSmokeError(f"Missing Khronos Vulkan headers: {vulkan_include_dir / 'vulkan.h'}")
     hdr_dir.mkdir(parents=True, exist_ok=True)
-    oxr_link = hdr_dir / "openxr"
-    vk_link = hdr_dir / "vulkan"
-    if not oxr_link.exists():
-        oxr_link.symlink_to(openxr_include_dir.resolve())
-    if not vk_link.exists():
-        vk_link.symlink_to(vulkan_include_dir.resolve())
     vk_video = vulkan_include_dir.resolve().parent / "vk_video"
-    vk_video_link = hdr_dir / "vk_video"
-    if vk_video.is_dir() and not vk_video_link.exists():
-        vk_video_link.symlink_to(vk_video)
+    headers = {"openxr": openxr_include_dir.resolve(), "vulkan": vulkan_include_dir.resolve()}
+    if vk_video.is_dir():
+        headers["vk_video"] = vk_video
+    for name, path in headers.items():
+        link = hdr_dir / name
+        if link.is_symlink():
+            if link.resolve() != path:
+                raise DriverSmokeError(f"Previously staged {name} headers do not match the requested headers")
+        elif link.exists():
+            raise DriverSmokeError(f"Unexpected existing header stage member: {name}")
+        else:
+            link.symlink_to(path, target_is_directory=True)
     return hdr_dir
 
 
@@ -118,12 +127,27 @@ def compile_stereo_frame_client(
     arch: str = "aarch64",
     glibc_target: str = DEFAULT_GLIBC_TARGET,
     timeout_seconds: int = 60,
+    visible_capture: bool = False,
 ) -> Path:
-    """Compile ``frico_xr_stereo_frame.c`` for ``aarch64`` (via zig cc) or ``host``."""
-    if not src_path.is_file():
+    """Compile the offline Rust client, using Zig only for the ARM64 glibc link."""
+    manifest = src_path.parent.parent / "Cargo.toml"
+    if (
+        src_path.name != "main.rs" or not src_path.is_file() or not manifest.is_file()
+        or src_path.is_symlink() or manifest.is_symlink()
+    ):
         raise DriverSmokeError(f"Stereo frame client source missing: {src_path}")
     if arch not in ("aarch64", "host"):
         raise DriverSmokeError(f"Unsupported arch {arch!r}; expected 'aarch64' or 'host'")
+    cargo = _system_stereo_tool("cargo") if visible_capture else shutil.which("cargo")
+    if not cargo:
+        raise DriverSmokeError("Cached nightly Cargo is required for the stereo frame client")
+    if timeout_seconds <= 0:
+        raise DriverSmokeError("Stereo frame build timeout must be positive")
+    if visible_capture and (
+        arch != "aarch64" or glibc_target != DEFAULT_GLIBC_TARGET
+        or src_path.resolve() != DEFAULT_STEREO_SRC_PATH.resolve()
+    ):
+        raise DriverSmokeError("Visible capture requires the shipped ARM64 stereo client")
 
     hdr_dir = _stage_isolated_headers(
         work_dir / f"hdr_inc_{arch}",
@@ -131,67 +155,143 @@ def compile_stereo_frame_client(
         vulkan_include_dir=vulkan_include_dir,
     )
     output_bin.parent.mkdir(parents=True, exist_ok=True)
-    cflags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wpedantic", "-O2"]
-
     env = os.environ.copy()
-    if arch == "aarch64":
-        zig = shutil.which("zig")
-        if not zig:
-            raise DriverSmokeError("zig compiler is required to cross-compile ARM64 stereo frame client")
-        zig_local = work_dir / "zig-local-cache"
-        zig_global = work_dir / "zig-global-cache"
-        zig_local.mkdir(parents=True, exist_ok=True)
-        zig_global.mkdir(parents=True, exist_ok=True)
-        env["ZIG_LOCAL_CACHE_DIR"] = str(zig_local)
-        env["ZIG_GLOBAL_CACHE_DIR"] = str(zig_global)
+    env["STEREO_FRAME_HEADERS"] = str(hdr_dir.resolve())
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    env.pop("CARGO_BUILD_TARGET", None)
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    env["RUSTFLAGS"] = "-Zthreads=4"
+    env.setdefault("CARGO_BUILD_JOBS", "4")
+    deadline = time.monotonic() + timeout_seconds
+    with tempfile.TemporaryDirectory(prefix=f"stereo-{arch}-", dir=work_dir.resolve()) as temp:
+        build = Path(temp)
+        if visible_capture:
+            # The visible guest has a fixed compiler, source and output path.
+            # Private Cargo state can read the installed dependency cache.
+            try:
+                account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            except KeyError as exc:
+                raise DriverSmokeError("Cannot locate the installed toolchain for the visible stereo client") from exc
+            cargo_home = build / "cargo"
+            cargo_home.mkdir()
+            cache = account_home / ".cargo/registry"
+            (cargo_home / "registry").symlink_to(cache, target_is_directory=True)
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                "HOME": str(build),
+                "TMPDIR": str(build),
+                "CARGO_HOME": str(cargo_home),
+                "RUSTUP_HOME": str(account_home / ".rustup"),
+                "RUSTUP_AUTO_INSTALL": "0",
+                "RUSTC": _system_stereo_tool("rustc"),
+                "RUSTC_WRAPPER": "",
+                "STEREO_FRAME_HEADERS": str(hdr_dir.resolve()),
+                "RUSTFLAGS": "-Zthreads=4",
+                "CARGO_BUILD_JOBS": "4",
+            }
         cmd = [
-            zig,
-            "cc",
-            "-target",
-            glibc_target,
-            *cflags,
-            "-I",
-            str(hdr_dir),
-            str(src_path),
-            "-ldl",
-            "-lm",
-            "-o",
-            str(output_bin),
+            cargo, "+nightly", "build", "--release", "--locked", "--offline",
+            "--manifest-path", str(manifest.resolve()), "--target-dir", str(build / "target"),
+            "--bin", "stereo-frame",
         ]
-    else:
-        cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
-        if not cc:
-            raise DriverSmokeError("Host C compiler (gcc or clang) not found")
-        cmd = [
-            cc,
-            *cflags,
-            "-I",
-            str(hdr_dir),
-            str(src_path),
-            "-ldl",
-            "-lm",
-            "-o",
-            str(output_bin),
-        ]
+        artifact = build / "target"
+        if arch == "aarch64":
+            zig = _system_stereo_tool("zig") if visible_capture else shutil.which("zig")
+            if not zig or not re.fullmatch(r"aarch64-linux-gnu(?:\.\d+\.\d+(?:\.\d+)?)?", glibc_target):
+                raise DriverSmokeError("ARM64 stereo frame client requires Zig and an aarch64 Linux glibc target")
+            for scope in ("LOCAL", "GLOBAL"):
+                cache = build / f"zig-{scope.lower()}"
+                cache.mkdir()
+                env[f"ZIG_{scope}_CACHE_DIR"] = str(cache)
+            linker = build / "link-aarch64"
+            linker.write_text(
+                "#!/bin/sh\n"
+                "# Zig rejects this Rust linker option for affected Cortex-A53 cores.\n"
+                'for arg do\n  shift\n  [ "$arg" = "-Wl,--fix-cortex-a53-843419" ] || set -- "$@" "$arg"\ndone\n'
+                "exec " + shlex.join([zig, "cc", "-target", glibc_target]) + ' "$@"\n',
+                encoding="utf-8",
+            )
+            linker.chmod(0o700)
+            rust_target = "aarch64-unknown-linux-gnu"
+            env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"] = str(linker)
+            cmd.extend(("--target", rust_target))
+            cmd.extend(_stereo_arm64_std(cargo, manifest, build, env, arch, deadline, timeout_seconds))
+            artifact /= rust_target
+        else:
+            env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
+        if visible_capture:
+            cmd.extend(("--features", "visible-capture"))
+        artifact /= "release/stereo-frame"
+        _run_stereo_build(cmd, env, build, arch, deadline, timeout_seconds)
+        if not artifact.is_file() or not 0 < artifact.stat().st_size <= 2 * 1024**2:
+            raise DriverSmokeError("Stereo client exceeds its dedicated byte cap or is missing")
+        shutil.copyfile(artifact, output_bin)
+        output_bin.chmod(0o755)
+    return output_bin
 
-    try:
-        proc = subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise DriverSmokeError(f"Compiling stereo frame client timed out after {timeout_seconds}s") from exc
 
+def _system_stereo_tool(name: str) -> str:
+    tool = shutil.which(name, path="/usr/bin:/bin")
+    if not tool or not Path(tool).resolve().is_relative_to("/usr/bin"):
+        raise DriverSmokeError(f"Host system tool missing: {name}")
+    return tool
+
+
+def _stereo_arm64_std(
+    cargo: str, manifest: Path, build: Path, env: dict[str, str], arch: str,
+    deadline: float, timeout: int,
+) -> list[str]:
+    rustc = env.get("RUSTC") or shutil.which("rustc", path=env.get("PATH"))
+    if not rustc:
+        raise DriverSmokeError("Cached nightly rustc is required for the ARM64 stereo client")
+    sysroot = _run_stereo_build(
+        [rustc, "+nightly", "--print", "sysroot"], env, build, arch, deadline, timeout,
+    ).strip()
+    rustlib = Path(sysroot) / "lib/rustlib"
+    if any((rustlib / "aarch64-unknown-linux-gnu/lib").glob("libstd-*.rlib")):
+        return []
+    std_vendor = rustlib / "src/rust/library/vendor"
+    if not std_vendor.is_dir():
+        raise DriverSmokeError("ARM64 GNU Rust std or matching vendored nightly rust-src is required")
+    vendor = build / "vendor"
+    config = _run_stereo_build(
+        [cargo, "+nightly", "vendor", "--offline", "--locked", "--versioned-dirs",
+         "--manifest-path", str(manifest.resolve()), str(vendor)],
+        env, build, arch, deadline, timeout,
+    )
+    for dependency in std_vendor.iterdir():
+        if dependency.is_dir() and not (vendor / dependency.name).exists():
+            (vendor / dependency.name).symlink_to(dependency, target_is_directory=True)
+    config_path = build / "vendored-std.toml"
+    config_path.write_text(config, encoding="utf-8")
+    return ["-Z", "build-std=std,panic_abort", "--config", str(config_path)]
+
+
+def _run_stereo_build(
+    cmd: list[str], env: dict[str, str], cwd: Path, arch: str, deadline: float, timeout: int,
+) -> str:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DriverSmokeError(f"Compiling stereo frame client timed out after {timeout}s")
+    with subprocess.Popen(
+        cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, start_new_session=True,
+    ) as proc:
+        try:
+            output, diagnostic = proc.communicate(timeout=remaining)
+        except subprocess.TimeoutExpired as exc:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise DriverSmokeError(f"Compiling stereo frame client timed out after {timeout}s") from exc
     if proc.returncode != 0:
         raise DriverSmokeError(
-            f"Failed compiling stereo frame client ({arch}, rc={proc.returncode}): {proc.stderr.strip()}"
+            f"Failed compiling stereo frame client ({arch}, rc={proc.returncode}): {diagnostic.strip()}"
         )
-    os.chmod(output_bin, 0o755)
-    return output_bin
+    return output
 
 
 def _compile_headless_client_arm64(
@@ -537,7 +637,8 @@ def evaluate_stereo_frame_outcome(
         _req_str(report, "create_session_result", "XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING")
         if report.get("rendered_frames_submitted") != 0:
             errors.append(f"{case_name}: must submit 0 frames")
-        neg = report.get("negative_controls") if isinstance(report.get("negative_controls"), dict) else {}
+        controls = report.get("negative_controls")
+        neg = controls if isinstance(controls, dict) else {}
         _req_bool(neg, "negative_control_passed", True, "negative_controls.")
         _req_bool(report, "session_lifecycle_ok", False)
 
@@ -552,7 +653,8 @@ def evaluate_stereo_frame_outcome(
         _req_str(report, "end_session_result", "XR_SUCCESS")
         if report.get("rendered_frames_submitted") != 0:
             errors.append(f"{case_name}: must submit 0 frames")
-        neg = report.get("negative_controls") if isinstance(report.get("negative_controls"), dict) else {}
+        controls = report.get("negative_controls")
+        neg = controls if isinstance(controls, dict) else {}
         _req_str(neg, "wait_frame_before_begin_result", "XR_ERROR_SESSION_NOT_RUNNING", "negative_controls.")
         if neg.get("end_session_before_begin_result") not in (
             "XR_ERROR_SESSION_NOT_RUNNING",

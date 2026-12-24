@@ -16,7 +16,7 @@ MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closu
 ## Components
 
 - [src/frico_driver_smoke.cpp](src/frico_driver_smoke.cpp) — ARM64/native C++17 probe for `driver_monado.so` `HmdDriverFactory` and `libbasalt.so.2.0.1` `--vit` checks.
-- [src/frico_xr_stereo_frame.c](src/frico_xr_stereo_frame.c) — ARM64/native C11 OpenXR `XR_KHR_vulkan_enable2` + Vulkan (`dlopen`) stereo frame render, 100% pixel readback, submission, and negative lifecycle-control verifier (`--mode render`, `--mode negative-missing-graphics-req`, `--mode negative-lifecycle-order`).
+- [stereo-frame/](stereo-frame/) — Rust OpenXR `XR_KHR_vulkan_enable2` and Vulkan client, installed by the build helper as `frico-xr-stereo-frame`. It checks every pixel of both eyes before projection submission and supports `--mode render`, `--mode negative-missing-graphics-req`, and `--mode negative-lifecycle-order`.
 - [manifests/pico4_driver_monado_closure.json](manifests/pico4_driver_monado_closure.json) — Pinned 31-package / 51-ELF-member FOSS ARM64 closure for `driver_monado.so`.
 - [manifests/pico4_monado_basalt_delta.json](manifests/pico4_monado_basalt_delta.json) — Pinned 8-package / 13-ELF-member delta for `monado-service` and `pico4-basalt`.
 - [frico_xr_driver/smoke.py](frico_xr_driver/smoke.py) & [frico_xr_driver/stereo_frame.py](frico_xr_driver/stereo_frame.py) — Python 3.10+ stdlib-only CLI and integration API (`python3 -m frico_xr_driver`).
@@ -77,6 +77,10 @@ PYTHONPATH=xr/driver python3 -m frico_xr_driver check-stereo-frame \
 - `verified_driver_guest_entries(manifest, pkg_dir)` — validates archive digests, verifies ELF64 AArch64 members, and returns `CpioEntry` objects for initramfs/VM composition.
 - `compile_smoke_probe(...)`, `validate_smoke_output(...)`, `validate_vit_smoke_output(...)`, `load_service_basalt_delta()`, `compose_service_basalt_manifest(...)`.
 - `stereo_frame_contract()`, `compile_stereo_frame_client(...)`, `evaluate_stereo_frame_outcome(...)`, `run_stereo_frame_diagnostic(...)`.
+
+The stereo client builds offline from locked Cargo dependencies and the supplied Khronos OpenXR/Vulkan headers. It uses nightly Rust, Clang/libclang for header bindings, and Zig for the ARM64 GNU glibc 2.34 link. ARM64 builds need the matching GNU Rust standard library or the installed nightly `rust-src` vendor directory. The standard and visible-capture clients share one build helper; only the private visible capture enables `/run/xr/count` progress publication and acknowledgement. Both use the same renderer, full-pixel comparison and submission checks. The visible build is fixture-scoped and does not imply headset readiness.
+
+Run the stereo client's Rust lifecycle and readback fixtures with `cargo +nightly nextest run --offline --locked --manifest-path xr/driver/stereo-frame/Cargo.toml`.
 
 ## Offline Tests
 
