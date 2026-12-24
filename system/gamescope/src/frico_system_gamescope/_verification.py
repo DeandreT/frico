@@ -9,7 +9,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from ._contracts import (
     _EXPECTED_COMPOSED_SCOPE_BOUNDARIES,
@@ -86,36 +86,38 @@ _KEY_GAMESCOPE_ELFS = (
 
 
 def _compute_overlay_tree_sha256(entries: list[_LayerEntry]) -> str:
-    hasher = hashlib.sha256()
-    hasher.update(f"frico-gamescope-overlay-v1\n{LAYER_NAME}\n".encode())
-    for ent in sorted(entries, key=lambda e: e.path):
-        if ent.kind == "file":
-            line = f"F {ent.mode:04o} {ent.size} {ent.sha256} {ent.path}\n"
-        elif ent.kind == "symlink":
-            line = f"L 0777 {ent.path} -> {ent.linkname}\n"
-        else:
-            line = f"D {ent.mode:04o} {ent.path}\n"
-        hasher.update(line.encode("utf-8"))
-    return hasher.hexdigest()
+    _, _, integrity, _ = import_frico_system()
+    records = (
+        integrity.TreeDigestEntry(
+            ent.path, ent.kind, ent.mode, ent.size, ent.sha256, ent.linkname
+        )
+        for ent in entries
+    )
+    try:
+        return cast("str", integrity.canonical_tree_sha256("gamescope-overlay", records))
+    except integrity.IntegrityError as exc:
+        raise GamescopeBuildError(f"Cannot compute overlay_tree_sha256: {exc}") from None
 
 
 def _compute_composed_base_tree_sha256(entries: list[dict[str, Any]]) -> str:
-    hasher = hashlib.sha256()
-    hasher.update(
-        f"frico-composed-base-v1\n{COMPATIBLE_BASE_PROFILE}+{LAYER_NAME}\n".encode()
+    _, _, integrity, _ = import_frico_system()
+    records = (
+        integrity.TreeDigestEntry(
+            rec["path"],
+            rec["kind"],
+            0o777 if rec["kind"] == "symlink" else int(rec["mode"], 8),
+            rec.get("size_bytes", 0),
+            rec.get("sha256"),
+            rec.get("linkname"),
+        )
+        for rec in entries
     )
-    for rec in sorted(entries, key=lambda r: r["path"]):
-        kind = rec["kind"]
-        if kind == "file":
-            line = (
-                f"F {rec['mode']} {rec['size_bytes']} {rec['sha256']} {rec['path']}\n"
-            )
-        elif kind == "symlink":
-            line = f"L 0777 {rec['path']} -> {rec['linkname']}\n"
-        else:
-            line = f"D {rec['mode']} {rec['path']}\n"
-        hasher.update(line.encode("utf-8"))
-    return hasher.hexdigest()
+    try:
+        return cast("str", integrity.canonical_tree_sha256("composed-base", records))
+    except integrity.IntegrityError as exc:
+        raise GamescopeBuildError(
+            f"Cannot compute composed_base_tree_sha256: {exc}"
+        ) from None
 
 
 def _resolve_confined_regular_file(
@@ -549,18 +551,22 @@ def verify_gamescope_layer(
         else:
             errors.append(f"/{rel}: unknown entry kind {kind!r}")
 
-    computed_tree_sha = _compute_overlay_tree_sha256(rebuilt_entries)
-    if computed_tree_sha != doc.get("overlay_tree_sha256"):
-        errors.append("overlay_tree_sha256 mismatch")
-
+    computed_tree_sha = None
     trusted_shipped_digest_matched = False
-    if delta_manifest_path is None:
-        trusted_shipped_digest_matched = computed_tree_sha == trusted_overlay_sha
-        if not trusted_shipped_digest_matched:
-            errors.append(
-                f"overlay_tree_sha256 {computed_tree_sha} does not match trusted shipped pin "
-                f"{trusted_overlay_sha}"
-            )
+    try:
+        computed_tree_sha = _compute_overlay_tree_sha256(rebuilt_entries)
+    except GamescopeBuildError as exc:
+        errors.append(str(exc))
+    else:
+        if computed_tree_sha != doc.get("overlay_tree_sha256"):
+            errors.append("overlay_tree_sha256 mismatch")
+        if delta_manifest_path is None:
+            trusted_shipped_digest_matched = computed_tree_sha == trusted_overlay_sha
+            if not trusted_shipped_digest_matched:
+                errors.append(
+                    f"overlay_tree_sha256 {computed_tree_sha} does not match trusted shipped pin "
+                    f"{trusted_overlay_sha}"
+                )
 
     # 5. Strict counts verification against observed overlay tree & package catalog
     raw_counts = doc.get("counts")
@@ -847,9 +853,14 @@ def verify_composed_base(
             r_out["sha256"] = sha
         rebuilt_records.append(r_out)
 
-    computed_sha = _compute_composed_base_tree_sha256(rebuilt_records)
-    if computed_sha != doc.get("composed_base_tree_sha256"):
-        errors.append("composed_base_tree_sha256 mismatch")
+    computed_sha = None
+    try:
+        computed_sha = _compute_composed_base_tree_sha256(rebuilt_records)
+    except GamescopeBuildError as exc:
+        errors.append(str(exc))
+    else:
+        if computed_sha != doc.get("composed_base_tree_sha256"):
+            errors.append("composed_base_tree_sha256 mismatch")
 
     # Verify REQUIRED_OVERLAY_PATHS belong to the gamescope layer (prevent layer-tag forgery)
     for req_rel in REQUIRED_OVERLAY_PATHS:
@@ -925,7 +936,7 @@ def verify_composed_base(
         and isinstance(src_gs, dict)
         and src_gs.get("overlay_tree_sha256") == trusted_overlay_sha
     )
-    if not trusted_digest_ok:
+    if computed_sha is not None and not trusted_digest_ok:
         errors.append(
             f"Composed base tree digest {computed_sha} (base={src_base.get('base_tree_sha256') if isinstance(src_base, dict) else None!r}, "
             f"gamescope={src_gs.get('overlay_tree_sha256') if isinstance(src_gs, dict) else None!r}) does not match trusted shipped composition pins"

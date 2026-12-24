@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 import unittest
 from unittest import mock
 
@@ -370,9 +370,14 @@ class LayerCases(unittest.TestCase):
             self.assertEqual(
                 report["manifest_sha256"], hashlib.sha256(manifest_bytes).hexdigest()
             )
-            self.assertGreaterEqual(run.call_count, 3)
+            hashes = [call for call in run.call_args_list if "command" not in call.kwargs]
+            tree_calls = [call for call in run.call_args_list if "command" in call.kwargs]
+            self.assertGreaterEqual(len(hashes), 3)
+            self.assertEqual(
+                [call.kwargs["command"] for call in tree_calls], ["tree-digest-python-v1"]
+            )
             checked = []
-            for call in run.call_args_list:
+            for call in hashes:
                 payload = json.loads(call.args[0])
                 self.assertEqual(payload["operation"], "hash_files")
                 self.assertLessEqual(len(call.args[0]), 64 * 1024)
@@ -405,8 +410,11 @@ class LayerCases(unittest.TestCase):
                     payload: bytes,
                     *,
                     output_limit: int | None = None,
+                    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
                     mutation: str = change,
                 ) -> tuple[int, bytes]:
+                    if command == "tree-digest-python-v1":
+                        return run(payload, output_limit=output_limit, command=command)
                     if mutation == "contents":
                         leaf.write_bytes(b"x" * len(original))
                     elif mutation == "symlink":
@@ -435,7 +443,10 @@ class LayerCases(unittest.TestCase):
                         ),
                         result["errors"],
                     )
-                    checked.assert_called_once()
+                    self.assertEqual(
+                        [call.kwargs.get("command") for call in checked.call_args_list],
+                        [None, "tree-digest-python-v1"],
+                    )
                 leaf.unlink()
                 leaf.write_bytes(original)
                 leaf.chmod(0o644)
@@ -454,6 +465,8 @@ class LayerCases(unittest.TestCase):
                 result["errors"],
             )
             for call in checked.call_args_list:
+                if call.kwargs.get("command") == "tree-digest-python-v1":
+                    continue
                 requests = json.loads(call.args[0])["files"]
                 paths = {item["path_hex"] for item in requests}
                 self.assertNotIn(os.fsencode(leaf).hex(), paths)

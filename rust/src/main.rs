@@ -80,6 +80,8 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum ArtifactCommand {
     PythonV1,
+    #[command(hide = true)]
+    TreeDigestPythonV1,
 }
 
 #[derive(Debug, Subcommand)]
@@ -231,6 +233,9 @@ fn main() -> ExitCode {
         Command::Artifact {
             command: ArtifactCommand::PythonV1,
         } => ExitCode::from(artifact_integrity::bridge::serve_stdio()),
+        Command::Artifact {
+            command: ArtifactCommand::TreeDigestPythonV1,
+        } => ExitCode::from(artifact_integrity::bridge::serve_tree_digest_stdio()),
         Command::Device { command } => match command {
             DeviceCommand::Assess(args) => emit_result(
                 device::assess_with_recovery_manifest(

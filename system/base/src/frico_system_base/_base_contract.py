@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from ._imports import import_frico_system
 from .profiles import SUPPORTED_PROFILES
 
 if TYPE_CHECKING:
@@ -161,13 +161,16 @@ def _is_target_path(
 
 
 def _compute_base_tree_sha256(entries: list[_StagedEntry], *, profile: str) -> str:
-    hasher = hashlib.sha256()
-    hasher.update(f"frico-system-base-v1\nprofile={profile}\n".encode())
-    for ent in sorted(entries, key=lambda e: (e.path, e.kind)):
-        line = (
-            f"{ent.path}\t{ent.kind}\t{ent.mode:04o}\t"
-            f"{ent.byte_size}\t"
-            f"{ent.sha256 or ''}\t{ent.linkname or ''}\n"
+    _, _, integrity, _ = import_frico_system()
+    records = (
+        integrity.TreeDigestEntry(
+            ent.path, ent.kind, ent.mode, ent.byte_size, ent.sha256, ent.linkname
         )
-        hasher.update(line.encode("utf-8"))
-    return hasher.hexdigest()
+        for ent in entries
+    )
+    try:
+        return cast(
+            "str", integrity.canonical_tree_sha256("clean-base", records, profile=profile)
+        )
+    except integrity.IntegrityError as exc:
+        raise BaseBuildError(f"Cannot compute base_tree_sha256: {exc}") from None
