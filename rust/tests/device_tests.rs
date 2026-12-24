@@ -124,6 +124,11 @@ fn valid_locked_stock_pico4_and_a8110_probes_assess_honestly() {
     assert_eq!(report.overall_status, OverallStatus::BlockedOnPrerequisites);
     assert!(report.target_compatible);
     assert_eq!(report.exit_code(), 0);
+    assert_eq!(
+        report.observed_boot_state,
+        frico_rs::device::ObservedBootState::Locked
+    );
+    assert!(!report.already_unlocked);
     assert!(!report.native_boot_ready);
     assert!(!report.device_installation_allowed);
     assert!(!report.privacy_guarantees.raw_input_paths_emitted);
@@ -210,6 +215,7 @@ fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
         ("", "", "orange"),
         ("0", "unlocked", ""),
         ("maybe", "unlocked", "orange"),
+        ("0", "UNLOCKED", "orange"),
         ("", "", ""),
     ];
     for (flash_locked, vbmeta_state, vboot_state) in fail_closed_boot_cases {
@@ -224,7 +230,51 @@ fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
             "expected BLOCKED for ({flash_locked}, {vbmeta_state}, {vboot_state})"
         );
         assert!(!assessed.native_boot_ready);
+        assert!(!assessed.already_unlocked);
+        assert_eq!(
+            assessed.observed_boot_state,
+            frico_rs::device::ObservedBootState::Unknown
+        );
         assert!(!assessed.device_installation_allowed);
+    }
+}
+
+#[test]
+fn unlocked_stock_candidate_recognized_without_oem_eligibility() {
+    use frico_rs::device::ObservedBootState;
+
+    let mut probe = sample_probe_json();
+    let identity = &mut probe["properties"]["identity"];
+    identity["ro.product.model"] = json!("A8110");
+    identity["ro.product.device"] = json!("PICOA8110");
+    identity["ro.product.name"] = json!("Phoenix_ovs");
+    probe["runtime_observed"]["device_tree"] = json!({"compatible": ["qcom,kona-mtp"]});
+    probe["properties"]["boot_and_os"] = json!({
+        "ro.build.display.id": "5.13.8",
+        "ro.boot.flash.locked": "0",
+        "ro.boot.vbmeta.device_state": "unlocked",
+        "ro.boot.verifiedbootstate": "orange"
+    });
+    for flag in [None, Some("0"), Some("1")] {
+        if let Some(flag) = flag {
+            probe["properties"]["boot_and_os"]["sys.oem_unlock_allowed"] = json!(flag);
+        }
+        let report = assess_probe_value(&probe, None).expect("valid unlocked probe assesses");
+        assert_eq!(report.observed_boot_state, ObservedBootState::Unlocked);
+        assert!(report.already_unlocked);
+        assert_eq!(report.oem_unlock_allowed, flag);
+        assert!(!report.ram_boot_ready);
+        assert!(!report.device_installation_allowed);
+    }
+    for sibling in ["PICO 4Pro", "PICO 4Enterprise"] {
+        probe["runtime_observed"]["device_tree"]["model"] = json!(sibling);
+        let report = assess_probe_value(&probe, None).expect("wrong sibling fails closed");
+        assert_eq!(report.observed_boot_state, ObservedBootState::Unknown);
+        assert!(!report.already_unlocked);
+        assert_eq!(
+            gate_status(&report, "bootloader_authorization"),
+            GateStatus::Blocked
+        );
     }
 }
 

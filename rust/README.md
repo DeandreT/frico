@@ -4,7 +4,7 @@ MIT-licensed native Rust verification and read-only inspection tooling (`frico-r
 
 ## Scope & Limits
 
-- **No OS installer or unlock tooling:** Frico never unlocks bootloaders, bypasses Verified Boot, extracts proprietary firmware, flashes partitions, writes to a headset, or downloads packages.
+- **No OS installer or unlock tooling:** `frico-rs` does not change a bootloader, bypass Verified Boot, extract firmware, flash partitions, write to a headset, or download packages. [Owner-run private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) is separate.
 - **Validity of trust reference:** `firmware verify` and `firmware verify-manifest` check only that local non-empty regular files match the SHA-256 digest or checksum manifest you supply. Even when your digest reference comes from a trusted source, a SHA-256 match cannot prove cryptographic publisher signatures or hardware compatibility.
 - **Partial backups and snapshots vs. boot/restore readiness:** Both `frico.backup.manifest.v1` (allowlisted shared folders) and `frico.owner_shared_snapshot.v1` (owner shared-storage snapshots) cover user-accessible shared files only. Neither backs up app-private `/data/data`, keys, factory calibration, or stock PICO OS, and verifying a backup, snapshot, or restored copy never implies boot or OS installation readiness or provides stock OS rollback.
 - **Read-only hardware commands:** `hardware inspect` and `hardware video` are read-only, and **may access real, explicitly selected Linux interfaces**:
@@ -17,7 +17,7 @@ MIT-licensed native Rust verification and read-only inspection tooling (`frico-r
 
 ## Required Input Schemas
 
-- `device assess`: sanitized `frico.probe.v1` JSON (produced by Python `frico probe --format json`), with optional allowlist backup verification JSON (`frico.backup.v1` from Python `frico backup verify --format json`, or `frico.rs.backup.verify.v1` from `frico-rs --format json backup verify`; shared-storage snapshots and failed/contradictory reports are never accepted as allowlist backups).
+- `device assess`: sanitized `frico.probe.v1` JSON (produced by Python `frico probe --format json`), with optional allowlist backup verification JSON (`frico.backup.v1` from Python `frico backup verify --format json`, or `frico.rs.backup.verify.v1` from `frico-rs --format json backup verify`; shared-storage snapshots and failed/contradictory reports are never accepted as allowlist backups). See [offline recovery evidence](../docs/pico4-recovery-evidence.md) for the separate `--recovery-manifest` input and boot-state interpretation.
 - `backup verify`: private owner-only (`0700`/`0600`) directory containing either `backup-manifest.json` (`frico.backup.manifest.v1`) or `snapshot-manifest.json` (`frico.owner_shared_snapshot.v1`) plus `files/`, with optional `--restored` directory containing exported files.
 - `firmware verify`: non-empty regular local file and a 64-character lowercase hexadecimal SHA-256 digest (empty zero-byte files are rejected by design).
 - `firmware verify-manifest`: explicit directory of non-empty regular files and a GNU `SHA256SUMS` file (64 lowercase hex digits, two spaces or ` *`, clean relative POSIX path; no leading `/` or `..`). Example matching `printf 'hello world\n'` and `printf 'frico-sample\n'`:

@@ -13,8 +13,9 @@ use super::identity::{
 use super::{
     BACKUP_SCHEMA_VERSION, BackupAndRecoveryEvidence, BootloaderEvidence, CpuArchitectureEvidence,
     DisplayAndGpuEvidence, GateEvidence, GateResult, GateStatus, KernelAndRustEvidence,
-    MIN_RUST_KERNEL, MemoryHeadroomEvidence, OsArtifactLicensingEvidence, ParsedProbe,
-    STEAM_FRAME_REFERENCE_MIB, TargetIdentityEvidence, TrackingAndFirmwareEvidence,
+    MIN_RUST_KERNEL, MemoryHeadroomEvidence, ObservedBootState, OsArtifactLicensingEvidence,
+    ParsedProbe, RecoveryEvidence, STEAM_FRAME_REFERENCE_MIB, TargetIdentityEvidence,
+    TrackingAndFirmwareEvidence,
 };
 
 /// Parse Linux `uname -r` numeric prefix into `[major, minor, patch]`.
@@ -171,84 +172,107 @@ pub(super) fn evaluate_cpu_architecture_gate(parsed: &ParsedProbe) -> GateResult
     }
 }
 
-pub(super) fn evaluate_bootloader_gate(boot_props: &BTreeMap<String, String>) -> GateResult {
-    let flash_locked = get_norm_prop(boot_props, "ro.boot.flash.locked");
-    let vbmeta_state = get_norm_prop(boot_props, "ro.boot.vbmeta.device_state");
-    let vboot_state = get_norm_prop(boot_props, "ro.boot.verifiedbootstate");
-    let oem_unlock = get_norm_prop(boot_props, "sys.oem_unlock_allowed");
+pub(super) fn evaluate_bootloader_gate(
+    boot_props: &BTreeMap<String, String>,
+    target_compatible: bool,
+) -> (GateResult, ObservedBootState, Option<&'static str>) {
+    let prop = |key| boot_props.get(key).map_or("", String::as_str);
+    let flash_locked = prop("ro.boot.flash.locked");
+    let vbmeta_state = prop("ro.boot.vbmeta.device_state");
+    let vboot_state = prop("ro.boot.verifiedbootstate");
+    let oem_unlock = match prop("sys.oem_unlock_allowed") {
+        "0" => Some("0"),
+        "1" => Some("1"),
+        _ => None,
+    };
     let ab_update = get_norm_prop(boot_props, "ro.build.ab_update");
     let slot_suffix = get_norm_prop(boot_props, "ro.boot.slot_suffix");
     let dynamic_partitions = get_norm_prop(boot_props, "ro.boot.dynamic_partitions");
 
     let has_locked = flash_locked == "1"
         || vbmeta_state == "locked"
-        || matches!(vboot_state.as_str(), "green" | "yellow");
+        || matches!(vboot_state, "green" | "yellow");
     let has_unlocked = flash_locked == "0" || vbmeta_state == "unlocked" || vboot_state == "orange";
-    let has_unexpected = !matches!(flash_locked.as_str(), "" | "0" | "1")
-        || !matches!(vbmeta_state.as_str(), "" | "locked" | "unlocked")
-        || !matches!(vboot_state.as_str(), "" | "green" | "yellow" | "orange");
+    let has_unexpected = !matches!(flash_locked, "" | "0" | "1")
+        || !matches!(vbmeta_state, "" | "locked" | "unlocked")
+        || !matches!(vboot_state, "" | "green" | "yellow" | "orange");
 
-    let (status, state_classification, summary, next_action) = if has_unexpected {
+    let mut observed = ObservedBootState::Unknown;
+    let (status, state_classification, summary, next_action) = if !target_compatible {
+        (
+            GateStatus::Blocked,
+            "unconfirmed_target",
+            "The report does not confirm a standard PICO 4 candidate; its boot state is not assessed.",
+            "Use a sanitized report with consistent standard PICO 4 and ARM64 identity evidence.",
+        )
+    } else if has_unexpected {
         (
             GateStatus::Blocked,
             "unrecognized_state",
-            "Observed bootloader or Verified Boot properties contain an unrecognized or error state; failing closed.",
-            "Do not proceed with boot changes; inspect sanitized boot properties.",
+            "Bootloader or Verified Boot properties contain an unrecognized or error state.",
+            "Check the sanitized boot properties for unsupported values.",
         )
     } else if has_locked && has_unlocked {
         (
             GateStatus::Blocked,
             "conflicting_signals",
-            "Conflicting locked and unlocked bootloader/Verified Boot signals observed; failing closed.",
-            "Do not treat conflicting lock properties as unlocked; verify device state before any boot work.",
+            "The report contains conflicting locked and unlocked boot properties.",
+            "Resolve the conflicting boot properties before drawing a conclusion.",
         )
     } else if has_locked {
+        if (flash_locked, vbmeta_state) == ("1", "locked")
+            && matches!(vboot_state, "green" | "yellow")
+        {
+            observed = ObservedBootState::Locked;
+        }
         (
             GateStatus::Blocked,
             "locked_or_verified_boot",
-            "Observed properties indicate a locked bootloader or active Verified Boot; native OS replacement is blocked.",
-            "Hard policy stop: do not use exploits or security bypasses; stay on offline host preparation.",
+            "The report contains locked bootloader or active Verified Boot indicators.",
+            "Use host-side kernel and userspace checks.",
         )
     } else if flash_locked == "0" && vbmeta_state == "unlocked" && vboot_state == "orange" {
+        observed = ObservedBootState::Unlocked;
         (
             GateStatus::Warn,
             "consistent_unlocked_not_sufficient",
-            "Consistent unlocked properties observed, but unlock state alone never authorizes custom OS boot without verified recovery and board bring-up.",
-            "Confirm a vendor-supported recovery/rollback path and partition layout before any boot work.",
+            "The probe reports an already-unlocked bootloader. This observation does not verify a non-mutating way to boot Linux or authorize a device change.",
+            "Review local recovery references and independently establish a non-mutating Linux boot path before considering on-device diagnostics.",
         )
     } else if has_unlocked {
         (
             GateStatus::Blocked,
             "partial_unlock_signal",
-            "Partial unlock indicator observed without consistent flash.locked, vbmeta, and verifiedbootstate agreement; failing closed.",
-            "Never treat a partial unlock indicator as unlocked; require complete consistent boot state.",
+            "The reported unlock indicators are incomplete.",
+            "Check all three boot properties in the sanitized probe report.",
         )
     } else {
         (
             GateStatus::Blocked,
             "absent_lock_state",
-            "Bootloader lock state properties are absent; live lock state is unknown, failing closed.",
-            "Do not assume bootloader unlockability without verified boot state properties.",
+            "The report has no bootloader lock properties.",
+            "Check whether the sanitized probe report contains the three boot properties.",
         )
     };
 
-    GateResult {
+    let gate = GateResult {
         gate_id: "bootloader_authorization",
         title: "Bootloader & Verified Boot Gate",
         status,
         summary: summary.to_string(),
         evidence: GateEvidence::Bootloader(BootloaderEvidence {
-            flash_locked: canonical_binary_flag(&flash_locked),
-            vbmeta_device_state: canonical_vbmeta_state(&vbmeta_state),
-            verified_boot_state: canonical_vboot_state(&vboot_state),
-            oem_unlock_allowed: canonical_binary_flag(&oem_unlock),
+            flash_locked: canonical_binary_flag(flash_locked),
+            vbmeta_device_state: canonical_vbmeta_state(vbmeta_state),
+            verified_boot_state: canonical_vboot_state(vboot_state),
+            oem_unlock_allowed: oem_unlock,
             ab_update: canonical_bool_str(&ab_update),
             slot_suffix: canonical_slot_suffix(&slot_suffix),
             dynamic_partitions: canonical_bool_str(&dynamic_partitions),
             state_classification,
         }),
         next_action,
-    }
+    };
+    (gate, observed, oem_unlock)
 }
 
 pub(super) fn evaluate_kernel_gate(kernel_release: Option<&str>) -> GateResult {
@@ -502,7 +526,10 @@ fn is_verified_rust_allowlist_backup(map: &serde_json::Map<String, Value>) -> bo
     }
 }
 
-pub(super) fn evaluate_backup_gate(backup_verification: Option<&Value>) -> GateResult {
+pub(super) fn evaluate_backup_gate(
+    backup_verification: Option<&Value>,
+    recovery_evidence: Option<&RecoveryEvidence>,
+) -> GateResult {
     let shared_backup_verified =
         backup_verification
             .and_then(Value::as_object)
@@ -527,27 +554,36 @@ pub(super) fn evaluate_backup_gate(backup_verification: Option<&Value>) -> GateR
     unsatisfied.push(
         "App installs, app-private saves (Android/data, /data/data), device settings, accounts, keys, and calibration are NOT covered by partial shared-file backup.",
     );
-    unsatisfied.push(
-        "No verified official stock PICO OS recovery/rollback path or full OS backup is satisfied.",
-    );
+    unsatisfied
+        .push("An independent stock restore method and full OS backup coverage are unverified.");
 
-    let (summary, next_action) = if shared_backup_verified {
-        (
-            "Partial owner shared-file backup verification was recorded, but app-private saves, settings, calibration, and official stock OS recovery remain unsatisfied. Device installation remains blocked.",
-            "Separately account for app saves/settings/calibration and wait for a verified official stock PICO OS rollback path; installation remains blocked.",
-        )
+    let shared_summary = if shared_backup_verified {
+        "Partial owner shared-file backup verification was recorded."
     } else {
-        (
-            "Pre-install owner backup and stock OS recovery prerequisites are unsatisfied: no verified partial shared-file backup was recorded, app saves/settings/calibration are uncovered, and no official stock OS rollback path is verified.",
-            "Create and verify a private partial shared-file backup, separately account for app saves/settings, and wait for a verified official stock PICO OS rollback path.",
-        )
+        "No verified partial shared-file backup was recorded."
+    };
+    let (recovery_summary, next_action) = match recovery_evidence {
+        None => (
+            "No local recovery manifest was checked.",
+            "Use --recovery-manifest to check owner-selected stock archive, layout, or partition references.",
+        ),
+        Some(evidence) if evidence.checklist_complete => (
+            "All recovery checklist roles matched their recorded file sizes and digests.",
+            "Independently establish stock provenance, complete backup coverage, and a usable restore method.",
+        ),
+        Some(_) => (
+            "All listed recovery files matched, but the recovery checklist is partial.",
+            "Review the archive, layout, and missing partition roles before relying on this recovery evidence.",
+        ),
     };
 
     GateResult {
         gate_id: "pre_install_backup_and_recovery",
         title: "Pre-Install Owner Backup & Stock OS Recovery Prerequisites",
         status: GateStatus::Blocked,
-        summary: summary.to_string(),
+        summary: format!(
+            "{shared_summary} {recovery_summary} Device installation remains blocked."
+        ),
         evidence: GateEvidence::BackupAndRecovery(BackupAndRecoveryEvidence {
             backup_report_provided: backup_verification.is_some(),
             shared_file_backup_verified: shared_backup_verified,

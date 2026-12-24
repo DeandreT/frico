@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, NoReturn, Sequence
@@ -22,6 +23,7 @@ from .backup import (
 from .compat import COMPATIBILITY_MATRIX, assess_probe_report
 from .image_inspect import ImageInspectionError, inspect_local_artifact
 from .probe import run_read_only_probe
+from .recovery import RecoveryError
 
 
 class _CliUsageError(Exception):
@@ -83,6 +85,33 @@ def _emit_json(data: dict[str, Any]) -> None:
     print(json.dumps(data, indent=2, sort_keys=False))
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Assessment input contains duplicate JSON keys.")
+    return result
+
+
+def _reject_nonfinite(_: str) -> NoReturn:
+    raise ValueError("Assessment input contains a non-finite JSON number.")
+
+
+def _finite_json_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        _reject_nonfinite(raw)
+    return value
+
+
+def _read_assessment_json(path: str) -> Any:
+    return json.loads(
+        Path(path).read_text(encoding="utf-8"),
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_nonfinite,
+        parse_float=_finite_json_float,
+    )
+
+
 def _format_probe_text(report: dict[str, Any], assessment: dict[str, Any]) -> str:
     lines: list[str] = [
         "Frico Read-Only PICO 4 First Probe (Sanitized)",
@@ -110,11 +139,17 @@ def _format_assessment_text(assessment: dict[str, Any]) -> str:
         "Frico Offline Compatibility Gate Assessment",
         "===========================================",
         f"Overall Status   : {assessment['overall_status']}",
+        f"Observed Boot    : {assessment['observed_boot_state']}",
+        f"OEM Unlock Flag  : {assessment['oem_unlock_allowed'] or 'unknown'}",
+        f"RAM Boot Ready   : {assessment['ram_boot_ready']}",
         f"Native Boot Ready: {assessment['native_boot_ready']}",
         f"Summary          : {assessment['summary']}",
         "",
         "Gates:",
     ]
+    recovery = assessment["recovery_evidence"]
+    if recovery is not None:
+        lines.insert(-2, f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched")
     for gate in assessment["gates"]:
         lines.append(f"  [{gate['status']:7s}] {gate['title']}")
         lines.append(f"            {gate['summary']}")
@@ -395,6 +430,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_assess.add_argument(
+        "--recovery-manifest",
+        type=Path,
+        help="Verify listed local recovery references read-only; does not establish restore capability.",
+    )
+    p_assess.add_argument(
         "--format",
         choices=("text", "json"),
         default="text",
@@ -630,25 +670,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "assess":
-        path = Path(args.probe_json)
+        json_stop_code = "INVALID_PROBE_JSON"
         try:
-            raw = path.read_text(encoding="utf-8")
-            parsed = json.loads(raw)
-            backup_ver: dict[str, Any] | None = None
-            if args.backup_verify_json is not None:
-                bpath = Path(args.backup_verify_json)
-                braw = bpath.read_text(encoding="utf-8")
-                bparsed = json.loads(braw)
-                if not isinstance(bparsed, dict):
-                    raise ValueError("Backup verification JSON must be a JSON object.")
-                backup_ver = bparsed
-            assessment = assess_probe_report(parsed, backup_verification=backup_ver)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
-            reason = (
-                "Unable to read input JSON file."
-                if isinstance(exc, OSError)
-                else str(exc)
+            parsed = _read_assessment_json(args.probe_json)
+            json_stop_code = "INVALID_BACKUP_VERIFY_JSON"
+            backup_ver = (
+                _read_assessment_json(args.backup_verify_json) if args.backup_verify_json is not None else None
             )
+        except (OSError, ValueError, RecursionError):
+            reason = "Assessment input could not be read as strict JSON."
+            if args.format == "json":
+                _emit_json({"status": "SAFETY_STOP", "stop_code": json_stop_code, "stop_reason": reason})
+            else:
+                print(f"Assessment error ({json_stop_code}): {reason}", file=sys.stderr)
+            return 2
+
+        try:
+            if args.backup_verify_json is not None and not isinstance(backup_ver, dict):
+                raise ValueError("Backup verification JSON must be a JSON object.")
+            assessment = assess_probe_report(
+                parsed, backup_verification=backup_ver, recovery_manifest=args.recovery_manifest
+            )
+        except RecoveryError as exc:
+            if args.format == "json":
+                _emit_json({"status": "SAFETY_STOP", "stop_code": exc.code, "stop_reason": str(exc)})
+            else:
+                print(f"Assessment error ({exc.code}): {exc}", file=sys.stderr)
+            return 2
+        except ValueError as exc:
+            reason = str(exc)
             err = {"status": "ERROR", "reason": reason}
             if args.format == "json":
                 _emit_json(err)

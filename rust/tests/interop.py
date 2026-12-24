@@ -174,6 +174,8 @@ def _run_cli(
     bin_path: Path,
     qemu_wrapper: list[str],
     args: list[str],
+    *,
+    cwd: Path | None = None,
 ) -> tuple[int, str, str]:
     cmd = [*qemu_wrapper, str(bin_path), *args]
     proc = subprocess.run(
@@ -183,8 +185,20 @@ def _run_cli(
         text=True,
         check=False,
         timeout=60,
+        cwd=cwd,
     )
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def _run_python_assess(
+    args: list[str], fmt: str, *, cwd: Path | None = None
+) -> tuple[int, str, str]:
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "frico", "assess", *args, "--format", fmt],
+        env={**os.environ, "PYTHONPATH": str(SRC_DIR)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=60, cwd=cwd,
+    )
+    return result.returncode, result.stdout, result.stderr
 
 
 def _parse_json_stdout(stdout: str, context: str) -> dict[str, Any]:
@@ -194,6 +208,148 @@ def _parse_json_stdout(stdout: str, context: str) -> dict[str, Any]:
         raise AssertionError(f"{context}: stdout is not valid JSON: {exc}") from exc
     _assert(isinstance(parsed, dict), f"{context}: JSON root must be an object")
     return parsed
+
+
+def _check_recovery_assess(
+    root: Path, probe: dict[str, Any], bin_path: Path, wrapper: list[str], sentinels: list[str]
+) -> None:
+    candidate_path = root / "unlocked-probe.json"
+    manifest = root / "recovery-fixture.json"
+    candidate = copy.deepcopy(probe)
+    candidate["properties"]["identity"].update({
+        "ro.product.model": "A8110", "ro.product.device": "PICOA8110", "ro.product.name": "Phoenix_ovs",
+    })
+    candidate["properties"]["boot_and_os"].update({
+        "ro.build.display.id": "5.13.8", "ro.boot.flash.locked": "0", "ro.boot.vbmeta.device_state": "unlocked",
+        "ro.boot.verifiedbootstate": "orange", "sys.oem_unlock_allowed": "0",
+    })
+    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+    files = []
+    for role in (
+        "stock_archive", "gpt_layout", "abl_a", "abl_b", "boot_a", "boot_b", "devinfo",
+        "dtbo_a", "dtbo_b", "modemst1", "modemst2", "persist", "vbmeta_a", "vbmeta_b",
+    ):
+        name = f"fixture-{role}.bin"
+        payload = f"Fictitious recovery reference: {role}".encode()
+        reference = root / name
+        reference.write_bytes(payload)
+        reference.chmod(0o600)
+        digest = hashlib.sha256(payload).hexdigest()
+        files.append({"role": role, "path": name, "size": len(payload), "sha256": digest})
+        sentinels.extend((name, digest))
+    sentinels.append(manifest.name)
+
+    def check(
+        entries: list[dict[str, Any]], expected: str, *, location: Path = manifest, cwd: Path | None = None
+    ) -> None:
+        location.write_text(json.dumps({"schema_version": "frico.recovery.manifest.v1", "files": entries}))
+        location.chmod(0o600)
+        manifest_arg = str(location if cwd is None else location.relative_to(cwd))
+        args = [str(candidate_path), "--recovery-manifest", manifest_arg]
+        py_rc, py_out, py_err = _run_python_assess(args, "json", cwd=cwd)
+        rc, out, err = _run_cli(bin_path, wrapper, ["--format", "json", "device", "assess", *args], cwd=cwd)
+        _assert_no_leaks(out + err + py_out + py_err, sentinels, "recovery assess")
+        py_result = _parse_json_stdout(py_out, "Python recovery assess")
+        result = _parse_json_stdout(out, "Rust recovery assess")
+        if expected in ("partial", "complete"):
+            _assert(rc == py_rc == 0, "matching recovery references did not verify")
+            for key in ("observed_boot_state", "already_unlocked", "oem_unlock_allowed", "recovery_evidence"):
+                _assert(result[key] == py_result[key], f"recovery assessment differs for {key}")
+            _assert(result["already_unlocked"] and result["oem_unlock_allowed"] == "0", "missing unlocked observation")
+            _assert(result["recovery_evidence"]["checklist_complete"] == (expected == "complete"), "wrong coverage")
+            for report in (result, py_result):
+                _assert_no_install_claim(report, "recovery assess")
+                _assert(report["ram_boot_ready"] is False, "recovery evidence cannot establish RAM boot")
+        else:
+            _assert(rc == py_rc == 2, "invalid recovery reference did not fail")
+            _assert(result["stop_code"] == py_result["stop_code"] == expected, "recovery refusal codes differ")
+
+    check(files[:2], "partial")
+    check(files, "complete")
+    ancestor = root / "writable-ancestor"
+    private = ancestor / "private"
+    private.mkdir(mode=0o700, parents=True)
+    reference = private / str(files[0]["path"])
+    reference.write_bytes((root / reference.name).read_bytes())
+    reference.chmod(0o600)
+    nested_manifest = private / manifest.name
+    ancestor.chmod(0o777)
+    check(files[:1], "UNSAFE_RECOVERY_PATH", location=nested_manifest)
+    check(files[:1], "UNSAFE_RECOVERY_PATH", location=nested_manifest, cwd=private)
+    ancestor.chmod(0o1777)
+    check(files[:1], "partial", location=nested_manifest)
+    check(files[:1], "partial", location=nested_manifest, cwd=private)
+
+    check([files[0], {**files[1], "path": files[0]["path"]}], "INVALID_RECOVERY_MANIFEST")
+    target = root / str(files[0]["path"])
+    alias = root / "fictional-alias.bin"
+    os.link(target, alias)
+    check(files[:1], "UNSAFE_RECOVERY_PATH")
+    alias.unlink()
+    alias.symlink_to(target)
+    check([{**files[0], "path": alias.name}], "UNSAFE_RECOVERY_PATH")
+    target.chmod(0o640)
+    check(files[:1], "UNSAFE_RECOVERY_PATH")
+    target.chmod(0o600)
+    target.write_bytes(bytes(int(files[0]["size"])))
+    check(files[:1], "RECOVERY_REFERENCE_MISMATCH")
+    _check_assessment_input_boundaries(candidate_path, candidate, bin_path, wrapper, sentinels)
+
+
+def _check_assessment_input_boundaries(
+    probe_path: Path, probe: dict[str, Any], bin_path: Path, wrapper: list[str], sentinels: list[str]
+) -> None:
+    baseline = json.dumps(probe)
+    backup = probe_path.with_name("strict-backup-fixture.json")
+    sentinel = "PRIVATE_PROBE_FIELD_26"
+    sentinels = [*sentinels, sentinel]
+
+    def run(args: list[str], fmt: str = "json") -> tuple[tuple[int, str], tuple[int, str]]:
+        py_rc, py_out, py_err = _run_python_assess(args, fmt)
+        rs_rc, rs_out, rs_err = _run_cli(bin_path, wrapper, ["--format", fmt, "device", "assess", *args])
+        _assert_no_leaks(py_out + py_err + rs_out + rs_err, sentinels, "assessment input boundaries")
+        return (py_rc, py_out), (rs_rc, rs_out)
+
+    for field in (
+        f'"{sentinel}":NaN', f'"{sentinel}":Infinity', f'"{sentinel}":-Infinity',
+        f'"{sentinel}":1e999', f'"{sentinel}":0,"{sentinel}":1',
+    ):
+        probe_path.write_text("{" + field + "," + baseline[1:], encoding="utf-8")
+        for rc, out in run([str(probe_path)]):
+            _assert(rc == 2 and _parse_json_stdout(out, "invalid probe")["stop_code"] == "INVALID_PROBE_JSON",
+                    "invalid JSON probe was not refused")
+
+        probe_path.write_text(baseline, encoding="utf-8")
+        backup.write_text("{" + field + "}", encoding="utf-8")
+        for rc, out in run([str(probe_path), "--backup-verify-json", str(backup)]):
+            _assert(rc == 2 and _parse_json_stdout(out, "invalid backup")["stop_code"] == "INVALID_BACKUP_VERIFY_JSON",
+                    "invalid JSON backup report was not refused")
+
+    for sibling in ("PICO 4Pro", "PICO 4Enterprise"):
+        wrong_sibling = copy.deepcopy(probe)
+        wrong_sibling["runtime_observed"]["device_tree"]["model"] = sibling
+        probe_path.write_text(json.dumps(wrong_sibling), encoding="utf-8")
+        (py_rc, py_out), (rs_rc, rs_out) = run([str(probe_path)])
+        _assert(py_rc == 0 and rs_rc == 2, "wrong sibling changed established CLI exit semantics")
+        for out in (py_out, rs_out):
+            assessment = _parse_json_stdout(out, "wrong device-tree sibling")
+            _assert(assessment["observed_boot_state"] == "unknown" and not assessment["already_unlocked"],
+                    "wrong device-tree sibling was recognized")
+
+    private_fields = copy.deepcopy(probe)
+    private_fields["identity"]["status"] = sentinel
+    private_fields["properties"]["boot_and_os"].update(dict.fromkeys(
+        ("ro.build.ab_update", "ro.boot.slot_suffix", "ro.boot.dynamic_partitions"), sentinel
+    ))
+    probe_path.write_text(json.dumps(private_fields), encoding="utf-8")
+    run([str(probe_path)], "text")
+    for _, out in run([str(probe_path)]):
+        assessment = _parse_json_stdout(out, "canonical probe labels")
+        evidence = {gate["gate_id"]: gate["evidence"] for gate in assessment["gates"]}
+        _assert(evidence["target_identity"]["reported_status"] == "unrecognized_status",
+                "unexpected target status was not canonicalized")
+        _assert(list(evidence["bootloader_authorization"].values()).count("unrecognized") == 3,
+                "optional boot properties were not canonicalized")
 
 
 def _generate_python_probe_report(work_root: Path, serial: str) -> dict[str, Any]:
@@ -424,6 +580,8 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
         _assert(rs_non_pico.get("target_compatible") is False, "non-PICO must report target_compatible=False")
         _assert_no_install_claim(rs_non_pico, "device assess incompatible")
         completed.append("device_assess_python_rust_interop")
+        _check_recovery_assess(root, probe_report, bin_path, qemu_wrapper, all_sentinels)
+        completed.append("recovery_assess_python_rust_interop")
 
         # 3. Rust backup verify on Python allowlist v1 backup (with and without restored copy + corruption).
         for fmt in ("json", "text"):

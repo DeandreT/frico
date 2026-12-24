@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT
+"""Offline gates; set FRICO_KERNEL_TEST_BUNDLE to exercise the actual build."""
+
+import os
+from pathlib import Path
+import struct
+import unittest
+
+import libfdt
+
+import phoenix_kernel as kernel
+
+
+def set_config(config: bytes, symbol: str, value: bytes) -> bytes:
+    key = symbol.encode("ascii")
+    lines = [
+        line for line in config.splitlines()
+        if not line.startswith(key + b"=") and line != b"# " + key + b" is not set"
+    ]
+    lines.append(key + b"=" + value)
+    return b"\n".join(lines) + b"\n"
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.config = (
+            b"# Linux/arm64 7.2.0 Kernel Configuration\n"
+            b"CONFIG_ARM64=y\n"
+            b"CONFIG_CC_IS_CLANG=y\n"
+            b"CONFIG_CLANG_VERSION=210108\n"
+            + kernel.FRAGMENT.read_bytes()
+        )
+
+    def test_required_config(self):
+        kernel.audit_config(self.config)
+
+    def test_unsafe_config(self):
+        for symbol in (
+            "CONFIG_BLOCK",
+            "CONFIG_SCSI_UFS_QCOM",
+            "CONFIG_USB",
+            "CONFIG_USB_DWC3_DUAL_ROLE",
+            "CONFIG_USB_CONFIGFS_MASS_STORAGE",
+            "CONFIG_TYPEC_QCOM_PMIC",
+            "CONFIG_REGULATOR_QCOM_USB_VBUS",
+            "CONFIG_BATTERY_PICO4_PM8150B",
+            "CONFIG_CHARGER_OTHER",
+            "CONFIG_NVMEM_REBOOT_MODE",
+            "CONFIG_PSTORE",
+            "CONFIG_DEBUG_FS_ALLOW_ALL",
+            "CONFIG_INET",
+            "CONFIG_IPV6",
+            "CONFIG_BRIDGE",
+            "CONFIG_MODULES",
+        ):
+            with self.subTest(symbol=symbol), self.assertRaises(kernel.AuditError):
+                kernel.audit_config(set_config(self.config, symbol, b"y"))
+
+    def test_unresolved_fragment(self):
+        with self.assertRaisesRegex(kernel.AuditError, "resolved"):
+            kernel.audit_config(kernel.FRAGMENT.read_bytes())
+
+
+@unittest.skipUnless(os.environ.get("FRICO_KERNEL_TEST_BUNDLE"), "real build bundle not supplied")
+class RealBundleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bundle = Path(os.environ["FRICO_KERNEL_TEST_BUNDLE"])
+        cls.dtb = (cls.bundle / kernel.DT_NAME).read_bytes()
+        cls.nodes = {
+            node.compatibles[0]: node.path
+            for node in kernel.parse_dtb_bytes(cls.dtb).nodes if node.compatibles
+        }
+
+    def mutate(self, path, change):
+        tree = libfdt.Fdt(self.dtb)
+        tree.resize(len(self.dtb) + 1024)
+        change(tree, tree.path_offset(path))
+        tree.pack()
+        return bytes(tree.as_bytearray())
+
+    def test_real_build(self):
+        report = kernel.audit_bundle(self.bundle)
+        self.assertTrue(report["verified"])
+        self.assertEqual(set(report["sha256"]), set(kernel.LIMITS) - {kernel.RECORD})
+        self.assertEqual(report["declared_thermal_zones"], {"tsens": 14, "pmic": 3})
+        self.assertFalse(report["physical_validation"])
+        self.assertIn("blocked", report["physical_usb"])
+
+    def test_dt_cannot_reenable_storage_or_power_drivers(self):
+        paths = [
+            kernel.UFS_HOST,
+            kernel.UFS_PHY,
+            self.nodes["qcom,pm8150b-typec"],
+            self.nodes["qcom,pm8150b-vbus-reg"],
+            self.nodes["pico,phoenix-pm8150b-battery"],
+            kernel.USB3_PHY,
+        ]
+        for path in paths:
+            with self.subTest(path=path), self.assertRaises(kernel.AuditError):
+                kernel.audit_dtb(self.mutate(path, lambda f, n: f.setprop_str(n, "status", "okay")))
+
+    def test_wrong_usb_role_or_phy(self):
+        for change in (
+            lambda f, n: f.setprop_str(n, "dr_mode", "otg"),
+            lambda f, n: f.setprop(n, "usb-role-switch", b""),
+            lambda f, n: f.setprop_str(n, "phy-names", "usb3-phy"),
+            lambda f, n: f.setprop_u32(n, "phys", 0),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(kernel.AuditError, "fixed peripheral"):
+                kernel.audit_dtb(self.mutate(kernel.USB_CONTROLLER, change))
+
+    def test_wrong_identity(self):
+        mutated = self.mutate("/", lambda f, n: f.setprop_str(n, "model", "Wrong board"))
+        with self.assertRaisesRegex(kernel.AuditError, "identity"):
+            kernel.audit_dtb(mutated)
+
+    def test_thermal_specifiers_must_be_complete_and_distinct(self):
+        tree = libfdt.Fdt(self.dtb)
+        cpu0 = "/thermal-zones/cpu0-thermal"
+        cpu1 = "/thermal-zones/cpu1-thermal"
+        pmic = "/thermal-zones/pm8150-thermal"
+
+        def specifier(path):
+            return bytes(tree.getprop(tree.path_offset(path), "thermal-sensors"))
+
+        for path, data in (
+            (cpu0, specifier(cpu0)[:4]),                        # missing TSENS index
+            (cpu0, specifier(cpu0)[:4] + struct.pack(">I", 16)), # outside TSENS0's range
+            (cpu0, specifier(cpu1)),                            # duplicate CPU1 channel
+            (pmic, specifier(pmic) + struct.pack(">I", 0)),       # PMIC has no argument cells
+            (pmic, specifier("/thermal-zones/pm8150b-thermal")),  # wrong PMIC die
+        ):
+            mutated = self.mutate(path, lambda f, n: f.setprop(n, "thermal-sensors", data))
+            with self.subTest(path=path, data=data), self.assertRaisesRegex(kernel.AuditError, "sensor mapping"):
+                kernel.audit_dtb(mutated)
+
+    def test_thermal_provider_arity_is_pinned(self):
+        mutated = self.mutate(
+            kernel.TSENS0, lambda f, n: f.setprop_u32(n, "#thermal-sensor-cells", 0),
+        )
+        with self.assertRaisesRegex(kernel.AuditError, "specifier arity"):
+            kernel.audit_dtb(mutated)
+
+    def test_cutoff_cannot_be_missing_or_raised(self):
+        zone = "/thermal-zones/cpu0-thermal/trips"
+        tree = libfdt.Fdt(self.dtb)
+        node = tree.first_subnode(tree.path_offset(zone))
+        while tree.getprop(node, "type").as_str() != "critical":
+            node = tree.next_subnode(node)
+        trip = f"{zone}/{tree.get_name(node)}"
+        for change in (
+            lambda f, n: f.setprop(n, "temperature", struct.pack(">I", 120_000)),
+            lambda f, n: f.del_node(n),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(kernel.AuditError, "critical thermal"):
+                kernel.audit_dtb(self.mutate(trip, change))
+
+    def test_extra_bytes_after_the_fdt_are_refused(self):
+        with self.assertRaisesRegex(kernel.AuditError, "exactly one"):
+            kernel.audit_dtb(self.dtb + b"\0")
+
+
+if __name__ == "__main__":
+    unittest.main()

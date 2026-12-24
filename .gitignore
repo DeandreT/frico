@@ -59,6 +59,11 @@ persist-backup*/
 dumps/
 dump/
 firmware/
+!/bringup/firmware/
+/bringup/firmware/*
+!/bringup/firmware/*.py
+!/bringup/firmware/README.md
+/bringup/firmware/*/
 persist/
 vendor-blobs/
 staging/

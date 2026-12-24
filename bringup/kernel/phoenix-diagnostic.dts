@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: MIT
+// Compile this wrapper with the pinned upstream tree read-only and dtc without -@.
+#include "sm8250-pico4-phoenix.dts"
+
+&ufs_mem_hc { status = "disabled"; };
+&ufs_mem_phy { status = "disabled"; };
+
+// Keep the TSENS and PMIC dies' thermal zones, trips, ADCs and cooling maps.
+// PM8150B's community battery driver programs the charger on probe.
+&spmi_bus {
+	pmic@0 {
+		rtc@6000 { status = "disabled"; };
+	};
+	pmic@2 {
+		battery@4000 { status = "disabled"; };
+	};
+};
+
+// The fixed USB2 gadget path does not bind the PD PHY or source VBUS.
+&usb_1_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+	/delete-property/ usb-role-switch;
+	/delete-node/ ports;
+};
+&usb_1_qmpphy {
+	status = "disabled";
+	/delete-node/ ports;
+};
+&pm8150b_typec {
+	status = "disabled";
+	/delete-node/ connector;
+};
+&pm8150b_vbus { status = "disabled"; };
+&{/usb-sbu-mux} {
+	status = "disabled";
+	/delete-node/ port;
+};
+&i2c15 {
+	status = "disabled";
+	fsa4480@42 {
+		status = "disabled";
+		/delete-node/ port;
+	};
+};
+
+// Describe the present hardware, but do not bring it up or request firmware.
+&gpu { status = "disabled"; };
+&gmu { status = "disabled"; };
+&mdss { status = "disabled"; };
+&display_panel {
+	status = "disabled";
+	/delete-property/ pico4,on-command;
+	/delete-property/ pico4,off-command;
+};
+&mdss_dp { status = "disabled"; };
+&mdss_dp_out { /delete-property/ remote-endpoint; };
+&adsp { status = "disabled"; };
+&cdsp { status = "disabled"; };
+&slpi { status = "disabled"; };
+&sound { status = "disabled"; };
+&camss { status = "disabled"; };
+&cci0 { status = "disabled"; };
+&cci1 { status = "disabled"; };
+&venus { status = "disabled"; };
+&pcie0 { status = "disabled"; };
+&pcie0_phy { status = "disabled"; };
+&uart6 { status = "disabled"; };
+&spi19 { status = "disabled"; };
+&{/station-power} { status = "disabled"; };
+&pon { status = "disabled"; };
+&{/reserved-memory/ramoops@b0000000} { status = "disabled"; };

@@ -6,9 +6,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 
 from .probe import SCHEMA_VERSION, classify_target_identity
+from .recovery import verify_recovery_manifest
 
 _KERNEL_VER_RE: Final[re.Pattern[str]] = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
 _ARM64_ABIS: Final[frozenset[str]] = frozenset({"arm64-v8a", "aarch64"})
@@ -184,6 +186,7 @@ def assess_probe_report(
     report: dict[str, Any],
     *,
     backup_verification: Mapping[str, Any] | None = None,
+    recovery_manifest: Path | None = None,
 ) -> dict[str, Any]:
     """Evaluate a sanitized `frico.probe.v1` JSON report against Steam Frame OS port gates.
 
@@ -223,7 +226,11 @@ def assess_probe_report(
     raw_allowed = identity.get("allowed")
     raw_status = identity.get("status")
     reported_allowed = raw_allowed is True
-    reported_status = raw_status if isinstance(raw_status, str) else "invalid_status"
+    reported_status = "invalid_status"
+    if isinstance(raw_status, str):
+        reported_status = raw_status if raw_status in (
+            "confirmed_pico4_candidate", "pico_other_variant", "non_pico_device", "unverified_identity"
+        ) else "unrecognized_status"
 
     gates: list[GateResult] = []
 
@@ -357,19 +364,25 @@ def assess_probe_report(
         )
 
     # 3. Bootloader & Verified Boot Authorization Gate — fail closed on any conflict or partial signal.
-    flash_locked = boot_props.get("ro.boot.flash.locked", "").strip().lower()
-    vbmeta_state = boot_props.get("ro.boot.vbmeta.device_state", "").strip().lower()
-    vboot_state = boot_props.get("ro.boot.verifiedbootstate", "").strip().lower()
-    oem_unlock = boot_props.get("sys.oem_unlock_allowed", "").strip().lower()
+    flash_locked = boot_props.get("ro.boot.flash.locked", "")
+    vbmeta_state = boot_props.get("ro.boot.vbmeta.device_state", "")
+    vboot_state = boot_props.get("ro.boot.verifiedbootstate", "")
+    oem_unlock = boot_props.get("sys.oem_unlock_allowed", "")
+    target_compatible = gates[0].status == "PASS" and gates[1].status != "BLOCKED"
+    observed_boot_state = "unknown"
+
+    def optional_boot_label(key: str, *allowed: str) -> str | None:
+        value = boot_props.get(key, "").strip().lower()
+        return (value if value in allowed else "unrecognized") if value else None
 
     boot_evidence = {
-        "ro.boot.flash.locked": flash_locked or None,
-        "ro.boot.vbmeta.device_state": vbmeta_state or None,
-        "ro.boot.verifiedbootstate": vboot_state or None,
-        "sys.oem_unlock_allowed": oem_unlock or None,
-        "ro.build.ab_update": boot_props.get("ro.build.ab_update"),
-        "ro.boot.slot_suffix": boot_props.get("ro.boot.slot_suffix"),
-        "ro.boot.dynamic_partitions": boot_props.get("ro.boot.dynamic_partitions"),
+        "ro.boot.flash.locked": flash_locked if flash_locked in ("0", "1") else None,
+        "ro.boot.vbmeta.device_state": vbmeta_state if vbmeta_state in ("locked", "unlocked") else None,
+        "ro.boot.verifiedbootstate": vboot_state if vboot_state in ("green", "yellow", "orange", "red") else None,
+        "sys.oem_unlock_allowed": oem_unlock if oem_unlock in ("0", "1") else None,
+        "ro.build.ab_update": optional_boot_label("ro.build.ab_update", "true", "false"),
+        "ro.boot.slot_suffix": optional_boot_label("ro.boot.slot_suffix", "_a", "_b", "a", "b"),
+        "ro.boot.dynamic_partitions": optional_boot_label("ro.boot.dynamic_partitions", "true", "false"),
     }
 
     has_locked_signal = (
@@ -388,94 +401,55 @@ def assess_probe_report(
         or vboot_state not in ("", "green", "yellow", "orange")
     )
 
-    if has_unexpected_signal:
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="BLOCKED",
-                summary=(
-                    "Observed bootloader or Verified Boot properties contain an unrecognized or error "
-                    "state; failing closed."
-                ),
-                evidence=boot_evidence,
-                next_action="Inspect raw sanitized boot properties; do not proceed with boot or flashing changes.",
-            )
-        )
+    if not target_compatible:
+        status, classification = "BLOCKED", "unconfirmed_target"
+        summary = "The report does not confirm a standard PICO 4 candidate; its boot state is not assessed."
+        next_action = "Use a sanitized report with consistent standard PICO 4 and ARM64 identity evidence."
+    elif has_unexpected_signal:
+        status, classification = "BLOCKED", "unrecognized_state"
+        summary = "Bootloader or Verified Boot properties contain an unrecognized or error state."
+        next_action = "Check the sanitized boot properties for unsupported values."
     elif has_locked_signal and has_unlocked_signal:
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="BLOCKED",
-                summary=(
-                    "Conflicting bootloader/Verified Boot signals observed (locked and unlocked "
-                    "indicators reported simultaneously); failing closed."
-                ),
-                evidence=boot_evidence,
-                next_action="Do not treat conflicting lock properties as unlocked; verify device state before any boot work.",
-            )
+        status, classification = "BLOCKED", "conflicting_signals"
+        summary = "The report contains conflicting locked and unlocked boot properties."
+        next_action = "Resolve the conflicting boot properties before drawing a conclusion."
+    elif flash_locked == "0" and vbmeta_state == "unlocked" and vboot_state == "orange":
+        status, classification = "WARN", "consistent_unlocked_not_sufficient"
+        observed_boot_state = "unlocked"
+        summary = (
+            "The probe reports an already-unlocked bootloader. This observation does not verify "
+            "a non-mutating way to boot Linux or authorize a device change."
+        )
+        next_action = (
+            "Review local recovery references and independently establish a non-mutating Linux boot "
+            "path before considering on-device diagnostics."
         )
     elif has_locked_signal:
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="BLOCKED",
-                summary=(
-                    "Observed properties indicate a locked bootloader or active Verified Boot. "
-                    "Native OS replacement cannot proceed without an official vendor-supported unlock and rollback path."
-                ),
-                evidence=boot_evidence,
-                next_action=(
-                    "Hard policy stop: do not use exploits or security bypasses. "
-                    "Confirm whether PICO provides an official unlock/dev path; otherwise stay on host-side prep."
-                ),
-            )
-        )
-    elif flash_locked == "0" and vbmeta_state == "unlocked" and vboot_state == "orange":
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="WARN",
-                summary=(
-                    "Observed properties consistently report an unlocked bootloader state; an unlock "
-                    "signal alone is NOT sufficient to boot a custom OS without a verified vendor-supported "
-                    "boot/rollback path, partition layout, and physical board bring-up."
-                ),
-                evidence=boot_evidence,
-                next_action=(
-                    "Verify a supported recovery/rollback path and exact partition layout via "
-                    "authorized interfaces before any kernel boot experiments."
-                ),
-            )
-        )
+        status, classification = "BLOCKED", "locked_or_verified_boot"
+        if flash_locked == "1" and vbmeta_state == "locked" and vboot_state in ("green", "yellow"):
+            observed_boot_state = "locked"
+        summary = "The report contains locked bootloader or active Verified Boot indicators."
+        next_action = "Use host-side kernel and userspace checks."
     elif has_unlocked_signal:
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="BLOCKED",
-                summary=(
-                    "Partial or uncorroborated bootloader unlock indicator observed without consistent "
-                    "flash.locked, vbmeta, and verifiedbootstate agreement; failing closed."
-                ),
-                evidence=boot_evidence,
-                next_action="Never treat a single unlock property as sufficient to boot; confirm complete, consistent boot state.",
-            )
-        )
+        status, classification = "BLOCKED", "partial_unlock_signal"
+        summary = "The reported unlock indicators are incomplete."
+        next_action = "Check all three boot properties in the sanitized probe report."
     else:
-        gates.append(
-            GateResult(
-                gate_id="bootloader_authorization",
-                title="Bootloader & Verified Boot Gate",
-                status="BLOCKED",
-                summary="Bootloader lock state properties were absent; live lock state is unknown, failing closed.",
-                evidence=boot_evidence,
-                next_action="Do not assume bootloader unlockability without explicit verified state.",
-            )
+        status, classification = "BLOCKED", "absent_lock_state"
+        summary = "The report has no bootloader lock properties."
+        next_action = "Check whether the sanitized probe report contains the three boot properties."
+
+    boot_evidence["state_classification"] = classification
+    gates.append(
+        GateResult(
+            gate_id="bootloader_authorization",
+            title="Bootloader & Verified Boot Gate",
+            status=status,
+            summary=summary,
+            evidence=boot_evidence,
+            next_action=next_action,
         )
+    )
 
     # 4. Kernel Baseline & Rust Policy Gate
     # Note: Using existing upstream/community Linux drivers does NOT require Rust (CONFIG_RUST);
@@ -697,22 +671,25 @@ def assess_probe_report(
         [
             "App installations, app-private saves (Android/data, /data/data), device settings, "
             "accounts, keys, and factory calibration are NOT covered by Frico shared-file backup.",
-            "No verified official stock PICO OS recovery/rollback path or full OS backup is satisfied.",
+            "An independent stock restore method and full OS backup coverage are unverified.",
         ]
     )
 
-    backup_gate_summary = (
-        "Offline verification of a partial owner shared-file backup was recorded, but app saves, "
-        "settings, keys/calibration, and an official stock PICO OS recovery/rollback path remain "
-        "unsatisfied. Verifying backed-up shared files alone does NOT imply device installation readiness; "
-        "device installation remains blocked."
+    recovery_evidence = verify_recovery_manifest(recovery_manifest) if recovery_manifest is not None else None
+    if recovery_evidence is None:
+        recovery_summary = "No local recovery manifest was checked."
+        recovery_next_action = "Use --recovery-manifest to check owner-selected stock archive, layout, or partition references."
+    elif recovery_evidence["checklist_complete"]:
+        recovery_summary = "All recovery checklist roles matched their recorded file sizes and digests."
+        recovery_next_action = "Independently establish stock provenance, complete backup coverage, and a usable restore method."
+    else:
+        recovery_summary = "All listed recovery files matched, but the recovery checklist is partial."
+        recovery_next_action = "Review the archive, layout, and missing partition roles before relying on this recovery evidence."
+
+    shared_summary = (
+        "Partial owner shared-file backup verification was recorded."
         if shared_backup_verified
-        else (
-            "Pre-install owner backup and stock OS recovery prerequisites are unsatisfied: no verified "
-            "partial shared-file backup was recorded, app saves/settings/calibration are not covered by "
-            "Frico, and no official stock PICO OS rollback/recovery path is verified. Device installation "
-            "remains blocked."
-        )
+        else "No verified partial shared-file backup was recorded."
     )
 
     gates.append(
@@ -720,7 +697,7 @@ def assess_probe_report(
             gate_id="pre_install_backup_and_recovery",
             title="Pre-Install Owner Backup & Stock OS Recovery Prerequisites",
             status="BLOCKED",
-            summary=backup_gate_summary,
+            summary=f"{shared_summary} {recovery_summary} Device installation remains blocked.",
             evidence={
                 "shared_file_backup_verified": shared_backup_verified,
                 "shared_file_backup_scope": "partial_owner_shared_files_only",
@@ -731,16 +708,7 @@ def assess_probe_report(
                 "device_installation_allowed": False,
                 "unsatisfied_prerequisites": unsatisfied_backup_prereqs,
             },
-            next_action=(
-                "Separately account for app saves/settings/calibration and wait for a verified official "
-                "stock PICO OS recovery/rollback path; device installation remains blocked."
-                if shared_backup_verified
-                else (
-                    "Run `frico backup plan`, then `frico backup create --dest <new-private-dir>` and "
-                    "`frico backup verify <dir>` for partial shared-file backup; separately account for "
-                    "app saves/settings and wait for a verified official stock PICO OS rollback path."
-                )
-            ),
+            next_action=recovery_next_action,
         )
     )
 
@@ -755,7 +723,13 @@ def assess_probe_report(
     return {
         "schema_version": "frico.assessment.v1",
         "overall_status": overall_status,
+        "observed_boot_state": observed_boot_state,
+        "already_unlocked": observed_boot_state == "unlocked",
+        "oem_unlock_allowed": boot_evidence["sys.oem_unlock_allowed"],
+        "ram_boot_ready": False,
         "native_boot_ready": False,
+        "device_installation_allowed": False,
+        "recovery_evidence": recovery_evidence,
         "summary": (
             f"{len(blocked_ids)} hard blocker(s), {len(warn_ids)} warning(s), "
             f"{len(unknown_ids)} unknown(s). Native Steam Frame OS boot is NOT ready."

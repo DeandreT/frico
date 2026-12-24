@@ -3454,9 +3454,9 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 "xr/driver/tests",
                 "xr/session/tests",
                 "xr/controllers/tests",
+                "bringup/init",
             ],
         )
-        self.assertEqual(len(test_dirs), 15)
         self.assertEqual(test_dirs.count("vm/tests"), 1)
         native_idx = test_dirs.index("native/tests")
         self.assertEqual(
@@ -3501,6 +3501,28 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 self.assertNotIn(stripped, env)
             self.assertEqual(cwd, str(REPO_ROOT))
 
+    def test_bringup_opt_in_suites_isolate_paths_and_drop_real_bundles(self) -> None:
+        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.dict(os.environ, {
+            "PYTHONPATH": "/polluted/path",
+            "FRICO_KERNEL_TEST_BUNDLE": "/unused/owner-bundle",
+            "FRICO_VIRT_USB_TEST_BUNDLE": "/unused/virt-usb-bundle",
+        }):
+            rc = frico_dev.run_python_suites(
+                repo_root=REPO_ROOT,
+                selected=["bringup-image", "bringup-kernel", "bringup-firmware"],
+                runner=runner,
+                stream=io.StringIO(),
+            )
+        self.assertEqual(rc, 0)
+        dirs = ("bringup/image", "bringup/kernel", "bringup/firmware")
+        self.assertEqual(runner.call_count, len(dirs))
+        for call, suite_dir in zip(runner.call_args_list, dirs):
+            self.assertEqual(call.args[0], [sys.executable, "-m", "unittest", "discover", "-s", suite_dir])
+            self.assertEqual(call.kwargs["env"]["PYTHONPATH"], str(REPO_ROOT / suite_dir))
+            self.assertNotIn("FRICO_KERNEL_TEST_BUNDLE", call.kwargs["env"])
+            self.assertNotIn("FRICO_VIRT_USB_TEST_BUNDLE", call.kwargs["env"])
+
     def test_real_cli_dry_run_and_list_offline(self) -> None:
         res_list = subprocess.run(
             [sys.executable, str(TOOL_PATH), "test", "--list"],
@@ -3510,6 +3532,15 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_list.returncode, 0, res_list.stderr)
+        lines = {line.split(maxsplit=1)[0]: line for line in res_list.stdout.splitlines()}
+        for name, suffix in (
+            ("bringup-init", "bringup/init"),
+            ("bringup-image", "bringup/image (opt-in)"),
+            ("bringup-kernel", "bringup/kernel (opt-in)"),
+            ("bringup-firmware", "bringup/firmware (opt-in)"),
+        ):
+            self.assertIn(name, lines)
+            self.assertTrue(lines[name].endswith(f"-s {suffix}"), lines[name])
         for expected in (
             "system/base/tests",
             "system/gamescope/tests",
@@ -3523,8 +3554,6 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             "xr/controllers/tests",
         ):
             self.assertIn(expected, res_list.stdout)
-        self.assertEqual(len(res_list.stdout.strip().splitlines()), 15)
-
         for suite_name, expected_path, expected_tests in (
             ("system-gamescope", "system/gamescope/src", "system/gamescope/tests"),
             ("xr-controllers", "xr/controllers", "xr/controllers/tests"),
@@ -3911,6 +3940,26 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
             self.assertIn("--enable-xr", vm_cmd)
             self.assertIn("--xr-driver-probe-bin", vm_cmd)
             self.assertEqual(vm_cmd[vm_cmd.index("--xr-driver-probe-bin") + 1], str(probe.resolve()))
+
+    def test_make_bringup_targets_only_route_offline_tests(self) -> None:
+        for target, expected in (
+            ("test-bringup", "test --suite bringup-init --suite bringup-image"),
+            ("test-bringup-kernel", "test --suite bringup-kernel"),
+            ("test-bringup-firmware", "test --suite bringup-firmware"),
+            ("test-bringup-rust", "nextest run --manifest-path bringup/init/Cargo.toml --offline --locked"),
+        ):
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    ["make", "-n", target, "RUST_TARGET_DIR=/unused/private target"],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, result.stdout)
+                if target == "test-bringup-rust":
+                    self.assertIn("--target-dir '/unused/private target'", result.stdout)
 
     def test_makefile_help_missing_inputs_and_zero_shell_injection(self) -> None:
         res_help = subprocess.run(
