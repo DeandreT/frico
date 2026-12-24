@@ -1,6 +1,6 @@
 # Native Linux Graphics & Direct-Display Readiness (`graphics/`)
 
-`graphics/` provides `frico-gfx-check`, a MIT-licensed native Linux C11 tool for targeting Steam Frame OS (ARM64) on standard PICO 4 (`A8110` / `phoenix`, Qualcomm `SM8250` / `SXR2130P`, Adreno 650).
+`graphics/` provides `frico-gfx-check`, an MIT-licensed native Linux Rust tool for targeting Steam Frame OS (ARM64) on standard PICO 4 (`A8110` / `phoenix`, Qualcomm `SM8250` / `SXR2130P`, Adreno 650).
 
 Using upstream Khronos Vulkan 1.2+ and Linux DRM UAPI / sysfs interfaces (with no kernel code, upstream rewrites, or proprietary assets), `frico-gfx-check`:
 
@@ -40,17 +40,18 @@ graphics/
 ├── shaders/
 │   ├── stereo_eye.vert                    # MIT GLSL 450 fullscreen triangle
 │   └── stereo_eye.frag                    # MIT GLSL 450 per-eye quadrant + 4 px seam pattern
+├── native/
+│   ├── Cargo.toml / Cargo.lock             # Standalone graphics-check crate and public binary
+│   ├── build.sh / build.rs                 # Offline builds and build-time C/DRM bindings
+│   ├── abi.c / abi.h                       # Header-backed DRM ioctls, ICD handshake and SPIR-V access
+│   └── src/                               # CLI, display readings, Vulkan, verification and reports
 ├── src/
-│   ├── frico_pico4_gfx.h                  # PICO 4 display/GPU/Vulkan contract constants & API
-│   ├── frico_stereo_shaders.h             # Embedded Vulkan 1.2 SPIR-V (spirv-val checked)
-│   ├── frico_gfx_policy.c                 # Pure C11 stereo verifier, A650 classifier, mode selector & verdicts
-│   ├── frico_gfx_display.c                # Opt-in display readers: DRM sysfs, mode files, O_RDONLY DRM UAPI
-│   ├── frico_gfx_vulkan.c                 # Vulkan 1.2+ loader, ICD negotiation probe, offscreen stereo render
-│   ├── frico_gfx_json.c                   # JSON (schema v2) and text formatters
-│   └── main.c                             # frico-gfx-check CLI
+│   ├── frico_pico4_gfx.h                  # Public C ABI and PICO 4 contract constants
+│   └── frico_stereo_shaders.h             # Embedded Vulkan 1.2 SPIR-V (spirv-val checked)
 ├── tools/
 │   ├── gen_shader_header.py               # Reproducible GLSL -> SPIR-V -> C header generator
-│   └── run_arm64_guest_lavapipe.py        # Offline-first bwrap + qemu-aarch64 Turnip & lavapipe guest verifier
+│   ├── run_arm64_guest_lavapipe.py        # Public offline ARM64 guest verifier entry point
+│   └── _guest_graphics/                   # Pin intake, sandboxing and per-profile controls
 └── tests/
     ├── test_aarch64_harness.c             # Static ARM64 (qemu-aarch64) core/policy/display unit harness
     ├── fixtures/                          # Synthetic DRM sysfs trees and mode timing fixtures
@@ -59,8 +60,8 @@ graphics/
 
 ## Requirements
 
-- Host build and offline tests: C11 compiler (`gcc` or `clang`), Khronos Vulkan headers (`/usr/include/vulkan/{vulkan.h,vk_icd.h}`), Linux DRM UAPI headers (`<drm/drm.h>`, `<drm/drm_mode.h>`, `<drm/drm_fourcc.h>`), `libvulkan.so.1`, Mesa lavapipe ICD (`/usr/share/vulkan/icd.d/lvp_icd.json`), Python 3.10+. Optional shader regeneration: `glslangValidator` and `spirv-val`.
-- ARM64 cross-compile and static harness: `zig` (`aarch64-linux-gnu.2.31` and `aarch64-linux-musl`) and `qemu-aarch64`.
+- Host build: installed Rust nightly, the locked Cargo dependencies already cached for offline use, a C11 compiler and libclang, Khronos Vulkan headers (`/usr/include/vulkan/{vulkan.h,vk_icd.h}`), Linux DRM UAPI headers (`<drm/drm.h>`, `<drm/drm_mode.h>`, `<drm/drm_fourcc.h>`), and `libvulkan.so.1`. Host tests also need `cargo-nextest`, `bwrap`, Mesa lavapipe (`/usr/share/vulkan/icd.d/lvp_icd.json`), and Python 3.10+. Optional shader regeneration: `glslangValidator` and `spirv-val`.
+- ARM64 cross-build: the same nightly with `rust-src` and its bundled vendor directory, Clang, and Zig (`aarch64-linux-gnu.2.31` by default). The static ABI harness also needs the installed nightly `aarch64-unknown-linux-musl` target and `qemu-aarch64`.
 - Optional ARM64 guest verification (`test-arm64-guest`): `bwrap`, `bsdtar`, `qemu-aarch64`, and an offline `--inputs-dir` containing the pinned FOSS packages (Turnip profile: 20 packages / 77.37 MiB; lavapipe profile: 24 packages / 138.64 MiB; combined deduplicated: 30 packages / 151.25 MiB, capped at 350 MiB). Explicit opt-in HTTPS staging (`--fetch-only --dest <NEW_DIR>` or `--fetch-ephemeral`) reuses root `tools/frico_dev.py` read-only. Guest execution runs offline and device-isolated under `bwrap --unshare-all`.
 - Target PICO 4 hardware prerequisites: ARM64 Linux (`drm/msm`, `panel-pico4-ls026b3sa`, `msm.dpu_use_planar_cac=0`), device-owned Adreno 650 firmware (`a650_gmu.bin`, `a650_sqe.fw`, `a650_zap.*`), `vulkan-icd-loader`, `overpressure-libdisplay-info` (`libdisplay-info.so.1`), Steam Frame `systemd-libs` (`257.7-2.2`) / `libdrm` / `wayland`, and `deckard-mesa-linux-aarch64` (`/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json` -> `/usr/lib/libvulkan_freedreno.so`).
 
@@ -68,7 +69,7 @@ graphics/
 
 ```bash
 # Build native (direct -lvulkan and dlopen libvulkan.so.1) and Linux ARM64 binaries
-make -C graphics linux linux-dlopen linux-arm64
+make -C graphics linux linux-dlopen linux-arm64 OUT_DIR=/path/to/build
 
 # Run offline host-GPU-isolated test suite (uses ${TMPDIR:-/tmp}, self-cleaning)
 make -C graphics test
@@ -86,6 +87,10 @@ TMPDIR=/path/to/tmp python3 graphics/tools/run_arm64_guest_lavapipe.py --fetch-e
 # Remove only project build outputs in OUT_DIR
 make -C graphics clean
 ```
+
+The Make targets preserve the executable names `frico-gfx-check`, `frico-gfx-check-dlopen`, and `frico-gfx-check-aarch64`. Build overrides include `CC`, `CARGO`, `RUST_TOOLCHAIN`, `ZIG`, `GLIBC_TARGET`, `VULKAN_INCLUDE_DIR`, `VK_VIDEO_INCLUDE_DIR`, and `OUT_DIR`. `PYTHON` selects the interpreter for the test and guest entry points. The ARM64 Python runner builds the locked crate with the same builder as `make linux-arm64`.
+
+Native C consumers can keep including `graphics/src/frico_pico4_gfx.h`. Build the Rust static library with `cargo +nightly build --manifest-path graphics/native/Cargo.toml --offline --locked --release --lib --target-dir /path/to/build` and link `libgraphics_check.a` with the platform C toolchain (`-ldl -lpthread -lm` on the GNU/Linux host). Callers that compiled the former C implementation directly need to change their link inputs; exported functions and struct layouts are unchanged.
 
 ### Target PICO 4 Usage (Opt-In Live Probes)
 
