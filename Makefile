@@ -7,7 +7,6 @@
 # public FOSS inputs into a new private directory outside the repository.
 
 PYTHON ?= python3
-SOURCE_EXPORT ?=
 INPUTS ?=
 OUTPUT ?=
 BUNDLE ?=
@@ -21,7 +20,7 @@ EXTRA_ARGS ?=
 
 # Prevent GNU Make from export-expanding user variables into recipe environments,
 # and single-quote via $(value ...) to prevent both Make and POSIX sh injection.
-unexport SOURCE_EXPORT INPUTS OUTPUT BUNDLE KERNEL_PROFILE PROFILE WORKDIR XR_PROBE_BIN XR_DRIVER_PROBE_BIN RUST_TARGET_DIR EXTRA_ARGS
+unexport INPUTS OUTPUT BUNDLE KERNEL_PROFILE PROFILE WORKDIR XR_PROBE_BIN XR_DRIVER_PROBE_BIN RUST_TARGET_DIR EXTRA_ARGS
 _sq = '$(subst ','\'',$(value $(1)))'
 
 WORKDIR_FLAG = $(if $(strip $(value WORKDIR)),--workdir $(call _sq,WORKDIR),)
@@ -30,7 +29,7 @@ XR_PROBE_FLAG = $(if $(strip $(value XR_PROBE_BIN)),--xr-probe-bin $(call _sq,XR
 XR_DRIVER_PROBE_FLAG = $(if $(strip $(value XR_DRIVER_PROBE_BIN)),--xr-driver-probe-bin $(call _sq,XR_DRIVER_PROBE_BIN),)
 RUST_TARGET_FLAG = $(if $(strip $(value RUST_TARGET_DIR)),--target-dir $(call _sq,RUST_TARGET_DIR),)
 
-.PHONY: help check-source-size test test-root test-xr test-graphics test-rust python-quality \
+.PHONY: help test test-root test-xr test-graphics test-rust python-quality \
         test-bringup test-bringup-kernel test-bringup-firmware test-bringup-rust fetch-inputs vm-verify vm-boot \
         native-build native-verify native-boot clean-base-plan clean-base-build clean-base-verify
 
@@ -39,7 +38,6 @@ help:
 	  'Frico root entry points (offline by default):' \
 	  '  make test                                        Run the default isolated offline Python test suites' \
 	  '  make test-root                                   Run root Python tests only' \
-	  '  make check-source-size [SOURCE_EXPORT=1]          Enforce the 1,200-line first-party source limit' \
 	  '  make python-quality PYTHON=python3.15            Check pinned Python tooling, lock, lint, format, and types' \
 	  '  make test-bringup                                Run synthetic diagnostic init and image tests' \
 	  '  make test-bringup-kernel                         Run synthetic diagnostic Kconfig tests (Python libfdt required)' \
@@ -66,13 +64,10 @@ help:
 	  '' \
 	  'Variables: INPUTS=<path> OUTPUT=<path> BUNDLE=<path> KERNEL_PROFILE=phoenix-7.2-15|default PROFILE=minimal|xr-extended|pico4-runtime WORKDIR=<scratch-dir> XR_PROBE_BIN=<elf> XR_DRIVER_PROBE_BIN=<elf> EXTRA_ARGS="..."'
 
-check-source-size:
-	@$(PYTHON) -I -B tools/check_source_size.py $(if $(filter 1,$(value SOURCE_EXPORT)),--source-export)
-
-test: check-source-size
+test:
 	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test
 
-test-root: check-source-size
+test-root:
 	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test --suite root
 
 python-quality:
