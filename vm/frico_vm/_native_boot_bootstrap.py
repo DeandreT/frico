@@ -15,13 +15,13 @@ from typing import Any
 
 from ._native_boot_contract import NATIVE_BOOT_TARGET, NativeBootError
 from ._native_boot_init import _build_native_guest_init
-from ._native_boot_inputs import _verify_file_digest
 from ._native_boot_scripts import (
     _render_ephemeral_systemd_units,
     render_native_guest_probe_script,
     render_native_guest_report_script,
     render_native_standalone_unpriv_script,
 )
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
     MAX_EXTRACTED_FILE_BYTES,
     CpioEntry,
@@ -81,52 +81,50 @@ def build_native_bootstrap_initramfs(
     )
 
     initramfs_sources: list[str] = []
+    bootstrap_members = {
+        "glibc": ("usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6"),
+        "busybox": ("usr/bin/busybox",),
+    }
     for pkg in manifest.packages:
-        if pkg.name == "glibc":
-            pkg_path = resolve_input_file(
-                inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+        members = bootstrap_members.get(pkg.name)
+        if members is None:
+            continue
+        pkg_path = resolve_input_file(
+            inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+        )
+        if pkg_path is None:
+            raise NativeBootError(
+                f"Missing verified bootstrap package {pkg.filename!r}"
             )
-            if pkg_path is None:
-                raise NativeBootError(
-                    f"Missing verified bootstrap package {pkg.filename!r}"
-                )
-            ok, msg, _, _ = _verify_file_digest(pkg_path, pkg.size, pkg.sha256)
-            if not ok:
-                raise NativeBootError(f"Bootstrap glibc verification failed: {msg}")
-            try:
-                entries.extend(
-                    extract_allowlisted_entries(
-                        pkg_path, ("usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6")
-                    )
-                )
-            except InitramfsError as exc:
-                raise NativeBootError(str(exc)) from exc
-            initramfs_sources.append(
-                f"usr/lib/ld-linux-aarch64.so.1 ({pkg.name}-{pkg.version}, initrd-only)"
+        failure = f"Bootstrap {pkg.name} verification failed"
+        try:
+            size = pkg_path.stat().st_size
+        except OSError as exc:
+            raise NativeBootError(
+                f"{failure}: Failed to read {pkg_path}: {exc}"
+            ) from exc
+        # Report a size mismatch before checking the digest. This metadata check
+        # does not admit the archive: the snapshot must verify the exact bytes.
+        if size != pkg.size:
+            raise NativeBootError(
+                f"{failure}: size mismatch: got {size}, expected {pkg.size}"
             )
-            initramfs_sources.append(
-                f"usr/lib/libc.so.6 ({pkg.name}-{pkg.version}, initrd-only)"
-            )
-        elif pkg.name == "busybox":
-            pkg_path = resolve_input_file(
-                inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
-            )
-            if pkg_path is None:
-                raise NativeBootError(
-                    f"Missing verified bootstrap package {pkg.filename!r}"
-                )
-            ok, msg, _, _ = _verify_file_digest(pkg_path, pkg.size, pkg.sha256)
-            if not ok:
-                raise NativeBootError(f"Bootstrap busybox verification failed: {msg}")
-            try:
-                entries.extend(
-                    extract_allowlisted_entries(pkg_path, ("usr/bin/busybox",))
-                )
-            except InitramfsError as exc:
-                raise NativeBootError(str(exc)) from exc
-            initramfs_sources.append(
-                f"usr/bin/busybox ({pkg.name}-{pkg.version}, initrd-only)"
-            )
+        try:
+            with verified_package_path(
+                pkg_path,
+                pkg.size,
+                pkg.sha256,
+                follow_symlinks=True,
+                directory=output_path.parent,
+            ) as archive:
+                entries.extend(extract_allowlisted_entries(archive, members))
+        except PackageSnapshotError as exc:
+            raise NativeBootError(f"{failure}: {exc}") from exc
+        except InitramfsError as exc:
+            raise NativeBootError(str(exc)) from exc
+        initramfs_sources.extend(
+            f"{member} ({pkg.name}-{pkg.version}, initrd-only)" for member in members
+        )
 
     run_artifacts: list[str] = []
     for uname, ubody in sorted(
