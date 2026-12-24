@@ -173,6 +173,10 @@ The Android target requires Rust `aarch64-linux-android` and an NDK API 29 compi
 
 The OpenVR fixture uses Valve's driver headers (`OPENVR_INCLUDE_DIR`, default `/usr/include/openvr`). The offline ARM64 C ABI harness uses the Rust `aarch64-unknown-linux-musl` target and `qemu-aarch64` to run the same assertions without a target libc installation or physical XR hardware.
 
+For OpenVR replay parity, build `openvr-fixture` and `openvr-fixture-arm64`, then compile `tests/test_openvr_bridge.cpp` with the same 2.18.4 header and the corresponding `frico_pico4_contract*.o` from `OUT_DIR` (`-Ibridge -isystem "$OUT_DIR/ovr_inc" -ldl -lm`). Use Zig `c++ -target aarch64-linux-gnu.2.31` for the GNU ARM64 harness. Pass each harness the fixture `.so`, a private writable scratch directory, and `--trace`; compare baseline and candidate stdout within each architecture. The trace records ordered mock-host callbacks and per-hand state. The harness creates its own synthetic SHM and packets.
+
+Run the GNU ARM64 harness with the [driver sandbox launcher](driver/README.md) (`build_isolated_qemu_cmd`, `qemu-aarch64 -cpu cortex-a76`) and scratch under `/tmp`. Stage only the loader and libraries required by `DT_NEEDED` from the [pinned FOSS package closure](driver/manifests/pico4_driver_monado_closure.json). No XR runtime or service is needed. Compare the fixture's defined dynamic symbols as well as the trace: the private replay decisions must remain absent from the export table.
+
 ```bash
 # OpenXR probe targets
 make -C xr linux                  # Native Linux direct link (-lopenxr_loader)

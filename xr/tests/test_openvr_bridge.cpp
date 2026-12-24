@@ -33,6 +33,8 @@
 
 namespace {
 
+static bool g_trace_replay = false;
+
 static bool near(double a, double b, double eps = 1e-4) {
     return std::fabs(a - b) <= eps;
 }
@@ -109,6 +111,13 @@ public:
             }
             m_props[key] = std::move(sp);
             w.eError = vr::TrackedProp_Success;
+            if (g_trace_replay && w.prop == vr::Prop_DeviceBatteryPercentage_Float &&
+                w.pvBuffer != nullptr && w.unBufferSize == sizeof(float)) {
+                float fraction;
+                std::memcpy(&fraction, w.pvBuffer, sizeof(fraction));
+                std::printf("battery %llu %a\n", static_cast<unsigned long long>(ulContainerHandle),
+                            static_cast<double>(fraction));
+            }
         }
         return vr::TrackedProp_Success;
     }
@@ -182,12 +191,15 @@ public:
 
     vr::EVRInputError UpdateBooleanComponent(
         vr::VRInputComponentHandle_t ulComponent, bool bNewValue, double fTimeOffset) override {
-        (void)fTimeOffset;
         auto it = m_components.find(ulComponent);
         if (it == m_components.end()) {
             return vr::VRInputError_InvalidHandle;
         }
         it->second.bool_val = bNewValue;
+        if (g_trace_replay) {
+            std::printf("bool %llu %s %d %a\n", static_cast<unsigned long long>(it->second.container),
+                        it->second.path.c_str(), static_cast<int>(bNewValue), fTimeOffset);
+        }
         return vr::VRInputError_None;
     }
 
@@ -204,12 +216,15 @@ public:
 
     vr::EVRInputError UpdateScalarComponent(
         vr::VRInputComponentHandle_t ulComponent, float fNewValue, double fTimeOffset) override {
-        (void)fTimeOffset;
         auto it = m_components.find(ulComponent);
         if (it == m_components.end()) {
             return vr::VRInputError_InvalidHandle;
         }
         it->second.scalar_val = fNewValue;
+        if (g_trace_replay) {
+            std::printf("scalar %llu %s %a %a\n", static_cast<unsigned long long>(it->second.container),
+                        it->second.path.c_str(), static_cast<double>(fNewValue), fTimeOffset);
+        }
         return vr::VRInputError_None;
     }
 
@@ -342,6 +357,12 @@ public:
         if (unWhichDevice < m_devices.size() && unPoseStructSize == sizeof(vr::DriverPose_t)) {
             m_devices[unWhichDevice].last_pose = newPose;
             m_devices[unWhichDevice].pose_updates++;
+            if (g_trace_replay) {
+                std::printf("pose %u %d %d %d %a\n", unWhichDevice,
+                            static_cast<int>(newPose.deviceIsConnected),
+                            static_cast<int>(newPose.poseIsValid),
+                            static_cast<int>(newPose.result), newPose.poseTimeOffset);
+            }
         }
     }
 
@@ -457,13 +478,139 @@ static void push_slam_pose(FricoPico4SlamFeed *feed, const FricoPico4SlamFeedPos
     __atomic_store_n(&feed->poses_written, idx + 1u, __ATOMIC_RELEASE);
 }
 
+static void test_replay_edges(
+    vr::IServerTrackedDeviceProvider &provider, MockVRServerDriverHost &host,
+    const MockVRDriverInput &input, const MockVRProperties &props, const std::string &ble_path) {
+    auto &left = host.m_devices[1];
+    auto &right = host.m_devices[2];
+    auto frame = [&](const char *label, const char *now) {
+        if (g_trace_replay) {
+            std::printf("frame %s %s\n", label, now);
+        }
+        setenv("FRICO_PICO4_TEST_NOW_NS", now, 1);
+        provider.RunFrame();
+        for (auto *hand : {&left, &right}) {
+            char status[160] = {};
+            hand->driver->DebugRequest("status", status, sizeof(status));
+            if (g_trace_replay) {
+                std::printf("status %u %s\n", hand->id, status);
+            }
+        }
+    };
+    auto append = [&](const uint8_t *data, size_t size) {
+        int fd = open(ble_path.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
+        check(fd >= 0 && write(fd, data, size) == static_cast<ssize_t>(size), "append synthetic replay data");
+        if (fd >= 0) {
+            close(fd);
+        }
+    };
+    auto left_status = [&](const char *expected) {
+        char status[160] = {};
+        left.driver->DebugRequest("status", status, sizeof(status));
+        return std::strcmp(status, expected) == 0;
+    };
+
+    auto left_updates = left.pose_updates;
+    auto right_updates = right.pose_updates;
+    frame("repeated-eof", "10230000000");
+    check(left.pose_updates == left_updates && right.pose_updates == right_updates,
+          "EOF timeout publishes only one disconnect per hand");
+
+    uint8_t packet[200], other[200];
+    build_blemcu_fixture(packet, 11000000, FRICO_PICO4_BLEMCU_LEFT, {2000, 2000, 0},
+                        200, 128, 128, 0, FRICO_PICO4_BTN_AX, 0, 3);
+    build_blemcu_fixture(other, 11000000, FRICO_PICO4_BLEMCU_RIGHT, {1000},
+                        0, 128, 128, 0, FRICO_PICO4_BTN_BY, 0, 4);
+    std::memcpy(packet + 13 + packet[12], other + 13, other[12]);
+    packet[12] += other[12];
+    append(packet, sizeof(packet));
+    frame("both-reconnect", "11000000000");
+    check(left.last_pose.deviceIsConnected && right.last_pose.deviceIsConnected &&
+              !left.last_pose.poseIsValid && !right.last_pose.poseIsValid,
+          "both hands reconnect on one packet without synthesized poses");
+    check(left_status("fixture=1 connected=1 pose_valid=0 accepted_imu=2 rejected_imu=1"),
+          "duplicate IMU rejected and equal-now IMU dropped without counting rejection");
+
+    build_blemcu_fixture(packet, 11000000, FRICO_PICO4_BLEMCU_LEFT, {2000, 1000},
+                        30, 128, 128, 0, FRICO_PICO4_BTN_BY, 0, 6);
+    append(packet, sizeof(packet));
+    frame("equal-packet-time", "11020000000");
+    bool button = false;
+    float battery = 0.0f;
+    check(input.GetBool(1, "/input/y/click", button) && button &&
+              props.GetFloat(1, vr::Prop_DeviceBatteryPercentage_Float, battery) && near(battery, 0.6),
+          "equal packet time updates keys and ignores invalid battery");
+    check(left_status("fixture=1 connected=1 pose_valid=0 accepted_imu=3 rejected_imu=2"),
+          "equal packet time preserves strict IMU ordering");
+
+    build_blemcu_fixture(packet, 10999500, FRICO_PICO4_BLEMCU_LEFT, {0},
+                        255, 255, 255, 255, FRICO_PICO4_BTN_AX, 0, 5);
+    append(packet, sizeof(packet));
+    frame("backward-packet-new-imu", "11030000000");
+    check(left_status("fixture=1 connected=1 pose_valid=0 accepted_imu=4 rejected_imu=2") &&
+              near(left.last_pose.poseTimeOffset, -0.0305) &&
+              input.GetBool(1, "/input/y/click", button) && button &&
+              props.GetFloat(1, vr::Prop_DeviceBatteryPercentage_Float, battery) && near(battery, 0.6),
+          "older packet can refresh on newer IMU, but cannot roll back keys/battery");
+
+    left_updates = left.pose_updates;
+    right_updates = right.pose_updates;
+    build_blemcu_fixture(packet, 11100000, FRICO_PICO4_BLEMCU_LEFT, {},
+                        255, 255, 255, 255, FRICO_PICO4_BTN_AX, 0, 5);
+    append(packet, 100); // well-formed record section, but not a complete transport frame
+    frame("short-read", "11100000000");
+    frame("one-ns-before-timeout", "11199999999");
+    check(left.pose_updates == left_updates && right.pose_updates == right_updates &&
+              left.last_pose.deviceIsConnected && right.last_pose.deviceIsConnected,
+          "short read does not publish; packet age still below 200 ms");
+    frame("exact-timeout", "11200000000");
+    frame("timeout-once", "11200000001");
+    check(left.pose_updates == left_updates + 1 && right.pose_updates == right_updates + 1 &&
+              !left.last_pose.deviceIsConnected && !right.last_pose.deviceIsConnected &&
+              !left.last_pose.poseIsValid && !right.last_pose.poseIsValid &&
+              input.GetBool(1, "/input/y/click", button) && !button,
+          "exact 200 ms packet age releases once despite more recent receive time");
+
+    build_blemcu_fixture(packet, 12000000, FRICO_PICO4_BLEMCU_LEFT, {},
+                        255, 128, 128, 0, FRICO_PICO4_BTN_AX, 0, 5);
+    packet[12] -= 4; // omit the trailing battery record
+    append(packet, sizeof(packet));
+    frame("keys-only-reconnect", "12000000000");
+    check(left.last_pose.deviceIsConnected && !left.last_pose.poseIsValid,
+          "keys alone reconnect without tracking");
+    left_updates = left.pose_updates;
+    frame("backward-clock", "11999999999");
+    frame("backward-clock-once", "11999999998");
+    check(left.pose_updates == left_updates + 1 && !left.last_pose.deviceIsConnected &&
+              input.GetBool(1, "/input/x/click", button) && !button,
+          "backward clock disconnects and releases the hand once");
+
+    left.driver->Deactivate();
+    append(packet, sizeof(packet));
+    frame("inactive-hand", "12000000000");
+    check(left.pose_updates == left_updates + 1 && !left.last_pose.poseIsValid &&
+              input.GetBool(1, "/input/x/click", button) && !button,
+          "inactive hand ignores a fresh replay frame");
+
+    build_blemcu_fixture(packet, 12500000, FRICO_PICO4_BLEMCU_RIGHT, {},
+                        0, 128, 128, 0, 0, 0, 6);
+    std::memmove(packet + 13, packet + 22, 4); // retain only the battery record
+    packet[12] = 4;
+    append(packet, sizeof(packet));
+    frame("invalid-battery-only", "12500000000");
+    check(right.last_pose.deviceIsConnected && !right.last_pose.poseIsValid &&
+              props.GetFloat(2, vr::Prop_DeviceBatteryPercentage_Float, battery) && near(battery, 0.8),
+          "invalid battery data refreshes liveness without publishing a charge value");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: %s <libfrico_pico4_openvr_bridge.so> <scratch_dir>\n", argv[0]);
+    if (argc < 3 || argc > 4 || (argc == 4 && std::strcmp(argv[3], "--trace") != 0)) {
+        std::fprintf(stderr, "Usage: %s <libfrico_pico4_openvr_bridge.so> <scratch_dir> [--trace]\n", argv[0]);
         return 2;
     }
+    g_trace_replay = argc == 4;
 
     const std::string so_path = argv[1];
     const std::string scratch = argv[2];
@@ -819,6 +966,8 @@ int main(int argc, char **argv) {
     check(input.GetBool(2, "/input/b/click", bval) && !bval &&
               input.GetScalar(2, "/input/grip/value", fval) && near(fval, 0.0),
           "right held buttons/axes automatically released on EOF aging-out");
+
+    test_replay_edges(*provider, host, input, props, ble_path);
 
     // 15. Aim-to-Grip rigid transform & velocity lever arm physics
     FricoPico4RigidTransform raw_tf = {{0.0, 0.0, 0.05}, {0.0, 0.0, 0.0, 1.0}};

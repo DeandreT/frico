@@ -10,7 +10,7 @@ pub const HEADER_SIZE: usize = 13;
 const MAGIC: u8 = 0x5a;
 const LEFT: c_int = 1;
 const RIGHT: c_int = 2;
-const STALE_NS: i128 = 200_000_000;
+pub(crate) const STALE_NS: i128 = 200_000_000;
 const BATTERY_MAX_LEVEL: c_int = 5;
 
 const BTN_HOME: u8 = 1 << 0;

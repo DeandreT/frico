@@ -9,6 +9,7 @@ mod abi;
 mod controller;
 mod math;
 mod pose;
+mod replay;
 mod types;
 
 #[cfg(not(test))]
