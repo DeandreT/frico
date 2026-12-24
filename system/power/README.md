@@ -10,7 +10,7 @@ Primary pinned upstream sources:
 
 ## Scope and Boundaries
 
-- Upstream contracts only: evaluates documented kernel and `pico4-power` contracts without inventing thermal thresholds, changing cpufreq governors, operating fans, or opening serial ports or hardware device nodes.
+- Evaluates documented kernel and `pico4-power` contracts plus Frico's battery-reading plausibility floor. Does not change cpufreq governors, operate fans, or open serial ports or hardware device nodes.
 - Isolated host execution: refuses `/` and live host paths (`/sys`, `/proc`, `/dev`, `/run`, `/etc`, `/mnt/vendor`) for offline tree checks. `verify-dry-run` runs inside `bwrap --unshare-all` with synthetic `/sys`, minimal `/dev`, private `/proc`, `PATH=/nonexistent`, and no network.
 - Offline and synthetic only (`real_hardware_safety_verified: false`): passing offline checks or synthetic dry-run tests never proves physical GD32 MCU, blower fan, PM8150B hardware, or sustained thermal safety on a headset.
 
@@ -42,7 +42,7 @@ Neither protection below exists in the Linux kernel on PICO 4:
 These criteria define live readiness on a physical PICO 4. Because the CLI below reads offline inputs, a passing offline report never establishes that a live headset satisfies them.
 
 1. Fan: confirm system-managed `pico4-fan.service` is active and its live main process is pinned `/usr/bin/pico4-fan` in `run` mode without `--dry-run`. Require readable `/run/pico4-fan/state.json` belonging to that PID with `time` within 5 s of the current clock, integer acknowledged `duty` in 0–100%, `error: null`, `sleep: false`, and positive `rpm` whenever `duty >= 30%`. Confirm `/sys/class/tty/ttyHS1` and `/dev/ttyHS1` exist and all 14 CPU/GPU TSENS zones under `/sys/class/thermal` report readable temperatures in 1–110000 m°C and below 95100 m°C.
-2. Battery: confirm system-managed `pico4-battery-guard.service` is active and its live main process is pinned `/usr/libexec/pico4/battery-guard` without `--dry-run` (a staged file or enabled unit is insufficient). Read `/sys/class/power_supply/battery/{capacity,status,temp}` separately and require integer capacity 1–100%, status `Charging`, `Discharging`, `Not charging`, or `Full`, and integer temperature <=590 (tenths of °C). Missing, unreadable, or invalid telemetry blocks readiness even when the guard is running, and charging does not exempt empty or overtemperature checks.
+2. Battery: confirm system-managed `pico4-battery-guard.service` is active and its live main process is pinned `/usr/libexec/pico4/battery-guard` without `--dry-run` (a staged file or enabled unit is insufficient). Read `/sys/class/power_supply/battery/{capacity,status,temp}` separately and require decimal integer capacity 1–100%, status `Charging`, `Discharging`, `Not charging`, or `Full`, and decimal integer temperature −500 through 590 (tenths of °C). The lower bound rejects implausible readings. Missing, unreadable, or invalid telemetry blocks readiness even when the guard is running, and charging does not exempt empty or overtemperature checks. At ≤4% while not charging, the offline assessor and standalone launcher block if `bl_power` reports the screen off; a missing backlight reading warns and is treated as screen on.
 
 If an unprivileged session cannot confirm a live main process or a required reading, readiness remains unconfirmed.
 

@@ -236,6 +236,7 @@ FAN_DISALLOWED_REASONS = frozenset({"sleep", "failsafe"})
 
 BATTERY_EMPTY_PCT = 1  # battery-guard EMPTY (%)
 BATTERY_SCREEN_OFF_PCT = 4  # battery-guard SCREEN_OFF_LEVEL (%)
+BATTERY_TEMP_MIN_PLAUSIBLE_DC = -500  # Frico battery telemetry validity floor (0.1 C)
 BATTERY_HOT_NOTICE_DC = 580  # battery-guard HOT_NOTICE (58.0 C in 0.1 C)
 BATTERY_HOT_SHUTDOWN_DC = 590  # battery-guard HOT_SHUTDOWN (59.0 C in 0.1 C)
 VALID_POWER_SUPPLY_STATUSES = frozenset({"Charging", "Discharging", "Not charging", "Full"})
@@ -524,14 +525,17 @@ def _read_bytes_nofollow_regular(
         os.close(fd)
 
 
-def _read_text_sysfs(path: Path, max_bytes: int = 65536) -> str | None:
+def _read_text_sysfs(path: Path, max_bytes: int = 65536, *, allow_prefix: bool = True) -> str | None:
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
         return None
     try:
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            return fh.read(max_bytes).decode("utf-8", errors="replace")
+            raw = fh.read(max_bytes if allow_prefix else max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return raw.decode("utf-8", errors="replace")
     except OSError:
         return None
     finally:
@@ -555,9 +559,7 @@ def _read_bytes_sysfs(path: Path, max_bytes: int = 65536) -> bytes | None:
 def _parse_int_strict(text: str | None) -> int | None:
     if text is None:
         return None
-    stripped = text.strip()
-    if not stripped:
-        return None
+    stripped = text.strip(" \t\r\n\v\f")
     if not re.fullmatch(r"-?[0-9]+", stripped):
         return None
     try:
@@ -1696,10 +1698,10 @@ def run_preflight(
             batt_errs.append(bg_svc_err or f"{BATTERY_GUARD_SERVICE_UNIT} not verified active")
 
     batt_dir = root_dir / "sys/class/power_supply/battery"
-    cap_val = _parse_int_strict(_read_text_sysfs(batt_dir / "capacity", max_bytes=64))
-    status_raw = _read_text_sysfs(batt_dir / "status", max_bytes=64)
+    cap_val = _parse_int_strict(_read_text_sysfs(batt_dir / "capacity", max_bytes=64, allow_prefix=False))
+    status_raw = _read_text_sysfs(batt_dir / "status", max_bytes=64, allow_prefix=False)
     status_val = status_raw.strip() if status_raw is not None and status_raw.strip() else None
-    temp_val = _parse_int_strict(_read_text_sysfs(batt_dir / "temp", max_bytes=64))
+    temp_val = _parse_int_strict(_read_text_sysfs(batt_dir / "temp", max_bytes=64, allow_prefix=False))
 
     if cap_val is None or not (0 <= cap_val <= 100):
         batt_errs.append(f"missing or invalid /sys/class/power_supply/battery/capacity ({cap_val!r})")
@@ -1713,7 +1715,11 @@ def run_preflight(
 
     if temp_val is None:
         batt_errs.append(
-            "missing or unreadable /sys/class/power_supply/battery/temp (upstream battery-guard silently skips >59.0 C shutdown when temp is absent)"
+            "missing or invalid /sys/class/power_supply/battery/temp (upstream battery-guard silently skips >59.0 C shutdown when temp is absent)"
+        )
+    elif temp_val < BATTERY_TEMP_MIN_PLAUSIBLE_DC:
+        batt_errs.append(
+            f"battery temp {temp_val / 10:.1f} C is below the plausible minimum ({BATTERY_TEMP_MIN_PLAUSIBLE_DC / 10:.1f} C)"
         )
     elif temp_val > BATTERY_HOT_SHUTDOWN_DC:
         batt_errs.append(
@@ -1752,7 +1758,7 @@ def run_preflight(
                 "battery_protection",
                 False,
                 "; ".join(batt_errs),
-                "Outside this unprivileged session, ensure system-managed pico4-battery-guard.service runs /usr/libexec/pico4/battery-guard (no --dry-run) and PM8150B battery capacity (1..100%), status, and temp (<=59.0 C) are readable.",
+                "Outside this unprivileged session, ensure system-managed pico4-battery-guard.service runs /usr/libexec/pico4/battery-guard (no --dry-run) and PM8150B battery capacity (1..100%), status, and temp (-50.0 to 59.0 C) are readable.",
             )
         )
     else:

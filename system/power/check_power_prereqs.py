@@ -164,6 +164,7 @@ UPSTREAM_BATTERY_EMPTY_PCT = 1  # EMPTY in battery-guard (%)
 UPSTREAM_BATTERY_SCREEN_OFF_PCT = 4  # SCREEN_OFF_LEVEL in battery-guard (%)
 UPSTREAM_BATTERY_HOT_NOTICE_DC = 580  # HOT_NOTICE in battery-guard (58.0 C)
 UPSTREAM_BATTERY_HOT_SHUTDOWN_DC = 590  # HOT_SHUTDOWN in battery-guard (59.0 C)
+BATTERY_TEMP_MIN_PLAUSIBLE_DC = -500  # Frico battery telemetry validity floor (0.1 C)
 VALID_POWER_SUPPLY_STATUSES = frozenset({"Charging", "Discharging", "Not charging", "Full"})
 
 REQUIRED_DT_COMPATIBLES = ("pico,phoenix", "qcom,sm8250")
@@ -271,9 +272,11 @@ def _read_bounded_bytes(path: Path, *, max_bytes: int = MAX_READ_BYTES) -> bytes
         os.close(fd)
 
 
-def _read_bounded_text(path: Path, *, max_bytes: int = MAX_READ_BYTES) -> str | None:
-    raw = _read_bounded_bytes(path, max_bytes=max_bytes)
-    if raw is None:
+def _read_bounded_text(
+    path: Path, *, max_bytes: int = MAX_READ_BYTES, allow_prefix: bool = True
+) -> str | None:
+    raw = _read_bounded_bytes(path, max_bytes=max_bytes if allow_prefix else max_bytes + 1)
+    if raw is None or len(raw) > max_bytes:
         return None
     return raw.decode("utf-8", errors="replace")
 
@@ -281,8 +284,8 @@ def _read_bounded_text(path: Path, *, max_bytes: int = MAX_READ_BYTES) -> str | 
 def _parse_int_strict(text: str | None) -> int | None:
     if text is None:
         return None
-    s = text.strip()
-    if not s:
+    s = text.strip(" \t\r\n\v\f")
+    if not re.fullmatch(r"-?[0-9]+", s):
         return None
     try:
         return int(s, 10)
@@ -1186,7 +1189,7 @@ def assess_offline_target_tree(
     """Fail-closed read-only assessment of cooling & battery prerequisites on an OFFLINE private tree.
 
     Refuses '/' and any live host interface path (/sys, /proc, /dev, /run, /etc, /mnt/vendor).
-    Uses strictly upstream constants from pico4-fan and battery-guard (no fabricated thresholds).
+    Uses upstream shutdown thresholds and Frico's battery temperature plausibility floor.
     """
     root = _ensure_private_offline_path(target_root, label="target_root")
     if not root.is_dir():
@@ -1433,45 +1436,65 @@ def assess_offline_target_tree(
     # 5. Battery telemetry (PM8150B) & battery-guard daemon readiness
     batt_dir = root / "sys/class/power_supply/battery"
     batt_errs: list[str] = []
-    cap_val = _parse_int_strict(_read_bounded_text(batt_dir / "capacity", max_bytes=64))
-    status_val = (_read_bounded_text(batt_dir / "status", max_bytes=64) or "").strip() or None
-    temp_val = _parse_int_strict(_read_bounded_text(batt_dir / "temp", max_bytes=64))
+    cap_val = _parse_int_strict(_read_bounded_text(batt_dir / "capacity", max_bytes=64, allow_prefix=False))
+    status_raw = _read_bounded_text(batt_dir / "status", max_bytes=64, allow_prefix=False)
+    status_val = (status_raw or "").strip() or None
+    temp_val = _parse_int_strict(_read_bounded_text(batt_dir / "temp", max_bytes=64, allow_prefix=False))
     health_val = (_read_bounded_text(batt_dir / "health", max_bytes=64) or "").strip() or None
 
     if cap_val is None or not (0 <= cap_val <= 100):
         batt_errs.append(f"missing or invalid /sys/class/power_supply/battery/capacity ({cap_val!r})")
     if status_val not in VALID_POWER_SUPPLY_STATUSES:
         batt_errs.append(f"missing or invalid /sys/class/power_supply/battery/status ({status_val!r})")
-    if temp_val is None:
-        batt_errs.append(
-            "missing or unreadable /sys/class/power_supply/battery/temp "
-            "(upstream battery-guard silently skips >59.0 C overheat shutdown when temp is absent)"
-        )
-
     if cap_val is not None and cap_val < UPSTREAM_BATTERY_EMPTY_PCT:
         batt_errs.append(
             f"battery capacity {cap_val}% < upstream empty shutdown threshold ({UPSTREAM_BATTERY_EMPTY_PCT}%)"
         )
-    if temp_val is not None:
-        if temp_val > UPSTREAM_BATTERY_HOT_SHUTDOWN_DC:
-            batt_errs.append(
-                f"battery temp {temp_val / 10:.1f} C > upstream overheat shutdown threshold "
-                f"({UPSTREAM_BATTERY_HOT_SHUTDOWN_DC / 10:.1f} C)"
-            )
-        elif temp_val >= UPSTREAM_BATTERY_HOT_NOTICE_DC:
-            warnings.append(
-                f"Battery temperature {temp_val / 10:.1f} C reached upstream hot notice threshold "
-                f"({UPSTREAM_BATTERY_HOT_NOTICE_DC / 10:.1f} C; shutdown above {UPSTREAM_BATTERY_HOT_SHUTDOWN_DC / 10:.1f} C)."
-            )
+    if temp_val is None:
+        batt_errs.append(
+            "missing or invalid /sys/class/power_supply/battery/temp "
+            "(upstream battery-guard silently skips >59.0 C overheat shutdown when temp is absent)"
+        )
+    elif temp_val < BATTERY_TEMP_MIN_PLAUSIBLE_DC:
+        batt_errs.append(
+            f"battery temp {temp_val / 10:.1f} C is below the plausible minimum ({BATTERY_TEMP_MIN_PLAUSIBLE_DC / 10:.1f} C)"
+        )
+    elif temp_val > UPSTREAM_BATTERY_HOT_SHUTDOWN_DC:
+        batt_errs.append(
+            f"battery temp {temp_val / 10:.1f} C > upstream overheat shutdown threshold "
+            f"({UPSTREAM_BATTERY_HOT_SHUTDOWN_DC / 10:.1f} C)"
+        )
+    elif temp_val >= UPSTREAM_BATTERY_HOT_NOTICE_DC:
+        warnings.append(
+            f"Battery temperature {temp_val / 10:.1f} C reached upstream hot notice threshold "
+            f"({UPSTREAM_BATTERY_HOT_NOTICE_DC / 10:.1f} C; shutdown above {UPSTREAM_BATTERY_HOT_SHUTDOWN_DC / 10:.1f} C)."
+        )
     if health_val and health_val not in ("Good",):
         warnings.append(f"Battery JEITA health reports {health_val!r} (non-Good thermal zone).")
 
-    bl_power = _read_bounded_text(root / "sys/class/backlight/pico4-panel/bl_power", max_bytes=64)
-    if bl_power is None:
+    bl_raw = _read_bounded_text(root / "sys/class/backlight/pico4-panel/bl_power", max_bytes=64)
+    bl_val = bl_raw.strip() if bl_raw is not None else None
+    if bl_val is None:
         warnings.append(
             "Missing /sys/class/backlight/pico4-panel/bl_power: battery-guard treats screen as on "
             "(<=4% screen-off shutdown disabled)."
         )
+    if (
+        cap_val is not None
+        and cap_val <= UPSTREAM_BATTERY_SCREEN_OFF_PCT
+        and status_val in VALID_POWER_SUPPLY_STATUSES
+        and status_val != "Charging"
+    ):
+        if bl_val not in (None, "0"):
+            batt_errs.append(
+                f"battery capacity {cap_val}% <= {UPSTREAM_BATTERY_SCREEN_OFF_PCT}% with screen off "
+                f"(bl_power={bl_val!r}) and status={status_val!r}"
+            )
+        else:
+            warnings.append(
+                f"Battery capacity {cap_val}% is at/below {UPSTREAM_BATTERY_SCREEN_OFF_PCT}% "
+                "while not charging (upstream battery-guard shuts down if screen turns off)."
+            )
 
     if check_live_daemons:
         bg_procs = _find_script_processes(root, _BATTERY_GUARD_BIN)
