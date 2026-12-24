@@ -13,5 +13,6 @@
 pub mod bridge;
 pub mod confined;
 pub mod digest;
+pub mod gpt;
 pub mod overlay;
 pub mod relpath;
