@@ -4,11 +4,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import wraps
+from pathlib import Path
 import stat
-import struct
-from typing import Any, Protocol, TypedDict
+import sys
+from typing import Any, ParamSpec, Protocol, TypedDict, TypeVar
 
 from ._paths import MAX_INSPECT_ELF_BYTES, TwoLayerRoot, VirtualLookup
+
+# The source-tree CLI also runs with just PYTHONPATH=xr/session.
+_checkout_src = Path(__file__).resolve().parents[3] / "src"
+if (_checkout_src / "frico" / "_elf_session.py").is_file() and str(
+    _checkout_src
+) not in sys.path:
+    sys.path.insert(0, str(_checkout_src))
+
+from frico._elf_session import (
+    ElfRole,
+    ElfSessionError,
+    XrOptions,
+    elf_batch,
+    inspect_xr,
+    string_list,
+)
 
 ELF_MAGIC = b"\x7fELF"
 ELFCLASS64 = 2
@@ -17,13 +36,19 @@ ET_EXEC = 2
 ET_DYN = 3
 EM_AARCH64 = 183
 
-_ELF_MACHINE_NAMES: dict[int, str] = {
-    3: "x86",
-    40: "ARM32",
-    62: "x86_64",
-    183: "AArch64",
-    243: "RISC-V",
-}
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def xr_elf_batch(audit: Callable[_P, _T]) -> Callable[_P, _T]:
+    """Reuse one lazy paired process throughout inspection."""
+
+    @wraps(audit)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with elf_batch(ElfRole.XR):
+            return audit(*args, **kwargs)
+
+    return run
 
 
 def inspect_elf64_aarch64_bytes(
@@ -34,256 +59,59 @@ def inspect_elf64_aarch64_bytes(
     check_exports: tuple[str, ...] = (),
     require_executable_entry: bool = False,
 ) -> dict[str, Any]:
-    """Pure-Python read-only ELF64 Little-Endian AArch64 structural, DT_NEEDED, and .dynsym inspector.
-
-    Requires a minimally structurally loadable ELF64 image: valid ELF header, bounded program
-    header table with at least one loadable PT_LOAD segment, all segment file extents within
-    EOF, and (when section headers are present) bounded section table and non-NOBITS extents.
-    The direct-launch caller also requires a file-backed AArch64 entry instruction.
-    """
-    nbytes = len(data)
-    if nbytes < 64 or data[:4] != ELF_MAGIC:
-        return {
-            "ok": False,
-            "code": "not_elf",
-            "detail": "missing ELF magic or file < 64 bytes",
-        }
-    ei_class, ei_data, ei_version = data[4], data[5], data[6]
-    if ei_class != ELFCLASS64 or ei_data != ELFDATA2LSB or ei_version != 1:
-        return {
-            "ok": False,
-            "code": "wrong_elf_format",
-            "detail": f"expected ELF64 LSB v1, got class={ei_class} data={ei_data} ver={ei_version}",
-        }
-    e_type, e_machine, e_version = struct.unpack_from("<HHI", data, 16)
-    machine_name = _ELF_MACHINE_NAMES.get(e_machine, f"machine({e_machine})")
-    if e_version != 1:
-        return {
-            "ok": False,
-            "code": "wrong_elf_format",
-            "machine": machine_name,
-            "detail": f"expected ELF e_version=1, got {e_version}",
-        }
-    if e_machine != EM_AARCH64:
-        return {
-            "ok": False,
-            "code": "wrong_elf_arch",
-            "machine": machine_name,
-            "e_machine": e_machine,
-            "detail": f"expected AArch64 (183), got {machine_name} ({e_machine})",
-        }
-    if expect_shared_object and e_type != ET_DYN:
-        return {
-            "ok": False,
-            "code": "wrong_elf_type",
-            "machine": machine_name,
-            "detail": f"expected ET_DYN (3), got e_type={e_type}",
-        }
-    if not expect_shared_object and e_type not in (ET_EXEC, ET_DYN):
-        return {
-            "ok": False,
-            "code": "wrong_elf_type",
-            "machine": machine_name,
-            "detail": f"expected ET_EXEC/ET_DYN, got e_type={e_type}",
-        }
-
-    e_entry, e_phoff, e_shoff = struct.unpack_from("<QQQ", data, 24)
-    e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from(
-        "<HHHHH", data, 52
-    )
-    if e_ehsize < 64:
-        return {
-            "ok": False,
-            "code": "invalid_elf_structure",
-            "machine": machine_name,
-            "detail": f"invalid ELF64 header size e_ehsize={e_ehsize}",
-        }
-    if e_phoff < 64 or e_phentsize < 56 or e_phnum == 0 or e_phnum > 4096:
-        return {
-            "ok": False,
-            "code": "invalid_elf_structure",
-            "machine": machine_name,
-            "detail": (
-                f"missing or invalid ELF64 program header table "
-                f"(e_phoff={e_phoff}, e_phentsize={e_phentsize}, e_phnum={e_phnum})"
+    """Return static structure and direct linkage facts for the existing XR report."""
+    try:
+        result = inspect_xr(
+            data,
+            XrOptions(
+                expect_shared_object,
+                parse_dynamic,
+                check_exports,
+                require_executable_entry,
             ),
-        }
-    ph_end = e_phoff + e_phnum * e_phentsize
-    if ph_end > nbytes:
-        return {
-            "ok": False,
-            "code": "truncated_elf",
-            "machine": machine_name,
-            "detail": f"ELF64 program header table truncated ({ph_end} > {nbytes} bytes)",
-        }
-
-    pt_load_count = 0
-    entry_file_backed = False
-    for i in range(e_phnum):
-        off = e_phoff + i * e_phentsize
-        p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = (
-            struct.unpack_from("<IIQQQQQQ", data, off)
         )
-        if p_filesz > 0 and p_offset + p_filesz > nbytes:
-            return {
-                "ok": False,
-                "code": "truncated_elf",
-                "machine": machine_name,
-                "detail": f"ELF64 program segment {i} (type={p_type}) truncated ({p_offset + p_filesz} > {nbytes} bytes)",
-            }
-        if p_type == 1:  # PT_LOAD
-            if p_filesz > p_memsz:
-                return {
-                    "ok": False,
-                    "code": "invalid_elf_structure",
-                    "machine": machine_name,
-                    "detail": f"ELF64 PT_LOAD segment {i} has p_filesz ({p_filesz}) > p_memsz ({p_memsz})",
-                }
-            if p_offset > nbytes:
-                return {
-                    "ok": False,
-                    "code": "truncated_elf",
-                    "machine": machine_name,
-                    "detail": f"ELF64 PT_LOAD segment {i} offset past EOF ({p_offset} > {nbytes})",
-                }
-            if p_memsz > 0 and p_filesz > 0:
-                pt_load_count += 1
-            if (
-                require_executable_entry
-                and (p_flags & 1)
-                and 0 <= e_entry - p_vaddr <= p_filesz - 4
-            ):
-                entry_file_backed = True
-
-    if pt_load_count == 0:
-        return {
-            "ok": False,
-            "code": "invalid_elf_structure",
-            "machine": machine_name,
-            "detail": "ELF64 image has no file-backed loadable PT_LOAD segment",
-        }
-    if require_executable_entry and (
-        e_entry == 0 or e_entry % 4 != 0 or not entry_file_backed
-    ):
-        return {
-            "ok": False,
-            "code": "invalid_elf_entry",
-            "machine": machine_name,
-            "detail": "AArch64 entry must be nonzero, aligned, and backed by four bytes in an executable PT_LOAD.",
-        }
-
-    sections: list[tuple[int, int, int, int, int]] = []
-    if e_shoff != 0 or e_shnum != 0:
-        if e_shoff < 64 or e_shentsize < 64 or e_shnum == 0:
-            return {
-                "ok": False,
-                "code": "invalid_elf_structure",
-                "machine": machine_name,
-                "detail": (
-                    f"invalid ELF64 section header table "
-                    f"(e_shoff={e_shoff}, e_shentsize={e_shentsize}, e_shnum={e_shnum})"
-                ),
-            }
-        sh_end = e_shoff + e_shnum * e_shentsize
-        if sh_end > nbytes:
-            return {
-                "ok": False,
-                "code": "truncated_elf",
-                "machine": machine_name,
-                "detail": f"ELF64 section header table truncated ({sh_end} > {nbytes} bytes)",
-            }
-        for i in range(e_shnum):
-            off = e_shoff + i * e_shentsize
-            (
-                _name,
-                sh_type,
-                _flags,
-                _addr,
-                sh_offset,
-                sh_size,
-                sh_link,
-                _info,
-                _align,
-                sh_entsize,
-            ) = struct.unpack_from("<IIQQQQIIQQ", data, off)
-            if (
-                sh_type != 8 and sh_size > 0 and sh_offset + sh_size > nbytes
-            ):  # SHT_NOBITS == 8
-                return {
-                    "ok": False,
-                    "code": "truncated_elf",
-                    "machine": machine_name,
-                    "detail": f"ELF64 section {i} (type={sh_type}) truncated ({sh_offset + sh_size} > {nbytes} bytes)",
-                }
-            sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
-
-    dt_needed: list[str] = []
-    dt_rpaths: list[str] = []
-    exported_symbols: set[str] = set()
-
-    if parse_dynamic and sections:
-
-        def _cstr(strtab: bytes, idx: int) -> str:
-            if idx < 0 or idx >= len(strtab):
-                return ""
-            end = strtab.find(b"\x00", idx)
-            return strtab[idx : end if end != -1 else len(strtab)].decode(
-                "utf-8", errors="replace"
+        if (
+            result.get("ok") is False
+            and isinstance(result.get("detail"), str)
+            and result.get("code")
+            in (
+                "not_elf",
+                "wrong_elf_format",
+                "wrong_elf_arch",
+                "wrong_elf_type",
+                "invalid_elf_structure",
+                "truncated_elf",
+                "invalid_elf_entry",
             )
-
-        for sh_type, sh_offset, sh_size, sh_link, sh_entsize in sections:
-            # SHT_DYNAMIC == 6
-            if sh_type == 6 and 0 <= sh_link < len(sections):
-                _, st_off, st_sz, _, _ = sections[sh_link]
-                strtab = data[st_off : st_off + st_sz]
-                step = max(sh_entsize, 16)
-                for pos in range(sh_offset, sh_offset + sh_size - 15, step):
-                    d_tag, d_val = struct.unpack_from("<qQ", data, pos)
-                    if d_tag == 0:
-                        break
-                    if d_tag == 1:  # DT_NEEDED
-                        s = _cstr(strtab, d_val)
-                        if s:
-                            dt_needed.append(s)
-                    elif d_tag in (15, 29):  # DT_RPATH / DT_RUNPATH
-                        s = _cstr(strtab, d_val)
-                        if s:
-                            dt_rpaths.extend(p for p in s.split(":") if p)
-            # SHT_DYNSYM == 11
-            elif sh_type == 11 and 0 <= sh_link < len(sections):
-                _, st_off, st_sz, _, _ = sections[sh_link]
-                strtab = data[st_off : st_off + st_sz]
-                step = max(sh_entsize, 24)
-                for pos in range(sh_offset, sh_offset + sh_size - 23, step):
-                    st_name, st_info, _other, st_shndx, _val, _sz = struct.unpack_from(
-                        "<IBBHQQ", data, pos
-                    )
-                    bind = st_info >> 4
-                    if st_shndx != 0 and bind in (
-                        1,
-                        2,
-                    ):  # STB_GLOBAL or STB_WEAK defined
-                        sym = _cstr(strtab, st_name)
-                        if sym:
-                            exported_symbols.add(sym)
-
-    result: dict[str, Any] = {
-        "ok": True,
-        "code": "ok",
-        "machine": machine_name,
-        "e_type": e_type,
-        "size_bytes": nbytes,
-        "pt_load_segments": pt_load_count,
-        "dt_needed": dt_needed,
-        "dt_rpaths": dt_rpaths,
-        "has_hmd_driver_factory": "HmdDriverFactory" in exported_symbols,
-    }
-    if check_exports:
-        result["present_exports"] = [s for s in check_exports if s in exported_symbols]
-        result["missing_exports"] = [
-            s for s in check_exports if s not in exported_symbols
-        ]
-    return result
+        ):
+            return result
+        present = result.get("present_exports")
+        missing = result.get("missing_exports")
+        if (
+            result.get("ok") is True
+            and result.get("code") == "ok"
+            and result.get("machine") == "AArch64"
+            and result.get("e_type") in ((3,) if expect_shared_object else (2, 3))
+            and result.get("size_bytes") == len(data)
+            and isinstance(count := result.get("pt_load_segments"), int)
+            and count > 0
+            and string_list(result.get("dt_needed"))
+            and string_list(result.get("dt_rpaths"))
+            and isinstance(result.get("has_hmd_driver_factory"), bool)
+            and (
+                not check_exports
+                or (
+                    string_list(present)
+                    and string_list(missing)
+                    and sorted([*present, *missing]) == sorted(check_exports)
+                    and not set(present).intersection(missing)
+                )
+            )
+        ):
+            return result
+    except ElfSessionError:
+        pass
+    return {"ok": False, "code": "unreadable", "detail": str(ElfSessionError())}
 
 
 def _expand_elf_rpaths(rpaths: list[str], binary_vpath: str) -> tuple[str, ...]:

@@ -51,7 +51,12 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite(
         "native", ("native/src", "native/tests"), "native/tests", needs_engine=True
     ),
-    PythonTestSuite("steamframe", ("steamframe/src", "steamframe"), "steamframe/tests"),
+    PythonTestSuite(
+        "steamframe",
+        ("steamframe/src", "steamframe"),
+        "steamframe/tests",
+        needs_engine=True,
+    ),
     PythonTestSuite(
         "system", ("system/src", "system"), "system/tests", needs_engine=True
     ),
@@ -89,7 +94,9 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite("target", ("target/src",), "target/tests", needs_engine=True),
     PythonTestSuite("vm", ("vm",), "vm/tests", needs_engine=True),
     PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
-    PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
+    PythonTestSuite(
+        "xr-session", ("xr/session",), "xr/session/tests", needs_engine=True
+    ),
     PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
     PythonTestSuite("bringup-init", ("bringup/init",), "bringup/init"),
     PythonTestSuite(

@@ -10,9 +10,11 @@ the base tree.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from . import _base_health, _base_integrations, _base_inventory
 from ._base_health import (
@@ -94,6 +96,23 @@ def _resolve_entry_in_base(
     )
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _batch_elf_audit(audit: Callable[_P, _T]) -> Callable[_P, _T]:
+    @wraps(audit)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        sf_elf, _ = import_frico_steamframe_extras()
+        batched: Callable[_P, _T] = sf_elf.arm64_audit_batch(audit)
+        try:
+            return batched(*args, **kwargs)
+        except sf_elf.ELFParseError as exc:
+            raise BaseCompareError(str(exc)) from exc
+    return run
+
+
+@_batch_elf_audit
 def compare_base_rootfs(
     base_dir: Path,
     overlay_entries: list[dict[str, Any]],

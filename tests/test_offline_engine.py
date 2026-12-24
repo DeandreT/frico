@@ -35,6 +35,8 @@ _FRICO_SUITES = (
     "native",
     "system",
     "system-audio",
+    "steamframe",
+    "xr-session",
     "target",
     "vm",
     *_INTEGRITY_SUITES,
@@ -97,6 +99,7 @@ class OfflineEngineTests(unittest.TestCase):
         selections = [
             *(([suite], False, False, (_FRICO,)) for suite in _FRICO_SUITES),
             (["system", "vm", "system", "root"], False, False, (_FRICO,)),
+            (["steamframe", "board", "xr-session"], False, False, (_FRICO,)),
             (
                 [*_INTEGRITY_SUITES, "board", "bringup-image", "system-network"],
                 False,

@@ -42,7 +42,7 @@ except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 from .catalog import PICO4_BOARD_COMPATIBLE, REMAINING_HARD_BLOCKERS
-from .elf_audit import EM_AARCH64, ELFParseError, analyze_elf
+from .elf_audit import EM_AARCH64, ELFParseError, analyze_elf, arm64_audit_batch
 from .overlay import (
     OverlayStageError,
     _create_confined_fresh_root,
@@ -608,6 +608,7 @@ def _make_ephemeral_dbus_config(bus_type: str, socket_path: str) -> str:
     )
 
 
+@arm64_audit_batch
 def verify_automatic_selection_in_sandbox(
     *,
     sysroot_dir: Path,

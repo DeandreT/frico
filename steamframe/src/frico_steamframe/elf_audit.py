@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Pure-stdlib, strictly read-only ELF binary analyzer for Steam Frame / PICO 4 ABI checks.
+"""Strictly read-only ELF binary analyzer for Steam Frame / PICO 4 ABI checks.
 
 Never executes analyzed files. Enforces regular-file checks, strict bounds on
 header/table reads, and clean OSError handling without tracebacks.
@@ -7,13 +7,28 @@ header/table reads, and clean OSError handling without tracebacks.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from functools import wraps
 import os
 from pathlib import Path
 import stat
 import struct
-from typing import Any
+import sys
+from typing import Any, BinaryIO, ParamSpec, TypeVar
 
+# The source-tree CLI also runs with just PYTHONPATH=steamframe/src.
+_checkout_src = Path(__file__).resolve().parents[3] / "src"
+if (_checkout_src / "frico" / "_elf_session.py").is_file() and str(_checkout_src) not in sys.path:
+    sys.path.insert(0, str(_checkout_src))
+
+from frico._elf_session import (
+    ElfRole,
+    ElfSessionError,
+    elf_batch,
+    inspect_steamframe,
+    string_list,
+)
 
 ELF_MAGIC = b"\x7fELF"
 
@@ -108,7 +123,7 @@ class ELFAnalysis:
         return asdict(self)
 
 
-def _read_exact_at(fh: Any, offset: int, size: int, file_size: int, label: str) -> bytes:
+def _read_exact_at(fh: BinaryIO, offset: int, size: int, file_size: int, label: str) -> bytes:
     if offset < 0 or size < 0 or size > MAX_TABLE_BYTES or offset + size > file_size:
         raise ELFParseError(f"{label} out of bounds (offset={offset}, size={size}, file_size={file_size})")
     try:
@@ -138,6 +153,88 @@ def _parse_version_tuple(ver: str) -> tuple[int, ...]:
         except ValueError:
             break
     return tuple(parts)
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def arm64_audit_batch(audit: Callable[_P, _T]) -> Callable[_P, _T]:
+    """Use one lazy paired inspector for all ELF reads in this audit."""
+    @wraps(audit)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        try:
+            with elf_batch(ElfRole.STEAM_FRAME):
+                return audit(*args, **kwargs)
+        except ElfSessionError as exc:
+            raise ELFParseError(str(exc)) from None
+    return run
+
+
+def _arm64_facts(file: BinaryIO, label: str) -> ELFAnalysis:
+    try:
+        facts = inspect_steamframe(file)
+    except ElfSessionError as exc:
+        raise ELFParseError(str(exc)) from None
+    if isinstance(error := facts.get("error"), str):
+        raise ELFParseError(f"{label}: {error}" if facts.get("with_label") is True else error)
+
+    elf_type = facts.get("elf_type")
+    entry = facts.get("entry_point")
+    interp = facts.get("interp")
+    needed = facts.get("needed_libs")
+    candidates = facts.get("glibc_candidates")
+    features = facts.get("aarch64_features")
+    aligns = facts.get("load_alignments")
+    notes = facts.get("notes")
+    has_load = facts.get("has_pt_load")
+    pie = facts.get("is_pie")
+    dynamic = facts.get("has_dynamic_deps")
+    if not (
+        isinstance(elf_type, int)
+        and isinstance(entry, int)
+        and "interp" in facts and (interp is None or isinstance(interp, str))
+        and string_list(needed)
+        and string_list(candidates)
+        and string_list(features)
+        and isinstance(aligns, list) and all(type(value) is int for value in aligns)
+        and string_list(notes)
+        and isinstance(has_load, bool)
+        and isinstance(pie, bool)
+        and isinstance(dynamic, bool)
+    ):
+        raise ELFParseError(str(ElfSessionError()))
+    versions = sorted({ver for ver in candidates if ver and ver[0].isdigit()}, key=_parse_version_tuple)
+    return ELFAnalysis(
+        path=label, elf_class=64, endian="little", machine_id=EM_AARCH64, machine_name="aarch64",
+        interp=interp, needed_libs=needed, glibc_versions=versions,
+        max_glibc_version=versions[-1] if versions else None, aarch64_features=features,
+        load_alignments=aligns, page_4k_compatible=not notes, notes=notes, elf_type=elf_type,
+        elf_type_name=ELF_TYPE_NAMES.get(elf_type, f"unknown({elf_type})"), entry_point=entry,
+        has_pt_load=has_load, is_pie=pie, has_dynamic_deps=dynamic,
+    )
+
+
+def _classify_arm64(result: ELFAnalysis) -> ELFAnalysis:
+    if not result.page_4k_compatible:
+        result.abi_verdict = "incompatible"
+    elif result.interp and result.interp.startswith("/system/bin/linker"):
+        result.abi_verdict = "warning"
+        result.notes.append(
+            f"Android Bionic interpreter ({result.interp}): targets Android container (e.g. Lepton), "
+            "not host glibc userspace."
+        )
+    if result.aarch64_features:
+        result.notes.append(
+            f"GNU AArch64 property features {result.aarch64_features}: hint-space instructions "
+            "(BTI/PAC/GCS) execute as NOPs on ARMv8.2-A (no hardware enforcement)."
+        )
+    if any("gsl" in lib.lower() or "kgsl" in lib.lower() for lib in result.needed_libs):
+        result.abi_verdict = "warning"
+        result.notes.append(
+            "Links Qualcomm KGSL library; mainline SM8250 Turnip expects DRM msm rather than downstream KGSL."
+        )
+    return result
 
 
 def _parse_gnu_properties(note_data: bytes, endian: str, is_64: bool, align: int) -> list[str]:
@@ -185,7 +282,7 @@ def _parse_gnu_properties(note_data: bytes, endian: str, is_64: bool, align: int
 
 def is_elf_file(path: Path) -> bool:
     """Fast magic-byte check on a regular file without following symlinks."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -204,7 +301,7 @@ def is_elf_file(path: Path) -> bool:
 def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks: bool = True) -> ELFAnalysis:
     """Inspect an ELF binary strictly read-only for PICO 4 (ARMv8.2-A 4K LE) compatibility."""
     label = display_path or str(path)
-    flags = os.O_RDONLY | (0 if follow_symlinks else getattr(os, "O_NOFOLLOW", 0))
+    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if follow_symlinks else getattr(os, "O_NOFOLLOW", 0))
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -251,6 +348,8 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
             if file_size < 64:
                 raise ELFParseError(f"{label}: truncated ELF64 header")
             ehdr_rest = _read_exact_at(fh, 16, 48, file_size, "ELF64 header")
+            if ei_data == EI_DATA_LSB and int.from_bytes(ehdr_rest[2:4], "little") == EM_AARCH64:
+                return _classify_arm64(_arm64_facts(fh, label))
             (
                 e_type,
                 e_machine,
@@ -445,26 +544,7 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
             result.abi_verdict = "incompatible"
             result.notes.append("Big-endian ELF is incompatible with PICO 4 SM8250 (aarch64 little-endian).")
         elif e_machine == EM_AARCH64:
-            if not result.page_4k_compatible:
-                result.abi_verdict = "incompatible"
-            elif result.interp and result.interp.startswith("/system/bin/linker"):
-                result.abi_verdict = "warning"
-                result.notes.append(
-                    f"Android Bionic interpreter ({result.interp}): targets Android container (e.g. Lepton), "
-                    "not host glibc userspace."
-                )
-            else:
-                result.abi_verdict = "compatible"
-            if result.aarch64_features:
-                result.notes.append(
-                    f"GNU AArch64 property features {result.aarch64_features}: hint-space instructions "
-                    "(BTI/PAC/GCS) execute as NOPs on ARMv8.2-A (no hardware enforcement)."
-                )
-            if any("gsl" in lib.lower() or "kgsl" in lib.lower() for lib in result.needed_libs):
-                result.abi_verdict = "warning"
-                result.notes.append(
-                    "Links Qualcomm KGSL library; mainline SM8250 Turnip expects DRM msm rather than downstream KGSL."
-                )
+            return _classify_arm64(result)
         elif e_machine in (EM_X86_64, EM_386):
             result.abi_verdict = "fex_x86_shard"
             result.notes.append(

@@ -271,6 +271,7 @@ def _check_staged_privilege_files(
         )
 
 
+@_elf.xr_elf_batch
 def inspect_session_prerequisites(
     base_root: Path,
     target_stage: Path,

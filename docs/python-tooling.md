@@ -43,8 +43,8 @@ run together with `python3 -m unittest tests.test_dev_entrypoints`.
 
 Any real developer test invocation that selects `root`, `system`,
 `system-audio`, `system-base`, `system-gamescope`, `system-network`,
-`system-power`, `native`, `target`, or `vm` uses the host `frico-rs`
-executable. The opt-in `bringup-firmware` suite, selected by
+`system-power`, `native`, `steamframe`, `xr-session`, `target`, or `vm` uses
+the host `frico-rs` executable. The opt-in `bringup-firmware` suite, selected by
 `make test-bringup-firmware`, also needs it for its native bundle checks.
 The opt-in `bringup-image` suite, included in `make test-bringup`, uses the
 host `boot-image` executable. To reuse prebuilt executables, set

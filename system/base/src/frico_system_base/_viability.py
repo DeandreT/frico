@@ -129,6 +129,15 @@ def check_merged_viability(
 ) -> dict[str, Any]:
     """Offline read-only ELF DT_NEEDED, PT_INTERP, and script interpreter viability check."""
     _, sf_elf, _ = import_frico_steamframe()
+    try:
+        return sf_elf.arm64_audit_batch(_check_merged_viability)(base_dir, target_overlay_dir, sf_elf)
+    except sf_elf.ELFParseError as exc:
+        raise BaseVerifyError(str(exc)) from exc
+
+
+def _check_merged_viability(
+    base_dir: Path, target_overlay_dir: Path | None, sf_elf: Any,  # noqa: ANN401
+) -> dict[str, Any]:
     _, _, _, sys_vfs = import_frico_system()
 
     try:

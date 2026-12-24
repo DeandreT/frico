@@ -66,6 +66,8 @@ Reference metadata lives in [`data/gamescope_openvr_evidence.json`](data/gamesco
 
 ## Python API & CLI Usage
 
+`inspect` uses the paired host `frico-rs` from the same checkout for ELF structure and direct linkage checks. Set `FRICO_RS_BIN` to the absolute path of the built executable if it is outside the Python environment’s `bin` directory. One inspector is reused for the session and reads only bounded ranges of each confined buffer.
+
 Reuses [`xr/bridge/validate_steamvr_contract.py`](../bridge/validate_steamvr_contract.py) and [`target/src/frico_target/verifier.py`](../../target/src/frico_target/verifier.py) read-only:
 
 - `inspect_session_prerequisites(base_root, target_stage, *, verify_target_manifest=True, user_config_dir=None, user_home_rel="home/steamos", redact_paths=True) -> dict`

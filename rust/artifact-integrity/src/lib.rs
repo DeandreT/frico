@@ -6,6 +6,7 @@
 //! - [`relpath`]: canonical relative-path policies.
 //! - [`confined`]: descriptor-relative, no-follow opening, bounded hashing and listing.
 //! - [`overlay`]: fail-closed verification of `manifest.json` overlay trees.
+//! - [`elf`]: structural decoding for little-endian ELF64 inspection policies.
 //! - [`bridge`]: the versioned JSON protocol used by the typed Python boundary.
 
 #![deny(unsafe_code)]
@@ -13,6 +14,7 @@
 pub mod bridge;
 pub mod confined;
 pub mod digest;
+pub mod elf;
 mod file_bridge;
 pub mod gpt;
 mod lockfile;
