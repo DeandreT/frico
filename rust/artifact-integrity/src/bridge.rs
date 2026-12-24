@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //! `frico.artifact.bridge.v1`: the JSON protocol behind `frico-rs artifact python-v1`.
 //!
-//! One request object on stdin, one response object on stdout, nothing on stderr.
+//! One request object on stdin, one response on stdout, nothing on stderr.
 //! Exit 0 with `{"protocol", "result"}` on success; exit 2 with `{"protocol", "error"}` where
 //! `error.code` is a stable code and the remaining fields are typed details for the caller's own
 //! message templates. Paths cross the boundary as hex of their raw bytes.
+//! `stage_pinned_package` streams candidate bytes, then the JSON response and
+//! its big-endian u32 length. Discard all candidate bytes unless the final
+//! response authenticates their exact length and digest.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -49,6 +52,11 @@ enum Request {
         policy: staged_tree_bridge::Policy,
         files: Vec<ReportRequest>,
         max_file_bytes: u64,
+    },
+    StagePinnedPackage {
+        path_hex: String,
+        expected_sha256: String,
+        max_bytes: u64,
     },
 }
 
@@ -133,6 +141,10 @@ fn refusal(error: FailureBody<'_>) -> BridgeOutput {
 /// Handle one request.
 #[must_use]
 pub fn run_python_v1(input: &[u8]) -> BridgeOutput {
+    run_request(input, None)
+}
+
+fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
     if input.len() > REQUEST_LIMIT {
         return invalid_request();
     }
@@ -175,6 +187,27 @@ pub fn run_python_v1(input: &[u8]) -> BridgeOutput {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
         },
+        Request::StagePinnedPackage {
+            path_hex,
+            expected_sha256,
+            max_bytes,
+        } => {
+            let Some(stream) = stream else {
+                return invalid_request();
+            };
+            let mut response = match file_bridge::stage_pinned_package(
+                &path_hex,
+                &expected_sha256,
+                max_bytes,
+                stream,
+            ) {
+                Ok(result) => success(result),
+                Err(error) => refusal(FailureBody::File(&error)),
+            };
+            let size = u32::try_from(response.stdout.len()).expect("bounded package response");
+            response.stdout.extend_from_slice(&size.to_be_bytes());
+            response
+        }
     }
 }
 
@@ -207,8 +240,8 @@ pub fn serve_stdio() -> u8 {
     {
         return 70;
     }
-    let output = run_python_v1(&input);
     let mut stdout = std::io::stdout().lock();
+    let output = run_request(&input, Some(&mut stdout));
     if stdout
         .write_all(&output.stdout)
         .and_then(|()| stdout.flush())
@@ -217,4 +250,59 @@ pub fn serve_stdio() -> u8 {
         return 70;
     }
     output.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn package_stream_returns_a_bounded_digest_footer() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let data = b"synthetic package".repeat(5000);
+        fs::write(file.path(), &data).unwrap();
+        let pin = Sha256Digest::of(&data).to_hex();
+        for (limit, expected, exit, candidate_bytes, code) in [
+            (data.len(), pin.as_str(), EXIT_OK, data.len(), None),
+            (
+                data.len() - 1,
+                pin.as_str(),
+                EXIT_REFUSED,
+                0,
+                Some("FILE_TOO_LARGE"),
+            ),
+            (
+                data.len(),
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                EXIT_REFUSED,
+                data.len(),
+                Some("DIGEST_MISMATCH"),
+            ),
+        ] {
+            let request = serde_json::to_vec(&serde_json::json!({
+                "operation": "stage_pinned_package",
+                "path_hex": hex::encode(file.path().as_os_str().as_bytes()),
+                "expected_sha256": expected,
+                "max_bytes": limit,
+            }))
+            .unwrap();
+            let mut candidate = Vec::new();
+            let response = run_request(&request, Some(&mut candidate));
+            assert_eq!(response.exit_code, exit);
+            assert_eq!(candidate, data[..candidate_bytes]);
+            let (json, length) = response.stdout.split_at(response.stdout.len() - 4);
+            assert_eq!(
+                u32::from_be_bytes(length.try_into().unwrap()) as usize,
+                json.len()
+            );
+            let body: serde_json::Value = serde_json::from_slice(json).unwrap();
+            if let Some(code) = code {
+                assert_eq!(body["error"]["code"], code);
+            } else {
+                assert_eq!(body["result"]["sha256"], pin);
+                assert_eq!(body["result"]["bytes"], data.len());
+            }
+        }
+    }
 }

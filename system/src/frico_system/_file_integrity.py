@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from itertools import islice
 import json
 import os
 from pathlib import Path
-from typing import TypeVar
+from tempfile import TemporaryFile
+from typing import BinaryIO, TypeVar
 
 from . import native_boundary as bridge
 
 FILE_BATCH_SIZE = 128
 _UINT64_MAX = (1 << 64) - 1
+_PACKAGE_REPLY_LIMIT = 4096
+_PACKAGE_FOOTER_SIZE = 4
 FileDigest = tuple[str, int]
 _Entry = TypeVar("_Entry")
 
@@ -258,3 +262,77 @@ def verified_lockfile_pins(check: FileCheck, *, limit: int) -> dict[str, str]:
         ) from None
     except bridge.ArtifactEngineUnavailable as exc:
         raise IntegrityError(str(exc)) from None
+
+
+def _receive_package(check: FileCheck, limit: int, snapshot: BinaryIO) -> FileDigest:
+    request = _wire_file(check)
+    payload = _serialize(
+        {
+            "operation": "stage_pinned_package",
+            "path_hex": request["path_hex"],
+            "expected_sha256": request["expected_sha256"],
+            "max_bytes": limit,
+        }
+    )
+    if len(payload) > bridge._REQUEST_LIMIT:
+        raise bridge.ArtifactEngineUnavailable()
+    code, _ = bridge._run_request(
+        payload,
+        output_limit=limit + _PACKAGE_REPLY_LIMIT + _PACKAGE_FOOTER_SIZE,
+        stdout_sink=snapshot,
+    )
+    end = snapshot.tell()
+    if end < _PACKAGE_FOOTER_SIZE:
+        raise bridge.ArtifactEngineUnavailable()
+    snapshot.seek(end - _PACKAGE_FOOTER_SIZE)
+    reply_size = int.from_bytes(snapshot.read(_PACKAGE_FOOTER_SIZE), "big")
+    package_size = end - _PACKAGE_FOOTER_SIZE - reply_size
+    if not 0 < reply_size <= _PACKAGE_REPLY_LIMIT or not 0 <= package_size <= limit:
+        raise bridge.ArtifactEngineUnavailable()
+    snapshot.seek(package_size)
+    succeeded, result = bridge._response(
+        code, snapshot.read(reply_size), output_limit=_PACKAGE_REPLY_LIMIT
+    )
+    if not succeeded:
+        raise _refusal(result, check)
+    match result:
+        case {"sha256": digest, "bytes": size, **extra} if (
+            not extra and bridge._uint(size) == package_size
+        ):
+            pin = _digest(digest)
+        case _:
+            raise bridge.ArtifactEngineUnavailable()
+    snapshot.truncate(package_size)
+    return pin, package_size
+
+
+@contextmanager
+def verified_package_snapshot(
+    path: Path, expected_sha256: str, *, max_bytes: int, directory: Path
+) -> Generator[tuple[BinaryIO, FileDigest], None, None]:
+    """Expose only the verified payload from the paired engine's stdout stream."""
+    if max_bytes < 0:
+        raise IntegrityError(f"Invalid size limit for file {path}: {max_bytes}")
+    check = FileCheck(path, max_bytes, expected_sha256, f"package {path.name}")
+    with ExitStack() as files:
+        try:
+            snapshot = files.enter_context(
+                TemporaryFile(mode="w+b", buffering=0, dir=directory)
+            )
+            digest = _receive_package(check, min(max_bytes, _UINT64_MAX), snapshot)
+            if digest[0] != expected_sha256.strip().lower():
+                raise bridge.ArtifactEngineUnavailable()
+            # Reopen only our anonymous spool, read-only and from byte zero;
+            # the external codec can use it as ordinary stdin.
+            verified = files.enter_context(
+                open(f"/proc/self/fd/{snapshot.fileno()}", "rb", buffering=0)
+            )
+        except UnicodeError:
+            raise IntegrityError(
+                f"Cannot safely open {path}: invalid file path"
+            ) from None
+        except bridge.ArtifactEngineUnavailable as exc:
+            raise IntegrityError(str(exc)) from None
+        except OSError:
+            raise IntegrityError(f"Cannot stage package {path.name} in scratch") from None
+        yield verified, digest

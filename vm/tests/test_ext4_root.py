@@ -370,8 +370,21 @@ class Ext4RootTests(unittest.TestCase):
 
             # Verify valid ext4 image magic & private 0600 permissions
             self.assertEqual(os.stat(out_img).st_mode & 0o777, 0o600)
-            _, img_sha = validate_ext4_image_file(out_img)
+            image_info = validate_ext4_image_file(out_img)
+            _, img_sha = image_info
             self.assertEqual(img_sha, rep.sha256)
+
+            second_img = out_img.with_name("rootfs-second.ext4")
+            second = build_ext4_rootfs(
+                manifest,
+                inputs,
+                second_img,
+                work_dir=root / "work-second",
+                overlays=(OverlayMountSpec(path=ov_dir),),
+            )
+            self.assertTrue(second.e2fsck_verified)
+            self.assertEqual(validate_ext4_image_file(second_img), image_info)
+            self.assertEqual(second.sha256, img_sha)
 
     def test_ext4_runner_checks_pass_and_catch_failures(self) -> None:
         manifest = load_manifest(DEFAULT_MANIFEST_PATH)
