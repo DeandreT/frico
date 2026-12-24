@@ -311,6 +311,17 @@ def _populate_complete_two_layer_fixture(
         vrc_path.write_bytes(vrcomp_bin)
         os.chmod(vrs_path, 0o755)
         os.chmod(vrc_path, 0o755)
+        launcher = base_root / "opt/steamvr/bin/vrstartup.sh"
+        launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        launcher.chmod(0o755)
+        user_units = base_root / "usr/lib/systemd/user"
+        user_units.mkdir(parents=True)
+        (user_units / "steamvr.service").write_text(
+            "[Service]\nExecStart=/opt/steamvr/bin/vrstartup.sh\n", encoding="utf-8"
+        )
+        (user_units / "gamescope-session.service").write_text(
+            "[Service]\nExecStart=/usr/bin/gamescope --backend openvr\n", encoding="utf-8"
+        )
         frame_remap_doc = json.loads((UPSTREAM_FIXTURES / "frame-controller-remapping.json").read_text(encoding="utf-8"))
         (base_root / "opt/steamvr/resources/input/default_pico_controller_remapping.json").write_text(
             json.dumps(
@@ -525,6 +536,9 @@ class TestXrSessionInspector(unittest.TestCase):
             self.assertFalse(rep["scope_boundaries"]["hardware_tested"])
             self.assertEqual(rep["foss_errors"], [])
             self.assertEqual(rep["owner_prerequisites"], [])
+            self.assertEqual(rep["systemd_user_session"]["steamvr_env_dropins"]["launch_status"], "ok")
+            self.assertEqual(rep["systemd_user_session"]["gamescope_launch_units"]["status"], "ok")
+            self.assertIsNone(rep["systemd_user_session"]["gamescope_launch_units"]["target"])
             self.assertFalse((base / "usr/lib/dri/zink_dri.so").exists())
             self.assertFalse((base / "usr/lib/dri/libdril_dri.so").exists())
             glz = rep["nested_compositor_and_graphics"]["opengl_egl_zink"]
@@ -568,10 +582,159 @@ class TestXrSessionInspector(unittest.TestCase):
             self.assertEqual(rep2["overall_status"], "foss-ready-pending-owner-steamvr")
             self.assertEqual(rep2["foss_integration_status"], "ready")
             self.assertEqual(rep2["owner_steamvr_status"], "absent_owner_prerequisite")
+            self.assertEqual(rep2["systemd_user_session"]["steamvr_env_dropins"]["launch_status"], "missing")
+            self.assertEqual(rep2["systemd_user_session"]["gamescope_launch_units"]["status"], "missing")
             self.assertEqual(
                 rep2["driver_monado"]["controller_remapping"]["status"],
                 "missing_remap_destination_owner_steamvr",
             )
+
+    def test_effective_launch_units_require_more_than_environment_dropins(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-xrs-units-") as scratch:
+            root = Path(scratch)
+            base, stage = root / "base", root / "stage"
+            _populate_complete_two_layer_fixture(base, stage, include_owner_steamvr=True)
+            vendor = base / "usr/lib/systemd/user"
+            local = base / "etc/systemd/user"
+            local.mkdir(parents=True)
+            home = base / "home/steamos/.config/systemd/user"
+
+            steamvr = vendor / "steamvr.service"
+            valid_steamvr = steamvr.read_bytes()
+            steamvr.unlink()
+            for payload, expected in (
+                (None, "missing"),
+                (b"", "masked"),
+                (b"[Service]\nEnvironment=TOKEN=PRIVATE-SENTINEL\n", "missing_exec_start"),
+                (b"[Service]\nExecStart=/no/PRIVATE-SENTINEL\n", "unusable_exec_start"),
+                (b"[Service]\nExecStart='PRIVATE-SENTINEL\n", "invalid_exec_start"),
+                (b"[Service]\n\xff", "malformed"),
+            ):
+                with self.subTest(steamvr=expected):
+                    if payload is not None:
+                        steamvr.write_bytes(payload)
+                    report = inspect_session_prerequisites(base, stage)
+                    self.assertEqual(report["overall_status"], "blocked")
+                    self.assertEqual(report["owner_steamvr_status"], "present_aarch64")
+                    self.assertEqual(report["systemd_user_session"]["steamvr_env_dropins"]["launch_status"], expected)
+                    self.assertIn(f"steamvr_service_{expected}", [g["code"] for g in report["owner_prerequisites"]])
+                    self.assertNotIn("PRIVATE-SENTINEL", json.dumps(report))
+                    steamvr.unlink(missing_ok=True)
+            steamvr.write_bytes(valid_steamvr)
+
+            # The higher-precedence file wins even when it is not usable.
+            override = local / "steamvr.service"
+            override.mkdir()
+            report = inspect_session_prerequisites(base, stage)
+            observed = report["systemd_user_session"]["steamvr_env_dropins"]["winning_unit"]
+            self.assertEqual((observed["tier"], observed["status"]), ("system_etc", "directory_decoy"))
+            self.assertEqual(report["overall_status"], "blocked")
+            override.rmdir()
+            override.symlink_to("/no/staged-service")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertEqual(report["systemd_user_session"]["steamvr_env_dropins"]["launch_status"], "unresolved_symlink")
+            override.unlink()
+            override.symlink_to("/dev/null")
+            (home / "steamvr.service").write_bytes(valid_steamvr)
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "prerequisites-ready-for-owner-bringup")
+            self.assertEqual(report["systemd_user_session"]["steamvr_env_dropins"]["winning_unit"]["tier"], "user_home")
+
+            dropin = home / "steamvr.service.d/90-launch.conf"
+            dropin.write_text("[Service]\nExecStart=\n", encoding="utf-8")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertEqual(report["systemd_user_session"]["steamvr_env_dropins"]["launch_status"], "missing_exec_start")
+            dropin.write_bytes(b"[Service]\nExecStart=\n" + valid_steamvr.splitlines(keepends=True)[1])
+            self.assertEqual(inspect_session_prerequisites(base, stage)["overall_status"], "prerequisites-ready-for-owner-bringup")
+
+            gamescope = vendor / "gamescope-session.service"
+            gamescope.unlink()
+            (vendor / "gamescope-session.target").write_text("[Unit]\nDescription=Fixture\n", encoding="utf-8")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertIn("gamescope_service_missing", [g["code"] for g in report["owner_prerequisites"]])
+            local_gamescope = local / "gamescope-session.service"
+            local_gamescope.write_text("[Service]\nExecStart=/usr/bin/gamescope --backend openvr\n", encoding="utf-8")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "prerequisites-ready-for-owner-bringup")
+            self.assertEqual(report["systemd_user_session"]["gamescope_launch_units"]["service"]["tier"], "system_etc")
+            (home / "gamescope-session.service").symlink_to("/dev/null")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertIn("gamescope_service_masked", [g["code"] for g in report["owner_prerequisites"]])
+            (home / "gamescope-session.service").unlink()
+
+            seed = root / "private-seed"
+            seed_user_config(stage, seed, base_root=base)
+            (seed / "home/steamos/.config/systemd/user/gamescope-session.service").write_bytes(local_gamescope.read_bytes())
+            report = inspect_session_prerequisites(base, stage, user_config_dir=seed)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertIn("gamescope_seed_override_forbidden", [e["code"] for e in report["foss_errors"]])
+
+    def test_unsafe_effective_gamescope_launch_paths_block_with_or_without_steamvr(self) -> None:
+        unit = "gamescope-session.service"
+        with tempfile.TemporaryDirectory(prefix="frico-xrs-gamescope-paths-") as scratch:
+            for owner in (False, True):
+                root = Path(scratch) / str(owner)
+                base, stage = root / "base", root / "stage"
+                _populate_complete_two_layer_fixture(base, stage, include_owner_steamvr=owner)
+                local = base / "etc/systemd/user"
+                local.mkdir(parents=True)
+                service = local / unit
+                dropin_dir = local / f"{unit}.d"
+                expected_ready = (
+                    "prerequisites-ready-for-owner-bringup" if owner else "foss-ready-pending-owner-steamvr"
+                )
+
+                report = inspect_session_prerequisites(base, stage)
+                self.assertEqual(report["overall_status"], expected_ready)
+                if not owner:
+                    self.assertEqual(report["systemd_user_session"]["gamescope_launch_units"]["status"], "missing")
+                service.symlink_to("/dev/null")
+                report = inspect_session_prerequisites(base, stage)
+                service.unlink()
+                self.assertEqual(report["systemd_user_session"]["gamescope_launch_units"]["status"], "masked")
+                self.assertEqual(report["foss_integration_status"], "ready")
+                self.assertEqual(report["overall_status"], "blocked" if owner else expected_ready)
+
+                # The no-owner fixture has no main unit. Its effective drop-ins must
+                # still be inspected, because the staged FOSS layer already has them.
+                for kind in ("service", "directory", "dropin"):
+                    if kind == "dropin":
+                        dropin_dir.mkdir()
+                    path = {
+                        "service": service,
+                        "directory": dropin_dir,
+                        "dropin": dropin_dir / "90-private-sentinel.conf",
+                    }[kind]
+                    for target, status in (
+                        ("../../../../../../private-sentinel", "escaping_symlink"),
+                        (path.name, "symlink_loop"),
+                    ):
+                        with self.subTest(owner=owner, kind=kind, status=status):
+                            path.symlink_to(target)
+                            try:
+                                report = inspect_session_prerequisites(base, stage)
+                            finally:
+                                path.unlink()
+                            launch = report["systemd_user_session"]["gamescope_launch_units"]
+                            self.assertEqual(launch["status"], status)
+                            self.assertTrue(launch["unsafe"])
+                            self.assertEqual(report["foss_integration_status"], "incompatible")
+                            self.assertEqual(report["overall_status"], "blocked")
+                            self.assertIn(f"gamescope_service_{status}", [e["code"] for e in report["foss_errors"]])
+                            self.assertNotIn("private-sentinel", json.dumps(report))
+
+                # A same-name drop-in masked in /etc makes a bad vendor link ineffective.
+                vendor = base / f"usr/lib/systemd/user/{unit}.d"
+                vendor.mkdir(parents=True, exist_ok=True)
+                (vendor / "90-extra.conf").symlink_to("../../../../../../private-sentinel")
+                (dropin_dir / "90-extra.conf").symlink_to("/dev/null")
+                report = inspect_session_prerequisites(base, stage)
+                self.assertEqual(report["overall_status"], expected_ready)
+                self.assertFalse(report["systemd_user_session"]["gamescope_launch_units"]["unsafe"])
 
     def test_negative_wrong_arch_decoys_symlinks_missing_remap_and_incompatible_gamescope(self) -> None:
         x86_elf = _make_synthetic_elf64(e_machine=62, e_type=3)
@@ -1842,6 +2005,7 @@ class TestXrSessionInspector(unittest.TestCase):
                 "[Service]\n"
                 "RestartMode=direct\n"
                 "RuntimeDirectory=steamvr\n"
+                "ExecStart=\n"
                 "ExecStart=/opt/steamvr/bin/vrstartup.sh \\\n"
                 "  # comment inside ExecStart continuation\n"
                 "  --flag=value \\\n"
@@ -1878,11 +2042,16 @@ class TestXrSessionInspector(unittest.TestCase):
             _populate_complete_two_layer_fixture(b3, s3, include_owner_steamvr=True, include_active_user_config=False)
             seed3 = tmp / "seed3"
             seed_user_config(s3, seed3, base_root=b3)
-            # Pure seed without base home/unit files -> mixed_base_and_seed is False
+            # A pure seed is not a launch provider, and its provenance stays separate.
+            base_unit = b3 / "usr/lib/systemd/user/steamvr.service"
+            unit_contents = base_unit.read_bytes()
+            base_unit.unlink()
             r_pure = inspect_session_prerequisites(b3, s3, user_config_dir=seed3)
-            self.assertEqual(r_pure["overall_status"], "prerequisites-ready-for-owner-bringup")
+            self.assertEqual(r_pure["overall_status"], "blocked")
+            self.assertIn("steamvr_service_missing", [g["code"] for g in r_pure["owner_prerequisites"]])
             self.assertFalse(r_pure["active_user_config"]["mixed_base_and_seed"])
             self.assertEqual(r_pure["active_user_config"]["observed_sources"], ["user_config_dir"])
+            base_unit.write_bytes(unit_contents)
 
             # Mixing base system drop-in with seed -> explicitly reported
             (b3 / "usr/lib/systemd/user/steamvr.service.d").mkdir(parents=True, exist_ok=True)
