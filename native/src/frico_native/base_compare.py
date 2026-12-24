@@ -1865,6 +1865,7 @@ def compare_base_rootfs(
     expected_target_manifest_sha256: str | None = None,
     expected_audio_manifest_sha256: str | None = None,
     require_pinned_audio_plugin: bool = True,
+    firmware_stage: Path | None = None,
 ) -> dict[str, Any]:
     """Compare an explicitly supplied offline prepared ARM64 base rootfs against staged overlays.
 
@@ -2427,7 +2428,7 @@ def compare_base_rootfs(
         "boot_ready": False,
     }
 
-    return {
+    result = {
         "schema_version": 1,
         "base_dir": str(base_abs),
         "read_only": True,
@@ -2447,3 +2448,20 @@ def compare_base_rootfs(
         "merge_plan": merge_plan,
         "boot_ready": False,
     }
+    if firmware_stage is not None:
+        from .firmware_stage import check_firmware_stage, stage_result
+
+        if not suitable_separate_overlay_review or file_conflicts or runtime_prereqs["semantic_conflicts"]:
+            result["firmware_stage"] = stage_result(
+                "Resolve base or overlay compatibility blockers and conflicts before checking the firmware stage."
+            )
+        else:
+            overlay_kinds = {item["relative_path"]: item["kind"] for item in overlay_entries}
+
+            def conflicts(path: str, directory: bool) -> bool:
+                base_entry = base_entries.get(path)
+                kinds = (base_entry.kind if base_entry is not None else None, overlay_kinds.get(path))
+                return any(kind is not None and (not directory or kind != "dir") for kind in kinds)
+
+            result["firmware_stage"] = check_firmware_stage(firmware_stage, conflicts=conflicts)
+    return result

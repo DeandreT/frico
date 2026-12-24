@@ -162,6 +162,7 @@ def _render_compare_text(res: dict[str, Any]) -> str:
     pre = mp["frico_system_limits_preflight"]
     lim = pre["resource_limits_defaults"]
     obs = pre["observed"]
+    firmware_label = "Missing base firmware" if "firmware_stage" in res else "Missing firmware"
     lines = [
         "Frico Native Offline Base Comparison (Read-Only, Confined)",
         f"  Base dir           : {res['base_dir']}",
@@ -181,8 +182,14 @@ def _render_compare_text(res: dict[str, Any]) -> str:
         f"identical={cnt['identical_entries']}, conflicts={cnt['file_conflicts']} "
         f"(blocking_type={cnt['blocking_type_collisions']}), unanswered={cnt['unanswered_overlay_entries']}",
         f"  Missing base deps  : {', '.join(res['runtime_prerequisites']['missing_runtime_components']) or 'none'}",
-        f"  Missing firmware   : {res['runtime_prerequisites']['device_firmware_check']['missing_count']} key paths",
+        f"  {firmware_label:18s} : "
+        f"{res['runtime_prerequisites']['device_firmware_check']['missing_count']} key paths",
     ]
+    if stage := res.get("firmware_stage"):
+        lines.append(f"  Private firmware stage: {stage['status']} (offline input check only)")
+        if stage["bluetooth"] is not None:
+            lines.append(f"  Bluetooth firmware : {stage['bluetooth']}")
+        lines.extend(f"    - {error}" for error in stage["errors"])
     if mp["base_compatibility_blockers"]:
         lines.append("  Base compatibility blockers (disqualify overlay review and subset ext4 assembly):")
         for b in mp["base_compatibility_blockers"]:
@@ -303,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp = sub.add_parser("compare-base", help="Read-only confined comparison of a bundle against an offline base")
     p_cmp.add_argument("--bundle", type=Path, required=True, help="Existing frico_native bundle directory")
     p_cmp.add_argument("--base-dir", type=Path, required=True, help="Offline prepared ARM64 base directory")
+    p_cmp.add_argument("--firmware-stage", type=Path, help="Also check an absolute private PICO 4 firmware stage (read-only)")
     p_cmp.add_argument("--format", choices=("text", "json"), default="text")
 
     p_ver = sub.add_parser("verify", help="Strictly read-only verification of an existing native board bundle")
@@ -355,9 +363,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "compare-base":
-            res = compare_bundle_to_base(args.bundle, args.base_dir)
+            res = compare_bundle_to_base(args.bundle, args.base_dir, firmware_stage=args.firmware_stage)
             _print_result(res, args.format, _render_compare_text)
-            return 0
+            return 2 if args.firmware_stage is not None and not res["firmware_stage"]["passed"] else 0
 
         if args.command == "verify":
             res = verify_native_bundle(args.bundle_dir)
