@@ -23,6 +23,7 @@ from ._contracts import (
     _is_hex64,
     _LayerEntry,
 )
+from ._imports import import_frico_system
 from .profile import (
     COMPATIBLE_BASE_PROFILE,
     COMPOSED_FORBIDDEN_EXACT_PATHS,
@@ -270,11 +271,41 @@ def _hash_tree_as_composed_base(
     return _compute_composed_base_tree_sha256(records)
 
 
+def _materialized_file_digests(
+    root_dir: Path,
+    expected: dict[str, dict[str, Any]],
+    actual_struct: dict[str, dict[str, Any]],
+    max_file_bytes: int,
+) -> dict[str, tuple[str, int] | str]:
+    """Read only declared regular files through the paired artifact engine."""
+    _, _, integrity, _ = import_frico_system()
+    files = (
+        rel
+        for rel, rec in expected.items()
+        if rec.get("kind") == "file"
+        and rel in actual_struct
+        and actual_struct[rel]["kind"] == "file"
+    )
+    digests: dict[str, tuple[str, int] | str] = {}
+    for batch in integrity.file_batches(files):
+        checks = [
+            integrity.FileCheck(
+                root_dir / rel, max_bytes=max_file_bytes, follow_symlinks=False
+            )
+            for rel in batch
+        ]
+        for rel, result in zip(batch, integrity.check_files(checks), strict=True):
+            digests[rel] = (
+                str(result) if isinstance(result, integrity.IntegrityError) else result
+            )
+    return digests
+
+
 def verify_gamescope_layer(
     output_dir: Path,
     *,
     load_catalog: _LoadCatalog,
-    hash_file: Callable[[Path], tuple[str, int]],
+    max_file_bytes: int,
     verify_runtime: _VerifyRuntime,
     trusted_overlay_sha: str,
     base_dir: Path | None = None,
@@ -435,6 +466,9 @@ def verify_gamescope_layer(
     for miss in sorted(set(expected) - actual_paths):
         errors.append(f"Missing expected path in overlay/: /{miss}")
 
+    file_digests = _materialized_file_digests(
+        ov_dir, expected, actual_struct, max_file_bytes
+    )
     rebuilt_entries: list[_LayerEntry] = []
     obs_dirs = 0
     obs_files = 0
@@ -500,11 +534,11 @@ def verify_gamescope_layer(
                 errors.append(
                     f"/{rel}: mode mismatch ({mode:04o} != {rec.get('mode')})"
                 )
-            try:
-                sha, sz = hash_file(ov_dir / rel)
-            except (GamescopeBuildError, GamescopeSafetyError, OSError) as exc:
-                errors.append(f"/{rel}: cannot hash/read file ({exc})")
+            digest = file_digests[rel]
+            if isinstance(digest, str):
+                errors.append(f"/{rel}: cannot hash/read file ({digest})")
                 continue
+            sha, sz = digest
             if sz != rec.get("size_bytes") or sha != rec.get("sha256"):
                 errors.append(f"/{rel}: digest/size mismatch")
             obs_files += 1
@@ -599,7 +633,7 @@ def verify_gamescope_layer(
 def verify_composed_base(
     output_dir: Path,
     *,
-    hash_file: Callable[[Path], tuple[str, int]],
+    max_file_bytes: int,
     verify_runtime: _VerifyRuntime,
     trusted_base_sha: str,
     trusted_overlay_sha: str,
@@ -746,6 +780,9 @@ def verify_composed_base(
         if _is_composed_forbidden(rel):
             errors.append(f"Forbidden path present in base/: /{rel}")
 
+    file_digests = _materialized_file_digests(
+        base_dir, expected, actual_struct, max_file_bytes
+    )
     rebuilt_records: list[dict[str, Any]] = []
     obs_dirs = 0
     obs_files = 0
@@ -797,11 +834,11 @@ def verify_composed_base(
                 errors.append(f"/{rel}: symlink target mismatch")
             r_out["linkname"] = meta["linkname"]
         elif kind == "file":
-            try:
-                sha, sz = hash_file(base_dir / rel)
-            except (GamescopeBuildError, GamescopeSafetyError, OSError) as exc:
-                errors.append(f"/{rel}: cannot hash/read file ({exc})")
+            digest = file_digests[rel]
+            if isinstance(digest, str):
+                errors.append(f"/{rel}: cannot hash/read file ({digest})")
                 continue
+            sha, sz = digest
             obs_files += 1
             obs_bytes += sz
             if sz != rec.get("size_bytes") or sha != rec.get("sha256"):

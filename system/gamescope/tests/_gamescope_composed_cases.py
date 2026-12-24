@@ -34,6 +34,7 @@ from frico_system_gamescope import (
 from frico_system_gamescope._imports import import_frico_xr_session
 from frico_system_gamescope.builder import (
     _compute_composed_base_tree_sha256,
+    _load_pin_catalog,
 )
 from frico_system_gamescope.cli import main as cli_main
 
@@ -393,14 +394,15 @@ class ComposedCases(unittest.TestCase):
                 compose_base_with_gamescope(base_out, gs_out, tmp / "decline-minimal")
             self.assertFalse((tmp / "decline-minimal").exists())
 
-            # 3. Positive compose-base under umask 077 with verified shipped base + Gamescope layer
+            # 3. Run the real layer verifier during composition with synthetic shipped pins.
             fake_base_mod.verify_clean_base.return_value = fake_base_ver
-            fake_gs_ver = {
-                **verify_gamescope_layer(
-                    gs_out, base_dir=b_root, delta_manifest_path=manifest
-                ),
-                "shipped_provenance_checked": True,
-            }
+            fixture_catalog = _load_pin_catalog(
+                delta_manifest_path=manifest, enforce_base_disjoint=False
+            )
+            layer_manifest = gs_out / "manifest.json"
+            layer_doc = json.loads(layer_manifest.read_bytes())
+            layer_doc["is_shipped_default_manifest"] = True
+            layer_manifest.write_text(json.dumps(layer_doc), encoding="utf-8")
             composed_out = tmp / "composed-out"
             old_umask = os.umask(0o077)
             try:
@@ -409,12 +411,28 @@ class ComposedCases(unittest.TestCase):
                         "frico_system_gamescope.builder.import_frico_system_base",
                         return_value=fake_base_mod,
                     ),
-                    mock.patch(
-                        "frico_system_gamescope.builder.verify_gamescope_layer",
-                        return_value=fake_gs_ver,
+                    mock.patch.multiple(
+                        "frico_system_gamescope.builder",
+                        _load_pin_catalog=mock.Mock(return_value=fixture_catalog),
+                        TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256=layer_doc[
+                            "overlay_tree_sha256"
+                        ],
                     ),
                 ):
                     res = compose_base_with_gamescope(base_out, gs_out, composed_out)
+                    declined = tmp / "decline-no-engine"
+                    with (
+                        mock.patch.dict(
+                            os.environ,
+                            {"FRICO_RS_BIN": str(tmp / "missing" / "frico-rs")},
+                        ),
+                        self.assertRaisesRegex(
+                            GamescopeBuildError,
+                            "offline Rust artifact engine is unavailable",
+                        ),
+                    ):
+                        compose_base_with_gamescope(base_out, gs_out, declined)
+                    self.assertFalse(declined.exists())
             finally:
                 os.umask(old_umask)
 
@@ -462,12 +480,35 @@ class ComposedCases(unittest.TestCase):
                     "composed_base_tree_sha256"
                 ],
             ):
-                v_comp = verify_composed_base(composed_out)
+                cli_output = io.StringIO()
+                with redirect_stdout(cli_output):
+                    rc = cli_main(
+                        ["verify-composed-base", str(composed_out), "--format", "json"]
+                    )
+                v_comp = json.loads(cli_output.getvalue())
+                self.assertEqual(rc, 0, v_comp)
                 self.assertTrue(v_comp["verified"], v_comp["errors"])
                 self.assertTrue(v_comp["trusted_shipped_digest_matched"])
+                self.assertEqual(
+                    v_comp["composed_base_tree_sha256"], res["composed_base_tree_sha256"]
+                )
+                mp = composed_out / COMPOSED_MANIFEST_NAME
+                self.assertEqual(
+                    v_comp["manifest_sha256"], hashlib.sha256(mp.read_bytes()).hexdigest()
+                )
+
+                changed = composed_out / "base/usr/share/licenses/wayland/COPYING"
+                original = changed.read_bytes()
+                changed.write_bytes(b"x" * len(original))
+                tampered = verify_composed_base(composed_out)
+                self.assertFalse(tampered["verified"])
+                self.assertIn(
+                    "/usr/share/licenses/wayland/COPYING: digest/size mismatch",
+                    tampered["errors"],
+                )
+                changed.write_bytes(original)
 
                 # Single-field tamper on composed-manifest.json must still fail verify_composed_base even with matching tree digest
-                mp = composed_out / COMPOSED_MANIFEST_NAME
                 cdoc = json.loads(mp.read_text(encoding="utf-8"))
                 cdoc["scope_boundaries"]["boot_ready"] = True
                 mp.write_text(json.dumps(cdoc, indent=2) + "\n", encoding="utf-8")

@@ -125,6 +125,7 @@ def _create_synthetic_manifest_and_pkgs(
     inject_escape_symlink: bool = False,
     inject_legacy_dri_stub: bool = False,
     omit_lm_sensors: bool = False,
+    extra_license_files: int = 0,
 ) -> dict[str, Path]:
     """Build a small self-contained synthetic Gamescope+Xwayland+EGL-Zink manifest + archives."""
     inputs_dir.mkdir(parents=True, exist_ok=True)
@@ -528,6 +529,10 @@ def _create_synthetic_manifest_and_pkgs(
     ]
     if inject_legacy_dri_stub:
         reused_extract_files.append("usr/lib/dri/zink_dri.so")
+    for index in range(extra_license_files):
+        path = f"usr/share/licenses/wayland/fixture-{index:03d}"
+        reused_extract_files.append(path)
+        reused_tar_entries.append((path, "file", f"fixture {index}\n".encode(), 0o644))
     r_sha, r_sz = _write_tar_pkg(reused_p, reused_tar_entries)
     pkg_paths["synthetic-mesa-reused"] = reused_p
 

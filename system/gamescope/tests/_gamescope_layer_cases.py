@@ -32,7 +32,11 @@ from frico_system_gamescope import (
     plan_gamescope_layer,
     verify_gamescope_layer,
 )
-from frico_system_gamescope._imports import import_frico_system_base
+from frico_system_gamescope._contracts import MAX_ARCHIVE_FILE_BYTES
+from frico_system_gamescope._imports import (
+    import_frico_system,
+    import_frico_system_base,
+)
 from frico_system_gamescope.builder import (
     _SANDBOX_RTLD_NOW_PY,
     _parse_sandbox_rtld_now_probe,
@@ -331,6 +335,149 @@ class LayerCases(unittest.TestCase):
                     esc_inputs, tmp / "esc-out", delta_manifest_path=esc_manifest
                 )
             self.assertFalse((tmp / "esc-out").exists())
+
+    def test_verify_materialized_files_via_bounded_batches(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-gs-batches-") as tmp_str:
+            tmp = Path(tmp_str)
+            inputs, manifest, output = tmp / "inputs", tmp / "delta.json", tmp / "out"
+            _create_synthetic_manifest_and_pkgs(
+                inputs, manifest, extra_license_files=260
+            )
+            built = build_gamescope_layer(inputs, output, delta_manifest_path=manifest)
+            manifest_bytes = (output / "manifest.json").read_bytes()
+            entries = json.loads(manifest_bytes)["entries"]
+            expected_paths = {
+                output / "overlay" / rec["path"]
+                for rec in entries
+                if rec["kind"] == "file"
+            }
+            _, _, integrity, _ = import_frico_system()
+            bridge = integrity.native_boundary
+            cli_output = io.StringIO()
+            with (
+                mock.patch.object(
+                    bridge, "_run_request", wraps=bridge._run_request
+                ) as run,
+                redirect_stdout(cli_output),
+            ):
+                rc = cli_main(
+                    ["verify", str(output), "--manifest", str(manifest), "--format", "json"]
+                )
+            report = json.loads(cli_output.getvalue())
+            self.assertEqual(rc, 0, report)
+            self.assertTrue(report["verified"], report["errors"])
+            self.assertEqual(report["overlay_tree_sha256"], built["overlay_tree_sha256"])
+            self.assertEqual(
+                report["manifest_sha256"], hashlib.sha256(manifest_bytes).hexdigest()
+            )
+            self.assertGreaterEqual(run.call_count, 3)
+            checked = []
+            for call in run.call_args_list:
+                payload = json.loads(call.args[0])
+                self.assertEqual(payload["operation"], "hash_files")
+                self.assertLessEqual(len(call.args[0]), 64 * 1024)
+                for check in payload["files"]:
+                    self.assertIs(check["follow_symlinks"], False)
+                    self.assertEqual(check["max_bytes"], MAX_ARCHIVE_FILE_BYTES)
+                    checked.append(Path(os.fsdecode(bytes.fromhex(check["path_hex"]))))
+            self.assertCountEqual(checked, expected_paths)
+
+    def test_verify_materialized_files_refuses_changes_and_absent_engine(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-gs-file-change-") as tmp_str:
+            tmp = Path(tmp_str)
+            inputs, manifest, output = tmp / "inputs", tmp / "delta.json", tmp / "out"
+            _create_synthetic_manifest_and_pkgs(inputs, manifest)
+            build_gamescope_layer(inputs, output, delta_manifest_path=manifest)
+            rel = "usr/share/licenses/wayland/COPYING"
+            leaf = output / "overlay" / rel
+            original = leaf.read_bytes()
+            _, _, integrity, _ = import_frico_system()
+            bridge = integrity.native_boundary
+            run: Callable[..., tuple[int, bytes]] = bridge._run_request
+
+            for change, reason in (
+                ("contents", "digest/size mismatch"),
+                ("symlink", "cannot hash/read file"),
+                ("fifo", "Refusing non-regular file"),
+                ("oversize", "exceeds size limit"),
+            ):
+                def change_after_walk(
+                    payload: bytes,
+                    *,
+                    output_limit: int | None = None,
+                    mutation: str = change,
+                ) -> tuple[int, bytes]:
+                    if mutation == "contents":
+                        leaf.write_bytes(b"x" * len(original))
+                    elif mutation == "symlink":
+                        leaf.unlink()
+                        leaf.symlink_to("../libxcb/COPYING")
+                    elif mutation == "fifo":
+                        leaf.unlink()
+                        os.mkfifo(leaf)
+                    else:
+                        with leaf.open("r+b") as regular:
+                            regular.truncate(MAX_ARCHIVE_FILE_BYTES + 1)
+                    return run(payload, output_limit=output_limit)
+
+                with (
+                    self.subTest(change=change),
+                    mock.patch.object(
+                        bridge, "_run_request", side_effect=change_after_walk
+                    ) as checked,
+                ):
+                    result = verify_gamescope_layer(output, delta_manifest_path=manifest)
+                    self.assertFalse(result["verified"])
+                    self.assertTrue(
+                        any(
+                            f"/{rel}:" in error and reason in error
+                            for error in result["errors"]
+                        ),
+                        result["errors"],
+                    )
+                    checked.assert_called_once()
+                leaf.unlink()
+                leaf.write_bytes(original)
+                leaf.chmod(0o644)
+
+            # Unlisted and missing files remain Gamescope policy, not Rust read requests.
+            extra = leaf.with_name("unlisted")
+            leaf.rename(extra)
+            with mock.patch.object(bridge, "_run_request", wraps=run) as checked:
+                result = verify_gamescope_layer(output, delta_manifest_path=manifest)
+            self.assertFalse(result["verified"])
+            self.assertIn(
+                f"Missing expected path in overlay/: /{rel}", result["errors"]
+            )
+            self.assertIn(
+                "Unexpected extra path in overlay/: /usr/share/licenses/wayland/unlisted",
+                result["errors"],
+            )
+            for call in checked.call_args_list:
+                requests = json.loads(call.args[0])["files"]
+                paths = {item["path_hex"] for item in requests}
+                self.assertNotIn(os.fsencode(leaf).hex(), paths)
+                self.assertNotIn(os.fsencode(extra).hex(), paths)
+            extra.rename(leaf)
+
+            cli_output = io.StringIO()
+            absent = tmp / "missing" / "frico-rs"
+            with (
+                mock.patch.dict(os.environ, {"FRICO_RS_BIN": str(absent)}),
+                redirect_stdout(cli_output),
+            ):
+                rc = cli_main(
+                    ["verify", str(output), "--manifest", str(manifest), "--format", "json"]
+                )
+            report = json.loads(cli_output.getvalue())
+            self.assertEqual(rc, 1)
+            self.assertFalse(report["verified"])
+            self.assertTrue(
+                any(
+                    "offline Rust artifact engine is unavailable" in error
+                    for error in report["errors"]
+                )
+            )
 
     def test_umask_077_and_single_field_manifest_tamper_regressions(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-umask-") as tmp_str:
