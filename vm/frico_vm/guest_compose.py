@@ -15,6 +15,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zlib
@@ -219,23 +220,37 @@ def target_payload(overlay: Path, records: list[dict]) -> tuple[list[CpioEntry],
     return entries + list(leaves.values()), index.encode(), len(dirs)
 
 
+def _require_manifest_pin(raw: bytes, expected_sha256: object, *, mismatch: str) -> str:
+    if not isinstance(expected_sha256, str) or not SHA256.fullmatch(expected_sha256):
+        raise ComposeError(mismatch)
+    system_src = str(REPO / "system" / "src")
+    if system_src not in sys.path:
+        sys.path.insert(0, system_src)
+    from frico_system.native_boundary import check_manifest_pin
+
+    digest, matched = check_manifest_pin(raw, expected_sha256)
+    if not matched:
+        raise ComposeError(mismatch)
+    return digest
+
+
 def checked_bundle(bundle: Path, expected_manifest_sha256: str):
     with directory(bundle) as parent:
         if set(os.listdir(parent)) != {"board", "target", "reports", "manifest.json"}:
             raise ComposeError("not_standard_bundle")
         raw, _ = read_at(parent, "manifest.json", MAX_RECORD)
-        if hashlib.sha256(raw).hexdigest() != expected_manifest_sha256:
-            raise ComposeError("bundle_pin")
+        observed_sha256 = _require_manifest_pin(
+            raw, expected_manifest_sha256, mismatch="bundle_pin"
+        )
         verified = _import_frico_native().verify_native_bundle(bundle)
         if not all(verified.get(key) is True for key in ("verified", "board_verified", "target_verified")):
             raise ComposeError("bundle_verification")
-        if expected_manifest_sha256 != verified["manifest_sha256"]:
+        if observed_sha256 != verified["manifest_sha256"]:
             raise ComposeError("bundle_changed")
         manifest = json.loads(raw)
     with directory(bundle / "target") as parent:
         raw, _ = read_at(parent, "manifest.json", MAX_RECORD)
-    if hashlib.sha256(raw).hexdigest() != manifest["target"]["manifest_sha256"]:
-        raise ComposeError("target_changed")
+    _require_manifest_pin(raw, manifest["target"]["manifest_sha256"], mismatch="target_changed")
     target = json.loads(raw)
     if target.get("profile") != "default" or target.get("include_standalone_session"):
         raise ComposeError("not_standard_bundle")
