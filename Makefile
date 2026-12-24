@@ -29,7 +29,7 @@ XR_PROBE_FLAG = $(if $(strip $(value XR_PROBE_BIN)),--xr-probe-bin $(call _sq,XR
 XR_DRIVER_PROBE_FLAG = $(if $(strip $(value XR_DRIVER_PROBE_BIN)),--xr-driver-probe-bin $(call _sq,XR_DRIVER_PROBE_BIN),)
 RUST_TARGET_FLAG = $(if $(strip $(value RUST_TARGET_DIR)),--target-dir $(call _sq,RUST_TARGET_DIR),)
 
-.PHONY: help test test-root test-xr test-graphics test-rust \
+.PHONY: help test test-root test-xr test-graphics test-rust python-quality \
         test-bringup test-bringup-kernel test-bringup-firmware test-bringup-rust fetch-inputs vm-verify vm-boot \
         native-build native-verify native-boot clean-base-plan clean-base-build clean-base-verify
 
@@ -38,6 +38,7 @@ help:
 	  'Frico root entry points (offline by default):' \
 	  '  make test                                        Run the default isolated offline Python test suites' \
 	  '  make test-root                                   Run root Python tests only' \
+	  '  make python-quality PYTHON=python3.15            Check pinned Python tooling, lock, lint, format, and types' \
 	  '  make test-bringup                                Run synthetic diagnostic init and image tests' \
 	  '  make test-bringup-kernel                         Run synthetic diagnostic Kconfig tests (Python libfdt required)' \
 	  '  make test-bringup-firmware                       Run synthetic firmware tests (Brotli and e2fsprogs required)' \
@@ -68,6 +69,9 @@ test:
 
 test-root:
 	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test --suite root
+
+python-quality:
+	@$(PYTHON) -I -B tools/python_quality.py
 
 test-bringup:
 	@$(PYTHON) tools/frico_dev.py --extra-args $(call _sq,EXTRA_ARGS) test --suite bringup-init --suite bringup-image

@@ -17,3 +17,46 @@ frico = "frico.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[dependency-groups]
+quality = ["ruff==0.17.8", "ty==1.5.0"]
+
+[tool.uv]
+required-version = "==0.14.0"
+
+[tool.ruff]
+target-version = "py310"
+src = ["src", "tools"]
+
+[tool.ruff.per-file-target-version]
+"tools/frico_dev.py" = "py311"
+"tools/_frico_dev_parts/__init__.py" = "py311"
+"tools/_frico_dev_parts/clean_base.py" = "py311"
+"tools/_frico_dev_parts/fetch.py" = "py311"
+"tools/_frico_dev_parts/native.py" = "py311"
+"tools/_frico_dev_parts/plan.py" = "py311"
+"tools/_frico_dev_parts/plan_base.py" = "py311"
+"tools/_frico_dev_parts/plan_runtime.py" = "py311"
+"tools/_frico_dev_parts/plan_state.py" = "py311"
+"tools/_frico_dev_parts/plan_xr.py" = "py311"
+"tools/_frico_dev_parts/policy.py" = "py311"
+"tools/_frico_dev_parts/suites.py" = "py311"
+"tools/_frico_dev_parts/vm.py" = "py311"
+"tools/python_quality.py" = "py315"
+
+[tool.ruff.lint]
+extend-select = ["ANN", "I", "PYI"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ty.environment]
+root = ["tools"]
+python-version = "3.15"
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-return = "error"
