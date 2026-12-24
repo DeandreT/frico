@@ -65,7 +65,8 @@ fn render(pixels: &mut [u8], body_x: f64, angle: f64, camera: usize) {
     let (cos_yaw, sin_yaw) = (angle.cos(), angle.sin());
     let offset = if camera == 0 { -0.065 } else { 0.065 };
     let (ox, oy) = (body_x + cos_yaw * offset, sin_yaw * offset);
-    for (v, row) in pixels.chunks_exact_mut(wire::WIDTH).enumerate() {
+    let (rows, _) = pixels.as_chunks_mut::<{ wire::WIDTH }>();
+    for (v, row) in rows.iter_mut().enumerate() {
         let rz = -(v as f64 - 239.5) / 375.0;
         for (u, pixel) in row.iter_mut().enumerate() {
             let r = (u as f64 - 319.5) / 375.0;
