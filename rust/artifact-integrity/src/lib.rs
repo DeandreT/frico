@@ -18,3 +18,5 @@ pub mod gpt;
 mod lockfile;
 pub mod overlay;
 pub mod relpath;
+pub mod staged_tree;
+mod staged_tree_bridge;
