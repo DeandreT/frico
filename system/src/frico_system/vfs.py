@@ -23,8 +23,8 @@ from ._vfs_records import PackageRecord, ResourceLimits, VfsEntry, VfsError
 from .contract import DEFAULT_SOURCE_DATE_EPOCH, validate_package_license_policy
 from .integrity import (
     CHUNK_SIZE,
+    _verify_overlay_files,
     verify_file_sha256,
-    verify_overlay_manifest,
 )
 
 if TYPE_CHECKING:
@@ -476,7 +476,7 @@ class VirtualRootFS:
             verify_manifest=verify_manifest,
             manifest_sha256=manifest_sha256,
             allow_override=allow_override,
-            verify_overlay=verify_overlay_manifest,
+            verify_overlay=_verify_overlay_files,
             parse_elf=parse_elf_header,
             normalize_path=normalize_virtual_path,
             normalize_dir_mode=_normalize_local_dir_mode,

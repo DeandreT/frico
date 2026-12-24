@@ -8,8 +8,9 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
-from typing import BinaryIO, Final, Literal, NoReturn, TypedDict
+from typing import BinaryIO, Final, Literal, NamedTuple, NoReturn, TypedDict
 
 _PROTOCOL: Final = "frico.artifact.bridge.v1"
 _REQUEST_LIMIT: Final = 64 * 1024
@@ -32,11 +33,19 @@ class ArtifactRefusal(ValueError):
     """The Rust verifier refused an overlay."""
 
 
+class OverlayFileIdentity(NamedTuple):
+    sha256: str
+    size_bytes: int
+    stamp: tuple[int, ...]
+    elf_header: bytes
+
+
 class OverlayReport(TypedDict):
     manifest_sha256: str
     verified_files: list[str]
     implied_dirs: list[str]
     skeleton_kind: object
+    file_identities: dict[str, OverlayFileIdentity]
 
 
 def verify_overlay_manifest(
@@ -131,6 +140,46 @@ def _strings(value: object) -> list[str]:
     return result
 
 
+def _file_identities(value: object) -> dict[str, OverlayFileIdentity]:
+    if not isinstance(value, dict):
+        raise ArtifactEngineUnavailable()
+    identities: dict[str, OverlayFileIdentity] = {}
+    for path, record in value.items():
+        if not isinstance(path, str) or any(
+            part in ("", ".", "..") or "\x00" in part for part in path.split("/")
+        ):
+            raise ArtifactEngineUnavailable()
+        match record:
+            case {
+                "sha256": str(digest),
+                "size_bytes": size,
+                "stamp": list(stamp),
+                "elf_header_hex": str(header),
+                **extra,
+            } if not extra and _DIGEST.fullmatch(digest):
+                size = _uint(size, maximum=4 * 1024 * 1024)
+                if len(stamp) != 8 or any(type(part) is not int for part in stamp):
+                    raise ArtifactEngineUnavailable()
+                if (
+                    stamp[3] != size
+                    or not 0 <= stamp[2] <= 0xFFFF
+                    or not stat.S_ISREG(stamp[2])
+                ):
+                    raise ArtifactEngineUnavailable()
+                if header and (
+                    len(header) != 2 * min(size, 64)
+                    or not header.startswith("7f454c46")
+                    or not _HEX.fullmatch(header)
+                ):
+                    raise ArtifactEngineUnavailable()
+                identities[path] = OverlayFileIdentity(
+                    digest, size, tuple(stamp), bytes.fromhex(header)
+                )
+            case _:
+                raise ArtifactEngineUnavailable()
+    return identities
+
+
 def _decode_response(
     returncode: int, stdout: bytes, overlay_dir: Path
 ) -> OverlayReport:
@@ -143,13 +192,23 @@ def _decode_response(
             "verified_files": files,
             "implied_dirs": dirs,
             "skeleton_kind": kind,
+            "file_identities": identities,
             **extra_result,
         } if not extra_result and _DIGEST.fullmatch(digest):
+            verified_files = _strings(files)
+            file_identities = _file_identities(identities)
+            if (
+                "manifest.json" in verified_files
+                or file_identities.keys() != {*verified_files, "manifest.json"}
+                or file_identities["manifest.json"].sha256 != digest
+            ):
+                raise ArtifactEngineUnavailable()
             return OverlayReport(
                 manifest_sha256=digest,
-                verified_files=_strings(files),
+                verified_files=verified_files,
                 implied_dirs=_strings(dirs),
                 skeleton_kind=kind,
+                file_identities=file_identities,
             )
     raise ArtifactEngineUnavailable()
 
@@ -228,6 +287,8 @@ def _refusal_message(error: object, root: Path) -> str:
             return f"Cannot safely open {path}: {_os_error(errno, path)}"
         case {"code": "FILE_NOT_REGULAR", "file": file, **extra} if not extra:
             return f"Refusing non-regular file: {_file_path(file, root)}"
+        case {"code": "FILE_CHANGED", "file": file, **extra} if not extra:
+            return f"Verified overlay file changed during verification: {_file_path(file, root)}"
         case {
             "code": "FILE_TOO_LARGE",
             "file": file,

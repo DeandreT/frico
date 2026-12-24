@@ -33,6 +33,13 @@ class ResourceLimits:
     max_image_mib: int = 1024
 
 
+@dataclass(frozen=True)
+class VerifiedSource:
+    root: Path
+    relative_path: str
+    stamp: tuple[int, ...]
+
+
 @dataclass
 class VfsEntry:
     path: str
@@ -47,6 +54,7 @@ class VfsEntry:
     content_path: Path | None = None  # Backing regular file for "file" entries
     source_layer: str = ""
     elf_info: dict[str, Any] | None = None
+    verified_source: VerifiedSource | None = None
 
     def manifest_record(self) -> dict[str, Any]:
         rec: dict[str, Any] = {

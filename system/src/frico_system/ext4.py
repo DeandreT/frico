@@ -20,6 +20,7 @@ import tempfile
 from typing import Any
 
 from ._ext4_input import Ext4Error, Ext4Input, open_ext4_input
+from ._vfs_local import open_content
 from .integrity import (
     CHUNK_SIZE,
     IntegrityError,
@@ -308,23 +309,20 @@ def _populate_staging_dir_for_fallback(vfs: VirtualRootFS, stage_dir: Path) -> l
             assert e.content_path is not None and e.sha256 is not None
             host_dst.parent.mkdir(parents=True, exist_ok=True)
             hasher = hashlib.sha256()
-            src_fd = os.open(e.content_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            dst_fd = os.open(host_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                with os.fdopen(src_fd, "rb", closefd=False) as inf, os.fdopen(
-                    dst_fd, "wb", closefd=False
-                ) as outf:
-                    while True:
-                        chunk = inf.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        hasher.update(chunk)
-                        outf.write(chunk)
-            finally:
-                os.close(src_fd)
-                os.close(dst_fd)
-            if hasher.hexdigest() != e.sha256:
-                raise Ext4Error(f"Source file /{e.path} changed content during staging")
+            total = 0
+            with (
+                open_content(e) as src_fd,
+                os.fdopen(src_fd, "rb", closefd=False) as inf,
+                os.fdopen(os.open(host_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as outf,
+            ):
+                while chunk := inf.read(CHUNK_SIZE):
+                    total += len(chunk)
+                    if total > e.size:
+                        raise Ext4Error(f"Source file /{e.path} grew beyond expected size")
+                    hasher.update(chunk)
+                    outf.write(chunk)
+                if total != e.size or hasher.hexdigest() != e.sha256:
+                    raise Ext4Error(f"Source file /{e.path} changed content during staging")
             ext_mode = 0o100000 | (e.mode & 0o7777)
             cmds.extend(
                 [

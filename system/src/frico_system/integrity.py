@@ -109,8 +109,26 @@ def verify_overlay_manifest(
     expected_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Verify a staged overlay in Rust and preserve the Python caller report."""
+    report = _verify_overlay_files(
+        overlay_dir, expected_manifest_sha256=expected_manifest_sha256
+    )
+    return {
+        "manifest_sha256": report["manifest_sha256"],
+        "verified_files": report["verified_files"],
+        "implied_dirs": report["implied_dirs"],
+        "skeleton_kind": report["skeleton_kind"],
+        "allowed_files": set(report["file_identities"]),
+    }
+
+
+def _verify_overlay_files(
+    overlay_dir: Path,
+    *,
+    expected_manifest_sha256: str | None = None,
+) -> native_boundary.OverlayReport:
+    """Keep the verifier's original file pins and observations for consumption."""
     try:
-        report = native_boundary.verify_overlay_manifest(
+        return native_boundary.verify_overlay_manifest(
             overlay_dir, expected_manifest_sha256
         )
     except (
@@ -118,8 +136,3 @@ def verify_overlay_manifest(
         native_boundary.ArtifactEngineUnavailable,
     ) as exc:
         raise IntegrityError(str(exc)) from None
-
-    return {
-        **report,
-        "allowed_files": {*report["verified_files"], "manifest.json"},
-    }
