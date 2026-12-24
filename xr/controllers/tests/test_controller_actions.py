@@ -8,37 +8,57 @@ from contextlib import redirect_stderr, redirect_stdout
 import copy
 import io
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import types
+from typing import cast
 import unittest
 from unittest import mock
 
 import frico_xr_controllers.verifier as verifier_mod
-
 from frico_xr_controllers.verifier import (
-    CONTROLLERS_DIR,
-    DEFAULT_OPENXR_INCLUDE_DIR,
-    DEFAULT_SRC_PATH,
     EXPECTED_PICO4_PROFILE,
     EXPECTED_SIMULATED_FALLBACK_PROFILE,
     ControllerActionsError,
-    compile_controller_actions_client,
+    JsonObject,
     controller_actions_contract,
     evaluate_controller_actions_outcome,
-    main as cli_main,
     run_controller_actions_diagnostic,
 )
-
-HAS_OXR_HDRS = (DEFAULT_OPENXR_INCLUDE_DIR / "openxr.h").is_file()
-HAS_HOST_CC = bool(os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang"))
-HAS_ZIG = bool(shutil.which("zig"))
+from frico_xr_controllers.verifier import main as cli_main
 
 
-def _bool_act(active: bool) -> dict:
+def _section(report: JsonObject, *keys: str) -> JsonObject:
+    for key in keys:
+        child = report[key]
+        if not isinstance(child, dict):
+            raise TypeError(f"expected JSON object at {key}")
+        report = cast(JsonObject, child)
+    return report
+
+
+def _mock_service_pins(repo_root: Path) -> JsonObject:
+    return {"icd_manifest_path": "/usr/share/vulkan/icd.d/lvp.json"}
+
+
+def _mock_service(stage: object, run_case: object) -> types.SimpleNamespace:
+    def _overlay(base: Path, icd: Path, dst: Path) -> None:
+        dst.mkdir(parents=True, exist_ok=True)
+
+    def _supervisor(path: Path) -> None:
+        path.write_bytes(b"")
+
+    return types.SimpleNamespace(
+        resolve_service_closure_pins=_mock_service_pins,
+        verify_and_stage_service_inputs=stage,
+        _build_hardlinked_usr_with_icd=_overlay,
+        _compile_sandbox_supervisor=_supervisor,
+        _run_service_case_in_bwrap=run_case,
+    )
+
+
+def _bool_act(active: bool) -> JsonObject:
     return {
         "queried": True,
         "result": "XR_SUCCESS",
@@ -48,7 +68,7 @@ def _bool_act(active: bool) -> dict:
     }
 
 
-def _float_act(active: bool) -> dict:
+def _float_act(active: bool) -> JsonObject:
     return {
         "queried": True,
         "result": "XR_SUCCESS",
@@ -59,7 +79,7 @@ def _float_act(active: bool) -> dict:
     }
 
 
-def _pose_act(active: bool) -> dict:
+def _pose_act(active: bool) -> JsonObject:
     return {
         "state_queried": True,
         "state_result": "XR_SUCCESS",
@@ -76,7 +96,7 @@ def _pose_act(active: bool) -> dict:
     }
 
 
-def _hand_report(*, profile: str | None, fallback_active: bool) -> dict:
+def _hand_report(*, profile: str | None, fallback_active: bool) -> JsonObject:
     return {
         "profile_queried": True,
         "profile_result": "XR_SUCCESS",
@@ -91,8 +111,8 @@ def _hand_report(*, profile: str | None, fallback_active: bool) -> dict:
     }
 
 
-def _sample_report(case_name: str) -> dict:
-    base = {
+def _sample_report(case_name: str) -> JsonObject:
+    base: JsonObject = {
         "tool": "frico-xr-controller-actions",
         "mode": "pico4-only",
         "overall_ok": True,
@@ -168,18 +188,24 @@ def _sample_report(case_name: str) -> dict:
     if case_name == "pico4_with_simulated_wmr_control":
         rep = copy.deepcopy(base)
         rep["mode"] = "pico4-simulated-fallback"
-        rep["emulation_boundaries"]["allow_simulated_fallback_profile"] = True
-        rep["emulation_boundaries"]["controller_input_classification"] = "emulated_simulated_fallback_active"
-        rep["bindings"]["simulated_fallback_profile"] = EXPECTED_SIMULATED_FALLBACK_PROFILE
-        rep["bindings"]["simulated_fallback_suggest_result"] = "XR_SUCCESS"
-        rep["session"]["saw_interaction_profile_changed"] = True
-        rep["hands"]["left"] = _hand_report(profile=EXPECTED_SIMULATED_FALLBACK_PROFILE, fallback_active=True)
-        rep["hands"]["right"] = _hand_report(profile=EXPECTED_SIMULATED_FALLBACK_PROFILE, fallback_active=True)
+        _section(rep, "emulation_boundaries").update(
+            allow_simulated_fallback_profile=True,
+            controller_input_classification="emulated_simulated_fallback_active",
+        )
+        _section(rep, "bindings").update(
+            simulated_fallback_profile=EXPECTED_SIMULATED_FALLBACK_PROFILE,
+            simulated_fallback_suggest_result="XR_SUCCESS",
+        )
+        _section(rep, "session")["saw_interaction_profile_changed"] = True
+        _section(rep, "hands").update(
+            left=_hand_report(profile=EXPECTED_SIMULATED_FALLBACK_PROFILE, fallback_active=True),
+            right=_hand_report(profile=EXPECTED_SIMULATED_FALLBACK_PROFILE, fallback_active=True),
+        )
         return rep
     if case_name == "negative_missing_bd_extension":
         rep = copy.deepcopy(base)
         rep["mode"] = "negative-no-bd-ext"
-        rep["negative_profile_checks"]["pico4_without_bd_extension_result"] = "XR_ERROR_PATH_UNSUPPORTED"
+        _section(rep, "negative_profile_checks")["pico4_without_bd_extension_result"] = "XR_ERROR_PATH_UNSUPPORTED"
         return rep
     if case_name == "negative_wrong_profile_or_component":
         rep = copy.deepcopy(base)
@@ -211,9 +237,8 @@ def _sample_report(case_name: str) -> dict:
         rep["overall_ok"] = False
         rep["error_detail"] = "create_instance_failed"
         rep["create_instance_result"] = "XR_ERROR_RUNTIME_FAILURE"
-        rep["bindings"]["pico4_profile_bindings_accepted"] = False
-        rep["session"]["create_session_result"] = None
-        rep["session"]["sync_actions_result"] = None
+        _section(rep, "bindings")["pico4_profile_bindings_accepted"] = False
+        _section(rep, "session").update(create_session_result=None, sync_actions_result=None)
         return rep
     raise ValueError(case_name)
 
@@ -222,11 +247,13 @@ class ControllerActionsOfflineTests(unittest.TestCase):
     def test_contract_and_cli_contract_command(self) -> None:
         contract = controller_actions_contract()
         self.assertEqual(contract["target_profile"], EXPECTED_PICO4_PROFILE)
-        self.assertFalse(contract["simulation_limits"]["simulated_pico4_controller_available"])
-        self.assertFalse(contract["simulation_limits"]["physical_pico4_controllers_verified"])
-        self.assertFalse(contract["privacy_and_safety"]["haptics_invoked"])
-        self.assertTrue(contract["privacy_and_safety"]["raw_pose_values_omitted"])
-        self.assertFalse(contract["privacy_and_safety"]["service_logs_retained"])
+        limits = _section(contract, "simulation_limits")
+        privacy = _section(contract, "privacy_and_safety")
+        self.assertFalse(limits["simulated_pico4_controller_available"])
+        self.assertFalse(limits["physical_pico4_controllers_verified"])
+        self.assertFalse(privacy["haptics_invoked"])
+        self.assertTrue(privacy["raw_pose_values_omitted"])
+        self.assertFalse(privacy["service_logs_retained"])
 
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -251,19 +278,19 @@ class ControllerActionsOfflineTests(unittest.TestCase):
 
     def test_evaluator_rejects_fabricated_physical_claims_and_privacy_leaks(self) -> None:
         rep = _sample_report("pico4_profile_only")
-        rep["emulation_boundaries"]["physical_pico4_controllers_verified"] = True
+        _section(rep, "emulation_boundaries")["physical_pico4_controllers_verified"] = True
         ok, errs, _ = evaluate_controller_actions_outcome("pico4_profile_only", 0, rep)
         self.assertFalse(ok)
         self.assertTrue(any("physical_pico4_controllers_verified" in e for e in errs))
 
         rep_hap = _sample_report("pico4_profile_only")
-        rep_hap["emulation_boundaries"]["haptics_invoked"] = True
+        _section(rep_hap, "emulation_boundaries")["haptics_invoked"] = True
         ok, errs, _ = evaluate_controller_actions_outcome("pico4_profile_only", 0, rep_hap)
         self.assertFalse(ok)
         self.assertTrue(any("haptics_invoked" in e for e in errs))
 
         rep_leak = _sample_report("pico4_profile_only")
-        rep_leak["emulation_boundaries"]["system_classification"] = "Monado: Simulated HMD"
+        _section(rep_leak, "emulation_boundaries")["system_classification"] = "Monado: Simulated HMD"
         ok, errs, summ = evaluate_controller_actions_outcome("pico4_profile_only", 0, rep_leak)
         self.assertFalse(ok)
         self.assertTrue(summ["report_redacted"])
@@ -273,7 +300,7 @@ class ControllerActionsOfflineTests(unittest.TestCase):
 
         secret_token = "/tmp/example/synthetic-private-input-path-for-frico"
         rep_path_leak = _sample_report("pico4_profile_only")
-        rep_path_leak["hands"]["left"]["current_interaction_profile"] = secret_token
+        _section(rep_path_leak, "hands", "left")["current_interaction_profile"] = secret_token
         ok, errs, summ = evaluate_controller_actions_outcome(
             "pico4_profile_only", 0, rep_path_leak, extra_forbidden=(secret_token,)
         )
@@ -283,13 +310,13 @@ class ControllerActionsOfflineTests(unittest.TestCase):
         self.assertNotIn(secret_token, json.dumps({"errs": errs, "summ": summ}))
 
         rep_unbound = _sample_report("pico4_with_simulated_wmr_control")
-        rep_unbound["unbound_control_action"]["is_active"] = True
+        _section(rep_unbound, "unbound_control_action")["is_active"] = True
         ok, errs, _ = evaluate_controller_actions_outcome("pico4_with_simulated_wmr_control", 0, rep_unbound)
         self.assertFalse(ok)
         self.assertTrue(any("unbound_control_action" in e for e in errs))
 
         rep_bad_neg = _sample_report("negative_unfocused_and_invalid_sequences")
-        rep_bad_neg["negative_sequence_checks"]["sync_unfocused_result"] = "XR_SUCCESS"
+        _section(rep_bad_neg, "negative_sequence_checks")["sync_unfocused_result"] = "XR_SUCCESS"
         ok, errs, _ = evaluate_controller_actions_outcome(
             "negative_unfocused_and_invalid_sequences", 0, rep_bad_neg
         )
@@ -301,35 +328,35 @@ class ControllerActionsOfflineTests(unittest.TestCase):
         # bad attach_action_sets_result, wrong runtime/system identity, or unresolved profile.
         for case_name in ("pico4_profile_only", "pico4_with_simulated_wmr_control"):
             mutations = [
-                ("target_profile", lambda r: r["bindings"].__setitem__("target_profile", "/interaction_profiles/khr/simple_controller")),
-                ("pico4_suggest_result", lambda r: r["bindings"].__setitem__("pico4_profile_suggest_result", "XR_ERROR_PATH_UNSUPPORTED")),
-                ("attach_result", lambda r: r["session"].__setitem__("attach_action_sets_result", "XR_ERROR_RUNTIME_FAILURE")),
-                ("runtime_class", lambda r: r["emulation_boundaries"].__setitem__("runtime_classification", "other_runtime")),
-                ("system_class", lambda r: r["emulation_boundaries"].__setitem__("system_classification", "other_or_unknown")),
-                ("begin_result", lambda r: r["session"].__setitem__("begin_session_result", "XR_ERROR_SESSION_NOT_READY")),
-                ("final_state", lambda r: r["session"].__setitem__("final_state", "SYNCHRONIZED")),
-                ("unresolved_profile", lambda r: r["hands"]["left"].__setitem__("current_interaction_profile", "unresolved_non_null_profile")),
+                (("bindings",), "target_profile", "/interaction_profiles/khr/simple_controller"),
+                (("bindings",), "pico4_profile_suggest_result", "XR_ERROR_PATH_UNSUPPORTED"),
+                (("session",), "attach_action_sets_result", "XR_ERROR_RUNTIME_FAILURE"),
+                (("emulation_boundaries",), "runtime_classification", "other_runtime"),
+                (("emulation_boundaries",), "system_classification", "other_or_unknown"),
+                (("session",), "begin_session_result", "XR_ERROR_SESSION_NOT_READY"),
+                (("session",), "final_state", "SYNCHRONIZED"),
+                (("hands", "left"), "current_interaction_profile", "unresolved_non_null_profile"),
             ]
-            for label, mutate in mutations:
+            for section, key, value in mutations:
                 rep = _sample_report(case_name)
-                mutate(rep)
+                _section(rep, *section)[key] = value
                 ok, errs, _ = evaluate_controller_actions_outcome(case_name, 0, rep)
-                self.assertFalse(ok, f"{case_name} unexpectedly accepted mutation {label}: {errs}")
+                self.assertFalse(ok, f"{case_name} unexpectedly accepted mutation {key}: {errs}")
 
         # pico4_profile_only must reject fallback opt-in or fallback profile set
         rep_fb_flag = _sample_report("pico4_profile_only")
-        rep_fb_flag["emulation_boundaries"]["allow_simulated_fallback_profile"] = True
+        _section(rep_fb_flag, "emulation_boundaries")["allow_simulated_fallback_profile"] = True
         ok, _, _ = evaluate_controller_actions_outcome("pico4_profile_only", 0, rep_fb_flag)
         self.assertFalse(ok)
 
         rep_fb_prof = _sample_report("pico4_profile_only")
-        rep_fb_prof["bindings"]["simulated_fallback_profile"] = EXPECTED_SIMULATED_FALLBACK_PROFILE
+        _section(rep_fb_prof, "bindings")["simulated_fallback_profile"] = EXPECTED_SIMULATED_FALLBACK_PROFILE
         ok, _, _ = evaluate_controller_actions_outcome("pico4_profile_only", 0, rep_fb_prof)
         self.assertFalse(ok)
 
         # WMR case must reject wrong simulated_fallback_profile
         rep_wmr_wrong = _sample_report("pico4_with_simulated_wmr_control")
-        rep_wmr_wrong["bindings"]["simulated_fallback_profile"] = "/interaction_profiles/khr/simple_controller"
+        _section(rep_wmr_wrong, "bindings")["simulated_fallback_profile"] = "/interaction_profiles/khr/simple_controller"
         ok, _, _ = evaluate_controller_actions_outcome("pico4_with_simulated_wmr_control", 0, rep_wmr_wrong)
         self.assertFalse(ok)
 
@@ -364,11 +391,12 @@ class ControllerActionsOfflineTests(unittest.TestCase):
 
             # Inherited helper exception carrying a private path must be sanitized at CLI boundary
             fake_client = types.SimpleNamespace(_collect_host_qemu_emu_binds=lambda: ("/lib/ld.so", []))
+            def _missing_stage(*args: object, **kwargs: object) -> JsonObject:
+                raise RuntimeError(f"missing archive at {real_in}/secret.pkg.tar.zst")
+
             fake_svc = types.SimpleNamespace(
-                resolve_service_closure_pins=lambda repo_root: {"icd_manifest_path": "/usr/share/vulkan/icd.d/lvp.json"},
-                verify_and_stage_service_inputs=lambda *a, **k: (_ for _ in ()).throw(
-                    RuntimeError(f"missing archive at {real_in}/secret.pkg.tar.zst")
-                ),
+                resolve_service_closure_pins=_mock_service_pins,
+                verify_and_stage_service_inputs=_missing_stage,
             )
             fake_bin = tmp / "fake_arm64_bin"
             fake_bin.write_bytes(b"\x7fELF" + bytes([2]) + bytes(13) + (183).to_bytes(2, "little"))
@@ -386,23 +414,19 @@ class ControllerActionsOfflineTests(unittest.TestCase):
             self.assertNotIn("secret.pkg.tar.zst", out_buf.getvalue())
 
             # Timeout in helper must produce clean path-free CLI JSON error
-            def _stage_ok(in_dir, base_root, icd_root, **kw):
+            def _stage_ok(in_dir: Path, base_root: Path, icd_root: Path, **kw: object) -> JsonObject:
                 (base_root / "usr").mkdir(parents=True, exist_ok=True)
                 (icd_root / "usr").mkdir(parents=True, exist_ok=True)
                 return {"verified_package_count": 51}
 
-            fake_svc_to = types.SimpleNamespace(
-                resolve_service_closure_pins=lambda repo_root: {"icd_manifest_path": "/usr/share/vulkan/icd.d/lvp.json"},
-                verify_and_stage_service_inputs=_stage_ok,
-                _build_hardlinked_usr_with_icd=lambda a, b, dst: dst.mkdir(parents=True, exist_ok=True),
-                _compile_sandbox_supervisor=lambda p: p.write_bytes(b""),
-                _run_service_case_in_bwrap=lambda **kw: (_ for _ in ()).throw(
-                    subprocess.TimeoutExpired(cmd=["bwrap", str(real_in)], timeout=45)
-                ),
-            )
+            def _timeout(**kw: object) -> JsonObject:
+                raise subprocess.TimeoutExpired(cmd=["bwrap", str(real_in)], timeout=45)
+
+            fake_svc_to = _mock_service(_stage_ok, _timeout)
             with (
                 mock.patch.object(verifier_mod, "_load_service_and_client_diag", return_value=(fake_svc_to, fake_client)),
                 mock.patch.object(verifier_mod, "compile_controller_actions_client", return_value=fake_bin),
+                mock.patch.object(verifier_mod, "_stage_guest_pthread"),
             ):
                 out_buf = io.StringIO()
                 with redirect_stdout(out_buf):
@@ -414,11 +438,11 @@ class ControllerActionsOfflineTests(unittest.TestCase):
 
             # Unsafe client report leaking private path or raw name must be rejected AND omitted from serialized CLI output
             unsafe_rep = _sample_report("pico4_profile_only")
-            unsafe_rep["hands"]["left"]["current_interaction_profile"] = f"{real_in}/leaked-name"
-            unsafe_rep["emulation_boundaries"]["system_classification"] = "Monado: Simulated HMD"
+            _section(unsafe_rep, "hands", "left")["current_interaction_profile"] = f"{real_in}/leaked-name"
+            _section(unsafe_rep, "emulation_boundaries")["system_classification"] = "Monado: Simulated HMD"
 
-            def _run_case_leaky(**kw):
-                mode = kw["client_argv"][2]
+            def _run_case_leaky(*, client_argv: list[str], **kw: object) -> JsonObject:
+                mode = client_argv[2]
                 if mode == "pico4-only":
                     return {
                         "client_rc": 0,
@@ -443,16 +467,11 @@ class ControllerActionsOfflineTests(unittest.TestCase):
                     "client_timed_out": False,
                 }
 
-            fake_svc_leak = types.SimpleNamespace(
-                resolve_service_closure_pins=lambda repo_root: {"icd_manifest_path": "/usr/share/vulkan/icd.d/lvp.json"},
-                verify_and_stage_service_inputs=_stage_ok,
-                _build_hardlinked_usr_with_icd=lambda a, b, dst: dst.mkdir(parents=True, exist_ok=True),
-                _compile_sandbox_supervisor=lambda p: p.write_bytes(b""),
-                _run_service_case_in_bwrap=_run_case_leaky,
-            )
+            fake_svc_leak = _mock_service(_stage_ok, _run_case_leaky)
             with (
                 mock.patch.object(verifier_mod, "_load_service_and_client_diag", return_value=(fake_svc_leak, fake_client)),
                 mock.patch.object(verifier_mod, "compile_controller_actions_client", return_value=fake_bin),
+                mock.patch.object(verifier_mod, "_stage_guest_pthread"),
                 mock.patch.object(
                     verifier_mod,
                     "_run_no_service_client_in_bwrap",
@@ -489,96 +508,42 @@ class ControllerActionsOfflineTests(unittest.TestCase):
                 run_controller_actions_diagnostic(link_dir)
             self.assertNotIn("link-priv-2", str(cm2.exception))
 
-    @unittest.skipUnless(HAS_OXR_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR headers")
-    def test_c_classification_and_pose_math_unit_harness(self) -> None:
-        logic_src = CONTROLLERS_DIR / "tests" / "test_controller_actions_logic.c"
-        with tempfile.TemporaryDirectory(prefix="frico-ctrl-logic-") as td:
-            tmp = Path(td)
-            logic_bin = compile_controller_actions_client(
-                tmp / "test-controller-actions-logic",
-                src_path=logic_src,
-                work_dir=tmp,
-                arch="host",
-            )
-            proc = subprocess.run([str(logic_bin)], capture_output=True, text=True, timeout=15)
-            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-            self.assertIn("PASS: all frico_xr_controller_actions C classification", proc.stdout)
-
-    @unittest.skipUnless(HAS_OXR_HDRS and HAS_HOST_CC, "Requires host C compiler and OpenXR headers")
-    def test_host_binary_enforces_optin_and_fails_closed_without_runtime(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="frico-ctrl-host-") as td:
-            tmp = Path(td)
-            host_bin = compile_controller_actions_client(
-                tmp / "frico-xr-controller-actions",
-                src_path=DEFAULT_SRC_PATH,
-                work_dir=tmp,
-                arch="host",
-            )
-
-            # 1. Refuses simulated fallback profile without explicit opt-in flag
-            p_opt = subprocess.run(
-                [str(host_bin), "--mode", "pico4-simulated-fallback"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(p_opt.returncode, 2)
-            self.assertIn("--allow-simulated-fallback-profile", p_opt.stderr)
-
-            # 2. Missing loader fails closed and omits --loader path
-            bad_loader = "/nonexistent/secret-dir/libopenxr_loader.so.1"
-            p_ld = subprocess.run(
-                [str(host_bin), "--loader", bad_loader],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(p_ld.returncode, 1)
-            rep_ld = json.loads(p_ld.stdout)
-            self.assertFalse(rep_ld["loader_ok"])
-            self.assertFalse(rep_ld["overall_ok"])
-            self.assertNotIn(bad_loader, p_ld.stdout)
-
-            # 3. Missing XR_RUNTIME_JSON fails closed with real host libopenxr_loader.so
-            iso_env = {
-                "PATH": "/usr/bin:/bin",
-                "HOME": str(tmp / "home"),
-                "XDG_CONFIG_HOME": str(tmp / "cfg"),
-                "XDG_CONFIG_DIRS": str(tmp / "cfg"),
-                "XDG_DATA_HOME": str(tmp / "data"),
-                "XDG_DATA_DIRS": str(tmp / "data"),
-                "XR_API_LAYER_PATH": str(tmp / "layers"),
-                "XR_RUNTIME_JSON": str(tmp / "missing_runtime.json"),
+    def test_guest_pthread_uses_only_the_verified_glibc_member(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="controller-pthread-") as directory:
+            root = Path(directory)
+            (root / "usr/lib").mkdir(parents=True)
+            pin: verifier_mod._PackagePin = {
+                "name": "glibc",
+                "filename": "fixture-glibc.pkg.tar.zst",
+                "size": 10,
+                "sha256": "synthetic-pin",
             }
-            for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XR_API_LAYER_PATH"):
-                Path(iso_env[k]).mkdir(parents=True, exist_ok=True)
-            p_rt = subprocess.run(
-                [str(host_bin), "--mode", "pico4-only"],
-                env=iso_env,
-                capture_output=True,
-                text=True,
-                timeout=15,
+            pins: verifier_mod._ServicePins = {"icd_manifest_path": "", "packages": [pin]}
+            member = "usr/lib/libpthread.so.0"
+            elf = bytearray(64)
+            elf[:6] = b"\x7fELF\x02\x01"
+            elf[16:20] = b"\x03\x00\xb7\x00"
+            archive = root / pin["filename"]
+            helper = mock.Mock()
+            helper._sha256_regular_file.return_value = (pin["size"], pin["sha256"])
+            helper._extract_allowlisted_from_pkg.return_value = ([], {member: ("file", bytes(elf))})
+            verifier_mod._stage_guest_pthread(root, root, pins, helper)
+            helper._sha256_regular_file.assert_called_once_with(
+                archive, max_bytes=128 * 1024 * 1024, nofollow=True, label=pin["filename"]
             )
-            self.assertEqual(p_rt.returncode, 1)
-            rep_rt = json.loads(p_rt.stdout)
-            self.assertFalse(rep_rt["overall_ok"])
-            self.assertFalse(rep_rt["bindings"]["pico4_profile_bindings_accepted"])
-            self.assertNotIn(str(tmp), p_rt.stdout)
+            helper._extract_allowlisted_from_pkg.assert_called_once_with(archive, {member})
+            self.assertEqual((root / member).read_bytes(), bytes(elf))
 
-    @unittest.skipUnless(HAS_OXR_HDRS and HAS_ZIG, "Requires zig and OpenXR headers")
-    def test_arm64_cross_compile_produces_elf64_aarch64(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="frico-ctrl-arm64-") as td:
-            tmp = Path(td)
-            arm_bin = compile_controller_actions_client(
-                tmp / "frico-xr-controller-actions-aarch64",
-                src_path=DEFAULT_SRC_PATH,
-                work_dir=tmp,
-                arch="aarch64",
-            )
-            raw = arm_bin.read_bytes()
-            self.assertEqual(raw[:4], b"\x7fELF")
-            self.assertEqual(raw[4], 2)
-            self.assertEqual(int.from_bytes(raw[18:20], "little"), 183)
+            (root / member).write_bytes(b"preexisting")
+            with self.assertRaisesRegex(ControllerActionsError, "conflicts"):
+                verifier_mod._stage_guest_pthread(root, root, pins, helper)
+            self.assertEqual((root / member).read_bytes(), b"preexisting")
+
+            helper._extract_allowlisted_from_pkg.reset_mock()
+            helper._sha256_regular_file.return_value = (pin["size"], "wrong-pin")
+            with self.assertRaisesRegex(ControllerActionsError, "archive failed"):
+                verifier_mod._stage_guest_pthread(root, root, pins, helper)
+            helper._extract_allowlisted_from_pkg.assert_not_called()
 
 
 if __name__ == "__main__":

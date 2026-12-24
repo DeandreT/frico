@@ -135,9 +135,9 @@ xr/
 ├── Makefile                                     # Probe (Linux/ARM64/Android), offline OpenVR fixture, test target
 ├── README.md                                    # Overview, pinned packages, staging paths, diagnostics, limits
 ├── src/
-│   ├── frico_xr_probe.h/.c                      # Core OpenXR capability probe (Linux + Android)
-│   ├── frico_xr_json.h/.c                       # Deterministic JSON & text formatters
-│   └── main_linux.c                             # Native Linux OpenXR probe CLI
+│   ├── probe_cli.rs, probe.rs, queries.rs       # Native CLI and read-only OpenXR probe
+│   ├── report*.rs                              # Deterministic JSON and text reports
+│   └── frico_xr_probe.h, frico_xr_json.h        # Public C ABI used by JNI and test harnesses
 ├── bridge/
 │   ├── validate_steamvr_contract.py             # SteamVR/PICO 4 contract validator & fresh-only staging helper
 │   ├── frico_pico4_contract.h/.c                # Public pico4_slam_feed, ble_mcu, and aim-to-grip C11 contracts
@@ -155,6 +155,7 @@ xr/
     ├── frico_xr_headless_session_check.c        # Test-only XR_MND_headless session/view/pose verifier
     ├── frico_xr_sandbox_exec.c                  # In-sandbox service/client supervisor with bounded timeouts
     ├── mock_openxr_runtime.c                    # Khronos-ABI deterministic mock OpenXR runtime
+    ├── mock_openxr_profiles.h                   # Synthetic profile data for the mock runtime
     ├── test_aarch64_harness.c                   # OpenXR AArch64 ABI/probe harness (qemu-aarch64)
     ├── test_openvr_bridge.cpp                   # OpenVR 2.18.4 driver-host harness for offline contract fixture
     ├── test_pico4_contract_aarch64.c            # PICO 4 contract ARM64 ABI/math harness (qemu-aarch64)
@@ -165,7 +166,13 @@ xr/
 
 ## Building & Testing
 
-Requires official Khronos OpenXR headers (`OPENXR_INCLUDE_DIR`, default `/usr/include/openxr`) and Valve OpenVR driver headers (`OPENVR_INCLUDE_DIR`, default `/usr/include/openvr`).
+The probe builds with nightly Rust, Cargo, libclang, and official Khronos OpenXR headers (`OPENXR_INCLUDE_DIR`, default `/usr/include/openxr`). It has no third-party Rust runtime dependencies. The build-only, locked `bindgen` dependency generates the used Khronos types and the public Frico C ABI from headers into Cargo's output directory.
+
+The direct Linux variant also links `libopenxr_loader`; the other variants resolve it dynamically at runtime. Linux ARM64 uses Zig to link against glibc 2.31. Its libc entry point uses the same Rust CLI and probe code with `core` and `alloc`, so it can run in the VM initramfs, which does not ship `libpthread.so.0`. The target builds `core` and `alloc` with `panic=abort` from matching installed nightly `rust-src`. When using dependencies bundled with `rust-src`, Cargo uses a temporary package under the build directory and checks that the probe's locked dependencies are unchanged. All Make probe targets use offline Cargo; provision the toolchains and cache separately. Set `OUT_DIR` to a private directory outside the checkout for Cargo and final outputs.
+
+The Android target requires Rust `aarch64-linux-android` and an NDK API 29 compiler; JNI marshals `JavaVM`/`Context` and calls the same Rust core. Set `ANDROID_NDK_HOME` or `ANDROID_CC` if the NDK isn't in the default search path, and use `ANDROID_NDK_SYSROOT` when the compiler path doesn't identify its sysroot.
+
+The OpenVR fixture uses Valve's driver headers (`OPENVR_INCLUDE_DIR`, default `/usr/include/openvr`). The offline ARM64 C ABI harness uses the Rust `aarch64-unknown-linux-musl` target and `qemu-aarch64` to run the same assertions without a target libc installation or physical XR hardware.
 
 ```bash
 # OpenXR probe targets
@@ -180,7 +187,9 @@ make -C xr openvr-fixture-arm64   # Cross-compiled Linux ARM64 libfrico_pico4_op
 
 # Offline verification suite (honors TMPDIR, defaults to /tmp, removes scratch on exit)
 make -C xr test
-TMPDIR=/path/to/scratch bash xr/tests/run_tests.sh
+TMPDIR=/path/to/scratch PYTHON=/path/to/python3 make -C xr test
+RUSTUP_AUTO_INSTALL=0 cargo +nightly nextest run --offline --locked \
+  --manifest-path xr/src/Cargo.toml --target-dir /path/to/scratch/cargo
 
 # Clean local build outputs
 make -C xr clean

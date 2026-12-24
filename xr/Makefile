@@ -11,25 +11,33 @@
 CC ?= gcc
 CXX ?= g++
 ZIG ?= zig
+CARGO ?= cargo +nightly
+RUSTC ?= rustc +nightly
+PYTHON ?= python3
 OPENXR_INCLUDE_DIR ?= /usr/include/openxr
 OPENVR_INCLUDE_DIR ?= /usr/include/openvr
 OUT_DIR ?= build
 GLIBC_TARGET ?= aarch64-linux-gnu.2.31
 ANDROID_API ?= 29
+ARM64_RUSTFLAGS ?= -Zthreads=4 -C panic=abort -C link-self-contained=no
+ANDROID_RUSTFLAGS ?= -Zthreads=4
 
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -Isrc
 CXXFLAGS_FIXTURE := -std=c++17 -Wall -Wextra -Werror -O2 -Ibridge
-CORE_SRCS := src/frico_xr_probe.c src/frico_xr_json.c
-LINUX_SRCS := $(CORE_SRCS) src/main_linux.c
-ANDROID_SRCS := $(CORE_SRCS) android/frico_xr_android_jni.c
-
-OPENXR_CFLAGS := $(shell pkg-config --cflags openxr 2>/dev/null || echo "-I$(dir $(OPENXR_INCLUDE_DIR))")
-OPENXR_LIBS := $(shell pkg-config --libs openxr 2>/dev/null || echo "-lopenxr_loader")
+PROBE_MANIFEST := src/Cargo.toml
+RUST_OUT := $(abspath $(OUT_DIR)/cargo)
+PROBE_CARGO_ENV = RUSTUP_AUTO_INSTALL=0 OPENXR_BINDING_INCLUDE="$(abspath $(OUT_DIR)/oxr_inc)"
+PROBE_BUILD = $(CARGO) build --offline --manifest-path "$(PROBE_MANIFEST)" --target-dir "$(RUST_OUT)" --release
+ARM64_GNU := aarch64-unknown-linux-gnu
+ARM64_MUSL := aarch64-unknown-linux-musl
+ANDROID_TARGET := aarch64-linux-android
+ARM64_LINK := $(abspath src/arm64-link.sh)
 
 ANDROID_NDK_CANDIDATE := $(firstword $(wildcard $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$(ANDROID_API)-clang $(HOME)/Android/Sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$(ANDROID_API)-clang))
 ANDROID_CC ?= $(ANDROID_NDK_CANDIDATE)
+ANDROID_NDK_SYSROOT ?= $(abspath $(dir $(ANDROID_CC))/../sysroot)
 
-.PHONY: all linux linux-dlopen linux-arm64 android-arm64 openvr-fixture openvr-fixture-arm64 test clean
+.PHONY: all linux linux-dlopen linux-arm64 android-arm64 test-arm64-openxr-abi openvr-fixture openvr-fixture-arm64 test clean
 
 all: linux
 
@@ -47,23 +55,46 @@ $(OUT_DIR)/ovr_inc/openvr: | $(OUT_DIR)
 	@ln -sfn "$(OPENVR_INCLUDE_DIR)" "$(OUT_DIR)/ovr_inc/openvr"
 
 # Native Linux OpenXR probe directly linked against libopenxr_loader
-linux: | $(OUT_DIR)
-	$(CC) $(CFLAGS_COMMON) $(OPENXR_CFLAGS) $(LINUX_SRCS) $(OPENXR_LIBS) -o "$(OUT_DIR)/frico-xr-probe"
+linux: $(OUT_DIR)/oxr_inc/openxr
+	$(PROBE_CARGO_ENV) $(CARGO) rustc --offline --manifest-path "$(PROBE_MANIFEST)" --target-dir "$(RUST_OUT)/direct" \
+		--release --locked --bin frico-xr-probe --no-default-features --features linked-loader -- -Zon-broken-pipe=kill
+	cp "$(RUST_OUT)/direct/release/frico-xr-probe" "$(OUT_DIR)/frico-xr-probe"
 
 # Native Linux OpenXR probe using Khronos indirect linking (dlopen libopenxr_loader.so.1)
-linux-dlopen: | $(OUT_DIR)
-	$(CC) $(CFLAGS_COMMON) -DFRICO_XR_DLOPEN_LOADER $(OPENXR_CFLAGS) $(LINUX_SRCS) -ldl -o "$(OUT_DIR)/frico-xr-probe-dlopen"
+linux-dlopen: $(OUT_DIR)/oxr_inc/openxr
+	$(PROBE_CARGO_ENV) $(CARGO) rustc --offline --manifest-path "$(PROBE_MANIFEST)" --target-dir "$(RUST_OUT)" \
+		--release --locked --bin frico-xr-probe -- -Zon-broken-pipe=kill
+	cp "$(RUST_OUT)/release/frico-xr-probe" "$(OUT_DIR)/frico-xr-probe-dlopen"
 
 # Cross-compiled Linux ARM64 OpenXR probe targeting Steam Frame OS / Holo Core aarch64
 linux-arm64: $(OUT_DIR)/oxr_inc/openxr
-	$(ZIG) cc -target $(GLIBC_TARGET) $(CFLAGS_COMMON) -DFRICO_XR_DLOPEN_LOADER \
-		-I"$(OUT_DIR)/oxr_inc" $(LINUX_SRCS) -ldl -o "$(OUT_DIR)/frico-xr-probe-aarch64"
+	sysroot="$$(RUSTUP_AUTO_INSTALL=0 $(RUSTC) --print sysroot)" && \
+		$(PROBE_CARGO_ENV) ZIG="$(ZIG)" GLIBC_TARGET="$(GLIBC_TARGET)" \
+		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$(ARM64_LINK)" \
+		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(ARM64_RUSTFLAGS)" \
+		bash src/gnu-build.sh "$$sysroot" "$(abspath src)" "$(RUST_OUT)" "$(ARM64_GNU)" $(CARGO)
+	cp "$(RUST_OUT)/$(ARM64_GNU)/release/frico-xr-probe" "$(OUT_DIR)/frico-xr-probe-aarch64"
 
-# Supplementary Android arm64-v8a JNI library reusing the exact same C core for stock PICO OS
+# Supplementary Android arm64-v8a JNI library, with the shared Rust core.
 android-arm64: $(OUT_DIR)/oxr_inc/openxr
 	@test -n "$(ANDROID_CC)" && test -x "$(ANDROID_CC)" || { echo "error: set ANDROID_NDK_HOME or ANDROID_CC for Android API $(ANDROID_API)" >&2; exit 1; }
-	"$(ANDROID_CC)" -shared -fPIC $(CFLAGS_COMMON) -DXR_USE_PLATFORM_ANDROID -DFRICO_XR_DLOPEN_LOADER \
-		-I"$(OUT_DIR)/oxr_inc" $(ANDROID_SRCS) -ldl -o "$(OUT_DIR)/libfrico_xr_probe.so"
+	$(PROBE_CARGO_ENV) ANDROID_NDK_SYSROOT="$(ANDROID_NDK_SYSROOT)" \
+		CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$(ANDROID_RUSTFLAGS)" \
+		$(PROBE_BUILD) --locked --target $(ANDROID_TARGET) --lib
+	"$(ANDROID_CC)" -shared -fPIC $(CFLAGS_COMMON) -I"$(OUT_DIR)/oxr_inc" \
+		android/frico_xr_android_jni.c "$(RUST_OUT)/$(ANDROID_TARGET)/release/libxr_capability.a" \
+		-Wl,--version-script=android/probe_exports.map -Wl,--no-undefined \
+		-ldl -llog -lunwind -lm -o "$(OUT_DIR)/libfrico_xr_probe.so"
+
+# Existing C harness calls the public ABI of the same Rust core under QEMU.
+test-arm64-openxr-abi: $(OUT_DIR)/oxr_inc/openxr
+	$(PROBE_CARGO_ENV) CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Zthreads=4" \
+		$(PROBE_BUILD) --locked --target $(ARM64_MUSL) --lib
+	libdir="$$(RUSTUP_AUTO_INSTALL=0 $(RUSTC) --print target-libdir --target $(ARM64_MUSL))" && \
+		$(ZIG) cc -target aarch64-linux-musl -static $(CFLAGS_COMMON) -I"$(OUT_DIR)/oxr_inc" \
+		tests/mock_openxr_runtime.c tests/test_aarch64_harness.c \
+		"$(RUST_OUT)/$(ARM64_MUSL)/release/libxr_capability.a" "$$libdir/self-contained/libunwind.a" \
+		-o "$(OUT_DIR)/test_aarch64_harness"
 
 # OFFLINE TEST FIXTURE ONLY: native Linux OpenVR 2.18+ contract fixture (not for production)
 openvr-fixture: $(OUT_DIR)/ovr_inc/openvr
@@ -84,7 +115,7 @@ openvr-fixture-arm64: $(OUT_DIR)/ovr_inc/openvr
 # Offline self-cleaning functional, OpenVR fixture, contract, ARM64, and Android compile suite
 # Honors TMPDIR (defaults to /tmp).
 test:
-	@bash tests/run_tests.sh
+	@PYTHON="$(PYTHON)" bash tests/run_tests.sh
 
 clean:
 	@rm -rf "$(OUT_DIR)"

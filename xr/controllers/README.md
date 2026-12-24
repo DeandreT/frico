@@ -6,7 +6,7 @@ MIT-licensed, strictly offline OpenXR controller action pipeline verifier for st
 
 ## Exercised PICO 4 Actions & Real Monado Simulation Limits
 
-The C11 OpenXR client ([`src/frico_xr_controller_actions.c`](src/frico_xr_controller_actions.c)) exercises `XR_MND_headless`, `XR_KHR_convert_timespec_time`, and `XR_BD_controller_interaction` through `dlopen("libopenxr_loader.so.1")` with no graphics swapchain:
+The Rust `frico-xr-controller-actions` client exercises `XR_MND_headless`, `XR_KHR_convert_timespec_time`, and `XR_BD_controller_interaction` through `dlopen("libopenxr_loader.so.1")` with no graphics swapchain. It requests OpenXR 1.0 so the missing-BD-extension control cannot succeed through OpenXR 1.1 core bindings. Rust owns the lifecycle, bindings, query checks, pose math, classification and JSON. The ABI adapter uses only the Linux LP64 Khronos layouts needed by the client; the C fixture tests those layouts against the Khronos headers.
 
 - **Left hand (`/user/hand/left`):** `input/x/click`, `input/y/click`, `input/menu/click`, `input/trigger/click`, `input/trigger/value`, `input/grip/pose`, `input/aim/pose`.
 - **Right hand (`/user/hand/right`):** `input/a/click`, `input/b/click`, `input/menu/click`, `input/trigger/click`, `input/trigger/value`, `input/grip/pose`, `input/aim/pose`.
@@ -24,12 +24,21 @@ The C11 OpenXR client ([`src/frico_xr_controller_actions.c`](src/frico_xr_contro
 
 ## Usage & Offline Tests
 
-Reuses the pinned 51-package FOSS Monado + OpenXR + Lavapipe closure and `bwrap` + `qemu-aarch64` helpers read-only from [`xr/tools/real_monado_service_diag.py`](../tools/real_monado_service_diag.py) (no downloads or duplicated manifests).
+The verifier builds with installed nightly Rust and locked, cached Cargo dependencies. The ARM64 build uses Zig's `aarch64-linux-gnu.2.31` linker and either a preinstalled Rust ARM64 GNU standard library or locally vendored nightly `rust-src`. The Zig adapter omits the Cortex-A53-only linker workaround that Zig does not accept; the PICO 4 and the default Cortex-A76 guest CPU are unaffected.
+
+Guest qualification reuses the exact 51-package FOSS Monado, OpenXR and Lavapipe closure and `bwrap` + `qemu-aarch64` helpers from [`xr/tools/real_monado_service_diag.py`](../tools/real_monado_service_diag.py). Its `pins` command prints the exact filenames, sizes, SHA-256 hashes and conflict selections for the flat `--inputs-dir`. The verifier stages Rust's `usr/lib/libpthread.so.0` from the same already pinned ARM64 glibc archive. No additional package or download is needed.
 
 ```bash
-# Discoverable offline unit, C classification, host loader, and ARM64 cross-compile tests
+# Rust decision and pose-math tests (choose a disposable Cargo target)
+cargo +nightly nextest run --offline --locked \
+  --manifest-path xr/controllers/Cargo.toml --target-dir /path/to/disposable-target
+
+# Device-free controller, closed host loader, and ARM64 build tests
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=xr/controllers \
   python3 -m unittest discover -s xr/controllers/tests -v
+
+# Exact pinned FOSS inputs for guest qualification (metadata only)
+PYTHONDONTWRITEBYTECODE=1 python3 xr/tools/real_monado_service_diag.py pins
 
 # Print machine-readable verification contract
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=xr/controllers \
@@ -41,3 +50,5 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=xr/controllers \
     --inputs-dir /path/to/verified-foss-inputs \
     --work-dir /path/to/disposable-scratch
 ```
+
+The six device-free fixture cases cover both positive modes and every negative control. With Khronos headers, a host C compiler, the installed loader library and `bwrap`, the host tests run the software fixture behind the genuine loader in an isolated filesystem and network namespace. Only the guest run qualifies the pinned ARM64 Monado runtime; neither run verifies physical PICO 4 controllers.

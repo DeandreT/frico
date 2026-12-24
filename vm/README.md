@@ -53,14 +53,18 @@ tar --zstd -xf "$INPUTS/openxr-1.1.53-1-aarch64.pkg.tar.zst" -C "$XR_OUT/oxr-hea
 OXR_INC_PARENT="$XR_OUT/oxr-headers/usr/include"
 ```
 
-Cross-compile the optional ARM64 fixtures with Zig (`$OXR_INC_PARENT` contains `openxr/`):
+Cross-compile the optional ARM64 fixtures offline (`$OXR_INC_PARENT` contains `openxr/`). The probe needs `make`, nightly Rust/Cargo with matching `rust-src` and offline dependencies, libclang, and Zig. Zig also builds the mock directly.
 
 ```bash
+# Keep all build, compiler scratch, and Zig cache output under the private directory.
+mkdir -p "$BASE_DIR/tmp"
+export TMPDIR="$BASE_DIR/tmp"
+export ZIG_LOCAL_CACHE_DIR="$BASE_DIR/zig-local"
+export ZIG_GLOBAL_CACHE_DIR="$BASE_DIR/zig-global"
+export CARGO_BUILD_BUILD_DIR="$XR_OUT/cargo"
+
 # OpenXR probe CLI + mock runtime (--enable-xr)
-zig cc -target aarch64-linux-gnu.2.31 -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 \
-  -DFRICO_XR_DLOPEN_LOADER -Ixr/src -I"$OXR_INC_PARENT" \
-  xr/src/frico_xr_probe.c xr/src/frico_xr_json.c xr/src/main_linux.c -ldl \
-  -o "$XR_OUT/frico-xr-probe-aarch64"
+make -C xr linux-arm64 OUT_DIR="$XR_OUT" OPENXR_INCLUDE_DIR="$OXR_INC_PARENT/openxr"
 
 zig cc -target aarch64-linux-gnu.2.31 -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 \
   -shared -fPIC -fvisibility=hidden -I"$OXR_INC_PARENT" \

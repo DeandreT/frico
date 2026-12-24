@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //
-// Supplementary Android JNI bridge reusing the exact same frico_xr_probe core
-// to capture a pre-port baseline on stock PICO OS (Android 10 / arm64-v8a).
+// Android JNI adapter for the shared Rust probe (Android 10 / arm64-v8a).
 //
-// Build with Android NDK (API 29+):
-//   -DXR_USE_PLATFORM_ANDROID -DFRICO_XR_DLOPEN_LOADER
+// Build with `make android-arm64` and an Android NDK API 29+ compiler.
 // At runtime, package an upstream Khronos OpenXR Android loader or vendor
 // OpenXR loader AAR providing libopenxr_loader.so (not bundled by Frico).
 
