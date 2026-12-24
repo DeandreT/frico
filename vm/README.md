@@ -175,6 +175,102 @@ The guest checks the merged target file hashes, modes and symlink targets, plus 
 
 This is an additive filesystem check, not a bootability or Steam Frame OS qualification. The command has no linkage, service activation, device, or slot-selection mode.
 
+### Selected Btrfs volume
+
+Use the approved prebuilt `system-volume` ELF and independently recorded
+lowercase SHA-256 pins. `$WORK` must be an existing private `0700` directory
+outside the checkout. The original input must remain private and unchanged.
+
+```bash
+PYTHONPATH=vm python3 -B -m frico_vm.guest_compose_btrfs_launcher \
+  --selector "$SYSTEM_VOLUME" --selector-sha256 "$SELECTOR_SHA256" \
+  --image "$IMAGE" --image-sha256 "$ORIGINAL_SHA256" \
+  --partition-name "$PARTITION_NAME" --partition-offset-bytes "$OFFSET" \
+  --volume-bytes "$VOLUME_BYTES" --volume-sha256 "$VOLUME_SHA256" \
+  --subvolid "$SUBVOLID" \
+  --kernel "$PHOENIX_IMAGE_GZ" --init "$STATIC_COMPOSE_INIT" \
+  --init-sha256 "$INIT_SHA256" \
+  --target-stage "$TARGET_STAGE" --target-manifest-sha256 "$TARGET_MANIFEST_SHA256" \
+  --work-dir "$WORK"
+```
+
+Use `--help` for the bounded selector and guest timeouts. The result is JSON
+with exit `0` for a passed guest proof and `2` for a refusal; it does not
+include private paths or selector output. The standard target verifier
+must accept the independently pinned manifest and its overlay before the
+selector starts. The invoker freezes that verified content in the initramfs.
+
+The launcher verifies and privately copies the selector before running it.
+The selector owns whole-image pinning, GPT selection and extraction, and
+Btrfs superblock/geometry policy. A private unnamed `AF_UNIX/SOCK_SEQPACKET`
+socketpair carries the handoff. An isolated child assigns only the sender to
+FD 3, and the parent reads the other endpoint without remapping its own FDs.
+One bounded version-1 report and exactly one close-on-exec `SCM_RIGHTS` FD,
+then EOF and selector exit `0`, are required before QEMU. Geometry is
+informational at this boundary. The selector closes any writable alias after
+sealing. The invoker checks `O_RDONLY`,
+regular memfd identity, all four immutable seals (`WRITE`, `GROW`, `SHRINK`,
+`SEAL`), exact length, and SHA-256 over the same descriptor before and after
+QEMU. The wire receiver closes the received FD after the post-check. The report caps
+the whole disk and source at 8 GiB and the selected volume at 5 GiB. A dense
+selection needs shmem/swap capacity independent of scratch disk space.
+
+QEMU attaches only that FD with read-only file and raw nodes. Its pinned
+Phoenix kernel uses static ARM64 `vm/compose-init` as initramfs PID 1. PID 1
+sets and verifies block read-only state, mounts
+`ro,nosuid,nodev,noexec,rescue=nologreplay,subvolid=<id>`, and verifies the
+live mount, selected tree, and single-device topology without degraded mode.
+It accepts the explicitly selected top-level tree or a direct top-level
+subvolume; nested selections and nested subvolumes under the selected lower
+are refused. The fixture uses ID 5; there is no default for any other volume.
+The lower-only overlay retains the ext4 route's system-first precedence,
+conflict/unsafe-lower refusals, target metadata checks, and guest-only
+unmount/poweroff. Neither layer executes. The observations for activation,
+physical boot, DRM, and Steam remain false.
+
+For the wired synthetic test, use the locked MIT `vm/compose-init` crate
+built offline as a static `aarch64-unknown-linux-musl` executable, the pinned
+prebuilt selector and Phoenix archive, and local `sfdisk`, `mkfs.btrfs`, `btrfs`,
+`unshare`, and QEMU:
+
+From a clean checkout with cached Cargo dependencies, installed nightly plus
+its ARM64 musl target, and the host `libbz2` link library, build the selector
+for the host and the init separately. The deployed ARM64 `device-tools`
+build remains a separate package selection.
+
+```bash
+cargo +nightly build --offline --locked --release --manifest-path rust/Cargo.toml \
+  --package system-volume --bin system-volume --target host-tuple \
+  --target-dir "$WORK/cargo-host"
+
+cargo +nightly build --offline --locked --release --manifest-path vm/compose-init/Cargo.toml \
+  --target aarch64-unknown-linux-musl --target-dir "$WORK/cargo-init" \
+  --config 'target.aarch64-unknown-linux-musl.rustflags=["-C","linker=rust-lld","-C","linker-flavor=ld.lld","-C","target-feature=+crt-static"]'
+
+HOST_TRIPLE=$(rustc +nightly -vV | sed -n 's/^host: //p')
+SYSTEM_VOLUME="$WORK/cargo-host/$HOST_TRIPLE/release/system-volume"
+STATIC_COMPOSE_INIT="$WORK/cargo-init/aarch64-unknown-linux-musl/release/compose-init"
+```
+
+Use the independently recorded SHA-256 of each trusted build for
+`SELECTOR_SHA256` and `INIT_SHA256`. An already pinned prebuilt pair can be
+used instead of building locally.
+
+```bash
+PYTHONPATH=vm python3 -B -m tests.guest_compose_btrfs_wired \
+  --selector "$SYSTEM_VOLUME" --selector-sha256 "$SELECTOR_SHA256" \
+  --kernel "$PHOENIX_IMAGE_GZ" --init "$STATIC_COMPOSE_INIT" \
+  --init-sha256 "$INIT_SHA256" --work-dir "$WORK"
+```
+
+The test stages one synthetic FOSS package using `frico_target`, builds a
+fabricated GPT around a 128 MiB single-device Btrfs fixture with 4 KiB sectors
+and nodes, CRC32C, and mixed data/metadata block groups, and computes
+independent pins. It reads back the synthetic feature masks and mixed chunk
+before invoking the owner command. Use `--positive-only` to run just this
+mount proof without the refusal cases. The test removes its generated data.
+Its user namespace is for populating synthetic metadata; there is no host mount.
+
 ## Standalone Modes & Tests
 
 - **Baseline initramfs:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS"`
