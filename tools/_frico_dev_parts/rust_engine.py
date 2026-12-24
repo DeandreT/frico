@@ -18,6 +18,7 @@ from .policy import DevToolError
 
 FRICO_RS_BIN_ENV = "FRICO_RS_BIN"
 BOOT_IMAGE_BIN_ENV = "FRICO_BOOT_IMAGE_BIN"
+FIRMWARE_IMAGE_BIN_ENV = "FRICO_FIRMWARE_IMAGE_BIN"
 
 
 class _ToolRunner(Protocol):
@@ -66,11 +67,12 @@ def offline_engine_env(
     *,
     needed: bool,
     needs_boot_image: bool = False,
+    needs_firmware_image: bool = False,
     run_tool: _ToolRunner = _run_tool,
 ) -> Generator[dict[str, str], None, None]:
     """Yield a child environment for the whole suite invocation.
 
-    ``needed`` requests frico-rs; ``needs_boot_image`` requests boot-image.
+    ``needed`` requests frico-rs; the other flags request the named image tools.
     Explicit values are passed through so application trust checks can reject
     invalid pairings without a fallback build for that executable.
     """
@@ -80,6 +82,8 @@ def offline_engine_env(
         missing.append((FRICO_RS_BIN_ENV, "device-tools", "frico-rs"))
     if needs_boot_image and BOOT_IMAGE_BIN_ENV not in environment:
         missing.append((BOOT_IMAGE_BIN_ENV, "boot-image", "boot-image"))
+    if needs_firmware_image and FIRMWARE_IMAGE_BIN_ENV not in environment:
+        missing.append((FIRMWARE_IMAGE_BIN_ENV, "firmware-image", "firmware-image"))
     if not missing:
         yield child_env
         return

@@ -10,6 +10,7 @@ from functools import partial
 import io
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +24,7 @@ from tools._frico_dev_parts.rust_engine import offline_engine_env
 _HOST = "x86_64-unknown-linux-gnu"
 _FRICO = "FRICO_RS_BIN"
 _BOOT = "FRICO_BOOT_IMAGE_BIN"
+_FIRMWARE = "FRICO_FIRMWARE_IMAGE_BIN"
 _INTEGRITY_SUITES = (
     "system-base",
     "system-gamescope",
@@ -97,14 +99,22 @@ class OfflineEngineTests(unittest.TestCase):
         self,
     ) -> None:
         selections = [
-            *(([suite], False, False, (_FRICO,)) for suite in _FRICO_SUITES),
+            *(
+                (
+                    [suite],
+                    False,
+                    False,
+                    (_FRICO, _FIRMWARE) if suite == "bringup-firmware" else (_FRICO,),
+                )
+                for suite in _FRICO_SUITES
+            ),
             (["system", "vm", "system", "root"], False, False, (_FRICO,)),
             (["steamframe", "board", "xr-session"], False, False, (_FRICO,)),
             (
                 [*_INTEGRITY_SUITES, "board", "bringup-image", "system-network"],
                 False,
                 False,
-                (_FRICO, _BOOT),
+                (_FRICO, _BOOT, _FIRMWARE),
             ),
             (["bringup-init", "bringup-image"], False, False, (_BOOT,)),
             (
@@ -114,15 +124,30 @@ class OfflineEngineTests(unittest.TestCase):
                 (_FRICO, _BOOT),
             ),
             (["board", "bringup-init"], False, False, ()),
-            (["root", "bringup-image"], True, False, ()),
-            (["root", "bringup-image"], False, True, ()),
+            (["root", "bringup-image", "bringup-firmware"], True, False, ()),
+            (["root", "bringup-image", "bringup-firmware"], False, True, ()),
         ]
         for names, list_only, injected, built in selections:
             with self.subTest(names=names, list_only=list_only, injected=injected):
                 self._check_selection(names, list_only, injected, built)
 
+    def test_explicit_firmware_pair_is_forwarded_only_to_its_suite(self) -> None:
+        self._check_selection(
+            ["native", "bringup-firmware", "board"],
+            False,
+            False,
+            (_FRICO,),
+            firmware_override="",
+        )
+
     def _check_selection(
-        self, names: list[str], list_only: bool, injected: bool, built: tuple[str, ...]
+        self,
+        names: list[str],
+        list_only: bool,
+        injected: bool,
+        built: tuple[str, ...],
+        *,
+        firmware_override: str | None = None,
     ) -> None:
         registry = {suite.test_dir: suite for suite in suites.PYTHON_TEST_SUITES}
         with TemporaryDirectory() as tmp:
@@ -131,6 +156,14 @@ class OfflineEngineTests(unittest.TestCase):
             tools = _Tools()
             engine_paths: dict[str, set[Path]] = {}
             launched: list[str] = []
+            inherited = {
+                "TMPDIR": tmp,
+                "FRICO_STAGED_DIR": "/unused",
+                "FRICO_INPUTS_DIR": "/unused-real-inputs",
+                "PYTHONPATH": "/unused",
+            }
+            if firmware_override is not None:
+                inherited[_FIRMWARE] = firmware_override
 
             def launch(
                 argv: list[str], *, cwd: str, env: dict[str, str], check: bool
@@ -146,28 +179,28 @@ class OfflineEngineTests(unittest.TestCase):
                     ),
                 )
                 self.assertNotIn("FRICO_STAGED_DIR", env)
+                self.assertNotIn("FRICO_INPUTS_DIR", env)
                 for variable, applies in (
                     (_FRICO, suite.name in _FRICO_SUITES),
                     (_BOOT, suite.name == "bringup-image"),
+                    (_FIRMWARE, suite.name == "bringup-firmware"),
                 ):
                     if variable in built and applies:
                         engine = Path(env[variable])
                         self.assertTrue(engine.is_file())
                         engine_paths.setdefault(variable, set()).add(engine)
+                    elif (
+                        applies
+                        and variable == _FIRMWARE
+                        and firmware_override is not None
+                    ):
+                        self.assertEqual(env[variable], firmware_override)
                     else:
                         self.assertNotIn(variable, env)
                 return subprocess.CompletedProcess(argv, 0)
 
             with (
-                patch.dict(
-                    os.environ,
-                    {
-                        "TMPDIR": tmp,
-                        "FRICO_STAGED_DIR": "/unused",
-                        "PYTHONPATH": "/unused",
-                    },
-                    clear=True,
-                ),
+                patch.dict(os.environ, inherited, clear=True),
                 patch.object(
                     suites,
                     "offline_engine_env",
@@ -193,8 +226,7 @@ class OfflineEngineTests(unittest.TestCase):
                     {"target", "native", "bringup-firmware"}.intersection(names)
                 )
                 self.assertEqual(provision_dsp.call_count, int(expects_dsp))
-                self.assertNotIn(_FRICO, os.environ)
-                self.assertNotIn(_BOOT, os.environ)
+                self.assertEqual(dict(os.environ), inherited)
             self.assertEqual(launched, [] if list_only else list(dict.fromkeys(names)))
             self.assertEqual(len(tools.calls), 2 if built else 0)
             self.assertEqual(set(engine_paths), set(built))
@@ -249,6 +281,36 @@ class OfflineEngineTests(unittest.TestCase):
         )
         self.assertEqual(fake.calls, [])
 
+    def test_explicit_pair_for_firmware_does_not_fall_back(self) -> None:
+        checkout = Path(__file__).resolve().parents[1]
+        fake = _Tools()
+        env = {_FIRMWARE: "firmware-image", "PYTHONPATH": str(checkout / "src")}
+        with offline_engine_env(
+            checkout, env, needed=False, needs_firmware_image=True, run_tool=fake
+        ) as child:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    (
+                        "from frico._engine import EngineSpec, require_engine; "
+                        "require_engine(EngineSpec.FIRMWARE_IMAGE)"
+                    ),
+                ],
+                cwd=checkout,
+                env=child,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "The offline Rust engine is unavailable or incompatible.", result.stderr
+        )
+        self.assertEqual(fake.calls, [])
+
     def test_one_locked_offline_host_build_and_cleanup(self) -> None:
         for explicit, selections in (
             (
@@ -262,12 +324,23 @@ class OfflineEngineTests(unittest.TestCase):
                     "boot-image",
                     "--bin",
                     "boot-image",
+                    "--package",
+                    "firmware-image",
+                    "--bin",
+                    "firmware-image",
                 ),
             ),
-            ({_BOOT: ""}, ("--package", "device-tools", "--bin", "frico-rs")),
             (
-                {_FRICO: "/invalid/frico-rs"},
+                {_BOOT: "", _FIRMWARE: ""},
+                ("--package", "device-tools", "--bin", "frico-rs"),
+            ),
+            (
+                {_FRICO: "/invalid/frico-rs", _FIRMWARE: "/trusted/firmware-image"},
                 ("--package", "boot-image", "--bin", "boot-image"),
+            ),
+            (
+                {_FRICO: "/trusted/frico-rs", _BOOT: "/trusted/boot-image"},
+                ("--package", "firmware-image", "--bin", "firmware-image"),
             ),
         ):
             with self.subTest(explicit=explicit):
@@ -290,7 +363,12 @@ class OfflineEngineTests(unittest.TestCase):
                 **explicit,
             }
             with offline_engine_env(
-                checkout, env, needed=True, needs_boot_image=True, run_tool=fake
+                checkout,
+                env,
+                needed=True,
+                needs_boot_image=True,
+                needs_firmware_image=True,
+                run_tool=fake,
             ) as child:
                 compiler, cargo = fake.calls
                 work = cargo.cwd
@@ -299,6 +377,7 @@ class OfflineEngineTests(unittest.TestCase):
                 self.assertEqual(compiler.cwd, work)
                 self.assertTrue(work.is_relative_to(temp_root))
                 self.assertFalse(work.is_relative_to(checkout))
+                self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
                 self.assertEqual(
                     cargo.command,
                     (
@@ -330,13 +409,16 @@ class OfflineEngineTests(unittest.TestCase):
                     for variable, binary in (
                         (_FRICO, "frico-rs"),
                         (_BOOT, "boot-image"),
+                        (_FIRMWARE, "firmware-image"),
                     )
                     if variable not in env
                 }
                 self.assertEqual(child, env | automatic)
                 for executable in automatic.values():
                     self.assertTrue(Path(executable).is_file())
-                self.assertEqual({_FRICO, _BOOT}.intersection(env), set(explicit))
+                self.assertEqual(
+                    {_FRICO, _BOOT, _FIRMWARE}.intersection(env), set(explicit)
+                )
                 self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "1")
             self.assertFalse(work.exists())
             self.assertEqual(list(temp_root.iterdir()), [])
@@ -365,6 +447,11 @@ class OfflineEngineTests(unittest.TestCase):
                 (_Tools(build_exit=101), "build failed", 2),
                 (_Tools(build_timeout=True), "timed out", 2),
                 (_Tools(omit_binary="boot-image"), "did not produce.*boot-image", 2),
+                (
+                    _Tools(omit_binary="firmware-image"),
+                    "did not produce.*firmware-image",
+                    2,
+                ),
                 (_Tools(directory_instead="frico-rs"), "did not produce.*frico-rs", 2),
             ):
                 with (
@@ -375,6 +462,7 @@ class OfflineEngineTests(unittest.TestCase):
                         {"TMPDIR": str(temp_root)},
                         needed=True,
                         needs_boot_image=True,
+                        needs_firmware_image=True,
                         run_tool=fake,
                     ),
                 ):

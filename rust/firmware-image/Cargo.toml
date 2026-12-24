@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "firmware-image"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Host-only offline inspection of owner-approved PICO 4 OTA firmware inputs."
+publish = false
+
+[dependencies]
+artifact-integrity = { path = "../artifact-integrity" }
+clap = { version = "4.6", features = ["derive"] }
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+hex = "0.4"
+rustix = { version = "1.1", features = ["event", "fs", "process", "rand"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"

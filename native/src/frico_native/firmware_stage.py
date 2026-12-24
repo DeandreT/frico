@@ -4,14 +4,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from typing import Any, Callable
+from typing import Any, BinaryIO, cast
 
-from ._imports import _load_sibling_module, import_frico_target
+from ._imports import _ensure_sys_path, _load_sibling_module, import_frico_target
 from .safety import PathSafetyError, validate_existing_input_dir
 
 _MANIFEST = "firmware-manifest.json"
@@ -93,10 +94,11 @@ def _manifest_counts(raw: bytes, *, target: str, version: str) -> dict[str, int]
         raise FirmwareStageError("Expected a staged phoenix_ovs PICO OS 5.13.8 firmware manifest.")
     counts = manifest.get("files_by_subsystem")
     if not isinstance(counts, dict) or any(
-        type(count) is not int or not 1 <= count <= _MAX_STAGE_FILES for count in counts.values()
+        not isinstance(group, str) or type(count) is not int or not 1 <= count <= _MAX_STAGE_FILES
+        for group, count in counts.items()
     ):
         raise FirmwareStageError("Invalid private firmware stage subsystem inventory.")
-    return counts
+    return cast(dict[str, int], counts)
 
 
 def _private_entry(st: os.stat_result, *, directory: bool, device: int) -> bool:
@@ -114,7 +116,10 @@ def _scan_stage(
     mdts: tuple[str, ...],
     acdb_dir: str,
     board_bin: str,
-    producer: Any,
+    target: str,
+    version: str,
+    max_file: int,
+    mdt: Callable[[BinaryIO, int], dict[int, int]],
     conflicts: Callable[[str, bool], bool],
 ) -> tuple[dict[str, int], Counter[str], set[bytes], dict[str, int], dict[str, int]]:
     """Read bounded headers from the exact #53 allowlist, anchored to the private root fd."""
@@ -174,21 +179,18 @@ def _scan_stage(
                         raw = file.read(_MAX_MANIFEST_BYTES + 1)
                         if len(raw) > _MAX_MANIFEST_BYTES:
                             raise FirmwareStageError("Firmware stage manifest exceeds its size limit.")
-                        manifest = _manifest_counts(raw, target=producer.TARGET, version=producer.VERSION)
+                        manifest = _manifest_counts(raw, target=target, version=version)
                         continue
                     assert group is not None
                     total += st.st_size
-                    if not 0 < st.st_size <= producer.MAX_FILE or total > _MAX_STAGE_BYTES or len(files) >= _MAX_STAGE_FILES:
+                    if not 0 < st.st_size <= max_file or total > _MAX_STAGE_BYTES or len(files) >= _MAX_STAGE_FILES:
                         raise FirmwareStageError(f"Empty or oversized file in firmware subsystem {group}.")
                     if conflicts(path, False):
                         raise FirmwareStageError(f"Firmware destination in {group} already exists in the base or overlay.")
                     if path in mdts:
-                        data = file.read(st.st_size + 1)
-                        if len(data) != st.st_size:
-                            raise FirmwareStageError(f"Unreadable MDT in {group}.")
                         try:
-                            segments = producer.mdt_segments(data)
-                        except producer.Refused as exc:
+                            segments = mdt(file, st.st_size)
+                        except ValueError as exc:
                             raise FirmwareStageError(f"Invalid MDT structure at /{path}.") from exc
                         expected_segments.update(
                             (f"{path[:-4]}.b{index:02d}", size) for index, size in segments.items()
@@ -216,9 +218,10 @@ def _scan_stage(
 def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool]) -> dict[str, Any]:
     """Check the known private stage in place, without borrowing required payloads from the base."""
     try:
-        # The staging parser is pure stdlib and is loaded only in this explicit lane,
-        # under a qualified private name; do not import stage.py or its tool runner.
-        producer = _load_sibling_module("_frico_bringup_firmware_containers", "bringup/firmware/containers.py")
+        # Only the explicitly selected stage uses the descriptor helpers and paired MDT engine.
+        confined = _load_sibling_module("_frico_bringup_firmware_containers", "bringup/firmware/containers.py")
+        _ensure_sys_path("src")
+        from frico._firmware_image import MAX_FILE, TARGET, VERSION, mdt_segments
     except ImportError:
         return stage_result("Private firmware staging format support is unavailable in this checkout.")
 
@@ -251,17 +254,18 @@ def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool])
         _ACDB_DIR: ("audio", re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.acdb")),
     }
     try:
-        parent_fd = producer.parent_fd(stage.parts[1:])
+        parent_fd = confined.parent_fd(stage.parts[1:])
         try:
             root_fd = os.open(stage.name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
         finally:
             os.close(parent_fd)
         try:
-            producer.require_local(root_fd)
+            confined.require_local(root_fd)
             files, counts, tags, manifest, segments = _scan_stage(
                 root_fd, layout=layout, directories=directories, mdts=mdts,
                 acdb_dir=_ACDB_DIR, board_bin=network["wifi-qca6390"][2],
-                producer=producer, conflicts=conflicts,
+                target=TARGET, version=VERSION, max_file=MAX_FILE,
+                mdt=mdt_segments, conflicts=conflicts,
             )
         finally:
             os.close(root_fd)
@@ -293,5 +297,5 @@ def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool])
         return stage_result(bluetooth=bluetooth)
     except FirmwareStageError as exc:
         return stage_result(str(exc))
-    except (producer.Refused, OSError):
+    except (confined.Refused, OSError):
         return stage_result("Could not read the confined private firmware stage on a supported local filesystem.")

@@ -20,7 +20,12 @@ from .dsp_runtime import (
     offline_dsp_env,
 )
 from .policy import REPO_ROOT, DevToolError
-from .rust_engine import BOOT_IMAGE_BIN_ENV, FRICO_RS_BIN_ENV, offline_engine_env
+from .rust_engine import (
+    BOOT_IMAGE_BIN_ENV,
+    FIRMWARE_IMAGE_BIN_ENV,
+    FRICO_RS_BIN_ENV,
+    offline_engine_env,
+)
 
 _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_NETWORK_STAGED_DIR",
@@ -43,6 +48,7 @@ class PythonTestSuite:
     opt_in: bool = False
     needs_engine: bool = False
     needs_boot_image: bool = False
+    needs_firmware_image: bool = False
 
 
 PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
@@ -115,6 +121,7 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
         "bringup/firmware",
         opt_in=True,
         needs_engine=True,
+        needs_firmware_image=True,
     ),
 )
 
@@ -176,6 +183,8 @@ def run_python_suites(
             needed=real_runner and any(suite.needs_engine for suite in suites),
             needs_boot_image=real_runner
             and any(suite.needs_boot_image for suite in suites),
+            needs_firmware_image=real_runner
+            and any(suite.needs_firmware_image for suite in suites),
         ) as engine_env,
         (
             offline_dsp_env(repo_root, engine_env, needed=invocation_fixtures)
@@ -195,6 +204,8 @@ def run_python_suites(
                 env.pop(FRICO_RS_BIN_ENV, None)
             if not suite.needs_boot_image and BOOT_IMAGE_BIN_ENV not in inherited_env:
                 env.pop(BOOT_IMAGE_BIN_ENV, None)
+            if not suite.needs_firmware_image:
+                env.pop(FIRMWARE_IMAGE_BIN_ENV, None)
             needs = suite_fixtures.get(suite.name, FixtureNeeds.NONE)
             for fixture, variables in FIXTURE_ENV_VARS.items():
                 if not needs & fixture:
