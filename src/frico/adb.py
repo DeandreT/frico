@@ -5,13 +5,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 import math
 import os
 import re
 import shutil
 import subprocess
-from typing import Final, Literal, cast
+from typing import Final, Literal, TypedDict, cast
 
+from ._engine import EngineUnavailable, run_engine
 from .sanitize import (
     ValidationError,
     classify_non_usb_serial,
@@ -34,7 +36,7 @@ _USB_PREFIX_DEVPATH_RE: Final[re.Pattern[str]] = re.compile(
 _LIBUSB_PORT_PATH_RE: Final[re.Pattern[str]] = re.compile(r"^\d+-\d+(?:\.\d+)*$")
 _TRANSPORT_ID_RE: Final[re.Pattern[str]] = re.compile(r"^transport_id:(\d+)$")
 _LOCAL_ADB_SOCKET_RE: Final[re.Pattern[str]] = re.compile(
-    r"^tcp:(?:(?:localhost|127\.0\.0\.1|\[::1\]|::1):)?(\d{1,5})$",
+    r"^tcp:(?:(localhost|127\.0\.0\.1|\[::1\]|::1):)?(\d{1,5})$",
     re.IGNORECASE,
 )
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset(
@@ -77,70 +79,6 @@ def _extract_valid_usb_devpath(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _build_local_adb_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Validate that ADB server environment overrides stay strictly local and strip ANDROID_SERIAL."""
-    child_env = dict(os.environ if env is None else env)
-
-    raw_socket = child_env.get("ADB_SERVER_SOCKET")
-    if raw_socket is not None and raw_socket != "":
-        sock_match = _LOCAL_ADB_SOCKET_RE.fullmatch(raw_socket.strip())
-        if not sock_match:
-            raise SafetyStopError(
-                code="REMOTE_ADB_SERVER_OVERRIDE",
-                reason=(
-                    "Refusing to launch `adb` because ADB_SERVER_SOCKET is not a local "
-                    "loopback TCP endpoint."
-                ),
-                remediation=(
-                    "Unset ADB_SERVER_SOCKET (or point it to localhost/127.0.0.1) so Frico "
-                    "communicates only with the local USB host."
-                ),
-            )
-        port_num = int(sock_match.group(1))
-        if port_num < 1 or port_num > 65535:
-            raise SafetyStopError(
-                code="REMOTE_ADB_SERVER_OVERRIDE",
-                reason="Refusing to launch `adb` because ADB_SERVER_SOCKET has an invalid TCP port.",
-                remediation="Unset ADB_SERVER_SOCKET or specify a valid local TCP port (1-65535).",
-            )
-
-    for var_name in _ADB_REMOTE_HOST_ENV_VARS:
-        raw_host = child_env.get(var_name)
-        if (
-            raw_host is not None
-            and raw_host != ""
-            and raw_host.strip().lower() not in _LOOPBACK_HOSTS
-        ):
-            raise SafetyStopError(
-                code="REMOTE_ADB_SERVER_OVERRIDE",
-                reason=(
-                    "Refusing to launch `adb` because an ADB server address override "
-                    "points away from localhost."
-                ),
-                remediation=(
-                    "Unset ANDROID_ADB_SERVER_ADDRESS/ANDROID_ADB_SERVER_HOST/ADB_HOST "
-                    "(or set to localhost/127.0.0.1) so Frico stays local."
-                ),
-            )
-
-    raw_port = child_env.get("ANDROID_ADB_SERVER_PORT")
-    if raw_port is not None and raw_port != "":
-        cleaned_port = raw_port.strip()
-        if not cleaned_port.isdigit() or not (1 <= int(cleaned_port) <= 65535):
-            raise SafetyStopError(
-                code="REMOTE_ADB_SERVER_OVERRIDE",
-                reason="Refusing to launch `adb` because ANDROID_ADB_SERVER_PORT is invalid.",
-                remediation="Unset ANDROID_ADB_SERVER_PORT or set a valid local TCP port (1-65535).",
-            )
-
-    # Never allow an ambient ANDROID_SERIAL to influence or leak into child adb calls.
-    child_env.pop("ANDROID_SERIAL", None)
-    return child_env
-
-
-build_local_adb_env = _build_local_adb_env
-
-
 class SafetyStopError(RuntimeError):
     """Raised whenever a hard safety stop prevents further device interaction."""
 
@@ -165,6 +103,266 @@ class SafetyStopError(RuntimeError):
             "remediation": self.remediation,
             "details": self.details,
         }
+
+
+_REFUSALS: Final[dict[str, tuple[str, str, str]]] = {
+    "socket_endpoint": (
+        "REMOTE_ADB_SERVER_OVERRIDE",
+        "Refusing to launch `adb` because ADB_SERVER_SOCKET is not a local loopback TCP endpoint.",
+        "Unset ADB_SERVER_SOCKET (or point it to localhost/127.0.0.1) so Frico communicates only with the local USB host.",
+    ),
+    "socket_port": (
+        "REMOTE_ADB_SERVER_OVERRIDE",
+        "Refusing to launch `adb` because ADB_SERVER_SOCKET has an invalid TCP port.",
+        "Unset ADB_SERVER_SOCKET or specify a valid local TCP port (1-65535).",
+    ),
+    "remote_host": (
+        "REMOTE_ADB_SERVER_OVERRIDE",
+        "Refusing to launch `adb` because an ADB server address override points away from localhost.",
+        "Unset ANDROID_ADB_SERVER_ADDRESS/ANDROID_ADB_SERVER_HOST/ADB_HOST (or set to localhost/127.0.0.1) so Frico stays local.",
+    ),
+    "server_port": (
+        "REMOTE_ADB_SERVER_OVERRIDE",
+        "Refusing to launch `adb` because ANDROID_ADB_SERVER_PORT is invalid.",
+        "Unset ANDROID_ADB_SERVER_PORT or set a valid local TCP port (1-65535).",
+    ),
+    "target_not_found": (
+        "TARGET_NOT_FOUND",
+        "Explicitly selected USB device was not found in `adb devices -l`.",
+        "Verify the headset is connected over USB, Developer Mode is enabled, and the selected target is visible to `adb devices -l`.",
+    ),
+    "duplicate_explicit": (
+        "AMBIGUOUS_DUPLICATE_TARGET",
+        "Selected target matched multiple entries in `adb devices -l`.",
+        "Disconnect duplicate or stale USB sessions and retry.",
+    ),
+    "duplicate_single": (
+        "AMBIGUOUS_DUPLICATE_TARGET",
+        "Attached USB target matched multiple entries in `adb devices -l`.",
+        "Disconnect duplicate or stale USB sessions and retry.",
+    ),
+    "non_usb": (
+        "NON_USB_TRANSPORT",
+        "Selected target uses a non-USB transport; only direct physical USB targets are allowed.",
+        "Connect the headset directly over USB (not TCP/IP, wireless mDNS, or an emulator).",
+    ),
+    "no_usb_target": (
+        "NO_USB_TARGET_FOUND",
+        "No physical USB device was found in `adb devices -l`.",
+        "Connect a single standard PICO 4 directly over USB with USB debugging enabled and authorized, then retry `frico probe --usb`.",
+    ),
+    "ambiguous_usb": (
+        "AMBIGUOUS_USB_TARGETS",
+        "Multiple USB or unverified devices are attached; `--usb` requires a single unambiguous physical USB device.",
+        "Disconnect other USB Android devices and retry `--usb`, or select one device explicitly via `--serial`.",
+    ),
+    "conflicting_devpath": (
+        "UNVERIFIED_USB_TRANSPORT",
+        "Observed USB device path from `adb get-devpath` conflicted with `adb devices -l`.",
+        "Reconnect the headset over direct USB and retry.",
+    ),
+    "unverified_usb": (
+        "UNVERIFIED_USB_TRANSPORT",
+        "Selected target lacks verifiable local physical USB transport evidence.",
+        "Connect the headset directly over USB (not wireless ADB, TCP/IP, or an emulator) and verify local USB transport visibility.",
+    ),
+    "state_recheck": (
+        "TARGET_STATE_RECHECK_FAILED",
+        "Target `adb get-state` did not confirm authorized 'device' state.",
+        "Ensure the USB connection remained authorized and stable.",
+    ),
+}
+
+_PathEvidence = Literal["absent", "unlisted", "matches", "conflicts"]
+_Transport = Literal["listed_usb", "unverified", "non_usb"]
+_Next = Literal["recheck_state", "query_devpath"]
+
+
+class _Port(TypedDict):
+    bits: int | None
+
+
+class _Socket(TypedDict):
+    loopback: bool
+    port: _Port
+
+
+class _Environment(TypedDict):
+    step: Literal["environment"]
+    socket: _Socket | None
+    remote_host: bool
+    server_port: _Port | None
+
+
+class _Single(TypedDict):
+    mode: Literal["single"]
+
+
+class _Explicit(TypedDict):
+    mode: Literal["explicit"]
+    group: int | None
+
+
+class _Selection(TypedDict):
+    step: Literal["select"]
+    rows: list[tuple[int, _Transport, str]]
+    selection: _Single | _Explicit
+
+
+class _Devpath(TypedDict):
+    step: Literal["devpath"]
+    evidence: _PathEvidence
+
+
+class _HostFeatures(TypedDict):
+    step: Literal["host_features"]
+    libusb: bool
+
+
+class _UsbConfirmation(TypedDict):
+    step: Literal["usb_confirmation"]
+    exact_match: bool
+
+
+class _StateRecheck(TypedDict):
+    step: Literal["state_recheck"]
+    authorized: bool
+
+
+def _unavailable_policy() -> SafetyStopError:
+    return SafetyStopError(
+        code="ASSESSMENT_ENGINE_UNAVAILABLE",
+        reason="The offline Rust engine is unavailable or incompatible.",
+        remediation="Provide the paired offline frico-rs executable and retry.",
+    )
+
+
+def _unique_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate ADB policy response key")
+    return result
+
+
+def _policy(
+    inputs: _Environment
+    | _Selection
+    | _Devpath
+    | _HostFeatures
+    | _UsbConfirmation
+    | _StateRecheck,
+) -> dict[str, object]:
+    payload = json.dumps(
+        {"operation": "evaluate_adb_policy", "inputs": inputs}, separators=(",", ":")
+    ).encode("ascii")
+    if len(payload) > 1024 * 1024:
+        raise _unavailable_policy()
+    try:
+        reply = run_engine(
+            ("--format", "json", "device", "python-v1"),
+            payload=payload,
+            timeout=5,
+            output_limit=4096,
+        )
+        response: object = json.loads(
+            reply.stdout, object_pairs_hook=_unique_policy_fields
+        )
+    except (EngineUnavailable, ValueError, RecursionError):
+        raise _unavailable_policy() from None
+    if (
+        reply.returncode != 0
+        or not isinstance(response, dict)
+        or response.keys() != {"protocol", "result"}
+        or response["protocol"] != "frico.assessment.bridge.v1"
+        or not isinstance(report := response["result"], dict)
+        or report.keys() != {"schema", "decision"}
+        or report["schema"] != "frico.adb-policy.v1"
+        or not isinstance(decision := report["decision"], dict)
+    ):
+        raise _unavailable_policy()
+    kind: object = decision.get("kind")
+    if kind == "stop":
+        reason: object = decision.get("reason")
+        if (
+            decision.keys() == {"kind", "reason"}
+            and isinstance(reason, str)
+            and reason in _REFUSALS
+        ):
+            raise SafetyStopError(*_REFUSALS[reason])
+        raise _unavailable_policy()
+    if kind == "unsafe_state":
+        state: object = decision.get("state")
+        if (
+            decision.keys() != {"kind", "state"}
+            or not isinstance(state, str)
+            or (state != "unknown" and state not in _KNOWN_UNSAFE_STATE_HINTS)
+        ):
+            raise _unavailable_policy()
+        raise SafetyStopError(
+            code="UNSAFE_TARGET_STATE",
+            reason="Selected target is not in authorized 'device' state.",
+            remediation=_KNOWN_UNSAFE_STATE_HINTS.get(
+                state,
+                "Boot normal PICO OS and confirm the headset is authorized in `device` state.",
+            ),
+        )
+    return cast("dict[str, object]", decision)
+
+
+def _expect_policy(
+    inputs: _Environment | _Devpath | _HostFeatures | _UsbConfirmation | _StateRecheck,
+    expected: str,
+) -> None:
+    if _policy(inputs) != {"kind": expected}:
+        raise _unavailable_policy()
+
+
+def _port_shape(text: str) -> _Port:
+    """Reduce a private decimal string to range evidence without retaining its value."""
+    if not text.isdecimal():
+        return {"bits": None}
+    try:
+        bits = int(text).bit_length()
+    except ValueError:
+        return {"bits": None}
+    return {"bits": min(bits, 17)}
+
+
+def _build_local_adb_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Send only endpoint shape and range evidence; keep the environment private."""
+    child_env = dict(os.environ if env is None else env)
+    socket = None
+    if raw_socket := child_env.get("ADB_SERVER_SOCKET"):
+        endpoint = _LOCAL_ADB_SOCKET_RE.fullmatch(raw_socket.strip())
+        if endpoint is None:
+            # Preserve the syntax refusal before pairing, without exposing an
+            # endpoint outside the existing local TCP grammar to the policy.
+            raise SafetyStopError(*_REFUSALS["socket_endpoint"])
+        host = endpoint.group(1)
+        socket = _Socket(
+            loopback=host is None or host.lower() in _LOOPBACK_HOSTS,
+            port=_port_shape(endpoint.group(2)),
+        )
+    raw_port = child_env.get("ANDROID_ADB_SERVER_PORT")
+    _expect_policy(
+        {
+            "step": "environment",
+            "socket": socket,
+            "remote_host": any(
+                raw.strip().lower() not in _LOOPBACK_HOSTS
+                for name in _ADB_REMOTE_HOST_ENV_VARS
+                if (raw := child_env.get(name))
+            ),
+            "server_port": _port_shape(raw_port.strip()) if raw_port else None,
+        },
+        "allow_environment",
+    )
+    # Never allow an ambient ANDROID_SERIAL to influence or leak into child adb calls.
+    child_env.pop("ANDROID_SERIAL", None)
+    return child_env
+
+
+build_local_adb_env = _build_local_adb_env
 
 
 @dataclass(frozen=True)
@@ -363,158 +561,92 @@ class ReadOnlyAdbClient:
         observed = stdout.decode("utf-8", errors="replace").strip()
         return bool(observed) and observed == validated_serial
 
-    @staticmethod
-    def _require_authorized_device_state(entry: AdbDeviceEntry) -> None:
-        if entry.state == "device":
-            return
-        remediation = _KNOWN_UNSAFE_STATE_HINTS.get(
-            entry.state,
-            "Boot normal PICO OS and confirm the headset is authorized in `device` state.",
-        )
-        raise SafetyStopError(
-            code="UNSAFE_TARGET_STATE",
-            reason="Selected target is not in authorized 'device' state.",
-            remediation=remediation,
-        )
+    def _select_target(self, serial: str | None) -> tuple[AdbDeviceEntry, _Next]:
+        devices = self.list_devices()
+        groups: dict[str, int] = {}
+        rows: list[tuple[int, _Transport, str]] = []
+        for index, entry in enumerate(devices):
+            group = groups.setdefault(entry.serial, index)
+            transport: _Transport = "unverified"
+            if entry.transport_kind in ("tcp", "mdns", "emulator"):
+                transport = "non_usb"
+            elif entry.transport_kind == "usb" and entry.devpath_token:
+                transport = "listed_usb"
+            state = entry.state
+            if state != "device" and state not in _KNOWN_UNSAFE_STATE_HINTS:
+                state = "unknown"
+            rows.append((group, transport, state))
+        selection: _Single | _Explicit
+        if serial is None:
+            selection = {"mode": "single"}
+        else:
+            selection = {"mode": "explicit", "group": groups.get(serial)}
+        decision = _policy({"step": "select", "rows": rows, "selection": selection})
+        if decision.keys() != {"kind", "index", "next"} or decision["kind"] != "target":
+            raise _unavailable_policy()
+        index, next_step = decision["index"], decision["next"]
+        if (
+            type(index) is not int
+            or not 0 <= index < len(devices)
+            or next_step not in ("query_devpath", "recheck_state")
+        ):
+            raise _unavailable_policy()
+        return devices[index], cast("_Next", next_step)
 
     def _verify_physical_usb_transport(
-        self, entry: AdbDeviceEntry, validated_serial: str
+        self, entry: AdbDeviceEntry, validated_serial: str, next_step: _Next
     ) -> None:
-        """Require verifiable physical USB transport evidence before any device read."""
-        if entry.transport_kind in ("tcp", "mdns", "emulator"):
-            raise SafetyStopError(
-                code="NON_USB_TRANSPORT",
-                reason="Selected target uses a non-USB transport; only direct physical USB targets are allowed.",
-                remediation="Connect the headset directly over USB (not TCP/IP, wireless mDNS, or an emulator).",
-            )
-
-        if entry.transport_kind == "usb" and entry.devpath_token:
-            return
-
-        # Libusb or stripped `devices -l` output: require verifiable local USB evidence.
-        rc_devpath, devpath_raw = self._get_devpath(validated_serial)
-        if rc_devpath == 0:
-            dp_kind, dp_val = _extract_valid_usb_devpath(devpath_raw)
-            if dp_kind is not None and dp_val is not None:
-                if entry.devpath_token is None or dp_val == entry.devpath_token:
-                    return
-                raise SafetyStopError(
-                    code="UNVERIFIED_USB_TRANSPORT",
-                    reason="Observed USB device path from `adb get-devpath` conflicted with `adb devices -l`.",
-                    remediation="Reconnect the headset over direct USB and retry.",
+        if next_step == "query_devpath":
+            rc, observed = self._get_devpath(validated_serial)
+            _, token = _extract_valid_usb_devpath(observed) if rc == 0 else (None, None)
+            evidence: _PathEvidence
+            if token is None:
+                evidence = "absent"
+            elif entry.devpath_token is None:
+                evidence = "unlisted"
+            elif token == entry.devpath_token:
+                evidence = "matches"
+            else:
+                evidence = "conflicts"
+            decision = _policy({"step": "devpath", "evidence": evidence})
+            if decision == {"kind": "query_host_features"}:
+                _expect_policy(
+                    {
+                        "step": "host_features",
+                        "libusb": "libusb" in self._get_host_features(),
+                    },
+                    "confirm_usb_serial",
                 )
+                _expect_policy(
+                    {
+                        "step": "usb_confirmation",
+                        "exact_match": self._confirm_single_usb_via_dash_d(
+                            validated_serial
+                        ),
+                    },
+                    "recheck_state",
+                )
+            elif decision != {"kind": "recheck_state"}:
+                raise _unavailable_policy()
 
-        # Fallback for libusb hosts where both `devices -l` and `get-devpath` omit USB path:
-        # confirm host advertises libusb AND `-d` (ADB's USB-only transport selector) matches.
-        if (
-            "libusb" in self._get_host_features()
-            and self._confirm_single_usb_via_dash_d(validated_serial)
-        ):
-            return
-
-        raise SafetyStopError(
-            code="UNVERIFIED_USB_TRANSPORT",
-            reason="Selected target lacks verifiable local physical USB transport evidence.",
-            remediation=(
-                "Connect the headset directly over USB (not wireless ADB, TCP/IP, or an emulator) "
-                "and verify local USB transport visibility."
-            ),
+        rc, stdout, _ = self._exec(["-s", validated_serial, "get-state"])
+        state = stdout.decode("utf-8", errors="replace").strip()
+        _expect_policy(
+            {"step": "state_recheck", "authorized": rc == 0 and state == "device"},
+            "verified",
         )
 
-    def _recheck_device_state(self, validated_serial: str) -> None:
-        rc, stdout, _ = self._exec(["-s", validated_serial, "get-state"])
-        state_text = stdout.decode("utf-8", errors="replace").strip()
-        if rc != 0 or state_text != "device":
-            raise SafetyStopError(
-                code="TARGET_STATE_RECHECK_FAILED",
-                reason="Target `adb get-state` did not confirm authorized 'device' state.",
-                remediation="Ensure the USB connection remained authorized and stable.",
-            )
-
     def verify_explicit_target(self, serial: str) -> None:
-        """Require exact, unique, authorized physical USB `device` match before any read."""
+        """Require an exact, unique, authorized physical USB match before reads."""
         validated = self._validate_serial_or_stop(serial)
-
-        devices = self.list_devices()
-        matches = [entry for entry in devices if entry.serial == validated]
-
-        if not matches:
-            raise SafetyStopError(
-                code="TARGET_NOT_FOUND",
-                reason="Explicitly selected USB device was not found in `adb devices -l`.",
-                remediation=(
-                    "Verify the headset is connected over USB, Developer Mode is enabled, "
-                    "and the selected target is visible to `adb devices -l`."
-                ),
-            )
-
-        if len(matches) > 1:
-            raise SafetyStopError(
-                code="AMBIGUOUS_DUPLICATE_TARGET",
-                reason="Selected target matched multiple entries in `adb devices -l`.",
-                remediation="Disconnect duplicate or stale USB sessions and retry.",
-            )
-
-        entry = matches[0]
-        if entry.transport_kind in ("tcp", "mdns", "emulator"):
-            raise SafetyStopError(
-                code="NON_USB_TRANSPORT",
-                reason="Selected target uses a non-USB transport; only direct physical USB targets are allowed.",
-                remediation="Connect the headset directly over USB (not TCP/IP, wireless mDNS, or an emulator).",
-            )
-
-        self._require_authorized_device_state(entry)
-        self._verify_physical_usb_transport(entry, validated)
-        self._recheck_device_state(validated)
+        entry, next_step = self._select_target(validated)
+        self._verify_physical_usb_transport(entry, validated, next_step)
 
     def resolve_single_usb_target(self) -> str:
-        """Explicitly select the lone connected, verified, authorized physical USB device.
-
-        Fails closed if zero physical USB candidates exist, if more than one USB/unverified
-        candidate is attached, or if the single candidate is unauthorized or lacks USB proof.
-        """
-        devices = self.list_devices()
-        candidates = [
-            entry
-            for entry in devices
-            if entry.transport_kind not in ("tcp", "mdns", "emulator")
-        ]
-
-        if not candidates:
-            raise SafetyStopError(
-                code="NO_USB_TARGET_FOUND",
-                reason="No physical USB device was found in `adb devices -l`.",
-                remediation=(
-                    "Connect a single standard PICO 4 directly over USB with USB debugging "
-                    "enabled and authorized, then retry `frico probe --usb`."
-                ),
-            )
-
-        if len(candidates) > 1:
-            raise SafetyStopError(
-                code="AMBIGUOUS_USB_TARGETS",
-                reason=(
-                    "Multiple USB or unverified devices are attached; `--usb` requires a "
-                    "single unambiguous physical USB device."
-                ),
-                remediation=(
-                    "Disconnect other USB Android devices and retry `--usb`, or select one "
-                    "device explicitly via `--serial`."
-                ),
-            )
-
-        entry = candidates[0]
-        if sum(1 for item in devices if item.serial == entry.serial) > 1:
-            raise SafetyStopError(
-                code="AMBIGUOUS_DUPLICATE_TARGET",
-                reason="Attached USB target matched multiple entries in `adb devices -l`.",
-                remediation="Disconnect duplicate or stale sessions and retry.",
-            )
-
-        self._require_authorized_device_state(entry)
+        """Select the lone authorized USB candidate or stop without reading it."""
+        entry, next_step = self._select_target(None)
         validated = self._validate_serial_or_stop(entry.serial)
-        self._verify_physical_usb_transport(entry, validated)
-        self._recheck_device_state(validated)
+        self._verify_physical_usb_transport(entry, validated, next_step)
         return validated
 
     def read_allowed_prop(self, serial: str, prop_name: str) -> str | None:

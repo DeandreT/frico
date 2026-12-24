@@ -7,14 +7,20 @@ absolute path of the already-built executable. Pairing does not search `PATH`,
 build, or download anything. The rule applies to `--usb` and `--serial`;
 it does not add an identity requirement to `--from-export`.
 
-After existing local argument checks, an empty-evidence Rust request checks
-protocol support before any ADB command. A missing, invalid, or incompatible
-pair fails closed. Python still enforces the local ADB and physical USB checks
-and performs only the existing allowlisted reads. Rust first checks sanitized
-identity properties, then checks them again with runtime architecture and
-device-tree evidence. Both checks must allow the target before USB backup
-inventory. The Rust request receives no serial selector, command, path, or
-additional descriptor.
+The paired engine must accept the local ADB environment before each ADB
+command. Python keeps the actual environment, selectors, and device paths
+local, strips `ANDROID_SERIAL`, and sends only endpoint and port categories,
+state labels, opaque row indexes, and comparison results. Rust decides target
+selection, physical USB proof, and the final authorization recheck. Python
+executes the same allowlisted commands in the same order, with the existing
+per-command timeouts.
+
+The empty identity request still checks compatibility before probe or USB
+backup communicates with ADB. A missing, invalid, or incompatible pair fails
+closed. Rust checks sanitized identity properties, then checks them again with
+runtime architecture and device-tree evidence. Both checks must allow the
+target before USB backup inventory. Neither policy adds command or descriptor
+authority to the bridge.
 
 A8110/Phoenix can identify a standard PICO 4 candidate. These identifiers
 alone do not distinguish PICO 4 Pro or Enterprise editions; physical edition
