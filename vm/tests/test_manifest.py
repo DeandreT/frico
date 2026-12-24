@@ -4,14 +4,17 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr
+from dataclasses import replace
 import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from frico_vm.cli import main as cli_main
 from frico_vm.manifest import (
@@ -310,6 +313,95 @@ class ManifestTests(unittest.TestCase):
                 manifest, inputs, enable_xr=True, xr_probe_bin=good_probe, xr_mock_runtime=good_mock
             )
             self.assertTrue(xr_ok.passed, xr_ok.errors)
+
+    def test_paired_pins_preserve_order_across_batches_and_check_decoded_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = load_manifest()
+            raw = make_arm64_image()
+            kernel_bytes = gzip.compress(raw, mtime=0)
+            kernel = replace(
+                original.select_kernel("phoenix-7.2-15"),
+                filename="fixture-Image.gz",
+                size=len(kernel_bytes),
+                sha256=hashlib.sha256(kernel_bytes).hexdigest(),
+                decompressed_size=len(raw),
+                decompressed_sha256=hashlib.sha256(raw).hexdigest(),
+            )
+            (root / kernel.filename).write_bytes(kernel_bytes)
+            payload = b"valid"
+            packages = tuple(
+                replace(
+                    original.packages[0],
+                    name=f"demo-{i}",
+                    filename=f"demo-{i}.pkg.tar.zst",
+                    size=len(payload),
+                    sha256=hashlib.sha256(payload).hexdigest(),
+                )
+                for i in range(130)
+            )
+            for package in packages:
+                (root / package.filename).write_bytes(payload)
+            first = root / packages[0].filename
+            first.rename(root / "archive")
+            first.symlink_to("archive")
+            manifest = replace(original, kernel=kernel, packages=packages)
+            verified = verify_inputs(manifest, root)
+            self.assertTrue(verified.passed, verified.errors)
+            self.assertEqual(
+                [v.path for v in verified.verified_inputs[1:]],
+                [str(root / pkg.filename) for pkg in packages],
+            )
+
+            decoded_mismatch = replace(manifest, kernel=replace(kernel, decompressed_sha256="0" * 64))
+            refused = verify_inputs(decoded_mismatch, root)
+            self.assertEqual(len(refused.errors), 1)
+            self.assertIn("Decompressed kernel SHA-256 mismatch", refused.errors[0])
+
+            first.write_bytes(payload + b"!")
+            (root / packages[1].filename).unlink()
+            (root / packages[129].filename).write_bytes(b"other")
+            errors = verify_inputs(manifest, root).errors
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(errors[0].startswith(f"Package size mismatch for {packages[0].filename}:"))
+            self.assertTrue(errors[1].startswith(f"Package SHA-256 mismatch for {packages[0].filename}:"))
+            self.assertTrue(errors[2].startswith(f"Missing package {packages[1].filename!r}"))
+            self.assertTrue(errors[3].startswith(f"Package SHA-256 mismatch for {packages[129].filename}:"))
+
+    def test_file_checks_refuse_missing_and_invalid_pairing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = load_manifest()
+            raw = make_arm64_image()
+            kernel = replace(
+                original.kernel,
+                filename="fixture-Image",
+                size=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
+            (root / kernel.filename).write_bytes(raw)
+            package = replace(
+                original.packages[0],
+                filename="fixture.pkg.tar.zst",
+                size=3,
+                sha256=hashlib.sha256(b"pkg").hexdigest(),
+            )
+            (root / package.filename).write_bytes(b"pkg")
+            manifest = replace(original, kernel=kernel, packages=(package,))
+            engine = root / "frico-rs"
+            for present in (False, True):
+                with self.subTest(present=present), patch.dict(os.environ, FRICO_RS_BIN=str(engine)):
+                    if present:
+                        engine.write_bytes(b"invalid executable")
+                        engine.chmod(0o700)
+                    report = verify_inputs(manifest, root, allow_unpinned_kernel=True)
+                    self.assertFalse(report.passed)
+                    self.assertIsNone(report.kernel_header)
+                    self.assertEqual(report.verified_inputs, ())
+                    self.assertEqual(
+                        report.errors,
+                        ("The offline Rust artifact engine is unavailable or incompatible.",) * 2,
+                    )
 
 
 if __name__ == "__main__":

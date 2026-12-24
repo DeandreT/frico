@@ -643,28 +643,41 @@ def _load_manifests_and_resolve_pins(
     pins_by_name = info["pins_by_name"]
 
     # Resolve and SHA-256 verify every required local package archive before extraction.
-    verified_records: list[_PackagePinRecord] = []
-    errors: list[str] = []
     dirs_display = ", ".join(str(d) for d in inputs_dirs)
+    packages: list[tuple[_PackagePin, Path | str]] = []
     for name in sorted(pins_by_name):
         rec = pins_by_name[name]
         cand = _locate_package_across_dirs(
             vm_manifest_mod, inputs_dirs, rec["filename"], rec["repo"]
         )
         if cand is None:
-            errors.append(
-                f"Missing pinned package archive {rec['filename']!r} under [{dirs_display}]"
+            packages.append(
+                (
+                    rec,
+                    f"Missing pinned package archive {rec['filename']!r} under [{dirs_display}]",
+                )
             )
+        elif cand.is_symlink() or not cand.is_file():
+            packages.append(
+                (rec, f"Package archive must be a regular non-symlink file: {cand}")
+            )
+        else:
+            packages.append((rec, cand))
+
+    digests = vm_manifest_mod.archive_file_digests(
+        (path for _, path in packages if isinstance(path, Path)), follow_symlinks=False
+    )
+    verified_records: list[_PackagePinRecord] = []
+    errors: list[str] = []
+    for rec, cand in packages:
+        if isinstance(cand, str):
+            errors.append(cand)
             continue
-        if cand.is_symlink() or not cand.is_file():
-            errors.append(f"Package archive must be a regular non-symlink file: {cand}")
+        result = next(digests)
+        if isinstance(result, vm_manifest_mod.ManifestError):
+            errors.append(f"Failed hashing {rec['filename']}: {result}")
             continue
-        try:
-            actual_size, actual_sha = vm_manifest_mod.sha256_file(cand)
-        # A sibling backend failure must never turn an unchecked archive into a pin.
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"Failed hashing {rec['filename']}: {exc}")
-            continue
+        actual_size, actual_sha = result
         if actual_size != rec["size"]:
             errors.append(
                 f"Size mismatch for {rec['filename']}: got {actual_size}, expected {rec['size']}"

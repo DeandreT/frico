@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from compression import zstd
 import contextlib
 import dataclasses
 import gzip
@@ -14,9 +15,8 @@ import stat
 import struct
 import tarfile
 import tempfile
+from typing import Any
 import unittest
-
-from compression import zstd
 
 from frico_steamframe.cli import main as cli_main
 from frico_steamframe.systemd_vm import (
@@ -336,12 +336,23 @@ class SystemdVmTests(unittest.TestCase):
             with self.assertRaises(SystemdVmError):
                 build_systemd_initramfs(manifest, inputs_dir, out1)
 
-            # Tampered package fails verification
+            # File lookup follows package links and reports both pin mismatches in order.
             pkg_path = inputs_dir / "systemd-fixture-257.7-2.2-aarch64.pkg.tar.zst"
+            pkg_path.rename(inputs_dir / "package-data")
+            pkg_path.symlink_to("package-data")
+            linked = verify_systemd_inputs(manifest, inputs_dir)
+            self.assertTrue(linked.passed, linked.errors)
+            self.assertEqual(linked.verified_inputs[1]["path"], str(pkg_path))
             pkg_path.write_bytes(pkg_path.read_bytes() + b"\x00")
             bad_ver = verify_systemd_inputs(manifest, inputs_dir)
             self.assertFalse(bad_ver.passed)
-            self.assertTrue(any("mismatch" in e for e in bad_ver.errors))
+            self.assertEqual(len(bad_ver.errors), 2)
+            self.assertTrue(
+                bad_ver.errors[0].startswith(f"Package size mismatch for {pkg_path.name}:")
+            )
+            self.assertTrue(
+                bad_ver.errors[1].startswith(f"Package SHA-256 mismatch for {pkg_path.name}:")
+            )
 
     def test_wrong_arch_elf_member_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:

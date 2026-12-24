@@ -246,14 +246,27 @@ def _verify_systemd_packages(
     errors: list[str] = []
     verified: list[dict[str, Any]] = []
 
-    for pkg in manifest.packages:
-        pkg_path = vm_manifest.resolve_input_file(
-            inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
+    packages = [
+        (
+            pkg,
+            vm_manifest.resolve_input_file(
+                inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
+            ),
         )
+        for pkg in manifest.packages
+    ]
+    digests = vm_manifest.archive_file_digests(
+        (path for _, path in packages if path is not None), follow_symlinks=True
+    )
+    for pkg, pkg_path in packages:
         if pkg_path is None:
             errors.append(f"Missing FOSS package {pkg.filename!r} under {inputs_dir}")
             continue
-        size, digest = vm_manifest.sha256_file(pkg_path)
+        result = next(digests)
+        if isinstance(result, vm_manifest.ManifestError):
+            errors.append(str(result))
+            continue
+        size, digest = result
         pkg_ok = True
         if size != pkg.size:
             errors.append(

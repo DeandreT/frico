@@ -33,6 +33,32 @@ from frico_system_base.safety import check_clean_entry_policy
 
 
 class SystemBaseBuildCases(SystemBaseFixture):
+    def test_plan_reports_ordered_archive_refusals_without_following_links(self) -> None:
+        inputs = self.fx["inputs"]
+        bash = inputs / "bash-5.3.3-3-aarch64.pkg.tar.zst"
+        bash.rename(inputs / "bash-data")
+        bash.symlink_to("bash-data")
+        fs = inputs / "filesystem-2021.12.07-1.26-aarch64.pkg.tar.zst"
+        fs.unlink()
+        glibc = inputs / "glibc-2.42-1-aarch64.pkg.tar.zst"
+        glibc.write_bytes(glibc.read_bytes() + b"!")
+        systemd = inputs / "systemd-257.7-2.2-aarch64.pkg.tar.zst"
+        contents = systemd.read_bytes()
+        systemd.write_bytes(bytes([contents[0] ^ 1]) + contents[1:])
+        plan = plan_clean_base(
+            inputs,
+            profile=PROFILE_MINIMAL,
+            systemd_manifest_path=self.fx["sf_path"],
+            vm_manifest_path=self.fx["vm_path"],
+        )
+        self.assertFalse(plan["ready"])
+        errors = plan["errors"]
+        self.assertEqual(len(errors), 4)
+        self.assertEqual(errors[0], f"Package archive must be a regular non-symlink file: {bash}")
+        self.assertTrue(errors[1].startswith(f"Missing pinned package archive {fs.name!r}"))
+        self.assertTrue(errors[2].startswith(f"Size mismatch for {glibc.name}:"))
+        self.assertTrue(errors[3].startswith(f"SHA-256 mismatch for {systemd.name}:"))
+
     def test_build_and_verify_minimal_strips_vm_test_artifacts(self) -> None:
         out = self.root / "out-minimal"
         plan = plan_clean_base(
