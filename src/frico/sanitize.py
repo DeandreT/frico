@@ -63,7 +63,9 @@ _BLOCKED_PROP_TOKENS: Final[tuple[str, ...]] = (
 )
 
 _PROP_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9._-]{1,63}$")
-_USB_SERIAL_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_USB_SERIAL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+)
 _ANSI_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CTRL_CHARS_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
 _MAC_ADDR_RE: Final[re.Pattern[str]] = re.compile(

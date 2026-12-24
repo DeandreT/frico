@@ -21,17 +21,18 @@ or mismatched tool fails the check. The regular `make test` and other offline
 commands do not need uv.
 
 The enforced files are the keys of `[tool.ruff.per-file-target-version]` in
-`pyproject.toml`, and each value is that file's Python floor:
+`pyproject.toml`, and each value is that file's Python floor.
 
-The assessment bridge (`src/frico/_engine.py` and `src/frico/_assessment.py`)
-and the overlay bridge (`system/src/frico_system/native_boundary.py`) use Python
-3.10. `tools/frico_dev.py` and its implementation under
+The installed CLI package (`src/frico/`) and the overlay bridge
+(`system/src/frico_system/native_boundary.py`) use Python 3.10.
+`tools/frico_dev.py` and its implementation under
 `tools/_frico_dev_parts/` use Python 3.11; `tools/python_quality.py` uses 3.15.
 All enforced files must pass Ruff formatting and annotation lint. ty checks
 each file against its floor's standard library with selected stricter rules
 and treats warnings as failures.
-To extend coverage, add a fully annotated tool to the per-file target table;
-add an explicit source root first for a component with a different layout.
+Add each new installed CLI module to the table by its full `src/frico/` path
+with the `py310` target. For a component with a different layout, add an
+explicit source root before registering its modules.
 
 The developer entry point owns CLI dispatch. Its implementation modules
 separate manifest planning and policy, verified transfers, VM and bundle
@@ -55,9 +56,10 @@ that need them. The build uses a disposable target under `TMPDIR` outside the
 checkout (default `/tmp`); the runner removes it even when tests fail. Listing
 suites and injected test runners do not build anything.
 
-Direct `unittest` invocations that include assessment, recovery, or verified
-overlay tests need `FRICO_RS_BIN` or the installed pairing, and direct
-bring-up image tests need the equivalent `boot-image` pairing. Application
+Direct `unittest` invocations that include assessment, recovery, backup
+verification or export, image inspection, or verified overlay tests need
+`FRICO_RS_BIN` or the installed pairing. Direct bring-up image tests need
+the equivalent `boot-image` pairing. Application
 commands remain prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md)
 for discovery and trust rules.
 

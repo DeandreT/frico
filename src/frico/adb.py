@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import math
 import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from .sanitize import (
     ValidationError,
@@ -28,14 +28,18 @@ ALLOWED_PROC_PATHS: Final[frozenset[str]] = frozenset(
         "/proc/device-tree/model",
     }
 )
-_USB_PREFIX_DEVPATH_RE: Final[re.Pattern[str]] = re.compile(r"^usb:([A-Za-z0-9._:/-]+)$")
+_USB_PREFIX_DEVPATH_RE: Final[re.Pattern[str]] = re.compile(
+    r"^usb:([A-Za-z0-9._:/-]+)$"
+)
 _LIBUSB_PORT_PATH_RE: Final[re.Pattern[str]] = re.compile(r"^\d+-\d+(?:\.\d+)*$")
 _TRANSPORT_ID_RE: Final[re.Pattern[str]] = re.compile(r"^transport_id:(\d+)$")
 _LOCAL_ADB_SOCKET_RE: Final[re.Pattern[str]] = re.compile(
     r"^tcp:(?:(?:localhost|127\.0\.0\.1|\[::1\]|::1):)?(\d{1,5})$",
     re.IGNORECASE,
 )
-_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset(
+    {"localhost", "127.0.0.1", "::1", "[::1]"}
+)
 _ADB_REMOTE_HOST_ENV_VARS: Final[tuple[str, ...]] = (
     "ANDROID_ADB_SERVER_ADDRESS",
     "ANDROID_ADB_SERVER_HOST",
@@ -63,7 +67,8 @@ def _extract_valid_usb_devpath(text: str) -> tuple[str | None, str | None]:
         return None, None
     prefixed = _USB_PREFIX_DEVPATH_RE.fullmatch(cleaned)
     if prefixed:
-        suffix = prefixed.group(1)
+        # The device-path pattern always captures a nonempty suffix.
+        suffix = cast(str, prefixed.group(1))
         if suffix.lower() != "unknown":
             return "usb", suffix
         return None, None
@@ -101,19 +106,22 @@ def _build_local_adb_env(env: Mapping[str, str] | None = None) -> dict[str, str]
 
     for var_name in _ADB_REMOTE_HOST_ENV_VARS:
         raw_host = child_env.get(var_name)
-        if raw_host is not None and raw_host != "":
-            if raw_host.strip().lower() not in _LOOPBACK_HOSTS:
-                raise SafetyStopError(
-                    code="REMOTE_ADB_SERVER_OVERRIDE",
-                    reason=(
-                        "Refusing to launch `adb` because an ADB server address override "
-                        "points away from localhost."
-                    ),
-                    remediation=(
-                        "Unset ANDROID_ADB_SERVER_ADDRESS/ANDROID_ADB_SERVER_HOST/ADB_HOST "
-                        "(or set to localhost/127.0.0.1) so Frico stays local."
-                    ),
-                )
+        if (
+            raw_host is not None
+            and raw_host != ""
+            and raw_host.strip().lower() not in _LOOPBACK_HOSTS
+        ):
+            raise SafetyStopError(
+                code="REMOTE_ADB_SERVER_OVERRIDE",
+                reason=(
+                    "Refusing to launch `adb` because an ADB server address override "
+                    "points away from localhost."
+                ),
+                remediation=(
+                    "Unset ANDROID_ADB_SERVER_ADDRESS/ANDROID_ADB_SERVER_HOST/ADB_HOST "
+                    "(or set to localhost/127.0.0.1) so Frico stays local."
+                ),
+            )
 
     raw_port = child_env.get("ANDROID_ADB_SERVER_PORT")
     if raw_port is not None and raw_port != "":
@@ -277,7 +285,11 @@ class ReadOnlyAdbClient:
             if len(parts) < 2:
                 continue
             serial = parts[0]
-            if parts[1] == "no" and len(parts) >= 3 and parts[2].startswith("permissions"):
+            if (
+                parts[1] == "no"
+                and len(parts) >= 3
+                and parts[2].startswith("permissions")
+            ):
                 state = "no_permissions"
                 meta_tokens = parts[3:]
             else:
@@ -365,7 +377,9 @@ class ReadOnlyAdbClient:
             remediation=remediation,
         )
 
-    def _verify_physical_usb_transport(self, entry: AdbDeviceEntry, validated_serial: str) -> None:
+    def _verify_physical_usb_transport(
+        self, entry: AdbDeviceEntry, validated_serial: str
+    ) -> None:
         """Require verifiable physical USB transport evidence before any device read."""
         if entry.transport_kind in ("tcp", "mdns", "emulator"):
             raise SafetyStopError(
@@ -392,8 +406,9 @@ class ReadOnlyAdbClient:
 
         # Fallback for libusb hosts where both `devices -l` and `get-devpath` omit USB path:
         # confirm host advertises libusb AND `-d` (ADB's USB-only transport selector) matches.
-        if "libusb" in self._get_host_features() and self._confirm_single_usb_via_dash_d(
-            validated_serial
+        if (
+            "libusb" in self._get_host_features()
+            and self._confirm_single_usb_via_dash_d(validated_serial)
         ):
             return
 
@@ -550,7 +565,9 @@ class ReadOnlyAdbClient:
                 remediation="Only fixed non-sensitive /proc metadata paths are permitted.",
             )
         rc, stdout, stderr = self._exec(["-s", validated, "shell", "cat", proc_path])
-        combined_err = (stderr + b"\n" + stdout).decode("utf-8", errors="replace").lower()
+        combined_err = (
+            (stderr + b"\n" + stdout).decode("utf-8", errors="replace").lower()
+        )
         if rc != 0:
             if "permission denied" in combined_err:
                 return None, "permission_denied"
