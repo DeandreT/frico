@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MIT
 """Reconstruct the full vendor block stream in RAM and inspect ext4 read-only."""
 
+from __future__ import annotations
+
 import bisect
+from collections.abc import Generator
 import contextlib
 import ctypes as ct
 import fcntl
@@ -11,8 +14,11 @@ import re
 import resource
 import struct
 import subprocess
+import sys
+from typing import Final
+from zipfile import ZipFile
 
-from containers import MAX_FILE, MIB, Refused, member, require
+from containers import MAX_FILE, MIB, ImageReference, Refused, member, require
 
 BLOCK = 4096
 VENDOR_DATA = "vendor.new.dat.br"
@@ -20,6 +26,17 @@ MAX_IMAGE = 1536 * MIB
 MAX_BLOCKS = MAX_IMAGE // BLOCK
 MAX_RANGE_PAIRS = 65536
 MAX_DIR_OUTPUT = 512 * 1024
+
+# Linux UAPI: include/uapi/linux/fcntl.h and include/uapi/asm-generic/fcntl.h.
+# Some Linux Python builds omit these constants even though fcntl supports them.
+_F_ADD_SEALS: Final[int] = getattr(fcntl, "F_ADD_SEALS", 1024 + 9)
+_F_GET_SEALS: Final[int] = getattr(fcntl, "F_GET_SEALS", 1024 + 10)
+_VENDOR_SEALS: Final[int] = (
+    getattr(fcntl, "F_SEAL_SEAL", 0x0001)
+    | getattr(fcntl, "F_SEAL_SHRINK", 0x0002)
+    | getattr(fcntl, "F_SEAL_GROW", 0x0004)
+    | getattr(fcntl, "F_SEAL_WRITE", 0x0008)
+)
 
 
 def _ranges(values):
@@ -138,8 +155,19 @@ def _ext4_extent(fd, image_size):
             "Unsupported, dirty, or truncated vendor ext4 image")
 
 
+def _seal_vendor_image(fd: int) -> None:
+    try:
+        require(fcntl.fcntl(fd, _F_ADD_SEALS, _VENDOR_SEALS) == 0,
+                "Could not apply the required vendor image seals")
+        actual = fcntl.fcntl(fd, _F_GET_SEALS)
+    except OSError:
+        raise Refused("Could not apply or read back the required vendor image seals") from None
+    require(actual >= 0 and actual & _VENDOR_SEALS == _VENDOR_SEALS,
+            "Vendor image is missing required memfd seals")
+
+
 @contextlib.contextmanager
-def vendor_fs(archive, *, expected=None):
+def vendor_fs(archive: ZipFile, *, expected: ImageReference | None = None) -> Generator[Ext4, None, None]:
     ranges, length = _plan(archive, complete=expected is not None)
     if expected is not None:
         require(length == expected.size, "Raw vendor length did not match the selected component set")
@@ -148,13 +176,16 @@ def vendor_fs(archive, *, expected=None):
     except KeyError:
         raise Refused("Missing vendor Brotli data") from None
     require(0 < info.file_size <= MAX_IMAGE, "Vendor compressed data exceeds the bound")
-    fd = os.memfd_create("frico-vendor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    require(sys.platform == "linux", "Linux sealable memfd support is required")
+    try:
+        fd = os.memfd_create("frico-vendor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    except (AttributeError, OSError):
+        raise Refused("Could not create a sealable vendor image") from None
     try:
         os.ftruncate(fd, length)
         with archive.open(info) as input_file:
             _write_transfer(fd, ranges, _decoded(input_file))
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SEAL | fcntl.F_SEAL_WRITE |
-                    fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)
+        _seal_vendor_image(fd)
         if expected is not None:
             with os.fdopen(os.dup(fd), "rb") as image:
                 digest = hashlib.file_digest(image, "sha256").digest()
