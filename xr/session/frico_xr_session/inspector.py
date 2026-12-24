@@ -28,6 +28,23 @@ import sys
 import tempfile
 from typing import Any
 
+from .handoff import (
+    BASALT_SO_PATH,
+    BASALT_VIO_CONFIG_PATH,
+    RECOMMENDED_STEAMVR_USER_ENV,
+    REQUIRED_BASALT_VIT_EXPORTS,
+    STEAMVR_USER_ENV_DROPIN_REL,
+    SWAPCHAIN_LAYER_JSON_PATH,
+    SWAPCHAIN_LAYER_SO_PATH,
+    inspect_active_user_handoff,
+    inspect_basalt_slam,
+    inspect_openxr_and_layer_conflicts,
+    inspect_required_executables,
+    inspect_swapchain_usage_layer,
+    parse_systemd_env_dropin,
+    render_inert_steamvr_env_dropin,
+)
+
 SESSION_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SESSION_DIR.parent.parent
 DEFAULT_EVIDENCE_PATH = SESSION_DIR / "data" / "gamescope_openvr_evidence.json"
@@ -281,9 +298,28 @@ class TwoLayerRoot:
     escaping, dangling, or looping symlinks across the merged view.
     """
 
-    def __init__(self, base_root: Path, overlay_root: Path) -> None:
+    def __init__(
+        self,
+        base_root: Path,
+        overlay_root: Path,
+        *,
+        scoped_overlay: tuple[str, Path, str] | None = None,
+    ) -> None:
         self.base_root = self._check_root_dir(base_root, "base_root")
         self.overlay_root = self._check_root_dir(overlay_root, "target_overlay")
+        self._scoped_layer: tuple[str, Path, str, str, frozenset[str]] | None = None
+        if scoped_overlay is not None:
+            sc_name, sc_path, sc_scope = scoped_overlay
+            sc_norm = _normalize_vpath(sc_scope)
+            sc_parts = sc_norm.split("/")
+            sc_ancestors = frozenset("/".join(sc_parts[:i]) for i in range(1, len(sc_parts)))
+            self._scoped_layer = (
+                sc_name,
+                self._check_root_dir(sc_path, sc_name),
+                sc_norm,
+                sc_norm + "/",
+                sc_ancestors,
+            )
 
     @staticmethod
     def _check_root_dir(path: Path, label: str) -> Path:
@@ -298,11 +334,17 @@ class TwoLayerRoot:
         return path.resolve(strict=True)
 
     def _lstat_raw(self, vpath: str) -> tuple[str | None, Path | None, os.stat_result | None]:
-        """Inspect the exact raw entry at ``vpath`` (upper overlay first, then base) without following."""
+        """Inspect the exact raw entry at ``vpath`` (scoped overlay if in scope, target overlay, then base)."""
         if not vpath:
             return "base_root", self.base_root, os.lstat(self.base_root)
         parts = vpath.split("/")
-        for layer_name, root in (("target_overlay", self.overlay_root), ("base_root", self.base_root)):
+        layers: list[tuple[str, Path]] = []
+        if self._scoped_layer is not None:
+            sc_name, sc_root, sc_norm, sc_prefix, sc_anc = self._scoped_layer
+            if vpath == sc_norm or vpath.startswith(sc_prefix) or vpath in sc_anc:
+                layers.append((sc_name, sc_root))
+        layers.extend((("target_overlay", self.overlay_root), ("base_root", self.base_root)))
+        for layer_name, root in layers:
             cur = root
             found = True
             st_cur: os.stat_result | None = None
@@ -533,12 +575,18 @@ class TwoLayerRoot:
         return cur_fd
 
     def list_merged_dir(self, vpath: str) -> list[str]:
-        """List merged entry names in a virtual directory across both layers (read-only, nofollow per component)."""
+        """List merged entry names in a virtual directory across active layers (read-only, nofollow per component)."""
         res = self.resolve(vpath)
         if res.status != "dir" or res.resolved_vpath is None:
             return []
         names: set[str] = set()
-        for layer_root in (self.overlay_root, self.base_root):
+        layer_roots: list[Path] = []
+        if self._scoped_layer is not None:
+            _sc_name, sc_root, sc_norm, sc_prefix, _sc_anc = self._scoped_layer
+            if res.resolved_vpath == sc_norm or res.resolved_vpath.startswith(sc_prefix):
+                layer_roots.append(sc_root)
+        layer_roots.extend((self.overlay_root, self.base_root))
+        for layer_root in layer_roots:
             dir_fd = self._open_layer_dirfd_nofollow(layer_root, res.resolved_vpath)
             if dir_fd is None:
                 continue
@@ -557,6 +605,7 @@ def inspect_elf64_aarch64_bytes(
     *,
     expect_shared_object: bool = False,
     parse_dynamic: bool = True,
+    check_exports: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Pure-Python read-only ELF64 Little-Endian AArch64 structural, DT_NEEDED, and .dynsym inspector.
 
@@ -751,7 +800,7 @@ def inspect_elf64_aarch64_bytes(
                         if sym:
                             exported_symbols.add(sym)
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "code": "ok",
         "machine": machine_name,
@@ -762,6 +811,10 @@ def inspect_elf64_aarch64_bytes(
         "dt_rpaths": dt_rpaths,
         "has_hmd_driver_factory": "HmdDriverFactory" in exported_symbols,
     }
+    if check_exports:
+        result["present_exports"] = [s for s in check_exports if s in exported_symbols]
+        result["missing_exports"] = [s for s in check_exports if s not in exported_symbols]
+    return result
 
 
 def _expand_elf_rpaths(rpaths: list[str], binary_vpath: str) -> tuple[str, ...]:
@@ -861,27 +914,6 @@ def _validate_icd_library_path(raw: Any) -> tuple[str, str]:
     return "ok_soname", raw
 
 
-def _parse_systemd_dropin_env(text: str) -> dict[str, str]:
-    """Read-only parser for systemd ``Environment=KEY=VALUE`` lines under ``[Service]``."""
-    env: dict[str, str] = {}
-    in_service = False
-    for raw_ln in text.splitlines():
-        ln = raw_ln.strip()
-        if not ln or ln.startswith(("#", ";")):
-            continue
-        if ln.startswith("[") and ln.endswith("]"):
-            in_service = ln == "[Service]"
-            continue
-        if in_service and ln.startswith("Environment="):
-            rhs = ln[len("Environment=") :].strip()
-            for tok in re.findall(r'"([^"]*)"|(\S+)', rhs):
-                item = tok[0] or tok[1]
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    env[k.strip()] = v.strip()
-    return env
-
-
 def _inspect_binary_entry(
     root: TwoLayerRoot,
     vpath: str,
@@ -889,6 +921,7 @@ def _inspect_binary_entry(
     expect_shared_object: bool = False,
     parse_dynamic: bool = False,
     require_executable: bool = False,
+    check_exports: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Inspect a binary/shared-object path, distinguishing absent, dir decoy, bad symlink, mode, and ELF validity."""
     res = root.resolve(vpath)
@@ -923,6 +956,7 @@ def _inspect_binary_entry(
         data,
         expect_shared_object=expect_shared_object,
         parse_dynamic=parse_dynamic,
+        check_exports=check_exports,
     )
     if not elf["ok"]:
         return {
@@ -932,7 +966,7 @@ def _inspect_binary_entry(
             "machine": elf.get("machine"),
             "detail": elf["detail"],
         }
-    return {
+    out: dict[str, Any] = {
         "path": f"/{vpath}",
         "status": "ok_aarch64",
         "layer": res.layer,
@@ -946,6 +980,10 @@ def _inspect_binary_entry(
         "has_hmd_driver_factory": elf["has_hmd_driver_factory"],
         "_raw_bytes_checked": True,
     }
+    if check_exports:
+        out["present_exports"] = elf.get("present_exports", [])
+        out["missing_exports"] = elf.get("missing_exports", [])
+    return out
 
 
 def redact_report(obj: Any, sensitive_roots: list[tuple[str, str]]) -> Any:
@@ -978,17 +1016,19 @@ def _build_redaction_pairs(
     base_root: Path | None = None,
     target_stage: Path | None = None,
     seed_dir: Path | None = None,
+    user_config_dir: Path | None = None,
 ) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
-    if base_root is not None:
-        pairs.append((str(base_root.resolve(strict=False)), "<BASE_ROOT>"))
-        pairs.append((str(base_root), "<BASE_ROOT>"))
-    if target_stage is not None:
-        pairs.append((str(target_stage.resolve(strict=False)), "<TARGET_STAGE>"))
-        pairs.append((str(target_stage), "<TARGET_STAGE>"))
-    if seed_dir is not None:
-        pairs.append((str(seed_dir.resolve(strict=False)), "<SEED_DIR>"))
-        pairs.append((str(seed_dir), "<SEED_DIR>"))
+    for path_val, token in (
+        (base_root, "<BASE_ROOT>"),
+        (target_stage, "<TARGET_STAGE>"),
+        (seed_dir, "<SEED_DIR>"),
+        (user_config_dir, "<USER_CONFIG_DIR>"),
+    ):
+        if path_val is not None:
+            pairs.append((str(path_val.resolve(strict=False)), token))
+            pairs.append((os.path.abspath(os.fspath(path_val)), token))
+            pairs.append((str(path_val), token))
     try:
         home_str = str(Path.home().resolve())
         pairs.append((home_str, "<REDACTED_HOME>"))
@@ -1003,15 +1043,55 @@ def _build_redaction_pairs(
     return pairs
 
 
+def _collect_live_home_paths() -> list[Path]:
+    home_candidates: list[Path] = []
+    try:
+        home_candidates.append(Path.home().resolve(strict=False))
+    except RuntimeError:
+        pass
+    env_home = os.environ.get("HOME", "").strip()
+    if env_home:
+        home_candidates.append(Path(env_home).resolve(strict=False))
+    try:
+        import pwd
+
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        if pw_dir:
+            home_candidates.append(Path(pw_dir).resolve(strict=False))
+    except (ImportError, KeyError):
+        pass
+    return home_candidates
+
+
+def _validate_read_only_user_config_dir(user_config_dir: Path) -> Path:
+    """Validate an explicit read-only ``--user-config-dir`` strictly outside live ``$HOME`` and system roots."""
+    resolved = TwoLayerRoot._check_root_dir(user_config_dir, "user_config_dir")
+    if resolved in _FORBIDDEN_SEED_DIRS:
+        raise SessionAuditError("Refusing broad system directory as user_config_dir")
+    for live_home in _collect_live_home_paths():
+        if resolved == live_home or resolved.is_relative_to(live_home) or live_home.is_relative_to(resolved):
+            raise SessionAuditError("Refusing user_config_dir overlapping live user $HOME")
+    return resolved
+
+
 def inspect_session_prerequisites(
     base_root: Path,
     target_stage: Path,
     *,
     verify_target_manifest: bool = True,
+    user_config_dir: Path | None = None,
+    user_home_rel: str = DEFAULT_USER_HOME_REL,
     redact_paths: bool = True,
 ) -> dict[str, Any]:
-    """Read-only two-layer offline audit of ARM64 OS base + staged ``frico_target`` overlay."""
+    """Read-only offline audit of ARM64 OS base + staged ``frico_target`` overlay (+ optional private user-config seed)."""
     contract = _load_steamvr_contract_module()
+    if user_home_rel != DEFAULT_USER_HOME_REL:
+        raise SessionAuditError(
+            f"Unsupported user_home_rel; only {DEFAULT_USER_HOME_REL!r} matches upstream openvrpaths.vrpath"
+        )
+    resolved_user_cfg: Path | None = None
+    if user_config_dir is not None:
+        resolved_user_cfg = _validate_read_only_user_config_dir(user_config_dir)
 
     # Determine whether target_stage is a full frico_target output (manifest.json + overlay/) or direct overlay dir
     target_resolved = TwoLayerRoot._check_root_dir(target_stage, "target_stage")
@@ -1132,11 +1212,29 @@ def inspect_session_prerequisites(
             f"(got kind={oxr_kind}, target={oxr_tgt!r})"
         )
 
-    vrpath_doc, e = _read_json_vpath("usr/share/pico4/openvrpaths.vrpath", "openvrpaths.vrpath")
-    contract_errors.extend(e or contract.validate_openvrpaths(vrpath_doc))
+    vrpath_doc, vrpath_tpl_read_errs = _read_json_vpath("usr/share/pico4/openvrpaths.vrpath", "openvrpaths.vrpath")
+    vrpath_tpl_errs = vrpath_tpl_read_errs or contract.validate_openvrpaths(vrpath_doc, require_user_dirs=True)
+    contract_errors.extend(vrpath_tpl_errs)
 
-    vrset_doc, e = _read_json_vpath("usr/share/pico4/steamvr.vrsettings", "steamvr.vrsettings")
-    contract_errors.extend(e or contract.validate_steamvr_settings(vrset_doc))
+    vrset_doc, vrset_tpl_read_errs = _read_json_vpath("usr/share/pico4/steamvr.vrsettings", "steamvr.vrsettings")
+    vrset_tpl_errs = vrset_tpl_read_errs or contract.validate_steamvr_settings(
+        vrset_doc, require_runtime_flags=True
+    )
+    contract_errors.extend(vrset_tpl_errs)
+
+    template_contracts_report: dict[str, Any] = {
+        "status": "ok" if (not vrpath_tpl_errs and not vrset_tpl_errs) else "invalid",
+        "openvrpaths_template": {
+            "path": "/usr/share/pico4/openvrpaths.vrpath",
+            "status": "ok" if not vrpath_tpl_errs else "invalid",
+            "errors": vrpath_tpl_errs,
+        },
+        "steamvr_settings_template": {
+            "path": "/usr/share/pico4/steamvr.vrsettings",
+            "status": "ok" if not vrset_tpl_errs else "invalid",
+            "errors": vrset_tpl_errs,
+        },
+    }
 
     ctrl_prof, e = _read_json_vpath(
         "usr/share/steamvr-monado/resources/input/pico4_controller_profile.json",
@@ -1279,6 +1377,7 @@ def inspect_session_prerequisites(
         "destination_status": remap_dest_lk.status,
         "frame_controller_remap_merged": None,
     }
+    remap_frame_ready = False
     if rm_kind != "symlink" or rm_target != contract.EXPECTED_REMAPPING_SYMLINK_TARGET:
         remap_report["status"] = "symlink_missing_or_wrong"
         foss_errors.append(
@@ -1312,20 +1411,59 @@ def inspect_session_prerequisites(
             )
             if owner_steamvr_status == "present_aarch64":
                 owner_steamvr_status = "incompatible"
+        elif not isinstance(ctrl_prof, dict):
+            remap_report["status"] = "controller_profile_unavailable"
+            owner_gaps.append(
+                {
+                    "code": "controller_remap_profile_unavailable",
+                    "message": f"Cannot validate /{REMAP_DEST_PATH} without a valid pico4_controller_profile.json.",
+                }
+            )
         else:
-            remap_report["status"] = "resolved_valid_json"
-            # Check if frame_controller remapping is already present in owner's remapping JSON
-            raw_text = json.dumps(dest_doc)
-            has_frame = "frame_controller" in raw_text
-            remap_report["frame_controller_remap_merged"] = has_frame
-            if not has_frame:
-                foss_warnings.append(
+            col = contract.validate_remapping_collection(ctrl_prof, dest_doc)
+            remap_report["layout_count"] = col["layout_count"]
+            remap_report["controller_types"] = col["controller_types"]
+            remap_report["schema_errors"] = col["errors"]
+            remap_report["frame_errors"] = col["frame_errors"]
+            if not col["valid_schema"]:
+                remap_report["status"] = "destination_invalid_schema"
+                remap_report["frame_controller_remap_merged"] = False
+                owner_gaps.append(
                     {
-                        "code": "frame_controller_remap_not_merged",
-                        "message": f"/{REMAP_DEST_PATH} does not yet mention frame_controller; "
-                        "merge /usr/share/pico4/frame-controller-remapping.json for Steam Frame controller bindings.",
+                        "code": "controller_remap_destination_invalid",
+                        "message": f"/{REMAP_DEST_PATH} failed multi-layout schema check: "
+                        + "; ".join(col["errors"]),
                     }
                 )
+                if owner_steamvr_status == "present_aarch64":
+                    owner_steamvr_status = "incompatible"
+            elif not col["frame_controller_found"]:
+                remap_report["status"] = "resolved_valid_layouts_missing_frame_merge"
+                remap_report["frame_controller_remap_merged"] = False
+                owner_gaps.append(
+                    {
+                        "code": "frame_controller_remap_not_merged",
+                        "message": f"/{REMAP_DEST_PATH} has valid layouts[] ({col['layout_count']} layout(s)) "
+                        "but no 'frame_controller' layout; merge /usr/share/pico4/frame-controller-remapping.json "
+                        "for Steam Frame controller bindings.",
+                    }
+                )
+            elif not col["frame_controller_valid"]:
+                remap_report["status"] = "destination_invalid_frame_remapping"
+                remap_report["frame_controller_remap_merged"] = False
+                owner_gaps.append(
+                    {
+                        "code": "controller_remap_frame_invalid",
+                        "message": f"/{REMAP_DEST_PATH} contains an invalid 'frame_controller' layout: "
+                        + "; ".join(col["frame_errors"]),
+                    }
+                )
+                if owner_steamvr_status == "present_aarch64":
+                    owner_steamvr_status = "incompatible"
+            else:
+                remap_report["status"] = "resolved_valid_layouts_with_frame_merge"
+                remap_report["frame_controller_remap_merged"] = True
+                remap_frame_ready = True
 
     # 5. Nested Gamescope (--backend openvr) + ARM64 graphics-capable userspace
     gs_info = _inspect_binary_entry(
@@ -2120,8 +2258,19 @@ def inspect_session_prerequisites(
             }
         )
     else:
-        parsed_env = _parse_systemd_dropin_env(dropin_bytes.decode("utf-8", errors="replace"))
+        parsed_gs = parse_systemd_env_dropin(dropin_bytes.decode("utf-8", errors="replace"))
+        parsed_env = parsed_gs["env"]
         dropin_report["parsed_env"] = parsed_env
+        if parsed_gs["unsupported_features"]:
+            dropin_report["unsupported_features"] = parsed_gs["unsupported_features"]
+            foss_errors.append(
+                {
+                    "code": "gamescope_dropin_unsupported_override",
+                    "message": f"/{dropin_vpath}: unsupported or ambiguous systemd syntax ("
+                    + ", ".join(parsed_gs["unsupported_features"])
+                    + ")",
+                }
+            )
         missing_env = [
             f"{k}={v}" for k, v in EXPECTED_GAMESCOPE_DROPIN_ENV.items() if parsed_env.get(k) != v
         ]
@@ -2134,9 +2283,64 @@ def inspect_session_prerequisites(
                 }
             )
 
-    swapchain_layer_lk = root.resolve("usr/lib/libVkLayer_PICO4_swapchain_usage.so")
-    drm_helper_lk = root.resolve("usr/bin/displays_turn_off_drm_master")
-    monado_wrap_lk = root.resolve("usr/libexec/pico4/monado-service")
+    # 6b. FOSS Basalt 6DoF VIO, implicit Vulkan swapchain-usage layer, required executables, and OpenXR conflicts
+    basalt_report_raw = inspect_basalt_slam(
+        root,
+        inspect_binary_entry=_inspect_binary_entry,
+        check_direct_dt_needed=_check_direct_dt_needed,
+        read_json_vpath=_read_json_vpath,
+        foss_errors=foss_errors,
+    )
+    verified_basalt_so_vpath = basalt_report_raw.get("_canonical_so_vpath")
+    verified_vio_config_vpath = basalt_report_raw.get("_canonical_vio_vpath")
+    basalt_report = {k: v for k, v in basalt_report_raw.items() if not k.startswith("_")}
+
+    swapchain_layer_report = inspect_swapchain_usage_layer(
+        root,
+        inspect_binary_entry=_inspect_binary_entry,
+        find_library_in_root=_find_library_in_root,
+        validate_icd_library_path=_validate_icd_library_path,
+        check_direct_dt_needed=_check_direct_dt_needed,
+        read_json_vpath=_read_json_vpath,
+        foss_errors=foss_errors,
+    )
+    required_execs_report = inspect_required_executables(
+        root,
+        max_text_bytes=MAX_INSPECT_TEXT_BYTES,
+        foss_errors=foss_errors,
+    )
+    openxr_conflicts_report = inspect_openxr_and_layer_conflicts(
+        root,
+        foss_errors=foss_errors,
+        foss_warnings=foss_warnings,
+    )
+
+    # 7. Active effective SteamVR user config + inert env drop-in (strictly separate from /usr/share/pico4/* templates)
+    home_root = (
+        TwoLayerRoot(
+            base_root=base_root,
+            overlay_root=overlay_dir,
+            scoped_overlay=("user_config_dir", resolved_user_cfg, user_home_rel),
+        )
+        if resolved_user_cfg is not None
+        else root
+    )
+    active_user_report = inspect_active_user_handoff(
+        root,
+        home_root,
+        normalize_vpath=_normalize_vpath,
+        contract=contract,
+        user_config_dir=resolved_user_cfg,
+        home_rel=user_home_rel,
+        max_text_bytes=MAX_INSPECT_TEXT_BYTES,
+        owner_steamvr_present=(owner_steamvr_status == "present_aarch64"),
+        verified_basalt_so_vpath=verified_basalt_so_vpath,
+        verified_vio_config_vpath=verified_vio_config_vpath,
+        owner_gaps=owner_gaps,
+        foss_errors=foss_errors,
+        foss_warnings=foss_warnings,
+    )
+
     session_units = {
         u: root.resolve(f"usr/lib/systemd/user/{u}").status
         for u in ("gamescope-session.target", "gamescope-session.service", "steamvr.service")
@@ -2155,9 +2359,14 @@ def inspect_session_prerequisites(
                 "truncated_elf",
                 "invalid_elf_structure",
                 "not_executable",
+                "empty_file",
                 "missing_openvr_backend",
                 "escaping_symlink",
                 "symlink_loop",
+                "unsafe_path",
+                "_unsafe",
+                "_seed_symlink",
+                "_outside_home",
                 "directory_decoy",
                 "special",
                 "unreadable",
@@ -2173,6 +2382,23 @@ def inspect_session_prerequisites(
             "egl_vendor_malformed_json",
             "mesa_zink_dril_stub_without_gallium",
             "mesa_zink_provider_unbacked",
+            "basalt_missing_vit_exports",
+            "basalt_so_unexpected_target",
+            "basalt_vio_config_malformed_json",
+            "swapchain_layer_manifest_malformed_json",
+            "swapchain_layer_unsafe_path",
+            "swapchain_layer_missing_negotiate_export",
+            "steam_frame_fdm_implicit_layer_conflict",
+            "user_steamvr_dropin_not_inert_env_only",
+            "user_seed_dropin_symlink",
+            "user_seed_symlinked_parent",
+            "user_seed_unit_override_forbidden",
+            "user_seed_dropin_dir_invalid",
+            "active_openvrpaths_seed_symlink",
+            "active_steamvr_settings_seed_symlink",
+            "active_openvrpaths_config_outside_home",
+            "active_openvrpaths_log_outside_home",
+            "gamescope_dropin_unsupported_override",
         )
         for e in foss_errors
     ):
@@ -2183,9 +2409,15 @@ def inspect_session_prerequisites(
     if foss_status != "ready":
         overall_status = "blocked"
     elif owner_steamvr_status == "present_aarch64":
-        overall_status = "prerequisites-ready-for-owner-bringup"
+        if active_user_report["ready_for_owner_bringup"] and remap_frame_ready:
+            overall_status = "prerequisites-ready-for-owner-bringup"
+        else:
+            overall_status = "blocked"
     elif owner_steamvr_status == "absent_owner_prerequisite":
-        overall_status = "foss-ready-pending-owner-steamvr"
+        if active_user_report["blocking"]:
+            overall_status = "blocked"
+        else:
+            overall_status = "foss-ready-pending-owner-steamvr"
     else:
         overall_status = "blocked"
 
@@ -2193,32 +2425,40 @@ def inspect_session_prerequisites(
         "schema_version": 1,
         "scope_boundaries": {
             "offline_prerequisite_only": True,
+            "staged_configuration_only": True,
+            "live_runtime_proven": False,
             "base_files_executed": False,
             "session_executed": False,
             "hardware_tested": False,
             "tracking_verified": False,
             "host_home_touched": False,
+            "user_config_dir_provided": resolved_user_cfg is not None,
             "redacted": redact_paths,
             "max_inspect_elf_bytes": MAX_INSPECT_ELF_BYTES,
             "dependency_inspection_scope": (
                 "Static direct DT_NEEDED checks (64 MiB per-ELF cap; pinned Gallium excludes LLVM/Lavapipe) "
-                "for driver_monado.so, vrserver, vrcompositor, GLVND/EGL/GLX/GBM dispatchers, Mesa EGL/GLX/GBM/DRI "
-                "providers, and every linked libgallium-*.so library, plus selected core graphics libraries and "
-                "sdl2-compat->libSDL3.so.0 for gamescope/Xwayland; targets modern Mesa direct-linked Gallium + split "
-                "dri_gbm.so (pre-split non-Gallium GBM layouts remain conservatively unverified); does not execute "
-                "binaries, verify full transitive dependency closures, bind symbols, or prove dynamic runtime behavior."
+                "for driver_monado.so, libbasalt.so, libVkLayer_PICO4_swapchain_usage.so, vrserver, vrcompositor, "
+                "GLVND/EGL/GLX/GBM dispatchers, Mesa EGL/GLX/GBM/DRI providers, and every linked libgallium-*.so "
+                "library, plus selected core graphics libraries and sdl2-compat->libSDL3.so.0 for gamescope/Xwayland; "
+                "targets modern Mesa direct-linked Gallium + split dri_gbm.so (pre-split non-Gallium GBM layouts "
+                "remain conservatively unverified); checks staged/offline configuration only and does not execute "
+                "binaries, verify full transitive dependency closures, bind symbols, or prove live runtime behavior."
             ),
         },
         "overall_status": overall_status,
         "foss_integration_status": foss_status,
         "owner_steamvr_status": owner_steamvr_status,
         "target_stage_verification": target_manifest_report,
+        "template_contracts": template_contracts_report,
+        "active_user_config": active_user_report,
         "driver_monado": {
             "binary": {k: v for k, v in drv_info.items() if k != "_raw_bytes_checked"},
             "dependencies": driver_lib_checks,
             "contract_errors": contract_errors,
             "controller_remapping": remap_report,
         },
+        "basalt_slam": basalt_report,
+        "openxr_and_layer_conflicts": openxr_conflicts_report,
         "owner_steamvr_runtime": {
             "root_status": steamvr_dir_lk.status,
             "vrserver": {k: v for k, v in vrserver_info.items() if k != "_raw_bytes_checked"},
@@ -2232,12 +2472,15 @@ def inspect_session_prerequisites(
             "libraries": graphics_lib_checks,
             "vulkan_icd": icd_report,
             "opengl_egl_zink": opengl_egl_zink_report,
-            "optional_swapchain_usage_layer": swapchain_layer_lk.status,
+            "swapchain_usage_layer": swapchain_layer_report,
+            "optional_swapchain_usage_layer": swapchain_layer_report["status"],
         },
         "systemd_user_session": {
             "gamescope_dropin": dropin_report,
-            "displays_turn_off_drm_master": drm_helper_lk.status,
-            "monado_service_wrapper": monado_wrap_lk.status,
+            "displays_turn_off_drm_master": required_execs_report["displays_turn_off_drm_master"]["status"],
+            "monado_service_wrapper": required_execs_report["monado_service_wrapper"]["status"],
+            "required_executables": required_execs_report,
+            "steamvr_env_dropins": active_user_report["steamvr_env_dropins"],
             "base_user_units_observed": session_units,
             "mutual_exclusion_note": (
                 "Do not run standalone monado-service concurrently with SteamVR driver_monado; "
@@ -2250,7 +2493,13 @@ def inspect_session_prerequisites(
     }
 
     if redact_paths:
-        pairs = _build_redaction_pairs(base_root=base_root, target_stage=target_stage)
+        pairs = _build_redaction_pairs(
+            base_root=base_root,
+            target_stage=target_stage,
+            user_config_dir=user_config_dir,
+        )
+        if resolved_user_cfg is not None:
+            pairs.append((str(resolved_user_cfg), "<USER_CONFIG_DIR>"))
         return redact_report(report, pairs)
     return report
 
@@ -2283,23 +2532,7 @@ def _validate_fresh_seed_dir(
         raise SessionAuditError(f"Refusing broad system directory as seed output_dir: {resolved}")
 
     # Refuse live $HOME and anything overlapping live user home directories
-    home_candidates: list[Path] = []
-    try:
-        home_candidates.append(Path.home().resolve(strict=False))
-    except RuntimeError:
-        pass
-    env_home = os.environ.get("HOME", "").strip()
-    if env_home:
-        home_candidates.append(Path(env_home).resolve(strict=False))
-    try:
-        import pwd
-
-        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
-        if pw_dir:
-            home_candidates.append(Path(pw_dir).resolve(strict=False))
-    except (ImportError, KeyError):
-        pass
-    for live_home in home_candidates:
+    for live_home in _collect_live_home_paths():
         if resolved == live_home or resolved.is_relative_to(live_home) or live_home.is_relative_to(resolved):
             raise SessionAuditError("Refusing seed output_dir overlapping live user $HOME")
 
@@ -2428,12 +2661,26 @@ def seed_user_config(
 
     # Atomically create a brand-new private 0700 output_dir (never reuse or chmod an existing path)
     home_parts = contract._validate_rel_parts(DEFAULT_USER_HOME_REL, "user_home_rel")
+    gen_dropin = render_inert_steamvr_env_dropin()
+    dropin_parts = home_parts + tuple(STEAMVR_USER_ENV_DROPIN_REL.split("/"))
     try:
         os.mkdir(out_res, 0o700)
     except FileExistsError as exc:
         raise SessionAuditError(
             "seed output_dir already exists; pass a brand-new non-existent private path"
         ) from exc
+
+    def _ensure_dirs_nofollow(base_fd: int, parts: tuple[str, ...]) -> tuple[int, list[int]]:
+        cur_fd = base_fd
+        opened: list[int] = []
+        for part in parts:
+            try:
+                os.mkdir(part, 0o755, dir_fd=cur_fd)
+            except FileExistsError:
+                pass
+            cur_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+            opened.append(cur_fd)
+        return cur_fd, opened
 
     try:
         root_fd = os.open(out_res, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -2442,17 +2689,11 @@ def seed_user_config(
             for rel_parts, payload in (
                 (home_parts + (".config", "openvr", "openvrpaths.vrpath"), gen_vrpath),
                 (home_parts + (".local", "share", "Steam", "config", "steamvr.vrsettings"), gen_vrset),
+                (dropin_parts, gen_dropin),
             ):
-                cur_fd = root_fd
                 opened: list[int] = []
                 try:
-                    for part in rel_parts[:-1]:
-                        try:
-                            os.mkdir(part, 0o755, dir_fd=cur_fd)
-                        except FileExistsError:
-                            pass
-                        cur_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
-                        opened.append(cur_fd)
+                    cur_fd, opened = _ensure_dirs_nofollow(root_fd, rel_parts[:-1])
                     ffd = os.open(
                         rel_parts[-1],
                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -2465,6 +2706,24 @@ def seed_user_config(
                 finally:
                     for fd in reversed(opened):
                         os.close(fd)
+
+            # Steam logs directory declared by openvrpaths.vrpath
+            opened_logs: list[int] = []
+            try:
+                _, opened_logs = _ensure_dirs_nofollow(root_fd, home_parts + (".local", "share", "Steam", "logs"))
+            finally:
+                for fd in reversed(opened_logs):
+                    os.close(fd)
+
+            # Safe relative .steam/{steam,root} -> ../.local/share/Steam compatibility symlinks
+            opened_steam: list[int] = []
+            try:
+                steam_fd, opened_steam = _ensure_dirs_nofollow(root_fd, home_parts + (".steam",))
+                for link_name in ("steam", "root"):
+                    os.symlink("../.local/share/Steam", link_name, dir_fd=steam_fd)
+            finally:
+                for fd in reversed(opened_steam):
+                    os.close(fd)
         finally:
             os.close(root_fd)
     except Exception:
@@ -2478,12 +2737,28 @@ def seed_user_config(
         "files": {
             "openvrpaths": f"{DEFAULT_USER_HOME_REL}/.config/openvr/openvrpaths.vrpath",
             "steamvr_vrsettings": f"{DEFAULT_USER_HOME_REL}/.local/share/Steam/config/steamvr.vrsettings",
+            "steamvr_env_dropin": f"{DEFAULT_USER_HOME_REL}/{STEAMVR_USER_ENV_DROPIN_REL}",
+        },
+        "directories": {
+            "steam_logs": f"{DEFAULT_USER_HOME_REL}/.local/share/Steam/logs",
+        },
+        "symlinks": {
+            "steam": {
+                "path": f"{DEFAULT_USER_HOME_REL}/.steam/steam",
+                "target": "../.local/share/Steam",
+            },
+            "root": {
+                "path": f"{DEFAULT_USER_HOME_REL}/.steam/root",
+                "target": "../.local/share/Steam",
+            },
         },
         "scope_boundaries": {
             "base_modified": False,
             "target_stage_modified": False,
             "host_home_modified": False,
             "session_started": False,
+            "inert_env_only_dropin": True,
+            "auto_activation_staged": False,
         },
     }
     if redact_paths:
@@ -2515,6 +2790,10 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
                 f"User Config Seed : OK ({payload['output_dir']}, mode {payload['output_mode']})",
                 f"  - {payload['files']['openvrpaths']}",
                 f"  - {payload['files']['steamvr_vrsettings']}",
+                f"  - {payload['files']['steamvr_env_dropin']} (inert Environment= only)",
+                f"  - {payload['directories']['steam_logs']}/",
+                f"  - {payload['symlinks']['steam']['path']} -> {payload['symlinks']['steam']['target']}",
+                f"  - {payload['symlinks']['root']['path']} -> {payload['symlinks']['root']['target']}",
             ]
         )
 
@@ -2524,11 +2803,17 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
         f"Overall Status      : {payload['overall_status']}",
         f"FOSS Integration    : {payload['foss_integration_status']}",
         f"Owner SteamVR (/opt): {payload['owner_steamvr_status']}",
-        f"Offline Only        : prerequisite_only={payload['scope_boundaries']['offline_prerequisite_only']}, "
-        f"session_executed={payload['scope_boundaries']['session_executed']}, "
+        f"Templates (/usr)    : {payload['template_contracts']['status']}",
+        f"Active User Config  : {payload['active_user_config']['status']} "
+        f"(mode={payload['active_user_config']['source_mode']})",
+        f"Offline Only        : staged_only={payload['scope_boundaries']['staged_configuration_only']}, "
+        f"live_runtime_proven={payload['scope_boundaries']['live_runtime_proven']}, "
         f"hardware_tested={payload['scope_boundaries']['hardware_tested']}",
         f"driver_monado.so    : {payload['driver_monado']['binary']['status']}",
-        f"Controller Remap    : {payload['driver_monado']['controller_remapping']['status']}",
+        f"Basalt 6DoF (VIO)   : {payload['basalt_slam']['status']}",
+        f"Swapchain Layer     : {payload['nested_compositor_and_graphics']['swapchain_usage_layer']['status']}",
+        f"Controller Remap    : {payload['driver_monado']['controller_remapping']['status']} "
+        f"(frame_merged={payload['driver_monado']['controller_remapping']['frame_controller_remap_merged']})",
         f"Gamescope (--openvr): {payload['nested_compositor_and_graphics']['gamescope']['status']} "
         f"(openvr_supported={payload['nested_compositor_and_graphics']['gamescope']['openvr_backend_supported']})",
         f"Vulkan ICDs (ARM64) : {len(payload['nested_compositor_and_graphics']['vulkan_icd']['valid_aarch64_icds'])} valid",
@@ -2569,6 +2854,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ins.add_argument("--base-root", type=Path, required=True, help="Private offline ARM64 OS base directory")
     p_ins.add_argument("--target-stage", type=Path, required=True, help="Staged frico_target directory (or overlay)")
     p_ins.add_argument("--no-verify-target-manifest", action="store_true", help="Skip frico_target manifest digest re-check")
+    p_ins.add_argument(
+        "--user-config-dir",
+        type=Path,
+        default=None,
+        help="Optional read-only private user-config seed directory evaluated strictly under home/steamos/",
+    )
     p_ins.add_argument(
         "--seed-user-config-dir",
         type=Path,
@@ -2621,6 +2912,8 @@ def main(argv: list[str] | None = None) -> int:
                 base_root=args.base_root,
                 target_stage=args.target_stage,
                 verify_target_manifest=not args.no_verify_target_manifest,
+                user_config_dir=args.user_config_dir,
+                user_home_rel=args.user_home_rel,
                 redact_paths=True,
             )
             if args.seed_user_config_dir is not None:
@@ -2640,6 +2933,7 @@ def main(argv: list[str] | None = None) -> int:
             base_root=getattr(args, "base_root", None),
             target_stage=getattr(args, "target_stage", None),
             seed_dir=getattr(args, "output_dir", None) or getattr(args, "seed_user_config_dir", None),
+            user_config_dir=getattr(args, "user_config_dir", None),
         )
         raw_home_rel = getattr(args, "user_home_rel", None)
         if isinstance(raw_home_rel, str) and raw_home_rel and raw_home_rel != DEFAULT_USER_HOME_REL:

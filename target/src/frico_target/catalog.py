@@ -1025,11 +1025,22 @@ NATIVE_SESSION_CONDITIONS: tuple[str, ...] = (
     "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode.",
     "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "
     "exclusive ownership of DRM display, SLPI IMU, OV7251 tracking cameras, /dev/ttyHS1, and /dev/spidev0.0.",
-    "FOSS 6DoF vs Proprietary SteamVR: OpenXR clients can run fully FOSS using Monado + Basalt (pico4-monado + "
-    "pico4-basalt). Running Valve's SteamVR/gamescope session additionally requires lawfully owner-obtained SteamVR "
-    "runtime under /opt/steamvr, SteamVR user config wiring (~/.config/openvr/openvrpaths.vrpath -> /usr/share/pico4/"
-    "openvrpaths.vrpath and steamvr.vrsettings), and explicit SteamVR pacing env vars (XRT_COMPOSITOR_SCALE_PERCENTAGE=100, "
-    "PICO4_FRAMES_AHEAD=1, PICO4_VSYNC_LEAD_US=5000, PICO4_LAZY_DEPTH_CLEAR=1, SDL_VIDEO_ALLOW_SCREENSAVER=1).",
+    "FOSS 6DoF vs Proprietary SteamVR: Standalone OpenXR runs fully FOSS with pico4-monado and pico4-basalt. "
+    "Valve SteamVR/gamescope sessions require owner-supplied ARM64 /opt/steamvr, private user-config seeding via "
+    "'frico_xr_session seed-user-config' (no live $HOME writes or auto-activated services), active "
+    "~/.config/openvr/openvrpaths.vrpath, effective steamvr.vrsettings at openvrpaths config[0] "
+    "(forcedDriver='monado', enableLinuxVulkanAsync=true, activateMultipleDrivers=false, Frame drivers disabled), "
+    "Steam logs dir, relative ~/.steam/{steam,root} -> ../.local/share/Steam links, and multi-layout "
+    "/opt/steamvr/resources/input/default_pico_controller_remapping.json ('layouts' array) merged with "
+    "/usr/share/pico4/frame-controller-remapping.json ('frame_controller'). "
+    "The inert Environment=-only ~/.config/systemd/user/steamvr.service.d/60-pico4-env.conf sets Basalt "
+    "(PICO4_SLAM=1, PICO4_SLAM_BACKEND=basalt, PICO4_SLAM_VIO_CONFIG=/usr/share/pico4-basalt/pico4-vio.json, "
+    "VIT_SYSTEM_LIBRARY_PATH=/usr/lib/libbasalt.so) and pacing (XRT_COMPOSITOR_SCALE_PERCENTAGE=100, "
+    "PICO4_FRAMES_AHEAD=1, PICO4_VSYNC_LEAD_US=5000, PICO4_LAZY_DEPTH_CLEAR=1, SDL_VIDEO_ALLOW_SCREENSAVER=1). "
+    "In pico4_slam.c, PICO4_SLAM defaults to true and PICO4_SLAM_VIO_CONFIG defaults to "
+    "/usr/share/pico4-basalt/pico4-vio.json. PICO4_SLAM_BACKEND defaults to omitted 'stock' (pico4-slamd), so "
+    "PICO4_SLAM_BACKEND=basalt and canonical VIT_SYSTEM_LIBRARY_PATH are mandatory, and path overrides must resolve "
+    "canonically to verified targets. See xr/session/README.md.",
     "PipeWire SPA-ALSA Suspend Fix: /usr/lib/overpressure-spa-alsa/libspa-alsa.so is ABI-locked to pipewire-audio=1:1.6.8; "
     "only activate it over /usr/lib/spa-0.2/alsa/libspa-alsa.so when the base rootfs ships exact matching PipeWire 1.6.8.",
     "Hardware Boot & Rollback Gate: Frico does not unlock bootloaders, flash devices, or bypass Verified Boot; "
