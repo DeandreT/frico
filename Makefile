@@ -45,7 +45,7 @@ help:
 	  '  make test-bringup-rust RUST_TARGET_DIR=/outside/dir  Run offline diagnostic init policy tests (nightly nextest)' \
 	  '  make test-xr                                     Run optional offline xr/ C/C++/ARM64 test suite' \
 	  '  make test-graphics                               Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \
-	  '  make test-rust [RUST_TARGET_DIR=/outside/dir]    Run optional offline rust/ (frico-rs) nextest suite' \
+	  '  make test-rust [RUST_TARGET_DIR=/outside/dir]    Run the offline Rust host workspace tests (nightly nextest)' \
 	  '  make fetch-inputs INPUTS=/outside/dir            Explicit opt-in: stage pinned public FOSS inputs into a new private dir' \
 	  '                                                   (EXTRA_ARGS="--native", "--network-delta", "--pico4-runtime-delta", "--steamframe",' \
 	  '                                                   "--include xr-driver|xr-runtime|xr-service|turnip|audio|audio-mismatch-fixtures|network|pico4-runtime|gamescope", or "--include-system-subset")' \
@@ -93,7 +93,7 @@ test-graphics:
 	@$(MAKE) -C graphics test
 
 test-rust:
-	@cargo nextest run --manifest-path rust/Cargo.toml --offline --locked $(RUST_TARGET_FLAG)
+	@RUSTUP_AUTO_INSTALL=0 cargo +nightly nextest run --manifest-path rust/Cargo.toml --workspace --target host-tuple --offline --locked $(RUST_TARGET_FLAG)
 
 fetch-inputs:
 	@$(if $(strip $(value INPUTS)),:,printf '%s\n' 'error: set INPUTS=/path/to/new-private-dir-outside-repo' >&2; exit 2)

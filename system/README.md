@@ -11,7 +11,7 @@ MIT-licensed, rootless offline assembly and read-only verification tooling for b
 
 ## Layout
 
-- [src/frico_system/](src/frico_system/) — Python 3.10+ stdlib-only package (`contract`, `integrity`, `vfs`, `ext4`, `assembler`, `cli`).
+- [src/frico_system/](src/frico_system/) — Python 3.10+ stdlib-only package (`contract`, `integrity`, `vfs`, `ext4`, `assembler`, `cli`). Verified overlays use the paired Rust artifact verifier.
 - [recipes/pico4-foss-subset.recipe.json](recipes/pico4-foss-subset.recipe.json) — Small pinned FOSS-only ARM64 + PICO 4 demonstration recipe (7 publicly licensed upstream packages; no upstream archives bundled).
 - [docs/userspace-assembly.md](docs/userspace-assembly.md) — Overpressure / Holo Core userspace contract, assembly architecture, license boundaries, and remaining gaps.
 - [audio/README.md](audio/README.md) — Offline PipeWire `1:1.6.8` / `overpressure-spa-alsa` ABI, `SPA_PLUGIN_DIR` selection, and PICO 4 audio/camera config verifier.
@@ -21,6 +21,7 @@ MIT-licensed, rootless offline assembly and read-only verification tooling for b
 ## Requirements
 
 - Python 3.10+ (standard library only).
+- Verified overlays require the matching Linux `frico-rs` executable. Use the binary at the current Python environment's `bin/frico-rs`, or set `FRICO_RS_BIN` to the absolute path to a trusted executable built from the same checkout (see [offline Rust builds](../rust/README.md#userspace-workspace--builds)). If the executable is unavailable or incompatible, verified overlays are refused.
 - `.pkg.tar.zst` archives require Python 3.14+ stdlib `compression.zstd` or a host `zstd` binary.
 - System e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`; e2fsprogs >= 1.47.1 enables deterministic PAX tarball mode in `mke2fs -d`, with a `dir-debugfs` fallback for older versions).
 
@@ -72,7 +73,8 @@ Upstream archives are not bundled in this repository. To reproduce [recipes/pico
 ## Offline Tests
 
 ```bash
-PYTHONPATH=system/src:system python3 -m unittest discover -s system/tests -v
+FRICO_RS_BIN=/absolute/path/to/frico-rs \
+  PYTHONPATH=system/src:system python3 -m unittest discover -s system/tests -v
 ```
 
 ## Unassembled and Unverified Gaps

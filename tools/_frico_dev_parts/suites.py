@@ -34,20 +34,29 @@ class PythonTestSuite:
     test_dir: str
     pattern: str | None = None
     opt_in: bool = False
+    needs_engine: bool = False
 
 
 PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
-    PythonTestSuite("root", ("src",), "tests"),
+    PythonTestSuite("root", ("src",), "tests", needs_engine=True),
     PythonTestSuite("board", ("board",), "board/tests"),
-    PythonTestSuite("native", ("native/src", "native/tests"), "native/tests"),
+    PythonTestSuite(
+        "native", ("native/src", "native/tests"), "native/tests", needs_engine=True
+    ),
     PythonTestSuite("steamframe", ("steamframe/src", "steamframe"), "steamframe/tests"),
-    PythonTestSuite("system", ("system/src", "system"), "system/tests"),
+    PythonTestSuite(
+        "system", ("system/src", "system"), "system/tests", needs_engine=True
+    ),
     PythonTestSuite("system-base", ("system/base/src",), "system/base/tests"),
     PythonTestSuite(
         "system-gamescope", ("system/gamescope/src",), "system/gamescope/tests"
     ),
     PythonTestSuite(
-        "system-audio", ("system/audio",), "system/audio", pattern="test_*.py"
+        "system-audio",
+        ("system/audio",),
+        "system/audio",
+        pattern="test_*.py",
+        needs_engine=True,
     ),
     PythonTestSuite(
         "system-power", ("system/power",), "system/power", pattern="test_*.py"
@@ -55,8 +64,9 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite(
         "system-network", ("system/network",), "system/network", pattern="test_*.py"
     ),
-    PythonTestSuite("target", ("target/src",), "target/tests"),
-    PythonTestSuite("vm", ("vm",), "vm/tests"),
+    # Target and VM fixtures exercise sibling native/system assembly paths.
+    PythonTestSuite("target", ("target/src",), "target/tests", needs_engine=True),
+    PythonTestSuite("vm", ("vm",), "vm/tests", needs_engine=True),
     PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
     PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
     PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
@@ -115,8 +125,7 @@ def run_python_suites(
     with offline_engine_env(
         repo_root,
         os.environ,
-        needed=runner is subprocess.run
-        and any(suite.name == "root" for suite in suites),
+        needed=runner is subprocess.run and any(suite.needs_engine for suite in suites),
     ) as suite_env:
         for suite in suites:
             resolved_pypath = os.pathsep.join(
