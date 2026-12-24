@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    for key in [
+        "OPENVR_SMOKE_SRC",
+        "OPENVR_SMOKE_INCLUDE",
+        "OPENVR_SMOKE_CXX",
+        "OPENVR_SMOKE_GLIBC",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let source = env::var_os("OPENVR_SMOKE_SRC").map_or_else(
+        || PathBuf::from("../src/frico_driver_smoke.cpp"),
+        PathBuf::from,
+    );
+    let include = env::var_os("OPENVR_SMOKE_INCLUDE").map(PathBuf::from);
+    let object =
+        PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory")).join("openvr.o");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        include
+            .as_deref()
+            .unwrap_or(std::path::Path::new("/usr/include"))
+            .join("openvr/openvr_driver.h")
+            .display()
+    );
+    let mut compiler =
+        Command::new(env::var_os("OPENVR_SMOKE_CXX").unwrap_or_else(|| "c++".into()));
+    if let Some(target) = env::var_os("OPENVR_SMOKE_GLIBC") {
+        compiler.args(["c++", "-target"]).arg(target);
+    }
+    compiler.args([
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "-fPIC",
+        "-fno-exceptions",
+        "-fno-rtti",
+    ]);
+    if let Some(include) = include {
+        compiler.arg("-isystem").arg(include);
+    }
+    let status = compiler
+        .arg("-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .expect("run the OpenVR ABI boundary compiler");
+    assert!(
+        status.success(),
+        "OpenVR ABI boundary compilation failed: {status}"
+    );
+    println!("cargo:rustc-link-arg={}", object.display());
+}

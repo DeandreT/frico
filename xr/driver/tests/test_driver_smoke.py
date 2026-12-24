@@ -403,6 +403,42 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
             self.assertIn("mnt_entry_count", d_good["isolation"])
             self.assertEqual(d_good["unsupported_rc"], 105)
 
+            optional_src = tmp / "optional.cpp"
+            optional_src.write_text(
+                good_src.read_text(encoding="utf-8").replace(
+                    "return &g_watchdog;", "*pReturnCode = 105; return nullptr;"
+                ),
+                encoding="utf-8",
+            )
+            optional_so = tmp / "liboptional.so"
+            subprocess.run(
+                [cxx, "-std=c++17", "-shared", "-fPIC", "-isystem", str(ovr_inc),
+                 str(optional_src), "-o", str(optional_so)],
+                check=True,
+                capture_output=True,
+            )
+            for args, rc, stage in [([], 1, "abi_check"), (["--no-watchdog"], 0, "complete")]:
+                result = subprocess.run(
+                    [str(probe), str(optional_so), *args],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                report = json.loads(result.stdout)
+                self.assertEqual(result.returncode, rc, result.stderr + result.stdout)
+                self.assertEqual(report["stage"], stage)
+                self.assertEqual(report["watchdog_required"], not args)
+                self.assertFalse(report["watchdog_non_null"])
+                self.assertEqual(report["watchdog_rc"], 105)
+                self.assertTrue(report["reported_interface_versions"])
+            bad_args = subprocess.run(
+                [str(probe), "--invalid"], check=False, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(bad_args.returncode, 2)
+            self.assertEqual(bad_args.stdout, "")
+            self.assertIn("usage:", bad_args.stderr)
+
             # 2. Negative OpenVR mock: missing HmdDriverFactory symbol
             nosym_src = tmp / "nosym.cpp"
             nosym_src.write_text('extern "C" int dummy_fn() { return 1; }\n', encoding="utf-8")
@@ -417,12 +453,13 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
             badabi_src.write_text(
                 """// SPDX-License-Identifier: MIT
 #include <openvr/openvr_driver.h>
+#include <cstdlib>
 namespace {
 class BadMockServer final : public vr::IServerTrackedDeviceProvider {
 public:
     vr::EVRInitError Init(vr::IVRDriverContext *) override { return vr::VRInitError_None; }
     void Cleanup() override {}
-    const char *const *GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
+    const char *const *GetInterfaceVersions() override { std::abort(); }
     void RunFrame() override {}
     bool ShouldBlockStandbyMode() override { return false; }
     void EnterStandby() override {}
@@ -446,7 +483,10 @@ void *HmdDriverFactory(const char *, int *rc) {
             )
             p_badabi = subprocess.run([str(probe), str(badabi_so)], capture_output=True, text=True, timeout=15)
             self.assertEqual(p_badabi.returncode, 1)
-            self.assertFalse(json.loads(p_badabi.stdout)["ok"])
+            d_badabi = json.loads(p_badabi.stdout)
+            self.assertFalse(d_badabi["ok"])
+            self.assertEqual(d_badabi["stage"], "abi_check")
+            self.assertEqual(d_badabi["reported_interface_versions"], [])
 
             # 4. Negative OpenVR mock: unresolved DT_NEEDED library fails eager RTLD_NOW dlopen
             dep_src = tmp / "dep.c"

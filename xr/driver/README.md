@@ -15,7 +15,7 @@ MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closu
 
 ## Components
 
-- [src/frico_driver_smoke.cpp](src/frico_driver_smoke.cpp) — ARM64/native C++17 probe for `driver_monado.so` `HmdDriverFactory` and `libbasalt.so.2.0.1` `--vit` checks.
+- [driver-smoke/](driver-smoke/) — Rust ARM64 GNU/native Linux probe for `driver_monado.so` `HmdDriverFactory` and `libbasalt.so.2.0.1` `--vit` checks. The [C++ boundary](src/frico_driver_smoke.cpp) reads the OpenVR interface identifiers from Valve's header and makes the single `GetInterfaceVersions()` virtual call.
 - [stereo-frame/](stereo-frame/) — Rust OpenXR `XR_KHR_vulkan_enable2` and Vulkan client, installed by the build helper as `frico-xr-stereo-frame`. It checks every pixel of both eyes before projection submission and supports `--mode render`, `--mode negative-missing-graphics-req`, and `--mode negative-lifecycle-order`.
 - [manifests/pico4_driver_monado_closure.json](manifests/pico4_driver_monado_closure.json) — Pinned 31-package / 51-ELF-member FOSS ARM64 closure for `driver_monado.so`.
 - [manifests/pico4_monado_basalt_delta.json](manifests/pico4_monado_basalt_delta.json) — Pinned 8-package / 13-ELF-member delta for `monado-service` and `pico4-basalt`.
@@ -77,6 +77,10 @@ PYTHONPATH=xr/driver python3 -m frico_xr_driver check-stereo-frame \
 - `verified_driver_guest_entries(manifest, pkg_dir)` — validates archive digests, verifies ELF64 AArch64 members, and returns `CpioEntry` objects for initramfs/VM composition.
 - `compile_smoke_probe(...)`, `validate_smoke_output(...)`, `validate_vit_smoke_output(...)`, `load_service_basalt_delta()`, `compose_service_basalt_manifest(...)`.
 - `stereo_frame_contract()`, `compile_stereo_frame_client(...)`, `evaluate_stereo_frame_outcome(...)`, `run_stereo_frame_diagnostic(...)`.
+
+The driver smoke probe builds offline with nightly Cargo and the checked-in lockfile. Native builds use a C++17 compiler and mold; ARM64 builds use Zig for the OpenVR boundary and the GNU glibc link (2.34 by default). Provision the matching ARM64 GNU Rust standard library or nightly `rust-src` with its vendor directory before building. `openvr_include_dir` supplies `openvr_driver.h`; `smoke_src` supplies the C++ boundary source. The Python helpers still stage the verified sysroot and launch it in bwrap with `qemu-aarch64 -cpu cortex-a76` by default.
+
+The probe returns 0 on success, 1 on loader or ABI failure, and 2 on invalid arguments. Driver mode queries `IServerTrackedDeviceProvider_004` and `IVRWatchdogProvider_001`, requires rejection of the unsupported interface with code 105, and reads the server's interface-version list. `--no-watchdog` makes the watchdog result optional while still querying and reporting it. `--vit` calls only `vit_api_get_version()` and checks the other required exports by name. The driver probe never calls `Init()`, `Cleanup()`, or `RunFrame()`; the service check only asks the dynamic loader to list dependencies.
 
 The stereo client builds offline from locked Cargo dependencies and the supplied Khronos OpenXR/Vulkan headers. It uses nightly Rust, Clang/libclang for header bindings, and Zig for the ARM64 GNU glibc 2.34 link. ARM64 builds need the matching GNU Rust standard library or the installed nightly `rust-src` vendor directory. The standard and visible-capture clients share one build helper; only the private visible capture enables `/run/xr/count` progress publication and acknowledgement. Both use the same renderer, full-pixel comparison and submission checks. The visible build is fixture-scoped and does not imply headset readiness.
 
