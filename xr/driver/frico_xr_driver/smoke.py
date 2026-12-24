@@ -303,7 +303,7 @@ def compile_smoke_probe(
     arch: str = "aarch64",
     glibc_target: str = DEFAULT_GLIBC_TARGET,
 ) -> Path:
-    """Compile ``frico_driver_smoke.cpp`` for ARM64 (via zig c++) or native host (via c++)."""
+    """Build the locked Rust probe for native Linux or ARM64 GNU using Zig."""
     return compile_probe(
         output_bin,
         smoke_src=smoke_src,

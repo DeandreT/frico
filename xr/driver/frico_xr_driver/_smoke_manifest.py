@@ -19,6 +19,7 @@ DEFAULT_SERVICE_BASALT_DELTA_PATH = (
     DRIVER_DIR / "manifests" / "pico4_monado_basalt_delta.json"
 )
 DEFAULT_SMOKE_SRC_PATH = DRIVER_DIR / "src" / "frico_driver_smoke.cpp"
+SMOKE_PROBE_MANIFEST = DRIVER_DIR / "driver-smoke" / "Cargo.toml"
 DEFAULT_OPENVR_INCLUDE_DIR = Path("/usr/include/openvr")
 DEFAULT_GLIBC_TARGET = "aarch64-linux-gnu.2.34"
 DEFAULT_QEMU_CPU = "cortex-a76"

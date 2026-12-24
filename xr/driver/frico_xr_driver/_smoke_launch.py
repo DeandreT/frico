@@ -8,14 +8,17 @@ from collections.abc import Callable
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+import tempfile
 
 from frico_xr_driver._smoke_manifest import (
     DEFAULT_GLIBC_TARGET,
     DEFAULT_OPENVR_INCLUDE_DIR,
     DEFAULT_QEMU_CPU,
     DEFAULT_SMOKE_SRC_PATH,
+    SMOKE_PROBE_MANIFEST,
     DriverSmokeError,
 )
 from frico_xr_driver._smoke_sysroot import VmArchiveApi, VmManifestApi
@@ -31,7 +34,7 @@ def compile_probe(
     glibc_target: str = DEFAULT_GLIBC_TARGET,
     import_vm_helpers: Callable[[], tuple[VmManifestApi, VmArchiveApi]],
 ) -> Path:
-    """Compile ``frico_driver_smoke.cpp`` for ARM64 (via zig c++) or native host (via c++)."""
+    """Build the locked Rust probe with the supplied OpenVR virtual-call boundary."""
     if not smoke_src.is_file():
         raise DriverSmokeError(f"Smoke probe source missing: {smoke_src}")
     if not (openvr_include_dir / "openvr_driver.h").is_file():
@@ -48,68 +51,109 @@ def compile_probe(
 
     output_bin.parent.mkdir(parents=True, exist_ok=True)
 
-    if arch == "aarch64":
-        zig_bin = shutil.which("zig")
-        if not zig_bin:
-            raise DriverSmokeError(
-                "zig executable not found on PATH for ARM64 cross-compilation"
-            )
-        env = dict(os.environ)
-        env["ZIG_LOCAL_CACHE_DIR"] = str(work_dir / "zig-local")
-        env["ZIG_GLOBAL_CACHE_DIR"] = str(work_dir / "zig-global")
-        cmd = [
-            zig_bin,
-            "c++",
-            "-target",
-            glibc_target,
-            "-std=c++17",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-O2",
-            "-isystem",
-            str(inc_stage),
-            str(smoke_src),
-            "-o",
-            str(output_bin),
-        ]
-    elif arch == "native":
-        cxx_bin = shutil.which("g++") or shutil.which("clang++")
-        if not cxx_bin:
-            raise DriverSmokeError(
-                "Native C++ compiler (g++/clang++) not found on PATH"
-            )
-        env = dict(os.environ)
-        cmd = [
-            cxx_bin,
-            "-std=c++17",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-O2",
-            "-isystem",
-            str(inc_stage),
-            str(smoke_src),
-            "-ldl",
-            "-o",
-            str(output_bin),
-        ]
-    else:
+    if arch not in ("native", "aarch64"):
         raise DriverSmokeError(f"Unsupported compile arch: {arch!r}")
-
-    proc = subprocess.run(
-        cmd, check=False, env=env, capture_output=True, text=True, timeout=60
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise DriverSmokeError("Installed nightly Cargo is required for the driver smoke probe")
+    env = os.environ.copy()
+    for inherited in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "OPENVR_SMOKE_GLIBC"):
+        env.pop(inherited, None)
+    env.update(
+        OPENVR_SMOKE_SRC=str(smoke_src.resolve()),
+        OPENVR_SMOKE_INCLUDE=str(inc_stage.resolve()),
+        RUSTUP_AUTO_INSTALL="0",
+        CARGO_NET_OFFLINE="true",
+        RUSTC_WRAPPER="",
+        RUSTC_WORKSPACE_WRAPPER="",
+        RUSTFLAGS="-Zthreads=2",
     )
-    if proc.returncode != 0:
-        raise DriverSmokeError(
-            f"Failed compiling {smoke_src.name} ({arch}, rc={proc.returncode}):\n"
-            f"{proc.stderr.strip() or proc.stdout.strip()}"
-        )
+    with tempfile.TemporaryDirectory(prefix="driver-smoke-", dir=work_dir.resolve()) as temporary:
+        build = Path(temporary)
+        artifact = build / "target"
+        env.update(CARGO_BUILD_BUILD_DIR=str(artifact), TMPDIR=str(build))
+        cmd = [
+            cargo, "+nightly", "build", "--locked", "--offline", "--release", "--jobs", "2",
+            "--manifest-path", str(SMOKE_PROBE_MANIFEST), "--target-dir", str(artifact),
+            "--bin", "frico-driver-smoke",
+        ]
+        if arch == "aarch64":
+            cmd.extend(_arm64_build_args(cargo, build, env, glibc_target))
+            artifact /= _RUST_ARM64
+        else:
+            cxx = shutil.which("g++") or shutil.which("clang++")
+            if not cxx:
+                raise DriverSmokeError("Native C++ compiler (g++/clang++) not found on PATH")
+            env["OPENVR_SMOKE_CXX"] = cxx
+            env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
+        _compile_command(cmd, env, build)
+        shutil.copyfile(artifact / "release/frico-driver-smoke", output_bin)
+        output_bin.chmod(0o755)
 
     if arch == "aarch64":
         vm_manifest, _ = import_vm_helpers()
         vm_manifest.validate_aarch64_elf_bytes(output_bin.read_bytes(), str(output_bin))
     return output_bin
+
+
+_RUST_ARM64 = "aarch64-unknown-linux-gnu"
+
+
+def _compile_command(cmd: list[str], env: dict[str, str], build: Path) -> str:
+    try:
+        proc = subprocess.run(
+            cmd, check=False, env=env, cwd=build, capture_output=True, text=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise DriverSmokeError("Driver smoke compilation timed out") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().replace(str(build), "<build>")
+        raise DriverSmokeError(f"Driver smoke compilation failed (rc={proc.returncode}):\n{detail}")
+    return proc.stdout
+
+
+def _arm64_build_args(cargo: str, build: Path, env: dict[str, str], glibc_target: str) -> list[str]:
+    zig = shutil.which("zig")
+    if not zig:
+        raise DriverSmokeError("zig executable not found on PATH for ARM64 cross-compilation")
+    env.update(
+        OPENVR_SMOKE_CXX=zig,
+        OPENVR_SMOKE_GLIBC=glibc_target,
+        ZIG_LOCAL_CACHE_DIR=str(build / "zig-local"),
+        ZIG_GLOBAL_CACHE_DIR=str(build / "zig-global"),
+    )
+    linker = build / "link-aarch64"
+    linker.write_text(
+        "#!/bin/sh\n"
+        'for arg do\n  shift\n  [ "$arg" = "-Wl,--fix-cortex-a53-843419" ] || set -- "$@" "$arg"\ndone\n'
+        "exec " + shlex.join([zig, "cc", "-target", glibc_target]) + ' "$@"\n',
+        encoding="utf-8",
+    )
+    linker.chmod(0o700)
+    env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"] = str(linker)
+    rustc = shutil.which("rustc")
+    if not rustc:
+        raise DriverSmokeError("Installed nightly rustc is required for ARM64 driver smoke")
+    sysroot = Path(_compile_command([rustc, "+nightly", "--print", "sysroot"], env, build).strip())
+    rustlib = sysroot / "lib/rustlib"
+    args = ["--target", _RUST_ARM64]
+    if any((rustlib / _RUST_ARM64 / "lib").glob("libstd-*.rlib")):
+        return args
+    std_vendor = rustlib / "src/rust/library/vendor"
+    if not std_vendor.is_dir():
+        raise DriverSmokeError("ARM64 GNU Rust std or installed nightly rust-src vendor is required")
+    vendor = build / "vendor"
+    config = _compile_command(
+        [cargo, "+nightly", "vendor", "--offline", "--locked", "--versioned-dirs",
+         "--manifest-path", str(SMOKE_PROBE_MANIFEST), str(vendor)],
+        env, build,
+    )
+    for dependency in std_vendor.iterdir():
+        if dependency.is_dir() and not (vendor / dependency.name).exists():
+            (vendor / dependency.name).symlink_to(dependency, target_is_directory=True)
+    configuration = build / "vendor.toml"
+    configuration.write_text(config, encoding="utf-8")
+    return [*args, "-Z", "build-std=std,panic_abort", "-Z", "build-std-features=", "--config", str(configuration)]
 
 
 def _resolve_qemu_host_libs(qemu_bin: Path) -> tuple[Path, dict[str, Path]]:
