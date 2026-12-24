@@ -37,6 +37,7 @@ Security & offline discipline:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from importlib.util import find_spec
 import math
 import os
@@ -76,7 +77,7 @@ try:
         deduplicate_plan,
         fetch_pinned_plan,
         load_frico_dev_readonly,
-        verify_offline_inputs,
+        snapshot_offline_inputs,
     )
     from _guest_graphics.profiles import run_lavapipe_profile, run_turnip_profile
     from _guest_graphics.sandbox import build_arm64_binary
@@ -252,9 +253,12 @@ def main(argv: list[str] | None = None) -> int:
         "TMPDIR",
     )
     scratch_parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix="frico-arm64-guest.", dir=str(scratch_parent)
-    ) as td:
+    with (
+        tempfile.TemporaryDirectory(
+            prefix="frico-arm64-guest.", dir=str(scratch_parent)
+        ) as td,
+        ExitStack() as snapshots,
+    ):
         scratch = Path(td)
         os.chmod(scratch, 0o700)
 
@@ -275,8 +279,9 @@ def main(argv: list[str] | None = None) -> int:
             if active_inputs_dir is None:
                 raise RuntimeError("CHECK FAILED: missing --inputs-dir")
 
-        # Verify every required archive offline (read-only, O_NOFOLLOW, size + SHA-256)
-        verified_bytes = verify_offline_inputs(active_inputs_dir, unique_plan)
+        verified_bytes, archives = snapshots.enter_context(
+            snapshot_offline_inputs(active_inputs_dir, unique_plan, scratch)
+        )
         print(
             f"PASS: Verified {len(unique_plan)} pinned FOSS ARM64 archives offline "
             f"({verified_bytes / (1024 * 1024):.2f} MiB <= 350.00 MiB, read-only)"
@@ -291,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
             run_turnip_profile(
                 manifest=t_manifest,
                 items=t_items,
-                inputs_dir=active_inputs_dir,
+                archives=archives,
                 arm64_bin=arm64_bin,
                 scratch=scratch,
                 bwrap=bwrap,
@@ -307,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
             run_lavapipe_profile(
                 manifest=l_manifest,
                 items=l_items,
-                inputs_dir=active_inputs_dir,
+                archives=archives,
                 arm64_bin=arm64_bin,
                 scratch=scratch,
                 bwrap=bwrap,

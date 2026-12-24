@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import lru_cache
 import os
 from pathlib import Path
 import re
 import subprocess
+from typing import BinaryIO
 
 from .common import DEFAULT_QEMU_CPU, GFX_DIR, require, require_tool, run_bounded
 from .inputs import GuestManifest, PinnedPackage
@@ -44,17 +46,20 @@ def _is_safe_tar_member_name(name: str) -> bool:
 
 def _select_safe_members(
     bsdtar: str,
-    pkg_path: Path,
+    archive: BinaryIO,
+    filename: str,
     extra_exact_files: set[str],
     *,
     timeout: float,
 ) -> list[str]:
     """Inspect tar headers before extraction; allow only vetted usr/lib/*.so*, ICD JSON, and exact license files."""
+    archive.seek(0)
     res = run_bounded(
-        [bsdtar, "-tvf", str(pkg_path)],
+        [bsdtar, "-tvf", "-"],
+        stdin=archive,
         timeout=timeout,
         check=True,
-        label=f"bsdtar -tvf {pkg_path.name}",
+        label=f"bsdtar -tvf {filename}",
     )
     selected: list[str] = []
     for raw_line in res.stdout.splitlines():
@@ -73,9 +78,7 @@ def _select_safe_members(
         target: str | None = None
         if mode == "l":
             if " -> " not in rest:
-                raise RuntimeError(
-                    f"Malformed symlink entry in {pkg_path.name}: {line}"
-                )
+                raise RuntimeError(f"Malformed symlink entry in {filename}: {line}")
             name, target = rest.split(" -> ", 1)
         elif mode == "-":
             name = rest
@@ -113,7 +116,7 @@ def _select_safe_members(
                 and "\\" not in target
                 and target not in ("", ".", "..")
                 and not target.startswith("."),
-                f"Unsafe symlink target in {pkg_path.name}: {name} -> {target!r}",
+                f"Unsafe symlink target in {filename}: {name} -> {target!r}",
             )
             require(
                 len(seg) == 3 and seg[0] == "usr" and seg[1] == "lib",
@@ -126,12 +129,12 @@ def _select_safe_members(
 def stage_guest_rootfs(
     manifest: GuestManifest,
     items: list[PinnedPackage],
-    inputs_dir: Path,
+    archives: Mapping[str, BinaryIO],
     guest_root: Path,
     *,
     timeout: float,
 ) -> Path:
-    """Safely extract ONLY vetted ARM64 libraries, ICD manifests, and pinned license files."""
+    """Extract vetted ARM64 members only from the verified archive streams."""
     bsdtar = require_tool("bsdtar")
     guest_root.mkdir(parents=True, exist_ok=True)
     extra_by_pkg: dict[str, set[str]] = {}
@@ -145,10 +148,11 @@ def stage_guest_rootfs(
             extra_by_pkg.setdefault(p["filename"], set()).add(lic_file)
 
     for item in items:
-        pkg_path = inputs_dir / item.filename
+        archive = archives[item.filename]
         members = _select_safe_members(
             bsdtar,
-            pkg_path,
+            archive,
+            item.filename,
             extra_by_pkg.get(item.filename, set()),
             timeout=timeout,
         )
@@ -156,18 +160,20 @@ def stage_guest_rootfs(
             raise RuntimeError(
                 f"No vetted ARM64 library/ICD members found in {item.filename}"
             )
+        archive.seek(0)
         run_bounded(
             [
                 bsdtar,
                 "--no-same-owner",
                 "--no-same-permissions",
                 "-xf",
-                str(pkg_path),
+                "-",
                 "-C",
                 str(guest_root),
                 "--",
                 *members,
             ],
+            stdin=archive,
             timeout=timeout,
             check=True,
             label=f"bsdtar -xf {item.filename}",

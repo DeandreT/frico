@@ -11,6 +11,7 @@ import shutil
 import signal
 import stat
 import subprocess
+from typing import BinaryIO
 
 GFX_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = GFX_DIR.parent
@@ -55,6 +56,7 @@ def run_bounded(
     *,
     timeout: float,
     env: dict[str, str] | None = None,
+    stdin: BinaryIO | None = None,
     capture_output: bool = True,
     check: bool = False,
     label: str = "subprocess",
@@ -63,7 +65,13 @@ def run_bounded(
     pipe = subprocess.PIPE if capture_output else None
     try:
         with subprocess.Popen(
-            cmd, env=env, stdout=pipe, stderr=pipe, text=True, start_new_session=True
+            cmd,
+            env=env,
+            stdin=stdin,
+            stdout=pipe,
+            stderr=pipe,
+            text=True,
+            start_new_session=True,
         ) as child:
             try:
                 stdout, stderr = child.communicate(timeout=timeout)

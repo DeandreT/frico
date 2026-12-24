@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+from typing import BinaryIO
 
 from .common import DEFAULT_FIXTURES, require
 from .inputs import GuestManifest, PinnedPackage
@@ -24,7 +26,7 @@ def run_turnip_profile(
     *,
     manifest: GuestManifest,
     items: list[PinnedPackage],
-    inputs_dir: Path,
+    archives: Mapping[str, BinaryIO],
     arm64_bin: Path,
     scratch: Path,
     bwrap: str,
@@ -36,7 +38,7 @@ def run_turnip_profile(
 ) -> None:
     print("=== [turnip] Staging Steam Frame / PICO 4 ARM64 Turnip ICD closure ===")
     guest_usr = stage_guest_rootfs(
-        manifest, items, inputs_dir, scratch / "guest_turnip", timeout=extract_timeout
+        manifest, items, archives, scratch / "guest_turnip", timeout=extract_timeout
     )
     guest_bin_dir = guest_usr / "bin"
     guest_bin_dir.mkdir(parents=True, exist_ok=True)
@@ -343,7 +345,7 @@ def run_lavapipe_profile(
     *,
     manifest: GuestManifest,
     items: list[PinnedPackage],
-    inputs_dir: Path,
+    archives: Mapping[str, BinaryIO],
     arm64_bin: Path,
     scratch: Path,
     bwrap: str,
@@ -357,7 +359,7 @@ def run_lavapipe_profile(
 ) -> None:
     print("=== [lavapipe] Staging Holo Core mash-20251118.3 ARM64 lavapipe closure ===")
     guest_usr = stage_guest_rootfs(
-        manifest, items, inputs_dir, scratch / "guest_lavapipe", timeout=extract_timeout
+        manifest, items, archives, scratch / "guest_lavapipe", timeout=extract_timeout
     )
     guest_bin_dir = guest_usr / "bin"
     guest_bin_dir.mkdir(parents=True, exist_ok=True)

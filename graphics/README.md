@@ -71,7 +71,9 @@ Offline archive verification needs the checkout's matching, trusted prebuilt
 `frico-rs`. Set `FRICO_RS_BIN=/absolute/path/to/frico-rs` before running
 `test-arm64-guest` or `--fetch-ephemeral`; see
 [offline Rust pairing](../docs/python-tooling.md#offline-rust-pairing-for-developer-suites).
-Help, manifest planning, and `--fetch-only` do not need an engine.
+Help, manifest planning, and `--fetch-only` do not need an engine. Before
+building the guest checker, the runner takes private Rust-verified archive
+snapshots. Both tar listing and extraction read those same snapshots.
 
 ```bash
 # Build native (direct -lvulkan and dlopen libvulkan.so.1) and Linux ARM64 binaries
