@@ -17,11 +17,10 @@
 //   - Never fabricates tracked controller poses (ble_mcu packet replay carries
 //     no optical 6DoF tracker, so controller poseIsValid stays false).
 
-#include "frico_pico4_contract.h"
+#include "fixture_replay.h"
 
 #include <openvr/openvr_driver.h>
 
-#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -381,82 +380,48 @@ public:
         if (!m_active || !m_connected) {
             return;
         }
-        bool clock_backward = (now_ns <= 0 || now_ns < m_last_rx_now_ns || now_ns < m_last_packet_ns);
-        bool rx_expired = !clock_backward && (now_ns - m_last_rx_now_ns) >= FRICO_PICO4_BLEMCU_STALE_NS;
-        bool pkt_expired = !clock_backward && (now_ns - m_last_packet_ns) >= FRICO_PICO4_BLEMCU_STALE_NS;
-        if (clock_backward || rx_expired || pkt_expired) {
+        if (frico_fixture_replay_clock(m_clock.last_rx_ns, m_clock.last_packet_ns, now_ns, 0).expired) {
             SetConnected(false);
         }
     }
 
-    void PushBlePacket(const FricoPico4BlePacket &pkt_in, int64_t packet_ns, int64_t now_ns) {
-        if (!m_active || now_ns <= 0 || packet_ns <= 0) {
+    void PushBlePacket(const FricoPico4BlePacket &packet, int64_t now_ns) {
+        if (!m_active) {
             return;
         }
-        // Reject future or already-stale packets relative to the monotonic RunFrame() clock.
-        if (packet_ns > now_ns || (now_ns - packet_ns) >= FRICO_PICO4_BLEMCU_STALE_NS) {
-            return;
-        }
-
         const int target_dev = m_is_left ? FRICO_PICO4_BLEMCU_LEFT : FRICO_PICO4_BLEMCU_RIGHT;
-
-        FricoPico4BlePacket pkt = pkt_in;
-        (void)frico_pico4_blemcu_drop_future(&pkt, packet_ns, now_ns);
-
-        bool saw_fresh_data = false;
-        for (int i = 0; i < pkt.imu_count; ++i) {
-            if (pkt.imu[i].device != target_dev) {
-                continue;
-            }
-            int64_t sample_ns = packet_ns - static_cast<int64_t>(pkt.imu[i].offset_us) * 1000LL;
-            if (sample_ns <= 0 || (now_ns - sample_ns) >= FRICO_PICO4_BLEMCU_STALE_NS) {
-                continue;
-            }
-            if (frico_pico4_order_accept(&m_order, sample_ns)) {
-                m_accepted_imu++;
-                saw_fresh_data = true;
+        const auto decision = frico_fixture_replay_packet(
+            packet, m_order, m_accepted_imu, target_dev, m_clock.last_packet_ns, now_ns);
+        m_order = decision.order;
+        m_accepted_imu = decision.accepted_imu;
+        for (size_t index = 0; index < sizeof(packet.keys) / sizeof(packet.keys[0]); ++index) {
+            if (decision.keys & (1u << index)) {
+                FricoPico4ControllerInputState state;
+                frico_pico4_keys_to_steamvr(m_is_left, true, &packet.keys[index], &state);
+                PushInputState(state);
             }
         }
-
-        // Enforce monotonic packet order for key and battery state updates.
-        bool packet_monotonic = (m_last_packet_ns == 0 || packet_ns >= m_last_packet_ns);
-        if (packet_monotonic) {
-            for (int i = 0; i < pkt.key_count; ++i) {
-                if (pkt.keys[i].device != target_dev) {
-                    continue;
-                }
-                saw_fresh_data = true;
-                FricoPico4ControllerInputState st;
-                frico_pico4_keys_to_steamvr(m_is_left, true, &pkt.keys[i], &st);
-                PushInputState(st);
-            }
-
-            for (int i = 0; i < pkt.battery_count; ++i) {
-                if (pkt.battery[i].device != target_dev) {
-                    continue;
-                }
-                saw_fresh_data = true;
-                float frac = 0.0f;
-                if (frico_pico4_battery_fraction(pkt.battery[i].level, &frac) && m_props != nullptr) {
+        for (size_t index = 0; index < sizeof(packet.battery) / sizeof(packet.battery[0]); ++index) {
+            if (decision.battery & (1u << index)) {
+                float fraction = 0.0f;
+                if (frico_pico4_battery_fraction(packet.battery[index].level, &fraction) && m_props != nullptr) {
                     vr::CVRPropertyHelpers helper(m_props);
-                    helper.SetFloatProperty(m_container, vr::Prop_DeviceBatteryPercentage_Float, frac);
+                    helper.SetFloatProperty(m_container, vr::Prop_DeviceBatteryPercentage_Float, fraction);
                 }
             }
         }
 
-        if (saw_fresh_data) {
+        if (decision.packet_ns > 0) {
             m_connected = true;
-            m_last_rx_now_ns = now_ns;
-            if (packet_ns > m_last_packet_ns) {
-                m_last_packet_ns = packet_ns;
-            }
+            m_clock = frico_fixture_replay_clock(
+                m_clock.last_rx_ns, m_clock.last_packet_ns, now_ns, decision.packet_ns);
             // This ble_mcu replay fixture has NO optical 6DoF tracker (pico4_ctrack).
             // Never claim an invented hand position or identity rotation as tracked:
             // report connected=true with poseIsValid=false / TrackingResult_Running_OutOfRange.
             vr::DriverPose_t pose = make_base_pose(true);
             pose.poseIsValid = false;
             pose.result = vr::TrackingResult_Running_OutOfRange;
-            pose.poseTimeOffset = -static_cast<double>(now_ns - packet_ns) * 1e-9;
+            pose.poseTimeOffset = -static_cast<double>(now_ns - decision.packet_ns) * 1e-9;
             m_pose = pose;
             if (m_host != nullptr) {
                 m_host->TrackedDevicePoseUpdated(m_object_id, m_pose, sizeof(m_pose));
@@ -504,8 +469,7 @@ private:
     uint32_t m_object_id = vr::k_unTrackedDeviceIndexInvalid;
     bool m_active = false;
     bool m_connected = false;
-    int64_t m_last_rx_now_ns = 0;
-    int64_t m_last_packet_ns = 0;
+    FricoFixtureReplayClock m_clock = {};
     vr::DriverPose_t m_pose;
     FricoPico4SampleOrder m_order;
     uint64_t m_accepted_imu = 0;
@@ -614,14 +578,12 @@ public:
             ssize_t n = read(m_blemcu_fd, buf, sizeof(buf));
             if (n == static_cast<ssize_t>(sizeof(buf))) {
                 FricoPico4BlePacket pkt;
-                if (frico_pico4_blemcu_parse(buf, sizeof(buf), &pkt) &&
-                    pkt.station_time_us <= static_cast<uint64_t>(INT64_MAX / 1000LL)) {
-                    int64_t packet_ns = static_cast<int64_t>(pkt.station_time_us) * 1000LL;
+                if (frico_pico4_blemcu_parse(buf, sizeof(buf), &pkt)) {
                     if (m_left != nullptr) {
-                        m_left->PushBlePacket(pkt, packet_ns, now_ns);
+                        m_left->PushBlePacket(pkt, now_ns);
                     }
                     if (m_right != nullptr) {
-                        m_right->PushBlePacket(pkt, packet_ns, now_ns);
+                        m_right->PushBlePacket(pkt, now_ns);
                     }
                 }
             }
