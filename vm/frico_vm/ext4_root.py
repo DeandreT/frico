@@ -42,6 +42,7 @@ from ._ext4_root_staging import (
     merge_verified_entries,
     reconcile_driver_entries_with_target,
 )
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
     MAX_EXTRACTED_FILE_BYTES,
     CpioEntry,
@@ -697,7 +698,7 @@ def build_ext4_rootfs(
             if enable_xr:
                 # Reuse sibling xr/tools/real_monado_openxr_diag.verify_inputs_dir to verify all 6
                 # client-ABI packages + FOSS licenses + Build-IDs, and extract ONLY libvulkan.so.1*
-                # from vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst preserving exact archive mode.
+                # from vulkan-icd-loader-1.4.328.1-1-aarch64.pkg.tar.zst with VM extraction modes.
                 xr_diag = _import_frico_xr_monado_diag()
                 try:
                     diag_report, diag_extracted = xr_diag.verify_inputs_dir(inputs_dir)
@@ -715,8 +716,12 @@ def build_ext4_rootfs(
                 if vk_pkg_path is None:
                     raise Ext4RootError(f"Missing verified Vulkan ICD loader archive: {vk_pin['filename']}")
                 try:
-                    vk_entries = extract_allowlisted_entries(vk_pkg_path, vk_extract)
-                except InitramfsError as exc:
+                    with verified_package_path(
+                        vk_pkg_path, vk_pin["size"], vk_pin["sha256"],
+                        follow_symlinks=True, directory=stage_root,
+                    ) as archive:
+                        vk_entries = extract_allowlisted_entries(archive, vk_extract)
+                except (InitramfsError, PackageSnapshotError) as exc:
                     raise Ext4RootError(str(exc)) from exc
                 for ventry in vk_entries:
                     if ventry.path not in diag_extracted:

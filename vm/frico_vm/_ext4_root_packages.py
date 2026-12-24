@@ -11,6 +11,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from ._ext4_root_contract import Ext4RootError
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import CpioEntry, InitramfsError, extract_allowlisted_entries
 from .manifest import (
     ManifestError,
@@ -18,7 +19,6 @@ from .manifest import (
     PackageSpec,
     RuntimeManifest,
     resolve_input_file,
-    sha256_file,
     validate_aarch64_elf_bytes,
 )
 
@@ -115,14 +115,11 @@ def _collect_vm_supplemental_entries(
         pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
         if pkg_path is None:
             raise Ext4RootError(f"Missing supplemental package {pkg.filename!r} under {inputs_dir}")
-        size, digest = sha256_file(pkg_path)
-        if size != pkg.size or digest != pkg.sha256:
-            raise Ext4RootError(
-                f"Supplemental package integrity mismatch for {pkg.filename}: "
-                f"size={size} (expected {pkg.size}), sha256={digest} (expected {pkg.sha256})"
-            )
         try:
-            pkg_entries = extract_allowlisted_entries(pkg_path, allowlist)
+            with verified_package_path(pkg_path, pkg.size, pkg.sha256, follow_symlinks=True) as archive:
+                pkg_entries = extract_allowlisted_entries(archive, allowlist)
+        except PackageSnapshotError as exc:
+            raise Ext4RootError(f"Supplemental package integrity mismatch for {pkg.filename}: {exc}") from exc
         except InitramfsError as exc:
             raise Ext4RootError(str(exc)) from exc
 

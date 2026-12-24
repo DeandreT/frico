@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 import gzip
 import hashlib
 import io
@@ -24,6 +26,7 @@ import tempfile
 import time
 from typing import Any, Callable
 
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
     CpioEntry,
     InitramfsError,
@@ -213,11 +216,20 @@ class GuestXRError(RuntimeError):
     """Guest XR preflight, staging, or execution failure."""
 
 
-def _verify_archive(path: Path, size: int, digest: str) -> None:
-    if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size != size:
+def _check_archive_size(path: Path, size: int) -> None:
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != size:
         raise GuestXRError(f"Unexpected archive type or size: {path.name}")
-    if sha256_file(path) != (size, digest):
-        raise GuestXRError(f"Archive SHA-256 mismatch: {path.name}")
+
+
+@contextmanager
+def _verify_archive(path: Path, size: int, digest: str) -> Generator[Path, None, None]:
+    _check_archive_size(path, size)
+    try:
+        with verified_package_path(path, size, digest, follow_symlinks=False) as archive:
+            yield archive
+    except PackageSnapshotError as exc:
+        raise GuestXRError(str(exc)) from exc
 
 
 def _extract_pinned_members(
@@ -248,7 +260,7 @@ def _extract_pinned_members(
 
 
 def _lavapipe_payload(
-    inputs: Path, *, decompress: Callable[[Path], bytes] | None = None,
+    inputs: Path, *, decompress: Callable[[Path], bytes] | None = None, private_inputs: bool = False,
 ) -> tuple[list[CpioEntry], list[dict[str, Any]]]:
     manifest = REPO / "graphics/manifests/holo_core_arm64_lavapipe.json"
     pins = {p["name"]: p for p in json.loads(manifest.read_bytes())["packages"]}
@@ -259,11 +271,19 @@ def _lavapipe_payload(
         archive = resolve_input_file(inputs, pin["filename"], ("holo", "packages", pin["repo"]))
         if archive is None:
             raise GuestXRError(f"Missing pinned Lavapipe input: {pin['filename']}")
-        _verify_archive(archive, pin["size"], pin["sha256"])
         allowed = {f"usr/lib/{member}": size for member, _, size in specs}
         if package == "vulkan-swrast":
             allowed[ICD_MEMBER] = 174
-        extracted = _extract_pinned_members(archive, allowed, decompress=decompress)
+        if private_inputs:
+            # Visible XR has already verified the copy in its own private staging directory.
+            _check_archive_size(archive, pin["size"])
+            if sha256_file(archive) != (pin["size"], pin["sha256"]):
+                raise GuestXRError(f"Archive SHA-256 mismatch: {archive.name}")
+            archive_context = nullcontext(archive)
+        else:
+            archive_context = _verify_archive(archive, pin["size"], pin["sha256"])
+        with archive_context as admitted:
+            extracted = _extract_pinned_members(admitted, allowed, decompress=decompress)
         for member, soname, _ in specs:
             data = extracted[f"usr/lib/{member}"]
             validate_aarch64_elf_bytes(data, f"{package}:{member}")
@@ -388,8 +408,8 @@ def _build_bootstrap(
         archive = resolve_input_file(inputs, pin.filename, ("holo", "packages", pin.repo))
         if archive is None:
             raise GuestXRError(f"Missing pinned bootstrap input: {pin.filename}")
-        _verify_archive(archive, pin.size, pin.sha256)
-        entries.extend(extract_allowlisted_entries(archive, allowed))
+        with _verify_archive(archive, pin.size, pin.sha256) as admitted:
+            entries.extend(extract_allowlisted_entries(admitted, allowed))
     payload, provenance = _lavapipe_payload(inputs)
     payload.append(CpioEntry("payload/bin/frico-xr-stereo-frame", stat.S_IFREG | 0o755, data=client))
     payload.append(CpioEntry("payload/bin/guest-xr", stat.S_IFREG | 0o755, data=supervisor))
