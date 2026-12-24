@@ -106,10 +106,15 @@ Numbers can be JSON integers or `"0x..."` strings. The window is a
 caller-supplied constraint; the tool does not discover it. Use the same
 reference for pack and verify. Addresses conflicting with the ARM64
 alignment, section intervals, declared window, DT RAM banks or known static
-DT reservations are rejected. DTs that provide no populated memory banks
-cannot establish actual RAM. Dynamic reservations are reported as unknown at
-packaging time. The synthetic image works for file-format tests independent
-of physical address evidence.
+DT reservations are rejected. The declared window does not establish RAM.
+`dtb_ram_coverage` is `unknown` with no populated banks, `covered` when the
+described banks contain the required ranges, and `conflicting` if any range
+is outside or crosses a gap. Coverage includes the full 2 MiB DTB mapping
+interval, reported separately from the DTB bytes. The report counts known
+static DT reservations, lists collisions separately, and counts unresolved
+dynamic allocations. It never treats an unresolved allocation as a known
+address. The synthetic image works for file-format tests independent of
+physical address evidence.
 
 The arithmetic follows the public [Linux ARM64 Image boot
 requirements](https://docs.kernel.org/arch/arm64/booting.html) for effective
@@ -120,6 +125,43 @@ length; the DTB check includes the 2 MiB mapping granules for reservations.
 Input caps are 96 MiB for each kernel representation, 256 MiB for effective
 kernel memory, and 2 MiB each for init, DTB, and config. The compressed and
 decompressed ramdisk have separate bounded limits derived from the init cap.
+
+## Compare separately supplied handoff ranges
+
+Add `--handoff-evidence "$ranges_json"` to `verify` without `--extract-to`.
+This is a read-only comparison for already available, sanitized evidence.
+It does not collect evidence or set container addresses. The image is still
+verified against its original synthetic or supplied `--layout` values.
+
+The JSON file must contain exactly these five fields. Use integer byte
+addresses and `[start, end)` ranges with exclusive ends. The file is limited
+to 16 KiB and each range list to 128 entries. No fields for paths, identifiers,
+or raw DT data are accepted.
+
+- `kernel_addr`: claimed runtime address of the uncompressed ARM64 Image.
+  The tool derives the footprint including BSS from the audited Image
+  and accounts for PE `SizeOfImage` when present.
+- `ramdisk_span`: runtime range of the gzip initramfs, whose length must
+  equal the verified archive length. The comparison checks its full 4 KiB
+  page interval.
+- `dtb_span`: runtime range of the final DTB, which may differ in size
+  from the packaged DTB. The comparison checks the full 2 MiB mapping interval.
+- `ram_banks`: nonempty list of supplied usable physical banks. Adjacent
+  banks may supply continuous coverage; gaps cannot.
+- `reserved_ranges`: exclusion ranges from the handoff evidence, with no
+  ambiguous overlaps. An empty list is an explicit claim of no additional
+  exclusions. If the source cannot distinguish unavailable memory from
+  reservations belonging to the boot payloads themselves, the evidence is
+  insufficient for a non-conflicting comparison.
+
+Contradictory ranges or malformed, ambiguous, or incomplete input fail
+verification. A successful comparison only means the supplied address
+ranges meet the numeric checks and do not overlap each other or the known
+exclusions. It does not establish the provenance of the evidence, final DTB
+or initramfs contents in RAM, dynamic reservation placement, memory
+attributes, loader support, or authorization. Both layout reports keep
+`physical_handoff_verified` false. The evidence filename and raw range
+lists are omitted from the report.
 
 ## Offline tests
 
