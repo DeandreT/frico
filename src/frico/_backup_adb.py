@@ -23,8 +23,12 @@ from ._backup_policy import (
     _validate_planned_entries,
     validate_allowlisted_relpath,
 )
+from ._probe_identity import (
+    IdentityVerdict,
+    classify_target_identity,
+    require_identity_engine,
+)
 from .adb import ReadOnlyAdbClient, SafetyStopError, build_local_adb_env
-from .probe import IdentityVerdict, classify_target_identity
 from .sanitize import (
     IDENTITY_PROPS,
     ValidationError,
@@ -97,11 +101,8 @@ def _verify_pico4_usb_device(
             remediation="Specify `--usb` for one connected PICO 4, `--serial`, or `--from-export <DIR>`.",
         )
 
-    validated_serial: str
-    if usb:
-        client = ReadOnlyAdbClient(adb_bin=adb_bin, timeout=timeout)
-        validated_serial = client.resolve_single_usb_target()
-    else:
+    validated_serial = None
+    if not usb:
         try:
             validated_serial = validate_usb_serial(serial)
         except ValidationError as exc:
@@ -110,7 +111,11 @@ def _verify_pico4_usb_device(
                 reason=str(exc),
                 remediation="Connect one headset with `--usb` or pass a valid local USB serial via `--serial`.",
             ) from exc
-        client = ReadOnlyAdbClient(adb_bin=adb_bin, timeout=timeout)
+    client = ReadOnlyAdbClient(adb_bin=adb_bin, timeout=timeout)
+    require_identity_engine()
+    if validated_serial is None:
+        validated_serial = client.resolve_single_usb_target()
+    else:
         client.verify_explicit_target(validated_serial)
 
     # Gate 2: Minimal identity-only read BEFORE any runtime or storage query.
