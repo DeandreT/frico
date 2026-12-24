@@ -2,13 +2,17 @@
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 
 import base64
+import gzip
 import hashlib
 import io
 from pathlib import Path
 import random
+import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from frico_vm import guest_gamescope as smoke
 
@@ -165,6 +169,74 @@ class CaptureTests(unittest.TestCase):
 
 
 class ConfinementTests(unittest.TestCase):
+    def test_guest_run_requires_matching_static_arm64_input(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "guest-gamescope"
+            image = bytearray(120)
+            image[:7] = b"\x7fELF\x02\x01\x01"
+            struct.pack_into("<HHIQQQIHHHHHH", image, 16, 2, 183, 1,
+                             0x400000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+            struct.pack_into("<IIQQQQQQ", image, 64, 1, 5, 0,
+                             0x400000, 0x400000, 120, 120, 4096)
+            path.write_bytes(image)
+            pin = hashlib.sha256(image).hexdigest()
+            self.assertEqual(smoke.read_guest_run(path, pin), bytes(image))
+            with self.assertRaisesRegex(smoke.SmokeError, "^guest_run_digest$"):
+                smoke.read_guest_run(path, "0" * 64)
+            alias = path.with_name("alias")
+            alias.symlink_to(path)
+            with self.assertRaises(smoke.ComposeError):
+                smoke.read_guest_run(alias, pin)
+            for kind in (2, 3):
+                struct.pack_into("<I", image, 64, kind)
+                path.write_bytes(image)
+                with self.assertRaisesRegex(smoke.SmokeError, "^guest_run_not_static_aarch64$"):
+                    smoke.read_guest_run(path, hashlib.sha256(image).hexdigest())
+            path.write_bytes(b"\0" * (smoke.MAX_GUEST_RUN_BYTES + 1))
+            with self.assertRaisesRegex(smoke.SmokeError, "^invalid_guest_run$"):
+                smoke.read_guest_run(path, pin)
+
+    def test_default_guest_run_and_explicit_script_override_are_separate(self) -> None:
+        raw = b"synthetic kernel"
+        kernel = SimpleNamespace(filename="kernel.gz", decompressed_size=len(raw),
+                                 decompressed_sha256=smoke.sha256(raw))
+        pins = {"expected_members": {}, "runtime_links": {}}
+
+        def runtime_members(
+            _path: Path, _pin: dict[str, object], initrd: smoke.Initrd, _expected: dict[str, str]
+        ) -> set[str]:
+            for name in (
+                "usr/share/vulkan/icd.d/lvp_icd.json", "usr/share/X11/xkb",
+                "usr/share/xkeyboard-config-2/rules/evdev", "usr/share/X11/app-defaults/XLogo",
+            ):
+                initrd.file(name, b"")
+            return set()
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            smoke, "extract_package", side_effect=runtime_members
+        ):
+            root = Path(folder)
+            variants = (
+                ("default", {"guest_run": b"inert-prebuilt"}, b"inert-prebuilt"),
+                ("override", {"guest_scripts": {"init": b"caller-init", "guest-run": b"caller-run"}},
+                 b"caller-run"),
+            )
+            for name, args, expected in variants:
+                scratch = root / name
+                (scratch / "pinned").mkdir(parents=True)
+                (scratch / "pinned" / kernel.filename).write_bytes(gzip.compress(raw))
+                guest = smoke.assemble(scratch, pins, [{"filename": "inert"}], kernel, **args)
+                archive = gzip.decompress((guest / "initrd.gz").read_bytes())
+                self.assertIn(b"guest-run\0", archive)
+                self.assertIn(expected, archive)
+                if name == "default":
+                    init = Path(smoke.__file__).with_name("guest_gamescope_init.sh").read_bytes()
+                    self.assertIn(init, archive)
+                else:
+                    self.assertIn(b"caller-init", archive)
+            with self.assertRaisesRegex(smoke.SmokeError, "^missing_guest_run$"):
+                smoke.assemble(root, pins, [], kernel)
+
     def test_sandbox_lib64_stays_under_read_only_usr(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

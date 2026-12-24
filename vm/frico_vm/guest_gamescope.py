@@ -46,6 +46,7 @@ MAX_INPUT_BYTES = 2 * 1024 * MIB
 MAX_TAR_BYTES = 512 * MIB
 MAX_INITRD_BYTES = 800 * MIB
 MAX_CAPTURE_BYTES = 512 * 1024
+MAX_GUEST_RUN_BYTES = 512 * 1024
 MAX_CONSOLE_BYTES = 2 * MIB
 MAX_MEMBERS = 16384
 FRAME_SIZE = (320, 240)
@@ -149,6 +150,40 @@ def require_static_busybox(data: bytes) -> None:
     require(stride >= 56 and count > 0 and offset + stride * count <= len(data)
             and all(struct.unpack_from("<I", data, offset + i * stride)[0] not in (2, 3)
                     for i in range(count)), "busybox_not_static")
+
+
+def read_guest_run(path: Path, pin: str) -> bytes:
+    """Freeze a caller-pinned guest executable without executing it on the host."""
+    require(SHA256.fullmatch(pin) is not None, "invalid_guest_run_pin")
+    with (directory(path.parent) as parent,
+          regular_at(parent, path.name, failure="invalid_guest_run") as source):
+        before = stamp(source)
+        info = os.fstat(source.fileno())
+        require(info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o6022
+                and 64 <= before[2] <= MAX_GUEST_RUN_BYTES, "invalid_guest_run")
+        data = source.read(MAX_GUEST_RUN_BYTES + 1)
+        require(len(data) == before[2] and stamp(source) == before, "invalid_guest_run")
+    require(sha256(data) == pin, "guest_run_digest")
+    try:
+        validate_aarch64_elf_bytes(data, "Gamescope supervisor")
+    except ManifestError as exc:
+        raise SmokeError("guest_run_not_static_aarch64") from exc
+    require(struct.unpack_from("<H", data, 16)[0] in (2, 3), "guest_run_not_static_aarch64")
+    offset = struct.unpack_from("<Q", data, 32)[0]
+    stride, count = struct.unpack_from("<HH", data, 54)
+    require(offset >= 64 and stride >= 56 and count > 0 and offset + stride * count <= len(data),
+            "guest_run_not_static_aarch64")
+    entry = struct.unpack_from("<Q", data, 24)[0]
+    executable_entry = False
+    for index in range(count):
+        kind, flags, start, vaddr, _, size, _ = struct.unpack_from(
+            "<IIQQQQQ", data, offset + index * stride
+        )
+        require(kind not in (2, 3), "guest_run_not_static_aarch64")
+        if kind == 1 and flags & 1 and vaddr <= entry < vaddr + size and start + size <= len(data):
+            executable_entry = True
+    require(executable_entry, "guest_run_not_static_aarch64")
+    return data
 
 
 class Initrd:
@@ -270,9 +305,20 @@ def extract_package(path: Path, pin: dict, initrd: Initrd, expected: dict[str, s
 
 def assemble(
     scratch: Path, pins: dict, packages: list[dict], kernel, *,
+    guest_run: bytes | None = None,
     guest_scripts: dict[str, bytes] | None = None,
     extend: Callable[[Initrd], None] | None = None,
 ) -> Path:
+    if guest_scripts is None:
+        if guest_run is None:
+            raise SmokeError("missing_guest_run")
+        guest_scripts = {
+            "init": Path(__file__).with_name("guest_gamescope_init.sh").read_bytes(),
+            "guest-run": guest_run,
+        }
+    else:
+        require(guest_run is None, "invalid_guest_scripts")
+    require(guest_scripts.keys() == {"init", "guest-run"}, "invalid_guest_scripts")
     source = scratch / "pinned"
     guest = scratch / "guest"
     guest.mkdir(mode=0o700)
@@ -297,12 +343,7 @@ def assemble(
         initrd.file("etc/group", b"root:x:0:\nkvm:x:992:fricogfx\n")
         initrd.file("etc/nsswitch.conf", b"passwd: files\ngroup: files\nhosts: files\n")
         initrd.file("etc/hosts", b"127.0.0.1 localhost frico-headless\n")
-        scripts = guest_scripts if guest_scripts is not None else {
-            dest: Path(__file__).with_name(script).read_bytes()
-            for dest, script in (("init", "guest_gamescope_init.sh"), ("guest-run", "guest_gamescope_run.sh"))
-        }
-        require(scripts.keys() == {"init", "guest-run"}, "invalid_guest_scripts")
-        for dest, content in scripts.items():
+        for dest, content in guest_scripts.items():
             initrd.file(dest, content, 0o755)
         checked = set()
         for pin in packages:
@@ -470,7 +511,7 @@ def decode_transfer(lines: list[bytes], size: int, digest: bytes) -> bytes:
     return png
 
 
-def smoke(inputs_dir: Path, work_dir: Path) -> dict:
+def smoke(inputs_dir: Path, work_dir: Path, *, guest_run: bytes) -> dict:
     pins = json.loads(PINS.read_text())
     vm = load_manifest()
     bootstrap = pins["bootstrap"]
@@ -505,7 +546,7 @@ def smoke(inputs_dir: Path, work_dir: Path) -> dict:
             source.mkdir(mode=0o700)
             for p in files:
                 verified_copy(input_fd, p["filename"], p["size"], p["sha256"], source / p["filename"])
-            guest = assemble(scratch, pins, packages, kernel)
+            guest = assemble(scratch, pins, packages, kernel, guest_run=guest_run)
             code, output = run_bounded(qemu_command(guest), timeout=GUEST_TIMEOUT,
                                        limit=MAX_CONSOLE_BYTES, label="guest")
             return evaluate_guest(code, output)
@@ -515,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs-dir", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--guest-run", required=True, type=Path, help="trusted prebuilt static ARM64 supervisor")
+    parser.add_argument("--guest-run-sha256", required=True, help="independently recorded supervisor SHA-256")
     args = parser.parse_args(argv)
     try:
         import PIL.Image  # preflight the optional local PNG reader before assembly
@@ -524,7 +567,8 @@ def main(argv: list[str] | None = None) -> int:
     previous_term = signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
     report = {"schema_version": 1, "passed": False}
     try:
-        report["capture"] = smoke(args.inputs_dir, args.work_dir)
+        guest_run = read_guest_run(args.guest_run, args.guest_run_sha256)
+        report["capture"] = smoke(args.inputs_dir, args.work_dir, guest_run=guest_run)
         report.update(passed=True, backend="headless", renderer="llvmpipe", packages=VERSIONS,
                       guest_uid=12345, guest_gid=992, guest_effective_capabilities=0,
                       guest_udmabuf_read_write=True, clean_shutdown=True,
