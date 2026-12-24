@@ -1348,16 +1348,27 @@ def compare_bundle_to_base(
     base_dir: Path,
     *,
     firmware_stage: Path | None = None,
+    check_steam_session: bool = False,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
 ) -> dict[str, Any]:
-    """Verify an existing native bundle first, then compare it read-only to an offline base.
+    """Confine opt-in input paths, then verify the bundle before reading the offline base.
 
     CLI callers always enforce the pinned production ``KERNEL_PIN`` and integration pins;
     ``kernel_pin_spec`` and ``verify_integration_pins`` are Python-only injection hooks
     for offline synthetic fixture tests.
     """
+    if check_steam_session:
+        if any(path.anchor == "//" or ".." in path.parts for path in (bundle_dir, base_dir)):
+            raise PathSafetyError("Steam session comparison paths must use a single root slash and no '..' components.")
+        try:
+            bundle_dir = validate_existing_input_dir(bundle_dir, "bundle")
+            base_dir = validate_existing_input_dir(base_dir, "base")
+        except (PathSafetyError, OSError):
+            raise PathSafetyError("Steam session comparison requires confined bundle and base directories without symlink components.") from None
+        if base_dir.is_relative_to(bundle_dir) or bundle_dir.is_relative_to(base_dir):
+            raise PathSafetyError("Steam session comparison requires separate bundle and base directories.")
     if firmware_stage is not None:
         from .firmware_stage import validate_stage_locations
 
@@ -1372,6 +1383,8 @@ def compare_bundle_to_base(
         verify_integration_pins=verify_integration_pins,
     )
     if not verification.get("verified"):
+        if check_steam_session:
+            raise BundleVerifyError("Refusing Steam session comparison on an invalid or unverified bundle.")
         raise BundleVerifyError(
             "Refusing compare-base on invalid or unverified bundle: "
             + "; ".join(verification.get("errors", [])[:5])
@@ -1413,6 +1426,17 @@ def compare_bundle_to_base(
     overlay_entries = _collect_bundle_overlay_entries(
         target_manifest, manager_manifest, wifi_manifest, audio_manifest
     )
+    steam_overlays: tuple[tuple[str, Path], ...] | None = None
+    if check_steam_session:
+        steam_overlays = tuple(
+            (label, bundle_dir / path)
+            for enabled, label, path in (
+                (include_manager, "manager_profile", "manager-profile/overlay"),
+                (include_wifi, "wifi_overlay", "wifi-overlay/overlay"),
+                (include_audio, "audio_overlay", "audio-overlay"),
+            )
+            if enabled
+        )
     return compare_base_rootfs(
         base_dir,
         overlay_entries,
@@ -1427,6 +1451,7 @@ def compare_bundle_to_base(
         expected_audio_manifest_sha256=audio_man_sha,
         require_pinned_audio_plugin=verify_integration_pins,
         firmware_stage=firmware_stage,
+        steam_overlays=steam_overlays,
     )
 
 

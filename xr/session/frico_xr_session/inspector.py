@@ -305,9 +305,19 @@ class TwoLayerRoot:
         overlay_root: Path,
         *,
         scoped_overlay: tuple[str, Path, str] | None = None,
+        additional_overlays: tuple[tuple[str, Path], ...] = (),
+        excluded_paths: frozenset[str] = frozenset(),
+        strict: bool = False,
     ) -> None:
         self.base_root = self._check_root_dir(base_root, "base_root")
         self.overlay_root = self._check_root_dir(overlay_root, "target_overlay")
+        self._layers = (
+            *((name, self._check_root_dir(path, name)) for name, path in reversed(additional_overlays)),
+            ("target_overlay", self.overlay_root),
+            ("base_root", self.base_root),
+        )
+        self._excluded_paths = excluded_paths
+        self._strict = strict
         self._scoped_layer: tuple[str, Path, str, str, frozenset[str]] | None = None
         if scoped_overlay is not None:
             sc_name, sc_path, sc_scope = scoped_overlay
@@ -339,12 +349,14 @@ class TwoLayerRoot:
         if not vpath:
             return "base_root", self.base_root, os.lstat(self.base_root)
         parts = vpath.split("/")
+        if any(vpath == path or vpath.startswith(path + "/") for path in self._excluded_paths):
+            return None, None, None
         layers: list[tuple[str, Path]] = []
         if self._scoped_layer is not None:
             sc_name, sc_root, sc_norm, sc_prefix, sc_anc = self._scoped_layer
             if vpath == sc_norm or vpath.startswith(sc_prefix) or vpath in sc_anc:
                 layers.append((sc_name, sc_root))
-        layers.extend((("target_overlay", self.overlay_root), ("base_root", self.base_root)))
+        layers.extend(self._layers)
         for layer_name, root in layers:
             cur = root
             found = True
@@ -357,6 +369,8 @@ class TwoLayerRoot:
                     found = False
                     break
                 except OSError:
+                    if self._strict:
+                        raise
                     found = False
                     break
                 # Stop early if an intermediate component is a symlink (handled by caller)
@@ -414,10 +428,13 @@ class TwoLayerRoot:
                 continue
 
             candidate = "/".join([*resolved_parts, part])
+            if candidate in self._excluded_paths:
+                return VirtualLookup(requested=vpath, status="excluded_path")
             layer, host_p, st = self._lstat_raw(candidate)
             if layer is None or host_p is None or st is None:
-                # Try usr-merge alias if leading lib/lib64/bin/sbin is missing directly
-                if not resolved_parts and part in ("lib", "lib64", "bin", "sbin"):
+                # The legacy audit infers usr-merge aliases. Strict launch paths
+                # must instead exist in the proposed tree, including any alias.
+                if not self._strict and not resolved_parts and part in ("lib", "lib64", "bin", "sbin"):
                     mapped = "lib" if part in ("lib", "lib64") else "bin"
                     mlayer, mhost, mst = self._lstat_raw(f"usr/{mapped}")
                     if mlayer is not None and mst is not None and stat.S_ISDIR(mst.st_mode):
@@ -465,9 +482,10 @@ class TwoLayerRoot:
 
             if pending:
                 if not stat.S_ISDIR(st.st_mode):
+                    status = "unresolved_symlink" if chain else "missing"
                     return VirtualLookup(
                         requested=vpath,
-                        status="unresolved_symlink" if chain else "missing",
+                        status="non_directory_parent" if self._strict else status,
                         resolved_vpath=candidate,
                         symlink_chain=tuple(chain),
                         detail=f"non-directory component /{candidate}",
@@ -516,20 +534,31 @@ class TwoLayerRoot:
         )
 
     def read_bytes_with_mode(
-        self, vpath: str, *, max_bytes: int = MAX_INSPECT_TEXT_BYTES
+        self, vpath: str, *, max_bytes: int = MAX_INSPECT_TEXT_BYTES, prefix_only: bool = False
     ) -> tuple[bytes | None, int | None, VirtualLookup, str | None]:
         res = self.resolve(vpath)
         if res.status != "file" or res.host_path is None:
             return None, None, res, res.detail or f"/{vpath} status={res.status}"
         try:
-            fd = os.open(
-                res.host_path,
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
-            )
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            if self._strict:
+                layer_root = dict(self._layers)[res.layer]
+                parent, _, leaf = (res.resolved_vpath or "").rpartition("/")
+                dir_fd = self._open_layer_dirfd_nofollow(layer_root, parent, strict=True)
+                if dir_fd is None:
+                    return None, None, res, "Virtual file parent is unavailable."
+                try:
+                    fd = os.open(leaf, flags, dir_fd=dir_fd)
+                finally:
+                    os.close(dir_fd)
+            else:
+                fd = os.open(res.host_path, flags)
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):
                     return None, None, res, f"/{vpath} is not a regular file"
+                if prefix_only:
+                    return os.read(fd, max_bytes), st.st_mode, res, None
                 if st.st_size > max_bytes:
                     return None, st.st_mode, res, f"/{vpath} exceeds bounded read limit ({st.st_size} > {max_bytes})"
                 chunks: list[bytes] = []
@@ -553,12 +582,14 @@ class TwoLayerRoot:
         return data, res, err
 
     @staticmethod
-    def _open_layer_dirfd_nofollow(layer_root: Path, resolved_vpath: str) -> int | None:
+    def _open_layer_dirfd_nofollow(layer_root: Path, resolved_vpath: str, *, strict: bool = False) -> int | None:
         """Walk ``resolved_vpath`` component-by-component inside ``layer_root`` with O_DIRECTORY|O_NOFOLLOW."""
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
         try:
             cur_fd = os.open(layer_root, flags)
         except OSError:
+            if strict:
+                raise
             return None
         if not resolved_vpath:
             return cur_fd
@@ -568,14 +599,16 @@ class TwoLayerRoot:
                 return None
             try:
                 next_fd = os.open(part, flags, dir_fd=cur_fd)
-            except OSError:
+            except OSError as exc:
                 os.close(cur_fd)
+                if strict and not isinstance(exc, FileNotFoundError):
+                    raise
                 return None
             os.close(cur_fd)
             cur_fd = next_fd
         return cur_fd
 
-    def list_merged_dir(self, vpath: str) -> list[str]:
+    def list_merged_dir(self, vpath: str, *, limit: int | None = None) -> list[str]:
         """List merged entry names in a virtual directory across active layers (read-only, nofollow per component)."""
         res = self.resolve(vpath)
         if res.status != "dir" or res.resolved_vpath is None:
@@ -586,15 +619,20 @@ class TwoLayerRoot:
             _sc_name, sc_root, sc_norm, sc_prefix, _sc_anc = self._scoped_layer
             if res.resolved_vpath == sc_norm or res.resolved_vpath.startswith(sc_prefix):
                 layer_roots.append(sc_root)
-        layer_roots.extend((self.overlay_root, self.base_root))
+        layer_roots.extend(path for _, path in self._layers)
         for layer_root in layer_roots:
-            dir_fd = self._open_layer_dirfd_nofollow(layer_root, res.resolved_vpath)
+            dir_fd = self._open_layer_dirfd_nofollow(layer_root, res.resolved_vpath, strict=self._strict)
             if dir_fd is None:
                 continue
             try:
-                for name in os.listdir(dir_fd):
-                    names.add(name)
+                with os.scandir(dir_fd) as entries:
+                    for entry in entries:
+                        names.add(entry.name)
+                        if limit is not None and len(names) > limit:
+                            raise SessionAuditError("Virtual directory exceeds the entry budget.")
             except OSError:
+                if limit is not None:
+                    raise
                 continue
             finally:
                 os.close(dir_fd)
@@ -607,12 +645,14 @@ def inspect_elf64_aarch64_bytes(
     expect_shared_object: bool = False,
     parse_dynamic: bool = True,
     check_exports: tuple[str, ...] = (),
+    require_executable_entry: bool = False,
 ) -> dict[str, Any]:
     """Pure-Python read-only ELF64 Little-Endian AArch64 structural, DT_NEEDED, and .dynsym inspector.
 
     Requires a minimally structurally loadable ELF64 image: valid ELF header, bounded program
     header table with at least one loadable PT_LOAD segment, all segment file extents within
     EOF, and (when section headers are present) bounded section table and non-NOBITS extents.
+    The direct-launch caller also requires a file-backed AArch64 entry instruction.
     """
     nbytes = len(data)
     if nbytes < 64 or data[:4] != ELF_MAGIC:
@@ -656,7 +696,7 @@ def inspect_elf64_aarch64_bytes(
             "detail": f"expected ET_EXEC/ET_DYN, got e_type={e_type}",
         }
 
-    e_phoff, e_shoff = struct.unpack_from("<QQ", data, 32)
+    e_entry, e_phoff, e_shoff = struct.unpack_from("<QQQ", data, 24)
     e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHHH", data, 52)
     if e_ehsize < 64:
         return {
@@ -685,9 +725,10 @@ def inspect_elf64_aarch64_bytes(
         }
 
     pt_load_count = 0
+    entry_file_backed = False
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
-        p_type, _p_flags, p_offset, _p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = (
+        p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = (
             struct.unpack_from("<IIQQQQQQ", data, off)
         )
         if p_filesz > 0 and p_offset + p_filesz > nbytes:
@@ -714,6 +755,8 @@ def inspect_elf64_aarch64_bytes(
                 }
             if p_memsz > 0 and p_filesz > 0:
                 pt_load_count += 1
+            if require_executable_entry and (p_flags & 1) and 0 <= e_entry - p_vaddr <= p_filesz - 4:
+                entry_file_backed = True
 
     if pt_load_count == 0:
         return {
@@ -721,6 +764,13 @@ def inspect_elf64_aarch64_bytes(
             "code": "invalid_elf_structure",
             "machine": machine_name,
             "detail": "ELF64 image has no file-backed loadable PT_LOAD segment",
+        }
+    if require_executable_entry and (e_entry == 0 or e_entry % 4 != 0 or not entry_file_backed):
+        return {
+            "ok": False,
+            "code": "invalid_elf_entry",
+            "machine": machine_name,
+            "detail": "AArch64 entry must be nonzero, aligned, and backed by four bytes in an executable PT_LOAD.",
         }
 
     sections: list[tuple[int, int, int, int, int]] = []
@@ -922,7 +972,9 @@ def _inspect_binary_entry(
     expect_shared_object: bool = False,
     parse_dynamic: bool = False,
     require_executable: bool = False,
+    require_executable_entry: bool = False,
     check_exports: tuple[str, ...] = (),
+    required_markers: tuple[bytes, ...] = (),
 ) -> dict[str, Any]:
     """Inspect a binary/shared-object path, distinguishing absent, dir decoy, bad symlink, mode, and ELF validity."""
     res = root.resolve(vpath)
@@ -958,6 +1010,7 @@ def _inspect_binary_entry(
         expect_shared_object=expect_shared_object,
         parse_dynamic=parse_dynamic,
         check_exports=check_exports,
+        require_executable_entry=require_executable_entry,
     )
     if not elf["ok"]:
         return {
@@ -967,6 +1020,8 @@ def _inspect_binary_entry(
             "machine": elf.get("machine"),
             "detail": elf["detail"],
         }
+    if any(marker not in data for marker in required_markers):
+        return {"status": "missing_binary_markers"}
     out: dict[str, Any] = {
         "path": f"/{vpath}",
         "status": "ok_aarch64",
