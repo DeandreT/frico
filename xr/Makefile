@@ -25,7 +25,14 @@ ANDROID_RUSTFLAGS ?= -Zthreads=4
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -Isrc
 CXXFLAGS_FIXTURE := -std=c++17 -Wall -Wextra -Werror -O2 -Ibridge
 PROBE_MANIFEST := src/Cargo.toml
+BRIDGE_MANIFEST := bridge/Cargo.toml
 RUST_OUT := $(abspath $(OUT_DIR)/cargo)
+BRIDGE_OUT := $(RUST_OUT)/bridge
+BRIDGE_CARGO = RUSTUP_AUTO_INSTALL=0 $(CARGO) --config 'target."cfg(unix)".rustflags=["-Zthreads=4","-Crelocation-model=pic"]'
+BRIDGE_OFFLINE = --offline --locked --manifest-path "$(BRIDGE_MANIFEST)" --target-dir "$(BRIDGE_OUT)"
+BRIDGE_HOST_OBJ := $(abspath $(OUT_DIR)/frico_pico4_contract.o)
+BRIDGE_ARM64_OBJ := $(abspath $(OUT_DIR)/frico_pico4_contract_arm64.o)
+BRIDGE_EXPORTS := -Wl,--version-script=bridge/fixture_exports.map -Wl,--gc-sections -Wl,--no-undefined
 PROBE_CARGO_ENV = RUSTUP_AUTO_INSTALL=0 OPENXR_BINDING_INCLUDE="$(abspath $(OUT_DIR)/oxr_inc)"
 PROBE_BUILD = $(CARGO) build --offline --manifest-path "$(PROBE_MANIFEST)" --target-dir "$(RUST_OUT)" --release
 ARM64_GNU := aarch64-unknown-linux-gnu
@@ -37,7 +44,7 @@ ANDROID_NDK_CANDIDATE := $(firstword $(wildcard $(ANDROID_NDK_HOME)/toolchains/l
 ANDROID_CC ?= $(ANDROID_NDK_CANDIDATE)
 ANDROID_NDK_SYSROOT ?= $(abspath $(dir $(ANDROID_CC))/../sysroot)
 
-.PHONY: all linux linux-dlopen linux-arm64 android-arm64 test-arm64-openxr-abi openvr-fixture openvr-fixture-arm64 test clean
+.PHONY: all linux linux-dlopen linux-arm64 android-arm64 test-arm64-openxr-abi openvr-fixture openvr-fixture-arm64 pico4-contract-arm64 test-pico4-contract test clean
 
 all: linux
 
@@ -96,21 +103,34 @@ test-arm64-openxr-abi: $(OUT_DIR)/oxr_inc/openxr
 		"$(RUST_OUT)/$(ARM64_MUSL)/release/libxr_capability.a" "$$libdir/self-contained/libunwind.a" \
 		-o "$(OUT_DIR)/test_aarch64_harness"
 
+# Cargo does not track the extra --emit output. Use a private output name per
+# invocation and publish the object only after rustc has completed.
+define build_bridge_object
+	set -eu; tmp=$$(mktemp "$(1).XXXXXX"); trap 'rm -f -- "$$tmp"' 0; \
+		$(BRIDGE_CARGO) rustc $(BRIDGE_OFFLINE) --release --lib $(2) -- --emit=obj="$$tmp"; \
+		mv -- "$$tmp" "$(1)"
+endef
+
 # OFFLINE TEST FIXTURE ONLY: native Linux OpenVR 2.18+ contract fixture (not for production)
 openvr-fixture: $(OUT_DIR)/ovr_inc/openvr
-	$(CC) -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -fPIC -Ibridge -c \
-		bridge/frico_pico4_contract.c -o "$(OUT_DIR)/frico_pico4_contract.o"
+	$(call build_bridge_object,$(BRIDGE_HOST_OBJ))
 	$(CXX) $(CXXFLAGS_FIXTURE) -shared -fPIC -fvisibility=hidden -isystem "$(OUT_DIR)/ovr_inc" \
-		bridge/frico_pico4_openvr_bridge.cpp "$(OUT_DIR)/frico_pico4_contract.o" \
-		-lm -o "$(OUT_DIR)/libfrico_pico4_openvr_fixture.so"
+		bridge/frico_pico4_openvr_bridge.cpp "$(BRIDGE_HOST_OBJ)" \
+		$(BRIDGE_EXPORTS) -lm -o "$(OUT_DIR)/libfrico_pico4_openvr_fixture.so"
+
+# Link the no_std PIC object rather than a Rust archive that bundles compiler
+# builtins. Zig supplies the runtime for both the GNU fixture and musl harness.
+pico4-contract-arm64: | $(OUT_DIR)
+	$(call build_bridge_object,$(BRIDGE_ARM64_OBJ),--target $(ARM64_MUSL))
 
 # OFFLINE TEST FIXTURE ONLY: cross-compiled Linux ARM64 OpenVR 2.18+ contract fixture
-openvr-fixture-arm64: $(OUT_DIR)/ovr_inc/openvr
-	$(ZIG) cc -target $(GLIBC_TARGET) -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -fPIC -Ibridge -c \
-		bridge/frico_pico4_contract.c -o "$(OUT_DIR)/frico_pico4_contract_arm64.o"
+openvr-fixture-arm64: $(OUT_DIR)/ovr_inc/openvr pico4-contract-arm64
 	$(ZIG) c++ -target $(GLIBC_TARGET) $(CXXFLAGS_FIXTURE) -shared -fPIC -fvisibility=hidden -isystem "$(OUT_DIR)/ovr_inc" \
-		bridge/frico_pico4_openvr_bridge.cpp "$(OUT_DIR)/frico_pico4_contract_arm64.o" \
-		-lm -o "$(OUT_DIR)/libfrico_pico4_openvr_fixture_arm64.so"
+		bridge/frico_pico4_openvr_bridge.cpp "$(BRIDGE_ARM64_OBJ)" \
+		$(BRIDGE_EXPORTS) -lm -o "$(OUT_DIR)/libfrico_pico4_openvr_fixture_arm64.so"
+
+test-pico4-contract:
+	$(BRIDGE_CARGO) nextest run $(BRIDGE_OFFLINE)
 
 # Offline self-cleaning functional, OpenVR fixture, contract, ARM64, and Android compile suite
 # Honors TMPDIR (defaults to /tmp).

@@ -554,18 +554,10 @@ else
 fi
 
 echo "=== [7/8] Testing OpenVR 2.18 contract fixture & pinned 2026.12.6 SteamVR contracts ==="
+make_probe test-pico4-contract
 if [[ -f "${OPENVR_INCLUDE_DIR}/openvr_driver.h" ]]; then
-    ${CC_HOST} ${CFLAGS_STRICT} -fPIC -c \
-        -I"${XR_DIR}/bridge" \
-        "${XR_DIR}/bridge/frico_pico4_contract.c" \
-        -o "${TMPD}/frico_pico4_contract.o"
-
-    ${CXX_HOST} ${CXXFLAGS_STRICT} -shared -fPIC -fvisibility=hidden \
-        -I"${XR_DIR}/bridge" -isystem "${TMPD}/ovr_inc" \
-        "${XR_DIR}/bridge/frico_pico4_openvr_bridge.cpp" \
-        "${TMPD}/frico_pico4_contract.o" \
-        -lm \
-        -o "${TMPD}/libfrico_pico4_openvr_bridge.so"
+    make_probe openvr-fixture "OPENVR_INCLUDE_DIR=${OPENVR_INCLUDE_DIR}" "CXX=${CXX_HOST}"
+    ln -s "${TMPD}/probe/libfrico_pico4_openvr_fixture.so" "${TMPD}/libfrico_pico4_openvr_bridge.so"
 
     nm -D --defined-only "${TMPD}/libfrico_pico4_openvr_bridge.so" | grep -q " T HmdDriverFactory$"
     echo "PASS: libfrico_pico4_openvr_bridge.so (test fixture) exports HmdDriverFactory"
@@ -573,7 +565,7 @@ if [[ -f "${OPENVR_INCLUDE_DIR}/openvr_driver.h" ]]; then
     ${CXX_HOST} ${CXXFLAGS_STRICT} \
         -I"${XR_DIR}/bridge" -isystem "${TMPD}/ovr_inc" \
         "${XR_DIR}/tests/test_openvr_bridge.cpp" \
-        "${TMPD}/frico_pico4_contract.o" \
+        "${TMPD}/probe/frico_pico4_contract.o" \
         -ldl -lm \
         -o "${TMPD}/test_openvr_bridge"
 
@@ -609,19 +601,10 @@ if command -v zig >/dev/null 2>&1; then
     echo "PASS: frico-xr-headless-session-check-aarch64 cross-compiled cleanly"
 
     if [[ -f "${OPENVR_INCLUDE_DIR}/openvr_driver.h" ]]; then
-        zig cc -target aarch64-linux-gnu.2.31 ${CFLAGS_STRICT} -fPIC -c \
-            -I"${XR_DIR}/bridge" \
-            "${XR_DIR}/bridge/frico_pico4_contract.c" \
-            -o "${TMPD}/frico_pico4_contract_arm64.o"
+        make_probe openvr-fixture-arm64 "OPENVR_INCLUDE_DIR=${OPENVR_INCLUDE_DIR}"
+        ln -s "${TMPD}/probe/libfrico_pico4_openvr_fixture_arm64.so" "${TMPD}/libfrico_pico4_openvr_fixture_arm64.so"
 
-        zig c++ -target aarch64-linux-gnu.2.31 ${CXXFLAGS_STRICT} -shared -fPIC -fvisibility=hidden \
-            -I"${XR_DIR}/bridge" -isystem "${TMPD}/ovr_inc" \
-            "${XR_DIR}/bridge/frico_pico4_openvr_bridge.cpp" \
-            "${TMPD}/frico_pico4_contract_arm64.o" \
-            -lm \
-            -o "${TMPD}/libfrico_pico4_openvr_fixture_arm64.so"
-
-        FILE_OVR_ARM64="$(file "${TMPD}/libfrico_pico4_openvr_fixture_arm64.so")"
+        FILE_OVR_ARM64="$(file -L "${TMPD}/libfrico_pico4_openvr_fixture_arm64.so")"
         echo "Built: ${FILE_OVR_ARM64}"
         echo "${FILE_OVR_ARM64}" | grep -q "ELF 64-bit LSB shared object"
         echo "${FILE_OVR_ARM64}" | grep -q "ARM aarch64"
@@ -630,10 +613,11 @@ if command -v zig >/dev/null 2>&1; then
     fi
 
     if command -v qemu-aarch64 >/dev/null 2>&1; then
+        make_probe pico4-contract-arm64
         zig cc -target aarch64-linux-musl -static ${CFLAGS_STRICT} \
             -I"${XR_DIR}/bridge" \
-            "${XR_DIR}/bridge/frico_pico4_contract.c" \
             "${XR_DIR}/tests/test_pico4_contract_aarch64.c" \
+            "${TMPD}/probe/frico_pico4_contract_arm64.o" \
             -lm \
             -o "${TMPD}/test_pico4_contract_aarch64"
         qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/test_pico4_contract_aarch64"
