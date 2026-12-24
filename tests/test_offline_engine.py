@@ -39,6 +39,7 @@ _FRICO_SUITES = (
     "system-audio",
     "steamframe",
     "xr-session",
+    "xr-driver",
     "xr-controllers",
     "target",
     "vm",

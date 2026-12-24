@@ -4,16 +4,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
+import sys
+from tempfile import TemporaryDirectory
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from frico_xr_driver._smoke_manifest import (
+    REPO_ROOT,
     DriverClosureManifest,
+    DriverPackageSpec,
     DriverSmokeError,
     _validate_safe_relpath,
 )
@@ -23,8 +28,6 @@ if TYPE_CHECKING:
 
 
 class VmManifestApi(Protocol):
-    def sha256_file(self, path: Path) -> tuple[int, str]: ...
-
     def validate_aarch64_elf_bytes(self, data: bytes, label: str) -> None: ...
 
 
@@ -163,36 +166,161 @@ def _extract_elf_build_id_bytes(data: bytes) -> str | None:
     return None
 
 
+def _file_integrity() -> ModuleType:
+    """Load the checkout's existing paired verifier only for package operations."""
+    system_src = str(REPO_ROOT / "system" / "src")
+    if system_src not in sys.path:
+        sys.path.insert(0, system_src)
+    from frico_system import _file_integrity as integrity
+
+    return integrity
+
+
+def _package_directory(pkg_dir: Path) -> Path:
+    resolved = pkg_dir.resolve()
+    if not resolved.is_dir():
+        raise DriverSmokeError(f"Package directory does not exist: {pkg_dir}")
+    return resolved
+
+
+def _size_mismatch(pkg: DriverPackageSpec, actual: int) -> str:
+    return f"Size mismatch for {pkg.filename}: expected {pkg.size} B, got {actual} B"
+
+
+def _sha_mismatch(pkg: DriverPackageSpec, actual: str) -> str:
+    return f"SHA-256 mismatch for {pkg.filename}: expected {pkg.sha256}, got {actual}"
+
+
+def _package_problem(pkg: DriverPackageSpec, path: Path) -> str | None:
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        info = None
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return f"Missing or non-regular package archive: {pkg.filename}"
+    if info.st_size != pkg.size:
+        return _size_mismatch(pkg, info.st_size)
+    return None
+
+
+def verify_package_inputs(
+    manifest: DriverClosureManifest, pkg_dir: Path
+) -> dict[str, Any]:
+    """Report the complete offline closure using bounded Rust digests."""
+    resolved = _package_directory(pkg_dir)
+    integrity = _file_integrity()
+    inputs = [
+        (pkg, resolved / pkg.filename, _package_problem(pkg, resolved / pkg.filename))
+        for pkg in manifest.packages
+    ]
+    digests = integrity.check_files(
+        [
+            integrity.FileCheck(path, max_bytes=pkg.size, follow_symlinks=False)
+            for pkg, path, problem in inputs
+            if problem is None
+        ]
+    )
+    verified: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for pkg, path, problem in inputs:
+        if problem is not None:
+            errors.append(problem)
+            continue
+        result = next(digests)
+        if isinstance(result, integrity.IntegrityError):
+            errors.append(str(result))
+            continue
+        actual_sha, actual_size = result
+        if actual_size != pkg.size:
+            errors.append(_size_mismatch(pkg, actual_size))
+            continue
+        if actual_sha != pkg.sha256:
+            errors.append(_sha_mismatch(pkg, actual_sha))
+            continue
+        verified.append(
+            {
+                "name": pkg.name,
+                "filename": pkg.filename,
+                "path": str(path),
+                "size": actual_size,
+                "sha256": actual_sha,
+            }
+        )
+    return {
+        "manifest_name": manifest.name,
+        "pkg_dir": str(resolved),
+        "passed": not errors,
+        "verified_count": len(verified),
+        "expected_count": len(manifest.packages),
+        "verified_packages": verified,
+        "errors": errors,
+    }
+
+
+def _snapshot_packages(
+    manifest: DriverClosureManifest, pkg_dir: Path, scratch: Path
+) -> list[tuple[DriverPackageSpec, Path]]:
+    integrity = _file_integrity()
+    staged: list[tuple[DriverPackageSpec, Path]] = []
+    errors: list[str] = []
+    for index, pkg in enumerate(manifest.packages):
+        source = pkg_dir / pkg.filename
+        problem = _package_problem(pkg, source)
+        if problem is not None:
+            errors.append(problem)
+            continue
+        try:
+            with integrity.verified_package_snapshot(
+                source, pkg.sha256, max_bytes=pkg.size, directory=scratch
+            ) as (snapshot, (actual_sha, actual_size)):
+                if actual_size != pkg.size:
+                    errors.append(_size_mismatch(pkg, actual_size))
+                    continue
+                if actual_sha != pkg.sha256:
+                    errors.append(_sha_mismatch(pkg, actual_sha))
+                    continue
+                # The shared path-only extractor selects its codec by basename.
+                package_dir = scratch / str(index)
+                package_dir.mkdir(mode=0o700)
+                path = package_dir / source.name
+                with path.open("xb") as output:
+                    shutil.copyfileobj(snapshot, output)
+        except integrity.IntegrityError as exc:
+            errors.append(str(exc))
+            continue
+        staged.append((pkg, path))
+    if errors:
+        raise DriverSmokeError(
+            "Input package verification failed:\n  - " + "\n  - ".join(errors)
+        )
+    return staged
+
+
 def collect_verified_entries(
     manifest: DriverClosureManifest,
     pkg_dir: Path,
     *,
     vm_helpers: tuple[VmManifestApi, VmArchiveApi],
-    verify_package_inputs: Callable[[DriverClosureManifest, Path], dict[str, Any]],
 ) -> tuple[list[CpioEntry], dict[str, dict[str, Any]]]:
-    """Single unified verifier + allowlisted extractor returning ``(CpioEntry[], verified_members)``.
+    """Snapshot the full closure before decoding any package or writing a sysroot."""
+    resolved = _package_directory(pkg_dir)
+    with TemporaryDirectory(prefix="frico-driver-packages-") as scratch:
+        packages = _snapshot_packages(manifest, resolved, Path(scratch))
+        return _collect_members(manifest, packages, vm_helpers)
 
-    Verifies every archive's SHA-256 and byte size, extracts only allowlisted files/symlinks
-    via ``vm/frico_vm/initramfs.py``, rejects path collisions and file/symlink-vs-directory
-    ancestor conflicts before touching disk, and checks every expected member's SHA-256,
-    exact size, ELF64 AArch64 header, and GNU Build ID in memory.
-    """
+
+def _collect_members(
+    manifest: DriverClosureManifest,
+    packages: list[tuple[DriverPackageSpec, Path]],
+    vm_helpers: tuple[VmManifestApi, VmArchiveApi],
+) -> tuple[list[CpioEntry], dict[str, dict[str, Any]]]:
     vm_manifest, vm_initramfs = vm_helpers
-
-    check = verify_package_inputs(manifest, pkg_dir)
-    if not check["passed"]:
-        raise DriverSmokeError(
-            "Input package verification failed:\n  - " + "\n  - ".join(check["errors"])
-        )
-
-    resolved_pkg_dir = pkg_dir.resolve()
     collected: list[CpioEntry] = []
     seen_paths: dict[str, int] = {}
     required_parent_dirs: set[str] = set()
     verified_members: dict[str, dict[str, Any]] = {}
 
-    for pkg in manifest.packages:
-        pkg_path = resolved_pkg_dir / pkg.filename
+    for pkg, pkg_path in packages:
         entries = vm_initramfs.extract_allowlisted_entries(pkg_path, pkg.extract_files)
         for entry in entries:
             norm = _validate_safe_relpath(

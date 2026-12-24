@@ -99,7 +99,7 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     # Target and VM fixtures exercise sibling native/system assembly paths.
     PythonTestSuite("target", ("target/src",), "target/tests", needs_engine=True),
     PythonTestSuite("vm", ("vm",), "vm/tests", needs_engine=True),
-    PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
+    PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests", needs_engine=True),
     PythonTestSuite(
         "xr-session", ("xr/session",), "xr/session/tests", needs_engine=True
     ),
