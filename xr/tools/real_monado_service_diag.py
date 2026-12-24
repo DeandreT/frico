@@ -27,14 +27,16 @@ Design boundaries:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 from types import ModuleType
-from typing import Any
+from typing import Any, BinaryIO
 import urllib.parse
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -48,6 +50,7 @@ import _monado_service_evidence
 import _monado_service_inputs
 import _monado_service_sandbox
 import _monado_service_selftest
+import _monado_verified_inputs as _verified_inputs
 import real_monado_openxr_diag as client_diag
 
 MAX_COMPRESSED_BYTES = 320 * 1024 * 1024
@@ -191,6 +194,8 @@ def _extract_pkg_to_tree(
     base_root: Path,
     icd_root: Path,
     seen_paths: dict[str, str],
+    *,
+    verified: BinaryIO,
 ) -> tuple[list[str], int]:
     return _monado_service_inputs._extract_pkg_to_tree(
         pkg_name,
@@ -198,6 +203,7 @@ def _extract_pkg_to_tree(
         base_root,
         icd_root,
         seen_paths,
+        verified=verified,
         select_member=_select_extract_member,
         store_member=_stage_bytes_or_symlink_no_overwrite,
         icd_files=LAVAPIPE_ICD_FILES,
@@ -520,6 +526,7 @@ def verify_and_stage_service_inputs(
     *,
     packages_lock: Path | None = None,
     repo_root: Path = DEFAULT_REPO_ROOT,
+    scratch_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Verify all 51 pinned packages and stage base + ICD trees by reusing xr/driver & client_diag APIs."""
     pins = resolve_service_closure_pins(repo_root)
@@ -536,73 +543,89 @@ def verify_and_stage_service_inputs(
     lock_entries: dict[str, str] | None = None
     if packages_lock is not None:
         lock_entries = client_diag._parse_packages_lock(
-            packages_lock, pins["overpressure_packages_lock"]["sha256"]
+            packages_lock,
+            pins["overpressure_packages_lock"]["sha256"],
+            scratch_dir=scratch_dir,
         )
 
-    # Pre-check every pinned package nonblockingly (rejects FIFOs/symlinks/size/SHA mismatches before any extraction)
-    pkg_by_name = {p["name"]: p for p in pins["packages"]}
-    total_bytes = 0
-    for pkg in pins["packages"]:
-        pkg_path = inputs_dir / pkg["filename"]
-        actual_size, actual_sha = client_diag._sha256_regular_file(
-            pkg_path, max_bytes=128 * 1024 * 1024, nofollow=True, label=pkg["filename"]
-        )
-        if actual_size != pkg["size"]:
-            raise ServiceDiagError(
-                f"{pkg['filename']}: size mismatch (expected {pkg['size']}, got {actual_size})"
-            )
-        if actual_sha != pkg["sha256"]:
-            raise ServiceDiagError(
-                f"{pkg['filename']}: SHA-256 mismatch (expected {pkg['sha256']}, got {actual_sha})"
-            )
+    # Finish the ordered precheck before any consumer extracts a member.
+    digests: dict[str, _verified_inputs.PackageDigest] = {}
+    packages = pins["packages"]
+    for pkg in packages:
+        filename = pkg["filename"]
+        digest = _verified_inputs.package_digest(inputs_dir / filename)
+        _verified_inputs.check_pin(pkg, digest, error=ServiceDiagError)
         if (
             lock_entries is not None
-            and pkg["filename"] in lock_entries
-            and lock_entries[pkg["filename"]] != actual_sha
+            and filename in lock_entries
+            and lock_entries[filename] != digest[0]
         ):
-            raise ServiceDiagError(f"{pkg['filename']}: packages.lock mismatch")
-        total_bytes += actual_size
+            raise ServiceDiagError(f"{filename}: packages.lock mismatch")
+        digests[filename] = digest
 
-    # Layer 1: Reuse xr/driver's verified stage_verified_sysroot directly (39 pinned archives, 64 verified ARM64 ELF members)
-    driver_stage_rep = driver_smoke.stage_verified_sysroot(
-        full_driver_manifest, inputs_dir, base_root
-    )
-
-    seen_paths: dict[str, str] = {}
-    for rel in driver_stage_rep.get("verified_members", {}):
-        seen_paths[rel] = "xr/driver"
-
-    # Layer 2: Reuse client_diag.verify_inputs_dir for OpenXR loader + jsoncpp + pico4-monado OpenXR client files
-    oxr_rep, oxr_extracted = client_diag.verify_inputs_dir(
-        inputs_dir, packages_lock=packages_lock, repo_root=repo_root
-    )
-    for rel, (kind, payload) in oxr_extracted.items():
-        _stage_bytes_or_symlink_no_overwrite(
-            base_root, rel, kind, payload, seen_paths, "xr/openxr_client"
+    with (
+        tempfile.TemporaryDirectory(
+            prefix="frico-monado-service-inputs-", dir=scratch_dir
+        ) as td,
+        ExitStack() as stack,
+    ):
+        stage = Path(td)
+        snapshots = {
+            name: stack.enter_context(
+                _verified_inputs.package_snapshot(inputs_dir / name, digest, stage)
+            )
+            for name, digest in digests.items()
+        }
+        # Keep the driver's existing protection against staging over the caller's inputs.
+        driver_smoke._validate_fresh_output_dir(
+            base_root, [inputs_dir], label="sysroot_dir"
+        )
+        driver_dir = stage / "driver-packages"
+        driver_dir.mkdir(mode=0o700)
+        for pkg in full_driver_manifest.packages:
+            verified, _ = snapshots[pkg.filename]
+            # The unchanged driver consumes regular files by their manifest basename.
+            with (driver_dir / pkg.filename).open("xb") as output:
+                shutil.copyfileobj(verified, output, length=1024 * 1024)
+        driver_stage_rep = driver_smoke.stage_verified_sysroot(
+            full_driver_manifest, driver_dir, base_root
         )
 
-    # Layer 3: Extract ONLY the 10 Lavapipe-only packages + extra non-overlapping XCB libs needed by libvulkan_lvp.so
-    delta_pkgs = [*pins["lavapipe_delta_packages"], "libxcb"]
-    for pname in delta_pkgs:
-        pkg = pkg_by_name[pname]
-        pkg_path = inputs_dir / pkg["filename"]
-        _extract_pkg_to_tree(
-            pname,
-            pkg_path,
-            base_root,
-            icd_root,
-            seen_paths,
+        seen_paths = dict.fromkeys(
+            driver_stage_rep.get("verified_members", {}), "xr/driver"
         )
-
-    for icd_rel in LAVAPIPE_ICD_FILES:
-        if not (icd_root / icd_rel).is_file():
-            raise ServiceDiagError(
-                f"Lavapipe ICD artifact missing from staging overlay: {icd_rel}"
+        # Layer 2: Apply the client policy to the already verified service inputs.
+        oxr_rep, oxr_extracted = client_diag._verify_input_packages(
+            inputs_dir,
+            client_diag.resolve_diagnostic_pins(repo_root),
+            lock_entries,
+            stage,
+            snapshots=snapshots,
+        )
+        for rel, (kind, payload) in oxr_extracted.items():
+            _stage_bytes_or_symlink_no_overwrite(
+                base_root, rel, kind, payload, seen_paths, "xr/openxr_client"
             )
 
+        # Layer 3: Stage the allowlisted Lavapipe delta and extra XCB library members.
+        pkg_by_name = {pkg["name"]: pkg for pkg in packages}
+        for name in [*pins["lavapipe_delta_packages"], "libxcb"]:
+            pkg_path = inputs_dir / pkg_by_name[name]["filename"]
+            verified, _ = snapshots[pkg_path.name]
+            verified.seek(0)
+            _extract_pkg_to_tree(
+                name, pkg_path, base_root, icd_root, seen_paths, verified=verified
+            )
+
+        for icd_rel in LAVAPIPE_ICD_FILES:
+            if not (icd_root / icd_rel).is_file():
+                raise ServiceDiagError(
+                    f"Lavapipe ICD artifact missing from staging overlay: {icd_rel}"
+                )
+
     return {
-        "verified_package_count": len(pins["packages"]),
-        "total_compressed_bytes": total_bytes,
+        "verified_package_count": len(packages),
+        "total_compressed_bytes": sum(size for _, size in digests.values()),
         "driver_staged_entries": driver_stage_rep["staged_entries_count"],
         "driver_verified_elf_members": driver_stage_rep["verified_elf_members_count"],
         "openxr_client_verified_members": len(oxr_rep["verified_member_digests"]),
@@ -660,6 +683,7 @@ def run_isolated_service_diagnostic(
             icd_root,
             packages_lock=packages_lock,
             repo_root=repo_root,
+            scratch_dir=td_path,
         )
         (base_root / "usr/bin").mkdir(parents=True, exist_ok=True)
         (base_root / "etc/openxr/1").mkdir(parents=True, exist_ok=True)

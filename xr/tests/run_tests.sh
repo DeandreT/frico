@@ -578,8 +578,7 @@ fi
     --self-test \
     --fixture-dir "${XR_DIR}/tests/fixtures/overpressure-2026.12.6"
 
-"${PYTHON}" "${XR_DIR}/tools/real_monado_openxr_diag.py" self-test
-"${PYTHON}" "${XR_DIR}/tools/real_monado_service_diag.py" self-test
+TMPDIR="${TMPD}" "${PYTHON}" -B "${SCRIPT_DIR}/run_monado_offline_tests.py"
 
 PYTHONPATH="${XR_DIR}/tools" "${PYTHON}" -B -c \
     'from pathlib import Path; from _monado_service_sandbox import _compile_sandbox_supervisor; import sys; _compile_sandbox_supervisor(Path(sys.argv[1]))' \
