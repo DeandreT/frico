@@ -12,7 +12,7 @@
     "service_activation_policy_included": false,
     "boot_ready": false,
     "flashable_image": false,
-    "note": "Supplies verified FOSS Gamescope (OpenVR backend), Xwayland, xkbcomp/xkeyboard-config, sdl2-compat + sdl3, and their exact missing runtime DT_NEEDED libraries plus 3 delta libraries extracted from already-pinned sibling archives (glibc libmvec, wayland libwayland-server, deckard-mesa-linux-aarch64 libgbm)."
+    "note": "Supplies verified FOSS Gamescope (OpenVR backend), Xwayland, xkbcomp/xkeyboard-config, sdl2-compat + sdl3, lm_sensors (libsensors.so.5 runtime library only for Mesa Gallium), their exact missing runtime DT_NEEDED libraries, and reused EGL/GLESv2/OpenGL/GLX/GBM-DRI/Gallium-Zink runtime libraries extracted from already-pinned sibling archives (glibc libmvec, wayland libwayland-server + libwayland-egl, libglvnd libEGL/libGLESv2/libOpenGL, libxcb libxcb-glx, and deckard-mesa-linux-aarch64 libgbm + usr/lib/gbm/dri_gbm.so + libEGL_mesa/libGLX_mesa + libgallium-26.3.0-devel.so + 50_mesa.json + drirc.d defaults, with zero Lavapipe, zero LLVM, and zero legacy /usr/lib/dri/* DRIL stubs)."
   },
   "compatible_base_profile": {
     "component": "system/base",
@@ -25,15 +25,20 @@
       "fetch_inputs_flag": "--steamframe",
       "role": "Reuses already-pinned glibc 2.42 archive for usr/lib/libmvec.so* required by gamescope"
     },
+    "xr_driver_closure": {
+      "path": "xr/driver/manifests/pico4_driver_monado_closure.json",
+      "fetch_inputs_flag": "--include xr-driver",
+      "role": "Reuses already-pinned libglvnd 1.7.0 archive for usr/lib/libEGL.so.1*, usr/lib/libGLESv2.so.2*, usr/lib/libOpenGL.so.0*, and LICENSE"
+    },
     "xr_monado_basalt_delta": {
       "path": "xr/driver/manifests/pico4_monado_basalt_delta.json",
       "fetch_inputs_flag": "--include xr-runtime",
-      "role": "Reuses already-pinned wayland 1.26.0-1 archive for usr/lib/libwayland-server.so* required by gamescope"
+      "role": "Reuses already-pinned wayland 1.26.0-1 archive for usr/lib/libwayland-server.so* (gamescope), usr/lib/libwayland-egl.so.1* (SDL3/Wayland EGL), and COPYING"
     },
     "graphics_turnip": {
       "path": "graphics/manifests/steamframe_arm64_turnip.json",
       "fetch_inputs_flag": "--include turnip",
-      "role": "Reuses already-pinned deckard-mesa-linux-aarch64 archive for usr/lib/libgbm.so* required by Xwayland"
+      "role": "Reuses already-pinned deckard-mesa-linux-aarch64 (libgbm, dri_gbm.so, libEGL_mesa, libGLX_mesa, libgallium-26.3.0-devel.so, 50_mesa.json, drirc.d) and libxcb (libxcb-glx.so.0* and COPYING)"
     }
   },
   "reused_archive_extracts": [
@@ -52,9 +57,36 @@
       "extract_files": [
         "usr/lib/libwayland-server.so",
         "usr/lib/libwayland-server.so.0",
-        "usr/lib/libwayland-server.so.0.26.0"
+        "usr/lib/libwayland-server.so.0.26.0",
+        "usr/lib/libwayland-egl.so.1",
+        "usr/lib/libwayland-egl.so.1.26.0",
+        "usr/share/licenses/wayland/COPYING"
       ],
-      "purpose": "DT_NEEDED libwayland-server.so.0 for overpressure-gamescope (absent from pico4-runtime base extract)"
+      "purpose": "DT_NEEDED libwayland-server.so.0 for overpressure-gamescope, dlopen'd libwayland-egl.so.1 for SDL3/Wayland EGL, and upstream MIT COPYING notice (absent from pico4-runtime base extract)"
+    },
+    {
+      "name": "libglvnd",
+      "source_manifest": "xr/driver/manifests/pico4_driver_monado_closure.json",
+      "extract_files": [
+        "usr/lib/libEGL.so.1",
+        "usr/lib/libEGL.so.1.1.0",
+        "usr/lib/libGLESv2.so.2",
+        "usr/lib/libGLESv2.so.2.1.0",
+        "usr/lib/libOpenGL.so.0",
+        "usr/lib/libOpenGL.so.0.0.0",
+        "usr/share/licenses/libglvnd/LICENSE"
+      ],
+      "purpose": "GLVND EGL/GLESv2/OpenGL dispatch libraries dlopen'd by Xwayland/libepoxy and SDL3 (base extracts only libGL, libGLX, and libGLdispatch)"
+    },
+    {
+      "name": "libxcb",
+      "source_manifest": "graphics/manifests/steamframe_arm64_turnip.json",
+      "extract_files": [
+        "usr/lib/libxcb-glx.so.0",
+        "usr/lib/libxcb-glx.so.0.0.0",
+        "usr/share/licenses/libxcb/COPYING"
+      ],
+      "purpose": "DT_NEEDED libxcb-glx.so.0 for Mesa libGLX_mesa.so.0 and upstream X11/MIT COPYING notice (absent from pico4-runtime base extract)"
     },
     {
       "name": "deckard-mesa-linux-aarch64",
@@ -62,9 +94,19 @@
       "extract_files": [
         "usr/lib/libgbm.so",
         "usr/lib/libgbm.so.1",
-        "usr/lib/libgbm.so.1.0.0"
+        "usr/lib/libgbm.so.1.0.0",
+        "usr/lib/gbm/dri_gbm.so",
+        "usr/lib/libEGL_mesa.so.0",
+        "usr/lib/libEGL_mesa.so.0.0.0",
+        "usr/lib/libGLX_mesa.so.0",
+        "usr/lib/libGLX_mesa.so.0.0.0",
+        "usr/lib/libgallium-26.3.0-devel.so",
+        "usr/share/glvnd/egl_vendor.d/50_mesa.json",
+        "usr/share/drirc.d/00-mesa-defaults.conf",
+        "usr/share/drirc.d/00-turnip-defaults.conf",
+        "usr/share/drirc.d/00-zink-defaults.conf"
       ],
-      "purpose": "DT_NEEDED libgbm.so.1 for Xwayland (absent from pico4-runtime base extract)"
+      "purpose": "Mesa 26.3 GBM loader + split dri_gbm.so backend, GLVND 50_mesa.json + libEGL_mesa.so.0 / libGLX_mesa.so.0 vendors, directly linked libgallium-26.3.0-devel.so (Zink over Turnip; no LLVM, no Lavapipe, no legacy /usr/lib/dri/* DRIL stubs), and drirc defaults"
     }
   ],
   "primary_sources": {
@@ -757,6 +799,25 @@
       "verified_spdx_license": "BSD-3-Clause",
       "overpressure_lock_match": true,
       "purpose": "DT_NEEDED libyuv.so transitive dependency of libavif"
+    },
+    {
+      "name": "lm_sensors",
+      "repo": "holo-core-aarch64-preview/mash-20251118.3/extra",
+      "version": "1:3.6.2-1.2",
+      "arch": "aarch64",
+      "filename": "lm_sensors-1:3.6.2-1.2-aarch64.pkg.tar.zst",
+      "url": "https://holo-packages.steamos.cloud/holo-core-aarch64-preview/mash-20251118.3/extra/os/aarch64/lm_sensors-1%3A3.6.2-1.2-aarch64.pkg.tar.zst",
+      "size_bytes": 150330,
+      "sha256": "0227689b3ff48c3f9bf51eca86334c9dd1cf408efc60fa0867681cb177fa5a85",
+      "licenses": [
+        "GPL-2.0-only OR LGPL-2.1-only"
+      ],
+      "pkginfo_licenses": [
+        "GPL-2.0-only OR LGPL-2.1-only"
+      ],
+      "verified_spdx_license": "GPL-2.0-only OR LGPL-2.1-only",
+      "overpressure_lock_match": true,
+      "purpose": "DT_NEEDED libsensors.so.5 for deckard-mesa-linux-aarch64 libgallium-26.3.0-devel.so (runtime shared library only; excludes daemons, units, config, and CLI utilities)"
     },
     {
       "name": "luajit",

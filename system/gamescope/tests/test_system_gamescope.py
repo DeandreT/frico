@@ -23,9 +23,13 @@ from frico_system_gamescope import (
     COMPOSED_MANIFEST_NAME,
     DELTA_MANIFEST_RELPATH,
     LAYER_NAME,
+    TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
     GamescopeBuildError,
     GamescopeVerifyError,
     build_gamescope_layer,
+    check_composed_viability,
     compose_base_with_gamescope,
     describe_layer_inputs,
     inspect_composed_session,
@@ -34,9 +38,14 @@ from frico_system_gamescope import (
     verify_gamescope_layer,
     verify_sandbox_execution,
 )
-from frico_system_gamescope._imports import import_frico_system_base, repo_root
+from frico_system_gamescope._imports import import_frico_system_base, import_frico_xr_session, repo_root
+from frico_system_gamescope.builder import (
+    _SANDBOX_RTLD_NOW_PY,
+    _compute_composed_base_tree_sha256,
+    _parse_sandbox_rtld_now_probe,
+)
 from frico_system_gamescope.cli import main as cli_main
-from frico_system_gamescope.profile import FORBIDDEN_PACKAGE_NAMES
+from frico_system_gamescope.profile import FORBIDDEN_PACKAGE_NAMES, SANDBOX_RTLD_NOW_LIBS
 
 REPO_ROOT = repo_root()
 UPSTREAM_XR_FIXTURES = REPO_ROOT / "xr" / "tests" / "fixtures" / "overpressure-2026.12.6"
@@ -135,8 +144,10 @@ def _create_synthetic_manifest_and_pkgs(
     *,
     inject_suid: bool = False,
     inject_escape_symlink: bool = False,
+    inject_legacy_dri_stub: bool = False,
+    omit_lm_sensors: bool = False,
 ) -> dict[str, Path]:
-    """Build a small self-contained synthetic Gamescope+Xwayland manifest + archives."""
+    """Build a small self-contained synthetic Gamescope+Xwayland+EGL-Zink manifest + archives."""
     inputs_dir.mkdir(parents=True, exist_ok=True)
     elf_so = _make_loadable_elf64_aarch64(e_machine=183, e_type=3)
     gs_elf = _make_loadable_elf64_aarch64(
@@ -148,6 +159,107 @@ def _create_synthetic_manifest_and_pkgs(
         e_machine=183,
         e_type=3,
         extra_strings=[b"libSDL3.so.0\x00"],
+    )
+    egl_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["ld-linux-aarch64.so.1", "libGLdispatch.so.0", "libc.so.6"],
+    )
+    gles2_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["libGLdispatch.so.0", "libc.so.6"],
+    )
+    opengl_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["libGLdispatch.so.0", "libc.so.6"],
+    )
+    wl_egl_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["libc.so.6"],
+    )
+    xcb_glx_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["ld-linux-aarch64.so.1", "libc.so.6", "libxcb.so.1"],
+    )
+    sensors_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6"],
+    )
+    gbm_elf = _make_loadable_elf64_aarch64(
+        dt_needed=["ld-linux-aarch64.so.1", "libc.so.6", "libdrm.so.2", "libexpat.so.1", "libm.so.6"],
+        extra_strings=[b"/usr/lib/gbm\x00GBM_BACKENDS_PATH\x00"],
+    )
+    gallium_elf = _make_loadable_elf64_aarch64(
+        dt_needed=[
+            "ld-linux-aarch64.so.1",
+            "libSPIRV-Tools.so",
+            "libc.so.6",
+            "libdrm.so.2",
+            "libexpat.so.1",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libsensors.so.5",
+            "libstdc++.so.6",
+            "libxcb-dri3.so.0",
+            "libxcb-present.so.0",
+            "libxcb-randr.so.0",
+            "libxcb-sync.so.1",
+            "libxcb-xfixes.so.0",
+            "libxcb.so.1",
+            "libxshmfence.so.1",
+            "libz.so.1",
+            "libzstd.so.1",
+        ],
+        exported_symbols=["driCreateNewScreen3", "driCreateContextAttribs"],
+        extra_strings=[b"MESA_LOADER_DRIVER_OVERRIDE\x00libvulkan.so.1\x00zink\x00"],
+    )
+    dri_gbm_elf = _make_loadable_elf64_aarch64(
+        dt_needed=[
+            "ld-linux-aarch64.so.1",
+            "libc.so.6",
+            "libdrm.so.2",
+            "libexpat.so.1",
+            "libgallium-26.3.0-devel.so",
+            "libm.so.6",
+        ],
+        exported_symbols=["gbmint_get_backend"],
+    )
+    egl_mesa_elf = _make_loadable_elf64_aarch64(
+        dt_needed=[
+            "ld-linux-aarch64.so.1",
+            "libX11-xcb.so.1",
+            "libX11.so.6",
+            "libc.so.6",
+            "libdrm.so.2",
+            "libexpat.so.1",
+            "libgallium-26.3.0-devel.so",
+            "libgbm.so.1",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libstdc++.so.6",
+            "libwayland-client.so.0",
+            "libxcb-dri3.so.0",
+            "libxcb-present.so.0",
+            "libxcb-randr.so.0",
+            "libxcb-shm.so.0",
+            "libxcb-xfixes.so.0",
+            "libxcb.so.1",
+        ],
+        exported_symbols=["__egl_Main"],
+    )
+    glx_mesa_elf = _make_loadable_elf64_aarch64(
+        dt_needed=[
+            "ld-linux-aarch64.so.1",
+            "libX11-xcb.so.1",
+            "libX11.so.6",
+            "libXext.so.6",
+            "libXxf86vm.so.1",
+            "libc.so.6",
+            "libdrm.so.2",
+            "libexpat.so.1",
+            "libgallium-26.3.0-devel.so",
+            "libm.so.6",
+            "libxcb-dri3.so.0",
+            "libxcb-glx.so.0",
+            "libxcb-present.so.0",
+            "libxcb-shm.so.0",
+            "libxcb-xfixes.so.0",
+            "libxcb.so.1",
+        ],
+        exported_symbols=["__glx_Main"],
     )
 
     gs_entries: list[tuple[str, str, bytes | str, int]] = [
@@ -164,7 +276,7 @@ def _create_synthetic_manifest_and_pkgs(
     if inject_escape_symlink:
         gs_entries.append(("usr/share/gamescope/bad-link", "symlink", "../../../../etc/passwd", 0o777))
 
-    pkg_specs = [
+    pkg_specs: list[tuple[str, str, list[str], list[tuple[str, str, bytes | str, int]]]] = [
         ("overpressure-gamescope", "3.16.28-1", ["BSD-2-Clause"], gs_entries),
         (
             "xorg-xwayland",
@@ -245,7 +357,45 @@ def _create_synthetic_manifest_and_pkgs(
                 ("usr/lib/libei.so.1", "file", elf_so, 0o755),
             ],
         ),
+        (
+            "libxext",
+            "1.3.6-1",
+            ["MIT"],
+            [
+                ("usr/lib/libXext.so.6.4.0", "file", elf_so, 0o755),
+                ("usr/lib/libXext.so.6", "symlink", "libXext.so.6.4.0", 0o777),
+            ],
+        ),
+        (
+            "libxxf86vm",
+            "1.1.6-1",
+            ["MIT"],
+            [
+                ("usr/lib/libXxf86vm.so.1.0.0", "file", elf_so, 0o755),
+                ("usr/lib/libXxf86vm.so.1", "symlink", "libXxf86vm.so.1.0.0", 0o777),
+            ],
+        ),
     ]
+    if not omit_lm_sensors:
+        pkg_specs.append(
+            (
+                "lm_sensors",
+                "1:3.6.2-1.2",
+                ["GPL-2.0-only OR LGPL-2.1-only"],
+                [
+                    ("usr/lib/libsensors.so.5.0.0", "file", sensors_elf, 0o755),
+                    ("usr/lib/libsensors.so.5", "symlink", "libsensors.so.5.0.0", 0o777),
+                    ("usr/lib/libsensors.so", "symlink", "libsensors.so.5", 0o777),
+                    ("etc/sensors3.conf", "file", b"# ignored config\n", 0o644),
+                    ("etc/conf.d/sensord", "file", b"# ignored conf.d\n", 0o644),
+                    ("usr/bin/sensors", "file", elf_so, 0o755),
+                    ("usr/bin/sensord", "file", elf_so, 0o755),
+                    ("usr/bin/fancontrol", "file", b"#!/bin/sh\n", 0o755),
+                    ("usr/lib/systemd/system/lm_sensors.service", "file", b"[Unit]\n", 0o644),
+                    ("usr/include/sensors/sensors.h", "file", b"// header must be skipped", 0o644),
+                ],
+            )
+        )
 
     pkg_paths: dict[str, Path] = {}
     pkg_recs: list[dict[str, object]] = []
@@ -269,18 +419,77 @@ def _create_synthetic_manifest_and_pkgs(
             }
         )
 
-    # Synthetic reused archive simulating libgbm.so.1 + libwayland-server.so.0 extraction
+    # Synthetic reused archive mirroring real Mesa 26.3 direct-link EGL/GLX/GBM-DRI/Gallium-Zink + GLVND + Wayland-EGL + XCB-GLX
+    # (strictly WITHOUT usr/lib/dri/zink_dri.so or libdril_dri.so unless inject_legacy_dri_stub=True)
     reused_fn = "synthetic-mesa-reused-1.0-aarch64.pkg.tar"
     reused_p = inputs_dir / reused_fn
-    r_sha, r_sz = _write_tar_pkg(
-        reused_p,
-        [
-            ("usr/lib/libgbm.so.1.0.0", "file", elf_so, 0o755),
-            ("usr/lib/libgbm.so.1", "symlink", "libgbm.so.1.0.0", 0o777),
-            ("usr/lib/libwayland-server.so.0", "file", elf_so, 0o755),
-            ("usr/lib/libvulkan_freedreno.so", "file", elf_so, 0o755),  # NOT in extract_files -> must not clobber!
-        ],
-    )
+    reused_tar_entries: list[tuple[str, str, bytes | str, int]] = [
+        ("usr/lib/libEGL.so.1.1.0", "file", egl_elf, 0o755),
+        ("usr/lib/libEGL.so.1", "symlink", "libEGL.so.1.1.0", 0o777),
+        ("usr/lib/libGLESv2.so.2.1.0", "file", gles2_elf, 0o755),
+        ("usr/lib/libGLESv2.so.2", "symlink", "libGLESv2.so.2.1.0", 0o777),
+        ("usr/lib/libOpenGL.so.0.0.0", "file", opengl_elf, 0o755),
+        ("usr/lib/libOpenGL.so.0", "symlink", "libOpenGL.so.0.0.0", 0o777),
+        ("usr/share/licenses/libglvnd/LICENSE", "file", b"MIT\n", 0o644),
+        ("usr/share/licenses/wayland/COPYING", "file", b"MIT\n", 0o644),
+        ("usr/share/licenses/libxcb/COPYING", "file", b"MIT\n", 0o644),
+        ("usr/lib/libmvec.so.1", "file", elf_so, 0o755),
+        ("usr/lib/xorg/protocol.txt", "file", b"R001 SyntheticProtocol\n", 0o644),
+        ("usr/lib/libwayland-server.so.0", "file", elf_so, 0o755),
+        ("usr/lib/libwayland-egl.so.1.26.0", "file", wl_egl_elf, 0o755),
+        ("usr/lib/libwayland-egl.so.1", "symlink", "libwayland-egl.so.1.26.0", 0o777),
+        ("usr/lib/libxcb-glx.so.0.0.0", "file", xcb_glx_elf, 0o755),
+        ("usr/lib/libxcb-glx.so.0", "symlink", "libxcb-glx.so.0.0.0", 0o777),
+        ("usr/lib/libgbm.so.1.0.0", "file", gbm_elf, 0o755),
+        ("usr/lib/libgbm.so.1", "symlink", "libgbm.so.1.0.0", 0o777),
+        ("usr/lib/gbm/dri_gbm.so", "file", dri_gbm_elf, 0o755),
+        ("usr/lib/libEGL_mesa.so.0.0.0", "file", egl_mesa_elf, 0o755),
+        ("usr/lib/libEGL_mesa.so.0", "symlink", "libEGL_mesa.so.0.0.0", 0o777),
+        ("usr/lib/libGLX_mesa.so.0.0.0", "file", glx_mesa_elf, 0o755),
+        ("usr/lib/libGLX_mesa.so.0", "symlink", "libGLX_mesa.so.0.0.0", 0o777),
+        ("usr/lib/libgallium-26.3.0-devel.so", "file", gallium_elf, 0o755),
+        (
+            "usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            "file",
+            b'{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_mesa.so.0"}}\n',
+            0o644,
+        ),
+        ("usr/share/drirc.d/00-zink-defaults.conf", "file", b'<?xml version="1.0"?><driconf/>\n', 0o644),
+        ("usr/lib/libvulkan_freedreno.so", "file", elf_so, 0o755),  # NOT in extract_files -> must not clobber!
+        ("usr/lib/dri/libdril_dri.so", "file", elf_so, 0o755),  # NOT in extract_files -> must stay absent!
+        ("usr/lib/dri/zink_dri.so", "symlink", "libdril_dri.so", 0o777),  # NOT in extract_files -> must stay absent!
+    ]
+    reused_extract_files = [
+        "usr/lib/libEGL.so.1.1.0",
+        "usr/lib/libEGL.so.1",
+        "usr/lib/libGLESv2.so.2.1.0",
+        "usr/lib/libGLESv2.so.2",
+        "usr/lib/libOpenGL.so.0.0.0",
+        "usr/lib/libOpenGL.so.0",
+        "usr/share/licenses/libglvnd/LICENSE",
+        "usr/share/licenses/wayland/COPYING",
+        "usr/share/licenses/libxcb/COPYING",
+        "usr/lib/libmvec.so.1",
+        "usr/lib/xorg/protocol.txt",
+        "usr/lib/libwayland-server.so.0",
+        "usr/lib/libwayland-egl.so.1.26.0",
+        "usr/lib/libwayland-egl.so.1",
+        "usr/lib/libxcb-glx.so.0.0.0",
+        "usr/lib/libxcb-glx.so.0",
+        "usr/lib/libgbm.so.1.0.0",
+        "usr/lib/libgbm.so.1",
+        "usr/lib/gbm/dri_gbm.so",
+        "usr/lib/libEGL_mesa.so.0.0.0",
+        "usr/lib/libEGL_mesa.so.0",
+        "usr/lib/libGLX_mesa.so.0.0.0",
+        "usr/lib/libGLX_mesa.so.0",
+        "usr/lib/libgallium-26.3.0-devel.so",
+        "usr/share/glvnd/egl_vendor.d/50_mesa.json",
+        "usr/share/drirc.d/00-zink-defaults.conf",
+    ]
+    if inject_legacy_dri_stub:
+        reused_extract_files.append("usr/lib/dri/zink_dri.so")
+    r_sha, r_sz = _write_tar_pkg(reused_p, reused_tar_entries)
     pkg_paths["synthetic-mesa-reused"] = reused_p
 
     manifest = {
@@ -295,12 +504,8 @@ def _create_synthetic_manifest_and_pkgs(
                 "size_bytes": r_sz,
                 "sha256": r_sha,
                 "licenses": ["MIT"],
-                "extract_files": [
-                    "usr/lib/libgbm.so.1.0.0",
-                    "usr/lib/libgbm.so.1",
-                    "usr/lib/libwayland-server.so.0",
-                ],
-                "purpose": "synthetic reused test",
+                "extract_files": reused_extract_files,
+                "purpose": "synthetic reused direct-link EGL/GLX/GBM-DRI/Gallium-Zink test",
             }
         ],
         "packages": pkg_recs,
@@ -322,9 +527,9 @@ class TestSystemGamescope(unittest.TestCase):
         self.assertFalse(info["boot_ready"])
         self.assertFalse(info["flashable_image"])
 
-        self.assertEqual(info["delta_package_count"], 47)
-        self.assertEqual(info["reused_package_count"], 3)
-        self.assertEqual(info["package_count"], 50)
+        self.assertEqual(info["delta_package_count"], 48)
+        self.assertEqual(info["reused_package_count"], 5)
+        self.assertEqual(info["package_count"], 53)
 
         # Verify zero duplication with frico_system_base pico4-runtime all_packages
         base_mod = import_frico_system_base()
@@ -332,7 +537,10 @@ class TestSystemGamescope(unittest.TestCase):
         delta_names = {p["name"] for p in info["delta_packages"]}
         reused_names = {p["name"] for p in info["reused_packages"]}
         self.assertEqual(delta_names & base_names, set())
-        self.assertEqual(reused_names, {"deckard-mesa-linux-aarch64", "glibc", "wayland"})
+        self.assertEqual(
+            reused_names,
+            {"deckard-mesa-linux-aarch64", "glibc", "libglvnd", "libxcb", "wayland"},
+        )
         self.assertTrue(reused_names.issubset(base_names))
 
         # Verify core packages present and zero forbidden packages
@@ -340,7 +548,24 @@ class TestSystemGamescope(unittest.TestCase):
         self.assertIn("xorg-xwayland", delta_names)
         self.assertIn("sdl2-compat", delta_names)
         self.assertIn("sdl3", delta_names)
+        self.assertIn("lm_sensors", delta_names)
         self.assertEqual(delta_names & FORBIDDEN_PACKAGE_NAMES, set())
+
+        # Verify reused extracts include Mesa 26.3 direct-link EGL/GLX/GBM/Gallium-Zink and never legacy /usr/lib/dri/*
+        reused_by_name = {p["name"]: p for p in info["reused_packages"]}
+        mesa_extracts = set(reused_by_name["deckard-mesa-linux-aarch64"]["extract_files"])
+        for req_mesa in (
+            "usr/lib/gbm/dri_gbm.so",
+            "usr/lib/libEGL_mesa.so.0",
+            "usr/lib/libGLX_mesa.so.0",
+            "usr/lib/libgallium-26.3.0-devel.so",
+            "usr/share/glvnd/egl_vendor.d/50_mesa.json",
+        ):
+            self.assertIn(req_mesa, mesa_extracts)
+        self.assertFalse(any(p.startswith("usr/lib/dri/") for p in mesa_extracts))
+        self.assertIn("usr/share/licenses/wayland/COPYING", reused_by_name["wayland"]["extract_files"])
+        self.assertIn("usr/share/licenses/libxcb/COPYING", reused_by_name["libxcb"]["extract_files"])
+        self.assertIn("usr/share/licenses/libglvnd/LICENSE", reused_by_name["libglvnd"]["extract_files"])
 
         for pkg in info["all_packages"]:
             self.assertEqual(len(pkg["sha256"]), 64)
@@ -499,7 +724,7 @@ class TestSystemGamescope(unittest.TestCase):
             rc = cli_main(["layer-inputs", "--format", "json"])
         self.assertEqual(rc, 0)
         doc = json.loads(buf.getvalue())
-        self.assertEqual(doc["delta_package_count"], 47)
+        self.assertEqual(doc["delta_package_count"], 48)
 
         # Compose synthetic clean base + built synthetic Gamescope overlay + authentic xr fixtures
         with tempfile.TemporaryDirectory(prefix="frico-gs-xrs-") as tmp_str:
@@ -527,6 +752,22 @@ class TestSystemGamescope(unittest.TestCase):
                 "libdrm.so.2",
                 "libwayland-client.so.0",
                 "libX11.so.6",
+                "libX11-xcb.so.1",
+                "libxcb.so.1",
+                "libxcb-dri3.so.0",
+                "libxcb-present.so.0",
+                "libxcb-randr.so.0",
+                "libxcb-shm.so.0",
+                "libxcb-sync.so.1",
+                "libxcb-xfixes.so.0",
+                "libxshmfence.so.1",
+                "libexpat.so.1",
+                "libSPIRV-Tools.so",
+                "libz.so.1",
+                "libzstd.so.1",
+                "libGL.so.1",
+                "libGLX.so.0",
+                "libGLdispatch.so.0",
                 "libpipewire-0.3.so.0",
                 "libvulkan_freedreno.so",
             ):
@@ -591,6 +832,24 @@ class TestSystemGamescope(unittest.TestCase):
             self.assertEqual(rep["foss_integration_status"], "ready")
             self.assertEqual(rep["owner_steamvr_status"], "absent_owner_prerequisite")
             self.assertEqual(rep["foss_errors"], [])
+            # Verify shared #32 EGL/GLX/GBM/Gallium-Zink contract with frico_xr_session
+            xrs = import_frico_xr_session()
+            self.assertEqual(len(xrs.REQUIRED_EGL_GLX_DISPATCH_SONAMES), 9)
+            glz = rep["nested_compositor_and_graphics"]["opengl_egl_zink"]
+            self.assertEqual(glz["egl_vendor"]["status"], "ok_aarch64")
+            self.assertEqual(glz["glx_mesa"]["status"], "ok_aarch64")
+            self.assertEqual(glz["gbm_backend"]["mode"], "split_dri_gbm_plugin")
+            self.assertEqual(glz["zink_backing"]["mode"], "direct_linked_gallium")
+            self.assertFalse(glz["zink_backing"]["legacy_dri_required"])
+            for soname in xrs.REQUIRED_EGL_GLX_DISPATCH_SONAMES:
+                self.assertEqual(glz["dispatch_libraries"][soname]["status"], "ok_aarch64")
+            self.assertIn("libgallium-26.3.0-devel.so", glz["gallium_libraries"])
+            self.assertEqual(
+                glz["gallium_libraries"]["libgallium-26.3.0-devel.so"]["dependencies"]["libsensors.so.5"]["status"],
+                "ok_aarch64",
+            )
+            self.assertFalse((gs_out / "overlay/usr/lib/dri/zink_dri.so").exists())
+            self.assertFalse((gs_out / "overlay/usr/lib/dri/libdril_dri.so").exists())
 
     def test_umask_077_and_single_field_manifest_tamper_regressions(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-umask-") as tmp_str:
@@ -719,7 +978,9 @@ class TestSystemGamescope(unittest.TestCase):
             b_root = base_out / "base"
             for d in ("usr/lib", "usr/bin", "etc", "proc", "tmp"):
                 (b_root / d).mkdir(parents=True, exist_ok=True)
-            (b_root / "usr/lib/libc.so.6").write_bytes(_make_loadable_elf64_aarch64())
+            elf_so = _make_loadable_elf64_aarch64()
+            for so_name in ("libc.so.6", "libGL.so.1", "libGLX.so.0", "libGLdispatch.so.0"):
+                (b_root / "usr/lib" / so_name).write_bytes(elf_so)
             os.symlink("usr/lib", b_root / "lib")
             os.chmod(b_root / "proc", 0o555)
             os.chmod(b_root / "tmp", 0o1777)
@@ -731,7 +992,7 @@ class TestSystemGamescope(unittest.TestCase):
                 "shipped_provenance_checked": True,
                 "manifest_sha256": "a" * 64,
                 "base_tree_sha256": "b" * 64,
-                "checked_entries": 7,
+                "checked_entries": 11,
                 "errors": [],
             }
             fake_base_mod = mock.MagicMock()
@@ -779,22 +1040,490 @@ class TestSystemGamescope(unittest.TestCase):
             # Pristine source base untouched
             self.assertFalse((b_root / "usr/bin/gamescope").exists())
 
-            v_comp = verify_composed_base(composed_out)
-            self.assertTrue(v_comp["verified"], v_comp["errors"])
+            # Production verify_composed_base unconditionally rejects unpinned synthetic fixture (no metadata-only shipped origin claim)
+            v_strict = verify_composed_base(composed_out)
+            self.assertFalse(v_strict["verified"])
+            self.assertFalse(v_strict["trusted_shipped_digest_matched"])
+            self.assertTrue(any("trusted shipped composition pins" in e for e in v_strict["errors"]))
 
-            # Single-field tamper on composed-manifest.json must fail verify_composed_base
-            mp = composed_out / COMPOSED_MANIFEST_NAME
-            cdoc = json.loads(mp.read_text(encoding="utf-8"))
-            cdoc["scope_boundaries"]["boot_ready"] = True
-            mp.write_text(json.dumps(cdoc, indent=2) + "\n", encoding="utf-8")
-            os.chmod(mp, 0o600)
-            self.assertFalse(verify_composed_base(composed_out)["verified"])
+            # Synthetic positive verification restricts digest substitution strictly to the test harness
+            with mock.patch.multiple(
+                "frico_system_gamescope.builder",
+                TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256=res["source_base_tree_sha256"],
+                TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256=res["source_gamescope_tree_sha256"],
+                TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256=res["composed_base_tree_sha256"],
+            ):
+                v_comp = verify_composed_base(composed_out)
+                self.assertTrue(v_comp["verified"], v_comp["errors"])
+                self.assertTrue(v_comp["trusted_shipped_digest_matched"])
 
-            # Sandbox execution refuses unverified composed_base_dir before calling subprocess
-            with mock.patch("subprocess.run") as m_sub:
+                # Single-field tamper on composed-manifest.json must still fail verify_composed_base even with matching tree digest
+                mp = composed_out / COMPOSED_MANIFEST_NAME
+                cdoc = json.loads(mp.read_text(encoding="utf-8"))
+                cdoc["scope_boundaries"]["boot_ready"] = True
+                mp.write_text(json.dumps(cdoc, indent=2) + "\n", encoding="utf-8")
+                os.chmod(mp, 0o600)
+                v_tamper = verify_composed_base(composed_out)
+                self.assertFalse(v_tamper["verified"])
+                self.assertTrue(any("boot_ready" in e for e in v_tamper["errors"]))
+
+            # Unmocked sandbox execution refuses unverified composed_base_dir before host loader lookup or subprocess
+            with (
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
                 with self.assertRaisesRegex(GamescopeVerifyError, "unverified"):
                     verify_sandbox_execution(composed_base_dir=composed_out)
                 m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+    def test_egl_zink_direct_link_closure_lm_sensors_hygiene_and_negatives(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-gs-egl-") as tmp_str:
+            tmp = Path(tmp_str)
+            inputs = tmp / "inputs"
+            manifest = tmp / "delta.json"
+            _create_synthetic_manifest_and_pkgs(inputs, manifest)
+
+            # Build realistic synthetic pico4-runtime base library set (without Gamescope/EGL-Zink overlay)
+            base = tmp / "base"
+            elf_so = _make_loadable_elf64_aarch64()
+            (base / "usr/lib").mkdir(parents=True)
+            for soname in (
+                "ld-linux-aarch64.so.1",
+                "libc.so.6",
+                "libm.so.6",
+                "libgcc_s.so.1",
+                "libstdc++.so.6",
+                "libdrm.so.2",
+                "libexpat.so.1",
+                "libSPIRV-Tools.so",
+                "libwayland-client.so.0",
+                "libX11.so.6",
+                "libX11-xcb.so.1",
+                "libxcb.so.1",
+                "libxcb-dri3.so.0",
+                "libxcb-present.so.0",
+                "libxcb-randr.so.0",
+                "libxcb-shm.so.0",
+                "libxcb-sync.so.1",
+                "libxcb-xfixes.so.0",
+                "libxshmfence.so.1",
+                "libz.so.1",
+                "libzstd.so.1",
+                "libGL.so.1",
+                "libGLX.so.0",
+                "libGLdispatch.so.0",
+                "libvulkan.so.1",
+                "libvulkan_freedreno.so",
+            ):
+                (base / "usr/lib" / soname).write_bytes(elf_so)
+
+            out_dir = tmp / "gs-egl-ok"
+            build_gamescope_layer(inputs, out_dir, base_dir=base, delta_manifest_path=manifest)
+            ov = out_dir / "overlay"
+
+            # 1. lm_sensors hygiene: runtime libsensors.so.5* only; zero daemons, units, configs, CLI tools, headers, dev .so
+            self.assertTrue((ov / "usr/lib/libsensors.so.5").is_symlink())
+            self.assertTrue((ov / "usr/lib/libsensors.so.5.0.0").is_file())
+            for excluded in (
+                "usr/lib/libsensors.so",
+                "etc/sensors3.conf",
+                "etc/conf.d/sensord",
+                "usr/bin/sensors",
+                "usr/bin/sensord",
+                "usr/bin/fancontrol",
+                "usr/lib/systemd/system/lm_sensors.service",
+                "usr/include/sensors/sensors.h",
+                "usr/lib/dri/libdril_dri.so",
+                "usr/lib/dri/zink_dri.so",
+            ):
+                self.assertFalse((ov / excluded).exists(), f"Should exclude {excluded}")
+
+            # 2. Positive verify + positive DT_NEEDED ELF closure without legacy /usr/lib/dri/*
+            ver_ok = verify_gamescope_layer(out_dir, base_dir=base, delta_manifest_path=manifest)
+            self.assertTrue(ver_ok["verified"], ver_ok["errors"])
+            for key_lib in (
+                "/usr/lib/libEGL.so.1",
+                "/usr/lib/libGLESv2.so.2",
+                "/usr/lib/libOpenGL.so.0",
+                "/usr/lib/libwayland-egl.so.1",
+                "/usr/lib/libxcb-glx.so.0",
+                "/usr/lib/libsensors.so.5",
+                "/usr/lib/libgbm.so.1",
+                "/usr/lib/gbm/dri_gbm.so",
+                "/usr/lib/libEGL_mesa.so.0",
+                "/usr/lib/libGLX_mesa.so.0",
+                "/usr/lib/libgallium-26.3.0-devel.so",
+            ):
+                self.assertTrue(ver_ok["elf_checks"][key_lib]["ok"], key_lib)
+
+            via_ok = check_composed_viability(base, ov)
+            self.assertEqual(via_ok["missing_sonames"], {})
+
+            # 3. Negative: missing libsensors.so.5 causes DT_NEEDED failure on libgallium-26.3.0-devel.so
+            no_sens_in, no_sens_man = tmp / "no-sens-in", tmp / "no-sens.json"
+            _create_synthetic_manifest_and_pkgs(no_sens_in, no_sens_man, omit_lm_sensors=True)
+            no_sens_out = tmp / "gs-no-sens"
+            build_gamescope_layer(no_sens_in, no_sens_out, base_dir=base, delta_manifest_path=no_sens_man)
+            via_bad = check_composed_viability(base, no_sens_out / "overlay")
+            self.assertIn("libsensors.so.5", via_bad["missing_sonames"])
+            self.assertIn("/usr/lib/libgallium-26.3.0-devel.so", via_bad["missing_sonames"]["libsensors.so.5"])
+
+            # 4. Negative: legacy /usr/lib/dri/zink_dri.so rejected fail-closed at build time
+            dri_in, dri_man = tmp / "dri-in", tmp / "dri.json"
+            _create_synthetic_manifest_and_pkgs(dri_in, dri_man, inject_legacy_dri_stub=True)
+            with self.assertRaisesRegex(GamescopeBuildError, "Forbidden path"):
+                build_gamescope_layer(dri_in, tmp / "gs-dri-bad", delta_manifest_path=dri_man)
+            self.assertFalse((tmp / "gs-dri-bad").exists())
+
+            # 5. Negative: tampered 50_mesa.json library_path fails verify_gamescope_layer
+            bad_egl = tmp / "gs-bad-50-mesa"
+            shutil.copytree(out_dir, bad_egl, symlinks=True)
+            os.chmod(bad_egl, 0o700)
+            egl_json = bad_egl / "overlay/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+            bad_bytes = b'{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_evil.so.0"}}\n'
+            egl_json.write_bytes(bad_bytes)
+            # Re-sign manifest digest for 50_mesa.json to prove the semantic ICD check itself rejects it
+            mp = bad_egl / "manifest.json"
+            mdoc = json.loads(mp.read_text(encoding="utf-8"))
+            for rec in mdoc["entries"]:
+                if rec["path"] == "usr/share/glvnd/egl_vendor.d/50_mesa.json":
+                    rec["size_bytes"] = len(bad_bytes)
+                    rec["sha256"] = hashlib.sha256(bad_bytes).hexdigest()
+            mp.write_text(json.dumps(mdoc, indent=2) + "\n", encoding="utf-8")
+            os.chmod(mp, 0o600)
+            v_bad_egl = verify_gamescope_layer(bad_egl, delta_manifest_path=manifest)
+            self.assertFalse(v_bad_egl["verified"])
+            self.assertTrue(any("50_mesa.json" in e for e in v_bad_egl["errors"]))
+
+            # 6. Confined RTLD_NOW probe syntax & parser: positive and negative (missing libsensors.so.5 / malformed)
+            compile(_SANDBOX_RTLD_NOW_PY, "<sandbox_rtld_now>", "exec")
+            ok_payload = json.dumps({lib: {"ok": True, "error": None} for lib in SANDBOX_RTLD_NOW_LIBS})
+            parsed_ok, errs_ok = _parse_sandbox_rtld_now_probe(
+                {"returncode": 0, "stdout": ok_payload, "stderr": ""}, SANDBOX_RTLD_NOW_LIBS
+            )
+            self.assertEqual(errs_ok, [])
+            self.assertTrue(all(v["ok"] for v in parsed_ok.values()))
+
+            bad_map = {lib: {"ok": True, "error": None} for lib in SANDBOX_RTLD_NOW_LIBS}
+            bad_map["/usr/lib/libgallium-26.3.0-devel.so"] = {
+                "ok": False,
+                "error": "libsensors.so.5: cannot open shared object file: No such file or directory",
+            }
+            parsed_bad, errs_bad = _parse_sandbox_rtld_now_probe(
+                {"returncode": 1, "stdout": json.dumps(bad_map), "stderr": ""}, SANDBOX_RTLD_NOW_LIBS
+            )
+            self.assertFalse(parsed_bad["/usr/lib/libgallium-26.3.0-devel.so"]["ok"])
+            self.assertTrue(any("libsensors.so.5" in e for e in errs_bad))
+
+            _, errs_empty = _parse_sandbox_rtld_now_probe(
+                {"returncode": 127, "stdout": "", "stderr": "exec failed"}, SANDBOX_RTLD_NOW_LIBS
+            )
+            self.assertTrue(errs_empty)
+
+    def test_sandbox_early_refusal_and_fail_closed_verify_regressions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-gs-sec-") as tmp_str:
+            tmp = Path(tmp_str)
+            inputs = tmp / "inputs"
+            manifest = tmp / "delta.json"
+            _create_synthetic_manifest_and_pkgs(inputs, manifest)
+
+            gs_out = tmp / "gs-custom"
+            build_gamescope_layer(inputs, gs_out, delta_manifest_path=manifest)
+
+            base_out = tmp / "base-out"
+            base_out.mkdir(mode=0o700)
+            os.chmod(base_out, 0o700)
+            b_root = base_out / "base"
+            for d in ("usr/lib", "usr/bin", "etc"):
+                (b_root / d).mkdir(parents=True, exist_ok=True)
+            elf_so = _make_loadable_elf64_aarch64()
+            for so_name in ("libc.so.6", "libGL.so.1", "libGLX.so.0", "libGLdispatch.so.0"):
+                (b_root / "usr/lib" / so_name).write_bytes(elf_so)
+            os.symlink("usr/lib", b_root / "lib")
+
+            fake_base_ver = {
+                "verified": True,
+                "profile": "pico4-runtime",
+                "shipped_provenance_checked": True,
+                "manifest_sha256": "a" * 64,
+                "base_tree_sha256": "b" * 64,
+                "checked_entries": 9,
+                "errors": [],
+            }
+            fake_base_mod = mock.MagicMock()
+            fake_base_mod.verify_clean_base.return_value = fake_base_ver
+            fake_gs_ver = {
+                **verify_gamescope_layer(gs_out, base_dir=b_root, delta_manifest_path=manifest),
+                "shipped_provenance_checked": True,
+            }
+            composed_out = tmp / "composed-good"
+            with (
+                mock.patch("frico_system_gamescope.builder.import_frico_system_base", return_value=fake_base_mod),
+                mock.patch("frico_system_gamescope.builder.verify_gamescope_layer", return_value=fake_gs_ver),
+            ):
+                res_good = compose_base_with_gamescope(base_out, gs_out, composed_out)
+
+            # Synthetic positive fixture verifies only when module digest pins are substituted in the test
+            with mock.patch.multiple(
+                "frico_system_gamescope.builder",
+                TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256=res_good["source_base_tree_sha256"],
+                TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256=res_good["source_gamescope_tree_sha256"],
+                TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256=res_good["composed_base_tree_sha256"],
+            ):
+                self.assertTrue(verify_composed_base(composed_out)["verified"])
+
+            def _clone_composed(name: str) -> tuple[Path, Path, dict[str, object]]:
+                dst = tmp / name
+                shutil.copytree(composed_out, dst, symlinks=True)
+                os.chmod(dst, 0o700)
+                mp = dst / COMPOSED_MANIFEST_NAME
+                os.chmod(mp, 0o600)
+                return dst, mp, json.loads(mp.read_text(encoding="utf-8"))
+
+            def _resign_composed(dst: Path, mp: Path, doc: dict[str, object]) -> None:
+                entries = doc["entries"]
+                assert isinstance(entries, list)
+                rebuilt = []
+                dirs = files = syms = fbytes = base_n = gs_n = 0
+                base_dirs: set[str] = set()
+                gs_paths: set[str] = set()
+                for rec in entries:
+                    rel = rec["path"]
+                    kind = rec["kind"]
+                    if rec.get("layer") == "base":
+                        base_n += 1
+                        if kind == "dir":
+                            base_dirs.add(rel)
+                    elif rec.get("layer") == "gamescope":
+                        gs_n += 1
+                        gs_paths.add(rel)
+                    r = {"path": rel, "kind": kind, "mode": rec["mode"]}
+                    if kind == "dir":
+                        dirs += 1
+                    elif kind == "symlink":
+                        syms += 1
+                        r["linkname"] = rec["linkname"]
+                    elif kind == "file":
+                        data = (dst / "base" / rel).read_bytes()
+                        rec["size_bytes"] = len(data)
+                        rec["sha256"] = hashlib.sha256(data).hexdigest()
+                        r["size_bytes"] = rec["size_bytes"]
+                        r["sha256"] = rec["sha256"]
+                        files += 1
+                        fbytes += len(data)
+                    rebuilt.append(r)
+                gs_ancs = set()
+                for rel in gs_paths:
+                    parts = rel.split("/")
+                    for idx in range(1, len(parts)):
+                        gs_ancs.add("/".join(parts[:idx]))
+                doc["composed_base_tree_sha256"] = _compute_composed_base_tree_sha256(rebuilt)
+                doc["counts"] = {
+                    "total_entries": dirs + files + syms,
+                    "directories": dirs,
+                    "regular_files": files,
+                    "symlinks": syms,
+                    "regular_file_bytes": fbytes,
+                    "base_entries": base_n,
+                    "gamescope_entries": gs_n + len(gs_ancs & base_dirs),
+                    "overridden_paths": 0,
+                }
+                doc["source_base"]["checked_entries"] = base_n
+                doc["source_gamescope"]["checked_entries"] = gs_n + len(gs_ancs & base_dirs)
+                mp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+                os.chmod(mp, 0o600)
+
+            # 1. Sandbox Mode A: modified file + FULLY RECOMPUTED self-consistent manifest must refuse BEFORE host loader discovery or subprocess
+            c_resigned, mp_resigned, doc_resigned = _clone_composed("c-resigned")
+            (c_resigned / "base/usr/share/licenses/wayland/COPYING").write_bytes(b"TAMPERED LICENSE\n")
+            _resign_composed(c_resigned, mp_resigned, doc_resigned)
+            # Differing bytes fail both against the original synthetic pin AND unmocked production pins!
+            with mock.patch.multiple(
+                "frico_system_gamescope.builder",
+                TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256=res_good["source_base_tree_sha256"],
+                TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256=res_good["source_gamescope_tree_sha256"],
+                TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256=res_good["composed_base_tree_sha256"],
+            ):
+                v_diff = verify_composed_base(c_resigned)
+                self.assertFalse(v_diff["verified"])
+                self.assertFalse(v_diff["trusted_shipped_digest_matched"])
+            v_prod_resigned = verify_composed_base(c_resigned)
+            self.assertFalse(v_prod_resigned["verified"])
+            self.assertFalse(v_prod_resigned["trusted_shipped_digest_matched"])
+            with (
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
+                with self.assertRaisesRegex(GamescopeVerifyError, "trusted shipped|unverified"):
+                    verify_sandbox_execution(composed_base_dir=c_resigned)
+                m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+            # 2. Sandbox Mode A: broken/dangling symlink /usr/lib/dri refuses via os.path.lexists BEFORE host loader discovery or subprocess
+            c_dri, _, _ = _clone_composed("c-dri-broken-symlink")
+            os.symlink("does-not-exist-dri", c_dri / "base/usr/lib/dri")
+            v_dri = verify_composed_base(c_dri)
+            self.assertFalse(v_dri["verified"])
+            self.assertTrue(any("/usr/lib/dri" in e for e in v_dri["errors"]))
+            # Even if verify_composed_base were mocked as trusted, early os.path.lexists gate refuses before any subprocess!
+            fake_trusted_comp = {
+                "verified": True,
+                "trusted_shipped_digest_matched": True,
+                "composed_base_tree_sha256": TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
+                "errors": [],
+            }
+            with (
+                mock.patch("frico_system_gamescope.builder.verify_composed_base", return_value=fake_trusted_comp),
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
+                with self.assertRaisesRegex(GamescopeVerifyError, "/usr/lib/dri"):
+                    verify_sandbox_execution(composed_base_dir=c_dri)
+                m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+            # 3. Sandbox Mode B (pair mode): rejects unpinned base/layer, broken /usr/lib/dri symlink, AND merged-tree mismatch BEFORE any subprocess
+            with (
+                mock.patch("frico_system_gamescope.builder.import_frico_system_base", return_value=fake_base_mod),
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
+                with self.assertRaisesRegex(GamescopeVerifyError, "unverified/unpinned base_out_dir"):
+                    verify_sandbox_execution(base_out_dir=base_out, gamescope_out_dir=gs_out)
+                m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+            # Pair mode with spoofed trusted base/layer digests but actual synthetic tree -> merged-tree digest check refuses BEFORE any subprocess!
+            fake_base_pinned = {**fake_base_ver, "base_tree_sha256": TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256}
+            fake_base_mod_pinned = mock.MagicMock()
+            fake_base_mod_pinned.verify_clean_base.return_value = fake_base_pinned
+            fake_gs_pinned = {
+                **fake_gs_ver,
+                "trusted_shipped_digest_matched": True,
+                "overlay_tree_sha256": TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
+            }
+            with (
+                mock.patch("frico_system_gamescope.builder.import_frico_system_base", return_value=fake_base_mod_pinned),
+                mock.patch("frico_system_gamescope.builder.verify_gamescope_layer", return_value=fake_gs_pinned),
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
+                with self.assertRaisesRegex(GamescopeVerifyError, "merged pair tree digest"):
+                    verify_sandbox_execution(base_out_dir=base_out, gamescope_out_dir=gs_out)
+                m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+            # Pair mode with broken /usr/lib/dri symlink in base_out_dir refuses via os.path.lexists BEFORE merge or subprocess
+            base_dri = tmp / "base-dri"
+            shutil.copytree(base_out, base_dri, symlinks=True)
+            os.chmod(base_dri, 0o700)
+            os.symlink("broken-dri-target", base_dri / "base/usr/lib/dri")
+            with (
+                mock.patch("frico_system_gamescope.builder.import_frico_system_base", return_value=fake_base_mod_pinned),
+                mock.patch("frico_system_gamescope.builder.verify_gamescope_layer", return_value=fake_gs_pinned),
+                mock.patch("subprocess.run") as m_sub,
+                mock.patch("frico_system_gamescope.builder.import_frico_xr_driver") as m_xrd,
+            ):
+                with self.assertRaisesRegex(GamescopeVerifyError, "/usr/lib/dri"):
+                    verify_sandbox_execution(base_out_dir=base_dri, gamescope_out_dir=gs_out)
+                m_sub.assert_not_called()
+                m_xrd.assert_not_called()
+
+            # 4. Unmocked production verify_composed_base fail-closed checks: empty entries, malformed path, bad layer counts, missing required path, tampered 50_mesa.json, wrong-arch ELF
+            c_empty, mp_empty, doc_empty = _clone_composed("c-empty")
+            doc_empty["entries"] = []
+            mp_empty.write_text(json.dumps(doc_empty, indent=2) + "\n", encoding="utf-8")
+            os.chmod(mp_empty, 0o600)
+            v_empty = verify_composed_base(c_empty)
+            self.assertFalse(v_empty["verified"])
+            self.assertTrue(any("non-empty" in e for e in v_empty["errors"]))
+
+            c_badpath, mp_badpath, doc_badpath = _clone_composed("c-badpath")
+            doc_badpath["entries"].append({"path": "../escape", "kind": "file", "mode": "0644", "layer": "gamescope"})
+            doc_badpath["entries"].append({"path": 123, "kind": "file", "mode": "0644", "layer": "gamescope"})
+            mp_badpath.write_text(json.dumps(doc_badpath, indent=2) + "\n", encoding="utf-8")
+            os.chmod(mp_badpath, 0o600)
+            v_badpath = verify_composed_base(c_badpath)
+            self.assertFalse(v_badpath["verified"])
+            self.assertTrue(any("Unsafe entry path" in e for e in v_badpath["errors"]))
+
+            c_badcnt, mp_badcnt, doc_badcnt = _clone_composed("c-badcnt")
+            doc_badcnt["counts"]["gamescope_entries"] += 1
+            doc_badcnt["source_gamescope"]["checked_entries"] += 1
+            mp_badcnt.write_text(json.dumps(doc_badcnt, indent=2) + "\n", encoding="utf-8")
+            os.chmod(mp_badcnt, 0o600)
+            v_badcnt = verify_composed_base(c_badcnt)
+            self.assertFalse(v_badcnt["verified"])
+            self.assertTrue(any("counts['gamescope_entries']" in e for e in v_badcnt["errors"]))
+
+            c_badtag, mp_badtag, doc_badtag = _clone_composed("c-badtag")
+            for rec in doc_badtag["entries"]:
+                if rec["path"] == "usr/bin/gamescope":
+                    rec["layer"] = "base"
+            _resign_composed(c_badtag, mp_badtag, doc_badtag)
+            v_badtag = verify_composed_base(c_badtag)
+            self.assertFalse(v_badtag["verified"])
+            self.assertTrue(any("must have layer='gamescope'" in e for e in v_badtag["errors"]))
+
+            c_forbid, mp_forbid, doc_forbid = _clone_composed("c-forbid-gs")
+            (c_forbid / "base/usr/bin/sensors").write_bytes(b"forbidden")
+            doc_forbid["entries"].append({"path": "usr/bin/sensors", "kind": "file", "mode": "0644", "layer": "gamescope"})
+            _resign_composed(c_forbid, mp_forbid, doc_forbid)
+            v_forbid = verify_composed_base(c_forbid)
+            self.assertFalse(v_forbid["verified"])
+            self.assertTrue(any("Forbidden gamescope-layer path" in e for e in v_forbid["errors"]))
+
+            c_badgl, mp_badgl, doc_badgl = _clone_composed("c-bad-50mesa-elf")
+            (c_badgl / "base/usr/share/glvnd/egl_vendor.d/50_mesa.json").write_bytes(
+                b'{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_evil.so.0"}}\n'
+            )
+            (c_badgl / "base/usr/lib/libEGL_mesa.so.0.0.0").write_bytes(_make_loadable_elf64_aarch64(e_machine=62))
+            _resign_composed(c_badgl, mp_badgl, doc_badgl)
+            v_badgl = verify_composed_base(c_badgl)
+            self.assertFalse(v_badgl["verified"])
+            self.assertTrue(any("50_mesa.json" in e for e in v_badgl["errors"]))
+            self.assertTrue(any("libEGL_mesa.so.0" in e for e in v_badgl["errors"]))
+
+            # 5. Typed failure (never uncaught GamescopeBuildError/OSError) on overlarge & unreadable files in BOTH verify paths
+            with mock.patch("frico_system_gamescope.builder.MAX_ARCHIVE_FILE_BYTES", 8):
+                v_big_gs = verify_gamescope_layer(gs_out, delta_manifest_path=manifest)
+                self.assertFalse(v_big_gs["verified"])
+                self.assertTrue(any("exceeds bounded size limit" in e for e in v_big_gs["errors"]))
+                v_big_comp = verify_composed_base(composed_out)
+                self.assertFalse(v_big_comp["verified"])
+                self.assertTrue(any("exceeds bounded size limit" in e for e in v_big_comp["errors"]))
+
+            if os.geteuid() != 0:
+                c_unrd, _, _ = _clone_composed("c-unreadable")
+                unrd_target = c_unrd / "base/usr/share/licenses/wayland/COPYING"
+                gs_unrd = tmp / "gs-unreadable"
+                shutil.copytree(gs_out, gs_unrd, symlinks=True)
+                os.chmod(gs_unrd, 0o700)
+                os.chmod(gs_unrd / "manifest.json", 0o600)
+                gs_unrd_target = gs_unrd / "overlay/usr/share/licenses/wayland/COPYING"
+                try:
+                    os.chmod(unrd_target, 0o000)
+                    os.chmod(gs_unrd_target, 0o000)
+                    v_u1 = verify_composed_base(c_unrd)
+                    self.assertFalse(v_u1["verified"])
+                    self.assertTrue(any("cannot hash/read file" in e for e in v_u1["errors"]))
+                    v_u2 = verify_gamescope_layer(gs_unrd, delta_manifest_path=manifest)
+                    self.assertFalse(v_u2["verified"])
+                    self.assertTrue(any("cannot hash/read file" in e for e in v_u2["errors"]))
+                finally:
+                    os.chmod(unrd_target, 0o644)
+                    os.chmod(gs_unrd_target, 0o644)
+
+            # 6. verify_gamescope_layer enforces REQUIRED_OVERLAY_PATHS when shipped provenance is requested
+            gs_miss = tmp / "gs-miss-req"
+            shutil.copytree(gs_out, gs_miss, symlinks=True)
+            os.chmod(gs_miss, 0o700)
+            os.chmod(gs_miss / "manifest.json", 0o600)
+            (gs_miss / "overlay/usr/lib/xorg/protocol.txt").unlink()
+            v_miss = verify_gamescope_layer(gs_miss, delta_manifest_path=None)
+            self.assertFalse(v_miss["verified"])
+            self.assertTrue(any("Missing required shipped path" in e and "protocol.txt" in e for e in v_miss["errors"]))
 
 
 if __name__ == "__main__":

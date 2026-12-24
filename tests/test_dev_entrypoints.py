@@ -2059,15 +2059,15 @@ class TestShippedManifestPlan(unittest.TestCase):
         canonical = json.loads(res.stdout)
         self.assertEqual(canonical["layer_name"], "gamescope-xwayland")
         self.assertEqual(canonical["compatible_base_profile"], "pico4-runtime")
-        self.assertEqual(canonical["package_count"], 50)
-        self.assertEqual(canonical["delta_package_count"], 47)
-        self.assertEqual(canonical["reused_package_count"], 3)
-        self.assertEqual(canonical["delta_compressed_bytes"], 20_086_627)
+        self.assertEqual(canonical["package_count"], 53)
+        self.assertEqual(canonical["delta_package_count"], 48)
+        self.assertEqual(canonical["reused_package_count"], 5)
+        self.assertEqual(canonical["delta_compressed_bytes"], 20_236_957)
         self.assertTrue(canonical["lavapipe_excluded"])
         self.assertTrue(canonical["proprietary_excluded"])
         self.assertTrue(canonical["steamvr_excluded"])
 
-        # 1. --steamframe --include gamescope implies pico4-runtime (119 + 47 = 166 unique files), zero Lavapipe
+        # 1. --steamframe --include gamescope implies pico4-runtime (119 + 48 = 167 unique files), zero Lavapipe
         sf_gs = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
@@ -2080,8 +2080,9 @@ class TestShippedManifestPlan(unittest.TestCase):
         )
         self.assertEqual([(i.filename, i.sha256) for i in sf_gs], [(i.filename, i.sha256) for i in sf_rt_gs])
         sf_gs_by_name = {i.filename: i for i in sf_gs}
-        self.assertEqual(len(sf_gs), 166)
-        self.assertEqual(len(sf_gs_by_name), 166)
+        self.assertEqual(len(sf_gs), 167)
+        self.assertEqual(len(sf_gs_by_name), 167)
+        self.assertIn("lm_sensors-1:3.6.2-1.2-aarch64.pkg.tar.zst", sf_gs_by_name)
         for pkg in canonical["all_packages"]:
             fn = pkg["filename"]
             self.assertIn(fn, sf_gs_by_name)
@@ -2093,7 +2094,7 @@ class TestShippedManifestPlan(unittest.TestCase):
         ):
             self.assertNotIn(forbidden_emu, sf_gs_by_name)
 
-        # 2. --steamframe --native --include gamescope: 169 unique files, zero Lavapipe, <= cap
+        # 2. --steamframe --native --include gamescope: 170 unique files, zero Lavapipe, <= cap
         sf_nat_gs = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
@@ -2101,23 +2102,23 @@ class TestShippedManifestPlan(unittest.TestCase):
             includes=("gamescope",),
         )
         sf_nat_gs_names = {i.filename for i in sf_nat_gs}
-        self.assertEqual(len(sf_nat_gs), 169)
-        self.assertEqual(len(sf_nat_gs_names), 169)
+        self.assertEqual(len(sf_nat_gs), 170)
+        self.assertEqual(len(sf_nat_gs_names), 170)
         self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_gs_names)
-        known_169 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
-        self.assertLessEqual(known_169, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        known_170 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
+        self.assertLessEqual(known_170, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
-        # 3. Full combined all-includes (129 + 47 = 176 unique files), <= cap
-        all_176 = frico_dev.load_staging_plan(
+        # 3. Full combined all-includes (129 + 48 = 177 unique files), <= cap
+        all_177 = frico_dev.load_staging_plan(
             repo_root=REPO_ROOT,
             include_steamframe=True,
             include_native=True,
             includes=("xr-service", "turnip", "audio", "network", "pico4-runtime", "gamescope"),
         )
-        self.assertEqual(len(all_176), 176)
-        self.assertEqual(len({i.filename for i in all_176}), 176)
-        known_176 = sum(i.expected_size for i in all_176 if i.expected_size is not None)
-        self.assertLessEqual(known_176, frico_dev.MAX_TOTAL_FETCH_BYTES)
+        self.assertEqual(len(all_177), 177)
+        self.assertEqual(len({i.filename for i in all_177}), 177)
+        known_177 = sum(i.expected_size for i in all_177 if i.expected_size is not None)
+        self.assertLessEqual(known_177, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 4. Mode refusal without --steamframe
         with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
@@ -3628,8 +3629,8 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                 ("dry-sf-net", ["--steamframe", "--include", "network"], 65),
                 ("dry-rt-delta", ["--pico4-runtime-delta"], 17),
                 ("dry-sf-nat-rt", ["--steamframe", "--native", "--include", "pico4-runtime"], 122),
-                ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 166),
-                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 169),
+                ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 167),
+                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 170),
                 (
                     "dry-sf-nat-all",
                     [
@@ -3648,7 +3649,7 @@ class TestVmBootAndSuiteIsolation(unittest.TestCase):
                         "--include",
                         "gamescope",
                     ],
-                    176,
+                    177,
                 ),
             ):
                 fresh_case = Path(td) / slug

@@ -206,12 +206,54 @@ def create_private_fresh_dir(
 
 
 def assert_private_dir_mode(path: Path, label: str = "output") -> None:
-    st = os.lstat(path)
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise GamescopeSafetyError(f"Cannot inspect {label}: {exc}") from exc
     if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
         raise GamescopeSafetyError(f"{label} is not a real directory")
     mode = stat.S_IMODE(st.st_mode)
     if mode != 0o700:
         raise GamescopeSafetyError(f"{label} must be private mode 0700 (got {mode:04o})")
+
+
+def read_regular_file_bounded_nofollow(
+    path: Path,
+    label: str,
+    *,
+    max_bytes: int = 64 * 1024 * 1024,
+) -> bytes:
+    """Read a regular file without following symlinks, enforcing a strict byte ceiling."""
+    if os.path.islink(path):
+        raise GamescopeSafetyError(f"Refusing symlink {label}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise GamescopeSafetyError(f"Cannot open {label}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise GamescopeSafetyError(f"{label} is not a regular file")
+        if st.st_size > max_bytes:
+            raise GamescopeSafetyError(f"{label} exceeds bounded size limit ({st.st_size} > {max_bytes})")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, COPY_CHUNK_SIZE)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise GamescopeSafetyError(f"{label} grew past bounded size limit ({max_bytes} bytes)")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except GamescopeSafetyError:
+        raise
+    except OSError as exc:
+        raise GamescopeSafetyError(f"Cannot read {label}: {exc}") from exc
+    finally:
+        os.close(fd)
 
 
 def read_json_nofollow_strict(
@@ -386,17 +428,27 @@ def scan_tree_structure(root_dir: Path) -> dict[str, dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
 
     def _walk(cur: Path, rel_parts: list[str]) -> None:
-        for dirent in sorted(os.scandir(cur), key=lambda d: d.name):
+        try:
+            dirents = sorted(os.scandir(cur), key=lambda d: d.name)
+        except OSError as exc:
+            raise GamescopeSafetyError(f"Cannot read directory {'/'.join(rel_parts) or '.'}: {exc}") from exc
+        for dirent in dirents:
             if dirent.name in (".", ".."):
                 continue
             if len(entries) >= MAX_WALK_ENTRIES:
                 raise GamescopeSafetyError(f"Tree walk exceeded safety limit ({MAX_WALK_ENTRIES} entries)")
             child = Path(dirent.path)
-            st = os.lstat(child)
             rel = "/".join(rel_parts + [dirent.name])
+            try:
+                st = os.lstat(child)
+            except OSError as exc:
+                raise GamescopeSafetyError(f"Cannot stat /{rel}: {exc}") from exc
             mode = stat.S_IMODE(st.st_mode)
             if stat.S_ISLNK(st.st_mode):
-                target = os.readlink(child)
+                try:
+                    target = os.readlink(child)
+                except OSError as exc:
+                    raise GamescopeSafetyError(f"Cannot read symlink /{rel}: {exc}") from exc
                 validate_symlink_target_confined(rel, target)
                 entries[rel] = {"kind": "symlink", "mode": 0o777, "size": 0, "linkname": target}
             elif stat.S_ISDIR(st.st_mode):

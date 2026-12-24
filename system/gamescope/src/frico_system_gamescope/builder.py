@@ -52,13 +52,20 @@ from ._imports import (
 )
 from .profile import (
     COMPATIBLE_BASE_PROFILE,
+    COMPOSED_FORBIDDEN_EXACT_PATHS,
+    COMPOSED_FORBIDDEN_PREFIXES,
     DELTA_MANIFEST_RELPATH,
     FORBIDDEN_EXACT_PATHS,
     FORBIDDEN_EXTRACT_PREFIXES,
     FORBIDDEN_PACKAGE_NAMES,
     GAMESCOPE_OPENVR_HELP_MARKERS,
     LAYER_NAME,
+    REQUIRED_COMPOSED_BASE_GLVND_PATHS,
     REQUIRED_OVERLAY_PATHS,
+    SANDBOX_RTLD_NOW_LIBS,
+    TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
     should_extract_delta_member,
 )
 from .safety import (
@@ -71,6 +78,7 @@ from .safety import (
     normalize_relpath,
     open_or_mkdir_confined_dir,
     read_json_nofollow_strict,
+    read_regular_file_bounded_nofollow,
     scan_tree_structure,
     validate_existing_dir,
     validate_symlink_target_confined,
@@ -394,15 +402,19 @@ def _locate_archive(inputs_dirs: tuple[Path, ...], filename: str) -> Path | None
     return None
 
 
-def _hash_regular_file_bounded(path: Path, max_bytes: int = MAX_ARCHIVE_FILE_BYTES) -> tuple[str, int]:
+def _hash_regular_file_bounded(path: Path, max_bytes: int | None = None) -> tuple[str, int]:
+    limit = MAX_ARCHIVE_FILE_BYTES if max_bytes is None else max_bytes
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(path, flags)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise GamescopeBuildError(f"Cannot open {path.name}: {exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise GamescopeBuildError(f"Archive input is not a regular file: {path.name}")
-        if st.st_size > max_bytes:
-            raise GamescopeBuildError(f"Archive {path.name} exceeds bounded size limit ({st.st_size} > {max_bytes})")
+            raise GamescopeBuildError(f"Input is not a regular file: {path.name}")
+        if st.st_size > limit:
+            raise GamescopeBuildError(f"File {path.name} exceeds bounded size limit ({st.st_size} > {limit})")
         hasher = hashlib.sha256()
         total = 0
         while True:
@@ -410,10 +422,14 @@ def _hash_regular_file_bounded(path: Path, max_bytes: int = MAX_ARCHIVE_FILE_BYT
             if not chunk:
                 break
             total += len(chunk)
-            if total > max_bytes:
-                raise GamescopeBuildError(f"Archive {path.name} grew past bounded size limit")
+            if total > limit:
+                raise GamescopeBuildError(f"File {path.name} grew past bounded size limit")
             hasher.update(chunk)
         return hasher.hexdigest(), total
+    except GamescopeBuildError:
+        raise
+    except OSError as exc:
+        raise GamescopeBuildError(f"Cannot read {path.name}: {exc}") from exc
     finally:
         os.close(fd)
 
@@ -904,6 +920,149 @@ def build_gamescope_layer(
     }
 
 
+_KEY_GAMESCOPE_ELFS: tuple[tuple[str, bool, bool, bool], ...] = (
+    ("usr/bin/gamescope", False, True, True),
+    ("usr/bin/Xwayland", False, True, False),
+    ("usr/bin/xkbcomp", False, True, False),
+    ("usr/lib/libSDL2-2.0.so.0", True, False, False),
+    ("usr/lib/libSDL3.so.0", True, False, False),
+    ("usr/lib/libEGL.so.1", True, False, False),
+    ("usr/lib/libGLESv2.so.2", True, False, False),
+    ("usr/lib/libOpenGL.so.0", True, False, False),
+    ("usr/lib/libwayland-egl.so.1", True, False, False),
+    ("usr/lib/libxcb-glx.so.0", True, False, False),
+    ("usr/lib/libsensors.so.5", True, False, False),
+    ("usr/lib/libgbm.so.1", True, False, False),
+    ("usr/lib/gbm/dri_gbm.so", True, False, False),
+    ("usr/lib/libEGL_mesa.so.0", True, False, False),
+    ("usr/lib/libGLX_mesa.so.0", True, False, False),
+    ("usr/lib/libgallium-26.3.0-devel.so", True, False, False),
+)
+
+
+def _resolve_confined_regular_file(
+    rel_path: str,
+    actual_struct: dict[str, dict[str, Any]],
+    root_label: str,
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """Resolve up to 8 confined symlinks inside ``actual_struct`` to a regular file."""
+    cur_rel = rel_path
+    for _ in range(8):
+        meta = actual_struct.get(cur_rel)
+        if meta is None or meta["kind"] != "symlink":
+            break
+        try:
+            cur_rel = validate_symlink_target_confined(cur_rel, str(meta["linkname"]))
+        except GamescopeSafetyError as exc:
+            return None, None, f"/{rel_path}: unsafe symlink ({exc})"
+    target_meta = actual_struct.get(cur_rel)
+    if target_meta is None or target_meta["kind"] != "file":
+        return None, None, f"/{rel_path} does not resolve to a regular file inside {root_label}"
+    return cur_rel, target_meta, None
+
+
+def _verify_gamescope_runtime_artifacts(
+    root_dir: Path,
+    actual_struct: dict[str, dict[str, Any]],
+    *,
+    root_label: str,
+    require_shipped_paths: bool,
+    extra_required_so: Sequence[str] = (),
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Shared static verifier for REQUIRED_OVERLAY_PATHS, key ARM64 ELFs, and GLVND 50_mesa.json."""
+    errors: list[str] = []
+    elf_checks: dict[str, dict[str, Any]] = {}
+
+    if require_shipped_paths:
+        for req_rel in REQUIRED_OVERLAY_PATHS:
+            if req_rel not in actual_struct:
+                errors.append(f"Missing required shipped path in {root_label}: /{req_rel}")
+            else:
+                _, _, err = _resolve_confined_regular_file(req_rel, actual_struct, root_label)
+                if err is not None:
+                    errors.append(err)
+
+    xrs = import_frico_xr_session()
+    elf_targets: list[tuple[str, bool, bool, bool, bool]] = [
+        (rel, is_so, need_exec, need_openvr, require_shipped_paths)
+        for rel, is_so, need_exec, need_openvr in _KEY_GAMESCOPE_ELFS
+    ]
+    for extra_rel in extra_required_so:
+        elf_targets.append((extra_rel, True, False, False, True))
+
+    for rel_bin, is_so, need_exec, need_openvr, required in elf_targets:
+        if rel_bin not in actual_struct:
+            if required:
+                errors.append(f"Missing required key binary/library in {root_label}: /{rel_bin}")
+            continue
+        cur_rel, target_meta, resolve_err = _resolve_confined_regular_file(rel_bin, actual_struct, root_label)
+        if resolve_err is not None or cur_rel is None or target_meta is None:
+            errors.append(resolve_err or f"/{rel_bin} failed resolution inside {root_label}")
+            continue
+        if need_exec and (target_meta["mode"] & 0o111) == 0:
+            errors.append(f"/{rel_bin} lacks execute bits ({target_meta['mode']:04o})")
+        try:
+            raw = read_regular_file_bounded_nofollow(
+                root_dir / cur_rel,
+                f"/{cur_rel}",
+                max_bytes=MAX_ARCHIVE_FILE_BYTES,
+            )
+        except (GamescopeSafetyError, OSError) as exc:
+            errors.append(f"/{rel_bin}: cannot read ELF safely ({exc})")
+            continue
+        info = xrs.inspect_elf64_aarch64_bytes(raw, expect_shared_object=is_so, parse_dynamic=True)
+        elf_checks[f"/{rel_bin}"] = {
+            "ok": info["ok"],
+            "code": info["code"],
+            "machine": info.get("machine"),
+        }
+        if not info["ok"]:
+            errors.append(f"/{rel_bin}: ELF64 AArch64 check failed ({info['code']}: {info.get('detail')})")
+        elif need_openvr:
+            markers = {m.decode("ascii"): (m in raw) for m in xrs.GAMESCOPE_OPENVR_MARKERS}
+            elf_checks[f"/{rel_bin}"]["openvr_markers"] = markers
+            if not all(markers.values()):
+                errors.append(f"/{rel_bin}: missing OpenVR backend markers")
+
+    egl_vendor_rel = "usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    egl_vendor_meta = actual_struct.get(egl_vendor_rel)
+    if egl_vendor_meta is None:
+        if require_shipped_paths:
+            errors.append(f"Missing required GLVND EGL vendor manifest in {root_label}: /{egl_vendor_rel}")
+    elif egl_vendor_meta["kind"] != "file":
+        errors.append(f"/{egl_vendor_rel} must be a regular file")
+    else:
+        try:
+            egl_doc, _ = read_json_nofollow_strict(root_dir / egl_vendor_rel, "50_mesa.json")
+            icd_obj = egl_doc.get("ICD")
+            lib_path = icd_obj.get("library_path") if isinstance(icd_obj, dict) else None
+            if lib_path != "libEGL_mesa.so.0":
+                errors.append(
+                    f"/{egl_vendor_rel} ICD.library_path must equal 'libEGL_mesa.so.0', got {lib_path!r}"
+                )
+        except (GamescopeSafetyError, OSError) as exc:
+            errors.append(f"Invalid /{egl_vendor_rel}: {exc}")
+
+    return elf_checks, errors
+
+
+def _hash_tree_as_composed_base(root_dir: Path) -> str:
+    """Compute the deterministic composed-base tree SHA-256 directly from a materialized rootfs."""
+    struct_map = scan_tree_structure(root_dir)
+    records: list[dict[str, Any]] = []
+    for rel, meta in sorted(struct_map.items()):
+        kind = meta["kind"]
+        rec: dict[str, Any] = {"path": rel, "kind": kind, "mode": f"{meta['mode']:04o}"}
+        if kind == "symlink":
+            rec["linkname"] = meta["linkname"]
+        elif kind == "file":
+            sha, sz = _hash_regular_file_bounded(root_dir / rel)
+            rec["size_bytes"] = sz
+            rec["sha256"] = sha
+        records.append(rec)
+    return _compute_composed_base_tree_sha256(records)
+
+
 def verify_gamescope_layer(
     output_dir: Path,
     *,
@@ -913,15 +1072,16 @@ def verify_gamescope_layer(
     """Verify a materialized Gamescope+Xwayland output directory strictly read-only.
 
     By default (``delta_manifest_path=None``), requires shipped canonical provenance
-    (``is_shipped_default_manifest=True`` and exact match of ``packages`` against the repo's
-    canonical 50-package pin catalog). Pass an explicit ``delta_manifest_path`` to verify
-    a custom fixture built from a custom manifest (which must have ``is_shipped_default_manifest=False``).
+    (``is_shipped_default_manifest=True``, exact match of ``packages`` against the repo's
+    canonical shipped pin catalog, ``REQUIRED_OVERLAY_PATHS``, and the source-controlled
+    trusted shipped overlay tree digest pin). Pass an explicit ``delta_manifest_path`` to
+    verify a custom static fixture (which must have ``is_shipped_default_manifest=False``).
     """
     try:
         out_abs = validate_existing_dir(output_dir, "output_dir")
         assert_private_dir_mode(out_abs, "output_dir")
         resolved_base = validate_existing_dir(base_dir, "base_dir") if base_dir is not None else None
-    except GamescopeSafetyError as exc:
+    except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
 
     mpath = out_abs / "manifest.json"
@@ -931,14 +1091,16 @@ def verify_gamescope_layer(
 
     try:
         doc, manifest_raw = read_json_nofollow_strict(mpath, "manifest.json", require_mode=0o600)
-    except GamescopeSafetyError as exc:
+        ov_mode = stat.S_IMODE(os.lstat(ov_dir).st_mode)
+    except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
     manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
 
     errors: list[str] = []
-    ov_mode = stat.S_IMODE(os.lstat(ov_dir).st_mode)
     if ov_mode != 0o755:
         errors.append(f"overlay/ directory must have mode 0755 (got {ov_mode:04o})")
+    if os.path.lexists(ov_dir / "usr/lib/dri"):
+        errors.append("Forbidden path present in overlay/: /usr/lib/dri")
 
     # 1. Identity & schema verification
     if not _is_exact_int(doc.get("schema_version")) or doc.get("schema_version") != 1:
@@ -1009,14 +1171,16 @@ def verify_gamescope_layer(
     raw_entries = doc.get("entries")
     if not isinstance(raw_entries, list):
         raise GamescopeVerifyError("manifest.json entries must be a list")
+    if not raw_entries:
+        errors.append("manifest.json entries must be non-empty")
 
     expected: dict[str, dict[str, Any]] = {}
     for rec in raw_entries:
-        if not isinstance(rec, dict) or "path" not in rec:
+        if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
             errors.append("Malformed entry record in manifest.json")
             continue
         try:
-            rel = normalize_relpath(str(rec["path"]))
+            rel = normalize_relpath(rec["path"])
         except GamescopeSafetyError as exc:
             errors.append(str(exc))
             continue
@@ -1027,7 +1191,7 @@ def verify_gamescope_layer(
 
     try:
         actual_struct = scan_tree_structure(ov_dir)
-    except GamescopeSafetyError as exc:
+    except (GamescopeSafetyError, OSError) as exc:
         errors.append(str(exc))
         actual_struct = {}
 
@@ -1044,7 +1208,7 @@ def verify_gamescope_layer(
     obs_file_bytes = 0
 
     for rel, rec in sorted(expected.items()):
-        if rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(pref) for pref in FORBIDDEN_EXTRACT_PREFIXES):
+        if rel == "usr/lib/dri" or rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(pref) for pref in FORBIDDEN_EXTRACT_PREFIXES):
             errors.append(f"Forbidden path present in overlay/: /{rel}")
         if rel not in actual_struct:
             continue
@@ -1071,6 +1235,10 @@ def verify_gamescope_layer(
             if allowed_source_pkgs and src_pkg not in allowed_source_pkgs:
                 errors.append(f"/{rel}: unknown source_pkg {src_pkg!r}")
             tgt = meta["linkname"]
+            try:
+                validate_symlink_target_confined(rel, str(tgt))
+            except GamescopeSafetyError as exc:
+                errors.append(str(exc))
             if tgt != rec.get("linkname"):
                 errors.append(f"/{rel}: symlink target mismatch ({tgt!r} != {rec.get('linkname')!r})")
             obs_symlinks += 1
@@ -1086,7 +1254,11 @@ def verify_gamescope_layer(
                 errors.append(f"/{rel}: SUID/SGID mode forbidden ({mode:04o})")
             if f"{mode:04o}" != rec.get("mode"):
                 errors.append(f"/{rel}: mode mismatch ({mode:04o} != {rec.get('mode')})")
-            sha, sz = _hash_regular_file_bounded(ov_dir / rel)
+            try:
+                sha, sz = _hash_regular_file_bounded(ov_dir / rel)
+            except (GamescopeBuildError, GamescopeSafetyError, OSError) as exc:
+                errors.append(f"/{rel}: cannot hash/read file ({exc})")
+                continue
             if sz != rec.get("size_bytes") or sha != rec.get("sha256"):
                 errors.append(f"/{rel}: digest/size mismatch")
             obs_files += 1
@@ -1098,6 +1270,15 @@ def verify_gamescope_layer(
     computed_tree_sha = _compute_overlay_tree_sha256(rebuilt_entries)
     if computed_tree_sha != doc.get("overlay_tree_sha256"):
         errors.append("overlay_tree_sha256 mismatch")
+
+    trusted_shipped_digest_matched = False
+    if delta_manifest_path is None:
+        trusted_shipped_digest_matched = computed_tree_sha == TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256
+        if not trusted_shipped_digest_matched:
+            errors.append(
+                f"overlay_tree_sha256 {computed_tree_sha} does not match trusted shipped pin "
+                f"{TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256}"
+            )
 
     # 5. Strict counts verification against observed overlay tree & package catalog
     raw_counts = doc.get("counts")
@@ -1120,46 +1301,14 @@ def verify_gamescope_layer(
             elif exp_v is not None and act_v != exp_v:
                 errors.append(f"counts[{k!r}] mismatch: manifest has {act_v}, observed {exp_v}")
 
-    # 6. Static ARM64 ELF verification of key executables & SDL libraries
-    xrs = import_frico_xr_session()
-    elf_checks: dict[str, dict[str, Any]] = {}
-    for rel_bin, is_so, need_exec, need_openvr in (
-        ("usr/bin/gamescope", False, True, True),
-        ("usr/bin/Xwayland", False, True, False),
-        ("usr/bin/xkbcomp", False, True, False),
-        ("usr/lib/libSDL2-2.0.so.0", True, False, False),
-        ("usr/lib/libSDL3.so.0", True, False, False),
-    ):
-        if rel_bin not in actual_struct:
-            if is_shipped_flag is True:
-                errors.append(f"Missing required key binary/library: /{rel_bin}")
-            continue
-        cur_rel = rel_bin
-        for _ in range(8):
-            m = actual_struct.get(cur_rel)
-            if m is None or m["kind"] != "symlink":
-                break
-            cur_rel = validate_symlink_target_confined(cur_rel, str(m["linkname"]))
-        target_meta = actual_struct.get(cur_rel)
-        if target_meta is None or target_meta["kind"] != "file":
-            errors.append(f"/{rel_bin} does not resolve to a regular file inside overlay/")
-            continue
-        if need_exec and (target_meta["mode"] & 0o111) == 0:
-            errors.append(f"/{rel_bin} lacks execute bits ({target_meta['mode']:04o})")
-        raw = (ov_dir / cur_rel).read_bytes()
-        info = xrs.inspect_elf64_aarch64_bytes(raw, expect_shared_object=is_so, parse_dynamic=True)
-        elf_checks[f"/{rel_bin}"] = {
-            "ok": info["ok"],
-            "code": info["code"],
-            "machine": info.get("machine"),
-        }
-        if not info["ok"]:
-            errors.append(f"/{rel_bin}: ELF64 AArch64 check failed ({info['code']}: {info.get('detail')})")
-        elif need_openvr:
-            markers = {m.decode("ascii"): (m in raw) for m in xrs.GAMESCOPE_OPENVR_MARKERS}
-            elf_checks[f"/{rel_bin}"]["openvr_markers"] = markers
-            if not all(markers.values()):
-                errors.append(f"/{rel_bin}: missing OpenVR backend markers")
+    # 6. Shared static verification: REQUIRED_OVERLAY_PATHS, key ARM64 ELFs, and GLVND 50_mesa.json
+    elf_checks, runtime_errors = _verify_gamescope_runtime_artifacts(
+        ov_dir,
+        actual_struct,
+        root_label="overlay/",
+        require_shipped_paths=(is_shipped_flag is True or delta_manifest_path is None),
+    )
+    errors.extend(runtime_errors)
 
     # 7. Full structural conflict check against optional base_dir (leaf-vs-leaf, leaf-vs-dir, ancestor symlink)
     base_conflicts: list[str] = []
@@ -1171,7 +1320,7 @@ def verify_gamescope_layer(
                 errors.append(
                     "Overlay conflicts with base_dir: " + "; ".join(base_conflicts[:10])
                 )
-        except GamescopeSafetyError as exc:
+        except (GamescopeSafetyError, OSError) as exc:
             errors.append(f"Unsafe base_dir during conflict check: {exc}")
 
     return {
@@ -1179,7 +1328,8 @@ def verify_gamescope_layer(
         "verified": len(errors) == 0,
         "layer_name": doc.get("layer_name"),
         "is_shipped_default_manifest": is_shipped_flag,
-        "shipped_provenance_checked": shipped_provenance_checked and len(errors) == 0,
+        "shipped_provenance_checked": shipped_provenance_checked and trusted_shipped_digest_matched and len(errors) == 0,
+        "trusted_shipped_digest_matched": trusted_shipped_digest_matched,
         "manifest_sha256": manifest_sha,
         "checked_entries": len(expected),
         "overlay_tree_sha256": computed_tree_sha,
@@ -1373,16 +1523,22 @@ def compose_base_with_gamescope(
 
 
 def verify_composed_base(output_dir: Path) -> dict[str, Any]:
-    """Strictly read-only verification of a ``compose-base`` output directory."""
+    """Strictly read-only verification of a ``compose-base`` output directory.
+
+    Verifies directory confinement, modes, schema, scope boundaries, origin provenance,
+    exact entry bytes/digests/symlinks, merged layer/common-directory counts, required
+    Gamescope/GLVND paths, forbidden paths, key ARM64 ELFs + ``50_mesa.json`` parity,
+    and unconditionally enforces the source-controlled trusted shipped composition digest pins.
+    """
     try:
         out_abs = validate_existing_dir(output_dir, "output_dir")
         assert_private_dir_mode(out_abs, "output_dir")
-    except GamescopeSafetyError as exc:
+    except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
 
     mpath = out_abs / COMPOSED_MANIFEST_NAME
     base_dir = out_abs / "base"
-    if (out_abs / "manifest.json").exists():
+    if os.path.lexists(out_abs / "manifest.json"):
         raise GamescopeVerifyError(
             "Composed base directory unexpectedly contains manifest.json (must not conflate with clean-base)"
         )
@@ -1393,13 +1549,15 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
 
     try:
         doc, manifest_raw = read_json_nofollow_strict(mpath, COMPOSED_MANIFEST_NAME, require_mode=0o600)
-    except GamescopeSafetyError as exc:
+        base_mode = stat.S_IMODE(os.lstat(base_dir).st_mode)
+    except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
 
     errors: list[str] = []
-    base_mode = stat.S_IMODE(os.lstat(base_dir).st_mode)
     if base_mode != 0o755:
         errors.append(f"base/ directory must have mode 0755 (got {base_mode:04o})")
+    if os.path.lexists(base_dir / "usr/lib/dri"):
+        errors.append("Forbidden path present in base/: /usr/lib/dri")
 
     if not _is_exact_int(doc.get("schema_version")) or doc.get("schema_version") != 1:
         errors.append("Invalid composed manifest schema_version")
@@ -1421,21 +1579,49 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
 
     src_base = doc.get("source_base")
     src_gs = doc.get("source_gamescope")
-    if not isinstance(src_base, dict) or src_base.get("profile") != COMPATIBLE_BASE_PROFILE or src_base.get("shipped_provenance_checked") is not True or not _is_hex64(src_base.get("base_tree_sha256")) or not _is_hex64(src_base.get("manifest_sha256")):
-        errors.append("source_base provenance missing or not verified shipped pico4-runtime")
-    if not isinstance(src_gs, dict) or src_gs.get("layer_name") != LAYER_NAME or src_gs.get("shipped_provenance_checked") is not True or not _is_hex64(src_gs.get("overlay_tree_sha256")) or not _is_hex64(src_gs.get("manifest_sha256")):
-        errors.append("source_gamescope provenance missing or not verified shipped gamescope-xwayland")
+    src_base_checked: int | None = None
+    src_gs_checked: int | None = None
+    if (
+        not isinstance(src_base, dict)
+        or src_base.get("profile") != COMPATIBLE_BASE_PROFILE
+        or src_base.get("shipped_provenance_checked") is not True
+        or not _is_hex64(src_base.get("base_tree_sha256"))
+        or not _is_hex64(src_base.get("manifest_sha256"))
+        or not _is_exact_int(src_base.get("checked_entries"))
+        or src_base["checked_entries"] <= 0
+    ):
+        errors.append("source_base provenance missing, invalid, or not verified shipped pico4-runtime")
+    else:
+        src_base_checked = src_base["checked_entries"]
+    if (
+        not isinstance(src_gs, dict)
+        or src_gs.get("layer_name") != LAYER_NAME
+        or src_gs.get("shipped_provenance_checked") is not True
+        or not _is_hex64(src_gs.get("overlay_tree_sha256"))
+        or not _is_hex64(src_gs.get("manifest_sha256"))
+        or not _is_exact_int(src_gs.get("checked_entries"))
+        or src_gs["checked_entries"] <= 0
+    ):
+        errors.append("source_gamescope provenance missing, invalid, or not verified shipped gamescope-xwayland")
+    else:
+        src_gs_checked = src_gs["checked_entries"]
 
     raw_entries = doc.get("entries")
     if not isinstance(raw_entries, list):
         raise GamescopeVerifyError("composed-manifest.json entries must be a list")
+    if not raw_entries:
+        errors.append("composed-manifest.json entries must be non-empty")
 
     expected: dict[str, dict[str, Any]] = {}
     for rec in raw_entries:
-        if not isinstance(rec, dict) or "path" not in rec:
+        if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
             errors.append("Malformed entry in composed-manifest.json")
             continue
-        rel = normalize_relpath(str(rec["path"]))
+        try:
+            rel = normalize_relpath(rec["path"])
+        except GamescopeSafetyError as exc:
+            errors.append(f"Unsafe entry path in composed-manifest.json: {exc}")
+            continue
         if rel in expected:
             errors.append(f"Duplicate entry /{rel}")
             continue
@@ -1443,7 +1629,7 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
 
     try:
         actual_struct = scan_tree_structure(base_dir)
-    except GamescopeSafetyError as exc:
+    except (GamescopeSafetyError, OSError) as exc:
         errors.append(str(exc))
         actual_struct = {}
 
@@ -1456,18 +1642,43 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
     for miss in sorted(set(expected) - actual_paths):
         errors.append(f"Missing expected path in base/: /{miss}")
 
+    def _is_composed_forbidden(rel_path: str) -> bool:
+        return rel_path in COMPOSED_FORBIDDEN_EXACT_PATHS or any(
+            rel_path.startswith(pref) for pref in COMPOSED_FORBIDDEN_PREFIXES
+        )
+
+    for rel in sorted(actual_paths):
+        if _is_composed_forbidden(rel):
+            errors.append(f"Forbidden path present in base/: /{rel}")
+
     rebuilt_records: list[dict[str, Any]] = []
     obs_dirs = 0
     obs_files = 0
     obs_symlinks = 0
     obs_bytes = 0
+    obs_base_entries = 0
+    obs_gs_entries = 0
+    obs_base_dirs: set[str] = set()
+    obs_gs_paths: set[str] = set()
+
     for rel, rec in sorted(expected.items()):
+        layer_tag = rec.get("layer")
+        if layer_tag == "gamescope":
+            if rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(pref) for pref in FORBIDDEN_EXTRACT_PREFIXES):
+                errors.append(f"Forbidden gamescope-layer path in base/: /{rel}")
         if rel not in actual_struct:
             continue
         meta = actual_struct[rel]
         kind = rec.get("kind")
-        if rec.get("layer") not in ("base", "gamescope"):
-            errors.append(f"/{rel}: invalid layer tag {rec.get('layer')!r}")
+        if layer_tag == "base":
+            obs_base_entries += 1
+            if meta["kind"] == "dir":
+                obs_base_dirs.add(rel)
+        elif layer_tag == "gamescope":
+            obs_gs_entries += 1
+            obs_gs_paths.add(rel)
+        else:
+            errors.append(f"/{rel}: invalid layer tag {layer_tag!r}")
         if kind != meta["kind"]:
             errors.append(f"/{rel}: kind mismatch ({meta['kind']} != {kind})")
             continue
@@ -1481,11 +1692,19 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
             obs_dirs += 1
         elif kind == "symlink":
             obs_symlinks += 1
+            try:
+                validate_symlink_target_confined(rel, str(meta["linkname"]))
+            except GamescopeSafetyError as exc:
+                errors.append(str(exc))
             if meta["linkname"] != rec.get("linkname"):
                 errors.append(f"/{rel}: symlink target mismatch")
             r_out["linkname"] = meta["linkname"]
         elif kind == "file":
-            sha, sz = _hash_regular_file_bounded(base_dir / rel)
+            try:
+                sha, sz = _hash_regular_file_bounded(base_dir / rel)
+            except (GamescopeBuildError, GamescopeSafetyError, OSError) as exc:
+                errors.append(f"/{rel}: cannot hash/read file ({exc})")
+                continue
             obs_files += 1
             obs_bytes += sz
             if sz != rec.get("size_bytes") or sha != rec.get("sha256"):
@@ -1498,30 +1717,85 @@ def verify_composed_base(output_dir: Path) -> dict[str, Any]:
     if computed_sha != doc.get("composed_base_tree_sha256"):
         errors.append("composed_base_tree_sha256 mismatch")
 
+    # Verify REQUIRED_OVERLAY_PATHS belong to the gamescope layer (prevent layer-tag forgery)
+    for req_rel in REQUIRED_OVERLAY_PATHS:
+        if req_rel in expected and expected[req_rel].get("layer") != "gamescope":
+            errors.append(f"Required overlay path /{req_rel} must have layer='gamescope'")
+
+    # Shared static parity check: REQUIRED_OVERLAY_PATHS, key ARM64 ELFs (incl. base GLVND), and 50_mesa.json
+    elf_checks, runtime_errors = _verify_gamescope_runtime_artifacts(
+        base_dir,
+        actual_struct,
+        root_label="base/",
+        require_shipped_paths=True,
+        extra_required_so=REQUIRED_COMPOSED_BASE_GLVND_PATHS,
+    )
+    errors.extend(runtime_errors)
+
+    # Strict origin/layer counts verification respecting shared common directories between base and overlay
+    obs_total = obs_dirs + obs_files + obs_symlinks
+    if obs_base_entries <= 0:
+        errors.append("Composed base must contain at least one base-layer entry")
+    if obs_gs_entries <= 0:
+        errors.append("Composed base must contain at least one gamescope-layer entry")
+
+    gs_ancestors: set[str] = set()
+    for rel in obs_gs_paths:
+        parts = rel.split("/")
+        for idx in range(1, len(parts)):
+            gs_ancestors.add("/".join(parts[:idx]))
+    shared_common_dirs = len(gs_ancestors & obs_base_dirs)
+
     raw_counts = doc.get("counts")
     if not isinstance(raw_counts, dict):
         errors.append("Missing counts object")
     else:
         exp_counts = {
-            "total_entries": obs_dirs + obs_files + obs_symlinks,
+            "total_entries": obs_total,
             "directories": obs_dirs,
             "regular_files": obs_files,
             "symlinks": obs_symlinks,
             "regular_file_bytes": obs_bytes,
+            "base_entries": obs_base_entries,
+            "gamescope_entries": obs_gs_entries + shared_common_dirs,
             "overridden_paths": 0,
         }
         for k, exp_v in exp_counts.items():
             act_v = raw_counts.get(k)
             if not _is_exact_int(act_v) or act_v != exp_v:
                 errors.append(f"counts[{k!r}] mismatch: manifest has {act_v!r}, observed {exp_v}")
+        if src_base_checked is not None and raw_counts.get("base_entries") != src_base_checked:
+            errors.append(
+                f"source_base.checked_entries ({src_base_checked}) != counts.base_entries ({raw_counts.get('base_entries')!r})"
+            )
+        if src_gs_checked is not None and raw_counts.get("gamescope_entries") != src_gs_checked:
+            errors.append(
+                f"source_gamescope.checked_entries ({src_gs_checked}) != counts.gamescope_entries ({raw_counts.get('gamescope_entries')!r})"
+            )
+
+    # Source-controlled trusted shipped composition digest policy (prevents metadata-only forged origin)
+    trusted_digest_ok = (
+        computed_sha == TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256
+        and isinstance(src_base, dict)
+        and src_base.get("base_tree_sha256") == TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256
+        and isinstance(src_gs, dict)
+        and src_gs.get("overlay_tree_sha256") == TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256
+    )
+    if not trusted_digest_ok:
+        errors.append(
+            f"Composed base tree digest {computed_sha} (base={src_base.get('base_tree_sha256') if isinstance(src_base, dict) else None!r}, "
+            f"gamescope={src_gs.get('overlay_tree_sha256') if isinstance(src_gs, dict) else None!r}) does not match trusted shipped composition pins"
+        )
 
     return {
         "schema_version": 1,
         "verified": len(errors) == 0,
+        "trusted_shipped_digest_matched": trusted_digest_ok,
         "artifact_kind": doc.get("artifact_kind"),
         "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
         "composed_base_tree_sha256": computed_sha,
         "checked_entries": len(expected),
+        "elf_checks": elf_checks,
         "errors": errors,
         "boot_ready": False,
         "flashable_image": False,
@@ -1727,6 +2001,68 @@ def compose_and_verify_ext4(
     }
 
 
+_SANDBOX_RTLD_NOW_PY = (
+    "import ctypes, json, os, sys\n"
+    "libc = ctypes.CDLL('libc.so.6')\n"
+    "libc.dlopen.argtypes = [ctypes.c_char_p, ctypes.c_int]\n"
+    "libc.dlopen.restype = ctypes.c_void_p\n"
+    "libc.dlerror.argtypes = []\n"
+    "libc.dlerror.restype = ctypes.c_char_p\n"
+    "libc.dlclose.argtypes = [ctypes.c_void_p]\n"
+    "libc.dlclose.restype = ctypes.c_int\n"
+    "flags = getattr(os, 'RTLD_NOW', 2) | getattr(os, 'RTLD_LOCAL', 0)\n"
+    "out = {}\n"
+    "for lib in sys.argv[1:]:\n"
+    "    libc.dlerror()\n"
+    "    h = libc.dlopen(lib.encode('utf-8'), flags)\n"
+    "    if h:\n"
+    "        libc.dlclose(h)\n"
+    "        out[lib] = {'ok': True, 'error': None}\n"
+    "    else:\n"
+    "        err = libc.dlerror()\n"
+    "        out[lib] = {'ok': False, 'error': err.decode('utf-8', 'replace') if err else 'dlopen failed'}\n"
+    "print(json.dumps(out, sort_keys=True))\n"
+    "sys.exit(0 if all(v['ok'] for v in out.values()) else 1)\n"
+)
+
+
+def _parse_sandbox_rtld_now_probe(
+    probe: dict[str, Any],
+    expected_libs: Sequence[str],
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Validate structured JSON output from the confined ARM64 dlopen(RTLD_NOW) probe."""
+    errs: list[str] = []
+    parsed: dict[str, dict[str, Any]] = {}
+    stdout = str(probe.get("stdout") or "").strip()
+    if not stdout:
+        detail = str(probe.get("stderr") or "").strip()
+        errs.append(f"dlopen_rtld_now produced empty stdout (rc={probe.get('returncode')}): {detail[:200]}")
+        return parsed, errs
+    try:
+        raw = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        errs.append(f"dlopen_rtld_now emitted invalid JSON (rc={probe.get('returncode')}): {exc}")
+        return parsed, errs
+    if not isinstance(raw, dict):
+        errs.append("dlopen_rtld_now payload must be a JSON object")
+        return parsed, errs
+
+    for lib in expected_libs:
+        rec = raw.get(lib)
+        if not isinstance(rec, dict) or type(rec.get("ok")) is not bool:
+            parsed[lib] = {"ok": False, "error": "missing probe result"}
+            errs.append(f"dlopen(RTLD_NOW) missing result for {lib}")
+            continue
+        ok_flag = rec["ok"]
+        err_msg = rec.get("error")
+        parsed[lib] = {"ok": ok_flag, "error": str(err_msg) if err_msg is not None else None}
+        if not ok_flag:
+            errs.append(f"dlopen(RTLD_NOW) failed for {lib}: {err_msg or 'unknown error'}")
+    if probe.get("returncode") != 0 and not errs:
+        errs.append(f"dlopen_rtld_now exited with rc={probe.get('returncode')}")
+    return parsed, errs
+
+
 def verify_sandbox_execution(
     *,
     composed_base_dir: Path | None = None,
@@ -1737,142 +2073,191 @@ def verify_sandbox_execution(
     bwrap_bin: str = "bwrap",
     qemu_bin: str = "qemu-aarch64",
 ) -> dict[str, Any]:
-    """Run closed ``bwrap --unshare-all --clearenv`` + ``qemu-aarch64`` checks on VERIFIED inputs only.
+    """Run closed ``bwrap --unshare-all --clearenv`` + ``qemu-aarch64`` checks on VERIFIED shipped inputs only.
 
-    Refuses unverified inputs: callers must provide either a verified ``compose-base`` directory
-    (``composed_base_dir``) OR both a verified shipped ``pico4-runtime`` clean-base output
-    (``base_out_dir``) and verified shipped Gamescope output (``gamescope_out_dir``).
-    Never launches a compositor, X server, or SteamVR.
+    Enforces source-controlled trusted shipped composition tree digest pins and early
+    forbidden-path refusal (``os.path.lexists(... / 'usr/lib/dri')``) in BOTH modes
+    BEFORE any host loader discovery (``_resolve_qemu_host_libs``) or subprocess executes.
+    Never accepts custom/unpinned fixtures or caller-supplied digest overrides, and never
+    launches a compositor, X server, or SteamVR.
     """
-    if composed_base_dir is not None:
-        if base_out_dir is not None or gamescope_out_dir is not None:
-            raise GamescopeVerifyError("Pass either composed_base_dir OR (base_out_dir + gamescope_out_dir), not both")
-        comp_ver = verify_composed_base(composed_base_dir)
-        if not comp_ver["verified"]:
-            raise GamescopeVerifyError(
-                "Refusing sandbox execution on unverified composed_base_dir: "
-                + "; ".join(comp_ver["errors"][:10])
-            )
-        run_root_direct = validate_existing_dir(composed_base_dir, "composed_base_dir") / "base"
-        merge_pair: tuple[Path, Path] | None = None
-    elif base_out_dir is not None and gamescope_out_dir is not None:
-        base_mod = import_frico_system_base()
-        base_ver = base_mod.verify_clean_base(base_out_dir)
-        if not base_ver.get("verified") or base_ver.get("profile") != COMPATIBLE_BASE_PROFILE or base_ver.get("shipped_provenance_checked") is not True:
-            raise GamescopeVerifyError(
-                "Refusing sandbox execution on unverified/non-shipped base_out_dir: "
-                + "; ".join(base_ver.get("errors", [])[:10])
-            )
-        base_root = validate_existing_dir(base_out_dir, "base_out_dir") / "base"
-        gs_ver = verify_gamescope_layer(gamescope_out_dir, base_dir=base_root, delta_manifest_path=None)
-        if not gs_ver.get("verified") or gs_ver.get("shipped_provenance_checked") is not True:
-            raise GamescopeVerifyError(
-                "Refusing sandbox execution on unverified/non-shipped gamescope_out_dir: "
-                + "; ".join(gs_ver.get("errors", [])[:10])
-            )
-        run_root_direct = None
-        merge_pair = (base_root, validate_existing_dir(gamescope_out_dir, "gamescope_out_dir") / "overlay")
-    else:
-        raise GamescopeVerifyError(
-            "verify_sandbox_execution requires verified inputs: either composed_base_dir OR both base_out_dir and gamescope_out_dir"
-        )
-
-    resolved_tgt: Path | None = None
-    if target_stage_dir is not None:
-        try:
-            resolved_tgt = validate_existing_dir(target_stage_dir, "target_stage_dir")
-        except GamescopeSafetyError as exc:
-            raise GamescopeVerifyError(str(exc)) from exc
-        _, tgt_verifier = import_frico_target()
-        tver = tgt_verifier.verify_staged_target(resolved_tgt)
-        if not tver.get("verified"):
-            raise GamescopeVerifyError(
-                "Refusing unverified target_stage_dir: " + "; ".join(tver.get("errors", [])[:10])
-            )
-
-    xr_smoke = import_frico_xr_driver()
-    bwrap_path = shutil.which(bwrap_bin)
-    qemu_found = shutil.which(qemu_bin)
-    if not bwrap_path or not qemu_found:
-        raise GamescopeVerifyError(
-            f"Closed sandbox verification requires bwrap ({bwrap_path!r}) and qemu-aarch64 ({qemu_found!r})"
-        )
-    qemu_path = Path(qemu_found).resolve()
-    interp, emu_libs = xr_smoke._resolve_qemu_host_libs(qemu_path)
-
-    def _run_closed(root_dir: Path, target_argv: list[str]) -> dict[str, Any]:
-        cmd: list[str] = [
-            bwrap_path,
-            "--unshare-all",
-            "--clearenv",
-            "--die-with-parent",
-            "--ro-bind",
-            str(root_dir / "usr"),
-            "/usr",
-            "--ro-bind",
-            str(root_dir / "etc"),
-            "/etc",
-            "--symlink",
-            "usr/lib",
-            "/lib",
-            "--symlink",
-            "usr/lib",
-            "/lib64",
-            "--symlink",
-            "usr/bin",
-            "/bin",
-            "--symlink",
-            "usr/bin",
-            "/sbin",
-            "--tmpfs",
-            "/tmp",
-            "--tmpfs",
-            "/run",
-            "--tmpfs",
-            "/home",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--ro-bind",
-            str(qemu_path),
-            "/_emu/qemu-aarch64",
-            "--ro-bind",
-            str(interp),
-            f"/_emu/{interp.name}",
-        ]
-        for soname, host_lib in sorted(emu_libs.items()):
-            cmd.extend(["--ro-bind", str(host_lib), f"/_emu/lib/{soname}"])
-        cmd.extend(
-            [
-                "--setenv",
-                "PATH",
-                "/usr/bin:/bin",
-                "--setenv",
-                "LC_ALL",
-                "C",
-                f"/_emu/{interp.name}",
-                "--library-path",
-                "/_emu/lib",
-                "/_emu/qemu-aarch64",
-                *target_argv,
-            ]
-        )
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-        return {
-            "argv": target_argv,
-            "returncode": proc.returncode,
-            "stdout": proc.stdout.strip(),
-            "stderr": proc.stderr.strip(),
-        }
-
     td: tempfile.TemporaryDirectory[str] | None = None
     try:
-        if run_root_direct is not None:
-            merged = run_root_direct
+        if composed_base_dir is not None:
+            if base_out_dir is not None or gamescope_out_dir is not None:
+                raise GamescopeVerifyError("Pass either composed_base_dir OR (base_out_dir + gamescope_out_dir), not both")
+            comp_ver = verify_composed_base(composed_base_dir)
+            if not comp_ver["verified"]:
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution on unverified composed_base_dir: "
+                    + "; ".join(comp_ver["errors"][:10])
+                )
+            if (
+                comp_ver.get("trusted_shipped_digest_matched") is not True
+                or comp_ver.get("composed_base_tree_sha256") != TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256
+            ):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution: composed_base_dir does not match trusted shipped composition digest pin"
+                )
+            try:
+                merged = validate_existing_dir(composed_base_dir, "composed_base_dir") / "base"
+            except GamescopeSafetyError as exc:
+                raise GamescopeVerifyError(str(exc)) from exc
+            if os.path.lexists(merged / "usr/lib/dri"):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution: composed base contains forbidden /usr/lib/dri entry"
+                )
+        elif base_out_dir is not None and gamescope_out_dir is not None:
+            base_mod = import_frico_system_base()
+            base_ver = base_mod.verify_clean_base(base_out_dir)
+            if (
+                not base_ver.get("verified")
+                or base_ver.get("profile") != COMPATIBLE_BASE_PROFILE
+                or base_ver.get("shipped_provenance_checked") is not True
+                or base_ver.get("base_tree_sha256") != TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256
+            ):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution on unverified/unpinned base_out_dir: "
+                    + "; ".join(base_ver.get("errors", [])[:10])
+                )
+            try:
+                base_root = validate_existing_dir(base_out_dir, "base_out_dir") / "base"
+            except GamescopeSafetyError as exc:
+                raise GamescopeVerifyError(str(exc)) from exc
+            if os.path.lexists(base_root / "usr/lib/dri"):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution: base_out_dir contains forbidden /usr/lib/dri entry"
+                )
+
+            gs_ver = verify_gamescope_layer(gamescope_out_dir, base_dir=base_root, delta_manifest_path=None)
+            if (
+                not gs_ver.get("verified")
+                or gs_ver.get("shipped_provenance_checked") is not True
+                or gs_ver.get("trusted_shipped_digest_matched") is not True
+                or gs_ver.get("overlay_tree_sha256") != TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256
+            ):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution on unverified/unpinned gamescope_out_dir: "
+                    + "; ".join(gs_ver.get("errors", [])[:10])
+                )
+            try:
+                gs_overlay = validate_existing_dir(gamescope_out_dir, "gamescope_out_dir") / "overlay"
+            except GamescopeSafetyError as exc:
+                raise GamescopeVerifyError(str(exc)) from exc
+            if os.path.lexists(gs_overlay / "usr/lib/dri"):
+                raise GamescopeVerifyError(
+                    "Refusing sandbox execution: gamescope_out_dir contains forbidden /usr/lib/dri entry"
+                )
+
+            try:
+                td, merged = _create_temp_merged_dir(base_root, gs_overlay, "frico-gs-sbx-")
+                if os.path.lexists(merged / "usr/lib/dri"):
+                    raise GamescopeVerifyError(
+                        "Refusing sandbox execution: merged tree contains forbidden /usr/lib/dri entry"
+                    )
+                merged_sha = _hash_tree_as_composed_base(merged)
+            except (GamescopeSafetyError, GamescopeBuildError, OSError) as exc:
+                raise GamescopeVerifyError(f"Refusing sandbox execution: merged tree check failed ({exc})") from exc
+            if merged_sha != TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256:
+                raise GamescopeVerifyError(
+                    f"Refusing sandbox execution: merged pair tree digest {merged_sha} does not match "
+                    f"trusted shipped pin {TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256}"
+                )
         else:
-            assert merge_pair is not None
-            td, merged = _create_temp_merged_dir(merge_pair[0], merge_pair[1], "frico-gs-sbx-")
+            raise GamescopeVerifyError(
+                "verify_sandbox_execution requires verified inputs: either composed_base_dir OR both base_out_dir and gamescope_out_dir"
+            )
+
+        resolved_tgt: Path | None = None
+        if target_stage_dir is not None:
+            try:
+                resolved_tgt = validate_existing_dir(target_stage_dir, "target_stage_dir")
+            except GamescopeSafetyError as exc:
+                raise GamescopeVerifyError(str(exc)) from exc
+            _, tgt_verifier = import_frico_target()
+            tver = tgt_verifier.verify_staged_target(resolved_tgt)
+            if not tver.get("verified"):
+                raise GamescopeVerifyError(
+                    "Refusing unverified target_stage_dir: " + "; ".join(tver.get("errors", [])[:10])
+                )
+
+        # Only AFTER full content, forbidden-path, and trusted shipped digest verification may
+        # host loader discovery or any subprocess execute.
+        xr_smoke = import_frico_xr_driver()
+        bwrap_path = shutil.which(bwrap_bin)
+        qemu_found = shutil.which(qemu_bin)
+        if not bwrap_path or not qemu_found:
+            raise GamescopeVerifyError(
+                f"Closed sandbox verification requires bwrap ({bwrap_path!r}) and qemu-aarch64 ({qemu_found!r})"
+            )
+        qemu_path = Path(qemu_found).resolve()
+        interp, emu_libs = xr_smoke._resolve_qemu_host_libs(qemu_path)
+
+        def _run_closed(root_dir: Path, target_argv: list[str]) -> dict[str, Any]:
+            cmd: list[str] = [
+                bwrap_path,
+                "--unshare-all",
+                "--clearenv",
+                "--die-with-parent",
+                "--ro-bind",
+                str(root_dir / "usr"),
+                "/usr",
+                "--ro-bind",
+                str(root_dir / "etc"),
+                "/etc",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib",
+                "/lib64",
+                "--symlink",
+                "usr/bin",
+                "/bin",
+                "--symlink",
+                "usr/bin",
+                "/sbin",
+                "--tmpfs",
+                "/tmp",
+                "--tmpfs",
+                "/run",
+                "--tmpfs",
+                "/home",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--ro-bind",
+                str(qemu_path),
+                "/_emu/qemu-aarch64",
+                "--ro-bind",
+                str(interp),
+                f"/_emu/{interp.name}",
+            ]
+            for soname, host_lib in sorted(emu_libs.items()):
+                cmd.extend(["--ro-bind", str(host_lib), f"/_emu/lib/{soname}"])
+            cmd.extend(
+                [
+                    "--setenv",
+                    "PATH",
+                    "/usr/bin:/bin",
+                    "--setenv",
+                    "LC_ALL",
+                    "C",
+                    f"/_emu/{interp.name}",
+                    "--library-path",
+                    "/_emu/lib",
+                    "/_emu/qemu-aarch64",
+                    *target_argv,
+                ]
+            )
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            return {
+                "argv": target_argv,
+                "returncode": proc.returncode,
+                "stdout": proc.stdout.strip(),
+                "stderr": proc.stderr.strip(),
+            }
 
         probes = {
             "ld_list_gamescope": _run_closed(merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/bin/gamescope"]),
@@ -1882,14 +2267,49 @@ def verify_sandbox_execution(
             "xwayland_version": _run_closed(merged, ["/usr/bin/Xwayland", "-version"]),
             "ld_list_xkbcomp": _run_closed(merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/bin/xkbcomp"]),
             "xkbcomp_version": _run_closed(merged, ["/usr/bin/xkbcomp", "-version"]),
+            "ld_list_libgallium": _run_closed(
+                merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/libgallium-26.3.0-devel.so"]
+            ),
+            "ld_list_dri_gbm": _run_closed(
+                merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/gbm/dri_gbm.so"]
+            ),
+            "ld_list_libEGL_mesa": _run_closed(
+                merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/libEGL_mesa.so.0"]
+            ),
+            "ld_list_libGLX_mesa": _run_closed(
+                merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/libGLX_mesa.so.0"]
+            ),
+            "dlopen_rtld_now": _run_closed(
+                merged, ["/usr/bin/python3", "-I", "-S", "-c", _SANDBOX_RTLD_NOW_PY, *SANDBOX_RTLD_NOW_LIBS]
+            ),
         }
 
         errors: list[str] = []
+        ld_list_keys = (
+            "ld_list_gamescope",
+            "ld_list_xwayland",
+            "ld_list_xkbcomp",
+            "ld_list_libgallium",
+            "ld_list_dri_gbm",
+            "ld_list_libEGL_mesa",
+            "ld_list_libGLX_mesa",
+        )
         for pname, pres in probes.items():
+            if pname == "dlopen_rtld_now":
+                continue
             if pres["returncode"] != 0:
                 errors.append(f"{pname} exited with rc={pres['returncode']}")
             if pname.startswith("ld_list_") and "not found" in (pres["stdout"] + pres["stderr"]):
                 errors.append(f"{pname} reported missing shared libraries")
+
+        rtld_now_results, rtld_now_errors = _parse_sandbox_rtld_now_probe(
+            probes["dlopen_rtld_now"], SANDBOX_RTLD_NOW_LIBS
+        )
+        errors.extend(rtld_now_errors)
+
+        legacy_dri_stubs_absent = not os.path.lexists(merged / "usr/lib/dri")
+        if not legacy_dri_stubs_absent:
+            errors.append("Composed base unexpectedly contains /usr/lib/dri (legacy DRIL/swrast stubs must stay absent)")
 
         help_text = probes["gamescope_help"]["stdout"] + "\n" + probes["gamescope_help"]["stderr"]
         openvr_flags_observed = {m: (m in help_text) for m in GAMESCOPE_OPENVR_HELP_MARKERS}
@@ -1922,6 +2342,8 @@ def verify_sandbox_execution(
         "schema_version": 1,
         "verified": len(errors) == 0,
         "inputs_verified_before_exec": True,
+        "trusted_shipped_digest_verified": True,
+        "trusted_composed_base_tree_sha256": TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
         "isolation": "bwrap --unshare-all --clearenv --die-with-parent + ro /_emu/qemu-aarch64 + synthetic /dev + empty tmpfs /home /tmp /run (no display, no D-Bus, no network, no SteamVR)",
         "compositor_started": False,
         "steamvr_started": False,
@@ -1936,8 +2358,11 @@ def verify_sandbox_execution(
         ).splitlines()[:2],
         "ld_list_clean": {
             k: (probes[k]["returncode"] == 0 and "not found" not in (probes[k]["stdout"] + probes[k]["stderr"]))
-            for k in ("ld_list_gamescope", "ld_list_xwayland", "ld_list_xkbcomp")
+            for k in ld_list_keys
         },
+        "rtld_now_checks": rtld_now_results,
+        "rtld_now_all_loaded": bool(rtld_now_results) and all(v["ok"] for v in rtld_now_results.values()),
+        "legacy_dri_stubs_absent": legacy_dri_stubs_absent,
         "xr_session_audit": (
             {
                 "overall_status": session_audit["overall_status"],

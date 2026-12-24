@@ -18,7 +18,14 @@ from .builder import (
     verify_gamescope_layer,
     verify_sandbox_execution,
 )
-from .profile import COMPATIBLE_BASE_PROFILE, DELTA_MANIFEST_RELPATH, LAYER_NAME
+from .profile import (
+    COMPATIBLE_BASE_PROFILE,
+    DELTA_MANIFEST_RELPATH,
+    LAYER_NAME,
+    TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256,
+    TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
+)
 from .safety import GamescopeSafetyError
 
 __all__ = [
@@ -27,6 +34,9 @@ __all__ = [
     "COMPOSED_MANIFEST_NAME",
     "DELTA_MANIFEST_RELPATH",
     "LAYER_NAME",
+    "TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256",
+    "TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256",
+    "TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256",
     "GamescopeBuildError",
     "GamescopeSafetyError",
     "GamescopeVerifyError",

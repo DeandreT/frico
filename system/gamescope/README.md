@@ -8,30 +8,34 @@ Designed to compose cleanly atop [`frico_system_base`](../base/README.md) (`pico
 
 No upstream archives or binaries are stored in this repository. Pin metadata lives in [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json):
 
-- **47 new pinned FOSS delta packages** (~19.16 MiB compressed):
+- **48 new pinned FOSS delta packages** (~19.30 MiB compressed):
   - `overpressure-gamescope` `3.16.28-1` (`BSD-2-Clause`, `overpressure/packages` `2026.12.6`): `/usr/bin/gamescope` (with compiled `COpenVRBackend` `--backend openvr` and `--vr-overlay-*`), helper utilities, Vulkan WSI implicit layer, and Lua scripts/looks.
   - `xorg-xwayland` `24.1.9-1`, `xorg-server-common` `21.1.20-1`, `xorg-xkbcomp` `1.4.7-1`, and `xkeyboard-config` `2.46-1` (matched to `overpressure/packages` `packages.lock`).
   - `sdl2-compat` `2.32.58-1.2` (`Zlib`) and `sdl3` `3.2.26-1` (`Zlib`, required because `sdl2-compat` `dlopen`s `libSDL3.so.0` in its static constructor).
+  - `lm_sensors` `1:3.6.2-1.2` (`GPL-2.0-only OR LGPL-2.1-only`, matched to `overpressure/packages` `packages.lock` and `holo-core-aarch64-preview` `extra.db.tar.xz`): extracts **only** `/usr/lib/libsensors.so.5*` (required `DT_NEEDED` by Mesa 26.3 `libgallium-26.3.0-devel.so`), strictly omitting `sensord`/`fancontrol`/`sensors` utilities, systemd units, and `/etc` config files.
   - Exact missing transitive `DT_NEEDED` libraries (`seatd` `libseat.so.1`, `libinput`, `libei`/`libeis`/`liboeffis`, `libxkbcommon` without `libxkbregistry`, `libdecor` without Cairo/GTK plugins, `pixman`, `libepoxy`, `libxcvt`, `libxfont2`, `libtirpc`, `nettle`, `luajit`, `lcms2`, `libavif` + AV1 codecs, and X11/XKB/input runtime libraries).
-- **3 already-pinned packages reused read-only via `frico_system_base.describe_profile_inputs("pico4-runtime")` (`all_packages`, zero duplicate pins or redownloads):**
+- **5 already-pinned packages reused read-only via `frico_system_base.describe_profile_inputs("pico4-runtime")` (`all_packages`, zero duplicate pins or redownloads):**
   - `glibc` (`steamframe/manifests/steamframe_systemd_257_foss.json`): `usr/lib/libmvec.so*` (required by `gamescope`).
-  - `wayland` (`xr/driver/manifests/pico4_monado_basalt_delta.json`): `usr/lib/libwayland-server.so*` (required by `gamescope`).
-  - `deckard-mesa-linux-aarch64` (`graphics/manifests/steamframe_arm64_turnip.json`): `usr/lib/libgbm.so*` (required by `Xwayland`).
+  - `wayland` (`xr/driver/manifests/pico4_monado_basalt_delta.json`): `usr/lib/libwayland-server.so*` (`gamescope`), `usr/lib/libwayland-egl.so.1*` (`dlopen`ed by `SDL3`), and `usr/share/licenses/wayland/COPYING`.
+  - `libglvnd` (`xr/driver/manifests/pico4_driver_monado_closure.json`): `usr/lib/libEGL.so.1*`, `usr/lib/libGLESv2.so.2*`, `usr/lib/libOpenGL.so.0*`, and `usr/share/licenses/libglvnd/LICENSE` (GLVND dispatch `dlopen`ed by `Xwayland`/`libepoxy` and `SDL3`, complementing base `libGL`/`libGLX`/`libGLdispatch`).
+  - `libxcb` (`graphics/manifests/steamframe_arm64_turnip.json`): `usr/lib/libxcb-glx.so.0*` (`DT_NEEDED` by `libGLX_mesa.so.0`) and `usr/share/licenses/libxcb/COPYING`.
+  - `deckard-mesa-linux-aarch64` (`graphics/manifests/steamframe_arm64_turnip.json`): Mesa 26.3 GBM loader (`usr/lib/libgbm.so*`) + split DRI GBM plugin (`usr/lib/gbm/dri_gbm.so`), GLVND vendor manifest (`usr/share/glvnd/egl_vendor.d/50_mesa.json` → `libEGL_mesa.so.0`), `usr/lib/libEGL_mesa.so.0*`, `usr/lib/libGLX_mesa.so.0*`, directly linked `usr/lib/libgallium-26.3.0-devel.so` (Zink over Turnip; zero LLVM, zero Lavapipe, zero swrast), and `usr/share/drirc.d/00-{mesa,turnip,zink}-defaults.conf`. Legacy `/usr/lib/dri/*` DRIL stubs (`zink_dri.so`, `libdril_dri.so`) are not used by Mesa 26.3 direct-link EGL/GLX/GBM and are strictly excluded.
 
 ## Clean Layer, Verification & Composition Boundaries
 
 - Stages into a brand-new private (`0700`) directory outside the repository, live `$HOME`, system trees, and inputs; refuses to reuse, overwrite, or `chmod` any pre-existing path, while preserving exact internal directory modes (`0755`, plus special base modes like `0555`/`1777` during `compose-base`) even under `umask 077`.
 - Rejects leaf-vs-leaf, leaf-vs-directory, directory-vs-leaf, and ancestor-symlink conflicts at build, verify, and merge time using strictly no-follow confined file descriptors (never mutating `--inputs-dir`, `--base-dir`, `--base-out-dir`, or `--gamescope-out-dir`).
-- Default `verify` enforces shipped canonical provenance (`is_shipped_default_manifest=true`, exact 50-package catalog match, `counts`, `scope_boundaries`, modes, digests, and ARM64 ELF/OpenVR markers). Custom fixtures require explicit `--manifest` to verify and are declined in production `compose-base`, `compose-ext4`, and `verify-sandbox`.
+- Default `verify`, `verify-composed-base`, and `verify-sandbox` enforce shipped canonical provenance (`is_shipped_default_manifest=true`, exact 53-package catalog match, `REQUIRED_OVERLAY_PATHS`, merged common-directory/layer counts, `scope_boundaries`, modes, bounded no-follow reads of key ARM64 ELFs + `50_mesa.json`, forbidden-path refusal, and source-controlled deterministic shipped tree SHA-256 pins in [`profile.py`](src/frico_system_gamescope/profile.py)). Both `verify-sandbox` modes reject unverified/unpinned trees or `/usr/lib/dri` entries **before** host loader discovery or any subprocess runs, with no `--expected` or override flag. Custom fixtures require explicit `--manifest` for static `verify` only and are never accepted by `compose-base`, `compose-ext4`, or `verify-sandbox`.
+- **Maintaining trusted shipped tree digest pins:** When shipped `pico4-runtime` (`system/base/`) or `manifests/pico4_gamescope_delta.json` archive pins or extracted member lists change intentionally, rebuild `clean-base`, `gamescope-layer`, and `compose-base` from verified SHA-pinned FOSS archives and update `TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256`, `TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256`, and `TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256` together in [`profile.py`](src/frico_system_gamescope/profile.py).
 - `compose-base` emits `<OUT>/base/` (directly usable by `native-build --base-dir <OUT>/base` alongside native manager/audio/Wi-Fi overlays) and a distinct `0600` `<OUT>/composed-manifest.json` so it is never conflated with an unmodified `frico_system_base` `manifest.json`.
-- Strictly excludes Lavapipe (`vulkan-swrast`/`llvm-libs`), proprietary Valve SteamVR (`/opt/steamvr`), Steam Client, device firmware, SUID/SGID files, PAM/polkit/sysusers/tmpfiles/udev/systemd service activation policy, and dev headers. Every manifest records `boot_ready: false` and `flashable_image: false`.
+- Strictly excludes Lavapipe (`vulkan-swrast`/`llvm-libs`), legacy `/usr/lib/dri/*` DRIL/swrast stubs, proprietary Valve SteamVR (`/opt/steamvr`), Steam Client, device firmware, SUID/SGID files, `lm_sensors` daemons/configs/utilities, PAM/polkit/sysusers/tmpfiles/udev/systemd service activation policy, and dev headers. Every manifest records `boot_ready: false` and `flashable_image: false`.
 
 ## Stable CLI & Python API (for Root Workflows & Composition)
 
 Run from the repository root with `PYTHONPATH=system/gamescope/src`:
 
 ```bash
-# 0. Machine-readable offline pin plan (delegated sibling manifests + 47 delta pins)
+# 0. Machine-readable offline pin plan (delegated sibling manifests + 48 delta pins)
 PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope layer-inputs --format json
 
 # 1. Verify local staged FOSS inputs offline (repeatable --inputs-dir; handles missing pins cleanly)
@@ -93,9 +97,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=system/gamescope/src python3 -m unittest di
 
 ## Limits
 
-- Staging, base composition, and closed sandbox verification prove static integrity, non-clobbering composition, ARM64 ELF linkage, `gamescope --version` / `--help` OpenVR backend flags, `Xwayland -version`, `xkbcomp -version`, and offline `xr/session` FOSS readiness (`foss-ready-pending-owner-steamvr`).
+- Staging, base composition, and closed sandbox verification prove static integrity, non-clobbering composition, ARM64 ELF linkage, `gamescope --version` / `--help` OpenVR backend flags, `Xwayland -version`, `xkbcomp -version`, confined ARM64 `dlopen(RTLD_NOW)` loading of GLVND + Mesa 26.3 EGL/GLX/GBM-DRI/Gallium-Zink (`libEGL.so.1`, `libGLESv2.so.2`, `libOpenGL.so.0`, `libGL.so.1`, `libGLX.so.0`, `libGLdispatch.so.0`, `libwayland-egl.so.1`, `libxcb-glx.so.0`, `libsensors.so.5`, `libgbm.so.1`, `libgallium-26.3.0-devel.so`, `usr/lib/gbm/dri_gbm.so`, `libEGL_mesa.so.0`, `libGLX_mesa.so.0`) without legacy `/usr/lib/dri/*` stubs, and offline `xr/session` FOSS readiness (`foss-ready-pending-owner-steamvr`).
 - No compositor session, Xwayland display server, SteamVR daemon, GPU scanout, or physical PICO 4 hardware test is performed. Owner-supplied `/opt/steamvr` (`vrserver`, `vrcompositor`, controller remapping destination), Steam Client, device firmware, and live user-session bringup remain external prerequisites.
 
 ## Licensing
 
-Original code, tests, manifests, and documentation under `system/gamescope/` are **MIT-licensed** ([`LICENSE`](../../LICENSE)). Staged upstream packages retain their respective upstream open-source licenses recorded in [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json) and copied under `/usr/share/licenses/` in the staged overlay.
+Original code, tests, manifests, and documentation under `system/gamescope/` are **MIT-licensed** ([`LICENSE`](../../LICENSE)). Staged upstream packages retain their respective upstream open-source licenses recorded in [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json):
+
+- **45 of 48** delta packages plus reused `libglvnd` (`usr/share/licenses/libglvnd/LICENSE`), `wayland` (`usr/share/licenses/wayland/COPYING`), and `libxcb` (`usr/share/licenses/libxcb/COPYING`) copy upstream license/copyright texts into `/usr/share/licenses/` in the staged overlay. Reused `deckard-mesa-linux-aarch64` (`usr/share/licenses/deckard-mesa-linux-aarch64/LICENSE`) is already carried by the `pico4-runtime` clean base and is not duplicated in the overlay.
+- **SPDX-only upstream archives** (`lm_sensors` `GPL-2.0-only OR LGPL-2.1-only`, `libgudev` `LGPL-2.1-or-later`, `nettle` `LGPL-3.0-or-later` / `GPL-2.0-or-later`, and reused `glibc` `GPL-2.0-or-later` / `LGPL-2.1-or-later`) ship no `/usr/share/licenses/` text file in upstream Arch packaging; their verified SPDX identifiers are preserved in `.PKGINFO` and [`manifests/pico4_gamescope_delta.json`](manifests/pico4_gamescope_delta.json).

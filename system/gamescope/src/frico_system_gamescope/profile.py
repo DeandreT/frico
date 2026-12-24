@@ -10,6 +10,45 @@ LAYER_NAME = "gamescope-xwayland"
 DELTA_MANIFEST_RELPATH = "system/gamescope/manifests/pico4_gamescope_delta.json"
 COMPATIBLE_BASE_PROFILE = "pico4-runtime"
 
+# Source-controlled deterministic tree digest pins for the exact shipped pico4-runtime
+# base + 53-package Gamescope layer + composed rootfs. Enforced by verify_gamescope_layer
+# (shipped mode), verify_composed_base, and both verify_sandbox_execution modes BEFORE
+# any host loader discovery or emulated subprocess runs.
+# Maintenance: whenever shipped pico4-runtime or pico4_gamescope_delta.json archive pins
+# or extracted members change, rebuild clean-base / gamescope-layer / compose-base from
+# verified SHA-pinned FOSS archives and update these three constants together.
+TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256 = "afbd58b0e27b33255d09adbbc2b192c72ab1f97adfbb017b3871b302626a5adf"
+TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256 = "f73bdad2df46918e5d3e8242d4f3af7c2e33e6682d11620be2db771f68d52c68"
+TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256 = "86295a3b5259993cc139fe5c4f36f02d213377d57c53cdc723628b357ef80b70"
+
+# Paths strictly forbidden anywhere in a composed pico4-runtime + Gamescope base/ tree
+# regardless of layer tag (legacy DRIL/swrast, Lavapipe, LLVM, proprietary SteamVR, VM mocks).
+COMPOSED_FORBIDDEN_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "usr/lib/dri",
+        "opt/steamvr",
+        "etc/openxr/frico_mock_runtime.json",
+    }
+)
+COMPOSED_FORBIDDEN_PREFIXES: tuple[str, ...] = (
+    "usr/lib/dri/",
+    "opt/steamvr/",
+    "home/",
+    "root/",
+    "usr/share/vulkan/icd.d/lvp_icd",
+    "usr/lib/libvulkan_lvp.so",
+    "usr/lib/libLLVM",
+    "usr/lib/systemd/system/frico-steamframe-smoke",
+    "etc/systemd/system/frico-steamframe-smoke",
+)
+
+# Base-supplied GLVND dispatch libraries verified alongside REQUIRED_OVERLAY_PATHS on composed bases.
+REQUIRED_COMPOSED_BASE_GLVND_PATHS: tuple[str, ...] = (
+    "usr/lib/libGL.so.1",
+    "usr/lib/libGLX.so.0",
+    "usr/lib/libGLdispatch.so.0",
+)
+
 # Packages strictly banned from this optional FOSS layer (Lavapipe, proprietary, firmware, PICO target/).
 FORBIDDEN_PACKAGE_NAMES: frozenset[str] = frozenset(
     {
@@ -33,10 +72,13 @@ FORBIDDEN_PACKAGE_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# Forbidden destination prefixes ensuring zero privilege, service, PAM, account, or dev/header pollution.
+# Forbidden destination prefixes ensuring zero privilege, service, PAM, account, legacy DRI stub, or dev/header pollution.
 FORBIDDEN_EXTRACT_PREFIXES: tuple[str, ...] = (
+    "etc/conf.d/",
     "etc/pam.d/",
+    "etc/sensors.d/",
     "etc/systemd/",
+    "usr/lib/dri/",
     "usr/lib/systemd/",
     "usr/lib/sysusers.d/",
     "usr/lib/tmpfiles.d/",
@@ -49,6 +91,7 @@ FORBIDDEN_EXTRACT_PREFIXES: tuple[str, ...] = (
     "usr/lib/pkgconfig/",
     "usr/share/man/",
     "usr/share/doc/",
+    "usr/share/zsh/",
     "usr/lib/libdecor/plugins-1/",
 )
 
@@ -58,6 +101,15 @@ FORBIDDEN_EXACT_PATHS: frozenset[str] = frozenset(
         "usr/bin/seatd-launch",
         "usr/bin/sdl2-config",
         "usr/bin/xkbcli",
+        "usr/bin/fancontrol",
+        "usr/bin/healthd",
+        "usr/bin/pwmconfig",
+        "usr/bin/sensord",
+        "usr/bin/sensors",
+        "usr/bin/sensors-conf-convert",
+        "usr/bin/sensors-detect",
+        "etc/healthd.conf",
+        "etc/sensors3.conf",
         "etc/machine-id",
         "etc/shadow",
         "etc/gshadow",
@@ -76,11 +128,44 @@ REQUIRED_OVERLAY_PATHS: tuple[str, ...] = (
     "usr/lib/libei.so.1",
     "usr/lib/libxkbcommon.so.0",
     "usr/lib/libwayland-server.so.0",
+    "usr/lib/libwayland-egl.so.1",
+    "usr/lib/libEGL.so.1",
+    "usr/lib/libGLESv2.so.2",
+    "usr/lib/libOpenGL.so.0",
+    "usr/lib/libxcb-glx.so.0",
+    "usr/lib/libsensors.so.5",
     "usr/lib/libgbm.so.1",
+    "usr/lib/gbm/dri_gbm.so",
+    "usr/lib/libEGL_mesa.so.0",
+    "usr/lib/libGLX_mesa.so.0",
+    "usr/lib/libgallium-26.3.0-devel.so",
+    "usr/share/glvnd/egl_vendor.d/50_mesa.json",
     "usr/lib/libmvec.so.1",
     "usr/lib/libVkLayer_FROG_gamescope_wsi_aarch64.so",
     "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json",
     "usr/lib/xorg/protocol.txt",
+    "usr/share/licenses/libglvnd/LICENSE",
+    "usr/share/licenses/wayland/COPYING",
+    "usr/share/licenses/libxcb/COPYING",
+)
+
+# Runtime ARM64 shared libraries verified via confined dlopen(RTLD_NOW | RTLD_LOCAL)
+# in verify_sandbox_execution against the composed pico4-runtime + Gamescope rootfs.
+SANDBOX_RTLD_NOW_LIBS: tuple[str, ...] = (
+    "/usr/lib/libEGL.so.1",
+    "/usr/lib/libGLESv2.so.2",
+    "/usr/lib/libOpenGL.so.0",
+    "/usr/lib/libGL.so.1",
+    "/usr/lib/libGLX.so.0",
+    "/usr/lib/libGLdispatch.so.0",
+    "/usr/lib/libwayland-egl.so.1",
+    "/usr/lib/libxcb-glx.so.0",
+    "/usr/lib/libsensors.so.5",
+    "/usr/lib/libgbm.so.1",
+    "/usr/lib/libgallium-26.3.0-devel.so",
+    "/usr/lib/gbm/dri_gbm.so",
+    "/usr/lib/libEGL_mesa.so.0",
+    "/usr/lib/libGLX_mesa.so.0",
 )
 
 GAMESCOPE_OPENVR_HELP_MARKERS: tuple[str, ...] = (
@@ -132,6 +217,14 @@ def should_extract_delta_member(pkg_name: str, rel_path: str) -> bool:
     if pkg_name == "libxkbcommon":
         # Omit libxkbregistry.so* (links legacy libxml2.so.2) and xkbcli helpers.
         return rel_path.startswith("usr/lib/libxkbcommon.so") or rel_path.startswith("usr/share/licenses/")
+
+    if pkg_name == "lm_sensors":
+        # Runtime libsensors.so.5* (and upstream licenses if present) only:
+        # strictly omits sensord/fancontrol/pwmconfig/sensors utilities, systemd units, and /etc configs.
+        return (
+            rel_path in ("usr/lib/libsensors.so.5", "usr/lib/libsensors.so.5.0.0")
+            or rel_path.startswith("usr/share/licenses/")
+        )
 
     # All remaining dependency packages contribute only top-level usr/lib/*.so* and upstream licenses.
     p = PurePosixPath(rel_path)
