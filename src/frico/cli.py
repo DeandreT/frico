@@ -150,6 +150,19 @@ def _format_assessment_text(assessment: dict[str, Any]) -> str:
     recovery = assessment["recovery_evidence"]
     if recovery is not None:
         lines.insert(-2, f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched")
+        if "requested_partition_roles" in recovery:
+            for key, label in (
+                ("requested_partition_roles", "Requested roles"),
+                ("matched_partition_roles", "Matched roles"),
+                ("missing_partition_roles", "Missing roles"),
+            ):
+                lines.insert(-2, f"  {label}: {', '.join(recovery[key]) or 'none'}")
+            extra_references = [
+                role for role in ("stock_archive", "gpt_layout")
+                if recovery[f"{role}_reference_matched"]
+            ]
+            if extra_references:
+                lines.insert(-2, f"  Matched archive/layout references: {', '.join(extra_references)}")
     for gate in assessment["gates"]:
         lines.append(f"  [{gate['status']:7s}] {gate['title']}")
         lines.append(f"            {gate['summary']}")

@@ -16,11 +16,18 @@ from .adb import SafetyStopError
 from .backup import _dir_open_flags, _walk_confined_dir_fd
 
 SCHEMA_VERSION = "frico.recovery.manifest.v1"
+SCOPED_SCHEMA_VERSION = "frico.recovery.manifest.v2"
 PARTITION_ROLES = (
     "abl_a", "abl_b", "boot_a", "boot_b", "devinfo", "dtbo_a", "dtbo_b",
     "modemst1", "modemst2", "persist", "vbmeta_a", "vbmeta_b",
 )
-ALLOWED_ROLES = frozenset((*PARTITION_ROLES, "abl", "gpt_layout", "stock_archive"))
+REFERENCE_ROLES = frozenset({"gpt_layout", "stock_archive"})
+ALLOWED_ROLES = REFERENCE_ROLES.union(PARTITION_ROLES, ("abl",))
+SCOPED_PARTITION_ROLES = frozenset((
+    *PARTITION_ROLES, "abl", "boot", "dtbo", "vbmeta", "recovery", "recovery_a", "recovery_b",
+))
+SLOTTABLE_ROLES = ("abl", "boot", "dtbo", "vbmeta", "recovery")
+MAX_FILES = 15
 MAX_MANIFEST_BYTES = 16 * 1024
 MAX_TOTAL_BYTES = 32 * 1024**3
 PATH_COMPONENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -58,30 +65,52 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _entries(raw: bytes) -> list[tuple[str, str, int, str]]:
+def _requested_roles(value: object) -> list[str]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_FILES:
+        raise _invalid()
+    requested: list[str] = []
+    seen: set[str] = set()
+    for role in value:
+        if not isinstance(role, str) or role not in SCOPED_PARTITION_ROLES or role in seen:
+            raise _invalid()
+        seen.add(role)
+        requested.append(role)
+    for role in SLOTTABLE_ROLES:
+        if role in seen and (f"{role}_a" in seen or f"{role}_b" in seen):
+            raise _invalid()
+    return requested
+
+
+def _parse_manifest(raw: bytes) -> tuple[list[str] | None, list[tuple[str, str, int, str]]]:
     try:
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
     except (UnicodeError, ValueError, RecursionError):
         raise _invalid() from None
-    if (
-        not isinstance(doc, dict)
-        or doc.keys() != {"schema_version", "files"}
-        or doc["schema_version"] != SCHEMA_VERSION
-        or not isinstance(doc["files"], list)
-        or not 1 <= len(doc["files"]) <= len(ALLOWED_ROLES)
-    ):
+    if not isinstance(doc, dict):
+        raise _invalid()
+    requested = None
+    version = doc.get("schema_version")
+    if version == SCOPED_SCHEMA_VERSION and doc.keys() == {"schema_version", "requested_partition_roles", "files"}:
+        requested = _requested_roles(doc["requested_partition_roles"])
+        allowed_roles = REFERENCE_ROLES.union(requested)
+    elif version == SCHEMA_VERSION and doc.keys() == {"schema_version", "files"}:
+        allowed_roles = ALLOWED_ROLES
+    else:
+        raise _invalid()
+    files = doc["files"]
+    if not isinstance(files, list) or len(files) > MAX_FILES or (requested is None and not files):
         raise _invalid()
     roles: set[str] = set()
     paths: set[str] = set()
     entries: list[tuple[str, str, int, str]] = []
     total_bytes = 0
-    for entry in doc["files"]:
+    for entry in files:
         if not isinstance(entry, dict) or entry.keys() != {"role", "path", "size", "sha256"}:
             raise _invalid()
         role, path, size, digest = (entry[key] for key in ("role", "path", "size", "sha256"))
         if (
             not isinstance(role, str)
-            or role not in ALLOWED_ROLES
+            or role not in allowed_roles
             or role in roles
             or not isinstance(path, str)
             or path in paths
@@ -100,7 +129,7 @@ def _entries(raw: bytes) -> list[tuple[str, str, int, str]]:
         roles.add(role)
         paths.add(path)
         entries.append((role, path, size, digest))
-    return entries
+    return requested, entries
 
 
 def _check_private(metadata: os.stat_result) -> None:
@@ -163,7 +192,7 @@ def verify_recovery_manifest(path: Path) -> dict[str, object]:
                 if len(raw) != metadata.st_size:
                     raise _invalid()
                 seen = {(metadata.st_dev, metadata.st_ino)}
-            entries = _entries(raw)
+            requested, entries = _parse_manifest(raw)
             for _, relative, size, digest in entries:
                 with _open_input(root_fd, relative) as (fd, metadata):
                     identity = metadata.st_dev, metadata.st_ino
@@ -177,9 +206,25 @@ def verify_recovery_manifest(path: Path) -> dict[str, object]:
         raise _unsafe() from None
 
     roles = {role for role, _, _, _ in entries}
-    missing = [role for role in PARTITION_ROLES if role not in roles]
     archive = "stock_archive" in roles
     layout = "gpt_layout" in roles
+    if requested is not None:
+        missing = [role for role in requested if role not in roles]
+        return {
+            "scope": "requested_partition_roles",
+            "matched_file_count": len(entries),
+            "matched_byte_count": sum(size for _, _, size, _ in entries),
+            "stock_archive_reference_matched": archive,
+            "gpt_layout_reference_matched": layout,
+            "requested_partition_roles": requested,
+            "matched_partition_roles": [role for role in requested if role in roles],
+            "missing_partition_roles": missing,
+            "scope_complete": not missing,
+            "stock_provenance_verified": False,
+            "restore_capability_verified": False,
+        }
+
+    missing = [role for role in PARTITION_ROLES if role not in roles]
     return {
         "scope": "listed_reference_bytes_only",
         "matched_file_count": len(entries),

@@ -15,7 +15,9 @@ The assessment accepts `A8110` / `PICOA8110` / `Phoenix_ovs` as candidate signal
 
 Use already-held, owner-selected reference files. Record each file's exact byte length and SHA-256 from a trusted, independent record of the intended bytes. A digest made only from the current copy has no independent baseline. Keep the manifest and all listed files in a private directory that you own (`0700` directories, `0600` files are suitable). All files must have a single hard link. Use neutral names without serials or other personal information; paths are relative to the manifest's directory.
 
-This **synthetic partial manifest** uses the length and SHA-256 of the fictitious bytes `abc` for its layout fixture:
+### Fixed checklist (v1)
+
+This **synthetic partial v1 manifest** uses the length and SHA-256 of the fictitious bytes `abc` for its layout fixture:
 
 ```json
 {
@@ -36,9 +38,33 @@ This **synthetic partial manifest** uses the length and SHA-256 of the fictitiou
 - The UTF-8 JSON is limited to 16 KiB, with one to 15 entries and no unknown or duplicate keys, roles, or paths. `size` is a positive integer; the sum of listed sizes is capped at 32 GiB. Digests are exactly 64 lowercase hex characters.
 - A listed path is at most 192 characters and four components. Each component is 1–64 characters, starts with a lowercase ASCII letter or digit, and uses only lowercase ASCII letters, digits, dots, underscores, or hyphens. The verifiers refuse absolute paths, traversal, symlinks, non-regular files, aliases to the same file, and inputs accessible by a group or other users. The manifest itself cannot be a reference entry. Only the listed files are checked. Keep the directory stable while checking.
 
+### Requested partition scope (v2)
+
+With either assessor, select `frico.recovery.manifest.v2` and declare the exact roles you want compared in `requested_partition_roles`. For example, the synthetic bytes `abc` below cover only the first of two requested roles:
+
+```json
+{
+  "schema_version": "frico.recovery.manifest.v2",
+  "requested_partition_roles": ["recovery", "dtbo_a"],
+  "files": [
+    {
+      "role": "recovery",
+      "path": "reference/recovery.fixture",
+      "size": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}
+```
+
+- For each of `abl`, `boot`, `dtbo`, `vbmeta`, and `recovery`, choose the unsuffixed role or the exact `_a` / `_b` roles independently recorded for that partition. The two slot roles may be requested together. An unsuffixed role is a separate role, not a fallback for an unknown slot. Mixing it with either slot role for the same partition is an error.
+- `devinfo`, `persist`, `modemst1`, and `modemst2` are also valid partition roles. Frico never selects a scope based on filenames, device properties, or a GPT listing.
+- The requested list must be nonempty and unique. Every listed partition file must match an exact role in that list. `stock_archive` and `gpt_layout` may be listed as separate references, but cannot be requested or counted as partition copies. A requested role without a listed file is missing. An empty `files` list is valid in v2 and reports every requested role missing; an invalid listed file still fails the entire assessment.
+- The same 16 KiB manifest, 15-file, 32 GiB byte, path, and privacy limits apply. JSON reports give `requested_partition_roles`, `matched_partition_roles`, and `missing_partition_roles` in request order. `scope_complete` means only that every requested partition role has matching reference bytes; it does not imply the v1 checklist is complete.
+
 ## Interpret the outcome
 
-When every listed file matches, the report gives aggregate counts, matching reference roles, and missing roles from the fixed checklist. `checklist_complete` requires matching `stock_archive`, `gpt_layout`, and every partition checklist role; `abl` by itself does not fill either `abl_a` or `abl_b`. Partial evidence is useful and reported as partial. A missing, unsafe, wrongly sized, or mismatched file, or an invalid manifest, exits with status 2 and a static error. Recovery reports do not include filenames, paths, digest values, or payload contents.
+In v1, `checklist_complete` requires matching `stock_archive`, `gpt_layout`, and every partition checklist role; `abl` by itself does not fill either `abl_a` or `abl_b`. A listed file that is missing, unsafe, wrongly sized, or mismatched, or an invalid manifest, exits with status 2 and a static error. Recovery reports do not include filenames, paths, digest values, or payload contents.
 
 A match is evidence about bytes under a supplied role. The recovery manifest verifier does not inspect ZIP contents, identify an OTA as full or incremental, authenticate the publisher, prove slot/source provenance or complete partition capture, or verify that these files can restore the device. The `stock_archive` role still requires the exact size and a trusted, independently recorded SHA-256 of the whole archive. Component mode in [private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) does not satisfy that role. The checklist is not an exhaustive partition map or a backup of app saves, settings, or calibration. Record build/region compatibility, backup coverage, and restore capability independently.
 

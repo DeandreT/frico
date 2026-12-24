@@ -224,25 +224,30 @@ def _check_recovery_assess(
         "ro.boot.verifiedbootstate": "orange", "sys.oem_unlock_allowed": "0",
     })
     candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
-    files = []
-    for role in (
-        "stock_archive", "gpt_layout", "abl_a", "abl_b", "boot_a", "boot_b", "devinfo",
-        "dtbo_a", "dtbo_b", "modemst1", "modemst2", "persist", "vbmeta_a", "vbmeta_b",
-    ):
+    def reference_entry(role: str) -> dict[str, Any]:
         name = f"fixture-{role}.bin"
         payload = f"Fictitious recovery reference: {role}".encode()
         reference = root / name
         reference.write_bytes(payload)
         reference.chmod(0o600)
         digest = hashlib.sha256(payload).hexdigest()
-        files.append({"role": role, "path": name, "size": len(payload), "sha256": digest})
         sentinels.extend((name, digest))
+        return {"role": role, "path": name, "size": len(payload), "sha256": digest}
+
+    files = [reference_entry(role) for role in (
+        "stock_archive", "gpt_layout", "abl_a", "abl_b", "boot_a", "boot_b", "devinfo",
+        "dtbo_a", "dtbo_b", "modemst1", "modemst2", "persist", "vbmeta_a", "vbmeta_b",
+    )]
     sentinels.append(manifest.name)
 
     def check(
-        entries: list[dict[str, Any]], expected: str, *, location: Path = manifest, cwd: Path | None = None
+        entries: list[dict[str, Any]], expected: str, *, location: Path = manifest, cwd: Path | None = None,
+        requested: list[str] | None = None, raw: str | None = None,
     ) -> None:
-        location.write_text(json.dumps({"schema_version": "frico.recovery.manifest.v1", "files": entries}))
+        doc = {"schema_version": "frico.recovery.manifest.v1", "files": entries}
+        if requested is not None:
+            doc.update(schema_version="frico.recovery.manifest.v2", requested_partition_roles=requested)
+        location.write_text(json.dumps(doc) if raw is None else raw)
         location.chmod(0o600)
         manifest_arg = str(location if cwd is None else location.relative_to(cwd))
         args = [str(candidate_path), "--recovery-manifest", manifest_arg]
@@ -256,16 +261,70 @@ def _check_recovery_assess(
             for key in ("observed_boot_state", "already_unlocked", "oem_unlock_allowed", "recovery_evidence"):
                 _assert(result[key] == py_result[key], f"recovery assessment differs for {key}")
             _assert(result["already_unlocked"] and result["oem_unlock_allowed"] == "0", "missing unlocked observation")
-            _assert(result["recovery_evidence"]["checklist_complete"] == (expected == "complete"), "wrong coverage")
+            evidence = result["recovery_evidence"]
+            completeness_key = "scope_complete" if requested is not None else "checklist_complete"
+            _assert(evidence[completeness_key] == (expected == "complete"), "wrong coverage")
+            _assert(not evidence["stock_provenance_verified"] and not evidence["restore_capability_verified"],
+                    "reference matches cannot verify provenance or restore capability")
+            _assert(result["privacy_guarantees"]["authorization_granted"] is False,
+                    "reference matches cannot grant authorization")
+            if requested is not None:
+                roles = {entry["role"] for entry in entries}
+                matched = [role for role in requested if role in roles]
+                missing = [role for role in requested if role not in roles]
+                _assert(evidence["requested_partition_roles"] == requested, "scope order changed")
+                _assert(evidence["matched_partition_roles"] == matched, "matched roles changed")
+                _assert(evidence["missing_partition_roles"] == missing, "missing roles changed")
+                _assert("checklist_complete" not in evidence, "scoped evidence cannot complete the legacy checklist")
+                _assert(evidence["stock_archive_reference_matched"] == ("stock_archive" in roles),
+                        "stock archive match changed")
+                _assert(evidence["gpt_layout_reference_matched"] == ("gpt_layout" in roles), "layout match changed")
+                py_text_rc, py_text, py_text_err = _run_python_assess(args, "text", cwd=cwd)
+                rs_text_rc, rs_text, rs_text_err = _run_cli(
+                    bin_path, wrapper, ["--format", "text", "device", "assess", *args], cwd=cwd
+                )
+                _assert(py_text_rc == rs_text_rc == 0, "text assessment failed")
+                _assert_no_leaks(py_text + py_text_err + rs_text + rs_text_err, sentinels, "text recovery assess")
+                for label, values in (("Requested", requested), ("Matched", matched), ("Missing", missing)):
+                    line = f"{label} roles: {', '.join(values) or 'none'}"
+                    _assert(line in py_text and line in rs_text, f"text omits {label.lower()} roles")
             for report in (result, py_result):
                 _assert_no_install_claim(report, "recovery assess")
                 _assert(report["ram_boot_ready"] is False, "recovery evidence cannot establish RAM boot")
+                recovery_gate = next(g for g in report["gates"] if g["gate_id"] == "pre_install_backup_and_recovery")
+                _assert(recovery_gate["status"] == "BLOCKED", "matching references opened the recovery gate")
         else:
             _assert(rc == py_rc == 2, "invalid recovery reference did not fail")
             _assert(result["stop_code"] == py_result["stop_code"] == expected, "recovery refusal codes differ")
 
     check(files[:2], "partial")
     check(files, "complete")
+    boot, dtbo, vbmeta, recovery, recovery_a, recovery_b = (
+        reference_entry(role) for role in ("boot", "dtbo", "vbmeta", "recovery", "recovery_a", "recovery_b")
+    )
+    requested = ["recovery", "vbmeta", "boot", "dtbo"]
+    check([], "partial", requested=requested)
+    check([*files[:2], boot, recovery], "partial", requested=requested)
+    check([boot, dtbo, vbmeta, recovery], "complete", requested=requested)
+    check([recovery_b, recovery_a], "complete", requested=["recovery_a", "recovery_b"])
+    invalid = "INVALID_RECOVERY_MANIFEST"
+    invalid_role = "private-scope-marker"
+    sentinels.append(invalid_role)
+    for wrong_scope in (
+        [], ["recovery", "recovery"], ["boot", "boot_a"], ["recovery", "recovery_a"], ["gpt_layout"], [invalid_role],
+    ):
+        check([], invalid, requested=wrong_scope)
+    check([boot], invalid, requested=["boot_a"])
+    check([recovery_b], invalid, requested=["recovery"])
+    check([boot, {**recovery, "path": boot["path"]}], invalid, requested=["boot", "recovery"])
+    check([boot, {**boot, "path": dtbo["path"]}], invalid, requested=["boot"])
+    for extra in ('"requested_partition_roles":["boot"],', '"scope_complete":true,', '"files":NaN,'):
+        duplicate = ('{' + extra + '"schema_version":"frico.recovery.manifest.v2",'
+                     '"requested_partition_roles":["recovery"],"files":[]}')
+        check([], invalid, requested=["recovery"], raw=duplicate)
+    check([recovery | {"size": recovery["size"] + 1}], "RECOVERY_REFERENCE_MISMATCH", requested=["recovery"])
+    check([recovery | {"sha256": boot["sha256"]}], "RECOVERY_REFERENCE_MISMATCH", requested=["recovery"])
+    check([recovery | {"path": "absent.fixture"}], "UNSAFE_RECOVERY_PATH", requested=["recovery"])
     ancestor = root / "writable-ancestor"
     private = ancestor / "private"
     private.mkdir(mode=0o700, parents=True)
@@ -516,7 +575,10 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
         probe_path = root / "py-probe.json"
         probe_path.write_text(json.dumps(probe_report, indent=2) + "\n", encoding="utf-8")
 
-        py_assess_plain = assess_probe_report(probe_report)
+        py_rc, py_out, py_err = _run_python_assess([str(probe_path)], "json")
+        _assert(py_rc == 0, "Python assess without a manifest failed")
+        _assert_no_leaks(py_out + py_err, all_sentinels, "Python device assess plain")
+        py_assess_plain = _parse_json_stdout(py_out, "Python device assess plain")
         py_assess_with_bkp = assess_probe_report(probe_report, backup_verification=py_verify)
 
         rc, out, err = _run_cli(bin_path, qemu_wrapper, ["--format", "json", "device", "assess", str(probe_path)])
@@ -524,6 +586,10 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
         _assert_no_leaks(out + err, all_sentinels, "device assess plain")
         rs_assess_plain = _parse_json_stdout(out, "device assess plain")
         _assert(rs_assess_plain.get("schema_version") == "frico.assessment.v1", "wrong assessment schema")
+        _assert(
+            rs_assess_plain["recovery_evidence"] is py_assess_plain["recovery_evidence"] is None,
+            "assessment without a manifest must not claim recovery evidence",
+        )
         _assert(
             rs_assess_plain.get("overall_status") == py_assess_plain["overall_status"],
             "Rust/Python overall_status mismatch",
