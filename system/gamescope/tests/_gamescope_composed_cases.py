@@ -25,13 +25,16 @@ from frico_system_gamescope import (
     GamescopeBuildError,
     GamescopeVerifyError,
     build_gamescope_layer,
+    builder,
+    compose_and_verify_ext4,
     compose_base_with_gamescope,
     inspect_composed_session,
+    safety,
     verify_composed_base,
     verify_gamescope_layer,
     verify_sandbox_execution,
 )
-from frico_system_gamescope._imports import import_frico_xr_session
+from frico_system_gamescope._imports import import_frico_target, import_frico_xr_session
 from frico_system_gamescope.builder import (
     _compute_composed_base_tree_sha256,
     _load_pin_catalog,
@@ -62,6 +65,98 @@ class _ComposedFixture(TypedDict):
     source_base: _SourceFixture
     source_gamescope: _SourceFixture
     composed_base_tree_sha256: str
+
+
+def _base_verdict(base_out: Path) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    root = base_out / "base"
+    for path, meta in safety.scan_tree_structure(root).items():
+        rec = {"path": path, "kind": meta["kind"], "mode": f"{meta['mode']:04o}"}
+        if meta["kind"] == "file":
+            rec.update(
+                sha256=hashlib.sha256((root / path).read_bytes()).hexdigest(),
+                size_bytes=meta["size"],
+            )
+        elif meta["kind"] == "symlink":
+            rec["linkname"] = meta["linkname"]
+        entries.append(rec)
+    raw = json.dumps({"entries": entries}).encode()
+    (base_out / "manifest.json").write_bytes(raw)
+    return {
+        "verified": True,
+        "profile": "pico4-runtime",
+        "shipped_provenance_checked": True,
+        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        "base_tree_sha256": "b" * 64,
+        "checked_entries": len(entries),
+        "errors": [],
+    }
+
+
+_TARGET_PAYLOAD = "usr/share/handoff/payload"
+
+
+def _target_stage(stage: Path, data: bytes, *, payload: str = _TARGET_PAYLOAD) -> None:
+    from frico_target.stager import IN_OVERLAY_MANIFEST_REL, compute_overlay_tree_sha256
+
+    stage.mkdir(mode=0o700)
+    overlay = stage / "overlay"
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "generator": "frico_target",
+        "frico_license": "MIT",
+        "boot_ready": False,
+        "flashable_image": False,
+        "profile": "custom",
+        "upstream_pin": {
+            "repository": "fixture",
+            "tag": "fixture",
+            "commit": "fixture",
+            "sha256sums_sha256": "b" * 64,
+        },
+        "packages": [
+            {
+                "pkgname": "synthetic",
+                "pkgver": "1.0",
+                "filename": "synthetic.pkg.tar",
+                "arch": "aarch64",
+                "sha256": "a" * 64,
+                "licenses": ["MIT"],
+                "staged_entry_count": 1,
+            }
+        ],
+    }
+    records: list[dict[str, Any]] = []
+    for rel, raw, package in (
+        (IN_OVERLAY_MANIFEST_REL, json.dumps(manifest).encode(), "frico_target"),
+        (payload, data, "synthetic"),
+    ):
+        path = overlay / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for parent in path.parents:
+            if parent == stage:
+                break
+            parent.chmod(0o755)
+        path.write_bytes(raw)
+        path.chmod(0o644)
+        records.append(
+            {
+                "relative_path": rel,
+                "kind": "file",
+                "mode": "0644",
+                "size_bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "source_package": package,
+                "license": "MIT",
+            }
+        )
+    records.sort(key=lambda rec: rec["relative_path"])
+    manifest.update(
+        staged_files=records,
+        staged_entry_count=len(records),
+        overlay_tree_sha256=compute_overlay_tree_sha256(records),
+    )
+    (stage / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 class ComposedCases(unittest.TestCase):
@@ -356,15 +451,7 @@ class ComposedCases(unittest.TestCase):
             os.chmod(b_root / "tmp", 0o1777)
 
             # 1. Production compose-base declines unverified / custom Gamescope layer
-            fake_base_ver = {
-                "verified": True,
-                "profile": "pico4-runtime",
-                "shipped_provenance_checked": True,
-                "manifest_sha256": "a" * 64,
-                "base_tree_sha256": "b" * 64,
-                "checked_entries": 11,
-                "errors": [],
-            }
+            fake_base_ver = _base_verdict(base_out)
             fake_base_mod = mock.MagicMock()
             fake_base_mod.verify_clean_base.return_value = fake_base_ver
             with (
@@ -420,6 +507,45 @@ class ComposedCases(unittest.TestCase):
                     ),
                 ):
                     res = compose_base_with_gamescope(base_out, gs_out, composed_out)
+                    for source in (
+                        b_root / "usr/lib/libc.so.6",
+                        gs_out / "overlay/usr/share/licenses/wayland/COPYING",
+                    ):
+                        original = source.read_bytes()
+
+                        copy_tree = builder.copy_merge_no_clobber_confined
+
+                        def change_before_copy(
+                            base: Path,
+                            overlay: Path,
+                            dest_fd: int,
+                            *,
+                            path: Path = source,
+                            size: int = len(original),
+                        ) -> tuple[
+                            dict[str, dict[str, Any]], dict[str, dict[str, Any]]
+                        ]:
+                            path.write_bytes(b"z" * size)
+                            return copy_tree(base, overlay, dest_fd)  # noqa: B023 - synchronous hook
+
+                        try:
+                            with (
+                                mock.patch.object(
+                                    builder,
+                                    "copy_merge_no_clobber_confined",
+                                    side_effect=change_before_copy,
+                                ),
+                                self.assertRaisesRegex(
+                                    GamescopeBuildError,
+                                    "differs from verified source digest",
+                                ),
+                            ):
+                                compose_base_with_gamescope(
+                                    base_out, gs_out, tmp / "decline-replaced"
+                                )
+                            self.assertFalse((tmp / "decline-replaced").exists())
+                        finally:
+                            source.write_bytes(original)
                     declined = tmp / "decline-no-engine"
                     with (
                         mock.patch.dict(
@@ -490,11 +616,13 @@ class ComposedCases(unittest.TestCase):
                 self.assertTrue(v_comp["verified"], v_comp["errors"])
                 self.assertTrue(v_comp["trusted_shipped_digest_matched"])
                 self.assertEqual(
-                    v_comp["composed_base_tree_sha256"], res["composed_base_tree_sha256"]
+                    v_comp["composed_base_tree_sha256"],
+                    res["composed_base_tree_sha256"],
                 )
                 mp = composed_out / COMPOSED_MANIFEST_NAME
                 self.assertEqual(
-                    v_comp["manifest_sha256"], hashlib.sha256(mp.read_bytes()).hexdigest()
+                    v_comp["manifest_sha256"],
+                    hashlib.sha256(mp.read_bytes()).hexdigest(),
                 )
 
                 changed = composed_out / "base/usr/share/licenses/wayland/COPYING"
@@ -529,6 +657,177 @@ class ComposedCases(unittest.TestCase):
                 m_sub.assert_not_called()
                 m_xrd.assert_not_called()
 
+    def test_ext4_assembles_only_the_verified_private_overlays(self) -> None:
+        from frico_system import assembler
+
+        with tempfile.TemporaryDirectory(prefix="frico-gs-ext4-case-") as scratch:
+            root = Path(scratch)
+            inputs, catalog_path = root / "inputs", root / "delta.json"
+            _create_synthetic_manifest_and_pkgs(inputs, catalog_path)
+            gamescope = root / "gamescope"
+            build_gamescope_layer(inputs, gamescope, delta_manifest_path=catalog_path)
+            catalog = _load_pin_catalog(
+                delta_manifest_path=catalog_path, enforce_base_disjoint=False
+            )
+            gs_manifest = gamescope / "manifest.json"
+            doc = json.loads(gs_manifest.read_bytes())
+            doc["is_shipped_default_manifest"] = True
+            gs_manifest.write_text(json.dumps(doc), encoding="utf-8")
+            base = root / "base"
+            (base / "bin").mkdir(parents=True)
+            (base / "bin/local-base").write_bytes(b"base")
+            work = root / "work"
+            work.mkdir()
+            target = root / "target"
+            _target_stage(target, b"accepted")
+            source_target = target / "overlay" / _TARGET_PAYLOAD
+            gs_rel = "usr/share/licenses/wayland/COPYING"
+            source_gs = gamescope / "overlay" / gs_rel
+            gs_bytes = source_gs.read_bytes()
+            assemble = assembler.assemble_ext4
+
+            def mutate_sources_before_assembly(
+                cfg: assembler.AssemblyConfig,
+                output: Path,
+                *,
+                work_dir: Path,
+                verify: bool,
+                check_all_bytes: bool,
+            ) -> dict[str, Any]:
+                source_target.write_bytes(b"replaced")
+                source_gs.write_bytes(b"z" * len(gs_bytes))
+                self.assertNotEqual(cfg.overlays[0].path, gamescope / "overlay")
+                self.assertNotEqual(cfg.overlays[1].path, target / "overlay")
+                return assemble(
+                    cfg,
+                    output,
+                    work_dir=work_dir,
+                    verify=verify,
+                    check_all_bytes=check_all_bytes,
+                )
+
+            with mock.patch.multiple(
+                builder,
+                _load_pin_catalog=mock.Mock(return_value=catalog),
+                TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256=doc[
+                    "overlay_tree_sha256"
+                ],
+            ):
+                image = root / "root.ext4"
+                with mock.patch.object(
+                    assembler,
+                    "assemble_ext4",
+                    side_effect=mutate_sources_before_assembly,
+                ):
+                    report = compose_and_verify_ext4(
+                        base, gamescope, target, image, work
+                    )
+                self.assertTrue(report["verification"]["verified"])
+                manifest = json.loads(Path(report["ext4_manifest_path"]).read_bytes())
+                entries = {rec["path"]: rec for rec in manifest["entries"]}
+                self.assertEqual(
+                    entries[f"/{_TARGET_PAYLOAD}"]["sha256"],
+                    hashlib.sha256(b"accepted").hexdigest(),
+                )
+                self.assertEqual(
+                    entries[f"/{gs_rel}"]["sha256"],
+                    hashlib.sha256(gs_bytes).hexdigest(),
+                )
+                self.assertEqual(entries["/usr/bin/local-base"]["uid"], 0)
+                source_gs.write_bytes(gs_bytes)
+                source_target.write_bytes(b"accepted")
+
+                # A separately valid target cannot replace the payload after the first control
+                # file is captured. Its own manifest would have approved the different bytes.
+                wrong = root / "wrong-target"
+                _target_stage(wrong, b"replaced")
+                _, target_verifier = import_frico_target()
+                self.assertTrue(target_verifier.verify_staged_target(wrong)["verified"])
+                capture = safety.copy_stage_for_verification
+                copy_file = safety._copy_regular_file
+
+                def switch_overlay(
+                    src_fd: int, name: str, dst_fd: int, limit: int
+                ) -> None:
+                    copy_file(src_fd, name, dst_fd, limit)
+                    if name == "manifest.json":
+                        (target / "overlay").rename(target / "original-overlay")
+                        (wrong / "overlay").rename(target / "overlay")
+
+                def capture_interleaved(
+                    source: Path,
+                    dest: Path,
+                    payload: str,
+                    manifest: str,
+                    *,
+                    manifest_limit: int,
+                ) -> None:
+                    if source == target:
+                        with mock.patch.object(
+                            safety, "_copy_regular_file", side_effect=switch_overlay
+                        ):
+                            capture(
+                                source,
+                                dest,
+                                payload,
+                                manifest,
+                                manifest_limit=manifest_limit,
+                            )
+                    else:
+                        capture(
+                            source,
+                            dest,
+                            payload,
+                            manifest,
+                            manifest_limit=manifest_limit,
+                        )
+
+                with (
+                    mock.patch.object(
+                        builder,
+                        "copy_stage_for_verification",
+                        side_effect=capture_interleaved,
+                    ),
+                    self.assertRaisesRegex(
+                        GamescopeBuildError, "target stage failed verification"
+                    ),
+                ):
+                    compose_and_verify_ext4(
+                        base, gamescope, target, root / "wrong.ext4", work
+                    )
+                self.assertFalse((root / "wrong.ext4").exists())
+                (target / "overlay").rename(wrong / "overlay")
+                (target / "original-overlay").rename(target / "overlay")
+
+                collision = root / "collision"
+                _target_stage(collision, b"collision", payload=gs_rel)
+                with self.assertRaisesRegex(
+                    GamescopeBuildError, "conflicts with target overlay"
+                ):
+                    compose_and_verify_ext4(
+                        base, gamescope, collision, root / "collision.ext4", work
+                    )
+                self.assertFalse((root / "collision.ext4").exists())
+
+                mapped_collision = root / "mapped-collision"
+                _target_stage(
+                    mapped_collision, b"collision", payload="usr/bin/local-base"
+                )
+                with self.assertRaisesRegex(
+                    GamescopeBuildError, "Conflict at /usr/bin/local-base"
+                ):
+                    compose_and_verify_ext4(
+                        base, gamescope, mapped_collision, root / "mapped.ext4", work
+                    )
+                self.assertFalse((root / "mapped.ext4").exists())
+
+                (target / "manifest.json").unlink()
+                with self.assertRaisesRegex(GamescopeBuildError, "manifest.json"):
+                    compose_and_verify_ext4(
+                        base, gamescope, target, root / "missing.ext4", work
+                    )
+                self.assertFalse((root / "missing.ext4").exists())
+
     def test_sandbox_early_refusal_and_fail_closed_verify_regressions(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-sec-") as tmp_str:
             tmp = Path(tmp_str)
@@ -555,15 +854,7 @@ class ComposedCases(unittest.TestCase):
                 (b_root / "usr/lib" / so_name).write_bytes(elf_so)
             os.symlink("usr/lib", b_root / "lib")
 
-            fake_base_ver = {
-                "verified": True,
-                "profile": "pico4-runtime",
-                "shipped_provenance_checked": True,
-                "manifest_sha256": "a" * 64,
-                "base_tree_sha256": "b" * 64,
-                "checked_entries": 9,
-                "errors": [],
-            }
+            fake_base_ver = _base_verdict(base_out)
             fake_base_mod = mock.MagicMock()
             fake_base_mod.verify_clean_base.return_value = fake_base_ver
             fake_gs_ver = {
@@ -599,6 +890,68 @@ class ComposedCases(unittest.TestCase):
                 ],
             ):
                 self.assertTrue(verify_composed_base(composed_out)["verified"])
+                target = tmp / "sandbox-target"
+                _target_stage(target, b"accepted")
+                target_file = target / "overlay" / _TARGET_PAYLOAD
+                composed_file = composed_out / "base/usr/lib/libc.so.6"
+                _, tverifier = import_frico_target()
+                verify_target = tverifier.verify_staged_target
+
+                def replace_after_verdict(stage: Path) -> object:
+                    verdict = verify_target(stage)
+                    self.assertTrue(verdict["verified"], verdict["errors"])
+                    self.assertNotEqual(stage, target)
+                    target_file.write_bytes(b"replaced")
+                    composed_file.write_bytes(b"z" * len(elf_so))
+                    return verdict
+
+                def check_launch(
+                    merged: Path, stage: Path, **options: object
+                ) -> dict[str, bool]:
+                    self.assertNotEqual(merged, composed_out / "base")
+                    self.assertEqual(
+                        (merged / "usr/lib/libc.so.6").read_bytes(), elf_so
+                    )
+                    self.assertEqual(
+                        (stage / "overlay" / _TARGET_PAYLOAD).read_bytes(), b"accepted"
+                    )
+                    self.assertEqual(
+                        options["trusted_composed_sha"],
+                        res_good["composed_base_tree_sha256"],
+                    )
+                    return {"verified": True}
+
+                with (
+                    mock.patch.object(
+                        tverifier,
+                        "verify_staged_target",
+                        side_effect=replace_after_verdict,
+                    ),
+                    mock.patch.object(
+                        builder, "_run_verified_sandbox", side_effect=check_launch
+                    ) as launch,
+                ):
+                    self.assertTrue(
+                        verify_sandbox_execution(
+                            composed_base_dir=composed_out, target_stage_dir=target
+                        )["verified"]
+                    )
+                    launch.assert_called_once()
+                    self.assertFalse(launch.call_args.args[0].exists())
+                    self.assertFalse(launch.call_args.args[1].exists())
+                composed_file.write_bytes(elf_so)
+                target_file.write_bytes(b"accepted")
+                (target / "manifest.json").unlink()
+                with (
+                    mock.patch.object(builder, "_run_verified_sandbox") as launch,
+                    self.assertRaisesRegex(
+                        GamescopeVerifyError, "target_stage_dir.*manifest.json"
+                    ),
+                ):
+                    verify_sandbox_execution(
+                        composed_base_dir=composed_out, target_stage_dir=target
+                    )
+                    launch.assert_not_called()
 
             def _clone_composed(name: str) -> tuple[Path, Path, _ComposedFixture]:
                 dst = tmp / name

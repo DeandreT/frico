@@ -67,6 +67,7 @@ class DirectoryLayerSpec:
     default_gid: int = 0
     verify_manifest: bool = False
     manifest_sha256: str | None = None
+    allow_override: bool = True
 
 
 @dataclass
@@ -884,7 +885,7 @@ def assemble_ext4(
                 default_gid=config.base_dir.default_gid,
                 verify_manifest=config.base_dir.verify_manifest,
                 manifest_sha256=config.base_dir.manifest_sha256,
-                allow_override=True,
+                allow_override=config.base_dir.allow_override,
             )
 
         # Layer 1..N: Independently pinned Arch/Holo/Overpressure FOSS packages
@@ -902,7 +903,7 @@ def assemble_ext4(
                 default_gid=ov.default_gid,
                 verify_manifest=ov.verify_manifest,
                 manifest_sha256=ov.manifest_sha256,
-                allow_override=True,
+                allow_override=ov.allow_override,
             )
 
         # Layer M+1..K: Explicit Frico injected binaries/configs
