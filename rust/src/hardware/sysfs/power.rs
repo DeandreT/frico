@@ -6,14 +6,12 @@ use std::os::fd::BorrowedFd;
 use crate::common::FricoError;
 
 use super::{
-    BATTERY_EMPTY_PCT, BATTERY_LOW_SCREEN_OFF_PCT, BATTERY_TEMP_NOTICE_DECIDEG_C,
-    BATTERY_TEMP_OVERHEAT_DECIDEG_C, BacklightSummary, BatteryChargeStatus, BatteryHealth,
-    BatterySummary, HardwareIssue, MAX_SYSFS_ATTR_BYTES, SysfsDirOpen, SysfsRead, open_in_root_dir,
-    parse_i64_attr, parse_trimmed_utf8, read_in_root_file,
+    BATTERY_EMPTY_PCT, BATTERY_LOW_SCREEN_OFF_PCT, BATTERY_TEMP_MIN_PLAUSIBLE_DECIDEG_C,
+    BATTERY_TEMP_NOTICE_DECIDEG_C, BATTERY_TEMP_OVERHEAT_DECIDEG_C, BacklightSummary,
+    BatteryChargeStatus, BatteryHealth, BatterySummary, HardwareIssue, MAX_SYSFS_ATTR_BYTES,
+    SysfsDirOpen, SysfsRead, open_in_root_dir, parse_i64_attr, parse_trimmed_utf8,
+    read_in_root_file,
 };
-
-/// Minimum physically plausible battery temperature in tenths of degrees Celsius (-50.0 C).
-const BATTERY_TEMP_MIN_PLAUSIBLE_DECIDEG_C: i64 = -500;
 
 fn parse_u64_attr(read: SysfsRead) -> Option<u64> {
     parse_trimmed_utf8(read).and_then(|s| s.parse::<u64>().ok())

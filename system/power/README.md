@@ -55,7 +55,7 @@ If an unprivileged session cannot confirm a live main process or a required read
 
 ## Requirements and Usage
 
-Requires Python 3.10+ (standard library only; `.pkg.tar.zst` requires Python 3.14+ `compression.zstd` or host `zstd`; `verify-dry-run` requires `/usr/bin/bwrap`). All commands support `--format json`.
+Requires Python 3.10+ and the paired offline `frico-rs` engine for the matrix and assessments. Use an installed pair or the existing `FRICO_RS_BIN` absolute-path override. The assessor uses typed, bounded stdin requests and never falls back to a Python verdict. `assess-tree` only reads a confined offline root. `.pkg.tar.zst` requires Python 3.14+ `compression.zstd` or host `zstd`; `verify-dry-run` retains its `/usr/bin/bwrap` requirement. All commands support `--format json`.
 
 Run from the repository root:
 

@@ -42,17 +42,39 @@ enum Request {
     VerifyExportReadbackAt {
         inputs: crate::backup::python::ExportReadbackAt,
     },
+    AssessPowerTree {
+        inputs: crate::power::tree::TreeRequest,
+    },
+    AuditPowerKernel {
+        inputs: Box<crate::power::kernel::KernelRequest>,
+    },
+    AuditPowerOverlay {
+        inputs: crate::power::overlay::OverlayRequest,
+    },
+    PowerMatrixFindings {
+        inputs: crate::power::matrix::MatrixRequest,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Report {
+    Legacy(Value),
+    PowerTree(crate::power::tree::TreeReport),
+    PowerKernel(Box<crate::power::kernel::KernelReport>),
+    PowerOverlay(crate::power::overlay::OverlayReport),
+    PowerMatrix(crate::power::matrix::MatrixFindings),
 }
 
 #[derive(Serialize)]
 pub struct Response {
     protocol: &'static str,
-    result: Value,
+    result: Report,
 }
 
 impl TextRender for Response {
     fn render_text(&self) -> String {
-        self.result.to_string()
+        serde_json::to_string(&self.result).unwrap_or_default()
     }
 }
 
@@ -81,7 +103,41 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
         return Err(invalid_request());
     }
     let request = parse_strict_json(&raw, "INVALID_ASSESSMENT_REQUEST")?;
+    if matches!(
+        &request,
+        Request::AssessPowerTree { .. }
+            | Request::AuditPowerKernel { .. }
+            | Request::AuditPowerOverlay { .. }
+            | Request::PowerMatrixFindings { .. }
+    ) && raw.len() > 128 * 1024
+    {
+        return Err(invalid_request());
+    }
     let result = match request {
+        Request::AssessPowerTree { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::PowerTree(crate::power::tree::assess(inputs)?),
+            });
+        }
+        Request::AuditPowerKernel { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::PowerKernel(Box::new(crate::power::kernel::assess(*inputs)?)),
+            });
+        }
+        Request::AuditPowerOverlay { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::PowerOverlay(crate::power::overlay::assess(inputs)?),
+            });
+        }
+        Request::PowerMatrixFindings { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::PowerMatrix(crate::power::matrix::evaluate(inputs)),
+            });
+        }
         Request::Probe {
             probe,
             backup_verification,
@@ -124,7 +180,7 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
     };
     Ok(Response {
         protocol: PROTOCOL,
-        result,
+        result: Report::Legacy(result),
     })
 }
 
@@ -292,9 +348,12 @@ mod tests {
         let response = run(&request[..]).expect("incompatible report is a valid assessment");
         assert_eq!(response.protocol, PROTOCOL);
         assert_eq!(response.exit_code(), 0);
-        assert_eq!(response.result["gates"][0]["status"], "BLOCKED");
-        assert_eq!(response.result["device_installation_allowed"], false);
-        assert!(response.result.get("target_compatible").is_none());
+        let Report::Legacy(result) = response.result else {
+            panic!("expected legacy report")
+        };
+        assert_eq!(result["gates"][0]["status"], "BLOCKED");
+        assert_eq!(result["device_installation_allowed"], false);
+        assert!(result.get("target_compatible").is_none());
     }
 
     #[test]
@@ -303,5 +362,35 @@ mod tests {
             br#"{"operation":"probe","probe":{"identity":{"allowed":false,"allowed":true}}}"#;
         let err = run(&request[..]).err().expect("duplicate key must fail");
         assert_eq!(err.code(), "INVALID_ASSESSMENT_REQUEST");
+    }
+
+    #[test]
+    fn power_operation_refuses_host_paths_and_unrecognized_roles() {
+        let host = br#"{"operation":"assess_power_tree","inputs":{
+            "target_root":"/sys","now":1,"check_staged_helpers":true,"check_live_daemons":true
+        }}"#;
+        assert_eq!(
+            run(&host[..]).err().expect("must refuse host root").code(),
+            "UNSAFE_POWER_ROOT"
+        );
+        let descriptor = br#"{"operation":"assess_power_tree","inputs":{
+            "target_root":"/sys","now":1,"check_staged_helpers":true,"check_live_daemons":true,"root_fd":3
+        }}"#;
+        assert_eq!(
+            run(&descriptor[..])
+                .err()
+                .expect("must refuse injected descriptor")
+                .code(),
+            "INVALID_ASSESSMENT_REQUEST"
+        );
+        let mut oversized = host.to_vec();
+        oversized.resize(128 * 1024 + 1, b' ');
+        assert_eq!(
+            run(&oversized[..])
+                .err()
+                .expect("must refuse oversized power request")
+                .code(),
+            "INVALID_ASSESSMENT_REQUEST"
+        );
     }
 }

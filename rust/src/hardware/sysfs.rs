@@ -82,6 +82,8 @@ pub const BATTERY_LOW_SCREEN_OFF_PCT: u8 = 4;
 pub const BATTERY_TEMP_NOTICE_DECIDEG_C: i64 = 580;
 /// Battery temperature overheat shutdown threshold in tenths of degrees Celsius (59.0 C).
 pub const BATTERY_TEMP_OVERHEAT_DECIDEG_C: i64 = 590;
+/// Minimum physically plausible battery temperature in tenths of degrees Celsius (-50.0 C).
+pub(crate) const BATTERY_TEMP_MIN_PLAUSIBLE_DECIDEG_C: i64 = -500;
 
 /// Expected PICO 4 combined dual-panel DSI display mode string.
 pub const EXPECTED_DSI_MODE: &str = "4320x2160";

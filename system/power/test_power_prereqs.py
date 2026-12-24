@@ -422,8 +422,37 @@ class StagedOverlayTests(unittest.TestCase):
             self.assertIn("overlay_staged_helpers", failed_ids)
             self.assertIn("overlay_no_activated_services", failed_ids)
 
+    def test_overlay_keeps_archive_and_member_pins_separate(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-pwr-overlay-pin-") as tmp:
+            overlay, archive = self._build_synthetic_pkg_and_overlay(Path(tmp))
+            rejected = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=archive)
+            self.assertEqual(
+                [check["check"] for check in rejected["checks"]], ["package_sha256"]
+            )
+            self.assertFalse(rejected["passed"])
+            self.assertIsNone(rejected["observed"]["overlay_dir"])
+            fixture_pin = replace(
+                mod.CURATED_BY_NAME["pico4-power"],
+                sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            )
+            with mock.patch.dict(mod.CURATED_BY_NAME, {"pico4-power": fixture_pin}):
+                report = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=archive)
+            self.assertEqual(
+                [check["check"] for check in report["checks"] if not check["ok"]],
+                ["package_helper_contents", "overlay_staged_helpers"],
+            )
+            self.assertFalse(report["session_launch_ready"])
+
 
 class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
+    def test_requires_paired_engine_without_python_verdict_fallback(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-pwr-no-engine-") as tmp:
+            root = Path(tmp) / "target"
+            _build_healthy_offline_tree(root)
+            with mock.patch.dict(os.environ, FRICO_RS_BIN=str(root / "missing/frico-rs")):
+                with self.assertRaisesRegex(mod.PowerPrereqError, "engine is unavailable"):
+                    mod.assess_offline_target_tree(root, now=1700000100.0)
+
     def test_refuses_host_root_and_live_host_interface_paths(self) -> None:
         for bad in (Path("/"), Path("/sys"), Path("/proc"), Path("/dev"), Path("/run"), Path("/etc"), Path("/mnt/vendor")):
             with self.assertRaises(mod.PowerPrereqError):

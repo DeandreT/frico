@@ -12,9 +12,9 @@ import shutil
 import signal
 import subprocess
 import tempfile
-from typing import Any, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
-from _frico_power_contract import (
+from power_contract import (
     UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES,
     PowerPrereqError,
     _ensure_private_offline_path,
@@ -27,6 +27,29 @@ class DryRunProcessResult(TypedDict):
     stdout: str
     stderr: str
     stopped_by_signal: bool
+
+
+class _ScenarioNote(TypedDict, total=False):
+    safety_implication: str
+
+
+class DryRunScenario(_ScenarioNote):
+    scenario: str
+    category: str
+    passed: bool
+    observed: str
+
+
+class DryRunReport(TypedDict):
+    schema_version: int
+    audit_kind: str
+    passed: bool
+    sandbox_isolated: bool
+    network_disabled: bool
+    host_interfaces_accessed: bool
+    real_hardware_safety_verified: bool
+    note: str
+    scenarios: list[DryRunScenario]
 
 
 class RunDryRunCommand(Protocol):
@@ -192,7 +215,7 @@ def run_upstream_dry_run_sandbox(
     helper_pins: dict[str, str],
     _extract_helpers_from_pkg: Callable[[Path, Path], None],
     _run_in_isolated_bwrap: RunDryRunCommand,
-) -> dict[str, Any]:
+) -> DryRunReport:
     """Exercise upstream pico4-fan & battery-guard software-only --dry-run modes in bwrap --unshare-all.
 
     Runs only helpers matching the pinned SHA-256 digests. Uses synthetic,
@@ -247,7 +270,7 @@ def run_upstream_dry_run_sandbox(
                 dst.write_bytes(data)
                 os.chmod(dst, 0o755)
 
-        scenarios: list[dict[str, Any]] = []
+        scenarios: list[DryRunScenario] = []
 
         # 1. pico4-fan normal synthetic (14 zones at 62.0 C -> early profile 30% duty)
         s1_sys = run_root / "s1_fan_normal"
