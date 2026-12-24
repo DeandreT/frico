@@ -13,10 +13,12 @@ import stat
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from frico_vm import guest_compose as compose
+from frico_vm import guest_compose_btrfs as btrfs
 
 
 def raw_header():
@@ -153,18 +155,77 @@ class GuestComposeTests(unittest.TestCase):
         expected = hashlib.sha256(raw).hexdigest()
         with patch.object(compose, "_import_frico_native") as native:
             verify = native.return_value.verify_native_bundle
-            verify.return_value = {
+            verified = {
                 "verified": True, "board_verified": True, "target_verified": True,
                 "manifest_sha256": expected,
             }
+            verify.return_value = verified
             with self.assertRaisesRegex(compose.ComposeError, "bundle_pin"):
                 compose.checked_bundle(bundle, "0" * 64)
             verify.assert_not_called()
             _, _, leaves, dirs = compose.checked_bundle(bundle, expected)
             self.assertEqual((leaves, dirs), (1, 2))
+
+            def verify_replacement(path):
+                self.assertEqual(path, bundle)
+                (bundle / "manifest.json").write_bytes(raw + b"\n")
+                return verified | {
+                    "manifest_sha256": hashlib.sha256(raw + b"\n").hexdigest(),
+                }
+
+            verify.side_effect = verify_replacement
+            with self.assertRaisesRegex(compose.ComposeError, "^bundle_changed$"):
+                compose.checked_bundle(bundle, expected)
+            (bundle / "manifest.json").write_bytes(raw)
+            verify.side_effect = None
             (bundle / "target/manifest.json").write_bytes(target_raw + b"\n")
             with self.assertRaisesRegex(compose.ComposeError, "target_changed"):
                 compose.checked_bundle(bundle, expected)
+
+    def test_btrfs_snapshot_checks_confined_bytes_and_independent_reread(self):
+        stage = self.root / "stage"
+        overlay = stage / "overlay"
+        overlay.mkdir(parents=True)
+        leaf = overlay / "fixture"
+        leaf.write_bytes(b"contents")
+        leaf.chmod(0o644)
+        raw = json.dumps({"staged_files": [file_record("fixture", b"contents")]}).encode()
+        manifest = stage / "manifest.json"
+        manifest.write_bytes(raw)
+        expected = hashlib.sha256(raw).hexdigest()
+        verify = Mock(return_value={"verified": True, "manifest_sha256": expected})
+        verifier = SimpleNamespace(verify_staged_target=verify)
+        with patch.object(btrfs, "_import_frico_target", return_value=(None, None, verifier)):
+            with self.assertRaisesRegex(compose.ComposeError, "^target_manifest_pin$"):
+                btrfs.TargetSnapshot.from_verified_target(stage, "0" * 64)
+            with (
+                patch.dict(os.environ, {"FRICO_RS_BIN": str(self.root / "absent" / "frico-rs")}),
+                self.assertRaisesRegex(compose.ComposeError, "^target_verification$"),
+            ):
+                btrfs.TargetSnapshot.from_verified_target(stage, expected)
+            verify.assert_not_called()
+            snapshot = btrfs.TargetSnapshot.from_verified_target(stage, expected)
+            self.assertEqual((snapshot.leaves, snapshot.directories), (1, 0))
+            self.assertEqual(snapshot.entries[0].data, b"contents")
+            verify.assert_called_once_with(stage, expected_manifest_sha256=expected)
+
+            def verify_replacement(path, *, expected_manifest_sha256):
+                self.assertEqual((path, expected_manifest_sha256), (stage, expected))
+                manifest.write_bytes(raw + b"\n")
+                return {
+                    "verified": True,
+                    "manifest_sha256": hashlib.sha256(raw + b"\n").hexdigest(),
+                }
+
+            verify.side_effect = verify_replacement
+            with self.assertRaisesRegex(compose.ComposeError, "^target_verification$"):
+                btrfs.TargetSnapshot.from_verified_target(stage, expected)
+            with manifest.open("r+b") as handle:
+                handle.truncate(compose.MAX_RECORD + 1)
+            verify.reset_mock()
+            with self.assertRaisesRegex(compose.ComposeError, "^input_limit$"):
+                btrfs.TargetSnapshot.from_verified_target(stage, expected)
+            verify.assert_not_called()
 
     def test_qemu_uses_the_inherited_read_only_file_not_a_path(self):
         command = compose.qemu_command("qemu-system-aarch64", Path("Image"), Path("initrd"), 8)

@@ -30,6 +30,7 @@ from .guest_compose import (
     REPO,
     SHA256,
     ComposeError,
+    _require_manifest_pin,
     checked_bundle,
     directory,
     qemu_command,
@@ -117,15 +118,16 @@ class TargetSnapshot:
         try:
             with directory(stage) as parent:
                 raw, _ = read_at(parent, "manifest.json", MAX_RECORD)
-            if hashlib.sha256(raw).hexdigest() != manifest_sha256:
-                raise ComposeError("target_manifest_pin")
+            observed_sha256 = _require_manifest_pin(
+                raw, manifest_sha256, mismatch="target_manifest_pin"
+            )
             _, _, verifier = _import_frico_target()
             report = verifier.verify_staged_target(
                 stage, expected_manifest_sha256=manifest_sha256
             )
             if (
                 report.get("verified") is not True
-                or report.get("manifest_sha256") != manifest_sha256
+                or report.get("manifest_sha256") != observed_sha256
             ):
                 raise ComposeError("target_verification")
             data = json.loads(raw)
