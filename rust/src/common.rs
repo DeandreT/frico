@@ -195,7 +195,10 @@ fn map_open_component_error(dir_fd: BorrowedFd<'_>, segment: &str, err: Errno) -
     FricoError::new("UNSAFE_PATH", "Unable to safely open confined path.")
 }
 
-fn open_dir_chain_from_root(abs_dir: &Path) -> Result<OwnedFd, FricoError> {
+fn open_dir_chain_from_root(
+    abs_dir: &Path,
+    require_safe_ancestors: bool,
+) -> Result<OwnedFd, FricoError> {
     let mut segments: Vec<&str> = Vec::new();
     for comp in abs_dir.components() {
         match comp {
@@ -249,6 +252,12 @@ fn open_dir_chain_from_root(abs_dir: &Path) -> Result<OwnedFd, FricoError> {
             return Err(FricoError::new(
                 "UNSAFE_PATH",
                 "Opened confined component is not a directory.",
+            ));
+        }
+        if require_safe_ancestors && st.st_mode & 0o002 != 0 && st.st_mode & 0o1000 == 0 {
+            return Err(FricoError::new(
+                "UNSAFE_PARENT_PERMISSIONS",
+                "Refusing a world-writable non-sticky directory in the path.",
             ));
         }
         cur_fd = next_fd;
@@ -321,7 +330,13 @@ pub fn validate_posix_relpath(
 /// Rejects symlinks anywhere in the ancestor chain or leaf, traversal components, and bare `/`.
 pub fn open_confined_dir(path: &Path) -> Result<OwnedFd, FricoError> {
     let abs_dir = resolve_absolute_host_path(path)?;
-    open_dir_chain_from_root(&abs_dir)
+    open_dir_chain_from_root(&abs_dir, false)
+}
+
+/// Confine a recovery path and refuse world-writable non-sticky directories on its descriptor walk.
+pub(crate) fn open_confined_dir_with_safe_ancestors(path: &Path) -> Result<OwnedFd, FricoError> {
+    let abs_dir = resolve_absolute_host_path(path)?;
+    open_dir_chain_from_root(&abs_dir, true)
 }
 
 /// Open a regular file read-only relative to `dir_fd` using component-wise `O_NOFOLLOW | O_NONBLOCK`.

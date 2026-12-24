@@ -91,6 +91,8 @@ class CompatAndCliTests(unittest.TestCase):
     def test_assess_locked_stock_pico4(self) -> None:
         assessment = assess_probe_report(_sample_probe_report())
         self.assertEqual(assessment["overall_status"], "BLOCKED_ON_PREREQUISITES")
+        self.assertEqual(assessment["observed_boot_state"], "locked")
+        self.assertFalse(assessment["already_unlocked"])
         self.assertFalse(assessment["native_boot_ready"])
 
         by_id = {g["gate_id"]: g for g in assessment["gates"]}
@@ -124,6 +126,36 @@ class CompatAndCliTests(unittest.TestCase):
         self.assertEqual(by_id["kernel_and_rust_support"]["status"], "UNKNOWN")
         self.assertFalse(assessment["native_boot_ready"])
         self.assertEqual(assessment["overall_status"], "BLOCKED_ON_PREREQUISITES")
+
+    def test_unlocked_stock_candidate_is_independent_of_oem_flag_and_rechecks_identity(self) -> None:
+        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+        identity = report["properties"]["identity"]
+        identity.update({
+            "ro.product.model": "A8110",
+            "ro.product.device": "PICOA8110",
+            "ro.product.name": "Phoenix_ovs",
+        })
+        report["runtime_observed"]["device_tree"] = {"compatible": ["qcom,kona-mtp"]}
+        boot = report["properties"]["boot_and_os"]
+        boot["ro.build.display.id"] = "5.13.8"
+        for flag in ("0", "1", None):
+            with self.subTest(flag=flag):
+                if flag is None:
+                    del boot["sys.oem_unlock_allowed"]
+                else:
+                    boot["sys.oem_unlock_allowed"] = flag
+                assessed = assess_probe_report(report)
+                self.assertEqual(assessed["observed_boot_state"], "unlocked")
+                self.assertTrue(assessed["already_unlocked"])
+                self.assertEqual(assessed["oem_unlock_allowed"], flag)
+                self.assertFalse(assessed["ram_boot_ready"])
+                self.assertFalse(assessed["device_installation_allowed"])
+        for sibling in ("PICO 4Pro", "PICO 4Enterprise"):
+            with self.subTest(sibling=sibling):
+                report["runtime_observed"]["device_tree"]["model"] = sibling
+                assessed = assess_probe_report(report)
+                self.assertEqual(assessed["observed_boot_state"], "unknown")
+                self.assertFalse(assessed["already_unlocked"])
 
     def test_assess_rejects_string_false_missing_identity_and_conflicting_boot_evidence(self) -> None:
         # Defect (3): string "false" must NEVER be treated as boolean True.
@@ -162,6 +194,7 @@ class CompatAndCliTests(unittest.TestCase):
             ("", "", "orange"),  # partial unlock signal alone
             ("0", "unlocked", ""),  # missing verifiedbootstate corroboration
             ("maybe", "unlocked", "orange"),  # unrecognized value
+            ("0", "UNLOCKED", "orange"),  # not the exact serialized property
             ("", "", ""),  # absent lock properties
         ]
         for flash_locked, vbmeta_state, vboot_state in boot_fail_closed_cases:
@@ -178,7 +211,54 @@ class CompatAndCliTests(unittest.TestCase):
                 assessed = assess_probe_report(rep)
                 by_id = {g["gate_id"]: g for g in assessed["gates"]}
                 self.assertEqual(by_id["bootloader_authorization"]["status"], "BLOCKED")
+                self.assertEqual(assessed["observed_boot_state"], "unknown")
+                self.assertFalse(assessed["already_unlocked"])
                 self.assertFalse(assessed["native_boot_ready"])
+
+    def test_cli_assess_rejects_nonfinite_and_duplicate_fields_in_both_inputs(self) -> None:
+        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.json"
+            backup = Path(directory) / "backup.json"
+            valid_probe = json.dumps(report)
+            for field in ('"ignored":NaN', '"ignored":Infinity', '"ignored":-Infinity',
+                          '"ignored":1e999', '"ignored":0,"ignored":1'):
+                with self.subTest(field=field):
+                    probe.write_text("{" + field + "," + valid_probe[1:], encoding="utf-8")
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(main(["assess", str(probe), "--format", "json"]), 2)
+                    self.assertEqual(json.loads(output.getvalue())["stop_code"], "INVALID_PROBE_JSON")
+
+                    probe.write_text(valid_probe, encoding="utf-8")
+                    backup.write_text("{" + field + "}", encoding="utf-8")
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(main([
+                            "assess", str(probe), "--backup-verify-json", str(backup), "--format", "json"
+                        ]), 2)
+                    self.assertEqual(json.loads(output.getvalue())["stop_code"], "INVALID_BACKUP_VERIFY_JSON")
+
+    def test_assessment_canonicalizes_unexpected_status_and_optional_boot_properties(self) -> None:
+        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+        sentinel = "PRIVATE_UNEXPECTED_PROPERTY_91"
+        report["identity"]["status"] = sentinel
+        prop_names = ("ro.build.ab_update", "ro.boot.slot_suffix", "ro.boot.dynamic_partitions")
+        report["properties"]["boot_and_os"].update(dict.fromkeys(prop_names, sentinel))
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.json"
+            probe.write_text(json.dumps(report), encoding="utf-8")
+            for fmt in ("text", "json"):
+                with self.subTest(fmt=fmt):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(main(["assess", str(probe), "--format", fmt]), 0)
+                    self.assertNotIn(sentinel, output.getvalue())
+                    if fmt == "json":
+                        gates = {gate["gate_id"]: gate["evidence"] for gate in json.loads(output.getvalue())["gates"]}
+                        self.assertEqual(gates["target_identity"]["reported_status"], "unrecognized_status")
+                        for prop in prop_names:
+                            self.assertEqual(gates["bootloader_authorization"][prop], "unrecognized")
 
     def test_assess_rejects_malformed_schema_and_types(self) -> None:
         with self.assertRaises(ValueError):

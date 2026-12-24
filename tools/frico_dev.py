@@ -230,6 +230,8 @@ _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_XR_STAGED_DIR",
     "FRICO_STAGED_DIR",
     "FRICO_INPUTS_DIR",
+    "FRICO_KERNEL_TEST_BUNDLE",
+    "FRICO_VIRT_USB_TEST_BUNDLE",
 )
 _XR_DRIVER_REVIEWED_CUSTOM_RAW: dict[tuple[str, str], str] = {
     ("blas", "custom"): "BSD-3-Clause",
@@ -282,6 +284,7 @@ class PythonTestSuite:
     pythonpath_parts: tuple[str, ...]
     test_dir: str
     pattern: str | None = None
+    opt_in: bool = False
 
 
 PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
@@ -300,6 +303,10 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
     PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
     PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
+    PythonTestSuite("bringup-init", ("bringup/init",), "bringup/init"),
+    PythonTestSuite("bringup-image", ("bringup/image",), "bringup/image", opt_in=True),
+    PythonTestSuite("bringup-kernel", ("bringup/kernel",), "bringup/kernel", opt_in=True),
+    PythonTestSuite("bringup-firmware", ("bringup/firmware",), "bringup/firmware", opt_in=True),
 )
 
 
@@ -3388,13 +3395,14 @@ def run_python_suites(
                 suites.append(suite_map[name])
                 seen.add(name)
     else:
-        suites = list(PYTHON_TEST_SUITES)
+        suites = [suite for suite in PYTHON_TEST_SUITES if list_only or not suite.opt_in]
 
     if list_only:
         for suite in suites:
             pypath = os.pathsep.join(suite.pythonpath_parts)
             pat = f" -p {suite.pattern}" if suite.pattern else ""
-            print(f"{suite.name:15s} PYTHONPATH={pypath:28s} discover{pat} -s {suite.test_dir}", file=out)
+            opt_in = " (opt-in)" if suite.opt_in else ""
+            print(f"{suite.name:15s} PYTHONPATH={pypath:28s} discover{pat} -s {suite.test_dir}{opt_in}", file=out)
         return 0
 
     failures: list[str] = []
@@ -3651,13 +3659,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_test = sub.add_parser(
         "test",
-        help="Run all 15 isolated offline Python unittest suites with no live input requirements",
+        help="Run isolated offline Python unittest suites with no live input requirements",
     )
     p_test.add_argument(
         "--suite",
         action="append",
         choices=[s.name for s in PYTHON_TEST_SUITES],
-        help="Run only selected offline Python suite(s) (repeatable; defaults to all 15 suites)",
+        help="Run only selected offline Python suite(s) (repeatable; opt-in suites require selection)",
     )
     p_test.add_argument("-v", "--verbose", action="store_true", help="Verbose unittest output")
     p_test.add_argument("--list", action="store_true", help="List isolated suites without running")

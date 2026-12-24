@@ -481,6 +481,7 @@ fn detect_sibling_pico_variant(variant_blob: &str) -> Option<&'static str> {
     }
     if contains_token(variant_blob, "enterprise")
         || contains_token(variant_blob, "pico4enterprise")
+        || has_adjacent_tokens(variant_blob, "pico", "4enterprise")
         || contains_token(variant_blob, "pico4e")
         || has_adjacent_tokens(variant_blob, "pico", "4e")
         || contains_token(variant_blob, "a8110e")
@@ -489,7 +490,10 @@ fn detect_sibling_pico_variant(variant_blob: &str) -> Option<&'static str> {
     {
         return Some("Detected sibling PICO 4 Enterprise variant, not standard PICO 4.");
     }
-    if contains_token(variant_blob, "pro") || contains_token(variant_blob, "pico4pro") {
+    if contains_token(variant_blob, "pro")
+        || contains_token(variant_blob, "pico4pro")
+        || has_adjacent_tokens(variant_blob, "pico", "4pro")
+    {
         return Some("Detected sibling PICO 4 Pro variant, not standard PICO 4.");
     }
     if contains_token(variant_blob, "neo")

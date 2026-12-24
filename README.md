@@ -2,7 +2,7 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-> **Safety Notice:** Frico has no headset installer, its OS port has not booted on physical PICO 4 hardware, and it offers no boot-safety guarantee or verified way back to stock PICO OS once replaced. The optional owner-authorized read-only USB check ([docs/first-device-procedure.md](docs/first-device-procedure.md)) and local file-copying or snapshot verification tools ([docs/pico4-backup.md](docs/pico4-backup.md)) are separate capabilities (never run by tests), and backing up or verifying files never permits OS installation.
+> **Safety Notice:** Frico has no headset installer or verified stock OS rollback. No physical Linux RAM handoff or Frico OS boot has been established on PICO 4. Read-only probe observations, recovery-file verification, and host diagnostic artifacts do not authorize hardware changes.
 
 What works on a Linux host today vs. what remains unverified:
 
@@ -15,13 +15,13 @@ What works on a Linux host today vs. what remains unverified:
 
 ### 1. Offline Tests (No Network, No Headset)
 
-Runs the isolated offline Python test suites with no live inputs, live sandbox, or headset access:
+Runs the default isolated offline Python test suites using test fixtures, with no owner inputs, downloads, or headset access:
 
 ```bash
 make test
 ```
 
-Optional offline native suites (`make test-xr`, `make test-graphics`, `make test-rust`) are separate.
+Optional offline native suites (`make test-xr`, `make test-graphics`, `make test-rust`) are separate. See [PICO 4 bring-up](bringup/README.md#offline-checks) for the opt-in diagnostic tests.
 
 ### 2. Optional Online Staging (Opt-In)
 
@@ -93,7 +93,9 @@ make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS"
 ## Guides & Components
 
 - [docs/pico4-backup.md](docs/pico4-backup.md) — Independent PICO 4 backup, restore, and stock OS limits guide
+- [docs/pico4-recovery-evidence.md](docs/pico4-recovery-evidence.md) — Offline assessment of sanitized boot state and local recovery-file evidence
 - [docs/first-device-procedure.md](docs/first-device-procedure.md) — Owner-authorized read-only USB probe and safety stops
+- [bringup/README.md](bringup/README.md) — Private firmware staging boundary and RAM-only diagnostics
 - [docs/investigation.md](docs/investigation.md) — Primary sources, community findings, and hardware blockers
 - [docs/kernel-rust-policy.md](docs/kernel-rust-policy.md) — Rust requirement for newly written kernel modules
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Issue/PR workflow, checks, licensing, and privacy rules

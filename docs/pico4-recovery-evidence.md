@@ -1,0 +1,45 @@
+# PICO 4 offline recovery evidence
+
+Both assessors can verify an owner-maintained manifest against local files:
+
+```sh
+frico assess probe.sanitized.json --recovery-manifest ./private/recovery.json --format json
+frico-rs --format json device assess probe.sanitized.json --recovery-manifest ./private/recovery.json
+```
+
+`observed_boot_state` describes a sanitized probe, not the state of a connected device. A standard PICO 4 candidate with exactly `ro.boot.flash.locked=0`, `ro.boot.vbmeta.device_state=unlocked`, and `ro.boot.verifiedbootstate=orange` reports `unlocked` and `already_unlocked: true`. A coherent locked triple reports `locked`. Incomplete, invalid, contradictory, or wrong-target evidence reports `unknown`; the Bootloader & Verified Boot gate distinguishes the reasons. `oem_unlock_allowed` displays the separately reported OEM eligibility flag (`"0"`, `"1"`, or `null`).
+
+The assessment accepts `A8110` / `PICOA8110` / `Phoenix_ovs` as candidate signals alongside its existing vendor, platform, architecture, and sibling checks. Those names alone do not establish consumer edition, DDR type, or the authenticity of a build such as PICO OS 5.13.8. A factory reset provides no evidence of a stock reinstall or rollback.
+
+## Build a manifest from independent records
+
+Use already-held, owner-selected reference files. Record each file's exact byte length and SHA-256 from a trusted, independent record of the intended bytes. A digest made only from the current copy has no independent baseline. Keep the manifest and all listed files in a private directory that you own (`0700` directories, `0600` files are suitable). All files must have a single hard link. Use neutral names without serials or other personal information; paths are relative to the manifest's directory.
+
+This **synthetic partial manifest** uses the length and SHA-256 of the fictitious bytes `abc` for its layout fixture:
+
+```json
+{
+  "schema_version": "frico.recovery.manifest.v1",
+  "files": [
+    {
+      "role": "gpt_layout",
+      "path": "reference/layout.txt",
+      "size": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}
+```
+
+- Reference roles: `stock_archive`, `gpt_layout`, and `abl` (an ABL reference with no independently identified slot).
+- Partition checklist roles: `abl_a`, `abl_b`, `boot_a`, `boot_b`, `devinfo`, `dtbo_a`, `dtbo_b`, `modemst1`, `modemst2`, `persist`, `vbmeta_a`, and `vbmeta_b`. Use a slot-specific role only when your independent record identifies that slot. A GPT listing cannot fill a partition-copy role.
+- The UTF-8 JSON is limited to 16 KiB, with one to 15 entries and no unknown or duplicate keys, roles, or paths. `size` is a positive integer; the sum of listed sizes is capped at 32 GiB. Digests are exactly 64 lowercase hex characters.
+- A listed path is at most 192 characters and four components. Each component is 1–64 characters, starts with a lowercase ASCII letter or digit, and uses only lowercase ASCII letters, digits, dots, underscores, or hyphens. The verifiers refuse absolute paths, traversal, symlinks, non-regular files, aliases to the same file, and inputs accessible by a group or other users. The manifest itself cannot be a reference entry. Only the listed files are checked. Keep the directory stable while checking.
+
+## Interpret the outcome
+
+When every listed file matches, the report gives aggregate counts, matching reference roles, and missing roles from the fixed checklist. `checklist_complete` requires matching `stock_archive`, `gpt_layout`, and every partition checklist role; `abl` by itself does not fill either `abl_a` or `abl_b`. Partial evidence is useful and reported as partial. A missing, unsafe, wrongly sized, or mismatched file, or an invalid manifest, exits with status 2 and a static error. Recovery reports do not include filenames, paths, digest values, or payload contents.
+
+A match is evidence about bytes under a supplied role. The recovery manifest verifier does not inspect ZIP contents, identify an OTA as full or incremental, authenticate the publisher, prove slot/source provenance or complete partition capture, or verify that these files can restore the device. The `stock_archive` role still requires the exact size and a trusted, independently recorded SHA-256 of the whole archive. Component mode in [private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) does not satisfy that role. The checklist is not an exhaustive partition map or a backup of app saves, settings, or calibration. Record build/region compatibility, backup coverage, and restore capability independently.
+
+An already-unlocked observation does not require seeking another unlock. The next evidence for on-device diagnostics is an independently established non-mutating Linux boot path. `ram_boot_ready` remains false here. Native installation also needs independent backup and restore evidence; neither an unlocked probe nor a matching recovery manifest grants authorization or changes `device_installation_allowed`.

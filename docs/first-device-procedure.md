@@ -58,6 +58,8 @@ PYTHONPATH=src python3 -m frico probe --usb
 
 Visually review any sanitized report before sharing it; do not commit or copy reports into the repository.
 
+Offline assessment recognizes an already-unlocked PICO 4 candidate only when all three lock properties agree. The OEM unlock flag is a separate observation. `--recovery-manifest` can verify [local stock recovery evidence](pico4-recovery-evidence.md) without reconnecting the headset. A consistent unlocked report and matching reference bytes leave RAM boot, native installation, and stock restore capability unverified.
+
 ---
 
 ## 4. What `frico probe` Reads (Complete Inventory)

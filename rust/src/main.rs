@@ -66,7 +66,7 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum DeviceCommand {
     /// Evaluate compatibility gates offline from a sanitized probe JSON file.
-    Assess(device::AssessArgs),
+    Assess(device::AssessCliArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -196,7 +196,13 @@ fn main() -> ExitCode {
     let format = cli.format;
     match cli.command {
         Command::Device { command } => match command {
-            DeviceCommand::Assess(args) => emit_result(device::assess(&args), format),
+            DeviceCommand::Assess(args) => emit_result(
+                device::assess_with_recovery_manifest(
+                    &args.assessment,
+                    args.recovery_manifest.as_deref(),
+                ),
+                format,
+            ),
         },
         Command::Backup { command } => match command {
             BackupCommand::Verify(args) => emit_result(backup::verify(&args), format),

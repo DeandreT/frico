@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "frico-diag-init"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "frico-diag-init"
+path = "src/main.rs"
+
+[[bin]]
+name = "frico-diag-fixture"
+path = "src/fixture.rs"
+
+[[bin]]
+name = "frico-diag-usb-fixture"
+path = "src/usb_fixture.rs"
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_endian = "little"))'.dependencies]
+libc = "=0.2.191"
+
+[profile.release]
+strip = true
+codegen-units = 1
+lto = "thin"

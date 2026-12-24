@@ -1,0 +1,134 @@
+# Phoenix diagnostics boot image — offline only
+
+`bootimg.py` packs and verifies a fresh Android v2 container using Frico's
+audited PICO 4 Phoenix kernel bundle and the approved static diagnostics
+`/init`. The tool operates on local files. Its layout report does not establish
+physical RAM availability, loader compatibility, device readiness, or
+authorization to boot an image.
+
+## Pack and read back
+
+Run with Python 3 on Linux from the Frico checkout. `$kernel_bundle` is the
+directory released by the kernel builder containing `Image`, `Image.gz`,
+`sm8250-pico4-phoenix.dtb`, `config`, and `artifacts.json`. Pass the production
+init and its expected lowercase SHA-256 from the approved init handoff;
+the hash is required independently of the bytes supplied to the packager.
+`$private` must be an existing caller-owned directory with mode `0700`,
+outside the checkout, named by its absolute physical path. The output image
+and optional extraction directory must each be fresh.
+
+```sh
+python3 -B bringup/image/bootimg.py pack \
+  --kernel-bundle "$kernel_bundle" --init "$production_init" \
+  --init-sha256 "$production_init_sha256" --output "$private/boot.img"
+
+python3 -B bringup/image/bootimg.py verify \
+  --kernel-bundle "$kernel_bundle" --init "$production_init" \
+  --init-sha256 "$production_init_sha256" --boot-image "$private/boot.img" \
+  --extract-to "$private/readback"
+```
+
+Both commands emit JSON on success. The packager runs the kernel owner's
+`audit_bundle` and matches each of its four checked SHA-256s to the validated
+file snapshot. It verifies `Image.gz` expands to exactly `Image`, checks the
+supplied config and DTB again, and checks the init hash, static ELF64 LE
+AArch64 load segments and entry, and the production marker. An ELF with the
+QEMU fixture marker is rejected even if its supplied hash matches. Trust
+depends on receiving the kernel bundle and expected init digest from the
+known, approved handoffs. Self-consistency checks do not independently prove
+origin or replace source and configuration review.
+
+By default the kernel section is raw `Image`, matching the locally
+confirmed stock v2 encoding. To compare the community gzip convention, use
+`--kernel-format gzip` on **both** commands. A gzip kernel requires an
+external decompressor and staging behavior this tool cannot establish.
+Neither encoding copies stock payload, arguments, metadata, or signature.
+`verify --extract-to` writes `Image`, `initramfs.cpio.gz`, and the sole
+Phoenix DTB from the verified container. Gzip mode additionally writes the
+stored `Image.gz`; `Image` is then its checked decompression. The production
+init requests poweroff on the wrong DT or missing required battery readings,
+before USB gadget setup. Its initial diagnostic profile lacks safe battery
+readings.
+
+Inputs are descriptor-read, nonempty regular files with no symlinks in their
+paths. The image is written and read back before being published atomically
+as a private `0600` file. An existing file, symlink, or directory at the
+destination is never replaced. Extraction uses a newly created private
+directory and regular files only; it does not expand the archive on the host
+or create its device nodes.
+
+## Container and numeric layout
+
+The format follows the [AOSP boot image v2
+header](https://source.android.com/docs/core/architecture/bootloader/boot-image-header#boot-image-header-version-2)
+and [AOSP `mkbootimg`](https://android.googlesource.com/platform/system/tools/mkbootimg/+/refs/heads/main/mkbootimg.py).
+The 1,660-byte little-endian header occupies the first 4,096-byte page,
+followed by the kernel, gzip ramdisk, and one v17 DTB, each padded with
+zeros to a 4,096-byte boundary. Second-stage and recovery-DTBO fields, OS
+version, and extra command-line fields are zero. There is no appended DTB,
+trailer, partition fill, stock data, or signature. The legacy v2 image ID is
+calculated as AOSP does; SHA-256 is used for exact byte checks and reporting.
+The 96 MiB full-file ceiling comes from the observed stock image length and
+is a conservative tool limit, not a claim about devices or partitions.
+
+The gzip ramdisk contains deterministic newc with zero mtimes, root:root,
+and exactly these entries:
+
+- `/init`: approved static, non-interpreted AArch64 ELF, mode `0755`;
+- `/dev`, `/proc`, `/sys`: directories, mode `0755`;
+- `/dev/console`: character device `5:1`, mode `0600`;
+- `/dev/null`: character device `1:3`, mode `0666`.
+
+There is no shell, firmware, module, disk root, or virtual fixture in the
+ramdisk. The header command line defaults to `rdinit=/init debugfs=off loglevel=7`.
+It must contain exactly one `rdinit=/init` and one `debugfs=off`, with at most
+one `loglevel=0` through `loglevel=8`. Tokens are separated by an ASCII space
+and the field is limited to 511 bytes plus a terminating NUL. DT `/chosen`
+boot arguments and built-in `CONFIG_CMDLINE` may be empty and cannot set
+`debugfs`; `CONFIG_CMDLINE_FORCE` and `CONFIG_CMDLINE_EXTEND` are rejected.
+
+The pinned SPMI driver requires debugfs to compile, so the kernel config
+must enable `CONFIG_DEBUG_FS=y` with `CONFIG_DEBUG_FS_ALLOW_NONE=y`.
+Unrestricted or API-only debugfs access is rejected. The tool checks the
+packaged arguments and supplied inputs. A physical bootloader may add or
+replace options, and its actual command line and RAM handoff remain unverified.
+
+With no `--layout`, the program uses an **offline synthetic address model**:
+kernel base `0x02000000` plus the Image's `text_offset`, ramdisk
+`0x12200000`, DTB `0x12600000`, and no legacy tags. Its synthetic window is
+`[0x02000000, 0x13000000)`. The JSON report lists conflicts with DT memory
+when present, without representing the synthetic values as physical RAM.
+
+`--layout path.json` supplies a numeric reference for arithmetic validation.
+Its only fields are `page_size` (4096), `kernel_addr`, `ramdisk_addr`,
+`tags_addr` (zero if unused), `dtb_addr`, `window_start`, and `window_size`.
+Numbers can be JSON integers or `"0x..."` strings. The window is a
+caller-supplied constraint; the tool does not discover it. Use the same
+reference for pack and verify. Addresses conflicting with the ARM64
+alignment, section intervals, declared window, DT RAM banks or known static
+DT reservations are rejected. DTs that provide no populated memory banks
+cannot establish actual RAM. Dynamic reservations are reported as unknown at
+packaging time. The synthetic image works for file-format tests independent
+of physical address evidence.
+
+The arithmetic follows the public [Linux ARM64 Image boot
+requirements](https://docs.kernel.org/arch/arm64/booting.html) for effective
+kernel size, 2 MiB-aligned base, DTB alignment and size, and the joint
+kernel/initramfs window. The kernel interval includes BSS and the larger
+of the ARM64 `image_size`, PE `SizeOfImage` when present, or stored kernel
+length; the DTB check includes the 2 MiB mapping granules for reservations.
+Input caps are 96 MiB for each kernel representation, 256 MiB for effective
+kernel memory, and 2 MiB each for init, DTB, and config. The compressed and
+decompressed ramdisk have separate bounded limits derived from the init cap.
+
+## Offline tests
+
+```sh
+python3 -B -m unittest discover -s bringup/image -v
+```
+
+Tests use tiny generated byte patterns, not a bootable kernel or an init
+fixture. When both `unpack_bootimg` and `mkbootimg` are already installed,
+they independently read back the sections and rebuild both raw and gzip
+images byte-for-byte. These checks exercise the container and payload
+contract, with no emulator or device execution.

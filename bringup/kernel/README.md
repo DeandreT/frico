@@ -1,0 +1,140 @@
+# Offline Phoenix diagnostic kernel
+
+This profile builds Linux `phoenix/7.2-15` for the standard consumer PICO 4
+(`PICO 4 (phoenix)`, `pico,phoenix`, `qcom,sm8250`) and also retains the
+AArch64 `virt` PL011, GIC and PSCI support needed to test a static Linux `/init`.
+It is a kernel-and-DTB build; the Android v2 container and external gzip
+`newc` initramfs are separate inputs to the boot chain.
+
+**On hardware this profile has no battery capacity or pack temperature.** The
+production init's first-USB-bind safety check must therefore fail closed and
+request poweroff without binding a gadget. The three PMIC **die** sensors and
+the CPU/GPU TSENS zones do not supply pack temperature. Host audit success
+does not imply a successful headset boot, actual poweroff or USB enumeration.
+
+## Build
+
+Set `$WORK` to a caller-owned directory with mode `0700` outside the checkout,
+with space for the public source, Kbuild objects, and verified output bundle. Use LLVM/Clang
+21.1.8 in `/usr/lib/llvm21`, `make`, `bwrap`, the Kbuild host tools, `cpp`,
+`dtc`, and Python 3.12+ with the system `libfdt` bindings. The source is the
+[public Linux tree](https://github.com/overpressure/linux/tree/dc26a086d9744a3fbc6f0adedd0927ea4422a67f);
+no proprietary inputs, package installers or prebuilt kernel are used.
+
+```bash
+commit=dc26a086d9744a3fbc6f0adedd0927ea4422a67f
+# Verify the peeled release tag equals the commit before first staging.
+git ls-remote --tags https://github.com/overpressure/linux.git \
+  'refs/tags/phoenix/7.2-15^{}'
+umask 077
+curl -q --proto '=https' --fail --silent --show-error --max-time 180 \
+  --max-filesize 400000000 \
+  "https://codeload.github.com/overpressure/linux/tar.gz/$commit" \
+  -o "$WORK/phoenix-source.tar.gz"
+python3 -B bringup/kernel/phoenix_kernel.py build \
+  --source-archive "$WORK/phoenix-source.tar.gz" \
+  --workspace "$WORK" --bundle "$WORK/bundle" --jobs 2
+```
+
+Tracked source pin: the exact codeload archive and its embedded upstream
+commit ID are checked before extraction. Build Kconfig against the upstream
+Gabe defconfig, strictly verify the resolved diagnostic requests, compile a
+Phoenix base DT with `dtc` without `-@`, and build `Image` and `Image.gz`.
+The board helper's Bubblewrap isolation binds the source and original DTS
+wrapper read-only, provides only a private writable `O=` directory, and
+unshares network and other namespaces without binding the user's home.
+The diagnostic build does not use the normal full-board driver audit.
+
+## Handoff
+
+```bash
+python3 -B bringup/kernel/phoenix_kernel.py audit --bundle "$WORK/bundle"
+```
+
+The directory contains exactly `Image`, `Image.gz`,
+`sm8250-pico4-phoenix.dtb`, `config`, and `artifacts.json`. The importable
+`phoenix_kernel.audit_bundle(Path)` returns the same report as the CLI, with
+`verified: true`, actual `sha256` and `sizes` maps keyed by the four payload
+filenames, the kernel footprint, and the hardware gates. It raises on any
+validation failure; the CLI returns nonzero. Packagers compare all four maps
+against their own bounded binary reads and package only those same verified
+bytes. The auditor checks the exact gzip/Image pair, the resolved config
+embedded in the ARM64 Image, and the Phoenix DT and safety policy independently
+of the handoff checksums.
+
+Recheck the real bundle and exercise config and DT negative cases without a VM:
+
+```bash
+FRICO_KERNEL_TEST_BUNDLE="$WORK/bundle" \
+  python3 -B -m unittest discover -s bringup/kernel -v
+```
+
+## Diagnostic limits
+
+- The kernel cannot create storage-backed block devices (`CONFIG_BLOCK=n`).
+  Both UFS nodes are disabled in the DT; no modules, USB storage, persistent
+  logging, RTC, or restart-mode writes are enabled. External initramfs remains
+  supported without a block layer.
+- The pinned SPMI makefile builds its debug translation unit whenever SPMI is
+  enabled. `DEBUG_FS_ALLOW_NONE=y` keeps that code buildable while preventing
+  debugfs filesystem registration and file creation by default. Use
+  `debugfs=off` in the diagnostic boot command line; never allow
+  `debugfs=on`, which can override the kernel's default and expose SPMI debug
+  controls. Init does not mount debugfs.
+- Both SM8250 TSENS providers and the PM8150, PM8150B and PM8150L die sensors
+  retain the upstream critical thermal trips. The GENI fan MCU UART registers
+  without a console or fan commands. PSCI and the existing Phoenix PS_HOLD
+  poweroff callback are present. Its probe does not drive PS_HOLD; the kernel
+  invokes the callback on explicit shutdown. Physical poweroff is untested.
+- The pinned PICO battery driver's probe calls `pico4_jeita_init`,
+  `pico4_charge_end_init` and `pico4_memif_init`; omitting DT charging properties
+  does not skip all writes. Measuring the ADC battery voltage cannot replace
+  capacity and temperature. This profile never binds that driver.
+- DWC3 is a USB2-only fixed peripheral with ConfigFS ACM/NCM. The PM8150B
+  Type-C/PD block, VBUS booster, role switch, SuperSpeed PHY, and DP are
+  disabled. In the pinned TCPM path the VBUS state-sync callback can toggle
+  the booster before checking the desired value, so suppressing PD alone
+  would not suffice. NCM support is link-layer only (`INET`, IPv6, and
+  bridging are off). Physical USB is additionally gated by the init battery
+  check.
+- Display, Adreno, DSP sensors, cameras, radio, and their accompanying
+  firmware are not activated. Their upstream DT descriptions do not prove
+  runtime capability. The upstream board identity, symbol destinations and
+  memory reservations are preserved.
+
+Frico's original tooling and DT wrapper use MIT. Linux, the upstream DTS and
+its includes retain their original terms and notices. This produces local
+engineering artifacts only.
+
+## Optional ARM64 virt USB fixture
+
+To check gadget enumeration in a separately authorized QEMU test, build a
+distinct `allnoconfig` kernel from the same pinned source archive. Set
+`$VIRT_WORK` to a separate caller-owned directory with mode `0700` outside the
+checkout. Keep its output bundle separate from the Phoenix bundle. The virtual
+kernel is not a Phoenix package input and never includes a board DTB.
+
+```bash
+python3 -B bringup/kernel/virt_usb_fixture.py build \
+  --source-archive "$WORK/phoenix-source.tar.gz" \
+  --workspace "$VIRT_WORK" --bundle "$VIRT_WORK/bundle" --jobs 2
+python3 -B bringup/kernel/virt_usb_fixture.py audit --bundle "$VIRT_WORK/bundle"
+FRICO_VIRT_USB_TEST_BUNDLE="$VIRT_WORK/bundle" python3 -B -m unittest \
+  discover -s bringup/kernel -p test_virt_usb_fixture.py -v
+```
+
+The test-only receipt covers raw `Image` and `config` and verifies the
+embedded configuration and `-frico-virt-usb-test` kernel release suffix.
+The fixture enables the in-guest `dummy_hcd` together with both sides of
+ACM/NCM: ConfigFS functions and the host ACM/NCM class drivers. There are no
+real USB host or device controller drivers, block devices, IP, bridging, or
+packet sockets in this profile. A later guest runner supplies `virt`'s DT,
+PL011 console arguments and a static `/init` from its own gzip `newc`
+initramfs; no disks, NIC, or USB passthrough are needed. This command builds
+and verifies the kernel without launching QEMU.
+
+The pinned tree links Qualcomm ICP and Hexagon platform clients even when
+`ARCH_QCOM=n`. The fixture supplies their DMA-BUF and mailbox core APIs to
+link unchanged upstream source. Those clients match SM8650 Devicetree nodes
+only; the generated `virt` tree has neither node, and the profile enables no
+Qualcomm mailbox hardware provider.

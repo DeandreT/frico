@@ -9,9 +9,10 @@
 
 mod gates;
 mod identity;
+mod recovery;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use serde::Serialize;
@@ -21,6 +22,7 @@ use crate::common::{FricoError, MAX_JSON_BYTES, TextRender, parse_bounded_json};
 
 pub use gates::parse_kernel_version;
 pub use identity::{IdentityStatus, IdentityVerdict, classify_target_identity};
+pub use recovery::RecoveryEvidence;
 
 pub const PROBE_SCHEMA_VERSION: &str = "frico.probe.v1";
 pub const ASSESSMENT_SCHEMA_VERSION: &str = "frico.assessment.v1";
@@ -37,6 +39,34 @@ pub struct AssessArgs {
     /// Optional path to a `frico.backup.v1` or allowlist `frico.rs.backup.verify.v1` JSON report.
     #[arg(long)]
     pub backup_verify_json: Option<PathBuf>,
+}
+
+/// CLI wrapper preserving the original in-memory and file-based assessment interfaces.
+#[derive(Debug, Clone, Args)]
+pub struct AssessCliArgs {
+    #[command(flatten)]
+    pub assessment: AssessArgs,
+    /// Verify listed local recovery references read-only; does not establish restore capability.
+    #[arg(long)]
+    pub recovery_manifest: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservedBootState {
+    Locked,
+    Unlocked,
+    Unknown,
+}
+
+impl ObservedBootState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Locked => "locked",
+            Self::Unlocked => "unlocked",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Status of an individual compatibility readiness gate.
@@ -202,8 +232,13 @@ pub struct AssessmentReport {
     pub schema_version: &'static str,
     pub overall_status: OverallStatus,
     pub target_compatible: bool,
+    pub observed_boot_state: ObservedBootState,
+    pub already_unlocked: bool,
+    pub oem_unlock_allowed: Option<&'static str>,
+    pub ram_boot_ready: bool,
     pub native_boot_ready: bool,
     pub device_installation_allowed: bool,
+    pub recovery_evidence: Option<RecoveryEvidence>,
     pub summary: String,
     pub privacy_guarantees: PrivacyGuarantees,
     pub blocked_gates: Vec<&'static str>,
@@ -227,6 +262,15 @@ impl TextRender for AssessmentReport {
             self.target_compatible
         ));
         lines.push(format!(
+            "Observed Boot         : {}",
+            self.observed_boot_state.as_str()
+        ));
+        lines.push(format!(
+            "OEM Unlock Flag       : {}",
+            self.oem_unlock_allowed.unwrap_or("unknown")
+        ));
+        lines.push(format!("RAM Boot Ready        : {}", self.ram_boot_ready));
+        lines.push(format!(
             "Native Boot Ready     : {}",
             self.native_boot_ready
         ));
@@ -235,6 +279,12 @@ impl TextRender for AssessmentReport {
             self.device_installation_allowed
         ));
         lines.push(format!("Summary               : {}", self.summary));
+        if let Some(evidence) = &self.recovery_evidence {
+            lines.push(format!(
+                "Recovery Evidence     : {} listed file(s) matched",
+                evidence.matched_file_count
+            ));
+        }
         lines.push(String::new());
         lines.push("Gates:".to_string());
         for gate in &self.gates {
@@ -252,6 +302,14 @@ impl TextRender for AssessmentReport {
 
 /// Assess a sanitized `frico.probe.v1` JSON file and optional `frico.backup.v1` verification file.
 pub fn assess(args: &AssessArgs) -> Result<AssessmentReport, FricoError> {
+    assess_with_recovery_manifest(args, None)
+}
+
+/// Assess a sanitized report with an optional confined local recovery manifest.
+pub fn assess_with_recovery_manifest(
+    args: &AssessArgs,
+    recovery_manifest: Option<&Path>,
+) -> Result<AssessmentReport, FricoError> {
     let probe: Value = parse_bounded_json(
         args.probe_json.as_path(),
         MAX_JSON_BYTES,
@@ -265,13 +323,21 @@ pub fn assess(args: &AssessArgs) -> Result<AssessmentReport, FricoError> {
         )?),
         None => None,
     };
-    assess_probe_value(&probe, backup.as_ref())
+    evaluate_probe(&probe, backup.as_ref(), recovery_manifest)
 }
 
 /// Evaluate an in-memory `frico.probe.v1` JSON value against Frico readiness gates.
 pub fn assess_probe_value(
     probe: &Value,
     backup_verification: Option<&Value>,
+) -> Result<AssessmentReport, FricoError> {
+    evaluate_probe(probe, backup_verification, None)
+}
+
+fn evaluate_probe(
+    probe: &Value,
+    backup_verification: Option<&Value>,
+    recovery_manifest: Option<&Path>,
 ) -> Result<AssessmentReport, FricoError> {
     let parsed = parse_probe_document(probe)?;
     if backup_verification.is_some_and(|bv| !bv.is_object()) {
@@ -283,17 +349,20 @@ pub fn assess_probe_value(
 
     let id_gate = gates::evaluate_target_identity_gate(&parsed);
     let cpu_gate = gates::evaluate_cpu_architecture_gate(&parsed);
-    let boot_gate = gates::evaluate_bootloader_gate(&parsed.boot_props);
+    let target_compatible =
+        id_gate.status == GateStatus::Pass && cpu_gate.status != GateStatus::Blocked;
+    let (boot_gate, observed_boot_state, oem_unlock_allowed) =
+        gates::evaluate_bootloader_gate(&parsed.boot_props, target_compatible);
     let kernel_gate = gates::evaluate_kernel_gate(parsed.kernel_release.as_deref());
     let mem_gate =
         gates::evaluate_memory_gate(parsed.mem_total_mib, parsed.meminfo_status.as_deref());
     let display_gate = gates::evaluate_display_gpu_gate(&parsed);
     let tracking_gate = gates::evaluate_tracking_firmware_gate();
     let license_gate = gates::evaluate_licensing_gate();
-    let backup_gate = gates::evaluate_backup_gate(backup_verification);
-
-    let target_compatible =
-        id_gate.status == GateStatus::Pass && cpu_gate.status != GateStatus::Blocked;
+    let recovery_evidence = recovery_manifest
+        .map(recovery::verify_manifest)
+        .transpose()?;
+    let backup_gate = gates::evaluate_backup_gate(backup_verification, recovery_evidence.as_ref());
 
     let gates = vec![
         id_gate,
@@ -357,8 +426,13 @@ pub fn assess_probe_value(
         schema_version: ASSESSMENT_SCHEMA_VERSION,
         overall_status,
         target_compatible,
+        observed_boot_state,
+        already_unlocked: observed_boot_state == ObservedBootState::Unlocked,
+        oem_unlock_allowed,
+        ram_boot_ready: false,
         native_boot_ready: false,
         device_installation_allowed: false,
+        recovery_evidence,
         summary,
         privacy_guarantees: PrivacyGuarantees {
             raw_input_paths_emitted: false,
