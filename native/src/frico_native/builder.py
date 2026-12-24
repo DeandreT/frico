@@ -15,12 +15,14 @@ never produces a flashable boot/partition image or a ``boot_ready: true`` verdic
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
 import shutil
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import _bundle_files, _bundle_verify, _manager_overlay
@@ -283,38 +285,39 @@ def build_native_bundle(
             raise BundleBuildError(str(exc)) from exc
         overlaps.append((work_abs, "work_dir"))
 
-    # 1. Fail-fast read-only verification of all four pinned kernel release files & audits
-    try:
-        kernel_res = verify_kernel_inputs(kernel_abs, pin_spec=kernel_pin_spec)
-    except KernelVerifyError as exc:
-        raise BundleBuildError(str(exc)) from exc
-
-    input_config_path = Path(kernel_res["files"]["config"]["input_path"])
-    input_dtb_path = Path(kernel_res["files"]["sm8250-pico4-phoenix.dtb"]["input_path"])
-
-    # Fail-fast kernel/DTB integration gates before creating any output directory
-    if include_standalone_session:
+    # Run fail-fast gates on the same authenticated metadata as the kernel audit.
+    with TemporaryDirectory(prefix="frico-native-board-") as work:
+        metadata_dir = Path(work)
         try:
-            pre_pwr = audit_standalone_session_kernel(
-                input_config_path, input_dtb_path, verify_pins=verify_integration_pins
+            kernel_res = verify_kernel_inputs(
+                kernel_abs, pin_spec=kernel_pin_spec, metadata_dir=metadata_dir
             )
-        except IntegrationError as exc:
+        except KernelVerifyError as exc:
             raise BundleBuildError(str(exc)) from exc
-        if not pre_pwr.get("passed"):
-            raise BundleBuildError(
-                "Refusing --include-standalone-session: kernel/DTB power & thermal prerequisites failed: "
-                + "; ".join(pre_pwr.get("blocking_reasons", []))
-            )
+        config_snapshot = metadata_dir / "config"
+        dtb_snapshot = metadata_dir / "sm8250-pico4-phoenix.dtb"
+        if include_standalone_session:
+            try:
+                pre_pwr = audit_standalone_session_kernel(
+                    config_snapshot, dtb_snapshot, verify_pins=verify_integration_pins
+                )
+            except IntegrationError as exc:
+                raise BundleBuildError(str(exc).replace(work, str(kernel_abs))) from None
+            if not pre_pwr.get("passed"):
+                raise BundleBuildError(
+                    "Refusing --include-standalone-session: kernel/DTB power & thermal prerequisites failed: "
+                    + "; ".join(pre_pwr.get("blocking_reasons", [])).replace(work, str(kernel_abs))
+                )
 
-    if include_wifi:
-        _, _, wifi_pre_errs = audit_wifi_dropin_and_kernel(
-            input_config_path, input_dtb_path, verify_pins=verify_integration_pins
-        )
-        if wifi_pre_errs:
-            raise BundleBuildError(
-                "Refusing --include-wifi: QCA6390 kernel/DTB or checked-in drop-in audit failed: "
-                + "; ".join(wifi_pre_errs)
+        if include_wifi:
+            _, _, wifi_pre_errs = audit_wifi_dropin_and_kernel(
+                config_snapshot, dtb_snapshot, verify_pins=verify_integration_pins
             )
+            if wifi_pre_errs:
+                raise BundleBuildError(
+                    "Refusing --include-wifi: QCA6390 kernel/DTB or checked-in drop-in audit failed: "
+                    + "; ".join(wifi_pre_errs).replace(work, str(kernel_abs))
+                )
 
     # 2. Create fresh private 0700 output root
     try:
@@ -1035,11 +1038,31 @@ def compare_bundle_to_base(
             stage=firmware_stage,
         )
 
+    with TemporaryDirectory(prefix="frico-native-board-") as work:
+        return _compare_bundle_to_base(
+            bundle_dir, base_dir, metadata_dir=Path(work), firmware_stage=firmware_stage,
+            check_steam_session=check_steam_session, validate_xr=validate_xr,
+            kernel_pin_spec=kernel_pin_spec, verify_integration_pins=verify_integration_pins,
+        )
+
+
+def _compare_bundle_to_base(
+    bundle_dir: Path,
+    base_dir: Path,
+    *,
+    metadata_dir: Path,
+    firmware_stage: Path | None,
+    check_steam_session: bool,
+    validate_xr: bool,
+    kernel_pin_spec: KernelPinSpec,
+    verify_integration_pins: bool,
+) -> dict[str, Any]:
     verification = verify_native_bundle(
         bundle_dir,
         validate_xr=validate_xr,
         kernel_pin_spec=kernel_pin_spec,
         verify_integration_pins=verify_integration_pins,
+        _metadata_dir=metadata_dir,
     )
     if not verification.get("verified"):
         if check_steam_session:
@@ -1085,7 +1108,7 @@ def compare_bundle_to_base(
 
     include_standalone = bundle_manifest.get("standalone_session") is not None
 
-    dtb_path = bundle_dir / "board" / "sm8250-pico4-phoenix.dtb"
+    dtb_path = metadata_dir / "sm8250-pico4-phoenix.dtb"
     overlay_entries = _collect_bundle_overlay_entries(
         target_manifest, manager_manifest, wifi_manifest, audio_manifest
     )
@@ -1124,15 +1147,21 @@ def verify_native_bundle(
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
+    _metadata_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Strictly read-only verification of an existing ``frico_native`` bundle directory."""
-    return _bundle_verify.verify_native_bundle(
-        bundle_dir,
-        validate_xr=validate_xr,
-        kernel_pin_spec=kernel_pin_spec,
-        verify_integration_pins=verify_integration_pins,
-        read_json=_read_json_nofollow,
-        validate_manifest=_validate_bundle_manifest,
-        verify_manager=_verify_manager_overlay,
-        max_json_bytes=MAX_JSON_READ_BYTES,
-    )
+    with ExitStack() as snapshots:
+        metadata_dir = _metadata_dir
+        if metadata_dir is None:
+            metadata_dir = Path(snapshots.enter_context(TemporaryDirectory(prefix="frico-native-board-")))
+        return _bundle_verify.verify_native_bundle(
+            bundle_dir,
+            validate_xr=validate_xr,
+            kernel_pin_spec=kernel_pin_spec,
+            verify_integration_pins=verify_integration_pins,
+            read_json=_read_json_nofollow,
+            validate_manifest=_validate_bundle_manifest,
+            verify_manager=_verify_manager_overlay,
+            max_json_bytes=MAX_JSON_READ_BYTES,
+            metadata_dir=metadata_dir,
+        )

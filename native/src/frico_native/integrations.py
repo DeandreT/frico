@@ -29,6 +29,7 @@ from ._imports import (
     import_system_network,
     import_system_power,
 )
+from ._materialized import parser_snapshot, read_admitted_bytes, read_materialized_bytes
 from .pins import OPTIN_INTEGRATION_LIMITATIONS
 from .safety import (
     PathSafetyError,
@@ -666,15 +667,21 @@ def verify_wifi_overlay(
             errors.append(
                 f"wifi-overlay drop-in size mismatch: expected {entry.get('size_bytes')}, got {actual_size}"
             )
-        staged_audit = net_mod.audit_checked_in_dropin(dropin_path)
-        if not staged_audit.get("passed"):
-            errors.extend(staged_audit.get("errors", ["Staged Wi-Fi drop-in failed audit"]))
-        elif verify_pins:
+        if verify_pins:
             expected_sha = _expected_pinned_wifi_dropin_sha256()
             if actual_dropin_sha != expected_sha:
                 errors.append(
                     f"Staged Wi-Fi drop-in SHA-256 ({actual_dropin_sha}) != pinned {expected_sha}"
                 )
+        if not errors:
+            raw = read_admitted_bytes(
+                dropin_path, (actual_dropin_sha, actual_size), max_bytes=64 * 1024,
+                label="wifi-overlay drop-in",
+            )
+            with parser_snapshot(dropin_path.name, raw, mode=0o644) as snapshot:
+                staged_audit = net_mod.audit_checked_in_dropin(snapshot)
+            if not staged_audit.get("passed"):
+                errors.extend(staged_audit.get("errors", ["Staged Wi-Fi drop-in failed audit"]))
 
     # Re-verify QCA6390 kernel/DTB + target pico4-base Wi-Fi pairing
     tk_audit = audit_wifi_target_and_kernel(
@@ -867,28 +874,23 @@ def verify_audio_overlay(
             errors.append(
                 f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} mode mismatch: expected 0755, got {pmode:04o}"
             )
-        plugin_sha, _ = sys_integrity.sha256_file_bounded(
-            plugin_path, max_bytes=MAX_AUDIO_PLUGIN_BYTES, follow_symlinks=False
-        )
-        pfd = os.open(plugin_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        try:
-            header = os.read(pfd, 64)
-        finally:
-            os.close(pfd)
-        elf_info = sys_vfs.parse_elf_header(header)
-        if elf_info is None or elf_info.get("arch") != "aarch64" or elf_info.get("bits") != 64 or elf_info.get("endian") != "little":
-            errors.append(f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} is not a valid AArch64 ELF64 binary")
-        else:
-            analysis = sf_elf.analyze_elf(
-                plugin_path,
-                display_path="/" + audio_mod.OPTIN_SPA_ALSA_REL,
-                follow_symlinks=False,
+        if expected_plugin_sha256 is None:
+            identity = sys_integrity.sha256_file_bounded(
+                plugin_path, max_bytes=MAX_AUDIO_PLUGIN_BYTES, follow_symlinks=False
             )
-            if analysis.abi_verdict != "compatible":
-                errors.append(
-                    f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} ELF verdict is {analysis.abi_verdict!r}"
-                )
-
+            raw = read_admitted_bytes(
+                plugin_path, identity, max_bytes=MAX_AUDIO_PLUGIN_BYTES,
+                label="audio-overlay plugin",
+            )
+            plugin_sha = identity[0]
+        else:
+            # Rust already verified the overlay. Compare the actual parser bytes
+            # to the bundle's plugin pin without hashing the source path again.
+            raw = read_materialized_bytes(
+                plugin_path, max_bytes=MAX_AUDIO_PLUGIN_BYTES,
+                label="audio-overlay plugin",
+            )
+            plugin_sha = hashlib.sha256(raw).hexdigest()
         if expected_plugin_sha256 is not None and plugin_sha != expected_plugin_sha256:
             errors.append(
                 f"audio-overlay plugin SHA-256 ({plugin_sha}) != manifest ({expected_plugin_sha256})"
@@ -913,6 +915,22 @@ def verify_audio_overlay(
                 errors.append(
                     f"audio-overlay plugin SHA-256 ({plugin_sha}) != pinned overpressure-spa-alsa ({pinned_sha})"
                 )
+
+        if not errors:
+            elf_info = sys_vfs.parse_elf_header(raw[:64])
+            if elf_info is None or elf_info.get("arch") != "aarch64" or elf_info.get("bits") != 64 or elf_info.get("endian") != "little":
+                errors.append(f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} is not a valid AArch64 ELF64 binary")
+            else:
+                with parser_snapshot(plugin_path.name, raw) as snapshot:
+                    analysis = sf_elf.analyze_elf(
+                        snapshot,
+                        display_path="/" + audio_mod.OPTIN_SPA_ALSA_REL,
+                        follow_symlinks=False,
+                    )
+                if analysis.abi_verdict != "compatible":
+                    errors.append(
+                        f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} ELF verdict is {analysis.abi_verdict!r}"
+                    )
 
     for drel in sorted(listed - {audio_mod.OPTIN_SPA_ALSA_REL}):
         dpath = audio_dir / drel

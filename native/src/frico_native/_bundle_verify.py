@@ -302,6 +302,7 @@ def verify_native_bundle(
     ],
     verify_manager: _VerifyManager,
     max_json_bytes: int,
+    metadata_dir: Path,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
@@ -365,13 +366,17 @@ def verify_native_bundle(
         errors.append(f"Cannot scan bundle root: {exc}")
 
     board_dir = bundle_dir / "board"
+    config_snapshot = metadata_dir / "config"
+    dtb_snapshot = metadata_dir / "sm8250-pico4-phoenix.dtb"
     reports_dir = bundle_dir / "reports"
     target_dir = bundle_dir / "target"
 
     # 1. Verify the canonical board file set and rerun pinned kernel/DTB audits.
     try:
         _check_regular_files(board_dir, set(BOARD_NAMES))
-        kernel_recheck = verify_kernel_inputs(board_dir, pin_spec=kernel_pin_spec)
+        kernel_recheck = verify_kernel_inputs(
+            board_dir, pin_spec=kernel_pin_spec, metadata_dir=metadata_dir
+        )
         for name, record in man_board_files.items():
             actual = kernel_recheck["files"][name]
             for key in ("sha256", "size_bytes"):
@@ -418,8 +423,8 @@ def verify_native_bundle(
                     "Cannot verify standalone session without verified board/ and target/"
                 )
             ss_recheck = evaluate_standalone_session_prerequisites(
-                board_dir / "config",
-                board_dir / "sm8250-pico4-phoenix.dtb",
+                config_snapshot,
+                dtb_snapshot,
                 target_dir,
                 verify_pins=verify_integration_pins,
             )
@@ -429,7 +434,8 @@ def verify_native_bundle(
                 )
             result["standalone_session_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
-            errors.append(f"standalone_session verification error: {exc}")
+            detail = str(exc).replace(str(metadata_dir), str(board_dir))
+            errors.append(f"standalone_session verification error: {detail}")
 
     # 3. Verify optional manager-profile/ overlay if present or declared
     man_mgr = manifest["manager_profile"]
@@ -448,7 +454,7 @@ def verify_native_bundle(
                 )
             manager_check = verify_manager(
                 mgr_dir,
-                dtb_path=board_dir / "sm8250-pico4-phoenix.dtb",
+                dtb_path=dtb_snapshot,
                 expected_manifest_sha256=man_mgr["manifest_sha256"],
             )
             if not manager_check["verified"]:
@@ -459,7 +465,8 @@ def verify_native_bundle(
                 )
             result["manager_profile_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
-            errors.append(f"manager-profile/ verification error: {exc}")
+            detail = str(exc).replace(str(metadata_dir), str(board_dir))
+            errors.append(f"manager-profile/ verification error: {detail}")
 
     # 3b. Verify optional wifi-overlay/ if present or declared
     man_wifi = manifest["wifi_overlay"]
@@ -478,8 +485,8 @@ def verify_native_bundle(
                 )
             wifi_check = verify_wifi_overlay(
                 wifi_dir,
-                config_path=board_dir / "config",
-                dtb_path=board_dir / "sm8250-pico4-phoenix.dtb",
+                config_path=config_snapshot,
+                dtb_path=dtb_snapshot,
                 target_overlay_dir=target_dir / "overlay",
                 expected_manifest_sha256=man_wifi["manifest_sha256"],
                 verify_pins=verify_integration_pins,
@@ -492,7 +499,8 @@ def verify_native_bundle(
                 )
             result["wifi_overlay_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
-            errors.append(f"wifi-overlay/ verification error: {exc}")
+            detail = str(exc).replace(str(metadata_dir), str(board_dir))
+            errors.append(f"wifi-overlay/ verification error: {detail}")
 
     # 3c. Verify optional audio-overlay/ if present or declared
     man_audio = manifest["audio_overlay"]
