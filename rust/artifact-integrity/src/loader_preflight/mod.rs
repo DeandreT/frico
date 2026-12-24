@@ -6,6 +6,9 @@
 
 mod metadata;
 mod root;
+mod session;
+
+pub use session::{SESSION_POLICY, SessionPins, inspect_session_binding};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -38,6 +41,7 @@ pub enum Status {
     DanglingAlias,
     UnsupportedWrapper,
     MainNotSelected,
+    Masked,
     TranslationRequired,
     WrongAbi,
     WrongKind,
@@ -70,6 +74,7 @@ impl Status {
             Self::DanglingAlias => "dangling_alias",
             Self::UnsupportedWrapper => "unsupported_wrapper",
             Self::MainNotSelected => "main_not_selected",
+            Self::Masked => "masked",
             Self::TranslationRequired => "translation_required",
             Self::WrongAbi => "wrong_abi",
             Self::WrongKind => "wrong_kind",
@@ -259,8 +264,18 @@ fn check_program(
     let meta = metadata::inspect(&node, Kind::Program, budget)
         .inspect_err(|&error| report.main = error)?;
     report.main = Status::NativeArm64;
-    let mut graph = VecDeque::from([(node.path.clone(), meta)]);
-    let mut seen = BTreeSet::from([node.path]);
+    inspect_closure(root, node.path, meta, budget, report)
+}
+
+fn inspect_closure(
+    root: &Root,
+    path: String,
+    meta: metadata::Metadata,
+    budget: &mut Budget,
+    report: &mut ProgramReport,
+) -> Result<(), Status> {
+    let mut seen = BTreeSet::from([path.clone()]);
+    let mut graph = VecDeque::from([(path, meta)]);
     let mut names = BTreeMap::new();
     report.objects_checked = 1;
     if let Some(path) = graph[0].1.interpreter.as_ref() {
