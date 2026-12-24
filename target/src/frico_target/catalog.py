@@ -16,6 +16,7 @@ library, and configuration retains its respective upstream license.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -666,6 +667,212 @@ OMITTED_UPSTREAM_PACKAGES: tuple[dict[str, str], ...] = (
     },
 )
 
+# Canonical Adreno 650 (SM8250 / PICO 4) GPU firmware lookup contract verified against pinned
+# overpressure/linux phoenix/7.2-15 (commit dc26a086d9744a3fbc6f0adedd0927ea4422a67f):
+#   - sm8250-pico4-phoenix.dts / compiled sm8250-pico4-phoenix.dtb:
+#       /soc@0/gpu@3d00000/zap-shader firmware-name = "qcom/sm8250/pico/phoenix/a650_zap.mdt"
+#   - drivers/gpu/drm/msm/adreno/adreno_gpu.c (zap_shader_load_mdt):
+#       When DT firmware-name is present, loads strictly that exact path via
+#       request_firmware_direct() + qcom_mdt_load() (bypasses adreno_request_fw() and never
+#       falls back to flat /usr/lib/firmware/a650_zap.mdt).
+#   - drivers/soc/qcom/mdt_loader.c (qcom_mdt_bins_are_split / qcom_mdt_load_no_init):
+#       Supports both unsplit self-contained .mdt images and split .mdt + sibling .bNN
+#       segment files (.b00, .b01, .b02, ...) in the same directory as the .mdt. Presence
+#       checks therefore require the .mdt entry without blindly requiring split .bNN files.
+#   - drivers/gpu/drm/msm/adreno/a6xx_catalog.c (revn 650) + adreno_gpu.c (adreno_load_fw /
+#     adreno_request_fw):
+#       Loads ADRENO_FW_SQE ("a650_sqe.fw") then ADRENO_FW_GMU ("a650_gmu.bin"). The first
+#       lookup tries qcom/<name> (FW_LOCATION_NEW) and falls back to flat <name>
+#       (FW_LOCATION_LEGACY), latching adreno_gpu->fwloc for subsequent loads; SQE and GMU
+#       must therefore resolve in the same directory.
+ADRENO_650_FIRMWARE_CONTRACT: dict[str, str] = {
+    "zap_dt_firmware_name": "qcom/sm8250/pico/phoenix/a650_zap.mdt",
+    "zap_mdt_rel": "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt",
+    "zap_legacy_flat_rel": "usr/lib/firmware/a650_zap.mdt",
+    "sqe_filename": "a650_sqe.fw",
+    "gmu_filename": "a650_gmu.bin",
+    "sqe_preferred_rel": "usr/lib/firmware/qcom/a650_sqe.fw",
+    "sqe_legacy_rel": "usr/lib/firmware/a650_sqe.fw",
+    "gmu_preferred_rel": "usr/lib/firmware/qcom/a650_gmu.bin",
+    "gmu_legacy_rel": "usr/lib/firmware/a650_gmu.bin",
+    "zap_split_segments_note": (
+        "qcom_mdt_load() supports both unsplit self-contained .mdt images and split .mdt + "
+        "sibling .bNN segment files (e.g. a650_zap.b00..b02) in /usr/lib/firmware/qcom/sm8250/pico/phoenix/; "
+        "split .bNN files are needed at runtime only when the .mdt header marks segments as split."
+    ),
+    "ucode_location_note": (
+        "drm/msm adreno_load_fw() loads a650_sqe.fw then a650_gmu.bin via adreno_request_fw(), "
+        "trying /usr/lib/firmware/qcom/ first and falling back to flat /usr/lib/firmware/ on the "
+        "first lookup while latching adreno_gpu->fwloc; both files must therefore be co-located "
+        "in /usr/lib/firmware/qcom/ (preferred) or both flat in /usr/lib/firmware/ (legacy fallback)."
+    ),
+    "presence_validation_limit": (
+        "File presence checks verify only that a readable regular file (or safe in-root symlink "
+        "resolving to one) exists at the kernel lookup path; they do not validate ELF/MDT "
+        "structure, split-segment completeness, Qualcomm PAS signatures, or runtime GPU boot."
+    ),
+}
+
+
+def evaluate_adreno650_firmware_paths(
+    probe_file: Callable[[str], tuple[str, str | None, str | None]],
+) -> dict[str, Any]:
+    """Evaluate Adreno 650 zap, SQE, and GMU firmware presence per pinned kernel/DT rules.
+
+    ``probe_file(rel_path)`` inspects ``rel_path`` (no leading slash) strictly inside the
+    target root and returns ``(status, resolved_abs_path, detail)``, where ``status`` is
+    ``"present"``, ``"missing"``, or an explicit error status (e.g. ``"dangling_symlink"``,
+    ``"escaping_symlink"``, ``"symlink_loop"``, ``"not_regular_file"``, ``"unreadable"``).
+    """
+    c = ADRENO_650_FIRMWARE_CONTRACT
+    zap_rel, zap_flat_rel = c["zap_mdt_rel"], c["zap_legacy_flat_rel"]
+    sqe_q, sqe_f = c["sqe_preferred_rel"], c["sqe_legacy_rel"]
+    gmu_q, gmu_f = c["gmu_preferred_rel"], c["gmu_legacy_rel"]
+
+    errors: list[str] = []
+    present_paths: list[str] = []
+    missing_paths: list[str] = []
+
+    def _fmt_bad(rel: str, status: str, detail: str | None) -> str:
+        return f"invalid /{rel}: {status}" + (f" ({detail})" if detail else "")
+
+    def _probe_unlatched(q_rel: str, f_rel: str) -> tuple[bool, str | None, str, str | None, str | None, str | None, str]:
+        q_st, q_res, q_det = probe_file(q_rel)
+        if q_st == "present":
+            present_paths.append("/" + q_rel)
+            return True, "qcom", "present", q_res, q_det, "/" + q_rel, "/" + q_rel
+        if q_st != "missing":
+            missing_paths.append("/" + q_rel)
+            errors.append(_fmt_bad(q_rel, q_st, q_det))
+            return False, None, q_st, None, q_det, None, "/" + q_rel
+        f_st, f_res, f_det = probe_file(f_rel)
+        if f_st == "present":
+            present_paths.append("/" + f_rel)
+            return True, "legacy_flat", "present", f_res, f_det, "/" + f_rel, "/" + f_rel
+        if f_st != "missing":
+            missing_paths.append("/" + f_rel)
+            errors.append(_fmt_bad(f_rel, f_st, f_det))
+            return False, None, f_st, None, f_det, None, "/" + f_rel
+        missing_paths.append("/" + q_rel)
+        errors.append(f"missing owner-supplied /{q_rel} (or co-located legacy fallback /{f_rel})")
+        return False, None, "missing", None, q_det, None, "/" + q_rel
+
+    # 1. Zap shader: strict DT firmware-name path (no flat fallback; unsplit .mdt permitted).
+    zap_status, zap_resolved, zap_detail = probe_file(zap_rel)
+    zap_ok = zap_status == "present"
+    stale_flat_zap_present = False
+    if zap_ok:
+        present_paths.append("/" + zap_rel)
+    else:
+        missing_paths.append("/" + zap_rel)
+        if zap_status == "missing":
+            stale_flat_zap_present = probe_file(zap_flat_rel)[0] == "present"
+            if stale_flat_zap_present:
+                errors.append(
+                    f"missing owner-supplied /{zap_rel} (found stale flat /{zap_flat_rel}, "
+                    "but PICO 4 DT firmware-name bypasses flat fallback)"
+                )
+            else:
+                errors.append(f"missing owner-supplied /{zap_rel} (DT zap-shader firmware-name)")
+        else:
+            errors.append(_fmt_bad(zap_rel, zap_status, zap_detail))
+
+    # 2. SQE (ADRENO_FW_SQE = 0): loaded first, latching adreno_gpu->fwloc.
+    sqe_ok, latched_loc, sqe_status, sqe_resolved, sqe_detail, sqe_matched, sqe_expected = (
+        _probe_unlatched(sqe_q, sqe_f)
+    )
+
+    # 3. GMU (ADRENO_FW_GMU = 1): must resolve under the fwloc latched by SQE.
+    if latched_loc is None:
+        gmu_ok, _, gmu_status, gmu_resolved, gmu_detail, gmu_matched, gmu_expected = (
+            _probe_unlatched(gmu_q, gmu_f)
+        )
+        ucode_location_mode = "missing" if (sqe_status == "missing" and gmu_status == "missing") else "incomplete"
+    else:
+        gmu_q_st, gmu_q_res, gmu_q_det = probe_file(gmu_q)
+        gmu_ok = False
+        gmu_resolved = None
+        gmu_matched = None
+        if latched_loc == "legacy_flat" and gmu_q_st in ("escaping_symlink", "symlink_loop"):
+            gmu_status, gmu_detail, gmu_expected = gmu_q_st, gmu_q_det, "/" + gmu_q
+            missing_paths.append(gmu_expected)
+            ucode_location_mode = "incomplete"
+            errors.append(_fmt_bad(gmu_q, gmu_q_st, gmu_q_det))
+        else:
+            req_rel, alt_rel, fwloc_tag = (
+                (gmu_q, gmu_f, "qcom") if latched_loc == "qcom" else (gmu_f, gmu_q, "legacy")
+            )
+            gmu_expected = "/" + req_rel
+            req_st, req_res, req_det = (gmu_q_st, gmu_q_res, gmu_q_det) if latched_loc == "qcom" else probe_file(gmu_f)
+            if req_st == "present":
+                gmu_ok, gmu_status, gmu_resolved, gmu_detail = True, "present", req_res, req_det
+                gmu_matched = gmu_expected
+                present_paths.append(gmu_matched)
+                ucode_location_mode = latched_loc
+            elif req_st == "missing":
+                missing_paths.append(gmu_expected)
+                alt_st = probe_file(alt_rel)[0] if latched_loc == "qcom" else gmu_q_st
+                if alt_st == "present":
+                    gmu_status = "mismatched_location"
+                    gmu_detail = f"found only at /{alt_rel}"
+                    ucode_location_mode = "mismatched"
+                    errors.append(
+                        f"missing /{req_rel} ({sqe_matched} latched kernel fwloc={fwloc_tag}; "
+                        f"/{alt_rel} will not be used)"
+                    )
+                else:
+                    gmu_status, gmu_detail = "missing", req_det
+                    ucode_location_mode = "incomplete"
+                    errors.append(f"missing owner-supplied /{req_rel} (required alongside {sqe_matched})")
+            else:
+                gmu_status, gmu_detail = req_st, req_det
+                missing_paths.append(gmu_expected)
+                ucode_location_mode = "incomplete"
+                errors.append(_fmt_bad(req_rel, req_st, req_det))
+
+    return {
+        "all_present": bool(zap_ok and sqe_ok and gmu_ok),
+        "ucode_location_mode": ucode_location_mode,
+        "zap": {
+            "expected_path": "/" + zap_rel,
+            "present": zap_ok,
+            "status": zap_status,
+            "resolved_path": zap_resolved,
+            "detail": zap_detail,
+            "flat_fallback_allowed": False,
+            "split_segments_required_for_presence": False,
+            "stale_flat_present": stale_flat_zap_present,
+        },
+        "sqe": {
+            "preferred_path": "/" + sqe_q,
+            "legacy_fallback_path": "/" + sqe_f,
+            "matched_path": sqe_matched,
+            "expected_path": sqe_expected,
+            "present": sqe_ok,
+            "status": sqe_status,
+            "resolved_path": sqe_resolved,
+            "detail": sqe_detail,
+        },
+        "gmu": {
+            "preferred_path": "/" + gmu_q,
+            "legacy_fallback_path": "/" + gmu_f,
+            "matched_path": gmu_matched,
+            "expected_path": gmu_expected,
+            "present": gmu_ok,
+            "status": gmu_status,
+            "resolved_path": gmu_resolved,
+            "detail": gmu_detail,
+        },
+        "present_paths": present_paths,
+        "missing_paths": missing_paths,
+        "errors": errors,
+        "contents_validated": False,
+        "mdt_semantics_note": c["zap_split_segments_note"],
+        "ucode_location_note": c["ucode_location_note"],
+        "presence_validation_limit": c["presence_validation_limit"],
+    }
+
+
 # Actual Linux runtime firmware paths expected by mainline SM8250 / phoenix/7.2 drivers.
 # Frico NEVER bundles or downloads these proprietary vendor assets; owners must supply them
 # lawfully from their own hardware/vendor sources.
@@ -674,14 +881,16 @@ FIRMWARE_PREREQUISITES: tuple[dict[str, Any], ...] = (
         "subsystem": "gpu-adreno650",
         "driver": "drm/msm + Mesa Turnip",
         "linux_paths": [
-            "/usr/lib/firmware/a650_gmu.bin",
-            "/usr/lib/firmware/a650_sqe.fw",
-            "/usr/lib/firmware/a650_zap.mdt",
-            "/usr/lib/firmware/a650_zap.b00",
-            "/usr/lib/firmware/a650_zap.b01",
-            "/usr/lib/firmware/a650_zap.b02",
+            "/usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt (DT firmware-name; no flat fallback; sibling a650_zap.b00..b02 required in the same directory only when split)",
+            "/usr/lib/firmware/qcom/a650_sqe.fw (preferred; co-located legacy flat /usr/lib/firmware/a650_sqe.fw fallback permitted alongside a650_gmu.bin)",
+            "/usr/lib/firmware/qcom/a650_gmu.bin (preferred; co-located legacy flat /usr/lib/firmware/a650_gmu.bin fallback permitted alongside a650_sqe.fw)",
         ],
-        "stock_origin": "Device vendor /firmware (a650_zap is device-signed; GMU/SQE also exist in linux-firmware).",
+        "adreno_lookup_contract": dict(ADRENO_650_FIRMWARE_CONTRACT),
+        "stock_origin": (
+            "Device vendor /firmware (a650_zap is device-signed; qcom_mdt_load() supports both "
+            "unsplit .mdt and split .mdt + sibling .bNN segments; GMU/SQE also exist in linux-firmware). "
+            "Presence checks do not validate image contents or PAS signatures."
+        ),
         "required_for": "Hardware-accelerated Vulkan/OpenGL (Turnip/Zink), DRM scanout, Monado/gamescope.",
     },
     {

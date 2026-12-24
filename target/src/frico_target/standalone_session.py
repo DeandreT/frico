@@ -30,7 +30,10 @@ from __future__ import annotations
 
 import ast
 import configparser
+import json
 import re
+
+from .catalog import ADRENO_650_FIRMWARE_CONTRACT
 
 STANDALONE_HELPER_REL = "usr/libexec/frico/pico4-monado-standalone"
 STANDALONE_UNIT_REL = "usr/lib/systemd/user/frico-pico4-monado.service"
@@ -111,7 +114,7 @@ TimeoutStopSec=10
 NoNewPrivileges=yes
 """
 
-_STANDALONE_HELPER_TEXT = r'''#!/usr/bin/env python3
+_STANDALONE_HELPER_TEMPLATE = r'''#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 """Unprivileged preflight and launcher for standalone PICO 4 Monado (Basalt 6DoF).
@@ -261,21 +264,23 @@ def _normalize_abs_posix(raw_path: str) -> str | None:
     return "/" + "/".join(parts)
 
 
-def _resolve_in_root(
+def _resolve_in_root_detailed(
     root: Path,
     target_abs_path: str,
     *,
     max_hops: int = _MAX_SYMLINK_HOPS,
-) -> tuple[Path | None, str | None, str | None]:
+) -> tuple[Path | None, str | None, str, str | None]:
     """Safely resolve ``target_abs_path`` strictly inside ``root`` (following in-root symlinks).
 
-    Returns ``(host_path, canonical_in_root_abs_path, error_message)``.
+    Returns ``(host_path, canonical_in_root_abs_path, status, error_message)``, where
+    ``status`` is ``"ok"``, ``"missing"``, ``"dangling_symlink"``, ``"escaping_symlink"``,
+    ``"symlink_loop"``, or ``"invalid_symlink"``.
     Never allows relative or absolute symlinks to escape ``root`` or dereference host files.
     Uses ``lstat``/``readlink`` only; never calls ``open()`` on the target.
     """
     norm = _normalize_abs_posix(target_abs_path)
     if norm is None:
-        return None, None, f"unsafe non-absolute or escaping path {target_abs_path!r}"
+        return None, None, "escaping_symlink", f"unsafe non-absolute or escaping path {target_abs_path!r}"
 
     root_real = root.resolve()
     pending = [seg for seg in norm.split("/") if seg]
@@ -288,7 +293,7 @@ def _resolve_in_root(
             continue
         if seg == "..":
             if not resolved_parts:
-                return None, None, f"path escapes root while resolving {target_abs_path!r}"
+                return None, None, "escaping_symlink", f"path escapes root while resolving {target_abs_path!r}"
             resolved_parts.pop()
             continue
 
@@ -296,18 +301,19 @@ def _resolve_in_root(
         try:
             st = os.lstat(cand)
         except OSError:
-            return None, None, f"missing path /{'/'.join(resolved_parts + [seg])}"
+            err_status = "dangling_symlink" if hops > 0 else "missing"
+            return None, None, err_status, f"missing path /{'/'.join(resolved_parts + [seg])}"
 
         if stat.S_ISLNK(st.st_mode):
             hops += 1
             if hops > max_hops:
-                return None, None, f"symlink loop while resolving {target_abs_path!r}"
+                return None, None, "symlink_loop", f"symlink loop while resolving {target_abs_path!r}"
             try:
                 link_target = os.readlink(cand)
             except OSError as exc:
-                return None, None, f"cannot readlink /{'/'.join(resolved_parts + [seg])}: {exc}"
+                return None, None, "invalid_symlink", f"cannot readlink /{'/'.join(resolved_parts + [seg])}: {exc}"
             if not link_target or "\x00" in link_target:
-                return None, None, f"invalid symlink target {link_target!r}"
+                return None, None, "invalid_symlink", f"invalid symlink target {link_target!r}"
             link_segs = [s for s in link_target.split("/") if s and s != "."]
             if link_target.startswith("/"):
                 resolved_parts = []
@@ -316,13 +322,136 @@ def _resolve_in_root(
                 pending = link_segs + pending
             continue
 
+        if pending and not stat.S_ISDIR(st.st_mode):
+            err_status = "dangling_symlink" if hops > 0 else "missing"
+            return None, None, err_status, f"non-directory ancestor /{'/'.join(resolved_parts + [seg])}"
+
         resolved_parts.append(seg)
 
     final_host = root_real.joinpath(*resolved_parts)
     if final_host != root_real and root_real not in final_host.parents:
-        return None, None, f"resolved path escapes root: {target_abs_path!r}"
+        return None, None, "escaping_symlink", f"resolved path escapes root: {target_abs_path!r}"
     canonical_in_root = "/" + "/".join(resolved_parts)
-    return final_host, canonical_in_root, None
+    return final_host, canonical_in_root, "ok", None
+
+
+def _resolve_in_root(
+    root: Path,
+    target_abs_path: str,
+    *,
+    max_hops: int = _MAX_SYMLINK_HOPS,
+) -> tuple[Path | None, str | None, str | None]:
+    """Safely resolve ``target_abs_path`` strictly inside ``root`` (following in-root symlinks)."""
+    host_path, canonical, _, err = _resolve_in_root_detailed(
+        root, target_abs_path, max_hops=max_hops
+    )
+    return host_path, canonical, err
+
+
+def _probe_firmware_file_in_root(root: Path, rel_path: str) -> tuple[str, str | None, str | None]:
+    """Inspect ``rel_path`` strictly inside ``root`` for a readable regular firmware file.
+
+    Follows safe in-root symlinks only, never escapes ``root``, and uses ``lstat``/``access``
+    only (never calls ``open()`` or validates firmware contents/signatures).
+    """
+    host_path, canonical, status, detail = _resolve_in_root_detailed(
+        root, "/" + rel_path.lstrip("/")
+    )
+    if status != "ok" or host_path is None or canonical is None:
+        return status, None, detail
+    try:
+        st = os.lstat(host_path)
+    except OSError as exc:
+        return "missing", None, str(exc)
+    if not stat.S_ISREG(st.st_mode):
+        return "not_regular_file", canonical, f"expected regular file at {canonical}"
+    if not os.access(host_path, os.R_OK):
+        return "unreadable", canonical, f"{canonical} is not readable"
+    return "present", canonical, None
+
+
+# Canonical Adreno 650 firmware lookup contract injected deterministically from frico_target.catalog.
+ADRENO_650_FIRMWARE_CONTRACT: dict[str, str] = __FRICO_ADRENO_650_FIRMWARE_CONTRACT__
+
+
+def _check_adreno650_firmware(root: Path) -> tuple[list[str], str | None, str | None, str | None]:
+    """Check DT zap + latched qcom/legacy SQE & GMU presence strictly inside ``root``.
+
+    Mirrors ``frico_target.catalog.evaluate_adreno650_firmware_paths`` against the injected
+    ``ADRENO_650_FIRMWARE_CONTRACT`` without importing ``frico_target`` at runtime.
+    """
+    c = ADRENO_650_FIRMWARE_CONTRACT
+    zap_rel, zap_flat_rel = c["zap_mdt_rel"], c["zap_legacy_flat_rel"]
+    sqe_q, sqe_f = c["sqe_preferred_rel"], c["sqe_legacy_rel"]
+    gmu_q, gmu_f = c["gmu_preferred_rel"], c["gmu_legacy_rel"]
+    errs: list[str] = []
+
+    def _fmt_bad(rel: str, status: str, detail: str | None) -> str:
+        return f"invalid /{rel}: {status}" + (f" ({detail})" if detail else "")
+
+    # 1. Zap shader: strict DT firmware-name path (no flat fallback; unsplit .mdt permitted).
+    z_st, _, z_det = _probe_firmware_file_in_root(root, zap_rel)
+    if z_st == "missing":
+        if _probe_firmware_file_in_root(root, zap_flat_rel)[0] == "present":
+            errs.append(
+                f"missing owner-supplied /{zap_rel} (found stale flat /{zap_flat_rel}, "
+                "but PICO 4 DT firmware-name bypasses flat fallback)"
+            )
+        else:
+            errs.append(f"missing owner-supplied /{zap_rel} (DT zap-shader firmware-name)")
+    elif z_st != "present":
+        errs.append(_fmt_bad(zap_rel, z_st, z_det))
+
+    # 2. SQE loads first and latches adreno_gpu->fwloc (qcom preferred, legacy flat fallback).
+    ucode_mode: str | None = None
+    sqe_path: str | None = None
+    gmu_path: str | None = None
+    sq_st, _, sq_det = _probe_firmware_file_in_root(root, sqe_q)
+    if sq_st == "present":
+        ucode_mode, sqe_path = "qcom", "/" + sqe_q
+    elif sq_st == "missing":
+        sf_st, _, sf_det = _probe_firmware_file_in_root(root, sqe_f)
+        if sf_st == "present":
+            ucode_mode, sqe_path = "legacy_flat", "/" + sqe_f
+        elif sf_st == "missing":
+            errs.append(f"missing owner-supplied /{sqe_q} (or co-located legacy fallback /{sqe_f})")
+        else:
+            errs.append(_fmt_bad(sqe_f, sf_st, sf_det))
+    else:
+        errs.append(_fmt_bad(sqe_q, sq_st, sq_det))
+
+    # 3. GMU must resolve under the same fwloc directory latched by SQE.
+    if ucode_mode is not None:
+        gq_st, _, gq_det = _probe_firmware_file_in_root(root, gmu_q)
+        if ucode_mode == "legacy_flat" and gq_st in ("escaping_symlink", "symlink_loop"):
+            errs.append(_fmt_bad(gmu_q, gq_st, gq_det))
+        else:
+            req_rel, alt_rel, tag = (gmu_q, gmu_f, "qcom") if ucode_mode == "qcom" else (gmu_f, gmu_q, "legacy")
+            req_st, _, req_det = (gq_st, None, gq_det) if ucode_mode == "qcom" else _probe_firmware_file_in_root(root, gmu_f)
+            if req_st == "present":
+                gmu_path = "/" + req_rel
+            elif req_st == "missing":
+                alt_st = _probe_firmware_file_in_root(root, alt_rel)[0] if ucode_mode == "qcom" else gq_st
+                if alt_st == "present":
+                    errs.append(
+                        f"missing /{req_rel} ({sqe_path} latched kernel fwloc={tag}; /{alt_rel} will not be used)"
+                    )
+                else:
+                    errs.append(f"missing owner-supplied /{req_rel} (required alongside {sqe_path})")
+            else:
+                errs.append(_fmt_bad(req_rel, req_st, req_det))
+    else:
+        gq_st, _, gq_det = _probe_firmware_file_in_root(root, gmu_q)
+        if gq_st == "missing":
+            gf_st, _, gf_det = _probe_firmware_file_in_root(root, gmu_f)
+            if gf_st == "missing":
+                errs.append(f"missing owner-supplied /{gmu_q} (or co-located legacy fallback /{gmu_f})")
+            elif gf_st != "present":
+                errs.append(_fmt_bad(gmu_f, gf_st, gf_det))
+        elif gq_st != "present":
+            errs.append(_fmt_bad(gmu_q, gq_st, gq_det))
+
+    return errs, ucode_mode, sqe_path, gmu_path
 
 
 def _open_no_symlink_ancestors(root: Path, target_abs_path: str) -> tuple[Path | None, str | None]:
@@ -1262,11 +1391,8 @@ def run_preflight(
             )
         )
 
-    # 9. GPU firmware, user DRM access, and connected DSI connector advertising 4320x2160 in sysfs modes
-    gpu_errs: list[str] = []
-    zap_fw, _, zap_err = _resolve_in_root(root_dir, "/usr/lib/firmware/a650_zap.mdt")
-    if zap_err or zap_fw is None or not _is_accessible(zap_fw, os.R_OK):
-        gpu_errs.append("missing owner-supplied /usr/lib/firmware/a650_zap.mdt")
+    # 9. Adreno 650 GPU firmware (DT zap + kernel SQE/GMU lookup), user DRM access, and DSI panel
+    gpu_errs, adreno_ucode_mode, adreno_sqe_path, adreno_gmu_path = _check_adreno650_firmware(root_dir)
 
     dri_dir = root_dir / "dev/dri"
     cards = sorted(dri_dir.glob("card[0-9]*")) if dri_dir.is_dir() else []
@@ -1302,7 +1428,7 @@ def run_preflight(
                 "gpu_and_panel",
                 False,
                 "; ".join(gpu_errs),
-                "Outside this session, supply Adreno 650 firmware, grant user video/DRM access, and probe the bonded DSI panel so status='connected' and modes lists '4320x2160'.",
+                "Outside this session, supply Adreno 650 firmware at /usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt (plus sibling .bNN segments if split) and co-located a650_sqe.fw + a650_gmu.bin under /usr/lib/firmware/qcom/ (or legacy flat /usr/lib/firmware/), grant user video/DRM access, and probe the bonded DSI panel so status='connected' and modes lists '4320x2160'.",
             )
         )
     else:
@@ -1310,7 +1436,14 @@ def run_preflight(
             _check_result(
                 "gpu_and_panel",
                 True,
-                f"GPU firmware, user DRM access, and connected DSI connector {dsi_ready_name} advertising {REQUIRED_DSI_MODE} verified in sysfs (resolution only; does not verify refresh rate, rendering, or scanout).",
+                (
+                    f"Adreno 650 firmware presence (zap=/{ADRENO_650_FIRMWARE_CONTRACT['zap_mdt_rel']}, "
+                    f"ucode={adreno_ucode_mode} "
+                    f"[{adreno_sqe_path}, {adreno_gmu_path}]; "
+                    "presence only, contents/split segments/signatures not validated), "
+                    f"user DRM access, and connected DSI connector {dsi_ready_name} advertising "
+                    f"{REQUIRED_DSI_MODE} verified in sysfs (resolution only; does not verify refresh rate, rendering, or scanout)."
+                ),
             )
         )
 
@@ -1754,6 +1887,29 @@ if __name__ == "__main__":
 '''
 
 
+def _build_standalone_helper_text() -> str:
+    if not all(
+        isinstance(k, str) and isinstance(v, str)
+        for k, v in ADRENO_650_FIRMWARE_CONTRACT.items()
+    ):
+        raise TypeError("ADRENO_650_FIRMWARE_CONTRACT keys and values must all be strings")
+    contract_src = json.dumps(
+        ADRENO_650_FIRMWARE_CONTRACT,
+        indent=4,
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    rendered = _STANDALONE_HELPER_TEMPLATE.replace(
+        "__FRICO_ADRENO_650_FIRMWARE_CONTRACT__", contract_src, 1
+    )
+    if "__FRICO_ADRENO_650_" in rendered:
+        raise RuntimeError("Unresolved Adreno firmware template placeholder in standalone helper")
+    return rendered
+
+
+_STANDALONE_HELPER_TEXT = _build_standalone_helper_text()
+
+
 def render_standalone_user_unit() -> str:
     """Return the MIT-licensed disabled-by-default systemd user unit text."""
     return _STANDALONE_UNIT_TEXT
@@ -1840,6 +1996,11 @@ def validate_standalone_helper_content(text: str) -> list[str]:
         "/run/pico4-fan/state.json",
         "95100",
         "590",
+        "qcom/sm8250/pico/phoenix/a650_zap.mdt",
+        "qcom/a650_sqe.fw",
+        "qcom/a650_gmu.bin",
+        "ADRENO_650_FIRMWARE_CONTRACT",
+        "_check_adreno650_firmware",
     ):
         if required_token not in text:
             errors.append(f"/{STANDALONE_HELPER_REL}: missing required runtime guard/token {required_token!r}")
