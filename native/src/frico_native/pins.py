@@ -186,7 +186,11 @@ KNOWN_OVERLAY_CONFLICT_GUIDANCE: dict[str, str] = {
         "Overlay replaces Steam Frame deckard-hw-support DRM-master release stand-in for PICO 4."
     ),
     "usr/local/bin/vrdevice_path": (
-        "Overlay replaces Steam Frame deckard-hw-support video-codec lookup with SM8250 qcom-venus lookup."
+        "Overlay replaces Steam Frame deckard-hw-support video-codec lookup with SM8250 qcom-venus lookup "
+        "(uses v4l-utils v4l2-ctl and grep, now staged in system/base pico4-runtime and still needed from "
+        "alternative bases; optional Venus hardware decode requires CONFIG_VIDEO_QCOM_VENUS=y without IRIS, "
+        "owner-provided venus.mdt and segments, and operator post-mount qcom-venus reprobe of "
+        "aa00000.video-codec if early probe failed due to unavailable firmware)."
     ),
     "usr/bin/hexagonrpcd": (
         "sm8250-hexagonrpc replaces upstream Arch hexagonrpc (adds audiopd and read-only persist sensor registry handling)."
@@ -251,10 +255,10 @@ UNPRIVILEGED_VS_PRIVILEGED_PREREQUISITES: dict[str, list[str]] = {
     ],
     "privileged_operator_prerequisites_not_staged": [
         "Device-node permissions (udev rules or explicit owner group/ACL grants) for /dev/dri/card*, /dev/dma_heap/*, /dev/video*, /dev/media*, /dev/spidev0.0, /dev/ttyHS1, and backlight sysfs — Frico stages ZERO udev permission grants and ZERO polkit rules.",
-        "Explicit operator service management to start remoteproc (slpi, adsp), hexagonrpcd, pico4-fan, audio calibration export, and ath11k_pci / hci_qca firmware rebinds — Frico stages ZERO privileged systemd system units, presets, PAM, SSH, or autologin configs.",
+        "Explicit operator service and driver management for remoteproc (slpi, adsp), hexagonrpcd, pico4-fan, audio calibration export, possible ath11k_pci / hci_qca post-mount rebinds, and (for optional Venus hardware decode with CONFIG_VIDEO_QCOM_VENUS=y and no IRIS) possible post-mount qcom-venus reprobe of aa00000.video-codec if early probe failed due to unavailable owner-provided venus.mdt and segments — Frico stages ZERO privileged systemd system units, presets, PAM, SSH, or autologin configs.",
         "DRM panel probe: writing 'detect' to /sys/class/drm/card*-DSI-*/status (or DRM master probe) before starting an XR compositor.",
         "Kernel command line parameter msm.dpu_use_planar_cac=0 so SM8250 DPU SSPPs are not exhausted by Steam Frame planar CAC.",
-        "Read-only mount of device /mnt/vendor/persist (ro,noload,nodev,nosuid,noexec) for factory optical/IMU calibration, Wi-Fi/BT MACs, and batch SN.",
+        "Manual read-only mount of device /mnt/vendor/persist (ro,noload,nodev,nosuid,noexec) for factory optical/IMU calibration, Wi-Fi/BT MACs, and batch SN after the operator independently identifies the correct unique internal /dev/block/by-name/persist partition — Frico stages ZERO automatic /dev/block/by-name/* aliases or mount services.",
     ],
 }
 

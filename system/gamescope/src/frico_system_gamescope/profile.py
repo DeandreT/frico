@@ -17,9 +17,9 @@ COMPATIBLE_BASE_PROFILE = "pico4-runtime"
 # Maintenance: whenever shipped pico4-runtime or pico4_gamescope_delta.json archive pins
 # or extracted members change, rebuild clean-base / gamescope-layer / compose-base from
 # verified SHA-pinned FOSS archives and update these three constants together.
-TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256 = "afbd58b0e27b33255d09adbbc2b192c72ab1f97adfbb017b3871b302626a5adf"
+TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256 = "8599d5a04e591ff532419e63bbeffc0a1909c4199a5145fd35a62aa38589b0e0"
 TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256 = "f73bdad2df46918e5d3e8242d4f3af7c2e33e6682d11620be2db771f68d52c68"
-TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256 = "86295a3b5259993cc139fe5c4f36f02d213377d57c53cdc723628b357ef80b70"
+TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256 = "fd6b812b74b8478d8722647d3c76f465110ff5efa2c486d88f752f1b391badca"
 
 # Paths strictly forbidden anywhere in a composed pico4-runtime + Gamescope base/ tree
 # regardless of layer tag (legacy DRIL/swrast, Lavapipe, LLVM, proprietary SteamVR, VM mocks).

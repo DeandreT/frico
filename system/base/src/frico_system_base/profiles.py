@@ -519,9 +519,27 @@ PICO4_RUNTIME_VERSION_CHOICES: tuple[dict[str, str], ...] = (
     },
     {
         "package": "util-linux",
-        "selected": "util-linux-2.41.2-1 mount/umount (SUID bit stripped to 0755) + findmnt/mountpoint/blkid/fsck/swapon/swapoff",
-        "over": "SUID 4755 binaries or omitting /usr/bin/mount",
-        "reason": "Satisfies systemd PID 1 .mount units (tmp.mount, dev-hugepages.mount, dev-mqueue.mount, sys-kernel-debug.mount, sys-kernel-tracing.mount) running as root while preserving zero-SUID rootless ext4 assembly (allow_suid=False).",
+        "selected": "util-linux-2.41.2-1 mount/umount (SUID bit stripped to 0755) + blockdev/findmnt/mountpoint/blkid/fsck/swapon/swapoff + license notices",
+        "over": "SUID 4755 binaries or omitting /usr/bin/mount and /usr/bin/blockdev",
+        "reason": "Satisfies systemd PID 1 .mount units and curated sm8250-base /usr/libexec/sm8250/persist blockdev --setro while preserving zero-SUID rootless ext4 assembly (allow_suid=False).",
+    },
+    {
+        "package": "e2fsprogs",
+        "selected": "e2fsprogs-1.47.3-1.1 e2fsck + fsck.ext4 hardlink + MIT-LICENSE (already pinned in network_pins.json; no systemd-fsck units)",
+        "over": "leaving util-linux /usr/bin/fsck without an ext4 backend or enabling fsck services/generators",
+        "reason": "Provides manual/offline ext4 filesystem checking without adding fsck systemd services, generator changes, or automatic activation.",
+    },
+    {
+        "package": "v4l-utils & libbpf",
+        "selected": "v4l-utils-1.33.0-1 (deckard-hotfixes) & libbpf-1.5.1-1 (holo-core core.db) matched verbatim to packages.lock",
+        "over": "holo-core v4l-utils 1.32.0-1 or deckard-hotfixes libbpf rebuild (neither matches packages.lock)",
+        "reason": "Exact SHA-256 parity with overpressure/packages packages.lock; v4l2-ctl (GPL-2.0-or-later) + libv4l2/libv4lconvert (LGPL-2.1-or-later) support curated vrdevice_path, and libbpf/libelf/libmnl close iproute2 usr/bin/ip.",
+    },
+    {
+        "package": "systemd udev naming/classification rules",
+        "selected": "7 audited read-only naming/classification rules (60-drm, 60-input-id, 60-persistent-{alsa,input,storage}, 75-net-description, 80-net-setup-link) + ata_id/scsi_id",
+        "over": "broad udev extraction (50-udev-default, 70-uaccess, 71/73-seat, 99-systemd, 99-default.link, 60-persistent-v4l, 70-power-switch, 80-drivers)",
+        "reason": "Enables staged 10-pico4-wlan.link interface naming and read-only DRM/input/ALSA/disk-label classification without granting device permissions, seat/uaccess tags, camera probing, sysfs writes, or service triggers.",
     },
     {
         "package": "etc/machine-id",
@@ -534,7 +552,7 @@ PICO4_RUNTIME_VERSION_CHOICES: tuple[dict[str, str], ...] = (
 EMPTY_FILE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 # Clean allowlisted exact files/symlinks extracted ONLY in the optional pico4-runtime profile.
-# Every listed ELF binary/library is 100% DT_NEEDED-satisfied by the 102-package pico4-runtime closure;
+# Every listed ELF binary/library is 100% DT_NEEDED-satisfied by the 110-package pico4-runtime closure;
 # zero SUID binaries, zero Lavapipe files, and zero PICO target/ overlay paths are included.
 PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
     # Coreutils libgmp completion + base runtime SONAME additions from already-pinned packages.
@@ -553,11 +571,17 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
     ),
     "util-linux": (
         "usr/bin/blkid",
+        "usr/bin/blockdev",
         "usr/bin/findmnt",
         "usr/bin/fsck",
         "usr/bin/mountpoint",
         "usr/bin/swapoff",
         "usr/bin/swapon",
+        "usr/share/licenses/util-linux/COPYING.BSD-2-Clause",
+        "usr/share/licenses/util-linux/COPYING.BSD-3-Clause",
+        "usr/share/licenses/util-linux/COPYING.BSD-4-Clause-UC",
+        "usr/share/licenses/util-linux/COPYING.ISC",
+        "usr/share/licenses/util-linux/util-linux-BSD-2-Clause.txt",
     ),
     "ncurses": (
         "usr/lib/libpanelw.so.6",
@@ -633,11 +657,22 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
         "usr/lib/systemd/system/dbus.service",
         "usr/lib/systemd/user/dbus.service",
     ),
-    # Stock upstream systemd 257.7-2.2 D-Bus system policies permitting root ownership of
-    # org.freedesktop.systemd1 (PID 1) and org.freedesktop.login1 (systemd-logind) under dbus-broker.
+    # Stock upstream systemd 257.7-2.2 D-Bus system policies (org.freedesktop.{systemd1,login1})
+    # plus the 7 audited read-only naming/classification udev rules and ata_id/scsi_id helpers.
+    # Strictly omits 99-default.link, systemd-fsck* units, 50-udev-default, 70-uaccess, 71/73-seat,
+    # 99-systemd, 80-drivers, 60-block, 70-power-switch, 60-persistent-v4l/v4l_id, and 78-sound-card.
     "systemd": (
         "usr/share/dbus-1/system.d/org.freedesktop.systemd1.conf",
         "usr/share/dbus-1/system.d/org.freedesktop.login1.conf",
+        "usr/lib/udev/rules.d/60-drm.rules",
+        "usr/lib/udev/rules.d/60-input-id.rules",
+        "usr/lib/udev/rules.d/60-persistent-alsa.rules",
+        "usr/lib/udev/rules.d/60-persistent-input.rules",
+        "usr/lib/udev/rules.d/60-persistent-storage.rules",
+        "usr/lib/udev/rules.d/75-net-description.rules",
+        "usr/lib/udev/rules.d/80-net-setup-link.rules",
+        "usr/lib/udev/ata_id",
+        "usr/lib/udev/scsi_id",
     ),
     # Stock PipeWire 1:1.6.8, WirePlumber 0.5.14, Lua, ALSA 1.2.14 (from system/audio/audio_abi_pins.json + delta).
     "libpipewire": (
@@ -710,6 +745,7 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
     "libwireplumber": (
         "usr/lib/libwireplumber-0.5.so.0",
         "usr/lib/libwireplumber-0.5.so.0.514.0",
+        "usr/share/licenses/libwireplumber/LICENSE",
     ),
     "wireplumber": (
         "usr/bin/wireplumber",
@@ -723,6 +759,7 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
         "usr/lib/liblua.so.5.4.8",
         "usr/lib/liblua++.so.5.4",
         "usr/lib/liblua++.so.5.4.8",
+        "usr/share/licenses/lua/LICENSE",
     ),
     "alsa-lib": (
         "usr/lib/libasound.so.2",
@@ -920,11 +957,13 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
         "usr/lib/libmpdec.so.4.0.1",
         "usr/lib/libmpdec++.so.4",
         "usr/lib/libmpdec++.so.4.0.1",
+        "usr/share/licenses/mpdecimal/COPYRIGHT.txt",
     ),
     "bzip2": (
         "usr/lib/libbz2.so.1",
         "usr/lib/libbz2.so.1.0",
         "usr/lib/libbz2.so.1.0.8",
+        "usr/share/licenses/bzip2/LICENSE",
     ),
     "gdbm": (
         "usr/lib/libgdbm.so.6",
@@ -935,6 +974,45 @@ PICO4_RUNTIME_EXACT_EXTRACT: dict[str, tuple[str, ...]] = {
     "sqlite": (
         "usr/lib/libsqlite3.so.0",
         "usr/lib/libsqlite3.so.3.51.0",
+        "usr/share/licenses/sqlite/license.txt",
+    ),
+    # Curated PICO 4 helper script commands (grep, sed, ip + libbpf/libelf/libmnl, amixer, v4l2-ctl).
+    "grep": (
+        "usr/bin/grep",
+    ),
+    "sed": (
+        "usr/bin/sed",
+    ),
+    "iproute2": (
+        "usr/bin/ip",
+    ),
+    "libbpf": (
+        "usr/lib/libbpf.so",
+        "usr/lib/libbpf.so.1",
+        "usr/lib/libbpf.so.1.5.1",
+        "usr/share/licenses/libbpf/LICENSE.BSD-2-Clause",
+    ),
+    "libelf": (
+        "usr/lib/libelf.so",
+        "usr/lib/libelf.so.1",
+        "usr/lib/libelf-0.194.so",
+    ),
+    "libmnl": (
+        "usr/lib/libmnl.so",
+        "usr/lib/libmnl.so.0",
+        "usr/lib/libmnl.so.0.2.0",
+    ),
+    "alsa-utils": (
+        "usr/bin/amixer",
+    ),
+    "v4l-utils": (
+        "usr/bin/v4l2-ctl",
+        "usr/lib/libv4l2.so",
+        "usr/lib/libv4l2.so.0",
+        "usr/lib/libv4l2.so.0.0.0",
+        "usr/lib/libv4lconvert.so",
+        "usr/lib/libv4lconvert.so.0",
+        "usr/lib/libv4lconvert.so.0.0.0",
     ),
 }
 
@@ -1033,6 +1111,18 @@ PICO4_RUNTIME_PREFIX_EXTRACT: dict[str, dict[str, tuple[str, ...]]] = {
         "exclude_substrings": (),
         "exclude_suffixes": (),
     },
+    "e2fsprogs": {
+        # Resolves in-archive tar hardlink usr/bin/fsck.ext4 -> usr/bin/e2fsck cleanly without fsck services.
+        "allow_prefixes": (),
+        "allow_exact": (
+            "usr/bin/e2fsck",
+            "usr/bin/fsck.ext4",
+            "usr/share/licenses/e2fsprogs/MIT-LICENSE",
+        ),
+        "exclude_prefixes": (),
+        "exclude_substrings": (),
+        "exclude_suffixes": (),
+    },
 }
 
 # Paths/substrings forbidden inside any clean native base tree.
@@ -1101,12 +1191,35 @@ def known_absent_for_profile(profile: str) -> list[dict[str, str]]:
             {
                 "component": "systemd_udev_device_and_seat_rules",
                 "detail": (
-                    "Upstream systemd udev device-permission, seat, and service-triggering rules under "
-                    "/usr/lib/udev/rules.d/ (including 50-udev-default.rules, 70-uaccess.rules, 71-seat.rules, "
-                    "73-seat-late.rules, and 99-systemd.rules) are deliberately omitted so clean base staging "
+                    "Only the 7 audited read-only naming/classification rules (60-drm, 60-input-id, "
+                    "60-persistent-alsa, 60-persistent-input, 60-persistent-storage + ata_id/scsi_id, "
+                    "75-net-description, 80-net-setup-link) are staged. Upstream systemd udev "
+                    "device-permission, seat, camera-probing, power-switch, sysfs-mutating, and "
+                    "service-triggering rules under /usr/lib/udev/rules.d/ (including 50-udev-default.rules, "
+                    "60-block.rules, 60-persistent-v4l.rules, 70-power-switch.rules, 70-uaccess.rules, "
+                    "71-seat.rules, 73-seat-late.rules, 78-sound-card.rules, 80-drivers.rules, and "
+                    "99-systemd.rules) plus 99-default.link are deliberately omitted so clean base staging "
                     "never grants hardware device access or auto-activates privileged services. Unprivileged "
                     "logind seat/uaccess device access and PICO 4 hardware node permissions remain explicit "
                     "operator-provisioned prerequisites."
+                ),
+            },
+            {
+                "component": "persist_by_name_udev_alias",
+                "detail": (
+                    "60-persistent-storage.rules creates standard GPT /dev/disk/by-partlabel/persist, not "
+                    "Android's /dev/block/by-name/persist expected by curated /usr/libexec/sm8250/persist. "
+                    "No broad Android /dev/block/by-name/* alias is staged; supplying a confined UFS-scoped "
+                    "persist symlink rule (1d84000.ufshc / ufshcd-qcom, GPT PARTNAME=persist) remains an "
+                    "explicit owner-provisioned prerequisite."
+                ),
+            },
+            {
+                "component": "systemd_fsck_services_omitted",
+                "detail": (
+                    "e2fsck and fsck.ext4 are staged for manual/offline ext4 checking, while systemd-fsck, "
+                    "systemd-fsck-root.service, and systemd-fsck@.service are deliberately omitted so "
+                    "clean base staging adds no automatic fsck service activation or generator changes."
                 ),
             },
             {
