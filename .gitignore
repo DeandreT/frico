@@ -51,6 +51,10 @@ workdir/
 # Preserves intentional pinned manifests under */manifests/ and xr/tests/fixtures/
 /manifests/
 backup/
+!/rust/src/backup/
+/rust/src/backup/*
+!/rust/src/backup/*.rs
+/rust/src/backup/*/
 backups/
 *-backup/
 *_backup/
