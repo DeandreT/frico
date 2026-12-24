@@ -11,6 +11,7 @@ MIT-licensed native Rust verification and read-only inspection tooling (`frico-r
   - `hardware inspect --root ...` accepts offline fixture trees as well as an explicitly chosen `/` for read-only Linux sysfs/procfs inspection.
   - `hardware video --device ...` probes read-only V4L2 driver capabilities, formats, and frame sizes only (no buffer allocation, control writes, or frame streaming); capability reporting alone does not prove camera/decoder operation on physical hardware.
   - Automated tests run solely against synthetic temporary fixtures and never access real hardware.
+- **Offline hardware registration:** `hardware registration --root <snapshot>` correlates the Phoenix device tree, Linux driver bindings, and sysfs class ancestry for the four OV7251 slots, IMX471, ALSA playback/capture, and QCA6390 Wi-Fi/Bluetooth. It accepts only a caller-supplied offline tree, refuses `/` and linked or mounted `sys` trees, and opens no `/dev` nodes. See [registration evidence](#registration-evidence).
 - **Static kernel checks only:** `kernel check` inspects static `.config` text and optional `.ko` ELF/`.modinfo` metadata only. It performs **no cryptographic module signature trust verification and never loads kernel modules**.
 - **Privacy defaults:** Error responses and reports use static codes and aggregate counts without echoing raw host paths, personal filenames, device serials, untrusted JSON snippets, or invalid CLI argument values.
 - **Safety lints:** `#![deny(unsafe_code)]` on `frico_rs` (narrowly audited UAPI calls only in `hardware::video`); `#![forbid(unsafe_code)]` on the `frico-rs` binary and `common`.
@@ -90,6 +91,16 @@ EOF
 "$BIN" kernel check --config "$WORK_DIR/kernel.config" \
   --module "$WORK_DIR/sample.ko" --release 7.2.0-pico4
 ```
+
+### Registration evidence
+
+Run `frico-rs --format json hardware registration --root "$SNAPSHOT_ROOT"` with an offline root that has a `sys/` subtree and relative Linux-style links. An exact `pico,phoenix` / `qcom,sm8250` compatible list is required. The observer checks:
+
+- Four platform OV7251 sensors by their DT slots, and the IMX471 on the pinned CCI I²C controller. The registered subdevice must point to the same sensor device as its driver binding; a generic CAMSS `video*` node does not count.
+- The board's `snd-sm8250` binding and `PICO4` ALSA card, with separate evidence for PCM 0 playback and PCM 1 capture on that card.
+- The board's `17cb:1101` PCI device with `ath11k_pci` and its registered wiphy. A network interface counts only when its `device` link points to that PCI device and its `phy80211` link points to that wiphy. Bluetooth checks the pinned UART6 serdev with `hci_uart_qca` and its registered HCI controller.
+
+The [pinned Phoenix DTS](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts) defines the board routes; the [pinned V4L2 core](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/media/v4l2-core/v4l2-device.c#L191-L230) parents registered subdevices to their sensor devices. Evidence states distinguish missing declarations, disabled nodes (including disabled ancestors), declared-only, bound, registered, mismatched, ambiguous, and unavailable observations. Exit `0` means the snapshot produced a report even if evidence is incomplete; exit `2` means the root or board identity was refused. Output contains no input paths, addresses, or interface names. Registration does not establish frame capture, audio playback, link traffic, pairing, or hardware readiness.
 
 ### Exit Codes
 

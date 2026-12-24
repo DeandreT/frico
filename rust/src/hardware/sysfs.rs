@@ -481,7 +481,7 @@ impl TextRender for HardwareReport {
     }
 }
 
-enum SysfsRead {
+pub(super) enum SysfsRead {
     Bytes(Vec<u8>),
     Missing,
     TooLarge,
@@ -604,7 +604,7 @@ pub fn inspect_root_fd(
 fn open_in_root_dir(root_fd: BorrowedFd<'_>, rel_path: &str) -> Result<SysfsDirOpen, FricoError> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
-    match rustix::io::retry_on_intr(|| openat2(root_fd, rel_path, flags, Mode::empty(), resolve)) {
+    match open_sysfs_path(root_fd, rel_path, flags, resolve) {
         Ok(fd) => Ok(SysfsDirOpen::Opened(fd)),
         Err(Errno::NOSYS) => Err(FricoError::new(
             "openat2_unsupported",
@@ -622,9 +622,7 @@ fn read_in_root_file(
 ) -> Result<SysfsRead, FricoError> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
-    let fd = match rustix::io::retry_on_intr(|| {
-        openat2(root_fd, rel_path, flags, Mode::empty(), resolve)
-    }) {
+    let fd = match open_sysfs_path(root_fd, rel_path, flags, resolve) {
         Ok(fd) => fd,
         Err(Errno::NOSYS) => {
             return Err(FricoError::new(
@@ -637,11 +635,33 @@ fn read_in_root_file(
         Err(_) => return Ok(SysfsRead::Unreadable),
     };
 
-    let Ok(stat) = fstat(fd.as_fd()) else {
-        return Ok(SysfsRead::Unreadable);
+    Ok(read_regular_attribute(fd.as_fd(), max_bytes))
+}
+
+pub(super) fn open_sysfs_path(
+    root: BorrowedFd<'_>,
+    path: &str,
+    flags: OFlags,
+    resolve: ResolveFlags,
+) -> Result<OwnedFd, Errno> {
+    let open = || rustix::io::retry_on_intr(|| openat2(root, path, flags, Mode::empty(), resolve));
+    // Linux can return EAGAIN when a concurrent rename prevents it from
+    // proving a scoped `..` lookup stays confined. Retry with the same flags.
+    for _ in 0..3 {
+        match open() {
+            Err(Errno::AGAIN) => {}
+            result => return result,
+        }
+    }
+    open()
+}
+
+pub(super) fn read_regular_attribute(fd: BorrowedFd<'_>, max_bytes: usize) -> SysfsRead {
+    let Ok(stat) = fstat(fd) else {
+        return SysfsRead::Unreadable;
     };
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Ok(SysfsRead::NotRegularFile);
+        return SysfsRead::NotRegularFile;
     }
 
     // Stream-read up to max_bytes without relying on stat.st_size (sysfs/procfs
@@ -649,19 +669,19 @@ fn read_in_root_file(
     let mut out = Vec::new();
     let mut chunk = [0_u8; 512];
     loop {
-        match rustix::io::retry_on_intr(|| rustix::io::read(fd.as_fd(), &mut chunk[..])) {
+        match rustix::io::retry_on_intr(|| rustix::io::read(fd, &mut chunk[..])) {
             Ok(0) => break,
             Ok(n) => {
                 let remaining = max_bytes.saturating_sub(out.len());
                 if n > remaining {
-                    return Ok(SysfsRead::TooLarge);
+                    return SysfsRead::TooLarge;
                 }
                 out.extend_from_slice(&chunk[..n]);
             }
-            Err(_) => return Ok(SysfsRead::Unreadable),
+            Err(_) => return SysfsRead::Unreadable,
         }
     }
-    Ok(SysfsRead::Bytes(out))
+    SysfsRead::Bytes(out)
 }
 
 fn list_in_root_dir(
