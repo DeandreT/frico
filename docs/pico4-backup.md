@@ -12,6 +12,13 @@ This guide helps a **standard consumer PICO 4** (`A8110`) owner preserve persona
 
 ## 2. Verified Offline Backup & Export Usage (Recommended First Path)
 
+Verification and export (including their `-snapshot` variants) require a matching
+trusted `frico-rs` executable, paired as described in [offline recovery evidence](pico4-recovery-evidence.md).
+Verification is read-only; export writes only to a fresh host directory. Neither contacts
+the headset. The allowlist commands expect `frico.backup.manifest.v1`; the snapshot
+commands expect `frico.owner_shared_snapshot.v1`. Both reject duplicate keys and
+require nonnegative integers for counts, sizes, and byte totals.
+
 Frico's backup commands preserve **partial coverage only** (`partial_owner_shared_files_only`) from a fixed allowlist of eight top-level shared folders: `DCIM`, `Pictures` (including `Pictures/Screenshots`), `Movies`, `Recordings`, `Documents`, `Download`, `download`, and `Music`. They never create a complete device backup (no OS partitions, private app saves, settings, keys, or calibration), and verifying files never unlocks device installation or provides stock OS rollback.
 
 Lead with **offline `--from-export`** against a folder you already copied over USB/MTP containing allowed top-level directories, using a user-owned private (`0700`) parent directory outside this repository, a **brand-new non-existent** backup directory, and a **different brand-new non-existent** export directory. Test the workflow on a small synthetic private folder before running against real copied files:

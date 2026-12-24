@@ -32,6 +32,16 @@ enum Request {
     KernelVersion {
         release: String,
     },
+    BackupVerification {
+        directory: PathBuf,
+        format: crate::backup::BackupFormat,
+    },
+    VerifyArchiveAt {
+        inputs: crate::backup::python::ArchiveAt,
+    },
+    VerifyExportReadbackAt {
+        inputs: crate::backup::python::ExportReadbackAt,
+    },
 }
 
 #[derive(Serialize)]
@@ -99,6 +109,18 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
                 .map_err(|_| projection_error())?
         }
         Request::KernelVersion { release } => json!(parse_kernel_version(&release)),
+        Request::BackupVerification { directory, format } => {
+            serde_json::to_value(crate::backup::python::verify(directory, format)?)
+                .map_err(|_| projection_error())?
+        }
+        Request::VerifyArchiveAt { inputs } => {
+            serde_json::to_value(crate::backup::python::verify_archive_at(inputs)?)
+                .map_err(|_| projection_error())?
+        }
+        Request::VerifyExportReadbackAt { inputs } => {
+            serde_json::to_value(crate::backup::python::verify_export_readback_at(inputs)?)
+                .map_err(|_| projection_error())?
+        }
     };
     Ok(Response {
         protocol: PROTOCOL,

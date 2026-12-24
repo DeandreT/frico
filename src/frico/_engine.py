@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: MIT
-"""Run the trusted, paired Linux frico-rs executable without a PATH lookup."""
+"""Run a trusted, paired Linux executable without a PATH lookup."""
 
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
+import fcntl
+import json
 import math
 import os
 from pathlib import Path
+import re
 from selectors import EVENT_READ, EVENT_WRITE, DefaultSelector
 import stat
 import subprocess
 import sys
 from time import monotonic
+from typing import Literal
 
 
 class EngineUnavailable(RuntimeError):
@@ -29,17 +34,118 @@ class EngineResult:
     stdout: bytes
 
 
-@contextmanager
-def _pinned_engine() -> Generator[int, None, None]:
-    if sys.platform != "linux":
+class EngineSpec(Enum):
+    """The closed set of installed, paired Rust executable roles."""
+
+    FRICO_RS = ("frico-rs", "FRICO_RS_BIN")
+    BOOT_IMAGE = ("boot-image", "FRICO_BOOT_IMAGE_BIN")
+
+
+_BackupFormat = Literal["frico_allowlist_backup_v1", "owner_shared_snapshot_v1"]
+_DEVICE_BRIDGE = ("--format", "json", "device", "python-v1")
+_DIRECTORY_PROBE = (
+    b'{"operation":"verify_archive_at","inputs":{"format":"frico_allowlist_backup_v1",'
+    b'"archive_root":0,"archive_payload":1,"manifest_sha256":"' + b"0" * 64 + b'"}}'
+)
+
+
+@dataclass(frozen=True)
+class VerifyArchiveAt:
+    format: _BackupFormat
+    archive_root: int
+    archive_payload: int
+    manifest_sha256: str
+
+
+@dataclass(frozen=True)
+class VerifyExportReadbackAt:
+    format: _BackupFormat
+    archive_root: int
+    export_output: int
+    source_device: int
+    source_inode: int
+    manifest_sha256: str
+
+
+def _directory_request(
+    verification: VerifyArchiveAt | VerifyExportReadbackAt,
+) -> tuple[bytes, tuple[int, int]]:
+    if type(verification) not in (VerifyArchiveAt, VerifyExportReadbackAt):
         raise EngineUnavailable()
-    configured = os.environ.get("FRICO_RS_BIN")
-    path = (
-        Path(configured)
-        if configured is not None
-        else Path(sys.prefix) / "bin/frico-rs"
+    if verification.format not in (
+        "frico_allowlist_backup_v1",
+        "owner_shared_snapshot_v1",
+    ) or (
+        not isinstance(verification.manifest_sha256, str)
+        or re.fullmatch("[0-9a-f]{64}", verification.manifest_sha256) is None
+    ):
+        raise EngineUnavailable()
+    request: dict[str, object] = {
+        "format": verification.format,
+        "archive_root": verification.archive_root,
+        "manifest_sha256": verification.manifest_sha256,
+    }
+    if type(verification) is VerifyArchiveAt:
+        tree = verification.archive_payload
+        request["archive_payload"] = tree
+        operation = "verify_archive_at"
+    elif type(verification) is VerifyExportReadbackAt:
+        if any(
+            type(number) is not int or not 0 <= number < 2**64
+            for number in (verification.source_device, verification.source_inode)
+        ):
+            raise EngineUnavailable()
+        tree = verification.export_output
+        request.update(
+            export_output=tree,
+            source_device=verification.source_device,
+            source_inode=verification.source_inode,
+        )
+        operation = "verify_export_readback_at"
+    else:
+        raise EngineUnavailable()
+
+    left = verification.archive_root
+    if (
+        type(left) is not int
+        or type(tree) is not int
+        or min(left, tree) < 3
+        or left == tree
+    ):
+        raise EngineUnavailable()
+    identities = set()
+    try:
+        for fd in (left, tree):
+            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            info = os.fstat(fd)
+            if (
+                flags & (os.O_ACCMODE | os.O_PATH)
+                or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                raise EngineUnavailable()
+            identities.add((info.st_dev, info.st_ino))
+    except (OSError, OverflowError, ValueError):
+        raise EngineUnavailable() from None
+    if len(identities) != 2:
+        raise EngineUnavailable()
+    return json.dumps({"operation": operation, "inputs": request}).encode("utf-8"), (
+        left,
+        tree,
     )
-    if path.anchor != "/" or ".." in path.parts or path.name != "frico-rs":
+
+
+@contextmanager
+def _pinned_engine(spec: EngineSpec) -> Generator[int, None, None]:
+    if sys.platform != "linux" or not isinstance(spec, EngineSpec):
+        raise EngineUnavailable()
+    name, override = spec.value
+    configured = os.environ.get(override)
+    path = (
+        Path(configured) if configured is not None else Path(sys.prefix) / "bin" / name
+    )
+    if path.anchor != "/" or ".." in path.parts or path.name != name:
         raise EngineUnavailable()
 
     # A trusted sticky directory (e.g. /tmp) cannot replace another owner's child.
@@ -83,9 +189,9 @@ def _pinned_engine() -> Generator[int, None, None]:
         raise EngineUnavailable() from None
 
 
-def require_engine() -> None:
+def require_engine(spec: EngineSpec = EngineSpec.FRICO_RS) -> None:
     """Check pairing and file trust without running the engine."""
-    with _pinned_engine():
+    with _pinned_engine(spec):
         pass
 
 
@@ -142,12 +248,41 @@ def _exchange(
     )
 
 
+def _run_pinned(
+    executable: int,
+    argv: tuple[str, ...],
+    payload: bytes,
+    deadline: float,
+    output_limit: int,
+    directory_fds: tuple[int, ...] = (),
+) -> EngineResult:
+    try:
+        with subprocess.Popen(
+            argv,
+            executable=f"/proc/self/fd/{executable}",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
+            pass_fds=(executable, *directory_fds),
+        ) as process:
+            try:
+                return _exchange(process, payload, deadline, output_limit)
+            except BaseException:
+                process.kill()
+                raise
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise EngineUnavailable() from None
+
+
 def run_engine(
     arguments: Sequence[str],
     *,
-    payload: bytes = b"",
+    payload: bytes | None = None,
     timeout: float,
     output_limit: int,
+    spec: EngineSpec = EngineSpec.FRICO_RS,
+    directory_verification: VerifyArchiveAt | VerifyExportReadbackAt | None = None,
 ) -> EngineResult:
     """Run a trusted subcommand, returning its exit status and capped stdout.
 
@@ -156,24 +291,41 @@ def run_engine(
     schema and exit status in the caller. Stderr and the caller's environment
     are never forwarded. Transport errors raise only ``EngineUnavailable``.
     """
-    if not math.isfinite(timeout) or timeout <= 0 or output_limit <= 0:
+    if (
+        not isinstance(spec, EngineSpec)
+        or not math.isfinite(timeout)
+        or timeout <= 0
+        or output_limit <= 0
+    ):
         raise EngineUnavailable()
+    args = tuple(arguments)
+    argv = (spec.value[0], *args)
+    directory_fds: tuple[int, ...] = ()
+    if directory_verification is not None:
+        if (
+            spec is not EngineSpec.FRICO_RS
+            or args != _DEVICE_BRIDGE
+            or payload is not None
+        ):
+            raise EngineUnavailable()
+        payload, directory_fds = _directory_request(directory_verification)
     deadline = monotonic() + timeout
-    with _pinned_engine() as executable:
-        try:
-            with subprocess.Popen(
-                ("frico-rs", *arguments),
-                executable=f"/proc/self/fd/{executable}",
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env={"LC_ALL": "C"},
-                pass_fds=(executable,),
-            ) as process:
-                try:
-                    return _exchange(process, payload, deadline, output_limit)
-                except BaseException:
-                    process.kill()
-                    raise
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            raise EngineUnavailable() from None
+    with _pinned_engine(spec) as executable:
+        if directory_fds:
+            # Check the protocol on the same pinned executable without exposing
+            # any archive bytes or descriptors to an incompatible engine.
+            probe = _run_pinned(executable, argv, _DIRECTORY_PROBE, deadline, 4096)
+            try:
+                refused = json.loads(probe.stdout)
+            except (ValueError, RecursionError):
+                raise EngineUnavailable() from None
+            if (
+                probe.returncode != 2
+                or not isinstance(refused, dict)
+                or refused.get("status") != "SAFETY_STOP"
+                or refused.get("stop_code") != "INVALID_BACKUP_DIRECTORY_FDS"
+            ):
+                raise EngineUnavailable()
+        return _run_pinned(
+            executable, argv, payload or b"", deadline, output_limit, directory_fds
+        )

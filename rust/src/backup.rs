@@ -29,7 +29,7 @@ use clap::Args;
 use rustix::fs::{self, AtFlags, Dev, FileType, Mode, OFlags, RawDir, Stat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::common::{
     FricoError, MAX_BACKUP_FILES, MAX_PATH_DEPTH, TextRender, hash_open_regular_fd,
@@ -37,9 +37,11 @@ use crate::common::{
 };
 
 mod manifest;
+pub(crate) mod python;
 
 use manifest::{
-    ValidatedEntry, classify_extra_top_entries, detect_backup_format, load_and_validate_manifest,
+    LoadedManifest, ValidatedEntry, classify_extra_top_entries, detect_backup_format,
+    load_and_validate_manifest,
 };
 
 /// Schema identifier for the Rust backup verification report.
@@ -102,7 +104,7 @@ pub struct VerifyArgs {
 }
 
 /// Detected archive format based on the top-level manifest file and schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupFormat {
     FricoAllowlistBackupV1,
@@ -314,6 +316,13 @@ impl TextRender for BackupReport {
 /// Strictly read-only offline verification of a Frico backup or shared-storage
 /// snapshot directory, optionally comparing an already-exported host restore tree.
 pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
+    verify_archive(args, None).map(|(report, _)| report)
+}
+
+fn verify_archive(
+    args: &VerifyArgs,
+    expected_format: Option<BackupFormat>,
+) -> Result<(BackupReport, LoadedManifest), FricoError> {
     let abs_dir = validate_backup_host_path(&args.dir, false)?;
     let abs_restored = match &args.restored {
         Some(restored) => {
@@ -324,7 +333,11 @@ pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
         None => None,
     };
 
-    let root_fd = open_confined_dir(&abs_dir)?;
+    let root_fd = if expected_format.is_some() {
+        python::open_archive(&abs_dir)?
+    } else {
+        open_confined_dir(&abs_dir)?
+    };
     let root_stat = fstat_checked(
         root_fd.as_fd(),
         "BACKUP_UNREADABLE",
@@ -375,11 +388,20 @@ pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
         ));
     }
 
-    let format = detect_backup_format(&top_names)?;
+    let format = match expected_format {
+        Some(format) => manifest::require_backup_format(&top_names, format)?,
+        None => detect_backup_format(&top_names)?,
+    };
     let (top_unexpected, top_unsafe) =
         classify_extra_top_entries(root_fd.as_fd(), &top_names, format);
 
-    let loaded_manifest = load_and_validate_manifest(root_fd.as_fd(), format, euid)?;
+    let loaded_manifest = load_and_validate_manifest(
+        root_fd.as_fd(),
+        format,
+        euid,
+        expected_format.is_some(),
+        None,
+    )?;
     root_permission_issues =
         root_permission_issues.saturating_add(loaded_manifest.permission_issues);
 
@@ -441,7 +463,7 @@ pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
         None => Vec::new(),
     };
 
-    Ok(BackupReport {
+    let report = BackupReport {
         schema_version: BACKUP_VERIFY_REPORT_SCHEMA_VERSION,
         backup_format: format,
         manifest_schema_version: format.manifest_schema_version(),
@@ -451,7 +473,7 @@ pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
         total_bytes: loaded_manifest.total_bytes,
         archive,
         restored,
-        recorded_source_digests: loaded_manifest.recorded_source_digests,
+        recorded_source_digests: loaded_manifest.recorded_source_digests.clone(),
         coverage,
         warnings,
         privacy_guarantees: PrivacyGuarantees {
@@ -462,7 +484,8 @@ pub fn verify(args: &VerifyArgs) -> Result<BackupReport, FricoError> {
             device_write_attempted: false,
             adb_invoked: false,
         },
-    })
+    };
+    Ok((report, loaded_manifest))
 }
 
 // ---------------------------------------------------------------------------

@@ -3,21 +3,25 @@
 
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::common::{
     FricoError, MAX_BACKUP_FILES, MAX_MANIFEST_BYTES, MAX_PATH_DEPTH, parse_bounded_json_fd,
-    validate_posix_relpath,
+    parse_strict_json, validate_posix_relpath,
 };
 
 use super::{
     BackupFormat, RecordedSourceDigests, SNAPSHOT_MANIFEST_FILENAME,
     SNAPSHOT_MANIFEST_SCHEMA_VERSION, V1_MANIFEST_FILENAME, V1_MANIFEST_SCHEMA_VERSION,
-    fstat_checked, is_private_owner,
+    fstat_checked, is_private_owner, python::SourceMetadata,
 };
 
 const V1_MANIFEST_CSTR: &CStr = c"backup-manifest.json";
@@ -42,6 +46,14 @@ const ALLOWED_SHARED_FOLDERS: &[&str] = &[
 const MAX_RELPATH_CHARS: usize = 1_024;
 const MAX_SEGMENT_UTF8_BYTES: usize = 255;
 
+pub(super) fn allowlisted_folder(relpath: &str) -> Option<&'static str> {
+    let (first, _) = relpath.split_once('/')?;
+    ALLOWED_SHARED_FOLDERS
+        .iter()
+        .copied()
+        .find(|&folder| folder == first)
+}
+
 #[derive(Debug)]
 pub(super) struct ValidatedEntry {
     pub(super) relpath: String,
@@ -55,6 +67,7 @@ pub(super) struct LoadedManifest {
     pub(super) total_bytes: u64,
     pub(super) permission_issues: usize,
     pub(super) recorded_source_digests: Option<RecordedSourceDigests>,
+    pub(super) source_metadata: SourceMetadata,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +78,8 @@ struct RawV1Manifest {
     total_bytes: u64,
     coverage: RawV1Coverage,
     files: Vec<RawV1FileEntry>,
+    source_kind: Option<Value>,
+    target_identity: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +147,25 @@ pub(super) fn detect_backup_format(top_names: &[CString]) -> Result<BackupFormat
         (true, false) => Ok(BackupFormat::FricoAllowlistBackupV1),
         (false, true) => Ok(BackupFormat::OwnerSharedSnapshotV1),
     }
+}
+
+pub(super) fn require_backup_format(
+    top_names: &[CString],
+    expected: BackupFormat,
+) -> Result<BackupFormat, FricoError> {
+    let (name, missing) = match expected {
+        BackupFormat::FricoAllowlistBackupV1 => (V1_MANIFEST_CSTR, "BACKUP_MANIFEST_MISSING"),
+        BackupFormat::OwnerSharedSnapshotV1 => {
+            (SNAPSHOT_MANIFEST_CSTR, "SNAPSHOT_MANIFEST_MISSING")
+        }
+    };
+    if !top_names.iter().any(|entry| entry.as_c_str() == name) {
+        return Err(FricoError::new(
+            missing,
+            "The expected archive manifest is missing.",
+        ));
+    }
+    Ok(expected)
 }
 
 pub(super) fn classify_extra_top_entries(
@@ -240,25 +274,144 @@ pub(super) fn load_and_validate_manifest(
     root_fd: BorrowedFd<'_>,
     format: BackupFormat,
     euid: u32,
+    legacy: bool,
+    expected_digest: Option<&str>,
 ) -> Result<LoadedManifest, FricoError> {
     let (fd, permission_issues) = open_manifest_regular_fd(root_fd, format, euid)?;
     match format {
         BackupFormat::FricoAllowlistBackupV1 => {
-            let raw: RawV1Manifest =
-                parse_bounded_json_fd(fd.as_fd(), MAX_MANIFEST_BYTES, "BACKUP_MANIFEST_INVALID")?;
-            validate_v1_manifest(raw, permission_issues)
+            let raw: RawV1Manifest = if legacy {
+                read_legacy_manifest(fd, format, expected_digest)?
+            } else {
+                parse_bounded_json_fd(fd.as_fd(), MAX_MANIFEST_BYTES, "BACKUP_MANIFEST_INVALID")?
+            };
+            validate_v1_manifest(raw, permission_issues, legacy)
         }
         BackupFormat::OwnerSharedSnapshotV1 => {
-            let raw: RawSnapshotManifest =
-                parse_bounded_json_fd(fd.as_fd(), MAX_MANIFEST_BYTES, "SNAPSHOT_MANIFEST_INVALID")?;
+            let raw: RawSnapshotManifest = if legacy {
+                read_legacy_manifest(fd, format, expected_digest)?
+            } else {
+                parse_bounded_json_fd(fd.as_fd(), MAX_MANIFEST_BYTES, "SNAPSHOT_MANIFEST_INVALID")?
+            };
             validate_snapshot_manifest(raw, permission_issues)
         }
     }
 }
 
+fn read_legacy_manifest<T: DeserializeOwned>(
+    fd: OwnedFd,
+    format: BackupFormat,
+    expected_digest: Option<&str>,
+) -> Result<T, FricoError> {
+    let (invalid, empty) = match format {
+        BackupFormat::FricoAllowlistBackupV1 => {
+            ("BACKUP_MANIFEST_INVALID", "BACKUP_MANIFEST_EMPTY")
+        }
+        BackupFormat::OwnerSharedSnapshotV1 => {
+            ("SNAPSHOT_MANIFEST_INVALID", "SNAPSHOT_MANIFEST_EMPTY")
+        }
+    };
+    let raw = read_legacy_manifest_bytes(fd, format, expected_digest)?;
+    let malformed = || FricoError::new(invalid, "The archive manifest is invalid.");
+    let value: Value = parse_strict_json(&raw, invalid)?;
+    let has_valid_header = value["schema_version"] == format.manifest_schema_version()
+        && value["payload_root"] == PAYLOAD_DIRNAME
+        && match format {
+            BackupFormat::FricoAllowlistBackupV1 => {
+                value["coverage"]["full_os_backup"] == false
+                    && value["coverage"]["implies_install_readiness"] == false
+            }
+            BackupFormat::OwnerSharedSnapshotV1 => {
+                value["source_root"] == REMOTE_STORAGE_ROOT
+                    && value["full_os_or_internal_data_backup"] == false
+                    && value["is_frico_allowlist_backup"] == false
+                    && value["implies_install_readiness"] == false
+            }
+        };
+    if has_valid_header && value["files"].as_array().is_none_or(Vec::is_empty) {
+        return Err(FricoError::new(
+            empty,
+            "The archive manifest has no file entries.",
+        ));
+    }
+    if format == BackupFormat::FricoAllowlistBackupV1
+        && value["files"].as_array().is_some_and(|files| {
+            files.iter().any(|file| {
+                file.as_object().is_some_and(|item| {
+                    item.len() == 3
+                        && item.contains_key("size")
+                        && item.contains_key("sha256")
+                        && item
+                            .get("relpath")
+                            .is_some_and(|relative| !relative.is_string())
+                })
+            })
+        })
+    {
+        return Err(FricoError::new(
+            "UNSAFE_FILENAME",
+            "An allowlist path is not a string.",
+        ));
+    }
+    serde_json::from_value(value).map_err(|_| malformed())
+}
+
+fn read_legacy_manifest_bytes(
+    fd: OwnedFd,
+    format: BackupFormat,
+    expected_digest: Option<&str>,
+) -> Result<Vec<u8>, FricoError> {
+    let (invalid, unreadable) = match format {
+        BackupFormat::FricoAllowlistBackupV1 => {
+            ("BACKUP_MANIFEST_INVALID", "BACKUP_MANIFEST_UNREADABLE")
+        }
+        BackupFormat::OwnerSharedSnapshotV1 => {
+            ("SNAPSHOT_MANIFEST_INVALID", "SNAPSHOT_MANIFEST_UNREADABLE")
+        }
+    };
+    let mut raw = Vec::new();
+    File::from(fd)
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| FricoError::new(unreadable, "Unable to read the private archive manifest."))?;
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(FricoError::new(
+            invalid,
+            "The archive manifest exceeds the bounded read limit.",
+        ));
+    }
+    if let Some(expected) = expected_digest
+        && hex::encode(Sha256::digest(&raw)) != expected
+    {
+        return Err(super::python::tamper(
+            format,
+            "The archive manifest changed after it was pinned for export.",
+        ));
+    }
+    Ok(raw)
+}
+
+pub(super) fn recheck_manifest(
+    root_fd: BorrowedFd<'_>,
+    format: BackupFormat,
+    euid: u32,
+    expected_digest: &str,
+) -> Result<(), FricoError> {
+    let (fd, permission_issues) = open_manifest_regular_fd(root_fd, format, euid)?;
+    if permission_issues > 0 {
+        return Err(super::python::tamper(
+            format,
+            "The archive manifest permissions changed during export.",
+        ));
+    }
+    read_legacy_manifest_bytes(fd, format, Some(expected_digest))?;
+    Ok(())
+}
+
 fn validate_v1_manifest(
     raw: RawV1Manifest,
     permission_issues: usize,
+    legacy: bool,
 ) -> Result<LoadedManifest, FricoError> {
     if raw.schema_version != V1_MANIFEST_SCHEMA_VERSION {
         return Err(FricoError::new(
@@ -300,7 +453,11 @@ fn validate_v1_manifest(
         let parts = validate_backup_relpath(
             &item.relpath,
             BackupFormat::FricoAllowlistBackupV1,
-            "BACKUP_MANIFEST_INVALID",
+            if legacy {
+                "UNSAFE_FILENAME"
+            } else {
+                "BACKUP_MANIFEST_INVALID"
+            },
         )?;
         if !is_lowercase_sha256(&item.sha256) {
             return Err(FricoError::new(
@@ -346,6 +503,10 @@ fn validate_v1_manifest(
         total_bytes: summed_bytes,
         permission_issues,
         recorded_source_digests: None,
+        source_metadata: SourceMetadata::from_manifest(
+            raw.source_kind.as_ref(),
+            raw.target_identity.as_ref(),
+        ),
     })
 }
 
@@ -468,6 +629,7 @@ fn validate_snapshot_manifest(
         entries,
         total_bytes: summed_bytes,
         permission_issues,
+        source_metadata: SourceMetadata::default(),
         recorded_source_digests: Some(RecordedSourceDigests {
             rechecked_against_device: false,
             matched_count,
@@ -538,7 +700,11 @@ fn validate_backup_relpath(
         && !ALLOWED_SHARED_FOLDERS.contains(&parts[0].as_str())
     {
         return Err(FricoError::new(
-            code,
+            if code == "UNSAFE_FILENAME" {
+                "DISALLOWED_STORAGE_PATH"
+            } else {
+                code
+            },
             "Allowlist backup manifest path falls outside the fixed shared-folder allowlist.",
         ));
     }
