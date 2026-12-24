@@ -160,18 +160,21 @@ class TestQemuUserCpuPolicy(unittest.TestCase):
             _assert_qemu_cpu(drifted_cmd)
 
     def test_graphics_guest_runner_uses_cortex_a76(self) -> None:
-        mod = _load_file_module("_frico_cpu_gfx", REPO_ROOT / "graphics" / "tools" / "run_arm64_guest_lavapipe.py")
-        captured: list[list[str]] = []
-
-        def _capture(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-            captured.append(list(cmd))
-            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
-
-        with mock.patch.object(mod, "run_bounded", side_effect=_capture):
-            mod.run_in_bwrap(
+        sandbox = _import_pkg_module("_guest_graphics.sandbox", REPO_ROOT / "graphics" / "tools")
+        qemu = "/usr/bin/qemu-aarch64"
+        loader = "/usr/lib/ld-linux-x86-64.so.2"
+        with (
+            mock.patch.object(
+                sandbox, "_qemu_libraries", return_value=(("libc.so.6", "/usr/lib/libc.so.6"),)
+            ) as libraries,
+            mock.patch.object(
+                sandbox, "run_bounded", return_value=subprocess.CompletedProcess([], 0, "{}", "")
+            ) as run,
+        ):
+            sandbox.run_in_bwrap(
                 "/usr/bin/bwrap",
-                "/usr/bin/qemu-aarch64",
-                "/usr/lib/ld-linux-x86-64.so.2",
+                qemu,
+                loader,
                 Path("/tmp/fake-usr"),
                 Path("/tmp/fake-fixtures"),
                 "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
@@ -179,8 +182,11 @@ class TestQemuUserCpuPolicy(unittest.TestCase):
                 timeout=15.0,
             )
 
-        self.assertTrue(captured)
-        _assert_qemu_cpu(captured[0])
+        libraries.assert_called_once_with(qemu, loader)
+        run.assert_called_once()
+        cmd = run.call_args.args[0]
+        _assert_qemu_cpu(cmd)
+        self.assertEqual(cmd[-3:], ["/usr/bin/frico-gfx-check-aarch64", "--format", "json"])
 
     def test_system_base_sandbox_uses_cortex_a76(self) -> None:
         base_builder = _import_pkg_module("frico_system_base.builder", REPO_ROOT / "system" / "base" / "src")
