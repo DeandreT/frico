@@ -52,13 +52,13 @@ Environment=SDL_VIDEO_ALLOW_SCREENSAVER=1
 
 ### Restrictions & Parser Behavior
 - **Private seed drop-ins:** Single-line `[Service]` `Environment=KEY=VALUE` entries only; no `Exec*`, `[Install]`, privileges, or line continuations.
-- **System units and non-seed drop-ins:** Unrelated non-environment `[Service]` keys (such as `RestartMode=direct`, `RuntimeDirectory=`, and multiline `ExecStart=`) are ignored. Standard `systemd.syntax(7)` continuations skip comment lines and terminate on blank lines.
-- **Conservative failures:** Malformed environment syntax, `EnvironmentFile=`, `PassEnvironment=`, credential directives, `PAMName=`, unresolved environment-affecting overrides, or a masked `steamvr.service` block readiness.
+- **Staged launch units:** Owner bring-up for the nested session requires effective `steamvr.service` and `gamescope-session.service` in the staged root (user config, `/etc/systemd/user`, then `/usr/lib/systemd/user`). `gamescope-session.target` is reported separately; the service can be the entry point without it. The check applies direct unit drop-in precedence and `ExecStart=` resets, and requires a statically resolvable, nonempty executable. It reports statuses without exposing commands or arguments. A private seed cannot supply or override launch units.
+- **Conservative failures:** Missing, masked, malformed, or unusable launch services block owner readiness. Missing launch units do not block a FOSS-only stage waiting for owner SteamVR. Malformed environment syntax, `EnvironmentFile=`, `PassEnvironment=`, credential directives, `PAMName=`, and unresolved environment-affecting overrides also block readiness. Standard `systemd.syntax(7)` continuations skip comments and end on blank lines; unrelated settings such as `RestartMode=` and `RuntimeDirectory=` are not evaluated.
 - **Runtime mutual exclusion:** Standalone `monado-service` and SteamVR `driver_monado` require exclusive DRM, SLPI, camera, SPI19, and UART1 access and cannot run simultaneously.
 
 ### Offline Inspection Meaning
 - Passing `frico_xr_session inspect` verifies staged configuration, active user config files, and static AArch64 ELF linkage only.
-- Offline inspection does not execute staged services, touch live `$HOME`, or prove live SteamVR, Basalt tracking, Vulkan scanout, or hardware operation.
+- Offline inspection does not execute staged services, evaluate the full systemd dependency graph or prove that a unit will launch. It does not touch live `$HOME` or prove live SteamVR, Basalt tracking, Vulkan scanout, or hardware operation.
 
 ## Verified Public FOSS ARM64 Gamescope Support
 

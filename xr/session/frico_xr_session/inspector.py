@@ -38,6 +38,7 @@ from .handoff import (
     SWAPCHAIN_LAYER_SO_PATH,
     inspect_active_user_handoff,
     inspect_basalt_slam,
+    inspect_gamescope_launch_units,
     inspect_openxr_and_layer_conflicts,
     inspect_required_executables,
     inspect_swapchain_usage_layer,
@@ -2345,6 +2346,25 @@ def inspect_session_prerequisites(
         u: root.resolve(f"usr/lib/systemd/user/{u}").status
         for u in ("gamescope-session.target", "gamescope-session.service", "steamvr.service")
     }
+    gamescope_launch = inspect_gamescope_launch_units(
+        root, home_rel=user_home_rel, user_config_dir=resolved_user_cfg, max_text_bytes=MAX_INSPECT_TEXT_BYTES
+    )
+    gamescope_launch_status = gamescope_launch["status"]
+    if gamescope_launch_status == "seed_override_forbidden":
+        foss_errors.append({
+            "code": "gamescope_seed_override_forbidden",
+            "message": "The private seed must not define or override gamescope-session.service.",
+        })
+    elif gamescope_launch["unsafe"]:
+        foss_errors.append({
+            "code": f"gamescope_service_{gamescope_launch_status}",
+            "message": f"Unsafe staged Gamescope service or drop-in path: {gamescope_launch_status}.",
+        })
+    elif owner_steamvr_status == "present_aarch64" and gamescope_launch_status != "ok":
+        owner_gaps.append({
+            "code": f"gamescope_service_{gamescope_launch_status}",
+            "message": f"Effective gamescope-session.service for the staged nested session: {gamescope_launch_status}.",
+        })
 
     # Final structured status classification
     if not foss_errors:
@@ -2399,6 +2419,7 @@ def inspect_session_prerequisites(
             "active_openvrpaths_config_outside_home",
             "active_openvrpaths_log_outside_home",
             "gamescope_dropin_unsupported_override",
+            "gamescope_seed_override_forbidden",
         )
         for e in foss_errors
     ):
@@ -2409,7 +2430,7 @@ def inspect_session_prerequisites(
     if foss_status != "ready":
         overall_status = "blocked"
     elif owner_steamvr_status == "present_aarch64":
-        if active_user_report["ready_for_owner_bringup"] and remap_frame_ready:
+        if active_user_report["ready_for_owner_bringup"] and remap_frame_ready and gamescope_launch_status == "ok":
             overall_status = "prerequisites-ready-for-owner-bringup"
         else:
             overall_status = "blocked"
@@ -2481,6 +2502,7 @@ def inspect_session_prerequisites(
             "monado_service_wrapper": required_execs_report["monado_service_wrapper"]["status"],
             "required_executables": required_execs_report,
             "steamvr_env_dropins": active_user_report["steamvr_env_dropins"],
+            "gamescope_launch_units": gamescope_launch,
             "base_user_units_observed": session_units,
             "mutual_exclusion_note": (
                 "Do not run standalone monado-service concurrently with SteamVR driver_monado; "
@@ -2806,6 +2828,8 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
         f"Templates (/usr)    : {payload['template_contracts']['status']}",
         f"Active User Config  : {payload['active_user_config']['status']} "
         f"(mode={payload['active_user_config']['source_mode']})",
+        f"Staged Launch Units : steamvr={payload['systemd_user_session']['steamvr_env_dropins']['launch_status']}, "
+        f"gamescope={payload['systemd_user_session']['gamescope_launch_units']['status']}",
         f"Offline Only        : staged_only={payload['scope_boundaries']['staged_configuration_only']}, "
         f"live_runtime_proven={payload['scope_boundaries']['live_runtime_proven']}, "
         f"hardware_tested={payload['scope_boundaries']['hardware_tested']}",

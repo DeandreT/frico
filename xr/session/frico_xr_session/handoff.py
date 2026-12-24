@@ -310,18 +310,19 @@ def parse_systemd_env_dropin(
     *,
     require_inert_env_only: bool = False,
 ) -> dict[str, Any]:
-    """Parse systemd ``[Service]`` ``Environment=`` / ``UnsetEnvironment=`` lines conservatively.
+    """Parse systemd ``[Service]`` environment directives and collect ``ExecStart=`` assignments.
 
     Accurately separates ``Environment=`` assignments/resets from ``UnsetEnvironment=``
     (empty reset, key-only, and exact ``KEY=VALUE``), follows standard ``systemd.syntax(7)``
     continuations (skipping comment lines and ending continuations on blank lines), ignores
-    unrelated non-environment ``[Service]`` keys in system units/non-seed drop-ins, fails
+    unrelated ``[Service]`` keys in system units/non-seed drop-ins, fails
     closed on malformed env input or unresolved environment/credential overrides without
     echoing custom names/values, and enforces a strict single-line ``[Service]`` +
     ``Environment=KEY=VALUE`` allowlist when ``require_inert_env_only=True``.
     """
     env_ops: list[tuple[str, ...]] = []
     unset_ops: list[tuple[str, ...]] = []
+    exec_start: list[str] = []
     violations: list[str] = []
     unsupported: list[str] = []
     current_section: str | None = None
@@ -432,8 +433,8 @@ def parse_systemd_env_dropin(
         elif key in _UNSUPPORTED_ENV_KEYS or "environment" in key.lower() or "credential" in key.lower():
             lbl = _safe_directive_label(key)
             _add_unsupported(f"unsupported_directive_{lbl}" if lbl != "<custom-directive>" else "unsupported_env_directive")
-        # Other unrelated non-environment [Service] directives (e.g. RestartMode, RuntimeDirectory,
-        # multiline ExecStart) are intentionally ignored in system units and non-seed drop-ins.
+        elif key == "ExecStart":
+            exec_start.append(rhs)
 
     effective = apply_systemd_env_ops(env_ops, unset_ops)
     if require_inert_env_only and not effective and not violations:
@@ -442,6 +443,7 @@ def parse_systemd_env_dropin(
     return {
         "env_ops": env_ops,
         "unset_ops": unset_ops,
+        "exec_start": exec_start,
         "env": effective,
         "inert_env_only": len(violations) == 0,
         "violations": violations,
@@ -931,6 +933,157 @@ def inspect_openxr_and_layer_conflicts(
     }
 
 
+def _user_unit_dirs(home_rel: str) -> tuple[tuple[str, str], ...]:
+    return (
+        ("system_lib", "usr/lib/systemd/user"),
+        ("system_etc", "etc/systemd/user"),
+        ("user_home", f"{home_rel}/.config/systemd/user"),
+    )
+
+
+def _read_staged_unit_file(root: Any, vpath: str, max_text_bytes: int) -> tuple[str, str | None, str | None]:
+    entry = _inspect_vpath_entry(root, vpath)
+    layer = entry["raw_layer"] or entry["resolved"].layer
+    if not entry["present"]:
+        return "missing", layer, None
+    if entry["unsafe"]:
+        return entry["status"], layer, None
+    if entry["is_devnull_mask"]:
+        return "masked", layer, None
+    if entry["parent_status"] != "dir":
+        return "non_directory_parent", layer, None
+    raw, lookup, _ = root.read_bytes(vpath, max_bytes=max_text_bytes)
+    if raw is None:
+        status = {"dir": "directory_decoy", "file": "unreadable"}.get(lookup.status, lookup.status)
+        return status, layer, None
+    if not raw:
+        return "masked", layer, None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "malformed", layer, None
+    if "\x00" in text:
+        return "malformed", layer, None
+    return "ok", layer, text
+
+
+def _read_effective_user_unit(
+    root: Any, unit: str, home_rel: str, max_text_bytes: int
+) -> tuple[dict[str, Any] | None, str | None]:
+    for tier, directory in reversed(_user_unit_dirs(home_rel)):
+        vpath = f"{directory}/{unit}"
+        status, layer, text = _read_staged_unit_file(root, vpath, max_text_bytes)
+        if status != "missing":
+            return {"path": f"/{vpath}", "tier": tier, "layer": layer, "status": status}, text
+    return None, None
+
+
+def _effective_staged_dropins(
+    root: Any, unit: str, home_rel: str
+) -> tuple[dict[str, tuple[str, str, str]], list[tuple[str, str]]]:
+    by_filename: dict[str, tuple[str, str, str]] = {}
+    invalid_dirs: list[tuple[str, str]] = []
+    for tier, directory in _user_unit_dirs(home_rel):
+        vdir = f"{directory}/{unit}.d"
+        lookup = root.resolve(vdir)
+        if lookup.status == "dir":
+            for name in root.list_merged_dir(vdir):
+                if name.endswith(".conf"):
+                    layer, _, _ = root.lstat_link_raw(f"{lookup.resolved_vpath or vdir}/{name}")
+                    by_filename[name] = (tier, vdir, layer or lookup.layer or "base_root")
+        elif lookup.status != "missing":
+            invalid_dirs.append((vdir, lookup.status))
+    return by_filename, invalid_dirs
+
+
+def _exec_start_status(root: Any, assignments: list[str]) -> str:
+    """Check effective direct ExecStart entries without running or disclosing their commands."""
+    commands: list[str] = []
+    for rhs in assignments:
+        if rhs:
+            commands.append(rhs)
+        else:
+            commands.clear()
+    if not commands:
+        return "missing_exec_start"
+    for command in commands:
+        # The first item must be statically resolvable; argument expansion and wrappers
+        # are outside this offline check.
+        invocation = command.lstrip("-@:+!")
+        tokens, error = _tokenize_systemd_env_rhs(invocation)
+        quoted_empty = invocation.startswith(('"" ', "'' ")) or invocation in ('""', "''")
+        if error or not tokens or quoted_empty or ";" in tokens:
+            return "invalid_exec_start"
+        executable = tokens[0]
+        if any(c in executable for c in "\\$%|;") or any(p in (".", "..") for p in executable.split("/")):
+            return "invalid_exec_start"
+        if executable.startswith("/"):
+            candidates = (executable,)
+        elif "/" not in executable:
+            candidates = tuple(f"{d}/{executable}" for d in ("/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin"))
+        else:
+            return "invalid_exec_start"
+        for candidate in candidates:
+            lookup = root.resolve(candidate)
+            if lookup.status == "missing":
+                continue
+            if lookup.status != "file" or lookup.host_path is None:
+                return "unusable_exec_start"
+            try:
+                st = os.lstat(lookup.host_path)
+            except OSError:
+                return "unusable_exec_start"
+            if not stat.S_ISREG(st.st_mode) or not (st.st_mode & 0o111) or not st.st_size:
+                return "unusable_exec_start"
+            break
+        else:
+            return "unusable_exec_start"
+    return "ok"
+
+
+def inspect_gamescope_launch_units(
+    root: Any, *, home_rel: str, user_config_dir: Path | None, max_text_bytes: int
+) -> dict[str, Any]:
+    unit = "gamescope-session.service"
+    service, text = _read_effective_user_unit(root, unit, home_rel, max_text_bytes)
+    target, _ = _read_effective_user_unit(root, "gamescope-session.target", home_rel, max_text_bytes)
+    status = service["status"] if service else "missing"
+    parsed = parse_systemd_env_dropin(text) if text is not None else None
+    commands = parsed["exec_start"] if parsed is not None else []
+    unsupported = bool(parsed and parsed["unsupported_features"])
+    dropins, invalid_dirs = _effective_staged_dropins(root, unit, home_rel)
+    failures = [dir_status for _, dir_status in invalid_dirs]
+    for name in sorted(dropins):
+        _, vdir, _ = dropins[name]
+        file_status, _, dropin = _read_staged_unit_file(root, f"{vdir}/{name}", max_text_bytes)
+        if dropin is None:
+            if file_status != "masked":
+                failures.append(file_status)
+            continue
+        parsed = parse_systemd_env_dropin(dropin)
+        unsupported |= bool(parsed["unsupported_features"])
+        commands.extend(parsed["exec_start"])
+
+    unsafe_status = next((failure for failure in (status, *failures) if failure in _UNSAFE_STATUSES), None)
+    if user_config_dir is not None:
+        home_unit = f"{home_rel}/.config/systemd/user/{unit}"
+        if any(
+            _inspect_seed_entry_nofollow(user_config_dir, path)[0] != "absent"
+            for path in (home_unit, home_unit + ".d")
+        ):
+            status = "seed_override_forbidden"
+    if unsafe_status is not None:
+        status = unsafe_status
+    elif status == "ok":
+        if failures:
+            status = failures[0]
+        elif unsupported:
+            status = "unsupported_override"
+        else:
+            status = _exec_start_status(root, commands)
+    return {"status": status, "unsafe": unsafe_status is not None, "service": service, "target": target}
+
+
 def _validate_steamvr_env_dropins(
     root: Any,
     home_root: Any,
@@ -952,6 +1105,7 @@ def _validate_steamvr_env_dropins(
     user_seed_dropin_seen = False
     all_env_ops: list[tuple[str, ...]] = []
     all_unset_ops: list[tuple[str, ...]] = []
+    exec_start: list[str] = []
     custom_dropin_idx: dict[str, int] = {}
 
     # 1. Check base steamvr.service unit (home > etc > usr/lib); private seed must never supply/mask unit files
@@ -969,61 +1123,30 @@ def _validate_steamvr_env_dropins(
                 }
             )
 
-    unit_candidates = (
-        ("user_home", user_unit_vpath, True),
-        ("system_etc", "etc/systemd/user/steamvr.service", False),
-        ("system_lib", "usr/lib/systemd/user/steamvr.service", False),
-    )
-    winning_unit: dict[str, Any] | None = None
-    for tier_name, uvpath, is_user_tier in unit_candidates:
-        # Never read steamvr.service from user_config_dir (already rejected above if present)
-        reader = root
-        uentry = _inspect_vpath_entry(reader, uvpath)
-        if not uentry["present"]:
-            continue
-        raw_layer = uentry["raw_layer"] or uentry["resolved"].layer
-        observed_sources.add(raw_layer or "base_root")
-        if uentry["unsafe"]:
-            unsafe_hit = True
-            winning_unit = {"path": f"/{uvpath}", "tier": tier_name, "layer": raw_layer, "status": uentry["status"]}
-            errors.append({"code": f"steamvr_service_{uentry['status']}", "message": f"/{uvpath}: {uentry['status']}"})
-            break
-        if uentry["is_devnull_mask"]:
-            winning_unit = {"path": f"/{uvpath}", "tier": tier_name, "layer": raw_layer, "status": "masked"}
-            errors.append({"code": "steamvr_service_masked", "message": f"/{uvpath} masks steamvr.service (-> /dev/null)."})
-            break
-        raw_bytes, ulk, _ = reader.read_bytes(uvpath, max_bytes=max_text_bytes)
-        if raw_bytes is None:
-            st_code = "directory_decoy" if ulk.status == "dir" else ulk.status
-            if st_code in _UNSAFE_STATUSES:
-                unsafe_hit = True
-            winning_unit = {"path": f"/{uvpath}", "tier": tier_name, "layer": raw_layer, "status": st_code}
-            errors.append({"code": f"steamvr_service_{st_code}", "message": f"/{uvpath}: {st_code}"})
-            break
-        if len(raw_bytes) == 0:
-            winning_unit = {"path": f"/{uvpath}", "tier": tier_name, "layer": raw_layer, "status": "masked"}
-            errors.append({"code": "steamvr_service_masked", "message": f"/{uvpath} is 0 bytes (masks steamvr.service)."})
-            break
-        parsed_u = parse_systemd_env_dropin(raw_bytes.decode("utf-8", errors="replace"), require_inert_env_only=False)
-        winning_unit = {
-            "path": f"/{uvpath}",
-            "tier": tier_name,
-            "layer": raw_layer,
-            "status": "unsupported_override" if parsed_u["unsupported_features"] else "ok",
-            "unsupported_features": parsed_u["unsupported_features"],
-        }
-        if parsed_u["unsupported_features"]:
-            errors.append(
-                {
-                    "code": "steamvr_env_unsupported_override",
-                    "message": f"/{uvpath}: unsupported or ambiguous systemd environment syntax ("
-                    + ", ".join(parsed_u["unsupported_features"])
-                    + ").",
-                }
-            )
-        all_env_ops.extend(parsed_u["env_ops"])
-        all_unset_ops.extend(parsed_u["unset_ops"])
-        break
+    winning_unit, text = _read_effective_user_unit(root, "steamvr.service", home_rel, max_text_bytes)
+    if winning_unit is not None:
+        observed_sources.add(winning_unit["layer"] or "base_root")
+        path = winning_unit["path"]
+        if text is None:
+            status = winning_unit["status"]
+            unsafe_hit |= status in _UNSAFE_STATUSES
+            errors.append({"code": f"steamvr_service_{status}", "message": f"{path}: {status}"})
+        else:
+            parsed_u = parse_systemd_env_dropin(text)
+            winning_unit["unsupported_features"] = parsed_u["unsupported_features"]
+            if parsed_u["unsupported_features"]:
+                winning_unit["status"] = "unsupported_override"
+                errors.append(
+                    {
+                        "code": "steamvr_env_unsupported_override",
+                        "message": f"{path}: unsupported or ambiguous systemd environment syntax ("
+                        + ", ".join(parsed_u["unsupported_features"])
+                        + ").",
+                    }
+                )
+            all_env_ops.extend(parsed_u["env_ops"])
+            all_unset_ops.extend(parsed_u["unset_ops"])
+            exec_start.extend(parsed_u["exec_start"])
 
     # 2. Collect steamvr.service.d/*.conf drop-ins (higher tier masks same filename; seed checked strictly nofollow)
     user_dropin_vdir = f"{home_rel}/.config/systemd/user/steamvr.service.d"
@@ -1049,35 +1172,19 @@ def _validate_steamvr_env_dropins(
                 finally:
                     os.close(dir_fd)
 
-    dropin_dirs = (
-        ("system_lib", "usr/lib/systemd/user/steamvr.service.d", False),
-        ("system_etc", "etc/systemd/user/steamvr.service.d", False),
-        ("user_home", user_dropin_vdir, True),
-    )
-    # Map filename -> (tier_name, vdir, is_user_tier, orig_provenance)
-    by_filename: dict[str, tuple[str, str, bool, str]] = {}
-    for tier_name, vdir, is_user_tier in dropin_dirs:
-        dlk = root.resolve(vdir)
-        if dlk.status in _UNSAFE_STATUSES:
+    by_filename, invalid_dirs = _effective_staged_dropins(root, "steamvr.service", home_rel)
+    for vdir, status in invalid_dirs:
+        if status in _UNSAFE_STATUSES:
             unsafe_hit = True
-            errors.append({"code": f"steamvr_env_dropin_dir_{dlk.status}", "message": f"/{vdir}: unsafe symlink ({dlk.status})"})
-            continue
-        if dlk.status not in ("missing", "dir"):
-            errors.append({"code": "steamvr_env_dropin_dir_not_dir", "message": f"/{vdir}: expected directory, got {dlk.status}"})
-            continue
-        if dlk.status == "dir":
-            resolved_vdir = dlk.resolved_vpath or vdir
-            for name in root.list_merged_dir(vdir):
-                if name.endswith(".conf"):
-                    rlayer, _, _ = root.lstat_link_raw(f"{resolved_vdir}/{name}")
-                    by_filename[name] = (tier_name, vdir, is_user_tier, rlayer or dlk.layer or "base_root")
-        if is_user_tier and seed_dropin_names:
-            for name in sorted(seed_dropin_names):
-                by_filename[name] = (tier_name, vdir, True, "user_config_dir")
+            errors.append({"code": f"steamvr_env_dropin_dir_{status}", "message": f"/{vdir}: unsafe symlink ({status})"})
+        else:
+            errors.append({"code": "steamvr_env_dropin_dir_not_dir", "message": f"/{vdir}: expected directory, got {status}"})
+    for name in seed_dropin_names:
+        by_filename[name] = ("user_home", user_dropin_vdir, "user_config_dir")
 
     # 3. Inspect every effective drop-in in lexicographical filename order
     for name in sorted(by_filename):
-        tier_name, vdir, _is_user_tier, orig_prov = by_filename[name]
+        tier_name, vdir, orig_prov = by_filename[name]
         vpath = f"{vdir}/{name}"
         disp_path = _display_dropin_path(vdir, name, custom_dropin_idx)
         observed_sources.add(orig_prov)
@@ -1108,29 +1215,25 @@ def _validate_steamvr_env_dropins(
                 continue
             is_from_user_seed = True
         else:
-            dentry = _inspect_vpath_entry(root, vpath)
-            if dentry["unsafe"]:
-                unsafe_hit = True
-                discovered_files.append({"path": disp_path, "tier": tier_name, "layer": orig_prov, "status": dentry["status"]})
-                errors.append({"code": f"steamvr_env_dropin_{dentry['status']}", "message": f"{disp_path}: {dentry['status']}"})
-                continue
-            if dentry["is_devnull_mask"]:
-                discovered_files.append({"path": disp_path, "tier": tier_name, "layer": orig_prov, "status": "masked"})
-                continue
-            raw, flk, _ = root.read_bytes(vpath, max_bytes=max_text_bytes)
-            if raw is None:
-                st_code = "directory_decoy" if flk.status == "dir" else flk.status
-                if st_code in _UNSAFE_STATUSES:
-                    unsafe_hit = True
+            st_code, _, text = _read_staged_unit_file(root, vpath, max_text_bytes)
+            if text is None:
                 discovered_files.append({"path": disp_path, "tier": tier_name, "layer": orig_prov, "status": st_code})
-                errors.append({"code": f"steamvr_env_dropin_{st_code}", "message": f"{disp_path}: {st_code}"})
-                continue
-            if len(raw) == 0:
-                discovered_files.append({"path": disp_path, "tier": tier_name, "layer": orig_prov, "status": "masked"})
+                if st_code != "masked":
+                    unsafe_hit |= st_code in _UNSAFE_STATUSES
+                    errors.append({"code": f"steamvr_env_dropin_{st_code}", "message": f"{disp_path}: {st_code}"})
                 continue
             is_from_user_seed = False
 
-        parsed = parse_systemd_env_dropin(raw.decode("utf-8", errors="replace"), require_inert_env_only=is_from_user_seed)
+        if is_from_user_seed:
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = "\x00"
+            if "\x00" in text:
+                unsafe_hit = True
+                errors.append({"code": "user_steamvr_dropin_not_inert_env_only", "message": f"{disp_path}: invalid text"})
+                continue
+        parsed = parse_systemd_env_dropin(text, require_inert_env_only=is_from_user_seed)
         file_status = "ok"
         if not parsed["inert_env_only"]:
             file_status = "forbidden_directive"
@@ -1171,8 +1274,12 @@ def _validate_steamvr_env_dropins(
         discovered_files.append(file_rec)
         all_env_ops.extend(parsed["env_ops"])
         all_unset_ops.extend(parsed["unset_ops"])
+        exec_start.extend(parsed["exec_start"])
 
     merged_env = apply_systemd_env_ops(all_env_ops, all_unset_ops)
+    launch_status = winning_unit["status"] if winning_unit is not None else "missing"
+    if launch_status == "ok":
+        launch_status = _exec_start_status(root, exec_start)
 
     # 4. Evaluate merged Basalt + PICO 4 pacing environment (respecting pico4_slam.c defaults & canonical targets)
     env_errors: list[dict[str, str]] = []
@@ -1185,6 +1292,7 @@ def _validate_steamvr_env_dropins(
                 "status": "absent_not_required_for_foss_stage",
                 "user_seed_dropin_observed": False,
                 "winning_unit": None,
+                "launch_status": launch_status,
                 "files": [],
                 "effective_basalt_env": {},
                 "effective_pacing_env": {},
@@ -1287,12 +1395,18 @@ def _validate_steamvr_env_dropins(
                 }
             )
 
+    if owner_steamvr_present:
+        if launch_status == "missing":
+            errors.append({"code": "steamvr_service_missing", "message": "No staged steamvr.service in the supported user-unit paths."})
+        elif winning_unit is not None and winning_unit["status"] == "ok" and launch_status != "ok":
+            errors.append({"code": f"steamvr_service_{launch_status}", "message": f"Effective steamvr.service: {launch_status}."})
     all_errors = [*errors, *env_errors]
     status = all_errors[0]["code"] if all_errors else ("ok" if has_any_unit_or_dropin else "missing")
     return {
         "status": status,
         "user_seed_dropin_observed": user_seed_dropin_seen,
         "winning_unit": winning_unit,
+        "launch_status": launch_status,
         "files": discovered_files,
         "effective_basalt_env": effective_basalt_summary,
         "effective_pacing_env": {
