@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Provision one offline host engine for an affected developer test invocation."""
+"""Provision the offline host engines needed by a developer test invocation."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from typing import Protocol
 
 from .policy import DevToolError
 
-_ENGINE_VAR = "FRICO_RS_BIN"
+FRICO_RS_BIN_ENV = "FRICO_RS_BIN"
+BOOT_IMAGE_BIN_ENV = "FRICO_BOOT_IMAGE_BIN"
 
 
 class _ToolRunner(Protocol):
@@ -64,16 +65,22 @@ def offline_engine_env(
     environment: Mapping[str, str],
     *,
     needed: bool,
+    needs_boot_image: bool = False,
     run_tool: _ToolRunner = _run_tool,
 ) -> Generator[dict[str, str], None, None]:
     """Yield a child environment for the whole suite invocation.
 
-    The caller sets ``needed`` only for real runs that select an affected suite.
-    An explicit pairing, including an invalid one, is passed through as-is so
-    the application trust checks report failures instead of falling back.
+    ``needed`` requests frico-rs; ``needs_boot_image`` requests boot-image.
+    Explicit values are passed through so application trust checks can reject
+    invalid pairings without a fallback build for that executable.
     """
     child_env = dict(environment)
-    if not needed or _ENGINE_VAR in child_env:
+    missing: list[tuple[str, str, str]] = []
+    if needed and FRICO_RS_BIN_ENV not in environment:
+        missing.append((FRICO_RS_BIN_ENV, "device-tools", "frico-rs"))
+    if needs_boot_image and BOOT_IMAGE_BIN_ENV not in environment:
+        missing.append((BOOT_IMAGE_BIN_ENV, "boot-image", "boot-image"))
+    if not missing:
         yield child_env
         return
 
@@ -114,17 +121,20 @@ def offline_engine_env(
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise DevToolError(
-                "The offline engine requires an already installed nightly Rust toolchain or FRICO_RS_BIN."
+                "The offline engine requires an already installed nightly Rust toolchain or a trusted explicit pairing."
             ) from exc
         hosts = re.findall(
             r"^host: ([a-z0-9_]+(?:-[a-z0-9_]+){2,})$", toolchain.stdout, re.MULTILINE
         )
         if toolchain.returncode != 0 or len(hosts) != 1:
             raise DevToolError(
-                "The offline engine requires an already installed nightly Rust toolchain or FRICO_RS_BIN."
+                "The offline engine requires an already installed nightly Rust toolchain or a trusted explicit pairing."
             )
         host = hosts[0]
 
+        selections: list[str] = []
+        for _, package, binary in missing:
+            selections.extend(("--package", package, "--bin", binary))
         try:
             build = run_tool(
                 (
@@ -133,8 +143,7 @@ def offline_engine_env(
                     "build",
                     "--offline",
                     "--locked",
-                    "--bin",
-                    "frico-rs",
+                    *selections,
                     "--manifest-path",
                     str(checkout / "rust/Cargo.toml"),
                     "--target",
@@ -150,22 +159,22 @@ def offline_engine_env(
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise DevToolError(
-                "The offline host frico-rs build could not run or timed out."
+                "The offline host engine build could not run or timed out."
             ) from exc
         if build.returncode != 0:
             raise DevToolError(
-                f"The offline host frico-rs build failed (exit {build.returncode})."
+                f"The offline host engine build failed (exit {build.returncode})."
             )
-        executable = target / host / "debug" / "frico-rs"
-        try:
-            executable_mode = executable.lstat().st_mode
-        except OSError as exc:
-            raise DevToolError(
-                "Cargo did not produce the offline host frico-rs executable."
-            ) from exc
-        if not stat.S_ISREG(executable_mode) or not os.access(executable, os.X_OK):
-            raise DevToolError(
-                "Cargo did not produce the offline host frico-rs executable."
+        for variable, _, binary in missing:
+            executable = target / host / "debug" / binary
+            missing_output = (
+                f"Cargo did not produce the offline host {binary} executable."
             )
-        child_env[_ENGINE_VAR] = str(executable)
+            try:
+                executable_mode = executable.lstat().st_mode
+            except OSError as exc:
+                raise DevToolError(missing_output) from exc
+            if not stat.S_ISREG(executable_mode) or not os.access(executable, os.X_OK):
+                raise DevToolError(missing_output)
+            child_env[variable] = str(executable)
         yield child_env

@@ -15,7 +15,7 @@ from typing import Any, TextIO
 
 from .dsp_runtime import dsp_runtime_needed, offline_dsp_env
 from .policy import REPO_ROOT, DevToolError
-from .rust_engine import offline_engine_env
+from .rust_engine import BOOT_IMAGE_BIN_ENV, FRICO_RS_BIN_ENV, offline_engine_env
 
 _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_NETWORK_STAGED_DIR",
@@ -38,6 +38,7 @@ class PythonTestSuite:
     pattern: str | None = None
     opt_in: bool = False
     needs_engine: bool = False
+    needs_boot_image: bool = False
 
 
 PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
@@ -74,7 +75,13 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
     PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
     PythonTestSuite("bringup-init", ("bringup/init",), "bringup/init"),
-    PythonTestSuite("bringup-image", ("bringup/image",), "bringup/image", opt_in=True),
+    PythonTestSuite(
+        "bringup-image",
+        ("bringup/image",),
+        "bringup/image",
+        opt_in=True,
+        needs_boot_image=True,
+    ),
     PythonTestSuite(
         "bringup-kernel", ("bringup/kernel",), "bringup/kernel", opt_in=True
     ),
@@ -129,11 +136,14 @@ def run_python_suites(
     needs_dsp = real_runner and any(
         dsp_runtime_needed(suite.name, suite.pattern) for suite in suites
     )
+    inherited_env = os.environ.copy()
     with (
         offline_engine_env(
             repo_root,
-            os.environ,
+            inherited_env,
             needed=real_runner and any(suite.needs_engine for suite in suites),
+            needs_boot_image=real_runner
+            and any(suite.needs_boot_image for suite in suites),
         ) as engine_env,
         (
             offline_dsp_env(repo_root, engine_env, needed=True)
@@ -149,6 +159,10 @@ def run_python_suites(
             env.pop("PYTHONPATH", None)
             for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
                 env.pop(live_var, None)
+            if not suite.needs_engine and FRICO_RS_BIN_ENV not in inherited_env:
+                env.pop(FRICO_RS_BIN_ENV, None)
+            if not suite.needs_boot_image and BOOT_IMAGE_BIN_ENV not in inherited_env:
+                env.pop(BOOT_IMAGE_BIN_ENV, None)
             if not (needs_dsp and dsp_runtime_needed(suite.name, suite.pattern)):
                 for dsp_var in _DSP_TEST_ENV_VARS:
                     env.pop(dsp_var, None)

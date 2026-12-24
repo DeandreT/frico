@@ -41,20 +41,25 @@ run together with `python3 -m unittest tests.test_dev_entrypoints`.
 ### Offline Rust pairing for developer suites
 
 Any real developer test invocation that selects `root`, `system`,
-`system-audio`, `native`, `target`, or `vm` uses one host `frico-rs` for the
-entire invocation, including `make test-root` and combined `make test` runs. Set
-`FRICO_RS_BIN` to an absolute path to a trusted, already built executable to
-reuse it. An explicit but invalid pairing fails the tests instead of starting
-a build. Without a pairing, the runner uses installed nightly Rust and
-cached dependencies to build with `cargo +nightly build --offline --locked
---bin frico-rs`. The build uses a disposable target under `TMPDIR` outside
-the checkout (default `/tmp`); the runner removes it even when tests fail.
-Listing suites and injected test runners do not build anything.
+`system-audio`, `native`, `target`, or `vm` uses the host `frico-rs` executable.
+The opt-in `bringup-image` suite, included in `make test-bringup`, uses the
+host `boot-image` executable. To reuse prebuilt executables, set
+`FRICO_RS_BIN` or `FRICO_BOOT_IMAGE_BIN` to an absolute path to the matching,
+trusted executable. An explicit but invalid pairing fails the affected tests
+without a fallback build for that executable.
+
+The runner builds any missing host executables together in one
+`cargo +nightly build --offline --locked` invocation, using installed nightly
+Rust and cached dependencies. It passes automatic pairings only to the suites
+that need them. The build uses a disposable target under `TMPDIR` outside the
+checkout (default `/tmp`); the runner removes it even when tests fail. Listing
+suites and injected test runners do not build anything.
 
 Direct `unittest` invocations that include assessment, recovery, or verified
-overlay tests need the same prebuilt pairing. Application commands remain
-prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md) for discovery
-and trust rules.
+overlay tests need `FRICO_RS_BIN` or the installed pairing, and direct
+bring-up image tests need the equivalent `boot-image` pairing. Application
+commands remain prebuilt-only; see the [recovery guide](pico4-recovery-evidence.md)
+for discovery and trust rules.
 
 `uv.lock` resolves the development packages, not uv or CPython. After an
 intentional pin update, regenerate it with the pinned `uv lock` and verify it

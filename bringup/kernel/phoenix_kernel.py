@@ -8,6 +8,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -303,16 +304,25 @@ def audit_dtb(data: bytes) -> None:
 
 
 def read_member(directory_fd: int, name: str, limit: int) -> bytes:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
-    with os.fdopen(fd, "rb") as handle:
-        meta = os.fstat(handle.fileno())
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+    try:
+        meta = os.fstat(fd)
         require(
             stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and 0 < meta.st_size <= limit,
             f"invalid artifact type or size: {name}",
         )
-        data = handle.read(limit + 1)
-        require(len(data) == meta.st_size, f"artifact size changed during read: {name}")
-    return data
+        with open(f"/proc/self/fd/{fd}", "rb") as handle:
+            data = handle.read(limit + 1)
+            after = os.fstat(handle.fileno())
+        require(
+            len(data) == meta.st_size
+            and (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            == (meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns),
+            f"artifact changed during read: {name}",
+        )
+        return data
+    finally:
+        os.close(fd)
 
 
 def verify_payloads(files: dict[str, bytes]) -> dict[str, object]:
@@ -354,20 +364,27 @@ def verify_payloads(files: dict[str, bytes]) -> dict[str, object]:
     }
 
 
-def audit_bundle(bundle: Path) -> dict[str, object]:
-    """Verify exact artifact bytes and local build record; raise on any failure."""
-    directory_fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        require(set(os.listdir(directory_fd)) == set(LIMITS), "unexpected bundle members")
-        files = {name: read_member(directory_fd, name, limit) for name, limit in LIMITS.items()}
-    finally:
-        os.close(directory_fd)
+def audit_bundle_fd(directory_fd: int) -> dict[str, object]:
+    """Verify a caller-held directory without reopening a bundle path."""
+    with os.scandir(directory_fd) as entries:
+        members = {entry.name for entry in itertools.islice(entries, len(LIMITS) + 1)}
+    require(members == set(LIMITS), "unexpected bundle members")
+    files = {name: read_member(directory_fd, name, limit) for name, limit in LIMITS.items()}
     record = json.loads(files.pop(RECORD))
     require(isinstance(record, dict) and record.get("source_commit") == COMMIT, "wrong source pin")
     report = verify_payloads(files)
     for key in ("sha256", "sizes"):
         require(record.get(key) == report[key], f"artifact record mismatch: {key}")
     return report
+
+
+def audit_bundle(bundle: Path) -> dict[str, object]:
+    """Verify exact artifact bytes and local build record; raise on any failure."""
+    directory_fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        return audit_bundle_fd(directory_fd)
+    finally:
+        os.close(directory_fd)
 
 
 def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:

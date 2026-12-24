@@ -53,6 +53,8 @@ enum Command {
         #[arg(long)]
         handoff_evidence: Option<PathBuf>,
     },
+    #[command(name = "python-v1", hide = true)]
+    PythonV1,
 }
 
 fn main() -> ExitCode {
@@ -90,6 +92,12 @@ fn main() -> ExitCode {
                 handoff_evidence,
             },
         ),
+        Command::PythonV1 => {
+            return ExitCode::from(boot_image::python_v1(
+                io::stdin().lock(),
+                io::stdout().lock(),
+            ));
+        }
     };
     match run(Options {
         kernel_bundle: common.kernel_bundle,
