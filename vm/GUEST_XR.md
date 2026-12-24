@@ -11,6 +11,8 @@ normal native bundle verification tools (`debugfs` and `e2fsck`). Use
 Python's `compression.zstd` or `zstd` to read the already-staged archives.
 ARM64 GNU builds use installed target std or build it offline from matching
 installed nightly `rust-src` with its bundled dependency sources.
+The [guest supervisor](guest-xr/README.md) uses the installed nightly
+`aarch64-unknown-linux-musl` target and is linked statically.
 
 From the checkout, with existing read-only bundle and package directories
 and an existing private scratch directory outside both inputs and the repo:
@@ -33,9 +35,9 @@ and `xcb-util-keysyms` archives. There are no downloads.
 
 The guest boots the disk's systemd and uses the disk's pinned Monado,
 Vulkan loader, and OpenXR loader/runtime. Only the seven needed Lavapipe
-ELFs, relocated ICD, compiled stereo client (plus the small EGL/GLES Zink
-Rust probe under `--check-zink`), and diagnostic scripts/units are added to guest
-RAM. The guest uses 1 GiB RAM, a dedicated 224 MiB tmpfs under `/run`, an
+ELFs, relocated ICD, compiled stereo client, static Rust supervisor, and
+diagnostic units are added to guest RAM (plus the small EGL/GLES Rust probe
+under `--check-zink`). The guest uses 1 GiB RAM, a dedicated 224 MiB tmpfs under `/run`, an
 80 MiB compressed initramfs cap, and a bounded QEMU deadline (120 seconds by
 default, 180 seconds with `--check-zink`). Each case uses an ordinary guest
 user, a fresh private `XDG_RUNTIME_DIR`, and an idle pollable FIFO for
