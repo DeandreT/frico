@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
-//! Offline synthetic-fixture tests for `frico_rs::common`.
+//! Offline synthetic-fixture tests for `device_tools::common`.
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use tempfile::TempDir;
 
-use frico_rs::common::{
+use device_tools::common::{
     FileDigest, FricoError, MAX_BACKUP_FILES, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_PATH_DEPTH,
     TextRender, hash_open_regular_fd, open_confined_dir, open_confined_regular_ro,
     parse_bounded_json, parse_bounded_json_fd, read_bounded_bytes, validate_posix_relpath,

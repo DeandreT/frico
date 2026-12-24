@@ -9,12 +9,12 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use frico_rs::backup::{
+use device_tools::backup::{
     BACKUP_VERIFY_REPORT_SCHEMA_VERSION, BackupFormat, SNAPSHOT_MANIFEST_FILENAME,
     SNAPSHOT_MANIFEST_SCHEMA_VERSION, V1_MANIFEST_FILENAME, V1_MANIFEST_SCHEMA_VERSION,
     VerificationStatus, VerifyArgs, verify,
 };
-use frico_rs::common::TextRender;
+use device_tools::common::TextRender;
 use rustix::fs::{CWD, Mode, mkfifoat};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

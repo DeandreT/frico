@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Synthetic integration tests for `frico_rs::hardware` (sysfs telemetry and
+//! Synthetic integration tests for `device_tools::hardware` (sysfs telemetry and
 //! read-only V4L2 video capability probing). Zero real hardware or `/dev/video*`
 //! nodes are opened by these tests.
 
@@ -10,12 +10,12 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use frico_rs::common::TextRender;
-use frico_rs::hardware::sysfs::{
+use device_tools::common::TextRender;
+use device_tools::hardware::sysfs::{
     PMIC_THERMAL_ZONES, REQUIRED_TSENS_ZONES, STEP_THROTTLE_ZONES, TSENS_OVERHEAT_MC,
     inspect_root_fd, open_hardware_inspect_root,
 };
-use frico_rs::hardware::video::{
+use device_tools::hardware::video::{
     FOURCC_Y10P, MAX_ENUM_FORMATS, V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
     V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, V4L2_CAP_DEVICE_CAPS, V4L2_CAP_IO_MC, V4L2_CAP_STREAMING,
     V4L2_CAP_VIDEO_CAPTURE, V4L2_CAP_VIDEO_CAPTURE_MPLANE, V4L2_CAP_VIDEO_M2M_MPLANE,
@@ -24,7 +24,7 @@ use frico_rs::hardware::video::{
     V4l2FrmSizeEnum, V4l2Transport, VIDEO_MAJOR, VideoDeviceNodeInfo, inspect_video_transport,
     parse_video_device_path, v4l2_fourcc, validate_video_node_fd,
 };
-use frico_rs::hardware::{
+use device_tools::hardware::{
     BatteryChargeStatus, BatteryHealth, BoardIdentityStatus, DeviceTreeSource,
     HardwareInspectStatus, InspectArgs, V4l2BufferType, VideoArgs, VideoDriverClass,
     VideoDriverRole, VideoFrameSizeSummary, VideoInspectStatus, inspect, video,
@@ -758,7 +758,7 @@ fn video_uapi_abi_layout_and_opcodes_match_linux_x86_64_and_aarch64() {
         not(target_env = "musl")
     ))]
     {
-        use frico_rs::hardware::video::{VIDIOC_ENUM_FMT, VIDIOC_ENUM_FRAMESIZES, VIDIOC_QUERYCAP};
+        use device_tools::hardware::video::{VIDIOC_ENUM_FMT, VIDIOC_ENUM_FRAMESIZES, VIDIOC_QUERYCAP};
 
         assert_eq!(VIDIOC_QUERYCAP, 0x8068_5600);
         assert_eq!(VIDIOC_ENUM_FMT, 0xC040_5602);

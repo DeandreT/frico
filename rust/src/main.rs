@@ -11,8 +11,8 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use frico_rs::common::{FricoError, TextRender};
-use frico_rs::{backup, device, firmware, hardware, kernel};
+use device_tools::common::{FricoError, TextRender};
+use device_tools::{backup, device, firmware, hardware, kernel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {

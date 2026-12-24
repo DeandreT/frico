@@ -11,11 +11,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use frico_diag_init::early::{
+use diag_init::early::{
     ROOT_COMPATIBLE, Sampler, Terminal, boot_environment, boottime, console, mount_sys,
     mount_virtual, read_small, read_sys, refuse_environment, supervise,
 };
-use frico_diag_init::policy::{
+use diag_init::policy::{
     ATTR_MAX, Charge, DT_MAX, PMIC, SAMPLE_PERIOD, Stop, TSENS, Temperatures, attribute,
     compatible_tokens, gadget_window,
 };

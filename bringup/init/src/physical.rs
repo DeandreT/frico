@@ -8,11 +8,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use frico_diag_init::early::{
+use diag_init::early::{
     ROOT_COMPATIBLE, Sampler, Terminal, boot_environment, boottime, mount_sys, open_sys, read_sys,
     refuse_environment, supervise,
 };
-use frico_diag_init::policy::{
+use diag_init::policy::{
     ATTR_MAX, BATTERY_COMPATIBLE, Charge, DT_MAX, Declaration, SAMPLE_PERIOD, Stop, Temperatures,
     attribute, compatible_tokens, dt_node_enabled, gadget_window, is_phoenix,
 };

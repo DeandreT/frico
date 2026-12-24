@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 
+[workspace]
+members = ["."]
+default-members = ["."]
+resolver = "3"
+
 [package]
-name = "frico-rs"
+name = "device-tools"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "Offline MIT-licensed Rust verification and read-only inspection CLI for Frico."
 publish = false
+default-run = "frico-rs"
 
 [lib]
-name = "frico_rs"
+name = "device_tools"
 path = "src/lib.rs"
 
 [[bin]]

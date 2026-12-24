@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "frico-diag-init"
+name = "diag-init"
 version = "0.1.0"
 dependencies = [
  "libc",
