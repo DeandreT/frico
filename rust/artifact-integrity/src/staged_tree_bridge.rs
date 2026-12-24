@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
-//! Restricted stdin operation for explicit native report directories.
+//! Staged-tree requests for flat native reports and manifest-pinned target overlays.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -10,16 +10,29 @@ use std::path::{Component, Path};
 use rustix::fs::fstat;
 use serde::{Deserialize, Serialize};
 
-use crate::confined::{open_dir_at, open_dir_path};
+use crate::confined::{
+    lstat_at, open_dir_at, open_dir_path, open_regular_at, read_regular_from_start,
+};
 use crate::digest::Sha256Digest;
 use crate::staged_tree::{
-    ExpectedEntry, ExpectedNode, MAX_NATIVE_FILES, TreePolicy, same_stat, verify_staged_tree,
+    ExpectedEntry, ExpectedNode, FileStamp, MAX_FILE_BYTES, MAX_NATIVE_FILES, TargetFile,
+    TreeError, TreePolicy, file_stamp, same_stat, verify_staged_tree,
+    verify_staged_tree_with_file_limit,
 };
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Policy {
-    NativeReports,
+#[serde(tag = "policy", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum TreeRequest {
+    NativeReports {
+        root_hex: String,
+        files: Vec<ReportRequest>,
+        max_file_bytes: u64,
+    },
+    TargetOverlay {
+        root_hex: String,
+        manifest_sha256: String,
+        file_limit: Option<(usize, u64)>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +54,39 @@ pub(crate) struct ReportVerdict {
 pub(crate) enum Refusal {
     InvalidTreeInput,
     StagedTreeRefused,
+    TargetManifest,
+    TargetDirectoryMode,
+    TargetUnexpectedEntry,
+    TargetInvalidEntry { index: usize },
+    TargetMissingEntry { index: usize },
+    TargetEntryKind { index: usize },
+    TargetEntryMode { index: usize },
+    TargetLink { index: usize },
+    TargetRead { index: usize },
+    TargetLimit,
+}
+
+impl From<TreeError> for Refusal {
+    fn from(error: TreeError) -> Self {
+        match error {
+            TreeError::RootMode | TreeError::DirectoryMode => Self::TargetDirectoryMode,
+            TreeError::UnexpectedEntry => Self::TargetUnexpectedEntry,
+            TreeError::InvalidEntry { index } | TreeError::DuplicateEntry { index } => {
+                Self::TargetInvalidEntry { index }
+            }
+            TreeError::MissingEntry { index } => Self::TargetMissingEntry { index },
+            TreeError::TargetKind { index } => Self::TargetEntryKind { index },
+            TreeError::EntryMode { index } => Self::TargetEntryMode { index },
+            TreeError::LinkTarget { index } => Self::TargetLink { index },
+            TreeError::OpenFile { index, .. } | TreeError::ReadFile { index, .. } => {
+                Self::TargetRead { index }
+            }
+            TreeError::EntryLimit | TreeError::ByteLimit | TreeError::DepthLimit => {
+                Self::TargetLimit
+            }
+            _ => Self::StagedTreeRefused,
+        }
+    }
 }
 
 fn open_explicit_root(raw: &[u8]) -> Result<OwnedFd, Refusal> {
@@ -70,9 +116,8 @@ fn open_explicit_root(raw: &[u8]) -> Result<OwnedFd, Refusal> {
     Ok(dir)
 }
 
-pub(crate) fn verify(
+pub(crate) fn verify_reports(
     root_hex: &str,
-    policy: Policy,
     files: &[ReportRequest],
     max_file_bytes: u64,
 ) -> Result<ReportVerdict, Refusal> {
@@ -94,19 +139,151 @@ pub(crate) fn verify(
                 },
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, Refusal>>()?;
     let root = open_explicit_root(&root_bytes)?;
     let identity = fstat(&root).map_err(|_| Refusal::StagedTreeRefused)?;
-    let policy = match policy {
-        Policy::NativeReports => TreePolicy::NativeReports,
-    };
-    let report = verify_staged_tree(root.as_fd(), policy, &expected, max_file_bytes)
-        .map_err(|_| Refusal::StagedTreeRefused)?;
+    let report = verify_staged_tree(
+        root.as_fd(),
+        TreePolicy::NativeReports,
+        &expected,
+        max_file_bytes,
+    )
+    .map_err(|_| Refusal::StagedTreeRefused)?;
     let bound = open_explicit_root(&root_bytes)?;
     let bound = fstat(bound).map_err(|_| Refusal::StagedTreeRefused)?;
     same_stat(&identity, &bound).map_err(|_| Refusal::StagedTreeRefused)?;
     Ok(ReportVerdict {
         checked_files: report.checked_files,
         mismatched_files: report.mismatched_files,
+    })
+}
+
+#[derive(Deserialize)]
+struct TargetManifest {
+    staged_files: Vec<TargetEntry>,
+}
+
+#[derive(Deserialize)]
+struct TargetEntry {
+    relative_path: String,
+    mode: String,
+    size_bytes: u64,
+    #[serde(flatten)]
+    node: TargetNode,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TargetNode {
+    File { sha256: String },
+    Symlink { linkname: String },
+}
+
+impl TargetEntry {
+    fn expected(&self) -> Result<ExpectedEntry<'_>, Refusal> {
+        let node = match (&self.node, self.mode.as_str()) {
+            (TargetNode::File { sha256 }, mode @ ("0644" | "0755")) => ExpectedNode::File {
+                mode: Some(if mode == "0644" { 0o644 } else { 0o755 }),
+                sha256: Sha256Digest::parse_strict(sha256).map_err(|_| Refusal::TargetManifest)?,
+                size: self.size_bytes,
+            },
+            (TargetNode::Symlink { linkname }, "0777")
+                if self.size_bytes == linkname.len() as u64 =>
+            {
+                ExpectedNode::Symlink { target: linkname }
+            }
+            _ => return Err(Refusal::TargetManifest),
+        };
+        Ok(ExpectedEntry {
+            path: &self.relative_path,
+            node,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct TargetVerdict {
+    canonical_tree_sha256: Sha256Digest,
+    checked_dirs: usize,
+    checked_symlinks: usize,
+    overlay_stamp: FileStamp,
+    files: Vec<TargetFile>,
+}
+
+/// Python owns the manifest schema. Read only the records from the exact bytes it parsed,
+/// avoiding a large stdin request or a permission to inherit the caller's descriptors.
+pub(crate) fn verify_target(
+    root_hex: &str,
+    manifest_sha256: &str,
+    file_limit: Option<(usize, u64)>,
+) -> Result<TargetVerdict, Refusal> {
+    const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+    let pin = Sha256Digest::parse_strict(manifest_sha256).map_err(|_| Refusal::InvalidTreeInput)?;
+    let raw = hex::decode(root_hex).map_err(|_| Refusal::InvalidTreeInput)?;
+    let stage = open_explicit_root(&raw)?;
+    let stage_stat = fstat(&stage).map_err(|_| Refusal::StagedTreeRefused)?;
+    if stage_stat.st_mode & 0o077 != 0 {
+        return Err(Refusal::StagedTreeRefused);
+    }
+    let name = OsStr::new("manifest.json");
+    let manifest = open_regular_at(stage.as_fd(), name).map_err(|_| Refusal::TargetManifest)?;
+    let manifest_stat = fstat(&manifest).map_err(|_| Refusal::TargetManifest)?;
+    let bytes = read_regular_from_start(manifest.as_fd(), MAX_MANIFEST_BYTES)
+        .map_err(|_| Refusal::TargetManifest)?;
+    if !Sha256Digest::of(&bytes).ct_eq(&pin) {
+        return Err(Refusal::TargetManifest);
+    }
+    let manifest: TargetManifest =
+        serde_json::from_slice(&bytes).map_err(|_| Refusal::TargetManifest)?;
+    let expected = manifest
+        .staged_files
+        .iter()
+        .map(TargetEntry::expected)
+        .collect::<Result<Vec<_>, _>>()?;
+    if expected.is_empty() {
+        return Err(Refusal::TargetManifest);
+    }
+    if let Some((index, limit)) = file_limit
+        && (limit == 0
+            || limit > MAX_FILE_BYTES
+            || !matches!(
+                expected.get(index).map(|entry| entry.node),
+                Some(ExpectedNode::File { .. })
+            ))
+    {
+        return Err(Refusal::InvalidTreeInput);
+    }
+    let overlay_name = OsStr::new("overlay");
+    let overlay =
+        open_dir_at(stage.as_fd(), overlay_name).map_err(|_| Refusal::StagedTreeRefused)?;
+    let overlay_stat = fstat(&overlay).map_err(|_| Refusal::StagedTreeRefused)?;
+    let report = verify_staged_tree_with_file_limit(
+        overlay.as_fd(),
+        TreePolicy::TargetOverlay,
+        &expected,
+        MAX_FILE_BYTES,
+        file_limit,
+    )?;
+    let bound = open_explicit_root(&raw)?;
+    same_stat(
+        &stage_stat,
+        &fstat(&bound).map_err(|_| Refusal::StagedTreeRefused)?,
+    )?;
+    same_stat(
+        &overlay_stat,
+        &lstat_at(bound.as_fd(), overlay_name).map_err(|_| Refusal::StagedTreeRefused)?,
+    )?;
+    same_stat(
+        &manifest_stat,
+        &lstat_at(bound.as_fd(), name).map_err(|_| Refusal::TargetManifest)?,
+    )?;
+    Ok(TargetVerdict {
+        canonical_tree_sha256: report
+            .canonical_tree_sha256
+            .ok_or(Refusal::StagedTreeRefused)?,
+        checked_dirs: report.checked_dirs,
+        checked_symlinks: report.checked_symlinks,
+        overlay_stamp: file_stamp(&overlay_stat),
+        files: report.target_files,
     })
 }

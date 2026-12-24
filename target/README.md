@@ -63,6 +63,8 @@ For complete `default` staging, set `FRICO_DSP_RUNTIME_BIN` to the [offline-buil
 
 `frico_target verify` checks manifest and embedded provenance coherence (via rooted no-follow directory traversal), profile completeness, `0755` overlay directory modes inside the private `0700` stage root, safety policy compliance, the independently pinned digest, size, mode and role of claimed DSP helpers, and OpenVR/SteamVR JSON contracts via [`xr/bridge/validate_steamvr_contract.py`](../xr/bridge/validate_steamvr_contract.py). It still verifies genuine legacy stages with no helper or the exact previously staged Python helper. Matching a self-supplied `manifest.json` does not prove upstream origin (`proves_release_authenticity: false`); origin integrity comes from staging verified `.pkg.tar.zst` archives + `SHA256SUMS` or matching an independently trusted `--expected-tree-sha256` / `--expected-manifest-sha256` pin.
 
+Verification requires the paired `frico-rs` artifact engine (set `FRICO_RS_BIN` for an offline source checkout). One request binds the overlay check to the exact outer manifest Python parsed. Rust verifies the exact set of staged entries, their types, modes, sizes and digests, and virtual-root symlink targets. Target keeps the independent profile, content, helper identity and XR checks. Keep the private stage quiescent during verification. An unavailable engine is an error; a refused overlay is unverified, and XR checks are skipped when the overlay structure or XR link paths could not safely be checked.
+
 ## System Assembly Integration
 
 Pass `<OUT>/overlay/` directly to [`system/`](../system/):
