@@ -4,10 +4,13 @@
 The opt-in diagnostic boots a verified **pico4-runtime** native bundle in an
 isolated ARM64 QEMU `virt` machine. A bundle may include Gamescope; the test
 does not start it or SteamVR. Use a hardware-free host with
-`qemu-system-aarch64`, Zig, OpenXR and Vulkan development headers (plus
-Khronos EGL, GLES2, and KHR headers when using `--check-zink`), and the
+`qemu-system-aarch64`, Zig, nightly Rust/Cargo with cached locked
+dependencies, libclang, OpenXR and Vulkan development headers (plus
+Khronos EGL, GLES2, KHR headers, and `readelf` for `--check-zink`), and the
 normal native bundle verification tools (`debugfs` and `e2fsck`). Use
 Python's `compression.zstd` or `zstd` to read the already-staged archives.
+ARM64 GNU builds use installed target std or build it offline from matching
+installed nightly `rust-src` with its bundled dependency sources.
 
 From the checkout, with existing read-only bundle and package directories
 and an existing private scratch directory outside both inputs and the repo:
@@ -31,7 +34,7 @@ and `xcb-util-keysyms` archives. There are no downloads.
 The guest boots the disk's systemd and uses the disk's pinned Monado,
 Vulkan loader, and OpenXR loader/runtime. Only the seven needed Lavapipe
 ELFs, relocated ICD, compiled stereo client (plus the small EGL/GLES Zink
-probe under `--check-zink`), and diagnostic scripts/units are added to guest
+Rust probe under `--check-zink`), and diagnostic scripts/units are added to guest
 RAM. The guest uses 1 GiB RAM, a dedicated 224 MiB tmpfs under `/run`, an
 80 MiB compressed initramfs cap, and a bounded QEMU deadline (120 seconds by
 default, 180 seconds with `--check-zink`). Each case uses an ordinary guest

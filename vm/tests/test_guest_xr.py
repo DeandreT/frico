@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -566,7 +565,7 @@ class GuestXRZinkTests(unittest.TestCase):
         self.assertIs(mock_run.call_args_list[0].kwargs["check_zink"], False)
         self.assertIs(mock_run.call_args_list[1].kwargs["check_zink"], True)
 
-    def test_compile_zink_probe_header_and_zig_and_timeout_guards(self):
+    def test_compile_zink_probe_header_tools_and_timeout_guards(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             # Empty header dir fails cleanly regardless of zig availability.
@@ -597,29 +596,55 @@ class GuestXRZinkTests(unittest.TestCase):
                 with self.assertRaisesRegex(guest_xr.GuestXRError, "zig compiler not found"):
                     guest_xr.compile_zink_probe(work / "probe", work_dir=work, include_root=complete_inc)
 
-            # TimeoutExpired is wrapped in GuestXRError and cleans up its temporary header dir.
+            for tool in ("cargo", "rustc", "readelf"):
+                installed = {name: f"/usr/bin/{name}" for name in ("zig", "cargo", "rustc", "readelf") if name != tool}
+                with (
+                    self.subTest(tool=tool),
+                    patch.object(guest_xr.shutil, "which", side_effect=installed.get),
+                    self.assertRaisesRegex(guest_xr.GuestXRError, f"{tool} not found"),
+                ):
+                    guest_xr.compile_zink_probe(work / "probe", work_dir=work, include_root=complete_inc)
+
+            # A timed-out tool is reaped and temporary build state is removed.
             with (
                 patch.object(guest_xr.shutil, "which", return_value="/usr/bin/zig"),
-                patch.object(
-                    guest_xr.subprocess,
-                    "run",
-                    side_effect=subprocess.TimeoutExpired(cmd=["zig", "cc"], timeout=5),
-                ),
+                patch.object(guest_xr.subprocess, "Popen") as popen,
+                patch.object(guest_xr, "_terminate_process_group") as terminate,
             ):
+                process = popen.return_value.__enter__.return_value
+                process.communicate.side_effect = [
+                    subprocess.TimeoutExpired(cmd=["rustc", "--print", "sysroot"], timeout=5),
+                    (b"", b""),
+                ]
                 with self.assertRaisesRegex(guest_xr.GuestXRError, "timed out after 5s"):
                     guest_xr.compile_zink_probe(
                         work / "probe", work_dir=work, include_root=complete_inc, timeout_seconds=5,
                     )
-            self.assertEqual(list(work.glob("zink-headers-*")), [])
+                terminate.assert_called_once_with(process)
+            self.assertEqual(list(work.glob("zink-build-*")), [])
 
-    def test_compile_zink_probe_builds_minimal_aarch64_elf(self):
+    def test_zink_abi_refuses_newer_glibc_or_unexpected_linked_providers(self) -> None:
+        libc = "(NEEDED) Shared library: [libc.so.6]\n"
+        guest_xr._verify_zink_probe_abi(libc + "Name: GLIBC_2.34")
+        for evidence in (
+            libc,
+            libc + "Name: GLIBC_2.35",
+            libc + "Name: GLIBC_2.34.1",
+            libc + "Name: GLIBC_PRIVATE",
+            libc + "(NEEDED) Shared library: [libEGL.so.1]\nName: GLIBC_2.17",
+        ):
+            with self.subTest(evidence=evidence), self.assertRaises(guest_xr.GuestXRError):
+                guest_xr._verify_zink_probe_abi(evidence)
+
+    def test_compile_zink_probe_builds_minimal_aarch64_elf(self) -> None:
         missing = [
             guest_xr.DEFAULT_KHRONOS_INCLUDE_DIR / subdir / header
             for subdir, header in guest_xr.ZINK_REQUIRED_HEADERS
             if not (guest_xr.DEFAULT_KHRONOS_INCLUDE_DIR / subdir / header).is_file()
         ]
-        if not shutil.which("zig") or missing:
-            self.skipTest("zig or required Khronos EGL/GLES2/KHR headers unavailable")
+        tools = [name for name in ("zig", "cargo", "rustc", "readelf") if not shutil.which(name)]
+        if missing or tools:
+            self.skipTest(f"Zink build prerequisites unavailable: headers={missing}, tools={tools}")
 
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -628,12 +653,9 @@ class GuestXRZinkTests(unittest.TestCase):
             self.assertGreater(len(data), 1024)
             self.assertLess(len(data), 256 * 1024)
             self.assertEqual(data[:4], b"\x7fELF")
-            self.assertEqual(list(work.glob("zink-headers-*")), [])
-            readelf = shutil.which("readelf")
-            if readelf:
-                dyn = subprocess.check_output([readelf, "-d", str(out_bin)], text=True)
-                needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
-                self.assertEqual(needed, ["libc.so.6"])
+            self.assertEqual(list(work.glob("zink-build-*")), [])
+            abi = subprocess.check_output(["readelf", "-dVW", str(out_bin)], text=True)
+            guest_xr._verify_zink_probe_abi(abi)
 
     def test_build_bootstrap_stages_zink_probe_digests_and_unit_only_when_enabled(self):
         import gzip

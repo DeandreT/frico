@@ -50,7 +50,7 @@ from _frico_audio_contract import (
     OPTIN_UNIT_DROPIN_RELS,
     PATCHED_SPA_ALSA_STAGED_REL,
     PINS_JSON_PATH,
-    PROBE_C_PATH,
+    PROBE_MANIFEST_PATH,
     STOCK_SPA_ALSA_REL,
     STOCK_SPA_SUPPORT_REL,
     AudioDiagError,
@@ -89,6 +89,7 @@ from _frico_audio_probe import (
     validate_pico4_parsed_configs,
 )
 from _frico_audio_sandbox import verify_audio_sandbox as _verify_audio_sandbox
+
 from frico_system.ext4 import Ext4Error, reject_symlink_ancestry
 from frico_system.integrity import (
     IntegrityError,
@@ -115,7 +116,7 @@ __all__ = [
     "OPTIN_UNIT_DROPIN_RELS",
     "PATCHED_SPA_ALSA_STAGED_REL",
     "PINS_JSON_PATH",
-    "PROBE_C_PATH",
+    "PROBE_MANIFEST_PATH",
     "REPO_ROOT",
     "STOCK_SPA_ALSA_REL",
     "STOCK_SPA_SUPPORT_REL",
@@ -468,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sbx.add_argument(
         "--skip-probe-compile",
         action="store_true",
-        help="Run spa-inspect and pw-config checks without compiling spa_alsa_probe.c",
+        help="Run spa-inspect and pw-config checks without building the ARM64 SPA-ALSA probe",
     )
     p_sbx.add_argument("--format", choices=("text", "json"), default="text")
 
