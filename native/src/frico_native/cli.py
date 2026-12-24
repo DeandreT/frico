@@ -209,6 +209,29 @@ def _render_compare_text(res: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_steam_compare_text(res: dict[str, Any]) -> str:
+    session = res["steam_session"]
+    counts = res["comparison"]
+    lines = [
+        f"Steam session: {session['status']} (offline static check only)",
+        f"  Base blockers: {counts['base_compatibility_blockers']}; "
+        f"overlay conflicts: {counts['overlay_conflicts']}; semantic conflicts: {counts['semantic_conflicts']}",
+    ]
+    if session["issue"]:
+        lines.append(f"  Issue: {session['issue']}")
+    if "target" in session:
+        lines.append(f"  gamescope-session.target: {session['target']['status']}")
+        for unit, status in session["services"].items():
+            edges = ", ".join(session["target"]["edges"][unit]) or "no target edge"
+            lines.append(f"  {unit}: {status} ({edges})")
+        lines.extend(f"  {name}: {status}" for name, status in session["steamvr_binaries"].items())
+        lines.append(f"  Steam Client: {session['steam_client']}")
+    if stage := res.get("firmware_stage"):
+        lines.append(f"  Private firmware stage: {stage['status']}")
+        lines.extend(f"    - {error}" for error in stage["errors"])
+    return "\n".join(lines)
+
+
 def _render_verify_text(res: dict[str, Any]) -> str:
     lines = [
         f"Frico Native Board Bundle Verification: {'PASS' if res['verified'] else 'FAIL'}",
@@ -311,6 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--bundle", type=Path, required=True, help="Existing frico_native bundle directory")
     p_cmp.add_argument("--base-dir", type=Path, required=True, help="Offline prepared ARM64 base directory")
     p_cmp.add_argument("--firmware-stage", type=Path, help="Also check an absolute private PICO 4 firmware stage (read-only)")
+    p_cmp.add_argument("--check-steam-session", action="store_true",
+                       help="Check the static Steam user launch graph on the proposed offline overlay")
     p_cmp.add_argument("--format", choices=("text", "json"), default="text")
 
     p_ver = sub.add_parser("verify", help="Strictly read-only verification of an existing native board bundle")
@@ -363,9 +388,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "compare-base":
-            res = compare_bundle_to_base(args.bundle, args.base_dir, firmware_stage=args.firmware_stage)
-            _print_result(res, args.format, _render_compare_text)
-            return 2 if args.firmware_stage is not None and not res["firmware_stage"]["passed"] else 0
+            res = compare_bundle_to_base(
+                args.bundle, args.base_dir, firmware_stage=args.firmware_stage,
+                check_steam_session=args.check_steam_session,
+            )
+            render = _render_steam_compare_text if args.check_steam_session else _render_compare_text
+            _print_result(res, args.format, render)
+            failed = any(not res[key]["passed"] for key in ("steam_session", "firmware_stage") if key in res)
+            return 2 if failed else 0
 
         if args.command == "verify":
             res = verify_native_bundle(args.bundle_dir)
@@ -381,7 +411,19 @@ def main(argv: list[str] | None = None) -> int:
         KernelVerifyError,
         PathSafetyError,
     ) as exc:
+        if args.command == "compare-base" and args.check_steam_session:
+            if isinstance(exc, (BundleVerifyError, KernelVerifyError)):
+                print("error: Steam session comparison requires a valid, verified native bundle.", file=sys.stderr)
+                return 2
+            if not isinstance(exc, PathSafetyError):
+                print("error: Steam session comparison could not inspect the offline inputs.", file=sys.stderr)
+                return 2
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError:
+        if args.command != "compare-base" or not args.check_steam_session:
+            raise
+        print("error: Steam session comparison could not read the offline inputs.", file=sys.stderr)
         return 2
 
 

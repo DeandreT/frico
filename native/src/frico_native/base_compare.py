@@ -355,7 +355,9 @@ def _read_regular_text_nofollow(path: Path, max_bytes: int) -> str | None:
         os.close(fd)
 
 
-def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
+def _scan_base_metadata(
+    base_dir: Path, sys_vfs: Any, *, excluded_paths: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Bounded read-only lstat/readlink walk of ``base_dir`` without following symlinks."""
     entries: dict[str, _BaseEntry] = {}
     special_files: list[str] = []
@@ -371,6 +373,7 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
     largest_regular_file_bytes = 0
     largest_regular_file_path: str | None = None
     truncated = False
+    excluded_link_parts = {path.rsplit("/", 1)[-1] for path in excluded_paths}
 
     def _walk(cur_dir: Path, rel_parts: list[str], depth: int) -> None:
         nonlocal total_scanned, regular_file_count, estimated_regular_file_bytes
@@ -387,6 +390,10 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
         for dirent in dirents:
             if dirent.name in (".", ".."):
                 continue
+            child_rel_parts = [*rel_parts, dirent.name]
+            raw_rel = "/".join(child_rel_parts)
+            if raw_rel in excluded_paths:
+                continue
             if total_scanned >= MAX_BASE_ENTRIES:
                 truncated = True
                 return
@@ -394,8 +401,6 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
 
             child = Path(dirent.path)
             st = os.lstat(child)
-            child_rel_parts = rel_parts + [dirent.name]
-            raw_rel = "/".join(child_rel_parts)
             distinct_uid_gids.add((st.st_uid, st.st_gid))
 
             if raw_rel.startswith("home/") and len(child_rel_parts) >= 2:
@@ -429,6 +434,10 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
                     return
             elif stat.S_ISLNK(st.st_mode):
                 target = os.readlink(child)
+                if excluded_link_parts.intersection(target.split("/")):
+                    # The legacy base auditors can follow in-root links. In the
+                    # home-free session comparison, refuse aliases before those reads.
+                    raise PathSafetyError("The offline base contains a link that may enter an excluded user tree.")
                 try:
                     sys_vfs.resolve_virtual_symlink(raw_rel, target)
                 except Exception as exc:
@@ -478,7 +487,9 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
     _walk(base_dir, [], 0)
 
     non_root_passwd_accounts: list[str] = []
-    passwd_ent, _, _ = _resolve_entry_in_base(entries, "etc/passwd", sys_vfs)
+    passwd_ent = None
+    if not excluded_paths:
+        passwd_ent, _, _ = _resolve_entry_in_base(entries, "etc/passwd", sys_vfs)
     if passwd_ent is not None and passwd_ent.kind == "file":
         txt = _read_regular_text_nofollow(passwd_ent.host_path, MAX_PASSWD_BYTES)
         if txt:
@@ -1866,6 +1877,7 @@ def compare_base_rootfs(
     expected_audio_manifest_sha256: str | None = None,
     require_pinned_audio_plugin: bool = True,
     firmware_stage: Path | None = None,
+    steam_overlays: tuple[tuple[str, Path], ...] | None = None,
 ) -> dict[str, Any]:
     """Compare an explicitly supplied offline prepared ARM64 base rootfs against staged overlays.
 
@@ -1881,17 +1893,32 @@ def compare_base_rootfs(
     sf_elf, sf_systemd_vm = import_frico_steamframe_extras()
     _, _, sys_integrity, sys_vfs = import_frico_system()
 
+    if steam_overlays is not None:
+        # The legacy live-root probe uses paths beneath these directories. Don't
+        # let it traverse a symlink in the home-free comparison.
+        if any((base_dir / prefix).is_symlink() for prefix in ("proc", "sys")):
+            raise BaseCompareError("Refusing pseudo-filesystem aliases in the offline base.")
+        from ._imports import import_steam_launch_graph
+
+        launch = import_steam_launch_graph()
+
     try:
         base_abs = validate_offline_base_dir(base_dir)
     except PathSafetyError as exc:
         raise BaseCompareError(str(exc)) from exc
+
+    if steam_overlays is not None:
+        scan = _scan_base_metadata(base_abs, sys_vfs, excluded_paths=launch.PRIVATE_TREES)
+        if scan["truncated"]:
+            raise PathSafetyError("Steam session comparison is inconclusive: the base path screening was incomplete.")
 
     try:
         rootfs_report = sf_rootfs.audit_rootfs(base_abs).to_dict()
     except Exception as exc:
         raise BaseCompareError(f"frico_steamframe rootfs audit failed on {base_abs}: {exc}") from exc
 
-    scan = _scan_base_metadata(base_abs, sys_vfs)
+    if steam_overlays is None:
+        scan = _scan_base_metadata(base_abs, sys_vfs)
     base_entries: dict[str, _BaseEntry] = scan["entries"]
     scan_truncated = bool(scan["truncated"])
 
@@ -2464,4 +2491,44 @@ def compare_base_rootfs(
                 return any(kind is not None and (not directory or kind != "dir") for kind in kinds)
 
             result["firmware_stage"] = check_firmware_stage(firmware_stage, conflicts=conflicts)
+    if steam_overlays is not None:
+        # Emit only aggregate baseline evidence in the Steam opt-in. The legacy
+        # report includes owner paths, package configuration, and link targets.
+        destinations = {}
+        ambiguous_overlay = False
+        for item in overlay_entries:
+            path, kind = item["relative_path"], item["kind"]
+            if path in destinations and (kind != "dir" or destinations[path] != "dir"):
+                ambiguous_overlay = True
+            destinations[path] = kind
+        ambiguous_overlay |= any(
+            destinations.get(str(parent), "dir") != "dir"
+            for path in destinations for parent in Path(path).parents
+        )
+        if file_conflicts or runtime_prereqs["semantic_conflicts"]:
+            steam_session = launch.launch_result("blocked", "overlay_conflict")
+        elif not suitable_separate_overlay_review:
+            steam_session = launch.launch_result("blocked", "base_incompatible")
+        elif target_dir is None or ambiguous_overlay:
+            steam_session = launch.launch_result("inconclusive", "overlay_view_ambiguous")
+        else:
+            steam_session = launch.inspect_static_launch_graph(
+                base_abs, target_dir / "overlay", additional_overlays=steam_overlays,
+            )
+        report = {
+            "schema_version": 1,
+            "read_only": True,
+            "base_binaries_executed": False,
+            "boot_ready": False,
+            "comparison": {
+                "system_tree_scan_complete": not scan_truncated,
+                "base_compatibility_blockers": len(base_compatibility_blockers),
+                "overlay_conflicts": len(file_conflicts),
+                "semantic_conflicts": len(runtime_prereqs["semantic_conflicts"]),
+            },
+            "steam_session": steam_session,
+        }
+        if firmware_stage is not None:
+            report["firmware_stage"] = result["firmware_stage"]
+        return report
     return result

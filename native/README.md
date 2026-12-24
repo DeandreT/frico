@@ -69,6 +69,10 @@ With [`--firmware-stage DIR`](firmware-stage.md), `compare-base` checks the
 separate private firmware staging output read-only. It neither merges firmware
 nor verifies a live device.
 
+With [`--check-steam-session`](steam-session.md), `compare-base` checks the
+offline Steam Frame user target against the proposed overlay and emits a
+redacted static launch report. It does not start the session.
+
 For a clean eligible subset with no reported conflicts, the handoff shows
 `frico_native build --assemble-rootfs` with the same inputs and opt-ins. Supply
 a new private output directory outside the repository. The native builder

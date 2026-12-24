@@ -119,3 +119,11 @@ def import_system_network() -> ModuleType:
 def import_system_power() -> ModuleType:
     """Import ``system/power/check_power_prereqs.py`` read-only."""
     return _load_sibling_module("_frico_system_power_check", "system/power/check_power_prereqs.py")
+
+
+def import_steam_launch_graph() -> ModuleType:
+    """Load the shared XR static launch inspector only for an explicit session check."""
+    _ensure_sys_path("xr/session")
+    import frico_xr_session.launch_graph as launch_graph  # type: ignore[import-not-found]
+
+    return launch_graph
