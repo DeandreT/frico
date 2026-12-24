@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 import importlib.util
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-from typing import Protocol, TypedDict, cast
+from typing import BinaryIO, Protocol, TypedDict, cast
 from urllib.request import OpenerDirector
 
 from .common import REPO_ROOT, reject_symlink_components
@@ -363,8 +365,7 @@ def fetch_pinned_plan(
     return total_bytes
 
 
-def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
-    """Strictly verify every required archive in read-only `--inputs-dir` (no symlinks, no writes)."""
+def _checked_inputs_dir(inputs_dir: Path) -> Path:
     checked_dir = reject_symlink_components(inputs_dir, "--inputs-dir")
     if not checked_dir.exists():
         raise RuntimeError(f"Offline --inputs-dir does not exist: {checked_dir}")
@@ -373,7 +374,22 @@ def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
         raise RuntimeError(
             f"Offline --inputs-dir is not a real directory: {checked_dir}"
         )
+    return checked_dir
 
+
+def _checked_archive_path(checked_dir: Path, item: PinnedPackage) -> Path:
+    path = checked_dir / item.filename
+    if not os.path.lexists(path):
+        raise RuntimeError(
+            f"Missing required pinned archive in --inputs-dir: {item.filename}\n"
+            "Stage pinned inputs first with --fetch-only --dest <NEW_DIR> or run with --fetch-ephemeral."
+        )
+    _check_archive_metadata(path, item.expected_size)
+    return path
+
+
+@contextmanager
+def _local_system_imports() -> Generator[None, None, None]:
     # Load the checkout's artifact boundary only for real offline verification.
     # The standalone runner also works from a foreign cwd with Python -I.
     system_src = REPO_ROOT / "system" / "src"
@@ -384,27 +400,25 @@ def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
             system_src / "frico_system" / "__init__.py"
         ):
             raise RuntimeError("Expected the checkout's local frico_system package.")
-        from frico_system.integrity import IntegrityError, sha256_file_bounded
+        yield
     finally:
         sys.path.pop(0)
 
+
+def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
+    """Strictly verify required archives in read-only `--inputs-dir` in plan order."""
+    checked_dir = _checked_inputs_dir(inputs_dir)
+    with _local_system_imports():
+        from frico_system.integrity import FileCheck, IntegrityError, check_files
+
     total_bytes = 0
     for item in items:
-        pkg_path = checked_dir / item.filename
-        if not os.path.lexists(pkg_path):
-            raise RuntimeError(
-                f"Missing required pinned archive in --inputs-dir: {item.filename}\n"
-                "Stage pinned inputs first with --fetch-only --dest <NEW_DIR> or run with --fetch-ephemeral."
-            )
-        _check_archive_metadata(pkg_path, item.expected_size)
-        try:
-            # The Rust reader independently opens only a regular file without
-            # following the leaf and reports the byte count from the hashed read.
-            actual_sha, actual_size = sha256_file_bounded(
-                pkg_path, max_bytes=item.expected_size, follow_symlinks=False
-            )
-        except IntegrityError as exc:
-            raise RuntimeError(str(exc)) from None
+        pkg_path = _checked_archive_path(checked_dir, item)
+        match next(check_files([FileCheck(pkg_path, item.expected_size)])):
+            case IntegrityError() as exc:
+                raise RuntimeError(str(exc)) from None
+            case actual_sha, actual_size:
+                pass
         if actual_size != item.expected_size:
             raise RuntimeError(
                 f"Size mismatch for {item.filename}: got {actual_size}, expected {item.expected_size}"
@@ -419,3 +433,40 @@ def verify_offline_inputs(inputs_dir: Path, items: list[PinnedPackage]) -> int:
             f"Verified input total ({total_bytes} B) exceeds 350 MiB cap ({MAX_COMPRESSED_BYTES} B)"
         )
     return total_bytes
+
+
+@contextmanager
+def snapshot_offline_inputs(
+    inputs_dir: Path, items: list[PinnedPackage], scratch: Path
+) -> Generator[tuple[int, dict[str, BinaryIO]], None, None]:
+    """Admit the full plan, then keep one verified archive stream per pin."""
+    verified_bytes = verify_offline_inputs(inputs_dir, items)
+    with _local_system_imports():
+        from frico_system._file_integrity import (
+            IntegrityError,
+            verified_package_snapshot,
+        )
+
+    with ExitStack() as opened:
+        archives: dict[str, BinaryIO] = {}
+        for item in items:
+            # Recheck the source policy before reopening. Only the paired
+            # engine's verified snapshot will ever reach either tar pass.
+            path = _checked_archive_path(_checked_inputs_dir(inputs_dir), item)
+            try:
+                archive, (_, actual_size) = opened.enter_context(
+                    verified_package_snapshot(
+                        path,
+                        item.sha256,
+                        max_bytes=item.expected_size,
+                        directory=scratch,
+                    )
+                )
+            except IntegrityError as exc:
+                raise RuntimeError(str(exc)) from None
+            if actual_size != item.expected_size:
+                raise RuntimeError(
+                    f"Size mismatch for {item.filename}: got {actual_size}, expected {item.expected_size}"
+                )
+            archives[item.filename] = archive
+        yield verified_bytes, archives
