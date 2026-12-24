@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::env;
+use std::{env, io};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
@@ -67,6 +67,8 @@ enum Command {
 enum DeviceCommand {
     /// Evaluate compatibility gates offline from a sanitized probe JSON file.
     Assess(device::AssessCliArgs),
+    #[command(hide = true)]
+    PythonV1,
 }
 
 #[derive(Debug, Subcommand)]
@@ -204,6 +206,10 @@ fn main() -> ExitCode {
                     args.recovery_manifest.as_deref(),
                 ),
                 format,
+            ),
+            DeviceCommand::PythonV1 => emit_result(
+                device::python_bridge::run(io::stdin().lock()),
+                OutputFormat::Json,
             ),
         },
         Command::Backup { command } => match command {

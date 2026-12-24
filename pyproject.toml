@@ -29,6 +29,8 @@ target-version = "py310"
 src = ["src", "tools"]
 
 [tool.ruff.per-file-target-version]
+"src/frico/_assessment.py" = "py310"
+"src/frico/_engine.py" = "py310"
 "tools/frico_dev.py" = "py311"
 "tools/_frico_dev_parts/__init__.py" = "py311"
 "tools/_frico_dev_parts/clean_base.py" = "py311"
@@ -40,6 +42,7 @@ src = ["src", "tools"]
 "tools/_frico_dev_parts/plan_state.py" = "py311"
 "tools/_frico_dev_parts/plan_xr.py" = "py311"
 "tools/_frico_dev_parts/policy.py" = "py311"
+"tools/_frico_dev_parts/rust_engine.py" = "py311"
 "tools/_frico_dev_parts/suites.py" = "py311"
 "tools/_frico_dev_parts/vm.py" = "py311"
 "tools/python_quality.py" = "py315"
@@ -51,7 +54,7 @@ extend-select = ["ANN", "I", "PYI"]
 force-sort-within-sections = true
 
 [tool.ty.environment]
-root = ["tools"]
+root = ["src", "tools"]
 python-version = "3.15"
 
 [tool.ty.rules]

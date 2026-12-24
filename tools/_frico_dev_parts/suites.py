@@ -13,6 +13,7 @@ import sys
 from typing import Any, TextIO
 
 from .policy import REPO_ROOT, DevToolError
+from .rust_engine import offline_engine_env
 
 _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_NETWORK_STAGED_DIR",
@@ -111,32 +112,38 @@ def run_python_suites(
         return 0
 
     failures: list[str] = []
-    for suite in suites:
-        resolved_pypath = os.pathsep.join(
-            str((repo_root / p).resolve()) for p in suite.pythonpath_parts
-        )
-        env = os.environ.copy()
-        env.pop("PYTHONPATH", None)
-        for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
-            env.pop(live_var, None)
-        env["PYTHONPATH"] = resolved_pypath
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    with offline_engine_env(
+        repo_root,
+        os.environ,
+        needed=runner is subprocess.run
+        and any(suite.name == "root" for suite in suites),
+    ) as suite_env:
+        for suite in suites:
+            resolved_pypath = os.pathsep.join(
+                str((repo_root / p).resolve()) for p in suite.pythonpath_parts
+            )
+            env = suite_env.copy()
+            env.pop("PYTHONPATH", None)
+            for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
+                env.pop(live_var, None)
+            env["PYTHONPATH"] = resolved_pypath
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-        cmd = [sys.executable, "-m", "unittest", "discover"]
-        if suite.pattern:
-            cmd.extend(["-p", suite.pattern])
-        cmd.extend(["-s", suite.test_dir])
-        if verbose:
-            cmd.append("-v")
+            cmd = [sys.executable, "-m", "unittest", "discover"]
+            if suite.pattern:
+                cmd.extend(["-p", suite.pattern])
+            cmd.extend(["-s", suite.test_dir])
+            if verbose:
+                cmd.append("-v")
 
-        print(
-            f"==> [{suite.name}] PYTHONPATH={os.pathsep.join(suite.pythonpath_parts)}",
-            file=out,
-            flush=True,
-        )
-        res = runner(cmd, cwd=str(repo_root), env=env, check=False)
-        if res.returncode != 0:
-            failures.append(suite.name)
+            print(
+                f"==> [{suite.name}] PYTHONPATH={os.pathsep.join(suite.pythonpath_parts)}",
+                file=out,
+                flush=True,
+            )
+            res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+            if res.returncode != 0:
+                failures.append(suite.name)
 
     if failures:
         print(f"FAILED Python suite(s): {', '.join(failures)}", file=out)

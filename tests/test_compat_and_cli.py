@@ -8,17 +8,22 @@ import copy
 import io
 import json
 import os
+from pathlib import Path
+import shutil
 import sys
 import tempfile
-import tomllib
-import unittest
-from pathlib import Path
 from typing import Any
+import unittest
+from unittest.mock import patch
 
-from frico.cli import main
-from frico.compat import assess_probe_report, parse_kernel_version
 from tests.test_image_inspect import _build_gpt_image
 from tests.test_probe_mock_adb import _MOCK_ADB_SCRIPT, _pico4_device_fixture
+import tomllib
+
+from frico._assessment import AssessmentError, require_assessment_engine
+from frico._engine import EngineUnavailable, run_engine
+from frico.cli import main
+from frico.compat import assess_probe_report, parse_kernel_version
 
 
 def _sample_probe_report(
@@ -81,6 +86,92 @@ def _sample_probe_report(
 
 
 class CompatAndCliTests(unittest.TestCase):
+    def test_missing_pair_does_not_search_path_or_start_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "frico-rs").write_text("#!/bin/sh\nexit 99\n", encoding="ascii")
+            (root / "frico-rs").chmod(0o700)
+            with (
+                patch.dict(os.environ, {"PATH": str(root)}, clear=True),
+                patch.object(sys, "prefix", str(root)),
+                patch("frico.cli.run_read_only_probe") as collect,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(main(["probe", "--usb", "--format", "json"]), 2)
+            collect.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["stop_code"], "ASSESSMENT_ENGINE_UNAVAILABLE")
+            self.assertNotIn(tmp, output.getvalue())
+
+            with (
+                patch.dict(os.environ, {"FRICO_RS_BIN": str(root / "frico-rs")}),
+                self.assertRaisesRegex(AssessmentError, "unavailable"),
+            ):
+                require_assessment_engine()
+
+    def test_install_prefix_pair_runs_without_path_or_override(self) -> None:
+        engine = Path(os.environ.get("FRICO_RS_BIN", Path(sys.prefix) / "bin/frico-rs"))
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            (prefix / "bin").mkdir()
+            shutil.copy2(engine, prefix / "bin/frico-rs")
+            with patch.dict(os.environ, {"PATH": "/nonexistent"}, clear=True), patch.object(sys, "prefix", tmp):
+                report = assess_probe_report(_sample_probe_report())
+        self.assertEqual(report["schema_version"], "frico.assessment.v1")
+        self.assertFalse(report["device_installation_allowed"])
+
+    def test_shared_engine_enforces_output_and_time_limits(self) -> None:
+        arguments = ("--version",)
+        version = run_engine(arguments, timeout=5, output_limit=1024)
+        self.assertEqual(version.returncode, 0)
+        self.assertIn(b"frico-rs", version.stdout)
+        self.assertEqual(
+            run_engine(arguments, timeout=5, output_limit=len(version.stdout)), version
+        )
+        with self.assertRaisesRegex(EngineUnavailable, "^The offline Rust engine is unavailable"):
+            run_engine(arguments, timeout=5, output_limit=len(version.stdout) - 1)
+        with self.assertRaises(EngineUnavailable):
+            run_engine(arguments, timeout=1e-9, output_limit=1024)
+
+    def test_shared_engine_executes_the_pinned_inode(self) -> None:
+        engine = Path(os.environ.get("FRICO_RS_BIN", Path(sys.prefix) / "bin/frico-rs"))
+        with tempfile.TemporaryDirectory() as tmp:
+            pair = Path(tmp) / "frico-rs"
+            shutil.copy2(engine, pair)
+            read = os.read
+            replaced = False
+
+            def replace_name_after_magic(fd: int, size: int) -> bytes:
+                nonlocal replaced
+                data = read(fd, size)
+                if not replaced and size == 4 and data == b"\x7fELF":
+                    pair.unlink()
+                    pair.write_bytes(b"not the verified inode")
+                    replaced = True
+                return data
+
+            with (
+                patch.dict(os.environ, {"FRICO_RS_BIN": str(pair)}),
+                patch("frico._engine.os.read", side_effect=replace_name_after_magic),
+            ):
+                result = run_engine(("--version",), timeout=5, output_limit=1024)
+            self.assertTrue(replaced)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(b"frico-rs", result.stdout)
+
+    def test_legacy_report_cannot_echo_untrusted_observation_fields(self) -> None:
+        probe = _sample_probe_report()
+        marker = "2345_PRIVATE_OBSERVATION"
+        probe["runtime_observed"]["kernel_release"] += marker
+        probe["runtime_observed"]["device_tree"]["compatible"].append(marker)
+        probe["runtime_observed"]["device_tree"]["model"] = marker
+        probe["properties"]["identity"]["ro.board.platform"] = f"kona-{marker}"
+        report = assess_probe_report(probe)
+        self.assertNotIn(marker, json.dumps(report))
+        gate_ids = {gate["gate_id"]: gate["evidence"] for gate in report["gates"]}
+        self.assertIn("kernel_release", gate_ids["kernel_and_rust_support"])
+        self.assertIn("device_tree_compatible", gate_ids["display_and_gpu"])
+        self.assertNotIn("target_compatible", report)
+
     def test_parse_kernel_version(self) -> None:
         self.assertEqual(parse_kernel_version("4.19.81-perf+"), (4, 19, 81))
         self.assertEqual(parse_kernel_version("6.12.2-test1"), (6, 12, 2))
@@ -124,6 +215,8 @@ class CompatAndCliTests(unittest.TestCase):
         self.assertEqual(by_id["bootloader_authorization"]["status"], "WARN")
         # Live CONFIG_RUST config is unknown from a read-only ADB probe even for >= 6.1.
         self.assertEqual(by_id["kernel_and_rust_support"]["status"], "UNKNOWN")
+        self.assertEqual(by_id["kernel_and_rust_support"]["evidence"]["parsed_version"], [6, 12, 0])
+        self.assertNotIn("min_rust_kernel", by_id["kernel_and_rust_support"]["evidence"])
         self.assertFalse(assessment["native_boot_ready"])
         self.assertEqual(assessment["overall_status"], "BLOCKED_ON_PREREQUISITES")
 

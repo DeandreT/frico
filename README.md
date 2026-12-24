@@ -21,6 +21,10 @@ Runs the default isolated offline Python test suites using test fixtures, with n
 make test
 ```
 
+The root suite uses a trusted `FRICO_RS_BIN` if supplied; otherwise it builds
+one temporary host `frico-rs` using installed nightly Rust and cached
+dependencies. See [offline Rust pairing](docs/python-tooling.md#offline-rust-pairing-for-the-root-suite).
+
 Optional offline native suites (`make test-xr`, `make test-graphics`, `make test-rust`) are separate. See [PICO 4 bring-up](bringup/README.md#offline-checks) for the opt-in diagnostic tests.
 
 ### 2. Optional Online Staging (Opt-In)
