@@ -21,9 +21,8 @@ use frico_rs::hardware::video::{
     V4L2_CAP_VIDEO_CAPTURE, V4L2_CAP_VIDEO_CAPTURE_MPLANE, V4L2_CAP_VIDEO_M2M_MPLANE,
     V4L2_FMT_FLAG_COMPRESSED, V4L2_FMT_FLAG_DYN_RESOLUTION, V4L2_FRMSIZE_TYPE_CONTINUOUS,
     V4L2_FRMSIZE_TYPE_DISCRETE, V4L2_FRMSIZE_TYPE_STEPWISE, V4l2Capability, V4l2Errno, V4l2FmtDesc,
-    V4l2FrmSizeEnum, V4l2Transport, VIDEO_MAJOR, VIDIOC_ENUM_FMT, VIDIOC_ENUM_FRAMESIZES,
-    VIDIOC_QUERYCAP, VideoDeviceNodeInfo, inspect_video_transport, parse_video_device_path,
-    v4l2_fourcc, validate_video_node_fd,
+    V4l2FrmSizeEnum, V4l2Transport, VIDEO_MAJOR, VideoDeviceNodeInfo, inspect_video_transport,
+    parse_video_device_path, v4l2_fourcc, validate_video_node_fd,
 };
 use frico_rs::hardware::{
     BatteryChargeStatus, BatteryHealth, BoardIdentityStatus, DeviceTreeSource,
@@ -759,6 +758,8 @@ fn video_uapi_abi_layout_and_opcodes_match_linux_x86_64_and_aarch64() {
         not(target_env = "musl")
     ))]
     {
+        use frico_rs::hardware::video::{VIDIOC_ENUM_FMT, VIDIOC_ENUM_FRAMESIZES, VIDIOC_QUERYCAP};
+
         assert_eq!(VIDIOC_QUERYCAP, 0x8068_5600);
         assert_eq!(VIDIOC_ENUM_FMT, 0xC040_5602);
         assert_eq!(VIDIOC_ENUM_FRAMESIZES, 0xC02C_564A);

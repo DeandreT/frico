@@ -89,6 +89,8 @@ enum HardwareCommand {
     Inspect(hardware::InspectArgs),
     /// Inspect read-only V4L2 video device capabilities on an explicit device node.
     Video(hardware::VideoArgs),
+    /// Correlate Phoenix camera, audio and radio registration in an offline root.
+    Registration(hardware::registration::Args),
 }
 
 #[derive(Debug, Subcommand)]
@@ -216,6 +218,9 @@ fn main() -> ExitCode {
         Command::Hardware { command } => match command {
             HardwareCommand::Inspect(args) => emit_result(hardware::inspect(&args), format),
             HardwareCommand::Video(args) => emit_result(hardware::video(&args), format),
+            HardwareCommand::Registration(args) => {
+                emit_result(hardware::registration::inspect(&args), format)
+            }
         },
         Command::Kernel { command } => match command {
             KernelCommand::Check(args) => emit_result(kernel::check(&args), format),
