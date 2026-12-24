@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise the paired intake gates with fabricated evidence and fake ADB only."""
 
-from collections.abc import Iterator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 import json
 import os
@@ -31,7 +31,7 @@ _RUNTIME = [
 class ProbeIdentityIntakeTests(unittest.TestCase):
     def _call(
         self, caller: str, harness: _FakeAdbHarness, *, serial: str | None = None
-    ) -> dict[str, object]:
+    ) -> Mapping[str, object]:
         adb_bin = str(harness.adb_bin)
         if caller == "probe":
             return run_read_only_probe(
@@ -67,7 +67,9 @@ class ProbeIdentityIntakeTests(unittest.TestCase):
         return [["devices", "-l"], *[["-s", _SERIAL, *query] for query in queries]]
 
     @contextmanager
-    def _capture_only_sanitized_requests(self) -> Iterator[list[dict[str, object]]]:
+    def _capture_only_sanitized_requests(
+        self,
+    ) -> Generator[list[dict[str, object]], None, None]:
         payloads: list[dict[str, object]] = []
 
         def observe(

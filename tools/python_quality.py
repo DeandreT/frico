@@ -6,7 +6,6 @@ import platform
 import re
 import subprocess
 import sys
-import tomllib
 from typing import cast
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +23,8 @@ def table(value: object) -> dict[str, object]:
 
 
 def load_config() -> dict[str, object]:
+    import tomllib
+
     with (ROOT / "pyproject.toml").open("rb") as source:
         config: dict[str, object] = tomllib.load(source)
     return config
@@ -51,8 +52,19 @@ def tool_pins(config: dict[str, object]) -> dict[str, str]:
 def checked_files(config: dict[str, object]) -> dict[str, str]:
     """Map each enforced file to its Python floor from Ruff's per-file targets."""
     ruff = table(table(config.get("tool")).get("ruff"))
+    targets = table(ruff.get("per-file-target-version"))
+    for module in sorted((ROOT / "src/frico").rglob("*.py")):
+        if not module.is_file():
+            continue
+        path = module.relative_to(ROOT).as_posix()
+        if targets.get(path) != "py310":
+            raise QualityError(
+                f'Set "{path}" = "py310" in [tool.ruff.per-file-target-version] '
+                "to register this installed Python 3.10 module."
+            )
+
     files: dict[str, str] = {}
-    for path, target in table(ruff.get("per-file-target-version")).items():
+    for path, target in targets.items():
         match = re.fullmatch(r"py3(\d+)", target) if isinstance(target, str) else None
         if match is None or not (ROOT / path).is_file():
             raise QualityError(f"Expected an existing file and pyXY target: {path}")
