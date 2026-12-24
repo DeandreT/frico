@@ -96,6 +96,74 @@ REQUIRED_GRAPHICS_SONAMES: tuple[str, ...] = (
     "libSDL2-2.0.so.0",
 )
 
+# Verified GLVND + Wayland/XCB/GBM dispatch libraries required for Gamescope/Xwayland
+# OpenGL/EGL/GLX dispatch under MESA_LOADER_DRIVER_OVERRIDE=zink on Steam Frame ARM64.
+REQUIRED_EGL_GLX_DISPATCH_SONAMES: tuple[str, ...] = (
+    "libEGL.so.1",
+    "libGLESv2.so.2",
+    "libOpenGL.so.0",
+    "libGL.so.1",
+    "libGLdispatch.so.0",
+    "libGLX.so.0",
+    "libwayland-egl.so.1",
+    "libxcb-glx.so.0",
+    "libgbm.so.1",
+)
+
+EGL_VENDOR_SEARCH_DIRS: tuple[str, ...] = (
+    "etc/glvnd/egl_vendor.d",
+    "usr/share/glvnd/egl_vendor.d",
+)
+
+GBM_BACKEND_SEARCH_DIRS: tuple[str, ...] = (
+    "usr/lib/gbm",
+    "lib/gbm",
+    "usr/lib/aarch64-linux-gnu/gbm",
+    "lib/aarch64-linux-gnu/gbm",
+)
+
+DRI_SEARCH_DIRS: tuple[str, ...] = (
+    "usr/lib/dri",
+    "lib/dri",
+    "usr/lib/aarch64-linux-gnu/dri",
+    "lib/aarch64-linux-gnu/dri",
+)
+
+_GALLIUM_SONAME_RE = re.compile(r"^libgallium(?:-[A-Za-z0-9.+_-]+)?\.so(?:\.[0-9A-Za-z._+-]+)*$")
+_GLVND_EGL_FORMAT_VERSION_RE = re.compile(r"^1(?:\.0(?:\.\d+)?)?$")
+
+# Direct DT_NEEDED entries found on a Mesa libdril_dri.so stub (no Gallium, DRM, or Vulkan linkage).
+_DRIL_STUB_ONLY_DEPS: frozenset[str] = frozenset(
+    {
+        "libgbm.so.1",
+        "libc.so.6",
+        "libm.so.6",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "ld-linux-aarch64.so.1",
+    }
+)
+
+_UNSAFE_PATH_STATUSES: frozenset[str] = frozenset({"escaping_symlink", "symlink_loop", "unsafe_path"})
+
+_STATUS_SEVERITY: dict[str, int] = {
+    "escaping_symlink": 100,
+    "symlink_loop": 95,
+    "unsafe_path": 90,
+    "wrong_elf_arch": 80,
+    "wrong_elf_format": 78,
+    "wrong_elf_type": 76,
+    "not_elf": 74,
+    "truncated_elf": 72,
+    "invalid_elf_structure": 70,
+    "directory_decoy": 68,
+    "special": 66,
+    "unreadable": 64,
+    "malformed_json": 60,
+    "unresolved_symlink": 30,
+    "missing": 20,
+}
+
 GAMESCOPE_OPENVR_MARKERS: tuple[bytes, ...] = (
     b"COpenVRBackend",
     b"--backend",
@@ -292,10 +360,11 @@ class TwoLayerRoot:
                 continue
             if part == "..":
                 if not resolved_parts:
+                    safe_chain = tuple((vp, "<unsafe-symlink-target>") for vp, _ in chain)
                     return VirtualLookup(
                         requested=vpath,
                         status="escaping_symlink",
-                        symlink_chain=tuple(chain),
+                        symlink_chain=safe_chain,
                         detail="symlink target escapes virtual root",
                     )
                 resolved_parts.pop()
@@ -323,22 +392,26 @@ class TwoLayerRoot:
             if stat.S_ISLNK(st.st_mode):
                 hops += 1
                 if hops > MAX_SYMLINK_HOPS:
+                    safe_chain = tuple((vp, "<unsafe-symlink-target>") for vp, _ in chain)
                     return VirtualLookup(
                         requested=vpath,
                         status="symlink_loop",
                         resolved_vpath=candidate,
-                        symlink_chain=tuple(chain),
+                        symlink_chain=safe_chain,
                         detail=f"exceeded {MAX_SYMLINK_HOPS} symlink hops",
                     )
                 target = os.readlink(host_p)
-                chain.append((f"/{candidate}", target))
                 if "\x00" in target or "\\" in target:
+                    safe_chain = tuple((vp, "<unsafe-symlink-target>") for vp, _ in chain) + (
+                        (f"/{candidate}", "<unsafe-symlink-target>"),
+                    )
                     return VirtualLookup(
                         requested=vpath,
                         status="escaping_symlink",
-                        symlink_chain=tuple(chain),
-                        detail=f"unsafe symlink target {target!r}",
+                        symlink_chain=safe_chain,
+                        detail="unsafe symlink target",
                     )
+                chain.append((f"/{candidate}", target))
                 target_parts = [p for p in target.split("/") if p not in ("", ".")]
                 if target.startswith("/"):
                     resolved_parts = []
@@ -436,21 +509,46 @@ class TwoLayerRoot:
         data, _mode, res, err = self.read_bytes_with_mode(vpath, max_bytes=max_bytes)
         return data, res, err
 
+    @staticmethod
+    def _open_layer_dirfd_nofollow(layer_root: Path, resolved_vpath: str) -> int | None:
+        """Walk ``resolved_vpath`` component-by-component inside ``layer_root`` with O_DIRECTORY|O_NOFOLLOW."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            cur_fd = os.open(layer_root, flags)
+        except OSError:
+            return None
+        if not resolved_vpath:
+            return cur_fd
+        for part in resolved_vpath.split("/"):
+            if not part or part in (".", ".."):
+                os.close(cur_fd)
+                return None
+            try:
+                next_fd = os.open(part, flags, dir_fd=cur_fd)
+            except OSError:
+                os.close(cur_fd)
+                return None
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+
     def list_merged_dir(self, vpath: str) -> list[str]:
-        """List merged entry names in a virtual directory across both layers (read-only)."""
+        """List merged entry names in a virtual directory across both layers (read-only, nofollow per component)."""
         res = self.resolve(vpath)
         if res.status != "dir" or res.resolved_vpath is None:
             return []
         names: set[str] = set()
-        for root in (self.overlay_root, self.base_root):
-            cand = root / res.resolved_vpath if res.resolved_vpath else root
+        for layer_root in (self.overlay_root, self.base_root):
+            dir_fd = self._open_layer_dirfd_nofollow(layer_root, res.resolved_vpath)
+            if dir_fd is None:
+                continue
             try:
-                st = os.lstat(cand)
-                if stat.S_ISDIR(st.st_mode):
-                    for ent in os.scandir(cand):
-                        names.add(ent.name)
+                for name in os.listdir(dir_fd):
+                    names.add(name)
             except OSError:
                 continue
+            finally:
+                os.close(dir_fd)
         return sorted(names)
 
 
@@ -709,6 +807,58 @@ def _find_library_in_root(
         if res.status != "missing":
             return res
     return VirtualLookup(requested=f"usr/lib/{soname}", status="missing", detail=f"{soname} not found")
+
+
+def _find_file_in_dirs(root: TwoLayerRoot, search_dirs: tuple[str, ...], filename: str) -> VirtualLookup:
+    """Locate ``filename`` across candidate virtual directories without masking non-missing hazards."""
+    seen: set[str] = set()
+    for d in search_dirs:
+        clean = d.strip("/")
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        res = root.resolve(f"{clean}/{filename}")
+        if res.status != "missing":
+            return res
+    default_dir = search_dirs[0].strip("/") if search_dirs else "usr/lib"
+    return VirtualLookup(requested=f"{default_dir}/{filename}", status="missing", detail=f"{filename} not found")
+
+
+def _is_gallium_soname(soname: str) -> bool:
+    return bool(_GALLIUM_SONAME_RE.match(soname))
+
+
+def _is_supported_glvnd_egl_format_version(raw: Any) -> bool:
+    """Match libglvnd libEGL.so.1 file_format_version check (major == 1, minor == 0)."""
+    return isinstance(raw, str) and bool(_GLVND_EGL_FORMAT_VERSION_RE.match(raw))
+
+
+def _lookup_status(lk: VirtualLookup) -> str:
+    return "directory_decoy" if lk.status == "dir" else lk.status
+
+
+def _pick_highest_severity(statuses: list[str]) -> str:
+    return max(statuses, key=lambda s: _STATUS_SEVERITY.get(s, 50))
+
+
+def _validate_icd_library_path(raw: Any) -> tuple[str, str]:
+    """Validate an EGL/Vulkan ICD ``library_path`` string without echoing raw unsafe text.
+
+    Returns ``(kind, normalized_or_reason)`` where ``kind`` is one of:
+    ``'ok_abs'``, ``'ok_soname'``, ``'malformed'``, or ``'unsafe'``.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return "malformed", "missing or empty ICD.library_path"
+    if raw != raw.strip() or "\x00" in raw or "\\" in raw:
+        return "unsafe", "unsafe characters in ICD.library_path"
+    if raw.startswith("/"):
+        parts = [p for p in raw.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            return "unsafe", "unsafe path segments in ICD.library_path"
+        return "ok_abs", "/".join(parts)
+    if "/" in raw or raw in (".", ".."):
+        return "unsafe", "unsafe relative path in ICD.library_path"
+    return "ok_soname", raw
 
 
 def _parse_systemd_dropin_env(text: str) -> dict[str, str]:
@@ -1274,7 +1424,7 @@ def inspect_session_prerequisites(
                 }
             )
 
-    # Vulkan ICD check (distinguish absent vs empty icd.d decoy vs wrong-arch ICD .so)
+    # Vulkan ICD check (distinguish absent vs empty icd.d decoy vs wrong-arch/unsafe ICD .so)
     icd_dir_lk = root.resolve("usr/share/vulkan/icd.d")
     icd_report: dict[str, Any] = {
         "icd_dir_status": icd_dir_lk.status,
@@ -1299,24 +1449,40 @@ def inspect_session_prerequisites(
                 }
             )
         else:
+            unsafe_vk_statuses: list[str] = []
             for jname in json_names:
-                jdoc, jerrs = _read_json_vpath(f"usr/share/vulkan/icd.d/{jname}", jname)
+                vk_jvpath = f"usr/share/vulkan/icd.d/{jname}"
+                vk_jlk = root.resolve(vk_jvpath)
+                if vk_jlk.status in _UNSAFE_PATH_STATUSES:
+                    unsafe_vk_statuses.append(vk_jlk.status)
+                    icd_report["icd_errors"].append(f"{jname}: unsafe symlink ({vk_jlk.status})")
+                    continue
+                jdoc, jerrs = _read_json_vpath(vk_jvpath, jname)
                 if jerrs or not isinstance(jdoc, dict) or not isinstance(jdoc.get("ICD"), dict):
                     icd_report["icd_errors"].append(f"{jname}: malformed Vulkan ICD JSON")
                     continue
-                lib_path = jdoc["ICD"].get("library_path")
-                if not isinstance(lib_path, str) or not lib_path:
-                    icd_report["icd_errors"].append(f"{jname}: missing ICD.library_path")
+                pkind, norm_or_reason = _validate_icd_library_path(jdoc["ICD"].get("library_path"))
+                if pkind == "malformed":
+                    icd_report["icd_errors"].append(f"{jname}: {norm_or_reason}")
                     continue
-                if lib_path.startswith("/"):
-                    lib_res = _inspect_binary_entry(root, lib_path.lstrip("/"), expect_shared_object=True)
+                if pkind == "unsafe":
+                    unsafe_vk_statuses.append("unsafe_path")
+                    icd_report["icd_errors"].append(f"{jname}: {norm_or_reason}")
+                    continue
+                lib_path = str(jdoc["ICD"]["library_path"])
+                if pkind == "ok_abs":
+                    lib_res = _inspect_binary_entry(root, norm_or_reason, expect_shared_object=True)
                 else:
-                    lk = _find_library_in_root(root, lib_path)
+                    lk = _find_library_in_root(root, norm_or_reason)
                     lib_res = (
                         _inspect_binary_entry(root, lk.resolved_vpath, expect_shared_object=True)
                         if lk.status == "file" and lk.resolved_vpath
-                        else {"status": lk.status, "detail": lk.detail}
+                        else {"status": _lookup_status(lk), "detail": lk.detail}
                     )
+                if lib_res["status"] in _UNSAFE_PATH_STATUSES:
+                    unsafe_vk_statuses.append(lib_res["status"])
+                    icd_report["icd_errors"].append(f"{jname}: unsafe library symlink ({lib_res['status']})")
+                    continue
                 if lib_res["status"] == "ok_aarch64":
                     icd_report["valid_aarch64_icds"].append(
                         {
@@ -1327,15 +1493,615 @@ def inspect_session_prerequisites(
                     )
                 else:
                     icd_report["icd_errors"].append(
-                        f"{jname} -> {lib_path}: {lib_res.get('detail') or lib_res['status']}"
+                        f"{jname} -> {norm_or_reason}: {lib_res.get('detail') or lib_res['status']}"
                     )
-            if not icd_report["valid_aarch64_icds"]:
+            if unsafe_vk_statuses:
+                worst_vk = _pick_highest_severity(unsafe_vk_statuses)
+                icd_report["icd_dir_status"] = worst_vk
+                foss_errors.append(
+                    {
+                        "code": "vulkan_icd_unsafe_path" if worst_vk == "unsafe_path" else f"vulkan_icd_{worst_vk}",
+                        "message": "Unsafe manifest or library path in /usr/share/vulkan/icd.d: "
+                        + "; ".join(icd_report["icd_errors"]),
+                    }
+                )
+            elif not icd_report["valid_aarch64_icds"]:
                 foss_errors.append(
                     {
                         "code": "vulkan_icd_no_valid_aarch64",
                         "message": "No valid ARM64 Vulkan ICD found: " + "; ".join(icd_report["icd_errors"]),
                     }
                 )
+
+    # 5b. Dynamic OpenGL/EGL/GLX/GLVND, GBM, and Mesa Zink/Gallium providers
+    # Targets verified modern ARM64 deckard-mesa-linux-aarch64 26.3 + libglvnd 1.7.0:
+    #   - GLVND dispatchers (libEGL, libGLESv2, libOpenGL, libGL, libGLdispatch, libGLX)
+    #     plus libwayland-egl, libxcb-glx, and libgbm.
+    #   - GLVND EGL vendor JSON (file_format_version 1.0.x, ICD.library_path -> libEGL_mesa.so.0)
+    #     and GLVND GLX vendor provider (libGLX_mesa.so.0).
+    #   - Modern Mesa 26.3 directly links libgallium-*.so from libEGL_mesa.so.0, libGLX_mesa.so.0,
+    #     and split /usr/lib/gbm/dri_gbm.so (no /usr/lib/dri/zink_dri.so or libdril_dri.so required);
+    #     also supports built-in Gallium libgbm.so.1, conservatively leaves unsupported pre-split
+    #     non-Gallium GBM layouts unverified/blocked, and rejects copied/hardlinked DRIL stubs.
+    #   - Direct DT_NEEDED of providers and every linked libgallium-*.so (e.g. libsensors.so.5) are
+    #     verified statically within MAX_INSPECT_ELF_BYTES (64 MiB) without executing files.
+    elf_cache: dict[tuple[str, bool], dict[str, Any]] = {}
+
+    def _cached_so_inspect(vpath: str, *, parse_dynamic: bool = False) -> dict[str, Any]:
+        key = (vpath, parse_dynamic)
+        if key not in elf_cache:
+            if not parse_dynamic and (vpath, True) in elf_cache:
+                return elf_cache[(vpath, True)]
+            elf_cache[key] = _inspect_binary_entry(
+                root, vpath, expect_shared_object=True, parse_dynamic=parse_dynamic
+            )
+        return elf_cache[key]
+
+    def _resolve_so_lookup(
+        lk: VirtualLookup, *, parse_dynamic: bool = True
+    ) -> tuple[dict[str, Any] | None, str, str | None, str | None, str | None]:
+        if lk.status == "file" and lk.resolved_vpath is not None:
+            lib_elf = _cached_so_inspect(lk.resolved_vpath, parse_dynamic=parse_dynamic)
+            return lib_elf, lib_elf["status"], lk.resolved_vpath, lk.layer, lib_elf.get("detail")
+        st_code = _lookup_status(lk)
+        detail = None if st_code in _UNSAFE_PATH_STATUSES else lk.detail
+        return None, st_code, None, lk.layer, detail
+
+    def _check_direct_dt_needed(
+        owner_label: str,
+        owner_vpath: str,
+        owner_elf: dict[str, Any],
+        error_prefix: str,
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        deps_report: dict[str, dict[str, Any]] = {}
+        bad_statuses: list[str] = []
+        rpath_prefixes = _expand_elf_rpaths(owner_elf.get("dt_rpaths") or [], owner_vpath)
+        for dep in owner_elf.get("dt_needed") or []:
+            dlk = _find_library_in_root(root, dep, extra_prefixes=rpath_prefixes)
+            delf, dst, dvpath, dlayer, ddetail = _resolve_so_lookup(
+                dlk, parse_dynamic=_is_gallium_soname(dep)
+            )
+            if dst == "ok_aarch64" and delf is not None and dvpath is not None:
+                deps_report[dep] = {
+                    "status": dst,
+                    "resolved_vpath": f"/{dvpath}",
+                    "layer": dlayer,
+                    "machine": delf.get("machine"),
+                }
+            else:
+                bad_statuses.append(dst)
+                dep_entry: dict[str, Any] = {"status": dst}
+                if dvpath is not None:
+                    dep_entry["resolved_vpath"] = f"/{dvpath}"
+                    dep_entry["layer"] = dlayer
+                if delf is not None and delf.get("machine") is not None:
+                    dep_entry["machine"] = delf.get("machine")
+                if ddetail is not None:
+                    dep_entry["detail"] = ddetail
+                deps_report[dep] = dep_entry
+                loc = f" at /{dvpath}" if dvpath is not None else ""
+                reason = ddetail or dst
+                foss_errors.append(
+                    {
+                        "code": f"{error_prefix}_{dst}",
+                        "message": f"{owner_label} dependency {dep}{loc}: {reason}",
+                    }
+                )
+        return deps_report, bad_statuses
+
+    # Gate 1: GLVND / Wayland-EGL / XCB-GLX / GBM dispatch & client libraries
+    dispatch_lib_checks: dict[str, dict[str, Any]] = {}
+    libgbm_elf: dict[str, Any] | None = None
+    libgbm_vpath: str | None = None
+    libgbm_dep_bads: list[str] = []
+    for soname in REQUIRED_EGL_GLX_DISPATCH_SONAMES:
+        lk = _find_library_in_root(root, soname)
+        lib_elf, st_code, rvpath, rlayer, rdetail = _resolve_so_lookup(lk, parse_dynamic=True)
+        if st_code == "ok_aarch64" and lib_elf is not None and rvpath is not None:
+            deps_rep, dep_bads = _check_direct_dt_needed(soname, rvpath, lib_elf, "glvnd_dispatch_dep")
+            entry: dict[str, Any] = {
+                "status": "ok_aarch64" if not dep_bads else f"dep_{_pick_highest_severity(dep_bads)}",
+                "elf_status": "ok_aarch64",
+                "resolved_vpath": f"/{rvpath}",
+                "layer": rlayer,
+                "machine": lib_elf.get("machine"),
+                "dependencies": deps_rep,
+            }
+            if soname == "libgbm.so.1":
+                libgbm_elf = lib_elf
+                libgbm_vpath = rvpath
+                libgbm_dep_bads = dep_bads
+            dispatch_lib_checks[soname] = entry
+        else:
+            bad_entry: dict[str, Any] = {"status": st_code}
+            if rvpath is not None:
+                bad_entry["resolved_vpath"] = f"/{rvpath}"
+                bad_entry["layer"] = rlayer
+            if lib_elf is not None and lib_elf.get("machine") is not None:
+                bad_entry["machine"] = lib_elf.get("machine")
+            if rdetail is not None:
+                bad_entry["detail"] = rdetail
+            dispatch_lib_checks[soname] = bad_entry
+            loc = f" at /{rvpath}" if rvpath is not None else ""
+            foss_errors.append(
+                {
+                    "code": f"glvnd_dispatch_{st_code}",
+                    "message": f"EGL/GLX/GBM dispatch library {soname}{loc}: {rdetail or st_code}",
+                }
+            )
+
+    # Gate 2: GLVND EGL vendor manifests (/etc/glvnd/egl_vendor.d, /usr/share/glvnd/egl_vendor.d) + Mesa EGL providers
+    egl_dir_statuses: dict[str, str] = {}
+    egl_json_vpaths: list[tuple[str, str]] = []
+    seen_egl_jnames: set[str] = set()
+    bad_egl_dir_status: str | None = None
+    unsafe_egl_dir_status: str | None = None
+    for ed in EGL_VENDOR_SEARCH_DIRS:
+        dlk = root.resolve(ed)
+        egl_dir_statuses[f"/{ed}"] = dlk.status
+        if dlk.status == "dir":
+            for jname in root.list_merged_dir(ed):
+                if jname.endswith(".json") and jname not in seen_egl_jnames:
+                    seen_egl_jnames.add(jname)
+                    egl_json_vpaths.append((f"{ed}/{jname}", jname))
+        elif dlk.status in _UNSAFE_PATH_STATUSES:
+            if unsafe_egl_dir_status is None:
+                unsafe_egl_dir_status = dlk.status
+        elif dlk.status != "missing" and bad_egl_dir_status is None:
+            bad_egl_dir_status = dlk.status
+
+    egl_vendor_report: dict[str, Any] = {
+        "search_dirs": egl_dir_statuses,
+        "status": "missing",
+        "valid_aarch64_providers": [],
+        "valid_mesa_aarch64_providers": [],
+        "errors": [],
+    }
+    mesa_egl_providers: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    unsafe_egl_statuses: list[str] = []
+
+    if unsafe_egl_dir_status is not None:
+        egl_vendor_report["status"] = unsafe_egl_dir_status
+        foss_errors.append(
+            {
+                "code": f"egl_vendor_dir_{unsafe_egl_dir_status}",
+                "message": f"GLVND egl_vendor.d has unsafe symlink ({unsafe_egl_dir_status})",
+            }
+        )
+    elif bad_egl_dir_status is not None and not any(v == "dir" for v in egl_dir_statuses.values()):
+        egl_vendor_report["status"] = bad_egl_dir_status
+        foss_errors.append(
+            {
+                "code": f"egl_vendor_dir_{bad_egl_dir_status}",
+                "message": f"GLVND egl_vendor.d invalid ({bad_egl_dir_status})",
+            }
+        )
+    elif not any(v == "dir" for v in egl_dir_statuses.values()):
+        egl_vendor_report["status"] = "missing"
+        foss_errors.append(
+            {
+                "code": "egl_vendor_dir_missing",
+                "message": "No GLVND egl_vendor.d directory found (/etc/glvnd/egl_vendor.d or /usr/share/glvnd/egl_vendor.d)",
+            }
+        )
+    elif not egl_json_vpaths:
+        egl_vendor_report["status"] = "directory_decoy"
+        foss_errors.append(
+            {
+                "code": "egl_vendor_directory_decoy",
+                "message": "GLVND egl_vendor.d exists as an empty directory decoy (no EGL vendor JSON).",
+            }
+        )
+    else:
+        mesa_candidate_failures: list[str] = []
+        other_vendor_failures: list[str] = []
+        mesa_egl_dep_bad_statuses: list[str] = []
+
+        for jvpath, jname in egl_json_vpaths:
+            jname_is_mesa = "mesa" in jname.lower()
+            jlk = root.resolve(jvpath)
+            if jlk.status in _UNSAFE_PATH_STATUSES:
+                unsafe_egl_statuses.append(jlk.status)
+                egl_vendor_report["errors"].append(f"/{jvpath}: unsafe symlink ({jlk.status})")
+                continue
+            if jlk.status != "file":
+                jst = _lookup_status(jlk)
+                (mesa_candidate_failures if jname_is_mesa else other_vendor_failures).append(jst)
+                egl_vendor_report["errors"].append(f"/{jvpath}: invalid manifest entry ({jst})")
+                continue
+            jdoc, jerrs = _read_json_vpath(jvpath, jname)
+            if (
+                jerrs
+                or not isinstance(jdoc, dict)
+                or not _is_supported_glvnd_egl_format_version(jdoc.get("file_format_version"))
+                or not isinstance(jdoc.get("ICD"), dict)
+            ):
+                (mesa_candidate_failures if jname_is_mesa else other_vendor_failures).append("malformed_json")
+                egl_vendor_report["errors"].append(
+                    f"/{jvpath}: malformed GLVND EGL vendor JSON (requires file_format_version 1.0.x and ICD object)"
+                )
+                continue
+            path_kind, norm_or_reason = _validate_icd_library_path(jdoc["ICD"].get("library_path"))
+            if path_kind == "malformed":
+                (mesa_candidate_failures if jname_is_mesa else other_vendor_failures).append("malformed_json")
+                egl_vendor_report["errors"].append(f"/{jvpath}: {norm_or_reason}")
+                continue
+            if path_kind == "unsafe":
+                unsafe_egl_statuses.append("unsafe_path")
+                egl_vendor_report["errors"].append(f"/{jvpath}: {norm_or_reason}")
+                continue
+
+            raw_lib_path = str(jdoc["ICD"]["library_path"])
+            lib_lk = (
+                root.resolve(norm_or_reason)
+                if path_kind == "ok_abs"
+                else _find_library_in_root(root, norm_or_reason)
+            )
+            lib_elf, lib_status, resolved_vpath, resolved_layer, lib_detail = _resolve_so_lookup(
+                lib_lk, parse_dynamic=True
+            )
+            if lib_status in _UNSAFE_PATH_STATUSES:
+                unsafe_egl_statuses.append(lib_status)
+                egl_vendor_report["errors"].append(
+                    f"/{jvpath}: library path resolved to unsafe symlink ({lib_status})"
+                )
+                continue
+
+            req_base = Path(norm_or_reason).name
+            if lib_status == "ok_aarch64" and lib_elf is not None and resolved_vpath is not None:
+                gallium_needed = [s for s in (lib_elf.get("dt_needed") or []) if _is_gallium_soname(s)]
+                res_base = Path(resolved_vpath).name
+                is_mesa_provider = (
+                    req_base.startswith("libEGL_mesa.so")
+                    or res_base.startswith("libEGL_mesa.so")
+                    or bool(gallium_needed)
+                )
+                prov_entry: dict[str, Any] = {
+                    "manifest": f"/{jvpath}",
+                    "file_format_version": jdoc["file_format_version"],
+                    "library_path": raw_lib_path,
+                    "resolved_vpath": f"/{resolved_vpath}",
+                    "layer": resolved_layer,
+                    "is_mesa_provider": is_mesa_provider,
+                    "gallium_needed": gallium_needed,
+                }
+                egl_vendor_report["valid_aarch64_providers"].append(prov_entry)
+                if is_mesa_provider:
+                    deps_rep, dep_bads = _check_direct_dt_needed(
+                        req_base, resolved_vpath, lib_elf, "mesa_egl_dep"
+                    )
+                    prov_entry["dependencies"] = deps_rep
+                    prov_entry["status"] = (
+                        "ok_aarch64" if not dep_bads else f"dep_{_pick_highest_severity(dep_bads)}"
+                    )
+                    mesa_egl_dep_bad_statuses.extend(dep_bads)
+                    egl_vendor_report["valid_mesa_aarch64_providers"].append(prov_entry)
+                    mesa_egl_providers.append((jname, resolved_vpath, lib_elf, prov_entry))
+            else:
+                is_mesa_cand = req_base.startswith("libEGL_mesa.so") or jname_is_mesa
+                (mesa_candidate_failures if is_mesa_cand else other_vendor_failures).append(lib_status)
+                egl_vendor_report["errors"].append(
+                    f"/{jvpath} -> {norm_or_reason}: {lib_detail or lib_status}"
+                )
+
+        if unsafe_egl_statuses:
+            worst_unsafe = _pick_highest_severity(unsafe_egl_statuses)
+            egl_vendor_report["status"] = worst_unsafe
+            foss_errors.append(
+                {
+                    "code": "egl_vendor_unsafe_path" if worst_unsafe == "unsafe_path" else f"egl_vendor_{worst_unsafe}",
+                    "message": "Unsafe manifest or library path in GLVND egl_vendor.d: "
+                    + "; ".join(egl_vendor_report["errors"]),
+                }
+            )
+        if not mesa_egl_providers:
+            if mesa_candidate_failures:
+                chosen_fail = _pick_highest_severity(mesa_candidate_failures)
+            elif other_vendor_failures:
+                chosen_fail = _pick_highest_severity(other_vendor_failures)
+            else:
+                chosen_fail = "no_valid_mesa_aarch64"
+            if not unsafe_egl_statuses:
+                egl_vendor_report["status"] = chosen_fail
+            if chosen_fail == "malformed_json":
+                err_code = "egl_vendor_malformed_json"
+            elif chosen_fail == "no_valid_mesa_aarch64":
+                err_code = "egl_vendor_no_valid_mesa_aarch64"
+            else:
+                err_code = f"mesa_egl_{chosen_fail}"
+            foss_errors.append(
+                {
+                    "code": err_code,
+                    "message": "No valid ARM64 Mesa EGL vendor provider found in egl_vendor.d"
+                    + (": " + "; ".join(egl_vendor_report["errors"]) if egl_vendor_report["errors"] else ""),
+                }
+            )
+        elif not unsafe_egl_statuses:
+            if mesa_egl_dep_bad_statuses:
+                egl_vendor_report["status"] = f"dep_{_pick_highest_severity(mesa_egl_dep_bad_statuses)}"
+            else:
+                egl_vendor_report["status"] = "ok_aarch64"
+
+    # Gate 3: GLVND GLX vendor provider (libGLX_mesa.so.0, dlopened by libGLX.so.0)
+    glx_lk = _find_library_in_root(root, "libGLX_mesa.so.0")
+    glx_elf, glx_status, glx_vpath, glx_layer, glx_detail = _resolve_so_lookup(glx_lk, parse_dynamic=True)
+    mesa_glx_elf: dict[str, Any] | None = None
+    mesa_glx_vpath: str | None = None
+    if glx_status == "ok_aarch64" and glx_elf is not None and glx_vpath is not None:
+        glx_gallium = [s for s in (glx_elf.get("dt_needed") or []) if _is_gallium_soname(s)]
+        glx_deps, glx_dep_bads = _check_direct_dt_needed("libGLX_mesa.so.0", glx_vpath, glx_elf, "mesa_glx_dep")
+        mesa_glx_elf = glx_elf
+        mesa_glx_vpath = glx_vpath
+        glx_mesa_report: dict[str, Any] = {
+            "soname": "libGLX_mesa.so.0",
+            "status": "ok_aarch64" if not glx_dep_bads else f"dep_{_pick_highest_severity(glx_dep_bads)}",
+            "elf_status": "ok_aarch64",
+            "resolved_vpath": f"/{glx_vpath}",
+            "layer": glx_layer,
+            "machine": glx_elf.get("machine"),
+            "gallium_needed": glx_gallium,
+            "dependencies": glx_deps,
+        }
+    else:
+        glx_mesa_report = {"soname": "libGLX_mesa.so.0", "status": glx_status, "gallium_needed": []}
+        if glx_vpath is not None:
+            glx_mesa_report["resolved_vpath"] = f"/{glx_vpath}"
+            glx_mesa_report["layer"] = glx_layer
+        if glx_elf is not None and glx_elf.get("machine") is not None:
+            glx_mesa_report["machine"] = glx_elf.get("machine")
+        if glx_detail is not None:
+            glx_mesa_report["detail"] = glx_detail
+        loc = f" at /{glx_vpath}" if glx_vpath is not None else ""
+        foss_errors.append(
+            {
+                "code": f"mesa_glx_{glx_status}",
+                "message": f"GLVND Mesa GLX provider libGLX_mesa.so.0{loc}: {glx_detail or glx_status}",
+            }
+        )
+
+    # Gate 4: GBM backend (split /usr/lib/gbm/dri_gbm.so plugin OR built-in Gallium libgbm.so.1;
+    # unsupported pre-split non-Gallium GBM layouts remain conservatively unverified/blocked)
+    dri_gbm_lk = _find_file_in_dirs(root, GBM_BACKEND_SEARCH_DIRS, "dri_gbm.so")
+    gbm_backend_elf: dict[str, Any] | None = None
+    gbm_backend_vpath: str | None = None
+    if dri_gbm_lk.status != "missing":
+        dg_elf, dg_status, dg_vpath, dg_layer, dg_detail = _resolve_so_lookup(dri_gbm_lk, parse_dynamic=True)
+        if dg_status == "ok_aarch64" and dg_elf is not None and dg_vpath is not None:
+            dg_gallium = [s for s in (dg_elf.get("dt_needed") or []) if _is_gallium_soname(s)]
+            dg_deps, dg_dep_bads = _check_direct_dt_needed("dri_gbm.so", dg_vpath, dg_elf, "gbm_dri_plugin_dep")
+            gbm_backend_elf = dg_elf
+            gbm_backend_vpath = dg_vpath
+            gbm_backend_report: dict[str, Any] = {
+                "mode": "split_dri_gbm_plugin",
+                "status": "ok_aarch64" if not dg_dep_bads else f"dep_{_pick_highest_severity(dg_dep_bads)}",
+                "elf_status": "ok_aarch64",
+                "resolved_vpath": f"/{dg_vpath}",
+                "layer": dg_layer,
+                "machine": dg_elf.get("machine"),
+                "gallium_needed": dg_gallium,
+                "dependencies": dg_deps,
+            }
+        else:
+            gbm_backend_report = {
+                "mode": "split_dri_gbm_plugin",
+                "status": dg_status,
+                "gallium_needed": [],
+            }
+            if dg_vpath is not None:
+                gbm_backend_report["resolved_vpath"] = f"/{dg_vpath}"
+                gbm_backend_report["layer"] = dg_layer
+            if dg_elf is not None and dg_elf.get("machine") is not None:
+                gbm_backend_report["machine"] = dg_elf.get("machine")
+            if dg_detail is not None:
+                gbm_backend_report["detail"] = dg_detail
+            loc = f" at /{dg_vpath}" if dg_vpath is not None else ""
+            foss_errors.append(
+                {
+                    "code": f"gbm_dri_plugin_{dg_status}",
+                    "message": f"Split GBM DRI plugin dri_gbm.so{loc}: {dg_detail or dg_status}",
+                }
+            )
+    else:
+        libgbm_gallium = (
+            [s for s in (libgbm_elf.get("dt_needed") or []) if _is_gallium_soname(s)]
+            if libgbm_elf is not None
+            else []
+        )
+        if libgbm_elf is not None and libgbm_vpath is not None and libgbm_gallium:
+            gbm_backend_elf = libgbm_elf
+            gbm_backend_vpath = libgbm_vpath
+            gbm_backend_report = {
+                "mode": "builtin_gallium",
+                "status": "ok_aarch64" if not libgbm_dep_bads else f"dep_{_pick_highest_severity(libgbm_dep_bads)}",
+                "elf_status": "ok_aarch64",
+                "resolved_vpath": f"/{libgbm_vpath}",
+                "layer": dispatch_lib_checks["libgbm.so.1"].get("layer"),
+                "machine": libgbm_elf.get("machine"),
+                "gallium_needed": libgbm_gallium,
+            }
+        else:
+            gbm_backend_report = {
+                "mode": "missing",
+                "status": "missing",
+                "detail": "Split GBM plugin /usr/lib/gbm/dri_gbm.so missing and libgbm.so.1 does not directly link libgallium-*.so",
+                "gallium_needed": [],
+            }
+            foss_errors.append(
+                {
+                    "code": "gbm_dri_plugin_missing",
+                    "message": "Split GBM DRI plugin /usr/lib/gbm/dri_gbm.so is missing and libgbm.so.1 does not directly link libgallium-*.so.",
+                }
+            )
+
+    # Gate 5: Direct-linked Mesa Gallium DSO dependencies across EVERY qualifying provider
+    # (including all valid Mesa EGL manifests, GLX Mesa, and GBM backend), plus legacy DRI fallback
+    # guard that rejects copied/hardlinked/hollow DRIL stubs.
+    gallium_lib_reports: dict[str, dict[str, Any]] = {}
+
+    def _inspect_gallium_soname(gsoname: str, provider_vpath: str, provider_elf: dict[str, Any]) -> bool:
+        if gsoname in gallium_lib_reports:
+            return bool(gallium_lib_reports[gsoname].get("ok"))
+        rpath_prefixes = _expand_elf_rpaths(provider_elf.get("dt_rpaths") or [], provider_vpath)
+        glk = _find_library_in_root(root, gsoname, extra_prefixes=rpath_prefixes)
+        gelf, gstatus, gvpath, glayer, gdetail = _resolve_so_lookup(glk, parse_dynamic=True)
+        if gstatus == "ok_aarch64" and gelf is not None and gvpath is not None:
+            gdeps, gdep_bads = _check_direct_dt_needed(gsoname, gvpath, gelf, "mesa_gallium_dep")
+            gok = len(gdep_bads) == 0
+            gallium_lib_reports[gsoname] = {
+                "status": "ok_aarch64" if gok else f"dep_{_pick_highest_severity(gdep_bads)}",
+                "elf_status": "ok_aarch64",
+                "ok": gok,
+                "resolved_vpath": f"/{gvpath}",
+                "layer": glayer,
+                "machine": gelf.get("machine"),
+                "dependencies": gdeps,
+            }
+            return gok
+        gentry: dict[str, Any] = {"status": gstatus, "ok": False}
+        if gvpath is not None:
+            gentry["resolved_vpath"] = f"/{gvpath}"
+            gentry["layer"] = glayer
+        if gelf is not None and gelf.get("machine") is not None:
+            gentry["machine"] = gelf.get("machine")
+        if gdetail is not None:
+            gentry["detail"] = gdetail
+        gallium_lib_reports[gsoname] = gentry
+        return False
+
+    active_mesa_providers: list[tuple[str, str, dict[str, Any], dict[str, Any] | None]] = []
+    for jname, mvpath, melf, mentry in mesa_egl_providers:
+        active_mesa_providers.append((f"mesa_egl:{jname}", mvpath, melf, mentry))
+    if mesa_glx_elf is not None and mesa_glx_vpath is not None:
+        active_mesa_providers.append(("mesa_glx", mesa_glx_vpath, mesa_glx_elf, glx_mesa_report))
+    if gbm_backend_elf is not None and gbm_backend_vpath is not None:
+        active_mesa_providers.append(("gbm_backend", gbm_backend_vpath, gbm_backend_elf, gbm_backend_report))
+
+    providers_with_gallium: list[str] = []
+    providers_without_gallium: list[str] = []
+    mesa_egl_gallium_blocked = False
+    for pname, pvpath, pelf, prep in active_mesa_providers:
+        g_list = [s for s in (pelf.get("dt_needed") or []) if _is_gallium_soname(s)]
+        if g_list:
+            providers_with_gallium.append(pname)
+            prov_gallium_ok = True
+            for gs in g_list:
+                if not _inspect_gallium_soname(gs, pvpath, pelf):
+                    prov_gallium_ok = False
+            if not prov_gallium_ok:
+                if prep is not None and prep.get("status") == "ok_aarch64":
+                    prep["status"] = "gallium_dep_blocked"
+                if pname.startswith("mesa_egl:"):
+                    mesa_egl_gallium_blocked = True
+        else:
+            providers_without_gallium.append(pname)
+
+    if mesa_egl_gallium_blocked and egl_vendor_report["status"] == "ok_aarch64":
+        egl_vendor_report["status"] = "gallium_dep_blocked"
+
+    all_roles_present = bool(mesa_egl_providers) and (mesa_glx_elf is not None) and (gbm_backend_elf is not None)
+    gallium_all_ok = bool(gallium_lib_reports) and all(bool(v.get("ok")) for v in gallium_lib_reports.values())
+
+    zink_backing_report: dict[str, Any] = {
+        "mode": "unverified",
+        "ready": False,
+        "legacy_dri_required": False,
+        "providers_with_direct_gallium": providers_with_gallium,
+        "providers_without_direct_gallium": providers_without_gallium,
+        "legacy_zink_dri": None,
+    }
+
+    if all_roles_present and not providers_without_gallium:
+        if gallium_all_ok:
+            # Verified modern Mesa 26.3 layout: all qualifying EGL, GLX, and GBM providers directly link valid libgallium-*.so
+            zink_backing_report["mode"] = "direct_linked_gallium"
+            zink_backing_report["ready"] = True
+        else:
+            zink_backing_report["mode"] = "direct_linked_gallium_blocked"
+            zink_backing_report["ready"] = False
+        zink_backing_report["legacy_dri_required"] = False
+    elif providers_without_gallium:
+        if providers_with_gallium:
+            zink_backing_report["mode"] = "inconsistent_partial_gallium"
+            foss_errors.append(
+                {
+                    "code": "mesa_zink_provider_unbacked",
+                    "message": "Inconsistent Mesa Zink provider linkage: direct libgallium-*.so present on "
+                    f"{', '.join(providers_with_gallium)} but absent on {', '.join(providers_without_gallium)}.",
+                }
+            )
+        else:
+            # Legacy alternative layout: no provider links libgallium-*.so directly; require real non-stub dri/zink_dri.so
+            zink_backing_report["legacy_dri_required"] = True
+            zlk = _find_file_in_dirs(root, DRI_SEARCH_DIRS, "zink_dri.so")
+            zelf, zstatus, zvpath, zlayer, zdetail = _resolve_so_lookup(zlk, parse_dynamic=True)
+            if zstatus == "ok_aarch64" and zelf is not None and zvpath is not None:
+                z_needed = list(zelf.get("dt_needed") or [])
+                z_gallium = [s for s in z_needed if _is_gallium_soname(s)]
+                resolved_base = Path(zvpath).name
+                is_dril_or_hollow_stub = (
+                    (resolved_base == "libdril_dri.so" and not z_gallium)
+                    or (not z_gallium and set(z_needed).issubset(_DRIL_STUB_ONLY_DEPS))
+                )
+                zentry: dict[str, Any] = {
+                    "status": zstatus,
+                    "resolved_vpath": f"/{zvpath}",
+                    "layer": zlayer,
+                    "machine": zelf.get("machine"),
+                    "gallium_needed": z_gallium,
+                }
+                if is_dril_or_hollow_stub:
+                    zentry["status"] = "dril_stub_without_gallium"
+                    zink_backing_report["mode"] = "dril_stub_without_gallium"
+                    zink_backing_report["legacy_zink_dri"] = zentry
+                    foss_errors.append(
+                        {
+                            "code": "mesa_zink_dril_stub_without_gallium",
+                            "message": f"/{zvpath} is a hollow or Mesa libdril_dri.so stub (no Gallium, DRM, or Vulkan linkage) "
+                            "without direct-linked libgallium-*.so on EGL/GLX/GBM providers.",
+                        }
+                    )
+                else:
+                    zdeps, zdep_bads = _check_direct_dt_needed("zink_dri.so", zvpath, zelf, "mesa_zink_dri_dep")
+                    zentry["dependencies"] = zdeps
+                    zgallium_ok = all(_inspect_gallium_soname(gs, zvpath, zelf) for gs in z_gallium)
+                    if zdep_bads or not zgallium_ok:
+                        zentry["status"] = (
+                            f"dep_{_pick_highest_severity(zdep_bads)}" if zdep_bads else "gallium_dep_blocked"
+                        )
+                        zink_backing_report["mode"] = "legacy_dri_blocked"
+                    elif all_roles_present:
+                        zink_backing_report["mode"] = "legacy_dri_zink"
+                        zink_backing_report["ready"] = True
+                    else:
+                        zink_backing_report["mode"] = "missing_providers"
+                    zink_backing_report["legacy_zink_dri"] = zentry
+            else:
+                zentry_bad: dict[str, Any] = {"status": zstatus}
+                if zvpath is not None:
+                    zentry_bad["resolved_vpath"] = f"/{zvpath}"
+                    zentry_bad["layer"] = zlayer
+                if zdetail is not None:
+                    zentry_bad["detail"] = zdetail
+                zink_backing_report["mode"] = "missing" if zstatus == "missing" else "legacy_dri_invalid"
+                zink_backing_report["legacy_zink_dri"] = zentry_bad
+                foss_errors.append(
+                    {
+                        "code": "mesa_zink_backend_missing" if zstatus == "missing" else f"mesa_zink_dri_{zstatus}",
+                        "message": "Mesa EGL/GLX/GBM providers do not directly link libgallium-*.so and "
+                        f"legacy dri/zink_dri.so status={zstatus}.",
+                    }
+                )
+    else:
+        zink_backing_report["mode"] = "missing_providers"
+
+    opengl_egl_zink_report: dict[str, Any] = {
+        "dispatch_libraries": dispatch_lib_checks,
+        "egl_vendor": egl_vendor_report,
+        "glx_mesa": glx_mesa_report,
+        "gbm_backend": gbm_backend_report,
+        "gallium_libraries": gallium_lib_reports,
+        "zink_backing": zink_backing_report,
+    }
 
     # 6. Systemd user drop-in & session helpers (read-only)
     dropin_vpath = "usr/lib/systemd/user/gamescope-session.service.d/50-pico4.conf"
@@ -1390,9 +2156,24 @@ def inspect_session_prerequisites(
                 "invalid_elf_structure",
                 "not_executable",
                 "missing_openvr_backend",
+                "escaping_symlink",
+                "symlink_loop",
+                "directory_decoy",
+                "special",
+                "unreadable",
             )
         )
-        or e["code"] in ("forbidden_privilege_or_tuning_staged", "steamvr_contract_error", "sdl2_compat_missing_libSDL3")
+        or e["code"]
+        in (
+            "forbidden_privilege_or_tuning_staged",
+            "steamvr_contract_error",
+            "sdl2_compat_missing_libSDL3",
+            "vulkan_icd_unsafe_path",
+            "egl_vendor_unsafe_path",
+            "egl_vendor_malformed_json",
+            "mesa_zink_dril_stub_without_gallium",
+            "mesa_zink_provider_unbacked",
+        )
         for e in foss_errors
     ):
         foss_status = "incompatible"
@@ -1418,10 +2199,14 @@ def inspect_session_prerequisites(
             "tracking_verified": False,
             "host_home_touched": False,
             "redacted": redact_paths,
+            "max_inspect_elf_bytes": MAX_INSPECT_ELF_BYTES,
             "dependency_inspection_scope": (
-                "Static direct DT_NEEDED checks for driver_monado.so, vrserver, and vrcompositor plus "
-                "selected core graphics libraries and sdl2-compat->libSDL3.so.0 for gamescope/Xwayland; "
-                "does not verify transitive dependency closures, runtime dlopen plugins, or symbol resolution."
+                "Static direct DT_NEEDED checks (64 MiB per-ELF cap; pinned Gallium excludes LLVM/Lavapipe) "
+                "for driver_monado.so, vrserver, vrcompositor, GLVND/EGL/GLX/GBM dispatchers, Mesa EGL/GLX/GBM/DRI "
+                "providers, and every linked libgallium-*.so library, plus selected core graphics libraries and "
+                "sdl2-compat->libSDL3.so.0 for gamescope/Xwayland; targets modern Mesa direct-linked Gallium + split "
+                "dri_gbm.so (pre-split non-Gallium GBM layouts remain conservatively unverified); does not execute "
+                "binaries, verify full transitive dependency closures, bind symbols, or prove dynamic runtime behavior."
             ),
         },
         "overall_status": overall_status,
@@ -1446,6 +2231,7 @@ def inspect_session_prerequisites(
             "xwayland": {k: v for k, v in xwayland_info.items() if k != "_raw_bytes_checked"},
             "libraries": graphics_lib_checks,
             "vulkan_icd": icd_report,
+            "opengl_egl_zink": opengl_egl_zink_report,
             "optional_swapchain_usage_layer": swapchain_layer_lk.status,
         },
         "systemd_user_session": {
@@ -1746,6 +2532,10 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
         f"Gamescope (--openvr): {payload['nested_compositor_and_graphics']['gamescope']['status']} "
         f"(openvr_supported={payload['nested_compositor_and_graphics']['gamescope']['openvr_backend_supported']})",
         f"Vulkan ICDs (ARM64) : {len(payload['nested_compositor_and_graphics']['vulkan_icd']['valid_aarch64_icds'])} valid",
+        f"EGL/GLX/GBM/Zink    : egl_mesa={len(payload['nested_compositor_and_graphics']['opengl_egl_zink']['egl_vendor']['valid_mesa_aarch64_providers'])} "
+        f"glx_mesa={payload['nested_compositor_and_graphics']['opengl_egl_zink']['glx_mesa']['status']} "
+        f"gbm={payload['nested_compositor_and_graphics']['opengl_egl_zink']['gbm_backend']['mode']} "
+        f"zink={payload['nested_compositor_and_graphics']['opengl_egl_zink']['zink_backing']['mode']}",
     ]
     if payload["foss_errors"]:
         lines.append("\nFOSS Prerequisite Errors:")

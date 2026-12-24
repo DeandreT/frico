@@ -87,6 +87,13 @@
       "runtime_dlopen_target": "libSDL3.so.0",
       "runtime_provider_package": "sdl3",
       "impact": "sdl2-compat dlopens libSDL3.so.0 in its static constructor (absent from DT_NEEDED); without libSDL3.so.0 in the ARM64 base, gamescope aborts with SIGABRT even on --version/--help."
+    },
+    {
+      "library": "libEGL.so.1 / libGLX.so.0 / libgbm.so.1",
+      "provider_package": "libglvnd + deckard-mesa-linux-aarch64",
+      "runtime_dlopen_target": "50_mesa.json -> libEGL_mesa.so.0, libGLX_mesa.so.0, /usr/lib/gbm/dri_gbm.so -> libgallium-*.so (-> libsensors.so.5)",
+      "runtime_provider_package": "deckard-mesa-linux-aarch64 + lm_sensors",
+      "impact": "GLVND and Mesa 26.3 libgbm.so.1 dynamically dlopen Mesa EGL/GLX/GBM providers that directly link libgallium-*.so (no legacy usr/lib/dri/zink_dri.so required); missing any provider or Gallium dependency such as libsensors.so.5 breaks MESA_LOADER_DRIVER_OVERRIDE=zink dispatch."
     }
   ],
   "component_consumers": [

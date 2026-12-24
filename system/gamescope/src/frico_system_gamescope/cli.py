@@ -294,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"Xwayland -version  : {' '.join(res['xwayland_version_lines'][:2])}",
                 f"xkbcomp -version   : {' '.join(res['xkbcomp_version_line'])}",
                 f"ld.so --list clean : {res['ld_list_clean']}",
+                f"dlopen(RTLD_NOW)   : all_loaded={res['rtld_now_all_loaded']} "
+                f"({sum(1 for v in res['rtld_now_checks'].values() if v['ok'])}/{len(res['rtld_now_checks'])}, "
+                f"legacy_dri_stubs_absent={res['legacy_dri_stubs_absent']})",
             ]
             if res["xr_session_audit"] is not None:
                 sa = res["xr_session_audit"]

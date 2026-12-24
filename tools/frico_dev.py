@@ -1759,6 +1759,7 @@ def load_staging_plan(
 
         expected_gs_reused_manifest_rels = {
             str(STEAMFRAME_SYSTEMD_MANIFEST_REL),
+            str(XR_DRIVER_MANIFEST_REL),
             str(XR_MONADO_BASALT_DELTA_REL),
             str(TURNIP_MANIFEST_REL),
         }
@@ -3694,8 +3695,8 @@ def build_parser() -> argparse.ArgumentParser:
             "sibling pins deduplicated cleanly with --native / xr-*), "
             "'pico4-runtime' (all 102 clean-base pico4-runtime FOSS packages via frico_system_base "
             "profile-inputs; combines cleanly with --steamframe --native and excludes emulation-only Lavapipe), "
-            "'gamescope' (implies pico4-runtime; adds 47 optional ARM64 Gamescope/Xwayland/SDL3 delta pkgs "
-            "via frico_system_gamescope layer-inputs while reusing 3 base pins and excluding Lavapipe/SteamVR)"
+            "'gamescope' (implies pico4-runtime; adds 48 optional ARM64 Gamescope/Xwayland/SDL3/EGL-Zink delta pkgs "
+            "via frico_system_gamescope layer-inputs while reusing 5 base pins and excluding Lavapipe/SteamVR)"
         ),
     )
     p_fetch.add_argument(

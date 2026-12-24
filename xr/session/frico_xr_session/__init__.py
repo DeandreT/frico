@@ -4,6 +4,7 @@
 
 from .inspector import (
     DEFAULT_EVIDENCE_PATH,
+    REQUIRED_EGL_GLX_DISPATCH_SONAMES,
     SessionAuditError,
     inspect_session_prerequisites,
     load_session_reference,
@@ -13,6 +14,7 @@ from .inspector import (
 
 __all__ = [
     "DEFAULT_EVIDENCE_PATH",
+    "REQUIRED_EGL_GLX_DISPATCH_SONAMES",
     "SessionAuditError",
     "inspect_session_prerequisites",
     "load_session_reference",
