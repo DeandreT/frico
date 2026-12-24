@@ -20,9 +20,11 @@ From official public PICO documentation:
 
 - Stock Android Recovery / Factory Reset: power off, hold Volume Up + Power until the Android icon appears, then hold Power and tap Volume Up for `Wipe Data/Factory Reset` or `Reboot System Now` (https://www.picoxr.com/global/support/faq/recovery-restore-factory-settings).
 - Online and offline system upgrade (`dload`): placing an official signed PICO OS `.zip` in `/dload` and choosing Settings -> System Update -> Offline Update checks versions and installs only a newer official release (https://www.picoxr.com/global/support/faq/system-upgrade and https://developer-cn.picoxr.com/en/document/unity/offline-upgrade-device-system-version/).
-- No documented consumer rollback or bootloader unlock: official downloads (https://www.picoxr.com/global/software/pico-os) publish only the latest release. Developer documentation (https://developer.picoxr.com/document/unity/set-up-the-development-environment/) covers ADB and OpenXR app development only; `fastboot oem unlock` requires vendor-signed `unlocktoken authority`.
+- No documented consumer rollback or bootloader unlock: official downloads (https://www.picoxr.com/global/software/pico-os) publish only the latest release. The cited developer documentation (https://developer.picoxr.com/document/unity/set-up-the-development-environment/) covers ADB and OpenXR app development; it does not establish an unlock or rollback procedure.
 
-Booting custom kernels or DTBs on a locked retail PICO 4 requires an owner-authorized unlocked boot path. Frico does not include exploits, leaked loaders, cryptographic bypasses, or undocumented flashing procedures.
+On a locked retail PICO 4, starting a custom kernel or DTB still requires an owner-authorized boot path. Frico provides no unlock, bypass, or flashing procedure.
+
+For a coherent [sanitized probe](../../docs/pico4-recovery-evidence.md), the assessor can report that a standard PICO 4 is already unlocked; no further unlock is needed. The OEM eligibility flag does not establish that state. [RAM-only diagnostics](../../bringup/README.md#ram-only-diagnostic) require independent verification of an owner-authorized Linux startup path that does not write to stock storage. Installation also requires separate verified evidence that the stock OS can be restored; the documented factory reset, official updates, and matching files do not establish that capability.
 
 ## 3. Offline DTB Compilation, Sandboxed Kbuild, and Evidence Boundaries
 
