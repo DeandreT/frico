@@ -15,6 +15,7 @@ from typing import Any
 
 from ._bundle_files import BundleBuildError, BundleVerifyError
 from ._imports import import_frico_steamframe, import_frico_system
+from ._materialized import read_admitted_bytes
 from .safety import (
     assert_private_dir_mode,
     create_private_bundle_root,
@@ -245,29 +246,28 @@ def _verify_manager_overlay(
             errors.append(
                 f"manager-profile size mismatch: expected {entry.get('size_bytes')}, got {actual_size}"
             )
-        fd = os.open(prof_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        try:
-            with os.fdopen(fd, "rb", closefd=False) as fh:
-                txt = fh.read(256 * 1024).decode("utf-8")
-        finally:
-            os.close(fd)
-        parsed = sf_manager.validate_device_config_toml(f"/{expected_rel}", txt)
-        if not parsed.get("valid_schema") or not parsed.get("identity_only"):
-            errors.append(
-                f"manager-profile failed identity-only schema validation: {parsed.get('schema_errors')}"
-            )
-        else:
-            eval_res = sf_manager.evaluate_profiles_against_dtb(
-                dtb_path, profiles=[parsed]
-            )
-            if (
-                not eval_res.get("matched")
-                or eval_res.get("ambiguous_shadowing")
-                or eval_res.get("device_model") != ["pico_4", "phoenix"]
-            ):
+        if not errors:
+            txt = read_admitted_bytes(
+                prof_path, (actual_sha, actual_size), max_bytes=256 * 1024,
+                label="manager-profile",
+            ).decode("utf-8")
+            parsed = sf_manager.validate_device_config_toml(f"/{expected_rel}", txt)
+            if not parsed.get("valid_schema") or not parsed.get("identity_only"):
                 errors.append(
-                    f"manager-profile did not uniquely match ['pico_4', 'phoenix'] against board DTB: {eval_res.get('device_model')}"
+                    f"manager-profile failed identity-only schema validation: {parsed.get('schema_errors')}"
                 )
+            else:
+                eval_res = sf_manager.evaluate_profiles_against_dtb(
+                    dtb_path, profiles=[parsed]
+                )
+                if (
+                    not eval_res.get("matched")
+                    or eval_res.get("ambiguous_shadowing")
+                    or eval_res.get("device_model") != ["pico_4", "phoenix"]
+                ):
+                    errors.append(
+                        f"manager-profile did not uniquely match ['pico_4', 'phoenix'] against board DTB: {eval_res.get('device_model')}"
+                    )
 
     return {
         "verified": len(errors) == 0,

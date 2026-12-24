@@ -17,9 +17,12 @@ import os
 from pathlib import Path
 import stat
 import struct
+from tempfile import TemporaryDirectory
 from typing import Any
 
+from ._bundle_files import BundleVerifyError
 from ._imports import import_frico_board, import_frico_steamframe, import_frico_system
+from ._materialized import read_admitted_bytes, write_snapshot
 from .pins import (
     COMMUNITY_PICO4_DRIVER_SYMBOLS,
     CORE_NATIVE_RUNTIME_KERNEL_SYMBOLS,
@@ -31,32 +34,6 @@ from .pins import (
 
 class KernelVerifyError(ValueError):
     """Raised when pinned kernel/DTB/config/version verification or audits fail."""
-
-
-def _read_regular_text_bounded(path: Path, max_bytes: int, label: str) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise KernelVerifyError(f"Cannot safely open {label} ({path}): {exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise KernelVerifyError(f"{label} is not a regular file: {path}")
-        if st.st_size > max_bytes:
-            raise KernelVerifyError(
-                f"{label} exceeds size limit ({st.st_size} > {max_bytes} bytes): {path}"
-            )
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            raw = fh.read(max_bytes + 1)
-    finally:
-        os.close(fd)
-    if len(raw) > max_bytes:
-        raise KernelVerifyError(f"{label} exceeded size limit while reading: {path}")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise KernelVerifyError(f"{label} is not valid UTF-8 ({path}): {exc}") from exc
 
 
 def resolve_kernel_input_files(
@@ -448,18 +425,28 @@ def verify_kernel_inputs(
     kernel_dir: Path,
     *,
     pin_spec: KernelPinSpec = KERNEL_PIN,
+    metadata_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Strictly verify all four pinned kernel release files and run board/Steam Frame/DTB audits."""
+    if metadata_dir is not None:
+        return _verify_kernel_inputs(kernel_dir, pin_spec, metadata_dir)
+    with TemporaryDirectory(prefix="frico-native-board-") as work:
+        return _verify_kernel_inputs(kernel_dir, pin_spec, Path(work))
+
+
+def _verify_kernel_inputs(
+    kernel_dir: Path, pin_spec: KernelPinSpec, metadata_dir: Path
+) -> dict[str, Any]:
     board_audit_mod, board_fdt_mod, _, board_kconfig_mod = import_frico_board()
     sf_kernel_mod, _, sf_manager_mod = import_frico_steamframe()
     _, _, sys_integrity, _ = import_frico_system()
 
     resolved = resolve_kernel_input_files(kernel_dir, pin_spec=pin_spec)
     verified_files: dict[str, dict[str, Any]] = {}
+    admitted: dict[str, tuple[str, int]] = {}
 
     for canonical_name, (fpin, chosen_path, present_aliases) in resolved.items():
         # Verify every present alias fail-closed so a mismatched duplicate cannot hide.
-        chosen_size = 0
         for cand in present_aliases:
             try:
                 actual_sha, actual_size = sys_integrity.verify_file_sha256(
@@ -476,22 +463,33 @@ def verify_kernel_inputs(
                     f"Size mismatch for {cand.name}: expected {fpin.expected_size}, got {actual_size}"
                 )
             if cand == chosen_path:
-                chosen_size = actual_size
-                _ = actual_sha
+                admitted[canonical_name] = actual_sha, actual_size
 
         verified_files[canonical_name] = {
             "canonical_name": canonical_name,
             "input_filename": chosen_path.name,
             "input_path": str(chosen_path),
             "sha256": fpin.sha256,
-            "size_bytes": chosen_size,
+            "size_bytes": admitted[canonical_name][1],
             "upstream_license": fpin.upstream_license,
             "role": fpin.role,
             "url": fpin.url,
         }
 
-    version_path = Path(verified_files["version"]["input_path"])
-    version_text = _read_regular_text_bounded(version_path, 4096, "kernel version").strip()
+    def metadata_bytes(name: str, *, cap: int | None = None) -> bytes:
+        pin, path, _ = resolved[name]
+        try:
+            return read_admitted_bytes(
+                path, admitted[name], max_bytes=min(pin.max_bytes, cap) if cap is not None else pin.max_bytes,
+                label=f"kernel release file {name}",
+            )
+        except (BundleVerifyError, OSError) as exc:
+            raise KernelVerifyError(str(exc)) from exc
+
+    try:
+        version_text = metadata_bytes("version", cap=4096).decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise KernelVerifyError(f"kernel version is not valid UTF-8: {exc}") from exc
     if version_text != pin_spec.expected_version_text:
         raise KernelVerifyError(
             f"Kernel version file mismatch: expected {pin_spec.expected_version_text!r}, got {version_text!r}"
@@ -502,27 +500,41 @@ def verify_kernel_inputs(
 
     dtb_path = Path(verified_files["sm8250-pico4-phoenix.dtb"]["input_path"])
     config_path = Path(verified_files["config"]["input_path"])
+    dtb_data = metadata_bytes("sm8250-pico4-phoenix.dtb")
+    config_data = metadata_bytes("config")
 
     try:
-        dt_doc = board_fdt_mod.load_devicetree(dtb_path)
+        dt_doc = board_fdt_mod.parse_dtb_bytes(dtb_data, source_path=str(dtb_path))
     except Exception as exc:
         raise KernelVerifyError(f"FDT parse failed for {dtb_path.name}: {exc}") from exc
     if dt_doc.source_kind != "dtb":
         raise KernelVerifyError(f"Expected compiled FDT binary (.dtb), got {dt_doc.source_kind!r}")
 
     try:
-        kcfg = board_kconfig_mod.load_kconfig(config_path)
+        kcfg = board_kconfig_mod.parse_kconfig_text(
+            config_data.decode("utf-8", errors="replace"), source=str(config_path)
+        )
     except Exception as exc:
         raise KernelVerifyError(f"Kconfig parse failed for {config_path.name}: {exc}") from exc
 
     board_res = board_audit_mod.audit_board(dt_doc, config=kcfg)
-    sf_kernel_res = sf_kernel_mod.audit_kernel_config(config_path).to_dict()
+    dtb_snapshot = metadata_dir / "sm8250-pico4-phoenix.dtb"
+    config_snapshot = metadata_dir / "config"
+    try:
+        write_snapshot(dtb_snapshot, dtb_data)
+        write_snapshot(config_snapshot, config_data)
+        sf_kernel_res = sf_kernel_mod.audit_kernel_config(config_snapshot).to_dict()
+    except (OSError, ValueError) as exc:
+        raise KernelVerifyError(str(exc).replace(str(metadata_dir), str(kernel_dir))) from None
+    sf_kernel_res["source"] = str(config_path)
 
     try:
-        manager_dtb_match = sf_manager_mod.evaluate_profiles_against_dtb(dtb_path)
-    except Exception as exc:
-        raise KernelVerifyError(f"Offline steamos-manager DTB match failed: {exc}") from exc
+        manager_dtb_match = sf_manager_mod.evaluate_profiles_against_dtb(dtb_snapshot)
+    except (OSError, ValueError, sf_manager_mod.SteamosManagerError) as exc:
+        detail = str(exc).replace(str(dtb_snapshot), str(dtb_path))
+        raise KernelVerifyError(f"Offline steamos-manager DTB match failed: {detail}") from None
 
+    manager_dtb_match["dtb_path"] = str(dtb_path)
     manager_dtb_match["offline_match_scope"] = (
         "Offline FDT property evaluation replicating steamos-manager 26.4.1-2 "
         "DeviceConfig::device_match() against the compiled .dtb only; does NOT "
