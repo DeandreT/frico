@@ -40,7 +40,13 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#ifdef FRICO_XR_VISIBLE_TEST
+#define MAX_FRAMES_RECORD 96
+#define MAX_WAIT_FRAMES 128
+#else
 #define MAX_FRAMES_RECORD 10
+#define MAX_WAIT_FRAMES 64
+#endif
 #define MAX_SWAPCHAIN_IMAGES 16
 #define MAX_STATE_HISTORY 32
 #define MAX_VIEW_DIMENSION 8192u
@@ -1063,8 +1069,8 @@ static bool parse_args(int argc, char **argv, RunMode *mode, int *target_frames,
             *target_frames = (int)v;
         } else if (strcmp(argv[i], "--max-wait-frames") == 0 && i + 1 < argc) {
             long v = strtol(argv[++i], NULL, 10);
-            if (v < 1 || v > 64) {
-                fprintf(stderr, "--max-wait-frames must be 1..64\n");
+            if (v < 1 || v > MAX_WAIT_FRAMES) {
+                fprintf(stderr, "--max-wait-frames must be 1..%d\n", MAX_WAIT_FRAMES);
                 return false;
             }
             *max_wait_frames = (int)v;
@@ -2180,6 +2186,30 @@ int main(int argc, char **argv) {
             copy_cstr(error_detail, sizeof(error_detail), "stereo frame render/readback/submission failed");
             break;
         }
+#ifdef FRICO_XR_VISIBLE_TEST
+        // The guest supervisor acknowledges only after the stock capture
+        // completes. Publish progress only for successful xrEndFrame calls.
+        FILE *progress = fopen("/run/xr/count.tmp", "w");
+        if (progress == NULL) {
+            copy_cstr(error_detail, sizeof(error_detail), "capture progress unavailable");
+            break;
+        }
+        int progress_written = fprintf(progress, "%u\n", rendered_frames_submitted);
+        int progress_closed = fclose(progress);
+        if (progress_written < 0 || progress_closed != 0 ||
+            rename("/run/xr/count.tmp", "/run/xr/count") != 0) {
+            copy_cstr(error_detail, sizeof(error_detail), "capture progress was not published");
+            break;
+        }
+        FILE *captured = fopen("/run/xr/captured", "r");
+        if (captured != NULL) {
+            fclose(captured);
+            if (rendered_frames_submitted >= 2) {
+                target_frames = (int)rendered_frames_submitted;
+                break;
+            }
+        }
+#endif
     }
 
     // Request clean session exit -> pump events/frames until STOPPING -> xrEndSession

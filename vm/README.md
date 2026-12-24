@@ -9,6 +9,7 @@ Supports five offline workflows:
 3. **Standalone `ext4` (`run --root-mode ext4`):** Direct read-only NVMe `ext4` boot with `/init` and optional overlay/init/systemd hooks.
 4. **Baseline initramfs (default):** Minimal deterministic `cpio.gz` initramfs boot with the pinned Debian 13 ARM64 generic kernel and Holo Core userspace.
 5. **[Optional Gamescope software frame](GUEST_GAMESCOPE.md):** Boots pinned Phoenix and a separate software-only initramfs to capture and verify a 320×240 Xwayland client using stock Gamescope and CPU Lavapipe.
+6. **[Optional visible OpenXR stereo](GUEST_XR_VISIBLE.md):** Checks both eye patterns in a stock Gamescope screenshot during live Monado XCB projection in the ARM64 guest.
 
 ## Scope & Isolation
 

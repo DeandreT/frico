@@ -24,6 +24,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from collections.abc import Callable
 
 from .guest_compose import ComposeError, directory, regular_at, stamp
 from .manifest import (
@@ -215,6 +216,14 @@ class BoundedTar:
         return data
 
 
+def decompress_zstd(path: Path, *, limit: int = MAX_TAR_BYTES) -> bytes:
+    """Finish trusted, bounded decompression before passing bytes to tar."""
+    rc, data = run_bounded([trusted_tool("zstd"), "-dc", "--", str(path)],
+                           timeout=15, limit=limit, label="package")
+    require(rc == 0, "package_decompression")
+    return data
+
+
 def extract_package(path: Path, pin: dict, initrd: Initrd, expected: dict[str, str]) -> set[str]:
     exact = set(pin["files"])
     trees = tuple(tree + "/" for tree in pin.get("trees", ()))
@@ -223,10 +232,7 @@ def extract_package(path: Path, pin: dict, initrd: Initrd, expected: dict[str, s
     if not exact and not trees:
         return verified
     if path.name.endswith(".zst"):
-        rc, data = run_bounded([trusted_tool("zstd"), "-dc", "--", str(path)],
-                               timeout=15, limit=MAX_TAR_BYTES, label="package")
-        require(rc == 0, "package_decompression")
-        stream = io.BytesIO(data)
+        stream = io.BytesIO(decompress_zstd(path))
     else:
         require(path.name.endswith(".xz"), "unsupported_package_format")
         stream = lzma.open(path, "rb")
@@ -262,7 +268,11 @@ def extract_package(path: Path, pin: dict, initrd: Initrd, expected: dict[str, s
     return verified
 
 
-def assemble(scratch: Path, pins: dict, packages: list[dict], kernel) -> Path:
+def assemble(
+    scratch: Path, pins: dict, packages: list[dict], kernel, *,
+    guest_scripts: dict[str, bytes] | None = None,
+    extend: Callable[[Initrd], None] | None = None,
+) -> Path:
     source = scratch / "pinned"
     guest = scratch / "guest"
     guest.mkdir(mode=0o700)
@@ -287,8 +297,13 @@ def assemble(scratch: Path, pins: dict, packages: list[dict], kernel) -> Path:
         initrd.file("etc/group", b"root:x:0:\nkvm:x:992:fricogfx\n")
         initrd.file("etc/nsswitch.conf", b"passwd: files\ngroup: files\nhosts: files\n")
         initrd.file("etc/hosts", b"127.0.0.1 localhost frico-headless\n")
-        for dest, script in (("init", "guest_gamescope_init.sh"), ("guest-run", "guest_gamescope_run.sh")):
-            initrd.file(dest, Path(__file__).with_name(script).read_bytes(), 0o755)
+        scripts = guest_scripts if guest_scripts is not None else {
+            dest: Path(__file__).with_name(script).read_bytes()
+            for dest, script in (("init", "guest_gamescope_init.sh"), ("guest-run", "guest_gamescope_run.sh"))
+        }
+        require(scripts.keys() == {"init", "guest-run"}, "invalid_guest_scripts")
+        for dest, content in scripts.items():
+            initrd.file(dest, content, 0o755)
         checked = set()
         for pin in packages:
             checked.update(extract_package(source / pin["filename"], pin, initrd, expected))
@@ -303,6 +318,8 @@ def assemble(scratch: Path, pins: dict, packages: list[dict], kernel) -> Path:
         )), "missing_guest_runtime_data")
         initrd.file("check.sha256", "".join(f"{digest}  /{name}\n"
                                          for name, digest in expected.items()).encode())
+        if extend is not None:
+            extend(initrd)
         initrd.put("TRAILER!!!", 0)
     return guest
 
@@ -333,14 +350,15 @@ def qemu_command(guest: Path) -> list[str]:
     ]
 
 
-def capture_colors(png: bytes) -> dict:
+def decode_png_rgba(png: bytes, expected_size: tuple[int, int]):
+    """Validate an exact-size PNG and decode its pixels, including alpha."""
     from PIL import Image
 
     require(png.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"), "capture_png")
     try:
         stream = io.BytesIO(png)
         with Image.open(stream, formats=["PNG"]) as image:
-            require(image.size == FRAME_SIZE and image.mode in ("RGB", "RGBA")
+            require(image.size == expected_size and image.mode in ("RGB", "RGBA")
                     and not getattr(image, "is_animated", False), "capture_geometry")
             image.verify()
             # Pillow stops at the first IEND header, before its CRC.
@@ -348,9 +366,13 @@ def capture_colors(png: bytes) -> dict:
         with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
             # Converting RGB too applies any PNG transparency key before
             # deciding which pixels are opaque enough to be evidence.
-            raw = image.convert("RGBA").tobytes()
+            return image.convert("RGBA")
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise SmokeError("capture_png") from exc
+
+
+def capture_colors(png: bytes) -> dict:
+    raw = decode_png_rgba(png, FRAME_SIZE).tobytes()
     red = []
     blue = []
     for r, g, b, a in zip(raw[::4], raw[1::4], raw[2::4], raw[3::4]):
@@ -430,17 +452,22 @@ def evaluate_guest(code: int, console: bytes) -> dict:
     size = re.fullmatch(rb"FRICO_PNG_SIZE=([1-9][0-9]{0,5})", protocol[len(before)])
     digest = re.fullmatch(rb"FRICO_PNG_SHA256=([0-9a-f]{64})", protocol[len(before) + 1])
     require(size is not None and digest is not None and int(size[1]) <= MAX_CAPTURE_BYTES, "capture_metadata")
-    encoded = b"".join(lines[begin + 1:end])
-    require(len(encoded) == 4 * ((int(size[1]) + 2) // 3)
-            and all(0 < len(line) <= 76 and len(line) % 4 == 0 for line in lines[begin + 1:end]),
+    return capture_colors(decode_transfer(lines[begin + 1:end], int(size[1]), digest[1]))
+
+
+def decode_transfer(lines: list[bytes], size: int, digest: bytes) -> bytes:
+    """Validate size, canonical encoding, and digest of a serial payload."""
+    encoded = b"".join(lines)
+    require(len(encoded) == 4 * ((size + 2) // 3)
+            and all(0 < len(line) <= 76 and len(line) % 4 == 0 for line in lines),
             "capture_transfer")
     try:
         png = base64.b64decode(encoded, validate=True)
     except binascii.Error as exc:
         raise SmokeError("capture_transfer") from exc
-    require(len(png) == int(size[1]) and base64.b64encode(png) == encoded
-            and sha256(png).encode() == digest[1], "capture_digest")
-    return capture_colors(png)
+    require(len(png) == size and base64.b64encode(png) == encoded
+            and sha256(png).encode() == digest, "capture_digest")
+    return png
 
 
 def smoke(inputs_dir: Path, work_dir: Path) -> dict:

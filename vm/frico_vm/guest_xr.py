@@ -20,7 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .initramfs import (
     CpioEntry,
@@ -214,12 +214,15 @@ def _verify_archive(path: Path, size: int, digest: str) -> None:
         raise GuestXRError(f"Archive SHA-256 mismatch: {path.name}")
 
 
-def _extract_pinned_members(path: Path, allowed: dict[str, int]) -> dict[str, bytes]:
+def _extract_pinned_members(
+    path: Path, allowed: dict[str, int], *, decompress: Callable[[Path], bytes] | None = None,
+) -> dict[str, bytes]:
     # The shared 32 MiB generic member cap intentionally remains unchanged.
     # Only these exact-size allowlisted members can use the archive's existing
     # bounded decompression directly (LLVM is 151 MiB).
     result = {}
-    with tarfile.open(fileobj=io.BytesIO(_decompress_package_tar(path)), mode="r:") as archive:
+    raw = (decompress if decompress is not None else _decompress_package_tar)(path)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for member in archive:
             name = member.name.removeprefix("./")
             if name not in allowed:
@@ -238,7 +241,9 @@ def _extract_pinned_members(path: Path, allowed: dict[str, int]) -> dict[str, by
     return result
 
 
-def _lavapipe_payload(inputs: Path) -> tuple[list[CpioEntry], list[dict[str, Any]]]:
+def _lavapipe_payload(
+    inputs: Path, *, decompress: Callable[[Path], bytes] | None = None,
+) -> tuple[list[CpioEntry], list[dict[str, Any]]]:
     manifest = REPO / "graphics/manifests/holo_core_arm64_lavapipe.json"
     pins = {p["name"]: p for p in json.loads(manifest.read_bytes())["packages"]}
     payload = []
@@ -252,7 +257,7 @@ def _lavapipe_payload(inputs: Path) -> tuple[list[CpioEntry], list[dict[str, Any
         allowed = {f"usr/lib/{member}": size for member, _, size in specs}
         if package == "vulkan-swrast":
             allowed[ICD_MEMBER] = 174
-        extracted = _extract_pinned_members(archive, allowed)
+        extracted = _extract_pinned_members(archive, allowed, decompress=decompress)
         for member, soname, _ in specs:
             data = extracted[f"usr/lib/{member}"]
             validate_aarch64_elf_bytes(data, f"{package}:{member}")
