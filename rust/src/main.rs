@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Deandre Thomas and Frico contributors
+//! Thin CLI binary (`frico-rs`) dispatching to offline Frico verification and inspection modules.
+
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::process::ExitCode;
+
+use clap::error::ErrorKind;
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::Serialize;
+
+use frico_rs::common::{FricoError, TextRender};
+use frico_rs::{backup, device, firmware, hardware, kernel};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "frico-rs",
+    version,
+    about = "Offline MIT-licensed Rust verification and read-only inspection CLI for Frico."
+)]
+struct Cli {
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Offline PICO 4 compatibility detection and readiness assessment.
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
+    /// Offline verification of private owner backups, snapshots, and restored copies.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
+    /// Offline cryptographic SHA-256 verification of local firmware and artifact files.
+    Firmware {
+        #[command(subcommand)]
+        command: FirmwareCommand,
+    },
+    /// Read-only hardware descriptor and V4L2 capability inspection.
+    Hardware {
+        #[command(subcommand)]
+        command: HardwareCommand,
+    },
+    /// Offline static Linux kernel .config and module metadata checks.
+    Kernel {
+        #[command(subcommand)]
+        command: KernelCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeviceCommand {
+    /// Evaluate compatibility gates offline from a sanitized probe JSON file.
+    Assess(device::AssessArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum BackupCommand {
+    /// Verify a private offline backup or snapshot directory (and optional restored directory).
+    Verify(backup::VerifyArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum FirmwareCommand {
+    /// Verify a local regular file against an expected SHA-256 hex digest.
+    Verify(firmware::VerifyArgs),
+    /// Verify local regular files inside a directory against a checksum manifest.
+    VerifyManifest(firmware::VerifyManifestArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum HardwareCommand {
+    /// Inspect read-only board/hardware descriptors from an explicit confined root tree.
+    Inspect(hardware::InspectArgs),
+    /// Inspect read-only V4L2 video device capabilities on an explicit device node.
+    Video(hardware::VideoArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum KernelCommand {
+    /// Check static Linux .config and optional .ko module metadata (no signature trust or loading).
+    Check(kernel::CheckArgs),
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    status: &'static str,
+    stop_code: &'a str,
+    stop_reason: &'a str,
+}
+
+fn requested_json_format_from_argv() -> bool {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    for (idx, arg) in args.iter().enumerate() {
+        if arg == "--format=json" {
+            return true;
+        }
+        if arg == "--format"
+            && let Some(next) = args.get(idx + 1)
+            && next == "json"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn emit_error(err: &FricoError, format: OutputFormat) -> ExitCode {
+    match format {
+        OutputFormat::Json => {
+            let envelope = ErrorEnvelope {
+                status: "SAFETY_STOP",
+                stop_code: err.code(),
+                stop_reason: err.reason(),
+            };
+            match serde_json::to_string_pretty(&envelope) {
+                Ok(json) => println!("{json}"),
+                Err(_) => {
+                    println!(
+                        "{{\"status\":\"SAFETY_STOP\",\"stop_code\":\"SERIALIZATION_ERROR\",\"stop_reason\":\"Failed to format JSON error response.\"}}"
+                    );
+                }
+            }
+        }
+        OutputFormat::Text => {
+            eprintln!("{err}");
+        }
+    }
+    ExitCode::from(2)
+}
+
+fn emit_result<R: Serialize + TextRender>(
+    result: Result<R, FricoError>,
+    format: OutputFormat,
+) -> ExitCode {
+    match result {
+        Ok(report) => match format {
+            OutputFormat::Json => match serde_json::to_string_pretty(&report) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::from(report.exit_code())
+                }
+                Err(_) => emit_error(
+                    &FricoError::new("SERIALIZATION_ERROR", "Failed to serialize report as JSON."),
+                    format,
+                ),
+            },
+            OutputFormat::Text => {
+                println!("{}", report.render_text());
+                ExitCode::from(report.exit_code())
+            }
+        },
+        Err(err) => emit_error(&err, format),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = err.print();
+                return ExitCode::SUCCESS;
+            }
+            let format = if requested_json_format_from_argv() {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Text
+            };
+            let sanitized = FricoError::new(
+                "INVALID_CLI_OPTIONS",
+                "Invalid command-line arguments. Run `frico-rs --help` for usage.",
+            );
+            return emit_error(&sanitized, format);
+        }
+    };
+
+    let format = cli.format;
+    match cli.command {
+        Command::Device { command } => match command {
+            DeviceCommand::Assess(args) => emit_result(device::assess(&args), format),
+        },
+        Command::Backup { command } => match command {
+            BackupCommand::Verify(args) => emit_result(backup::verify(&args), format),
+        },
+        Command::Firmware { command } => match command {
+            FirmwareCommand::Verify(args) => emit_result(firmware::verify(&args), format),
+            FirmwareCommand::VerifyManifest(args) => {
+                emit_result(firmware::verify_manifest(&args), format)
+            }
+        },
+        Command::Hardware { command } => match command {
+            HardwareCommand::Inspect(args) => emit_result(hardware::inspect(&args), format),
+            HardwareCommand::Video(args) => emit_result(hardware::video(&args), format),
+        },
+        Command::Kernel { command } => match command {
+            KernelCommand::Check(args) => emit_result(kernel::check(&args), format),
+        },
+    }
+}

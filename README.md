@@ -21,7 +21,7 @@ Runs the isolated offline Python test suites with no live inputs, live sandbox, 
 make test
 ```
 
-Optional offline C/C++ suites (`make test-xr`, `make test-graphics`) are separate.
+Optional offline native suites (`make test-xr`, `make test-graphics`, `make test-rust`) are separate.
 
 ### 2. Optional Online Staging (Opt-In)
 
@@ -108,6 +108,7 @@ make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS"
 - [xr/session/README.md](xr/session/README.md) — Offline SteamVR and Gamescope session prerequisite inspector and config seeder
 - [xr/controllers/README.md](xr/controllers/README.md) — Offline ARM64 OpenXR PICO 4 controller action verifier (simulated Monado only; separate live sandbox)
 - [graphics/README.md](graphics/README.md) — Stereo Vulkan/DRM and ARM64 Turnip/Lavapipe loader checks
+- [rust/README.md](rust/README.md) — Offline native Rust CLI (`frico-rs`) for compatibility assessment, backup/snapshot verification, SHA-256 integrity, and read-only hardware inspection
 
 ## Licensing & Notices
 

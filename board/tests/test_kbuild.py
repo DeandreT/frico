@@ -13,12 +13,20 @@ import stat
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_board import kbuild
 from frico_board.cli import main as cli_main
 from frico_board.kbuild import (
     ARM64_IMAGE_MAGIC,
     KbuildError,
+    SANDBOX_BINDGEN,
+    SANDBOX_RUSTC,
+    SANDBOX_RUST_BIN,
+    SANDBOX_RUST_LIB,
+    SANDBOX_RUST_LIB_SRC,
     build_sandbox_command,
+    inspect_kernel_module_elf,
     parse_arm64_image_header,
     plan_kernel_build,
     run_kernel_build,
@@ -62,6 +70,41 @@ def _make_full_base_config() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_mit_rust_toolchain_fixture(
+    root: Path,
+    *,
+    include_rust_src: bool = True,
+    fail_rustc: bool = False,
+    fail_bindgen: bool = False,
+) -> tuple[Path, Path]:
+    """Create tiny MIT synthetic Rust sysroot + bindgen executable for offline sandbox tests."""
+    tc = root / "rust tc 1.99"
+    (tc / "bin").mkdir(parents=True)
+    (tc / "lib").mkdir(parents=True)
+    rustc_p = tc / "bin" / "rustc"
+    rustc_p.write_text(
+        "#!/usr/bin/sh\n"
+        + ("echo 'simulated rustc failure' >&2; exit 1\n" if fail_rustc else "echo 'rustc 1.99.0-nightly (mit-fixture 2026-07-20)'\n"),
+        encoding="utf-8",
+    )
+    os.chmod(rustc_p, 0o755)
+    if include_rust_src:
+        core_src = tc / "lib/rustlib/src/rust/library/core/src"
+        core_src.mkdir(parents=True)
+        (core_src / "lib.rs").write_text("// SPDX-License-Identifier: MIT\n", encoding="utf-8")
+
+    bg_dir = root / "tools bin"
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    bindgen_p = bg_dir / "bindgen"
+    bindgen_p.write_text(
+        "#!/usr/bin/sh\n"
+        + ("echo 'simulated bindgen failure' >&2; exit 1\n" if fail_bindgen else "echo 'bindgen 0.71.1'\n"),
+        encoding="utf-8",
+    )
+    os.chmod(bindgen_p, 0o755)
+    return tc, bindgen_p
+
+
 def _write_mit_kbuild_fixture(
     tree: Path,
     *,
@@ -70,6 +113,8 @@ def _write_mit_kbuild_fixture(
     skip_target: str = "",
     bad_dtb_id: bool = False,
     bad_ko_arch: bool = False,
+    rust_drop_config: bool = False,
+    rust_zero_version: bool = False,
 ) -> None:
     """Create a tiny owner-written MIT Kbuild-shaped tree for fast real bwrap+make tests."""
     (tree / "arch/arm64/configs").mkdir(parents=True)
@@ -156,19 +201,51 @@ PY
     os.chmod(merge_sh, 0o755)
 
     clang_target = "x86_64-pc-linux-gnu" if bad_ko_arch else "aarch64-linux-gnu"
+    rust_drop_flag = "1" if rust_drop_config else "0"
+    rust_zero_flag = "1" if rust_zero_version else "0"
     (tree / "Makefile").write_text(
         f"""# SPDX-License-Identifier: MIT
 O ?= .
 SKIP_TARGET := {skip_target}
+RUST_DROP := {rust_drop_flag}
+RUST_ZERO_VER := {rust_zero_flag}
+RUSTC ?= rustc
+BINDGEN ?= bindgen
+RUST_LIB_SRC ?= /usr/lib/rustlib/src/rust/library
+CLANG := $(if $(filter %/,$(LLVM)),$(LLVM)clang,clang)
 
-.PHONY: olddefconfig rustavailable Image Image.gz qcom/sm8250-pico4-phoenix.dtb modules
+.PHONY: olddefconfig rustavailable Image Image.gz qcom/sm8250-pico4-phoenix.dtb modules vmlinux drivers/block/rnull/rnull_mod.ko
 
 olddefconfig:
 \t@test -f $(O)/.config
+\t@if grep -q '^CONFIG_RUST=y$$' $(O)/.config; then \\
+\t  if [ "$(RUST_DROP)" = "1" ]; then \\
+\t    sed -i 's/^CONFIG_RUST=y$$/# CONFIG_RUST is not set/' $(O)/.config; \\
+\t  elif [ "$(RUST_ZERO_VER)" != "1" ]; then \\
+\t    sed -i 's/^CONFIG_RUSTC_VERSION=0$$/CONFIG_RUSTC_VERSION=109900/' $(O)/.config; \\
+\t  fi; \\
+\tfi
 
 rustavailable:
-\t@echo "Rust bindings generator 'bindgen' could not be found." >&2
-\t@exit 1
+\t@if [ -d /home ]; then echo "unexpected /home mount in sandbox" >&2; exit 1; fi
+\t@if ! command -v "$(BINDGEN)" >/dev/null 2>&1; then \\
+\t  echo "Rust bindings generator '$(BINDGEN)' could not be found." >&2; exit 1; \\
+\tfi
+\t@if ! "$(RUSTC)" --version >/dev/null 2>&1; then \\
+\t  echo "Rust compiler '$(RUSTC)' failed." >&2; exit 1; \\
+\tfi
+\t@if ! "$(BINDGEN)" --version >/dev/null 2>&1; then \\
+\t  echo "Rust bindings generator '$(BINDGEN)' failed." >&2; exit 1; \\
+\tfi
+\t@if [ ! -f "$(RUST_LIB_SRC)/core/src/lib.rs" ]; then \\
+\t  echo "Source code for core could not be found at '$(RUST_LIB_SRC)/core/src/lib.rs'." >&2; exit 1; \\
+\tfi
+\t@echo "Rust is available!"
+
+vmlinux:
+\t@mkdir -p $(O)/include/config
+\t@printf '7.2.0-pico4\\n' > $(O)/include/config/kernel.release
+\t@printf 'int frico_vmlinux_stub(void) {{ return 0; }}\\n' | $(CLANG) --target={clang_target} -c -x c - -o $(O)/vmlinux
 
 Image:
 \t@mkdir -p $(O)/arch/arm64/boot
@@ -187,11 +264,17 @@ qcom/sm8250-pico4-phoenix.dtb:
 \t  dtc -I dts -O dtb -q -o $(O)/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dtb arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts; \\
 \tfi
 
+drivers/block/rnull/rnull_mod.ko:
+\t@mkdir -p $(O)/drivers/block/rnull $(O)/include/config
+\t@printf '7.2.0-pico4\\n' > $(O)/include/config/kernel.release
+\t@printf '__attribute__((section(".modinfo"),used)) static const char _m1[] = "license=GPL";\\n__attribute__((section(".modinfo"),used)) static const char _m2[] = "vermagic=7.2.0-pico4 SMP preempt mod_unload aarch64";\\nint rnull_fixture_sym(void) {{ return 0; }}\\n' | $(CLANG) --target={clang_target} -c -x c - -o $(O)/drivers/block/rnull/rnull_mod.ko
+\t@python3 -c 'from pathlib import Path; p = Path("$(O)/drivers/block/rnull/rnull_mod.ko"); p.write_bytes(p.read_bytes() + b"~Module signature appended~\\n")'
+
 modules:
 \t@mkdir -p $(O)/drivers/misc
 \t@printf 'drivers/misc/frico_fixture_mod.o\\n' > $(O)/modules.order
 \t@if [ "$(SKIP_TARGET)" != "ko" ]; then \\
-\t  printf 'int frico_fixture_sym(void) {{ return 0; }}\\n' | clang --target={clang_target} -c -x c - -o $(O)/drivers/misc/frico_fixture_mod.ko; \\
+\t  printf 'int frico_fixture_sym(void) {{ return 0; }}\\n' | $(CLANG) --target={clang_target} -c -x c - -o $(O)/drivers/misc/frico_fixture_mod.ko; \\
 \tfi
 """,
         encoding="utf-8",
@@ -545,6 +628,348 @@ class TestKbuildRecipeAndVerification(unittest.TestCase):
             plan_e = plan_kernel_build(kernel_tree=t_bad_ko, build_dir=tmp / "bld-e", jobs=2)
             with self.assertRaisesRegex(KbuildError, "EM_AARCH64"):
                 run_kernel_build(plan_e)
+
+    def test_opt_in_rust_toolchain_plan_confinement_and_negative_guards(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-kbuild-rust-plan-") as tmpdir:
+            tmp = Path(tmpdir)
+            tree = tmp / "linux"
+            _write_mit_kbuild_fixture(tree)
+            tc, bg = _write_mit_rust_toolchain_fixture(tmp)
+            rust_frag = BOARD_CONFIGS / "pico4-rust-kernel.fragment"
+            pico4_frag = tree / "arch/arm64/configs/pico4.config"
+
+            # 1. Positive dry-run plan with spaced Rust sysroot + bindgen paths
+            plan = plan_kernel_build(
+                kernel_tree=tree,
+                build_dir=tmp / "rust-out",
+                fragments=[pico4_frag, rust_frag],
+                targets=["vmlinux", "drivers/block/rnull/rnull_mod.ko"],
+                rust_toolchain_dir=tc,
+                bindgen_bin=bg,
+                jobs=2,
+            )
+            self.assertTrue(plan.rust_requested)
+            pdict = plan.to_dict()
+            self.assertTrue(pdict["rust_toolchain_configured"])
+            self.assertEqual(
+                pdict["sandbox_toolchain_binds"],
+                {
+                    SANDBOX_RUST_BIN: str(tc / "bin"),
+                    SANDBOX_RUST_LIB: str(tc / "lib"),
+                    SANDBOX_BINDGEN: str(bg),
+                },
+            )
+            for cmd in (plan.sandbox_rustavailable_cmd, plan.sandbox_config_cmd, plan.sandbox_build_cmd):
+                self.assertIn(SANDBOX_RUST_BIN, cmd)
+                self.assertIn(SANDBOX_RUST_LIB, cmd)
+                self.assertIn(SANDBOX_BINDGEN, cmd)
+                self.assertIn(f"RUSTC={SANDBOX_RUSTC}", cmd)
+                self.assertIn(f"RUST_LIB_SRC={SANDBOX_RUST_LIB_SRC}", cmd)
+                self.assertIn(f"BINDGEN={SANDBOX_BINDGEN}", cmd)
+                self.assertIn("--unshare-all", cmd)
+                self.assertIn("--clearenv", cmd)
+                self.assertIn("LIBCLANG_PATH", cmd)
+                self.assertNotIn("/home", cmd)
+            # Zero shell interpolation of spaced host paths
+            cfg_script_arg = plan.sandbox_config_cmd[plan.sandbox_config_cmd.index("-ceu") + 1]
+            self.assertNotIn("rust tc 1.99", cfg_script_arg)
+            self.assertNotIn("tools bin", cfg_script_arg)
+
+            # 2. Reject half-specified Rust options
+            with self.assertRaisesRegex(KbuildError, "both --rust-toolchain-dir and --bindgen"):
+                plan_kernel_build(kernel_tree=tree, build_dir=tmp / "o1", rust_toolchain_dir=tc)
+            with self.assertRaisesRegex(KbuildError, "both --rust-toolchain-dir and --bindgen"):
+                plan_kernel_build(kernel_tree=tree, build_dir=tmp / "o2", bindgen_bin=bg)
+
+            # 3. Reject CONFIG_RUST=y fragment without opt-in toolchain + bindgen
+            with self.assertRaisesRegex(KbuildError, "CONFIG_RUST=y"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o3",
+                    fragments=[pico4_frag, rust_frag],
+                )
+
+            # 4. Reject incompatible CONFIG_LTO_CLANG_THIN=y + CONFIG_RUST=y combo
+            bad_lto = tmp / "bad-lto.fragment"
+            bad_lto.write_text("CONFIG_RUST=y\nCONFIG_LTO_CLANG_THIN=y\n", encoding="utf-8")
+            with self.assertRaisesRegex(KbuildError, "Unsupported Kconfig combination"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o4",
+                    fragments=[pico4_frag, bad_lto],
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg,
+                )
+
+            # 5. Reject missing rust-src
+            tc_nosrc, bg2 = _write_mit_rust_toolchain_fixture(tmp / "nosrc", include_rust_src=False)
+            with self.assertRaisesRegex(KbuildError, "rust-src"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o5",
+                    rust_toolchain_dir=tc_nosrc,
+                    bindgen_bin=bg2,
+                )
+
+            # 6. Reject broad home/system dir or sensitive .ssh dir as rust_toolchain_dir
+            with self.assertRaisesRegex(KbuildError, "Refusing broad"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o6",
+                    rust_toolchain_dir=Path.home(),
+                    bindgen_bin=bg,
+                )
+            tc_ssh, bg3 = _write_mit_rust_toolchain_fixture(tmp / "withssh")
+            (tc_ssh / ".ssh").mkdir()
+            with self.assertRaisesRegex(KbuildError, "sensitive"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o7",
+                    rust_toolchain_dir=tc_ssh,
+                    bindgen_bin=bg3,
+                )
+
+            # 7. Reject symlinked bindgen, directory bindgen, or non-executable bindgen
+            bg_sym = tmp / "bindgen-link"
+            os.symlink(bg, bg_sym)
+            with self.assertRaisesRegex(KbuildError, "symlink"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o8",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg_sym,
+                )
+            with self.assertRaisesRegex(KbuildError, "regular executable file"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o9",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg.parent,
+                )
+            bg_noexec = tmp / "bindgen-noexec"
+            bg_noexec.write_text("#!/usr/bin/sh\n", encoding="utf-8")
+            os.chmod(bg_noexec, 0o644)
+            with self.assertRaisesRegex(KbuildError, "not executable"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o10",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg_noexec,
+                )
+
+            # 8. Reject unsafe overlaps (bindgen inside rust_toolchain_dir, build_dir overlapping tc)
+            bg_in_tc = tc / "bin" / "bindgen-inside"
+            bg_in_tc.write_text("#!/usr/bin/sh\n", encoding="utf-8")
+            os.chmod(bg_in_tc, 0o755)
+            with self.assertRaisesRegex(KbuildError, "overlap"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o11",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg_in_tc,
+                )
+            with self.assertRaisesRegex(KbuildError, "overlap|contain"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tc / "sub-build",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg,
+                )
+
+            # 9. Reject --llvm-dir outside /usr
+            fake_llvm = tmp / "fake-llvm"
+            (fake_llvm / "bin").mkdir(parents=True)
+            (fake_llvm / "lib").mkdir(parents=True)
+            with self.assertRaisesRegex(KbuildError, "outside read-only system /usr"):
+                plan_kernel_build(
+                    kernel_tree=tree,
+                    build_dir=tmp / "o12",
+                    rust_toolchain_dir=tc,
+                    bindgen_bin=bg,
+                    llvm_dir=fake_llvm,
+                )
+
+            # 10. Reject unsafe sandbox destination or env var in build_sandbox_command
+            with self.assertRaisesRegex(KbuildError, "unexpected sandbox bind destination"):
+                build_sandbox_command(tree, tmp / "o13", ["/usr/bin/true"], ro_extra_binds={"/etc/passwd": bg})
+            with self.assertRaisesRegex(KbuildError, "unsupported sandbox environment variable"):
+                build_sandbox_command(tree, tmp / "o14", ["/usr/bin/true"], extra_env={"LD_PRELOAD": "/usr/lib/x.so"})
+
+    def test_rust_plan_uses_base_config_and_ordered_fragment_overrides(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-kbuild-rust-order-") as tmpdir:
+            tmp = Path(tmpdir)
+            tree = tmp / "linux"
+            _write_mit_kbuild_fixture(tree)
+            base = tmp / "base.config"
+            base.write_text("CONFIG_RUST=y\nCONFIG_LTO_CLANG_THIN=y\n", encoding="utf-8")
+            pico4 = tree / "arch/arm64/configs/pico4.config"
+            disable_lto = tmp / "disable-lto.config"
+            disable_lto.write_text("# CONFIG_LTO_CLANG_THIN is not set\n", encoding="utf-8")
+            disable_rust = tmp / "disable-rust.config"
+            disable_rust.write_text("# CONFIG_RUST is not set\n", encoding="utf-8")
+            enable_rust = tmp / "enable-rust.config"
+            enable_rust.write_text("CONFIG_RUST=y\n", encoding="utf-8")
+            tc, bg = _write_mit_rust_toolchain_fixture(tmp)
+            options = {"kernel_tree": tree, "build_dir": tmp / "build", "base_defconfig": base}
+            toolchain = {"rust_toolchain_dir": tc, "bindgen_bin": bg}
+
+            with self.assertRaisesRegex(KbuildError, "CONFIG_RUST=y.*requires explicit"):
+                plan_kernel_build(**options, fragments=[pico4])
+            with self.assertRaisesRegex(KbuildError, "CONFIG_LTO_CLANG_THIN=y alongside CONFIG_RUST=y"):
+                plan_kernel_build(**options, **toolchain, fragments=[pico4])
+
+            plan = plan_kernel_build(**options, **toolchain, fragments=[pico4, disable_lto])
+            self.assertTrue(plan.rust_requested)
+            plan = plan_kernel_build(**options, fragments=[pico4, enable_rust, disable_rust])
+            self.assertFalse(plan.rust_requested)
+            with self.assertRaisesRegex(KbuildError, "CONFIG_RUST=y.*requires explicit"):
+                plan_kernel_build(**options, fragments=[pico4, disable_rust, enable_rust])
+
+    def test_llvm_prefix_used_for_all_kbuild_steps_and_requires_full_toolset(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-kbuild-llvm-plan-") as tmpdir:
+            tmp = Path(tmpdir)
+            tree = tmp / "linux"
+            _write_mit_kbuild_fixture(tree)
+            fake_usr = tmp / "usr"
+            llvm = fake_usr / "lib/llvm21"
+            bin_dir = llvm / "bin"
+            lib_dir = llvm / "lib"
+            bin_dir.mkdir(parents=True)
+            lib_dir.mkdir()
+            for name in (
+                "clang", "clang++", "ld.lld", "llvm-ar", "llvm-link", "llvm-nm",
+                "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-strip",
+            ):
+                tool = bin_dir / name
+                tool.touch(mode=0o700)
+            (lib_dir / "libclang.so.21").touch()
+            options = {"kernel_tree": tree, "build_dir": tmp / "build"}
+
+            # Exercise validation against a test-owned system tree without executing its files.
+            with patch.object(kbuild, "_SYSTEM_USR_ROOT", fake_usr):
+                selected = plan_kernel_build(**options, llvm_dir=llvm)
+                default = plan_kernel_build(**options)
+                (bin_dir / "llvm-strip").unlink()
+                with self.assertRaisesRegex(KbuildError, "incomplete LLVM bin/ toolset.*llvm-strip"):
+                    plan_kernel_build(**options, llvm_dir=llvm)
+
+            for plan, llvm_var, expected_env in (
+                (selected, f"LLVM={bin_dir}/", {
+                    "PATH": f"{bin_dir}:/usr/bin",
+                    "CLANG_PATH": str(bin_dir / "clang"),
+                    "LIBCLANG_PATH": str(lib_dir),
+                }),
+                (default, "LLVM=1", {"PATH": "/usr/bin"}),
+            ):
+                self.assertEqual(plan.to_dict()["llvm_make_var"], llvm_var)
+                for cmd in (plan.sandbox_rustavailable_cmd, plan.sandbox_config_cmd, plan.sandbox_build_cmd):
+                    self.assertEqual([arg for arg in cmd if arg.startswith("LLVM=")], [llvm_var])
+                    env = {cmd[i + 1]: cmd[i + 2] for i, arg in enumerate(cmd) if arg == "--setenv"}
+                    self.assertEqual(env, {"HOME": "/tmp", "LC_ALL": "C", **expected_env})
+
+    @unittest.skipUnless(HAS_SANDBOX_TOOLS, "bwrap, make, dtc, clang, python3 required")
+    def test_real_bwrap_opt_in_rust_kbuild_positive_and_fail_closed_negatives(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-kbuild-rust-exec-") as tmpdir:
+            tmp = Path(tmpdir)
+            tree = tmp / "mit-rust-kbuild"
+            _write_mit_kbuild_fixture(tree)
+            tc, bg = _write_mit_rust_toolchain_fixture(tmp)
+            pico4_frag = tree / "arch/arm64/configs/pico4.config"
+            rust_frag = BOARD_CONFIGS / "pico4-rust-kernel.fragment"
+            rnull_frag = tmp / "rnull.fragment"
+            rnull_frag.write_text("CONFIG_BLK_DEV_RUST_NULL=m\n", encoding="utf-8")
+            bld = tmp / "rust-out"
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "build-kernel",
+                        "--kernel-tree",
+                        str(tree),
+                        "--build-dir",
+                        str(bld),
+                        "--fragment",
+                        str(pico4_frag),
+                        "--fragment",
+                        str(rust_frag),
+                        "--fragment",
+                        str(rnull_frag),
+                        "--rust-toolchain-dir",
+                        str(tc),
+                        "--bindgen",
+                        str(bg),
+                        "--target",
+                        "vmlinux",
+                        "--target",
+                        "drivers/block/rnull/rnull_mod.ko",
+                        "--jobs",
+                        "2",
+                        "--format",
+                        "json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            res = json.loads(buf.getvalue())
+            self.assertTrue(res["rustavailable"]["available"])
+            self.assertEqual(res["kconfig_fragment_mismatches"], [])
+            self.assertEqual(res["artifacts"]["kernel_release"], "7.2.0-pico4")
+            self.assertEqual(res["artifacts"]["resolved_config"]["config_rust"], "y")
+            self.assertEqual(res["artifacts"]["rust_readiness"]["blockers"], [])
+            self.assertEqual(res["artifacts"]["rust_readiness"]["config_rustc_version"], 109900)
+            self.assertEqual(len(res["artifacts"]["verified_ko_modules"]), 1)
+            ko_info = res["artifacts"]["verified_ko_modules"][0]
+            self.assertEqual(ko_info["machine"], "AArch64")
+            self.assertTrue(ko_info["signature_marker_present"])
+            self.assertFalse(ko_info["hardware_load_verified"])
+            self.assertEqual(ko_info["modinfo"]["license"], "GPL")
+            self.assertIn("7.2.0-pico4", ko_info["modinfo"]["vermagic"])
+            self.assertEqual(stat.S_IMODE(bld.stat().st_mode), 0o700)
+
+            # Negative 1: rustavailable fails inside sandbox while CONFIG_RUST=y is requested -> fail closed
+            tc_bad_bg, bad_bg = _write_mit_rust_toolchain_fixture(tmp / "badbg", fail_bindgen=True)
+            plan_fail_ra = plan_kernel_build(
+                kernel_tree=tree,
+                build_dir=tmp / "bld-fail-ra",
+                fragments=[pico4_frag, rust_frag],
+                targets=["drivers/block/rnull/rnull_mod.ko"],
+                rust_toolchain_dir=tc_bad_bg,
+                bindgen_bin=bad_bg,
+                jobs=2,
+            )
+            with self.assertRaisesRegex(KbuildError, "rustavailable failed"):
+                run_kernel_build(plan_fail_ra)
+
+            # Negative 2: olddefconfig drops CONFIG_RUST=y -> fail closed
+            t_drop = tmp / "tree-rust-drop"
+            _write_mit_kbuild_fixture(t_drop, rust_drop_config=True)
+            plan_drop = plan_kernel_build(
+                kernel_tree=t_drop,
+                build_dir=tmp / "bld-drop",
+                fragments=[t_drop / "arch/arm64/configs/pico4.config", rust_frag],
+                targets=["drivers/block/rnull/rnull_mod.ko"],
+                rust_toolchain_dir=tc,
+                bindgen_bin=bg,
+                jobs=2,
+            )
+            with self.assertRaisesRegex(KbuildError, "did not survive olddefconfig"):
+                run_kernel_build(plan_drop)
+
+            # Negative 3: CONFIG_RUST=y survives but CONFIG_RUSTC_VERSION stays 0 -> fail closed
+            t_zero = tmp / "tree-rust-zero"
+            _write_mit_kbuild_fixture(t_zero, rust_zero_version=True)
+            plan_zero = plan_kernel_build(
+                kernel_tree=t_zero,
+                build_dir=tmp / "bld-zero",
+                fragments=[t_zero / "arch/arm64/configs/pico4.config", rust_frag],
+                targets=["drivers/block/rnull/rnull_mod.ko"],
+                rust_toolchain_dir=tc,
+                bindgen_bin=bg,
+                jobs=2,
+            )
+            with self.assertRaisesRegex(KbuildError, "CONFIG_RUSTC_VERSION"):
+                run_kernel_build(plan_zero, verify_outputs=False)
+            self.assertFalse((plan_zero.build_dir / "drivers/block/rnull/rnull_mod.ko").exists())
 
 
 if __name__ == "__main__":

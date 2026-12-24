@@ -6,10 +6,10 @@
 #   - https://docs.kernel.org/7.2/rust/quick-start.html (build with LLVM=1)
 #
 # Build Prerequisites (must be verified in the target kernel tree):
-#   make LLVM=1 ARCH=arm64 rustavailable
+#   make ARCH=arm64 LLVM=1 rustavailable (or use the selected LLVM prefix)
 #   Requires matching clang/LLVM, rustc, rust-src, and bindgen.
 #   Valve's default gabe_defconfig is compiled with GCC 16.2 (CONFIG_CC_IS_GCC=y,
-#   CONFIG_RUST unset); enabling CONFIG_RUST requires switching to LLVM=1 and
+#   CONFIG_RUST unset); enabling CONFIG_RUST requires switching to LLVM and
 #   satisfying init/Kconfig gates:
 #     - !MODVERSIONS || GENDWARFKSYMS (auto-selects EXTENDED_MODVERSIONS)
 #     - !DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && !LTO)
@@ -24,7 +24,8 @@
 
 CONFIG_RUST=y
 CONFIG_RUST_FW_LOADER_ABSTRACTIONS=y
-CONFIG_RUST_PWM_ABSTRACTIONS=y
+# Note: CONFIG_RUST_PWM_ABSTRACTIONS is promptless in Linux 7.2 drivers/pwm/Kconfig
+# and is selected automatically by Rust PWM drivers via `select RUST_PWM_ABSTRACTIONS`.
 
 # Disable options incompatible with CONFIG_RUST or DEBUG_INFO_BTF + RUST:
 # CONFIG_LTO_CLANG_THIN is not set
