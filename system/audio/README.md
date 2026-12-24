@@ -27,7 +27,12 @@ Offline diagnostic and opt-in overlay helper verifying Overpressure's `overpress
 
 - Python 3.10+ (standard library only).
 - `.pkg.tar.zst` archives require Python 3.14+ stdlib `compression.zstd` or a host `zstd` binary.
-- `verify-sandbox` requires `/usr/bin/bwrap`, `/usr/bin/qemu-aarch64`, and `zig` or `aarch64-linux-gnu-gcc`.
+- `verify-sandbox` requires `/usr/bin/bwrap` and `/usr/bin/qemu-aarch64`. Its
+  locked Rust probe builds offline with installed nightly Rust, its vendored
+  `rust-src`, and Zig for the ARM64 GNU glibc 2.38 target. With
+  `--skip-probe-compile`, only `spa-inspect` and `pw-config` run, so no
+  compiler is needed. See the [offline Rust pairing](../../docs/python-tooling.md#offline-rust-pairing-for-developer-suites)
+  for the host artifact engine used to verify the opt-in overlay.
 
 ## CLI and Python API
 

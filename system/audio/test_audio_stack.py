@@ -15,10 +15,13 @@ import tarfile
 import tempfile
 import unittest
 
-try:
-    from compression import zstd as _stdlib_zstd
-except ImportError:  # pragma: no cover
-    _stdlib_zstd = None  # type: ignore[assignment]
+if sys.version_info >= (3, 14):
+    try:
+        from compression import zstd as _stdlib_zstd
+    except ImportError:  # pragma: no cover
+        _stdlib_zstd = None
+else:
+    _stdlib_zstd = None
 
 AUDIO_DIR = Path(__file__).resolve().parent
 REPO_ROOT = AUDIO_DIR.parents[1]
@@ -26,8 +29,8 @@ for _p in (str(AUDIO_DIR), str(REPO_ROOT / "system" / "src"), str(REPO_ROOT / "s
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import check_audio_stack as audio_mod  # noqa: E402
-from tests.fixtures import make_minimal_elf64  # noqa: E402
+import check_audio_stack as audio_mod
+from tests.fixtures import make_minimal_elf64
 
 
 def _make_pkg(
@@ -236,9 +239,9 @@ class TestAudioStackDiagnostics(unittest.TestCase):
             validate_package_license_policy("bad-pkg", bad_norm, policy="foss-only")
         )
 
-    def test_arm64_probe_c_compiles_cleanly_to_aarch64_elf(self) -> None:
-        if not (shutil.which("zig") or shutil.which("aarch64-linux-gnu-gcc")):
-            self.skipTest("No ARM64 cross-compiler available")
+    def test_arm64_rust_probe_compiles_cleanly_to_aarch64_elf(self) -> None:
+        if not all(shutil.which(tool) for tool in ("cargo", "rustc", "zig")):
+            self.skipTest("Nightly Rust and Zig executables are required")
         with tempfile.TemporaryDirectory(prefix="frico-aud-cc-") as td:
             root = Path(td)
             info = audio_mod.compile_arm64_probe(root / "probe-aarch64", root / "cache")
@@ -483,7 +486,11 @@ class TestAudioStackDiagnostics(unittest.TestCase):
         return base, ov, elf_stock_alsa, elf_patched
 
     def test_optin_integration_inspect_stage_verify_and_ext4_handoff(self) -> None:
-        from frico_system.assembler import AssemblyConfig, DirectoryLayerSpec, assemble_ext4
+        from frico_system.assembler import (
+            AssemblyConfig,
+            DirectoryLayerSpec,
+            assemble_ext4,
+        )
         from frico_system.ext4 import discover_e2fs_tools
         from frico_system.integrity import verify_overlay_manifest
 

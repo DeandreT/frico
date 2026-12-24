@@ -10,7 +10,7 @@ import re
 AUDIO_DIR = Path(__file__).resolve().parent
 REPO_ROOT = AUDIO_DIR.parents[1]
 PINS_JSON_PATH = AUDIO_DIR / "audio_abi_pins.json"
-PROBE_C_PATH = AUDIO_DIR / "spa_alsa_probe.c"
+PROBE_MANIFEST_PATH = AUDIO_DIR / "Cargo.toml"
 MAX_PKG_COMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_PKG_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_CONFIG_READ_BYTES = 256 * 1024

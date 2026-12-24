@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -58,8 +59,9 @@ GUEST_TIMEOUT_SECONDS = 120
 ZINK_GUEST_TIMEOUT_SECONDS = 180
 ZINK_SERVICE_TIMEOUT_SECONDS = 155
 MAX_EXT4_MANIFEST_BYTES = 64 * MIB
-ZINK_PROBE_SOURCE = Path(__file__).with_name("guest_zink_probe.c")
+ZINK_PROBE_SOURCE = REPO / "vm/zink-probe/src/main.rs"
 ZINK_GLIBC_TARGET = "aarch64-linux-gnu.2.34"
+ZINK_RUST_TARGET = "aarch64-unknown-linux-gnu"
 DEFAULT_KHRONOS_INCLUDE_DIR = Path("/usr/include")
 ZINK_REQUIRED_HEADERS: tuple[tuple[str, str], ...] = (
     ("EGL", "egl.h"),
@@ -447,57 +449,139 @@ def compile_zink_probe(
     include_root: Path = DEFAULT_KHRONOS_INCLUDE_DIR,
     timeout_seconds: int = 90,
 ) -> bytes:
-    """Cross-compile the isolated ARM64 EGL/GLES Zink probe using zig cc."""
-    try:
-        src_st = src_path.lstat()
-    except OSError as exc:
-        raise GuestXRError(f"Zink probe source missing: {src_path}") from exc
-    if not stat.S_ISREG(src_st.st_mode):
-        raise GuestXRError(f"Refusing non-regular or symlink Zink probe source: {src_path}")
+    """Build the locked Rust probe offline with the guest's GNU ABI ceiling."""
+    if src_path.name != "main.rs" or src_path.parent.name != "src":
+        raise GuestXRError(f"Expected the Zink probe crate entry point: {src_path}")
+    crate = src_path.parent.parent
+    manifest = crate / "Cargo.toml"
+    for path in (src_path, manifest, crate / "Cargo.lock", crate / "build.rs"):
+        if not path.is_file() or path.is_symlink():
+            raise GuestXRError(f"Missing or non-regular Zink probe source: {path}")
 
     for subdir, header in ZINK_REQUIRED_HEADERS:
         if not (include_root / subdir / header).is_file():
             raise GuestXRError(f"Missing Khronos header {include_root / subdir / header} required for --check-zink")
 
-    zig = shutil.which("zig")
-    if not zig:
-        raise GuestXRError("zig compiler not found in PATH for --check-zink probe compilation")
-
-    zig_local = work_dir / "zink-zig-local-cache"
-    zig_global = work_dir / "zink-zig-global-cache"
-    zig_local.mkdir(parents=True, exist_ok=True)
-    zig_global.mkdir(parents=True, exist_ok=True)
+    tools: dict[str, str] = {}
+    for name in ("zig", "cargo", "rustc", "readelf"):
+        executable = shutil.which(name)
+        if not executable:
+            tool = "zig compiler" if name == "zig" else name
+            raise GuestXRError(f"{tool} not found in PATH for --check-zink probe compilation")
+        tools[name] = executable
+    if timeout_seconds <= 0:
+        raise GuestXRError("Zink probe build timeout must be positive")
     env = os.environ.copy()
-    env["ZIG_LOCAL_CACHE_DIR"] = str(zig_local)
-    env["ZIG_GLOBAL_CACHE_DIR"] = str(zig_global)
+    for name in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
+        env.pop(name, None)
+    env.update(RUSTUP_AUTO_INSTALL="0", CARGO_NET_OFFLINE="true", LC_ALL="C",
+               RUSTFLAGS="-Zthreads=4 -Zlocation-detail=none -Zon-broken-pipe=kill "
+                         "-C force-unwind-tables=no -C link-self-contained=no")
+    deadline = time.monotonic() + timeout_seconds
 
-    output_bin.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="zink-headers-", dir=work_dir) as tmp_headers:
-        hdr_dir = Path(tmp_headers)
+    with tempfile.TemporaryDirectory(prefix="zink-build-", dir=work_dir.resolve()) as temporary:
+        build = Path(temporary)
+        hdr_dir = build / "headers"
+        hdr_dir.mkdir()
         for subdir in ("EGL", "GLES2", "KHR"):
             (hdr_dir / subdir).symlink_to((include_root / subdir).resolve())
+        env["ZINK_PROBE_HEADERS"] = str(hdr_dir)
+        for scope in ("LOCAL", "GLOBAL"):
+            cache = build / f"zig-{scope.lower()}"
+            cache.mkdir()
+            env[f"ZIG_{scope}_CACHE_DIR"] = str(cache)
+        env["TMPDIR"] = str(build)
+        linker = build / "link-aarch64"
+        linker.write_text(
+            "#!/bin/sh\n"
+            'for arg do\n  shift\n  case "$arg" in\n'
+            '    -Wl,--fix-cortex-a53-843419|-fuse-ld=lld) ;;\n'
+            '    *) set -- "$@" "$arg" ;;\n  esac\ndone\n'
+            "exec " + shlex.join([tools["zig"], "cc", "-target", ZINK_GLIBC_TARGET]) + ' "$@"\n',
+            encoding="utf-8",
+        )
+        linker.chmod(0o700)
+        env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"] = str(linker)
+
         cmd = [
-            zig, "cc",
-            "-target", ZINK_GLIBC_TARGET,
-            "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-            f"-I{hdr_dir}",
-            "-o", str(output_bin),
-            str(src_path),
-            "-ldl",
+            tools["cargo"], "+nightly", "build", "--release", "--locked", "--offline",
+            "--manifest-path", str(manifest.resolve()), "--target-dir", str(build / "target"),
+            "--target", ZINK_RUST_TARGET, "--bin", "zink-probe", "-j", "4",
         ]
-        try:
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_seconds, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise GuestXRError(f"Zink probe compilation timed out after {timeout_seconds}s") from exc
-    if res.returncode != 0:
-        detail = (res.stderr or res.stdout or "").strip()
-        raise GuestXRError(f"Zink probe compilation failed (rc={res.returncode}): {detail[:1000]}")
-    with output_bin.open("rb") as stream:
-        data = stream.read(MAX_CLIENT_BYTES + 1)
-    if len(data) > MAX_CLIENT_BYTES:
-        raise GuestXRError("Zink probe exceeds its dedicated byte cap")
-    validate_aarch64_elf_bytes(data, "zink probe")
+        # Like the stereo client, use installed GNU std if present; otherwise
+        # combine Cargo's locked dependency closure with the installed rust-src vendor.
+        sysroot = _run_zink_build(
+            [tools["rustc"], "+nightly", "--print", "sysroot"], env, build, deadline, timeout_seconds,
+        ).strip()
+        rustlib = Path(sysroot) / "lib/rustlib"
+        if not any((rustlib / ZINK_RUST_TARGET / "lib").glob("libstd-*.rlib")):
+            std_vendor = rustlib / "src/rust/library/vendor"
+            if not std_vendor.is_dir():
+                raise GuestXRError("ARM64 GNU Rust std or matching vendored nightly rust-src is required for Zink")
+            vendor = build / "vendor"
+            config = _run_zink_build(
+                [tools["cargo"], "+nightly", "vendor", "--offline", "--locked", "--versioned-dirs",
+                 "--manifest-path", str(manifest.resolve()), str(vendor)],
+                env, build, deadline, timeout_seconds,
+            )
+            for dependency in std_vendor.iterdir():
+                destination = vendor / dependency.name
+                if dependency.is_dir() and not destination.exists():
+                    destination.symlink_to(dependency, target_is_directory=True)
+            config_path = build / "vendored-std.toml"
+            config_path.write_text(config, encoding="utf-8")
+            cmd.extend(("-Z", "build-std=std,panic_abort", "--config", str(config_path)))
+
+        _run_zink_build(cmd, env, build, deadline, timeout_seconds)
+        artifact = build / "target" / ZINK_RUST_TARGET / "release/zink-probe"
+        with artifact.open("rb") as stream:
+            data = stream.read(MAX_CLIENT_BYTES + 1)
+        if len(data) > MAX_CLIENT_BYTES:
+            raise GuestXRError("Zink probe exceeds its dedicated byte cap")
+        validate_aarch64_elf_bytes(data, "zink probe")
+        abi = _run_zink_build(
+            [tools["readelf"], "-dVW", str(artifact)], env, build, deadline, timeout_seconds,
+        )
+        _verify_zink_probe_abi(abi)
+        output_bin.parent.mkdir(parents=True, exist_ok=True)
+        output_bin.write_bytes(data)
+        output_bin.chmod(0o755)
     return data
+
+
+def _run_zink_build(
+    cmd: list[str], env: dict[str, str], cwd: Path, deadline: float, timeout: int,
+) -> str:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise GuestXRError(f"Zink probe compilation timed out after {timeout}s")
+    with subprocess.Popen(
+        cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, start_new_session=True,
+    ) as proc:
+        try:
+            output, diagnostic = proc.communicate(timeout=remaining)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_group(proc)
+            proc.communicate()
+            raise GuestXRError(f"Zink probe compilation timed out after {timeout}s") from exc
+    if proc.returncode != 0:
+        detail = (diagnostic or output).decode("utf-8", "replace").strip()
+        raise GuestXRError(f"Zink probe compilation failed (rc={proc.returncode}): {detail[-1000:]}")
+    return output.decode("utf-8", "replace")
+
+
+def _verify_zink_probe_abi(readelf: str) -> None:
+    needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf)
+    if needed != ["libc.so.6"]:
+        raise GuestXRError(f"Zink probe has unexpected dynamic dependencies: {needed}")
+    versions = re.findall(r"\bName:\s+GLIBC_(\S+)", readelf)
+    if not versions:
+        raise GuestXRError("Zink probe has no GLIBC version evidence")
+    for version in versions:
+        match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?", version)
+        if not match or (int(match[1]), int(match[2]), int(match[3] or 0)) > (2, 34, 0):
+            raise GuestXRError(f"Zink probe requires unsupported GLIBC_{version} (maximum is 2.34)")
 
 
 def _run_qemu(cmd: list[str], scratch: Path, *, timeout_seconds: float | None = None) -> tuple[int | None, bool, bytes]:

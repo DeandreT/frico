@@ -4,18 +4,23 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import signal
 import subprocess
-from typing import Any
+from typing import Any, TypedDict
 
 from _frico_audio_contract import (
     DEFAULT_QEMU_CPU,
-    PROBE_C_PATH,
+    PROBE_MANIFEST_PATH,
     AudioDiagError,
 )
+
 from frico_system.vfs import (
     parse_elf_header,
 )
@@ -217,68 +222,151 @@ def validate_pico4_parsed_configs(
     return errors
 
 
-def compile_arm64_probe(out_bin: Path, cache_dir: Path) -> dict[str, Any]:
-    """Cross-compile ``spa_alsa_probe.c`` to an ARM64 ELF binary in private scratch."""
-    zig_bin = shutil.which("zig")
-    aarch64_gcc = shutil.which("aarch64-linux-gnu-gcc")
-    env = os.environ.copy()
+ARM64_TARGET = "aarch64-unknown-linux-gnu"
+GLIBC_TARGET = "aarch64-linux-gnu.2.38"
+PROBE_BINARY = "spa-alsa-probe"
+PROBE_COMPILER = f"cargo +nightly ({ARM64_TARGET}, Zig glibc 2.38)"
 
-    if zig_bin:
-        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        env["ZIG_GLOBAL_CACHE_DIR"] = str(cache_dir / "global")
-        env["ZIG_LOCAL_CACHE_DIR"] = str(cache_dir / "local")
-        cmd = [
-            zig_bin,
-            "cc",
-            "-target",
-            "aarch64-linux-gnu.2.38",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(PROBE_C_PATH),
-            "-ldl",
-            "-o",
-            str(out_bin),
-        ]
-        compiler = "zig cc -target aarch64-linux-gnu.2.38"
-    elif aarch64_gcc:
-        cmd = [
-            aarch64_gcc,
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(PROBE_C_PATH),
-            "-ldl",
-            "-o",
-            str(out_bin),
-        ]
-        compiler = aarch64_gcc
-    else:
-        raise AudioDiagError(
-            "No ARM64 C cross-compiler found (need 'zig' or 'aarch64-linux-gnu-gcc')"
-        )
 
-    proc = subprocess.run(
-        cmd,
-        check=False,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+class ProbeBuildInfo(TypedDict):
+    compiler: str
+    elf: dict[str, Any]
+
+
+def _run_build(
+    cmd: list[str], cache_dir: Path, env: dict[str, str], step: str, timeout: int
+) -> str:
+    try:
+        with subprocess.Popen(
+            cmd,
+            cwd=cache_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        ) as proc:
+            try:
+                stdout, _ = proc.communicate(timeout=timeout)
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                raise
+    except subprocess.TimeoutExpired:
+        raise AudioDiagError(f"ARM64 probe {step} timed out") from None
+    except OSError:
+        raise AudioDiagError(f"Could not launch ARM64 probe {step}") from None
     if proc.returncode != 0:
-        raise AudioDiagError(
-            f"ARM64 probe compilation failed ({compiler}): {(proc.stderr or proc.stdout).strip()}"
+        raise AudioDiagError(f"ARM64 probe {step} failed (exit {proc.returncode})")
+    return stdout
+
+
+def compile_arm64_probe(out_bin: Path, cache_dir: Path) -> ProbeBuildInfo:
+    """Build the locked ARM64 GNU probe offline, using Zig's guest glibc ABI."""
+    cargo, rustc, zig = (shutil.which(tool) for tool in ("cargo", "rustc", "zig"))
+    if not cargo or not rustc or not zig:
+        raise AudioDiagError("Building the ARM64 probe requires nightly Rust and Zig")
+    cache_dir = cache_dir.absolute()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        linker = cache_dir / "aarch64-link"
+        # Rust's GNU target specifies GNU ld's Cortex-A53 workaround and may
+        # select LLD explicitly. Zig uses its own linker and the pinned ABI.
+        linker.write_text(
+            "#!/bin/sh\n"
+            "for arg do\n"
+            "    shift\n"
+            '    case "$arg" in\n'
+            "        -fuse-ld=lld|-Wl,--fix-cortex-a53-843419) ;;\n"
+            '        *) set -- "$@" "$arg" ;;\n'
+            "    esac\n"
+            "done\n"
+            f'exec {shlex.quote(zig)} cc -target {GLIBC_TARGET} "$@"\n',
+            encoding="utf-8",
         )
-    header = out_bin.read_bytes()[:64]
-    elf = parse_elf_header(header)
-    if not elf or elf.get("arch") != "aarch64":
-        raise AudioDiagError(f"Compiled probe is not an aarch64 ELF binary: {elf}")
-    os.chmod(out_bin, 0o755)
-    return {"compiler": compiler, "elf": elf}
+        linker.chmod(0o700)
+    except OSError:
+        raise AudioDiagError("Could not prepare private ARM64 probe build") from None
+    env = {
+        **os.environ,
+        "RUSTUP_AUTO_INSTALL": "0",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_BUILD_BUILD_DIR": str(cache_dir / "build"),
+        # Prevent host compiler flags and the default sccache daemon from
+        # controlling the guest ABI or owning any part of this scratch build.
+        "CARGO_ENCODED_RUSTFLAGS": "-Zthreads=4\x1f-Dwarnings",
+        "RUSTC": rustc,
+        "RUSTC_WRAPPER": "",
+        "RUSTC_WORKSPACE_WRAPPER": "",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER": str(linker),
+        "ZIG_GLOBAL_CACHE_DIR": str(cache_dir / "zig-global"),
+        "ZIG_LOCAL_CACHE_DIR": str(cache_dir / "zig-local"),
+    }
+    # rustc must go through the same +nightly selection as Cargo, even with a
+    # different default toolchain. Cargo's rustup proxy inherits this selection.
+    sysroot = Path(
+        _run_build(
+            [rustc, "+nightly", "--print", "sysroot"],
+            cache_dir,
+            env,
+            "toolchain discovery",
+            15,
+        ).strip()
+    )
+    vendor = sysroot / "lib/rustlib/src/rust/library/vendor"
+    if not vendor.is_dir():
+        raise AudioDiagError(
+            "The ARM64 probe requires installed vendored nightly rust-src"
+        )
+    target_dir = cache_dir / "target"
+    _run_build(
+        [
+            cargo,
+            "+nightly",
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--manifest-path",
+            str(PROBE_MANIFEST_PATH),
+            "--target",
+            ARM64_TARGET,
+            "--target-dir",
+            str(target_dir),
+            "--jobs",
+            "4",
+            "-Z",
+            "build-std=std,panic_abort",
+            "--config",
+            'source.crates-io.replace-with="frico-rust-src"',
+            "--config",
+            f"source.frico-rust-src.directory={json.dumps(str(vendor))}",
+        ],
+        cache_dir,
+        env,
+        "compilation",
+        240,
+    )
+    artifact = target_dir / ARM64_TARGET / "release" / PROBE_BINARY
+    try:
+        with artifact.open("rb") as binary:
+            elf = parse_elf_header(binary.read(64))
+        if (
+            not elf
+            or elf.get("arch") != "aarch64"
+            or elf.get("bits") != 64
+            or elf.get("endian") != "little"
+        ):
+            raise AudioDiagError(
+                "Compiled probe is not a little-endian aarch64 ELF64 binary"
+            )
+        shutil.copyfile(artifact, out_bin)
+        out_bin.chmod(0o755)
+    except OSError:
+        raise AudioDiagError("Could not stage compiled ARM64 probe") from None
+    return {"compiler": PROBE_COMPILER, "elf": elf}
 
 
 def _parse_kv_stdout(stdout: str) -> dict[str, str]:

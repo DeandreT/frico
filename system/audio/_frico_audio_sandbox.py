@@ -25,10 +25,12 @@ from _frico_audio_contract import (
     AudioDiagError,
 )
 from _frico_audio_probe import (
+    ProbeBuildInfo,
     _find_pico4_sound_card_props,
     _parse_kv_stdout,
     validate_pico4_parsed_configs,
 )
+
 from frico_system.ext4 import Ext4Error, reject_symlink_ancestry
 from frico_system.integrity import (
     IntegrityError,
@@ -104,7 +106,7 @@ def verify_audio_sandbox(
     check_package_abi_compat: CheckPackageAbi,
     extract_pinned_members: ExtractPinnedMembers,
     build_bwrap_qemu_cmd: BuildSandboxCommand,
-    compile_arm64_probe: Callable[[Path, Path], dict[str, Any]],
+    compile_arm64_probe: Callable[[Path, Path], ProbeBuildInfo],
     inspect_audio_integration_state: InspectIntegration,
     stage_optin_spa_alsa_overlay: StageOptIn,
     parse_spa_plugin_dir_dropin: Callable[[Path], tuple[str | None, list[str]]],
