@@ -22,6 +22,8 @@ Steam Frame OS carries SteamOS 3 / `holo` branding in OS release metadata while 
 
 Run from the repository root with `PYTHONPATH=steamframe/src`. Pass `--format json` to any command for machine-readable output. Audit and verification commands exit `0` on pass, `2` on compatibility gaps or failed runtime checks, and `1` on invalid, unreadable, or unsafe inputs.
 
+Little-endian ARM64 ELF audits require the paired host `frico-rs` from the same checkout. Set `FRICO_RS_BIN` to the absolute path of the built executable if it is outside the Python environment’s `bin` directory. A rootfs audit reuses one inspector for its ELF reads. The inspector receives only bounded ranges from each already-open file; it cannot open or run the artifact. Other ELF architectures retain their existing diagnostic path.
+
 ```bash
 # 1. Print verified Valve Steam Frame OS channels and license/access boundaries
 PYTHONPATH=steamframe/src python3 -m frico_steamframe channels

@@ -14,6 +14,8 @@ use serde::Serialize;
 use device_tools::common::{FricoError, TextRender};
 use device_tools::{backup, device, firmware, hardware, kernel};
 
+mod elf_session;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
     Text,
@@ -38,6 +40,8 @@ struct Cli {
 enum Command {
     #[command(hide = true)]
     InspectImageV1,
+    #[command(hide = true)]
+    ElfSessionV1 { role: elf_session::Role },
     #[command(hide = true)]
     Artifact {
         #[command(subcommand)]
@@ -212,6 +216,11 @@ fn main() -> ExitCode {
     let format = cli.format;
     match cli.command {
         Command::InspectImageV1 => ExitCode::from(device_tools::image_inspect::serve_stdio()),
+        Command::ElfSessionV1 { role } => ExitCode::from(elf_session::serve(
+            role,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )),
         Command::Artifact {
             command: ArtifactCommand::PythonV1,
         } => ExitCode::from(artifact_integrity::bridge::serve_stdio()),

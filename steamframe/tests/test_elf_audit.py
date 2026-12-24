@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: MIT
-"""Unit tests for pure-stdlib ELF64/ELF32 binary ABI analyzer."""
+"""Unit tests for the read-only ELF64/ELF32 binary ABI analyzer."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
 from frico_steamframe.elf_audit import (
     DF_1_PIE,
-    ELFParseError,
     EM_AARCH64,
     EM_X86_64,
     ET_DYN,
@@ -17,8 +17,10 @@ from frico_steamframe.elf_audit import (
     ET_REL,
     GNU_PROPERTY_AARCH64_FEATURE_1_BTI,
     GNU_PROPERTY_AARCH64_FEATURE_1_PAC,
+    ELFParseError,
     analyze_elf,
 )
+
 from tests.fixtures import build_elf64_bytes
 
 
@@ -109,6 +111,13 @@ class TestElfAudit(unittest.TestCase):
                 analyze_elf(p_short)
             with self.assertRaises(ELFParseError):
                 analyze_elf(p_txt)
+
+    def test_fifo_is_refused_without_a_writer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fifo = Path(td) / "fixture"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(ELFParseError, "not a regular file"):
+                analyze_elf(fifo)
 
     def test_elf_type_entry_point_pt_load_and_pie_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as td:

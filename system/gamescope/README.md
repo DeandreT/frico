@@ -32,7 +32,12 @@ No upstream archives or binaries are stored in this repository. Pin metadata liv
 
 ## Stable CLI & Python API (for Root Workflows & Composition)
 
-Run from the repository root with `PYTHONPATH=system/gamescope/src`:
+Run from the repository root with `PYTHONPATH=system/gamescope/src`.
+For standalone `check-viability`, `inspect-session`, and `verify-sandbox` with
+`--target-stage-dir`, use the paired host `frico-rs` from the same checkout.
+If it is not installed alongside Python, set `FRICO_RS_BIN` to the absolute
+path of the trusted prebuilt executable. The developer test runner already
+provides this pairing.
 
 ```bash
 # 0. Machine-readable offline pin plan (delegated sibling manifests + 48 delta pins)

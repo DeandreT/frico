@@ -2,6 +2,7 @@
 //! Checks for Linux ARM64 Image/EFI headers and the exact production init ELF.
 
 use artifact_integrity::digest::Sha256Digest;
+use artifact_integrity::elf::{EM_AARCH64, Header, PT_DYNAMIC, PT_INTERP, PT_LOAD, Segment};
 
 use crate::binary::{le16, le32, le64, slice};
 use crate::{Error, M2, MAX_IMAGE, MAX_INIT, MIB, PAGE, PHYS_LIMIT, Result, require};
@@ -111,23 +112,22 @@ pub(crate) fn check_init(data: &[u8], expected: Sha256Digest) -> Result<()> {
         !contains(data, FIXTURE_MARKER),
         "init: QEMU fixture marker is forbidden",
     )?;
+    let header = Header::decode(data)
+        .filter(|header| header.ident_version == 1)
+        .ok_or(Error("init: expected ELF64 little-endian executable"))?;
+    let entry = header.entry;
+    usize::try_from(header.programs.offset)
+        .map_err(|_| Error("init: invalid ELF program offset"))?;
+    let programs = header.programs.range(data.len());
     require(
-        data.starts_with(b"\x7fELF\x02\x01\x01"),
-        "init: expected ELF64 little-endian executable",
-    )?;
-    let entry = le64(data, 24)?;
-    let phoff =
-        usize::try_from(le64(data, 32)?).map_err(|_| Error("init: invalid ELF program offset"))?;
-    let phnum = usize::from(le16(data, 56)?);
-    require(
-        le16(data, 16)? == 2
-            && le16(data, 18)? == 183
-            && le32(data, 20)? == 1
-            && le16(data, 52)? == 64
-            && le16(data, 54)? == 56
-            && (1..=128).contains(&phnum)
-            && phoff >= 64
-            && phnum * 56 <= data.len().saturating_sub(phoff),
+        header.kind == 2
+            && header.machine == EM_AARCH64
+            && header.version == 1
+            && usize::from(header.size) == Header::SIZE
+            && usize::from(header.programs.stride) == Segment::SIZE
+            && (1..=128).contains(&header.programs.count)
+            && header.programs.offset >= Header::SIZE as u64
+            && programs.is_some(),
         "init: malformed static AArch64 ELF program headers",
     )?;
     require(
@@ -136,25 +136,27 @@ pub(crate) fn check_init(data: &[u8], expected: Sha256Digest) -> Result<()> {
     )?;
     let mut found_entry = false;
     let mut found_marker = false;
-    for ph in data[phoff..phoff + phnum * 56].as_chunks::<56>().0 {
-        let kind = le32(ph, 0)?;
-        let flags = le32(ph, 4)?;
+    let programs = programs.ok_or(Error("init: malformed static AArch64 ELF program headers"))?;
+    for ph in data[programs].as_chunks::<{ Segment::SIZE }>().0 {
+        let segment = Segment::decode(ph)
+            .ok_or(Error("init: malformed static AArch64 ELF program headers"))?;
+        let Segment {
+            kind,
+            flags,
+            offset,
+            address,
+            file_size: filesz,
+            memory_size: memsz,
+            align,
+        } = segment;
         require(
-            !matches!(kind, 2 | 3),
+            !matches!(kind, PT_DYNAMIC | PT_INTERP),
             "init: dynamic segment or interpreter is forbidden",
         )?;
-        let offset = le64(ph, 8)?;
-        let address = le64(ph, 16)?;
-        let filesz = le64(ph, 32)?;
-        let memsz = le64(ph, 40)?;
-        let align = le64(ph, 48)?;
-        require(
-            offset
-                .checked_add(filesz)
-                .is_some_and(|end| end <= data.len() as u64),
-            "init: ELF segment extends past end of file",
-        )?;
-        if kind != 1 {
+        let range = segment
+            .file_range(data.len())
+            .ok_or(Error("init: ELF segment extends past end of file"))?;
+        if kind != PT_LOAD {
             continue;
         }
         require(
@@ -171,11 +173,7 @@ pub(crate) fn check_init(data: &[u8], expected: Sha256Digest) -> Result<()> {
             && address <= entry
             && entry <= address + filesz
             && address + filesz - entry >= 4;
-        found_marker |= flags & 4 != 0
-            && contains(
-                slice(data, offset as usize, filesz as usize)?,
-                PRODUCTION_MARKER,
-            );
+        found_marker |= flags & 4 != 0 && contains(&data[range], PRODUCTION_MARKER);
     }
     require(
         found_entry,
@@ -185,4 +183,52 @@ pub(crate) fn check_init(data: &[u8], expected: Sha256Digest) -> Result<()> {
         found_marker,
         "init: missing production marker in a readable load segment",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn static_init() -> Vec<u8> {
+        let start = Header::SIZE + Segment::SIZE;
+        let mut data = vec![0; start + 4];
+        data.extend_from_slice(PRODUCTION_MARKER);
+        let len = data.len() as u64;
+        data[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        data[16..18].copy_from_slice(&2u16.to_le_bytes());
+        data[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        data[20..24].copy_from_slice(&1u32.to_le_bytes());
+        data[24..32].copy_from_slice(&(start as u64).to_le_bytes());
+        data[32..40].copy_from_slice(&(Header::SIZE as u64).to_le_bytes());
+        data[52..54].copy_from_slice(&(Header::SIZE as u16).to_le_bytes());
+        data[54..56].copy_from_slice(&(Segment::SIZE as u16).to_le_bytes());
+        data[56..58].copy_from_slice(&1u16.to_le_bytes());
+        data[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
+        data[68..72].copy_from_slice(&5u32.to_le_bytes());
+        data[96..104].copy_from_slice(&len.to_le_bytes());
+        data[104..112].copy_from_slice(&len.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn shared_elf_decoding_does_not_relax_static_init_policy() {
+        let data = static_init();
+        let pin = Sha256Digest::of(&data);
+        assert!(check_init(&data, pin).is_ok());
+        assert!(check_init(&data, Sha256Digest::of(b"wrong")).is_err());
+
+        for segment in [PT_DYNAMIC, PT_INTERP] {
+            let mut dynamic = data.clone();
+            dynamic[64..68].copy_from_slice(&segment.to_le_bytes());
+            assert_eq!(
+                check_init(&dynamic, Sha256Digest::of(&dynamic))
+                    .unwrap_err()
+                    .0,
+                "init: dynamic segment or interpreter is forbidden"
+            );
+        }
+        let mut entry = data;
+        entry[68..72].copy_from_slice(&4u32.to_le_bytes());
+        assert!(check_init(&entry, Sha256Digest::of(&entry)).is_err());
+    }
 }

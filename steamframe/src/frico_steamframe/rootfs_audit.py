@@ -43,6 +43,7 @@ from .elf_audit import (
     ELFAnalysis,
     ELFParseError,
     analyze_elf,
+    arm64_audit_batch,
     is_elf_file,
 )
 from .repo_audit import RepoAuditError, audit_pacman_repo
@@ -406,6 +407,7 @@ def _sample_elf_binaries(
     return analyses, parse_errors
 
 
+@arm64_audit_batch
 def audit_rootfs(
     path: Path, *, max_elf_samples: int = DEFAULT_MAX_ELF_SAMPLES
 ) -> RootfsAuditReport:
