@@ -15,13 +15,25 @@ Stage these exact basenames as regular local files in one input directory; do no
 
 The check does not fetch packages or run install hooks. It verifies the complete local set before assembly and copies only allowlisted members into a RAM-backed guest initramfs. Its package pins and guest filesystem are independent of Frico's native assembly. Frico harness source is MIT; the input archives and their contents remain under their upstream licenses.
 
+The 96 package archives (including BusyBox) total 114,228,949 bytes; with
+the compressed Phoenix kernel the pinned input set totals 143,088,165 bytes.
+The launcher separately requires a trusted prebuilt static ARM64
+[`guest-gamescope`](guest-gamescope/README.md) supervisor and its independently
+recorded SHA-256. It checks the supervisor's pin and ELF before preparing the
+inputs. No build runs as part of the application command.
+
 ## Run from the repository root
 
 ```bash
 PYTHONPATH=vm python3 -B -m frico_vm.guest_gamescope \
-  --inputs-dir "$INPUTS" --work-dir "$WORK"
+  --inputs-dir "$INPUTS" --work-dir "$WORK" \
+  --guest-run "$GUEST_RUN" --guest-run-sha256 "$GUEST_RUN_SHA256"
 ```
 
 Exit `0` means the pinned stock programs ran successfully, the bounded screenshot passed checksum and dimension checks, opaque red pixels traced both diagonals with blue gaps, and the VM powered down. Exit `1` reports a check failure as a fixed JSON reason. The report is written to stdout; the screenshot and serial transcript are held in memory, and temporary assembly files are removed.
 
 QEMU runs under Bubblewrap with software CPU emulation, no guest network, disk, GPU, passthrough, or host display or device mounts. The compositor and X11 client run at UID `12345` without effective capabilities. Only the guest's own `/dev/udmabuf` is assigned `kvm` group and mode `0660`; the guest verifies read/write access as the test user.
+
+PID 1 still sets up the isolated guest, drops privileges, and powers off.
+The ordinary-user supervisor verifies compositor readiness and screenshot
+evidence and accounts for child exit and teardown before reporting success.
