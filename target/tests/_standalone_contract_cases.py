@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import BinaryIO
 import unittest
 from unittest import mock
 
@@ -30,7 +33,12 @@ from frico_target.catalog import (
     PackageSelection,
     resolve_package_selection,
 )
-from frico_target.dsp_helper_asset import DSP_RUNTIME_HELPER_REL, DSP_RUNTIME_INPUT_ENV
+from frico_target.dsp_helper_asset import (
+    DSP_RUNTIME_HELPER_REL,
+    DSP_RUNTIME_INPUT_ENV,
+    DspHelperAssetError,
+    load_trusted_dsp_runtime_payload,
+)
 from frico_target.safety import check_path_safety, scan_file_content_safety
 from frico_target.stager import StageError, stage_pico4_target
 from frico_target.standalone_session import (
@@ -39,6 +47,7 @@ from frico_target.standalone_session import (
     STANDALONE_RUST,
     STANDALONE_UNIT,
     STANDALONE_UNIT_REL,
+    StandaloneAssetError,
     load_trusted_standalone_helper,
     render_standalone_user_unit,
     standalone_asset_identity,
@@ -124,6 +133,81 @@ class StandaloneContractCases(unittest.TestCase):
                 allow_opt_in_standalone_session=True,
             )
         )
+        self._assert_stage_loaders_return_the_verified_snapshot()
+
+    def _assert_stage_loaders_return_the_verified_snapshot(self) -> None:
+        from frico_target._imports import import_frico_system
+
+        import_frico_system()
+        from frico_system import _file_integrity  # type: ignore[import-not-found]
+
+        verify = _file_integrity.verified_package_snapshot
+        for variable, load, error_type, refusal in (
+            (
+                DSP_RUNTIME_INPUT_ENV,
+                lambda path: load_trusted_dsp_runtime_payload(path)[0],
+                DspHelperAssetError,
+                "DSP helper SHA-256 or size does not match the independent Rust pin.",
+            ),
+            (
+                STANDALONE_INPUT_ENV,
+                load_trusted_standalone_helper,
+                StandaloneAssetError,
+                "Standalone helper does not match the pinned static AArch64 ELF.",
+            ),
+        ):
+            with self.subTest(helper=variable), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                trusted = Path(os.environ[variable]).read_bytes()
+                altered = trusted[:-1] + bytes((trusted[-1] ^ 1,))
+                path = root / "input"
+                path.write_bytes(trusted)
+                replacement = root / "replacement"
+                replacement.write_bytes(altered)
+
+                @contextmanager
+                def swap_after_verification(
+                    source: Path,
+                    expected_sha256: str,
+                    *,
+                    max_bytes: int,
+                    directory: Path,
+                    replacement: Path = replacement,
+                ) -> Generator[tuple[BinaryIO, tuple[str, int]], None, None]:
+                    with verify(
+                        source,
+                        expected_sha256,
+                        max_bytes=max_bytes,
+                        directory=directory,
+                    ) as snapshot:
+                        replacement.replace(source)
+                        yield snapshot
+
+                with mock.patch.object(
+                    _file_integrity,
+                    "verified_package_snapshot",
+                    swap_after_verification,
+                ):
+                    self.assertEqual(load(path), trusted)
+                    self.assertEqual(path.read_bytes(), altered)
+
+                with self.assertRaises(error_type) as rejected:
+                    load(path)
+                self.assertEqual(str(rejected.exception), refusal)
+
+                path.write_bytes(trusted)
+                symlink = root / "link"
+                symlink.symlink_to(path)
+                with self.assertRaisesRegex(error_type, "not a regular file"):
+                    load(symlink)
+                with (
+                    mock.patch.dict(os.environ),
+                    mock.patch.object(sys, "prefix", str(root)),
+                ):
+                    os.environ.pop("FRICO_RS_BIN", None)
+                    with self.assertRaises(error_type) as unpaired:
+                        load(path)
+                    self.assertEqual(str(unpaired.exception), refusal)
 
     def test_sourceless_pyc_import_and_deterministic_helper_parity(self) -> None:
         """Sourceless .pyc-only packaging must load the byte-identical pinned helper."""
@@ -140,7 +224,12 @@ class StandaloneContractCases(unittest.TestCase):
             pyc_root = Path(td)
             pkg_dir = pyc_root / "frico_target"
             pkg_dir.mkdir(mode=0o700)
-            for mod_name in ("__init__.py", "catalog.py", "standalone_session.py"):
+            for mod_name in (
+                "__init__.py",
+                "_imports.py",
+                "catalog.py",
+                "standalone_session.py",
+            ):
                 py_compile.compile(
                     str(src_pkg / mod_name),
                     cfile=str(pkg_dir / (Path(mod_name).stem + ".pyc")),
@@ -152,6 +241,7 @@ class StandaloneContractCases(unittest.TestCase):
             probe_code = (
                 "import json, sys\n"
                 "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[3])\n"
                 "sys.path.insert(0, sys.argv[1])\n"
                 "import frico_target.standalone_session as ss\n"
                 "p = Path(ss.__file__)\n"
@@ -167,6 +257,8 @@ class StandaloneContractCases(unittest.TestCase):
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "LC_ALL": "C",
             }
+            if "FRICO_RS_BIN" in os.environ:
+                env["FRICO_RS_BIN"] = os.environ["FRICO_RS_BIN"]
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -175,6 +267,7 @@ class StandaloneContractCases(unittest.TestCase):
                     probe_code,
                     str(pyc_root),
                     os.environ[STANDALONE_INPUT_ENV],
+                    str(src_pkg.parents[2] / "system" / "src"),
                 ],
                 env=env,
                 capture_output=True,

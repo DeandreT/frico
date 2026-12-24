@@ -82,6 +82,7 @@ src = ["src", "system/src", "tools"]
 "tools/_frico_dev_parts/clean_base.py" = "py311"
 "tools/_frico_dev_parts/dsp_runtime.py" = "py311"
 "tools/_frico_dev_parts/fetch.py" = "py311"
+"tools/_frico_dev_parts/fixture_verify.py" = "py311"
 "tools/_frico_dev_parts/native.py" = "py311"
 "tools/_frico_dev_parts/plan.py" = "py311"
 "tools/_frico_dev_parts/plan_base.py" = "py311"
