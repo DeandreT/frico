@@ -50,19 +50,20 @@ impl Sha256Digest {
         if bytes.len() != 64 || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(DigestParseError);
         }
-        let mut out = [0u8; 32];
-        hex::decode_to_slice(bytes, &mut out).map_err(|_| DigestParseError)?;
-        Ok(Self(out))
+        Self::parse_hex(value)
     }
 
     /// Caller-pin policy: trim surrounding whitespace as Python `str.strip()` does, fold ASCII
     /// case, then apply the strict policy. Non-ASCII letters never fold into hex digits.
     pub fn parse_pin(value: &str) -> Result<Self, DigestParseError> {
-        Self::parse_strict(
-            &value
-                .trim_matches(is_python_whitespace)
-                .to_ascii_lowercase(),
-        )
+        Self::parse_hex(value.trim_matches(is_python_whitespace))
+    }
+
+    /// GNU checksum and CLI policy: accept ASCII hex in either case, without trimming.
+    pub fn parse_hex(value: &str) -> Result<Self, DigestParseError> {
+        let mut out = [0u8; 32];
+        hex::decode_to_slice(value, &mut out).map_err(|_| DigestParseError)?;
+        Ok(Self(out))
     }
 
     /// Compare without an early exit on the first differing byte.

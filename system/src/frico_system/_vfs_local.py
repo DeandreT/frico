@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ._vfs_paths import NormalizePath
 from ._vfs_records import VfsEntry, VfsError
-from .integrity import IntegrityError
+from .integrity import FileCheck, IntegrityError, check_files, file_batches
 
 if TYPE_CHECKING:
     from .vfs import VirtualRootFS
@@ -21,12 +21,6 @@ class _VerifyOverlay(Protocol):
     def __call__(
         self, root_dir: Path, /, *, expected_manifest_sha256: str | None
     ) -> dict[str, Any]: ...
-
-
-class _HashFile(Protocol):
-    def __call__(
-        self, path: Path, *, max_bytes: int, follow_symlinks: bool
-    ) -> tuple[str, int]: ...
 
 
 class _NormalizeDirMode(Protocol):
@@ -60,12 +54,35 @@ def _walk_dir(
             yield from _walk_dir(child_path, child_rel_parts)
 
 
+def _hashed_entries(
+    root: VirtualRootFS, root_dir: Path, allowed_files: set[str] | None
+) -> Iterator[
+    tuple[Path, str, os.stat_result, tuple[str, int] | IntegrityError | None]
+]:
+    for batch in file_batches(_walk_dir(root_dir, [])):
+        checks: list[FileCheck] = []
+        remaining = root.limits.max_uncompressed_bytes - root._uncompressed_budget[0]
+        for path, rel, st in batch:
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if allowed_files is not None and rel not in allowed_files:
+                break
+            if st.st_size > min(root.limits.max_file_bytes, remaining):
+                break
+            remaining -= st.st_size
+            checks.append(FileCheck(path, root.limits.max_file_bytes))
+        reports = dict(
+            zip((check.path for check in checks), check_files(checks), strict=True)
+        )
+        for path, rel, st in batch:
+            yield path, rel, st, reports.get(path)
+
+
 def ingest_local_directory(
     root: VirtualRootFS,
     root_dir: Path,
     *,
     verify_overlay: _VerifyOverlay,
-    hash_file: _HashFile,
     parse_elf: Callable[[bytes], dict[str, Any] | None],
     normalize_path: NormalizePath,
     normalize_dir_mode: _NormalizeDirMode,
@@ -110,7 +127,9 @@ def ingest_local_directory(
     added_count = 0
     seen_in_layer: set[str] = set()
 
-    for host_item, rel_path, st in _walk_dir(root_dir, []):
+    for host_item, rel_path, st, report in _hashed_entries(
+        root, root_dir, allowed_verified_files
+    ):
         if manifest_info is not None:
             assert (
                 allowed_verified_files is not None and allowed_verified_dirs is not None
@@ -198,9 +217,10 @@ def ingest_local_directory(
                 raise VfsError(
                     f"Total ingested bytes exceeded limit ({root.limits.max_uncompressed_bytes} bytes)"
                 )
-            digest, actual_size = hash_file(
-                host_item, max_bytes=root.limits.max_file_bytes, follow_symlinks=False
-            )
+            if isinstance(report, IntegrityError):
+                raise report
+            assert report is not None
+            digest, actual_size = report
             # Read first 64 bytes safely for ELF inspection
             fd = os.open(host_item, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             try:

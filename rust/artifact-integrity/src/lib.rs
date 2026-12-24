@@ -13,6 +13,8 @@
 pub mod bridge;
 pub mod confined;
 pub mod digest;
+mod file_bridge;
 pub mod gpt;
+mod lockfile;
 pub mod overlay;
 pub mod relpath;

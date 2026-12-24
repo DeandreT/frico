@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
-use rustix::io::{Errno, read};
+use rustix::io::{Errno, pread, read};
 use sha2::{Digest as _, Sha256};
 
 use crate::digest::Sha256Digest;
@@ -64,13 +64,24 @@ pub enum RegularOpenError {
 /// Inspect metadata without opening the entry for I/O, then read through the pinned inode.
 /// This prevents a concurrent replacement with a FIFO or device node from being data-opened.
 pub fn open_regular_at(dir: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, RegularOpenError> {
-    let metadata = openat(
-        dir,
-        name,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(RegularOpenError::Os)?;
+    open_regular(dir, name, false)
+}
+
+/// Open an explicit host path; ancestors follow normal host path resolution.
+pub fn open_regular_path(path: &Path, follow_leaf: bool) -> Result<OwnedFd, RegularOpenError> {
+    open_regular(CWD, path.as_os_str(), follow_leaf)
+}
+
+fn open_regular(
+    dir: BorrowedFd<'_>,
+    path: &OsStr,
+    follow_leaf: bool,
+) -> Result<OwnedFd, RegularOpenError> {
+    let mut flags = OFlags::PATH | OFlags::CLOEXEC;
+    if !follow_leaf {
+        flags |= OFlags::NOFOLLOW;
+    }
+    let metadata = openat(dir, path, flags, Mode::empty()).map_err(RegularOpenError::Os)?;
     let st = fstat(&metadata).map_err(RegularOpenError::Os)?;
     let kind = file_type(&st);
     if kind == FileType::Symlink {
@@ -90,43 +101,66 @@ pub fn open_regular_at(dir: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, Reg
 /// Why a bounded read of an open regular file failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
-    /// `fstat` or `read` failed.
-    Io(Errno),
+    Inspect(Errno),
+    Read(Errno),
     /// The descriptor no longer refers to a regular file.
     NotRegular,
+    InvalidSize,
     /// `fstat` reported more than the limit before reading.
-    TooLarge { size: u64 },
+    TooLarge {
+        size: u64,
+    },
     /// More than the limit was read even though `fstat` reported less.
     GrewPastLimit,
+    CountOverflow,
+    Capacity,
 }
 
-/// Stream an open regular file from its current offset, enforcing `limit` before and during the
-/// read. `sink` receives each chunk.
-fn stream_bounded(
-    fd: BorrowedFd<'_>,
-    limit: u64,
-    mut sink: impl FnMut(&[u8]),
-) -> Result<u64, BoundedReadError> {
-    let st = fstat(fd).map_err(BoundedReadError::Io)?;
+fn checked_size(fd: BorrowedFd<'_>, limit: u64) -> Result<u64, BoundedReadError> {
+    let st = fstat(fd).map_err(BoundedReadError::Inspect)?;
     if file_type(&st) != FileType::RegularFile {
         return Err(BoundedReadError::NotRegular);
     }
-    let size = u64::try_from(st.st_size).unwrap_or(u64::MAX);
+    let size = u64::try_from(st.st_size).map_err(|_| BoundedReadError::InvalidSize)?;
     if size > limit {
         return Err(BoundedReadError::TooLarge { size });
     }
+    Ok(size)
+}
+
+#[derive(Clone, Copy)]
+enum Start {
+    Current,
+    Beginning,
+}
+
+fn stream_bounded(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+    start: Start,
+    mut sink: impl FnMut(&[u8]),
+) -> Result<u64, BoundedReadError> {
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut total: u64 = 0;
     loop {
-        let n = match read(fd, &mut buf) {
+        let size = usize::try_from(limit.saturating_sub(total).saturating_add(1))
+            .map_or(CHUNK_BYTES, |remaining| remaining.min(CHUNK_BYTES));
+        let chunk = &mut buf[..size];
+        let result = match start {
+            Start::Current => read(fd, chunk),
+            Start::Beginning => pread(fd, chunk, total),
+        };
+        let n = match result {
             Ok(n) => n,
             Err(Errno::INTR) => continue,
-            Err(err) => return Err(BoundedReadError::Io(err)),
+            Err(err) => return Err(BoundedReadError::Read(err)),
         };
         if n == 0 {
             return Ok(total);
         }
-        total = total.saturating_add(n as u64);
+        total = total
+            .checked_add(n as u64)
+            .ok_or(BoundedReadError::CountOverflow)?;
         if total > limit {
             return Err(BoundedReadError::GrewPastLimit);
         }
@@ -139,15 +173,46 @@ pub fn hash_regular_bounded(
     fd: BorrowedFd<'_>,
     limit: u64,
 ) -> Result<(Sha256Digest, u64), BoundedReadError> {
+    hash_regular(fd, limit, Start::Current)
+}
+
+/// SHA-256 from byte zero without altering the open descriptor's position.
+pub fn hash_regular_from_start(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+) -> Result<(Sha256Digest, u64), BoundedReadError> {
+    hash_regular(fd, limit, Start::Beginning)
+}
+
+fn hash_regular(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+    start: Start,
+) -> Result<(Sha256Digest, u64), BoundedReadError> {
+    checked_size(fd, limit)?;
     let mut hasher = Sha256::new();
-    let total = stream_bounded(fd, limit, |chunk| hasher.update(chunk))?;
+    let total = stream_bounded(fd, limit, start, |chunk| hasher.update(chunk))?;
     Ok((Sha256Digest::from_bytes(hasher.finalize().into()), total))
 }
 
 /// Contents of an open regular file, at most `limit` bytes.
 pub fn read_regular_bounded(fd: BorrowedFd<'_>, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
-    let mut out = Vec::new();
-    stream_bounded(fd, limit, |chunk| out.extend_from_slice(chunk))?;
+    read_regular(fd, limit, Start::Current)
+}
+
+/// Contents from byte zero without altering the open descriptor's position.
+pub fn read_regular_from_start(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    read_regular(fd, limit, Start::Beginning)
+}
+
+fn read_regular(fd: BorrowedFd<'_>, limit: u64, start: Start) -> Result<Vec<u8>, BoundedReadError> {
+    let size = checked_size(fd, limit)?;
+    usize::try_from(limit).map_err(|_| BoundedReadError::Capacity)?;
+    let mut out = Vec::with_capacity(usize::try_from(size.min(1024 * 1024)).unwrap_or(0));
+    stream_bounded(fd, limit, start, |chunk| out.extend_from_slice(chunk))?;
     Ok(out)
 }
 

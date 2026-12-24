@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+//! Explicit host-file inputs for the Python artifact bridge. Paths are never returned.
+
+use std::ffi::OsStr;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::confined::{
+    BoundedReadError, RegularOpenError, hash_regular_bounded, open_regular_path,
+    read_regular_bounded,
+};
+use crate::digest::Sha256Digest;
+use crate::lockfile::{self, LockfileError, LockfilePins};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FileRequest {
+    path_hex: String,
+    max_bytes: Option<u64>,
+    expected_sha256: Option<String>,
+    follow_symlinks: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FileDigest {
+    sha256: Sha256Digest,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum FileError {
+    InvalidPath,
+    InvalidPin,
+    FileOpenFailed {
+        errno: i32,
+    },
+    FileNotRegular,
+    FileReadFailed {
+        errno: i32,
+    },
+    FileTooLarge {
+        size: u64,
+        limit: u64,
+    },
+    FileGrewPastLimit {
+        limit: u64,
+    },
+    DigestMismatch {
+        expected: Sha256Digest,
+        actual: Sha256Digest,
+    },
+    #[serde(untagged)]
+    Lockfile(LockfileError),
+}
+
+impl FileError {
+    fn from_read(error: BoundedReadError, limit: u64) -> Self {
+        match error {
+            BoundedReadError::Inspect(err) | BoundedReadError::Read(err) => Self::FileReadFailed {
+                errno: err.raw_os_error(),
+            },
+            BoundedReadError::NotRegular => Self::FileNotRegular,
+            BoundedReadError::TooLarge { size } => Self::FileTooLarge { size, limit },
+            BoundedReadError::InvalidSize => Self::FileTooLarge {
+                size: u64::MAX,
+                limit,
+            },
+            BoundedReadError::GrewPastLimit
+            | BoundedReadError::CountOverflow
+            | BoundedReadError::Capacity => Self::FileGrewPastLimit { limit },
+        }
+    }
+}
+
+fn open(path_hex: &str, follow_symlinks: bool) -> Result<OwnedFd, FileError> {
+    let path_bytes = hex::decode(path_hex).map_err(|_| FileError::InvalidPath)?;
+    if path_bytes.is_empty() || path_bytes.contains(&0) {
+        return Err(FileError::InvalidPath);
+    }
+    let path = Path::new(OsStr::from_bytes(&path_bytes));
+    open_regular_path(path, follow_symlinks).map_err(|error| match error {
+        RegularOpenError::NotRegular => FileError::FileNotRegular,
+        RegularOpenError::Os(err) => FileError::FileOpenFailed {
+            errno: err.raw_os_error(),
+        },
+    })
+}
+
+fn parse_pin(value: &str) -> Result<Sha256Digest, FileError> {
+    Sha256Digest::parse_pin(value).map_err(|_| FileError::InvalidPin)
+}
+
+fn match_pin(expected: Sha256Digest, actual: Sha256Digest) -> Result<(), FileError> {
+    if !expected.ct_eq(&actual) {
+        return Err(FileError::DigestMismatch { expected, actual });
+    }
+    Ok(())
+}
+
+pub(crate) fn digest_file(request: &FileRequest) -> Result<FileDigest, FileError> {
+    let expected = request
+        .expected_sha256
+        .as_deref()
+        .map(parse_pin)
+        .transpose()?;
+    let limit = request.max_bytes.unwrap_or(u64::MAX);
+    let fd = open(&request.path_hex, request.follow_symlinks)?;
+    let (sha256, bytes) =
+        hash_regular_bounded(fd.as_fd(), limit).map_err(|err| FileError::from_read(err, limit))?;
+    if let Some(pin) = expected {
+        match_pin(pin, sha256)?;
+    }
+    Ok(FileDigest { sha256, bytes })
+}
+
+pub(crate) fn read_pinned_lockfile(
+    path_hex: &str,
+    value: &str,
+    limit: u64,
+) -> Result<LockfilePins, FileError> {
+    let expected = parse_pin(value)?;
+    let fd = open(path_hex, false)?;
+    let bytes =
+        read_regular_bounded(fd.as_fd(), limit).map_err(|err| FileError::from_read(err, limit))?;
+    match_pin(expected, Sha256Digest::of(&bytes))?;
+    lockfile::parse(&bytes).map_err(FileError::Lockfile)
+}

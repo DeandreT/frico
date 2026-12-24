@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import hashlib
 import json
 import os
@@ -454,26 +455,31 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
     observed_regular_bytes = 0
     walk_errors_before = len(errors)
 
-    def _walk(cur: Path, rel_parts: list[str]) -> None:
-        nonlocal \
-            observed_dirs, \
-            observed_files, \
-            observed_symlinks, \
-            observed_regular_bytes
+    def _walk(cur: Path, rel_parts: list[str]) -> Iterator[tuple[Path, str, os.stat_result]]:
         for dirent in sorted(os.scandir(cur), key=lambda d: d.name):
             if dirent.name in (".", ".."):
                 continue
             child = Path(dirent.path)
             st = os.lstat(child)
             rel = "/".join(rel_parts + [dirent.name])
+            yield child, rel, st
+            if stat.S_ISDIR(st.st_mode):
+                yield from _walk(child, rel_parts + [dirent.name])
+
+    for batch in sys_integrity.file_batches(_walk(base_dir, [])):
+        checks = [
+            sys_integrity.FileCheck(child, MAX_BASE_FILE_BYTES)
+            for child, rel, st in batch
+            if stat.S_ISREG(st.st_mode) and rel in expected_entries
+        ]
+        digests = dict(zip((check.path for check in checks), sys_integrity.check_files(checks), strict=True))
+        for child, rel, st in batch:
             observed_paths.add(rel)
             mode = stat.S_IMODE(st.st_mode)
             exp = expected_entries.get(rel)
             if exp is None:
                 if entries_schema_ok:
                     errors.append(f"Unlisted entry in base/: /{rel}")
-                if stat.S_ISDIR(st.st_mode):
-                    _walk(child, rel_parts + [dirent.name])
                 continue
 
             if stat.S_ISDIR(st.st_mode):
@@ -492,14 +498,11 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
             elif stat.S_ISREG(st.st_mode):
                 kind = "file"
                 linkname = None
-                try:
-                    sha, size = sys_integrity.sha256_file_bounded(
-                        child, max_bytes=MAX_BASE_FILE_BYTES, follow_symlinks=False
-                    )
-                # A sibling backend failure leaves this file unverified.
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"Failed hashing /{rel}: {exc}")
+                report = digests[child]
+                if isinstance(report, sys_integrity.IntegrityError):
+                    errors.append(f"Failed hashing /{rel}: {report}")
                     continue
+                sha, size = report
                 observed_files += 1
                 observed_regular_bytes += size
             else:
@@ -550,10 +553,6 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
                     sha256=sha,
                 )
             )
-            if kind == "dir":
-                _walk(child, rel_parts + [dirent.name])
-
-    _walk(base_dir, [])
 
     if entries_schema_ok:
         missing = sorted(set(expected_entries) - observed_paths)

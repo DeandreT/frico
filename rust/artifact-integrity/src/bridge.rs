@@ -14,7 +14,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::overlay::{OverlayError, OverlayReport, verify_overlay_manifest};
+use crate::digest::Sha256Digest;
+use crate::file_bridge::{self, FileError, FileRequest};
+use crate::overlay::{OverlayError, verify_overlay_manifest};
 
 pub const PROTOCOL: &str = "frico.artifact.bridge.v1";
 /// Requests carry a path and a pin; anything larger is not a valid request.
@@ -24,23 +26,29 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_REFUSED: u8 = 2;
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Operation {
-    VerifyOverlayManifest,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    operation: Operation,
-    overlay_dir_hex: String,
-    expected_manifest_sha256: Option<String>,
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    VerifyOverlayManifest {
+        overlay_dir_hex: String,
+        expected_manifest_sha256: Option<String>,
+    },
+    NormalizePins {
+        pins: Vec<String>,
+    },
+    HashFiles {
+        files: Vec<FileRequest>,
+    },
+    ReadPinnedLockfile {
+        path_hex: String,
+        expected_sha256: String,
+        max_bytes: u64,
+    },
 }
 
 #[derive(Serialize)]
-struct Success<'a> {
+struct Success<T> {
     protocol: &'static str,
-    result: &'a OverlayReport,
+    result: T,
 }
 
 #[derive(Serialize)]
@@ -48,6 +56,14 @@ struct Success<'a> {
 enum FailureBody<'a> {
     Request { code: &'static str },
     Overlay(&'a OverlayError),
+    File(&'a FileError),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Item<T> {
+    Success { result: T },
+    Failure { error: FileError },
 }
 
 #[derive(Serialize)]
@@ -86,6 +102,26 @@ fn invalid_request() -> BridgeOutput {
     )
 }
 
+fn success<T: Serialize>(result: T) -> BridgeOutput {
+    encode(
+        EXIT_OK,
+        &Success {
+            protocol: PROTOCOL,
+            result,
+        },
+    )
+}
+
+fn refusal(error: FailureBody<'_>) -> BridgeOutput {
+    encode(
+        EXIT_REFUSED,
+        &Failure {
+            protocol: PROTOCOL,
+            error,
+        },
+    )
+}
+
 /// Handle one request.
 #[must_use]
 pub fn run_python_v1(input: &[u8]) -> BridgeOutput {
@@ -95,29 +131,47 @@ pub fn run_python_v1(input: &[u8]) -> BridgeOutput {
     let Ok(request) = serde_json::from_slice::<Request>(input) else {
         return invalid_request();
     };
-    let Ok(dir_bytes) = hex::decode(&request.overlay_dir_hex) else {
+    match request {
+        Request::VerifyOverlayManifest {
+            overlay_dir_hex,
+            expected_manifest_sha256,
+        } => verify_overlay(&overlay_dir_hex, expected_manifest_sha256.as_deref()),
+        Request::NormalizePins { pins } => success(
+            pins.iter()
+                .map(|pin| Sha256Digest::parse_pin(pin).ok())
+                .collect::<Vec<_>>(),
+        ),
+        Request::HashFiles { files } => success(
+            files
+                .iter()
+                .map(|file| match file_bridge::digest_file(file) {
+                    Ok(result) => Item::Success { result },
+                    Err(error) => Item::Failure { error },
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Request::ReadPinnedLockfile {
+            path_hex,
+            expected_sha256,
+            max_bytes,
+        } => match file_bridge::read_pinned_lockfile(&path_hex, &expected_sha256, max_bytes) {
+            Ok(result) => success(result),
+            Err(error) => refusal(FailureBody::File(&error)),
+        },
+    }
+}
+
+fn verify_overlay(dir_hex: &str, expected_manifest_sha256: Option<&str>) -> BridgeOutput {
+    let Ok(dir_bytes) = hex::decode(dir_hex) else {
         return invalid_request();
     };
     if dir_bytes.contains(&0) {
         return invalid_request();
     }
-    let Operation::VerifyOverlayManifest = request.operation;
     let dir = Path::new(OsStr::from_bytes(&dir_bytes));
-    match verify_overlay_manifest(dir, request.expected_manifest_sha256.as_deref()) {
-        Ok(report) => encode(
-            EXIT_OK,
-            &Success {
-                protocol: PROTOCOL,
-                result: &report,
-            },
-        ),
-        Err(err) => encode(
-            EXIT_REFUSED,
-            &Failure {
-                protocol: PROTOCOL,
-                error: FailureBody::Overlay(&err),
-            },
-        ),
+    match verify_overlay_manifest(dir, expected_manifest_sha256) {
+        Ok(report) => success(report),
+        Err(err) => refusal(FailureBody::Overlay(&err)),
     }
 }
 

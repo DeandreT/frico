@@ -66,7 +66,9 @@ def verify_overlay_manifest(
     return _decode_response(returncode, stdout, overlay_dir)
 
 
-def _run_request(payload: bytes) -> tuple[int, bytes]:
+def _run_request(
+    payload: bytes, *, output_limit: int | None = None
+) -> tuple[int, bytes]:
     # Standalone `PYTHONPATH=system/src` commands use the checkout's sibling
     # package even when invoked from another directory.
     system_dir = Path(__file__).resolve().parent.parent.parent
@@ -88,7 +90,7 @@ def _run_request(payload: bytes) -> tuple[int, bytes]:
             ("artifact", "python-v1"),
             payload=payload,
             timeout=_TIMEOUT_SECONDS,
-            output_limit=_RESPONSE_LIMIT,
+            output_limit=_RESPONSE_LIMIT if output_limit is None else output_limit,
         )
     except EngineUnavailable:
         raise ArtifactEngineUnavailable() from None
@@ -127,7 +129,31 @@ def _strings(value: object) -> list[str]:
 def _decode_response(
     returncode: int, stdout: bytes, overlay_dir: Path
 ) -> OverlayReport:
-    if not 0 < len(stdout) <= _RESPONSE_LIMIT:
+    succeeded, body = _response(returncode, stdout)
+    if not succeeded:
+        raise ArtifactRefusal(_refusal_message(body, overlay_dir))
+    match body:
+        case {
+            "manifest_sha256": str(digest),
+            "verified_files": files,
+            "implied_dirs": dirs,
+            "skeleton_kind": kind,
+            **extra_result,
+        } if not extra_result and _DIGEST.fullmatch(digest):
+            return OverlayReport(
+                manifest_sha256=digest,
+                verified_files=_strings(files),
+                implied_dirs=_strings(dirs),
+                skeleton_kind=kind,
+            )
+    raise ArtifactEngineUnavailable()
+
+
+def _response(
+    returncode: int, stdout: bytes, *, output_limit: int | None = None
+) -> tuple[bool, object]:
+    limit = _RESPONSE_LIMIT if output_limit is None else output_limit
+    if not 0 < len(stdout) <= limit:
         raise ArtifactEngineUnavailable()
     try:
         response: object = json.loads(
@@ -142,24 +168,11 @@ def _decode_response(
         case {"protocol": protocol, "result": result, **extra} if (
             returncode == 0 and protocol == _PROTOCOL and not extra
         ):
-            match result:
-                case {
-                    "manifest_sha256": str(digest),
-                    "verified_files": files,
-                    "implied_dirs": dirs,
-                    "skeleton_kind": kind,
-                    **extra_result,
-                } if not extra_result and _DIGEST.fullmatch(digest):
-                    return OverlayReport(
-                        manifest_sha256=digest,
-                        verified_files=_strings(files),
-                        implied_dirs=_strings(dirs),
-                        skeleton_kind=kind,
-                    )
+            return True, result
         case {"protocol": protocol, "error": error, **extra} if (
             returncode == 2 and protocol == _PROTOCOL and not extra
         ):
-            raise ArtifactRefusal(_refusal_message(error, overlay_dir))
+            return False, error
     raise ArtifactEngineUnavailable()
 
 

@@ -19,8 +19,14 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .integrity import CHUNK_SIZE, IntegrityError, normalize_sha256, sha256_file_bounded
-from .vfs import ResourceLimits, USR_MERGE_SYMLINKS, VfsEntry, VirtualRootFS
+from .integrity import (
+    CHUNK_SIZE,
+    IntegrityError,
+    normalize_pins,
+    normalize_sha256,
+    sha256_file_bounded,
+)
+from .vfs import USR_MERGE_SYMLINKS, ResourceLimits, VfsEntry, VirtualRootFS
 
 _STANDARD_BIN_DIRS = ("/usr/bin", "/usr/sbin", "/sbin", "/bin")
 _MKE2FS_VER_RE = re.compile(r"mke2fs\s+(\d+)\.(\d+)\.(\d+)")
@@ -679,6 +685,13 @@ def _validate_frico_manifest(manifest: Any) -> dict[str, Any]:
     valid_kinds = ("dir", "file", "symlink", "hardlink")
     seen_paths: dict[str, str] = {}
     hardlinks_to_check: list[tuple[str, str]] = []
+    file_pins = normalize_pins(
+        (entry["sha256"], f"manifest file {entry.get('path')} sha256")
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("kind") == "file"
+        and isinstance(entry.get("sha256"), str)
+    )
 
     for idx, entry in enumerate(entries):
         if not isinstance(entry, dict):
@@ -723,10 +736,9 @@ def _validate_frico_manifest(manifest: Any) -> dict[str, Any]:
             raw_sha = entry.get("sha256")
             if not isinstance(raw_sha, str):
                 raise Ext4Error(f"Invalid manifest: file entry {path} missing 'sha256'")
-            try:
-                normalize_sha256(raw_sha, context=f"manifest file {path} sha256")
-            except IntegrityError as exc:
-                raise Ext4Error(str(exc)) from exc
+            result = next(file_pins)
+            if isinstance(result, IntegrityError):
+                raise Ext4Error(str(result)) from result
         elif kind == "symlink":
             ln = entry.get("linkname")
             if not isinstance(ln, str) or not ln:
