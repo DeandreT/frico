@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import stat
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ._vfs_paths import NormalizePath
-from ._vfs_records import VfsEntry, VfsError
+from ._vfs_records import VerifiedSource, VfsEntry, VfsError
 from .integrity import FileCheck, IntegrityError, check_files, file_batches
+from .native_boundary import OverlayFileIdentity, OverlayReport
 
 if TYPE_CHECKING:
     from .vfs import VirtualRootFS
@@ -20,7 +22,7 @@ if TYPE_CHECKING:
 class _VerifyOverlay(Protocol):
     def __call__(
         self, root_dir: Path, /, *, expected_manifest_sha256: str | None
-    ) -> dict[str, Any]: ...
+    ) -> OverlayReport: ...
 
 
 class _NormalizeDirMode(Protocol):
@@ -34,39 +36,59 @@ class _NormalizeDirMode(Protocol):
     ) -> int: ...
 
 
-# Deterministic sorted walk without ever following symlinks
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        *divmod(info.st_mtime_ns, 1_000_000_000),
+        *divmod(info.st_ctime_ns, 1_000_000_000),
+    )
+
+
+# Deterministic sorted walk, descriptor-relative for verified inputs.
 def _walk_dir(
-    host_dir: Path, rel_parts: list[str]
+    host_dir: Path, rel_parts: list[str], *, dir_fd: int | None = None
 ) -> Iterator[tuple[Path, str, os.stat_result]]:
     try:
-        entries = sorted(os.scandir(host_dir), key=lambda e: e.name)
+        with os.scandir(host_dir if dir_fd is None else dir_fd) as items:
+            names = sorted(e.name for e in items)
     except OSError as exc:
         raise VfsError(f"Cannot scan directory {host_dir}: {exc}") from exc
-    for dirent in entries:
-        if dirent.name in (".", ".."):
-            continue
-        child_path = Path(dirent.path)
-        st = os.lstat(child_path)
-        child_rel_parts = rel_parts + [dirent.name]
+    for name in names:
+        child_path = host_dir / name
+        st = os.lstat(child_path if dir_fd is None else name, dir_fd=dir_fd)
+        child_rel_parts = rel_parts + [name]
         child_rel = "/".join(child_rel_parts)
         yield child_path, child_rel, st
         if stat.S_ISDIR(st.st_mode):
-            yield from _walk_dir(child_path, child_rel_parts)
+            if dir_fd is None:
+                yield from _walk_dir(child_path, child_rel_parts)
+            else:
+                child_fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+                try:
+                    if _file_stamp(os.fstat(child_fd)) != _file_stamp(st):
+                        raise IntegrityError(f"Verified overlay directory changed: {child_rel!r}")
+                    yield from _walk_dir(child_path, child_rel_parts, dir_fd=child_fd)
+                finally:
+                    os.close(child_fd)
 
 
 def _hashed_entries(
-    root: VirtualRootFS, root_dir: Path, allowed_files: set[str] | None
+    root: VirtualRootFS, root_dir: Path
 ) -> Iterator[
     tuple[Path, str, os.stat_result, tuple[str, int] | IntegrityError | None]
 ]:
     for batch in file_batches(_walk_dir(root_dir, [])):
         checks: list[FileCheck] = []
         remaining = root.limits.max_uncompressed_bytes - root._uncompressed_budget[0]
-        for path, rel, st in batch:
+        for path, _, st in batch:
             if not stat.S_ISREG(st.st_mode):
                 continue
-            if allowed_files is not None and rel not in allowed_files:
-                break
             if st.st_size > min(root.limits.max_file_bytes, remaining):
                 break
             remaining -= st.st_size
@@ -76,6 +98,76 @@ def _hashed_entries(
         )
         for path, rel, st in batch:
             yield path, rel, st, reports.get(path)
+
+
+def _verified_entries(
+    root_dir: Path, report: OverlayReport
+) -> Iterator[tuple[Path, str, os.stat_result, OverlayFileIdentity | None]]:
+    remaining_files = report["file_identities"].copy()
+    remaining_dirs = set(report["implied_dirs"])
+    try:
+        fd = os.open(root_dir, _DIR_FLAGS)
+        try:
+            for path, rel, st in _walk_dir(root_dir, [], dir_fd=fd):
+                identity = None
+                if stat.S_ISDIR(st.st_mode):
+                    if rel not in remaining_dirs:
+                        raise IntegrityError(f"Verified overlay contains unlisted directory: {rel!r}")
+                    remaining_dirs.remove(rel)
+                elif stat.S_ISREG(st.st_mode):
+                    identity = remaining_files.pop(rel, None)
+                    if identity is None:
+                        raise IntegrityError(f"Verified overlay contains unlisted file: {rel!r}")
+                    if identity.stamp != _file_stamp(st):
+                        raise IntegrityError(f"Verified overlay file changed after verification: {rel!r}")
+                else:
+                    raise IntegrityError(f"Verified overlay contains unlisted/disallowed entry: {rel!r}")
+                yield path, rel, st, identity
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise IntegrityError(f"Cannot walk verified overlay {root_dir}: {exc}") from exc
+    missing = remaining_files.keys() | remaining_dirs
+    if missing:
+        raise IntegrityError(f"Verified overlay entry missing after verification: {min(missing)!r}")
+
+
+@contextmanager
+def open_content(entry: VfsEntry) -> Generator[int, None, None]:
+    """Open an entry for copy; verified sources keep their original file stamp."""
+    assert entry.content_path is not None
+    source = entry.verified_source
+    if source is None:
+        fd = os.open(entry.content_path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+        return
+
+    with ExitStack() as stack:
+        try:
+            parent = os.open(source.root, _DIR_FLAGS)
+            stack.callback(os.close, parent)
+            parts = source.relative_path.split("/")
+            for part in parts[:-1]:
+                parent = os.open(part, _DIR_FLAGS, dir_fd=parent)
+                stack.callback(os.close, parent)
+            leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, leaf)
+            if _file_stamp(os.fstat(leaf)) != source.stamp:
+                raise VfsError(f"Verified overlay source /{entry.path} changed before copy")
+            fd = os.open(f"/proc/self/fd/{leaf}", os.O_RDONLY)
+            stack.callback(os.close, fd)
+        except OSError as exc:
+            raise VfsError(f"Cannot open verified overlay source /{entry.path}: {exc}") from exc
+        yield fd
+        try:
+            current = os.lstat(parts[-1], dir_fd=parent)
+        except OSError as exc:
+            raise VfsError(f"Cannot recheck verified overlay source /{entry.path}: {exc}") from exc
+        if _file_stamp(os.fstat(fd)) != source.stamp or _file_stamp(current) != source.stamp:
+            raise VfsError(f"Verified overlay source /{entry.path} changed during copy")
 
 
 def ingest_local_directory(
@@ -108,15 +200,11 @@ def ingest_local_directory(
     if not root_dir.is_dir():
         raise VfsError(f"Directory does not exist: {root_dir}")
 
-    manifest_info: dict[str, Any] | None = None
-    allowed_verified_files: set[str] | None = None
-    allowed_verified_dirs: set[str] | None = None
+    manifest_info = None
     if verify_manifest or manifest_sha256 is not None:
         manifest_info = verify_overlay(
             root_dir, expected_manifest_sha256=manifest_sha256
         )
-        allowed_verified_files = set(manifest_info["allowed_files"])
-        allowed_verified_dirs = set(manifest_info["implied_dirs"])
 
     norm_prefix = (
         normalize_path(target_prefix, max_len=root.limits.max_path_len)
@@ -127,28 +215,11 @@ def ingest_local_directory(
     added_count = 0
     seen_in_layer: set[str] = set()
 
-    for host_item, rel_path, st, report in _hashed_entries(
-        root, root_dir, allowed_verified_files
-    ):
-        if manifest_info is not None:
-            assert (
-                allowed_verified_files is not None and allowed_verified_dirs is not None
-            )
-            if stat.S_ISDIR(st.st_mode):
-                if rel_path not in allowed_verified_dirs:
-                    raise IntegrityError(
-                        f"Verified overlay contains unlisted directory: {rel_path!r}"
-                    )
-            elif stat.S_ISREG(st.st_mode):
-                if rel_path not in allowed_verified_files:
-                    raise IntegrityError(
-                        f"Verified overlay contains unlisted file: {rel_path!r}"
-                    )
-            else:
-                raise IntegrityError(
-                    f"Verified overlay contains unlisted/disallowed entry: {rel_path!r}"
-                )
-
+    entries = (
+        _hashed_entries(root, root_dir)
+        if manifest_info is None else _verified_entries(root_dir, manifest_info)
+    )
+    for host_item, rel_path, st, report in entries:
         combined = f"{norm_prefix}/{rel_path}" if norm_prefix else rel_path
         norm_path = normalize_path(combined, max_len=root.limits.max_path_len)
         uid = st.st_uid if preserve_host_ownership else default_uid
@@ -220,13 +291,17 @@ def ingest_local_directory(
             if isinstance(report, IntegrityError):
                 raise report
             assert report is not None
-            digest, actual_size = report
-            # Read first 64 bytes safely for ELF inspection
-            fd = os.open(host_item, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                header = os.read(fd, 64)
-            finally:
-                os.close(fd)
+            verified_source = None
+            if isinstance(report, OverlayFileIdentity):
+                digest, actual_size, _, header = report
+                verified_source = VerifiedSource(root_dir.absolute(), rel_path, report.stamp)
+            else:
+                digest, actual_size = report
+                fd = os.open(host_item, os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    header = os.read(fd, 64)
+                finally:
+                    os.close(fd)
             elf_info = parse_elf(header)
             root._put_entry(
                 VfsEntry(
@@ -241,6 +316,7 @@ def ingest_local_directory(
                     content_path=host_item,
                     source_layer=layer_name,
                     elf_info=elf_info,
+                    verified_source=verified_source,
                 ),
                 allow_override=allow_override,
                 seen_in_layer=seen_in_layer,

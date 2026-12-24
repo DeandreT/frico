@@ -120,6 +120,20 @@ pub fn hash_regular_bounded(
     hash_regular(fd, limit, Start::Current)
 }
 
+/// Capture a short prefix from the same bounded stream used for the digest.
+pub(crate) fn hash_regular_with_prefix(
+    fd: BorrowedFd<'_>,
+    limit: u64,
+    prefix: &mut Vec<u8>,
+    prefix_limit: usize,
+) -> Result<(Sha256Digest, u64), BoundedReadError> {
+    hash_regular_to(fd, limit, Start::Current, |chunk| {
+        let take = prefix_limit.saturating_sub(prefix.len()).min(chunk.len());
+        prefix.extend_from_slice(&chunk[..take]);
+        Ok(())
+    })
+}
+
 /// SHA-256 from byte zero without altering the open descriptor's position.
 pub fn hash_regular_from_start(
     fd: BorrowedFd<'_>,

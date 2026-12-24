@@ -10,21 +10,23 @@
 //! Unlike a path-based walk, every lookup here is relative to descriptors opened once, and the
 //! manifest bytes that are hashed are the same bytes that are parsed.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FileType;
+use rustix::fs::{FileType, fstat};
 use rustix::io::Errno;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::confined::{
-    BoundedReadError, RegularOpenError, file_type, hash_regular_bounded, list_dir_sorted, lstat_at,
-    lstat_path, open_dir_at, open_dir_path, open_regular_at, os_name, read_regular_bounded,
+    BoundedReadError, RegularOpenError, file_type, hash_regular_with_prefix, list_dir_sorted,
+    lstat_at, lstat_path, open_dir_at, open_dir_path, open_regular_at, os_name,
+    read_regular_bounded,
 };
 use crate::digest::Sha256Digest;
 use crate::relpath::{OVERLAY_MANIFEST_NAME, OverlayRelPath, OverlayRelPathError};
+use crate::staged_tree::{FileStamp, file_stamp};
 
 /// Byte limit for the overlay manifest and, by established policy, for each listed file.
 pub const MAX_OVERLAY_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -82,6 +84,9 @@ pub enum OverlayError {
     FileReadFailed {
         file: FileRef,
         errno: i32,
+    },
+    FileChanged {
+        file: FileRef,
     },
     ManifestDigestMismatch {
         expected: Sha256Digest,
@@ -171,10 +176,38 @@ pub struct OverlayReport {
     pub manifest_sha256: Sha256Digest,
     /// Listed files, sorted.
     pub verified_files: Vec<String>,
+    /// Exact file identities, including the manifest that provided the pins.
+    pub file_identities: BTreeMap<String, OverlayFileIdentity>,
     /// Parent directories implied by listed files, sorted.
     pub implied_dirs: Vec<String>,
     /// The manifest's `skeleton_kind` value, `null` when absent.
     pub skeleton_kind: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OverlayFileIdentity {
+    sha256: Sha256Digest,
+    size_bytes: u64,
+    stamp: FileStamp,
+    elf_header_hex: String,
+}
+
+fn inspect_file_stamp(fd: BorrowedFd<'_>, file: &FileRef) -> Result<FileStamp, OverlayError> {
+    fstat(fd)
+        .map(|st| file_stamp(&st))
+        .map_err(|error| read_error(file, BoundedReadError::Inspect(error)))
+}
+
+fn check_same_stamp(
+    fd: BorrowedFd<'_>,
+    file: &FileRef,
+    stamp: FileStamp,
+    bytes: u64,
+) -> Result<(), OverlayError> {
+    if stamp[3] != i128::from(bytes) || inspect_file_stamp(fd, file)? != stamp {
+        return Err(OverlayError::FileChanged { file: file.clone() });
+    }
+    Ok(())
 }
 
 fn open_error(file: &FileRef, err: RegularOpenError) -> OverlayError {
@@ -238,8 +271,11 @@ pub fn verify_overlay_manifest(
     let manifest_ref = FileRef::Manifest;
     let fd =
         open_regular_at(root.as_fd(), manifest_name).map_err(|e| open_error(&manifest_ref, e))?;
+    let stamp = inspect_file_stamp(fd.as_fd(), &manifest_ref)?;
     let raw = read_regular_bounded(fd.as_fd(), MAX_OVERLAY_FILE_BYTES)
         .map_err(|e| read_error(&manifest_ref, e))?;
+    let manifest_size = raw.len() as u64;
+    check_same_stamp(fd.as_fd(), &manifest_ref, stamp, manifest_size)?;
     drop(fd);
     let manifest_sha256 = Sha256Digest::of(&raw);
     if let Some(expected) = pin
@@ -266,21 +302,32 @@ pub fn verify_overlay_manifest(
         return Err(OverlayError::ManifestEmpty);
     }
 
-    let mut listed: BTreeSet<String> = BTreeSet::new();
+    let mut listed = BTreeMap::new();
     let mut implied: BTreeSet<String> = BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
-        let rel = verify_listed_item(root.as_fd(), index, item, &listed, &mut implied)?;
-        listed.insert(rel);
+        let (rel, identity) = verify_listed_item(root.as_fd(), index, item, &listed, &mut implied)?;
+        listed.insert(rel, identity);
     }
-    if let Some(rel) = listed.intersection(&implied).next() {
+    if let Some(rel) = listed.keys().find(|rel| implied.contains(*rel)) {
         return Err(OverlayError::PathConflict { rel: rel.clone() });
     }
 
+    let verified_files = listed.keys().cloned().collect();
+    listed.insert(
+        OVERLAY_MANIFEST_NAME.to_owned(),
+        OverlayFileIdentity {
+            sha256: manifest_sha256,
+            size_bytes: manifest_size,
+            stamp,
+            elf_header_hex: String::new(),
+        },
+    );
     audit_tree(root, &listed, &implied)?;
 
     Ok(OverlayReport {
         manifest_sha256,
-        verified_files: listed.into_iter().collect(),
+        verified_files,
+        file_identities: listed,
         implied_dirs: implied.into_iter().collect(),
         skeleton_kind: doc.get("skeleton_kind").cloned().unwrap_or(Value::Null),
     })
@@ -313,15 +360,15 @@ fn verify_listed_item(
     root: BorrowedFd<'_>,
     index: usize,
     item: &Value,
-    listed: &BTreeSet<String>,
+    listed: &BTreeMap<String, OverlayFileIdentity>,
     implied: &mut BTreeSet<String>,
-) -> Result<String, OverlayError> {
+) -> Result<(String, OverlayFileIdentity), OverlayError> {
     let Some(obj) = item.as_object() else {
         return Err(OverlayError::MalformedItem { index });
     };
     let rel = parse_rel(obj.get("relative_path"))?;
     let rel_str = rel.as_str().to_owned();
-    if listed.contains(&rel_str) {
+    if listed.contains_key(&rel_str) {
         return Err(OverlayError::DuplicateEntry { rel: rel_str });
     }
     let Some(Value::String(raw_sha)) = obj.get("sha256") else {
@@ -370,8 +417,12 @@ fn verify_listed_item(
     }
     let parent = cur.as_ref().map_or(root, AsFd::as_fd);
     let fd = open_regular_at(parent, os_name(leaf.as_bytes())).map_err(|e| open_error(&file, e))?;
-    let (actual, actual_size) = hash_regular_bounded(fd.as_fd(), MAX_OVERLAY_FILE_BYTES)
-        .map_err(|e| read_error(&file, e))?;
+    let stamp = inspect_file_stamp(fd.as_fd(), &file)?;
+    let mut prefix = Vec::new();
+    let (actual, actual_size) =
+        hash_regular_with_prefix(fd.as_fd(), MAX_OVERLAY_FILE_BYTES, &mut prefix, 64)
+            .map_err(|e| read_error(&file, e))?;
+    check_same_stamp(fd.as_fd(), &file, stamp, actual_size)?;
     if !expected.ct_eq(&actual) {
         return Err(OverlayError::FileDigestMismatch {
             rel: rel_str,
@@ -388,7 +439,19 @@ fn verify_listed_item(
             actual: actual_size,
         });
     }
-    Ok(rel_str)
+    Ok((
+        rel_str,
+        OverlayFileIdentity {
+            sha256: expected,
+            size_bytes: actual_size,
+            stamp,
+            elf_header_hex: if prefix.starts_with(b"\x7fELF") {
+                hex::encode(prefix)
+            } else {
+                String::new()
+            },
+        },
+    ))
 }
 
 struct Frame {
@@ -408,12 +471,14 @@ fn child_rel(parent: &[u8], name: &[u8]) -> Vec<u8> {
 /// Depth-first, name-sorted audit; descends into a directory as soon as it is seen.
 fn audit_tree(
     root: OwnedFd,
-    listed: &BTreeSet<String>,
+    listed: &BTreeMap<String, OverlayFileIdentity>,
     implied: &BTreeSet<String>,
 ) -> Result<(), OverlayError> {
     let implied: HashSet<&[u8]> = implied.iter().map(|s| s.as_bytes()).collect();
-    let mut allowed: HashSet<&[u8]> = listed.iter().map(|s| s.as_bytes()).collect();
-    allowed.insert(OVERLAY_MANIFEST_NAME.as_bytes());
+    let mut remaining: BTreeMap<&[u8], _> = listed
+        .iter()
+        .map(|(path, identity)| (path.as_bytes(), identity))
+        .collect();
 
     let names = list_dir_sorted(root.as_fd()).map_err(|e| OverlayError::ScanFailed {
         dir: WalkPath(Vec::new()),
@@ -461,10 +526,13 @@ fn audit_tree(
                 });
             }
             FileType::RegularFile => {
-                if !allowed.contains(rel.as_slice()) {
+                let Some(identity) = remaining.remove(rel.as_slice()) else {
                     return Err(OverlayError::UnlistedFile {
                         path: WalkPath(rel),
                     });
+                };
+                if identity.stamp != file_stamp(&st) {
+                    return Err(changed_file(&rel));
                 }
             }
             _ => {
@@ -474,5 +542,19 @@ fn audit_tree(
             }
         }
     }
+    if let Some((path, _)) = remaining.first_key_value() {
+        return Err(changed_file(path));
+    }
     Ok(())
+}
+
+fn changed_file(path: &[u8]) -> OverlayError {
+    let file = if path == OVERLAY_MANIFEST_NAME.as_bytes() {
+        FileRef::Manifest
+    } else {
+        FileRef::Listed {
+            rel: String::from_utf8_lossy(path).into_owned(),
+        }
+    };
+    OverlayError::FileChanged { file }
 }

@@ -9,6 +9,7 @@ from pathlib import Path
 import tarfile
 from typing import BinaryIO, Protocol
 
+from ._vfs_local import open_content
 from ._vfs_records import VfsEntry, VfsError
 
 
@@ -60,25 +61,17 @@ def write_canonical_tar(
                     assert e.content_path is not None and e.sha256 is not None
                     ti.type = tarfile.REGTYPE
                     ti.size = e.size
-                    src_fd = os.open(
-                        e.content_path,
-                        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
-                    )
-                    try:
-                        # Wrap stream to verify SHA-256 & exact length during emission (anti-TOCTOU)
-                        with os.fdopen(src_fd, "rb", closefd=False) as src_fh:
-                            verifier = verify_stream(src_fh, e.size, e.path)
-                            tf.addfile(ti, verifier)
-                            if verifier.bytes_read != e.size:
-                                raise VfsError(
-                                    f"Source file /{e.path} changed size while emitting tar"
-                                )
-                            if verifier.hexdigest() != e.sha256:
-                                raise VfsError(
-                                    f"Source file /{e.path} changed content while emitting tar"
-                                )
-                    finally:
-                        os.close(src_fd)
+                    with open_content(e) as src_fd, os.fdopen(src_fd, "rb", closefd=False) as src_fh:
+                        verifier = verify_stream(src_fh, e.size, e.path)
+                        tf.addfile(ti, verifier)
+                        if verifier.bytes_read != e.size:
+                            raise VfsError(
+                                f"Source file /{e.path} changed size while emitting tar"
+                            )
+                        if verifier.hexdigest() != e.sha256:
+                            raise VfsError(
+                                f"Source file /{e.path} changed content while emitting tar"
+                            )
     except BaseException:
         os.close(fd)
         try:
