@@ -11,6 +11,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod arch_tar;
 pub mod bridge;
 pub mod confined;
 pub mod digest;
