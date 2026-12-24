@@ -12,9 +12,20 @@ This guide helps a **standard consumer PICO 4** (`A8110`) owner preserve persona
 
 ## 2. Verified Offline Backup & Export Usage (Recommended First Path)
 
-Verification and export (including their `-snapshot` variants) require a matching
-trusted `frico-rs` executable, paired as described in [offline recovery evidence](pico4-recovery-evidence.md).
-Verification is read-only; export writes only to a fresh host directory. Neither contacts
+Offline `plan --from-export` and `create --from-export`, verification, and export
+(including the `-snapshot` variants) require a matching, trusted, prebuilt
+`frico-rs`, paired as described in [offline recovery evidence](pico4-recovery-evidence.md).
+Set `FRICO_RS_BIN` to its trusted absolute path, or use the paired executable
+installed under the Python environment's `bin/` directory. Offline plan and
+create fail closed if pairing is absent or incompatible. They do not build
+the binary or fall back to Python authoring. The public report and private v1
+archive formats are unchanged.
+
+Plan is read-only and checks the destination only when `--dest` is supplied.
+Create checks and exclusively creates the destination in Python, copies the
+one inventoried source set in Rust, and independently verifies the private
+archive in Python before reporting success. Keep the source idle during create.
+Verification is read-only; export writes only to a fresh host directory. None contacts
 the headset. The allowlist commands expect `frico.backup.manifest.v1`; the snapshot
 commands expect `frico.owner_shared_snapshot.v1`. Both reject duplicate keys and
 require nonnegative integers for counts, sizes, and byte totals.
@@ -25,10 +36,12 @@ Lead with **offline `--from-export`** against a folder you already copied over U
 
 ```bash
 # Set PRIVATE_PARENT to an existing user-owned private directory outside this repository,
-# and MTP_EXPORT_DIR to your already-copied USB/MTP folder containing allowed directories.
+# MTP_EXPORT_DIR to your already-copied USB/MTP folder containing allowed directories,
+# and FRICO_RS_BIN to the trusted absolute path to your matching prebuilt frico-rs.
 (
   set -euo pipefail
   umask 077
+  export FRICO_RS_BIN
   mkdir -m 0700 -p "$PRIVATE_PARENT"
   BACKUP_DIR="$PRIVATE_PARENT/pico4-backup-1"
   EXPORT_DIR="$PRIVATE_PARENT/pico4-restore-test-1"

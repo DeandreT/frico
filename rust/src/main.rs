@@ -96,6 +96,8 @@ enum DeviceCommand {
 enum BackupCommand {
     /// Verify a private offline backup or snapshot directory (and optional restored directory).
     Verify(backup::VerifyArgs),
+    #[command(hide = true)]
+    AuthorPythonV1,
 }
 
 #[derive(Debug, Subcommand)]
@@ -245,6 +247,10 @@ fn main() -> ExitCode {
         },
         Command::Backup { command } => match command {
             BackupCommand::Verify(args) => emit_result(backup::verify(&args), format),
+            BackupCommand::AuthorPythonV1 => {
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+                ExitCode::from(backup::author::run(io::stdin().lock(), io::stdout().lock()))
+            }
         },
         Command::SteamLoaderPreflight(args) => emit_result(steam_loader::inspect(&args), format),
         Command::Firmware { command } => match command {

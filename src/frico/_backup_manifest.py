@@ -427,13 +427,18 @@ def _verify_archive_dir(
     load_manifest_fn: Callable[[int], tuple[_Meta, list[dict[str, Any]], int, str]],
     verify_tree: Callable[[int, list[dict[str, Any]]], dict[str, int]],
     verify_pinned: Callable[[int, int, str, int, int], None] | None = None,
+    pinned_root_fd: int | None = None,
 ) -> Generator[_PinnedArchive[_Meta], None, None]:
     """Verify a private archive and retain custody of the same payload directory for export."""
     label = f"{kind} directory"
     cap = kind.capitalize()
     abs_dir = _validate_basic_host_path(archive_dir, label)
     _assert_allowed_host_location(abs_dir, label)
-    root_fd = _walk_confined_dir_fd(abs_dir, label)
+    root_fd = (
+        _walk_confined_dir_fd(abs_dir, label)
+        if pinned_root_fd is None
+        else os.open(".", _dir_open_flags(), dir_fd=pinned_root_fd)
+    )
 
     payload_fd: int | None = None
     try:

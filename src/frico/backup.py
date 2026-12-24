@@ -27,7 +27,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 from typing import Any, Final, TypeVar
 
 from ._backup_adb import (
@@ -37,6 +36,7 @@ from ._backup_adb import (
     _run_bounded_adb_inventory,
     _verify_pico4_usb_device,
 )
+from ._backup_author import offline_author, offline_inventory
 from ._backup_engine import ArchiveKind
 from ._backup_engine import verify_archive as _verify_archive_with_engine
 from ._backup_engine import verify_archive_at as _verify_archive_at
@@ -46,13 +46,10 @@ from ._backup_files import (
     _create_exclusive_private_dest,
     _ensure_confined_subdirs,
     _move_staged_file_exclusively,
-    _open_relpath_confined_readonly,
     _output_still_bound,
     _remove_confined_tree,
     _remove_pinned_output,
     _same_directory,
-    _scan_offline_export_dir,
-    _stream_copy_fd_to_new_file,
     _validate_new_dest_readonly,
     _write_confined_new_bytes,
 )
@@ -87,7 +84,7 @@ from ._backup_policy import (
     _walk_confined_dir_fd,
     validate_allowlisted_relpath,
 )
-from .adb import ReadOnlyAdbClient, SafetyStopError
+from .adb import SafetyStopError
 
 __all__ = [
     "ALLOWED_SHARED_FOLDERS",
@@ -238,6 +235,25 @@ def _validate_source_args(
     return "usb_pico4_adb"
 
 
+def _offline_source(source: str | Path) -> Path:
+    path = _validate_basic_host_path(source, "export source")
+    _assert_allowed_host_location(path, "export source")
+    return path
+
+
+def _offline_destination(dest: str | Path, source: Path) -> tuple[Path, int, str]:
+    try:
+        return _validate_new_dest_readonly(
+            dest, forbidden_overlaps=((source, "export source"),)
+        )
+    except OSError:
+        raise SafetyStopError(
+            code="UNSAFE_PATH",
+            reason="The offline backup destination could not be inspected safely.",
+            remediation="Provide a new name under an accessible private destination parent.",
+        ) from None
+
+
 def plan_backup(
     *,
     usb: bool = False,
@@ -258,8 +274,8 @@ def plan_backup(
     raw_serial: str | None = None
     src_abs: Path | None = None
     identity_summary: dict[str, Any] | None = None
-    excluded_top_level = 0
-    unreadable_count = 0
+    relpaths: list[str] = []
+    staging_extra = 0
 
     if source_kind == "usb_pico4_adb":
         client, validated_serial, verdict = _verify_pico4_usb_device(
@@ -279,35 +295,38 @@ def plan_backup(
         planned, excluded_top_level, unreadable_count = _parse_remote_inventory(
             raw_inventory
         )
+        file_count = len(planned)
+        total_bytes = sum(item.size for item in planned)
+        staging_extra = max((item.size for item in planned), default=0)
+        folder_summary = _summarize_by_folder(
+            (item.relpath, item.size) for item in planned
+        )
+        relpaths = [item.relpath for item in planned]
     else:
         assert from_export is not None
-        src_abs, planned, excluded_top_level, unreadable_count = (
-            _scan_offline_export_dir(from_export)
-        )
-
-    file_count = len(planned)
-    total_bytes = sum(item.size for item in planned)
-    max_file_size = max((item.size for item in planned), default=0)
-    folder_summary = _summarize_by_folder((item.relpath, item.size) for item in planned)
+        src_abs = _offline_source(from_export)
+        inventory = offline_inventory(src_abs)
+        file_count, total_bytes = inventory.file_count, inventory.total_bytes
+        folder_summary = inventory.folders
+        excluded_top_level = inventory.excluded_top_level_count
+        unreadable_count = inventory.unreadable_count
 
     dest_preflight: dict[str, Any] | None = None
     dest_abs: Path | None = None
     if dest is not None:
-        overlaps: list[tuple[Path, str]] = []
-        if src_abs is not None:
-            overlaps.append((src_abs, "export source"))
-        dest_abs, parent_fd, _leaf = _validate_new_dest_readonly(
-            dest,
-            label="destination",
-            forbidden_overlaps=overlaps,
+        dest_abs, parent_fd, _leaf = (
+            _validate_new_dest_readonly(dest)
+            if src_abs is None
+            else _offline_destination(dest, src_abs)
         )
-        os.close(parent_fd)
-        staging_extra = max_file_size if source_kind == "usb_pico4_adb" else 0
-        space = _check_disk_space(
-            dest_abs.parent,
-            payload_bytes=total_bytes,
-            staging_extra_bytes=staging_extra,
-        )
+        try:
+            space = _check_disk_space(
+                parent_fd if src_abs is not None else dest_abs.parent,
+                payload_bytes=total_bytes,
+                staging_extra_bytes=staging_extra,
+            )
+        finally:
+            os.close(parent_fd)
         dest_preflight = {
             "path_confined": True,
             "parent_private": True,
@@ -378,9 +397,151 @@ def plan_backup(
         result,
         raw_serial=raw_serial,
         raw_paths=(from_export, dest, adb_bin, src_abs, dest_abs),
-        relpaths=(item.relpath for item in planned),
+        relpaths=relpaths,
     )
     return result
+
+
+def _require_create_selection(count: int, unreadable_count: int) -> None:
+    if unreadable_count > 0:
+        raise SafetyStopError(
+            code="SOURCE_UNREADABLE",
+            reason=(
+                f"Encountered {unreadable_count} unreadable path(s) inside allowlisted shared folders; "
+                "refusing to silently skip unreadable files or claim a complete backup."
+            ),
+            remediation="Verify permissions/unlock state for allowlisted folders and rerun `frico backup plan`.",
+            details={"unreadable_count": unreadable_count},
+        )
+
+    if count == 0:
+        raise SafetyStopError(
+            code="EMPTY_BACKUP_SELECTION",
+            reason=(
+                "No regular files were found in Frico's allowlisted shared folders; "
+                "refusing to create or claim an empty verified backup."
+            ),
+            remediation=(
+                "Verify shared storage is unlocked/populated (or check the offline export layout) "
+                "and run `frico backup plan` first."
+            ),
+        )
+
+
+def _create_report(
+    source_kind: str,
+    identity: dict[str, Any] | None,
+    entries: list[dict[str, Any]],
+    excluded_top_level: int,
+) -> dict[str, Any]:
+    return {
+        "schema_version": BACKUP_REPORT_SCHEMA_VERSION,
+        "operation": "create",
+        "verified": True,
+        "readback_verified": True,
+        "source_kind": source_kind,
+        "target_identity": identity,
+        "file_count": len(entries),
+        "total_bytes": sum(int(e["size"]) for e in entries),
+        "folder_summary": _summarize_by_folder(
+            (e["relpath"], int(e["size"])) for e in entries
+        ),
+        "excluded_top_level_count": excluded_top_level,
+        "unreadable_count": 0,
+        "destination_permissions": "0700",
+        "manifest_permissions": "0600",
+        "coverage": backup_coverage_statement(),
+        "implies_install_readiness": False,
+        "privacy_guarantees": {
+            "serial_emitted": False,
+            "raw_paths_emitted": False,
+            "private_filenames_emitted": False,
+            "manifest_kept_private": True,
+            "device_write_attempted": False,
+        },
+    }
+
+
+def _create_offline_backup(source: str | Path, dest: str | Path) -> dict[str, Any]:
+    src_abs = _offline_source(source)
+    owned: tuple[Path, int, int, str] | None = None
+    committed = False
+    try:
+        with offline_author(src_abs) as author:
+            inventory = author.inventory
+            _require_create_selection(inventory.file_count, inventory.unreadable_count)
+            preflight = _offline_destination(dest, src_abs)
+            try:
+                _require_sufficient_disk_space(
+                    preflight[1], payload_bytes=inventory.total_bytes
+                )
+            except BaseException:
+                os.close(preflight[1])
+                raise
+            owned = _create_exclusive_private_dest(dest, preflight=preflight)
+            dest_abs, parent_fd, root_fd, leaf = owned
+            created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            manifest_digest = author.write(dest_abs, os.fstat(root_fd), created)
+
+        with _verify_backup_internal(
+            dest_abs, for_export=False, pinned_root_fd=root_fd
+        ) as checked:
+            result = _create_report(
+                "offline_export_dir",
+                None,
+                checked.entries,
+                inventory.excluded_top_level_count,
+            )
+            manifest = checked.metadata
+            parent = _walk_confined_dir_fd(
+                dest_abs.parent, "destination parent", require_private_leaf_parent=True
+            )
+            try:
+                bound = _same_directory(
+                    os.fstat(parent_fd), os.fstat(parent)
+                ) and _output_still_bound(parent, leaf, root_fd)
+            finally:
+                os.close(parent)
+            if (
+                not bound
+                or checked.manifest_digest != manifest_digest
+                or manifest.get("source_kind") != "offline_export_dir"
+                or "target_identity" not in manifest
+                or manifest["target_identity"] is not None
+                or manifest.get("created_utc") != created
+                or manifest.get("coverage") != backup_coverage_statement()
+                or result["file_count"] != inventory.file_count
+                or result["total_bytes"] != inventory.total_bytes
+                or result["folder_summary"] != inventory.folders
+            ):
+                raise SafetyStopError(
+                    code="BACKUP_TAMPER_DETECTED",
+                    reason="Independent readback did not match the offline backup authoring result.",
+                    remediation="Inspect destination storage and retry into a new private directory.",
+                )
+            paths = (source, dest, src_abs, dest_abs)
+            _assert_no_private_leak(manifest, raw_paths=paths)
+            _assert_no_private_leak(
+                result,
+                raw_paths=paths,
+                relpaths=(e["relpath"] for e in checked.entries),
+            )
+            os.fsync(parent_fd)
+        committed = True
+        return result
+    except OSError:
+        raise SafetyStopError(
+            code="DESTINATION_WRITE_FAILED",
+            reason="An offline backup filesystem operation could not complete safely.",
+            remediation="Check the destination filesystem and retry into a new private directory.",
+        ) from None
+    finally:
+        if owned is not None:
+            _, parent_fd, root_fd, leaf = owned
+            if not committed:
+                _remove_pinned_output(parent_fd, leaf, root_fd)
+            os.close(root_fd)
+            os.close(parent_fd)
 
 
 def create_backup(
@@ -394,90 +555,44 @@ def create_backup(
 ) -> dict[str, Any]:
     """Create a fresh, exclusive, private verified backup and confirm via independent readback."""
     source_kind = _validate_source_args(
+        usb=usb, serial=serial, from_export=from_export, adb_bin=adb_bin
+    )
+    if from_export is not None:
+        return _create_offline_backup(from_export, dest)
+    client, raw_serial, verdict = _verify_pico4_usb_device(
         usb=usb,
         serial=serial,
-        from_export=from_export,
         adb_bin=adb_bin,
+        timeout=timeout,
     )
-
-    raw_serial: str | None = None
-    client: ReadOnlyAdbClient | None = None
-    identity_summary: dict[str, Any] | None = None
-    src_abs: Path | None = None
-    excluded_top_level = 0
-    unreadable_count = 0
-
-    if source_kind == "usb_pico4_adb":
-        client, validated_serial, verdict = _verify_pico4_usb_device(
-            usb=usb,
-            serial=serial,
-            adb_bin=adb_bin,
-            timeout=timeout,
+    identity_summary = {
+        "status": verdict.status,
+        "matched_signals": list(verdict.matched_signals),
+    }
+    planned, excluded_top_level, unreadable_count = _parse_remote_inventory(
+        _run_bounded_adb_inventory(
+            client, raw_serial, max_inventory_bytes=MAX_INVENTORY_BYTES
         )
-        raw_serial = validated_serial
-        identity_summary = {
-            "status": verdict.status,
-            "matched_signals": list(verdict.matched_signals),
-        }
-        planned, excluded_top_level, unreadable_count = _parse_remote_inventory(
-            _run_bounded_adb_inventory(
-                client, validated_serial, max_inventory_bytes=MAX_INVENTORY_BYTES
-            )
-        )
-    else:
-        assert from_export is not None
-        src_abs, planned, excluded_top_level, unreadable_count = (
-            _scan_offline_export_dir(from_export)
-        )
-
-    if unreadable_count > 0:
-        raise SafetyStopError(
-            code="SOURCE_UNREADABLE",
-            reason=(
-                f"Encountered {unreadable_count} unreadable path(s) inside allowlisted shared folders; "
-                "refusing to silently skip unreadable files or claim a complete backup."
-            ),
-            remediation="Verify permissions/unlock state for allowlisted folders and rerun `frico backup plan`.",
-            details={"unreadable_count": unreadable_count},
-        )
-
-    if not planned:
-        raise SafetyStopError(
-            code="EMPTY_BACKUP_SELECTION",
-            reason=(
-                "No regular files were found in Frico's allowlisted shared folders; "
-                "refusing to create or claim an empty verified backup."
-            ),
-            remediation=(
-                "Verify shared storage is unlocked/populated (or check the offline export layout) "
-                "and run `frico backup plan` first."
-            ),
-        )
-
+    )
+    _require_create_selection(len(planned), unreadable_count)
     total_bytes = sum(item.size for item in planned)
     max_file_size = max(item.size for item in planned)
-
-    overlaps: list[tuple[Path, str]] = []
-    if src_abs is not None:
-        overlaps.append((src_abs, "export source"))
 
     # Preflight destination and free space BEFORE creating any directory.
     dest_abs_check, check_parent_fd, _ = _validate_new_dest_readonly(
         dest,
         label="destination",
-        forbidden_overlaps=overlaps,
     )
     os.close(check_parent_fd)
     _require_sufficient_disk_space(
         dest_abs_check.parent,
         payload_bytes=total_bytes,
-        staging_extra_bytes=max_file_size if source_kind == "usb_pico4_adb" else 0,
+        staging_extra_bytes=max_file_size,
     )
 
     dest_abs, parent_fd, root_fd, leaf = _create_exclusive_private_dest(
         dest,
         label="destination",
-        forbidden_overlaps=overlaps,
     )
     cleanup_needed = True
     manifest_entries: list[dict[str, Any]] = []
@@ -488,136 +603,69 @@ def create_backup(
         try:
             os.fchmod(payload_fd, 0o700)
 
-            if source_kind == "usb_pico4_adb":
-                assert client is not None and raw_serial is not None
-                os.mkdir(STAGING_DIRNAME, 0o700, dir_fd=root_fd)
-                stage_fd = os.open(STAGING_DIRNAME, _dir_open_flags(), dir_fd=root_fd)
-                stage_path = dest_abs / STAGING_DIRNAME
-                try:
-                    os.fchmod(stage_fd, 0o700)
-                    for idx, item in enumerate(planned):
-                        stage_name = f"pull-{idx}.part"
-                        actual_size, sha256_hex = _pull_remote_file_bounded(
-                            client,
-                            raw_serial,
-                            relpath=item.relpath,
-                            expected_size=item.size,
+            os.mkdir(STAGING_DIRNAME, 0o700, dir_fd=root_fd)
+            stage_fd = os.open(STAGING_DIRNAME, _dir_open_flags(), dir_fd=root_fd)
+            stage_path = dest_abs / STAGING_DIRNAME
+            try:
+                os.fchmod(stage_fd, 0o700)
+                for idx, item in enumerate(planned):
+                    stage_name = f"pull-{idx}.part"
+                    actual_size, sha256_hex = _pull_remote_file_bounded(
+                        client,
+                        raw_serial,
+                        relpath=item.relpath,
+                        expected_size=item.size,
+                        stage_dir_fd=stage_fd,
+                        stage_dir_path=stage_path,
+                        stage_name=stage_name,
+                    )
+                    parts = item.relpath.split("/")
+                    target_dir_fd = _ensure_confined_subdirs(payload_fd, parts[:-1])
+                    try:
+                        _move_staged_file_exclusively(
                             stage_dir_fd=stage_fd,
-                            stage_dir_path=stage_path,
                             stage_name=stage_name,
+                            target_dir_fd=target_dir_fd,
+                            target_name=parts[-1],
+                            expected_size=actual_size,
                         )
-                        parts = item.relpath.split("/")
-                        target_dir_fd = _ensure_confined_subdirs(payload_fd, parts[:-1])
-                        try:
-                            _move_staged_file_exclusively(
-                                stage_dir_fd=stage_fd,
-                                stage_name=stage_name,
-                                target_dir_fd=target_dir_fd,
-                                target_name=parts[-1],
-                                expected_size=actual_size,
-                            )
-                        finally:
-                            os.close(target_dir_fd)
-                        manifest_entries.append(
-                            {
-                                "relpath": item.relpath,
-                                "size": actual_size,
-                                "sha256": sha256_hex,
-                            }
-                        )
-                finally:
-                    os.close(stage_fd)
-                    _remove_confined_tree(root_fd, STAGING_DIRNAME)
-
-                # Post-pull remote consistency check (zero filename interpolation).
-                post_planned, _post_excluded, post_unreadable = _parse_remote_inventory(
-                    _run_bounded_adb_inventory(
-                        client, raw_serial, max_inventory_bytes=MAX_INVENTORY_BYTES
+                    finally:
+                        os.close(target_dir_fd)
+                    manifest_entries.append(
+                        {
+                            "relpath": item.relpath,
+                            "size": actual_size,
+                            "sha256": sha256_hex,
+                        }
                     )
+            finally:
+                os.close(stage_fd)
+                _remove_confined_tree(root_fd, STAGING_DIRNAME)
+
+            # Post-pull remote consistency check (zero filename interpolation).
+            post_planned, _post_excluded, post_unreadable = _parse_remote_inventory(
+                _run_bounded_adb_inventory(
+                    client, raw_serial, max_inventory_bytes=MAX_INVENTORY_BYTES
                 )
-                if post_unreadable > 0:
-                    raise SafetyStopError(
-                        code="SOURCE_UNREADABLE",
-                        reason="Allowlisted shared storage became unreadable during backup; aborting.",
-                        remediation="Keep the headset unlocked and idle during backup and retry.",
-                        details={"unreadable_count": post_unreadable},
-                    )
-                pre_sig = [(p.relpath, p.size, p.mtime) for p in planned]
-                post_sig = [(p.relpath, p.size, p.mtime) for p in post_planned]
-                if pre_sig != post_sig:
-                    raise SafetyStopError(
-                        code="SOURCE_MODIFIED_DURING_BACKUP",
-                        reason=(
-                            "Shared storage changed on the headset while backup was in progress; "
-                            "refusing to certify a potentially inconsistent snapshot."
-                        ),
-                        remediation="Keep the headset idle while backing up and retry into a new destination.",
-                    )
-            else:
-                assert src_abs is not None
-                src_root_fd = _walk_confined_dir_fd(src_abs, "export source")
-                try:
-                    for item in planned:
-                        try:
-                            src_file_fd = _open_relpath_confined_readonly(
-                                src_root_fd, item.relpath
-                            )
-                        except OSError as exc:
-                            raise SafetyStopError(
-                                code="SOURCE_MODIFIED_DURING_BACKUP",
-                                reason="Source file disappeared or became inaccessible during backup.",
-                                remediation="Keep the offline export folder unchanged during backup and retry.",
-                            ) from exc
-                        try:
-                            st_before = os.fstat(src_file_fd)
-                            if (
-                                not stat.S_ISREG(st_before.st_mode)
-                                or st_before.st_dev != item.src_dev
-                                or st_before.st_ino != item.src_ino
-                                or st_before.st_size != item.size
-                                or st_before.st_mtime_ns != item.src_mtime_ns
-                            ):
-                                raise SafetyStopError(
-                                    code="SOURCE_MODIFIED_DURING_BACKUP",
-                                    reason="Source file changed between inventory and copy; aborting.",
-                                    remediation="Keep the offline export folder idle during backup and retry.",
-                                )
-                            parts = item.relpath.split("/")
-                            target_dir_fd = _ensure_confined_subdirs(
-                                payload_fd, parts[:-1]
-                            )
-                            try:
-                                actual_size, sha256_hex = _stream_copy_fd_to_new_file(
-                                    src_file_fd,
-                                    target_dir_fd,
-                                    parts[-1],
-                                    expected_size=item.size,
-                                )
-                            finally:
-                                os.close(target_dir_fd)
-
-                            st_after = os.fstat(src_file_fd)
-                            if (
-                                st_after.st_size != item.size
-                                or st_after.st_mtime_ns != item.src_mtime_ns
-                            ):
-                                raise SafetyStopError(
-                                    code="SOURCE_MODIFIED_DURING_BACKUP",
-                                    reason="Source file was modified while being copied; aborting.",
-                                    remediation="Keep the offline export folder idle during backup and retry.",
-                                )
-                        finally:
-                            os.close(src_file_fd)
-
-                        manifest_entries.append(
-                            {
-                                "relpath": item.relpath,
-                                "size": actual_size,
-                                "sha256": sha256_hex,
-                            }
-                        )
-                finally:
-                    os.close(src_root_fd)
+            )
+            if post_unreadable > 0:
+                raise SafetyStopError(
+                    code="SOURCE_UNREADABLE",
+                    reason="Allowlisted shared storage became unreadable during backup; aborting.",
+                    remediation="Keep the headset unlocked and idle during backup and retry.",
+                    details={"unreadable_count": post_unreadable},
+                )
+            pre_sig = [(p.relpath, p.size, p.mtime) for p in planned]
+            post_sig = [(p.relpath, p.size, p.mtime) for p in post_planned]
+            if pre_sig != post_sig:
+                raise SafetyStopError(
+                    code="SOURCE_MODIFIED_DURING_BACKUP",
+                    reason=(
+                        "Shared storage changed on the headset while backup was in progress; "
+                        "refusing to certify a potentially inconsistent snapshot."
+                    ),
+                    remediation="Keep the headset idle while backing up and retry into a new destination.",
+                )
         finally:
             os.close(payload_fd)
 
@@ -637,7 +685,7 @@ def create_backup(
         _assert_no_private_leak(
             manifest,
             raw_serial=raw_serial,
-            raw_paths=(from_export, dest, adb_bin, src_abs, dest_abs),
+            raw_paths=(from_export, dest, adb_bin, dest_abs),
         )
         manifest_bytes = (
             json.dumps(manifest, indent=2, sort_keys=False) + "\n"
@@ -649,40 +697,17 @@ def create_backup(
         os.close(root_fd)
         root_fd = -1
         with _verify_backup_internal(dest_abs, for_export=False) as checked_archive:
-            readback_entries = checked_archive.entries
-            readback_bytes = sum(int(e["size"]) for e in readback_entries)
-            readback_folders = _summarize_by_folder(
-                (e["relpath"], int(e["size"])) for e in readback_entries
+            result = _create_report(
+                source_kind,
+                identity_summary,
+                checked_archive.entries,
+                excluded_top_level,
             )
 
-        result: dict[str, Any] = {
-            "schema_version": BACKUP_REPORT_SCHEMA_VERSION,
-            "operation": "create",
-            "verified": True,
-            "readback_verified": True,
-            "source_kind": source_kind,
-            "target_identity": identity_summary,
-            "file_count": len(readback_entries),
-            "total_bytes": readback_bytes,
-            "folder_summary": readback_folders,
-            "excluded_top_level_count": excluded_top_level,
-            "unreadable_count": 0,
-            "destination_permissions": "0700",
-            "manifest_permissions": "0600",
-            "coverage": backup_coverage_statement(),
-            "implies_install_readiness": False,
-            "privacy_guarantees": {
-                "serial_emitted": False,
-                "raw_paths_emitted": False,
-                "private_filenames_emitted": False,
-                "manifest_kept_private": True,
-                "device_write_attempted": False,
-            },
-        }
         _assert_no_private_leak(
             result,
             raw_serial=raw_serial,
-            raw_paths=(from_export, dest, adb_bin, src_abs, dest_abs),
+            raw_paths=(from_export, dest, adb_bin, dest_abs),
             relpaths=(item.relpath for item in planned),
         )
         cleanup_needed = False
@@ -708,6 +733,7 @@ def _verify_backup_internal(
     backup_dir: str | Path,
     *,
     for_export: bool = True,
+    pinned_root_fd: int | None = None,
 ) -> AbstractContextManager[_PinnedArchive[dict[str, Any]]]:
     """Verify a backup for descriptor-owned local readback or export."""
     return _verify_archive_dir(
@@ -718,6 +744,7 @@ def _verify_backup_internal(
         load_manifest_fn=_load_and_validate_manifest_from_fd,
         verify_tree=_verify_payload_tree_against_entries,
         verify_pinned=partial(_verify_archive_at, "backup") if for_export else None,
+        pinned_root_fd=pinned_root_fd,
     )
 
 

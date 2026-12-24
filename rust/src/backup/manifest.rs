@@ -46,6 +46,10 @@ const ALLOWED_SHARED_FOLDERS: &[&str] = &[
 const MAX_RELPATH_CHARS: usize = 1_024;
 const MAX_SEGMENT_UTF8_BYTES: usize = 255;
 
+pub(super) fn allowlisted_folders() -> &'static [&'static str] {
+    ALLOWED_SHARED_FOLDERS
+}
+
 pub(super) fn allowlisted_folder(relpath: &str) -> Option<&'static str> {
     let (first, _) = relpath.split_once('/')?;
     ALLOWED_SHARED_FOLDERS

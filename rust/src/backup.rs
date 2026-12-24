@@ -36,6 +36,7 @@ use crate::common::{
     open_confined_dir,
 };
 
+pub mod author;
 mod manifest;
 pub(crate) mod python;
 

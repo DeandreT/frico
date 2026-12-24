@@ -10,18 +10,12 @@ import stat
 from typing import Any
 
 from ._backup_policy import (
-    _ALLOWED_SHARED_FOLDER_SET,
-    MAX_BACKUP_FILES,
-    MAX_PATH_DEPTH,
     STREAM_CHUNK_BYTES,
     _assert_allowed_host_location,
     _assert_non_overlapping,
     _dir_open_flags,
-    _PlannedFile,
     _validate_basic_host_path,
-    _validate_planned_entries,
     _walk_confined_dir_fd,
-    validate_allowlisted_relpath,
 )
 from .adb import SafetyStopError
 
@@ -106,16 +100,20 @@ def _create_exclusive_private_dest(
                 remediation="Verify parent permissions and filesystem state before retrying.",
             ) from exc
 
+        created: os.stat_result | None = None
+        root_fd: int | None = None
         try:
-            root_fd = os.open(leaf, _dir_open_flags(), dir_fd=parent_fd)
-        except OSError as exc:
-            raise SafetyStopError(
-                code="DESTINATION_CREATE_FAILED",
-                reason=f"Unable to securely open newly created {label} directory.",
-                remediation="Verify filesystem state and retry.",
-            ) from exc
-
-        try:
+            try:
+                created = os.lstat(leaf, dir_fd=parent_fd)
+                root_fd = os.open(leaf, _dir_open_flags(), dir_fd=parent_fd)
+                if not _same_directory(created, os.fstat(root_fd)):
+                    raise OSError("new destination binding changed")
+            except OSError as exc:
+                raise SafetyStopError(
+                    code="DESTINATION_CREATE_FAILED",
+                    reason=f"Unable to securely open newly created {label} directory.",
+                    remediation="Verify filesystem state and retry.",
+                ) from exc
             os.fchmod(root_fd, 0o700)
             st = os.fstat(root_fd)
             if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
@@ -124,16 +122,20 @@ def _create_exclusive_private_dest(
                     reason=f"Destination filesystem did not enforce private 0700 permissions on {label}.",
                     remediation="Use a local POSIX filesystem supporting owner-only 0700/0600 permissions.",
                 )
-        except Exception:
-            os.close(root_fd)
+        except BaseException:
+            if root_fd is not None:
+                os.close(root_fd)
             try:
-                os.rmdir(leaf, dir_fd=parent_fd)
+                if created is not None and _same_directory(
+                    created, os.lstat(leaf, dir_fd=parent_fd)
+                ):
+                    os.rmdir(leaf, dir_fd=parent_fd)
             except OSError:
                 pass
             raise
 
         return abs_dest, parent_fd, root_fd, leaf
-    except Exception:
+    except BaseException:
         os.close(parent_fd)
         raise
 
@@ -514,127 +516,6 @@ def _move_staged_file_exclusively(
             os.close(src_fd)
 
     os.unlink(stage_name, dir_fd=stage_dir_fd)
-
-
-def _scan_offline_export_dir(
-    export_dir: str | Path,
-) -> tuple[Path, list[_PlannedFile], int, int]:
-    """Read-only, O_NOFOLLOW inventory of allowlisted shared folders inside an offline export.
-
-    Returns (abs_src, validated_entries, excluded_top_level_count, unreadable_count).
-    """
-    abs_src = _validate_basic_host_path(export_dir, "export source")
-    _assert_allowed_host_location(abs_src, "export source")
-    root_fd = _walk_confined_dir_fd(abs_src, "export source")
-
-    entries: list[_PlannedFile] = []
-    excluded_top_level = 0
-    unreadable_count = 0
-    flags = _dir_open_flags()
-
-    def _walk_folder(dir_fd: int, rel_prefix: str, depth: int) -> None:
-        nonlocal unreadable_count
-        if depth > MAX_PATH_DEPTH:
-            raise SafetyStopError(
-                code="UNSAFE_FILENAME",
-                reason="Offline export directory exceeds Frico's maximum allowed nesting depth.",
-                remediation="Flatten deeply nested folders before backing up.",
-            )
-        try:
-            names = sorted(os.listdir(dir_fd))
-        except PermissionError:
-            unreadable_count += 1
-            return
-
-        for name in names:
-            rel = f"{rel_prefix}/{name}"
-            try:
-                st = os.lstat(name, dir_fd=dir_fd)
-            except PermissionError:
-                unreadable_count += 1
-                continue
-            if stat.S_ISLNK(st.st_mode):
-                raise SafetyStopError(
-                    code="UNSAFE_SYMLINK_OR_SPECIAL_FILE",
-                    reason="Encountered a symlink inside an allowlisted folder of the offline export; refusing.",
-                    remediation="Remove symlinks from allowlisted export folders before backing up.",
-                )
-            if stat.S_ISDIR(st.st_mode):
-                # Validate directory segment syntax via a probe relpath before descending.
-                validate_allowlisted_relpath(f"{rel}/_check")
-                try:
-                    sub_fd = os.open(name, flags, dir_fd=dir_fd)
-                except PermissionError:
-                    unreadable_count += 1
-                    continue
-                try:
-                    _walk_folder(sub_fd, rel, depth + 1)
-                finally:
-                    os.close(sub_fd)
-            elif stat.S_ISREG(st.st_mode):
-                safe_rel = validate_allowlisted_relpath(rel)
-                try:
-                    probe_fd = os.open(
-                        name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd
-                    )
-                except PermissionError:
-                    unreadable_count += 1
-                    continue
-                os.close(probe_fd)
-                entries.append(
-                    _PlannedFile(
-                        relpath=safe_rel,
-                        size=int(st.st_size),
-                        mtime=int(st.st_mtime),
-                        src_dev=int(st.st_dev),
-                        src_ino=int(st.st_ino),
-                        src_mtime_ns=int(st.st_mtime_ns),
-                    )
-                )
-                if len(entries) > MAX_BACKUP_FILES:
-                    raise SafetyStopError(
-                        code="BACKUP_FILE_LIMIT_EXCEEDED",
-                        reason=f"Selection exceeds Frico's safety ceiling of {MAX_BACKUP_FILES} files.",
-                        remediation="Reduce the number of files in the export folder before backing up.",
-                    )
-            else:
-                raise SafetyStopError(
-                    code="UNSAFE_SYMLINK_OR_SPECIAL_FILE",
-                    reason="Encountered a special non-regular file inside an allowlisted export folder; refusing.",
-                    remediation="Remove FIFOs, sockets, or device nodes from allowlisted folders before backing up.",
-                )
-
-    try:
-        top_names = sorted(os.listdir(root_fd))
-        for top in top_names:
-            if top not in _ALLOWED_SHARED_FOLDER_SET:
-                excluded_top_level += 1
-                continue
-            st = os.lstat(top, dir_fd=root_fd)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                raise SafetyStopError(
-                    code="UNSAFE_SYMLINK_OR_SPECIAL_FILE",
-                    reason="An allowlisted folder in the offline export is a symlink or non-directory; refusing.",
-                    remediation="Ensure allowlisted top-level entries in the export folder are real directories.",
-                )
-            try:
-                sub_fd = os.open(top, flags, dir_fd=root_fd)
-            except PermissionError:
-                unreadable_count += 1
-                continue
-            try:
-                _walk_folder(sub_fd, top, 2)
-            finally:
-                os.close(sub_fd)
-    finally:
-        os.close(root_fd)
-
-    return (
-        abs_src,
-        _validate_planned_entries(entries),
-        excluded_top_level,
-        unreadable_count,
-    )
 
 
 def _open_relpath_confined_readonly(base_fd: int, relpath: str) -> int:

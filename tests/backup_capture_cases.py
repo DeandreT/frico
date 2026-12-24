@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Synthetic backup behavior regression cases."""
 
-import errno
 import json
 import os
 from pathlib import Path
@@ -18,14 +17,12 @@ from tests.backup_fixtures import (
 )
 
 from frico import backup as frico_backup
-from frico.adb import SafetyStopError
 from frico.backup import (
     _REMOTE_INVENTORY_SCRIPT,
     BACKUP_MANIFEST_SCHEMA_VERSION,
     BACKUP_REPORT_SCHEMA_VERSION,
     MANIFEST_FILENAME,
     PAYLOAD_DIRNAME,
-    create_backup,
 )
 
 
@@ -857,22 +854,3 @@ class BackupCaptureTests(unittest.TestCase):
                     json.loads(out_c)["stop_code"], "INSUFFICIENT_DISK_SPACE"
                 )
                 self.assertFalse(dest_disk.exists())
-
-            # Mid-write ENOSPC during offline export copy cleans up newly created dest.
-            src_enospc = h.root / "src-enospc"
-            (src_enospc / "DCIM").mkdir(parents=True)
-            (src_enospc / "DCIM" / "a.bin").write_bytes(b"DATA" * 10)
-            dest_enospc = h.root / "dest-enospc"
-            real_write = os.write
-
-            def _fail_enospc(fd: int, data: object) -> int:
-                raise OSError(errno.ENOSPC, "No space left on device")
-
-            with (
-                mock.patch("os.write", side_effect=_fail_enospc),
-                self.assertRaises(SafetyStopError) as ctx,
-            ):
-                create_backup(from_export=src_enospc, dest=dest_enospc)
-            self.assertEqual(ctx.exception.code, "INSUFFICIENT_DISK_SPACE")
-            self.assertFalse(dest_enospc.exists())
-            self.assertIsNotNone(real_write)
