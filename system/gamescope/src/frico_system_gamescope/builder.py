@@ -18,7 +18,9 @@ Reuses sibling Frico APIs strictly read-only:
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -43,6 +45,7 @@ from ._contracts import (
     _LayerEntry,
     _ResolvedPin,
 )
+from ._handoff import source_entries, verify_composed_copy
 from ._imports import (
     import_frico_system,
     import_frico_system_base,
@@ -71,8 +74,10 @@ from .profile import (
     TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256,
 )
 from .safety import (
+    MAX_JSON_READ_BYTES,
     GamescopeSafetyError,
     copy_merge_no_clobber_confined,
+    copy_stage_for_verification,
     create_confined_symlink,
     create_private_fresh_dir,
     detect_tree_conflicts,
@@ -638,6 +643,12 @@ def compose_base_with_gamescope(
             + "; ".join(gs_ver.get("base_conflicts", [])[:10])
         )
 
+    try:
+        base_entries = source_entries(resolved_base_out, base_ver)
+        layer_entries = source_entries(resolved_gs_out, gs_ver)
+    except (GamescopeSafetyError, OSError) as exc:
+        raise GamescopeBuildError(str(exc)) from exc
+
     gs_overlay_dir = resolved_gs_out / "overlay"
     overlaps = [
         (resolved_base_out, "base_out_dir"),
@@ -668,41 +679,10 @@ def compose_base_with_gamescope(
             finally:
                 os.close(dest_base_fd)
 
-            # Build deterministic manifest records directly from materialized base/ (verifying bytes)
-            merged_base_path = out_abs / "base"
-            merged_records: list[dict[str, Any]] = []
-            dirs_cnt = 0
-            files_cnt = 0
-            symlinks_cnt = 0
-            file_bytes = 0
-            all_paths = sorted(set(base_struct) | set(ov_struct))
-            for rel in all_paths:
-                if rel in ov_struct and (
-                    rel not in base_struct or ov_struct[rel]["kind"] != "dir"
-                ):
-                    layer_tag = "gamescope"
-                    meta = ov_struct[rel]
-                else:
-                    layer_tag = "base"
-                    meta = base_struct[rel]
-                rec: dict[str, Any] = {
-                    "path": rel,
-                    "kind": meta["kind"],
-                    "mode": f"{meta['mode']:04o}",
-                    "layer": layer_tag,
-                }
-                if meta["kind"] == "dir":
-                    dirs_cnt += 1
-                elif meta["kind"] == "symlink":
-                    symlinks_cnt += 1
-                    rec["linkname"] = meta["linkname"]
-                elif meta["kind"] == "file":
-                    sha, sz = _hash_regular_file_bounded(merged_base_path / rel)
-                    files_cnt += 1
-                    file_bytes += sz
-                    rec["size_bytes"] = sz
-                    rec["sha256"] = sha
-                merged_records.append(rec)
+            merged_records = verify_composed_copy(
+                out_abs / "base", base_entries, layer_entries, base_struct, ov_struct
+            )
+            kind_counts = Counter(rec["kind"] for rec in merged_records)
 
             composed_sha = _compute_composed_base_tree_sha256(merged_records)
             composed_doc: dict[str, Any] = {
@@ -728,10 +708,14 @@ def compose_base_with_gamescope(
                 },
                 "counts": {
                     "total_entries": len(merged_records),
-                    "directories": dirs_cnt,
-                    "regular_files": files_cnt,
-                    "symlinks": symlinks_cnt,
-                    "regular_file_bytes": file_bytes,
+                    "directories": kind_counts["dir"],
+                    "regular_files": kind_counts["file"],
+                    "symlinks": kind_counts["symlink"],
+                    "regular_file_bytes": sum(
+                        rec["size_bytes"]
+                        for rec in merged_records
+                        if rec["kind"] == "file"
+                    ),
                     "base_entries": len(base_struct),
                     "gamescope_entries": len(ov_struct),
                     "overridden_paths": 0,
@@ -886,9 +870,56 @@ def compose_and_verify_ext4(
     except GamescopeSafetyError as exc:
         raise GamescopeBuildError(str(exc)) from exc
 
-    gs_ver = verify_gamescope_layer(
-        resolved_gs_out, base_dir=resolved_base, delta_manifest_path=None
-    )
+    # Verify the copies assembly will ingest, rather than verifying the caller's
+    # directories and letting assembly reopen them.
+    with tempfile.TemporaryDirectory(prefix="frico-gs-ext4-") as temp:
+        private = Path(temp)
+        gs_stage = private / "gamescope"
+        target_stage = private / "target"
+        _, target_verifier = import_frico_target()
+        try:
+            copy_stage_for_verification(
+                resolved_gs_out,
+                gs_stage,
+                "overlay",
+                "manifest.json",
+                manifest_limit=MAX_JSON_READ_BYTES,
+            )
+            copy_stage_for_verification(
+                resolved_target,
+                target_stage,
+                "overlay",
+                "manifest.json",
+                manifest_limit=target_verifier.MAX_MANIFEST_BYTES,
+            )
+        except (GamescopeSafetyError, OSError) as exc:
+            raise GamescopeBuildError(
+                f"Cannot capture ext4 overlay inputs: {exc}"
+            ) from exc
+        return _assemble_verified_ext4(
+            resolved_base,
+            gs_stage,
+            target_stage,
+            output_ext4,
+            resolved_work,
+            volume_label=volume_label,
+            verify=verify,
+            check_all_bytes=check_all_bytes,
+        )
+
+
+def _assemble_verified_ext4(
+    base: Path,
+    gamescope: Path,
+    target: Path,
+    output_ext4: Path,
+    work: Path,
+    *,
+    volume_label: str,
+    verify: bool,
+    check_all_bytes: bool,
+) -> dict[str, Any]:
+    gs_ver = verify_gamescope_layer(gamescope, base_dir=base, delta_manifest_path=None)
     if not gs_ver["verified"] or gs_ver.get("shipped_provenance_checked") is not True:
         raise GamescopeBuildError(
             "Gamescope layer failed shipped-provenance verification before ext4 assembly: "
@@ -896,7 +927,7 @@ def compose_and_verify_ext4(
         )
 
     _, target_verifier = import_frico_target()
-    tgt_ver = target_verifier.verify_staged_target(resolved_target)
+    tgt_ver = target_verifier.verify_staged_target(target)
     if not tgt_ver.get("verified"):
         raise GamescopeBuildError(
             "frico_target stage failed verification: "
@@ -904,8 +935,8 @@ def compose_and_verify_ext4(
         )
 
     try:
-        gs_struct = scan_tree_structure(resolved_gs_out / "overlay")
-        tgt_struct = scan_tree_structure(resolved_target / "overlay")
+        gs_struct = scan_tree_structure(gamescope / "overlay")
+        tgt_struct = scan_tree_structure(target / "overlay")
         conflicts_gt = detect_tree_conflicts(gs_struct, tgt_struct)
         if conflicts_gt:
             raise GamescopeBuildError(
@@ -929,23 +960,23 @@ def compose_and_verify_ext4(
         ensure_runtime_dirs=True,
         embed_manifest=True,
         base_dir=sys_assembler.DirectoryLayerSpec(
-            path=resolved_base,
+            path=base,
             layer_kind="base_dir",
             preserve_host_ownership=False,
             verify_manifest=False,
         ),
         overlays=[
             sys_assembler.DirectoryLayerSpec(
-                path=resolved_gs_out / "overlay",
+                path=gamescope / "overlay",
                 layer_kind="overlay",
                 preserve_host_ownership=False,
-                verify_manifest=False,
+                allow_override=False,
             ),
             sys_assembler.DirectoryLayerSpec(
-                path=resolved_target / "overlay",
+                path=target / "overlay",
                 layer_kind="overlay",
                 preserve_host_ownership=False,
-                verify_manifest=False,
+                allow_override=False,
             ),
         ],
     )
@@ -953,7 +984,7 @@ def compose_and_verify_ext4(
         ext4_manifest = sys_assembler.assemble_ext4(
             cfg,
             output_ext4,
-            work_dir=resolved_work,
+            work_dir=work,
             verify=verify,
             check_all_bytes=check_all_bytes,
         )
@@ -1004,14 +1035,32 @@ def verify_sandbox_execution(
     Never accepts custom/unpinned fixtures or caller-supplied digest overrides, and never
     launches a compositor, X server, or SteamVR.
     """
-    td: tempfile.TemporaryDirectory[str] | None = None
-    try:
+    with ExitStack() as cleanup:
         if composed_base_dir is not None:
             if base_out_dir is not None or gamescope_out_dir is not None:
                 raise GamescopeVerifyError(
                     "Pass either composed_base_dir OR (base_out_dir + gamescope_out_dir), not both"
                 )
-            comp_ver = verify_composed_base(composed_base_dir)
+            try:
+                original = validate_existing_dir(composed_base_dir, "composed_base_dir")
+                private = Path(
+                    cleanup.enter_context(
+                        tempfile.TemporaryDirectory(prefix="frico-gs-sbx-")
+                    )
+                )
+                staged = private / "composed"
+                copy_stage_for_verification(
+                    original,
+                    staged,
+                    "base",
+                    COMPOSED_MANIFEST_NAME,
+                    manifest_limit=MAX_JSON_READ_BYTES,
+                )
+            except (GamescopeSafetyError, OSError) as exc:
+                raise GamescopeVerifyError(
+                    f"Cannot capture composed_base_dir: {exc}"
+                ) from exc
+            comp_ver = verify_composed_base(staged)
             if not comp_ver["verified"]:
                 raise GamescopeVerifyError(
                     "Refusing sandbox execution on unverified composed_base_dir: "
@@ -1025,13 +1074,7 @@ def verify_sandbox_execution(
                 raise GamescopeVerifyError(
                     "Refusing sandbox execution: composed_base_dir does not match trusted shipped composition digest pin"
                 )
-            try:
-                merged = (
-                    validate_existing_dir(composed_base_dir, "composed_base_dir")
-                    / "base"
-                )
-            except GamescopeSafetyError as exc:
-                raise GamescopeVerifyError(str(exc)) from exc
+            merged = staged / "base"
             if os.path.lexists(merged / "usr/lib/dri"):
                 raise GamescopeVerifyError(
                     "Refusing sandbox execution: composed base contains forbidden /usr/lib/dri entry"
@@ -1089,6 +1132,7 @@ def verify_sandbox_execution(
                 td, merged = _create_temp_merged_dir(
                     base_root, gs_overlay, "frico-gs-sbx-"
                 )
+                cleanup.enter_context(td)
                 if os.path.lexists(merged / "usr/lib/dri"):
                     raise GamescopeVerifyError(
                         "Refusing sandbox execution: merged tree contains forbidden /usr/lib/dri entry"
@@ -1110,13 +1154,26 @@ def verify_sandbox_execution(
 
         resolved_tgt: Path | None = None
         if target_stage_dir is not None:
-            try:
-                resolved_tgt = validate_existing_dir(
-                    target_stage_dir, "target_stage_dir"
-                )
-            except GamescopeSafetyError as exc:
-                raise GamescopeVerifyError(str(exc)) from exc
             _, tgt_verifier = import_frico_target()
+            try:
+                original = validate_existing_dir(target_stage_dir, "target_stage_dir")
+                private = Path(
+                    cleanup.enter_context(
+                        tempfile.TemporaryDirectory(prefix="frico-gs-tgt-")
+                    )
+                )
+                resolved_tgt = private / "target"
+                copy_stage_for_verification(
+                    original,
+                    resolved_tgt,
+                    "overlay",
+                    "manifest.json",
+                    manifest_limit=tgt_verifier.MAX_MANIFEST_BYTES,
+                )
+            except (GamescopeSafetyError, OSError) as exc:
+                raise GamescopeVerifyError(
+                    f"Cannot capture target_stage_dir: {exc}"
+                ) from exc
             tver = tgt_verifier.verify_staged_target(resolved_tgt)
             if not tver.get("verified"):
                 raise GamescopeVerifyError(
@@ -1139,6 +1196,3 @@ def verify_sandbox_execution(
             rtld_libs=SANDBOX_RTLD_NOW_LIBS,
             openvr_markers=GAMESCOPE_OPENVR_HELP_MARKERS,
         )
-    finally:
-        if td is not None:
-            td.cleanup()

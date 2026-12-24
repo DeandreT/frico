@@ -4,17 +4,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
-from typing import Any, Iterable
+from typing import Any
 
 from ._imports import repo_root
 
 MAX_JSON_READ_BYTES = 16 * 1024 * 1024
 MAX_WALK_ENTRIES = 60_000
 COPY_CHUNK_SIZE = 65_536
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_MAX_COPY_FILE_BYTES = 64 * 1024 * 1024
+_MAX_COPY_TREE_BYTES = 2 * 1024 * 1024 * 1024
 
 _FORBIDDEN_EXACT_DIRS: frozenset[Path] = frozenset(
     {
@@ -222,13 +227,14 @@ def read_regular_file_bounded_nofollow(
     label: str,
     *,
     max_bytes: int = 64 * 1024 * 1024,
+    dir_fd: int | None = None,
 ) -> bytes:
     """Read a regular file without following symlinks, enforcing a strict byte ceiling."""
-    if os.path.islink(path):
+    if dir_fd is None and os.path.islink(path):
         raise GamescopeSafetyError(f"Refusing symlink {label}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except OSError as exc:
         raise GamescopeSafetyError(f"Cannot open {label}: {exc}") from exc
     try:
@@ -419,47 +425,96 @@ def create_confined_symlink(dir_fd: int, name: str, target: str) -> None:
         raise GamescopeSafetyError(f"Refusing to clobber existing symlink/file {name!r}") from exc
 
 
+def _open_source_dir(
+    stack: ExitStack, parts: tuple[str, ...], root_fd: int | None = None
+) -> int:
+    if root_fd is None:
+        root_fd = os.open(parts[0], _DIR_FLAGS)
+        stack.callback(os.close, root_fd)
+        parts = parts[1:]
+    for part in parts:
+        root_fd = os.open(part, _DIR_FLAGS, dir_fd=root_fd)
+        stack.callback(os.close, root_fd)
+    return root_fd
+
+
 def scan_tree_structure(root_dir: Path) -> dict[str, dict[str, Any]]:
     """Read-only lstat/readlink walk of ``root_dir`` without following symlinks.
 
     Returns ``{relpath: {"kind": "dir"|"file"|"symlink", "mode": int, "size": int, "linkname": str|None}}``.
     Rejects special file nodes (devices/FIFOs/sockets), escaping symlinks, and oversized trees.
     """
+    with ExitStack() as stack:
+        root_fd = _open_source_dir(stack, root_dir.absolute().parts)
+        return _scan_tree(root_fd, check_links=True)
+
+
+def _scan_tree(root_fd: int, *, check_links: bool) -> dict[str, dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
 
-    def _walk(cur: Path, rel_parts: list[str]) -> None:
+    def _walk(cur: int, rel_parts: list[str]) -> None:
         try:
-            dirents = sorted(os.scandir(cur), key=lambda d: d.name)
+            with os.scandir(cur) as it:
+                names: list[str] = []
+                for entry in it:
+                    names.append(entry.name)
+                    if len(names) + len(entries) > MAX_WALK_ENTRIES:
+                        raise GamescopeSafetyError(
+                            f"Tree walk exceeded safety limit ({MAX_WALK_ENTRIES} entries)"
+                        )
         except OSError as exc:
-            raise GamescopeSafetyError(f"Cannot read directory {'/'.join(rel_parts) or '.'}: {exc}") from exc
-        for dirent in dirents:
-            if dirent.name in (".", ".."):
-                continue
+            raise GamescopeSafetyError(
+                f"Cannot read directory {'/'.join(rel_parts) or '.'}: {exc}"
+            ) from exc
+        for name in sorted(names):
             if len(entries) >= MAX_WALK_ENTRIES:
-                raise GamescopeSafetyError(f"Tree walk exceeded safety limit ({MAX_WALK_ENTRIES} entries)")
-            child = Path(dirent.path)
-            rel = "/".join(rel_parts + [dirent.name])
+                raise GamescopeSafetyError(
+                    f"Tree walk exceeded safety limit ({MAX_WALK_ENTRIES} entries)"
+                )
+            rel = "/".join([*rel_parts, name])
             try:
-                st = os.lstat(child)
+                st = os.stat(name, dir_fd=cur, follow_symlinks=False)
             except OSError as exc:
                 raise GamescopeSafetyError(f"Cannot stat /{rel}: {exc}") from exc
             mode = stat.S_IMODE(st.st_mode)
             if stat.S_ISLNK(st.st_mode):
                 try:
-                    target = os.readlink(child)
+                    target = os.readlink(name, dir_fd=cur)
                 except OSError as exc:
-                    raise GamescopeSafetyError(f"Cannot read symlink /{rel}: {exc}") from exc
-                validate_symlink_target_confined(rel, target)
-                entries[rel] = {"kind": "symlink", "mode": 0o777, "size": 0, "linkname": target}
+                    raise GamescopeSafetyError(
+                        f"Cannot read symlink /{rel}: {exc}"
+                    ) from exc
+                if check_links:
+                    validate_symlink_target_confined(rel, target)
+                entries[rel] = {
+                    "kind": "symlink",
+                    "mode": 0o777,
+                    "size": 0,
+                    "linkname": target,
+                }
             elif stat.S_ISDIR(st.st_mode):
-                entries[rel] = {"kind": "dir", "mode": mode, "size": 0, "linkname": None}
-                _walk(child, rel_parts + [dirent.name])
+                entries[rel] = {
+                    "kind": "dir",
+                    "mode": mode,
+                    "size": 0,
+                    "linkname": None,
+                }
+                with ExitStack() as stack:
+                    _walk(_open_source_dir(stack, (name,), cur), [*rel_parts, name])
             elif stat.S_ISREG(st.st_mode):
-                entries[rel] = {"kind": "file", "mode": mode, "size": st.st_size, "linkname": None}
+                entries[rel] = {
+                    "kind": "file",
+                    "mode": mode,
+                    "size": st.st_size,
+                    "linkname": None,
+                }
             else:
-                raise GamescopeSafetyError(f"Refusing special non-regular/non-dir node /{rel}")
+                raise GamescopeSafetyError(
+                    f"Refusing special non-regular/non-dir node /{rel}"
+                )
+            entries[rel]["mtime_ns"] = st.st_mtime_ns
 
-    _walk(root_dir, [])
+    _walk(root_fd, [])
     return entries
 
 
@@ -507,28 +562,42 @@ def detect_tree_conflicts(
     return conflicts
 
 
-def _copy_regular_file_confined(src_path: Path, dest_dir_fd: int, dest_name: str, mode: int) -> None:
-    if mode & 0o6000:
-        raise GamescopeSafetyError(f"Refusing SUID/SGID mode {mode:04o} on {dest_name}")
-    in_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    out_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    in_fd = os.open(src_path, in_flags)
-    try:
-        st = os.fstat(in_fd)
+def _copy_regular_file(
+    source_parent: int, name: str, dest_parent: int, limit: int
+) -> None:
+    with ExitStack() as stack:
+        leaf = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=source_parent)
+        stack.callback(os.close, leaf)
+        st = os.fstat(leaf)
         if not stat.S_ISREG(st.st_mode):
-            raise GamescopeSafetyError(f"Source is not a regular file: {src_path.name}")
-        out_fd = os.open(dest_name, out_flags, mode, dir_fd=dest_dir_fd)
-        try:
-            while True:
-                chunk = os.read(in_fd, COPY_CHUNK_SIZE)
-                if not chunk:
-                    break
-                write_all_fd(out_fd, chunk, dest_name)
-            os.fchmod(out_fd, mode)
-        finally:
-            os.close(out_fd)
-    finally:
-        os.close(in_fd)
+            raise GamescopeSafetyError(f"Source is not a regular file: {name}")
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o6000:
+            raise GamescopeSafetyError(f"Refusing SUID/SGID mode {mode:04o} on {name}")
+        if st.st_size > limit:
+            raise GamescopeSafetyError(f"Source file exceeds copy size limit: {name}")
+        in_fd = os.open(f"/proc/self/fd/{leaf}", os.O_RDONLY)
+        stack.callback(os.close, in_fd)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        out_fd = os.open(name, flags, mode, dir_fd=dest_parent)
+        stack.callback(os.close, out_fd)
+        remaining = st.st_size
+        while True:
+            chunk = os.read(in_fd, min(COPY_CHUNK_SIZE, remaining + 1))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise GamescopeSafetyError(f"Source grew during copy: {name}")
+            write_all_fd(out_fd, chunk, name)
+        after = os.stat(name, dir_fd=source_parent, follow_symlinks=False)
+        if remaining or (st.st_ino, st.st_ctime_ns) != (
+            after.st_ino,
+            after.st_ctime_ns,
+        ):
+            raise GamescopeSafetyError(f"Source changed during copy: {name}")
+        os.fchmod(out_fd, mode)
+        os.utime(out_fd, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
 def copy_merge_no_clobber_confined(
@@ -542,64 +611,115 @@ def copy_merge_no_clobber_confined(
     rejects leaf-vs-directory and ancestor-symlink conflicts, preserves exact modes even under
     ``umask 077``, and never modifies either source tree.
     """
-    base_entries = scan_tree_structure(base_dir)
-    ov_entries = scan_tree_structure(overlay_dir)
-    conflicts = detect_tree_conflicts(base_entries, ov_entries)
-    if conflicts:
-        raise GamescopeSafetyError(
-            "Refusing merge due to base/overlay path or symlink conflict: " + "; ".join(conflicts[:10])
+    with ExitStack() as stack:
+        base_fd = _open_source_dir(stack, base_dir.absolute().parts)
+        overlay_fd = _open_source_dir(stack, overlay_dir.absolute().parts)
+        base_entries = _scan_tree(base_fd, check_links=True)
+        ov_entries = _scan_tree(overlay_fd, check_links=True)
+        conflicts = detect_tree_conflicts(base_entries, ov_entries)
+        if conflicts:
+            raise GamescopeSafetyError(
+                "Refusing merge due to base/overlay path or symlink conflict: "
+                + "; ".join(conflicts[:10])
+            )
+        _copy_tree_entries(
+            dest_root_fd, [(base_fd, base_entries), (overlay_fd, ov_entries)]
         )
+    return base_entries, ov_entries
 
-    # 1. Collect all directories and their intended final modes (base mode wins for shared dirs).
-    all_dirs: dict[str, int] = {}
-    for rel, meta in base_entries.items():
-        if meta["kind"] == "dir":
-            all_dirs[rel] = meta["mode"]
-    for rel, meta in ov_entries.items():
-        if meta["kind"] == "dir" and rel not in all_dirs:
-            all_dirs[rel] = meta["mode"]
+
+def copy_stage_for_verification(
+    source: Path, dest: Path, payload: str, manifest: str, *, manifest_limit: int
+) -> None:
+    """Copy the original control file before the payload; callers verify this private stage."""
+    with ExitStack() as stack:
+        src = _open_source_dir(stack, source.absolute().parts)
+        dest.mkdir(mode=0o700)
+        dst = _open_source_dir(stack, dest.absolute().parts)
+        _copy_regular_file(src, manifest, dst, manifest_limit)
+        if manifest != "manifest.json":
+            try:
+                os.stat("manifest.json", dir_fd=src, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise GamescopeSafetyError(
+                    "Composed base directory unexpectedly contains manifest.json"
+                )
+        src_tree = _open_source_dir(stack, (payload,), src)
+        dst_tree, opened = open_or_mkdir_confined_dir(dst, (payload,))
+        for fd in opened:
+            stack.callback(os.close, fd)
+        # Leave symlink dialect checks to this stage's original verifier.
+        entries = _scan_tree(src_tree, check_links=False)
+        _copy_tree_entries(dst_tree, [(src_tree, entries)])
+        os.fchmod(dst_tree, stat.S_IMODE(os.fstat(src_tree).st_mode))
+        os.fchmod(dst, stat.S_IMODE(os.fstat(src).st_mode))
+
+
+def _copy_tree_entries(
+    dest_root_fd: int, layers: list[tuple[int, dict[str, dict[str, Any]]]]
+) -> None:
+    all_dirs: dict[str, dict[str, Any]] = {}
+    total = 0
+    for _, entries in layers:
+        for rel, meta in entries.items():
+            if meta["kind"] == "dir":
+                all_dirs.setdefault(rel, meta)
+            elif meta["kind"] == "file":
+                size = meta["size"]
+                total += size
+                if size > _MAX_COPY_FILE_BYTES or total > _MAX_COPY_TREE_BYTES:
+                    raise GamescopeSafetyError(
+                        f"Tree exceeds copy size limit at /{rel}"
+                    )
 
     # Create all directories initially writable (0755) via O_NOFOLLOW so child writes succeed
     # even for read-only dirs like /proc (0555) or /sys (0555); apply final modes afterward.
     for rel in sorted(all_dirs):
-        _, opened = open_or_mkdir_confined_dir(dest_root_fd, tuple(rel.split("/")), mode=0o755)
+        _, opened = open_or_mkdir_confined_dir(
+            dest_root_fd, tuple(rel.split("/")), mode=0o755
+        )
         for fd in reversed(opened):
             os.close(fd)
 
     # 2. Materialize regular files and symlinks from both layers via O_CREAT|O_EXCL|O_NOFOLLOW.
-    for src_root, entries in ((base_dir, base_entries), (overlay_dir, ov_entries)):
+    for src_root, entries in layers:
         for rel in sorted(entries):
             meta = entries[rel]
             kind = meta["kind"]
             if kind == "dir":
                 continue
             parts = rel.split("/")
-            parent_fd, opened = open_or_mkdir_confined_dir(dest_root_fd, tuple(parts[:-1]), mode=0o755)
+            parent_fd, opened = open_or_mkdir_confined_dir(
+                dest_root_fd, tuple(parts[:-1]), mode=0o755
+            )
             try:
                 if kind == "file":
-                    _copy_regular_file_confined(src_root / rel, parent_fd, parts[-1], meta["mode"])
+                    with ExitStack() as stack:
+                        src_parent = _open_source_dir(
+                            stack, tuple(parts[:-1]), src_root
+                        )
+                        _copy_regular_file(
+                            src_parent, parts[-1], parent_fd, meta["size"]
+                        )
                 elif kind == "symlink":
                     assert meta["linkname"] is not None
                     create_confined_symlink(parent_fd, parts[-1], meta["linkname"])
+                    os.utime(
+                        parts[-1],
+                        ns=(meta["mtime_ns"], meta["mtime_ns"]),
+                        dir_fd=parent_fd,
+                        follow_symlinks=False,
+                    )
             finally:
                 for fd in reversed(opened):
                     os.close(fd)
 
     # 3. Apply exact non-0755 directory modes bottom-up (deepest first) via O_NOFOLLOW fchmod.
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     for rel in sorted(all_dirs, key=lambda p: (p.count("/"), p), reverse=True):
-        target_mode = all_dirs[rel]
-        if target_mode == 0o755:
-            continue
-        cur_fd = dest_root_fd
-        opened = []
-        try:
-            for seg in rel.split("/"):
-                cur_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
-                opened.append(cur_fd)
-            os.fchmod(cur_fd, target_mode)
-        finally:
-            for fd in reversed(opened):
-                os.close(fd)
-
-    return base_entries, ov_entries
+        meta = all_dirs[rel]
+        with ExitStack() as stack:
+            fd = _open_source_dir(stack, tuple(rel.split("/")), dest_root_fd)
+            os.fchmod(fd, meta["mode"])
+            os.utime(fd, ns=(meta["mtime_ns"], meta["mtime_ns"]))
