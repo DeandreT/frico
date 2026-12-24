@@ -27,25 +27,8 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
 
 ### First-party source size
 
-Keep first-party source and configuration files, including tests and templates,
-at or below **1,200 physical lines** per file. Blank lines and a final line
-without a newline count. `make test` and `make test-root` check this limit
-before starting their suites. To run only the check:
-
-```bash
-make check-source-size
-```
-
-In a Git checkout this checks tracked and non-ignored untracked files. For a
-clean source export, such as an unpacked `git archive`, explicitly select
-export mode:
-
-```bash
-make check-source-size SOURCE_EXPORT=1
-```
-
-Use the same `SOURCE_EXPORT=1` setting with `make test` or `make test-root`
-in a clean export. A Git listing failure is an error.
+When writing and reviewing changes, keep first-party source files, including
+tests, at or below **1,200 lines** per file. Split longer files by responsibility.
 
 ## Licensing & Rust Kernel Policy
 
