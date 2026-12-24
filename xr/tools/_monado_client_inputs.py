@@ -68,7 +68,7 @@ def _extract_allowlisted_from_pkg(
     pkg_path: Path,
     allow_files: set[str],
     *,
-    verified: BinaryIO | None = None,
+    verified: BinaryIO,
     normalize_path: Callable[[str], str],
     validate_symlink: Callable[[str, str], str],
     parse_licenses: Callable[[bytes], list[str]],
@@ -79,11 +79,8 @@ def _extract_allowlisted_from_pkg(
     if shutil.which("zstd") is None:
         raise DiagError("zstd binary is required to decompress .pkg.tar.zst archives")
 
-    # The controller helper retains its path-taking API; Monado supplies stdin.
     proc = subprocess.Popen(
-        ["zstd", "-dc", "--"]
-        if verified is not None
-        else ["zstd", "-dc", "--", str(pkg_path)],
+        ["zstd", "-dc", "--"],
         stdin=verified,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

@@ -60,46 +60,6 @@ def _read_regular_file_bytes(
             os.close(fd)
 
 
-def _sha256_regular_file(
-    path: Path,
-    *,
-    max_bytes: int,
-    nofollow: bool = False,
-    label: str = "",
-) -> tuple[int, str]:
-    """Nonblocking regular-file-only SHA-256 + byte-size calculation (never hangs on FIFOs)."""
-    tag = label or str(path)
-    flags = os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0)
-    fd = -1
-    h = hashlib.sha256()
-    total = 0
-    try:
-        fd = os.open(path, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise DiagError(f"{tag}: not a regular file")
-        if st.st_size > max_bytes:
-            raise DiagError(
-                f"{tag}: exceeds size limit ({st.st_size} > {max_bytes} bytes)"
-            )
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise DiagError(f"{tag}: exceeded size limit ({max_bytes} bytes)")
-            h.update(chunk)
-        return total, h.hexdigest()
-    except OSError as exc:
-        raise DiagError(
-            f"{tag}: unable to open/read regular file safely: {exc}"
-        ) from exc
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
 def _parse_aarch64_elf_info(data: bytes, label: str) -> dict[str, Any]:
     """Validate ELF64 little-endian AArch64 header and extract GNU Build-ID if present."""
     if len(data) < 64 or data[:4] != b"\x7fELF":
