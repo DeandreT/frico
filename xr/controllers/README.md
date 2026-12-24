@@ -26,7 +26,7 @@ The Rust `frico-xr-controller-actions` client exercises `XR_MND_headless`, `XR_K
 
 The verifier builds with installed nightly Rust and locked, cached Cargo dependencies. The ARM64 build uses Zig's `aarch64-linux-gnu.2.31` linker and either a preinstalled Rust ARM64 GNU standard library or locally vendored nightly `rust-src`. The Zig adapter omits the Cortex-A53-only linker workaround that Zig does not accept; the PICO 4 and the default Cortex-A76 guest CPU are unaffected.
 
-Guest qualification reuses the exact 51-package FOSS Monado, OpenXR and Lavapipe closure and `bwrap` + `qemu-aarch64` helpers from [`xr/tools/real_monado_service_diag.py`](../tools/real_monado_service_diag.py). Its `pins` command prints the exact filenames, sizes, SHA-256 hashes and conflict selections for the flat `--inputs-dir`. The verifier stages Rust's `usr/lib/libpthread.so.0` from the same already pinned ARM64 glibc archive. No additional package or download is needed.
+Guest qualification reuses the exact 51-package FOSS Monado, OpenXR and Lavapipe closure and `bwrap` + `qemu-aarch64` helpers from [`xr/tools/real_monado_service_diag.py`](../tools/real_monado_service_diag.py). Its `pins` command prints the exact filenames, sizes, SHA-256 hashes and conflict selections for the flat `--inputs-dir`. The verifier stages `usr/lib/libpthread.so.0` from a verified snapshot of the pinned ARM64 glibc archive. `run` uses the prebuilt paired `frico-rs` in the Python environment's `bin` directory or at the absolute path in `FRICO_RS_BIN`; `contract` and help do not require a pairing.
 
 ```bash
 # Rust decision and pose-math tests (choose a disposable Cargo target)
@@ -34,8 +34,7 @@ cargo +nightly nextest run --offline --locked \
   --manifest-path xr/controllers/Cargo.toml --target-dir /path/to/disposable-target
 
 # Device-free controller, closed host loader, and ARM64 build tests
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=xr/controllers \
-  python3 -m unittest discover -s xr/controllers/tests -v
+make test EXTRA_ARGS='--suite xr-controllers --verbose'
 
 # Exact pinned FOSS inputs for guest qualification (metadata only)
 PYTHONDONTWRITEBYTECODE=1 python3 xr/tools/real_monado_service_diag.py pins

@@ -103,7 +103,9 @@ PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
     PythonTestSuite(
         "xr-session", ("xr/session",), "xr/session/tests", needs_engine=True
     ),
-    PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
+    PythonTestSuite(
+        "xr-controllers", ("xr/controllers",), "xr/controllers/tests", needs_engine=True
+    ),
     PythonTestSuite("bringup-init", ("bringup/init",), "bringup/init"),
     PythonTestSuite(
         "bringup-image",

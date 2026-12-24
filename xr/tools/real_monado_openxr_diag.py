@@ -150,8 +150,7 @@ _MAX_LOCK_FILE_BYTES = 8 * 1024 * 1024
 DiagError = _monado_input_files.DiagError
 _sha256_bytes = _monado_input_files._sha256_bytes
 _read_regular_file_bytes = _monado_input_files._read_regular_file_bytes
-# The controller verifier still uses this for its separate pthread staging.
-_sha256_regular_file = _monado_input_files._sha256_regular_file
+_package_snapshot = _verified_inputs.package_snapshot
 _parse_aarch64_elf_info = _monado_input_files._parse_aarch64_elf_info
 _normalize_tar_path = _monado_client_inputs._normalize_tar_path
 _parse_pkginfo_licenses = _monado_client_inputs._parse_pkginfo_licenses
@@ -182,7 +181,7 @@ def _validate_symlink_target(member_path: str, target: str) -> str:
 def _extract_allowlisted_from_pkg(
     pkg_path: Path,
     allow_files: set[str],
-    verified: BinaryIO | None = None,
+    verified: BinaryIO,
 ) -> tuple[list[str], dict[str, tuple[str, bytes | str]]]:
     return _monado_client_inputs._extract_allowlisted_from_pkg(
         pkg_path,

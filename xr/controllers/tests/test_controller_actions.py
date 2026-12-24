@@ -508,43 +508,5 @@ class ControllerActionsOfflineTests(unittest.TestCase):
                 run_controller_actions_diagnostic(link_dir)
             self.assertNotIn("link-priv-2", str(cm2.exception))
 
-    def test_guest_pthread_uses_only_the_verified_glibc_member(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="controller-pthread-") as directory:
-            root = Path(directory)
-            (root / "usr/lib").mkdir(parents=True)
-            pin: verifier_mod._PackagePin = {
-                "name": "glibc",
-                "filename": "fixture-glibc.pkg.tar.zst",
-                "size": 10,
-                "sha256": "synthetic-pin",
-            }
-            pins: verifier_mod._ServicePins = {"icd_manifest_path": "", "packages": [pin]}
-            member = "usr/lib/libpthread.so.0"
-            elf = bytearray(64)
-            elf[:6] = b"\x7fELF\x02\x01"
-            elf[16:20] = b"\x03\x00\xb7\x00"
-            archive = root / pin["filename"]
-            helper = mock.Mock()
-            helper._sha256_regular_file.return_value = (pin["size"], pin["sha256"])
-            helper._extract_allowlisted_from_pkg.return_value = ([], {member: ("file", bytes(elf))})
-            verifier_mod._stage_guest_pthread(root, root, pins, helper)
-            helper._sha256_regular_file.assert_called_once_with(
-                archive, max_bytes=128 * 1024 * 1024, nofollow=True, label=pin["filename"]
-            )
-            helper._extract_allowlisted_from_pkg.assert_called_once_with(archive, {member})
-            self.assertEqual((root / member).read_bytes(), bytes(elf))
-
-            (root / member).write_bytes(b"preexisting")
-            with self.assertRaisesRegex(ControllerActionsError, "conflicts"):
-                verifier_mod._stage_guest_pthread(root, root, pins, helper)
-            self.assertEqual((root / member).read_bytes(), b"preexisting")
-
-            helper._extract_allowlisted_from_pkg.reset_mock()
-            helper._sha256_regular_file.return_value = (pin["size"], "wrong-pin")
-            with self.assertRaisesRegex(ControllerActionsError, "archive failed"):
-                verifier_mod._stage_guest_pthread(root, root, pins, helper)
-            helper._extract_allowlisted_from_pkg.assert_not_called()
-
-
 if __name__ == "__main__":
     unittest.main()

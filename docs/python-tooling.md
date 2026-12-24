@@ -43,9 +43,9 @@ run together with `python3 -m unittest tests.test_dev_entrypoints`.
 
 Any real developer test invocation that selects `root`, `system`,
 `system-audio`, `system-base`, `system-gamescope`, `system-network`,
-`system-power`, `native`, `steamframe`, `xr-session`, `target`, or `vm` uses
-the host `frico-rs` executable. The opt-in `bringup-firmware` suite, selected by
-`make test-bringup-firmware`, needs `frico-rs` for its native bundle checks
+`system-power`, `native`, `steamframe`, `xr-session`, `xr-controllers`, `target`,
+or `vm` uses the host `frico-rs` executable. The opt-in `bringup-firmware` suite,
+selected by `make test-bringup-firmware`, needs `frico-rs` for its native bundle checks
 and `firmware-image` for its synthetic staging and MDT fixtures. It also uses
 the existing offline DSP fixture pairing.
 The opt-in `bringup-image` suite, included in `make test-bringup`, uses the

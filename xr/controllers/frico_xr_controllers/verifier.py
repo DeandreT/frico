@@ -27,6 +27,7 @@ Emulation & privacy boundaries:
 from __future__ import annotations
 
 import argparse
+from contextlib import AbstractContextManager, ExitStack
 import importlib.util
 import json
 import os
@@ -37,7 +38,7 @@ import subprocess
 import sys
 import tempfile
 from types import ModuleType
-from typing import Protocol, TypedDict, cast
+from typing import BinaryIO, Protocol, TypedDict, cast
 
 from .build import (
     CONTROLLERS_DIR,
@@ -114,14 +115,16 @@ class _ServiceDiag(Protocol):
 
 
 class _ClientDiag(Protocol):
+    DiagError: type[RuntimeError]
+
     def _collect_host_qemu_emu_binds(self) -> tuple[str, list[str]]: ...
 
-    def _sha256_regular_file(
-        self, path: Path, *, max_bytes: int, nofollow: bool, label: str
-    ) -> tuple[int, str]: ...
+    def _package_snapshot(
+        self, path: Path, digest: tuple[str, int], directory: Path
+    ) -> AbstractContextManager[tuple[BinaryIO, tuple[str, int]]]: ...
 
     def _extract_allowlisted_from_pkg(
-        self, pkg_path: Path, allow_files: set[str]
+        self, pkg_path: Path, allow_files: set[str], verified: BinaryIO
     ) -> tuple[list[str], dict[str, tuple[str, bytes | str]]]: ...
 
 EXPECTED_PICO4_PROFILE = "/interaction_profiles/bytedance/pico4_controller"
@@ -224,7 +227,12 @@ def _load_service_and_client_diag(repo_root: Path = REPO_ROOT) -> tuple[_Service
 
 
 def _stage_guest_pthread(
-    inputs_dir: Path, base_root: Path, pins: _ServicePins, client: _ClientDiag
+    inputs_dir: Path,
+    base_root: Path,
+    pins: _ServicePins,
+    client: _ClientDiag,
+    *,
+    scratch_dir: Path,
 ) -> None:
     # GNU Rust std linked against the same glibc 2.31 ABI also needs the
     # pthread SONAME. Stage it from the existing verified glibc archive.
@@ -232,12 +240,18 @@ def _stage_guest_pthread(
     dest = base_root / member
     glibc = next(pin for pin in pins["packages"] if pin["name"] == "glibc")
     archive = inputs_dir / glibc["filename"]
-    size, digest = client._sha256_regular_file(
-        archive, max_bytes=128 * 1024 * 1024, nofollow=True, label=glibc["filename"]
-    )
-    if size != glibc["size"] or digest != glibc["sha256"]:
-        raise ControllerActionsError("pinned glibc archive failed controller dependency verification")
-    _, files = client._extract_allowlisted_from_pkg(archive, {member})
+    with ExitStack() as stack:
+        try:
+            verified, _ = stack.enter_context(
+                client._package_snapshot(
+                    archive, (glibc["sha256"], glibc["size"]), scratch_dir
+                )
+            )
+        except client.DiagError:
+            raise ControllerActionsError(
+                "pinned glibc archive failed controller dependency verification"
+            ) from None
+        _, files = client._extract_allowlisted_from_pkg(archive, {member}, verified)
     kind, payload = files[member]
     if kind != "file" or not isinstance(payload, bytes) or len(payload) < 64 or (
         payload[:6] != b"\x7fELF\x02\x01" or payload[16:20] != b"\x03\x00\xb7\x00"
@@ -843,7 +857,9 @@ def run_controller_actions_diagnostic(
             staging = svc_mod.verify_and_stage_service_inputs(
                 verified_inputs, base_root, icd_root, repo_root=repo_root
             )
-            _stage_guest_pthread(verified_inputs, base_root, pins, client_mod)
+            _stage_guest_pthread(
+                verified_inputs, base_root, pins, client_mod, scratch_dir=td_path
+            )
         except ControllerActionsError:
             raise
         except Exception:  # noqa: BLE001 -- Staging may expose paths in helper errors.
