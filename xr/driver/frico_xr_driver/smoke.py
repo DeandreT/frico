@@ -86,6 +86,7 @@ from frico_xr_driver._smoke_sysroot import (
     _safe_mkdir_under_root,
     _validate_fresh_output_dir,
     collect_verified_entries,
+    verify_package_inputs,
 )
 
 __all__ = [
@@ -171,56 +172,6 @@ def _validate_work_dir(work_dir: Path, protected_paths: list[Path]) -> Path:
     return _validate_fresh_output_dir(work_dir, protected_paths, label="work_dir")
 
 
-def verify_package_inputs(
-    manifest: DriverClosureManifest,
-    pkg_dir: Path,
-) -> dict[str, Any]:
-    """Verify every required local package archive matches manifest size and SHA-256."""
-    vm_manifest, _ = _import_vm_helpers()
-    resolved_dir = pkg_dir.resolve()
-    if not resolved_dir.is_dir():
-        raise DriverSmokeError(f"Package directory does not exist: {pkg_dir}")
-
-    verified: list[dict[str, Any]] = []
-    errors: list[str] = []
-
-    for pkg in manifest.packages:
-        candidate = resolved_dir / pkg.filename
-        if candidate.is_symlink() or not candidate.is_file():
-            errors.append(f"Missing or non-regular package archive: {pkg.filename}")
-            continue
-        actual_size, actual_sha = vm_manifest.sha256_file(candidate)
-        if actual_size != pkg.size:
-            errors.append(
-                f"Size mismatch for {pkg.filename}: expected {pkg.size} B, got {actual_size} B"
-            )
-            continue
-        if actual_sha != pkg.sha256:
-            errors.append(
-                f"SHA-256 mismatch for {pkg.filename}: expected {pkg.sha256}, got {actual_sha}"
-            )
-            continue
-        verified.append(
-            {
-                "name": pkg.name,
-                "filename": pkg.filename,
-                "path": str(candidate),
-                "size": actual_size,
-                "sha256": actual_sha,
-            }
-        )
-
-    return {
-        "manifest_name": manifest.name,
-        "pkg_dir": str(resolved_dir),
-        "passed": len(errors) == 0,
-        "verified_count": len(verified),
-        "expected_count": len(manifest.packages),
-        "verified_packages": verified,
-        "errors": errors,
-    }
-
-
 def _collect_verified_entries(
     manifest: DriverClosureManifest,
     pkg_dir: Path,
@@ -229,7 +180,6 @@ def _collect_verified_entries(
         manifest,
         pkg_dir,
         vm_helpers=_import_vm_helpers(),
-        verify_package_inputs=verify_package_inputs,
     )
 
 

@@ -25,6 +25,7 @@ MIT-licensed offline verification harness and pinned FOSS ARM64 dependency closu
 ## Requirements
 
 - Python 3.10+ (standard library only; `.pkg.tar.zst` requires Python 3.14+ `compression.zstd` or `zstd`).
+- Package verification (`verify-inputs`, package-backed smoke commands, and the VM driver-probe closure) requires the matching trusted `frico-rs` (in the Python installation's `bin` directory, or an absolute `FRICO_RS_BIN`). Archive consumers decode private copies of Rust-verified bytes. Help and manifest-only inspection do not require the engine.
 - Sandbox execution (`run`, `check-service-basalt`, `check-stereo-frame`): `bwrap`, `qemu-aarch64`, `zig` (ARM64 compilation), host C/C++ compiler, Khronos OpenXR & Vulkan headers (`/usr/include/openxr`, `/usr/include/vulkan`), Valve BSD-3-Clause `openvr_driver.h` (`/usr/include/openvr`), and locally staged verified `.pkg.tar.zst` archives.
 
 ## CLI Usage

@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import hashlib
 import io
 import json
 import math
@@ -16,11 +15,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import IO, Any
+from typing import IO, Any, BinaryIO
 
 from .fetch import _canonical_path_for_check
 from .policy import (
-    CHUNK_SIZE,
     MAX_OPENXR_HEADERS_BYTES,
     REPO_ROOT,
     STEAMFRAME_SYSTEMD_MANIFEST_REL,
@@ -47,33 +45,42 @@ def _resolve_input_file(
     return None
 
 
-def _sha256_file(path: Path) -> tuple[int, str]:
-    hasher = hashlib.sha256()
-    total = 0
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(CHUNK_SIZE)
-            if not chunk:
-                break
-            total += len(chunk)
-            hasher.update(chunk)
-    return total, hasher.hexdigest()
-
-
 def _extract_openxr_headers_from_pkg(
     pkg_path: Path,
     *,
     expected_size: int,
     expected_sha256: str,
     out_openxr_dir: Path,
+    scratch_dir: Path | None = None,
 ) -> Path:
-    """Safely extract `usr/include/openxr/*.h` from a SHA-256-verified Holo Core openxr package."""
-    actual_size, actual_sha = _sha256_file(pkg_path)
-    if actual_size != expected_size or actual_sha != expected_sha256:
-        raise DevToolError(
-            f"Cannot extract OpenXR headers: pinned verification failed for {pkg_path.name}"
-        )
+    """Extract headers from a bounded Rust-verified snapshot of the offline input."""
+    system_src = str(REPO_ROOT / "system" / "src")
+    if system_src not in sys.path:
+        sys.path.insert(0, system_src)
+    from frico_system._file_integrity import IntegrityError, verified_package_snapshot
 
+    refusal = (
+        f"Cannot extract OpenXR headers: pinned verification failed for {pkg_path.name}"
+    )
+    try:
+        # This resolver has always allowed package aliases. Resolve once before
+        # asking Rust to no-follow open the target; decoders only get the snapshot.
+        with verified_package_snapshot(
+            pkg_path.resolve(),
+            expected_sha256,
+            max_bytes=expected_size,
+            directory=scratch_dir or Path(tempfile.gettempdir()),
+        ) as (snapshot, (digest, actual_size)):
+            if actual_size != expected_size or digest != expected_sha256:
+                raise DevToolError(refusal)
+            return _extract_openxr_headers(snapshot, pkg_path.name, out_openxr_dir)
+    except IntegrityError as exc:
+        raise DevToolError(f"{refusal}: {exc}") from exc
+
+
+def _extract_openxr_headers(
+    snapshot: BinaryIO, pkg_name: str, out_openxr_dir: Path
+) -> Path:
     out_openxr_dir.mkdir(parents=True, exist_ok=True)
     extracted_bytes = 0
     extracted_files = 0
@@ -128,7 +135,7 @@ def _extract_openxr_headers_from_pkg(
             py_zstd = None
 
     if py_zstd is not None:
-        with py_zstd.open(pkg_path, mode="rb") as zf:
+        with py_zstd.open(snapshot, mode="rb") as zf:
             extract_from_tar_stream(zf)
     else:
         zstd_bin = shutil.which("zstd")
@@ -138,7 +145,8 @@ def _extract_openxr_headers_from_pkg(
                 "nor `zstd` is available to extract headers from the verified openxr package."
             )
         proc = subprocess.Popen(
-            [zstd_bin, "-dc", str(pkg_path)],
+            [zstd_bin, "-dc"],
+            stdin=snapshot,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -152,12 +160,12 @@ def _extract_openxr_headers_from_pkg(
             rc = proc.wait()
         if rc != 0:
             raise DevToolError(
-                f"zstd decompression failed for {pkg_path.name}: {stderr_bytes.decode('utf-8', 'replace').strip()}"
+                f"zstd decompression failed for {pkg_name}: {stderr_bytes.decode('utf-8', 'replace').strip()}"
             )
 
     if extracted_files == 0 or not (out_openxr_dir / "openxr.h").is_file():
         raise DevToolError(
-            f"Verified {pkg_path.name} did not yield usr/include/openxr/openxr.h"
+            f"Verified {pkg_name} did not yield usr/include/openxr/openxr.h"
         )
     return out_openxr_dir
 
@@ -202,6 +210,7 @@ def _resolve_openxr_headers(
         expected_size=int(oxr_spec["size"]),
         expected_sha256=str(oxr_spec["sha256"]),
         out_openxr_dir=scratch_dir / "oxr-headers" / "openxr",
+        scratch_dir=scratch_dir,
     )
 
 
