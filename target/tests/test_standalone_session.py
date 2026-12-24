@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import py_compile
 import signal
 import stat
 import subprocess
@@ -147,7 +148,9 @@ def _build_complete_pico4_sandbox(sandbox: Path, *, now: float | None = None) ->
         ("usr/bin/pico4-fan", b"#!/usr/bin/python3\n# synthetic pico4-fan stub\n", 0o755),
         ("usr/libexec/pico4/battery-guard", b"#!/usr/bin/python3\n# synthetic battery-guard stub\n", 0o755),
         ("usr/lib/firmware/slpi.mdt", b"SLPI", 0o644),
-        ("usr/lib/firmware/a650_zap.mdt", b"ZAP", 0o644),
+        ("usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP", 0o644),
+        ("usr/lib/firmware/qcom/a650_sqe.fw", b"SQE", 0o644),
+        ("usr/lib/firmware/qcom/a650_gmu.bin", b"GMU", 0o644),
     ):
         p = sandbox / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -809,6 +812,246 @@ class TestStandaloneOpenMonadoSession(unittest.TestCase):
             self.assertTrue(rep_ok["ready"], rep_ok["checks"])
             gpu_chk = next(c for c in rep_ok["checks"] if c["check"] == "gpu_and_panel")
             self.assertIn("resolution only", gpu_chk["detail"])
+            self.assertIn("contents/split segments/signatures not validated", gpu_chk["detail"])
+
+    def test_adreno650_firmware_lookup_layouts_and_confinement(self) -> None:
+        """Verify DT zap path, qcom/legacy SQE+GMU latching, unsplit .mdt, and symlink confinement."""
+        from frico_target.catalog import (
+            ADRENO_650_FIRMWARE_CONTRACT,
+            FIRMWARE_PREREQUISITES,
+            evaluate_adreno650_firmware_paths,
+        )
+
+        # Catalog prerequisite entry matches canonical DT zap + qcom/legacy SQE+GMU contract
+        gpu_prereq = next(p for p in FIRMWARE_PREREQUISITES if p["subsystem"] == "gpu-adreno650")
+        self.assertEqual(gpu_prereq["adreno_lookup_contract"], ADRENO_650_FIRMWARE_CONTRACT)
+        self.assertTrue(
+            any("qcom/sm8250/pico/phoenix/a650_zap.mdt" in p for p in gpu_prereq["linux_paths"])
+        )
+
+        fixed_now = 1700000100.0
+        with tempfile.TemporaryDirectory(prefix="frico-standalone-fw-") as td:
+            root_tmp = Path(td)
+            outside_file = root_tmp / "outside-secret.bin"
+            outside_file.write_bytes(b"OUTSIDE")
+
+            def _fresh_sandbox(name: str):
+                sb = root_tmp / name
+                helper_path, env = _build_complete_pico4_sandbox(sb, now=fixed_now)
+                fw_dir = sb / "usr/lib/firmware"
+                for p in (
+                    fw_dir / "qcom/sm8250/pico/phoenix/a650_zap.mdt",
+                    fw_dir / "qcom/a650_sqe.fw",
+                    fw_dir / "qcom/a650_gmu.bin",
+                ):
+                    if p.exists() or p.is_symlink():
+                        p.unlink()
+                return sb, _load_helper_module(helper_path), env
+
+            def _put_file(sb: Path, rel: str, content: bytes = b"SYNTH", mode: int = 0o644) -> Path:
+                p = sb / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(content)
+                os.chmod(p, mode)
+                return p
+
+            def _put_link(sb: Path, rel: str, target: str) -> Path:
+                p = sb / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.symlink_to(target)
+                return p
+
+            def _assert_parity(sb: Path, mod, env, expected_ok: bool, expected_mode: str, substr: str | None = None):
+                self.assertEqual(mod.ADRENO_650_FIRMWARE_CONTRACT, ADRENO_650_FIRMWARE_CONTRACT)
+                rep = mod.run_preflight(root=sb, env=env, machine="aarch64", now=fixed_now)
+                gpu_chk = next(c for c in rep["checks"] if c["check"] == "gpu_and_panel")
+                cat_res = evaluate_adreno650_firmware_paths(
+                    lambda rel: mod._probe_firmware_file_in_root(sb, rel)
+                )
+                h_errs, h_mode, h_sqe, h_gmu = mod._check_adreno650_firmware(sb)
+                self.assertEqual(cat_res["all_present"], expected_ok, cat_res)
+                self.assertEqual(cat_res["ucode_location_mode"], expected_mode, cat_res)
+                self.assertFalse(cat_res["contents_validated"])
+                self.assertEqual(bool(h_errs), not expected_ok, h_errs)
+                self.assertEqual(len(h_errs), len(cat_res["errors"]), (h_errs, cat_res["errors"]))
+                if expected_ok:
+                    self.assertEqual(
+                        (h_mode, h_sqe, h_gmu),
+                        (
+                            cat_res["ucode_location_mode"],
+                            cat_res["sqe"]["matched_path"],
+                            cat_res["gmu"]["matched_path"],
+                        ),
+                    )
+                self.assertEqual(gpu_chk["ok"], expected_ok, gpu_chk)
+                self.assertEqual(rep["ready"], expected_ok, rep["checks"])
+                if substr:
+                    self.assertIn(substr, gpu_chk["detail"])
+
+            # 1. Preferred qcom/ layout with unsplit .mdt (no .b00..b02) passes
+            sb, mod, env = _fresh_sandbox("preferred-qcom-unsplit")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP_UNSPLIT")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, True, "qcom", "ucode=qcom")
+
+            # 2. Permitted co-located legacy flat SQE+GMU fallback + DT zap passes
+            sb, mod, env = _fresh_sandbox("legacy-flat-ucode")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, True, "legacy_flat", "ucode=legacy_flat")
+
+            # 3. Safe confined in-root symlinks (overpressure/phoenix relative + absolute in-root chain) pass
+            sb, mod, env = _fresh_sandbox("confined-symlinks")
+            _put_file(sb, "var/lib/pico4-stock/usr/lib/firmware/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "var/lib/pico4-stock/usr/lib/firmware/a650_sqe.fw", b"SQE")
+            _put_file(sb, "var/lib/pico4-stock/usr/lib/firmware/a650_gmu.bin", b"GMU")
+            _put_link(sb, "usr/lib/firmware/a650_zap.mdt", "/var/lib/pico4-stock/usr/lib/firmware/a650_zap.mdt")
+            _put_link(sb, "usr/lib/firmware/a650_sqe.fw", "/var/lib/pico4-stock/usr/lib/firmware/a650_sqe.fw")
+            _put_link(sb, "usr/lib/firmware/a650_gmu.bin", "/var/lib/pico4-stock/usr/lib/firmware/a650_gmu.bin")
+            _put_link(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", "../../../../a650_zap.mdt")
+            _put_link(sb, "usr/lib/firmware/qcom/a650_sqe.fw", "../a650_sqe.fw")
+            _put_link(sb, "usr/lib/firmware/qcom/a650_gmu.bin", "../a650_gmu.bin")
+            _assert_parity(sb, mod, env, True, "qcom", "ucode=qcom")
+
+            # 4. Stale flat-only a650_zap.mdt (missing DT path) MUST fail
+            sb, mod, env = _fresh_sandbox("stale-flat-zap")
+            _put_file(sb, "usr/lib/firmware/a650_zap.mdt", b"ZAP_FLAT")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "qcom", "bypasses flat fallback")
+
+            # 5. Missing SQE or missing GMU fails
+            sb, mod, env = _fresh_sandbox("missing-sqe")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "incomplete", "a650_sqe.fw")
+
+            sb, mod, env = _fresh_sandbox("missing-gmu")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _assert_parity(sb, mod, env, False, "incomplete", "a650_gmu.bin")
+
+            # 6. Mismatched qcom SQE + flat GMU fails (kernel latches fwloc=qcom)
+            sb, mod, env = _fresh_sandbox("mixed-qcom-sqe-flat-gmu")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "mismatched", "fwloc=qcom")
+
+            # 7. Reverse mismatched flat SQE + qcom GMU fails (kernel latches fwloc=legacy)
+            sb, mod, env = _fresh_sandbox("mixed-flat-sqe-qcom-gmu")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "mismatched", "fwloc=legacy")
+
+            # 8. Dangling symlink, escaping symlink, symlink loop, directory decoy, unreadable file all fail
+            sb, mod, env = _fresh_sandbox("dangling-zap")
+            _put_link(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", "../../../../missing_zap.mdt")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "qcom", "dangling_symlink")
+
+            sb, mod, env = _fresh_sandbox("escaping-zap")
+            _put_link(
+                sb,
+                "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt",
+                "../../../../../../../../outside-secret.bin",
+            )
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "qcom", "escaping_symlink")
+
+            sb, mod, env = _fresh_sandbox("escaping-sqe-no-fallback")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_link(sb, "usr/lib/firmware/qcom/a650_sqe.fw", "../../../../../outside-secret.bin")
+            _put_file(sb, "usr/lib/firmware/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "incomplete", "escaping_symlink")
+
+            sb, mod, env = _fresh_sandbox("escaping-gmu-under-legacy-flat")
+            _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP")
+            _put_file(sb, "usr/lib/firmware/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/a650_gmu.bin", b"GMU")
+            _put_link(sb, "usr/lib/firmware/qcom/a650_gmu.bin", "../../../../../outside-secret.bin")
+            _assert_parity(sb, mod, env, False, "incomplete", "escaping_symlink")
+
+            sb, mod, env = _fresh_sandbox("loop-zap")
+            _put_link(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", "a650_zap.mdt")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "qcom", "symlink_loop")
+
+            sb, mod, env = _fresh_sandbox("dir-decoy-zap")
+            (sb / "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt").mkdir(parents=True, exist_ok=True)
+            _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+            _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+            _assert_parity(sb, mod, env, False, "qcom", "not_regular_file")
+
+            if os.geteuid() != 0:
+                sb, mod, env = _fresh_sandbox("unreadable-zap")
+                zap_unr = _put_file(sb, "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt", b"ZAP", 0o000)
+                _put_file(sb, "usr/lib/firmware/qcom/a650_sqe.fw", b"SQE")
+                _put_file(sb, "usr/lib/firmware/qcom/a650_gmu.bin", b"GMU")
+                try:
+                    _assert_parity(sb, mod, env, False, "qcom", "unreadable")
+                finally:
+                    os.chmod(zap_unr, 0o600)
+
+    def test_sourceless_pyc_import_and_deterministic_helper_parity(self) -> None:
+        """Sourceless .pyc-only frico_target import must render byte-identical helper without inspect/pprint."""
+        import frico_target.standalone_session as ss_mod
+
+        self.assertNotIn("inspect", ss_mod.__dict__)
+        self.assertNotIn("pprint", ss_mod.__dict__)
+
+        expected_helper = render_standalone_helper()
+        self.assertEqual(validate_standalone_helper_content(expected_helper), [])
+
+        src_pkg = Path(ss_mod.__file__).resolve().parent
+        with tempfile.TemporaryDirectory(prefix="frico-sourceless-target-") as td:
+            pyc_root = Path(td)
+            pkg_dir = pyc_root / "frico_target"
+            pkg_dir.mkdir(mode=0o700)
+            for mod_name in ("__init__.py", "catalog.py", "standalone_session.py"):
+                py_compile.compile(
+                    str(src_pkg / mod_name),
+                    cfile=str(pkg_dir / (Path(mod_name).stem + ".pyc")),
+                    dfile=f"/sourceless/frico_target/{mod_name}",
+                    doraise=True,
+                )
+            self.assertEqual(list(pkg_dir.glob("*.py")), [])
+
+            probe_code = (
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import frico_target.standalone_session as ss\n"
+                "p = Path(ss.__file__)\n"
+                "assert p.suffix == '.pyc', f'expected .pyc, got {p}'\n"
+                "assert not p.with_suffix('.py').exists(), 'unexpected .py alongside .pyc'\n"
+                "txt = ss.render_standalone_helper()\n"
+                "errs = ss.validate_standalone_helper_content(txt)\n"
+                "assert errs == [], f'validation errors: {errs}'\n"
+                "sys.stdout.write(txt)\n"
+            )
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin"),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "LC_ALL": "C",
+            }
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", probe_code, str(pyc_root)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
+            self.assertEqual(proc.stdout, expected_helper)
 
     def test_regression_xdg_runtime_dir_requires_exact_0700_non_symlink(self) -> None:
         """XDG_RUNTIME_DIR with chmod 0500 (or 0600/0755/symlink/wrong uid) must fail runtime_dir."""

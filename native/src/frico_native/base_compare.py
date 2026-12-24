@@ -24,6 +24,7 @@ from ._imports import (
     import_frico_steamframe,
     import_frico_steamframe_extras,
     import_frico_system,
+    import_frico_target,
     import_system_audio,
     import_system_network,
     repo_root,
@@ -39,11 +40,8 @@ MAX_TOML_BYTES = 512 * 1024
 MAX_UNIT_BYTES = 64 * 1024
 MAX_SYMLINK_HOPS = 16
 
-# Representative device firmware paths checked read-only (never bundled or copied by Frico).
-KEY_FIRMWARE_CHECK_PATHS: tuple[str, ...] = (
-    "usr/lib/firmware/a650_gmu.bin",
-    "usr/lib/firmware/a650_sqe.fw",
-    "usr/lib/firmware/a650_zap.mdt",
+# Representative non-GPU device firmware paths checked read-only (never bundled or copied by Frico).
+NON_GPU_KEY_FIRMWARE_CHECK_PATHS: tuple[str, ...] = (
     "usr/lib/firmware/ath11k/QCA6390/hw2.0/amss.bin",
     "usr/lib/firmware/ath11k/QCA6390/hw2.0/m3.bin",
     "usr/lib/firmware/ath11k/QCA6390/hw2.0/board.bin",
@@ -52,6 +50,17 @@ KEY_FIRMWARE_CHECK_PATHS: tuple[str, ...] = (
     "usr/lib/firmware/slpi.mdt",
     "usr/lib/firmware/adsp.mdt",
     "usr/lib/firmware/venus.mdt",
+)
+
+# Representative device firmware paths checked read-only (never bundled or copied by Frico).
+# Adreno 650 paths mirror frico_target.catalog.ADRENO_650_FIRMWARE_CONTRACT statically so
+# importing base_compare stays lazy wrt frico_target; full lookup evaluation (including
+# co-located legacy flat a650_sqe.fw + a650_gmu.bin fallback) runs lazily via frico_target.catalog.
+KEY_FIRMWARE_CHECK_PATHS: tuple[str, ...] = (
+    "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt",
+    "usr/lib/firmware/qcom/a650_sqe.fw",
+    "usr/lib/firmware/qcom/a650_gmu.bin",
+    *NON_GPU_KEY_FIRMWARE_CHECK_PATHS,
 )
 
 # OpenXR active runtime paths that take precedence over /etc/openxr/1/active_runtime.json.
@@ -159,34 +168,126 @@ def _canonicalize_virtual_lookup(rel_path: str, sys_vfs: Any) -> str:
     return norm
 
 
+def _implicit_usr_merge_parents(sys_vfs: Any) -> frozenset[str]:
+    """Return strict ancestor directories of canonical usr-merge targets (e.g. 'usr', 'run')."""
+    parents: set[str] = set()
+    for _, canonical_prefix in sys_vfs.USR_MERGE_PREFIXES:
+        parts = [p for p in canonical_prefix.split("/") if p]
+        for idx in range(1, len(parts)):
+            parents.add("/".join(parts[:idx]))
+    return frozenset(parents)
+
+
 def _resolve_entry_in_base(
     entries: dict[str, _BaseEntry],
     rel_path: str,
     sys_vfs: Any,
+    *,
+    escaping_symlink_paths: frozenset[str] = frozenset(),
 ) -> tuple[_BaseEntry | None, str | None, str | None]:
-    """Follow internal symlinks strictly inside ``entries`` without touching host paths.
+    """Follow internal symlinks (leaf and ancestor) strictly inside ``entries`` without touching host paths.
+
+    Accounts for implicit usr-merge parent directories (such as ``usr`` when split-usr
+    ``bin/`` or ``lib/`` entries are mapped into ``usr/bin`` or ``usr/lib`` without a
+    physical ``usr/`` directory) and re-canonicalizes recombined symlink targets plus
+    remaining suffixes against ``sys_vfs.USR_MERGE_PREFIXES`` while preserving strict
+    in-root confinement.
 
     Returns ``(entry, resolved_rel_path, error_reason)``.
     """
-    cur = _canonicalize_virtual_lookup(rel_path, sys_vfs)
-    seen: set[str] = set()
-    for _ in range(MAX_SYMLINK_HOPS):
-        if cur in seen:
-            return None, None, "symlink_loop"
-        seen.add(cur)
-        ent = entries.get(cur)
-        if ent is None:
-            return None, None, "missing"
-        if ent.kind != "symlink":
-            return ent, cur, None
-        if not ent.linkname:
-            return None, None, "empty_symlink"
-        try:
-            next_rel = sys_vfs.resolve_virtual_symlink(cur, ent.linkname)
-        except Exception:
+    cur_canon = _canonicalize_virtual_lookup(rel_path, sys_vfs)
+    pending = [seg for seg in cur_canon.split("/") if seg and seg != "."]
+    if not pending:
+        return None, None, "missing"
+
+    implicit_parents = _implicit_usr_merge_parents(sys_vfs)
+
+    def _has_mapped_children(dir_rel: str) -> bool:
+        prefix = dir_rel + "/"
+        return any(k.startswith(prefix) for k in entries)
+
+    resolved: list[str] = []
+    hops = 0
+    while pending:
+        seg = pending.pop(0)
+        if seg == "" or seg == ".":
+            continue
+        if seg == "..":
+            if not resolved:
+                return None, None, "escaping_symlink"
+            resolved.pop()
+            if not pending:
+                dir_rel = "/".join(resolved)
+                if not dir_rel:
+                    return None, None, "not_regular_file"
+                dir_ent = entries.get(dir_rel)
+                if dir_ent is not None:
+                    return dir_ent, dir_rel, None
+                if dir_rel in implicit_parents and _has_mapped_children(dir_rel):
+                    return None, None, "not_regular_file"
+                return None, None, "missing"
+            recombined = "/".join([*resolved, *pending])
+            canon_recombined = _canonicalize_virtual_lookup(recombined, sys_vfs)
+            if canon_recombined != recombined:
+                resolved = []
+                pending = [p for p in canon_recombined.split("/") if p and p != "."]
+            continue
+
+        cand_rel = "/".join([*resolved, seg])
+        if cand_rel in escaping_symlink_paths:
             return None, None, "escaping_symlink"
-        cur = _canonicalize_virtual_lookup(next_rel, sys_vfs)
-    return None, None, "symlink_depth_exceeded"
+        ent = entries.get(cand_rel)
+        if ent is None:
+            if cand_rel in implicit_parents and _has_mapped_children(cand_rel):
+                if not pending:
+                    return None, None, "not_regular_file"
+                resolved.append(seg)
+                continue
+            return None, None, "dangling_symlink" if hops > 0 else "missing"
+        if ent.kind == "symlink":
+            hops += 1
+            if hops > MAX_SYMLINK_HOPS:
+                return None, None, "symlink_loop"
+            if not ent.linkname:
+                return None, None, "empty_symlink"
+            try:
+                next_rel = sys_vfs.resolve_virtual_symlink(cand_rel, ent.linkname)
+            except Exception:
+                return None, None, "escaping_symlink"
+            next_parts = [p for p in next_rel.split("/") if p and p != "."]
+            combined = "/".join([*next_parts, *pending])
+            if not combined:
+                return None, None, "not_regular_file"
+            canon_combined = _canonicalize_virtual_lookup(combined, sys_vfs)
+            resolved = []
+            pending = [p for p in canon_combined.split("/") if p and p != "."]
+            if not pending:
+                return None, None, "not_regular_file"
+            continue
+        if pending and ent.kind != "dir":
+            return None, None, "dangling_symlink" if hops > 0 else "missing"
+        resolved.append(seg)
+        if not pending:
+            return ent, cand_rel, None
+    return None, None, "missing"
+
+
+def _probe_base_firmware_file(
+    entries: dict[str, _BaseEntry],
+    rel_path: str,
+    sys_vfs: Any,
+    *,
+    escaping_symlink_paths: frozenset[str] = frozenset(),
+) -> tuple[str, str | None, str | None]:
+    """Inspect ``rel_path`` strictly inside scanned ``entries`` for a regular firmware file."""
+    ent, resolved, err = _resolve_entry_in_base(
+        entries, rel_path, sys_vfs, escaping_symlink_paths=escaping_symlink_paths
+    )
+    if ent is None or resolved is None:
+        return err or "missing", None, err
+    if ent.kind != "file":
+        return "not_regular_file", "/" + resolved, f"expected regular file, got {ent.kind}"
+    return "present", "/" + resolved, None
 
 
 def _verify_confined_aarch64_elf(
@@ -260,6 +361,7 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
     special_files: list[str] = []
     suid_sgid_files: list[str] = []
     escaping_symlinks: list[str] = []
+    escaping_symlink_paths: set[str] = set()
     usr_merge_violations: list[str] = []
     non_empty_home_entries: list[str] = []
     distinct_uid_gids: set[tuple[int, int]] = set()
@@ -331,6 +433,7 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
                     sys_vfs.resolve_virtual_symlink(raw_rel, target)
                 except Exception as exc:
                     escaping_symlinks.append(f"/{raw_rel} -> {target!r} ({exc})")
+                    escaping_symlink_paths.add(_canonicalize_virtual_lookup(raw_rel, sys_vfs))
                     continue
                 mapped, viol = _map_usr_merge_path(raw_rel, "symlink", target, sys_vfs)
                 if viol:
@@ -403,6 +506,7 @@ def _scan_base_metadata(base_dir: Path, sys_vfs: Any) -> dict[str, Any]:
         "special_files": sorted(special_files),
         "suid_sgid_files": sorted(suid_sgid_files),
         "escaping_symlinks": sorted(escaping_symlinks),
+        "escaping_symlink_paths": frozenset(escaping_symlink_paths),
         "usr_merge_violations": sorted(usr_merge_violations),
         "distinct_uid_gids": sorted(distinct_uid_gids),
         "non_empty_home_entries": sorted(non_empty_home_entries),
@@ -1340,6 +1444,7 @@ def _check_runtime_prerequisites(
     expected_audio_manifest_sha256: str | None,
     require_pinned_audio_plugin: bool,
     scan_truncated: bool = False,
+    escaping_symlink_paths: frozenset[str] = frozenset(),
     sf_manager: Any,
     sf_elf: Any,
     sys_vfs: Any,
@@ -1583,9 +1688,23 @@ def _check_runtime_prerequisites(
                         }
                     )
 
-    # Device firmware informational check
-    present_fw = ["/" + p for p in KEY_FIRMWARE_CHECK_PATHS if p in entries]
-    missing_fw = ["/" + p for p in KEY_FIRMWARE_CHECK_PATHS if p not in entries]
+    # Device firmware informational check (presence only; never validates contents or signatures)
+    target_catalog, _, _ = import_frico_target()
+    adreno_fw = target_catalog.evaluate_adreno650_firmware_paths(
+        lambda rel: _probe_base_firmware_file(
+            entries, rel, sys_vfs, escaping_symlink_paths=escaping_symlink_paths
+        )
+    )
+    present_fw: list[str] = list(adreno_fw["present_paths"])
+    missing_fw: list[str] = list(adreno_fw["missing_paths"])
+    for rel_fw in NON_GPU_KEY_FIRMWARE_CHECK_PATHS:
+        fw_status, _, _ = _probe_base_firmware_file(
+            entries, rel_fw, sys_vfs, escaping_symlink_paths=escaping_symlink_paths
+        )
+        if fw_status == "present":
+            present_fw.append("/" + rel_fw)
+        else:
+            missing_fw.append("/" + rel_fw)
 
     # Actual ARM64 SteamVR binary indicator check (distinct from an empty /opt/steamvr directory)
     steamvr_dir_present = "opt/steamvr" in entries and entries["opt/steamvr"].kind == "dir"
@@ -1718,9 +1837,13 @@ def _check_runtime_prerequisites(
             "missing_count": len(missing_fw),
             "present_paths": present_fw,
             "missing_paths": missing_fw,
+            "adreno_gpu_firmware": adreno_fw,
+            "contents_validated": False,
             "note": (
                 "Frico never bundles or downloads proprietary vendor firmware; owners must supply "
-                "device-owned firmware separately."
+                "device-owned firmware separately. Presence checks verify regular files (or safe "
+                "in-root symlinks resolving to regular files) at kernel lookup paths only; they do "
+                "not validate firmware contents, split-segment completeness, or signatures."
             ),
         },
         "owner_steamvr_check": owner_steamvr_check,
@@ -1974,6 +2097,7 @@ def compare_base_rootfs(
         expected_audio_manifest_sha256=expected_audio_manifest_sha256,
         require_pinned_audio_plugin=require_pinned_audio_plugin,
         scan_truncated=scan_truncated,
+        escaping_symlink_paths=scan["escaping_symlink_paths"],
         sf_manager=sf_manager,
         sf_elf=sf_elf,
         sys_vfs=sys_vfs,
