@@ -26,7 +26,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import _archives, _contracts, _inputs, _sandbox, _verification
 from ._contracts import (
@@ -122,18 +122,6 @@ def _hash_regular_file_bounded(
 ) -> tuple[str, int]:
     return _inputs._hash_regular_file_bounded(
         path, MAX_ARCHIVE_FILE_BYTES if max_bytes is None else max_bytes
-    )
-
-
-def _extract_selected_entries(
-    pin: _ResolvedPin, pkg_path: Path, entries_by_path: dict[str, _LayerEntry]
-) -> None:
-    _archives._extract_selected_entries(
-        pin,
-        pkg_path,
-        entries_by_path,
-        read_archive=_read_verified_archive_tar_stream,
-        max_entries=MAX_LAYER_ENTRIES,
     )
 
 
@@ -251,8 +239,23 @@ def plan_gamescope_layer(
     errors: list[str] = []
     resolved_paths: dict[str, Path] = {}
 
-    for pin in info["all_pins"]:
-        found = _locate_archive(dirs, pin.filename)
+    _, _, integrity, _ = import_frico_system()
+    located = [(pin, _locate_archive(dirs, pin.filename)) for pin in info["all_pins"]]
+    checks = (
+        integrity.FileCheck(
+            found, max_bytes=MAX_ARCHIVE_FILE_BYTES, reject_symlink_ancestry=True
+        )
+        for _, found in located
+        if found is not None
+    )
+    # Observe both fields so planning can report the actual SHA and byte size even
+    # when either differs from the independently loaded catalog pin.
+    results = (
+        result
+        for batch in integrity.file_batches(checks)
+        for result in integrity.check_files(batch)
+    )
+    for pin, found in located:
         if found is None:
             missing.append(
                 {
@@ -267,14 +270,14 @@ def plan_gamescope_layer(
             )
             errors.append(f"Missing pinned archive ({pin.role}): {pin.filename}")
             continue
-        try:
-            got_sha, got_size = _hash_regular_file_bounded(found)
-        except (GamescopeBuildError, OSError) as exc:
+        checked = next(results)
+        if isinstance(checked, integrity.IntegrityError):
             mismatched.append(
-                {"name": pin.name, "filename": pin.filename, "reason": str(exc)}
+                {"name": pin.name, "filename": pin.filename, "reason": str(checked)}
             )
-            errors.append(f"Unreadable archive {pin.filename}: {exc}")
+            errors.append(f"Unreadable archive {pin.filename}: {checked}")
             continue
+        got_sha, got_size = checked
         if got_size != pin.size_bytes or got_sha != pin.sha256:
             mismatched.append(
                 {
@@ -319,20 +322,6 @@ def plan_gamescope_layer(
     }
 
 
-def _read_verified_archive_tar_stream(
-    pkg_path: Path, expected_sha: str, expected_size: int
-) -> bytes:
-    return _archives._read_verified_archive_tar_stream(
-        pkg_path,
-        expected_sha,
-        expected_size,
-        max_archive_bytes=MAX_ARCHIVE_FILE_BYTES,
-        max_uncompressed_bytes=MAX_PKG_UNCOMPRESSED_BYTES,
-        stdlib_zstd=_stdlib_zstd,
-        thirdparty_zstd=_thirdparty_zstd,
-    )
-
-
 def _target_catalog_exclusions() -> tuple[frozenset[str], tuple[str, ...]]:
     target_catalog, _ = import_frico_target()
     exact: set[str] = set()
@@ -368,15 +357,23 @@ def build_gamescope_layer(
     ``target_overlay_dir``, and rejects leaf-vs-leaf, leaf-vs-directory, and ancestor-symlink
     conflicts against ``base_dir`` and ``target_overlay_dir``.
     """
-    plan = plan_gamescope_layer(
-        inputs_dir,
-        base_dir=base_dir,
+    dirs = _normalize_inputs_dirs(inputs_dir)
+    info = _load_pin_catalog(
         delta_manifest_path=delta_manifest_path,
+        enforce_base_disjoint=(delta_manifest_path is None),
     )
-    if not plan["ready"]:
+    located: list[tuple[_ResolvedPin, Path]] = []
+    errors: list[str] = []
+    for pin in info["all_pins"]:
+        found = _locate_archive(dirs, pin.filename)
+        if found is None:
+            errors.append(f"Missing pinned archive ({pin.role}): {pin.filename}")
+        else:
+            located.append((pin, found))
+    if errors:
         raise GamescopeBuildError(
             "Cannot build Gamescope layer with incomplete/invalid inputs: "
-            + "; ".join(plan["errors"][:10])
+            + "; ".join(errors[:10])
         )
 
     try:
@@ -393,13 +390,38 @@ def build_gamescope_layer(
     except GamescopeSafetyError as exc:
         raise GamescopeBuildError(str(exc)) from exc
 
-    dirs = _normalize_inputs_dirs(inputs_dir)
-    info = plan["_pin_catalog"]
-    resolved_paths: dict[str, Path] = plan["_resolved_paths"]
-
     entries_by_path: dict[str, _LayerEntry] = {}
-    for pin in info["all_pins"]:
-        _extract_selected_entries(pin, resolved_paths[pin.name], entries_by_path)
+    _, _, integrity, _ = import_frico_system()
+    # Admit every pinned package before any archive reaches a decoder. Each
+    # compressed input is read once, straight into its private verified spool.
+    with ExitStack() as stack:
+        snapshots: list[tuple[_ResolvedPin, BinaryIO]] = []
+        for pin, found in located:
+            try:
+                snapshot = stack.enter_context(
+                    _archives._verified_archive_input(
+                        found, pin, max_archive_bytes=MAX_ARCHIVE_FILE_BYTES
+                    )
+                )
+            except (GamescopeBuildError, integrity.IntegrityError) as exc:
+                raise GamescopeBuildError(
+                    "Cannot build Gamescope layer with incomplete/invalid inputs: "
+                    f"{pin.filename}: {exc}"
+                ) from exc
+            snapshots.append((pin, snapshot))
+        for pin, snapshot in snapshots:
+            _archives._extract_selected_entries(
+                pin,
+                _archives._decode_archive_tar_stream(
+                    snapshot,
+                    pin.filename,
+                    max_uncompressed_bytes=MAX_PKG_UNCOMPRESSED_BYTES,
+                    stdlib_zstd=_stdlib_zstd,
+                    thirdparty_zstd=_thirdparty_zstd,
+                ),
+                entries_by_path,
+                max_entries=MAX_LAYER_ENTRIES,
+            )
 
     if info["is_shipped_default"]:
         missing_req = [p for p in REQUIRED_OVERLAY_PATHS if p not in entries_by_path]
