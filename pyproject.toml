@@ -40,6 +40,7 @@ src = ["src", "system/src", "tools"]
 "src/frico/__main__.py" = "py310"
 "src/frico/_assessment.py" = "py310"
 "src/frico/_backup_adb.py" = "py310"
+"src/frico/_backup_author.py" = "py310"
 "src/frico/_backup_engine.py" = "py310"
 "src/frico/_backup_files.py" = "py310"
 "src/frico/_backup_manifest.py" = "py310"
