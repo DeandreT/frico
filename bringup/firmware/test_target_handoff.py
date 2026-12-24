@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
+from typing import Any
 import unittest
 
 import test_stage
@@ -13,7 +15,7 @@ import test_stage
 # The firmware suite's import path contains only the staging tools.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "target/src"))
 try:
-    from frico_target import catalog, dsp_runtime
+    from frico_target import catalog
 finally:
     sys.path.pop(0)
 
@@ -46,6 +48,22 @@ class TargetHandoffTests(unittest.TestCase):
             for item in section[category]
         }
 
+    def dsp_check(self, subsystem: str = "all") -> dict[str, Any]:
+        binary = os.environ["DSP_RUNTIME_BIN"]
+        runner = os.environ.get("DSP_RUNTIME_RUNNER")
+        result = subprocess.run(
+            [*([runner] if runner else []), binary, "check", "--root", str(self.output),
+             "--subsystem", subsystem, "--format", "json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["mode"], "read_only_check")
+        return report
+
     def test_staged_firmware_is_usable_by_offline_target_checks(self):
         staged = self.cli(self.fixture(), bluetooth=True)
         self.assertEqual(staged.returncode, 0, staged.stderr)
@@ -68,7 +86,7 @@ class TargetHandoffTests(unittest.TestCase):
                     with self.subTest(path=path):
                         self.assertEqual(self.probe_file(path.lstrip("/"))[0], "present")
 
-        report = dsp_runtime.check_dsp_runtime(self.output)
+        report = self.dsp_check()
         slpi = self.items(report["slpi_sensors"])
         adsp = self.items(report["adsp_audio"])
         for records, item_ids in (
@@ -104,7 +122,7 @@ class TargetHandoffTests(unittest.TestCase):
         # One ACDB category alone is insufficient even with ADSP firmware intact.
         database = self.output / adsp["pico4_acdb_database"]["logical_path"].lstrip("/")
         (database / "device.acdb").unlink()
-        adsp = self.items(dsp_runtime.check_dsp_runtime(self.output, subsystem="adsp")["adsp_audio"])
+        adsp = self.items(self.dsp_check("adsp")["adsp_audio"])
         self.assertTrue(adsp["adsp_firmware_mdt"]["ok"])
         self.assertFalse(adsp["pico4_acdb_database"]["ok"])
         self.assertEqual(adsp["pico4_acdb_database"]["status"], "missing_device_avdb")

@@ -213,6 +213,8 @@ def scan_file_content_safety(
 ) -> list[str]:
     """Scan staged text/config/script payloads for forbidden rules, credentials, or broken hooks."""
     violations: list[str] = []
+    if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
+        return [f"/{rel_path}: manual DSP runtime helper not permitted for this profile"]
     if _is_likely_binary(rel_path, data):
         return violations
 
@@ -230,9 +232,6 @@ def scan_file_content_safety(
         if not allow_opt_in_standalone_session:
             return [f"/{rel_path}: opt-in standalone helper not enabled"]
         return validate_standalone_helper_content(text)
-
-    if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
-        return [f"/{rel_path}: manual DSP runtime helper not permitted for this profile"]
 
     if rel_path.endswith(".rules"):
         for line in _non_comment_lines(text):

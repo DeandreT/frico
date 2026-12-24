@@ -41,7 +41,7 @@ help:
 	  '  make python-quality PYTHON=python3.15            Check pinned Python tooling, lock, lint, format, and types' \
 	  '  make test-bringup                                Run synthetic diagnostic init and image tests' \
 	  '  make test-bringup-kernel                         Run synthetic diagnostic Kconfig tests (Python libfdt required)' \
-	  '  make test-bringup-firmware                       Run synthetic firmware tests (Brotli and e2fsprogs required)' \
+	  '  make test-bringup-firmware                       Run synthetic firmware tests (Brotli, e2fsprogs, pinned DSP ELF or offline build tools, and qemu-aarch64 on x86-64)' \
 	  '  make test-bringup-rust RUST_TARGET_DIR=/outside/dir  Run offline diagnostic init policy tests (nightly nextest)' \
 	  '  make test-xr                                     Run optional offline xr/ C/C++/ARM64 test suite' \
 	  '  make test-graphics                               Run optional offline graphics/ Vulkan/DRM/ARM64 test suite' \

@@ -779,22 +779,31 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                 self.assertFalse(any("CANARY_OUTSIDE_USR" in e for e in res2["errors"]))
 
     def test_dsp_runtime_helper_legacy_vs_claimed_tamper_mode_omission_and_sourceless_lazy_load(self) -> None:
-        """Verify legacy compatibility, trusted-copy tamper/mode/downgrade refusal, and sourceless .pyc laziness."""
+        """Verify independent pin enforcement and legacy compatibility without an ELF build input."""
         import py_compile
         import shutil
         from unittest import mock
 
         from frico_target.dsp_helper_asset import (
             DSP_RUNTIME_HELPER_REL,
+            DSP_RUNTIME_INPUT_ENV,
             DspHelperAssetError,
+            is_static_aarch64_dsp_elf,
             load_trusted_dsp_runtime_payload,
         )
         import frico_target.stager as stager_mod
         from frico_target.stager import compute_overlay_tree_sha256, plan_target_staging
-        import frico_target.verifier as verifier_mod
         from test_staging_and_system_handoff import _synthetic_curated_catalog
 
         trusted_bytes, trusted_sha = load_trusted_dsp_runtime_payload()
+        self.assertTrue(is_static_aarch64_dsp_elf(trusted_bytes))
+        wrong_machine = bytearray(trusted_bytes)
+        wrong_machine[18:20] = (62).to_bytes(2, "little")
+        self.assertFalse(is_static_aarch64_dsp_elf(bytes(wrong_machine)))
+        interpreter = bytearray(trusted_bytes)
+        phoff = int.from_bytes(trusted_bytes[32:40], "little")
+        interpreter[phoff : phoff + 4] = (3).to_bytes(4, "little")
+        self.assertFalse(is_static_aarch64_dsp_elf(bytes(interpreter)))
 
         # 1. Safety policy blocks /usr/libexec/frico/pico4-dsp-runtime unless explicitly permitted
         self.assertTrue(check_path_safety(DSP_RUNTIME_HELPER_REL))
@@ -844,7 +853,7 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                     expected_sha256sums_sha256=sums_sha,
                 )
 
-                # 2. Genuine legacy default stage (never claimed helper) passes even when dsp_runtime.py source is unavailable
+                # 2. Genuine legacy default stage (never claimed helper) needs no staging input.
                 legacy_dir = root / "legacy-default"
                 shutil.copytree(base_def, legacy_dir, symlinks=True)
                 os.chmod(legacy_dir, 0o700)
@@ -865,11 +874,7 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                 ]
                 (legacy_dir / "manifest.json").write_text(json.dumps(out_leg, indent=2) + "\n", encoding="utf-8")
                 _resign(legacy_dir)
-                with mock.patch.object(
-                    verifier_mod,
-                    "load_trusted_dsp_runtime_payload",
-                    side_effect=DspHelperAssetError("missing source"),
-                ):
+                with mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}):
                     v_leg = verify_staged_target(legacy_dir, validate_xr=True)
                 self.assertTrue(v_leg["verified"], v_leg["errors"])
                 self.assertFalse(v_leg["include_dsp_runtime_helper"])
@@ -921,7 +926,8 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                 tampered = root / "claimed-tampered-resigned"
                 shutil.copytree(base_def, tampered, symlinks=True)
                 os.chmod(tampered, 0o700)
-                evil_bytes = b"#!/usr/bin/env python3\n# SPDX-License-Identifier: MIT\nprint('tampered')\n"
+                evil_bytes = trusted_bytes[:-1] + bytes((trusted_bytes[-1] ^ 1,))
+                self.assertTrue(is_static_aarch64_dsp_elf(evil_bytes))
                 evil_sha = hashlib.sha256(evil_bytes).hexdigest()
                 (tampered / "overlay" / DSP_RUNTIME_HELPER_REL).write_bytes(evil_bytes)
                 os.chmod(tampered / "overlay" / DSP_RUNTIME_HELPER_REL, 0o755)
@@ -942,7 +948,9 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                 _resign(tampered)
                 v_tamp = verify_staged_target(tampered, validate_xr=True)
                 self.assertFalse(v_tamp["verified"])
-                self.assertTrue(any("trusted project copy" in e for e in v_tamp["errors"]), v_tamp["errors"])
+                self.assertTrue(any("independent pin" in e for e in v_tamp["errors"]), v_tamp["errors"])
+                with self.assertRaisesRegex(DspHelperAssetError, "independent Rust pin"):
+                    load_trusted_dsp_runtime_payload(tampered / "overlay" / DSP_RUNTIME_HELPER_REL)
 
                 # 7. Wrong mode (0644 instead of 0755, even re-signed) and symlink replacement -> refused
                 bad_mode = root / "claimed-bad-mode"
@@ -977,18 +985,14 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                 self.assertFalse(v_xr_stray["verified"])
 
                 # 9. Missing/symlink trusted source fails cleanly when requested, while unrelated commands succeed
-                sym_src = root / "dsp_runtime_link.py"
-                sym_src.symlink_to(Path(stager_mod.__file__).resolve().parent / "dsp_runtime.py")
+                sym_src = root / "dsp_runtime_link"
+                sym_src.symlink_to(base_def / "overlay" / DSP_RUNTIME_HELPER_REL)
                 with self.assertRaises(DspHelperAssetError):
-                    load_trusted_dsp_runtime_payload(root / "nonexistent.py")
+                    load_trusted_dsp_runtime_payload(root / "nonexistent")
                 with self.assertRaises(DspHelperAssetError):
                     load_trusted_dsp_runtime_payload(sym_src)
 
-                with mock.patch.object(
-                    stager_mod,
-                    "load_trusted_dsp_runtime_payload",
-                    side_effect=DspHelperAssetError("source absent"),
-                ):
+                with mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: ""}):
                     with self.assertRaises(StageError):
                         stage_pico4_target(
                             pkg_dir,
@@ -1012,14 +1016,9 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
                     )
                     self.assertTrue((ok_xr / "manifest.json").is_file())
 
-                with mock.patch.object(
-                    verifier_mod,
-                    "load_trusted_dsp_runtime_payload",
-                    side_effect=DspHelperAssetError("source absent"),
-                ):
+                with mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: ""}):
                     v_nosrc = verify_staged_target(base_def, validate_xr=True)
-                    self.assertFalse(v_nosrc["verified"])
-                    self.assertTrue(any("Cannot verify claimed" in e for e in v_nosrc["errors"]))
+                    self.assertTrue(v_nosrc["verified"], v_nosrc["errors"])
 
             # 10. True sourceless .pyc-only import: zero import-time source read; plan/prerequisites succeed; lazy load fails cleanly
             src_pkg = Path(stager_mod.__file__).resolve().parent

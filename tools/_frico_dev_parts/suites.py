@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 from typing import Any, TextIO
 
+from .dsp_runtime import dsp_runtime_needed, offline_dsp_env
 from .policy import REPO_ROOT, DevToolError
 from .rust_engine import offline_engine_env
 
@@ -25,6 +27,7 @@ _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_KERNEL_TEST_BUNDLE",
     "FRICO_VIRT_USB_TEST_BUNDLE",
 )
+_DSP_TEST_ENV_VARS = ("FRICO_DSP_RUNTIME_BIN", "DSP_RUNTIME_BIN", "DSP_RUNTIME_RUNNER")
 
 
 @dataclass(frozen=True)
@@ -122,11 +125,22 @@ def run_python_suites(
         return 0
 
     failures: list[str] = []
-    with offline_engine_env(
-        repo_root,
-        os.environ,
-        needed=runner is subprocess.run and any(suite.needs_engine for suite in suites),
-    ) as suite_env:
+    real_runner = runner is subprocess.run
+    needs_dsp = real_runner and any(
+        dsp_runtime_needed(suite.name, suite.pattern) for suite in suites
+    )
+    with (
+        offline_engine_env(
+            repo_root,
+            os.environ,
+            needed=real_runner and any(suite.needs_engine for suite in suites),
+        ) as engine_env,
+        (
+            offline_dsp_env(repo_root, engine_env, needed=True)
+            if needs_dsp
+            else nullcontext(engine_env)
+        ) as suite_env,
+    ):
         for suite in suites:
             resolved_pypath = os.pathsep.join(
                 str((repo_root / p).resolve()) for p in suite.pythonpath_parts
@@ -135,6 +149,9 @@ def run_python_suites(
             env.pop("PYTHONPATH", None)
             for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
                 env.pop(live_var, None)
+            if not (needs_dsp and dsp_runtime_needed(suite.name, suite.pattern)):
+                for dsp_var in _DSP_TEST_ENV_VARS:
+                    env.pop(dsp_var, None)
             env["PYTHONPATH"] = resolved_pypath
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 

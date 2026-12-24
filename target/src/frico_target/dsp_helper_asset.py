@@ -1,39 +1,59 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
-"""Lazy single-source asset loader and contract constants for /usr/libexec/frico/pico4-dsp-runtime.
-
-Performs zero filesystem I/O or source introspection at import time so unrelated
-commands, sourceless ``.pyc`` imports, and verification of legacy or non-DSP
-stages never require the ``dsp_runtime.py`` source file on disk.
-"""
+"""Independent identities for the inert PICO 4 DSP runtime asset."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
 import stat
+import struct
 
 DSP_RUNTIME_HELPER_REL = "usr/libexec/frico/pico4-dsp-runtime"
 DSP_RUNTIME_HELPER_MODE = 0o755
 DSP_RUNTIME_HELPER_MODE_STR = "0755"
-DSP_RUNTIME_REQUIRED_PACKAGES: frozenset[str] = frozenset(
-    {"sm8250-hexagonrpc", "pico4-audio"}
-)
-DSP_RUNTIME_REQUIRED_FILES: tuple[tuple[str, str, str], ...] = (
+DSP_RUNTIME_INPUT_ENV = "FRICO_DSP_RUNTIME_BIN"
+DSP_RUNTIME_REQUIRED_PACKAGES = frozenset({"sm8250-hexagonrpc", "pico4-audio"})
+DSP_RUNTIME_REQUIRED_FILES = (
     ("usr/bin/hexagonrpcd", "0755", "sm8250-hexagonrpc"),
     ("usr/bin/pico4-audiocal", "0755", "pico4-audio"),
 )
-MAX_DSP_RUNTIME_HELPER_BYTES = 512 * 1024
-_SOURCE_FILENAME = "dsp_runtime.py"
+
+
+@dataclass(frozen=True, slots=True)
+class DspHelperIdentity:
+    sha256: str
+    size: int
+    elf_arch: str | None
+
+
+# Offline build recipe: target/docs/pico4-dsp-runtime.md. Verification never
+# trusts an identity supplied by the staged manifest or by the caller.
+DSP_RUNTIME_ELF = DspHelperIdentity(
+    "0718905731338c88bdd8f3313231f9eeb74098f59a53804012691eb204c7b6b3",
+    586088,
+    "aarch64",
+)
+DSP_RUNTIME_LEGACY = DspHelperIdentity(
+    "00016eca8143cd92b9650ed6dc987948243462e7db429fbd17c2def1d3ae853a",
+    38245,
+    None,
+)
+MAX_DSP_RUNTIME_HELPER_BYTES = DSP_RUNTIME_ELF.size
 
 
 class DspHelperAssetError(RuntimeError):
-    """Raised when the trusted single-source dsp_runtime.py payload cannot be safely loaded."""
+    """The pinned static DSP runtime could not be safely loaded."""
 
 
-def _default_source_path() -> Path:
-    return Path(__file__).resolve().parent / _SOURCE_FILENAME
+def dsp_helper_identity(sha256: object) -> DspHelperIdentity | None:
+    """Resolve an independently pinned identity, including the read-only legacy role."""
+    for identity in (DSP_RUNTIME_ELF, DSP_RUNTIME_LEGACY):
+        if sha256 == identity.sha256:
+            return identity
+    return None
 
 
 def build_dsp_runtime_helper_metadata(sha256: str) -> dict[str, object]:
@@ -48,78 +68,51 @@ def build_dsp_runtime_helper_metadata(sha256: str) -> dict[str, object]:
     }
 
 
+def is_static_aarch64_dsp_elf(raw: bytes) -> bool:
+    """Require ELF64 LE AArch64 EXEC with an executable load and no dynamic loader."""
+    if len(raw) < 64 or raw[:7] != b"\x7fELF\x02\x01\x01":
+        return False
+    kind, machine, version, entry, phoff, _, _, ehsize, phentsize, phnum = struct.unpack_from(
+        "<HHIQQQIHHH", raw, 16
+    )
+    if (kind, machine, version, ehsize, phentsize) != (2, 183, 1, 64, 56):
+        return False
+    if not (64 <= phoff and 0 < phnum <= 32 and phoff + phnum * phentsize <= len(raw)):
+        return False
+    executable_entry = False
+    for offset in range(phoff, phoff + phnum * phentsize, phentsize):
+        segment, flags, start, address, _, size, memsize, _ = struct.unpack_from("<IIQQQQQQ", raw, offset)
+        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
+            return False
+        if segment == 1:  # PT_LOAD
+            if start + size > len(raw) or size > memsize:
+                return False
+            executable_entry |= bool(flags & 1) and address <= entry < address + size
+    return executable_entry
+
+
 def load_trusted_dsp_runtime_payload(source_path: Path | None = None) -> tuple[bytes, str]:
-    """Lazily read and validate the trusted project copy of ``dsp_runtime.py``.
-
-    Uses ``O_NOFOLLOW`` + regular-file verification so symlinks, missing
-    sourceless installs, or malformed payloads fail with ``DspHelperAssetError``.
-    """
-    path = _default_source_path() if source_path is None else source_path
+    """Read the exact static Rust ELF for staging; the source path is not a trust pin."""
+    if source_path is None:
+        configured_path = os.environ.get(DSP_RUNTIME_INPUT_ENV)
+        if not configured_path:
+            raise DspHelperAssetError(f"Set {DSP_RUNTIME_INPUT_ENV} to the offline-built static AArch64 DSP helper.")
+        source_path = Path(configured_path)
     try:
-        lst = os.lstat(path)
-    except OSError as exc:
-        raise DspHelperAssetError(
-            f"Trusted DSP runtime helper source unavailable ({path.name}): "
-            f"{exc.strerror or type(exc).__name__}"
-        ) from exc
-    if not stat.S_ISREG(lst.st_mode):
-        raise DspHelperAssetError(
-            f"Trusted DSP runtime helper source ({path.name}) must be a regular file, not a symlink or special file"
-        )
-
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise DspHelperAssetError(
-            f"Cannot open trusted DSP runtime helper source ({path.name}): "
-            f"{exc.strerror or type(exc).__name__}"
-        ) from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise DspHelperAssetError(
-                f"Trusted DSP runtime helper source ({path.name}) is not a regular file"
-            )
-        chunks: list[bytes] = []
-        total = 0
-        want = MAX_DSP_RUNTIME_HELPER_BYTES + 1
-        while total < want:
-            chunk = os.read(fd, min(want - total, 65536))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-    except OSError as exc:
-        raise DspHelperAssetError(
-            f"Failed reading trusted DSP runtime helper source ({path.name}): "
-            f"{exc.strerror or type(exc).__name__}"
-        ) from exc
-    finally:
+        fd = os.open(source_path, os.O_PATH | os.O_NOFOLLOW)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size != DSP_RUNTIME_ELF.size:
+                raise DspHelperAssetError("DSP helper is not a regular file of the pinned size.")
+            with open(f"/proc/self/fd/{fd}", "rb") as file:
+                raw = file.read(MAX_DSP_RUNTIME_HELPER_BYTES + 1)
+        finally:
             os.close(fd)
-        except OSError:
-            pass
-
-    raw = b"".join(chunks)
-    if not raw:
-        raise DspHelperAssetError(f"Trusted DSP runtime helper source ({path.name}) is empty")
-    if len(raw) > MAX_DSP_RUNTIME_HELPER_BYTES:
-        raise DspHelperAssetError(
-            f"Trusted DSP runtime helper source ({path.name}) exceeds {MAX_DSP_RUNTIME_HELPER_BYTES} bytes"
-        )
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise DspHelperAssetError(
-            f"Trusted DSP runtime helper source ({path.name}) is not valid UTF-8"
-        ) from exc
-    if (
-        "\r" in text
-        or not text.startswith("#!/usr/bin/env python3\n")
-        or "# SPDX-License-Identifier: MIT\n" not in text[:256]
-    ):
-        raise DspHelperAssetError(
-            f"Trusted DSP runtime helper source ({path.name}) failed header/LF determinism check"
-        )
-    return raw, hashlib.sha256(raw).hexdigest()
+    except OSError as exc:
+        raise DspHelperAssetError(f"Cannot read DSP helper without following links: {exc.strerror or type(exc).__name__}.") from exc
+    digest = hashlib.sha256(raw).hexdigest()
+    if len(raw) != DSP_RUNTIME_ELF.size or digest != DSP_RUNTIME_ELF.sha256:
+        raise DspHelperAssetError("DSP helper SHA-256 or size does not match the independent Rust pin.")
+    if not is_static_aarch64_dsp_elf(raw):
+        raise DspHelperAssetError("Pinned DSP helper is not a static AArch64 executable.")
+    return raw, digest
