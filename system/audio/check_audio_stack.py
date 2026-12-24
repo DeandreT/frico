@@ -206,7 +206,7 @@ def inspect_audio_integration_state(
     require_pinned_plugin: bool = True,
 ) -> dict[str, Any]:
     """Check SPA-ALSA compatibility and selection from offline inputs, read-only."""
-    return inspect_integration(
+    report, _ = inspect_integration(
         base_root,
         pico4_overlay,
         optin_overlay=optin_overlay,
@@ -216,6 +216,7 @@ def inspect_audio_integration_state(
         load_resolved_pins=load_resolved_pins,
         parse_spa_plugin_dir_dropin=parse_spa_plugin_dir_dropin,
     )
+    return report
 
 
 def stage_optin_spa_alsa_overlay(
@@ -242,11 +243,14 @@ def stage_optin_spa_alsa_overlay(
             f"Opt-in output directory already exists (refusing to overwrite): {out_dir}"
         )
 
-    state = inspect_audio_integration_state(
+    state, plugin = inspect_integration(
         base_root,
         pico4_overlay,
         expected_pico4_manifest_sha256=expected_pico4_manifest_sha256,
         require_pinned_plugin=require_pinned_plugin,
+        load_resolved_pins=load_resolved_pins,
+        parse_spa_plugin_dir_dropin=parse_spa_plugin_dir_dropin,
+        capture_patched_plugin=True,
     )
     if (
         state["selection_status"] != "staged-only"
@@ -261,17 +265,12 @@ def stage_optin_spa_alsa_overlay(
             f"Refusing to stage opt-in SPA-ALSA overlay (status={state['selection_status']}): {detail}"
         )
 
-    overlay_root, _, _, _ = _verify_pico4_overlay_readonly(
-        pico4_overlay, expected_manifest_sha256=expected_pico4_manifest_sha256
-    )
-    assert overlay_root is not None
-    plugin_bytes, plugin_sha, perr = _read_rel_regular_nofol(
-        overlay_root, PATCHED_SPA_ALSA_STAGED_REL, max_bytes=MAX_OPTIN_PLUGIN_BYTES
-    )
-    if perr or plugin_bytes is None or plugin_sha is None:
-        raise AudioDiagError(
-            perr or f"Failed to read verified /{PATCHED_SPA_ALSA_STAGED_REL}"
-        )
+    if (
+        plugin is None
+        or plugin[1] != state["overlay_checks"]["patched_spa_alsa_sha256"]
+    ):
+        raise AudioDiagError(f"Failed to read verified /{PATCHED_SPA_ALSA_STAGED_REL}")
+    plugin_bytes, plugin_sha = plugin
 
     dropin_rels = [OPTIN_UNIT_DROPIN_RELS[u] for u in OPTIN_REQUIRED_BASE_UNITS]
     for opt_u in OPTIN_OPTIONAL_BASE_UNITS:

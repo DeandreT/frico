@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
@@ -26,10 +27,18 @@ from _frico_audio_contract import (
     PATCHED_SPA_ALSA_STAGED_REL,
     STOCK_SPA_ALSA_REL,
     STOCK_SPA_SUPPORT_REL,
+    AudioDiagError,
+)
+from _frico_audio_materialized import (
+    MaterializedFile,
+    open_materialized,
+    validated_overlay_plugin,
 )
 from _frico_audio_packages import _decode_libpw_soname_version, _is_valid_aarch64_elf
+
 from frico_system.ext4 import Ext4Error, reject_symlink_ancestry
 from frico_system.integrity import IntegrityError, verify_overlay_manifest
+from frico_system.native_boundary import ArtifactEngineUnavailable
 from frico_system.vfs import parse_elf_header
 
 
@@ -39,47 +48,51 @@ def _read_rel_regular_nofol(
     *,
     max_bytes: int,
 ) -> tuple[bytes | None, str | None, str | None]:
-    """Read a regular non-symlink file at ``rel`` under ``root`` without following symlinks.
+    """Return bytes, digest and diagnostic for callers that need all three."""
+    data, error = _read_rel_contents(root, rel, max_bytes=max_bytes)
+    return data, hashlib.sha256(data).hexdigest() if data is not None else None, error
 
-    Returns ``(data, sha256, error_message)``. When missing, returns ``(None, None, None)``.
-    """
+
+def _read_rel_contents(
+    root: Path, rel: str, *, max_bytes: int
+) -> tuple[bytes | None, str | None]:
+    """Bound a no-follow read without computing an unused digest."""
     parts = [p for p in rel.split("/") if p]
     if not parts or any(p in (".", "..") for p in parts):
-        return None, None, f"Unsafe relative path: {rel!r}"
+        return None, f"Unsafe relative path: {rel!r}"
     cur = root
     for part in parts[:-1]:
         cur = cur / part
         if not os.path.lexists(cur):
-            return None, None, None
+            return None, None
         if os.path.islink(cur):
-            return None, None, f"Refusing symlink directory component at /{rel}"
+            return None, f"Refusing symlink directory component at /{rel}"
         if not cur.is_dir():
-            return None, None, f"Non-directory component on path /{rel}"
+            return None, f"Non-directory component on path /{rel}"
     leaf = cur / parts[-1]
     if not os.path.lexists(leaf):
-        return None, None, None
+        return None, None
     if os.path.islink(leaf):
-        return None, None, f"Refusing symlink at /{rel}"
+        return None, f"Refusing symlink at /{rel}"
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(leaf, flags)
     except OSError as exc:
-        return None, None, f"Cannot safely open /{rel}: {exc}"
+        return None, f"Cannot safely open /{rel}: {exc}"
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return None, None, f"Non-regular file at /{rel}"
+            return None, f"Non-regular file at /{rel}"
         if st.st_size > max_bytes:
             return (
-                None,
                 None,
                 f"File /{rel} exceeds size limit ({st.st_size} > {max_bytes} bytes)",
             )
         with os.fdopen(fd, "rb", closefd=False) as fh:
             data = fh.read(max_bytes + 1)
         if len(data) > max_bytes:
-            return None, None, f"File /{rel} exceeded size limit while reading"
-        return data, hashlib.sha256(data).hexdigest(), None
+            return None, f"File /{rel} exceeded size limit while reading"
+        return data, None
     finally:
         os.close(fd)
 
@@ -206,15 +219,37 @@ def _scan_dir_for_spa_plugin_dir(
         if not dirent.name.endswith(".conf"):
             continue
         rel_file = f"{rel_dir}/{dirent.name}"
-        data, _, rerr = _read_rel_regular_nofol(
-            root, rel_file, max_bytes=MAX_CONFIG_READ_BYTES
-        )
+        data, rerr = _read_rel_contents(root, rel_file, max_bytes=MAX_CONFIG_READ_BYTES)
         if rerr:
             errors.append(rerr)
             continue
         if data is not None and b"SPA_PLUGIN_DIR" in data:
             matches.append(f"/{rel_file}")
     return matches, errors
+
+
+def _pico4_layout(stage: Path) -> tuple[Path, str]:
+    overlay = stage / "overlay"
+    if (
+        os.path.lexists(overlay)
+        and not os.path.islink(overlay)
+        and overlay.is_dir()
+        and os.path.lexists(stage / "manifest.json")
+    ):
+        return overlay, "frico_target"
+    return stage, "frico_system_flat"
+
+
+def _pin_overlay_plugin(
+    stack: ExitStack, root: Path, rel: str
+) -> tuple[MaterializedFile | None, str | None]:
+    try:
+        return open_materialized(
+            stack, root, rel, max_bytes=MAX_OPTIN_PLUGIN_BYTES
+        ), None
+    except AudioDiagError as exc:
+        # Report leaf diagnostics only after the overlay verifier has had its turn.
+        return None, str(exc)
 
 
 def _verify_pico4_overlay_readonly(
@@ -237,14 +272,8 @@ def _verify_pico4_overlay_readonly(
             ],
         )
 
-    sub_overlay = pico4_overlay / "overlay"
-    manifest_path = pico4_overlay / "manifest.json"
-    if (
-        os.path.lexists(sub_overlay)
-        and not os.path.islink(sub_overlay)
-        and sub_overlay.is_dir()
-        and os.path.lexists(manifest_path)
-    ):
+    overlay_root, layout = _pico4_layout(pico4_overlay)
+    if layout == "frico_target":
         # Layout A: frico_target staged output (<dir>/manifest.json + <dir>/overlay/...)
         from frico_target.verifier import VerifyError, verify_staged_target
 
@@ -254,7 +283,7 @@ def _verify_pico4_overlay_readonly(
                 validate_xr=True,
                 expected_manifest_sha256=expected_manifest_sha256,
             )
-        except VerifyError as exc:
+        except (VerifyError, ArtifactEngineUnavailable) as exc:
             return (
                 None,
                 "frico_target",
@@ -266,7 +295,7 @@ def _verify_pico4_overlay_readonly(
                 "frico_target overlay failed verification"
             ]
             return None, "frico_target", res, errs
-        return sub_overlay, "frico_target", res, []
+        return overlay_root, layout, res, []
 
     # Layout B: flat frico_system verified overlay (<dir>/manifest.json + files directly under <dir>)
     try:
@@ -293,7 +322,8 @@ def inspect_integration(
     require_pinned_plugin: bool = True,
     load_resolved_pins: Callable[[], dict[str, Any]],
     parse_spa_plugin_dir_dropin: Callable[[Path], tuple[str | None, list[str]]],
-) -> dict[str, Any]:
+    capture_patched_plugin: bool = False,
+) -> tuple[dict[str, Any], tuple[bytes, str] | None]:
     """Strictly read-only check of an offline ARM64 base root, PICO 4 overlay, and optional opt-in overlay.
 
     Tells callers (such as ``native/``) without modifying any supplied directory whether
@@ -361,7 +391,7 @@ def inspect_integration(
                 bm = _LIBPW_BASENAME_RE.match(dirent.name)
                 if bm:
                     rel = f"usr/lib/{dirent.name}"
-                    data, _, rerr = _read_rel_regular_nofol(
+                    data, rerr = _read_rel_contents(
                         base_root, rel, max_bytes=MAX_PKG_COMPRESSED_BYTES
                     )
                     if rerr or data is None:
@@ -404,7 +434,7 @@ def inspect_integration(
             # Check libasound
             asound_ok = False
             for rel in asound_candidates:
-                data, _, rerr = _read_rel_regular_nofol(
+                data, rerr = _read_rel_contents(
                     base_root, rel, max_bytes=MAX_PKG_COMPRESSED_BYTES
                 )
                 if (
@@ -421,23 +451,35 @@ def inspect_integration(
                 )
 
         # Check stock SPA-ALSA plugin
-        stock_data, stock_sha, serr = _read_rel_regular_nofol(
-            base_root, STOCK_SPA_ALSA_REL, max_bytes=MAX_OPTIN_PLUGIN_BYTES * 2
-        )
-        if serr:
-            base_compat_errors.append(serr)
-        elif stock_data is None:
-            base_compat_errors.append(f"Base root missing stock /{STOCK_SPA_ALSA_REL}")
-        elif not _is_valid_aarch64_elf(parse_elf_header(stock_data[:64])):
-            base_compat_errors.append(
-                f"Base /{STOCK_SPA_ALSA_REL} is not a valid little-endian aarch64 ELF64 binary"
-            )
-        else:
-            base_checks["stock_spa_alsa_sha256"] = stock_sha
-            base_checks["stock_spa_alsa_matches_pinned"] = stock_sha == pinned_stock_sha
+        try:
+            with ExitStack() as stack:
+                stock = open_materialized(
+                    stack,
+                    base_root,
+                    STOCK_SPA_ALSA_REL,
+                    max_bytes=MAX_OPTIN_PLUGIN_BYTES * 2,
+                )
+                if stock is None:
+                    base_compat_errors.append(
+                        f"Base root missing stock /{STOCK_SPA_ALSA_REL}"
+                    )
+                elif not _is_valid_aarch64_elf(
+                    parse_elf_header(stock.read(header_only=True))
+                ):
+                    base_compat_errors.append(
+                        f"Base /{STOCK_SPA_ALSA_REL} is not a valid little-endian aarch64 ELF64 binary"
+                    )
+                else:
+                    stock_sha = stock.sha256()
+                    base_checks["stock_spa_alsa_sha256"] = stock_sha
+                    base_checks["stock_spa_alsa_matches_pinned"] = (
+                        stock_sha == pinned_stock_sha
+                    )
+        except AudioDiagError as exc:
+            base_compat_errors.append(str(exc))
 
         # Check stock SPA support plugin
-        sup_data, _, superr = _read_rel_regular_nofol(
+        sup_data, superr = _read_rel_contents(
             base_root, STOCK_SPA_SUPPORT_REL, max_bytes=MAX_OPTIN_PLUGIN_BYTES * 2
         )
         if superr:
@@ -456,7 +498,7 @@ def inspect_integration(
             ("pipewire_conf_ok", "usr/share/pipewire/pipewire.conf"),
             ("wireplumber_conf_ok", "usr/share/wireplumber/wireplumber.conf"),
         ):
-            cdata, _, cerr = _read_rel_regular_nofol(
+            cdata, cerr = _read_rel_contents(
                 base_root, rel, max_bytes=MAX_CONFIG_READ_BYTES
             )
             if cerr:
@@ -474,7 +516,7 @@ def inspect_integration(
 
         # Check existing systemd user units (we NEVER create or enable new services)
         for urel in OPTIN_REQUIRED_BASE_UNITS:
-            udata, _, uerr = _read_rel_regular_nofol(
+            udata, uerr = _read_rel_contents(
                 base_root, urel, max_bytes=MAX_CONFIG_READ_BYTES
             )
             if uerr:
@@ -486,7 +528,7 @@ def inspect_integration(
             else:
                 base_checks["required_user_units_present"].append(f"/{urel}")
         for urel in OPTIN_OPTIONAL_BASE_UNITS:
-            udata, _, uerr = _read_rel_regular_nofol(
+            udata, uerr = _read_rel_contents(
                 base_root, urel, max_bytes=MAX_CONFIG_READ_BYTES
             )
             if uerr:
@@ -502,7 +544,7 @@ def inspect_integration(
                 oerr
                 or f"Base root already contains /{OPTIN_SPA_PLUGIN_PREFIX} (not pristine)"
             )
-        hook_data, _, herr = _read_rel_regular_nofol(
+        hook_data, herr = _read_rel_contents(
             base_root,
             "usr/share/libalpm/hooks/overpressure-spa-alsa.hook",
             max_bytes=MAX_CONFIG_READ_BYTES,
@@ -531,9 +573,27 @@ def inspect_integration(
                 )
 
     # 2. Verify PICO 4 overlay read-only (frico_target or flat frico_system manifest)
-    overlay_root, overlay_layout, _, ov_errs = _verify_pico4_overlay_readonly(
-        pico4_overlay, expected_manifest_sha256=expected_pico4_manifest_sha256
-    )
+    patched = None
+    with ExitStack() as stack:
+        candidate_root, _ = _pico4_layout(pico4_overlay)
+        pinned, perr = _pin_overlay_plugin(
+            stack, candidate_root, PATCHED_SPA_ALSA_STAGED_REL
+        )
+        overlay_root, overlay_layout, overlay_proof, ov_errs = (
+            _verify_pico4_overlay_readonly(
+                pico4_overlay, expected_manifest_sha256=expected_pico4_manifest_sha256
+            )
+        )
+        if overlay_root is not None and overlay_root != candidate_root:
+            perr = "PICO 4 overlay layout changed during verification"
+        elif overlay_root is not None and pinned is not None:
+            try:
+                patched = validated_overlay_plugin(
+                    pinned, pico4_overlay, overlay_proof, capture=capture_patched_plugin
+                )
+            except AudioDiagError as exc:
+                perr = str(exc)
+
     overlay_errors.extend(ov_errs)
     overlay_checks: dict[str, Any] = {
         "layout": overlay_layout,
@@ -544,22 +604,23 @@ def inspect_integration(
         "pico4_configs_missing": [],
     }
     patched_sha: str | None = None
+    captured_plugin: tuple[bytes, str] | None = None
     if overlay_root is not None:
-        pdata, psha, perr = _read_rel_regular_nofol(
-            overlay_root, PATCHED_SPA_ALSA_STAGED_REL, max_bytes=MAX_OPTIN_PLUGIN_BYTES
-        )
         if perr:
             overlay_errors.append(perr)
-        elif pdata is None:
+        elif patched is None:
             overlay_errors.append(
                 f"Verified PICO 4 overlay missing /{PATCHED_SPA_ALSA_STAGED_REL}"
             )
-        elif not _is_valid_aarch64_elf(parse_elf_header(pdata[:64])):
+        elif not patched[0]:
             overlay_errors.append(
                 f"PICO 4 overlay /{PATCHED_SPA_ALSA_STAGED_REL} is not a valid little-endian aarch64 ELF64 binary"
             )
         else:
+            _, psha, pdata = patched
             patched_sha = psha
+            if capture_patched_plugin:
+                captured_plugin = pdata, psha
             overlay_checks["patched_spa_alsa_sha256"] = psha
             overlay_checks["patched_spa_alsa_matches_pinned"] = (
                 psha == pinned_patched_sha
@@ -586,7 +647,7 @@ def inspect_integration(
             "usr/share/alsa/ucm2/conf.d/sm8250/PICO4.conf",
             "usr/share/alsa/ucm2/conf.d/sm8250/PICO4-HiFi.conf",
         ):
-            cdata, _, cerr = _read_rel_regular_nofol(
+            cdata, cerr = _read_rel_contents(
                 overlay_root, crel, max_bytes=MAX_CONFIG_READ_BYTES
             )
             if cerr:
@@ -595,7 +656,7 @@ def inspect_integration(
                 overlay_checks["pico4_configs_missing"].append(f"/{crel}")
             else:
                 overlay_checks["pico4_configs_present"].append(f"/{crel}")
-        cam_data, _, _ = _read_rel_regular_nofol(
+        cam_data, _ = _read_rel_contents(
             overlay_root,
             "etc/wireplumber/wireplumber.conf.d/50-pico4-no-cameras.conf",
             max_bytes=MAX_CONFIG_READ_BYTES,
@@ -620,16 +681,28 @@ def inspect_integration(
             "spa_plugin_dir_values": {},
             "non_destructive": True,
         }
-        try:
-            reject_symlink_ancestry(optin_overlay, label="optin_overlay")
-            ov_res = verify_overlay_manifest(
-                optin_overlay, expected_manifest_sha256=expected_optin_manifest_sha256
-            )
-            optin_checks["manifest_verified"] = True
-            listed = set(ov_res["verified_files"])
-        except (Ext4Error, IntegrityError) as exc:
-            optin_errors.append(f"Opt-in overlay verification failed: {exc}")
-            listed = set()
+        inspected_optin = None
+        with ExitStack() as stack:
+            pinned, oerr = _pin_overlay_plugin(stack, optin_overlay, OPTIN_SPA_ALSA_REL)
+            try:
+                reject_symlink_ancestry(optin_overlay, label="optin_overlay")
+                ov_res = verify_overlay_manifest(
+                    optin_overlay,
+                    expected_manifest_sha256=expected_optin_manifest_sha256,
+                )
+                optin_checks["manifest_verified"] = True
+                listed = set(ov_res["verified_files"])
+            except (Ext4Error, IntegrityError) as exc:
+                optin_errors.append(f"Opt-in overlay verification failed: {exc}")
+                listed = set()
+            else:
+                if pinned is not None:
+                    try:
+                        inspected_optin = validated_overlay_plugin(
+                            pinned, optin_overlay, ov_res
+                        )
+                    except AudioDiagError as exc:
+                        oerr = str(exc)
 
         if optin_checks["manifest_verified"]:
             expected_dropin_rels = [
@@ -653,19 +726,17 @@ def inspect_integration(
                     f"Opt-in overlay missing required files: {missing_optin}"
                 )
 
-            # Verify plugin bytes match pico4_overlay's verified patched plugin
-            odata, osha, oerr = _read_rel_regular_nofol(
-                optin_overlay, OPTIN_SPA_ALSA_REL, max_bytes=MAX_OPTIN_PLUGIN_BYTES
-            )
-            if oerr or odata is None:
+            # Compare the two verified file identities without rehashing either plugin.
+            if oerr or inspected_optin is None:
                 optin_errors.append(
                     oerr or f"Opt-in overlay missing /{OPTIN_SPA_ALSA_REL}"
                 )
-            elif not _is_valid_aarch64_elf(parse_elf_header(odata[:64])):
+            elif not inspected_optin[0]:
                 optin_errors.append(
                     f"Opt-in /{OPTIN_SPA_ALSA_REL} is not a valid aarch64 ELF64 binary"
                 )
             else:
+                _, osha, _ = inspected_optin
                 optin_checks["optin_spa_alsa_sha256"] = osha
                 if patched_sha is not None and osha == patched_sha:
                     optin_checks["matches_pico4_overlay_plugin"] = True
@@ -722,4 +793,4 @@ def inspect_integration(
         "optin_checks": optin_checks,
         "errors": errors,
         "warnings": warnings,
-    }
+    }, captured_plugin
