@@ -1099,6 +1099,26 @@ def known_absent_for_profile(profile: str) -> list[dict[str, str]]:
                 ),
             },
             {
+                "component": "systemd_udev_device_and_seat_rules",
+                "detail": (
+                    "Upstream systemd udev device-permission, seat, and service-triggering rules under "
+                    "/usr/lib/udev/rules.d/ (including 50-udev-default.rules, 70-uaccess.rules, 71-seat.rules, "
+                    "73-seat-late.rules, and 99-systemd.rules) are deliberately omitted so clean base staging "
+                    "never grants hardware device access or auto-activates privileged services. Unprivileged "
+                    "logind seat/uaccess device access and PICO 4 hardware node permissions remain explicit "
+                    "operator-provisioned prerequisites."
+                ),
+            },
+            {
+                "component": "zram_generator_binary",
+                "detail": (
+                    "systemd-zram-generator (/usr/lib/systemd/system-generators/zram-generator) is omitted from "
+                    "pico4-runtime (only swapon/swapoff from util-linux are staged). Staging a target/ drop-in "
+                    "such as /usr/lib/systemd/zram-generator.conf.d/50-pico4.conf onto pico4-runtime supplies "
+                    "static configuration only and does not provide or activate zram swap."
+                ),
+            },
+            {
                 "component": "proprietary_steamvr_and_firmware",
                 "detail": (
                     "Valve Steam Client, SteamVR (/opt/steamvr), and device-owned Qualcomm/PICO firmware "

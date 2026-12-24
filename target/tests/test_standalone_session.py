@@ -18,7 +18,7 @@ import time
 import unittest
 from unittest import mock
 
-from frico_target.catalog import PROFILES, PackageSelection, resolve_package_selection
+from frico_target.catalog import CURATED_BY_NAME, PROFILES, PackageSelection, resolve_package_selection
 from frico_target.safety import check_path_safety, scan_file_content_safety
 from frico_target.stager import StageError, stage_pico4_target
 from frico_target.standalone_session import (
@@ -1076,6 +1076,8 @@ raise SystemExit(0)
     def test_opt_in_staging_requires_pico4_power_supports_xr_core_and_assembles_ext4(self) -> None:
         """Opt-in standalone session requires monado+basalt+session+power, supports xr-core, and preserves default."""
         # Profile resolution keeps PROFILES unchanged while augmenting xr-core when opt-in is selected
+        self.assertEqual(CURATED_BY_NAME["pico4-power"].runtime_depends, ("python", "systemd"))
+        self.assertNotIn("upower", CURATED_BY_NAME["pico4-power"].runtime_depends)
         self.assertNotIn("pico4-power", PROFILES["xr-core"])
         self.assertIn("pico4-power", PROFILES["default"])
         xr_plain = [p.pkgname for p in resolve_package_selection(profile="xr-core")]

@@ -1506,6 +1506,24 @@ class TestSystemBase(unittest.TestCase):
         self.assertFalse((base / "usr/lib/python3.13/__pycache__").exists())
         self.assertFalse((base / "usr/lib/python3.13/test").exists())
         self.assertFalse((base / "usr/lib/python3.13/lib-dynload").exists())
+        # Upstream systemd udev device/seat rules and zram-generator stay omitted and are explicitly disclosed
+        for omitted_rel in (
+            "usr/lib/udev/rules.d/50-udev-default.rules",
+            "usr/lib/udev/rules.d/70-uaccess.rules",
+            "usr/lib/udev/rules.d/71-seat.rules",
+            "usr/lib/udev/rules.d/73-seat-late.rules",
+            "usr/lib/udev/rules.d/99-systemd.rules",
+            "usr/lib/systemd/system-generators/zram-generator",
+        ):
+            self.assertFalse((base / omitted_rel).exists(), f"Unexpectedly staged /{omitted_rel}")
+        absent_by_comp = {item["component"]: item["detail"] for item in man["known_absent"]}
+        self.assertIn("systemd_udev_device_and_seat_rules", absent_by_comp)
+        self.assertIn("70-uaccess.rules", absent_by_comp["systemd_udev_device_and_seat_rules"])
+        self.assertIn("71-seat.rules", absent_by_comp["systemd_udev_device_and_seat_rules"])
+        self.assertIn("never grants hardware device access", absent_by_comp["systemd_udev_device_and_seat_rules"])
+        self.assertIn("zram_generator_binary", absent_by_comp)
+        self.assertIn("50-pico4.conf", absent_by_comp["zram_generator_binary"])
+        self.assertIn("static configuration only", absent_by_comp["zram_generator_binary"])
 
         ver = verify_clean_base(out)
         self.assertTrue(ver["verified"], ver["errors"])

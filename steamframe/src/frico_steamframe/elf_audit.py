@@ -22,6 +22,20 @@ EI_CLASS_64 = 2
 EI_DATA_LSB = 1
 EI_DATA_MSB = 2
 
+ET_NONE = 0
+ET_REL = 1
+ET_EXEC = 2
+ET_DYN = 3
+ET_CORE = 4
+
+ELF_TYPE_NAMES: dict[int, str] = {
+    ET_NONE: "ET_NONE",
+    ET_REL: "ET_REL",
+    ET_EXEC: "ET_EXEC",
+    ET_DYN: "ET_DYN",
+    ET_CORE: "ET_CORE",
+}
+
 EM_386 = 3
 EM_ARM = 40
 EM_X86_64 = 62
@@ -46,6 +60,8 @@ SHT_GNU_VERNEED = 0x6FFFFFFE
 
 DT_NULL = 0
 DT_NEEDED = 1
+DT_FLAGS_1 = 0x6FFFFFFB
+DF_1_PIE = 0x08000000
 
 NT_GNU_PROPERTY_TYPE_0 = 5
 GNU_PROPERTY_AARCH64_FEATURE_1_AND = 0xC0000000
@@ -81,6 +97,12 @@ class ELFAnalysis:
     page_4k_compatible: bool = True
     abi_verdict: str = "compatible"  # "compatible", "fex_x86_shard", "warning", "incompatible"
     notes: list[str] = field(default_factory=list)
+    elf_type: int = ET_NONE
+    elf_type_name: str = "ET_NONE"
+    entry_point: int = 0
+    has_pt_load: bool = False
+    is_pie: bool = False
+    has_dynamic_deps: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -230,10 +252,10 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
                 raise ELFParseError(f"{label}: truncated ELF64 header")
             ehdr_rest = _read_exact_at(fh, 16, 48, file_size, "ELF64 header")
             (
-                _e_type,
+                e_type,
                 e_machine,
                 _e_version,
-                _e_entry,
+                e_entry,
                 e_phoff,
                 e_shoff,
                 _e_flags,
@@ -247,10 +269,10 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
         else:
             ehdr_rest = _read_exact_at(fh, 16, 36, file_size, "ELF32 header")
             (
-                _e_type,
+                e_type,
                 e_machine,
                 _e_version,
-                _e_entry,
+                e_entry,
                 e_phoff,
                 e_shoff,
                 _e_flags,
@@ -269,6 +291,9 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
             endian="little" if ei_data == EI_DATA_LSB else "big",
             machine_id=e_machine,
             machine_name=machine_name,
+            elf_type=e_type,
+            elf_type_name=ELF_TYPE_NAMES.get(e_type, f"unknown({e_type})"),
+            entry_point=e_entry,
         )
 
         # Parse Program Headers
@@ -292,6 +317,7 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
                     )
 
                 if p_type == PT_LOAD:
+                    result.has_pt_load = True
                     if p_align > 0:
                         load_aligns.append(p_align)
                     if (p_offset % TARGET_PAGE_SIZE) != (p_vaddr % TARGET_PAGE_SIZE):
@@ -306,6 +332,18 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
                     elif p_align != 0 and p_align < TARGET_PAGE_SIZE:
                         result.page_4k_compatible = False
                         result.notes.append(f"PT_LOAD[{idx}] p_align={p_align} < 4096")
+                elif p_type == PT_DYNAMIC and 0 < p_filesz <= MAX_TABLE_BYTES:
+                    dyn_raw = _read_exact_at(fh, p_offset, p_filesz, file_size, "PT_DYNAMIC")
+                    ent_size = 16 if is_64 else 8
+                    dyn_fmt = f"{endian}qQ" if is_64 else f"{endian}iI"
+                    for pos in range(0, len(dyn_raw) - ent_size + 1, ent_size):
+                        d_tag, d_val = struct.unpack_from(dyn_fmt, dyn_raw, pos)
+                        if d_tag == DT_NULL:
+                            break
+                        if d_tag == DT_NEEDED:
+                            result.has_dynamic_deps = True
+                        elif d_tag == DT_FLAGS_1 and (d_val & DF_1_PIE):
+                            result.is_pie = True
                 elif p_type == PT_INTERP and p_filesz > 0:
                     read_len = min(p_filesz, MAX_INTERP_BYTES)
                     raw_interp = _read_exact_at(fh, p_offset, read_len, file_size, "PT_INTERP")
@@ -359,10 +397,14 @@ def analyze_elf(path: Path, display_path: str | None = None, *, follow_symlinks:
                         d_tag, d_val = struct.unpack_from(fmt, dyn_raw, pos)
                         if d_tag == DT_NULL:
                             break
-                        if d_tag == DT_NEEDED and strtab:
-                            lib = _read_cstr(strtab, d_val)
-                            if lib:
-                                needed.append(lib)
+                        if d_tag == DT_NEEDED:
+                            result.has_dynamic_deps = True
+                            if strtab:
+                                lib = _read_cstr(strtab, d_val)
+                                if lib:
+                                    needed.append(lib)
+                        elif d_tag == DT_FLAGS_1 and (d_val & DF_1_PIE):
+                            result.is_pie = True
                 elif sh_type == SHT_GNU_VERNEED and 16 <= sh_size <= MAX_TABLE_BYTES:
                     strtab = _load_strtab(sh_link)
                     vn_raw = _read_exact_at(fh, sh_offset, sh_size, file_size, "SHT_GNU_verneed")

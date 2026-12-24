@@ -64,6 +64,10 @@ from frico_system.ext4 import Ext4Error, reject_symlink_ancestry  # noqa: E402
 from frico_system.integrity import IntegrityError, sha256_file_bounded, verify_file_sha256  # noqa: E402
 from frico_system.vfs import MAX_PKGINFO_BYTES, VfsError, normalize_virtual_path  # noqa: E402
 from frico_target.catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN  # noqa: E402
+from frico_target.standalone_session import (  # noqa: E402
+    STANDALONE_REQUIRED_PACKAGES,
+    STANDALONE_REQUIRED_POWER_FILES,
+)
 
 MAX_PKG_COMPRESSED_BYTES = 16 * 1024 * 1024
 MAX_PKG_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
@@ -334,6 +338,40 @@ def _decompress_pkg_tar_bounded(pkg_path: Path, *, max_bytes: int = MAX_PKG_UNCO
 def build_prerequisite_matrix() -> dict[str, Any]:
     """Return the pinned kernel-vs-userspace PICO 4 power/cooling prerequisite matrix."""
     pkg = CURATED_BY_NAME["pico4-power"]
+    expected_pkginfo_depends = ["python", "systemd"]
+    known_gaps: list[str] = []
+    if pkg.pkgname not in STANDALONE_REQUIRED_PACKAGES:
+        known_gaps.append(
+            "target/src/frico_target/standalone_session.py omits pico4-power from STANDALONE_REQUIRED_PACKAGES."
+        )
+    if set(pkg.runtime_depends) != set(expected_pkginfo_depends):
+        known_gaps.append(
+            f"target/src/frico_target/catalog.py lists runtime_depends={pkg.runtime_depends!r} for pico4-power, "
+            f"whereas actual pico4-power-2026.12.4-1 .PKGINFO depends on {tuple(expected_pkginfo_depends)!r}."
+        )
+    if pkg.pkgname not in PROFILES["xr-core"]:
+        known_gaps.append(
+            "target/src/frico_target/catalog.py omits pico4-power from the bare 'xr-core' profile "
+            "(resolve_package_selection auto-adds pico4-power when include_standalone_session=True, and "
+            "standalone_session.py enforces staged pico4-fan/battery-guard executables plus live "
+            "pico4-fan.service/state.json and pico4-battery-guard.service/sysfs telemetry checks; "
+            "those preflight checks observe files and daemon telemetry only and do not prove physical "
+            "cooling or battery safety on hardware)."
+        )
+    known_gaps.extend(
+        [
+            "target/ omits /usr/lib/systemd/system-sleep/pico4-fan; suspending while pico4-fan is active "
+            "without that hook leaves the fan running at pre-sleep duty during suspend.",
+            "standalone_session.py requires ordinary-user RW access to /dev/ttyHS1 while root pico4-fan "
+            "shares /dev/ttyHS1 via flock(LOCK_EX) (2 s timeout); unprivileged contention on /dev/ttyHS1 "
+            "can disrupt cooling frames.",
+            "phoenix/7.2-15 config has CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000 (not 0) and "
+            "CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y (uncapped CPUs without vr-performance).",
+            "sm8250-pico4-phoenix.dtb has no PMIC BCL (limits-dcvs) current/voltage limiter nodes, "
+            "pico4-pm8150b-battery does not run stock CHG_TERMINATION_WA or suspend low-battery wake, "
+            "and emergency shutdown limits have not been physically triggered on hardware upstream.",
+        ]
+    )
     return {
         "schema_version": 1,
         "license": "MIT",
@@ -349,9 +387,17 @@ def build_prerequisite_matrix() -> dict[str, Any]:
                 "upstream_license": pkg.upstream_license,
                 "staged_helpers": dict(PICO4_POWER_STAGED_HELPER_SHA256),
                 "omitted_files": dict(PICO4_POWER_OMITTED_FILES),
-                "actual_pkginfo_depends": ["python", "systemd"],
+                "actual_pkginfo_depends": list(expected_pkginfo_depends),
                 "target_catalog_runtime_depends": list(pkg.runtime_depends),
                 "included_in_xr_core_profile": pkg.pkgname in PROFILES["xr-core"],
+                "required_by_standalone_session": pkg.pkgname in STANDALONE_REQUIRED_PACKAGES,
+                "standalone_required_power_files": list(STANDALONE_REQUIRED_POWER_FILES),
+                "standalone_session_preflight": {
+                    "checks_staged_power_helpers": True,
+                    "checks_live_fan_service_and_state_json": True,
+                    "checks_live_battery_guard_and_sysfs_telemetry": True,
+                    "proves_physical_thermal_or_battery_safety": False,
+                },
             },
             "kernel": dict(PHOENIX_KERNEL_PIN),
         },
@@ -477,25 +523,7 @@ def build_prerequisite_matrix() -> dict[str, Any]:
                 ),
             },
         ],
-        "known_gaps_and_unsafe_assumptions": [
-            "target/docs/pico4-adaptation-layer.md labels pico4-fan and battery-guard as 'Optional', "
-            "and target/src/frico_target/standalone_session.py launches Monado+Basalt with zero cooling "
-            "or battery safety checks.",
-            "target/src/frico_target/catalog.py omits pico4-power from the 'xr-core' profile and "
-            "standalone_session.py omits pico4-power from STANDALONE_REQUIRED_PACKAGES.",
-            "target/src/frico_target/catalog.py lists runtime_depends=('python', 'upower') for pico4-power, "
-            "whereas actual pico4-power-2026.12.4-1 .PKGINFO depends on ('python', 'systemd').",
-            "target/ omits /usr/lib/systemd/system-sleep/pico4-fan; suspending while pico4-fan is active "
-            "without that hook leaves the fan running at pre-sleep duty during suspend.",
-            "standalone_session.py requires ordinary-user RW access to /dev/ttyHS1 while root pico4-fan "
-            "shares /dev/ttyHS1 via flock(LOCK_EX) (2 s timeout); unprivileged contention on /dev/ttyHS1 "
-            "can disrupt cooling frames.",
-            "phoenix/7.2-15 config has CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000 (not 0) and "
-            "CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y (uncapped CPUs without vr-performance).",
-            "sm8250-pico4-phoenix.dtb has no PMIC BCL (limits-dcvs) current/voltage limiter nodes, "
-            "pico4-pm8150b-battery does not run stock CHG_TERMINATION_WA or suspend low-battery wake, "
-            "and emergency shutdown limits have not been physically triggered on hardware upstream.",
-        ],
+        "known_gaps_and_unsafe_assumptions": known_gaps,
     }
 
 

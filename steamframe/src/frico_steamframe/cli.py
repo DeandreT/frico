@@ -169,7 +169,15 @@ def _cmd_audit_rootfs(args: argparse.Namespace) -> int:
         )
         print(f"  Vulkan ICDs:              {icd_desc}")
         print(f"  OpenXR runtime:           {oxr_desc}")
-        print(f"  Active zram configured:   {report.has_zram_config}")
+        za = report.zram_audit
+        zram_cfg_status = za.get("config_status", "present" if report.has_zram_config else "absent")
+        zram_paths = ", ".join(za.get("effective_config_paths", [])) if za.get("effective_config_paths") else "none"
+        zram_gen = za.get("generator_status", "unknown")
+        print(
+            f"  zram config / generator:  config_present={report.has_zram_config} "
+            f"(status={zram_cfg_status}, paths={zram_paths}), "
+            f"generator={zram_gen} (runtime_swap_verified={za.get('runtime_swap_activation_verified', False)})"
+        )
         cov = report.active_pacman_ignorepkg
         print(
             f"  Active IgnorePkg guard:   {cov['critical_deckard_pkgs_guarded']}/{cov['critical_deckard_pkgs_total']} guarded (active_conf={cov['active_pacman_conf_present']})"
