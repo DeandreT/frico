@@ -6,9 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import re
 import stat
-from typing import Any
 
 from frico_system.ext4 import Ext4Error, reject_symlink_ancestry
 
@@ -63,10 +61,6 @@ PHOENIX_KERNEL_PIN: dict[str, str] = {
 
 # Verbatim upstream constants from overpressure/packages a78867170d00 (pico4-fan & battery-guard).
 # Zero thresholds are fabricated here.
-UPSTREAM_FAN_SENSORS_RE = re.compile(
-    r"^(?:cpu-0-[0-3]-usr|cpu-1-[0-7]-usr|gpuss-[01]-usr"
-    r"|cpu[0-3]-thermal|cpu[4-7]-(?:top|bottom)-thermal|gpu-(?:top|bottom)-thermal)$"
-)
 UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES: tuple[str, ...] = (
     "cpu0-thermal",
     "cpu1-thermal",
@@ -227,45 +221,3 @@ def _read_bounded_bytes(path: Path, *, max_bytes: int = MAX_READ_BYTES) -> bytes
         return None
     finally:
         os.close(fd)
-
-
-def _read_bounded_text(
-    path: Path, *, max_bytes: int = MAX_READ_BYTES, allow_prefix: bool = True
-) -> str | None:
-    raw = _read_bounded_bytes(
-        path, max_bytes=max_bytes if allow_prefix else max_bytes + 1
-    )
-    if raw is None or len(raw) > max_bytes:
-        return None
-    return raw.decode("utf-8", errors="replace")
-
-
-def _parse_int_strict(text: str | None) -> int | None:
-    if text is None:
-        return None
-    s = text.strip(" \t\r\n\v\f")
-    if not re.fullmatch(r"-?[0-9]+", s):
-        return None
-    try:
-        return int(s, 10)
-    except ValueError:
-        return None
-
-
-def _check_record(
-    check_id: str,
-    ok: bool,
-    detail: str,
-    *,
-    blocking: bool = True,
-    remediation: str | None = None,
-) -> dict[str, Any]:
-    rec: dict[str, Any] = {
-        "check": check_id,
-        "ok": ok,
-        "blocking": blocking,
-        "detail": detail,
-    }
-    if not ok and remediation:
-        rec["remediation"] = remediation
-    return rec

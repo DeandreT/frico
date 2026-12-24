@@ -28,12 +28,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import Any
+from typing import TypedDict, cast
 
 if sys.version_info >= (3, 14):
     try:
@@ -49,6 +48,7 @@ REPO_ROOT = POWER_DIR.parents[1]
 # Reuse existing Frico packages read-only without modifying sibling trees.
 for _extra_src in (
     POWER_DIR,
+    REPO_ROOT / "src",
     REPO_ROOT / "system" / "src",
     REPO_ROOT / "target" / "src",
     REPO_ROOT / "board",
@@ -57,7 +57,25 @@ for _extra_src in (
     if _s not in sys.path and _extra_src.is_dir():
         sys.path.insert(0, _s)
 
-from _frico_power_contract import (
+from frico_target.catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN
+from frico_target.standalone_session import (
+    STANDALONE_REQUIRED_PACKAGES,
+    STANDALONE_REQUIRED_POWER_FILES,
+)
+from kernel_capture import (
+    KernelReport,
+    _decode_trip_type,
+    _extract_u32_cells,
+    assess_kernel_artifacts,
+)
+from overlay_capture import OverlayReport, assess_overlay
+from power_bridge import (
+    PowerCheck,
+    TreeReport,
+    assess_offline_target_tree,
+    request_power,
+)
+from power_contract import (
     _FORBIDDEN_HOST_PREFIXES,
     BATTERY_TEMP_MIN_PLAUSIBLE_DC,
     FORBIDDEN_DT_SUBSTRINGS,
@@ -78,54 +96,31 @@ from _frico_power_contract import (
     UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES,
     UPSTREAM_EXPECTED_PMIC_ZONES,
     UPSTREAM_FAN_OVERHEAT_MC,
-    UPSTREAM_FAN_SENSORS_RE,
     UPSTREAM_FAN_STALL_DUTY,
     UPSTREAM_FAN_STATE_STALE_S,
     UPSTREAM_FAN_VALID_MC,
     UPSTREAM_STEP_THROTTLE_ZONES,
     VALID_POWER_SUPPLY_STATUSES,
     PowerPrereqError,
-    _check_record,
     _ensure_private_offline_path,
-    _parse_int_strict,
     _read_bounded_bytes,
-    _read_bounded_text,
 )
-from _frico_power_kernel import (
-    _decode_trip_type,
-    _extract_u32_cells,
-    assess_kernel_artifacts,
-)
-from _frico_power_sandbox import (
+from power_sandbox import (
+    DryRunReport,
+    DryRunScenario,
     _populate_synthetic_battery,
     _populate_synthetic_thermal,
     _run_in_isolated_bwrap,
 )
-from _frico_power_sandbox import (
+from power_sandbox import (
     run_upstream_dry_run_sandbox as _run_upstream_dry_run_sandbox,
 )
-from _frico_power_tree import (
-    _BATTERY_GUARD_BIN,
-    _PICO4_FAN_BIN,
-    _POWERKEY_BIN,
-    _PYTHON_BIN_RE,
-    _PYTHON_SAFE_FLAG_CHARS,
-    _classify_pico4_fan_argv,
-    _extract_script_args,
-    _find_script_processes,
-    assess_offline_target_tree,
-)
+
 from frico_system.integrity import (
     IntegrityError,
-    sha256_file_bounded,
     verify_file_sha256,
 )
-from frico_system.vfs import MAX_PKGINFO_BYTES, VfsError, normalize_virtual_path
-from frico_target.catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN
-from frico_target.standalone_session import (
-    STANDALONE_REQUIRED_PACKAGES,
-    STANDALONE_REQUIRED_POWER_FILES,
-)
+from frico_system.vfs import VfsError, normalize_virtual_path
 
 __all__ = [
     "BATTERY_TEMP_MIN_PLAUSIBLE_DC",
@@ -150,31 +145,19 @@ __all__ = [
     "UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES",
     "UPSTREAM_EXPECTED_PMIC_ZONES",
     "UPSTREAM_FAN_OVERHEAT_MC",
-    "UPSTREAM_FAN_SENSORS_RE",
     "UPSTREAM_FAN_STALL_DUTY",
     "UPSTREAM_FAN_STATE_STALE_S",
     "UPSTREAM_FAN_VALID_MC",
     "UPSTREAM_STEP_THROTTLE_ZONES",
     "VALID_POWER_SUPPLY_STATUSES",
-    "_BATTERY_GUARD_BIN",
     "_FORBIDDEN_HOST_PREFIXES",
-    "_PICO4_FAN_BIN",
-    "_POWERKEY_BIN",
-    "_PYTHON_BIN_RE",
-    "_PYTHON_SAFE_FLAG_CHARS",
     "PowerPrereqError",
-    "_check_record",
-    "_classify_pico4_fan_argv",
     "_decode_trip_type",
     "_ensure_private_offline_path",
-    "_extract_script_args",
     "_extract_u32_cells",
-    "_find_script_processes",
-    "_parse_int_strict",
     "_populate_synthetic_battery",
     "_populate_synthetic_thermal",
     "_read_bounded_bytes",
-    "_read_bounded_text",
     "_run_in_isolated_bwrap",
     "assess_kernel_artifacts",
     "assess_offline_target_tree",
@@ -245,29 +228,102 @@ def _decompress_pkg_tar_bounded(
     raise PowerPrereqError(f"Unsupported package format: {pkg_path.name}")
 
 
-def build_prerequisite_matrix() -> dict[str, Any]:
+class _PreflightContract(TypedDict):
+    checks_staged_power_helpers: bool
+    checks_live_fan_service_and_state_json: bool
+    checks_live_battery_guard_and_sysfs_telemetry: bool
+    proves_physical_thermal_or_battery_safety: bool
+
+
+class _MatrixPackage(TypedDict):
+    pkgname: str
+    filename: str
+    sha256: str
+    url: str
+    upstream_license: str
+    staged_helpers: dict[str, str]
+    omitted_files: dict[str, str]
+    actual_pkginfo_depends: list[str]
+    target_catalog_runtime_depends: list[str]
+    included_in_xr_core_profile: bool
+    required_by_standalone_session: bool
+    standalone_required_power_files: list[str]
+    standalone_session_preflight: _PreflightContract
+
+
+class _MatrixPins(TypedDict):
+    packages_repo: str
+    packages_tag: str
+    packages_commit: str
+    pico4_power_package: _MatrixPackage
+    kernel: dict[str, str]
+
+
+class _Caveat(TypedDict, total=False):
+    verified_caveat: str
+    companion_hook: str
+
+
+class _KernelProtection(_Caveat):
+    id: str
+    mechanism: str
+    required_kconfigs: list[str]
+    upstream_behavior: str
+    userspace_required: bool
+
+
+class _UserspaceProtection(_Caveat):
+    id: str
+    helper: str
+    upstream_unit: str
+    required_interfaces: list[str]
+    why_mandatory: str
+
+
+class _OptionalNotes(TypedDict, total=False):
+    conflict: str
+    note: str
+
+
+class _OptionalHelper(_OptionalNotes):
+    id: str
+    helper: str
+    upstream_unit: str
+
+
+class MatrixReport(TypedDict):
+    schema_version: int
+    license: str
+    upstream_pins: _MatrixPins
+    kernel_only_protections: list[_KernelProtection]
+    mandatory_userspace_protections: list[_UserspaceProtection]
+    optional_userspace_helpers: list[_OptionalHelper]
+    known_gaps_and_unsafe_assumptions: list[str]
+
+
+def build_prerequisite_matrix() -> MatrixReport:
     """Return the pinned kernel-vs-userspace PICO 4 power/cooling prerequisite matrix."""
     pkg = CURATED_BY_NAME["pico4-power"]
     expected_pkginfo_depends = ["python", "systemd"]
-    known_gaps: list[str] = []
-    if pkg.pkgname not in STANDALONE_REQUIRED_PACKAGES:
-        known_gaps.append(
-            "target/src/frico_target/standalone_session.py omits pico4-power from STANDALONE_REQUIRED_PACKAGES."
+    in_xr_core = pkg.pkgname in PROFILES["xr-core"]
+    required_by_standalone = pkg.pkgname in STANDALONE_REQUIRED_PACKAGES
+    report = request_power(
+        "power_matrix_findings",
+        {
+            "runtime_depends": list(pkg.runtime_depends),
+            "included_in_xr_core": in_xr_core,
+            "required_by_standalone": required_by_standalone,
+        },
+        "power-matrix-findings",
+    )
+    engine_gaps = report.get("known_gaps")
+    if not isinstance(engine_gaps, list) or any(
+        not isinstance(gap, str) for gap in engine_gaps
+    ):
+        raise PowerPrereqError(
+            "The offline Rust power assessment engine returned invalid matrix findings."
         )
-    if set(pkg.runtime_depends) != set(expected_pkginfo_depends):
-        known_gaps.append(
-            f"target/src/frico_target/catalog.py lists runtime_depends={pkg.runtime_depends!r} for pico4-power, "
-            f"whereas actual pico4-power-2026.12.4-1 .PKGINFO depends on {tuple(expected_pkginfo_depends)!r}."
-        )
-    if pkg.pkgname not in PROFILES["xr-core"]:
-        known_gaps.append(
-            "target/src/frico_target/catalog.py omits pico4-power from the bare 'xr-core' profile "
-            "(resolve_package_selection auto-adds pico4-power when include_standalone_session=True, and "
-            "standalone_session.py enforces staged pico4-fan/battery-guard executables plus live "
-            "pico4-fan.service/state.json and pico4-battery-guard.service/sysfs telemetry checks; "
-            "those preflight checks observe files and daemon telemetry only and do not prove physical "
-            "cooling or battery safety on hardware)."
-        )
+    known_gaps: list[str] = list(engine_gaps)
     known_gaps.extend(
         [
             (
@@ -307,9 +363,8 @@ def build_prerequisite_matrix() -> dict[str, Any]:
                 "omitted_files": dict(PICO4_POWER_OMITTED_FILES),
                 "actual_pkginfo_depends": list(expected_pkginfo_depends),
                 "target_catalog_runtime_depends": list(pkg.runtime_depends),
-                "included_in_xr_core_profile": pkg.pkgname in PROFILES["xr-core"],
-                "required_by_standalone_session": pkg.pkgname
-                in STANDALONE_REQUIRED_PACKAGES,
+                "included_in_xr_core_profile": in_xr_core,
+                "required_by_standalone_session": required_by_standalone,
                 "standalone_required_power_files": list(
                     STANDALONE_REQUIRED_POWER_FILES
                 ),
@@ -460,208 +515,15 @@ def assess_staged_overlay(
     overlay_dir: Path | None = None,
     pkg_path: Path | None = None,
     verify_hashes: bool = True,
-) -> dict[str, Any]:
+) -> OverlayReport:
     """Read-only check of staged pico4-power helpers in a private overlay and/or .pkg.tar.zst."""
-    if overlay_dir is None and pkg_path is None:
-        raise PowerPrereqError("Supply at least one of overlay_dir or pkg_path")
-
-    pkg_sel = CURATED_BY_NAME["pico4-power"]
-    checks: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    observed: dict[str, Any] = {"overlay_dir": None, "package": None}
-    if not verify_hashes:
-        warnings.append(
-            "Pin verification skipped: this read-only inspection does not authenticate inputs."
-        )
-
-    if pkg_path is not None:
-        pkg_abs = _ensure_private_offline_path(pkg_path, label="pico4-power package")
-        if verify_hashes:
-            try:
-                pkg_sha, comp_size = verify_file_sha256(
-                    pkg_abs,
-                    pkg_sel.sha256,
-                    max_bytes=MAX_PKG_COMPRESSED_BYTES,
-                    label=pkg_sel.filename,
-                )
-            except IntegrityError as exc:
-                checks.append(_check_record("package_sha256", False, str(exc)))
-                return {
-                    "schema_version": 1,
-                    "audit_kind": "staged-power-overlay",
-                    "passed": False,
-                    "services_activated": False,
-                    "session_launch_ready": False,
-                    "real_hardware_safety_verified": False,
-                    "observed": observed,
-                    "checks": checks,
-                    "blocking_reasons": [str(exc)],
-                    "warnings": warnings,
-                }
-        else:
-            pkg_sha, comp_size = sha256_file_bounded(
-                pkg_abs, max_bytes=MAX_PKG_COMPRESSED_BYTES, follow_symlinks=False
-            )
-        checks.append(
-            _check_record(
-                "package_sha256",
-                True,
-                f"{'Verified' if verify_hashes else 'Inspected'} {pkg_abs.name} ({comp_size} bytes, sha256={pkg_sha[:16]}...).",
-            )
-        )
-
-        raw_tar = _decompress_pkg_tar_bounded(pkg_abs)
-        pkg_depends: list[str] = []
-        member_hashes: dict[str, str] = {}
-        with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as tf:
-            for m in tf.getmembers():
-                raw_name = m.name.removeprefix("./")
-                if raw_name == ".PKGINFO" and m.isreg():
-                    ef = tf.extractfile(m)
-                    assert ef is not None
-                    txt = ef.read(MAX_PKGINFO_BYTES).decode("utf-8", errors="replace")
-                    for line in txt.splitlines():
-                        if "=" in line and not line.strip().startswith("#"):
-                            k, v = [p.strip() for p in line.split("=", 1)]
-                            if k == "depend" and v:
-                                pkg_depends.append(v)
-                    continue
-                if raw_name.startswith(".") or not m.isreg():
-                    continue
-                try:
-                    norm = normalize_virtual_path(raw_name)
-                except VfsError as exc:
-                    raise PowerPrereqError(
-                        f"Unsafe tar path in {pkg_abs.name}: {exc}"
-                    ) from exc
-                ef = tf.extractfile(m)
-                assert ef is not None
-                member_hashes[norm] = hashlib.sha256(ef.read()).hexdigest()
-
-        observed["package"] = {
-            "path": str(pkg_abs),
-            "sha256": pkg_sha,
-            "pkginfo_depends": pkg_depends,
-            "member_count": len(member_hashes),
-        }
-        missing_in_pkg = [
-            p for p in PICO4_POWER_STAGED_HELPER_SHA256 if p not in member_hashes
-        ]
-        bad_member_hashes = [
-            p
-            for p, exp in PICO4_POWER_STAGED_HELPER_SHA256.items()
-            if verify_hashes and p in member_hashes and member_hashes[p] != exp
-        ]
-        if missing_in_pkg or bad_member_hashes:
-            checks.append(
-                _check_record(
-                    "package_helper_contents",
-                    False,
-                    f"Missing helpers={missing_in_pkg}, digest mismatches={bad_member_hashes}.",
-                )
-            )
-        else:
-            checks.append(
-                _check_record(
-                    "package_helper_contents",
-                    True,
-                    f"Found all {len(PICO4_POWER_STAGED_HELPER_SHA256)} curated pico4-power helpers in archive.",
-                )
-            )
-        if set(pkg_depends) != set(pkg_sel.runtime_depends):
-            warnings.append(
-                f"Package .PKGINFO depends ({pkg_depends}) differ from target/src/frico_target/catalog.py "
-                f"runtime_depends ({list(pkg_sel.runtime_depends)})."
-            )
-
-    if overlay_dir is not None:
-        ov_abs = _ensure_private_offline_path(overlay_dir, label="overlay_dir")
-        if (ov_abs / "overlay").is_dir() and (ov_abs / "manifest.json").is_file():
-            ov_root = ov_abs / "overlay"
-        else:
-            ov_root = ov_abs
-        if not ov_root.is_dir():
-            raise PowerPrereqError(f"Overlay root is not a directory: {ov_root}")
-        observed["overlay_dir"] = str(ov_root)
-
-        helper_errs: list[str] = []
-        for rel, exp_sha in PICO4_POWER_STAGED_HELPER_SHA256.items():
-            fp = ov_root / rel
-            if not fp.exists() or os.path.islink(fp) or not fp.is_file():
-                helper_errs.append(f"/{rel}: missing or not a plain regular file")
-                continue
-            mode = stat.S_IMODE(os.lstat(fp).st_mode)
-            if mode & 0o6000:
-                helper_errs.append(f"/{rel}: forbidden suid/sgid mode {mode:04o}")
-            if mode & 0o002:
-                helper_errs.append(f"/{rel}: forbidden world-writable mode {mode:04o}")
-            if not (mode & 0o111):
-                helper_errs.append(f"/{rel}: not executable (mode {mode:04o})")
-            if verify_hashes:
-                actual_sha, _ = sha256_file_bounded(
-                    fp, max_bytes=4 * 1024 * 1024, follow_symlinks=False
-                )
-                if actual_sha != exp_sha:
-                    helper_errs.append(
-                        f"/{rel}: sha256 {actual_sha[:16]}... != pinned {exp_sha[:16]}..."
-                    )
-        if helper_errs:
-            checks.append(
-                _check_record(
-                    "overlay_staged_helpers",
-                    False,
-                    "; ".join(helper_errs),
-                    remediation="Stage verified pico4-power helpers with frico_target using the default profile.",
-                )
-            )
-        else:
-            checks.append(
-                _check_record(
-                    "overlay_staged_helpers",
-                    True,
-                    f"All {len(PICO4_POWER_STAGED_HELPER_SHA256)} pico4-power helpers staged with executable permissions and no suid/sgid or world-write.",
-                )
-            )
-
-        # Ensure offline overlay did not silently activate privileged services or install conflicting logind drop-in
-        unexpected_activated = [
-            rel for rel in PICO4_POWER_OMITTED_FILES if os.path.lexists(ov_root / rel)
-        ]
-        if unexpected_activated:
-            checks.append(
-                _check_record(
-                    "overlay_no_activated_services",
-                    False,
-                    f"Offline overlay unexpectedly contains privileged/conflicting power files: {', '.join(unexpected_activated)}.",
-                    remediation="Keep offline overlays free of auto-enabled systemd units, presets, sleep hooks, and logind overrides.",
-                )
-            )
-        else:
-            checks.append(
-                _check_record(
-                    "overlay_no_activated_services",
-                    True,
-                    "Confirmed zero privileged power systemd units, presets, sleep hooks, or logind overrides in offline overlay.",
-                )
-            )
-
-    warnings.append(
-        "Offline helpers are staged only with zero services activated; operator provisioning of live "
-        "pico4-fan, pico4-fan.sleep, and battery-guard is required before launching an immersive session."
+    return assess_overlay(
+        overlay_dir=overlay_dir,
+        pkg_path=pkg_path,
+        verify_hashes=verify_hashes,
+        package=CURATED_BY_NAME["pico4-power"],
+        decompress=_decompress_pkg_tar_bounded,
     )
-    blocking_reasons = [c["detail"] for c in checks if c["blocking"] and not c["ok"]]
-    return {
-        "schema_version": 1,
-        "audit_kind": "staged-power-overlay",
-        "passed": len(blocking_reasons) == 0,
-        "services_activated": False,
-        "session_launch_ready": False,
-        "real_hardware_safety_verified": False,
-        "observed": observed,
-        "checks": checks,
-        "blocking_reasons": blocking_reasons,
-        "warnings": warnings,
-    }
 
 
 def _extract_helpers_from_pkg(
@@ -725,7 +587,7 @@ def run_upstream_dry_run_sandbox(
     work_dir: Path,
     pkg_path: Path | None = None,
     helpers_dir: Path | None = None,
-) -> dict[str, Any]:
+) -> DryRunReport:
     """Exercise upstream pico4-fan & battery-guard software-only --dry-run modes in bwrap --unshare-all.
 
     Runs only helpers matching the pinned SHA-256 digests. Uses synthetic,
@@ -742,41 +604,46 @@ def run_upstream_dry_run_sandbox(
     )
 
 
-def _format_text(payload: dict[str, Any]) -> str:
-    kind = payload.get("audit_kind")
-    if kind is None:
+def _format_text(
+    payload: MatrixReport | KernelReport | OverlayReport | TreeReport | DryRunReport,
+) -> str:
+    if "upstream_pins" in payload:
+        matrix = cast("MatrixReport", payload)
         lines = [
             (
-                f"PICO 4 Power & Cooling Prerequisites Matrix (packages {payload['upstream_pins']['packages_tag']} / "
-                f"kernel {payload['upstream_pins']['kernel']['tag']})"
+                f"PICO 4 Power & Cooling Prerequisites Matrix (packages {matrix['upstream_pins']['packages_tag']} / "
+                f"kernel {matrix['upstream_pins']['kernel']['tag']})"
             ),
             "  Kernel-only protections:",
         ]
-        for item in payload["kernel_only_protections"]:
+        for item in matrix["kernel_only_protections"]:
             lines.append(f"    - {item['id']}: {item['mechanism']}")
         lines.append(
             "  Mandatory userspace protections (required before immersive XR session):"
         )
-        for item in payload["mandatory_userspace_protections"]:
+        for item in matrix["mandatory_userspace_protections"]:
             lines.append(
                 f"    - {item['id']}: {item['helper']} ({item['upstream_unit']})"
             )
         lines.append("  Flagged gaps / unsafe assumptions:")
-        for gap in payload["known_gaps_and_unsafe_assumptions"]:
+        for gap in matrix["known_gaps_and_unsafe_assumptions"]:
             lines.append(f"    ! {gap}")
         return "\n".join(lines)
 
-    status = payload.get("status") or ("PASS" if payload.get("passed") else "FAIL")
+    report = payload
+    wire = cast("dict[str, object]", report)
+    kind = report["audit_kind"]
+    status = wire.get("status") or ("PASS" if wire.get("passed") else "FAIL")
     lines = [
-        f"[{kind}] status={status} real_hardware_safety_verified={payload.get('real_hardware_safety_verified')}"
+        f"[{kind}] status={status} real_hardware_safety_verified={report['real_hardware_safety_verified']}"
     ]
-    for c in payload.get("checks", []):
+    for c in cast("list[PowerCheck]", wire.get("checks", [])):
         mark = "OK" if c["ok"] else "BLOCK"
         lines.append(f"  [{mark}] {c['check']}: {c['detail']}")
-    for s in payload.get("scenarios", []):
+    for s in cast("list[DryRunScenario]", wire.get("scenarios", [])):
         mark = "OK" if s["passed"] else "FAIL"
         lines.append(f"  [{mark}] ({s['category']}) {s['scenario']}: {s['observed']}")
-    for w in payload.get("warnings", []):
+    for w in cast("list[str]", wire.get("warnings", [])):
         lines.append(f"  [WARN] {w}")
     return "\n".join(lines)
 
@@ -840,6 +707,7 @@ def main(argv: list[str] | None = None) -> int:
     p_dry.add_argument("--format", choices=("text", "json"), default="text")
 
     args = parser.parse_args(argv)
+    result: MatrixReport | KernelReport | OverlayReport | TreeReport | DryRunReport
     try:
         if args.command == "matrix":
             result = build_prerequisite_matrix()
