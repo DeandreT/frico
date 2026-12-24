@@ -228,6 +228,18 @@ conflict/unsafe-lower refusals, target metadata checks, and guest-only
 unmount/poweroff. Neither layer executes. The observations for activation,
 physical boot, DRM, and Steam remain false.
 
+For the synthetic Steam loader comparison, build `compose-init` with
+`--features loader-preflight-fixture` and record that static init's SHA-256.
+With the paired trusted host `frico-rs` available (`FRICO_RS_BIN` for a trusted
+prebuilt), use `PYTHONPATH=vm:src python3 -B -m tests.guest_loader_preflight_wired`
+with the selector, kernel, init, digest, and work directory options shown below.
+After verifying the read-only, noexec composition and synthetic metadata,
+trusted PID 1 reports a nonce-bound digest of the Rust preflight result.
+The test requires host and guest results to agree on both a satisfied static
+closure and a missing-second-hop refusal, with unchanged volume bytes and
+clean shutdown. Fixture success is evidence of agreement on that case, not
+evidence of a real Steam runtime.
+
 For the wired synthetic test, use the locked MIT `vm/compose-init` crate
 built offline as a static `aarch64-unknown-linux-musl` executable, the pinned
 prebuilt selector and Phoenix archive, and local `sfdisk`, `mkfs.btrfs`, `btrfs`,

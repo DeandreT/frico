@@ -58,6 +58,7 @@ GUEST_FAILURES = frozenset(
         "mount_contract",
         "system_metadata",
         "fixture_metadata",
+        "loader_fixture",
         "write_probe",
         "unmount",
         "target_index",
@@ -198,6 +199,7 @@ class BtrfsReport(_ReportBase, total=False):
     target_leaves_checked: int
     system_directories_checked: int
     synthetic_metadata_checked: bool
+    loader_fixture_sha256: str
     lower_and_merge_writes_refused: bool
 
 
@@ -322,6 +324,7 @@ class _Evidence:
     result: str
     shutdown: bool
     shared: int = 0
+    loader_fixture_sha256: str | None = None
 
 
 def _evidence(
@@ -345,6 +348,22 @@ def _evidence(
         for line in lines[events[1][0] + 1 :]
     )
     result = events[0][1]
+    loader_prefix = f"FRICO_LOADER_FIXTURE {nonce} ".encode()
+    loader_events = [
+        (i, line.removeprefix(loader_prefix))
+        for i, line in enumerate(lines)
+        if line.startswith(loader_prefix)
+    ]
+    loader_digest = None
+    if loader_events:
+        if (
+            not metadata_fixture
+            or len(loader_events) != 1
+            or loader_events[0][0] >= events[0][0]
+            or re.fullmatch(rb"[0-9a-f]{64}", loader_events[0][1]) is None
+        ):
+            return _Evidence("invalid_evidence", clean_shutdown)
+        loader_digest = loader_events[0][1].decode("ascii")
     match = re.fullmatch(
         rb"pass ([0-9]{1,20}) ([0-9]{1,4}) ([0-9]{1,4}) ([01])", result
     )
@@ -355,7 +374,7 @@ def _evidence(
         and 1 <= int(match[3]) <= target.directories + 1
         and int(match[4]) == int(metadata_fixture)
     ):
-        return _Evidence("pass", clean_shutdown, int(match[3]))
+        return _Evidence("pass", clean_shutdown, int(match[3]), loader_digest)
     reason = result.removeprefix(b"fail ").decode("ascii", "replace")
     if result.startswith(b"fail ") and reason in GUEST_FAILURES:
         return _Evidence(reason, clean_shutdown and reason != "unmount")
@@ -464,6 +483,8 @@ def compose_verified_volume(
                             synthetic_metadata_checked=metadata_fixture,
                             lower_and_merge_writes_refused=True,
                         )
+                        if evidence.loader_fixture_sha256 is not None:
+                            report["loader_fixture_sha256"] = evidence.loader_fixture_sha256
                     else:
                         report["error"] = f"qemu_{stop or 'guest_failed'}"
             finally:

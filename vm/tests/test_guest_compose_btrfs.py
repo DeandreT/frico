@@ -138,6 +138,27 @@ class SealedHandoffTests(unittest.TestCase):
             )
             self.assertEqual(evidence.result, "invalid_evidence")
 
+    def test_loader_fixture_digest_requires_a_single_pre_result_metadata_marker(self) -> None:
+        nonce = "a" * 32
+        marker = f"FRICO_COMPOSE_BTRFS {nonce} ".encode()
+        receipt = f"FRICO_LOADER_FIXTURE {nonce} ".encode()
+        digest = b"7" * 64
+        note = receipt + digest + b"\n"
+        terminal = marker + b"pass 5 1 1 1\n"
+        shutdown = marker + b"shutdown\nreboot: Power down\n"
+        accepted = compose._evidence(note + terminal + shutdown, nonce, 5, TARGET, True)
+        self.assertEqual(accepted.result, "pass")
+        self.assertEqual(accepted.loader_fixture_sha256, digest.decode())
+        for output, metadata in (
+            (note + note + terminal + shutdown, True),
+            (terminal + note + shutdown, True),
+            (note + terminal.replace(b"1 1 1", b"1 1 0") + shutdown, False),
+            (receipt + b"bad\n" + terminal + shutdown, True),
+        ):
+            refused = compose._evidence(output, nonce, 5, TARGET, metadata)
+            self.assertEqual(refused.result, "invalid_evidence")
+            self.assertIsNone(refused.loader_fixture_sha256)
+
     def _selector_case(self) -> tuple[receiver.SelectionPins, dict[str, object]]:
         pins = receiver.SelectionPins(
             "1" * 64, 16384, len(self.data), self.volume.sha256, 5

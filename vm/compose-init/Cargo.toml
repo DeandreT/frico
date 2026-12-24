@@ -6,8 +6,13 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+loader-preflight-fixture = ["dep:artifact-integrity", "dep:serde_json"]
+
 [dependencies]
+artifact-integrity = { path = "../../rust/artifact-integrity", optional = true }
 libc = "=0.2.191"
+serde_json = { version = "=1.0.157", optional = true }
 sha2 = "=0.11.3"
 
 [profile.release]
