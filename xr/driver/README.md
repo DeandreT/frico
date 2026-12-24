@@ -82,6 +82,12 @@ The stereo client builds offline from locked Cargo dependencies and the supplied
 
 Run the stereo client's Rust lifecycle and readback fixtures with `cargo +nightly nextest run --offline --locked --manifest-path xr/driver/stereo-frame/Cargo.toml`.
 
+The test-only `frico-xr-headless-session-check` binary shares this crate's OpenXR
+loader and header-derived ABI. The `headless-session` build without default
+features needs only OpenXR headers and checks the genuine `XR_MND_headless`
+session, refresh-rate and simulated pose results. The diagnostics run it under
+the separate Rust sandbox supervisor in `xr/tests/sandbox-exec/`.
+
 ## Offline Tests
 
 ```bash

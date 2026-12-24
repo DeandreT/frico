@@ -12,9 +12,10 @@ mod pixels;
 mod renderer;
 mod report;
 mod session;
+mod xr_values;
 
-use dispatch::{VkLoader, XrLoader};
-use gpu::Gpu;
+use dispatch::XrLoader;
+use gpu::{Gpu, VkLoader};
 use openxr::{GraphicsFns, Instance};
 use options::Options;
 use report::Report;
