@@ -2,36 +2,46 @@
 """Offline developer entry-point suite; keep established test IDs and discovery."""
 
 if __package__:
-    from .dev_entrypoint_cases import plan_base
-    from .dev_entrypoint_cases import plan_guards
-    from .dev_entrypoint_cases import plan_runtime
-    from .dev_entrypoint_cases import fetch_transfers
-    from .dev_entrypoint_cases import fetch_guards
-    from .dev_entrypoint_cases import native
-    from .dev_entrypoint_cases import vm
-    from .dev_entrypoint_cases import suites
-    from .dev_entrypoint_cases import vm_guards
-    from .dev_entrypoint_cases import clean_base
-    from .dev_entrypoint_cases import native_boot
+    from .dev_entrypoint_cases import (
+        clean_base,
+        fetch_guards,
+        fetch_transfers,
+        native,
+        native_boot,
+        plan_base,
+        plan_guards,
+        plan_runtime,
+        suites,
+        vm,
+        vm_guards,
+    )
 else:
-    from dev_entrypoint_cases import plan_base
-    from dev_entrypoint_cases import plan_guards
-    from dev_entrypoint_cases import plan_runtime
-    from dev_entrypoint_cases import fetch_transfers
-    from dev_entrypoint_cases import fetch_guards
-    from dev_entrypoint_cases import native
-    from dev_entrypoint_cases import vm
-    from dev_entrypoint_cases import suites
-    from dev_entrypoint_cases import vm_guards
-    from dev_entrypoint_cases import clean_base
-    from dev_entrypoint_cases import native_boot
+    from dev_entrypoint_cases import (
+        clean_base,
+        fetch_guards,
+        fetch_transfers,
+        native,
+        native_boot,
+        plan_base,
+        plan_guards,
+        plan_runtime,
+        suites,
+        vm,
+        vm_guards,
+    )
 
 
-class TestShippedManifestPlan(plan_base.BaseManifestCases, plan_guards.ManifestGuardCases, plan_runtime.RuntimeManifestCases):
+class TestShippedManifestPlan(
+    plan_base.BaseManifestCases,
+    plan_guards.ManifestGuardCases,
+    plan_runtime.RuntimeManifestCases,
+):
     pass
 
 
-class TestFetchInputsLoopback(fetch_transfers.TransferCases, fetch_guards.TransferGuardCases):
+class TestFetchInputsLoopback(
+    fetch_transfers.TransferCases, fetch_guards.TransferGuardCases
+):
     pass
 
 
@@ -39,7 +49,9 @@ class TestNativeEntrypoints(native.NativeCases):
     pass
 
 
-class TestVmBootAndSuiteIsolation(vm.VmCases, suites.SuiteCases, vm_guards.VmGuardCases):
+class TestVmBootAndSuiteIsolation(
+    vm.VmCases, suites.SuiteCases, vm_guards.VmGuardCases
+):
     pass
 
 

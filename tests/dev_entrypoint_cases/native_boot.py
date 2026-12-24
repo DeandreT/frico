@@ -10,7 +10,8 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from .fixtures import REPO_ROOT, TOOL_PATH, frico_dev
+
+from .fixtures import REPO_ROOT, TOOL_PATH, RecordingRunner, frico_dev
 
 
 class NativeBootCases(unittest.TestCase):
@@ -31,11 +32,8 @@ class NativeBootCases(unittest.TestCase):
             drv_probe.write_bytes(b"\x7fELF-drv")
             work = root / "work"
 
-            calls: list[tuple[list[str], dict[str, str], str]] = []
-
-            def fake_runner(cmd, **kwargs):
-                calls.append((list(cmd), dict(kwargs["env"]), kwargs["cwd"]))
-                return subprocess.CompletedProcess(cmd, 0)
+            fake_runner = RecordingRunner()
+            calls = fake_runner.calls
 
             old_pp = os.environ.get("PYTHONPATH")
             os.environ["PYTHONPATH"] = "/polluted/native-boot"
@@ -165,44 +163,52 @@ class NativeBootCases(unittest.TestCase):
                 with mock.patch.object(
                     frico_dev,
                     "run_native_boot",
-                    side_effect=lambda **kwargs: orig_boot(runner=fake_runner, **kwargs),
+                    side_effect=lambda **kwargs: orig_boot(
+                        runner=fake_runner, **kwargs
+                    ),
                 ):
-                    rc_cli = frico_dev.main([
-                        "--extra-args",
-                        f"--verify-only --format json --xr-probe-bin {xr_probe}",
-                        "native-boot",
-                        "--bundle-dir",
-                        str(bundle),
-                        "--inputs-dir",
-                        str(inputs),
-                    ])
+                    rc_cli = frico_dev.main(
+                        [
+                            "--extra-args",
+                            f"--verify-only --format json --xr-probe-bin {xr_probe}",
+                            "native-boot",
+                            "--bundle-dir",
+                            str(bundle),
+                            "--inputs-dir",
+                            str(inputs),
+                        ]
+                    )
                     self.assertEqual(rc_cli, 0)
                     self.assertIn("--verify-only", calls[-1][0])
                     self.assertIn("--xr-probe-bin", calls[-1][0])
                     self.assertNotIn("--ephemeral-overlay", calls[-1][0])
 
-                    rc_cli_ov_v = frico_dev.main([
-                        "--extra-args",
-                        "--verify-only --ephemeral-overlay --format json",
-                        "native-boot",
-                        "--bundle-dir",
-                        str(bundle),
-                        "--inputs-dir",
-                        str(inputs),
-                    ])
+                    rc_cli_ov_v = frico_dev.main(
+                        [
+                            "--extra-args",
+                            "--verify-only --ephemeral-overlay --format json",
+                            "native-boot",
+                            "--bundle-dir",
+                            str(bundle),
+                            "--inputs-dir",
+                            str(inputs),
+                        ]
+                    )
                     self.assertEqual(rc_cli_ov_v, 0)
                     self.assertIn("--verify-only", calls[-1][0])
                     self.assertIn("--ephemeral-overlay", calls[-1][0])
 
-                    rc_cli_ov_live = frico_dev.main([
-                        "--extra-args",
-                        "--ephemeral-overlay --format json",
-                        "native-boot",
-                        "--bundle-dir",
-                        str(bundle),
-                        "--inputs-dir",
-                        str(inputs),
-                    ])
+                    rc_cli_ov_live = frico_dev.main(
+                        [
+                            "--extra-args",
+                            "--ephemeral-overlay --format json",
+                            "native-boot",
+                            "--bundle-dir",
+                            str(bundle),
+                            "--inputs-dir",
+                            str(inputs),
+                        ]
+                    )
                     self.assertEqual(rc_cli_ov_live, 0)
                     self.assertNotIn("--verify-only", calls[-1][0])
                     self.assertIn("--ephemeral-overlay", calls[-1][0])
@@ -249,13 +255,31 @@ class NativeBootCases(unittest.TestCase):
                 ({"inputs_dir": inputs_link}, "Refusing symlink --inputs-dir"),
                 ({"ext4_image": ext4_img}, "must be provided together"),
                 ({"ext4_manifest": ext4_man}, "must be provided together"),
-                ({"ext4_image": root / "no.ext4", "ext4_manifest": ext4_man}, "--ext4-image file not found"),
-                ({"ext4_image": probe_link, "ext4_manifest": ext4_man}, "Refusing symlink --ext4-image"),
-                ({"ext4_image": ext4_img, "ext4_manifest": probe_link}, "Refusing symlink --ext4-manifest"),
+                (
+                    {"ext4_image": root / "no.ext4", "ext4_manifest": ext4_man},
+                    "--ext4-image file not found",
+                ),
+                (
+                    {"ext4_image": probe_link, "ext4_manifest": ext4_man},
+                    "Refusing symlink --ext4-image",
+                ),
+                (
+                    {"ext4_image": ext4_img, "ext4_manifest": probe_link},
+                    "Refusing symlink --ext4-manifest",
+                ),
                 ({"xr_probe_bin": str(probe_link)}, "Refusing symlink --xr-probe-bin"),
-                ({"xr_probe_bin": str(root / "no-probe")}, "--xr-probe-bin file not found"),
-                ({"xr_driver_probe_bin": str(probe_link)}, "Refusing symlink --xr-driver-probe-bin"),
-                ({"xr_driver_probe_bin": str(root / "no-drv")}, "--xr-driver-probe-bin file not found"),
+                (
+                    {"xr_probe_bin": str(root / "no-probe")},
+                    "--xr-probe-bin file not found",
+                ),
+                (
+                    {"xr_driver_probe_bin": str(probe_link)},
+                    "Refusing symlink --xr-driver-probe-bin",
+                ),
+                (
+                    {"xr_driver_probe_bin": str(root / "no-drv")},
+                    "--xr-driver-probe-bin file not found",
+                ),
                 ({"workdir": REPO_ROOT / "bad-work"}, "--workdir must be outside"),
                 ({"workdir": work_link}, "Refusing symlink --workdir"),
                 ({"timeout": float("nan")}, "--timeout must be a finite number"),
@@ -265,9 +289,11 @@ class NativeBootCases(unittest.TestCase):
                 ({"probe_mode": "evil"}, "Invalid --probe-mode"),
                 ({"nonce": "bad nonce"}, "--nonce must be"),
             ):
-                with self.subTest(overrides=overrides):
-                    with self.assertRaisesRegex(frico_dev.DevToolError, pattern):
-                        frico_dev.run_native_boot(**(base_opts | overrides))
+                with (
+                    self.subTest(overrides=overrides),
+                    self.assertRaisesRegex(frico_dev.DevToolError, pattern),
+                ):
+                    frico_dev.run_native_boot(**(base_opts | overrides))
             runner.assert_not_called()
 
             # Real CLI help + Make help + missing Make vars + zero Make/shell injection
@@ -300,7 +326,10 @@ class NativeBootCases(unittest.TestCase):
             self.assertIn("--ephemeral-overlay", res_make_help.stdout)
 
             # Verify Make EXTRA_ARGS passes --ephemeral-overlay safely to both verify-only and live without running
-            for extra_val in ("--ephemeral-overlay", "--verify-only --ephemeral-overlay"):
+            for extra_val in (
+                "--ephemeral-overlay",
+                "--verify-only --ephemeral-overlay",
+            ):
                 res_dry = subprocess.run(
                     [
                         "make",
@@ -377,4 +406,6 @@ class NativeBootCases(unittest.TestCase):
             )
             self.assertNotEqual(res_inj.returncode, 0)
             for marker in (m1, m2, m3):
-                self.assertFalse(marker.exists(), f"Injection executed and created {marker}")
+                self.assertFalse(
+                    marker.exists(), f"Injection executed and created {marker}"
+                )

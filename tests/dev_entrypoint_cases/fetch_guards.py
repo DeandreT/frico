@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import os
+
 from .fixtures import frico_dev
 from .loopback_fixture import LoopbackFixture
 
 
 class TransferGuardCases(LoopbackFixture):
-    def test_refuses_inside_repo_symlink_existing_and_dangling_destinations(self) -> None:
+    def test_refuses_inside_repo_symlink_existing_and_dangling_destinations(
+        self,
+    ) -> None:
         inside = self.fake_repo / "sub-inputs"
         with self.assertRaisesRegex(frico_dev.DevToolError, "outside the repository"):
             frico_dev.stage_inputs(
@@ -113,9 +116,17 @@ class TransferGuardCases(LoopbackFixture):
         self.assertFalse(os.path.lexists(dest))
 
     def test_refuses_excessive_redirects(self) -> None:
-        self.routes["/redirect-kernel"] = (302, {"Location": f"{self.base_url}/r1"}, b"")
+        self.routes["/redirect-kernel"] = (
+            302,
+            {"Location": f"{self.base_url}/r1"},
+            b"",
+        )
         for step in range(1, 7):
-            self.routes[f"/r{step}"] = (302, {"Location": f"{self.base_url}/r{step + 1}"}, b"")
+            self.routes[f"/r{step}"] = (
+                302,
+                {"Location": f"{self.base_url}/r{step + 1}"},
+                b"",
+            )
         dest = self.root / "loop-redirect-dest"
         with self.assertRaisesRegex(frico_dev.DevToolError, "Too many HTTP redirects"):
             frico_dev.stage_inputs(

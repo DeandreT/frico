@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
 from .fixtures import REPO_ROOT, _sha256_bytes, _write_fake_repo, frico_dev
 
 
@@ -26,7 +27,9 @@ class RuntimeManifestCases(unittest.TestCase):
         self.assertEqual(len(delta_plan), 20)
         self.assertEqual(len(delta_names), len(set(delta_names)))
         self.assertIn("networkmanager-1.52.1-1.1-aarch64.pkg.tar.zst", delta_names)
-        self.assertIn("steamos-customizations-deckard-20260823.1-2-any.pkg.tar.zst", delta_names)
+        self.assertIn(
+            "steamos-customizations-deckard-20260823.1-2-any.pkg.tar.zst", delta_names
+        )
         self.assertIn("packages.lock", delta_names)
         self.assertNotIn("phoenix-7.2-15-Image.gz", delta_names)
         lock_item = next(i for i in delta_plan if i.filename == "packages.lock")
@@ -72,18 +75,26 @@ class RuntimeManifestCases(unittest.TestCase):
         )
         self.assertEqual(len(all_net), 112)
         self.assertEqual(len({i.filename for i in all_net}), 112)
-        known_total = sum(i.expected_size for i in all_net if i.expected_size is not None)
+        known_total = sum(
+            i.expected_size for i in all_net if i.expected_size is not None
+        )
         self.assertLessEqual(known_total, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 4. Mode refusals
         with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
             frico_dev.load_staging_plan(repo_root=REPO_ROOT, includes=("network",))
         with self.assertRaisesRegex(frico_dev.DevToolError, "--network-delta"):
-            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_steamframe=True)
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_network_delta=True, include_steamframe=True
+            )
         with self.assertRaisesRegex(frico_dev.DevToolError, "--network-delta"):
-            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_native=True)
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_network_delta=True, include_native=True
+            )
         with self.assertRaisesRegex(frico_dev.DevToolError, "--no-xr"):
-            frico_dev.load_staging_plan(repo_root=REPO_ROOT, include_network_delta=True, include_xr=False)
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, include_network_delta=True, include_xr=False
+            )
 
     def test_network_manifest_negative_guards(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -97,9 +108,20 @@ class RuntimeManifestCases(unittest.TestCase):
                 sys_bytes=b"s" * 16,
             )
             # Baselines pass on fake repo
-            self.assertEqual(len(frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)), 3)
             self.assertEqual(
-                len(frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("network",))),
+                len(
+                    frico_dev.load_staging_plan(
+                        repo_root=fake, include_network_delta=True
+                    )
+                ),
+                3,
+            )
+            self.assertEqual(
+                len(
+                    frico_dev.load_staging_plan(
+                        repo_root=fake, include_steamframe=True, includes=("network",)
+                    )
+                ),
                 15,
             )
 
@@ -110,7 +132,9 @@ class RuntimeManifestCases(unittest.TestCase):
             bad = json.loads(json.dumps(net_orig))
             bad["scope_boundaries"]["networkmanager_daemon_launched"] = True
             net_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "networkmanager_daemon_launched=false"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "networkmanager_daemon_launched=false"
+            ):
                 frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
 
             # 2. Refuses missing license_note on krb5 custom license
@@ -124,19 +148,27 @@ class RuntimeManifestCases(unittest.TestCase):
             bad = json.loads(json.dumps(net_orig))
             bad["network_packages"][0]["licenses"] = ["custom"]
             net_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "unrecognized/non-FOSS license"
+            ):
                 frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
 
             # 4. Refuses tampered reused_sources path escape
             bad = json.loads(json.dumps(net_orig))
             bad["reused_sources"]["native_kernel_pins"]["path"] = "../outside.py"
             net_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, r"reused_sources\.native_kernel_pins\.path"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("network",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, r"reused_sources\.native_kernel_pins\.path"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("network",)
+                )
 
             # 5. Refuses duplicate filename between network_packages and reused_sources
             bad = json.loads(json.dumps(net_orig))
-            bad["reused_sources"]["target_catalog"]["packages"].append("networkmanager-test.pkg.tar.zst")
+            bad["reused_sources"]["target_catalog"]["packages"].append(
+                "networkmanager-test.pkg.tar.zst"
+            )
             net_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, "Duplicate pin"):
                 frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
@@ -149,7 +181,9 @@ class RuntimeManifestCases(unittest.TestCase):
             with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
                 frico_dev.load_staging_plan(repo_root=fake, include_network_delta=True)
 
-    def test_shipped_manifest_pico4_runtime_matches_canonical_profile_and_excludes_lavapipe(self) -> None:
+    def test_shipped_manifest_pico4_runtime_matches_canonical_profile_and_excludes_lavapipe(
+        self,
+    ) -> None:
         # Query canonical frico_system_base profile-inputs read-only for exact comparison
         sb_env = os.environ.copy()
         sb_env["PYTHONPATH"] = str((REPO_ROOT / "system" / "base" / "src").resolve())
@@ -209,10 +243,20 @@ class RuntimeManifestCases(unittest.TestCase):
         sf_nat_rt_names = {i.filename for i in sf_nat_rt}
         self.assertEqual(len(sf_nat_rt), 130)
         self.assertEqual(len(sf_nat_rt_names), 130)
-        for required_native in ("sm8250-pico4-phoenix.dtb", "config", "version", "SHA256SUMS", "busybox-1.36.1-2.2-aarch64.pkg.tar.zst"):
+        for required_native in (
+            "sm8250-pico4-phoenix.dtb",
+            "config",
+            "version",
+            "SHA256SUMS",
+            "busybox-1.36.1-2.2-aarch64.pkg.tar.zst",
+        ):
             self.assertIn(required_native, sf_nat_rt_names)
-        self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_rt_names)
-        known_130 = sum(i.expected_size for i in sf_nat_rt if i.expected_size is not None)
+        self.assertNotIn(
+            "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_rt_names
+        )
+        known_130 = sum(
+            i.expected_size for i in sf_nat_rt if i.expected_size is not None
+        )
         self.assertLessEqual(known_130, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 3. Standalone --pico4-runtime-delta matches canonical 25 delta_packages byte-for-byte with 0 overlap vs 112
@@ -234,7 +278,10 @@ class RuntimeManifestCases(unittest.TestCase):
         ):
             self.assertIn(req_delta_fn, delta_by_name)
         self.assertEqual(
-            {p["filename"]: (p["sha256"], p["size_bytes"]) for p in canonical["delta_packages"]},
+            {
+                p["filename"]: (p["sha256"], p["size_bytes"])
+                for p in canonical["delta_packages"]
+            },
             {fn: (it.sha256, it.expected_size) for fn, it in delta_by_name.items()},
         )
         all_112 = frico_dev.load_staging_plan(
@@ -259,14 +306,23 @@ class RuntimeManifestCases(unittest.TestCase):
 
         # 5. Mode refusals
         with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
-            frico_dev.load_staging_plan(repo_root=REPO_ROOT, includes=("pico4-runtime",))
+            frico_dev.load_staging_plan(
+                repo_root=REPO_ROOT, includes=("pico4-runtime",)
+            )
         with self.assertRaisesRegex(frico_dev.DevToolError, "--pico4-runtime-delta"):
             frico_dev.load_staging_plan(
-                repo_root=REPO_ROOT, include_pico4_runtime_delta=True, include_steamframe=True
+                repo_root=REPO_ROOT,
+                include_pico4_runtime_delta=True,
+                include_steamframe=True,
             )
-        with self.assertRaisesRegex(frico_dev.DevToolError, "Do not combine --network-delta and --pico4-runtime-delta"):
+        with self.assertRaisesRegex(
+            frico_dev.DevToolError,
+            "Do not combine --network-delta and --pico4-runtime-delta",
+        ):
             frico_dev.load_staging_plan(
-                repo_root=REPO_ROOT, include_network_delta=True, include_pico4_runtime_delta=True
+                repo_root=REPO_ROOT,
+                include_network_delta=True,
+                include_pico4_runtime_delta=True,
             )
         with self.assertRaisesRegex(frico_dev.DevToolError, "--no-xr"):
             frico_dev.load_staging_plan(
@@ -286,48 +342,74 @@ class RuntimeManifestCases(unittest.TestCase):
             )
             # Baselines pass on fake repo
             self.assertEqual(
-                len(frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)), 1
+                len(
+                    frico_dev.load_staging_plan(
+                        repo_root=fake, include_pico4_runtime_delta=True
+                    )
+                ),
+                1,
             )
             self.assertEqual(
                 len(
                     frico_dev.load_staging_plan(
-                        repo_root=fake, include_steamframe=True, include_native=True, includes=("pico4-runtime",)
+                        repo_root=fake,
+                        include_steamframe=True,
+                        include_native=True,
+                        includes=("pico4-runtime",),
                     )
                 ),
                 13,
             )
 
-            delta_path = fake / "system" / "base" / "manifests" / "pico4_runtime_delta.json"
+            delta_path = (
+                fake / "system" / "base" / "manifests" / "pico4_runtime_delta.json"
+            )
             delta_orig = json.loads(delta_path.read_text(encoding="utf-8"))
 
             # 1. Refuses lavapipe_included=True
             bad = json.loads(json.dumps(delta_orig))
             bad["scope_boundaries"]["lavapipe_included"] = True
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "lavapipe_included=false"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "lavapipe_included=false"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 2. Refuses emulation-only vulkan-swrast smuggled into pico4-runtime
             bad = json.loads(json.dumps(delta_orig))
-            bad["packages"][0]["filename"] = "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst"
+            bad["packages"][0]["filename"] = (
+                "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst"
+            )
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, "emulation-only"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 3. Refuses generic/arbitrary LicenseRef-* token
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["licenses"] = ["LicenseRef-Arbitrary"]
             bad["packages"][0]["verified_spdx_license"] = "LicenseRef-Arbitrary"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "unrecognized/non-FOSS license"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 4. Refuses unreviewed custom pkginfo_licenses
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["pkginfo_licenses"] = ["custom"]
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "unrecognized/non-FOSS license"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 5. Refuses modified verified_spdx_license on reviewed pkginfo mapping (sqlite -> LicenseRef-Sqlite)
             bad = json.loads(json.dumps(delta_orig))
@@ -335,16 +417,24 @@ class RuntimeManifestCases(unittest.TestCase):
             bad["packages"][0]["pkginfo_licenses"] = ["LicenseRef-Sqlite"]
             bad["packages"][0]["verified_spdx_license"] = "MIT"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 5b. Refuses legacy LGPL2.1 / GPL3 on unreviewed package (no broad allowlist widening)
             for legacy_token in ("LGPL2.1", "GPL3"):
                 bad = json.loads(json.dumps(delta_orig))
                 bad["packages"][0]["pkginfo_licenses"] = [legacy_token]
                 delta_path.write_text(json.dumps(bad), encoding="utf-8")
-                with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS license"):
-                    frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                with self.assertRaisesRegex(
+                    frico_dev.DevToolError, "unrecognized/non-FOSS license"
+                ):
+                    frico_dev.load_staging_plan(
+                        repo_root=fake, include_pico4_runtime_delta=True
+                    )
 
             # 5c. Refuses narrowed v4l-utils verified_spdx_license omitting GPL-2.0-or-later
             bad = json.loads(json.dumps(delta_orig))
@@ -352,22 +442,32 @@ class RuntimeManifestCases(unittest.TestCase):
             bad["packages"][0]["pkginfo_licenses"] = ["LGPL"]
             bad["packages"][0]["verified_spdx_license"] = "LGPL-2.1-or-later"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 6. Refuses disallowed host
             bad = json.loads(json.dumps(delta_orig))
-            bad["packages"][0]["url"] = "https://untrusted.example/python-test.pkg.tar.zst"
+            bad["packages"][0]["url"] = (
+                "https://untrusted.example/python-test.pkg.tar.zst"
+            )
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, "allowlist"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 7. Refuses foreign arch x86_64
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["arch"] = "x86_64"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, r"\.arch"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             # 8. Refuses symlinked pico4_runtime_delta.json
             outside = Path(td) / "outside_rt.json"
@@ -375,7 +475,9 @@ class RuntimeManifestCases(unittest.TestCase):
             delta_path.unlink()
             os.symlink(outside, delta_path)
             with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
             delta_path.unlink()
             delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
 
@@ -383,10 +485,14 @@ class RuntimeManifestCases(unittest.TestCase):
             cli_path = fake / "system" / "base" / "src" / "frico_system_base" / "cli.py"
             cli_orig = cli_path.read_text(encoding="utf-8")
             cli_path.write_text(
-                cli_orig.replace("system/network/network_pins.json", "../outside/evil.json"),
+                cli_orig.replace(
+                    "system/network/network_pins.json", "../outside/evil.json"
+                ),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unsupported reused manifest"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unsupported reused manifest"
+            ):
                 frico_dev.load_staging_plan(
                     repo_root=fake, include_steamframe=True, includes=("pico4-runtime",)
                 )
@@ -408,19 +514,29 @@ class RuntimeManifestCases(unittest.TestCase):
             bad["packages"][0].pop("pkginfo_licenses", None)
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, r"pkginfo_licenses"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["pkginfo_licenses"] = []
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, r"pkginfo_licenses must not be empty"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, r"pkginfo_licenses must not be empty"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["licenses"] = []
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, r"\.licenses must not be empty"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, r"\.licenses must not be empty"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
             delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
 
             # 12. Refuses delta pin/license mismatch or unverified delta filename from profile-inputs CLI
@@ -428,30 +544,54 @@ class RuntimeManifestCases(unittest.TestCase):
                 cli_orig.replace('"sha256": pkg["sha256"],', '"sha256": "a" * 64,'),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "pico4-runtime delta pin mismatch"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "pico4-runtime delta pin mismatch"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             cli_path.write_text(
-                cli_orig.replace('"filename": pkg["filename"],', '"filename": "rogue-delta.pkg.tar.zst",'),
+                cli_orig.replace(
+                    '"filename": pkg["filename"],',
+                    '"filename": "rogue-delta.pkg.tar.zst",',
+                ),
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(frico_dev.DevToolError, "is missing from"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
 
             cli_path.write_text(
-                cli_orig.replace('"licenses": list(pkg["licenses"]),', '"licenses": ["MIT"],'),
+                cli_orig.replace(
+                    '"licenses": list(pkg["licenses"]),', '"licenses": ["MIT"],'
+                ),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "pico4-runtime delta license mismatch"):
-                frico_dev.load_staging_plan(repo_root=fake, include_pico4_runtime_delta=True)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "pico4-runtime delta license mismatch"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_pico4_runtime_delta=True
+                )
             cli_path.write_text(cli_orig, encoding="utf-8")
 
-    def test_shipped_manifest_gamescope_matches_layer_inputs_implies_pico4_runtime_and_excludes_lavapipe(self) -> None:
+    def test_shipped_manifest_gamescope_matches_layer_inputs_implies_pico4_runtime_and_excludes_lavapipe(
+        self,
+    ) -> None:
         env = os.environ.copy()
         env["PYTHONPATH"] = str((REPO_ROOT / "system" / "gamescope" / "src").resolve())
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         res = subprocess.run(
-            [sys.executable, "-m", "frico_system_gamescope", "layer-inputs", "--format", "json"],
+            [
+                sys.executable,
+                "-m",
+                "frico_system_gamescope",
+                "layer-inputs",
+                "--format",
+                "json",
+            ],
             cwd=str(REPO_ROOT),
             env=env,
             capture_output=True,
@@ -480,7 +620,10 @@ class RuntimeManifestCases(unittest.TestCase):
             include_steamframe=True,
             includes=("pico4-runtime", "gamescope"),
         )
-        self.assertEqual([(i.filename, i.sha256) for i in sf_gs], [(i.filename, i.sha256) for i in sf_rt_gs])
+        self.assertEqual(
+            [(i.filename, i.sha256) for i in sf_gs],
+            [(i.filename, i.sha256) for i in sf_rt_gs],
+        )
         sf_gs_by_name = {i.filename: i for i in sf_gs}
         self.assertEqual(len(sf_gs), 175)
         self.assertEqual(len(sf_gs_by_name), 175)
@@ -506,8 +649,12 @@ class RuntimeManifestCases(unittest.TestCase):
         sf_nat_gs_names = {i.filename for i in sf_nat_gs}
         self.assertEqual(len(sf_nat_gs), 178)
         self.assertEqual(len(sf_nat_gs_names), 178)
-        self.assertNotIn("vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_gs_names)
-        known_178 = sum(i.expected_size for i in sf_nat_gs if i.expected_size is not None)
+        self.assertNotIn(
+            "vulkan-swrast-1:25.2.7-1-aarch64.pkg.tar.zst", sf_nat_gs_names
+        )
+        known_178 = sum(
+            i.expected_size for i in sf_nat_gs if i.expected_size is not None
+        )
         self.assertLessEqual(known_178, frico_dev.MAX_TOTAL_FETCH_BYTES)
 
         # 3. Full combined all-includes (137 + 48 = 185 unique files), <= cap
@@ -515,7 +662,14 @@ class RuntimeManifestCases(unittest.TestCase):
             repo_root=REPO_ROOT,
             include_steamframe=True,
             include_native=True,
-            includes=("xr-service", "turnip", "audio", "network", "pico4-runtime", "gamescope"),
+            includes=(
+                "xr-service",
+                "turnip",
+                "audio",
+                "network",
+                "pico4-runtime",
+                "gamescope",
+            ),
         )
         self.assertEqual(len(all_185), 185)
         self.assertEqual(len({i.filename for i in all_185}), 185)
@@ -537,9 +691,22 @@ class RuntimeManifestCases(unittest.TestCase):
                 xr_bytes=b"X" * 16,
                 sys_bytes=b"S" * 16,
             )
-            delta_path = fake / "system" / "gamescope" / "manifests" / "pico4_gamescope_delta.json"
+            delta_path = (
+                fake
+                / "system"
+                / "gamescope"
+                / "manifests"
+                / "pico4_gamescope_delta.json"
+            )
             delta_orig = json.loads(delta_path.read_text(encoding="utf-8"))
-            cli_path = fake / "system" / "gamescope" / "src" / "frico_system_gamescope" / "cli.py"
+            cli_path = (
+                fake
+                / "system"
+                / "gamescope"
+                / "src"
+                / "frico_system_gamescope"
+                / "cli.py"
+            )
             cli_orig = cli_path.read_text(encoding="utf-8")
 
             # Sanity: valid fake repo succeeds and implies pico4-runtime
@@ -556,65 +723,101 @@ class RuntimeManifestCases(unittest.TestCase):
             bad = json.loads(json.dumps(delta_orig))
             bad["scope_boundaries"]["lavapipe_included"] = True
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "lavapipe_included=false"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "lavapipe_included=false"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 2. Refuses steamvr_or_steam_client_included=true
             bad = json.loads(json.dumps(delta_orig))
             bad["scope_boundaries"]["steamvr_or_steam_client_included"] = True
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "steamvr_or_steam_client_included=false"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "steamvr_or_steam_client_included=false"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 3. Refuses smuggled emulation-only package name (vulkan-swrast)
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][2]["filename"] = "vulkan-swrast-smuggled.pkg.tar.zst"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "emulation-only artifact"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "emulation-only artifact"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 4. Refuses unapproved overpressure_lock_match=False on non-overpressure-gamescope package
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][2]["overpressure_lock_match"] = False
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "overpressure_lock_match=true"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "overpressure_lock_match=true"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 5. Refuses arbitrary LicenseRef-* wildcard
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][2]["pkginfo_licenses"] = ["LicenseRef-Unreviewed"]
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "unrecognized/non-FOSS"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 6. Refuses modified verified_spdx_license on reviewed pkginfo mapping (libavif)
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][2]["verified_spdx_license"] = "MIT"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unreviewed/modified verified_spdx_license"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 7. Refuses standalone AOM-Patent-1.0 on an unrelated package
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][2]["pkginfo_licenses"] = ["BSD-2-Clause"]
             bad["packages"][2]["verified_spdx_license"] = "AOM-Patent-1.0"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "unrecognized/non-FOSS"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "unrecognized/non-FOSS"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 8. Refuses disallowed host
             bad = json.loads(json.dumps(delta_orig))
-            bad["packages"][0]["url"] = "https://evil.example.invalid/overpressure-gamescope-test.pkg.tar.zst"
+            bad["packages"][0]["url"] = (
+                "https://evil.example.invalid/overpressure-gamescope-test.pkg.tar.zst"
+            )
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
-            with self.assertRaisesRegex(frico_dev.DevToolError, "outside the pinned public FOSS allowlist"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "outside the pinned public FOSS allowlist"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 9. Refuses foreign arch x86_64
             bad = json.loads(json.dumps(delta_orig))
             bad["packages"][0]["arch"] = "x86_64"
             delta_path.write_text(json.dumps(bad), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, r"\.arch"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
 
             # 10. Refuses symlinked pico4_gamescope_delta.json
             outside = Path(td) / "outside_gs.json"
@@ -622,7 +825,9 @@ class RuntimeManifestCases(unittest.TestCase):
             delta_path.unlink()
             os.symlink(outside, delta_path)
             with self.assertRaisesRegex(frico_dev.DevToolError, "symlinked manifest"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
             delta_path.unlink()
             delta_path.write_text(json.dumps(delta_orig), encoding="utf-8")
 
@@ -634,8 +839,12 @@ class RuntimeManifestCases(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unexpected gamescope reused manifest"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unexpected gamescope reused manifest"
+            ):
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
             cli_path.write_text(cli_orig, encoding="utf-8")
 
             # 12. Refuses SHA-256 conflict on reused base package
@@ -644,14 +853,18 @@ class RuntimeManifestCases(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(frico_dev.DevToolError, "Conflicting SHA-256"):
-                frico_dev.load_staging_plan(repo_root=fake, include_steamframe=True, includes=("gamescope",))
+                frico_dev.load_staging_plan(
+                    repo_root=fake, include_steamframe=True, includes=("gamescope",)
+                )
             cli_path.write_text(cli_orig, encoding="utf-8")
 
     def test_fetch_cli_rejects_arbitrary_manifest_flag(self) -> None:
         parser = frico_dev.build_parser()
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
-            parser.parse_args(["fetch-inputs", "--dest", "/tmp/x", "--manifest", "/tmp/evil.json"])
+            parser.parse_args(
+                ["fetch-inputs", "--dest", "/tmp/x", "--manifest", "/tmp/evil.json"]
+            )
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("--manifest", err.getvalue())
 
@@ -674,7 +887,9 @@ class RuntimeManifestCases(unittest.TestCase):
                 frico_dev.load_staging_plan(repo_root=fake)
 
             data["packages"][0]["license"] = ["0BSD"]
-            data["packages"][0]["url"] = "https://untrusted.example/filesystem-test.pkg.tar.zst"
+            data["packages"][0]["url"] = (
+                "https://untrusted.example/filesystem-test.pkg.tar.zst"
+            )
             mpath.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaisesRegex(frico_dev.DevToolError, "allowlist"):
                 frico_dev.load_staging_plan(repo_root=fake)

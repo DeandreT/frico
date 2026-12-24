@@ -12,21 +12,25 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from .fixtures import REPO_ROOT, TOOL_PATH, frico_dev
+
+from .fixtures import REPO_ROOT, TOOL_PATH, RecordingRunner, frico_dev
 
 
 class SuiteCases(unittest.TestCase):
-    def test_python_suite_runner_isolates_pythonpath_without_duplicating_vm(self) -> None:
-        recorded: list[tuple[list[str], dict[str, str], str]] = []
-
-        def fake_runner(cmd, **kwargs):
-            env = kwargs["env"]
-            recorded.append((list(cmd), dict(env), kwargs["cwd"]))
-            return subprocess.CompletedProcess(cmd, 0)
+    def test_python_suite_runner_isolates_pythonpath_without_duplicating_vm(
+        self,
+    ) -> None:
+        fake_runner = RecordingRunner()
+        recorded = fake_runner.calls
 
         old_env = {
             k: os.environ.get(k)
-            for k in ("PYTHONPATH", "FRICO_NETWORK_STAGED_DIR", "FRICO_NETWORK_WORK_DIR", "FRICO_STAGED_DIR")
+            for k in (
+                "PYTHONPATH",
+                "FRICO_NETWORK_STAGED_DIR",
+                "FRICO_NETWORK_WORK_DIR",
+                "FRICO_STAGED_DIR",
+            )
         }
         os.environ["PYTHONPATH"] = "/polluted/path"
         os.environ["FRICO_NETWORK_STAGED_DIR"] = "/polluted/live-net"
@@ -34,7 +38,9 @@ class SuiteCases(unittest.TestCase):
         os.environ["FRICO_STAGED_DIR"] = "/polluted/staged"
         try:
             out = io.StringIO()
-            rc = frico_dev.run_python_suites(repo_root=REPO_ROOT, runner=fake_runner, stream=out)
+            rc = frico_dev.run_python_suites(
+                repo_root=REPO_ROOT, runner=fake_runner, stream=out
+            )
         finally:
             for k, v in old_env.items():
                 if v is None:
@@ -69,10 +75,16 @@ class SuiteCases(unittest.TestCase):
         native_idx = test_dirs.index("native/tests")
         self.assertEqual(
             recorded[native_idx][1]["PYTHONPATH"],
-            os.pathsep.join(str((REPO_ROOT / path).resolve()) for path in ("native/src", "native/tests")),
+            os.pathsep.join(
+                str((REPO_ROOT / path).resolve())
+                for path in ("native/src", "native/tests")
+            ),
         )
         target_idx = test_dirs.index("target/tests")
-        self.assertEqual(recorded[target_idx][1]["PYTHONPATH"], str((REPO_ROOT / "target" / "src").resolve()))
+        self.assertEqual(
+            recorded[target_idx][1]["PYTHONPATH"],
+            str((REPO_ROOT / "target" / "src").resolve()),
+        )
         base_idx = test_dirs.index("system/base/tests")
         self.assertEqual(
             recorded[base_idx][1]["PYTHONPATH"],
@@ -101,7 +113,9 @@ class SuiteCases(unittest.TestCase):
         for sub_dir in ("system/audio", "system/power", "system/network"):
             idx = test_dirs.index(sub_dir)
             self.assertIn("-p", recorded[idx][0])
-            self.assertEqual(recorded[idx][0][recorded[idx][0].index("-p") + 1], "test_*.py")
+            self.assertEqual(
+                recorded[idx][0][recorded[idx][0].index("-p") + 1], "test_*.py"
+            )
         for _cmd, env, cwd in recorded:
             self.assertNotIn("/polluted/path", env["PYTHONPATH"])
             self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
@@ -111,11 +125,14 @@ class SuiteCases(unittest.TestCase):
 
     def test_bringup_opt_in_suites_isolate_paths_and_drop_real_bundles(self) -> None:
         runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
-        with mock.patch.dict(os.environ, {
-            "PYTHONPATH": "/polluted/path",
-            "FRICO_KERNEL_TEST_BUNDLE": "/unused/owner-bundle",
-            "FRICO_VIRT_USB_TEST_BUNDLE": "/unused/virt-usb-bundle",
-        }):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PYTHONPATH": "/polluted/path",
+                "FRICO_KERNEL_TEST_BUNDLE": "/unused/owner-bundle",
+                "FRICO_VIRT_USB_TEST_BUNDLE": "/unused/virt-usb-bundle",
+            },
+        ):
             rc = frico_dev.run_python_suites(
                 repo_root=REPO_ROOT,
                 selected=["bringup-image", "bringup-kernel", "bringup-firmware"],
@@ -126,8 +143,13 @@ class SuiteCases(unittest.TestCase):
         dirs = ("bringup/image", "bringup/kernel", "bringup/firmware")
         self.assertEqual(runner.call_count, len(dirs))
         for call, suite_dir in zip(runner.call_args_list, dirs):
-            self.assertEqual(call.args[0], [sys.executable, "-m", "unittest", "discover", "-s", suite_dir])
-            self.assertEqual(call.kwargs["env"]["PYTHONPATH"], str(REPO_ROOT / suite_dir))
+            self.assertEqual(
+                call.args[0],
+                [sys.executable, "-m", "unittest", "discover", "-s", suite_dir],
+            )
+            self.assertEqual(
+                call.kwargs["env"]["PYTHONPATH"], str(REPO_ROOT / suite_dir)
+            )
             self.assertNotIn("FRICO_KERNEL_TEST_BUNDLE", call.kwargs["env"])
             self.assertNotIn("FRICO_VIRT_USB_TEST_BUNDLE", call.kwargs["env"])
 
@@ -140,7 +162,9 @@ class SuiteCases(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_list.returncode, 0, res_list.stderr)
-        lines = {line.split(maxsplit=1)[0]: line for line in res_list.stdout.splitlines()}
+        lines = {
+            line.split(maxsplit=1)[0]: line for line in res_list.stdout.splitlines()
+        }
         for name, suffix in (
             ("bringup-init", "bringup/init"),
             ("bringup-image", "bringup/image (opt-in)"),
@@ -167,7 +191,14 @@ class SuiteCases(unittest.TestCase):
             ("xr-controllers", "xr/controllers", "xr/controllers/tests"),
         ):
             res_one = subprocess.run(
-                [sys.executable, str(TOOL_PATH), "test", "--suite", suite_name, "--list"],
+                [
+                    sys.executable,
+                    str(TOOL_PATH),
+                    "test",
+                    "--suite",
+                    suite_name,
+                    "--list",
+                ],
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
@@ -235,8 +266,17 @@ class SuiteCases(unittest.TestCase):
             fresh_xr = Path(td) / "dry-dest-xr-runtime"
             res_xr = subprocess.run(
                 [
-                    sys.executable, str(TOOL_PATH), "fetch-inputs", "--dest", str(fresh_xr),
-                    "--steamframe", "--include", "xr-runtime", "--dry-run", "--format", "json",
+                    sys.executable,
+                    str(TOOL_PATH),
+                    "fetch-inputs",
+                    "--dest",
+                    str(fresh_xr),
+                    "--steamframe",
+                    "--include",
+                    "xr-runtime",
+                    "--dry-run",
+                    "--format",
+                    "json",
                 ],
                 cwd=str(REPO_ROOT),
                 capture_output=True,
@@ -306,7 +346,11 @@ class SuiteCases(unittest.TestCase):
             self.assertEqual(res_all.returncode, 0, res_all.stderr)
             all_payload = json.loads(res_all.stdout)
             self.assertEqual(all_payload["file_count"], 76)
-            seg_files = [f for f in all_payload["files"] if f.get("subdir") == frico_dev.AUDIO_MISMATCH_SUBDIR]
+            seg_files = [
+                f
+                for f in all_payload["files"]
+                if f.get("subdir") == frico_dev.AUDIO_MISMATCH_SUBDIR
+            ]
             self.assertEqual(len(seg_files), 2)
             self.assertFalse(fresh_all.exists())
 
@@ -331,15 +375,31 @@ class SuiteCases(unittest.TestCase):
 
             for slug, extra_flags, expected_count in (
                 ("dry-turnip", ["--steamframe", "--include", "turnip"], 54),
-                ("dry-xr-rt-turnip", ["--steamframe", "--include", "xr-runtime", "--include", "turnip"], 77),
+                (
+                    "dry-xr-rt-turnip",
+                    ["--steamframe", "--include", "xr-runtime", "--include", "turnip"],
+                    77,
+                ),
                 ("dry-xr-service", ["--steamframe", "--include", "xr-service"], 80),
-                ("dry-xr-service-turnip", ["--steamframe", "--include", "xr-service", "--include", "turnip"], 83),
+                (
+                    "dry-xr-service-turnip",
+                    ["--steamframe", "--include", "xr-service", "--include", "turnip"],
+                    83,
+                ),
                 ("dry-net-delta", ["--network-delta"], 20),
                 ("dry-sf-net", ["--steamframe", "--include", "network"], 65),
                 ("dry-rt-delta", ["--pico4-runtime-delta"], 25),
-                ("dry-sf-nat-rt", ["--steamframe", "--native", "--include", "pico4-runtime"], 130),
+                (
+                    "dry-sf-nat-rt",
+                    ["--steamframe", "--native", "--include", "pico4-runtime"],
+                    130,
+                ),
                 ("dry-sf-gs", ["--steamframe", "--include", "gamescope"], 175),
-                ("dry-sf-nat-gs", ["--steamframe", "--native", "--include", "gamescope"], 178),
+                (
+                    "dry-sf-nat-gs",
+                    ["--steamframe", "--native", "--include", "gamescope"],
+                    178,
+                ),
                 (
                     "dry-sf-nat-all",
                     [
