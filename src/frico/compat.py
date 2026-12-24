@@ -45,7 +45,7 @@ COMPATIBILITY_MATRIX: Final[tuple[dict[str, str], ...]] = (
     {
         "subsystem": "Display & GPU",
         "steam_frame_reference": "Dual 2160x2160 LCD (per eye) on Snapdragon 8 Gen 3",
-        "pico4_confirmed_fact": "Dual 2.56\" 2160x2160 LCD (72/90 Hz, 105 deg FOV pancake lenses, 62-72 mm IPD); Mesa Freedreno/Turnip supports Adreno 6xx; community docs (docs.overpressure.org/phoenix/docs/internals/kernel/) report working PICO 4 display + drm/msm + Turnip on phoenix/7.2",
+        "pico4_confirmed_fact": 'Dual 2.56" 2160x2160 LCD (72/90 Hz, 105 deg FOV pancake lenses, 62-72 mm IPD); Mesa Freedreno/Turnip supports Adreno 6xx; community docs (docs.overpressure.org/phoenix/docs/internals/kernel/) report working PICO 4 display + drm/msm + Turnip on phoenix/7.2',
         "unknowns_and_gaps": "Frico has not verified physical PICO 4 display hardware, panel revisions, optical distortion, or motorized IPD on hardware",
         "readiness": "COMMUNITY_REPORTED_UNVERIFIED",
     },
@@ -127,7 +127,10 @@ def parse_kernel_version(release: str | None) -> tuple[int, int, int] | None:
         major, minor, patch = result
         if isinstance(major, int) and isinstance(minor, int) and isinstance(patch, int):
             return major, minor, patch
-    raise AssessmentError("ASSESSMENT_ENGINE_UNAVAILABLE", "The offline Rust assessment engine returned an invalid version.")
+    raise AssessmentError(
+        "ASSESSMENT_ENGINE_UNAVAILABLE",
+        "The offline Rust assessment engine returned an invalid version.",
+    )
 
 
 def assess_probe_report(
@@ -138,13 +141,22 @@ def assess_probe_report(
 ) -> AssessmentReport:
     """Evaluate a sanitized probe without touching hardware or exposing its raw values."""
     if backup_verification is not None and not isinstance(backup_verification, Mapping):
-        raise AssessmentError("INVALID_BACKUP_VERIFY_SCHEMA", "Backup verification JSON must be a JSON object.")
-    return assessment_response({
-        "operation": "probe",
-        "probe": report,
-        "backup_verification": dict(backup_verification) if backup_verification is not None else None,
-        "recovery_manifest": str(recovery_manifest) if recovery_manifest is not None else None,
-    })
+        raise AssessmentError(
+            "INVALID_BACKUP_VERIFY_SCHEMA",
+            "Backup verification JSON must be a JSON object.",
+        )
+    return assessment_response(
+        {
+            "operation": "probe",
+            "probe": report,
+            "backup_verification": dict(backup_verification)
+            if backup_verification is not None
+            else None,
+            "recovery_manifest": str(recovery_manifest)
+            if recovery_manifest is not None
+            else None,
+        }
+    )
 
 
 def assess_saved_probe(
@@ -154,9 +166,13 @@ def assess_saved_probe(
     recovery_manifest: Path | None = None,
 ) -> AssessmentReport:
     """Have Rust read and validate saved probe and optional evidence files."""
-    return assessment_response({
-        "operation": "saved",
-        "probe_json": probe_json,
-        "backup_verify_json": backup_verify_json,
-        "recovery_manifest": str(recovery_manifest) if recovery_manifest is not None else None,
-    })
+    return assessment_response(
+        {
+            "operation": "saved",
+            "probe_json": probe_json,
+            "backup_verify_json": backup_verify_json,
+            "recovery_manifest": str(recovery_manifest)
+            if recovery_manifest is not None
+            else None,
+        }
+    )

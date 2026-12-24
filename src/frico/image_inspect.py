@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
+import re
 from typing import Final, TypedDict, cast
 
 from ._engine import EngineUnavailable, run_engine

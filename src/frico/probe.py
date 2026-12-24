@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import re
-from dataclasses import dataclass
 from typing import Any, Final
 
 from .adb import ReadOnlyAdbClient, SafetyStopError
@@ -165,7 +165,11 @@ def classify_target_identity(
     boot_hardware = props.get("ro.boot.hardware", "").strip().lower()
     abi = props.get("ro.product.cpu.abi", "").strip().lower()
     abilist_raw = props.get("ro.product.cpu.abilist", "").strip().lower()
-    dt_comp_list = [entry.strip().lower() for entry in (dt_compatible or []) if entry and entry.strip()]
+    dt_comp_list = [
+        entry.strip().lower()
+        for entry in (dt_compatible or [])
+        if entry and entry.strip()
+    ]
     dt_comp_text = " ".join(dt_comp_list)
     dt_model_text = (dt_model or "").strip().lower()
     arch = (machine_arch or "").strip().lower()
@@ -191,7 +195,9 @@ def classify_target_identity(
         )
 
     # 1. Reject known non-PICO vendors in any identity field without echoing raw values.
-    if any(_matches_token(identity_blob, vendor) for vendor in _COMMON_NON_PICO_VENDORS):
+    if any(
+        _matches_token(identity_blob, vendor) for vendor in _COMMON_NON_PICO_VENDORS
+    ):
         return IdentityVerdict(
             status="non_pico_device",
             allowed=False,
@@ -276,7 +282,9 @@ def classify_target_identity(
             reason="Target primary CPU ABI is not ARM64 Little Endian (expected arm64-v8a).",
         )
     if abilist_raw:
-        abi_entries = [entry.strip() for entry in abilist_raw.split(",") if entry.strip()]
+        abi_entries = [
+            entry.strip() for entry in abilist_raw.split(",") if entry.strip()
+        ]
         if (
             not abi_entries
             or any(entry not in _ALLOWED_ARM_ABILIST for entry in abi_entries)
@@ -310,7 +318,9 @@ def classify_target_identity(
         ("ro.hardware", hardware),
         ("ro.boot.hardware", boot_hardware),
     ):
-        if field_val and not any(hint in field_val for hint in _COMPATIBLE_PLATFORM_HINTS):
+        if field_val and not any(
+            hint in field_val for hint in _COMPATIBLE_PLATFORM_HINTS
+        ):
             return IdentityVerdict(
                 status="pico_other_variant" if has_pico_vendor else "non_pico_device",
                 allowed=False,
@@ -402,7 +412,7 @@ def classify_target_identity(
     )
 
 
-def _assert_no_serial_leak(payload: dict[str, Any], raw_serial: str) -> None:
+def _assert_no_serial_leak(payload: dict[str, object], raw_serial: str) -> None:
     """Defense-in-depth invariant: raw serial must never appear in emitted output."""
     if len(raw_serial) < 4:
         return
@@ -471,7 +481,7 @@ def run_read_only_probe(
 
     verdict = classify_target_identity(identity_props)
     if not verdict.allowed:
-        stop_details = {
+        stop_details: dict[str, object] = {
             "identity_status": verdict.status,
             "matched_signals": list(verdict.matched_signals),
         }
@@ -541,16 +551,16 @@ def run_read_only_probe(
         machine_arch=machine_arch,
     )
     if not final_verdict.allowed:
-        stop_details = {
+        runtime_stop_details: dict[str, object] = {
             "identity_status": final_verdict.status,
             "matched_signals": list(final_verdict.matched_signals),
         }
-        _assert_no_serial_leak(stop_details, validated_serial)
+        _assert_no_serial_leak(runtime_stop_details, validated_serial)
         raise SafetyStopError(
             code=f"IDENTITY_STOP_{final_verdict.status.upper()}",
             reason=final_verdict.reason,
             remediation="Observed runtime or device-tree metadata conflicted with standard PICO 4 criteria; stopping safely.",
-            details=stop_details,
+            details=runtime_stop_details,
         )
 
     report: dict[str, Any] = {

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 import json
 from pathlib import Path
 import sys
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypedDict, cast
 
 from . import __version__
 from ._assessment import AssessmentError, AssessmentReport, require_assessment_engine
@@ -22,9 +22,16 @@ from .backup import (
     verify_shared_snapshot,
 )
 from .compat import COMPATIBILITY_MATRIX, assess_probe_report, assess_saved_probe
-from .image_inspect import ImageInspectionError, inspect_local_artifact
+from .image_inspect import ImageInspectionError, ImageReport, inspect_local_artifact
 from .probe import run_read_only_probe
 from .recovery import RecoveryError
+
+
+class _GptPartitionText(TypedDict):
+    index: int
+    name: str
+    type_label: str
+    size_bytes: int
 
 
 class _CliUsageError(Exception):
@@ -123,7 +130,10 @@ def _format_assessment_text(assessment: AssessmentReport) -> str:
     ]
     recovery = assessment["recovery_evidence"]
     if recovery is not None:
-        lines.insert(-2, f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched")
+        lines.insert(
+            -2,
+            f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched",
+        )
         if recovery["scope"] == "requested_partition_roles":
             for roles, label in (
                 (recovery["requested_partition_roles"], "Requested roles"),
@@ -132,13 +142,18 @@ def _format_assessment_text(assessment: AssessmentReport) -> str:
             ):
                 lines.insert(-2, f"  {label}: {', '.join(roles) or 'none'}")
             extra_references = [
-                role for role, matched in (
+                role
+                for role, matched in (
                     ("stock_archive", recovery["stock_archive_reference_matched"]),
                     ("gpt_layout", recovery["gpt_layout_reference_matched"]),
-                ) if matched
+                )
+                if matched
             ]
             if extra_references:
-                lines.insert(-2, f"  Matched archive/layout references: {', '.join(extra_references)}")
+                lines.insert(
+                    -2,
+                    f"  Matched archive/layout references: {', '.join(extra_references)}",
+                )
     for gate in assessment["gates"]:
         lines.append(f"  [{gate['status']:7s}] {gate['title']}")
         lines.append(f"            {gate['summary']}")
@@ -146,7 +161,7 @@ def _format_assessment_text(assessment: AssessmentReport) -> str:
     return "\n".join(lines)
 
 
-def _format_image_text(result: dict[str, Any]) -> str:
+def _format_image_text(result: ImageReport) -> str:
     insp = result["inspection"]
     lines: list[str] = [
         "Frico Offline Local Artifact Inspection (Read-Only)",
@@ -164,7 +179,7 @@ def _format_image_text(result: dict[str, Any]) -> str:
             f"GPT      : LBA={insp['lba_size']}B, header_crc={insp['header_crc32_valid']}, "
             f"array_crc={insp['partition_array_crc32_valid']}, partitions={insp['partition_count']}"
         )
-        for part in insp["partitions"]:
+        for part in cast("list[_GptPartitionText]", insp["partitions"]):
             lines.append(
                 f"  #{part['index']:02d} {part['name'] or '(unnamed)':20s} "
                 f"{part['type_label']:28s} {part['size_bytes']} bytes"
@@ -175,14 +190,21 @@ def _format_image_text(result: dict[str, Any]) -> str:
             f"effective_memory_size={insp['declared_image_size']} bytes"
         )
     elif insp["format"] == "flattened_device_tree":
+        compatible = cast("list[str]", insp["root_compatible"])
         lines.append(
             f"FDT/DTB  : v{insp['version']} (compat v{insp['last_compatible_version']}), "
-            f"model={insp['root_model'] or 'n/a'}, compatible={', '.join(insp['root_compatible']) or 'n/a'}"
+            f"model={insp['root_model'] or 'n/a'}, compatible={', '.join(compatible) or 'n/a'}"
         )
     elif insp["format"] == "android_boot_image":
-        ver = f"v{insp['header_version']}" if insp["header_version"] is not None else "unknown"
+        ver = (
+            f"v{insp['header_version']}"
+            if insp["header_version"] is not None
+            else "unknown"
+        )
         ksize = f"{insp['kernel_size']}B" if insp["kernel_size"] is not None else "n/a"
-        rsize = f"{insp['ramdisk_size']}B" if insp["ramdisk_size"] is not None else "n/a"
+        rsize = (
+            f"{insp['ramdisk_size']}B" if insp["ramdisk_size"] is not None else "n/a"
+        )
         psize = insp["page_size"] if insp["page_size"] is not None else "n/a"
         extra = (
             f", signature={insp['signature_size']}B"
@@ -195,7 +217,7 @@ def _format_image_text(result: dict[str, Any]) -> str:
 
     if insp.get("warnings"):
         lines.append("Warnings :")
-        for warn in insp["warnings"]:
+        for warn in cast("list[str]", insp["warnings"]):
             lines.append(f"  - {warn}")
     lines.append(f"Notice   : {result['licensing_notice']}")
     return "\n".join(lines)
@@ -232,7 +254,9 @@ def _format_backup_text(result: dict[str, Any]) -> str:
     if op == "plan":
         lines.append(f"Selection status       : {result['selection_status']}")
         lines.append(f"Ready for backup       : {result['ready_for_backup']}")
-        lines.append(f"Files planned          : {result['file_count']} ({result['total_bytes']} bytes)")
+        lines.append(
+            f"Files planned          : {result['file_count']} ({result['total_bytes']} bytes)"
+        )
         lines.append(
             f"Exclusions / unreadable: excluded_top_level={result.get('excluded_top_level_count', 0)}, "
             f"unreadable={result.get('unreadable_count', 0)}"
@@ -246,7 +270,9 @@ def _format_backup_text(result: dict[str, Any]) -> str:
             )
     elif op == "create":
         lines.append(f"Readback verified      : {result['readback_verified']}")
-        lines.append(f"Files backed up        : {result['file_count']} ({result['total_bytes']} bytes)")
+        lines.append(
+            f"Files backed up        : {result['file_count']} ({result['total_bytes']} bytes)"
+        )
         lines.append(
             f"Exclusions / unreadable: excluded_top_level={result.get('excluded_top_level_count', 0)}, "
             f"unreadable={result.get('unreadable_count', 0)}"
@@ -257,7 +283,9 @@ def _format_backup_text(result: dict[str, Any]) -> str:
         )
     elif op == "verify":
         lines.append(f"Verified               : {result['verified']}")
-        lines.append(f"Files verified         : {result['file_count']} ({result['total_bytes']} bytes)")
+        lines.append(
+            f"Files verified         : {result['file_count']} ({result['total_bytes']} bytes)"
+        )
     elif op == "export":
         lines.append(f"Readback verified      : {result['readback_verified']}")
         lines.append(
@@ -335,7 +363,9 @@ def _format_snapshot_text(result: dict[str, Any]) -> str:
         f"transient_size_changed={src['transient_size_changed_count']} "
         f"(rechecked_against_device={src['rechecked_against_device']})"
     )
-    lines.append(f"Coverage scope         : {cov['scope']} (source_root={cov['source_root']})")
+    lines.append(
+        f"Coverage scope         : {cov['scope']} (source_root={cov['source_root']})"
+    )
     lines.append(
         f"Coverage limits        : is_frico_allowlist_backup={cov['is_frico_allowlist_backup']}, "
         f"full_os_or_internal_data_backup={cov['full_os_or_internal_data_backup']}, "
@@ -409,7 +439,9 @@ def build_parser() -> argparse.ArgumentParser:
         "assess",
         help="Evaluate compatibility gates offline from a sanitized probe JSON file.",
     )
-    p_assess.add_argument("probe_json", help="Path to sanitized `frico.probe.v1` JSON report.")
+    p_assess.add_argument(
+        "probe_json", help="Path to sanitized `frico.probe.v1` JSON report."
+    )
     p_assess.add_argument(
         "--backup-verify-json",
         default=None,
@@ -434,7 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
         "inspect-image",
         help="Inspect a local ARM64 kernel Image, DTB, Android boot.img, or GPT disk image offline.",
     )
-    p_inspect.add_argument("artifact", help="Path to local regular file to inspect read-only.")
+    p_inspect.add_argument(
+        "artifact", help="Path to local regular file to inspect read-only."
+    )
     p_inspect.add_argument(
         "--full-hash",
         action="store_true",
@@ -541,7 +575,9 @@ def build_parser() -> argparse.ArgumentParser:
         "verify",
         help="Verify an existing private backup directory offline against its SHA-256 manifest.",
     )
-    p_bverify.add_argument("backup_dir", help="Path to existing private backup directory.")
+    p_bverify.add_argument(
+        "backup_dir", help="Path to existing private backup directory."
+    )
     p_bverify.add_argument(
         "--format",
         choices=("text", "json"),
@@ -556,7 +592,9 @@ def build_parser() -> argparse.ArgumentParser:
             "host directory for subsequent owner-controlled transfer (never writes to a device)."
         ),
     )
-    p_bexport.add_argument("backup_dir", help="Path to existing private backup directory.")
+    p_bexport.add_argument(
+        "backup_dir", help="Path to existing private backup directory."
+    )
     p_bexport.add_argument(
         "--dest",
         required=True,
@@ -576,7 +614,10 @@ def build_parser() -> argparse.ArgumentParser:
             "snapshot-manifest.json (frico.owner_shared_snapshot.v1; read-only, zero ADB)."
         ),
     )
-    p_sverify.add_argument("snapshot_dir", help="Path to existing private shared-storage snapshot directory.")
+    p_sverify.add_argument(
+        "snapshot_dir",
+        help="Path to existing private shared-storage snapshot directory.",
+    )
     p_sverify.add_argument(
         "--format",
         choices=("text", "json"),
@@ -591,7 +632,10 @@ def build_parser() -> argparse.ArgumentParser:
             "different fresh private host directory with readback verification (zero ADB)."
         ),
     )
-    p_sexport.add_argument("snapshot_dir", help="Path to existing private shared-storage snapshot directory.")
+    p_sexport.add_argument(
+        "snapshot_dir",
+        help="Path to existing private shared-storage snapshot directory.",
+    )
     p_sexport.add_argument(
         "--dest",
         required=True,
@@ -628,7 +672,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "matrix":
         if args.format == "json":
-            _emit_json({"schema_version": "frico.matrix.v1", "entries": list(COMPATIBILITY_MATRIX)})
+            _emit_json(
+                {
+                    "schema_version": "frico.matrix.v1",
+                    "entries": list(COMPATIBILITY_MATRIX),
+                }
+            )
         else:
             print(_format_matrix_text())
         return 0
@@ -644,8 +693,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             assessment = assess_probe_report(report)
         except (SafetyStopError, AssessmentError) as error:
-            exc = error if isinstance(error, SafetyStopError) else SafetyStopError(
-                error.code, str(error), "Provide the paired offline frico-rs executable and retry.",
+            exc = (
+                error
+                if isinstance(error, SafetyStopError)
+                else SafetyStopError(
+                    error.code,
+                    str(error),
+                    "Provide the paired offline frico-rs executable and retry.",
+                )
             )
             if args.format == "json":
                 _emit_json(exc.to_dict())
@@ -671,11 +726,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except AssessmentError as exc:
             is_stop = isinstance(exc, RecoveryError) or exc.code in {
-                "INVALID_PROBE_JSON", "INVALID_BACKUP_VERIFY_JSON", "ASSESSMENT_ENGINE_UNAVAILABLE",
+                "INVALID_PROBE_JSON",
+                "INVALID_BACKUP_VERIFY_JSON",
+                "ASSESSMENT_ENGINE_UNAVAILABLE",
             }
             if args.format == "json":
                 if is_stop:
-                    _emit_json({"status": "SAFETY_STOP", "stop_code": exc.code, "stop_reason": str(exc)})
+                    _emit_json(
+                        {
+                            "status": "SAFETY_STOP",
+                            "stop_code": exc.code,
+                            "stop_reason": str(exc),
+                        }
+                    )
                 else:
                     _emit_json({"status": "ERROR", "reason": str(exc)})
             else:
