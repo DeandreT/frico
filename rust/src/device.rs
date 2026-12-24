@@ -9,6 +9,7 @@
 
 mod gates;
 mod identity;
+pub mod matrix;
 pub mod python_bridge;
 mod recovery;
 
@@ -282,9 +283,21 @@ impl TextRender for AssessmentReport {
             self.device_installation_allowed
         ));
         lines.push(format!("Summary               : {}", self.summary));
+        self.append_recovery_text(&mut lines, "Recovery Evidence     ");
+        self.append_gate_text(&mut lines);
+        lines.join("\n")
+    }
+
+    fn exit_code(&self) -> u8 {
+        if self.target_compatible { 0 } else { 2 }
+    }
+}
+
+impl AssessmentReport {
+    fn append_recovery_text(&self, lines: &mut Vec<String>, label: &str) {
         if let Some(evidence) = &self.recovery_evidence {
             lines.push(format!(
-                "Recovery Evidence     : {} listed file(s) matched",
+                "{label}: {} listed file(s) matched",
                 evidence.matched_file_count()
             ));
             if let RecoveryEvidence::Scoped(scoped) = evidence {
@@ -315,6 +328,9 @@ impl TextRender for AssessmentReport {
                 }
             }
         }
+    }
+
+    fn append_gate_text(&self, lines: &mut Vec<String>) {
         lines.push(String::new());
         lines.push("Gates:".to_string());
         for gate in &self.gates {
@@ -322,11 +338,6 @@ impl TextRender for AssessmentReport {
             lines.push(format!("            {}", gate.summary));
             lines.push(format!("            Next: {}", gate.next_action));
         }
-        lines.join("\n")
-    }
-
-    fn exit_code(&self) -> u8 {
-        if self.target_compatible { 0 } else { 2 }
     }
 }
 

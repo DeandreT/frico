@@ -15,8 +15,15 @@ dependencies = []
 [project.scripts]
 frico = "frico.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["frico", "frico._matrix_data"]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"frico._matrix_data" = "rust/data"
+
+[tool.setuptools.package-data]
+"frico._matrix_data" = ["compatibility-matrix-v1.json"]
 
 [dependency-groups]
 quality = ["ruff==0.17.8", "ty==1.5.0"]

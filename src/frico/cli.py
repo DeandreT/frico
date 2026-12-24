@@ -11,7 +11,12 @@ import sys
 from typing import Any, NoReturn, TypedDict, cast
 
 from . import __version__
-from ._assessment import AssessmentError, AssessmentReport, require_assessment_engine
+from ._assessment import (
+    AssessmentError,
+    AssessmentReport,
+    require_assessment_engine,
+    saved_cli_response,
+)
 from .adb import SafetyStopError
 from .backup import (
     create_backup,
@@ -21,10 +26,9 @@ from .backup import (
     verify_backup,
     verify_shared_snapshot,
 )
-from .compat import COMPATIBILITY_MATRIX, assess_probe_report, assess_saved_probe
+from .compat import assess_probe_report, matrix_output
 from .image_inspect import ImageInspectionError, ImageReport, inspect_local_artifact
 from .probe import run_read_only_probe
-from .recovery import RecoveryError
 
 
 class _GptPartitionText(TypedDict):
@@ -93,6 +97,25 @@ def _emit_json(data: object) -> None:
     print(json.dumps(data, indent=2, sort_keys=False))
 
 
+def _emit_offline_error(exc: AssessmentError, fmt: str, label: str) -> int:
+    is_stop = exc.code == "ASSESSMENT_ENGINE_UNAVAILABLE"
+    if fmt == "json":
+        if is_stop:
+            _emit_json(
+                {
+                    "status": "SAFETY_STOP",
+                    "stop_code": exc.code,
+                    "stop_reason": str(exc),
+                }
+            )
+        else:
+            _emit_json({"status": "ERROR", "reason": str(exc)})
+    else:
+        code = f" ({exc.code})" if is_stop else ""
+        print(f"{label} error{code}: {exc}", file=sys.stderr)
+    return 2
+
+
 def _format_probe_text(report: dict[str, Any], assessment: AssessmentReport) -> str:
     lines: list[str] = [
         "Frico Read-Only PICO 4 First Probe (Sanitized)",
@@ -111,52 +134,6 @@ def _format_probe_text(report: dict[str, Any], assessment: AssessmentReport) -> 
     ]
     for gate in assessment["gates"]:
         lines.append(f"  [{gate['status']:7s}] {gate['title']}: {gate['summary']}")
-        lines.append(f"            Next: {gate['next_action']}")
-    return "\n".join(lines)
-
-
-def _format_assessment_text(assessment: AssessmentReport) -> str:
-    lines: list[str] = [
-        "Frico Offline Compatibility Gate Assessment",
-        "===========================================",
-        f"Overall Status   : {assessment['overall_status']}",
-        f"Observed Boot    : {assessment['observed_boot_state']}",
-        f"OEM Unlock Flag  : {assessment['oem_unlock_allowed'] or 'unknown'}",
-        f"RAM Boot Ready   : {assessment['ram_boot_ready']}",
-        f"Native Boot Ready: {assessment['native_boot_ready']}",
-        f"Summary          : {assessment['summary']}",
-        "",
-        "Gates:",
-    ]
-    recovery = assessment["recovery_evidence"]
-    if recovery is not None:
-        lines.insert(
-            -2,
-            f"Recovery Evidence : {recovery['matched_file_count']} listed file(s) matched",
-        )
-        if recovery["scope"] == "requested_partition_roles":
-            for roles, label in (
-                (recovery["requested_partition_roles"], "Requested roles"),
-                (recovery["matched_partition_roles"], "Matched roles"),
-                (recovery["missing_partition_roles"], "Missing roles"),
-            ):
-                lines.insert(-2, f"  {label}: {', '.join(roles) or 'none'}")
-            extra_references = [
-                role
-                for role, matched in (
-                    ("stock_archive", recovery["stock_archive_reference_matched"]),
-                    ("gpt_layout", recovery["gpt_layout_reference_matched"]),
-                )
-                if matched
-            ]
-            if extra_references:
-                lines.insert(
-                    -2,
-                    f"  Matched archive/layout references: {', '.join(extra_references)}",
-                )
-    for gate in assessment["gates"]:
-        lines.append(f"  [{gate['status']:7s}] {gate['title']}")
-        lines.append(f"            {gate['summary']}")
         lines.append(f"            Next: {gate['next_action']}")
     return "\n".join(lines)
 
@@ -220,19 +197,6 @@ def _format_image_text(result: ImageReport) -> str:
         for warn in cast("list[str]", insp["warnings"]):
             lines.append(f"  - {warn}")
     lines.append(f"Notice   : {result['licensing_notice']}")
-    return "\n".join(lines)
-
-
-def _format_matrix_text() -> str:
-    lines: list[str] = [
-        "Frico Compatibility Matrix: Standard PICO 4 -> Steam Frame OS",
-        "=============================================================",
-    ]
-    for row in COMPATIBILITY_MATRIX:
-        lines.append(f"\n[{row['readiness']}] {row['subsystem']}")
-        lines.append(f"  Steam Frame (Ref) : {row['steam_frame_reference']}")
-        lines.append(f"  PICO 4 (Fact)     : {row['pico4_confirmed_fact']}")
-        lines.append(f"  Unknowns / Gaps   : {row['unknowns_and_gaps']}")
     return "\n".join(lines)
 
 
@@ -671,15 +635,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.command == "matrix":
+        try:
+            output = matrix_output(args.format)
+        except AssessmentError as exc:
+            return _emit_offline_error(exc, args.format, "Matrix")
         if args.format == "json":
-            _emit_json(
-                {
-                    "schema_version": "frico.matrix.v1",
-                    "entries": list(COMPATIBILITY_MATRIX),
-                }
-            )
+            _emit_json(output)
         else:
-            print(_format_matrix_text())
+            print(output)
         return 0
 
     if args.command == "probe":
@@ -719,38 +682,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "assess":
         try:
-            assessment = assess_saved_probe(
-                args.probe_json,
-                backup_verify_json=args.backup_verify_json,
-                recovery_manifest=args.recovery_manifest,
+            status, output = saved_cli_response(
+                {
+                    "operation": "saved",
+                    "probe_json": args.probe_json,
+                    "backup_verify_json": args.backup_verify_json,
+                    "recovery_manifest": str(args.recovery_manifest)
+                    if args.recovery_manifest is not None
+                    else None,
+                    "format": args.format,
+                }
             )
         except AssessmentError as exc:
-            is_stop = isinstance(exc, RecoveryError) or exc.code in {
-                "INVALID_PROBE_JSON",
-                "INVALID_BACKUP_VERIFY_JSON",
-                "ASSESSMENT_ENGINE_UNAVAILABLE",
-            }
-            if args.format == "json":
-                if is_stop:
-                    _emit_json(
-                        {
-                            "status": "SAFETY_STOP",
-                            "stop_code": exc.code,
-                            "stop_reason": str(exc),
-                        }
-                    )
-                else:
-                    _emit_json({"status": "ERROR", "reason": str(exc)})
-            else:
-                code = f" ({exc.code})" if is_stop else ""
-                print(f"Assessment error{code}: {exc}", file=sys.stderr)
-            return 2
+            # Only local transport failures reach this adapter.
+            return _emit_offline_error(exc, args.format, "Assessment")
 
         if args.format == "json":
-            _emit_json(assessment)
+            _emit_json(output)
         else:
-            print(_format_assessment_text(assessment))
-        return 0
+            print(output, file=sys.stderr if status else sys.stdout)
+        return status
 
     if args.command == "backup":
         try:

@@ -60,6 +60,9 @@ Global option: `--format text` (default) or `--format json`.
 ```bash
 BIN="$TARGET_DIR/release/frico-rs"
 
+# Offline PICO 4 vs. Steam Frame OS compatibility matrix
+"$BIN" device matrix
+
 # Offline compatibility assessment from a sanitized probe report (optional backup verify JSON)
 "$BIN" --format json device assess "$WORK_DIR/probe.json" \
   --backup-verify-json "$WORK_DIR/backup-verify.json"
@@ -106,6 +109,13 @@ The [pinned Phoenix DTS](https://github.com/overpressure/linux/blob/dc26a086d974
 
 - `0`: Verification passed, or compatible offline device assessment completed cleanly (`native_boot_ready: false` and `device_installation_allowed: false` still block OS installation).
 - `2`: Safety stop, invalid CLI options, refused path/permissions, unverified/mismatched artifact or backup, or incompatible target.
+
+The installed `frico matrix` and `frico assess` use the paired Rust executable.
+Without a trusted pair, `matrix` renders the same bundled
+[`frico.matrix.v1` resource](data/compatibility-matrix-v1.json). A failure from a
+paired executable is reported as a refusal.
+`frico assess` exits `0` for a completed assessment of an incompatible target;
+the direct `frico-rs device assess` reports the incompatibility with exit `2`.
 
 ## Offline Tests & Python Interoperability
 

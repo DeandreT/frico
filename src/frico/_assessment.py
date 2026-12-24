@@ -101,6 +101,18 @@ class SavedRequest(TypedDict):
     recovery_manifest: str | None
 
 
+CliFormat = Literal["text", "json"]
+
+
+class SavedCliRequest(SavedRequest):
+    format: CliFormat
+
+
+class MatrixRequest(TypedDict):
+    operation: Literal["matrix"]
+    format: CliFormat
+
+
 class RecoveryRequest(TypedDict):
     operation: Literal["recovery"]
     recovery_manifest: str
@@ -136,7 +148,13 @@ def require_assessment_engine() -> None:
 
 
 def invoke(
-    request: ProbeRequest | SavedRequest | RecoveryRequest | KernelVersionRequest,
+    request: ProbeRequest
+    | SavedRequest
+    | RecoveryRequest
+    | KernelVersionRequest
+    | MatrixRequest,
+    *,
+    timeout: float = _TIMEOUT_SECONDS,
 ) -> object:
     try:
         payload = json.dumps(request, allow_nan=False, separators=(",", ":")).encode(
@@ -155,7 +173,7 @@ def invoke(
         result = run_engine(
             ("device", "python-v1"),
             payload=payload,
-            timeout=_TIMEOUT_SECONDS,
+            timeout=timeout,
             output_limit=_RESPONSE_LIMIT,
         )
     except EngineUnavailable:
@@ -187,7 +205,10 @@ def invoke(
 
 
 def assessment_response(request: ProbeRequest | SavedRequest) -> AssessmentReport:
-    response = invoke(request)
+    return _checked_assessment(invoke(request))
+
+
+def _checked_assessment(response: object) -> AssessmentReport:
     if (
         not isinstance(response, dict)
         or response.keys() != AssessmentReport.__required_keys__
@@ -203,6 +224,40 @@ def assessment_response(request: ProbeRequest | SavedRequest) -> AssessmentRepor
     ):
         raise _unavailable()
     return cast(AssessmentReport, response)
+
+
+def saved_cli_response(request: SavedCliRequest) -> tuple[int, object]:
+    """Validate the framed CLI result before displaying it."""
+    response = invoke(request)
+    if not isinstance(response, dict) or response.keys() != {"exit_code", "output"}:
+        raise _unavailable()
+    status: object = response["exit_code"]
+    output: object = response["output"]
+    if type(status) is not int or status not in (0, 2):
+        raise _unavailable()
+    if request["format"] == "text" and isinstance(output, str) and output:
+        return status, output
+    if request["format"] == "json" and isinstance(output, dict):
+        if status == 0:
+            return status, _checked_assessment(output)
+        if (
+            output.keys() == {"status", "reason"}
+            and output["status"] == "ERROR"
+            and output["reason"] in _MESSAGES.values()
+        ):
+            return status, output
+        if (
+            output.keys() == {"status", "stop_code", "stop_reason"}
+            and output["status"] == "SAFETY_STOP"
+        ):
+            code: object = output["stop_code"]
+            if (
+                isinstance(code, str)
+                and code in _MESSAGES
+                and output["stop_reason"] == _MESSAGES[code]
+            ):
+                return status, output
+    raise _unavailable()
 
 
 def recovery_response(path: Path) -> RecoveryReport:

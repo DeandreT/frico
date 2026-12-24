@@ -83,6 +83,8 @@ enum ArtifactCommand {
 enum DeviceCommand {
     /// Evaluate compatibility gates offline from a sanitized probe JSON file.
     Assess(device::AssessCliArgs),
+    /// Display the offline PICO 4 vs. Steam Frame OS compatibility matrix.
+    Matrix,
     #[command(hide = true)]
     PythonV1,
 }
@@ -232,6 +234,7 @@ fn main() -> ExitCode {
                 ),
                 format,
             ),
+            DeviceCommand::Matrix => emit_result(device::matrix::report(), format),
             DeviceCommand::PythonV1 => emit_result(
                 device::python_bridge::run(io::stdin().lock()),
                 OutputFormat::Json,

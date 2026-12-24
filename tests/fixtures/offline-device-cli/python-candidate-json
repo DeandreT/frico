@@ -1,0 +1,192 @@
+{
+  "already_unlocked": true,
+  "blocked_gates": [
+    "kernel_and_rust_support",
+    "display_and_gpu",
+    "tracking_controllers_firmware",
+    "pre_install_backup_and_recovery"
+  ],
+  "device_installation_allowed": false,
+  "gates": [
+    {
+      "evidence": {
+        "a8110_edition_disambiguated": null,
+        "board_platform": "kona",
+        "brand": null,
+        "device": "phoenix",
+        "identity_status": "confirmed_pico4_candidate",
+        "manufacturer": "Pico",
+        "matched_signals": [
+          "vendor:pico_or_bytedance",
+          "model:pico4",
+          "codename:phoenix",
+          "abi:arm64",
+          "platform:qcom_xr2_sm8250_family"
+        ],
+        "model": "PICO 4"
+      },
+      "gate_id": "target_identity",
+      "next_action": "Retain sanitized observed hardware properties as the local reference.",
+      "status": "PASS",
+      "summary": "Observed fields match standard PICO 4 candidate criteria with no detected conflicts.",
+      "title": "Target Identity (Standard PICO 4)"
+    },
+    {
+      "evidence": {
+        "cpu_abi": "arm64-v8a",
+        "cpu_abilist": null,
+        "isa_features_verified": false,
+        "uname_m": "aarch64"
+      },
+      "gate_id": "cpu_architecture",
+      "next_action": "Verify CPU ISA features and userspace minimum architecture/page-size requirements offline.",
+      "status": "WARN",
+      "summary": "Observed AArch64 base architecture, which alone does not verify ARMv8/ARMv9 ISA extensions, page size, or Steam Frame OS userspace compatibility.",
+      "title": "CPU Architecture (AArch64 Base Only)"
+    },
+    {
+      "evidence": {
+        "ro.boot.dynamic_partitions": null,
+        "ro.boot.flash.locked": "0",
+        "ro.boot.slot_suffix": null,
+        "ro.boot.vbmeta.device_state": "unlocked",
+        "ro.boot.verifiedbootstate": "orange",
+        "ro.build.ab_update": null,
+        "state_classification": "consistent_unlocked_not_sufficient",
+        "sys.oem_unlock_allowed": "0"
+      },
+      "gate_id": "bootloader_authorization",
+      "next_action": "Review local recovery references and independently establish a non-mutating Linux boot path before considering on-device diagnostics.",
+      "status": "WARN",
+      "summary": "The probe reports an already-unlocked bootloader. This observation does not verify a non-mutating way to boot Linux or authorize a device change.",
+      "title": "Bootloader & Verified Boot Gate"
+    },
+    {
+      "evidence": {
+        "config_rust_verified": false,
+        "kernel_release": "4.19.81",
+        "min_rust_kernel": "6.1",
+        "parsed_version": [
+          4,
+          19,
+          81
+        ],
+        "rust_required_for_existing_upstream_drivers": false
+      },
+      "gate_id": "kernel_and_rust_support",
+      "next_action": "Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.",
+      "status": "BLOCKED",
+      "summary": "Observed kernel 4.19.81 predates modern SM8250 DRM/board support and Linux >= 6.1 CONFIG_RUST.",
+      "title": "Kernel Baseline & New-Module Rust Readiness"
+    },
+    {
+      "evidence": {
+        "mem_total_mib": 7727,
+        "steam_frame_reference_mib": 16384
+      },
+      "gate_id": "memory_headroom",
+      "next_action": "Plan for 8 GB memory limits and evaluate zstd zram configuration on hardware.",
+      "status": "WARN",
+      "summary": "Observed 7727 MiB RAM (~7.5 GiB), half of Steam Frame's 16 GB RAM class.",
+      "title": "Memory Headroom vs. Steam Frame (16 GB)"
+    },
+    {
+      "evidence": {
+        "device_tree_compatible": [
+          "pico,phoenix",
+          "qcom,sxr2130p"
+        ],
+        "device_tree_compatible_status": "ok",
+        "device_tree_model": "PICO 4",
+        "frico_hardware_verified": false
+      },
+      "gate_id": "display_and_gpu",
+      "next_action": "Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.",
+      "status": "BLOCKED",
+      "summary": "Physical PICO 4 display hardware, panel revisions, and live Adreno 650/Turnip scanout are unverified by offline probes.",
+      "title": "Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)"
+    },
+    {
+      "evidence": {
+        "frico_hardware_verified": false,
+        "vendor_blobs_redistributable": false
+      },
+      "gate_id": "tracking_controllers_firmware",
+      "next_action": "Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.",
+      "status": "BLOCKED",
+      "summary": "Physical tracking cameras, IMU, controllers, and owner-supplied vendor firmware are unverified offline; Frico never redistributes proprietary blobs.",
+      "title": "6DoF Tracking, Controllers & Vendor Firmware"
+    },
+    {
+      "evidence": {
+        "frico_license": "MIT",
+        "proprietary_redistribution_allowed": false
+      },
+      "gate_id": "os_artifact_licensing",
+      "next_action": "Obtain upstream OS artifacts lawfully on your own host and inspect them read-only offline.",
+      "status": "WARN",
+      "summary": "Official SteamOS recovery artifacts contain proprietary Valve components and cannot be bundled by MIT-licensed Frico.",
+      "title": "Steam Frame OS Artifacts & Licensing Compliance"
+    },
+    {
+      "evidence": {
+        "app_saves_and_settings_backed_up": false,
+        "device_installation_allowed": false,
+        "full_os_backup_available": false,
+        "shared_file_backup_scope": "partial_owner_shared_files_only",
+        "shared_file_backup_verified": false,
+        "stock_os_recovery_path_verified": false,
+        "unsatisfied_prerequisites": [
+          "No offline-verified private host backup of allowlisted shared media/documents/downloads recorded.",
+          "App installs, app-private saves (Android/data, /data/data), device settings, accounts, keys, and calibration are NOT covered by partial shared-file backup.",
+          "An independent stock restore method and full OS backup coverage are unverified."
+        ],
+        "verifying_files_implies_install_readiness": false
+      },
+      "gate_id": "pre_install_backup_and_recovery",
+      "next_action": "Supply independently recorded evidence for the missing requested roles.",
+      "status": "BLOCKED",
+      "summary": "No verified partial shared-file backup was recorded. Requested partition evidence is partial. Device installation remains blocked.",
+      "title": "Pre-Install Owner Backup & Stock OS Recovery Prerequisites"
+    }
+  ],
+  "native_boot_ready": false,
+  "next_gating_actions": [
+    "Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.",
+    "Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.",
+    "Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.",
+    "Supply independently recorded evidence for the missing requested roles."
+  ],
+  "observed_boot_state": "unlocked",
+  "oem_unlock_allowed": "0",
+  "overall_status": "BLOCKED_ON_PREREQUISITES",
+  "ram_boot_ready": false,
+  "recovery_evidence": {
+    "gpt_layout_reference_matched": true,
+    "matched_byte_count": 17,
+    "matched_file_count": 1,
+    "matched_partition_roles": [],
+    "missing_partition_roles": [
+      "boot_a",
+      "dtbo_a"
+    ],
+    "requested_partition_roles": [
+      "boot_a",
+      "dtbo_a"
+    ],
+    "restore_capability_verified": false,
+    "scope": "requested_partition_roles",
+    "scope_complete": false,
+    "stock_archive_reference_matched": false,
+    "stock_provenance_verified": false
+  },
+  "schema_version": "frico.assessment.v1",
+  "summary": "4 hard blocker(s), 4 warning(s), 0 unknown(s). Native Steam Frame OS boot is NOT ready.",
+  "unknown_gates": [],
+  "warning_gates": [
+    "cpu_architecture",
+    "bootloader_authorization",
+    "memory_headroom",
+    "os_artifact_licensing"
+  ]
+}
