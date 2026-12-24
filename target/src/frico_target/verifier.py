@@ -28,6 +28,14 @@ from typing import Any
 
 from ._imports import import_frico_system
 from .catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN
+from .dsp_helper_asset import (
+    DSP_RUNTIME_HELPER_MODE_STR,
+    DSP_RUNTIME_HELPER_REL,
+    DSP_RUNTIME_REQUIRED_FILES,
+    DSP_RUNTIME_REQUIRED_PACKAGES,
+    DspHelperAssetError,
+    load_trusted_dsp_runtime_payload,
+)
 from .safety import (
     check_entry_mode_and_kind,
     check_overlay_dir_mode,
@@ -195,6 +203,35 @@ def _hash_and_read_from_dir_fd(
         os.close(fd)
 
 
+def _validate_dsp_helper_metadata(
+    meta: Any,
+    label: str,
+    *,
+    expected_sha256: str | None = None,
+) -> list[str]:
+    if not isinstance(meta, dict):
+        return [f"{label}: dsp_runtime_helper must be an object"]
+    errs: list[str] = []
+    if meta.get("manual_only") is not True:
+        errs.append(f"{label}: dsp_runtime_helper.manual_only must be true")
+    if meta.get("enabled_by_default") is not False:
+        errs.append(f"{label}: dsp_runtime_helper.enabled_by_default must be false")
+    if meta.get("services_activated") is not False:
+        errs.append(f"{label}: dsp_runtime_helper.services_activated must be false")
+    if meta.get("helper") != "/" + DSP_RUNTIME_HELPER_REL:
+        errs.append(f"{label}: dsp_runtime_helper.helper must be '/{DSP_RUNTIME_HELPER_REL}'")
+    if meta.get("mode") != DSP_RUNTIME_HELPER_MODE_STR:
+        errs.append(f"{label}: dsp_runtime_helper.mode must be {DSP_RUNTIME_HELPER_MODE_STR!r}")
+    sha = meta.get("sha256")
+    if not _is_sha256(sha):
+        errs.append(f"{label}: dsp_runtime_helper.sha256 must be 64 lowercase hex chars")
+    elif expected_sha256 is not None and sha != expected_sha256:
+        errs.append(
+            f"{label}: dsp_runtime_helper.sha256 mismatch ({sha} != {expected_sha256})"
+        )
+    return errs
+
+
 def _validate_manifest_schema(
     manifest: Any,
     *,
@@ -203,6 +240,7 @@ def _validate_manifest_schema(
     list[str],
     str | None,
     bool,
+    bool,
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -210,7 +248,7 @@ def _validate_manifest_schema(
     """Validate outer manifest.json strictly without unhandled KeyError/AttributeError/TypeError."""
     errors: list[str] = []
     if not isinstance(manifest, dict):
-        return ["manifest.json: root JSON value must be an object"], None, False, {}, {}, []
+        return ["manifest.json: root JSON value must be an object"], None, False, False, {}, {}, []
 
     if manifest.get("schema_version") != 1 or not _is_strict_int(manifest.get("schema_version")):
         errors.append(
@@ -246,6 +284,30 @@ def _validate_manifest_schema(
         include_standalone_session = False
     else:
         include_standalone_session = raw_inc_session
+
+    has_dsp_flag = "include_dsp_runtime_helper" in manifest
+    has_dsp_meta = "dsp_runtime_helper" in manifest
+    if has_dsp_flag:
+        raw_inc_dsp = manifest.get("include_dsp_runtime_helper")
+        if not isinstance(raw_inc_dsp, bool):
+            errors.append(
+                f"manifest.json: include_dsp_runtime_helper must be boolean, got {raw_inc_dsp!r}"
+            )
+            include_dsp_runtime_helper = False
+        else:
+            include_dsp_runtime_helper = raw_inc_dsp
+            if profile == "default" and raw_inc_dsp is False:
+                errors.append(
+                    "manifest.json: profile 'default' explicitly declares include_dsp_runtime_helper=false "
+                    "(omitted key is permitted only for genuine legacy pre-helper stages)"
+                )
+    else:
+        include_dsp_runtime_helper = False
+
+    if include_dsp_runtime_helper and profile != "default":
+        errors.append(
+            f"manifest.json: include_dsp_runtime_helper=true is only permitted for profile 'default', got {profile!r}"
+        )
 
     # Upstream pin validation
     upin = manifest.get("upstream_pin")
@@ -318,6 +380,8 @@ def _validate_manifest_schema(
     allowed_frico_paths = {IN_OVERLAY_MANIFEST_REL} | (
         set(STANDALONE_SESSION_PATHS) if include_standalone_session else set()
     )
+    if include_dsp_runtime_helper and profile == "default":
+        allowed_frico_paths.add(DSP_RUNTIME_HELPER_REL)
 
     if not isinstance(raw_staged, list) or not raw_staged:
         errors.append("manifest.json: staged_files must be a non-empty list")
@@ -523,7 +587,76 @@ def _validate_manifest_schema(
                     f"manifest.json: /{rel} staged while include_standalone_session is false"
                 )
 
-    return errors, profile, include_standalone_session, declared_pkgs, expected_by_path, valid_staged_records
+    # Manual DSP runtime helper consistency (distinguishes legacy stages that never claimed a helper)
+    if include_dsp_runtime_helper:
+        missing_dsp_pkgs = sorted(DSP_RUNTIME_REQUIRED_PACKAGES - set(declared_pkgs))
+        if missing_dsp_pkgs:
+            errors.append(
+                f"manifest.json: include_dsp_runtime_helper=true requires packages {missing_dsp_pkgs}"
+            )
+        for req_rel, req_mode, req_pkg in DSP_RUNTIME_REQUIRED_FILES:
+            d_item = expected_by_path.get(req_rel)
+            if d_item is None:
+                errors.append(
+                    f"manifest.json: include_dsp_runtime_helper=true requires /{req_rel} from {req_pkg}"
+                )
+            elif (
+                d_item.get("kind") != "file"
+                or d_item.get("mode") != req_mode
+                or d_item.get("source_package") != req_pkg
+            ):
+                errors.append(
+                    f"manifest.json: DSP prerequisite /{req_rel} must be a {req_mode} regular file from {req_pkg!r}"
+                )
+        dsp_item = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
+        if dsp_item is None:
+            errors.append(
+                f"manifest.json: include_dsp_runtime_helper=true requires /{DSP_RUNTIME_HELPER_REL} in staged_files"
+            )
+        else:
+            if (
+                dsp_item.get("kind") != "file"
+                or dsp_item.get("mode") != DSP_RUNTIME_HELPER_MODE_STR
+                or dsp_item.get("source_package") != "frico_target"
+                or dsp_item.get("license") != "MIT"
+                or dsp_item.get("elf_arch") is not None
+            ):
+                errors.append(
+                    f"manifest.json: /{DSP_RUNTIME_HELPER_REL} must be a {DSP_RUNTIME_HELPER_MODE_STR} MIT non-ELF regular file from 'frico_target'"
+                )
+        if not has_dsp_meta:
+            errors.append("manifest.json: missing dsp_runtime_helper metadata while include_dsp_runtime_helper=true")
+        else:
+            errors.extend(
+                _validate_dsp_helper_metadata(
+                    manifest.get("dsp_runtime_helper"),
+                    "manifest.json",
+                    expected_sha256=(
+                        dsp_item.get("sha256")
+                        if isinstance(dsp_item, dict) and _is_sha256(dsp_item.get("sha256"))
+                        else None
+                    ),
+                )
+            )
+    else:
+        if has_dsp_meta:
+            errors.append(
+                "manifest.json: unexpected dsp_runtime_helper metadata while include_dsp_runtime_helper is false/absent"
+            )
+        if DSP_RUNTIME_HELPER_REL in expected_by_path:
+            errors.append(
+                f"manifest.json: /{DSP_RUNTIME_HELPER_REL} staged while include_dsp_runtime_helper is false/absent"
+            )
+
+    return (
+        errors,
+        profile,
+        include_standalone_session,
+        include_dsp_runtime_helper,
+        declared_pkgs,
+        expected_by_path,
+        valid_staged_records,
+    )
 
 
 def _verify_embedded_provenance(
@@ -532,6 +665,8 @@ def _verify_embedded_provenance(
     declared_pkgs: dict[str, dict[str, Any]],
     *,
     include_standalone_session: bool,
+    include_dsp_runtime_helper: bool = False,
+    expected_dsp_sha256: str | None = None,
 ) -> list[str]:
     """Verify overlay/usr/share/frico/pico4-target-manifest.json coheres with outer manifest.json.
 
@@ -595,6 +730,33 @@ def _verify_embedded_provenance(
     elif "standalone_session" in emb:
         errors.append(
             "embedded provenance: unexpected standalone_session metadata while include_standalone_session=false"
+        )
+
+    if include_dsp_runtime_helper:
+        outer_dsp = manifest.get("dsp_runtime_helper")
+        outer_dsp_sha = outer_dsp.get("sha256") if isinstance(outer_dsp, dict) else None
+        exp_sha = expected_dsp_sha256 or (outer_dsp_sha if _is_sha256(outer_dsp_sha) else None)
+        if "dsp_runtime_helper" not in emb:
+            errors.append("embedded provenance: missing dsp_runtime_helper metadata for claimed stage")
+        else:
+            errors.extend(
+                _validate_dsp_helper_metadata(
+                    emb.get("dsp_runtime_helper"),
+                    "embedded provenance",
+                    expected_sha256=exp_sha,
+                )
+            )
+            if (
+                _is_sha256(outer_dsp_sha)
+                and isinstance(emb.get("dsp_runtime_helper"), dict)
+                and emb["dsp_runtime_helper"].get("sha256") != outer_dsp_sha
+            ):
+                errors.append(
+                    "embedded provenance: dsp_runtime_helper.sha256 does not match outer manifest.json"
+                )
+    elif "dsp_runtime_helper" in emb:
+        errors.append(
+            "embedded provenance: unexpected dsp_runtime_helper metadata while include_dsp_runtime_helper is false/absent"
         )
 
     return errors
@@ -687,11 +849,37 @@ def verify_staged_target(
             schema_errors,
             profile,
             include_standalone_session,
+            include_dsp_runtime_helper,
             declared_pkgs,
             expected_by_path,
             valid_staged_records,
         ) = _validate_manifest_schema(manifest, sys_contract=sys_contract)
         errors.extend(schema_errors)
+
+        allow_dsp_helper = include_dsp_runtime_helper and profile == "default"
+        trusted_dsp_bytes: bytes | None = None
+        trusted_dsp_sha256: str | None = None
+        if include_dsp_runtime_helper:
+            try:
+                trusted_dsp_bytes, trusted_dsp_sha256 = load_trusted_dsp_runtime_payload()
+            except DspHelperAssetError as exc:
+                errors.append(f"Cannot verify claimed /{DSP_RUNTIME_HELPER_REL}: {exc}")
+            else:
+                exp_dsp = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
+                if exp_dsp is not None:
+                    if exp_dsp.get("sha256") != trusted_dsp_sha256:
+                        errors.append(
+                            f"manifest.json: /{DSP_RUNTIME_HELPER_REL} sha256 does not match trusted project copy"
+                        )
+                    if exp_dsp.get("size_bytes") != len(trusted_dsp_bytes):
+                        errors.append(
+                            f"manifest.json: /{DSP_RUNTIME_HELPER_REL} size_bytes does not match trusted project copy"
+                        )
+                if isinstance(manifest, dict) and isinstance(manifest.get("dsp_runtime_helper"), dict):
+                    if manifest["dsp_runtime_helper"].get("sha256") != trusted_dsp_sha256:
+                        errors.append(
+                            "manifest.json: dsp_runtime_helper.sha256 does not match trusted project copy"
+                        )
 
         # Walk overlay/ strictly via dir_fd + O_DIRECTORY|O_NOFOLLOW (never dereferencing symlinks)
         observed_paths: set[str] = set()
@@ -727,7 +915,9 @@ def verify_staged_target(
                 observed_paths.add(child_rel)
                 errors.extend(
                     check_path_safety(
-                        child_rel, allow_opt_in_standalone_session=include_standalone_session
+                        child_rel,
+                        allow_opt_in_standalone_session=include_standalone_session,
+                        allow_dsp_runtime_helper=allow_dsp_helper,
                     )
                 )
 
@@ -790,8 +980,26 @@ def verify_staged_target(
                                 child_rel,
                                 raw,
                                 allow_opt_in_standalone_session=include_standalone_session,
+                                allow_dsp_runtime_helper=allow_dsp_helper,
                             )
                         )
+                    if child_rel == DSP_RUNTIME_HELPER_REL and allow_dsp_helper:
+                        if actual_mode != DSP_RUNTIME_HELPER_MODE_STR:
+                            errors.append(
+                                f"Role mode mismatch at /{DSP_RUNTIME_HELPER_REL}: "
+                                f"expected {DSP_RUNTIME_HELPER_MODE_STR}, got {actual_mode}"
+                            )
+                        if trusted_dsp_bytes is not None and trusted_dsp_sha256 is not None:
+                            if (
+                                raw is None
+                                or raw != trusted_dsp_bytes
+                                or actual_sha != trusted_dsp_sha256
+                                or actual_size != len(trusted_dsp_bytes)
+                            ):
+                                errors.append(
+                                    f"Content mismatch at /{DSP_RUNTIME_HELPER_REL}: "
+                                    "staged bytes do not match trusted project copy"
+                                )
                 else:
                     errors.append(f"Forbidden special file type in overlay/: /{child_rel}")
 
@@ -803,6 +1011,11 @@ def verify_staged_target(
         missing = sorted(set(expected_by_path) - observed_paths)
         for rel in missing:
             errors.append(f"Manifest entry missing from overlay/: /{rel}")
+
+        if include_dsp_runtime_helper and DSP_RUNTIME_HELPER_REL not in verified_regular_files:
+            errors.append(
+                f"Claimed /{DSP_RUNTIME_HELPER_REL}: not encountered as a real regular file during verified no-follow walk"
+            )
 
         # Cross-check embedded provenance ONLY if its real regular file was encountered in the verified walk
         if isinstance(manifest, dict):
@@ -817,6 +1030,8 @@ def verify_staged_target(
                         manifest,
                         declared_pkgs,
                         include_standalone_session=include_standalone_session,
+                        include_dsp_runtime_helper=include_dsp_runtime_helper,
+                        expected_dsp_sha256=trusted_dsp_sha256,
                     )
                 )
 
@@ -876,6 +1091,7 @@ def verify_staged_target(
         "authenticity_note": note,
         "profile": profile,
         "include_standalone_session": include_standalone_session,
+        "include_dsp_runtime_helper": include_dsp_runtime_helper,
         "stage_dir": str(stage_dir),
         "overlay_dir": str(overlay_dir),
         "manifest_sha256": manifest_sha,

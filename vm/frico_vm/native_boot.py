@@ -100,6 +100,7 @@ FORBIDDEN_NATIVE_EXACT_PATHS: frozenset[str] = frozenset(
 STANDALONE_LIBEXEC_DIR = "usr/libexec/frico"
 STANDALONE_HELPER_REL = "usr/libexec/frico/pico4-monado-standalone"
 STANDALONE_UNIT_REL = "usr/lib/systemd/user/frico-pico4-monado.service"
+DSP_HELPER_REL = "usr/libexec/frico/pico4-dsp-runtime"
 
 # Empty / uninitialized machine-id SHA-256s allowed on clean RO roots (systemd machine-id(5)).
 ALLOWED_UNINITIALIZED_MACHINE_ID_SHA256S: frozenset[str] = frozenset(
@@ -145,6 +146,7 @@ NATIVE_KEY_DIGEST_CHECKS: tuple[tuple[str, str, bool], ...] = (
     ("usr/share/steamos-manager/devices/pico-phoenix.toml", "FRICO_NATIVE_MANAGER_PROFILE_SHA256", False),
     (STANDALONE_HELPER_REL, "FRICO_NATIVE_STANDALONE_HELPER_SHA256", False),
     (STANDALONE_UNIT_REL, "FRICO_NATIVE_STANDALONE_UNIT_SHA256", False),
+    (DSP_HELPER_REL, "FRICO_NATIVE_DSP_HELPER_SHA256", False),
 )
 
 # Authentic native ARM64 ELF binaries verified inside the running guest via ld.so --list (no activation).
@@ -399,12 +401,27 @@ def _import_frico_target_standalone_session() -> Any:
         raise NativeBootError(f"Failed importing frico_target.standalone_session: {exc}") from exc
 
 
+def _import_frico_target_dsp_helper_asset() -> Any:
+    target_src = _repo_root() / "target" / "src"
+    if not (target_src / "frico_target" / "dsp_helper_asset.py").is_file():
+        raise NativeBootError(f"Sibling target/ dsp_helper_asset.py not found under {target_src}")
+    src_str = str(target_src)
+    if src_str not in sys.path:
+        sys.path.insert(0, src_str)
+    try:
+        return importlib.import_module("frico_target.dsp_helper_asset")
+    except Exception as exc:
+        raise NativeBootError(f"Failed importing frico_target.dsp_helper_asset: {exc}") from exc
+
+
 def _parse_mode_octal(raw: Any) -> int | None:
     if type(raw) is int:
+        if raw < 0:
+            return None
         return raw & 0o7777
     if isinstance(raw, str):
         s = raw.strip()
-        if s:
+        if s and not s.startswith(("+", "-")):
             try:
                 return int(s, 8) & 0o7777
             except ValueError:
@@ -432,6 +449,68 @@ def _expected_standalone_assets() -> tuple[str, int, str, int]:
         hashlib.sha256(unit_bytes).hexdigest(),
         len(unit_bytes),
     )
+
+
+def _expected_dsp_helper_asset() -> tuple[str, int, int]:
+    """Lazily return exact (sha256, size_bytes, mode) for /usr/libexec/frico/pico4-dsp-runtime."""
+    asset = _import_frico_target_dsp_helper_asset()
+    if getattr(asset, "DSP_RUNTIME_HELPER_REL", None) != DSP_HELPER_REL:
+        raise NativeBootError(
+            "frico_target.dsp_helper_asset path mismatch: "
+            f"got {getattr(asset, 'DSP_RUNTIME_HELPER_REL', None)!r}, expected {DSP_HELPER_REL!r}"
+        )
+    exp_mode = getattr(asset, "DSP_RUNTIME_HELPER_MODE", None)
+    if type(exp_mode) is not int or exp_mode != 0o755:
+        raise NativeBootError(
+            f"frico_target.dsp_helper_asset mode mismatch: got {exp_mode!r}, expected 0755"
+        )
+    try:
+        raw_bytes, exp_sha = asset.load_trusted_dsp_runtime_payload()
+    except Exception as exc:
+        raise NativeBootError(f"Failed loading trusted frico_target DSP helper asset: {exc}") from exc
+    return exp_sha, len(raw_bytes), exp_mode
+
+
+def _verify_manifest_regular_asset(
+    rec: dict[str, Any],
+    *,
+    rel: str,
+    exp_sha: str,
+    exp_size: int,
+    exp_mode: int,
+    source_label: str,
+    errors: list[str],
+) -> bool:
+    if rec.get("kind") != "file":
+        errors.append(f"Native ext4 /{rel} must be a regular file, got {rec.get('kind')!r}")
+        return False
+    ok = True
+    if _parse_mode_octal(rec.get("mode")) != exp_mode:
+        errors.append(
+            f"Native ext4 /{rel} mode mismatch: got {rec.get('mode')!r}, expected {exp_mode:04o}"
+        )
+        ok = False
+    for owner_key in ("uid", "gid"):
+        if owner_key in rec and (type(rec[owner_key]) is not int or rec[owner_key] != 0):
+            errors.append(f"Native ext4 /{rel} must have {owner_key}=0, got {rec[owner_key]!r}")
+            ok = False
+    if rec.get("sha256") != exp_sha:
+        errors.append(
+            f"Native ext4 /{rel} SHA-256 does not match verified {source_label} "
+            f"(got {rec.get('sha256')!r}, expected {exp_sha!r})"
+        )
+        ok = False
+    size_keys = [k for k in ("size", "size_bytes") if k in rec]
+    if not size_keys:
+        errors.append(f"Native ext4 /{rel} missing size metadata (expected {exp_size})")
+        ok = False
+    else:
+        for sk in size_keys:
+            raw_sz = rec[sk]
+            if type(raw_sz) is not int or raw_sz != exp_size:
+                errors.append(f"Native ext4 /{rel} {sk} mismatch: got {raw_sz!r}, expected {exp_size}")
+                ok = False
+    return ok
 
 
 def _verify_file_digest(path: Path, expected_size: int, expected_sha256: str) -> tuple[bool, str, int, str]:
@@ -526,74 +605,107 @@ def audit_native_ext4_manifest(
         if rel:
             by_path[rel] = item
 
-    # 1. Cleanliness check: reject ANY VM/test/mock/synthetic-ID artifacts in the native ext4
-    #    Permit /usr/libexec/frico ONLY as a 0755 dir holding the exact verified standalone helper
-    #    paired with its verified disabled-by-default systemd user unit from frico_target.
+    # 1. Cleanliness check: reject ANY VM/test/mock/synthetic-ID artifacts in the native ext4.
+    #    Permit /usr/libexec/frico ONLY as a 0755 dir holding verified project assets:
+    #    - the exact verified standalone helper paired with its disabled-by-default user unit,
+    #    - the exact verified manual DSP runtime helper (independently, inert/no unit),
+    #    - or both together.
     libexec_entries = sorted(
         rel for rel in by_path if rel == STANDALONE_LIBEXEC_DIR or rel.startswith(STANDALONE_LIBEXEC_DIR + "/")
     )
     has_helper = STANDALONE_HELPER_REL in by_path
     has_unit = STANDALONE_UNIT_REL in by_path
+    has_dsp_helper = DSP_HELPER_REL in by_path
     has_verified_standalone = False
+    has_verified_dsp_helper = False
 
     if libexec_entries or has_unit:
         unknown_libexec = [
-            rel for rel in libexec_entries if rel not in (STANDALONE_LIBEXEC_DIR, STANDALONE_HELPER_REL)
+            rel
+            for rel in libexec_entries
+            if rel not in (STANDALONE_LIBEXEC_DIR, STANDALONE_HELPER_REL, DSP_HELPER_REL)
         ]
         for bad_rel in unknown_libexec:
             errors.append(
                 f"Native ext4 contains unauthorized/test entry under /{STANDALONE_LIBEXEC_DIR}: /{bad_rel}"
             )
-        if not (has_helper and has_unit):
-            if libexec_entries and not has_helper and not has_unit:
-                errors.append(
-                    f"Native ext4 contains unexpected /{STANDALONE_LIBEXEC_DIR} without verified standalone session pair"
-                )
-            else:
-                errors.append(
-                    "Native ext4 contains unpaired standalone session file (both "
-                    f"/{STANDALONE_HELPER_REL} and /{STANDALONE_UNIT_REL} must be present together)"
-                )
-        else:
-            standalone_ok = True
+
+        if libexec_entries and not has_helper and not has_unit and not has_dsp_helper:
+            errors.append(
+                f"Native ext4 contains unexpected /{STANDALONE_LIBEXEC_DIR} without verified helper asset"
+            )
+
+        dir_ok = True
+        if has_helper or has_dsp_helper:
             dir_rec = by_path.get(STANDALONE_LIBEXEC_DIR)
-            if dir_rec is not None:
-                dir_mode = _parse_mode_octal(dir_rec.get("mode")) if "mode" in dir_rec else 0o755
+            if dir_rec is None:
+                errors.append(
+                    f"Native ext4 missing required 0755 dir entry /{STANDALONE_LIBEXEC_DIR}"
+                )
+                dir_ok = False
+            else:
+                dir_mode = _parse_mode_octal(dir_rec.get("mode"))
                 if dir_rec.get("kind") != "dir" or dir_mode != 0o755:
                     errors.append(
                         f"Native ext4 /{STANDALONE_LIBEXEC_DIR} must be a 0755 dir, "
                         f"got kind={dir_rec.get('kind')!r} mode={dir_rec.get('mode')!r}"
                     )
-                    standalone_ok = False
+                    dir_ok = False
+                for owner_key in ("uid", "gid"):
+                    if owner_key in dir_rec and (
+                        type(dir_rec[owner_key]) is not int or dir_rec[owner_key] != 0
+                    ):
+                        errors.append(
+                            f"Native ext4 /{STANDALONE_LIBEXEC_DIR} must have {owner_key}=0, "
+                            f"got {dir_rec[owner_key]!r}"
+                        )
+                        dir_ok = False
+
+        if has_helper != has_unit:
+            errors.append(
+                "Native ext4 contains unpaired standalone session file (both "
+                f"/{STANDALONE_HELPER_REL} and /{STANDALONE_UNIT_REL} must be present together)"
+            )
+        elif has_helper and has_unit:
+            standalone_ok = dir_ok
             exp_h_sha, exp_h_size, exp_u_sha, exp_u_size = _expected_standalone_assets()
             for rel_s, exp_sha, exp_sz, exp_mode in (
                 (STANDALONE_HELPER_REL, exp_h_sha, exp_h_size, 0o755),
                 (STANDALONE_UNIT_REL, exp_u_sha, exp_u_size, 0o644),
             ):
-                srec = by_path[rel_s]
-                if srec.get("kind") != "file":
-                    errors.append(f"Native ext4 /{rel_s} must be a regular file, got {srec.get('kind')!r}")
-                    standalone_ok = False
-                    continue
-                if "mode" in srec and _parse_mode_octal(srec.get("mode")) != exp_mode:
-                    errors.append(
-                        f"Native ext4 /{rel_s} mode mismatch: got {srec.get('mode')!r}, expected {exp_mode:04o}"
-                    )
-                    standalone_ok = False
-                if srec.get("sha256") != exp_sha:
-                    errors.append(
-                        f"Native ext4 /{rel_s} SHA-256 does not match verified frico_target standalone_session "
-                        f"(got {srec.get('sha256')!r}, expected {exp_sha!r})"
-                    )
-                    standalone_ok = False
-                raw_sz = srec.get("size") if "size" in srec else srec.get("size_bytes")
-                if raw_sz is not None and (type(raw_sz) is not int or raw_sz != exp_sz):
-                    errors.append(
-                        f"Native ext4 /{rel_s} size mismatch: got {raw_sz!r}, expected {exp_sz}"
-                    )
+                if not _verify_manifest_regular_asset(
+                    by_path[rel_s],
+                    rel=rel_s,
+                    exp_sha=exp_sha,
+                    exp_size=exp_sz,
+                    exp_mode=exp_mode,
+                    source_label="frico_target standalone_session",
+                    errors=errors,
+                ):
                     standalone_ok = False
             if standalone_ok and not unknown_libexec:
                 has_verified_standalone = True
+
+        if has_dsp_helper:
+            dsp_ok = dir_ok
+            try:
+                exp_d_sha, exp_d_size, exp_d_mode = _expected_dsp_helper_asset()
+            except NativeBootError as exc:
+                errors.append(str(exc))
+                dsp_ok = False
+            else:
+                if not _verify_manifest_regular_asset(
+                    by_path[DSP_HELPER_REL],
+                    rel=DSP_HELPER_REL,
+                    exp_sha=exp_d_sha,
+                    exp_size=exp_d_size,
+                    exp_mode=exp_d_mode,
+                    source_label="frico_target dsp_helper_asset",
+                    errors=errors,
+                ):
+                    dsp_ok = False
+            if dsp_ok and not unknown_libexec:
+                has_verified_dsp_helper = True
 
     for rel, rec in sorted(by_path.items()):
         if rel in FORBIDDEN_NATIVE_EXACT_PATHS:
@@ -612,6 +724,15 @@ def audit_native_ext4_manifest(
                 f"Native ext4 pre-enables disabled-by-default standalone unit via /{rel}"
             )
             has_verified_standalone = False
+        if (
+            "pico4-dsp-runtime" in rel
+            and rel != DSP_HELPER_REL
+            and ("systemd/" in rel or ".wants/" in rel or ".requires/" in rel)
+        ):
+            errors.append(
+                f"Native ext4 contains forbidden systemd unit/activation for manual-only DSP helper: /{rel}"
+            )
+            has_verified_dsp_helper = False
         if rel == "etc/machine-id":
             if rec.get("kind") != "file":
                 errors.append(f"Native ext4 /etc/machine-id must be an empty regular file if present, got {rec.get('kind')!r}")
@@ -694,6 +815,7 @@ def audit_native_ext4_manifest(
         "has_xr_extended_libs": has_xr_extended_libs,
         "has_manager_profile": has_manager_profile,
         "has_standalone_session": has_verified_standalone,
+        "has_dsp_runtime_helper": has_verified_dsp_helper,
         "has_python3_runtime": has_python3_runtime,
         "has_dbus_system_bus": has_dbus_system_bus,
         "has_systemd_dbus_policies": has_systemd_dbus_policies,
@@ -774,6 +896,10 @@ def audit_native_ext4_manifest(
     # 5. Extract expected guest SHA-256 digests from the verified ext4 manifest
     expected_digests: dict[str, str] = {}
     for rel, _, req_always in NATIVE_KEY_DIGEST_CHECKS:
+        if rel == DSP_HELPER_REL and not has_verified_dsp_helper:
+            continue
+        if rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL) and not has_verified_standalone:
+            continue
         rec = by_path.get(rel)
         if rec is None:
             if req_always:
@@ -1226,6 +1352,7 @@ def render_native_guest_probe_script(
     has_xr_probe: bool = False,
     has_driver_probe: bool = False,
     has_standalone_session: bool = False,
+    has_dsp_runtime_helper: bool = False,
     ephemeral_overlay: bool = False,
 ) -> str:
     """Render the ephemeral /run/frico-native-check/probe.sh using ONLY native rootfs binaries."""
@@ -1245,17 +1372,62 @@ def render_native_guest_probe_script(
         f'if [ -e "{p}" ] || [ -L "{p}" ]; then clean_root_ok=0; dirty_paths="${{dirty_paths}} {p}"; fi'
         for p in GUEST_CLEANLINESS_ABSENT_PATHS
     )
+    allowed_libexec_paths: list[str] = []
     if has_standalone_session:
+        allowed_libexec_paths.append(f"/{STANDALONE_HELPER_REL}")
+    if has_dsp_runtime_helper:
+        allowed_libexec_paths.append(f"/{DSP_HELPER_REL}")
+
+    if allowed_libexec_paths:
+        req_conds = [
+            f'[ ! -d "/{STANDALONE_LIBEXEC_DIR}" ]',
+            f'[ -L "/{STANDALONE_LIBEXEC_DIR}" ]',
+        ]
+        for allowed_p in allowed_libexec_paths:
+            req_conds.extend(
+                [
+                    f'[ ! -f "{allowed_p}" ]',
+                    f'[ -L "{allowed_p}" ]',
+                    f'[ ! -x "{allowed_p}" ]',
+                ]
+            )
+        if has_standalone_session:
+            req_conds.extend(
+                [
+                    f'[ ! -f "/{STANDALONE_UNIT_REL}" ]',
+                    f'[ -L "/{STANDALONE_UNIT_REL}" ]',
+                ]
+            )
+        mismatch_cond = " && ".join(f'[ "$ent" != "{allowed_p}" ]' for allowed_p in allowed_libexec_paths)
+        mode_checks = [
+            f'if [ "$(/usr/bin/stat -c \'%a\' "/{STANDALONE_LIBEXEC_DIR}" 2>/dev/null || true)" != "755" ]; then '
+            f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_LIBEXEC_DIR}(mode)"; fi'
+        ]
+        for allowed_p in allowed_libexec_paths:
+            mode_checks.append(
+                f'if [ "$(/usr/bin/stat -c \'%a\' "{allowed_p}" 2>/dev/null || true)" != "755" ]; then '
+                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} {allowed_p}(mode)"; fi'
+            )
+        if has_standalone_session:
+            mode_checks.append(
+                f'if [ "$(/usr/bin/stat -c \'%a\' "/{STANDALONE_UNIT_REL}" 2>/dev/null || true)" != "644" ]; then '
+                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_UNIT_REL}(mode)"; fi'
+            )
         clean_checks += (
-            f'\nif [ ! -d "/{STANDALONE_LIBEXEC_DIR}" ] || [ -L "/{STANDALONE_LIBEXEC_DIR}" ] '
-            f'|| [ ! -f "/{STANDALONE_HELPER_REL}" ] || [ -L "/{STANDALONE_HELPER_REL}" ] '
-            f'|| [ ! -f "/{STANDALONE_UNIT_REL}" ] || [ -L "/{STANDALONE_UNIT_REL}" ]; then '
+            f'\nif {" || ".join(req_conds)}; then '
             f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_LIBEXEC_DIR}"; '
-            f'else for ent in "/{STANDALONE_LIBEXEC_DIR}"/* "/{STANDALONE_LIBEXEC_DIR}"/.[!.]* "/{STANDALONE_LIBEXEC_DIR}"/..?*; do '
+            f'else '
+            f'if [ -x /usr/bin/stat ]; then {"; ".join(mode_checks)}; fi; '
+            f'for ent in "/{STANDALONE_LIBEXEC_DIR}"/* "/{STANDALONE_LIBEXEC_DIR}"/.[!.]* "/{STANDALONE_LIBEXEC_DIR}"/..?*; do '
             f'[ -e "$ent" ] || [ -L "$ent" ] || continue; '
-            f'if [ "$ent" != "/{STANDALONE_HELPER_REL}" ]; then clean_root_ok=0; dirty_paths="${{dirty_paths}} $ent"; fi; '
+            f'if {mismatch_cond}; then clean_root_ok=0; dirty_paths="${{dirty_paths}} $ent"; fi; '
             f'done; fi'
         )
+        if not has_standalone_session:
+            clean_checks += (
+                f'\nif [ -e "/{STANDALONE_UNIT_REL}" ] || [ -L "/{STANDALONE_UNIT_REL}" ]; then '
+                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_UNIT_REL}"; fi'
+            )
     else:
         clean_checks += (
             f'\nif [ -e "/{STANDALONE_LIBEXEC_DIR}" ] || [ -L "/{STANDALONE_LIBEXEC_DIR}" ]; then '
@@ -1840,6 +2012,7 @@ def build_native_bootstrap_initramfs(
     xr_probe_bin: Path | None = None,
     xr_driver_probe_bin: Path | None = None,
     has_standalone_session: bool = False,
+    has_dsp_runtime_helper: bool = False,
     ephemeral_overlay: bool = False,
     request_logind: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
@@ -1923,6 +2096,7 @@ def build_native_bootstrap_initramfs(
         has_xr_probe=xr_probe_bin is not None,
         has_driver_probe=xr_driver_probe_bin is not None,
         has_standalone_session=has_standalone_session,
+        has_dsp_runtime_helper=has_dsp_runtime_helper,
         ephemeral_overlay=ephemeral_overlay,
     )
     report_sh = render_native_guest_report_script(
@@ -3254,6 +3428,7 @@ def run_native_filesystem_boot_check(
 
         initramfs_path = tmp_root / "ephemeral-bootstrap.cpio.gz"
         has_standalone = bool(ver.profile_capabilities.get("has_standalone_session"))
+        has_dsp_helper = bool(ver.profile_capabilities.get("has_dsp_runtime_helper"))
         _, _, _, disclosure = build_native_bootstrap_initramfs(
             eff_manifest,
             inputs_dir,
@@ -3263,6 +3438,7 @@ def run_native_filesystem_boot_check(
             xr_probe_bin=xr_probe_bin,
             xr_driver_probe_bin=xr_driver_probe_bin,
             has_standalone_session=has_standalone,
+            has_dsp_runtime_helper=has_dsp_helper,
             ephemeral_overlay=ephemeral_overlay,
             request_logind=_has_systemd_bus_policy(ver.profile_capabilities, "org.freedesktop.login1"),
         )

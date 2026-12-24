@@ -4,21 +4,115 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, redirect_stdout
+from dataclasses import replace as dc_replace
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from unittest import mock
 
-from frico_target.catalog import PackageSelection
+import frico_target.catalog as catalog_mod
+from frico_target.catalog import CURATED_PACKAGES, PackageSelection
 from frico_target.cli import main as cli_main
-from frico_target.stager import stage_pico4_target
+from frico_target.dsp_helper_asset import DSP_RUNTIME_HELPER_REL, load_trusted_dsp_runtime_payload
+from frico_target.stager import plan_target_staging, stage_pico4_target
+import frico_target.verifier as verifier_mod
 from frico_target.verifier import verify_staged_target
 from fixtures import build_arch_pkg, make_minimal_elf64, valid_steamvr_contract_blobs
+
+
+@contextmanager
+def _synthetic_curated_catalog(pkg_dir: Path):
+    """Build synthetic archives for all 12 curated packages and temporarily patch pinned hashes."""
+    blobs = valid_steamvr_contract_blobs()
+    special_files: dict[str, bytes] = {
+        "usr/share/openxr/1/openxr_monado.json": blobs["openxr_manifest"],
+        "usr/share/steamvr-monado/driver.vrdrivermanifest": blobs["driver_manifest"],
+        "usr/share/steamvr-monado/resources/input/pico4_controller_profile.json": blobs["profile"],
+        "usr/share/steamvr-monado/resources/input/pico4_vrcompositor_bindings.json": blobs["bindings"],
+        "usr/share/steamvr-monado/resources/input/pico4_vrlink_bindings.json": blobs["bindings"],
+        "usr/share/steamvr-monado/resources/input/pico4_hmd_profile.json": blobs["hmd_profile"],
+        "usr/share/steamvr-monado/resources/input/pico4_hmd_vrcompositor_bindings.json": blobs["hmd_bindings"],
+        "usr/share/pico4/openvrpaths.vrpath": blobs["openvrpaths"],
+        "usr/share/pico4/steamvr.vrsettings": blobs["vrsettings"],
+        "usr/share/pico4/frame-controller-remapping.json": blobs["remapping"],
+        "etc/udev/rules.d/60-persistent-v4l.rules": b"# mask v4l_id\n",
+        "usr/lib/systemd/user/gamescope-session.service.d/50-pico4.conf": b"[Service]\nEnvironment=PICO4=1\n",
+    }
+    patched_by_name: dict[str, PackageSelection] = {}
+    sums_lines: list[str] = []
+
+    for pkg in CURATED_PACKAGES:
+        paths = list(pkg.required_paths)
+        if pkg.pkgname == "pico4-monado":
+            for extra in (
+                "usr/share/steamvr-monado/resources/input/pico4_vrlink_bindings.json",
+                "usr/share/steamvr-monado/resources/input/pico4_hmd_vrcompositor_bindings.json",
+            ):
+                if extra not in paths:
+                    paths.append(extra)
+        entries: list[dict[str, object]] = []
+        if pkg.pkgname == "pico4-monado":
+            entries.append(
+                {
+                    "name": "usr/share/steamvr-monado/resources/input/default_pico_controller_remapping.json",
+                    "kind": "symlink",
+                    "target": "/opt/steamvr/resources/input/default_pico_controller_remapping.json",
+                }
+            )
+        for rel in paths:
+            if rel == "etc/openxr/1/active_runtime.json":
+                entries.append({"name": rel, "kind": "symlink", "target": "/usr/share/openxr/1/openxr_monado.json"})
+            elif rel == "usr/lib/libbasalt.so":
+                entries.append({"name": rel, "kind": "symlink", "target": "libbasalt.so.2.0.1"})
+            elif rel in special_files:
+                entries.append({"name": rel, "kind": "file", "data": special_files[rel], "mode": 0o644})
+            elif ".so" in Path(rel).name or (
+                pkg.arch == "aarch64" and rel.startswith(("usr/bin/", "usr/libexec/"))
+            ):
+                entries.append(
+                    {"name": rel, "kind": "file", "data": make_minimal_elf64(extra=rel.encode("utf-8")), "mode": 0o755}
+                )
+            elif rel.startswith(("usr/bin/", "usr/libexec/", "usr/local/bin/")):
+                entries.append({"name": rel, "kind": "file", "data": b"#!/bin/sh\nexit 0\n", "mode": 0o755})
+            elif rel.endswith(".json"):
+                entries.append({"name": rel, "kind": "file", "data": b"{}\n", "mode": 0o644})
+            else:
+                entries.append({"name": rel, "kind": "file", "data": b"synthetic\n", "mode": 0o644})
+        if pkg.pkgname in ("pico4-audio", "pico4-power"):
+            entries.append(
+                {"name": f"usr/lib/systemd/system/{pkg.pkgname}.service", "kind": "file", "data": b"[Unit]\nDescription=Omit\n"}
+            )
+        p_out, sha = build_arch_pkg(
+            pkg_dir / pkg.filename,
+            pkgname=pkg.pkgname,
+            pkgver="1.0-1",
+            arch=pkg.arch,
+            licenses=[pkg.upstream_license],
+            entries=entries,
+        )
+        patched_by_name[pkg.pkgname] = dc_replace(pkg, sha256=sha)
+        sums_lines.append(f"{sha}  {p_out.name}")
+
+    sums_path = pkg_dir / "SHA256SUMS"
+    sums_bytes = ("\n".join(sums_lines) + "\n").encode("utf-8")
+    sums_path.write_bytes(sums_bytes)
+    sums_sha = hashlib.sha256(sums_bytes).hexdigest()
+
+    with (
+        mock.patch.dict(catalog_mod.CURATED_BY_NAME, patched_by_name, clear=True),
+        mock.patch.dict(verifier_mod.CURATED_BY_NAME, patched_by_name, clear=True),
+        mock.patch.dict(catalog_mod.UPSTREAM_PIN, {"sha256sums_sha256": sums_sha}),
+    ):
+        yield sums_path, sums_sha
 
 
 def _import_frico_system_assembler():
@@ -277,6 +371,20 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
         plan_doc = json.loads(buf.getvalue())
         self.assertEqual(plan_doc["upstream_pin"]["tag"], "2026.12.6")
         self.assertEqual(len(plan_doc["selected_packages"]), 12)
+        self.assertTrue(plan_doc["include_dsp_runtime_helper"])
+
+        buf_xr = io.StringIO()
+        with redirect_stdout(buf_xr):
+            rc_xr = cli_main(["plan", "--profile", "xr-core", "--format", "json"])
+        self.assertEqual(rc_xr, 0)
+        self.assertFalse(json.loads(buf_xr.getvalue())["include_dsp_runtime_helper"])
+
+        plan_override = plan_target_staging(profile="default", selections_override=[CURATED_PACKAGES[0]])
+        self.assertEqual(plan_override["profile"], "custom")
+        self.assertFalse(plan_override["include_dsp_runtime_helper"])
+        plan_pkgs = plan_target_staging(profile="default", package_names=[CURATED_PACKAGES[0].pkgname])
+        self.assertEqual(plan_pkgs["profile"], "custom")
+        self.assertFalse(plan_pkgs["include_dsp_runtime_helper"])
 
         buf2 = io.StringIO()
         with redirect_stdout(buf2):
@@ -284,7 +392,177 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
         self.assertEqual(rc2, 0)
         pre_doc = json.loads(buf2.getvalue())
         self.assertGreaterEqual(len(pre_doc["firmware_prerequisites"]), 7)
-        self.assertGreaterEqual(len(pre_doc["persist_prerequisites"]), 5)
+        self.assertGreaterEqual(len(pre_doc["persist_prerequisites"]), 6)
+        fw_by_sub = {p["subsystem"]: p for p in pre_doc["firmware_prerequisites"]}
+        slpi_joined = " ".join(fw_by_sub["dsp-slpi-imu"]["linux_paths"])
+        adsp_joined = " ".join(fw_by_sub["dsp-adsp-audio"]["linux_paths"])
+        self.assertIn("/usr/share/qcom/pico4/sensors/sns_reg.conf", slpi_joined)
+        self.assertIn("/mnt/vendor/persist/sensors/registry/registry", slpi_joined)
+        self.assertIn("/usr/share/qcom/pico4-audio/acdb/adsp_avs_config.acdb", adsp_joined)
+        self.assertIn("/usr/lib/pico4-audio/acdb/*.acdb", adsp_joined)
+        self.assertIn("P4AC v2", adsp_joined)
+        persist_paths = {p["path"] for p in pre_doc["persist_prerequisites"]}
+        self.assertIn("/mnt/vendor/persist/picoconfig/audiotype", persist_paths)
+        self.assertTrue(
+            any("/usr/libexec/frico/pico4-dsp-runtime" in c for c in pre_doc["native_session_conditions"])
+        )
+
+    def test_default_and_xr_core_profiles_stage_dsp_runtime_helper_deterministically_and_run_cli_standalone(self) -> None:
+        trusted_bytes, trusted_sha = load_trusted_dsp_runtime_payload()
+        with tempfile.TemporaryDirectory(prefix="frico-tgt-dsp-profiles-") as td:
+            root = Path(td)
+            pkg_dir = root / "pkgs"
+            with _synthetic_curated_catalog(pkg_dir) as (sums_path, sums_sha):
+                # 1. Default profile (without & with standalone session) stages inert verified 0755 helper
+                for inc_ss in (False, True):
+                    out_def = root / f"stage-default-ss-{int(inc_ss)}"
+                    man = stage_pico4_target(
+                        pkg_dir,
+                        out_def,
+                        sha256sums_path=sums_path,
+                        profile="default",
+                        include_standalone_session=inc_ss,
+                        work_dir=root / "work",
+                        validate_xr=True,
+                        expected_sha256sums_sha256=sums_sha,
+                    )
+                    self.assertTrue(man["include_dsp_runtime_helper"])
+                    self.assertEqual(man["dsp_runtime_helper"]["sha256"], trusted_sha)
+                    self.assertTrue(man["dsp_runtime_helper"]["manual_only"])
+                    self.assertFalse(man["dsp_runtime_helper"]["enabled_by_default"])
+                    self.assertFalse(man["dsp_runtime_helper"]["services_activated"])
+
+                    helper_path = out_def / "overlay" / DSP_RUNTIME_HELPER_REL
+                    self.assertTrue(helper_path.is_file() and not helper_path.is_symlink())
+                    self.assertEqual(stat.S_IMODE(helper_path.stat().st_mode), 0o755)
+                    self.assertEqual(helper_path.read_bytes(), trusted_bytes)
+                    # Zero systemd system units staged (and no user unit for dsp-runtime)
+                    self.assertFalse((out_def / "overlay/usr/lib/systemd/system").exists())
+                    self.assertFalse((out_def / "overlay/usr/lib/systemd/user/pico4-dsp-runtime.service").exists())
+
+                    emb = json.loads(
+                        (out_def / "overlay/usr/share/frico/pico4-target-manifest.json").read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(emb["dsp_runtime_helper"], man["dsp_runtime_helper"])
+
+                    ver = verify_staged_target(out_def, validate_xr=True)
+                    self.assertTrue(ver["verified"], ver["errors"])
+                    self.assertTrue(ver["include_dsp_runtime_helper"])
+
+                # Determinism check for default profile
+                out_def2 = root / "stage-default-det"
+                man_det = stage_pico4_target(
+                    pkg_dir,
+                    out_def2,
+                    sha256sums_path=sums_path,
+                    profile="default",
+                    work_dir=root / "work",
+                    validate_xr=True,
+                    expected_sha256sums_sha256=sums_sha,
+                )
+                man_def0 = json.loads((root / "stage-default-ss-0/manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(man_def0["overlay_tree_sha256"], man_det["overlay_tree_sha256"])
+
+                # Actual standalone CLI execution directly from staged overlay tree (empty PYTHONPATH)
+                staged_helper = root / "stage-default-ss-0/overlay" / DSP_RUNTIME_HELPER_REL
+                empty_synth = root / "empty-synth-root"
+                empty_synth.mkdir(mode=0o700)
+                clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1"}
+                p_help = subprocess.run(
+                    [str(staged_helper), "--help"],
+                    env=clean_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=20,
+                )
+                self.assertEqual(p_help.returncode, 0, p_help.stderr)
+                p_chk = subprocess.run(
+                    [str(staged_helper), "check", "--root", str(empty_synth), "--format", "json"],
+                    env=clean_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=20,
+                )
+                self.assertEqual(p_chk.returncode, 2, p_chk.stderr)
+                chk_doc = json.loads(p_chk.stdout)
+                self.assertFalse(chk_doc["static_requirements_met"])
+                self.assertFalse(chk_doc["hardware_verified"])
+
+                # 2. xr-core profile (without & with standalone session) omits DSP helper and stays unchanged
+                for inc_ss in (False, True):
+                    out_xr = root / f"stage-xrcore-ss-{int(inc_ss)}"
+                    man_xr = stage_pico4_target(
+                        pkg_dir,
+                        out_xr,
+                        sha256sums_path=sums_path,
+                        profile="xr-core",
+                        include_standalone_session=inc_ss,
+                        work_dir=root / "work",
+                        validate_xr=True,
+                        expected_sha256sums_sha256=sums_sha,
+                    )
+                    self.assertFalse(man_xr["include_dsp_runtime_helper"])
+                    self.assertNotIn("dsp_runtime_helper", man_xr)
+                    self.assertFalse((out_xr / "overlay" / DSP_RUNTIME_HELPER_REL).exists())
+                    emb_xr = json.loads(
+                        (out_xr / "overlay/usr/share/frico/pico4-target-manifest.json").read_text(encoding="utf-8")
+                    )
+                    self.assertNotIn("dsp_runtime_helper", emb_xr)
+                    with mock.patch.object(
+                        verifier_mod,
+                        "load_trusted_dsp_runtime_payload",
+                        side_effect=AssertionError("xr-core verification must not load DSP helper source"),
+                    ):
+                        ver_xr = verify_staged_target(out_xr, validate_xr=True)
+                    self.assertTrue(ver_xr["verified"], ver_xr["errors"])
+                    self.assertFalse(ver_xr["include_dsp_runtime_helper"])
+
+                # 3. Native default consumer (build_native_bundle + verify_native_bundle) stages & verifies helper
+                if shutil.which("dtc") is not None:
+                    repo_root = Path(__file__).resolve().parents[2]
+                    nat_src = str(repo_root / "native" / "src")
+                    added_nat_src = nat_src not in sys.path
+                    if added_nat_src:
+                        sys.path.insert(0, nat_src)
+                    try:
+                        from frico_native.builder import build_native_bundle, verify_native_bundle
+                        import importlib.util
+
+                        spec = importlib.util.spec_from_file_location(
+                            "_native_test_fixtures_ro", repo_root / "native" / "tests" / "fixtures.py"
+                        )
+                        assert spec is not None and spec.loader is not None
+                        nat_fx = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(nat_fx)
+
+                        kdir = root / "kernel"
+                        kpin = nat_fx.build_complete_integration_kernel_dir(kdir)
+                        for inc_ss in (False, True):
+                            nat_out = root / f"native-default-ss-{int(inc_ss)}"
+                            build_native_bundle(
+                                kernel_dir=kdir,
+                                pkg_dir=pkg_dir,
+                                out_dir=nat_out,
+                                sha256sums_path=sums_path,
+                                work_dir=root / "nat-work",
+                                include_standalone_session=inc_ss,
+                                kernel_pin_spec=kpin,
+                                expected_sha256sums_sha256=sums_sha,
+                                verify_integration_pins=False,
+                            )
+                            nat_helper = nat_out / "target/overlay" / DSP_RUNTIME_HELPER_REL
+                            self.assertTrue(nat_helper.is_file())
+                            self.assertEqual(stat.S_IMODE(nat_helper.stat().st_mode), 0o755)
+                            self.assertEqual(nat_helper.read_bytes(), trusted_bytes)
+                            nat_ver = verify_native_bundle(
+                                nat_out, kernel_pin_spec=kpin, verify_integration_pins=False
+                            )
+                            self.assertTrue(nat_ver["verified"], nat_ver["errors"])
+                    finally:
+                        if added_nat_src and nat_src in sys.path:
+                            sys.path.remove(nat_src)
 
 
 if __name__ == "__main__":
