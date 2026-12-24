@@ -71,7 +71,6 @@ from ._native_boot_inputs import (
 )
 from ._native_boot_scripts import (
     _render_ephemeral_systemd_units,  # noqa: F401 - Established test helper.
-    render_native_bootstrap_init_script,
     render_native_guest_probe_script,
     render_native_guest_report_script,
     render_native_standalone_unpriv_script,

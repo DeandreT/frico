@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Deandre Thomas and Frico contributors
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::path::Path;
+
+use crate::BootResult;
+
+const UNIT_DIR: &str = "systemd/system";
+const SCRIPT_DIR: &str = "frico-native-check";
+pub const TARGET: &str = "frico-native-check.target";
+const SERVICES: [&str; 4] = [
+    "frico-native-ok.service",
+    "frico-native-deliberate-fail.service",
+    "frico-native-probe.service",
+    "frico-native-report.service",
+];
+const UNPRIV: &str = "frico-native-standalone-unpriv.service";
+const MAX_TEXT: u64 = 64 * 1024;
+const MAX_PROBE: u64 = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub overlay: bool,
+    xr: bool,
+    driver: bool,
+    unprivileged: bool,
+}
+
+impl Options {
+    fn parse(bytes: &[u8]) -> BootResult<Self> {
+        match bytes {
+            [flags] if *flags < 16 && (flags & 8 == 0 || flags & 1 != 0) => Ok(Self {
+                overlay: flags & 1 != 0,
+                xr: flags & 2 != 0,
+                driver: flags & 4 != 0,
+                unprivileged: flags & 8 != 0,
+            }),
+            _ => Err("invalid_bootstrap_options"),
+        }
+    }
+
+    pub fn read() -> BootResult<Self> {
+        Self::parse(
+            &read_bounded("/native-boot-options-v1", 1).map_err(|_| "invalid_bootstrap_options")?,
+        )
+    }
+}
+
+fn open_regular(path: impl AsRef<Path>) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+pub fn read_bounded(path: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_regular(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "input exceeds cap",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn copy(relative: &str, mode: u32, limit: u64, failure: &'static str) -> BootResult {
+    let source = open_regular(Path::new("/ephemeral-run").join(relative)).map_err(|_| failure)?;
+    let size = source.metadata().map_err(|_| failure)?.len();
+    if size == 0 || size > limit {
+        return Err(failure);
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(Path::new("/run").join(relative))
+        .map_err(|_| failure)?;
+    if io::copy(&mut source.take(size + 1), &mut output).map_err(|_| failure)? != size {
+        return Err(failure);
+    }
+    output
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|_| failure)
+}
+
+pub fn stage(options: Options) -> BootResult {
+    let wants = format!("/run/{UNIT_DIR}/{TARGET}.wants");
+    fs::create_dir_all(&wants).map_err(|_| "stage_unit_directory_failed")?;
+    fs::create_dir_all(format!("/run/{SCRIPT_DIR}/tmp"))
+        .map_err(|_| "stage_script_directory_failed")?;
+    copy(
+        &format!("{UNIT_DIR}/{TARGET}"),
+        0o644,
+        MAX_TEXT,
+        "stage_target_failed",
+    )?;
+    for service in SERVICES
+        .into_iter()
+        .chain(options.unprivileged.then_some(UNPRIV))
+    {
+        copy(
+            &format!("{UNIT_DIR}/{service}"),
+            0o644,
+            MAX_TEXT,
+            "stage_service_failed",
+        )?;
+        symlink(format!("../{service}"), Path::new(&wants).join(service))
+            .map_err(|_| "stage_wants_link_failed")?;
+    }
+
+    copy(
+        &format!("{SCRIPT_DIR}/probe.sh"),
+        0o755,
+        MAX_TEXT,
+        "stage_probe_failed",
+    )?;
+    copy(
+        &format!("{SCRIPT_DIR}/report.sh"),
+        0o755,
+        MAX_TEXT,
+        "stage_report_failed",
+    )?;
+    if options.unprivileged {
+        copy(
+            &format!("{SCRIPT_DIR}/standalone-unpriv.sh"),
+            0o755,
+            MAX_TEXT,
+            "stage_standalone_check_failed",
+        )?;
+    }
+    if options.xr || options.driver {
+        fs::create_dir(format!("/run/{SCRIPT_DIR}/bin"))
+            .map_err(|_| "stage_bin_directory_failed")?;
+    }
+    if options.xr {
+        copy(
+            &format!("{SCRIPT_DIR}/bin/frico-xr-probe"),
+            0o755,
+            MAX_PROBE,
+            "stage_xr_probe_failed",
+        )?;
+    }
+    if options.driver {
+        copy(
+            &format!("{SCRIPT_DIR}/bin/frico-driver-smoke"),
+            0o755,
+            MAX_PROBE,
+            "stage_driver_probe_failed",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_admit_only_defined_combinations() {
+        let defaults = Options::parse(&[0]).unwrap();
+        assert!(!defaults.overlay && !defaults.xr && !defaults.driver && !defaults.unprivileged);
+        let all = Options::parse(&[15]).unwrap();
+        assert!(all.overlay && all.xr && all.driver && all.unprivileged);
+        for flags in 0_u8..=255 {
+            assert_eq!(
+                Options::parse(&[flags]).is_ok(),
+                flags < 16 && (flags & 8 == 0 || flags & 1 != 0)
+            );
+        }
+        assert!(Options::parse(&[]).is_err());
+        assert!(Options::parse(&[0, 0]).is_err());
+    }
+}

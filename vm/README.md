@@ -123,7 +123,7 @@ Omitting `--enable-xr` runs the joint kernel + systemd + `ext4` + curated `targe
 Verifies booting a clean, unmodified Frico native ARM64 filesystem (`frico_system_base` + `frico_native --assemble-rootfs`) strictly read-only under QEMU `virt,gic-version=3` using the bundle's pinned `board/Image.gz` (`7.2.0-pico4`).
 
 - **Zero native disk mutation:** Runs `frico_native.verify_native_bundle` read-only, audits the `ext4` manifest to refuse baked-in VM/test/mock/synthetic-ID artifacts, attaches the `ext4` disk read-only at both JSON `-blockdev` layers (`file` and `raw`), and verifies before/after byte-identity (`SHA-256` and size).
-- **External ephemeral instrumentation (fully disclosed):** Builds a temporary private (`0600`) bootstrap initramfs from pinned Holo Core `busybox` + `glibc` archives in `--inputs-dir` (deleted automatically after the run). Its `/init` mounts `/dev/nvme0n1` (`ro,noload`) at `/sysroot`, refuses to boot if `/sysroot/usr/lib/systemd/systemd` is absent (never substituting PID 1), populates ephemeral `/run/systemd/system/` units (`frico-native-check.target`, success/deliberate-failure control services, probe, and `SuccessAction=poweroff` report) and `/run/frico-native-check/` scripts on tmpfs, moves `/run` into `/sysroot/run`, and calls `switch_root /sysroot /usr/lib/systemd/systemd`.
+- **External ephemeral instrumentation (fully disclosed):** A live run builds the locked, static ARM64 [`native-boot-init`](native-boot-init/) with cached nightly Cargo and the installed `aarch64-unknown-linux-musl` target. `--verify-only` needs neither Cargo nor QEMU. The temporary private (`0600`) initramfs contains that `/init`, pinned Holo Core `busybox` + `glibc` from `--inputs-dir`, and the bounded transient payload. PID 1 waits at most eight seconds for `/dev/nvme0n1`, mounts the ext4 `ro,noload`, stages `frico-native-check.target`, units and probes on `/run` tmpfs, and moves `/run` into `/sysroot/run`. A required setup failure stops the guest before handoff. On success, pinned BusyBox performs `switch_root` to the disk's `/usr/lib/systemd/systemd` with that target. The bootstrap and payload are never installed on the disk.
 - **In-guest verification without fake apps:** Runs using only native rootfs binaries (`bash`, GNU `coreutils`, `systemctl`, `getconf`, `ld-linux-aarch64.so.1`) to verify kernel release, genuine `systemd` PID 1, `steamos`/`holo` identity, direct RO NVMe `ext4` mount, zero VM artifacts on `/`, key native file digests, real `ld.so --list` linkage across native PICO 4 XR/Vulkan/Monado/Basalt/HexagonRPC ELF binaries (without executing daemons), serial handshake, and clean `systemd-shutdown` poweroff. When present in the native image, `native-boot` independently permits the exact verified manual DSP helper (`/usr/libexec/frico/pico4-dsp-runtime`, mode `0755`, verified by digest/metadata only and never executed or activating services) and/or the opt-in verified standalone pair (`/usr/libexec/frico/pico4-monado-standalone` + disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service`), while still rejecting unknown/test entries under `/usr/libexec/frico`; when the standalone pair is present, it runs `/usr/libexec/frico/pico4-monado-standalone --check --format json` offline in-guest (requiring exit `2`, valid JSON `ready: false`, and `board_identity: false`, no launch). Optional `--xr-probe-bin` and `--xr-driver-probe-bin` stage external ARM64 ABI probes strictly in `/run` tmpfs (no mock runtime, no `Init()`, no tracking calls).
 - **Opt-in disposable RAM overlay (`--ephemeral-overlay`):** Keeps the default strict read-only `native-boot` path unchanged while allowing an opt-in run against a `pico4-runtime` native disk. The external bootstrap mounts the read-only NVMe `ext4` at `/run/frico-native-lower` (`ro,noload`) beneath an empty in-RAM `tmpfs` `upper`/`work` `overlayfs` at `/`, proves lower-disk read-only enforcement and RAM-only writability plus before/after host `ext4` SHA-256 identity, and exercises genuine guest `systemd-sysusers.service` (`dbus` user), `ldconfig.service` (`/etc/ld.so.cache`), `systemd-random-seed.service` (byte count only), and the system D-Bus broker. When the verified standalone pair is present, `--ephemeral-overlay` runs `/usr/libexec/frico/pico4-monado-standalone --check --format json` inside a temporary unprivileged `DynamicUser=yes` service with a private mode-`0700` `XDG_RUNTIME_DIR` (requiring `ordinary_user=true`, `runtime_dir=true`, `rc=2`, `ready=false`, `board_identity=false`, no launch).
 - **System D-Bus on the RAM overlay:** A live `ListNames` reply verifies the broker and identifies owned names. Each of the stock `org.freedesktop.systemd1` and `org.freedesktop.login1` policies requires its corresponding name and a bounded, read-only property reply (`Manager.Architecture` and `Manager.IdleHint`, respectively). With the login1 policy, the ephemeral test target explicitly requests the native `systemd-logind.service` and requires it to be healthy. An older profile can still verify the broker; services with neither a policy nor an owned name are reported as untested, and a listed name alone does not pass the service check. The guest emits only the relevant well-known names, a connection count and query outcomes. The checks do not open login sessions or exercise PAM or physical device access.
@@ -155,6 +155,22 @@ PYTHONPATH=vm python3 -m frico_vm native-boot \
 ```
 
 Pass `--ext4-image PATH --ext4-manifest PATH` if `--bundle-dir` was built without `--assemble-rootfs`.
+
+The opt-in synthetic bootstrap regression uses only the pinned Phoenix `7.2-15`
+gzip and local tools. It exercises no-disk, missing mountpoint and missing
+payload refusals, and both staging paths up to (but without) the BusyBox
+handoff. It uses a fabricated read-only ext4 and does not run systemd:
+
+```bash
+PYTHONPATH=vm python3 -B vm/tests/native_boot_init_qemu.py \
+  --kernel "$PHOENIX_IMAGE_GZ" --work-dir "$WORK"
+```
+
+Use a caller-owned `0700` work directory outside the checkout. For a
+shell-versus-Rust comparison with genuine systemd, run the original bootstrap
+from the frozen pre-port source against the same verified disk in strict RO,
+RAM-overlay, and forced-failure modes. The live runner has no legacy-init
+switch.
 
 ## Guest-only additive composition
 

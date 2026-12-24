@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
-"""Render isolated guest bootstrap, probe, report and transient unit scripts."""
+"""Render isolated guest probe, report and transient unit scripts."""
 
 from __future__ import annotations
 
@@ -10,148 +10,11 @@ from ._native_boot_contract import (
     LOGIND_UNIT,
     NATIVE_BOOT_TARGET,
     NATIVE_KEY_DIGEST_CHECKS,
-    NATIVE_SYSTEMD_PATH,
     STANDALONE_HELPER_REL,
     STANDALONE_LIBEXEC_DIR,
     STANDALONE_UNIT_REL,
 )
 from .runner import MAX_MONADO_STDERR_CHARS
-
-
-def render_native_bootstrap_init_script(
-    *,
-    has_xr_probe: bool,
-    has_driver_probe: bool,
-    ephemeral_overlay: bool = False,
-    has_standalone_session: bool = False,
-) -> str:
-    """Render the tiny external initramfs /init that mounts native ext4 RO and switch_roots to real systemd."""
-    copy_bins = ""
-    if has_xr_probe or has_driver_probe:
-        copy_bins = (
-            '"$BB" mkdir -p /run/frico-native-check/bin\n'
-            + (
-                '"$BB" cp /ephemeral-run/frico-native-check/bin/frico-xr-probe '
-                '/run/frico-native-check/bin/frico-xr-probe\n'
-                '"$BB" chmod 0755 /run/frico-native-check/bin/frico-xr-probe\n'
-                if has_xr_probe
-                else ""
-            )
-            + (
-                '"$BB" cp /ephemeral-run/frico-native-check/bin/frico-driver-smoke '
-                '/run/frico-native-check/bin/frico-driver-smoke\n'
-                '"$BB" chmod 0755 /run/frico-native-check/bin/frico-driver-smoke\n'
-                if has_driver_probe
-                else ""
-            )
-        )
-
-    unit_list = [
-        NATIVE_BOOT_TARGET,
-        "frico-native-ok.service",
-        "frico-native-deliberate-fail.service",
-        "frico-native-probe.service",
-        "frico-native-report.service",
-    ]
-    wants_list = [
-        "frico-native-ok.service",
-        "frico-native-deliberate-fail.service",
-        "frico-native-probe.service",
-        "frico-native-report.service",
-    ]
-    extra_script_copy = ""
-    if ephemeral_overlay and has_standalone_session:
-        unit_list.append("frico-native-standalone-unpriv.service")
-        wants_list.append("frico-native-standalone-unpriv.service")
-        extra_script_copy = (
-            '"$BB" cp /ephemeral-run/frico-native-check/standalone-unpriv.sh '
-            '/run/frico-native-check/standalone-unpriv.sh\n'
-            '"$BB" chmod 0755 /run/frico-native-check/standalone-unpriv.sh\n'
-        )
-
-    if ephemeral_overlay:
-        mount_root_block = """# Mount unmodified native ext4 strictly read-only at /run/frico-native-lower,
-# then overlay an EMPTY in-RAM tmpfs upper/work layer at /sysroot (zero disk mutation).
-"$BB" mkdir -p /run/frico-native-lower /ephemeral-state
-if ! "$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /run/frico-native-lower; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ro_ext4_failed"
-    "$BB" poweroff -f
-fi
-
-if [ ! -f /run/frico-native-lower/usr/lib/systemd/systemd ]; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=missing_native_systemd_on_disk"
-    "$BB" poweroff -f
-fi
-
-if ! "$BB" mount -t tmpfs -o mode=0755,nosuid,nodev,size=128m tmpfs /ephemeral-state; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ephemeral_tmpfs_failed"
-    "$BB" poweroff -f
-fi
-"$BB" mkdir -p /ephemeral-state/upper /ephemeral-state/work
-upper_count=$("$BB" ls -A /ephemeral-state/upper | "$BB" wc -l)
-if [ "$upper_count" -eq 0 ]; then
-    echo "FRICO_NATIVE_OVERLAY_UPPER_EMPTY=1"
-else
-    echo "FRICO_NATIVE_OVERLAY_UPPER_EMPTY=0"
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=overlay_upper_not_empty"
-    "$BB" poweroff -f
-fi
-
-if ! "$BB" mount -t overlay -o "lowerdir=/run/frico-native-lower,upperdir=/ephemeral-state/upper,workdir=/ephemeral-state/work" overlay /sysroot; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_overlay_failed"
-    "$BB" poweroff -f
-fi
-echo "FRICO_NATIVE_BOOTSTRAP_OVERLAY=1"
-"""
-    else:
-        mount_root_block = """if ! "$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=mount_ro_ext4_failed"
-    "$BB" poweroff -f
-fi
-
-if [ ! -f /sysroot/usr/lib/systemd/systemd ]; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=missing_native_systemd_on_disk"
-    "$BB" poweroff -f
-fi
-"""
-
-    return f"""#!/usr/bin/busybox sh
-# SPDX-License-Identifier: MIT
-# Ephemeral external bootstrap initramfs: NEVER mutates /dev/nvme0n1 and NEVER substitutes systemd.
-BB=/usr/bin/busybox
-"$BB" mount -t proc proc /proc
-"$BB" mount -t sysfs sysfs /sys
-"$BB" mount -t devtmpfs devtmpfs /dev
-"$BB" mount -t tmpfs -o mode=0755,nosuid,nodev,size=32m tmpfs /run
-
-echo "FRICO_NATIVE_BOOTSTRAP_START=1"
-i=0
-while [ ! -b /dev/nvme0n1 ] && [ "$i" -lt 80 ]; do
-    "$BB" usleep 100000
-    i=$((i + 1))
-done
-if [ ! -b /dev/nvme0n1 ]; then
-    echo "FRICO_NATIVE_BOOTSTRAP_ERROR=no_nvme0n1"
-    "$BB" poweroff -f
-fi
-
-{mount_root_block}
-# Populate ONLY ephemeral /run tmpfs (zero writes to lower disk or overlay upper).
-"$BB" mkdir -p /run/systemd/system/{NATIVE_BOOT_TARGET}.wants /run/frico-native-check/tmp
-for u in {" ".join(unit_list)}; do
-    "$BB" cp "/ephemeral-run/systemd/system/$u" "/run/systemd/system/$u"
-done
-for u in {" ".join(wants_list)}; do
-    "$BB" ln -s "../$u" "/run/systemd/system/{NATIVE_BOOT_TARGET}.wants/$u"
-done
-"$BB" cp /ephemeral-run/frico-native-check/probe.sh /run/frico-native-check/probe.sh
-"$BB" cp /ephemeral-run/frico-native-check/report.sh /run/frico-native-check/report.sh
-"$BB" chmod 0755 /run/frico-native-check/probe.sh /run/frico-native-check/report.sh
-{extra_script_copy}{copy_bins}
-echo "FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT=1"
-"$BB" mount --move /run /sysroot/run
-exec "$BB" switch_root /sysroot {NATIVE_SYSTEMD_PATH} systemd.unit={NATIVE_BOOT_TARGET} systemd.log_target=console systemd.log_level=info systemd.show_status=true systemd.crash_reboot=no
-"""
 
 
 def render_native_standalone_unpriv_script() -> str:
