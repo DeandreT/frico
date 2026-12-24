@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import json
 import os
-import stat
+from pathlib import Path
 import sys
 import tempfile
+from typing import Any, Literal, cast
 import unittest
-from pathlib import Path
-from typing import Any
 
 from frico.adb import ReadOnlyAdbClient, SafetyStopError
 from frico.probe import run_read_only_probe
@@ -162,7 +161,9 @@ def _pico4_device_fixture(serial: str = "PA8110FIXTURE01") -> dict[str, Any]:
         },
         "proc": {
             "/proc/meminfo": "MemTotal:        7912448 kB\nMemFree: 100000 kB\n",
-            "/proc/device-tree/compatible": list(b"pico,phoenix\x00qcom,sxr2130p\x00qcom,sm8250\x00"),
+            "/proc/device-tree/compatible": list(
+                b"pico,phoenix\x00qcom,sxr2130p\x00qcom,sm8250\x00"
+            ),
             "/proc/device-tree/model": "Qualcomm Technologies, Inc. SXR2130P PICO 4\x00",
         },
     }
@@ -213,7 +214,9 @@ class MockAdbProbeTests(unittest.TestCase):
         serial = "PA8110SECRET9876"
         dev = _pico4_device_fixture(serial)
         # Inject accidental sensitive strings into a device property to verify scrubbing.
-        dev["props"]["ro.build.display.id"] = f"5.11.2 {serial} 10.0.0.5 aa:bb:cc:dd:ee:ff"
+        dev["props"]["ro.build.display.id"] = (
+            f"5.11.2 {serial} 10.0.0.5 aa:bb:cc:dd:ee:ff"
+        )
         self._write_state({"devices": [dev]})
 
         report = run_read_only_probe(serial, adb_bin=str(self.adb_bin), timeout=5.0)
@@ -237,10 +240,21 @@ class MockAdbProbeTests(unittest.TestCase):
         # Verify ONLY safe read-only commands were invoked.
         invocations = self._read_invocations()
         self.assertGreater(len(invocations), 5)
-        forbidden = {"root", "remount", "reboot", "push", "install", "su", "fastboot", "ro.serialno"}
+        forbidden = {
+            "root",
+            "remount",
+            "reboot",
+            "push",
+            "install",
+            "su",
+            "fastboot",
+            "ro.serialno",
+        }
         for argv in invocations:
             for token in argv:
-                self.assertNotIn(token, forbidden, f"Forbidden command token invoked: {argv}")
+                self.assertNotIn(
+                    token, forbidden, f"Forbidden command token invoked: {argv}"
+                )
 
     def test_device_tree_permission_denied_handled_without_escalation(self) -> None:
         serial = "PA8110UNPRIV01"
@@ -264,7 +278,13 @@ class MockAdbProbeTests(unittest.TestCase):
         self.assertEqual(self._read_invocations(), [["devices", "-l"]])
 
     def test_refuses_unauthorized_offline_recovery_and_duplicate_targets(self) -> None:
-        for bad_state in ("unauthorized", "offline", "recovery", "sideload", "bootloader"):
+        for bad_state in (
+            "unauthorized",
+            "offline",
+            "recovery",
+            "sideload",
+            "bootloader",
+        ):
             with self.subTest(state=bad_state):
                 dev = _pico4_device_fixture("PA8110STATE01")
                 dev["state"] = bad_state
@@ -343,7 +363,9 @@ class MockAdbProbeTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "IDENTITY_STOP_PICO_OTHER_VARIANT")
 
     def test_timeout_and_direct_client_allowlist_enforcement(self) -> None:
-        self._write_state({"devices": [_pico4_device_fixture("PA8110SLOW")], "delay_seconds": 0.6})
+        self._write_state(
+            {"devices": [_pico4_device_fixture("PA8110SLOW")], "delay_seconds": 0.6}
+        )
         with self.assertRaises(SafetyStopError) as ctx:
             run_read_only_probe("PA8110SLOW", adb_bin=str(self.adb_bin), timeout=0.15)
         self.assertEqual(ctx.exception.code, "ADB_TIMEOUT")
@@ -353,19 +375,28 @@ class MockAdbProbeTests(unittest.TestCase):
             client.read_allowed_prop("PA8110SLOW", "ro.serialno")
         self.assertEqual(ctx_prop.exception.code, "DISALLOWED_PROPERTY")
 
+        # Bypass the literal annotations to exercise the runtime allowlist.
         with self.assertRaises(SafetyStopError) as ctx_uname:
-            client.read_uname("PA8110SLOW", "-a")  # type: ignore[arg-type]
+            client.read_uname("PA8110SLOW", cast('Literal["-r", "-m"]', "-a"))
         self.assertEqual(ctx_uname.exception.code, "DISALLOWED_UNAME_FLAG")
 
         with self.assertRaises(SafetyStopError) as ctx_proc:
-            client.read_proc_bytes("PA8110SLOW", "/proc/cmdline")  # type: ignore[arg-type]
+            client.read_proc_bytes(
+                "PA8110SLOW",
+                cast(
+                    'Literal["/proc/meminfo", "/proc/device-tree/compatible", "/proc/device-tree/model"]',
+                    "/proc/cmdline",
+                ),
+            )
         self.assertEqual(ctx_proc.exception.code, "DISALLOWED_PROC_PATH")
 
         with self.assertRaises(SafetyStopError) as ctx_bin:
             ReadOnlyAdbClient(adb_bin="/nonexistent/adb/path")
         self.assertEqual(ctx_bin.exception.code, "ADB_NOT_EXECUTABLE")
 
-    def test_rejects_model_as_own_vendor_proof_and_conflicting_identity_fields(self) -> None:
+    def test_rejects_model_as_own_vendor_proof_and_conflicting_identity_fields(
+        self,
+    ) -> None:
         # Defect (1): other manufacturer + model='PICO 4' + arm64-v8a MUST fail closed.
         spoofed = {
             "serial": "SPOOF0001",
@@ -398,7 +429,11 @@ class MockAdbProbeTests(unittest.TestCase):
         self.assertEqual(ctx_nv.exception.code, "IDENTITY_STOP_UNVERIFIED_IDENTITY")
 
         # Conflicting vendor fields (Google manufacturer + Pico brand, or Pico + Other brand).
-        for mfg, brand in (("Google", "Pico"), ("Pico", "OtherCorp"), ("OtherCorp", "Pico")):
+        for mfg, brand in (
+            ("Google", "Pico"),
+            ("Pico", "OtherCorp"),
+            ("OtherCorp", "Pico"),
+        ):
             with self.subTest(mfg=mfg, brand=brand):
                 dev = _pico4_device_fixture("CONFLICT01")
                 dev["props"]["ro.product.manufacturer"] = mfg
@@ -409,20 +444,37 @@ class MockAdbProbeTests(unittest.TestCase):
                 self.assertEqual(ctx_c.exception.code, "IDENTITY_STOP_NON_PICO_DEVICE")
 
         # Ambiguous variants and conflicting boot.hardware / platform.
-        for bad_model in ("PICO 4 SE", "PICO 4S", "PICO 4 Plus", "PICO 4 Lite", "PICO 4 Custom"):
+        for bad_model in (
+            "PICO 4 SE",
+            "PICO 4S",
+            "PICO 4 Plus",
+            "PICO 4 Lite",
+            "PICO 4 Custom",
+        ):
             with self.subTest(bad_model=bad_model):
                 dev = _pico4_device_fixture("AMBIGVAR01")
                 dev["props"]["ro.product.model"] = bad_model
                 self._write_state({"devices": [dev]})
                 with self.assertRaises(SafetyStopError) as ctx_v:
                     run_read_only_probe("AMBIGVAR01", adb_bin=str(self.adb_bin))
-                self.assertEqual(ctx_v.exception.code, "IDENTITY_STOP_PICO_OTHER_VARIANT")
+                self.assertEqual(
+                    ctx_v.exception.code, "IDENTITY_STOP_PICO_OTHER_VARIANT"
+                )
 
         # ABI / abilist / runtime uname -m mismatches must fail closed.
         abi_cases = [
-            {"ro.product.cpu.abi": "armeabi-v7a", "ro.product.cpu.abilist": "armeabi-v7a,armeabi"},
-            {"ro.product.cpu.abi": "arm64-v8a", "ro.product.cpu.abilist": "x86_64,arm64-v8a"},
-            {"ro.product.cpu.abi": "arm64-v8a", "ro.product.cpu.abilist": "armeabi-v7a,arm64-v8a"},
+            {
+                "ro.product.cpu.abi": "armeabi-v7a",
+                "ro.product.cpu.abilist": "armeabi-v7a,armeabi",
+            },
+            {
+                "ro.product.cpu.abi": "arm64-v8a",
+                "ro.product.cpu.abilist": "x86_64,arm64-v8a",
+            },
+            {
+                "ro.product.cpu.abi": "arm64-v8a",
+                "ro.product.cpu.abilist": "armeabi-v7a,arm64-v8a",
+            },
             {"ro.boot.hardware": "ranchu"},
         ]
         for overrides in abi_cases:
@@ -434,7 +486,10 @@ class MockAdbProbeTests(unittest.TestCase):
                     run_read_only_probe("ABIMISMATCH01", adb_bin=str(self.adb_bin))
                 self.assertIn(
                     ctx_a.exception.code,
-                    ("IDENTITY_STOP_NON_PICO_DEVICE", "IDENTITY_STOP_PICO_OTHER_VARIANT"),
+                    (
+                        "IDENTITY_STOP_NON_PICO_DEVICE",
+                        "IDENTITY_STOP_PICO_OTHER_VARIANT",
+                    ),
                 )
 
         # Runtime uname -m mismatch (e.g., x86_64 or aarch64_be despite arm64-v8a prop).
@@ -456,7 +511,9 @@ class MockAdbProbeTests(unittest.TestCase):
         ):
             with self.subTest(bad_serial=bad_serial):
                 dev = _pico4_device_fixture(bad_serial)
-                dev["devices_l_meta"] = "product:phoenix model:PICO_4 device:phoenix transport_id:2"
+                dev["devices_l_meta"] = (
+                    "product:phoenix model:PICO_4 device:phoenix transport_id:2"
+                )
                 self._write_state({"devices": [dev]})
                 with self.assertRaises(SafetyStopError) as ctx:
                     run_read_only_probe(bad_serial, adb_bin=str(self.adb_bin))
@@ -465,7 +522,9 @@ class MockAdbProbeTests(unittest.TestCase):
 
         # Entry lacking usb: prefix and lacking supporting get-devpath/libusb proof must fail closed.
         unverified = _pico4_device_fixture("UNVERIFIED01")
-        unverified["devices_l_meta"] = "product:phoenix model:PICO_4 device:phoenix transport_id:3"
+        unverified["devices_l_meta"] = (
+            "product:phoenix model:PICO_4 device:phoenix transport_id:3"
+        )
         unverified["devpath"] = "unknown"
         self._write_state({"devices": [unverified]})
         with self.assertRaises(SafetyStopError) as ctx_u:
@@ -476,7 +535,9 @@ class MockAdbProbeTests(unittest.TestCase):
 
         # Libusb case 1: bare bus-port token in `devices -l` confirmed by `get-devpath`.
         libusb_bare = _pico4_device_fixture("PA8110LIBUSB01")
-        libusb_bare["devices_l_meta"] = "1-2.3 product:phoenix model:PICO_4 device:phoenix transport_id:4"
+        libusb_bare["devices_l_meta"] = (
+            "1-2.3 product:phoenix model:PICO_4 device:phoenix transport_id:4"
+        )
         libusb_bare["devpath"] = "1-2.3"
         self._write_state({"devices": [libusb_bare]})
         report_bare = run_read_only_probe("PA8110LIBUSB01", adb_bin=str(self.adb_bin))
@@ -486,17 +547,23 @@ class MockAdbProbeTests(unittest.TestCase):
 
         # Libusb case 2: `devices -l` omits devpath completely, confirmed by `get-devpath`.
         libusb_no_meta = _pico4_device_fixture("PA8110LIBUSB02")
-        libusb_no_meta["devices_l_meta"] = "product:phoenix model:PICO_4 device:phoenix transport_id:5"
+        libusb_no_meta["devices_l_meta"] = (
+            "product:phoenix model:PICO_4 device:phoenix transport_id:5"
+        )
         libusb_no_meta["devpath"] = "usb:2-1.4"
         self._write_state({"devices": [libusb_no_meta]})
         report_nometa = run_read_only_probe("PA8110LIBUSB02", adb_bin=str(self.adb_bin))
-        self.assertEqual(report_nometa["identity"]["status"], "confirmed_pico4_candidate")
+        self.assertEqual(
+            report_nometa["identity"]["status"], "confirmed_pico4_candidate"
+        )
         self.assertNotIn("PA8110LIBUSB02", json.dumps(report_nometa))
         self.assertNotIn("2-1.4", json.dumps(report_nometa))
 
         # Libusb case 3: both `devices -l` and `get-devpath` omit path, confirmed by host-features=libusb + `-d`.
         libusb_fallback = _pico4_device_fixture("PA8110LIBUSB03")
-        libusb_fallback["devices_l_meta"] = "product:phoenix model:PICO_4 device:phoenix transport_id:6"
+        libusb_fallback["devices_l_meta"] = (
+            "product:phoenix model:PICO_4 device:phoenix transport_id:6"
+        )
         libusb_fallback["devpath"] = "unknown"
         libusb_fallback["is_usb_for_dash_d"] = True
         self._write_state(
@@ -526,7 +593,9 @@ class MockAdbProbeTests(unittest.TestCase):
         with self.assertRaises(SafetyStopError) as ctx_list:
             run_read_only_probe("PA8110OTHER", adb_bin=str(self.adb_bin))
         self.assertEqual(ctx_list.exception.code, "ADB_LIST_FAILED")
-        err_blob = json.dumps(ctx_list.exception.to_dict()) + " " + str(ctx_list.exception)
+        err_blob = (
+            json.dumps(ctx_list.exception.to_dict()) + " " + str(ctx_list.exception)
+        )
         self.assertNotIn("SAMPLE0001", err_blob)
         self.assertNotIn("gone", err_blob)
 
@@ -621,27 +690,41 @@ class MockAdbProbeTests(unittest.TestCase):
         a8110_no_phoenix["props"]["ro.product.model"] = "A8110"
         a8110_no_phoenix["props"]["ro.product.device"] = "A8110"
         a8110_no_phoenix["props"]["ro.product.name"] = "A8110"
-        a8110_no_phoenix["proc"]["/proc/device-tree/compatible"] = list(b"qcom,kona-mtp\x00qcom,kona\x00")
-        a8110_no_phoenix["proc"]["/proc/device-tree/model"] = "Qualcomm Technologies, Inc. Kona MTP\x00"
+        a8110_no_phoenix["proc"]["/proc/device-tree/compatible"] = list(
+            b"qcom,kona-mtp\x00qcom,kona\x00"
+        )
+        a8110_no_phoenix["proc"]["/proc/device-tree/model"] = (
+            "Qualcomm Technologies, Inc. Kona MTP\x00"
+        )
         self._write_state({"devices": [a8110_no_phoenix]})
         report_a8110 = run_read_only_probe(usb=True, adb_bin=str(self.adb_bin))
-        self.assertEqual(report_a8110["identity"]["status"], "confirmed_pico4_candidate")
+        self.assertEqual(
+            report_a8110["identity"]["status"], "confirmed_pico4_candidate"
+        )
         self.assertIn("model:a8110", report_a8110["identity"]["matched_signals"])
         self.assertIn("Enterprise", report_a8110["identity"]["reason"])
         self.assertNotIn("PA8110ONLY01", json.dumps(report_a8110))
 
         # Observed real stock PICO 4 strings (A8110 / PICOA8110 / Phoenix_ovs / qcom,kona-mtp) under libusb.
         stock_global = _pico4_device_fixture("PA8110GLOBAL01")
-        stock_global["devices_l_meta"] = "1-2.3 product:Phoenix_ovs model:A8110 device:PICOA8110 transport_id:4"
+        stock_global["devices_l_meta"] = (
+            "1-2.3 product:Phoenix_ovs model:A8110 device:PICOA8110 transport_id:4"
+        )
         stock_global["devpath"] = "1-2.3"
         stock_global["props"]["ro.product.model"] = "A8110"
         stock_global["props"]["ro.product.device"] = "PICOA8110"
         stock_global["props"]["ro.product.name"] = "Phoenix_ovs"
-        stock_global["proc"]["/proc/device-tree/compatible"] = list(b"qcom,kona-mtp\x00")
-        stock_global["proc"]["/proc/device-tree/model"] = "Qualcomm Technologies, Inc. Kona MTP\x00"
+        stock_global["proc"]["/proc/device-tree/compatible"] = list(
+            b"qcom,kona-mtp\x00"
+        )
+        stock_global["proc"]["/proc/device-tree/model"] = (
+            "Qualcomm Technologies, Inc. Kona MTP\x00"
+        )
         self._write_state({"devices": [stock_global]})
         report_stock = run_read_only_probe(usb=True, adb_bin=str(self.adb_bin))
-        self.assertEqual(report_stock["identity"]["status"], "confirmed_pico4_candidate")
+        self.assertEqual(
+            report_stock["identity"]["status"], "confirmed_pico4_candidate"
+        )
         self.assertIn("model:a8110", report_stock["identity"]["matched_signals"])
         self.assertIn("codename:phoenix", report_stock["identity"]["matched_signals"])
         self.assertNotIn("PA8110GLOBAL01", json.dumps(report_stock))
@@ -649,11 +732,31 @@ class MockAdbProbeTests(unittest.TestCase):
 
         # Codename `phoenix` MUST NOT override unrelated/unknown models (e.g. A9210 or arbitrary model).
         bad_with_phoenix = [
-            {"ro.product.model": "A9210", "ro.product.device": "phoenix", "ro.product.name": "phoenix"},
-            {"ro.product.model": "UnknownHeadset99", "ro.product.device": "phoenix", "ro.product.name": "phoenix"},
-            {"ro.product.model": "A8110-E", "ro.product.device": "PICOA8110", "ro.product.name": "Phoenix"},
-            {"ro.product.model": "A8110", "ro.product.device": "UnknownBoard42", "ro.product.name": "Phoenix"},
-            {"ro.product.model": "A8110", "ro.product.device": "PICOA8110", "ro.product.name": "Phoenix_unknown"},
+            {
+                "ro.product.model": "A9210",
+                "ro.product.device": "phoenix",
+                "ro.product.name": "phoenix",
+            },
+            {
+                "ro.product.model": "UnknownHeadset99",
+                "ro.product.device": "phoenix",
+                "ro.product.name": "phoenix",
+            },
+            {
+                "ro.product.model": "A8110-E",
+                "ro.product.device": "PICOA8110",
+                "ro.product.name": "Phoenix",
+            },
+            {
+                "ro.product.model": "A8110",
+                "ro.product.device": "UnknownBoard42",
+                "ro.product.name": "Phoenix",
+            },
+            {
+                "ro.product.model": "A8110",
+                "ro.product.device": "PICOA8110",
+                "ro.product.name": "Phoenix_unknown",
+            },
         ]
         for overrides in bad_with_phoenix:
             with self.subTest(overrides=overrides):
@@ -662,9 +765,15 @@ class MockAdbProbeTests(unittest.TestCase):
                 self._write_state({"devices": [dev]})
                 with self.assertRaises(SafetyStopError) as ctx_bad:
                     run_read_only_probe("PA8110BADMODEL", adb_bin=str(self.adb_bin))
-                self.assertEqual(ctx_bad.exception.code, "IDENTITY_STOP_PICO_OTHER_VARIANT")
+                self.assertEqual(
+                    ctx_bad.exception.code, "IDENTITY_STOP_PICO_OTHER_VARIANT"
+                )
                 # Must not echo raw unknown model/device/name strings in stop payload.
-                stop_blob = json.dumps(ctx_bad.exception.to_dict()) + " " + str(ctx_bad.exception)
+                stop_blob = (
+                    json.dumps(ctx_bad.exception.to_dict())
+                    + " "
+                    + str(ctx_bad.exception)
+                )
                 for raw_val in overrides.values():
                     if raw_val not in ("phoenix", "Phoenix", "PICOA8110", "A8110"):
                         self.assertNotIn(raw_val, stop_blob)
@@ -689,7 +798,7 @@ class MockAdbProbeTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "IDENTITY_STOP_NON_PICO_DEVICE")
         stop_dict = ctx.exception.to_dict()
         self.assertEqual(
-            set(stop_dict["details"].keys()),
+            set(cast("dict[str, object]", stop_dict["details"]).keys()),
             {"identity_status", "matched_signals"},
         )
         blob = json.dumps(stop_dict) + " " + str(ctx.exception)
@@ -724,7 +833,10 @@ class MockAdbProbeTests(unittest.TestCase):
                 ({"ADB_SERVER_SOCKET": "tcp:remote.example:5037"}, "remote.example"),
                 ({"ADB_SERVER_SOCKET": "tcp:0.0.0.0:5037"}, "0.0.0.0"),
                 ({"ADB_SERVER_SOCKET": "vsock:2:5037"}, "vsock"),
-                ({"ADB_SERVER_SOCKET": "localfilesystem:/tmp/forwarded.sock"}, "forwarded.sock"),
+                (
+                    {"ADB_SERVER_SOCKET": "localfilesystem:/tmp/forwarded.sock"},
+                    "forwarded.sock",
+                ),
                 ({"ANDROID_ADB_SERVER_ADDRESS": "10.0.0.99"}, "10.0.0.99"),
                 ({"ANDROID_ADB_SERVER_HOST": "otherhost.lan"}, "otherhost.lan"),
                 ({"ADB_HOST": "192.168.0.10"}, "192.168.0.10"),
@@ -741,22 +853,37 @@ class MockAdbProbeTests(unittest.TestCase):
                         run_read_only_probe(usb=True, adb_bin=str(self.adb_bin))
                     self.assertEqual(ctx.exception.code, "REMOTE_ADB_SERVER_OVERRIDE")
                     self.assertEqual(self._read_invocations(), [])
-                    err_blob = json.dumps(ctx.exception.to_dict()) + " " + str(ctx.exception)
+                    err_blob = (
+                        json.dumps(ctx.exception.to_dict()) + " " + str(ctx.exception)
+                    )
                     self.assertNotIn(forbidden_echo, err_blob)
 
             # Local loopback server settings are allowed and ambient ANDROID_SERIAL is stripped.
             for local_env in (
-                {"ADB_SERVER_SOCKET": "tcp:127.0.0.1:5037", "ANDROID_SERIAL": "LEAKEDSERIAL99"},
-                {"ADB_SERVER_SOCKET": "tcp:localhost:5037", "ANDROID_ADB_SERVER_ADDRESS": "localhost"},
-                {"ADB_SERVER_SOCKET": "tcp:[::1]:5037", "ANDROID_ADB_SERVER_PORT": "5037"},
+                {
+                    "ADB_SERVER_SOCKET": "tcp:127.0.0.1:5037",
+                    "ANDROID_SERIAL": "LEAKEDSERIAL99",
+                },
+                {
+                    "ADB_SERVER_SOCKET": "tcp:localhost:5037",
+                    "ANDROID_ADB_SERVER_ADDRESS": "localhost",
+                },
+                {
+                    "ADB_SERVER_SOCKET": "tcp:[::1]:5037",
+                    "ANDROID_ADB_SERVER_PORT": "5037",
+                },
             ):
                 with self.subTest(local_env=local_env):
                     for k in env_keys:
                         os.environ.pop(k, None)
                     os.environ.update(local_env)
-                    self._write_state({"devices": [headset], "forbid_android_serial_env": True})
+                    self._write_state(
+                        {"devices": [headset], "forbid_android_serial_env": True}
+                    )
                     report = run_read_only_probe(usb=True, adb_bin=str(self.adb_bin))
-                    self.assertEqual(report["identity"]["status"], "confirmed_pico4_candidate")
+                    self.assertEqual(
+                        report["identity"]["status"], "confirmed_pico4_candidate"
+                    )
                     self.assertNotIn("LEAKEDSERIAL99", json.dumps(report))
         finally:
             for k, v in saved.items():
@@ -767,10 +894,20 @@ class MockAdbProbeTests(unittest.TestCase):
 
         # Nonfinite, non-positive, oversized, and boolean timeouts must fail before launching adb.
         self._write_state({"devices": [headset]})
-        for bad_timeout in (float("nan"), float("inf"), float("-inf"), 0.0, -5.0, 31.0, True):
+        for bad_timeout in (
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            0.0,
+            -5.0,
+            31.0,
+            True,
+        ):
             with self.subTest(bad_timeout=bad_timeout):
                 with self.assertRaises(SafetyStopError) as ctx_t:
-                    run_read_only_probe(usb=True, adb_bin=str(self.adb_bin), timeout=bad_timeout)  # type: ignore[arg-type]
+                    run_read_only_probe(
+                        usb=True, adb_bin=str(self.adb_bin), timeout=bad_timeout
+                    )  # type: ignore[arg-type]
                 self.assertEqual(ctx_t.exception.code, "INVALID_TIMEOUT")
         self.assertEqual(self._read_invocations(), [])
 
