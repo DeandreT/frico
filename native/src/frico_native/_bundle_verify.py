@@ -396,10 +396,10 @@ def verify_native_bundle(
                 raise BundleVerifyError(
                     f"target/ {key} does not match bundle manifest.json"
                 )
-        tgt_man, _ = read_json(target_dir / "manifest.json", "target/manifest.json")
+        include_standalone_session = target_check.get("include_standalone_session")
         if (
-            bool(tgt_man.get("include_standalone_session", False))
-            != man_target["include_standalone_session"]
+            type(include_standalone_session) is not bool
+            or include_standalone_session != man_target["include_standalone_session"]
         ):
             raise BundleVerifyError(
                 "target/manifest.json include_standalone_session does not match bundle manifest.json"
@@ -583,21 +583,21 @@ def verify_native_bundle(
                 raise BundleVerifyError(
                     "Combined rootfs tree SHA-256 does not match its ext4 manifest"
                 )
-            ext4_sha, ext4_size = sys_integrity.sha256_file_bounded(
-                ext4_path, max_bytes=2 * 1024 * 1024 * 1024, follow_symlinks=False
-            )
-            if (
-                ext4_sha != man_rootfs["sha256"]
-                or ext4_size != man_rootfs["size_bytes"]
-            ):
-                raise BundleVerifyError(
-                    "Combined rootfs ext4 image SHA-256/size mismatch"
-                )
             rootfs_check = sys_ext4.verify_ext4_image(
-                ext4_path, manifest=ext4_man, check_all_bytes=True
+                ext4_path, manifest=ext4_man, check_all_bytes=True,
+                expected_image=sys_ext4.Ext4ImagePin(
+                    man_rootfs["sha256"], man_rootfs["size_bytes"], "Combined rootfs ext4 image",
+                ),
+                max_image_bytes=2 * 1024 * 1024 * 1024,
             )
             if not rootfs_check.get("verified"):
                 raise BundleVerifyError("; ".join(rootfs_check["errors"]))
+            result["combined_rootfs_identity"] = {
+                "sha256": rootfs_check["image_sha256"],
+                "size_bytes": rootfs_check["image_size_bytes"],
+                "manifest_sha256": ext4_man_sha,
+                "manifest_size_bytes": man_rootfs["manifest_size_bytes"],
+            }
             result["combined_rootfs_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
             errors.append(f"Combined rootfs verification error: {exc}")

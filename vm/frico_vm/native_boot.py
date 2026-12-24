@@ -4,11 +4,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -59,7 +63,7 @@ from ._native_boot_inputs import (
     _import_frico_native,
     _import_frico_system_ext4,
     _read_json_file_bounded,
-    _validate_native_ext4_regular_file,
+    _validate_native_ext4_regular_file,  # noqa: F401 - Consumed by the separate guest-XR entrypoint.
     _verify_file_digest,
 )
 from ._native_boot_inputs import (
@@ -152,6 +156,87 @@ def audit_native_ext4_manifest(
     )
 
 
+def _guard_native_ext4_path(path: Path) -> None:
+    raw = str(path)
+    if any(ch in raw for ch in ("\x00", "\n", "\r")):
+        raise NativeBootError(f"Unsafe characters in native ext4 path: {raw!r}")
+    if raw.startswith("/dev/"):
+        raise NativeBootError(f"Refusing block device path as native ext4 image: {path}")
+    if path.is_symlink():
+        raise NativeBootError(f"Refusing symlink native ext4 image path: {path}")
+
+
+def _measure_native_ext4(path: Path) -> tuple[int, str]:
+    _guard_native_ext4_path(path)
+    sys_ext4 = _import_frico_system_ext4()
+    try:
+        digest, size = sys_ext4.measure_native_ext4_image(path, max_image_bytes=MAX_NATIVE_EXT4_BYTES)
+    except sys_ext4.Ext4Error as exc:
+        raise NativeBootError(str(exc)) from exc
+    return size, digest
+
+
+def _verify_explicit_ext4(
+    path: Path,
+    manifest: dict[str, Any],
+    system_ext4_mod: ModuleType | None,
+) -> tuple[int, str | None, list[str]]:
+    _guard_native_ext4_path(path)
+    sys_ext4 = _import_frico_system_ext4()
+    if system_ext4_mod is not None and system_ext4_mod is not sys_ext4:
+        raise NativeBootError("Explicit ext4 verification requires the paired frico_system verifier")
+    report = sys_ext4.verify_ext4_image(
+        path, manifest=manifest, check_all_bytes=True,
+        max_image_bytes=MAX_NATIVE_EXT4_BYTES, require_ext4_magic=True,
+    )
+    if isinstance(report, dict) and report.get("verified") is False:
+        errors = report.get("errors")
+        if isinstance(errors, list) and errors and all(isinstance(error, str) for error in errors):
+            return 0, None, [f"ext4 verify: {error}" for error in errors]
+    if isinstance(report, dict) and (
+        report.get("verified") is True
+        and report.get("image_sha256_verified") is True
+        and report.get("manifest_supplied") is True
+        and report.get("check_all_bytes") is True
+        and report.get("e2fsck_clean") is True
+        and type(report.get("expected_regular_files")) is int
+        and type(report.get("checked_file_bytes")) is int
+        and 0 <= report["checked_file_bytes"] == report["expected_regular_files"]
+    ):
+        size, digest = report.get("image_size_bytes"), report.get("image_sha256")
+        if type(size) is int and 2048 <= size <= MAX_NATIVE_EXT4_BYTES and (
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            return size, digest, []
+    raise NativeBootError("Malformed or incomplete frico_system ext4 verification evidence")
+
+
+def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[str, Any]:
+    """Parse the same bounded bytes that match the native verifier's manifest pin."""
+    try:
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise NativeBootError(f"Bundled ext4 manifest must be a regular file: {path}")
+            if info.st_size > MAX_MANIFEST_JSON_BYTES:
+                raise NativeBootError(f"Bundled ext4 manifest exceeds size limit: {path}")
+            with open(f"/proc/self/fd/{fd}", "rb") as stream:
+                raw = stream.read(MAX_MANIFEST_JSON_BYTES + 1)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise NativeBootError(f"Bundled ext4 manifest not accessible: {path} ({exc})") from exc
+    if len(raw) > MAX_MANIFEST_JSON_BYTES or (
+        len(raw), hashlib.sha256(raw).hexdigest()
+    ) != (expected.get("manifest_size_bytes"), expected.get("manifest_sha256")):
+        raise NativeBootError("Bundled ext4 manifest changed after native bundle verification")
+    result = json.loads(raw.decode("utf-8"))
+    if not isinstance(result, dict):
+        raise NativeBootError("Bundled ext4 manifest root must be a JSON object")
+    return result
+
+
 def verify_native_boot_inputs(
     bundle_dir: Path,
     inputs_dir: Path,
@@ -230,12 +315,10 @@ def verify_native_boot_inputs(
                 resolved_ext4_man = ext4_manifest_path
                 try:
                     ext4_man_obj = _read_json_file_bounded(ext4_manifest_path, "ext4 manifest")
-                    sys_ext4 = system_ext4_mod if system_ext4_mod is not None else _import_frico_system_ext4()
-                    ext4_size, ext4_sha256 = _validate_native_ext4_regular_file(ext4_image)
-                    v_ext4 = sys_ext4.verify_ext4_image(ext4_image, manifest=ext4_man_obj, check_all_bytes=True)
-                    if not v_ext4.get("verified"):
-                        for e in v_ext4.get("errors", []):
-                            errors.append(f"ext4 verify: {e}")
+                    ext4_size, ext4_sha256, ext4_errors = _verify_explicit_ext4(
+                        ext4_image, ext4_man_obj, system_ext4_mod,
+                    )
+                    errors.extend(ext4_errors)
                     audit_errs, capabilities, expected_digests, ld_targets, static_gaps = (
                         audit_native_ext4_manifest(ext4_man_obj)
                     )
@@ -255,14 +338,23 @@ def verify_native_boot_inputs(
                 resolved_ext4 = bundle_dir / "rootfs" / "pico4-native-combined.ext4"
                 resolved_ext4_man = bundle_dir / "rootfs" / "pico4-native-combined.ext4.manifest.json"
                 try:
-                    ext4_size, ext4_sha256 = _validate_native_ext4_regular_file(resolved_ext4)
-                    ext4_man_obj = _read_json_file_bounded(resolved_ext4_man, "bundled ext4 manifest")
+                    # This is a new open at the VM boundary: the native bundle
+                    # report does not own the inode the VM is about to consume.
+                    if native_mod is not None and nat is not _import_frico_native():
+                        raise NativeBootError("Bundled ext4 verification requires the native bundle verifier")
+                    identity = b_res.get("combined_rootfs_identity")
+                    if not isinstance(identity, dict):
+                        raise NativeBootError("Native bundle verification supplied no ext4 identity")
+                    ext4_size, ext4_sha256 = _measure_native_ext4(resolved_ext4)
+                    if (ext4_size, ext4_sha256) != (identity.get("size_bytes"), identity.get("sha256")):
+                        raise NativeBootError("Bundled ext4 image changed after native bundle verification")
+                    ext4_man_obj = _read_bundled_ext4_manifest(resolved_ext4_man, identity)
                     audit_errs, capabilities, expected_digests, ld_targets, static_gaps = (
                         audit_native_ext4_manifest(ext4_man_obj)
                     )
                     errors.extend(audit_errs)
                     ext4_entry_count = int(capabilities.get("ext4_entry_count", 0))
-                except NativeBootError as exc:
+                except (NativeBootError, ValueError) as exc:
                     errors.append(str(exc))
 
     # 2. Verify ONLY the 2 pinned FOSS bootstrap packages (busybox + glibc) in --inputs-dir
@@ -546,7 +638,7 @@ def run_native_filesystem_boot_check(
         elapsed = time.monotonic() - t0
 
     # Post-boot byte-identity check on the unmodified native ext4 disk
-    ext4_size_after, ext4_sha_after = _validate_native_ext4_regular_file(ext4_path)
+    ext4_size_after, ext4_sha_after = _measure_native_ext4(ext4_path)
     console_text = output.decode("utf-8", errors="replace")
 
     (
