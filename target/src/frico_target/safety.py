@@ -215,6 +215,18 @@ def scan_file_content_safety(
     violations: list[str] = []
     if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
         return [f"/{rel_path}: manual DSP runtime helper not permitted for this profile"]
+    if rel_path == STANDALONE_HELPER_REL:
+        if not allow_opt_in_standalone_session:
+            return [f"/{rel_path}: opt-in standalone helper not enabled"]
+        return validate_standalone_helper_content(data)
+    if rel_path == STANDALONE_UNIT_REL:
+        if not allow_opt_in_standalone_session:
+            return [f"/{rel_path}: opt-in standalone user unit not enabled"]
+        try:
+            unit = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return [f"/{rel_path}: expected a UTF-8 user unit"]
+        return validate_standalone_unit_content(unit)
     if _is_likely_binary(rel_path, data):
         return violations
 
@@ -222,16 +234,6 @@ def scan_file_content_safety(
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return violations
-
-    if rel_path == STANDALONE_UNIT_REL:
-        if not allow_opt_in_standalone_session:
-            return [f"/{rel_path}: opt-in standalone user unit not enabled"]
-        return validate_standalone_unit_content(text)
-
-    if rel_path == STANDALONE_HELPER_REL:
-        if not allow_opt_in_standalone_session:
-            return [f"/{rel_path}: opt-in standalone helper not enabled"]
-        return validate_standalone_helper_content(text)
 
     if rel_path.endswith(".rules"):
         for line in _non_comment_lines(text):

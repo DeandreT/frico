@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from typing import TypedDict
@@ -339,8 +338,8 @@ class NativeBootConsoleCases(unittest.TestCase):
         self.assertNotIn("standalone_helper_check_blocked", ch_no_sa)
 
         ss = _import_frico_target_standalone_session()
-        h_sha = hashlib.sha256(ss.render_standalone_helper().encode("utf-8")).hexdigest()
-        u_sha = hashlib.sha256(ss.render_standalone_user_unit().encode("utf-8")).hexdigest()
+        h_sha = ss.STANDALONE_RUST.sha256
+        u_sha = ss.STANDALONE_UNIT.sha256
         sa_digests = dict(exp_digests)
         sa_digests[STANDALONE_HELPER_REL] = h_sha
         sa_digests[STANDALONE_UNIT_REL] = u_sha
@@ -396,8 +395,8 @@ class NativeBootConsoleCases(unittest.TestCase):
     def test_ephemeral_overlay_console_evaluator_pass_privacy_and_negatives(self) -> None:
         ext4_sha = "d" * 64
         ss = _import_frico_target_standalone_session()
-        h_sha = hashlib.sha256(ss.render_standalone_helper().encode("utf-8")).hexdigest()
-        u_sha = hashlib.sha256(ss.render_standalone_user_unit().encode("utf-8")).hexdigest()
+        h_sha = ss.STANDALONE_RUST.sha256
+        u_sha = ss.STANDALONE_UNIT.sha256
 
         unpriv_sc_json = json.dumps(
             {

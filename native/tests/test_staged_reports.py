@@ -10,13 +10,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from frico_native._imports import import_frico_system
 from frico_native._staged_reports import ReportPin, staged_report_mismatches
-
-from frico_system.native_boundary import _response, _run_request
 
 
 class TestStagedReports(unittest.TestCase):
     def setUp(self) -> None:
+        import_frico_system()
         scratch = tempfile.TemporaryDirectory(prefix="frico-report-tree-")
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
@@ -42,6 +42,8 @@ class TestStagedReports(unittest.TestCase):
         self.assertIsNone(staged_report_mismatches(self.root, self.pins, 1024))
 
     def test_shape_and_modes_refuse_without_leaking_unknown_names(self) -> None:
+        from frico_system.native_boundary import _response, _run_request
+
         (self.root / "a.json").unlink()
         (self.root / "a.json").symlink_to("z.json")
         self.assertIsNone(staged_report_mismatches(self.root, self.pins, 1024))

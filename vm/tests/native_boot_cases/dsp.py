@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,10 +35,8 @@ class NativeBootDspCases(unittest.TestCase):
         dsp_sha = dsp_asset.DSP_RUNTIME_ELF.sha256
         dsp_size = dsp_asset.DSP_RUNTIME_ELF.size
         ss = _import_frico_target_standalone_session()
-        helper_bytes = ss.render_standalone_helper().encode("utf-8")
-        unit_bytes = ss.render_standalone_user_unit().encode("utf-8")
-        helper_sha = hashlib.sha256(helper_bytes).hexdigest()
-        unit_sha = hashlib.sha256(unit_bytes).hexdigest()
+        helper_sha = ss.STANDALONE_RUST.sha256
+        unit_sha = ss.STANDALONE_UNIT.sha256
 
         libexec_dir: dict[str, object] = {
             "path": "/" + STANDALONE_LIBEXEC_DIR,
@@ -63,7 +60,7 @@ class NativeBootDspCases(unittest.TestCase):
             "mode": "0755",
             "uid": 0,
             "gid": 0,
-            "size": len(helper_bytes),
+            "size": ss.STANDALONE_RUST.size,
             "sha256": helper_sha,
         }
         valid_sa_unit: dict[str, object] = {
@@ -72,7 +69,7 @@ class NativeBootDspCases(unittest.TestCase):
             "mode": "0644",
             "uid": 0,
             "gid": 0,
-            "size": len(unit_bytes),
+            "size": ss.STANDALONE_UNIT.size,
             "sha256": unit_sha,
         }
 
@@ -279,8 +276,8 @@ class NativeBootDspCases(unittest.TestCase):
         dsp_asset = _import_frico_target_dsp_helper_asset()
         dsp_sha = dsp_asset.DSP_RUNTIME_ELF.sha256
         ss = _import_frico_target_standalone_session()
-        sa_helper_sha = hashlib.sha256(ss.render_standalone_helper().encode("utf-8")).hexdigest()
-        sa_unit_sha = hashlib.sha256(ss.render_standalone_user_unit().encode("utf-8")).hexdigest()
+        sa_helper_sha = ss.STANDALONE_RUST.sha256
+        sa_unit_sha = ss.STANDALONE_UNIT.sha256
 
         # 1. All 4 generated probe scripts pass bash -n and enforce exact helper allowlists without executing DSP helper
         scripts: dict[str, str] = {

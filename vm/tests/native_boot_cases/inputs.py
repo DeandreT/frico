@@ -116,10 +116,9 @@ class NativeBootInputCases(unittest.TestCase):
 
     def test_verified_standalone_session_pair_allowed_and_unauthorized_libexec_rejected(self) -> None:
         ss = _import_frico_target_standalone_session()
-        helper_bytes = ss.render_standalone_helper().encode("utf-8")
-        unit_bytes = ss.render_standalone_user_unit().encode("utf-8")
-        helper_sha = hashlib.sha256(helper_bytes).hexdigest()
-        unit_sha = hashlib.sha256(unit_bytes).hexdigest()
+        # Exact historical #99 registration; no Python code is needed to audit it.
+        helper_sha = "d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121"
+        unit_sha = ss.STANDALONE_UNIT.sha256
 
         valid_pair: list[dict[str, object]] = [
             {"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"},
@@ -127,19 +126,19 @@ class NativeBootInputCases(unittest.TestCase):
                 "path": "/" + STANDALONE_HELPER_REL,
                 "kind": "file",
                 "mode": "0755",
-                "size": len(helper_bytes),
+                "size": 80659,
                 "sha256": helper_sha,
             },
             {
                 "path": "/" + STANDALONE_UNIT_REL,
                 "kind": "file",
                 "mode": "0644",
-                "size": len(unit_bytes),
+                "size": ss.STANDALONE_UNIT.size,
                 "sha256": unit_sha,
             },
         ]
 
-        # 1. Exact repro with rendered frico_target standalone helper + unit passes cleanly
+        # 1. A historical standalone helper and its exact unit still pass read-only.
         man_ok = _make_clean_ext4_manifest(
             with_mount_bin=True,
             with_empty_machine_id=True,
@@ -166,6 +165,33 @@ class NativeBootInputCases(unittest.TestCase):
         self.assertTrue(caps_py["has_python3_runtime"])
         self.assertNotIn("missing_python3_for_standalone_helper", {g["gap"] for g in gaps_py})
 
+        rust_pair = [
+            valid_pair[0],
+            {**valid_pair[1], "sha256": ss.STANDALONE_RUST.sha256, "size": ss.STANDALONE_RUST.size},
+            valid_pair[2],
+        ]
+        rust_manifest = _make_clean_ext4_manifest(
+            with_mount_bin=True,
+            with_empty_machine_id=True,
+            extra_entries=rust_pair,
+        )
+        errors_rust, caps_rust, digests_rust, _, gaps_rust = audit_native_ext4_manifest(rust_manifest)
+        self.assertEqual(errors_rust, [])
+        self.assertTrue(caps_rust["has_standalone_session"])
+        self.assertEqual(digests_rust[STANDALONE_HELPER_REL], ss.STANDALONE_RUST.sha256)
+        self.assertNotIn("missing_python3_for_standalone_helper", {gap["gap"] for gap in gaps_rust})
+        with_power = _make_clean_ext4_manifest(
+            with_mount_bin=True,
+            with_empty_machine_id=True,
+            extra_entries=rust_pair + [
+                {"path": "/usr/bin/pico4-fan", "kind": "file", "mode": "0755", "size": 64, "sha256": "c" * 64}
+            ],
+        )
+        self.assertIn(
+            "missing_python3_for_standalone_power_helpers",
+            {gap["gap"] for gap in audit_native_ext4_manifest(with_power)[-1]},
+        )
+
         # 2. Unauthorized, unpaired, tampered, wrong-mode, or pre-enabled standalone entries fail closed
         bad_cases: list[tuple[str, list[dict[str, object]]]] = [
             ("bare_libexec_dir", [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"}]),
@@ -182,6 +208,10 @@ class NativeBootInputCases(unittest.TestCase):
             (
                 "wrong_helper_mode",
                 [valid_pair[0], {**valid_pair[1], "mode": "0644"}, valid_pair[2]],
+            ),
+            (
+                "conflicting_rust_size_records",
+                [rust_pair[0], {**rust_pair[1], "size_bytes": 80659}, rust_pair[2]],
             ),
             (
                 "wrong_unit_mode",

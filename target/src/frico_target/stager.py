@@ -52,8 +52,10 @@ from .standalone_session import (
     STANDALONE_HELPER_REL,
     STANDALONE_REQUIRED_PACKAGES,
     STANDALONE_REQUIRED_POWER_FILES,
+    STANDALONE_RUST,
     STANDALONE_UNIT_REL,
-    render_standalone_helper,
+    StandaloneAssetError,
+    load_trusted_standalone_helper,
     render_standalone_user_unit,
 )
 
@@ -586,6 +588,7 @@ def stage_pico4_target(
     )
     include_dsp_runtime_helper = effective_profile == "default"
 
+    standalone_helper: bytes | None = None
     if include_standalone_session:
         selected_names = {sel.pkgname for sel in selections}
         missing_for_session = sorted(STANDALONE_REQUIRED_PACKAGES - selected_names)
@@ -594,6 +597,10 @@ def stage_pico4_target(
                 "Opt-in standalone Monado (Basalt) session requires packages "
                 f"{sorted(STANDALONE_REQUIRED_PACKAGES)}; missing: {missing_for_session}"
             )
+        try:
+            standalone_helper = load_trusted_standalone_helper()
+        except StandaloneAssetError as exc:
+            raise StageError(str(exc)) from exc
 
     dsp_helper_bytes: bytes | None = None
     dsp_helper_sha256: str | None = None
@@ -604,10 +611,14 @@ def stage_pico4_target(
                 "Default profile DSP runtime helper requires packages "
                 f"{sorted(DSP_RUNTIME_REQUIRED_PACKAGES)}; missing: {missing_for_dsp}"
             )
+    if include_dsp_runtime_helper or include_standalone_session:
+        # Both pins are required for new standalone stages; DSP still installs on default only.
         try:
             dsp_helper_bytes, dsp_helper_sha256 = load_trusted_dsp_runtime_payload()
         except DspHelperAssetError as exc:
             raise StageError(str(exc)) from exc
+    if include_dsp_runtime_helper:
+        assert dsp_helper_bytes is not None
         dsp_p_errs = check_path_safety(DSP_RUNTIME_HELPER_REL, allow_dsp_runtime_helper=True)
         if dsp_p_errs:
             raise SafetyPolicyError("; ".join(dsp_p_errs))
@@ -938,7 +949,7 @@ def stage_pico4_target(
                 elf_counts["aarch64"] = elf_counts.get("aarch64", 0) + 1
 
             # Opt-in MIT standalone open Monado (Basalt) user session assets (disabled by default)
-            if include_standalone_session:
+            if standalone_helper is not None:
                 staged_by_rel = {r["relative_path"]: r for r in staged_file_records}
                 for req_pwr in STANDALONE_REQUIRED_POWER_FILES:
                     rec = staged_by_rel.get(req_pwr)
@@ -953,7 +964,7 @@ def stage_pico4_target(
                         )
 
                 standalone_assets: tuple[tuple[str, bytes, int], ...] = (
-                    (STANDALONE_HELPER_REL, render_standalone_helper().encode("utf-8"), 0o755),
+                    (STANDALONE_HELPER_REL, standalone_helper, 0o755),
                     (STANDALONE_UNIT_REL, render_standalone_user_unit().encode("utf-8"), 0o644),
                 )
                 for rel_path, raw_bytes, file_mode in standalone_assets:
@@ -982,9 +993,14 @@ def stage_pico4_target(
                             "sha256": hashlib.sha256(raw_bytes).hexdigest(),
                             "source_package": "frico_target",
                             "license": "MIT",
-                            "elf_arch": None,
+                            "elf_arch": (
+                                STANDALONE_RUST.elf_arch
+                                if rel_path == STANDALONE_HELPER_REL
+                                else None
+                            ),
                         }
                     )
+                elf_counts["aarch64"] = elf_counts.get("aarch64", 0) + 1
 
             # Write concise MIT provenance file inside overlay at /usr/share/frico/pico4-target-manifest.json
             in_overlay_payload: dict[str, Any] = {

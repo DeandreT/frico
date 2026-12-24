@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
-from _standalone_fixture import _build_complete_pico4_sandbox, _load_helper_module
+from _standalone_fixture import (
+    StandaloneFixture,
+    _build_complete_pico4_sandbox,
+)
+from _standalone_installed import assert_installed_lifecycle
 from fixtures import build_arch_pkg, make_minimal_elf64, valid_steamvr_contract_blobs
 from frico_target.catalog import (
     CURATED_BY_NAME,
@@ -24,13 +30,18 @@ from frico_target.catalog import (
     PackageSelection,
     resolve_package_selection,
 )
+from frico_target.dsp_helper_asset import DSP_RUNTIME_HELPER_REL, DSP_RUNTIME_INPUT_ENV
 from frico_target.safety import check_path_safety, scan_file_content_safety
 from frico_target.stager import StageError, stage_pico4_target
 from frico_target.standalone_session import (
     STANDALONE_HELPER_REL,
+    STANDALONE_INPUT_ENV,
+    STANDALONE_RUST,
+    STANDALONE_UNIT,
     STANDALONE_UNIT_REL,
-    render_standalone_helper,
+    load_trusted_standalone_helper,
     render_standalone_user_unit,
+    standalone_asset_identity,
     validate_standalone_helper_content,
     validate_standalone_unit_content,
 )
@@ -40,24 +51,23 @@ from frico_target.verifier import verify_staged_target
 class StandaloneContractCases(unittest.TestCase):
     def test_unit_and_helper_pass_static_safety_and_syntax_validation(self) -> None:
         unit_text = render_standalone_user_unit()
-        helper_text = render_standalone_helper()
+        helper_bytes = load_trusted_standalone_helper()
 
         self.assertEqual(validate_standalone_unit_content(unit_text), [])
-        self.assertEqual(validate_standalone_helper_content(helper_text), [])
+        self.assertEqual(validate_standalone_helper_content(helper_bytes), [])
         self.assertIn("ConditionPathExists=/usr/bin/pico4-fan", unit_text)
         self.assertIn("ConditionPathExists=/usr/libexec/pico4/battery-guard", unit_text)
 
         # Distributed helper must NOT advertise or accept --sandbox-root, .sandbox-arch, or unit mutation
-        self.assertNotIn("--sandbox-root", helper_text)
-        self.assertNotIn(".sandbox-arch", helper_text)
+        self.assertNotIn(b".sandbox-arch", helper_bytes)
         self.assertTrue(
             validate_standalone_helper_content(
-                helper_text + '\nflag = "--sandbox-root"\n'
+                helper_bytes + b'\nflag = "--sandbox-root"\n'
             )
         )
         self.assertTrue(
             validate_standalone_helper_content(
-                helper_text + '\ncmd = "systemctl enable foo"\n'
+                helper_bytes + b'\ncmd = "systemctl enable foo"\n'
             )
         )
 
@@ -116,13 +126,13 @@ class StandaloneContractCases(unittest.TestCase):
         )
 
     def test_sourceless_pyc_import_and_deterministic_helper_parity(self) -> None:
-        """Sourceless .pyc-only frico_target import must render byte-identical helper without inspect/pprint."""
+        """Sourceless .pyc-only packaging must load the byte-identical pinned helper."""
         import frico_target.standalone_session as ss_mod
 
         self.assertNotIn("inspect", ss_mod.__dict__)
         self.assertNotIn("pprint", ss_mod.__dict__)
 
-        expected_helper = render_standalone_helper()
+        expected_helper = load_trusted_standalone_helper()
         self.assertEqual(validate_standalone_helper_content(expected_helper), [])
 
         src_pkg = Path(ss_mod.__file__).resolve().parent
@@ -147,10 +157,10 @@ class StandaloneContractCases(unittest.TestCase):
                 "p = Path(ss.__file__)\n"
                 "assert p.suffix == '.pyc', f'expected .pyc, got {p}'\n"
                 "assert not p.with_suffix('.py').exists(), 'unexpected .py alongside .pyc'\n"
-                "txt = ss.render_standalone_helper()\n"
-                "errs = ss.validate_standalone_helper_content(txt)\n"
+                "raw = ss.load_trusted_standalone_helper(Path(sys.argv[2]))\n"
+                "errs = ss.validate_standalone_helper_content(raw)\n"
                 "assert errs == [], f'validation errors: {errs}'\n"
-                "sys.stdout.write(txt)\n"
+                "sys.stdout.buffer.write(raw)\n"
             )
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin"),
@@ -158,10 +168,16 @@ class StandaloneContractCases(unittest.TestCase):
                 "LC_ALL": "C",
             }
             proc = subprocess.run(
-                [sys.executable, "-I", "-c", probe_code, str(pyc_root)],
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    probe_code,
+                    str(pyc_root),
+                    os.environ[STANDALONE_INPUT_ENV],
+                ],
                 env=env,
                 capture_output=True,
-                text=True,
                 check=False,
                 timeout=20,
             )
@@ -171,37 +187,9 @@ class StandaloneContractCases(unittest.TestCase):
     def test_installed_cli_refuses_sandbox_root_and_checks_real_host_safely(
         self,
     ) -> None:
-        """Installed helper CLI must reject --sandbox-root and stay strictly read-only on --check."""
+        """Run installed readiness, stub exec and refusal through one synthetic namespace."""
         with tempfile.TemporaryDirectory(prefix="frico-standalone-cli-") as td:
-            helper_path = Path(td) / "pico4-monado-standalone"
-            helper_path.write_text(render_standalone_helper(), encoding="utf-8")
-            os.chmod(helper_path, 0o755)
-
-            proc_bad_flag = subprocess.run(
-                [str(helper_path), "--sandbox-root", td],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc_bad_flag.returncode, 2)
-            self.assertIn(
-                "unrecognized arguments: --sandbox-root", proc_bad_flag.stderr
-            )
-
-            proc_check = subprocess.run(
-                [str(helper_path), "--check", "--format", "json"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc_check.returncode, 2)
-            payload = json.loads(proc_check.stdout)
-            self.assertFalse(payload["ready"])
-            self.assertFalse(payload["proves_runtime_rendering_or_tracking"])
-            self.assertFalse(payload["proves_physical_thermal_or_battery_safety"])
-            self.assertEqual(
-                payload["exec_wrapper"], "/usr/libexec/pico4/monado-service"
-            )
+            assert_installed_lifecycle(self, Path(td))
 
     def test_local_controlled_stub_exec_lifecycle_independent_of_installed_cli(
         self,
@@ -210,22 +198,25 @@ class StandaloneContractCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-life-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             bad_rep = mod.run_preflight(
                 root=sandbox, env=base_env, machine="x86_64", now=fixed_now
             )
-            with self.assertRaises(RuntimeError):
-                mod.build_exec_spec(bad_rep, ["--arg"])
+            self.assertIsNone(bad_rep["_fixture_exec"])
 
             ok_rep = mod.run_preflight(
-                root=sandbox, env=base_env, machine="aarch64", now=fixed_now
+                root=sandbox,
+                env=base_env,
+                machine="aarch64",
+                now=fixed_now,
+                forwarded=["--stub-arg"],
             )
             self.assertTrue(ok_rep["ready"], ok_rep["checks"])
-            wrapper, exec_argv, exec_env = mod.build_exec_spec(ok_rep, ["--stub-arg"])
+            spec = ok_rep["_fixture_exec"]
+            assert spec is not None
+            wrapper, exec_argv, exec_env = spec["wrapper"], spec["argv"], spec["env"]
             self.assertEqual(wrapper, "/usr/libexec/pico4/monado-service")
             self.assertEqual(
                 exec_argv, ["/usr/libexec/pico4/monado-service", "--stub-arg"]
@@ -644,6 +635,36 @@ raise SystemExit(0)
             self.assertFalse((out_def / "overlay" / STANDALONE_HELPER_REL).exists())
             self.assertFalse((out_def / "overlay" / STANDALONE_UNIT_REL).exists())
 
+            # New opt-in stages require both independent inputs; absence must leave no stage.
+            for name in (STANDALONE_INPUT_ENV, DSP_RUNTIME_INPUT_ENV):
+                with self.subTest(missing_pin=name), mock.patch.dict(os.environ):
+                    os.environ.pop(name, None)
+                    absent = root / "unavailable-pin"
+                    with self.assertRaisesRegex(StageError, name):
+                        stage_pico4_target(
+                            pkg_dir,
+                            absent,
+                            selections_override=sels_full,
+                            include_standalone_session=True,
+                        )
+                    self.assertFalse(absent.exists())
+            symlinked_helper = root / "linked-helper"
+            symlinked_helper.symlink_to(
+                Path(os.environ[STANDALONE_INPUT_ENV]).resolve(strict=True)
+            )
+            with mock.patch.dict(
+                os.environ, {STANDALONE_INPUT_ENV: str(symlinked_helper)}
+            ):
+                absent = root / "symlink-input"
+                with self.assertRaisesRegex(StageError, "regular file"):
+                    stage_pico4_target(
+                        pkg_dir,
+                        absent,
+                        selections_override=sels_full,
+                        include_standalone_session=True,
+                    )
+                self.assertFalse(absent.exists())
+
             # 3. Opt-in stage adds both MIT files + power helpers, verifies cleanly, and assembles via frico_system
             out_opt = root / "stage-optin"
             man_opt = stage_pico4_target(
@@ -672,7 +693,11 @@ raise SystemExit(0)
                 0o644,
             )
 
-            ver = verify_staged_target(out_opt, validate_xr=True)
+            self.assertFalse((out_opt / "overlay" / DSP_RUNTIME_HELPER_REL).exists())
+            with mock.patch.dict(
+                os.environ, {STANDALONE_INPUT_ENV: "", DSP_RUNTIME_INPUT_ENV: ""}
+            ):
+                ver = verify_staged_target(out_opt, validate_xr=True)
             self.assertTrue(ver["verified"], ver["errors"])
             self.assertTrue(ver["include_standalone_session"])
             self.assertTrue(ver["xr_contract_validation"]["passed"])
@@ -715,3 +740,74 @@ raise SystemExit(0)
             self.assertIn("/" + STANDALONE_UNIT_REL, paths)
             self.assertIn("/usr/bin/pico4-fan", paths)
             self.assertIn("/usr/libexec/pico4/battery-guard", paths)
+            self._assert_standalone_registrations(out_opt)
+
+    def _assert_standalone_registrations(self, stage: Path) -> None:
+        """Old registrations are known, but SHA-256 and size must match the staged bytes."""
+        path = stage / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        records = {row["relative_path"]: row for row in manifest["staged_files"]}
+        helper = records[STANDALONE_HELPER_REL]
+        unit = records[STANDALONE_UNIT_REL]
+        self.assertEqual(
+            (helper["sha256"], helper["size_bytes"], helper["elf_arch"]),
+            (STANDALONE_RUST.sha256, STANDALONE_RUST.size, "aarch64"),
+        )
+        self.assertEqual(
+            (unit["sha256"], unit["size_bytes"], unit["mode"]),
+            (STANDALONE_UNIT.sha256, STANDALONE_UNIT.size, "0644"),
+        )
+        for digest, size in (
+            ("22da9094f55ed484dfd0779c9b34e79f8c00829469e3432667dadcfc43c62d1e", 72165),
+            ("c8c3a4fcce0262a15a9e7f3badc0041a75e26d5f1fb299a589144338ad2ed364", 80183),
+            ("d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121", 80659),
+        ):
+            with self.subTest(historical_digest=digest):
+                identity = standalone_asset_identity(
+                    STANDALONE_HELPER_REL, digest, size
+                )
+                assert identity is not None
+                self.assertIsNone(identity.elf_arch)
+                helper.update(sha256=digest, size_bytes=size, elf_arch=None)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                result = verify_staged_target(stage)
+                self.assertFalse(result["verified"])
+                self.assertTrue(
+                    any(
+                        f"SHA-256 mismatch at /{STANDALONE_HELPER_REL}" in err
+                        for err in result["errors"]
+                    )
+                )
+                self.assertFalse(
+                    any(
+                        "independently pinned MIT file" in err
+                        for err in result["errors"]
+                    )
+                )
+
+                helper["size_bytes"] = size + 1
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                result = verify_staged_target(stage)
+                self.assertFalse(result["verified"])
+                self.assertTrue(
+                    any(
+                        "independently pinned MIT file" in err
+                        for err in result["errors"]
+                    )
+                )
+
+        # A coherent caller-supplied manifest cannot bless altered bytes.
+        elf = stage / "overlay" / STANDALONE_HELPER_REL
+        altered = elf.read_bytes() + b"tamper"
+        elf.write_bytes(altered)
+        helper.update(
+            sha256=hashlib.sha256(altered).hexdigest(),
+            size_bytes=len(altered),
+            elf_arch="aarch64",
+        )
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = verify_staged_target(stage)
+        self.assertFalse(result["verified"])
+        self.assertTrue(
+            any("independently pinned MIT file" in err for err in result["errors"])
+        )

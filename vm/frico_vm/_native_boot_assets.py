@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import hashlib
+from dataclasses import dataclass
 import importlib
 import sys
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 from ._native_boot_contract import (
     DSP_HELPER_REL,
@@ -62,26 +62,13 @@ def _parse_mode_octal(raw: object) -> int | None:
     return None
 
 
-def _expected_standalone_assets() -> tuple[str, int, str, int]:
-    """Return exact (helper_sha256, helper_size, unit_sha256, unit_size) from frico_target."""
-    ss = _import_frico_target_standalone_session()
-    helper_text = ss.render_standalone_helper()
-    unit_text = ss.render_standalone_user_unit()
-    h_errs = ss.validate_standalone_helper_content(helper_text)
-    u_errs = ss.validate_standalone_unit_content(unit_text)
-    if h_errs or u_errs:
-        raise NativeBootError(
-            "Shipped frico_target standalone_session assets failed static validation: "
-            + "; ".join(h_errs + u_errs)
-        )
-    helper_bytes = helper_text.encode("utf-8")
-    unit_bytes = unit_text.encode("utf-8")
-    return (
-        hashlib.sha256(helper_bytes).hexdigest(),
-        len(helper_bytes),
-        hashlib.sha256(unit_bytes).hexdigest(),
-        len(unit_bytes),
-    )
+StandaloneKind = Literal["legacy-python", "rust-elf"]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGuestAssets:
+    standalone: StandaloneKind | None
+    dsp: bool
 
 
 def resolve_dsp_helper_identity(
@@ -105,7 +92,11 @@ def resolve_dsp_helper_identity(
         raise NativeBootError(f"Failed loading trusted frico_target DSP helper identity: {exc}") from exc
     if identity is None:
         raise NativeBootError(f"Native ext4 /{DSP_HELPER_REL} SHA-256 does not match an independent DSP helper pin")
-    return identity.sha256, identity.size, exp_mode
+    digest: object = identity.sha256
+    size: object = identity.size
+    if type(digest) is not str or type(size) is not int:
+        raise NativeBootError("Invalid trusted frico_target DSP helper identity types")
+    return digest, size, 0o755
 
 
 def _verify_manifest_regular_asset(
@@ -155,7 +146,7 @@ def verify_native_guest_assets(
     errors: list[str],
     *,
     expected_dsp_helper_asset: Callable[[object], tuple[str, int, int]],
-) -> tuple[bool, bool]:
+) -> NativeGuestAssets:
     """Validate the standalone pair and independent, manual-only DSP helper."""
     # The shared 0755 directory permits the standalone pair, the manual DSP helper, or both.
     libexec_entries = sorted(
@@ -164,7 +155,7 @@ def verify_native_guest_assets(
     has_helper = STANDALONE_HELPER_REL in by_path
     has_unit = STANDALONE_UNIT_REL in by_path
     has_dsp_helper = DSP_HELPER_REL in by_path
-    has_verified_standalone = False
+    standalone: StandaloneKind | None = None
     has_verified_dsp_helper = False
 
     if libexec_entries or has_unit:
@@ -216,23 +207,36 @@ def verify_native_guest_assets(
             )
         elif has_helper and has_unit:
             standalone_ok = dir_ok
-            exp_h_sha, exp_h_size, exp_u_sha, exp_u_size = _expected_standalone_assets()
-            for rel_s, exp_sha, exp_sz, exp_mode in (
-                (STANDALONE_HELPER_REL, exp_h_sha, exp_h_size, 0o755),
-                (STANDALONE_UNIT_REL, exp_u_sha, exp_u_size, 0o644),
+            helper_kind: StandaloneKind = "legacy-python"
+            asset = _import_frico_target_standalone_session()
+            for rel_s, exp_mode in (
+                (STANDALONE_HELPER_REL, 0o755),
+                (STANDALONE_UNIT_REL, 0o644),
             ):
+                record = by_path[rel_s]
+                identity = asset.standalone_asset_identity(
+                    rel_s, record.get("sha256"), record.get("size", record.get("size_bytes"))
+                )
+                if identity is None:
+                    errors.append(
+                        f"Native ext4 /{rel_s} SHA-256 or size does not match an independent standalone pin"
+                    )
+                    standalone_ok = False
+                    continue
+                if rel_s == STANDALONE_HELPER_REL and identity.elf_arch == "aarch64":
+                    helper_kind = "rust-elf"
                 if not _verify_manifest_regular_asset(
-                    by_path[rel_s],
+                    record,
                     rel=rel_s,
-                    exp_sha=exp_sha,
-                    exp_size=exp_sz,
+                    exp_sha=identity.sha256,
+                    exp_size=identity.size,
                     exp_mode=exp_mode,
                     source_label="frico_target standalone_session",
                     errors=errors,
                 ):
                     standalone_ok = False
             if standalone_ok and not unknown_libexec:
-                has_verified_standalone = True
+                standalone = helper_kind
 
         if has_dsp_helper:
             dsp_ok = dir_ok
@@ -255,4 +259,4 @@ def verify_native_guest_assets(
             if dsp_ok and not unknown_libexec:
                 has_verified_dsp_helper = True
 
-    return has_verified_standalone, has_verified_dsp_helper
+    return NativeGuestAssets(standalone, has_verified_dsp_helper)

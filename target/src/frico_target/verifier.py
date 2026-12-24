@@ -54,6 +54,7 @@ from .standalone_session import (
     STANDALONE_REQUIRED_POWER_FILES,
     STANDALONE_SESSION_PATHS,
     STANDALONE_UNIT_REL,
+    standalone_asset_identity,
 )
 
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
@@ -577,9 +578,18 @@ def _validate_manifest_schema(
                 errors.append(
                     f"manifest.json: include_standalone_session=true requires /{req_rel} in staged_files"
                 )
-            elif item.get("mode") != req_mode or item.get("source_package") != "frico_target":
+                continue
+            identity = standalone_asset_identity(req_rel, item.get("sha256"), item.get("size_bytes"))
+            if (
+                item.get("kind") != "file"
+                or item.get("mode") != req_mode
+                or item.get("source_package") != "frico_target"
+                or item.get("license") != "MIT"
+                or identity is None
+                or item.get("elf_arch") != identity.elf_arch
+            ):
                 errors.append(
-                    f"manifest.json: standalone session asset /{req_rel} must have mode={req_mode} and source_package='frico_target'"
+                    f"manifest.json: standalone session asset /{req_rel} must match an independently pinned MIT file with mode={req_mode} from 'frico_target'"
                 )
     else:
         for rel in sorted(STANDALONE_SESSION_PATHS):
@@ -961,6 +971,8 @@ def verify_staged_target(
                         errors.append(
                             f"Size mismatch at /{child_rel}: expected {exp.get('size_bytes')!r}, got {actual_size}"
                         )
+                    if raw is None and child_rel in STANDALONE_SESSION_PATHS:
+                        errors.append(f"Cannot capture bounded standalone session asset /{child_rel}")
                     if raw is not None:
                         errors.extend(
                             scan_file_content_safety(
