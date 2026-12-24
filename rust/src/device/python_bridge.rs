@@ -14,6 +14,7 @@ use super::{
     parse_kernel_version,
 };
 
+mod adb_policy;
 mod cli;
 mod identity_intake;
 
@@ -67,6 +68,9 @@ enum Request {
     ClassifyIntakeIdentity {
         inputs: identity_intake::IdentityInput,
     },
+    EvaluateAdbPolicy {
+        inputs: adb_policy::Input,
+    },
 }
 
 #[derive(Serialize)]
@@ -80,6 +84,7 @@ enum Report {
     PowerOverlay(crate::power::overlay::OverlayReport),
     PowerMatrix(crate::power::matrix::MatrixFindings),
     IntakeIdentity(identity_intake::IdentityReport),
+    AdbPolicy(adb_policy::Report),
 }
 
 #[derive(Serialize)]
@@ -130,6 +135,12 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
         return Err(invalid_request());
     }
     let result = match request {
+        Request::EvaluateAdbPolicy { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::AdbPolicy(inputs.evaluate(raw.len())?),
+            });
+        }
         Request::ClassifyIntakeIdentity { inputs } => {
             return Ok(Response {
                 protocol: PROTOCOL,
