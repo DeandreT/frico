@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 
 [workspace]
-members = [".", "artifact-integrity", "boot-image"]
+members = [".", "artifact-integrity", "boot-image", "system-volume"]
 default-members = ["."]
 resolver = "3"
 
