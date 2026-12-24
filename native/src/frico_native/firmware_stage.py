@@ -21,6 +21,11 @@ _MAX_STAGE_FILES = 1024
 _MAX_STAGE_ENTRIES = 1064
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME
+_ACDB_MAGIC = b"QCMSNDDB"
+_SLPI_SENSORS = "usr/share/qcom/pico4/sensors"
+_ADSP_AUDIO = "usr/share/qcom/pico4-audio"
+_ADSP_LIBS = f"{_ADSP_AUDIO}/dsp/adsp"
+_ACDB_DIR = "usr/lib/pico4-audio/acdb"
 _SEPARATE_INPUTS = (
     "Per-unit SLPI registry and registry version",
     "Per-unit camera, IMU, and lens calibration",
@@ -113,8 +118,6 @@ def _scan_stage(
     conflicts: Callable[[str, bool], bool],
 ) -> tuple[dict[str, int], Counter[str], set[bytes], dict[str, int], dict[str, int]]:
     """Read bounded headers from the exact #53 allowlist, anchored to the private root fd."""
-    from frico_target.dsp_runtime import ACDB_MAGIC
-
     allowed_dirs: set[str] = set()
     for path in (*layout, *directories):
         parts = path.split("/")
@@ -196,7 +199,7 @@ def _scan_stage(
                     elif parent == acdb_dir:
                         header = file.read(32)
                         tag = header[16:20]
-                        if len(header) != 32 or not header.startswith(ACDB_MAGIC) or tag not in (b"GCDB", b"AVDB"):
+                        if len(header) != 32 or not header.startswith(_ACDB_MAGIC) or tag not in (b"GCDB", b"AVDB"):
                             raise FirmwareStageError("Invalid staged WSA8810 ACDB header.")
                         acdb_tags.add(tag)
                     elif not file.read(1):
@@ -220,22 +223,18 @@ def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool])
         return stage_result("Private firmware staging format support is unavailable in this checkout.")
 
     catalog, _, _ = import_frico_target()
-    from frico_target import dsp_runtime
-
     adreno = catalog.ADRENO_650_FIRMWARE_CONTRACT
     network = {
         row["subsystem"]: tuple(path.lstrip("/") for path in row["linux_paths"])
         for row in catalog.FIRMWARE_PREREQUISITES
         if row["subsystem"] in ("wifi-qca6390", "bluetooth-qca6390")
     }
-    sensors = {key: rel for key, rel, _ in dsp_runtime.SLPI_SENSOR_LINKS}
-    audio = {key: rel for key, rel, _ in dsp_runtime.ADSP_STATIC_SPECS}
-    mdts = (adreno["zap_mdt_rel"], "usr/lib/firmware/slpi.mdt", audio["adsp_firmware_mdt"], "usr/lib/firmware/cdsp.mdt")
+    mdts = (adreno["zap_mdt_rel"], "usr/lib/firmware/slpi.mdt", "usr/lib/firmware/adsp.mdt", "usr/lib/firmware/cdsp.mdt")
     required = {
         **dict.fromkeys((mdts[0], adreno["sqe_preferred_rel"], adreno["gmu_preferred_rel"]), "adreno650"),
         mdts[1]: "dsp-slpi", mdts[2]: "dsp-adsp", mdts[3]: "dsp-cdsp",
-        sensors["sns_reg.conf"]: "sensors",
-        audio["audiopd_avs_config"]: "audio",
+        f"{_SLPI_SENSORS}/sns_reg.conf": "sensors",
+        f"{_ADSP_AUDIO}/acdb/adsp_avs_config.acdb": "audio",
         **dict.fromkeys(network["wifi-qca6390"], "wifi-qca6390"),
     }
     layout = {
@@ -243,13 +242,13 @@ def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool])
         **dict.fromkeys(network["bluetooth-qca6390"], "bluetooth-qca6390"),
         **dict.fromkeys(("usr/lib/firmware/slpir.jsn", "usr/lib/firmware/slpius.jsn"), "dsp-slpi"),
         **dict.fromkeys(("usr/lib/firmware/adspr.jsn", "usr/lib/firmware/adspua.jsn"), "dsp-adsp"),
-        f"{audio['audiopd_dsp_libs']}/sami_audio_config.json": "audio",
+        f"{_ADSP_LIBS}/sami_audio_config.json": "audio",
     }
     layout.update({f"{mdt[:-4]}.b{index:02d}": required[mdt] for mdt in mdts for index in range(100)})
     directories = {
-        sensors["config"]: ("sensors", re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.json")),
-        audio["audiopd_dsp_libs"]: ("audio", re.compile(r"(?:lib)?capi[a-zA-Z0-9_.-]{1,100}\.so")),
-        audio["pico4_acdb_database"]: ("audio", re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.acdb")),
+        f"{_SLPI_SENSORS}/config": ("sensors", re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.json")),
+        _ADSP_LIBS: ("audio", re.compile(r"(?:lib)?capi[a-zA-Z0-9_.-]{1,100}\.so")),
+        _ACDB_DIR: ("audio", re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.acdb")),
     }
     try:
         parent_fd = producer.parent_fd(stage.parts[1:])
@@ -261,7 +260,7 @@ def check_firmware_stage(stage: Path, *, conflicts: Callable[[str, bool], bool])
             producer.require_local(root_fd)
             files, counts, tags, manifest, segments = _scan_stage(
                 root_fd, layout=layout, directories=directories, mdts=mdts,
-                acdb_dir=audio["pico4_acdb_database"], board_bin=network["wifi-qca6390"][2],
+                acdb_dir=_ACDB_DIR, board_bin=network["wifi-qca6390"][2],
                 producer=producer, conflicts=conflicts,
             )
         finally:

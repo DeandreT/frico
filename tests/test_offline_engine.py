@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 import io
@@ -124,6 +125,11 @@ class OfflineEngineTests(unittest.TestCase):
                     "offline_engine_env",
                     side_effect=partial(offline_engine_env, run_tool=tools),
                 ) as provision,
+                patch.object(
+                    suites,
+                    "offline_dsp_env",
+                    side_effect=lambda _checkout, env, *, needed: nullcontext(env),
+                ),
                 patch.object(subprocess, "run", subprocess.run if injected else launch),
             ):
                 result = suites.run_python_suites(

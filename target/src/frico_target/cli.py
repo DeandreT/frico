@@ -150,7 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_plan.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_stage = sub.add_parser("stage", help="Stage curated PICO 4 overlay into a fresh private directory")
+    p_stage = sub.add_parser(
+        "stage",
+        help="Stage curated PICO 4 overlay into a fresh private directory",
+        epilog="Complete default stages require FRICO_DSP_RUNTIME_BIN to point to the pinned offline-built static helper.",
+    )
     p_stage.add_argument("--pkg-dir", type=Path, required=True, help="Local directory of pinned .pkg.tar.zst archives")
     p_stage.add_argument("--output", type=Path, required=True, help="Non-existent private output directory path")
     p_stage.add_argument("--sha256sums", type=Path, help="Optional verified SHA256SUMS file for cross-checking")

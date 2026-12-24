@@ -33,8 +33,9 @@ from .dsp_helper_asset import (
     DSP_RUNTIME_HELPER_REL,
     DSP_RUNTIME_REQUIRED_FILES,
     DSP_RUNTIME_REQUIRED_PACKAGES,
-    DspHelperAssetError,
-    load_trusted_dsp_runtime_payload,
+    MAX_DSP_RUNTIME_HELPER_BYTES,
+    dsp_helper_identity,
+    is_static_aarch64_dsp_elf,
 )
 from .safety import (
     check_entry_mode_and_kind,
@@ -614,15 +615,21 @@ def _validate_manifest_schema(
                 f"manifest.json: include_dsp_runtime_helper=true requires /{DSP_RUNTIME_HELPER_REL} in staged_files"
             )
         else:
+            identity = dsp_helper_identity(dsp_item.get("sha256"))
             if (
                 dsp_item.get("kind") != "file"
                 or dsp_item.get("mode") != DSP_RUNTIME_HELPER_MODE_STR
                 or dsp_item.get("source_package") != "frico_target"
                 or dsp_item.get("license") != "MIT"
-                or dsp_item.get("elf_arch") is not None
             ):
                 errors.append(
-                    f"manifest.json: /{DSP_RUNTIME_HELPER_REL} must be a {DSP_RUNTIME_HELPER_MODE_STR} MIT non-ELF regular file from 'frico_target'"
+                    f"manifest.json: /{DSP_RUNTIME_HELPER_REL} must be a {DSP_RUNTIME_HELPER_MODE_STR} MIT regular file from 'frico_target'"
+                )
+            if identity is None or (
+                dsp_item.get("size_bytes") != identity.size or dsp_item.get("elf_arch") != identity.elf_arch
+            ):
+                errors.append(
+                    f"manifest.json: /{DSP_RUNTIME_HELPER_REL} digest, size or ELF role does not match an independent pin"
                 )
         if not has_dsp_meta:
             errors.append("manifest.json: missing dsp_runtime_helper metadata while include_dsp_runtime_helper=true")
@@ -857,29 +864,8 @@ def verify_staged_target(
         errors.extend(schema_errors)
 
         allow_dsp_helper = include_dsp_runtime_helper and profile == "default"
-        trusted_dsp_bytes: bytes | None = None
-        trusted_dsp_sha256: str | None = None
-        if include_dsp_runtime_helper:
-            try:
-                trusted_dsp_bytes, trusted_dsp_sha256 = load_trusted_dsp_runtime_payload()
-            except DspHelperAssetError as exc:
-                errors.append(f"Cannot verify claimed /{DSP_RUNTIME_HELPER_REL}: {exc}")
-            else:
-                exp_dsp = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
-                if exp_dsp is not None:
-                    if exp_dsp.get("sha256") != trusted_dsp_sha256:
-                        errors.append(
-                            f"manifest.json: /{DSP_RUNTIME_HELPER_REL} sha256 does not match trusted project copy"
-                        )
-                    if exp_dsp.get("size_bytes") != len(trusted_dsp_bytes):
-                        errors.append(
-                            f"manifest.json: /{DSP_RUNTIME_HELPER_REL} size_bytes does not match trusted project copy"
-                        )
-                if isinstance(manifest, dict) and isinstance(manifest.get("dsp_runtime_helper"), dict):
-                    if manifest["dsp_runtime_helper"].get("sha256") != trusted_dsp_sha256:
-                        errors.append(
-                            "manifest.json: dsp_runtime_helper.sha256 does not match trusted project copy"
-                        )
+        dsp_record = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
+        dsp_identity = dsp_helper_identity(dsp_record.get("sha256")) if allow_dsp_helper and dsp_record else None
 
         # Walk overlay/ strictly via dir_fd + O_DIRECTORY|O_NOFOLLOW (never dereferencing symlinks)
         observed_paths: set[str] = set()
@@ -949,12 +935,13 @@ def verify_staged_target(
                     if exp.get("kind") != "file":
                         errors.append(f"Kind mismatch at /{child_rel}: expected {exp.get('kind')!r}, found file")
                         continue
+                    dsp_file = child_rel == DSP_RUNTIME_HELPER_REL
                     try:
                         actual_sha, actual_size, raw, f_mode = _hash_and_read_from_dir_fd(
                             cur_fd,
                             name,
-                            max_bytes=MAX_STAGED_FILE_BYTES,
-                            capture_limit=2 * 1024 * 1024,
+                            max_bytes=MAX_DSP_RUNTIME_HELPER_BYTES if dsp_file else MAX_STAGED_FILE_BYTES,
+                            capture_limit=MAX_DSP_RUNTIME_HELPER_BYTES if dsp_file else 2 * 1024 * 1024,
                         )
                     except Exception as exc:
                         errors.append(f"Cannot read/hash /{child_rel}: {exc}")
@@ -983,23 +970,16 @@ def verify_staged_target(
                                 allow_dsp_runtime_helper=allow_dsp_helper,
                             )
                         )
-                    if child_rel == DSP_RUNTIME_HELPER_REL and allow_dsp_helper:
+                    if dsp_file and allow_dsp_helper:
                         if actual_mode != DSP_RUNTIME_HELPER_MODE_STR:
                             errors.append(
                                 f"Role mode mismatch at /{DSP_RUNTIME_HELPER_REL}: "
                                 f"expected {DSP_RUNTIME_HELPER_MODE_STR}, got {actual_mode}"
                             )
-                        if trusted_dsp_bytes is not None and trusted_dsp_sha256 is not None:
-                            if (
-                                raw is None
-                                or raw != trusted_dsp_bytes
-                                or actual_sha != trusted_dsp_sha256
-                                or actual_size != len(trusted_dsp_bytes)
-                            ):
-                                errors.append(
-                                    f"Content mismatch at /{DSP_RUNTIME_HELPER_REL}: "
-                                    "staged bytes do not match trusted project copy"
-                                )
+                        if dsp_identity is None or actual_sha != dsp_identity.sha256 or actual_size != dsp_identity.size:
+                            errors.append(f"Content mismatch at /{DSP_RUNTIME_HELPER_REL}: staged bytes do not match an independent pin")
+                        elif dsp_identity.elf_arch is not None and (raw is None or not is_static_aarch64_dsp_elf(raw)):
+                            errors.append(f"Invalid static AArch64 ELF at /{DSP_RUNTIME_HELPER_REL}")
                 else:
                     errors.append(f"Forbidden special file type in overlay/: /{child_rel}")
 
@@ -1031,7 +1011,7 @@ def verify_staged_target(
                         declared_pkgs,
                         include_standalone_session=include_standalone_session,
                         include_dsp_runtime_helper=include_dsp_runtime_helper,
-                        expected_dsp_sha256=trusted_dsp_sha256,
+                        expected_dsp_sha256=dsp_identity.sha256 if dsp_identity else None,
                     )
                 )
 

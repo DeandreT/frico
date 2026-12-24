@@ -31,6 +31,7 @@ from .catalog import (
     resolve_package_selection,
 )
 from .dsp_helper_asset import (
+    DSP_RUNTIME_ELF,
     DSP_RUNTIME_HELPER_MODE,
     DSP_RUNTIME_HELPER_MODE_STR,
     DSP_RUNTIME_HELPER_REL,
@@ -931,9 +932,10 @@ def stage_pico4_target(
                         "sha256": dsp_helper_sha256,
                         "source_package": "frico_target",
                         "license": "MIT",
-                        "elf_arch": None,
+                        "elf_arch": DSP_RUNTIME_ELF.elf_arch,
                     }
                 )
+                elf_counts["aarch64"] = elf_counts.get("aarch64", 0) + 1
 
             # Opt-in MIT standalone open Monado (Basalt) user session assets (disabled by default)
             if include_standalone_session:

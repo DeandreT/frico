@@ -35,6 +35,7 @@ src = ["src", "system/src", "tools"]
 "tools/frico_dev.py" = "py311"
 "tools/_frico_dev_parts/__init__.py" = "py311"
 "tools/_frico_dev_parts/clean_base.py" = "py311"
+"tools/_frico_dev_parts/dsp_runtime.py" = "py311"
 "tools/_frico_dev_parts/fetch.py" = "py311"
 "tools/_frico_dev_parts/native.py" = "py311"
 "tools/_frico_dev_parts/plan.py" = "py311"

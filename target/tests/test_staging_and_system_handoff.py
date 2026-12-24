@@ -10,23 +10,28 @@ import hashlib
 import io
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+from typing import TYPE_CHECKING
 import unittest
 from unittest import mock
 
 import frico_target.catalog as catalog_mod
 from frico_target.catalog import CURATED_PACKAGES, PackageSelection
 from frico_target.cli import main as cli_main
-from frico_target.dsp_helper_asset import DSP_RUNTIME_HELPER_REL, load_trusted_dsp_runtime_payload
+from frico_target.dsp_helper_asset import DSP_RUNTIME_ELF, DSP_RUNTIME_HELPER_REL, DSP_RUNTIME_INPUT_ENV, load_trusted_dsp_runtime_payload
 from frico_target.stager import plan_target_staging, stage_pico4_target
 import frico_target.verifier as verifier_mod
 from frico_target.verifier import verify_staged_target
 from fixtures import build_arch_pkg, make_minimal_elf64, valid_steamvr_contract_blobs
+
+if TYPE_CHECKING:
+    from frico_native.pins import KernelPinSpec
 
 
 @contextmanager
@@ -431,6 +436,8 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
                     self.assertTrue(man["dsp_runtime_helper"]["manual_only"])
                     self.assertFalse(man["dsp_runtime_helper"]["enabled_by_default"])
                     self.assertFalse(man["dsp_runtime_helper"]["services_activated"])
+                    helper_record = next(item for item in man["staged_files"] if item["relative_path"] == DSP_RUNTIME_HELPER_REL)
+                    self.assertEqual((helper_record["elf_arch"], helper_record["size_bytes"]), ("aarch64", DSP_RUNTIME_ELF.size))
 
                     helper_path = out_def / "overlay" / DSP_RUNTIME_HELPER_REL
                     self.assertTrue(helper_path.is_file() and not helper_path.is_symlink())
@@ -445,31 +452,49 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
                     )
                     self.assertEqual(emb["dsp_runtime_helper"], man["dsp_runtime_helper"])
 
-                    ver = verify_staged_target(out_def, validate_xr=True)
+                    with mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}):
+                        ver = verify_staged_target(out_def, validate_xr=True)
                     self.assertTrue(ver["verified"], ver["errors"])
                     self.assertTrue(ver["include_dsp_runtime_helper"])
 
                 # Determinism check for default profile
                 out_def2 = root / "stage-default-det"
                 man_det = stage_pico4_target(
-                    pkg_dir,
-                    out_def2,
-                    sha256sums_path=sums_path,
-                    profile="default",
-                    work_dir=root / "work",
-                    validate_xr=True,
-                    expected_sha256sums_sha256=sums_sha,
+                    pkg_dir, out_def2, sha256sums_path=sums_path, profile="default",
+                    work_dir=root / "work", validate_xr=True, expected_sha256sums_sha256=sums_sha,
                 )
                 man_def0 = json.loads((root / "stage-default-ss-0/manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual(man_def0["overlay_tree_sha256"], man_det["overlay_tree_sha256"])
 
-                # Actual standalone CLI execution directly from staged overlay tree (empty PYTHONPATH)
+                cli_stage = root / "stage-default-cli"
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(cli_main([
+                        "stage", "--pkg-dir", str(pkg_dir), "--output", str(cli_stage),
+                        "--profile", "default", "--work-dir", str(root / "work"), "--format", "json",
+                    ]), 0)
+                cli_manifest = json.loads(buf.getvalue())
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(cli_main([
+                        "verify", str(cli_stage), "--expected-tree-sha256", cli_manifest["overlay_tree_sha256"],
+                        "--format", "json",
+                    ]), 0)
+                self.assertEqual(man_def0["dsp_runtime_helper"], cli_manifest["dsp_runtime_helper"])
+
+                # Actual execution of the staged static helper, with no Python package on its path.
                 staged_helper = root / "stage-default-ss-0/overlay" / DSP_RUNTIME_HELPER_REL
                 empty_synth = root / "empty-synth-root"
                 empty_synth.mkdir(mode=0o700)
                 clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1"}
+                staged_command = [str(staged_helper)]
+                if platform.machine() not in {"aarch64", "arm64"}:
+                    emulator = shutil.which("qemu-aarch64")
+                    self.assertIsNotNone(emulator, "qemu-aarch64 is required to exercise the staged AArch64 helper")
+                    assert emulator is not None
+                    staged_command.insert(0, emulator)
                 p_help = subprocess.run(
-                    [str(staged_helper), "--help"],
+                    [*staged_command, "--help"],
                     env=clean_env,
                     capture_output=True,
                     text=True,
@@ -478,7 +503,7 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
                 )
                 self.assertEqual(p_help.returncode, 0, p_help.stderr)
                 p_chk = subprocess.run(
-                    [str(staged_helper), "check", "--root", str(empty_synth), "--format", "json"],
+                    [*staged_command, "check", "--root", str(empty_synth), "--format", "json"],
                     env=clean_env,
                     capture_output=True,
                     text=True,
@@ -510,16 +535,13 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
                         (out_xr / "overlay/usr/share/frico/pico4-target-manifest.json").read_text(encoding="utf-8")
                     )
                     self.assertNotIn("dsp_runtime_helper", emb_xr)
-                    with mock.patch.object(
-                        verifier_mod,
-                        "load_trusted_dsp_runtime_payload",
-                        side_effect=AssertionError("xr-core verification must not load DSP helper source"),
-                    ):
+                    with mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}):
                         ver_xr = verify_staged_target(out_xr, validate_xr=True)
                     self.assertTrue(ver_xr["verified"], ver_xr["errors"])
                     self.assertFalse(ver_xr["include_dsp_runtime_helper"])
 
                 # 3. Native default consumer (build_native_bundle + verify_native_bundle) stages & verifies helper
+                self.assertIsNotNone(shutil.which("dtc"), "dtc is required for native staging qualification")
                 if shutil.which("dtc") is not None:
                     repo_root = Path(__file__).resolve().parents[2]
                     nat_src = str(repo_root / "native" / "src")
@@ -560,9 +582,34 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
                                 nat_out, kernel_pin_spec=kpin, verify_integration_pins=False
                             )
                             self.assertTrue(nat_ver["verified"], nat_ver["errors"])
+                            if not inc_ss:
+                                self.check_vm_compose_snapshot(nat_out, kpin, nat_ver["manifest_sha256"], trusted_bytes)
                     finally:
                         if added_nat_src and nat_src in sys.path:
                             sys.path.remove(nat_src)
+
+    def check_vm_compose_snapshot(
+        self, bundle: Path, kernel_pin: KernelPinSpec, bundle_sha256: str, trusted_bytes: bytes
+    ) -> None:
+        from functools import partial
+        from types import SimpleNamespace
+
+        from frico_native.builder import verify_native_bundle
+
+        vm_src = str(Path(__file__).resolve().parents[2] / "vm")
+        with mock.patch.object(sys, "path", [vm_src, *sys.path]):
+            from frico_vm import guest_compose
+
+        verify_fixture = partial(verify_native_bundle, kernel_pin_spec=kernel_pin, verify_integration_pins=False)
+        with (
+            mock.patch.object(guest_compose, "_import_frico_native", return_value=SimpleNamespace(verify_native_bundle=verify_fixture)),
+            mock.patch.dict(os.environ, {DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}),
+        ):
+            entries, index, _, _ = guest_compose.checked_bundle(bundle, bundle_sha256)
+        staged = next(entry for entry in entries if entry.path == f"target/{DSP_RUNTIME_HELPER_REL}")
+        self.assertEqual(staged.mode, stat.S_IFREG | 0o755)
+        self.assertEqual(staged.data, trusted_bytes)
+        self.assertIn(f"file\t755\t{DSP_RUNTIME_ELF.sha256}\t{DSP_RUNTIME_HELPER_REL}\n".encode(), index)
 
 
 if __name__ == "__main__":

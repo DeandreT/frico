@@ -29,7 +29,7 @@ PYTHONPATH=target/src python3 -m frico_target plan \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS
 
-# Stage the curated PICO 4 overlay into a fresh private directory (mode 0700)
+# Stage the curated PICO 4 overlay (set FRICO_DSP_RUNTIME_BIN as documented below)
 PYTHONPATH=target/src python3 -m frico_target stage \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS \
@@ -57,9 +57,11 @@ PYTHONPATH=target/src python3 -m frico_target prerequisites
 - `--packages pkg1,pkg2,...`: Explicit subset of curated package names.
 - `--include-standalone-session`: Adds `/usr/libexec/frico/pico4-monado-standalone` (`0755`, MIT) and a disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service` (`0644`, MIT, no `[Install]`). Requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `pico4-fan` and `battery-guard`). Before `exec`, preflight validates read-only hardware, OpenXR, Turnip ICD, cooling (`pico4-fan.service`, `/run/pico4-fan/state.json`, 14 TSENS zones, `ttyHS1` presence without opening the serial node), and battery (`pico4-battery-guard.service`, PM8150B `capacity`/`status`/`temp`) prerequisites. Passing preflight verifies static/observed prerequisites only—not live Vulkan rendering, panel scanout, refresh rate, tracking convergence, physical thermal/battery safety, or absence of Monado `v25.1.0`'s compiled-in `simulated_prober` fallback.
 
+For complete `default` staging, set `FRICO_DSP_RUNTIME_BIN` to the [offline-built pinned static ARM64 helper](docs/pico4-dsp-runtime.md#offline-build-and-staging). Planning, verification, and staging other profiles do not need the build artifact.
+
 ### Verification Scope
 
-`frico_target verify` checks manifest and embedded provenance coherence (via rooted no-follow directory traversal), profile completeness, `0755` overlay directory modes inside the private `0700` stage root, safety policy compliance, exact byte/mode/role parity of claimed `/usr/libexec/frico/pico4-dsp-runtime` helpers against the trusted project copy (while preserving verification of genuine legacy stages that never claimed a helper), and OpenVR/SteamVR JSON contracts via [`xr/bridge/validate_steamvr_contract.py`](../xr/bridge/validate_steamvr_contract.py). Matching a self-supplied `manifest.json` does not prove upstream origin (`proves_release_authenticity: false`); origin integrity comes from staging verified `.pkg.tar.zst` archives + `SHA256SUMS` or matching an independently trusted `--expected-tree-sha256` / `--expected-manifest-sha256` pin.
+`frico_target verify` checks manifest and embedded provenance coherence (via rooted no-follow directory traversal), profile completeness, `0755` overlay directory modes inside the private `0700` stage root, safety policy compliance, the independently pinned digest, size, mode and role of claimed DSP helpers, and OpenVR/SteamVR JSON contracts via [`xr/bridge/validate_steamvr_contract.py`](../xr/bridge/validate_steamvr_contract.py). It still verifies genuine legacy stages with no helper or the exact previously staged Python helper. Matching a self-supplied `manifest.json` does not prove upstream origin (`proves_release_authenticity: false`); origin integrity comes from staging verified `.pkg.tar.zst` archives + `SHA256SUMS` or matching an independently trusted `--expected-tree-sha256` / `--expected-manifest-sha256` pin.
 
 ## System Assembly Integration
 
@@ -75,5 +77,7 @@ PYTHONPATH=system/src python3 -m frico_system assemble \
 ## Tests
 
 ```bash
-PYTHONPATH=target/src python3 -m unittest discover -s target/tests -v
+# Requires FRICO_DSP_RUNTIME_BIN as above. On AArch64 omit DSP_RUNTIME_RUNNER.
+PYTHONPATH=target/src DSP_RUNTIME_BIN="$FRICO_DSP_RUNTIME_BIN" \
+  DSP_RUNTIME_RUNNER=/usr/bin/qemu-aarch64 python3 -m unittest discover -s target/tests -v
 ```

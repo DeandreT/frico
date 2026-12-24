@@ -14,6 +14,7 @@ Offline CLI (`python3 -m frico_native`) that pairs pinned PICO 4 (`A8110` / `pho
 - **Python 3.11+** (standard library only; requires stdlib `tomllib`).
 - **`.pkg.tar.zst` decompression:** Python 3.14+ (`compression.zstd`) or system `zstd`.
 - **Optional `--assemble-rootfs`:** system `mke2fs`, `e2fsck`, and `debugfs` (`e2fsprogs`).
+- **Complete default target staging:** Set `FRICO_DSP_RUNTIME_BIN` to the [offline-built pinned static ARM64 DSP helper](../target/docs/pico4-dsp-runtime.md#offline-build-and-staging). The helper is staged for manual use; native verification does not require the build artifact.
 - **Pinned local public FOSS inputs (user-supplied offline):**
   - `overpressure/linux` `phoenix/7.2-15` (`dc26a086d9744a3fbc6f0adedd0927ea4422a67f`): `Image.gz` (or `phoenix-7.2-15-Image.gz`), `sm8250-pico4-phoenix.dtb`, `config`, `version`.
   - `overpressure/packages` `2026.12.6` (`a78867170d00cbc4cfc6854eb6968813da10eaf3`): curated PICO 4 `.pkg.tar.zst` set plus `SHA256SUMS`.

@@ -1,13 +1,13 @@
 # PICO 4 Manual DSP, SLPI Sensor & ADSP Audio Runtime Helper
 
-`target/src/frico_target/dsp_runtime.py` is a manual, disabled-by-default, MIT-licensed Python 3.13+ standard-library helper usable both as `frico_target.dsp_runtime` and as a standalone executable with zero broader package imports. Newly staged complete `default` PICO 4 target overlays (including `native/` default bundles with or without `--include-standalone-session`) stage it verbatim as `/usr/libexec/frico/pico4-dsp-runtime` (`0755`, inert, zero systemd units or automatic startup); `xr-core` lacks the DSP stack and omits it.
+The MIT-licensed Rust `dsp-runtime` binary is staged as `/usr/libexec/frico/pico4-dsp-runtime` (`0755`) in complete `default` PICO 4 overlays, including native bundles with or without `--include-standalone-session`. It is manual-only, with no system or user units and no startup hooks. `xr-core` and custom package selections omit it. The staged static AArch64 executable needs no Python.
 
 ## What It Does and Does Not Do
 
 - **`check` (read-only; zero writes):** Evaluates three distinct categories inside `--root`:
   1. `required_static`: staged binaries/UCM2, owner-supplied firmware headers (`slpi.mdt`, `adsp.mdt`), SLPI sensor files/persist-linked registry, `audiopd` AVS/DSP tree, and valid `QCMSNDDB` (`GCDB` + `AVDB`) calibration databases.
   2. `conditional_inputs`: optional firmware segments/PD maps, `pico4-imu`, `sami_audio_config.json`, `/mnt/vendor/persist/picoconfig/audiotype`, exported `P4AC` v2 `audio-calibration.bin`, and optional `samivolume`/`micmute` user helpers.
-  3. `operating_state`: read-only observation of device-tree board identity (required for active SLPI, ADSP, and top-level operating state), mainline `qcom_socinfo`/`soc0` attributes, `slpi`/`adsp` remoteproc state and crash recovery (preferring sysfs `/sys/class/remoteproc/*/recovery` with debugfs fallback only when unavailable), `/dev/fastrpc-{sdsp,adsp}` (lstat only), `3370000.codec` / `*:calibration` bindings, and `/proc/asound/PICO4`.
+   3. `operating_state`: read-only observation of device-tree board identity (required for active SLPI, ADSP, and top-level operating state), mainline `qcom_socinfo`/`soc0` attributes, `slpi`/`adsp` remoteproc state and crash recovery (preferring sysfs `/sys/class/remoteproc/*/recovery` with debugfs fallback only when unavailable), `/dev/fastrpc-{sdsp,adsp}` (metadata only), `3370000.codec` / `*:calibration` bindings, and `/proc/asound/PICO4`.
 - **`prepare-sensors-root` (explicit fresh path under `<root>/run/`):** Validates exact `pico,phoenix` + `qcom,sm8250` board identity, mainline `qcom_socinfo`/`soc0` values (refusing unknowns without synthesizing defaults), and confined persist-backed SLPI sensor paths, then creates a fresh `0700` runtime root containing:
   - `socinfo/{hw_platform,platform_subtype,platform_subtype_id,platform_version,machine,soc_id,revision}` (`0600`), and
   - `sensors/{config,sns_reg.conf,registry,sns_reg_version}` (symlinks only, zero vendor data copied; relative in-root links on synthetic roots so no host-only absolute paths are exposed).
@@ -25,13 +25,65 @@
 ```bash
 # Read-only check (from repo or staged /usr/libexec/frico/pico4-dsp-runtime;
 # exit 0 when required_static passes without contradicting board; exit 2 otherwise)
-PYTHONDONTWRITEBYTECODE=1 /usr/libexec/frico/pico4-dsp-runtime \
+/usr/libexec/frico/pico4-dsp-runtime \
   check --root / --subsystem all --format json
 
 # Prepare a fresh private SLPI sensors runtime root under <root>/run/
-PYTHONDONTWRITEBYTECODE=1 /usr/libexec/frico/pico4-dsp-runtime \
+/usr/libexec/frico/pico4-dsp-runtime \
   prepare-sensors-root --root / --output /run/pico4/sensors-root --format json
 ```
+
+## Offline build and staging
+
+The runtime uses Linux directory descriptors and `/proc/self/fd` to keep
+input traversal rooted. Output parents under the selected root must be
+owned by the effective user or root and not group- or world-writable.
+
+To reproduce the pinned ELF, use the already-installed `1.99.0-nightly`
+compiler with commit `87e5904f5eb6398af6b22eac2802c78934260c48` (LLVM
+22.1.8), its `aarch64-unknown-linux-musl` standard library and bundled
+`rust-lld`, and dependencies in `rust/Cargo.lock` already in the local Cargo
+cache. Use Bash from the repository root and a private out-of-tree build
+directory (`DSP_BUILD`). The build consumes no firmware or device inputs.
+
+```bash
+flags=(-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static
+  "--remap-path-prefix=$PWD=/frico"
+  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo/registry/src")
+(
+  IFS=$'\037'
+  export CARGO_ENCODED_RUSTFLAGS="${flags[*]}" RUSTUP_AUTO_INSTALL=0
+  cargo +nightly build --manifest-path rust/Cargo.toml --package device-tools \
+    --offline --locked --bin dsp-runtime --release --target aarch64-unknown-linux-musl \
+    --target-dir "$DSP_BUILD" --config 'profile.release.strip="symbols"' \
+    --config 'profile.release.opt-level="z"' --config 'profile.release.lto="fat"' \
+    --config profile.release.codegen-units=1 --config 'profile.release.panic="abort"'
+)
+export FRICO_DSP_RUNTIME_BIN="$DSP_BUILD/aarch64-unknown-linux-musl/release/dsp-runtime"
+```
+
+Set `FRICO_DSP_RUNTIME_BIN` for `frico_target stage --profile default`,
+`frico_native build`, or the VM Steam Frame ext4 composer when it stages
+the complete default target. The stager checks the exact compiled size,
+independent SHA-256, and static ELF role before writing the overlay. The
+environment selects a path only. Read-only verifiers need no local ELF;
+they validate the staged helper against checked-in identities. Genuine old
+stages with no helper or the exact previously staged Python helper can
+still be verified. New stages only accept the Rust ELF.
+
+Run the synthetic CLI fixtures against the exact staging artifact on an
+ARM64 host, or set `DSP_RUNTIME_RUNNER` to an installed `qemu-aarch64` on
+x86-64. For a native Linux check instead, point `DSP_RUNTIME_BIN` to the
+host build and leave `DSP_RUNTIME_RUNNER` unset.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=target/src \
+  DSP_RUNTIME_BIN="$FRICO_DSP_RUNTIME_BIN" DSP_RUNTIME_RUNNER=/usr/bin/qemu-aarch64 \
+  python3 -m unittest discover -s target/tests -p test_dsp_runtime.py
+```
+
+Keep compiled binaries and fixture output outside Git. Updating the helper
+requires a reviewed pin update; a new overlay also has a new tree digest.
 
 ## Manual Operator Ordering Prerequisites (Authorized Target)
 
