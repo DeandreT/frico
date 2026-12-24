@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
+from importlib import import_module
 import io
 import json
 import os
@@ -12,7 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import NoReturn
+from typing import NoReturn, cast
 import unittest
 from unittest import mock
 
@@ -308,7 +310,7 @@ class VmCases(unittest.TestCase):
 
     def test_openxr_header_fallback_extracts_from_verified_zst_pkg(self) -> None:
         try:
-            from compression import zstd as py_zstd  # type: ignore[import-not-found]
+            zstd = import_module("compression.zstd")
         except ImportError:
             self.skipTest("Python compression.zstd unavailable in this interpreter")
 
@@ -321,7 +323,8 @@ class VmCases(unittest.TestCase):
                 info.size = len(hdr)
                 tf.addfile(info, io.BytesIO(hdr))
             pkg_path = root / "openxr.pkg.tar.zst"
-            compressed = py_zstd.compress(tar_buf.getvalue())
+            compress = cast("Callable[[bytes], bytes]", zstd.compress)
+            compressed = compress(tar_buf.getvalue())
             pkg_path.write_bytes(compressed)
 
             out_dir = root / "extracted" / "openxr"

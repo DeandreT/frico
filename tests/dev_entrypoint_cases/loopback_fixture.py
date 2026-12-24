@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+
 from .fixtures import _sha256_bytes, _write_fake_repo
 
 
@@ -44,14 +45,14 @@ class LoopbackFixture(unittest.TestCase):
         self.sums_bytes = (
             f"{_sha256_bytes(self.sys_bytes)}  pico4-base-test.pkg.tar.zst\n"
             f"{_sha256_bytes(self.target_bytes)}  pico4-monado-test.pkg.tar.zst\n"
-        ).encode("utf-8")
+        ).encode()
         self.routes: dict[str, tuple[int, dict[str, str], bytes]] = {}
         self.seen_requests: list[tuple[str, dict[str, str]]] = []
 
         test_case = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 test_case.seen_requests.append((self.path, dict(self.headers.items())))
                 status, headers, body = test_case.routes.get(
                     self.path, (404, {}, b"not found")

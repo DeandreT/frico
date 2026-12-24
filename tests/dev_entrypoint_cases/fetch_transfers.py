@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import os
 import stat
+
 from .fixtures import frico_dev
 from .loopback_fixture import LoopbackFixture
 
 
 class TransferCases(LoopbackFixture):
-    def test_stages_verified_files_into_new_private_dir_and_follows_allowed_redirect(self) -> None:
+    def test_stages_verified_files_into_new_private_dir_and_follows_allowed_redirect(
+        self,
+    ) -> None:
         dest = self.root / "staged-inputs"
         result = frico_dev.stage_inputs(
             dest=dest,
@@ -38,7 +41,9 @@ class TransferCases(LoopbackFixture):
             self.assertEqual(stat.S_IMODE(fpath.stat().st_mode), 0o600)
             self.assertEqual(fpath.read_bytes(), expected)
 
-    def test_stages_steamframe_integrated_flat_dir_dedups_and_rolls_back_tampered_sums(self) -> None:
+    def test_stages_steamframe_integrated_flat_dir_dedups_and_rolls_back_tampered_sums(
+        self,
+    ) -> None:
         dest = self.root / "staged-steamframe"
         result = frico_dev.stage_inputs(
             dest=dest,
@@ -55,7 +60,11 @@ class TransferCases(LoopbackFixture):
         self.assertEqual(result["file_count"], 8)
         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
         self.assertFalse((dest / "debian-trixie-arm64-linux").exists())
-        self.assertFalse((self.fake_repo / "target" / "src" / "frico_target" / "__pycache__").exists())
+        self.assertFalse(
+            (
+                self.fake_repo / "target" / "src" / "frico_target" / "__pycache__"
+            ).exists()
+        )
         self.assertFalse((self.fake_repo / "xr" / "tools" / "__pycache__").exists())
 
         for fname, expected in (
@@ -89,7 +98,9 @@ class TransferCases(LoopbackFixture):
             )
         self.assertFalse(os.path.lexists(bad_dest))
 
-    def test_stages_native_and_segregated_audio_mismatch_fixtures_with_rollback(self) -> None:
+    def test_stages_native_and_segregated_audio_mismatch_fixtures_with_rollback(
+        self,
+    ) -> None:
         # 1. Standalone --native skips Holo/QEMU files and uses phoenix-7.2-15-Image.gz alias
         nat_dest = self.root / "staged-native"
         nat_res = frico_dev.stage_inputs(
@@ -110,7 +121,11 @@ class TransferCases(LoopbackFixture):
         self.assertTrue((nat_dest / "version").is_file())
         self.assertFalse((nat_dest / "filesystem-test.pkg.tar.zst").exists())
         self.assertFalse((nat_dest / "openxr-test.pkg.tar.zst").exists())
-        self.assertFalse((self.fake_repo / "native" / "src" / "frico_native" / "__pycache__").exists())
+        self.assertFalse(
+            (
+                self.fake_repo / "native" / "src" / "frico_native" / "__pycache__"
+            ).exists()
+        )
 
         # 2. Combined --native --steamframe --include xr-runtime --include audio --include audio-mismatch-fixtures
         full_dest = self.root / "staged-unified"
@@ -125,12 +140,18 @@ class TransferCases(LoopbackFixture):
             allowed_schemes=frozenset({"http"}),
         )
         self.assertEqual(full_res["file_count"], 15)
-        self.assertEqual(full_res["includes"], ["xr-runtime", "audio", "audio-mismatch-fixtures"])
+        self.assertEqual(
+            full_res["includes"], ["xr-runtime", "audio", "audio-mismatch-fixtures"]
+        )
         self.assertTrue((full_dest / "blas-test.pkg.tar.zst").is_file())
         self.assertTrue((full_dest / "libbsd-test.pkg.tar.zst").is_file())
-        self.assertTrue((full_dest / "libpipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst").is_file())
+        self.assertTrue(
+            (full_dest / "libpipewire-1:1.6.8-1.2-aarch64.pkg.tar.zst").is_file()
+        )
         # Incompatible 1.4.9 fixture MUST NOT be in flat root, MUST be in segregated 0700 subdir
-        self.assertFalse((full_dest / "libpipewire-1:1.4.9-1-aarch64.pkg.tar.zst").exists())
+        self.assertFalse(
+            (full_dest / "libpipewire-1:1.4.9-1-aarch64.pkg.tar.zst").exists()
+        )
         seg_dir = full_dest / frico_dev.AUDIO_MISMATCH_SUBDIR
         seg_file = seg_dir / "libpipewire-1:1.4.9-1-aarch64.pkg.tar.zst"
         self.assertEqual(stat.S_IMODE(seg_dir.stat().st_mode), 0o700)
@@ -157,7 +178,9 @@ class TransferCases(LoopbackFixture):
             )
         self.assertFalse(os.path.lexists(rb_dest))
 
-    def test_stages_steamframe_xr_service_and_turnip_with_perms_and_rollback(self) -> None:
+    def test_stages_steamframe_xr_service_and_turnip_with_perms_and_rollback(
+        self,
+    ) -> None:
         dest = self.root / "staged-xr-service-turnip"
         result = frico_dev.stage_inputs(
             dest=dest,
@@ -205,7 +228,9 @@ class TransferCases(LoopbackFixture):
             )
         self.assertFalse(os.path.lexists(bad_dest))
 
-    def test_stages_network_delta_and_steamframe_network_with_redirect_and_rollback(self) -> None:
+    def test_stages_network_delta_and_steamframe_network_with_redirect_and_rollback(
+        self,
+    ) -> None:
         # 1. Delta-only staging (3 files: networkmanager, krb5, redirected packages.lock)
         delta_dest = self.root / "staged-net-delta"
         delta_res = frico_dev.stage_inputs(
@@ -243,7 +268,12 @@ class TransferCases(LoopbackFixture):
             allowed_schemes=frozenset({"http"}),
         )
         self.assertEqual(comb_res["file_count"], 15)
-        for reused in ("blas-test.pkg.tar.zst", "libbsd-test.pkg.tar.zst", "config", "sm8250-pico4-phoenix.dtb"):
+        for reused in (
+            "blas-test.pkg.tar.zst",
+            "libbsd-test.pkg.tar.zst",
+            "config",
+            "sm8250-pico4-phoenix.dtb",
+        ):
             self.assertTrue((comb_dest / reused).is_file())
 
         # 3. Tampered packages.lock triggers SHA-256 mismatch and clean rollback
@@ -278,7 +308,9 @@ class TransferCases(LoopbackFixture):
         self.assertEqual(d_res["file_count"], 1)
         self.assertTrue(d_res["include_pico4_runtime_delta"])
         self.assertFalse(d_res["include_xr"])
-        self.assertEqual((d_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
+        self.assertEqual(
+            (d_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes
+        )
 
         # 2. Combined --steamframe --native --include pico4-runtime stages all 13 unique files cleanly
         c_dest = self.root / "staged-sf-nat-rt"
@@ -293,8 +325,12 @@ class TransferCases(LoopbackFixture):
             allowed_schemes=frozenset({"http"}),
         )
         self.assertEqual(c_res["file_count"], 13)
-        self.assertEqual((c_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
-        self.assertEqual((c_dest / "krb5-test.pkg.tar.zst").read_bytes(), self.net_krb5_bytes)
+        self.assertEqual(
+            (c_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes
+        )
+        self.assertEqual(
+            (c_dest / "krb5-test.pkg.tar.zst").read_bytes(), self.net_krb5_bytes
+        )
         self.assertFalse((c_dest / "vulkan-swrast-test.pkg.tar.zst").exists())
 
         # 3. Tampered python archive rolls back cleanly
@@ -330,11 +366,27 @@ class TransferCases(LoopbackFixture):
         )
         self.assertEqual(gs_res["file_count"], 16)
         self.assertEqual(stat.S_IMODE(os.lstat(gs_dest).st_mode), 0o700)
-        self.assertEqual((gs_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes)
-        self.assertEqual((gs_dest / "overpressure-gamescope-test.pkg.tar.zst").read_bytes(), self.gamescope_bytes)
-        self.assertEqual((gs_dest / "svt-av1-test.pkg.tar.zst").read_bytes(), self.gamescope_svt_bytes)
-        self.assertEqual((gs_dest / "libavif-test.pkg.tar.zst").read_bytes(), self.gamescope_avif_bytes)
-        self.assertEqual(stat.S_IMODE(os.lstat(gs_dest / "overpressure-gamescope-test.pkg.tar.zst").st_mode), 0o600)
+        self.assertEqual(
+            (gs_dest / "python-test.pkg.tar.zst").read_bytes(), self.pico4_rt_bytes
+        )
+        self.assertEqual(
+            (gs_dest / "overpressure-gamescope-test.pkg.tar.zst").read_bytes(),
+            self.gamescope_bytes,
+        )
+        self.assertEqual(
+            (gs_dest / "svt-av1-test.pkg.tar.zst").read_bytes(),
+            self.gamescope_svt_bytes,
+        )
+        self.assertEqual(
+            (gs_dest / "libavif-test.pkg.tar.zst").read_bytes(),
+            self.gamescope_avif_bytes,
+        )
+        self.assertEqual(
+            stat.S_IMODE(
+                os.lstat(gs_dest / "overpressure-gamescope-test.pkg.tar.zst").st_mode
+            ),
+            0o600,
+        )
         self.assertFalse((gs_dest / "vulkan-swrast-test.pkg.tar.zst").exists())
 
         # 2. Tampered overpressure-gamescope archive rolls back cleanly

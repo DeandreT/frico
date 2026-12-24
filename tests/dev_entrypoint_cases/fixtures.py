@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import ModuleType
-
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOL_PATH = REPO_ROOT / "tools" / "frico_dev.py"
@@ -25,6 +26,19 @@ def _load_dev_module() -> ModuleType:
 
 
 frico_dev = _load_dev_module()
+
+
+class RecordingRunner:
+    """Record isolated launches without executing the requested command."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], dict[str, str], str]] = []
+
+    def __call__(
+        self, cmd: Sequence[str], *, cwd: str, env: Mapping[str, str], check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        self.calls.append((list(cmd), dict(env), cwd))
+        return subprocess.CompletedProcess(cmd, 0)
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -69,7 +83,9 @@ def _write_fake_repo(
     (root / "system" / "base" / "manifests").mkdir(parents=True)
     (root / "system" / "base" / "src" / "frico_system_base").mkdir(parents=True)
     (root / "system" / "gamescope" / "manifests").mkdir(parents=True)
-    (root / "system" / "gamescope" / "src" / "frico_system_gamescope").mkdir(parents=True)
+    (root / "system" / "gamescope" / "src" / "frico_system_gamescope").mkdir(
+        parents=True
+    )
     (root / "steamframe" / "manifests").mkdir(parents=True)
     (root / "target" / "src" / "frico_target").mkdir(parents=True)
     (root / "native" / "src" / "frico_native").mkdir(parents=True)
@@ -79,27 +95,59 @@ def _write_fake_repo(
     (root / "xr" / "driver" / "manifests").mkdir(parents=True)
     (root / "graphics" / "manifests").mkdir(parents=True)
 
-    systemd_payload = systemd_bytes if systemd_bytes is not None else b"SYSTEMD-BYTES-0123"
+    systemd_payload = (
+        systemd_bytes if systemd_bytes is not None else b"SYSTEMD-BYTES-0123"
+    )
     target_payload = target_bytes if target_bytes is not None else b"TARGET-BYTES-0123"
-    sums_payload = sums_bytes if sums_bytes is not None else b"deadbeef  pico4-base-test.pkg.tar.zst\n"
-    vk_payload = vk_loader_bytes if vk_loader_bytes is not None else b"VULKAN-LOADER-0123"
+    sums_payload = (
+        sums_bytes
+        if sums_bytes is not None
+        else b"deadbeef  pico4-base-test.pkg.tar.zst\n"
+    )
+    vk_payload = (
+        vk_loader_bytes if vk_loader_bytes is not None else b"VULKAN-LOADER-0123"
+    )
     dtb_payload = dtb_bytes if dtb_bytes is not None else b"DTB-BYTES-0123"
     kcfg_payload = kcfg_bytes if kcfg_bytes is not None else b"CONFIG_EXT4_FS=y\n"
     kver_payload = kver_bytes if kver_bytes is not None else b"7.2.0-pico4\n"
     drv_payload = drv_extra_bytes if drv_extra_bytes is not None else b"BLAS-BYTES-0123"
     rt_payload = rt_extra_bytes if rt_extra_bytes is not None else b"LIBBSD-BYTES-0123"
     audio_payload = audio_bytes if audio_bytes is not None else b"PIPEWIRE-168-0123"
-    audio_mm_payload = audio_mm_bytes if audio_mm_bytes is not None else b"PIPEWIRE-149-MISMATCH"
-    turnip_mesa_payload = turnip_mesa_bytes if turnip_mesa_bytes is not None else b"TURNIP-MESA-0123"
-    turnip_disp_payload = turnip_disp_bytes if turnip_disp_bytes is not None else b"LIBDISPLAY-INFO-0123"
-    lavapipe_payload = lavapipe_bytes if lavapipe_bytes is not None else b"LAVAPIPE-SWRAST-0123"
-    net_nm_payload = net_nm_bytes if net_nm_bytes is not None else b"NETWORKMANAGER-152-0123"
-    net_krb5_payload = net_krb5_bytes if net_krb5_bytes is not None else b"KRB5-MIT-0123"
-    net_lock_payload = net_lock_bytes if net_lock_bytes is not None else b"networkmanager=1.52.1-1.1\n"
-    pico4_rt_payload = pico4_rt_bytes if pico4_rt_bytes is not None else b"PYTHON-313-PSF-0123"
-    gamescope_payload = gamescope_bytes if gamescope_bytes is not None else b"GAMESCOPE-31628-0123"
-    gamescope_svt_payload = gamescope_svt_bytes if gamescope_svt_bytes is not None else b"SVT-AV1-312-0123"
-    gamescope_avif_payload = gamescope_avif_bytes if gamescope_avif_bytes is not None else b"LIBAVIF-130-0123"
+    audio_mm_payload = (
+        audio_mm_bytes if audio_mm_bytes is not None else b"PIPEWIRE-149-MISMATCH"
+    )
+    turnip_mesa_payload = (
+        turnip_mesa_bytes if turnip_mesa_bytes is not None else b"TURNIP-MESA-0123"
+    )
+    turnip_disp_payload = (
+        turnip_disp_bytes if turnip_disp_bytes is not None else b"LIBDISPLAY-INFO-0123"
+    )
+    lavapipe_payload = (
+        lavapipe_bytes if lavapipe_bytes is not None else b"LAVAPIPE-SWRAST-0123"
+    )
+    net_nm_payload = (
+        net_nm_bytes if net_nm_bytes is not None else b"NETWORKMANAGER-152-0123"
+    )
+    net_krb5_payload = (
+        net_krb5_bytes if net_krb5_bytes is not None else b"KRB5-MIT-0123"
+    )
+    net_lock_payload = (
+        net_lock_bytes if net_lock_bytes is not None else b"networkmanager=1.52.1-1.1\n"
+    )
+    pico4_rt_payload = (
+        pico4_rt_bytes if pico4_rt_bytes is not None else b"PYTHON-313-PSF-0123"
+    )
+    gamescope_payload = (
+        gamescope_bytes if gamescope_bytes is not None else b"GAMESCOPE-31628-0123"
+    )
+    gamescope_svt_payload = (
+        gamescope_svt_bytes if gamescope_svt_bytes is not None else b"SVT-AV1-312-0123"
+    )
+    gamescope_avif_payload = (
+        gamescope_avif_bytes
+        if gamescope_avif_bytes is not None
+        else b"LIBAVIF-130-0123"
+    )
 
     vm_manifest = {
         "schema_version": 1,
@@ -206,7 +254,10 @@ def _write_fake_repo(
                 "arch": "aarch64",
                 "filename": "systemd-test.pkg.tar.zst",
                 "url": f"{base_url}/systemd-test.pkg.tar.zst",
-                "license": ["LGPL-2.1-or-later", "GPL-2.0-or-later WITH Linux-syscall-note"],
+                "license": [
+                    "LGPL-2.1-or-later",
+                    "GPL-2.0-or-later WITH Linux-syscall-note",
+                ],
                 "size": len(systemd_payload),
                 "sha256": _sha256_bytes(systemd_payload),
             },
@@ -375,9 +426,9 @@ KERNEL_RELEASE_FILES = (
             },
         ],
     }
-    (root / "xr" / "driver" / "manifests" / "pico4_driver_monado_closure.json").write_text(
-        json.dumps(xr_drv_manifest), encoding="utf-8"
-    )
+    (
+        root / "xr" / "driver" / "manifests" / "pico4_driver_monado_closure.json"
+    ).write_text(json.dumps(xr_drv_manifest), encoding="utf-8")
 
     xr_rt_manifest = {
         "schema_version": 1,
@@ -417,9 +468,9 @@ KERNEL_RELEASE_FILES = (
             },
         ],
     }
-    (root / "xr" / "driver" / "manifests" / "pico4_monado_basalt_delta.json").write_text(
-        json.dumps(xr_rt_manifest), encoding="utf-8"
-    )
+    (
+        root / "xr" / "driver" / "manifests" / "pico4_monado_basalt_delta.json"
+    ).write_text(json.dumps(xr_rt_manifest), encoding="utf-8")
 
     audio_manifest = {
         "schema_version": 1,
@@ -796,8 +847,12 @@ def main(argv=None) -> int:
     print(json.dumps(out))
     return 0
 """
-    (root / "system" / "base" / "src" / "frico_system_base" / "__init__.py").write_text("", encoding="utf-8")
-    (root / "system" / "base" / "src" / "frico_system_base" / "cli.py").write_text(fake_sb_cli, encoding="utf-8")
+    (root / "system" / "base" / "src" / "frico_system_base" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    (root / "system" / "base" / "src" / "frico_system_base" / "cli.py").write_text(
+        fake_sb_cli, encoding="utf-8"
+    )
     (root / "system" / "base" / "src" / "frico_system_base" / "__main__.py").write_text(
         "from .cli import main\nraise SystemExit(main())\n", encoding="utf-8"
     )
@@ -806,7 +861,10 @@ def main(argv=None) -> int:
         "schema_version": 1,
         "license": "MIT",
         "name": "test-gamescope-delta",
-        "compatible_base_profile": {"component": "system/base", "profile": "pico4-runtime"},
+        "compatible_base_profile": {
+            "component": "system/base",
+            "profile": "pico4-runtime",
+        },
         "scope_boundaries": {
             "lavapipe_included": False,
             "proprietary_or_eula_artifacts": False,
@@ -849,7 +907,10 @@ def main(argv=None) -> int:
                 "size_bytes": len(gamescope_svt_payload),
                 "sha256": _sha256_bytes(gamescope_svt_payload),
                 "licenses": ["BSD-3-Clause"],
-                "pkginfo_licenses": ["BSD", "custom: Alliance for Open Media Patent License 1.0"],
+                "pkginfo_licenses": [
+                    "BSD",
+                    "custom: Alliance for Open Media Patent License 1.0",
+                ],
                 "verified_spdx_license": "BSD-3-Clause-Clear AND AOM-Patent-1.0",
                 "overpressure_lock_match": True,
             },
@@ -869,9 +930,9 @@ def main(argv=None) -> int:
             },
         ],
     }
-    (root / "system" / "gamescope" / "manifests" / "pico4_gamescope_delta.json").write_text(
-        json.dumps(gamescope_delta), encoding="utf-8"
-    )
+    (
+        root / "system" / "gamescope" / "manifests" / "pico4_gamescope_delta.json"
+    ).write_text(json.dumps(gamescope_delta), encoding="utf-8")
 
     fake_gs_cli = f"""from __future__ import annotations
 import argparse, json
@@ -942,12 +1003,12 @@ def main(argv=None) -> int:
     print(json.dumps(out))
     return 0
 """
-    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__init__.py").write_text(
-        "", encoding="utf-8"
-    )
-    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "cli.py").write_text(
-        fake_gs_cli, encoding="utf-8"
-    )
-    (root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__main__.py").write_text(
-        "from .cli import main\nraise SystemExit(main())\n", encoding="utf-8"
-    )
+    (
+        root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__init__.py"
+    ).write_text("", encoding="utf-8")
+    (
+        root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "cli.py"
+    ).write_text(fake_gs_cli, encoding="utf-8")
+    (
+        root / "system" / "gamescope" / "src" / "frico_system_gamescope" / "__main__.py"
+    ).write_text("from .cli import main\nraise SystemExit(main())\n", encoding="utf-8")

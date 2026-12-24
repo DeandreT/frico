@@ -10,7 +10,8 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from .fixtures import REPO_ROOT, TOOL_PATH, frico_dev
+
+from .fixtures import REPO_ROOT, TOOL_PATH, RecordingRunner, frico_dev
 
 
 class CleanBaseCases(unittest.TestCase):
@@ -20,11 +21,8 @@ class CleanBaseCases(unittest.TestCase):
             inputs = root / "inputs"
             inputs.mkdir()
             fresh_out = root / "clean-base-out"
-            calls: list[tuple[list[str], dict[str, str], str]] = []
-
-            def fake_runner(cmd, **kwargs):
-                calls.append((list(cmd), dict(kwargs["env"]), kwargs["cwd"]))
-                return subprocess.CompletedProcess(cmd, 0)
+            fake_runner = RecordingRunner()
+            calls = fake_runner.calls
 
             old_pp = os.environ.get("PYTHONPATH")
             os.environ["PYTHONPATH"] = "/polluted/clean-base"
@@ -55,7 +53,10 @@ class CleanBaseCases(unittest.TestCase):
                             "json",
                         ],
                     )
-                    self.assertEqual(env["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+                    self.assertEqual(
+                        env["PYTHONPATH"],
+                        str((REPO_ROOT / "system" / "base" / "src").resolve()),
+                    )
                     self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
                     self.assertEqual(cwd, str(REPO_ROOT))
 
@@ -87,7 +88,10 @@ class CleanBaseCases(unittest.TestCase):
                         "json",
                     ],
                 )
-                self.assertEqual(env_b["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+                self.assertEqual(
+                    env_b["PYTHONPATH"],
+                    str((REPO_ROOT / "system" / "base" / "src").resolve()),
+                )
 
                 # 3. verify forwards strictly read-only
                 rc_v = frico_dev.run_clean_base_verify(
@@ -110,7 +114,10 @@ class CleanBaseCases(unittest.TestCase):
                         "json",
                     ],
                 )
-                self.assertEqual(env_v["PYTHONPATH"], str((REPO_ROOT / "system" / "base" / "src").resolve()))
+                self.assertEqual(
+                    env_v["PYTHONPATH"],
+                    str((REPO_ROOT / "system" / "base" / "src").resolve()),
+                )
             finally:
                 if old_pp is None:
                     os.environ.pop("PYTHONPATH", None)
@@ -182,25 +189,36 @@ class CleanBaseCases(unittest.TestCase):
                 "run_clean_base_plan",
                 side_effect=lambda **kwargs: orig_plan(runner=fake_runner, **kwargs),
             ):
-                rc_cli_multi = frico_dev.main([
-                    "--extra-args",
-                    f'--inputs-dir "{inputs_extra}" --format json',
-                    "clean-base-plan",
-                    "--inputs-dir",
-                    str(inputs),
-                    "--profile",
-                    "pico4-runtime",
-                ])
+                rc_cli_multi = frico_dev.main(
+                    [
+                        "--extra-args",
+                        f'--inputs-dir "{inputs_extra}" --format json',
+                        "clean-base-plan",
+                        "--inputs-dir",
+                        str(inputs),
+                        "--profile",
+                        "pico4-runtime",
+                    ]
+                )
             self.assertEqual(rc_cli_multi, 0)
             self.assertEqual(
                 calls[-1][0][4:8],
-                ["--inputs-dir", str(inputs.resolve()), "--inputs-dir", str(inputs_extra.resolve())],
+                [
+                    "--inputs-dir",
+                    str(inputs.resolve()),
+                    "--inputs-dir",
+                    str(inputs_extra.resolve()),
+                ],
             )
 
             # 5. Negative guards: inside-repo output, existing output, missing/symlink inputs, unknown profile
-            with self.assertRaisesRegex(frico_dev.DevToolError, "outside the repository"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "outside the repository"
+            ):
                 frico_dev.run_clean_base_build(
-                    inputs_dir=inputs, output_dir=REPO_ROOT / "bad-clean-base", repo_root=REPO_ROOT
+                    inputs_dir=inputs,
+                    output_dir=REPO_ROOT / "bad-clean-base",
+                    repo_root=REPO_ROOT,
                 )
             existing = root / "already-here"
             existing.mkdir()
@@ -208,12 +226,24 @@ class CleanBaseCases(unittest.TestCase):
                 frico_dev.run_clean_base_build(
                     inputs_dir=inputs, output_dir=existing, repo_root=REPO_ROOT
                 )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "inputs directory not found"):
-                frico_dev.run_clean_base_plan(inputs_dir=[inputs, root / "missing-inputs"], repo_root=REPO_ROOT)
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Refusing symlink --inputs-dir"):
-                frico_dev.run_clean_base_plan(inputs_dir=[inputs, inputs_link], repo_root=REPO_ROOT)
-            with self.assertRaisesRegex(frico_dev.DevToolError, "Unknown clean-base profile"):
-                frico_dev.run_clean_base_plan(inputs_dir=inputs, profile="bogus", repo_root=REPO_ROOT)
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "inputs directory not found"
+            ):
+                frico_dev.run_clean_base_plan(
+                    inputs_dir=[inputs, root / "missing-inputs"], repo_root=REPO_ROOT
+                )
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Refusing symlink --inputs-dir"
+            ):
+                frico_dev.run_clean_base_plan(
+                    inputs_dir=[inputs, inputs_link], repo_root=REPO_ROOT
+                )
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "Unknown clean-base profile"
+            ):
+                frico_dev.run_clean_base_plan(
+                    inputs_dir=inputs, profile="bogus", repo_root=REPO_ROOT
+                )
 
     def test_clean_base_cli_help_and_makefile_targets_offline(self) -> None:
         for subcmd in ("clean-base-plan", "clean-base-build", "clean-base-verify"):

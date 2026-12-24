@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
 from .fixtures import REPO_ROOT, _write_fake_repo, frico_dev
 
 
@@ -31,7 +32,9 @@ class VmGuardCases(unittest.TestCase):
             (inputs_dir / "filesystem-test.pkg.tar.zst").write_bytes(b"p" * 16)
             (inputs_dir / "openxr-test.pkg.tar.zst").write_bytes(b"x" * 16)
 
-            with self.assertRaisesRegex(frico_dev.DevToolError, "--workdir must be outside"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "--workdir must be outside"
+            ):
                 frico_dev.run_vm_boot(
                     inputs_dir=inputs_dir,
                     repo_root=fake_repo,
@@ -41,7 +44,9 @@ class VmGuardCases(unittest.TestCase):
 
             calls: list[list[str]] = []
 
-            def fake_runner(cmd, **_kwargs):
+            def fake_runner(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 calls.append(list(cmd))
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -92,11 +97,18 @@ class VmGuardCases(unittest.TestCase):
             (oxr_inc / "openxr.h").write_text("/* oxr */\n", encoding="utf-8")
 
             # Refused without --steamframe, with --no-xr, on symlink, or on missing file
-            with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "requires --steamframe"
+            ):
                 frico_dev.run_vm_boot(
-                    inputs_dir=inputs, repo_root=fake_repo, steamframe=False, xr_driver_probe_bin=str(probe)
+                    inputs_dir=inputs,
+                    repo_root=fake_repo,
+                    steamframe=False,
+                    xr_driver_probe_bin=str(probe),
                 )
-            with self.assertRaisesRegex(frico_dev.DevToolError, "requires --steamframe"):
+            with self.assertRaisesRegex(
+                frico_dev.DevToolError, "requires --steamframe"
+            ):
                 frico_dev.run_vm_boot(
                     inputs_dir=inputs,
                     repo_root=fake_repo,
@@ -106,7 +118,10 @@ class VmGuardCases(unittest.TestCase):
                 )
             with self.assertRaisesRegex(frico_dev.DevToolError, "Refusing symlink"):
                 frico_dev.run_vm_boot(
-                    inputs_dir=inputs, repo_root=fake_repo, steamframe=True, xr_driver_probe_bin=str(probe_link)
+                    inputs_dir=inputs,
+                    repo_root=fake_repo,
+                    steamframe=True,
+                    xr_driver_probe_bin=str(probe_link),
                 )
             with self.assertRaisesRegex(frico_dev.DevToolError, "file not found"):
                 frico_dev.run_vm_boot(
@@ -131,7 +146,9 @@ class VmGuardCases(unittest.TestCase):
             (inputs / "libbsd-test.pkg.tar.zst").write_bytes(b"l" * 16)
             calls: list[list[str]] = []
 
-            def fake_runner(cmd, **_kwargs):
+            def fake_runner(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 calls.append(list(cmd))
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -152,14 +169,19 @@ class VmGuardCases(unittest.TestCase):
             self.assertIn("--steamframe", vm_cmd)
             self.assertIn("--enable-xr", vm_cmd)
             self.assertIn("--xr-driver-probe-bin", vm_cmd)
-            self.assertEqual(vm_cmd[vm_cmd.index("--xr-driver-probe-bin") + 1], str(probe.resolve()))
+            self.assertEqual(
+                vm_cmd[vm_cmd.index("--xr-driver-probe-bin") + 1], str(probe.resolve())
+            )
 
     def test_make_bringup_targets_only_route_offline_tests(self) -> None:
         for target, expected in (
             ("test-bringup", "test --suite bringup-init --suite bringup-image"),
             ("test-bringup-kernel", "test --suite bringup-kernel"),
             ("test-bringup-firmware", "test --suite bringup-firmware"),
-            ("test-bringup-rust", "nextest run --manifest-path bringup/init/Cargo.toml --offline --locked"),
+            (
+                "test-bringup-rust",
+                "nextest run --manifest-path bringup/init/Cargo.toml --offline --locked",
+            ),
         ):
             with self.subTest(target=target):
                 result = subprocess.run(
@@ -172,7 +194,9 @@ class VmGuardCases(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(expected, result.stdout)
                 if target == "test-bringup-rust":
-                    self.assertIn("--target-dir '/unused/private target'", result.stdout)
+                    self.assertIn(
+                        "--target-dir '/unused/private target'", result.stdout
+                    )
 
     def test_makefile_help_missing_inputs_and_zero_shell_injection(self) -> None:
         res_help = subprocess.run(
@@ -227,7 +251,9 @@ class VmGuardCases(unittest.TestCase):
             )
             self.assertNotEqual(res_evil.returncode, 0)
             for marker in (marker1, marker2, marker3, marker4):
-                self.assertFalse(marker.exists(), f"Injection executed and created {marker}")
+                self.assertFalse(
+                    marker.exists(), f"Injection executed and created {marker}"
+                )
 
             # Legitimate quoted EXTRA_ARGS and --network-delta dry-run work cleanly through Make
             dry_dest = Path(td) / "mk-net-delta"
