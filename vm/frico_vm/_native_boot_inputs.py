@@ -156,9 +156,11 @@ def audit_native_ext4_manifest(
         if rel:
             by_path[rel] = item
 
-    has_verified_standalone, has_verified_dsp_helper = verify_native_guest_assets(
+    assets = verify_native_guest_assets(
         by_path, errors, expected_dsp_helper_asset=expected_dsp_helper_asset,
     )
+    has_verified_standalone = assets.standalone is not None
+    has_verified_dsp_helper = assets.dsp
 
     for rel, rec in sorted(by_path.items()):
         if rel in FORBIDDEN_NATIVE_EXACT_PATHS:
@@ -291,7 +293,7 @@ def audit_native_ext4_manifest(
                 ),
             }
         )
-    if has_verified_standalone and not has_python3_runtime:
+    if has_verified_standalone and assets.standalone == "legacy-python" and not has_python3_runtime:
         static_gaps.append(
             {
                 "gap": "missing_python3_for_standalone_helper",
@@ -299,6 +301,15 @@ def audit_native_ext4_manifest(
                     f"/{STANDALONE_HELPER_REL} invokes '#!/usr/bin/env python3', "
                     "but /usr/bin/python3 is absent from this base profile."
                 ),
+            }
+        )
+    elif has_verified_standalone and not has_python3_runtime and any(
+        path in by_path for path in ("usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard")
+    ):
+        static_gaps.append(
+            {
+                "gap": "missing_python3_for_standalone_power_helpers",
+                "detail": "The upstream pico4-power helpers require /usr/bin/python3.",
             }
         )
     if not has_empty_machine_id:

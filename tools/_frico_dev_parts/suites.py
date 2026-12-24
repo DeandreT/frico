@@ -13,7 +13,12 @@ import subprocess
 import sys
 from typing import Any, TextIO
 
-from .dsp_runtime import dsp_runtime_needed, offline_dsp_env
+from .dsp_runtime import (
+    FIXTURE_ENV_VARS,
+    FixtureNeeds,
+    fixtures_needed,
+    offline_dsp_env,
+)
 from .policy import REPO_ROOT, DevToolError
 from .rust_engine import BOOT_IMAGE_BIN_ENV, FRICO_RS_BIN_ENV, offline_engine_env
 
@@ -27,7 +32,6 @@ _LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
     "FRICO_KERNEL_TEST_BUNDLE",
     "FRICO_VIRT_USB_TEST_BUNDLE",
 )
-_DSP_TEST_ENV_VARS = ("FRICO_DSP_RUNTIME_BIN", "DSP_RUNTIME_BIN", "DSP_RUNTIME_RUNNER")
 
 
 @dataclass(frozen=True)
@@ -150,9 +154,13 @@ def run_python_suites(
 
     failures: list[str] = []
     real_runner = runner is subprocess.run
-    needs_dsp = real_runner and any(
-        dsp_runtime_needed(suite.name, suite.pattern) for suite in suites
-    )
+    suite_fixtures: dict[str, FixtureNeeds] = {}
+    invocation_fixtures = FixtureNeeds.NONE
+    if real_runner:
+        for suite in suites:
+            needs = fixtures_needed(suite.name, suite.pattern)
+            suite_fixtures[suite.name] = needs
+            invocation_fixtures |= needs
     inherited_env = os.environ.copy()
     with (
         offline_engine_env(
@@ -163,8 +171,8 @@ def run_python_suites(
             and any(suite.needs_boot_image for suite in suites),
         ) as engine_env,
         (
-            offline_dsp_env(repo_root, engine_env, needed=True)
-            if needs_dsp
+            offline_dsp_env(repo_root, engine_env, needed=invocation_fixtures)
+            if invocation_fixtures
             else nullcontext(engine_env)
         ) as suite_env,
     ):
@@ -180,9 +188,11 @@ def run_python_suites(
                 env.pop(FRICO_RS_BIN_ENV, None)
             if not suite.needs_boot_image and BOOT_IMAGE_BIN_ENV not in inherited_env:
                 env.pop(BOOT_IMAGE_BIN_ENV, None)
-            if not (needs_dsp and dsp_runtime_needed(suite.name, suite.pattern)):
-                for dsp_var in _DSP_TEST_ENV_VARS:
-                    env.pop(dsp_var, None)
+            needs = suite_fixtures.get(suite.name, FixtureNeeds.NONE)
+            for fixture, variables in FIXTURE_ENV_VARS.items():
+                if not needs & fixture:
+                    for variable in variables:
+                        env.pop(variable, None)
             env["PYTHONPATH"] = resolved_pypath
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 

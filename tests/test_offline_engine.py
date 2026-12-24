@@ -187,7 +187,7 @@ class OfflineEngineTests(unittest.TestCase):
                 self.assertEqual(result, 0)
                 self.assertEqual(provision.call_count, 0 if list_only else 1)
                 expects_dsp = not (list_only or injected) and bool(
-                    {"target", "bringup-firmware"}.intersection(names)
+                    {"target", "native", "bringup-firmware"}.intersection(names)
                 )
                 self.assertEqual(provision_dsp.call_count, int(expects_dsp))
                 self.assertNotIn(_FRICO, os.environ)

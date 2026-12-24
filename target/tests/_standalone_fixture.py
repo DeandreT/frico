@@ -4,20 +4,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-import importlib.machinery
-import importlib.util
+from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
+import platform
+import subprocess
 import time
-from types import ModuleType
-from typing import Protocol, TypedDict, cast
+from typing import TypedDict, cast
 
 from fixtures import make_minimal_elf64
 from frico_target.standalone_session import (
     STANDALONE_HELPER_REL,
-    render_standalone_helper,
+    load_trusted_standalone_helper,
 )
 
 _TURNIP_ICD_JSON = (
@@ -72,6 +71,12 @@ class _Check(TypedDict):
     detail: str
 
 
+class ExecSpec(TypedDict):
+    wrapper: str
+    argv: list[str]
+    env: dict[str, str]
+
+
 class PreflightReport(TypedDict):
     schema_version: int
     ready: bool
@@ -82,15 +87,75 @@ class PreflightReport(TypedDict):
     launch_env: dict[str, str]
     checks: list[_Check]
     warnings: list[str]
+    _fixture_exec: ExecSpec | None
 
 
-class StandaloneHelper(Protocol):
-    """Interface exercised on the generated helper, without wrapping its patch points."""
+class FirmwareReport(TypedDict):
+    errors: list[str]
+    layout: str | None
+    probes: dict[str, tuple[str, str | None, str | None]]
 
-    ADRENO_650_FIRMWARE_CONTRACT: dict[str, str]
-    os: ModuleType
-    subprocess: ModuleType
-    sys: ModuleType
+
+def arm_runner() -> list[str]:
+    if platform.machine() in {"aarch64", "arm64"}:
+        return []
+    return ["/usr/bin/qemu-aarch64", "-cpu", "cortex-a76"]
+
+
+class StandaloneFixture:
+    """Run the real Rust checks through the private libtest executable."""
+
+    @staticmethod
+    def _request(
+        root: Path,
+        action: dict[str, object],
+        *,
+        env: dict[str, str] | None = None,
+        euid: int | None = None,
+        machine: str = "aarch64",
+        self_pid: int | None = None,
+        now: float | None = None,
+    ) -> object:
+        path = os.environ.get("STANDALONE_SESSION_TEST_BIN")
+        if not path:
+            raise RuntimeError(
+                "Set STANDALONE_SESSION_TEST_BIN to the private Rust libtest executable."
+            )
+        binary = Path(path)
+        with binary.open("rb") as stream:
+            is_arm = stream.read(20)[18:20] == b"\xb7\x00"
+        args = [
+            *(arm_runner() if is_arm else []),
+            str(binary),
+            "--exact",
+            "session::tests::python_fixture::run_python_fixture",
+            "--ignored",
+            "--nocapture",
+        ]
+        request = {
+            "root": str(root.resolve(strict=True)),
+            "action": action,
+            "env": {} if env is None else env,
+            "uid": os.geteuid() if euid is None else euid,
+            "machine": machine,
+            "pid": os.getpid() if self_pid is None else self_pid,
+            "now": time.time() if now is None else now,
+        }
+        proc = subprocess.run(
+            args,
+            env={"PATH": "/usr/bin", "STANDALONE_FIXTURE_REQUEST": "1"},
+            input=json.dumps(request),
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=20,
+        )
+        for line in proc.stdout.splitlines():
+            if line.startswith("STANDALONE_FIXTURE_JSON="):
+                return json.loads(line.split("=", 1)[1])
+        raise AssertionError(
+            f"Rust test executable did not return a fixture result: {proc.stdout}"
+        )
 
     def run_preflight(
         self,
@@ -101,39 +166,44 @@ class StandaloneHelper(Protocol):
         machine: str | None = None,
         self_pid: int | None = None,
         now: float | None = None,
-        unit_observer: Callable[[str], dict[str, str] | None] | None = None,
-    ) -> PreflightReport: ...
+        forwarded: list[str] | None = None,
+        blocked_services: bool = False,
+    ) -> PreflightReport:
+        return cast(
+            "PreflightReport",
+            self._request(
+                root,
+                {
+                    "kind": "inspect",
+                    "forwarded": forwarded or [],
+                    "blocked_services": blocked_services,
+                },
+                env=env,
+                euid=euid,
+                machine=machine or "aarch64",
+                self_pid=self_pid,
+                now=now,
+            ),
+        )
 
-    def build_exec_spec(
-        self, report: PreflightReport, extra_args: list[str] | None = None
-    ) -> tuple[str, list[str], dict[str, str]]: ...
+    def firmware(self, root: Path) -> FirmwareReport:
+        return cast("FirmwareReport", self._request(root, {"kind": "firmware"}))
 
-    def main(self, argv: list[str] | None = None) -> int: ...
-
-    def _parse_systemctl_show_properties(self, text: str) -> dict[str, str]: ...
-
-    def _validate_systemd_unit_properties(
-        self, unit_name: str, props: dict[str, str]
-    ) -> tuple[int | None, str | None]: ...
-
-    def _probe_firmware_file_in_root(
-        self, root: Path, rel_path: str
-    ) -> tuple[str, str | None, str | None]: ...
-
-    def _check_adreno650_firmware(
-        self, root: Path
-    ) -> tuple[list[str], str | None, str | None, str | None]: ...
-
-
-def _load_helper_module(helper_path: Path) -> StandaloneHelper:
-    loader = importlib.machinery.SourceFileLoader(
-        "_frico_standalone_helper_under_test", str(helper_path)
-    )
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return cast("StandaloneHelper", mod)
+    def services(
+        self,
+        root: Path,
+        fan: dict[str, str] | None,
+        battery: dict[str, str] | None,
+        *,
+        failed: str | None = None,
+    ) -> dict[str, dict[str, int | str]]:
+        return cast(
+            "dict[str, dict[str, int | str]]",
+            self._request(
+                root,
+                {"kind": "services", "fan": fan, "battery": battery, "failed": failed},
+            ),
+        )
 
 
 def _failed_checks(rep: PreflightReport) -> set[str]:
@@ -170,7 +240,7 @@ def _build_complete_pico4_sandbox(
     # 3. Staged standalone helper, upstream wrapper/binary, OpenXR, Basalt, Turnip ICD, and pico4-power helpers
     helper_dst = sandbox / STANDALONE_HELPER_REL
     helper_dst.parent.mkdir(parents=True, exist_ok=True)
-    helper_dst.write_text(render_standalone_helper(), encoding="utf-8")
+    helper_dst.write_bytes(load_trusted_standalone_helper())
     os.chmod(helper_dst, 0o755)
 
     aarch64_so = make_minimal_elf64(e_type=3, e_machine=183)

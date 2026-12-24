@@ -13,11 +13,11 @@ import unittest
 from _standalone_fixture import (
     _OPENXR_MONADO_JSON,
     _TURNIP_ICD_JSON,
-    StandaloneHelper,
+    StandaloneFixture,
     _build_complete_pico4_sandbox,
     _failed_checks,
-    _load_helper_module,
 )
+from _standalone_matrix import assert_preflight_matrix
 from fixtures import make_minimal_elf64
 
 
@@ -27,10 +27,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-pos-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             rep = mod.run_preflight(
                 root=sandbox, env=base_env, machine="aarch64", now=fixed_now
@@ -73,6 +71,9 @@ class StandalonePreflightCases(unittest.TestCase):
                 )["ready"]
             )
 
+        with tempfile.TemporaryDirectory(prefix="frico-standalone-matrix-") as td:
+            assert_preflight_matrix(self, Path(td))
+
     def test_regression_turnip_icd_pinned_and_arbitrary_vk_driver_files_refused(
         self,
     ) -> None:
@@ -80,10 +81,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-vk-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             lvp_icd = sandbox / "usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
             lvp_so = sandbox / "usr/lib/libvulkan_lvp.so"
@@ -182,10 +181,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-oxr-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             active_link = sandbox / "etc/openxr/1/active_runtime.json"
 
@@ -241,10 +238,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-dsi-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             dsi_modes = sandbox / "sys/class/drm/card0-DSI-1/modes"
             dsi_status = sandbox / "sys/class/drm/card0-DSI-1/status"
@@ -321,9 +316,9 @@ class StandalonePreflightCases(unittest.TestCase):
 
             def _fresh_sandbox(
                 name: str,
-            ) -> tuple[Path, StandaloneHelper, dict[str, str]]:
+            ) -> tuple[Path, StandaloneFixture, dict[str, str]]:
                 sb = root_tmp / name
-                helper_path, env = _build_complete_pico4_sandbox(sb, now=fixed_now)
+                _, env = _build_complete_pico4_sandbox(sb, now=fixed_now)
                 fw_dir = sb / "usr/lib/firmware"
                 for p in (
                     fw_dir / "qcom/sm8250/pico/phoenix/a650_zap.mdt",
@@ -332,7 +327,7 @@ class StandalonePreflightCases(unittest.TestCase):
                 ):
                     if p.exists() or p.is_symlink():
                         p.unlink()
-                return sb, _load_helper_module(helper_path), env
+                return sb, StandaloneFixture(), env
 
             def _put_file(
                 sb: Path, rel: str, content: bytes = b"SYNTH", mode: int = 0o644
@@ -351,25 +346,23 @@ class StandalonePreflightCases(unittest.TestCase):
 
             def _assert_parity(
                 sb: Path,
-                mod: StandaloneHelper,
+                mod: StandaloneFixture,
                 env: dict[str, str],
                 expected_ok: bool,
                 expected_mode: str,
                 substr: str | None = None,
             ) -> None:
-                self.assertEqual(
-                    mod.ADRENO_650_FIRMWARE_CONTRACT, ADRENO_650_FIRMWARE_CONTRACT
-                )
                 rep = mod.run_preflight(
                     root=sb, env=env, machine="aarch64", now=fixed_now
                 )
                 gpu_chk = next(
                     c for c in rep["checks"] if c["check"] == "gpu_and_panel"
                 )
+                inventory = mod.firmware(sb)
                 cat_res = evaluate_adreno650_firmware_paths(
-                    lambda rel: mod._probe_firmware_file_in_root(sb, rel)
+                    inventory["probes"].__getitem__
                 )
-                h_errs, h_mode, h_sqe, h_gmu = mod._check_adreno650_firmware(sb)
+                h_errs = inventory["errors"]
                 self.assertEqual(cat_res["all_present"], expected_ok, cat_res)
                 self.assertEqual(cat_res["ucode_location_mode"], expected_mode, cat_res)
                 self.assertFalse(cat_res["contents_validated"])
@@ -379,12 +372,9 @@ class StandalonePreflightCases(unittest.TestCase):
                 )
                 if expected_ok:
                     self.assertEqual(
-                        (h_mode, h_sqe, h_gmu),
-                        (
-                            cat_res["ucode_location_mode"],
-                            cat_res["sqe"]["matched_path"],
-                            cat_res["gmu"]["matched_path"],
-                        ),
+                        inventory["layout"],
+                        f"{cat_res['ucode_location_mode']} "
+                        f"[{cat_res['sqe']['matched_path']}, {cat_res['gmu']['matched_path']}]",
                     )
                 self.assertEqual(gpu_chk["ok"], expected_ok, gpu_chk)
                 self.assertEqual(rep["ready"], expected_ok, rep["checks"])
@@ -565,10 +555,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-xdg-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             xdg_dir = sandbox / "run/user/1000"
             try:
@@ -629,10 +617,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-env-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             for extra in (
                 {"SIMULATED_ENABLE": "1"},
@@ -662,10 +648,8 @@ class StandalonePreflightCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-neg-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             self.assertIn(
                 "ordinary_user",

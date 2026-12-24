@@ -1,0 +1,90 @@
+# Standalone Monado helper
+
+The `device-tools` binary `standalone-session` installs as
+`/usr/libexec/frico/pico4-monado-standalone` with mode `0755`. The existing
+`/usr/lib/systemd/user/frico-pico4-monado.service` remains byte-identical,
+mode `0644`, with no `[Install]` section or automatic activation. Both paths
+are staged only with `--include-standalone-session`.
+
+The helper reads the installed root, checks the ordinary user and PICO 4
+board, and checks the required runtime, device access and power telemetry.
+Only the native board can reach bounded, read-only `systemctl show` queries
+for the fixed fan and battery units. `--check` and `--dry-run` report
+prerequisites and return `0` for ready or `2` for blocked. A normal
+invocation reaches the fixed upstream wrapper only after every check
+passes, using the allowlisted environment and forwarding arguments after
+`--`. Failure to exec returns `126`. The installed CLI has no fixture-root,
+board, clock, or system-service override. Its reports do not certify
+rendering, tracking, scanout or physical thermal/battery safety.
+
+## Offline asset
+
+Use the cached locked dependencies, the installed AArch64 musl target and
+the pinned nightly compiler `87e5904f5eb6398af6b22eac2802c78934260c48`
+(`1.99.0-nightly`, LLVM `22.1.8`). Use private physical scratch outside the
+checkout. Run from its physical checkout root:
+
+```bash
+CHECKOUT=$(pwd -P)
+CARGO_REGISTRY=${CARGO_HOME:-"$HOME/.cargo"}/registry/src
+export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' \
+  '-Zthreads=4' '-Clinker=rust-lld' '-Clinker-flavor=ld.lld' '-Ctarget-feature=+crt-static' \
+  "--remap-path-prefix=$CHECKOUT=/frico" "--remap-path-prefix=$CARGO_REGISTRY=/cargo/registry/src"
+export CARGO_ENCODED_RUSTFLAGS
+cargo +nightly build --manifest-path rust/Cargo.toml --package device-tools \
+  --bin standalone-session --offline --locked --release --jobs 2 \
+  --target aarch64-unknown-linux-musl --target-dir "$PRIVATE_WORK_DIR/cargo" \
+  --config 'profile.release.strip="symbols"' --config 'profile.release.opt-level="z"' \
+  --config 'profile.release.lto="fat"' --config profile.release.codegen-units=1 \
+  --config 'profile.release.panic="abort"'
+unset CARGO_ENCODED_RUSTFLAGS
+export FRICO_STANDALONE_SESSION_BIN="$PRIVATE_WORK_DIR/cargo/aarch64-unknown-linux-musl/release/standalone-session"
+```
+
+Creating an opt-in stage requires this exact static AArch64 ELF and the
+[current pinned DSP ELF](pico4-dsp-runtime.md). The DSP helper is still
+installed only by the `default` profile. Verification has independent
+digest, byte-length, mode and ELF-role checks. It does not use the staging
+environment variable or trust a digest merely because it appears in the
+manifest. Historical Python helpers from `0c68e48`, `07f2213` and `c9367b5`
+are recognized only for read-only verification by their exact identities.
+The old implementations aren't shipped by the new package.
+
+## Offline tests
+
+Run as an ordinary Linux user with the installed pinned nightly, mold,
+Bubblewrap, CPython 3.15.3, and (on x86-64) `qemu-aarch64`. Export
+`FRICO_STANDALONE_SESSION_BIN` as above and `FRICO_DSP_RUNTIME_BIN` from
+the DSP recipe. Those two inputs are also required by
+`target/tests/test_staging_and_system_handoff.py` and
+`native/tests/test_optin_integrations.py`. The native suite also uses its
+usual `FRICO_RS_BIN` artifact verifier. Only the standalone Python suite
+needs the standalone Rust test executable.
+
+```bash
+test_target=$(mktemp -d "$PRIVATE_WORK_DIR/standalone-libtest.XXXXXXXX")
+RUSTFLAGS="-Zthreads=4 -Clink-arg=-fuse-ld=mold" cargo +nightly test \
+  --manifest-path rust/Cargo.toml --offline --locked --bin standalone-session \
+  --no-run --jobs 2 --target-dir "$test_target"
+export STANDALONE_SESSION_TEST_BIN=$(find "$test_target/debug/deps" \
+  -maxdepth 1 -type f -executable -name 'standalone_session-*')
+test -x "$STANDALONE_SESSION_TEST_BIN"
+PATH="$(dirname "$(rustup which --toolchain nightly rustc)"):$PATH" \
+  TMPDIR="$PRIVATE_WORK_DIR" PYTHONPATH=target/src \
+  python3.15 -B -m unittest discover -s target/tests -p test_standalone_session.py
+```
+
+To run the same suite against the ARM64 test executable, build the test
+binary with `--target aarch64-unknown-linux-musl` and the same target
+Rust flags as the release recipe. Select its executable from
+`aarch64-unknown-linux-musl/debug/deps` within the private target directory.
+On x86-64, the test driver uses `qemu-aarch64 -cpu cortex-a76` for it.
+
+The suite builds its own synthetic roots, checks 56 authored preflight
+expectations, and drives the installed ELF inside a Bubblewrap namespace.
+The test-only native Rust stub handles `systemctl show` and stands in
+for the wrapper, checking its arguments and sanitized environment.
+Packaging tests check the exact historical registrations and reject
+substituted bytes. No Git checkout or legacy helper source is needed.
+The standalone production ELF has no fixture interface.

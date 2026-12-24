@@ -8,15 +8,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import NoReturn
 import unittest
-from unittest import mock
 
 from _standalone_fixture import (
-    PreflightReport,
+    StandaloneFixture,
     _build_complete_pico4_sandbox,
     _failed_checks,
-    _load_helper_module,
     _write_fan_state,
 )
 
@@ -29,34 +26,17 @@ class StandaloneTelemetryCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-fan-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
+
+            # A serial data-open would block on this fixture; metadata-only access passes.
+            tty = sandbox / "dev/ttyHS1"
+            tty.unlink()
+            os.mkfifo(tty, 0o600)
+            rep_ok = mod.run_preflight(
+                root=sandbox, env=base_env, machine="aarch64", now=fixed_now
             )
-            mod = _load_helper_module(helper_path)
-
-            # 1. Explicitly prove os.open() is NEVER called on /dev/ttyHS1 during preflight
-            opened_paths: list[str] = []
-            real_open = os.open
-
-            def _tracking_open(
-                path: str | os.PathLike[str],
-                flags: int,
-                mode: int = 0o777,
-                *,
-                dir_fd: int | None = None,
-            ) -> int:
-                opened_paths.append(os.fspath(path))
-                return real_open(path, flags, mode, dir_fd=dir_fd)
-
-            with mock.patch.object(mod.os, "open", side_effect=_tracking_open):
-                rep_ok = mod.run_preflight(
-                    root=sandbox, env=base_env, machine="aarch64", now=fixed_now
-                )
             self.assertTrue(rep_ok["ready"], rep_ok["checks"])
-            self.assertFalse(
-                any("ttyHS1" in p for p in opened_paths),
-                f"Preflight must never call open() on ttyHS1; opened: {opened_paths}",
-            )
 
             base_state = json.loads(
                 (sandbox / "run/pico4-fan/state.json").read_text(encoding="utf-8")
@@ -239,10 +219,8 @@ class StandaloneTelemetryCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-tz-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             tz0_type = sandbox / "sys/class/thermal/thermal_zone0/type"
             tz0_temp = sandbox / "sys/class/thermal/thermal_zone0/temp"
@@ -292,10 +270,8 @@ class StandaloneTelemetryCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-batt-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
             batt = sandbox / "sys/class/power_supply/battery"
             bl_power = sandbox / "sys/class/backlight/pico4-panel/bl_power"
@@ -476,73 +452,45 @@ class StandaloneTelemetryCases(unittest.TestCase):
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-battery-cli-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
             (sandbox / "sys/class/power_supply/battery/temp").write_text(
                 "-502\n", encoding="ascii"
             )
-            preflight = mod.run_preflight
-
-            def preflight_in_fixture(*, root: Path) -> PreflightReport:
-                self.assertEqual(root, Path("/"))
-                return preflight(
-                    root=sandbox,
-                    env=base_env,
-                    machine="aarch64",
-                    now=fixed_now,
-                    euid=1000,
+            report = mod.run_preflight(
+                root=sandbox, env=base_env, machine="aarch64", now=fixed_now
+            )
+            self.assertIsNone(report["_fixture_exec"])
+            self.assertFalse(report["ready"])
+            self.assertTrue(
+                any(
+                    "below the plausible minimum" in c["detail"]
+                    for c in report["checks"]
                 )
-
-            with (
-                mock.patch.object(
-                    mod, "run_preflight", side_effect=preflight_in_fixture
-                ),
-                mock.patch.object(mod.os, "execve") as execve,
-                mock.patch.object(mod.sys, "stderr") as stderr,
-            ):
-                self.assertEqual(mod.main([]), 2)
-                execve.assert_not_called()
-                self.assertTrue(
-                    any(
-                        "below the plausible minimum" in str(call)
-                        for call in stderr.write.call_args_list
-                    )
-                )
+            )
 
     def test_regression_systemd_observer_no_host_contact_and_fail_closed(self) -> None:
         """Never invoke host systemctl in tests or on non-PICO hosts; fail closed on bad/ambiguous unit props."""
         fixed_now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-standalone-svc-") as td:
             sandbox = Path(td)
-            helper_path, base_env = _build_complete_pico4_sandbox(
-                sandbox, now=fixed_now
-            )
-            mod = _load_helper_module(helper_path)
+            _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = StandaloneFixture()
 
-            # 1. subprocess.run must NEVER be called on synthetic roots or non-PICO real '/'
-            with mock.patch.object(mod.subprocess, "run") as spy_subproc:
-                rep_sb = mod.run_preflight(
-                    root=sandbox, env=base_env, machine="aarch64", now=fixed_now
-                )
-                self.assertTrue(rep_sb["ready"], rep_sb["checks"])
-                rep_host_x86 = mod.run_preflight(
-                    root=Path("/"), env=base_env, machine="x86_64", now=fixed_now
-                )
-                self.assertFalse(rep_host_x86["ready"])
-                self.assertIn("cooling_fan_protection", _failed_checks(rep_host_x86))
-                self.assertIn("battery_protection", _failed_checks(rep_host_x86))
-                spy_subproc.assert_not_called()
-
-            # 2. Parse exact systemctl show output format
-            parsed = mod._parse_systemctl_show_properties(
-                "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=201\nExecMainPID=201\n"
+            rep_sb = mod.run_preflight(
+                root=sandbox, env=base_env, machine="aarch64", now=fixed_now
             )
-            pid_ok, err_ok = mod._validate_systemd_unit_properties(
-                "pico4-fan.service", parsed
+            self.assertTrue(rep_sb["ready"], rep_sb["checks"])
+            rep_host_x86 = mod.run_preflight(
+                root=sandbox,
+                env=base_env,
+                machine="x86_64",
+                now=fixed_now,
+                blocked_services=True,
             )
-            self.assertEqual((pid_ok, err_ok), (201, None))
+            self.assertFalse(rep_host_x86["ready"])
+            self.assertIn("cooling_fan_protection", _failed_checks(rep_host_x86))
+            self.assertIn("battery_protection", _failed_checks(rep_host_x86))
 
             # 3. Positive unit_observer matching live MainPIDs passes
             good_units = {
@@ -561,14 +509,12 @@ class StandaloneTelemetryCases(unittest.TestCase):
                     "ExecMainPID": "202",
                 },
             }
-            rep_obs_ok = mod.run_preflight(
-                root=sandbox,
-                env=base_env,
-                machine="aarch64",
-                now=fixed_now,
-                unit_observer=lambda u: good_units.get(u),
+            observed = mod.services(
+                sandbox,
+                good_units["pico4-fan.service"],
+                good_units["pico4-battery-guard.service"],
             )
-            self.assertTrue(rep_obs_ok["ready"], rep_obs_ok["checks"])
+            self.assertEqual(observed, {"fan": {"Ok": 201}, "battery": {"Ok": 202}})
 
             # 4. Inactive unit, wrong MainPID, missing/unavailable, or timeout exception all fail closed
             for bad_fan_props in (
@@ -592,28 +538,12 @@ class StandaloneTelemetryCases(unittest.TestCase):
                 },
                 None,
             ):
-                rep = mod.run_preflight(
-                    root=sandbox,
-                    env=base_env,
-                    machine="aarch64",
-                    now=fixed_now,
-                    unit_observer=lambda u, fp=bad_fan_props: (
-                        fp if u == "pico4-fan.service" else good_units[u]
-                    ),
+                observed = mod.services(
+                    sandbox, bad_fan_props, good_units["pico4-battery-guard.service"]
                 )
-                self.assertFalse(rep["ready"])
-                self.assertIn("cooling_fan_protection", _failed_checks(rep))
-
-            def _raising_observer(unit_name: str) -> NoReturn:
-                raise TimeoutError("timed out")
-
-            rep_to = mod.run_preflight(
-                root=sandbox,
-                env=base_env,
-                machine="aarch64",
-                now=fixed_now,
-                unit_observer=_raising_observer,
+                self.assertIn("Err", observed["fan"])
+                self.assertEqual(observed["battery"], {"Ok": 202})
+            observed = mod.services(sandbox, None, None, failed="timed out")
+            self.assertEqual(
+                observed, {"fan": {"Err": "timed out"}, "battery": {"Err": "timed out"}}
             )
-            self.assertFalse(rep_to["ready"])
-            self.assertIn("cooling_fan_protection", _failed_checks(rep_to))
-            self.assertIn("battery_protection", _failed_checks(rep_to))

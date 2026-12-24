@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Developer DSP provisioning contracts without invoking Cargo or QEMU."""
+"""Offline ARM64 fixture provisioning without invoking Cargo or QEMU."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import io
+import json
 import os
 from pathlib import Path
 import stat
@@ -17,12 +18,19 @@ import unittest
 from unittest import mock
 
 from tools._frico_dev_parts import dsp_runtime, suites
+from tools._frico_dev_parts.dsp_runtime import FixtureNeeds
 from tools._frico_dev_parts.policy import DevToolError
 
 _REPO = Path(__file__).resolve().parents[1]
 _TARGET = "aarch64-unknown-linux-musl"
 _INPUT = "FRICO_DSP_RUNTIME_BIN"
 _DSP_VARS = (_INPUT, "DSP_RUNTIME_BIN", "DSP_RUNTIME_RUNNER")
+_SESSION_INPUT = "FRICO_STANDALONE_SESSION_BIN"
+_SESSION_TEST = "STANDALONE_SESSION_TEST_BIN"
+_FIXTURE_VARS = (*_DSP_VARS, _SESSION_INPUT, _SESSION_TEST)
+_DSP = FixtureNeeds.DSP
+_PAIR = _DSP | FixtureNeeds.STANDALONE
+_ALL = _PAIR | FixtureNeeds.STANDALONE_TEST
 _PAYLOAD = b"synthetic loader-approved fixture; never executed"
 _VERSION = """\
 commit-hash: 87e5904f5eb6398af6b22eac2802c78934260c48
@@ -40,6 +48,7 @@ class _Tools:
     version: str = _VERSION
     build_exit: int = 0
     timeout: bool = False
+    artifact_override: Path | None = None
     calls: list[tuple[tuple[str, ...], Path, dict[str, str], int]] = field(
         default_factory=list
     )
@@ -59,9 +68,31 @@ class _Tools:
             raise subprocess.TimeoutExpired(command, timeout)
         if self.build_exit == 0:
             target = Path(command[command.index("--target-dir") + 1])
-            output = target / _TARGET / "release/dsp-runtime"
-            output.parent.mkdir(parents=True)
-            output.write_bytes(b"build output for the trusted loader")
+            if command[2] == "test":
+                executable = (
+                    Path(env["CARGO_BUILD_BUILD_DIR"])
+                    / _TARGET
+                    / "debug/deps/standalone_session-fixture"
+                )
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"fixture test executable")
+                executable.chmod(0o700)
+                artifact = {
+                    "reason": "compiler-artifact",
+                    "target": {
+                        "name": "standalone-session",
+                        "kind": ["bin"],
+                        "src_path": str(cwd / "rust/src/bin/standalone-session.rs"),
+                    },
+                    "profile": {"test": True},
+                    "executable": str(self.artifact_override or executable),
+                }
+                return subprocess.CompletedProcess(command, 0, json.dumps(artifact))
+            for position, argument in enumerate(command):
+                if argument == "--bin":
+                    output = target / _TARGET / "release" / command[position + 1]
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    output.write_bytes(b"build output for the trusted loader")
         return subprocess.CompletedProcess(command, self.build_exit, "")
 
 
@@ -71,25 +102,34 @@ def _fixture_asset(load: mock.Mock) -> SimpleNamespace:
         DSP_RUNTIME_HELPER_MODE=0o755,
         DspHelperAssetError=_AssetError,
         load_trusted_dsp_runtime_payload=load,
+        is_static_aarch64_dsp_elf=mock.Mock(return_value=True),
+    )
+
+
+def _standalone_asset(load: mock.Mock) -> SimpleNamespace:
+    return SimpleNamespace(
+        STANDALONE_INPUT_ENV=_SESSION_INPUT,
+        StandaloneAssetError=_AssetError,
+        load_trusted_standalone_helper=load,
     )
 
 
 class OfflineDspTests(unittest.TestCase):
     def test_runner_opens_one_dsp_context_and_only_routes_affected_suites(self) -> None:
-        inherited = {key: "/unused/inherited" for key in _DSP_VARS}
+        inherited = {key: "/unused/inherited" for key in _FIXTURE_VARS}
         inherited["FRICO_RS_BIN"] = "/test/host-engine"
-        verified = dict.fromkeys(_DSP_VARS, "/test/verified")
+        verified = dict.fromkeys(_FIXTURE_VARS, "/test/verified")
         verified["DSP_RUNTIME_RUNNER"] = "/usr/bin/qemu-aarch64"
         active = False
         launched: list[str] = []
 
         @contextmanager
         def provision(
-            checkout: Path, env: Mapping[str, str], *, needed: bool
+            checkout: Path, env: Mapping[str, str], *, needed: FixtureNeeds
         ) -> Generator[dict[str, str], None, None]:
             nonlocal active
             self.assertEqual(checkout, _REPO)
-            self.assertTrue(needed)
+            self.assertEqual(needed, _ALL)
             self.assertFalse(active)
             self.assertEqual(env, inherited)
             active = True
@@ -104,8 +144,16 @@ class OfflineDspTests(unittest.TestCase):
             self.assertTrue(active)
             directory = argv[argv.index("-s") + 1]
             launched.append(directory)
-            supplied = {key: env[key] for key in _DSP_VARS if key in env}
-            self.assertEqual(supplied, verified if directory != "board/tests" else {})
+            supplied = {key: env[key] for key in _FIXTURE_VARS if key in env}
+            expected = {
+                "target/tests": _FIXTURE_VARS,
+                "native/tests": (*_DSP_VARS, _SESSION_INPUT),
+                "bringup/firmware": _DSP_VARS,
+                "board/tests": (),
+            }
+            self.assertEqual(
+                supplied, {key: verified[key] for key in expected[directory]}
+            )
             self.assertEqual(env["FRICO_RS_BIN"], inherited["FRICO_RS_BIN"])
             return subprocess.CompletedProcess(argv, 0)
 
@@ -116,7 +164,13 @@ class OfflineDspTests(unittest.TestCase):
         ):
             self.assertEqual(
                 suites.run_python_suites(
-                    selected=["target", "board", "bringup-firmware", "target"],
+                    selected=[
+                        "target",
+                        "board",
+                        "native",
+                        "bringup-firmware",
+                        "target",
+                    ],
                     runner=launch,
                     stream=io.StringIO(),
                 ),
@@ -124,7 +178,10 @@ class OfflineDspTests(unittest.TestCase):
             )
             dsp.assert_called_once()
         self.assertFalse(active)
-        self.assertEqual(launched, ["target/tests", "board/tests", "bringup/firmware"])
+        self.assertEqual(
+            launched,
+            ["target/tests", "board/tests", "native/tests", "bringup/firmware"],
+        )
 
     def test_list_mock_and_unrelated_runs_do_not_enter_dsp_context(self) -> None:
         for selected, list_only, real_runner in (
@@ -132,7 +189,7 @@ class OfflineDspTests(unittest.TestCase):
             (["target", "bringup-firmware"], False, False),
             (["board"], False, True),
         ):
-            inherited = {key: "/unused/inherited" for key in _DSP_VARS}
+            inherited = {key: "/unused/inherited" for key in _FIXTURE_VARS}
             launch = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
             with (
                 self.subTest(
@@ -156,40 +213,41 @@ class OfflineDspTests(unittest.TestCase):
                 dsp.assert_not_called()
                 self.assertEqual(launch.call_count, 0 if list_only else len(selected))
                 for call in launch.call_args_list:
-                    self.assertTrue(set(_DSP_VARS).isdisjoint(call.kwargs["env"]))
+                    self.assertTrue(set(_FIXTURE_VARS).isdisjoint(call.kwargs["env"]))
 
     def test_selection_and_unneeded_run_without_prerequisites(self) -> None:
         for suite, pattern, expected in (
-            ("target", None, True),
-            ("target", "test_dsp_*.py", True),
-            ("target", "test_safety_and_negative.py", True),
-            ("target", "test_staging_and_system_handoff.py", True),
-            ("target", "test_standalone_session.py", False),
-            ("target", "test_target_handoff.py", False),
-            ("bringup-firmware", None, True),
-            ("bringup-firmware", "test_target_handoff.py", True),
-            ("bringup-firmware", "test_*handoff.py", True),
-            ("bringup-firmware", "test_stage.py", False),
-            ("bringup-firmware", "test_native_compare.py", False),
-            ("bringup-firmware", "test_dsp_runtime.py", False),
-            ("native", None, False),
-            ("vm", None, False),
-            ("root", None, False),
+            ("target", None, _ALL),
+            ("target", "test_dsp_*.py", _DSP),
+            ("target", "test_safety_and_negative.py", _DSP),
+            ("target", "test_staging_and_system_handoff.py", _PAIR),
+            ("target", "test_standalone_session.py", _ALL),
+            ("target", "test_target_handoff.py", FixtureNeeds.NONE),
+            ("bringup-firmware", None, _DSP),
+            ("bringup-firmware", "test_target_handoff.py", _DSP),
+            ("bringup-firmware", "test_*handoff.py", _DSP),
+            ("bringup-firmware", "test_stage.py", FixtureNeeds.NONE),
+            ("bringup-firmware", "test_native_compare.py", FixtureNeeds.NONE),
+            ("bringup-firmware", "test_dsp_runtime.py", FixtureNeeds.NONE),
+            ("native", None, _PAIR),
+            ("native", "test_optin_integrations.py", _PAIR),
+            ("native", "test_steam_session_compare.py", FixtureNeeds.NONE),
+            ("vm", None, FixtureNeeds.NONE),
+            ("root", None, FixtureNeeds.NONE),
         ):
             with self.subTest(suite=suite, pattern=pattern):
-                self.assertEqual(
-                    dsp_runtime.dsp_runtime_needed(suite, pattern), expected
-                )
+                self.assertEqual(dsp_runtime.fixtures_needed(suite, pattern), expected)
 
         env = {
             _INPUT: "missing",
             "DSP_RUNTIME_BIN": "other",
             "DSP_RUNTIME_RUNNER": "other",
+            _SESSION_TEST: "other",
         }
         with (
             mock.patch.object(dsp_runtime, "_load_fixed_python_module") as load,
             dsp_runtime.offline_dsp_env(
-                Path("/missing-checkout"), env, needed=False
+                Path("/missing-checkout"), env, needed=FixtureNeeds.NONE
             ) as child,
         ):
             self.assertEqual(child, {_INPUT: "missing"})
@@ -225,7 +283,7 @@ class OfflineDspTests(unittest.TestCase):
                 ) as asset,
                 self.assertRaisesRegex(RuntimeError, "fixture failed"),
                 dsp_runtime.offline_dsp_env(
-                    checkout, env, needed=True, run_tool=tools
+                    checkout, env, needed=_DSP, run_tool=tools
                 ) as child,
             ):
                 asset.assert_called_once_with(
@@ -246,28 +304,22 @@ class OfflineDspTests(unittest.TestCase):
             self.assertEqual(supplied.read_bytes(), b"fixture source")
             self.assertEqual(tools.calls, [])
 
-    def test_one_exact_offline_build_shared_by_target_and_firmware(self) -> None:
+    def test_one_release_build_for_both_helpers_and_separate_libtest_compile(
+        self,
+    ) -> None:
         tools = _Tools()
-        selections = (
-            ("target", None),
-            ("native", None),
-            ("bringup-firmware", "test_target_handoff.py"),
-            ("bringup-firmware", "test_stage.py"),
-        )
-        affected = [
-            item for item in selections if dsp_runtime.dsp_runtime_needed(*item)
-        ]
-        self.assertEqual(affected, [selections[0], selections[2]])
         with TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
             checkout = root / "checkout with spaces"
             checkout.mkdir()
             load = mock.Mock(return_value=(_PAYLOAD, "fixture-pin"))
+            session_load = mock.Mock(return_value=_PAYLOAD)
             env = {
                 "TMPDIR": str(root),
                 "CARGO_HOME": str(root / "cargo cache"),
                 "CARGO_ENCODED_RUSTFLAGS": "unrelated",
                 "DSP_RUNTIME_RUNNER": "/untrusted/runner",
+                _SESSION_TEST: "/untrusted/test",
             }
             with (
                 mock.patch.object(
@@ -276,10 +328,10 @@ class OfflineDspTests(unittest.TestCase):
                 mock.patch.object(
                     dsp_runtime,
                     "_load_fixed_python_module",
-                    return_value=_fixture_asset(load),
+                    side_effect=[_fixture_asset(load), _standalone_asset(session_load)],
                 ),
                 dsp_runtime.offline_dsp_env(
-                    checkout, env, needed=bool(affected), run_tool=tools
+                    checkout, env, needed=_ALL, run_tool=tools
                 ) as child,
             ):
                 self.assertNotIn("DSP_RUNTIME_RUNNER", child)
@@ -294,7 +346,7 @@ class OfflineDspTests(unittest.TestCase):
                     f"--remap-path-prefix={checkout}=/frico",
                     f"--remap-path-prefix={env['CARGO_HOME']}/registry/src=/cargo/registry/src",
                 )
-                compiler, build = tools.calls
+                compiler, build, libtest = tools.calls
                 self.assertEqual(compiler[0], ("rustc", "+nightly", "-vV"))
                 self.assertEqual(
                     build[0],
@@ -308,13 +360,15 @@ class OfflineDspTests(unittest.TestCase):
                         "device-tools",
                         "--offline",
                         "--locked",
-                        "--bin",
-                        "dsp-runtime",
-                        "--release",
                         "--target",
                         _TARGET,
                         "--target-dir",
                         str(work / "target"),
+                        "--bin",
+                        "dsp-runtime",
+                        "--bin",
+                        "standalone-session",
+                        "--release",
                         "--config",
                         'profile.release.strip="symbols"',
                         "--config",
@@ -343,11 +397,27 @@ class OfflineDspTests(unittest.TestCase):
                 load.assert_called_once_with(
                     work / "target" / _TARGET / "release/dsp-runtime"
                 )
-                for selection in affected:
-                    with self.subTest(selection=selection):
-                        self.assertEqual(Path(child["DSP_RUNTIME_BIN"]), executable)
-                        self.assertEqual(executable.read_bytes(), _PAYLOAD)
-                self.assertEqual(len(tools.calls), 2)
+                session_load.assert_called_once_with(
+                    work / "target" / _TARGET / "release/standalone-session"
+                )
+                self.assertEqual(
+                    libtest[0],
+                    (
+                        *build[0][:2],
+                        "test",
+                        *build[0][3:13],
+                        "--bin",
+                        "standalone-session",
+                        "--no-run",
+                        "--message-format=json",
+                    ),
+                )
+                self.assertEqual(executable.read_bytes(), _PAYLOAD)
+                self.assertEqual(Path(child[_SESSION_INPUT]).read_bytes(), _PAYLOAD)
+                self.assertEqual(
+                    Path(child[_SESSION_TEST]),
+                    work / "build" / _TARGET / "debug/deps/standalone_session-fixture",
+                )
             self.assertEqual(list(root.iterdir()), [checkout])
 
     def test_real_loader_refuses_explicit_unpinned_file_without_fallback(self) -> None:
@@ -366,13 +436,111 @@ class OfflineDspTests(unittest.TestCase):
                 dsp_runtime.offline_dsp_env(
                     _REPO,
                     {"TMPDIR": scratch, _INPUT: str(source)},
-                    needed=True,
+                    needed=_DSP,
                     run_tool=tools,
                 ),
             ):
                 self.fail("unverified data was yielded")
             self.assertEqual(list(root.iterdir()), [source])
             self.assertEqual(tools.calls, [])
+
+    def test_bad_explicit_standalone_stops_before_building_missing_dsp(self) -> None:
+        tools = _Tools()
+        with TemporaryDirectory() as scratch:
+            source = Path(scratch) / "unpinned"
+            source.touch()
+            with (
+                mock.patch.object(
+                    dsp_runtime.platform, "machine", return_value="arm64"
+                ),
+                self.assertRaisesRegex(DevToolError, "pinned Rust asset size"),
+                dsp_runtime.offline_dsp_env(
+                    _REPO,
+                    {"TMPDIR": scratch, _SESSION_INPUT: str(source)},
+                    needed=_PAIR,
+                    run_tool=tools,
+                ),
+            ):
+                self.fail("unpinned standalone helper was accepted")
+            self.assertEqual(list(source.parent.iterdir()), [source])
+            self.assertEqual(tools.calls, [])
+
+    def test_explicit_pinned_pair_only_compiles_libtest_when_selected(self) -> None:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            checkout = root / "checkout"
+            checkout.mkdir()
+            dsp = mock.Mock(return_value=(_PAYLOAD, "fixture-pin"))
+            standalone = mock.Mock(return_value=_PAYLOAD)
+            for needed in (_PAIR, _ALL):
+                with (
+                    self.subTest(needed=needed),
+                    mock.patch.object(
+                        dsp_runtime.platform, "machine", return_value="arm64"
+                    ),
+                    mock.patch.object(
+                        dsp_runtime,
+                        "_load_fixed_python_module",
+                        side_effect=[
+                            _fixture_asset(dsp),
+                            _standalone_asset(standalone),
+                        ],
+                    ),
+                ):
+                    tools = _Tools()
+                    env = {
+                        "TMPDIR": scratch,
+                        _INPUT: "dsp-explicit",
+                        _SESSION_INPUT: "session-explicit",
+                        _SESSION_TEST: "/untrusted/test",
+                    }
+                    with dsp_runtime.offline_dsp_env(
+                        checkout, env, needed=needed, run_tool=tools
+                    ) as child:
+                        self.assertEqual(Path(child[_INPUT]).read_bytes(), _PAYLOAD)
+                        self.assertEqual(
+                            Path(child[_SESSION_INPUT]).read_bytes(), _PAYLOAD
+                        )
+                        if needed == _ALL:
+                            self.assertTrue(Path(child[_SESSION_TEST]).is_file())
+                            self.assertEqual(
+                                [call[0][2] for call in tools.calls], ["-vV", "test"]
+                            )
+                        else:
+                            self.assertNotIn(_SESSION_TEST, child)
+                            self.assertEqual(tools.calls, [])
+                    self.assertEqual(list(root.iterdir()), [checkout])
+
+    def test_libtest_artifact_outside_private_target_is_refused(self) -> None:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            checkout = root / "checkout"
+            checkout.mkdir()
+            unrelated = root / "standalone_session-foreign"
+            unrelated.touch(mode=0o700)
+            tools = _Tools(artifact_override=unrelated)
+            dsp = _fixture_asset(mock.Mock(return_value=(_PAYLOAD, "fixture-pin")))
+            standalone = _standalone_asset(mock.Mock(return_value=_PAYLOAD))
+            with (
+                mock.patch.object(
+                    dsp_runtime.platform, "machine", return_value="arm64"
+                ),
+                mock.patch.object(
+                    dsp_runtime,
+                    "_load_fixed_python_module",
+                    side_effect=[dsp, standalone],
+                ),
+                self.assertRaisesRegex(DevToolError, "not a private static ARM64"),
+                dsp_runtime.offline_dsp_env(
+                    checkout,
+                    {"TMPDIR": scratch, _INPUT: "dsp", _SESSION_INPUT: "standalone"},
+                    needed=_ALL,
+                    run_tool=tools,
+                ),
+            ):
+                self.fail("unrelated executable was exposed as a test binary")
+            dsp.is_static_aarch64_dsp_elf.assert_not_called()
+            self.assertEqual(set(root.iterdir()), {checkout, unrelated})
 
     def test_missing_runner_and_bad_temp_root_stop_before_build(self) -> None:
         tools = _Tools()
@@ -391,7 +559,7 @@ class OfflineDspTests(unittest.TestCase):
                     mock.patch.object(dsp_runtime, "_QEMU", root / "missing-qemu"),
                     self.assertRaisesRegex(DevToolError, message),
                     dsp_runtime.offline_dsp_env(
-                        root, {"TMPDIR": scratch}, needed=True, run_tool=tools
+                        root, {"TMPDIR": scratch}, needed=_DSP, run_tool=tools
                     ),
                 ):
                     self.fail("fixture ran without prerequisites")
@@ -405,7 +573,7 @@ class OfflineDspTests(unittest.TestCase):
             checkout.mkdir()
             load = mock.Mock(side_effect=_AssetError("independent Rust pin mismatch"))
             for run, message, calls in (
-                (_Tools(version="other"), "pinned 1.99.0-nightly", 1),
+                (_Tools(version="other"), "nightly 1.99.0-nightly", 1),
                 (_Tools(timeout=True), "timed out", 2),
                 (_Tools(build_exit=101), "aarch64-unknown-linux-musl", 2),
                 (_Tools(), "independent Rust pin mismatch", 2),
@@ -422,7 +590,7 @@ class OfflineDspTests(unittest.TestCase):
                     ),
                     self.assertRaisesRegex(DevToolError, message),
                     dsp_runtime.offline_dsp_env(
-                        checkout, {"TMPDIR": scratch}, needed=True, run_tool=run
+                        checkout, {"TMPDIR": scratch}, needed=_DSP, run_tool=run
                     ),
                 ):
                     self.fail("failed build or invalid output was accepted")
