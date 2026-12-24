@@ -35,6 +35,7 @@ REPO_ROOT = NETWORK_DIR.parents[1]
 NETWORK_PINS_FILE = NETWORK_DIR / "network_pins.json"
 DROPIN_REL_PATH = "etc/NetworkManager/conf.d/45-frico-pico4-wifi-backend.conf"
 DROPIN_FILE = NETWORK_DIR / "overlay" / DROPIN_REL_PATH
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 _CONFIG_PKG_FILENAMES: frozenset[str] = frozenset(
     {
@@ -889,6 +890,8 @@ def build_isolated_bwrap_cmd(
     sysroot_usr: Path,
     etc_dir: Path,
     inner_argv: list[str],
+    *,
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> list[str]:
     """Construct a hermetic, no-network, no-device, no-host-/etc ``bwrap`` command."""
     bwrap_bin, qemu_real, host_entries = _resolve_host_qemu_runtime()
@@ -928,6 +931,7 @@ def build_isolated_bwrap_cmd(
         f"/opt/host-qemu/{host_ld_name}",
         "--library-path", "/opt/host-qemu/lib",
         "/opt/host-qemu/qemu-aarch64",
+        "-cpu", qemu_cpu,
         *inner_argv,
     ])
     return cmd

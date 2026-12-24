@@ -46,6 +46,7 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 MAX_DECOMPRESSED_TAR_BYTES = 220 * 1024 * 1024
 MAX_EXTRACTED_FILE_BYTES = 40 * 1024 * 1024
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 # Minimal delta pin not yet present in vm/manifests/holo_core_aarch64_preview.json:
 # Verified against both Holo Core mash-20251118.3 extra.db.tar.xz
@@ -1181,6 +1182,7 @@ def _run_in_isolated_bwrap(
     override_libdir: Path | None = None,
     extra_env: dict[str, str] | None = None,
     timeout_s: int = 30,
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> subprocess.CompletedProcess[str]:
     cmd: list[str] = [
         "bwrap",
@@ -1246,7 +1248,17 @@ def _run_in_isolated_bwrap(
     for k, v in (extra_env or {}).items():
         cmd.extend(["--setenv", k, v])
 
-    cmd.extend([ldso_host, "--library-path", "/host-emu/lib", "/host-emu/qemu-aarch64", *guest_argv])
+    cmd.extend(
+        [
+            ldso_host,
+            "--library-path",
+            "/host-emu/lib",
+            "/host-emu/qemu-aarch64",
+            "-cpu",
+            qemu_cpu,
+            *guest_argv,
+        ]
+    )
     return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_s)
 
 
@@ -1270,6 +1282,7 @@ def run_isolated_diagnostic(
     packages_lock: Path | None = None,
     work_dir: Path | None = None,
     timeout_s: int = 30,
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
     repo_root: Path = DEFAULT_REPO_ROOT,
 ) -> dict[str, Any]:
     """Execute the full isolated bwrap + qemu-aarch64 real Holo loader + Monado client-ABI test."""
@@ -1303,6 +1316,7 @@ def run_isolated_diagnostic(
             emu_binds=emu_binds,
             guest_argv=["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/libopenxr_loader.so.1"],
             timeout_s=timeout_s,
+            qemu_cpu=qemu_cpu,
         )
         ldd_loader_errs = _check_ldd_output("ldd_loader", ldd_loader, REQUIRED_LOADER_LINKED_LIBS)
         all_errors.extend(ldd_loader_errs)
@@ -1318,6 +1332,7 @@ def run_isolated_diagnostic(
             emu_binds=emu_binds,
             guest_argv=["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/lib/libopenxr_monado.so"],
             timeout_s=timeout_s,
+            qemu_cpu=qemu_cpu,
         )
         ldd_monado_errs = _check_ldd_output("ldd_monado", ldd_monado, REQUIRED_MONADO_LINKED_LIBS)
         all_errors.extend(ldd_monado_errs)
@@ -1354,6 +1369,7 @@ def run_isolated_diagnostic(
                 override_libdir=ov_libdir,
                 extra_env=env_extra,
                 timeout_s=timeout_s,
+                qemu_cpu=qemu_cpu,
             )
             parsed: dict[str, Any] | None = None
             try:
@@ -1379,7 +1395,8 @@ def run_isolated_diagnostic(
         "diagnostic": "frico-real-monado-openxr-client-abi",
         "status": "pass" if not all_errors else "fail",
         "isolation": {
-            "runner": "bwrap --unshare-all --clearenv + qemu-aarch64",
+            "runner": f"bwrap --unshare-all --clearenv + qemu-aarch64 -cpu {qemu_cpu}",
+            "qemu_cpu": qemu_cpu,
             "network_access": False,
             "host_user_files_mounted": False,
             "hardware_devices_mounted": False,

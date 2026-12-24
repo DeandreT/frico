@@ -67,6 +67,7 @@ DEFAULT_EXTRACT_TIMEOUT = 60.0
 DEFAULT_PROBE_TIMEOUT = 60.0
 DEFAULT_RENDER_TIMEOUT = 240.0
 DEFAULT_FETCH_TIMEOUT = 60.0
+DEFAULT_QEMU_CPU = "cortex-a76"
 
 HOST_LDSO_CANDIDATES = (
     "/usr/lib/ld-linux-x86-64.so.2",
@@ -665,6 +666,7 @@ def run_in_bwrap(
     *,
     timeout: float,
     lp_threads: int | None = None,
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> subprocess.CompletedProcess[str]:
     """Run frico-gfx-check-aarch64 inside networkless, device-isolated bwrap + qemu-aarch64."""
     cmd = [
@@ -699,6 +701,7 @@ def run_in_bwrap(
         "/host/ld-linux-x86-64.so.2",
         "--library-path", "/host/lib",
         "/host/qemu-aarch64",
+        "-cpu", qemu_cpu,
         "/usr/bin/frico-gfx-check-aarch64",
         *extra_args,
     ])
@@ -706,7 +709,7 @@ def run_in_bwrap(
         cmd,
         timeout=timeout,
         check=False,
-        label=f"bwrap+qemu-aarch64 {' '.join(extra_args)}",
+        label=f"bwrap+qemu-aarch64 -cpu {qemu_cpu} {' '.join(extra_args)}",
     )
 
 

@@ -59,6 +59,7 @@ MAX_PKG_COMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_PKG_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_CONFIG_READ_BYTES = 256 * 1024
 MAX_OPTIN_PLUGIN_BYTES = 4 * 1024 * 1024
+DEFAULT_QEMU_CPU = "cortex-a76"
 _DEPEND_EQ_RE = re.compile(r"^([a-zA-Z0-9@._+-]+)=([^\s<>=]+)$")
 _LIBPW_SONAME_RE = re.compile(r"^usr/lib/libpipewire-0\.3\.so\.0\.(\d+)(\d{2})\.(\d+)$")
 _LIBPW_BASENAME_RE = re.compile(r"^libpipewire-0\.3\.so\.0\.(\d+)(\d{2})\.(\d+)$")
@@ -595,6 +596,7 @@ def build_bwrap_qemu_cmd(
     wireplumber_config_mode: bool = False,
     extra_ro_binds: list[tuple[Path, str]] | None = None,
     extra_env: dict[str, str] | None = None,
+    qemu_cpu: str = DEFAULT_QEMU_CPU,
 ) -> list[str]:
     """Construct a network-free ``bwrap --unshare-all`` command with zero host audio/camera/config mounts."""
     binds = host_binds if host_binds is not None else _discover_qemu_host_binds(qemu_bin)
@@ -672,6 +674,8 @@ def build_bwrap_qemu_cmd(
             "/run",
             "--",
             str(qemu_bin),
+            "-cpu",
+            qemu_cpu,
             "-L",
             "/arm64root",
             *guest_argv,
@@ -2166,6 +2170,7 @@ def verify_audio_sandbox(
             "isolation": {
                 "sandbox": "bwrap --unshare-all --die-with-parent --clearenv",
                 "emulator": str(qemu_bin),
+                "qemu_cpu": DEFAULT_QEMU_CPU,
                 "network_isolated": True,
                 "real_audio_or_camera_devices": False,
                 "host_configs_or_sockets_mounted": False,

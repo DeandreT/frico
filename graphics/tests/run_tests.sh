@@ -18,6 +18,7 @@ GFX_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 VULKAN_INCLUDE_DIR="${VULKAN_INCLUDE_DIR:-/usr/include/vulkan}"
 VK_VIDEO_INCLUDE_DIR="${VK_VIDEO_INCLUDE_DIR:-/usr/include/vk_video}"
 LVP_ICD="${LVP_ICD:-/usr/share/vulkan/icd.d/lvp_icd.json}"
+QEMU_CPU="cortex-a76"
 
 if [[ ! -f "${VULKAN_INCLUDE_DIR}/vulkan.h" ]]; then
     echo "ERROR: Khronos Vulkan headers not found at ${VULKAN_INCLUDE_DIR}/vulkan.h" >&2
@@ -360,7 +361,7 @@ if command -v zig >/dev/null 2>&1; then
         FILE_HARNESS="$(file "${TMPD}/test_aarch64_harness")"
         echo "Built: ${FILE_HARNESS}"
         echo "${FILE_HARNESS}" | grep -q "ARM aarch64"
-        qemu-aarch64 "${TMPD}/test_aarch64_harness" "${FIX}"
+        qemu-aarch64 -cpu "${QEMU_CPU}" "${TMPD}/test_aarch64_harness" "${FIX}"
     else
         echo "SKIP: qemu-aarch64 not found; skipped ARM64 runtime execution"
     fi
