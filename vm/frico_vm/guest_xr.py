@@ -55,12 +55,41 @@ MAX_UNPACKED_INITRD_BYTES = 212 * MIB
 MAX_CLIENT_BYTES = 2 * MIB
 GUEST_MEMORY_MIB = 1024
 GUEST_TIMEOUT_SECONDS = 120
+ZINK_GUEST_TIMEOUT_SECONDS = 180
+ZINK_SERVICE_TIMEOUT_SECONDS = 155
+MAX_EXT4_MANIFEST_BYTES = 64 * MIB
+ZINK_PROBE_SOURCE = Path(__file__).with_name("guest_zink_probe.c")
+ZINK_GLIBC_TARGET = "aarch64-linux-gnu.2.34"
+DEFAULT_KHRONOS_INCLUDE_DIR = Path("/usr/include")
+ZINK_REQUIRED_HEADERS: tuple[tuple[str, str], ...] = (
+    ("EGL", "egl.h"),
+    ("EGL", "eglplatform.h"),
+    ("EGL", "eglext.h"),
+    ("GLES2", "gl2.h"),
+    ("GLES2", "gl2platform.h"),
+    ("KHR", "khrplatform.h"),
+)
 CASES = (
     "stereo_vulkan_render",
     "stereo_negative_no_service",
     "stereo_negative_no_icd",
     "stereo_negative_software_gpu_rejected",
 )
+ZINK_CASES = (
+    "zink_egl_surfaceless_fbo",
+    "zink_egl_pbuffer",
+    "zink_negative_software_disallowed",
+    "zink_negative_turnip_no_gpu",
+    "zink_negative_missing_icd",
+)
+ZINK_EXPECTED_FNV1A_64 = "e6a7a84477e68325"
+ZINK_EXPECTED_SAMPLES = {
+    "left_8_16": [224, 64, 32, 255],
+    "seam_left_31_16": [224, 64, 32, 255],
+    "seam_right_32_16": [32, 208, 96, 255],
+    "bottom_right_48_16": [32, 208, 96, 255],
+    "top_right_48_48": [20, 40, 180, 255],
+}
 
 # These verified Holo Core/Overpressure native members must come from the disk,
 # never from the test payload. libc and PID 1 are checked by native boot preflight.
@@ -71,6 +100,31 @@ DISK_RUNTIME = {
     "/usr/lib/libvulkan.so.1.4.328": "9858a253ce4a125eb0408f5b309657dd96f5f032b630d2cd8a54a8f445eda238",
     "/usr/share/openxr/1/openxr_monado.json": "a6fe164702281f786bcc9c3a4e1951d8fedade04bd56570ce503c6f62ebee538",
 }
+
+# Pinned GLVND, Mesa 26.3 Gallium Zink, Turnip, and lm_sensors disk providers
+# required only when --check-zink is requested (verified from pinned archives).
+DISK_ZINK_PROVIDERS = {
+    "/usr/lib/libEGL.so.1.1.0": "79223aa30df1184b99a70f7935c699b0f9f624bad1b4a63fbfdc23871d356587",
+    "/usr/lib/libGLESv2.so.2.1.0": "15bdc3b5c87d70c18ac299358916270c3a37dd6ad20236c59fb2ec741994e041",
+    "/usr/lib/libGLdispatch.so.0.0.0": "a0175a0a42544c21b534461f3af476aa4eb3c1ff014ed74e2cb5fb9324290382",
+    "/usr/lib/libEGL_mesa.so.0.0.0": "e53003030042c8b7c5ddbbfc6d062a99f96267c3f90309a23c60f18e102bcb17",
+    "/usr/lib/libgallium-26.3.0-devel.so": "b36c74477743ddd2dc5981809586d96480d1d1d093646587e3833738037a4571",
+    "/usr/lib/libsensors.so.5.0.0": "1f0f05ab968f5fec401ecd476096cd7190d61a61cc97d9330dd4e5c45a84e794",
+    "/usr/share/glvnd/egl_vendor.d/50_mesa.json": "cd3881df4227c13ca7f9cfe6c78820f21d5f7a00a41b299214f6f827e63be369",
+    "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json": "cc9f974db555ed4db5d4dc7f6a90efe6a69db1c4ac677684cfffd4d0addb9032",
+    "/usr/lib/libvulkan_freedreno.so": "9106f6912b452fa95a1f6a1c2289dcc5adb7e4369cc6a8d45de8462314eb5497",
+}
+DISK_ZINK_SYMLINKS = {
+    "/usr/lib/libEGL.so.1": "libEGL.so.1.1.0",
+    "/usr/lib/libGLESv2.so.2": "libGLESv2.so.2.1.0",
+    "/usr/lib/libGLdispatch.so.0": "libGLdispatch.so.0.0.0",
+    "/usr/lib/libEGL_mesa.so.0": "libEGL_mesa.so.0.0.0",
+    "/usr/lib/libsensors.so.5": "libsensors.so.5.0.0",
+}
+DISK_ZINK_FORBIDDEN = (
+    "/usr/lib/libvulkan_lvp.so",
+    "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+)
 
 # Package version/archive digests remain in the existing Lavapipe manifest.
 # Each tuple is (archive member basename, guest SONAME, exact byte size).
@@ -227,8 +281,85 @@ def _verifier_digests(expected: dict[str, str]) -> dict[str, str]:
     return {"/usr/lib/systemd/systemd": systemd, **DISK_RUNTIME}
 
 
+def _verify_zink_disk_providers(ext4_manifest_path: str | Path | None) -> dict[str, str]:
+    if not ext4_manifest_path:
+        raise GuestXRError(
+            "--check-zink requires a verified native ext4 manifest with pinned GLVND and Mesa 26.3 Zink providers"
+        )
+    manifest_path = Path(ext4_manifest_path)
+    try:
+        st = manifest_path.lstat()
+    except OSError as exc:
+        raise GuestXRError(f"Cannot stat verified ext4 manifest for --check-zink: {exc}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise GuestXRError(f"Refusing non-regular or symlink ext4 manifest for --check-zink: {manifest_path}")
+    if st.st_size > MAX_EXT4_MANIFEST_BYTES:
+        raise GuestXRError(f"Ext4 manifest exceeds {MAX_EXT4_MANIFEST_BYTES} bytes: {manifest_path}")
+    try:
+        doc = json.loads(manifest_path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise GuestXRError(f"Failed reading verified ext4 manifest for --check-zink: {exc}") from exc
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise GuestXRError("Verified ext4 manifest has missing or empty entries list")
+
+    by_path: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            raise GuestXRError("Verified ext4 manifest contains malformed entry")
+        rel = item["path"].lstrip("/")
+        if not rel:
+            continue
+        if rel in by_path:
+            raise GuestXRError(f"Verified ext4 manifest contains duplicate entry /{rel}")
+        by_path[rel] = item
+
+    problems: list[str] = []
+    for abs_path, pinned_sha in DISK_ZINK_PROVIDERS.items():
+        rel = abs_path.lstrip("/")
+        rec = by_path.get(rel)
+        if rec is None:
+            problems.append(f"missing {abs_path}")
+        elif rec.get("kind") != "file" or rec.get("sha256") != pinned_sha:
+            problems.append(f"unpinned or non-file {abs_path}")
+    for abs_path, expected_link in DISK_ZINK_SYMLINKS.items():
+        rel = abs_path.lstrip("/")
+        rec = by_path.get(rel)
+        if rec is None:
+            problems.append(f"missing symlink {abs_path}")
+        elif rec.get("kind") != "symlink" or rec.get("linkname") != expected_link:
+            problems.append(f"unexpected symlink target for {abs_path}")
+    for abs_path in DISK_ZINK_FORBIDDEN:
+        if abs_path.lstrip("/") in by_path:
+            problems.append(f"forbidden Lavapipe file on disk: {abs_path}")
+    if problems:
+        raise GuestXRError(
+            "--check-zink requires a verified Gamescope-enabled native disk with pinned GLVND and "
+            "Mesa 26.3 Zink providers (no on-disk Lavapipe): " + "; ".join(problems)
+        )
+    return dict(DISK_ZINK_PROVIDERS)
+
+
+def _units_for_mode(check_zink: bool) -> dict[str, str]:
+    if not check_zink:
+        return UNITS
+    units = dict(UNITS)
+    units["frico-guest-xr.service"] = units["frico-guest-xr.service"].replace(
+        "TimeoutStartSec=95s\n",
+        f"Environment=FRICO_GUEST_XR_CHECK_ZINK=1\nTimeoutStartSec={ZINK_SERVICE_TIMEOUT_SECONDS}s\n",
+        1,
+    )
+    return units
+
+
 def _build_bootstrap(
-    output: Path, inputs: Path, verification: Any, client: bytes,
+    output: Path,
+    inputs: Path,
+    verification: Any,
+    client: bytes,
+    *,
+    zink_probe: bytes | None = None,
+    extra_disk_digests: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], list[dict[str, Any]]]:
     entries = [CpioEntry(path, stat.S_IFDIR | 0o755) for path in (
         "dev", "proc", "sys", "run", "sysroot", "usr", "usr/bin", "usr/lib", "units",
@@ -249,14 +380,17 @@ def _build_bootstrap(
         entries.extend(extract_allowlisted_entries(archive, allowed))
     payload, provenance = _lavapipe_payload(inputs)
     payload.append(CpioEntry("payload/bin/frico-xr-stereo-frame", stat.S_IFREG | 0o755, data=client))
+    if zink_probe is not None:
+        payload.append(CpioEntry("payload/bin/frico-zink-probe", stat.S_IFREG | 0o755, data=zink_probe))
     payload_hashes = {f"{XR_RUN}/{p.path.removeprefix('payload/')}": hashlib.sha256(p.data).hexdigest() for p in payload}
-    hashes = {**_verifier_digests(verification.expected_guest_digests), **payload_hashes}
+    hashes = {**_verifier_digests(verification.expected_guest_digests), **(extra_disk_digests or {}), **payload_hashes}
     entries.extend(payload)
     entries.append(_text_entry("payload/SHA256SUMS", "".join(f"{digest}  {path}\n" for path, digest in hashes.items())))
     entries.append(_text_entry("init", INIT, executable=True))
     guest = Path(__file__).with_name("guest_xr_guest.sh").read_text(encoding="utf-8")
     entries.append(_text_entry("payload/check.sh", guest, executable=True))
-    entries.extend(_text_entry(f"units/{name}", body) for name, body in UNITS.items())
+    units = _units_for_mode(zink_probe is not None)
+    entries.extend(_text_entry(f"units/{name}", body) for name, body in units.items())
     archive_data = encode_cpio_newc(entries)
     if len(archive_data) > MAX_UNPACKED_INITRD_BYTES:
         raise GuestXRError("Unpacked XR initramfs exceeds its dedicated byte cap")
@@ -300,14 +434,76 @@ def _build_client(stereo: Any, scratch: Path) -> bytes:
     return data
 
 
-def _run_qemu(cmd: list[str], scratch: Path) -> tuple[int | None, bool, bytes]:
+def compile_zink_probe(
+    output_bin: Path,
+    *,
+    work_dir: Path,
+    src_path: Path = ZINK_PROBE_SOURCE,
+    include_root: Path = DEFAULT_KHRONOS_INCLUDE_DIR,
+    timeout_seconds: int = 90,
+) -> bytes:
+    """Cross-compile the isolated ARM64 EGL/GLES Zink probe using zig cc."""
+    try:
+        src_st = src_path.lstat()
+    except OSError as exc:
+        raise GuestXRError(f"Zink probe source missing: {src_path}") from exc
+    if not stat.S_ISREG(src_st.st_mode):
+        raise GuestXRError(f"Refusing non-regular or symlink Zink probe source: {src_path}")
+
+    for subdir, header in ZINK_REQUIRED_HEADERS:
+        if not (include_root / subdir / header).is_file():
+            raise GuestXRError(f"Missing Khronos header {include_root / subdir / header} required for --check-zink")
+
+    zig = shutil.which("zig")
+    if not zig:
+        raise GuestXRError("zig compiler not found in PATH for --check-zink probe compilation")
+
+    zig_local = work_dir / "zink-zig-local-cache"
+    zig_global = work_dir / "zink-zig-global-cache"
+    zig_local.mkdir(parents=True, exist_ok=True)
+    zig_global.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["ZIG_LOCAL_CACHE_DIR"] = str(zig_local)
+    env["ZIG_GLOBAL_CACHE_DIR"] = str(zig_global)
+
+    output_bin.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="zink-headers-", dir=work_dir) as tmp_headers:
+        hdr_dir = Path(tmp_headers)
+        for subdir in ("EGL", "GLES2", "KHR"):
+            (hdr_dir / subdir).symlink_to((include_root / subdir).resolve())
+        cmd = [
+            zig, "cc",
+            "-target", ZINK_GLIBC_TARGET,
+            "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+            f"-I{hdr_dir}",
+            "-o", str(output_bin),
+            str(src_path),
+            "-ldl",
+        ]
+        try:
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_seconds, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise GuestXRError(f"Zink probe compilation timed out after {timeout_seconds}s") from exc
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise GuestXRError(f"Zink probe compilation failed (rc={res.returncode}): {detail[:1000]}")
+    with output_bin.open("rb") as stream:
+        data = stream.read(MAX_CLIENT_BYTES + 1)
+    if len(data) > MAX_CLIENT_BYTES:
+        raise GuestXRError("Zink probe exceeds its dedicated byte cap")
+    validate_aarch64_elf_bytes(data, "zink probe")
+    return data
+
+
+def _run_qemu(cmd: list[str], scratch: Path, *, timeout_seconds: float | None = None) -> tuple[int | None, bool, bytes]:
+    limit = GUEST_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     with subprocess.Popen(
         cmd, cwd=scratch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, bufsize=0, start_new_session=True,
     ) as proc:
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
-        deadline = time.monotonic() + GUEST_TIMEOUT_SECONDS
+        deadline = time.monotonic() + limit
         output = bytearray()
         try:
             while time.monotonic() < deadline:
@@ -333,17 +529,166 @@ _CASE_BLOCK = re.compile(
     r"(.*?)^FRICO_GUEST_XR_STDERR\n(.*?)^FRICO_GUEST_XR_SERVICE\n(.*?)^FRICO_GUEST_XR_END$",
     re.MULTILINE | re.DOTALL,
 )
+_ZINK_BLOCK = re.compile(
+    r"^FRICO_GUEST_ZINK_BEGIN (\w+) ([0-9]{1,3})\n"
+    r"(.*?)^FRICO_GUEST_ZINK_STDERR\n(.*?)^FRICO_GUEST_ZINK_END$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _is_bool(value: Any) -> bool:
+    return type(value) is bool
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_rgba(value: Any) -> bool:
+    return isinstance(value, list) and len(value) == 4 and all(_is_int(c) and 0 <= c <= 255 for c in value)
+
+
+def evaluate_zink_case(name: str, rc: int, report: Any, stderr: str) -> tuple[bool, list[str], dict[str, Any]]:
+    """Semantically validate one guest Zink EGL/GLES case against its exact contract."""
+    if name not in ZINK_CASES:
+        return False, [f"{name}: unknown Zink case"], {"exit_code": rc}
+    if not isinstance(report, dict):
+        return False, [f"{name}: Zink probe report must be a JSON object"], {"exit_code": rc}
+
+    failures: list[str] = []
+    if not _is_int(report.get("schema_version")) or report.get("schema_version") != 1:
+        failures.append(f"{name}: unsupported or missing schema_version")
+
+    for field in (
+        "egl_loaded",
+        "gles_loaded",
+        "client_ext_surfaceless",
+        "client_ext_wayland",
+        "client_ext_xcb",
+        "client_ext_device",
+    ):
+        if report.get(field) is not True:
+            failures.append(f"{name}: expected {field}=true")
+
+    positive = name in ("zink_egl_surfaceless_fbo", "zink_egl_pbuffer")
+    if positive:
+        expected_surface = "pbuffer" if name == "zink_egl_pbuffer" else "surfaceless_fbo"
+        if rc != 0:
+            failures.append(f"{name}: expected exit 0, got {rc}")
+        if report.get("stage") != "complete":
+            failures.append(f"{name}: expected stage='complete', got {report.get('stage')!r}")
+        if report.get("error") != "":
+            failures.append(f"{name}: unexpected probe error: {report.get('error')!r}")
+        if report.get("egl_initialized") is not True:
+            failures.append(f"{name}: expected egl_initialized=true")
+        if report.get("egl_major") != 1 or not _is_int(report.get("egl_major")) or report.get("egl_minor") != 5 or not _is_int(report.get("egl_minor")):
+            failures.append(f"{name}: expected EGL 1.5")
+        if report.get("egl_error_hex") != "0x3000":
+            failures.append(f"{name}: expected egl_error_hex='0x3000'")
+        if report.get("surface_mode") != expected_surface:
+            failures.append(f"{name}: expected surface_mode={expected_surface!r}, got {report.get('surface_mode')!r}")
+        for field in ("dpy_ext_no_config_context", "dpy_ext_surfaceless_context"):
+            if report.get(field) is not True:
+                failures.append(f"{name}: expected {field}=true")
+        if report.get("egl_vendor") != "Mesa Project" or report.get("egl_version") != "1.5":
+            failures.append(f"{name}: unexpected EGL vendor/version")
+        if report.get("gl_vendor") != "Mesa":
+            failures.append(f"{name}: expected gl_vendor='Mesa', got {report.get('gl_vendor')!r}")
+        renderer = report.get("gl_renderer")
+        if not isinstance(renderer, str) or not renderer.startswith("zink Vulkan 1.4(") or "llvmpipe" not in renderer or "MESA_LLVMPIPE" not in renderer:
+            failures.append(f"{name}: unexpected Zink/Lavapipe renderer: {renderer!r}")
+        gl_version = report.get("gl_version")
+        if not isinstance(gl_version, str) or "OpenGL ES 3.2" not in gl_version or "Mesa 26.3.0-devel" not in gl_version:
+            failures.append(f"{name}: unexpected GLES/Mesa 26.3 version: {gl_version!r}")
+        if report.get("gl_glsl_version") != "OpenGL ES GLSL ES 3.20":
+            failures.append(f"{name}: unexpected GLSL ES version: {report.get('gl_glsl_version')!r}")
+        if report.get("render_ok") is not True:
+            failures.append(f"{name}: expected render_ok=true")
+        expected_ints = {
+            "pixels_total": 4096,
+            "pixels_matched": 4096,
+            "pixels_bad": 0,
+            "max_channel_delta": 0,
+            "region_left_ok": 2048,
+            "region_bottom_right_ok": 1024,
+            "region_top_right_ok": 1024,
+        }
+        for key, expected_val in expected_ints.items():
+            val = report.get(key)
+            if not _is_int(val) or val != expected_val:
+                failures.append(f"{name}: expected {key}={expected_val}, got {val!r}")
+        if report.get("fnv1a_64") != ZINK_EXPECTED_FNV1A_64:
+            failures.append(f"{name}: unexpected pixel digest {report.get('fnv1a_64')!r}")
+        samples = report.get("samples")
+        if not isinstance(samples, dict):
+            failures.append(f"{name}: missing sample pixel dictionary")
+        else:
+            for sample_key, expected_rgba in ZINK_EXPECTED_SAMPLES.items():
+                got_rgba = samples.get(sample_key)
+                if not _is_rgba(got_rgba) or got_rgba != expected_rgba:
+                    failures.append(f"{name}: sample {sample_key} mismatch: {got_rgba!r} != {expected_rgba!r}")
+    else:
+        if rc != 1:
+            failures.append(f"{name}: expected clean negative exit 1, got {rc}")
+        if report.get("stage") != "eglInitialize":
+            failures.append(f"{name}: expected failure at stage='eglInitialize', got {report.get('stage')!r}")
+        if report.get("egl_initialized") is not False:
+            failures.append(f"{name}: expected egl_initialized=false")
+        if report.get("egl_error_hex") != "0x3001":
+            failures.append(f"{name}: expected egl_error_hex='0x3001', got {report.get('egl_error_hex')!r}")
+        if report.get("error") != "eglInitialize failed":
+            failures.append(f"{name}: expected error='eglInitialize failed', got {report.get('error')!r}")
+        if report.get("render_ok") is not False:
+            failures.append(f"{name}: expected render_ok=false")
+        if report.get("surface_mode") != "surfaceless_fbo":
+            failures.append(f"{name}: unexpected surface_mode on negative case: {report.get('surface_mode')!r}")
+        for key in ("egl_major", "egl_minor", "pixels_total", "pixels_matched", "pixels_bad", "max_channel_delta"):
+            val = report.get(key)
+            if not _is_int(val) or val != 0:
+                failures.append(f"{name}: expected {key}=0 on negative case, got {val!r}")
+        for key in ("egl_vendor", "egl_version", "gl_vendor", "gl_renderer", "gl_version", "gl_glsl_version"):
+            if report.get(key) != "":
+                failures.append(f"{name}: unexpected populated {key} on negative case: {report.get(key)!r}")
+        if name == "zink_negative_software_disallowed":
+            if "ZINK: failed to choose pdev" not in stderr:
+                failures.append(f"{name}: missing 'ZINK: failed to choose pdev' stderr evidence")
+            if "VK_ERROR_INCOMPATIBLE_DRIVER" in stderr or "VK_ERROR_INITIALIZATION_FAILED" in stderr:
+                failures.append(f"{name}: failed for wrong Vulkan reason instead of software-GPU rejection")
+        elif name == "zink_negative_turnip_no_gpu":
+            if "VK_ERROR_INITIALIZATION_FAILED" not in stderr or "ZINK: failed to choose pdev" not in stderr:
+                failures.append(f"{name}: missing Turnip no-GPU VK_ERROR_INITIALIZATION_FAILED evidence")
+        elif name == "zink_negative_missing_icd":
+            if "VK_ERROR_INCOMPATIBLE_DRIVER" not in stderr:
+                failures.append(f"{name}: missing VK_ERROR_INCOMPATIBLE_DRIVER evidence")
+
+    detail = {
+        "exit_code": rc,
+        "stage": report.get("stage"),
+        "surface_mode": report.get("surface_mode"),
+        "egl_initialized": report.get("egl_initialized"),
+        "egl_error_hex": report.get("egl_error_hex"),
+        "gl_renderer": report.get("gl_renderer"),
+        "gl_version": report.get("gl_version"),
+        "render_ok": report.get("render_ok"),
+        "pixels_matched": report.get("pixels_matched"),
+        "pixels_total": report.get("pixels_total"),
+        "fnv1a_64": report.get("fnv1a_64"),
+    }
+    return not failures, failures, detail
 
 
 def evaluate_console(
-    output: bytes, exit_code: int | None, timed_out: bool, stereo: Any,
+    output: bytes, exit_code: int | None, timed_out: bool, stereo: Any, *, check_zink: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
     text = output.decode("utf-8", errors="replace").replace("\r\n", "\n")
     errors = []
     observations: dict[str, Any] = {}
     if timed_out or exit_code != 0:
         errors.append(f"QEMU did not shut down normally (exit={exit_code}, timed_out={timed_out})")
-    for marker in ("FRICO_GUEST_XR_DISK_AND_RAM_OK", "FRICO_GUEST_XR_MAPPED_RUNTIME_OK", "FRICO_GUEST_XR_DONE"):
+    markers = ["FRICO_GUEST_XR_DISK_AND_RAM_OK", "FRICO_GUEST_XR_MAPPED_RUNTIME_OK", "FRICO_GUEST_XR_DONE"]
+    if check_zink:
+        markers.append("FRICO_GUEST_XR_ZINK_MAPPED_RUNTIME_OK")
+    for marker in markers:
         if text.splitlines().count(marker) != 1:
             errors.append(f"Missing or duplicated guest proof marker: {marker}")
     if (
@@ -375,6 +720,30 @@ def evaluate_console(
             continue
         observations[name] = {"passed": passed, **detail}
         errors.extend(failures)
+    if not check_zink:
+        if "FRICO_GUEST_ZINK_BEGIN " in text or "FRICO_GUEST_XR_ZINK_MAPPED_RUNTIME_OK" in text:
+            errors.append("Unexpected Zink case evidence when --check-zink was not requested")
+        return observations, errors
+
+    zink_blocks = list(_ZINK_BLOCK.finditer(text))
+    if (
+        tuple(m[1] for m in zink_blocks) != ZINK_CASES
+        or text.count("FRICO_GUEST_ZINK_BEGIN ") != len(ZINK_CASES)
+        or text.count("FRICO_GUEST_ZINK_STDERR") != len(ZINK_CASES)
+        or text.count("FRICO_GUEST_ZINK_END") != len(ZINK_CASES)
+    ):
+        errors.append("Missing, duplicated, or out-of-order Zink case evidence")
+        return observations, errors
+    for block in zink_blocks:
+        name, rc_str, body, stderr = block.groups()
+        try:
+            report = json.loads(body)
+        except (ValueError, RecursionError):
+            errors.append(f"{name}: invalid Zink probe JSON")
+            continue
+        passed, failures, detail = evaluate_zink_case(name, int(rc_str), report, stderr)
+        observations[name] = {"passed": passed, **detail}
+        errors.extend(failures)
     return observations, errors
 
 
@@ -385,7 +754,14 @@ def _unchanged_disk(disk: Path, original: tuple[int, str]) -> str:
     return current[1]
 
 
-def run_check(bundle: Path, inputs: Path, work_dir: Path, expected_sha256: str | None = None) -> dict[str, Any]:
+def run_check(
+    bundle: Path,
+    inputs: Path,
+    work_dir: Path,
+    expected_sha256: str | None = None,
+    *,
+    check_zink: bool = False,
+) -> dict[str, Any]:
     if not work_dir.is_dir() or work_dir.is_symlink():
         raise GuestXRError("--work-dir must be an existing, non-symlink scratch directory")
     work_dir = work_dir.resolve()
@@ -395,6 +771,7 @@ def run_check(bundle: Path, inputs: Path, work_dir: Path, expected_sha256: str |
     if not verification.passed:
         raise GuestXRError("Preflight failed:\n  " + "\n  ".join(verification.errors))
     _verifier_digests(verification.expected_guest_digests)
+    zink_disk_digests = _verify_zink_disk_providers(verification.ext4_manifest_path) if check_zink else None
     assert verification.ext4_path and verification.ext4_sha256 and verification.kernel_path
     initial = verification.ext4_size_bytes, verification.ext4_sha256
     if expected_sha256 is not None and initial[1] != expected_sha256:
@@ -410,7 +787,19 @@ def run_check(bundle: Path, inputs: Path, work_dir: Path, expected_sha256: str |
         initrd = scratch / "bootstrap.cpio.gz"
         _decompress_gzip_kernel(Path(verification.kernel_path), kernel)
         client = _build_client(stereo, scratch)
-        initrd_size, payload, provenance = _build_bootstrap(initrd, inputs, verification, client)
+        zink_probe = (
+            compile_zink_probe(scratch / "frico-zink-probe", work_dir=scratch)
+            if check_zink
+            else None
+        )
+        initrd_size, payload, provenance = _build_bootstrap(
+            initrd,
+            inputs,
+            verification,
+            client,
+            zink_probe=zink_probe,
+            extra_disk_digests=zink_disk_digests,
+        )
         cmd = build_native_boot_qemu_command(
             qemu_bin=qemu, kernel_path=kernel, initramfs_path=initrd, ext4_root_path=disk,
             memory_mb=GUEST_MEMORY_MIB,
@@ -419,16 +808,24 @@ def run_check(bundle: Path, inputs: Path, work_dir: Path, expected_sha256: str |
         cmd[-1] = cmd[-1].replace(f"systemd.unit={NATIVE_BOOT_TARGET}", f"systemd.unit={XR_TARGET}")
         _unchanged_disk(disk, initial)
         try:
-            rc, timed_out, output = _run_qemu(cmd, scratch)
+            rc, timed_out, output = _run_qemu(
+                cmd,
+                scratch,
+                timeout_seconds=ZINK_GUEST_TIMEOUT_SECONDS if check_zink else GUEST_TIMEOUT_SECONDS,
+            )
         finally:
             after = _unchanged_disk(disk, initial)
-    cases, errors = evaluate_console(output, rc, timed_out, stereo)
-    result = {
+    cases, errors = evaluate_console(output, rc, timed_out, stereo, check_zink=check_zink)
+    result: dict[str, Any] = {
         "passed": not errors,
         "boot_ready": False,
         "flashable_image": False,
         "hardware_tested": False,
-        "simulation": "Monado simulated HMD, null compositor, CPU Lavapipe",
+        "simulation": (
+            "Monado simulated HMD, null compositor, Mesa Zink EGL/GLES over CPU Lavapipe"
+            if check_zink
+            else "Monado simulated HMD, null compositor, CPU Lavapipe"
+        ),
         "disk_sha256_before": initial[1],
         "disk_sha256_after": after,
         "bundle_manifest_sha256": verification.bundle_manifest_sha256,
@@ -440,6 +837,9 @@ def run_check(bundle: Path, inputs: Path, work_dir: Path, expected_sha256: str |
         "cases": cases,
         "errors": errors,
     }
+    if check_zink:
+        result["check_zink"] = True
+        result["disk_zink_providers"] = zink_disk_digests
     if errors:
         result["console_tail"] = output[-8192:].decode("utf-8", errors="replace")
     return result
@@ -451,20 +851,31 @@ def _sha256_arg(value: str) -> str:
     return value.lower()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle-dir", required=True, type=Path)
     parser.add_argument("--inputs-dir", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path, help="existing private scratch parent")
     parser.add_argument("--expected-disk-sha256", type=_sha256_arg)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--check-zink",
+        action="store_true",
+        help="also run opt-in Mesa Zink EGL/GLES offscreen checks (requires Gamescope-enabled native disk)",
+    )
+    args = parser.parse_args(argv)
 
     def terminate(signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt(f"signal {signum}")
 
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        report = run_check(args.bundle_dir, args.inputs_dir, args.work_dir, args.expected_disk_sha256)
+        report = run_check(
+            args.bundle_dir,
+            args.inputs_dir,
+            args.work_dir,
+            args.expected_disk_sha256,
+            check_zink=args.check_zink,
+        )
     except KeyboardInterrupt:
         print("Guest XR interrupted", file=sys.stderr)
         return 130
