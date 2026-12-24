@@ -575,12 +575,28 @@ class TestStandaloneOpenMonadoSession(unittest.TestCase):
                 self.assertFalse(rep_hot["ready"], f"Expected >59C failure while {st_val}")
                 self.assertIn("battery_protection", _failed_checks(rep_hot))
 
-            # 58.0 C passes with hot notice warning
-            (batt / "temp").write_text("580\n", encoding="ascii")
-            rep_warn = mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)
-            self.assertTrue(rep_warn["ready"], rep_warn["checks"])
-            self.assertTrue(any("58.0 C" in w for w in rep_warn["warnings"]))
+            # Both heat notice endpoints are allowed; only readings above 59.0 C block.
+            for raw, display in (("580\n", "58.0"), ("590\n", "59.0")):
+                with self.subTest(temp=raw):
+                    (batt / "temp").write_text(raw, encoding="ascii")
+                    rep = mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)
+                    self.assertTrue(rep["ready"], rep["checks"])
+                    self.assertTrue(any(f"Battery temp {display} C reached" in w for w in rep["warnings"]))
+
+            # Reject implausibly low and malformed readings, including a valid-looking prefix.
+            for raw in ("-502\n", "3_15\n", "+315\n", "３１５\n", "315\n" + " " * 60 + "junk"):
+                with self.subTest(temp=raw):
+                    (batt / "temp").write_text(raw, encoding="utf-8")
+                    rep = mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)
+                    self.assertFalse(rep["ready"])
+                    self.assertIn("battery_protection", _failed_checks(rep))
+            (batt / "temp").write_text("-500\n", encoding="ascii")
+            self.assertTrue(mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)["ready"])
             (batt / "temp").write_text("315\n", encoding="ascii")
+
+            (batt / "capacity").write_text("7_4\n", encoding="ascii")
+            rep = mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)
+            self.assertIn("battery_protection", _failed_checks(rep))
 
             # 7. <=4% with screen off (bl_power != 0) fails when not charging, passes when Charging
             (batt / "capacity").write_text("4\n", encoding="ascii")
@@ -592,6 +608,34 @@ class TestStandaloneOpenMonadoSession(unittest.TestCase):
             )
             (batt / "status").write_text("Charging\n", encoding="ascii")
             self.assertTrue(mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)["ready"])
+
+            (batt / "status").write_text("Discharging\n", encoding="ascii")
+            bl_power.unlink()
+            rep = mod.run_preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now)
+            self.assertTrue(rep["ready"], rep["checks"])
+            self.assertTrue(any("treats panel as on" in warning for warning in rep["warnings"]))
+
+    def test_generated_launcher_does_not_exec_with_implausible_battery_temp(self) -> None:
+        fixed_now = 1700000100.0
+        with tempfile.TemporaryDirectory(prefix="frico-standalone-battery-cli-") as td:
+            sandbox = Path(td)
+            helper_path, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
+            mod = _load_helper_module(helper_path)
+            (sandbox / "sys/class/power_supply/battery/temp").write_text("-502\n", encoding="ascii")
+            preflight = mod.run_preflight
+
+            def preflight_in_fixture(*, root: Path) -> dict:
+                self.assertEqual(root, Path("/"))
+                return preflight(root=sandbox, env=base_env, machine="aarch64", now=fixed_now, euid=1000)
+
+            with (
+                mock.patch.object(mod, "run_preflight", side_effect=preflight_in_fixture),
+                mock.patch.object(mod.os, "execve") as execve,
+                mock.patch.object(mod.sys, "stderr") as stderr,
+            ):
+                self.assertEqual(mod.main([]), 2)
+                execve.assert_not_called()
+                self.assertTrue(any("below the plausible minimum" in str(call) for call in stderr.write.call_args_list))
 
     def test_regression_systemd_observer_no_host_contact_and_fail_closed(self) -> None:
         """Never invoke host systemctl in tests or on non-PICO hosts; fail closed on bad/ambiguous unit props."""

@@ -539,6 +539,13 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             ("missing_battery_capacity", lambda r: (r / "sys/class/power_supply/battery/capacity").unlink()),
             ("invalid_battery_status", lambda r: (r / "sys/class/power_supply/battery/status").write_text("Broken\n")),
             (
+                "battery_low_with_screen_off",
+                lambda r: (
+                    (r / "sys/class/power_supply/battery/capacity").write_text("4\n"),
+                    (r / "sys/class/backlight/pico4-panel/bl_power").write_text("1\n"),
+                ),
+            ),
+            (
                 "battery_overtemp_while_charging",
                 lambda r: (
                     (r / "sys/class/power_supply/battery/status").write_text("Charging\n"),
@@ -580,6 +587,52 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
                 mutate(root)  # type: ignore[operator]
                 res = mod.assess_offline_target_tree(root, now=now)
                 self.assertFalse(res["launch_allowed"], f"{label} unexpectedly allowed launch")
+
+    def test_battery_temperature_and_capacity_telemetry_boundaries(self) -> None:
+        now = 1700000100.0
+        with tempfile.TemporaryDirectory(prefix="frico-pwr-battery-range-") as tmp:
+            root = Path(tmp) / "target"
+            _build_healthy_offline_tree(root, now=now)
+            batt = root / "sys/class/power_supply/battery"
+            for raw, expected_ready in (
+                ("-502\n", False),
+                ("-500\n", True),
+                ("580\n", True),
+                ("590\n", True),
+                ("591\n", False),
+                ("3_15\n", False),
+                ("+315\n", False),
+                ("３１５\n", False),
+                ("315\n" + " " * 60 + "junk", False),
+            ):
+                with self.subTest(temp=raw):
+                    (batt / "temp").write_text(raw, encoding="utf-8")
+                    res = mod.assess_offline_target_tree(root, now=now)
+                    battery_check = next(c for c in res["checks"] if c["check"] == "battery_protection")
+                    self.assertEqual(battery_check["ok"], expected_ready, battery_check)
+                    self.assertEqual(res["launch_allowed"], expected_ready, res["blocking_reasons"])
+                    self.assertEqual(
+                        any("reached upstream hot notice" in warning for warning in res["warnings"]),
+                        raw in ("580\n", "590\n"),
+                    )
+
+            (batt / "temp").write_text("315\n", encoding="ascii")
+            (batt / "capacity").write_text("7_4\n", encoding="ascii")
+            res = mod.assess_offline_target_tree(root, now=now)
+            self.assertFalse(res["launch_allowed"])
+            self.assertTrue(any("invalid /sys/class/power_supply/battery/capacity" in r for r in res["blocking_reasons"]))
+
+            (batt / "capacity").write_text("4\n", encoding="ascii")
+            (batt / "status").write_text("Charging\n", encoding="ascii")
+            bl_power = root / "sys/class/backlight/pico4-panel/bl_power"
+            bl_power.write_text("1\n", encoding="ascii")
+            self.assertTrue(mod.assess_offline_target_tree(root, now=now)["launch_allowed"])
+
+            (batt / "status").write_text("Discharging\n", encoding="ascii")
+            bl_power.unlink()
+            res = mod.assess_offline_target_tree(root, now=now)
+            self.assertTrue(res["launch_allowed"], res["blocking_reasons"])
+            self.assertTrue(any("treats screen as on" in warning for warning in res["warnings"]))
 
     def test_fan_state_contract_and_daemon_cmdline_regressions_fail_closed(self) -> None:
         now = 1700000100.0
