@@ -92,6 +92,7 @@ make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS"
 
 ## Guides & Components
 
+- [Python tooling](docs/python-tooling.md) — Opt-in pinned developer tools and scoped quality checks.
 - [docs/pico4-backup.md](docs/pico4-backup.md) — Independent PICO 4 backup, restore, and stock OS limits guide
 - [docs/pico4-recovery-evidence.md](docs/pico4-recovery-evidence.md) — Offline assessment of sanitized boot state and local recovery-file evidence
 - [docs/first-device-procedure.md](docs/first-device-procedure.md) — Owner-authorized read-only USB probe and safety stops

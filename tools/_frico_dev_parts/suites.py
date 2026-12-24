@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+"""The developer suite registry and isolated Python test runner."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any, TextIO
+
+from .policy import REPO_ROOT, DevToolError
+
+_LIVE_TEST_ENV_VARS_TO_STRIP: tuple[str, ...] = (
+    "FRICO_NETWORK_STAGED_DIR",
+    "FRICO_NETWORK_WORK_DIR",
+    "FRICO_AUDIO_STAGED_DIR",
+    "FRICO_XR_STAGED_DIR",
+    "FRICO_STAGED_DIR",
+    "FRICO_INPUTS_DIR",
+    "FRICO_KERNEL_TEST_BUNDLE",
+    "FRICO_VIRT_USB_TEST_BUNDLE",
+)
+
+
+@dataclass(frozen=True)
+class PythonTestSuite:
+    name: str
+    pythonpath_parts: tuple[str, ...]
+    test_dir: str
+    pattern: str | None = None
+    opt_in: bool = False
+
+
+PYTHON_TEST_SUITES: tuple[PythonTestSuite, ...] = (
+    PythonTestSuite("root", ("src",), "tests"),
+    PythonTestSuite("board", ("board",), "board/tests"),
+    PythonTestSuite("native", ("native/src", "native/tests"), "native/tests"),
+    PythonTestSuite("steamframe", ("steamframe/src", "steamframe"), "steamframe/tests"),
+    PythonTestSuite("system", ("system/src", "system"), "system/tests"),
+    PythonTestSuite("system-base", ("system/base/src",), "system/base/tests"),
+    PythonTestSuite(
+        "system-gamescope", ("system/gamescope/src",), "system/gamescope/tests"
+    ),
+    PythonTestSuite(
+        "system-audio", ("system/audio",), "system/audio", pattern="test_*.py"
+    ),
+    PythonTestSuite(
+        "system-power", ("system/power",), "system/power", pattern="test_*.py"
+    ),
+    PythonTestSuite(
+        "system-network", ("system/network",), "system/network", pattern="test_*.py"
+    ),
+    PythonTestSuite("target", ("target/src",), "target/tests"),
+    PythonTestSuite("vm", ("vm",), "vm/tests"),
+    PythonTestSuite("xr-driver", ("xr/driver",), "xr/driver/tests"),
+    PythonTestSuite("xr-session", ("xr/session",), "xr/session/tests"),
+    PythonTestSuite("xr-controllers", ("xr/controllers",), "xr/controllers/tests"),
+    PythonTestSuite("bringup-init", ("bringup/init",), "bringup/init"),
+    PythonTestSuite("bringup-image", ("bringup/image",), "bringup/image", opt_in=True),
+    PythonTestSuite(
+        "bringup-kernel", ("bringup/kernel",), "bringup/kernel", opt_in=True
+    ),
+    PythonTestSuite(
+        "bringup-firmware", ("bringup/firmware",), "bringup/firmware", opt_in=True
+    ),
+)
+
+
+def run_python_suites(
+    *,
+    repo_root: Path = REPO_ROOT,
+    selected: list[str] | None = None,
+    verbose: bool = False,
+    list_only: bool = False,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    stream: TextIO | None = None,
+) -> int:
+    """Run existing offline Python unittest suites, each in its own isolated PYTHONPATH."""
+    out = stream if stream is not None else sys.stdout
+    suite_map = {s.name: s for s in PYTHON_TEST_SUITES}
+
+    if selected:
+        suites: list[PythonTestSuite] = []
+        seen: set[str] = set()
+        for name in selected:
+            if name not in suite_map:
+                raise DevToolError(
+                    f"Unknown Python suite {name!r}; available: {', '.join(suite_map)}"
+                )
+            if name not in seen:
+                suites.append(suite_map[name])
+                seen.add(name)
+    else:
+        suites = [
+            suite for suite in PYTHON_TEST_SUITES if list_only or not suite.opt_in
+        ]
+
+    if list_only:
+        for suite in suites:
+            pypath = os.pathsep.join(suite.pythonpath_parts)
+            pat = f" -p {suite.pattern}" if suite.pattern else ""
+            opt_in = " (opt-in)" if suite.opt_in else ""
+            print(
+                f"{suite.name:15s} PYTHONPATH={pypath:28s} discover{pat} -s {suite.test_dir}{opt_in}",
+                file=out,
+            )
+        return 0
+
+    failures: list[str] = []
+    for suite in suites:
+        resolved_pypath = os.pathsep.join(
+            str((repo_root / p).resolve()) for p in suite.pythonpath_parts
+        )
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        for live_var in _LIVE_TEST_ENV_VARS_TO_STRIP:
+            env.pop(live_var, None)
+        env["PYTHONPATH"] = resolved_pypath
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        cmd = [sys.executable, "-m", "unittest", "discover"]
+        if suite.pattern:
+            cmd.extend(["-p", suite.pattern])
+        cmd.extend(["-s", suite.test_dir])
+        if verbose:
+            cmd.append("-v")
+
+        print(
+            f"==> [{suite.name}] PYTHONPATH={os.pathsep.join(suite.pythonpath_parts)}",
+            file=out,
+            flush=True,
+        )
+        res = runner(cmd, cwd=str(repo_root), env=env, check=False)
+        if res.returncode != 0:
+            failures.append(suite.name)
+
+    if failures:
+        print(f"FAILED Python suite(s): {', '.join(failures)}", file=out)
+        return 1
+    print(f"OK: {len(suites)} isolated offline Python suite(s) passed.", file=out)
+    return 0
