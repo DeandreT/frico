@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 
 [workspace]
-members = ["."]
+members = [".", "artifact-integrity", "boot-image"]
 default-members = ["."]
 resolver = "3"
 
@@ -25,6 +25,7 @@ name = "frico-rs"
 path = "src/main.rs"
 
 [dependencies]
+artifact-integrity = { path = "artifact-integrity" }
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
