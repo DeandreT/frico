@@ -20,6 +20,8 @@ use crate::staged_tree::{
     verify_staged_tree_with_file_limit,
 };
 
+pub(crate) const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "policy", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TreeRequest {
@@ -31,6 +33,7 @@ pub(crate) enum TreeRequest {
     TargetOverlay {
         root_hex: String,
         manifest_sha256: String,
+        expected_tree_sha256: Option<String>,
         file_limit: Option<(usize, u64)>,
     },
 }
@@ -204,10 +207,31 @@ impl TargetEntry {
 #[derive(Serialize)]
 pub(crate) struct TargetVerdict {
     canonical_tree_sha256: Sha256Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree_pin_matched: Option<bool>,
     checked_dirs: usize,
     checked_symlinks: usize,
     overlay_stamp: FileStamp,
     files: Vec<TargetFile>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ManifestPinVerdict {
+    manifest_sha256: Sha256Digest,
+    pin_matched: bool,
+}
+
+/// Check the caller's pin against its bounded buffer without opening a path.
+pub(crate) fn check_manifest_pin(bytes: &[u8], expected: &str) -> Option<ManifestPinVerdict> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let expected = Sha256Digest::parse_strict(expected).ok()?;
+    let manifest_sha256 = Sha256Digest::of(bytes);
+    Some(ManifestPinVerdict {
+        manifest_sha256,
+        pin_matched: manifest_sha256.ct_eq(&expected),
+    })
 }
 
 /// Python owns the manifest schema. Read only the records from the exact bytes it parsed,
@@ -215,10 +239,14 @@ pub(crate) struct TargetVerdict {
 pub(crate) fn verify_target(
     root_hex: &str,
     manifest_sha256: &str,
+    expected_tree_sha256: Option<&str>,
     file_limit: Option<(usize, u64)>,
 ) -> Result<TargetVerdict, Refusal> {
-    const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
     let pin = Sha256Digest::parse_strict(manifest_sha256).map_err(|_| Refusal::InvalidTreeInput)?;
+    let tree_pin = expected_tree_sha256
+        .map(Sha256Digest::parse_strict)
+        .transpose()
+        .map_err(|_| Refusal::InvalidTreeInput)?;
     let raw = hex::decode(root_hex).map_err(|_| Refusal::InvalidTreeInput)?;
     let stage = open_explicit_root(&raw)?;
     let stage_stat = fstat(&stage).map_err(|_| Refusal::StagedTreeRefused)?;
@@ -228,7 +256,7 @@ pub(crate) fn verify_target(
     let name = OsStr::new("manifest.json");
     let manifest = open_regular_at(stage.as_fd(), name).map_err(|_| Refusal::TargetManifest)?;
     let manifest_stat = fstat(&manifest).map_err(|_| Refusal::TargetManifest)?;
-    let bytes = read_regular_from_start(manifest.as_fd(), MAX_MANIFEST_BYTES)
+    let bytes = read_regular_from_start(manifest.as_fd(), MAX_MANIFEST_BYTES as u64)
         .map_err(|_| Refusal::TargetManifest)?;
     if !Sha256Digest::of(&bytes).ct_eq(&pin) {
         return Err(Refusal::TargetManifest);
@@ -277,10 +305,12 @@ pub(crate) fn verify_target(
         &manifest_stat,
         &lstat_at(bound.as_fd(), name).map_err(|_| Refusal::TargetManifest)?,
     )?;
+    let canonical_tree_sha256 = report
+        .canonical_tree_sha256
+        .ok_or(Refusal::StagedTreeRefused)?;
     Ok(TargetVerdict {
-        canonical_tree_sha256: report
-            .canonical_tree_sha256
-            .ok_or(Refusal::StagedTreeRefused)?,
+        canonical_tree_sha256,
+        tree_pin_matched: tree_pin.map(|pin| canonical_tree_sha256.ct_eq(&pin)),
         checked_dirs: report.checked_dirs,
         checked_symlinks: report.checked_symlinks,
         overlay_stamp: file_stamp(&overlay_stat),

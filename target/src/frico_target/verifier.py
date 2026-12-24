@@ -845,7 +845,6 @@ def verify_staged_target(
 
         try:
             manifest_raw = read_confined_regular(stage_fd, "manifest.json", MAX_MANIFEST_BYTES)
-            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
         except (OSError, ValueError) as exc:
             raise VerifyError(f"Missing or invalid manifest.json in {stage_dir}: {exc}") from exc
 
@@ -858,23 +857,28 @@ def verify_staged_target(
         overlay_st = os.fstat(overlay_fd)
         errors.extend(check_overlay_dir_mode("", overlay_st.st_mode))
 
-        pin_supplied = expected_manifest_sha256 is not None or expected_tree_sha256 is not None
-        pin_matched = True
-        if expected_manifest_sha256 is not None:
-            exp_m = expected_manifest_sha256.strip().lower()
-            if not _is_sha256(exp_m):
-                errors.append(f"Invalid expected_manifest_sha256: {expected_manifest_sha256!r}")
-                pin_matched = False
-            elif manifest_sha != exp_m:
-                errors.append(
-                    f"manifest.json SHA-256 mismatch against expected pin: expected {exp_m}, got {manifest_sha}"
-                )
-                pin_matched = False
-
         try:
             manifest = json.loads(manifest_raw.decode("utf-8"))
         except (ValueError, RecursionError) as exc:
             raise VerifyError(f"Cannot parse {manifest_path}: invalid UTF-8/JSON: {exc}") from exc
+
+        pin_supplied = expected_manifest_sha256 is not None or expected_tree_sha256 is not None
+        exp_m = expected_manifest_sha256.strip().lower() if expected_manifest_sha256 is not None else None
+        exp_t = expected_tree_sha256.strip().lower() if expected_tree_sha256 is not None else None
+        if _is_sha256(exp_m):
+            from frico_system.native_boundary import check_manifest_pin
+
+            manifest_sha, pin_matched = check_manifest_pin(manifest_raw, exp_m)
+            if not pin_matched:
+                errors.append(
+                    f"manifest.json SHA-256 mismatch against expected pin: expected {exp_m}, got {manifest_sha}"
+                )
+        else:
+            # For an unpinned manifest this digest binds Rust's reread to the bytes just parsed.
+            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+            pin_matched = expected_manifest_sha256 is None
+            if not pin_matched:
+                errors.append(f"Invalid expected_manifest_sha256: {expected_manifest_sha256!r}")
 
         (
             schema_errors,
@@ -910,7 +914,10 @@ def verify_staged_target(
                 if dsp_record and dsp_record.get("kind") == "file" else None
             )
             try:
-                report = verify_target_tree(stage_dir, manifest_sha, paths, file_indexes, file_limit)
+                report = verify_target_tree(
+                    stage_dir, manifest_sha, paths, file_indexes, file_limit,
+                    expected_tree_sha256=exp_t if _is_sha256(exp_t) else None,
+                )
                 if report.overlay_stamp != file_stamp(os.fstat(overlay_fd)):
                     raise StagedTreeRefusal("overlay/ changed during staged-tree verification")
             except StagedTreeRefusal as exc:
@@ -959,11 +966,10 @@ def verify_staged_target(
             errors.append("Cannot compute canonical overlay_tree_sha256 because staged_files contains malformed records")
 
         if expected_tree_sha256 is not None:
-            exp_t = expected_tree_sha256.strip().lower()
             if not _is_sha256(exp_t):
                 errors.append(f"Invalid expected_tree_sha256: {expected_tree_sha256!r}")
                 pin_matched = False
-            elif recomputed_tree_sha != exp_t:
+            elif report is None or report.tree_pin_matched is not True:
                 errors.append(
                     f"overlay_tree_sha256 mismatch against expected pin: expected {exp_t}, got {recomputed_tree_sha!r}"
                 )

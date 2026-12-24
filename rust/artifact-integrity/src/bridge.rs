@@ -9,6 +9,8 @@
 //! `stage_pinned_package` streams candidate bytes, then the JSON response and
 //! its big-endian u32 length. Discard all candidate bytes unless the final
 //! response authenticates their exact length and digest.
+//! The manifest pin frame carries a 64-byte ASCII digest followed by
+//! the caller's already-read manifest bytes; it cannot request filesystem I/O.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -20,11 +22,13 @@ use serde::{Deserialize, Serialize};
 use crate::digest::Sha256Digest;
 use crate::file_bridge::{self, FileError, FileRequest};
 use crate::overlay::{OverlayError, verify_overlay_manifest};
-use crate::staged_tree_bridge::{self, TreeRequest};
+use crate::staged_tree_bridge::{self, MAX_MANIFEST_BYTES, TreeRequest};
 
 pub const PROTOCOL: &str = "frico.artifact.bridge.v1";
-/// Requests carry a path and a pin; anything larger is not a valid request.
+/// Limit for ordinary JSON requests.
 pub const REQUEST_LIMIT: usize = 64 * 1024;
+const MANIFEST_PIN_PREFIX: &[u8] = b"frico.manifest-pin.v1\0";
+const MANIFEST_PIN_BYTES: usize = 64;
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_REFUSED: u8 = 2;
@@ -142,6 +146,14 @@ pub fn run_python_v1(input: &[u8]) -> BridgeOutput {
 }
 
 fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
+    if let Some(frame) = input.strip_prefix(MANIFEST_PIN_PREFIX) {
+        let verdict = frame
+            .split_at_checked(MANIFEST_PIN_BYTES)
+            .and_then(|(pin, bytes)| {
+                staged_tree_bridge::check_manifest_pin(bytes, std::str::from_utf8(pin).ok()?)
+            });
+        return verdict.map_or_else(invalid_request, success);
+    }
     if input.len() > REQUEST_LIMIT {
         return invalid_request();
     }
@@ -186,8 +198,14 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
         Request::VerifyStagedTree(TreeRequest::TargetOverlay {
             root_hex,
             manifest_sha256,
+            expected_tree_sha256,
             file_limit,
-        }) => match staged_tree_bridge::verify_target(&root_hex, &manifest_sha256, file_limit) {
+        }) => match staged_tree_bridge::verify_target(
+            &root_hex,
+            &manifest_sha256,
+            expected_tree_sha256.as_deref(),
+            file_limit,
+        ) {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
         },
@@ -235,12 +253,21 @@ fn verify_overlay(dir_hex: &str, expected_manifest_sha256: Option<&str>) -> Brid
 #[must_use]
 pub fn serve_stdio() -> u8 {
     let mut input = Vec::new();
-    let limit = u64::try_from(REQUEST_LIMIT)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    if std::io::stdin()
-        .lock()
-        .take(limit)
+    let mut stdin = std::io::stdin().lock();
+    if (&mut stdin)
+        .take(MANIFEST_PIN_PREFIX.len() as u64)
+        .read_to_end(&mut input)
+        .is_err()
+    {
+        return 70;
+    }
+    let limit = if input.starts_with(MANIFEST_PIN_PREFIX) {
+        MANIFEST_PIN_PREFIX.len() + MANIFEST_PIN_BYTES + MAX_MANIFEST_BYTES
+    } else {
+        REQUEST_LIMIT
+    };
+    if stdin
+        .take((limit + 1 - input.len()) as u64)
         .read_to_end(&mut input)
         .is_err()
     {
@@ -282,6 +309,36 @@ pub fn serve_tree_digest_stdio() -> u8 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn manifest_pin_frame_hashes_only_the_bounded_buffer() {
+        let manifest = b"synthetic manifest bytes".repeat(3000);
+        assert!(manifest.len() > REQUEST_LIMIT);
+        let observed = Sha256Digest::of(&manifest).to_hex();
+        let wrong = "0".repeat(MANIFEST_PIN_BYTES);
+        for (pin, matched) in [(observed.as_str(), true), (wrong.as_str(), false)] {
+            let request = [MANIFEST_PIN_PREFIX, pin.as_bytes(), &manifest].concat();
+            let response = run_python_v1(&request);
+            assert_eq!(response.exit_code, EXIT_OK);
+            let body: serde_json::Value = serde_json::from_slice(&response.stdout).unwrap();
+            assert_eq!(body["result"]["manifest_sha256"], observed);
+            assert_eq!(body["result"]["pin_matched"], matched);
+        }
+        let mut oversized = [MANIFEST_PIN_PREFIX, observed.as_bytes()].concat();
+        oversized.resize(oversized.len() + MAX_MANIFEST_BYTES + 1, b'x');
+        for request in [
+            [MANIFEST_PIN_PREFIX, b"short"].concat(),
+            [
+                MANIFEST_PIN_PREFIX,
+                "g".repeat(MANIFEST_PIN_BYTES).as_bytes(),
+            ]
+            .concat(),
+            oversized,
+            vec![b' '; REQUEST_LIMIT + 1],
+        ] {
+            assert_eq!(run_python_v1(&request), invalid_request());
+        }
+    }
 
     #[test]
     fn package_stream_returns_a_bounded_digest_footer() {
