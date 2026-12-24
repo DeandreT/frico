@@ -51,6 +51,8 @@ RECORDED_UPSTREAM_LOCK_MANIFESTS = {
 }
 SOURCE_NAMES = frozenset(
     {
+        ".gitignore",
+        ".python-version",
         "makefile",
         "gnumakefile",
         "kbuild",
@@ -110,6 +112,7 @@ SOURCE_SUFFIXES = frozenset(
         ".comp",
         ".geom",
         ".glsl",
+        ".map",  # Linker version scripts, such as xr/android/probe_exports.map.
         ".json",
         ".toml",
         ".yaml",
