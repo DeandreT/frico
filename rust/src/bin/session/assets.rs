@@ -6,13 +6,12 @@ use rustix::fs::{Access, FileType};
 use serde_json::{Map, Value};
 
 use super::board::{outcome, val};
-use super::firmware;
 use super::root::{Entry, Links, Root, normalize, numbered, quote};
 use super::{BASALT, CALIBRATION, Check, Environment, FAN, GUARD, OPENXR, TURNIP, VIO, WRAPPER};
+use super::{drm, firmware};
 
 const ACTIVE: &str = "/etc/openxr/1/active_runtime.json";
 const MONADO: &str = "/usr/bin/monado-service";
-const MODE: &str = "4320x2160";
 const RW: Access = Access::READ_OK.union(Access::WRITE_OK);
 const RX: Access = Access::READ_OK.union(Access::EXEC_OK);
 
@@ -252,7 +251,7 @@ pub(super) fn slpi(root: &Root) -> Check {
     Check::new(
         "slpi_sensor_dsp",
         outcome(errors, || {
-            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; does not prove live QRTR IMU streaming or prevent upstream Monado simulated_prober fallback on runtime probe failure).".to_owned()
+            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; operator-run hexagonrpcd readiness and live QRTR IMU streaming are unverified, and upstream Monado can still fall back to simulated_prober on runtime probe failure).".to_owned()
         }),
         "Outside this unprivileged session, supply SLPI firmware and start SLPI remoteproc + hexagonrpcd (sensorspd) before launching.",
     )
@@ -269,65 +268,20 @@ fn device_count(root: &Root, dir: &str, prefix: &str) -> usize {
 pub(super) fn gpu(root: &Root) -> Check {
     let mut errors = Vec::new();
     let layout = firmware::adreno(root, &mut errors);
-    for (prefix, label) in [("card", "card*"), ("renderD", "renderD*")] {
-        if device_count(root, "/dev/dri", prefix) == 0 {
-            errors.push(format!(
-                "no readable/writable /dev/dri/{label} node for current user"
-            ));
-        }
-    }
-    let class = "/sys/class/drm";
-    let mut connected = None;
-    let mut observations = Vec::new();
-    for name in root
-        .names(class)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|name| name.starts_with("card") && name.contains("-DSI-"))
-    {
-        let dir = format!("{class}/{name}");
-        if !root
-            .lookup(&dir, Links::Resolve)
-            .is_ok_and(|entry| entry.kind() == FileType::Directory)
-        {
-            continue;
-        }
-        let raw_status = root
-            .text(&format!("{dir}/status"), 64, true)
-            .filter(|text| !text.is_empty());
-        let status = raw_status.as_deref().map_or("unreadable", str::trim);
-        let modes = root
-            .text(&format!("{dir}/modes"), 4096, true)
-            .unwrap_or_default();
-        let modes: Vec<_> = modes
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        observations.push(format!("{name}:status={status},modes={modes:?}"));
-        if status == "connected" && modes.contains(&MODE) {
-            connected = Some(name);
-        }
-    }
-    if connected.is_none() {
-        let detail = if observations.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", observations.join("; "))
-        };
-        errors.push(format!("no connected DSI connector advertising '{MODE}' in /sys/class/drm/card*-DSI-*/modes{detail}"));
-    }
+    let display = drm::inspect(root).unwrap_or_else(|error| {
+        errors.push(error);
+        String::new()
+    });
     Check::new(
         "gpu_and_panel",
         outcome(errors, || {
             format!(
-                "Adreno 650 firmware presence (zap={}, ucode={}; presence only, contents/split segments/signatures not validated), user DRM access, and connected DSI connector {} advertising {MODE} verified in sysfs (resolution only; does not verify refresh rate, rendering, or scanout).",
+                "Adreno 650 firmware presence (zap={}, ucode={}; contents, split segments, and signatures unverified). {display}",
                 firmware::ZAP,
-                layout.unwrap_or_default(),
-                connected.unwrap_or_default()
+                layout.unwrap_or_default()
             )
         }),
-        "Outside this session, supply Adreno 650 firmware at /usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap.mdt (plus sibling .bNN segments if split) and co-located a650_sqe.fw + a650_gmu.bin under /usr/lib/firmware/qcom/ (or legacy flat /usr/lib/firmware/), grant user video/DRM access, and probe the bonded DSI panel so status='connected' and modes lists '4320x2160'.",
+        "Outside this session, supply the required Adreno 650 firmware, use combined Phoenix DRM, grant ordinary-user access to its DPU primary and render nodes, and ensure the bonded panel is bound and advertises 4320x2160.",
     )
 }
 

@@ -64,6 +64,8 @@ _MAINLINE_FAN_ZONES = (
     "gpu-bottom-thermal",
 )
 
+DRM_NODES = {"/dev/dri/card0": (226, 0), "/dev/dri/renderD128": (226, 128)}
+
 
 class _Check(TypedDict):
     check: str
@@ -168,6 +170,7 @@ class StandaloneFixture:
         now: float | None = None,
         forwarded: list[str] | None = None,
         blocked_services: bool = False,
+        drm_nodes: dict[str, tuple[int, int]] | None = None,
     ) -> PreflightReport:
         return cast(
             "PreflightReport",
@@ -175,6 +178,7 @@ class StandaloneFixture:
                 root,
                 {
                     "kind": "inspect",
+                    "drm_nodes": DRM_NODES if drm_nodes is None else drm_nodes,
                     "forwarded": forwarded or [],
                     "blocked_services": blocked_services,
                 },
@@ -217,8 +221,68 @@ def _write_fan_state(sandbox: Path, state: Mapping[str, object]) -> Path:
     return p
 
 
+def _build_drm_fixture(root: Path) -> None:
+    def link(name: Path, target: Path) -> None:
+        name.parent.mkdir(parents=True, exist_ok=True)
+        name.symlink_to(os.path.relpath(target, name.parent))
+
+    soc = root / "sys/devices/platform/soc@0"
+    mdss = soc / "ae00000.display-subsystem"
+    dpu = mdss / "ae01000.display-controller"
+    dsi0 = mdss / "ae94000.dsi"
+    dsi1 = mdss / "ae96000.dsi"
+    gpu = soc / "3d00000.gpu"
+    panel = dsi0 / "ae94000.dsi.0"
+    for device, bus, driver in (
+        (mdss, "platform", "msm-mdss"),
+        (dpu, "platform", "msm_dpu"),
+        (dsi0, "platform", "msm_dsi"),
+        (dsi1, "platform", "msm_dsi"),
+        (gpu, "platform", "adreno"),
+        (panel, "mipi-dsi", "panel-pico4-ls026b3sa"),
+        (dsi1 / "ae96000.dsi.0", "mipi-dsi", None),
+    ):
+        device.mkdir(parents=True, exist_ok=True)
+        bus_dir = root / "sys/bus" / bus
+        link(bus_dir / "devices" / device.name, device)
+        if driver is not None:
+            driver_dir = bus_dir / "drivers" / driver
+            driver_dir.mkdir(parents=True, exist_ok=True)
+            link(device / "driver", driver_dir)
+    of_soc = root / "sys/firmware/devicetree/base/soc@0"
+    of_mdss = of_soc / "display@ae00000"
+    of_dsi = of_mdss / "dsi@ae94000"
+    for device, node, compatible in (
+        (dpu, of_mdss / "dpu@ae01000", b"qcom,sm8250-dpu\0"),
+        (gpu, of_soc / "gpu@3d00000", b"qcom,adreno-650.2\0"),
+        (panel, of_dsi / "panel@0", b"pico,phoenix-ls026b3sa\0"),
+    ):
+        node.mkdir(parents=True, exist_ok=True)
+        (node / "compatible").write_bytes(compatible)
+        link(device / "of_node", node)
+    link(dsi0 / "of_node", of_dsi)
+
+    drm_class = root / "sys/class/drm"
+    for path, (major, minor) in DRM_NODES.items():
+        name = Path(path).name
+        number = f"{major}:{minor}"
+        entry = dpu / "drm" / name
+        entry.mkdir(parents=True)
+        (entry / "dev").write_text(number + "\n", encoding="ascii")
+        link(entry / "device", dpu)
+        link(drm_class / name, entry)
+        link(root / "sys/dev/char" / number, entry)
+    card = dpu / "drm/card0"
+    connector = card / "card0-DSI-1"
+    connector.mkdir()
+    (connector / "status").write_text("connected\n", encoding="ascii")
+    (connector / "modes").write_text("4320x2160\n4320x2160\n", encoding="ascii")
+    link(connector / "device", card)
+    link(drm_class / connector.name, connector)
+
+
 def _build_complete_pico4_sandbox(
-    sandbox: Path, *, now: float | None = None
+    sandbox: Path, *, now: float | None = None, installed_elf: bytes | None = None
 ) -> tuple[Path, dict[str, str]]:
     """Create a realistic, controlled read-only PICO 4 fixture root (no host files touched)."""
     eval_now = time.time() if now is None else float(now)
@@ -240,7 +304,9 @@ def _build_complete_pico4_sandbox(
     # 3. Staged standalone helper, upstream wrapper/binary, OpenXR, Basalt, Turnip ICD, and pico4-power helpers
     helper_dst = sandbox / STANDALONE_HELPER_REL
     helper_dst.parent.mkdir(parents=True, exist_ok=True)
-    helper_dst.write_bytes(load_trusted_standalone_helper())
+    helper_dst.write_bytes(
+        load_trusted_standalone_helper() if installed_elf is None else installed_elf
+    )
     os.chmod(helper_dst, 0o755)
 
     aarch64_so = make_minimal_elf64(e_type=3, e_machine=183)
@@ -300,10 +366,7 @@ def _build_complete_pico4_sandbox(
     (slpi_rp / "name").write_text("slpi\n", encoding="utf-8")
     (slpi_rp / "state").write_text("running\n", encoding="utf-8")
 
-    dsi_conn = sandbox / "sys/class/drm/card0-DSI-1"
-    dsi_conn.mkdir(parents=True)
-    (dsi_conn / "status").write_text("connected\n", encoding="utf-8")
-    (dsi_conn / "modes").write_text("4320x2160\n4320x2160\n", encoding="utf-8")
+    _build_drm_fixture(sandbox)
 
     # 5. User-accessible device nodes + GD32 UART1 sysfs marker
     (sandbox / "sys/class/tty/ttyHS1").mkdir(parents=True)

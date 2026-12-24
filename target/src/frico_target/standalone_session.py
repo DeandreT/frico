@@ -34,12 +34,18 @@ class AssetIdentity:
 
 # Independent pins. A manifest or supplied file never selects a new trusted identity.
 STANDALONE_RUST = AssetIdentity(
-    "946a6bd3b74b471745a9bdb5db0abb2a41e5cca3759240568c763d0efbede009",
-    560880,
+    "f3225e3d60c887feaa8a7636733df3d812b7c95241fef1fe178734bc06b82e20",
+    573952,
     "aarch64",
 )
 STANDALONE_UNIT = AssetIdentity(
     "94cc6b2065dd5c0bc87d4f061b9afd00476b8f5be6afe497b626b03653947a98", 1319, None
+)
+# Released by #140; verify existing stages, but never select it for new staging.
+_PREVIOUS_RUST = AssetIdentity(
+    "946a6bd3b74b471745a9bdb5db0abb2a41e5cca3759240568c763d0efbede009",
+    560880,
+    "aarch64",
 )
 _LEGACY_HELPERS = (
     # Immutable program bytes from 0c68e48, 07f2213, and c9367b5 (also #94).
@@ -65,7 +71,7 @@ def standalone_asset_identity(
     if type(size) is not int or not isinstance(sha256, str):
         return None
     if relative_path == STANDALONE_HELPER_REL:
-        candidates = (STANDALONE_RUST, *_LEGACY_HELPERS)
+        candidates = (STANDALONE_RUST, _PREVIOUS_RUST, *_LEGACY_HELPERS)
     elif relative_path == STANDALONE_UNIT_REL:
         candidates = (STANDALONE_UNIT,)
     else:

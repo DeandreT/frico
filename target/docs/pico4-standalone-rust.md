@@ -17,6 +17,15 @@ passes, using the allowlisted environment and forwarding arguments after
 board, clock, or system-service override. Its reports do not certify
 rendering, tracking, scanout or physical thermal/battery safety.
 
+The display check requires the default combined Phoenix DRM device. It
+matches the primary and render character nodes to that DPU's sysfs
+device numbers, checks access as the caller, and reads the primary's
+connected DSI connector and advertised `4320x2160` mode. It separately
+observes the pinned Adreno and bonded-panel bindings. Split GPU/KMS is
+unsupported. These checks do not open DRM nodes or prove GPU
+initialization, active mode, refresh rate or scanout. Operator-run
+`hexagonrpcd` readiness remains unverified.
+
 ## Offline asset
 
 Use the cached locked dependencies, the installed AArch64 musl target and
@@ -47,9 +56,9 @@ Creating an opt-in stage requires this exact static AArch64 ELF and the
 installed only by the `default` profile. Verification has independent
 digest, byte-length, mode and ELF-role checks. It does not use the staging
 environment variable or trust a digest merely because it appears in the
-manifest. Historical Python helpers from `0c68e48`, `07f2213` and `c9367b5`
-are recognized only for read-only verification by their exact identities.
-The old implementations aren't shipped by the new package.
+manifest. The Rust ELF from #140 and the historical Python helpers from
+`0c68e48`, `07f2213` and `c9367b5` are recognized only for read-only
+verification by their exact identities.
 
 ## Offline tests
 
@@ -58,9 +67,9 @@ Bubblewrap, CPython 3.15.3, and (on x86-64) `qemu-aarch64`. Export
 `FRICO_STANDALONE_SESSION_BIN` as above and `FRICO_DSP_RUNTIME_BIN` from
 the DSP recipe. Those two inputs are also required by
 `target/tests/test_staging_and_system_handoff.py` and
-`native/tests/test_optin_integrations.py`. The native suite also uses its
-usual `FRICO_RS_BIN` artifact verifier. Only the standalone Python suite
-needs the standalone Rust test executable.
+`native/tests/test_optin_integrations.py`. Target staging verification
+and the native suite also use the usual `FRICO_RS_BIN` artifact verifier.
+Only the standalone Python suite needs the standalone Rust test executable.
 
 ```bash
 test_target=$(mktemp -d "$PRIVATE_WORK_DIR/standalone-libtest.XXXXXXXX")
@@ -81,10 +90,27 @@ Rust flags as the release recipe. Select its executable from
 `aarch64-unknown-linux-musl/debug/deps` within the private target directory.
 On x86-64, the test driver uses `qemu-aarch64 -cpu cortex-a76` for it.
 
-The suite builds its own synthetic roots, checks 56 authored preflight
-expectations, and drives the installed ELF inside a Bubblewrap namespace.
-The test-only native Rust stub handles `systemctl show` and stands in
-for the wrapper, checking its arguments and sanitized environment.
+The suite builds its own synthetic roots and checks 56 authored
+preflight expectations with libtest-only DRM metadata. The real
+installed ELF must refuse regular DRM placeholders in Bubblewrap.
 Packaging tests check the exact historical registrations and reject
 substituted bytes. No Git checkout or legacy helper source is needed.
 The standalone production ELF has no fixture interface.
+
+### Installed lifecycle in an isolated ARM64 guest
+
+With the pinned nightly toolchain on `PATH`, supply the Phoenix 7.2-15
+FOSS `Image.gz` already pinned in `vm/manifests/holo_core_aarch64_preview.json`
+and the exact release ELF. This separate proof requires Bubblewrap and
+`qemu-system-aarch64` but is not required to run unittest discovery.
+
+```bash
+TMPDIR="$PRIVATE_WORK_DIR" PYTHONPATH=target/src \
+  python3.15 -B target/tests/standalone_guest.py \
+  --kernel "$PINNED_PHOENIX_IMAGE_GZ" --standalone "$FRICO_STANDALONE_SESSION_BIN"
+```
+
+The runner checks both kernel digests and boots a disposable initramfs
+without network or host devices. Inert DRM character metadata exists
+only inside the guest. An unprivileged process runs the installed ELF
+through readiness, dry-run, sanitized stub exec, and refusal cases.

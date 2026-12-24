@@ -75,6 +75,8 @@ pub(super) fn normalize(path: &str) -> Option<String> {
 
 pub(super) struct Root {
     fd: OwnedFd,
+    #[cfg(test)]
+    drm_fixture: std::collections::BTreeMap<String, [u32; 2]>,
 }
 
 #[derive(Debug)]
@@ -89,7 +91,23 @@ impl Root {
     pub(super) fn open(path: &Path) -> Result<Self, rustix::io::Errno> {
         Ok(Self {
             fd: open_dir_path(path)?,
+            #[cfg(test)]
+            drm_fixture: Default::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_drm_fixture(
+        mut self,
+        fixture: std::collections::BTreeMap<String, [u32; 2]>,
+    ) -> Self {
+        self.drm_fixture = fixture;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn drm_fixture_number(&self, path: &str) -> Option<[u32; 2]> {
+        self.drm_fixture.get(path).copied()
     }
 
     pub(super) fn lookup(&self, path: &str, links: Links) -> Result<Entry, LookupError> {
@@ -223,6 +241,29 @@ impl Root {
             .into_iter()
             .filter_map(|name| String::from_utf8(name).ok())
             .collect())
+    }
+
+    pub(super) fn bounded_names(&self, path: &str, cap: usize) -> Result<Vec<String>, String> {
+        let entry = self.lookup(path, Links::Reject).map_err(|err| err.1)?;
+        let dir = open_dir_at(entry.parent.as_fd(), OsStr::new(&entry.name))
+            .map_err(|err| err.to_string())?;
+        let mut names = Vec::new();
+        for child in rustix::fs::Dir::read_from(&dir).map_err(|err| err.to_string())? {
+            let child = child.map_err(|err| err.to_string())?;
+            let name = child.file_name().to_bytes();
+            if matches!(name, b"." | b"..") {
+                continue;
+            }
+            if names.len() == cap {
+                return Err(format!("too many entries in {path} (limit {cap})"));
+            }
+            names.push(
+                std::str::from_utf8(name)
+                    .map_err(|err| err.to_string())?
+                    .to_owned(),
+            );
+        }
+        Ok(names)
     }
 
     pub(super) fn accessible(&self, path: &str, flags: Access) -> bool {
