@@ -24,7 +24,6 @@ Key runtime facts verified directly from the shipped ``26.4.1-2`` binary and sou
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -32,41 +31,74 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
-from typing import AbstractSet, Any
+from typing import TYPE_CHECKING, Any
 
 try:
     import tomllib  # Python 3.11+ stdlib
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-from .catalog import PICO4_BOARD_COMPATIBLE, PICO4_SOC_COMPATIBLE, REMAINING_HARD_BLOCKERS
-from .elf_audit import ELFParseError, EM_AARCH64, analyze_elf
-from .overlay import OverlayStageError, _create_confined_fresh_root, _write_confined_new_file
+from .catalog import PICO4_BOARD_COMPATIBLE, REMAINING_HARD_BLOCKERS
+from .elf_audit import EM_AARCH64, ELFParseError, analyze_elf
+from .overlay import (
+    OverlayStageError,
+    _create_confined_fresh_root,
+    _write_confined_new_file,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIBLING_VM_DIR = REPO_ROOT / "vm"
 
-STEAMOS_MANAGER_DEVICES_DIR = "usr/share/steamos-manager/devices"
-STEAMOS_MANAGER_IGNORED_ETC_DEVICES_DIR = "etc/steamos-manager/devices"
-PICO4_PROFILE_RELPATH = f"{STEAMOS_MANAGER_DEVICES_DIR}/pico-phoenix.toml"
+from . import _steamos_manager_config, _steamos_manager_dtb
 
-PINNED_STEAMOS_MANAGER_BIN_RELPATH = "usr/lib/steamos-manager"
-PINNED_STEAMOS_MANAGER_BIN_SIZE = 7485056
+if TYPE_CHECKING:
+    from frico_vm.initramfs import CpioEntry
+
+# Preserve the original module access paths for these definitions.
+_UNSET = _steamos_manager_config._UNSET
+AMBIGUOUS_PICO4_COMPATIBLES = _steamos_manager_config.AMBIGUOUS_PICO4_COMPATIBLES
+OUI_PATTERN = _steamos_manager_config.OUI_PATTERN
+PICO4_PROFILE_RELPATH = _steamos_manager_config.PICO4_PROFILE_RELPATH
+PINNED_STEAMOS_MANAGER_BIN_RELPATH = (
+    _steamos_manager_config.PINNED_STEAMOS_MANAGER_BIN_RELPATH
+)
 PINNED_STEAMOS_MANAGER_BIN_SHA256 = (
-    "8b1d225dfa4b7053b55f3ee45ccae84d011decb891ae3231ddb6753516534665"
+    _steamos_manager_config.PINNED_STEAMOS_MANAGER_BIN_SHA256
 )
-PINNED_STEAMOSCTL_BIN_RELPATH = "usr/bin/steamosctl"
-PINNED_STEAMOSCTL_BIN_SIZE = 3939912
-PINNED_STEAMOSCTL_BIN_SHA256 = (
-    "450c4159f3888d11025032f1f5e31dda88f918f868cecd58505de397e6c4cfe4"
+PINNED_STEAMOS_MANAGER_BIN_SIZE = (
+    _steamos_manager_config.PINNED_STEAMOS_MANAGER_BIN_SIZE
 )
-RELEASED_PICO4_DTB_SHA256 = (
-    "d084fcacf2960c4ba52f7479c530b2f073efa57dadd421e19fea1e0d01466e69"
+PINNED_STEAMOSCTL_BIN_RELPATH = _steamos_manager_config.PINNED_STEAMOSCTL_BIN_RELPATH
+PINNED_STEAMOSCTL_BIN_SHA256 = _steamos_manager_config.PINNED_STEAMOSCTL_BIN_SHA256
+PINNED_STEAMOSCTL_BIN_SIZE = _steamos_manager_config.PINNED_STEAMOSCTL_BIN_SIZE
+RELEASED_PICO4_DTB_SHA256 = _steamos_manager_config.RELEASED_PICO4_DTB_SHA256
+STEAMOS_MANAGER_DEVICES_DIR = _steamos_manager_config.STEAMOS_MANAGER_DEVICES_DIR
+STEAMOS_MANAGER_IGNORED_ETC_DEVICES_DIR = (
+    _steamos_manager_config.STEAMOS_MANAGER_IGNORED_ETC_DEVICES_DIR
 )
+STEAMOS_MANAGER_TARGET = _steamos_manager_config.STEAMOS_MANAGER_TARGET
+TUNING_CONFIG_SECTIONS = _steamos_manager_config.TUNING_CONFIG_SECTIONS
+SteamosManagerError = _steamos_manager_config.SteamosManagerError
+render_pico4_identity_profile = _steamos_manager_config.render_pico4_identity_profile
+validate_device_config_toml = _steamos_manager_config.validate_device_config_toml
+FDT_BEGIN_NODE = _steamos_manager_dtb.FDT_BEGIN_NODE
+FDT_END = _steamos_manager_dtb.FDT_END
+FDT_END_NODE = _steamos_manager_dtb.FDT_END_NODE
+FDT_MAGIC = _steamos_manager_dtb.FDT_MAGIC
+FDT_NOP = _steamos_manager_dtb.FDT_NOP
+FDT_PROP = _steamos_manager_dtb.FDT_PROP
+MAX_DTB_BYTES = _steamos_manager_dtb.MAX_DTB_BYTES
+MAX_DTB_TOKENS = _steamos_manager_dtb.MAX_DTB_TOKENS
+FdtDeviceTreeIdentity = _steamos_manager_dtb.FdtDeviceTreeIdentity
+_align4 = _steamos_manager_dtb._align4
+_read_cstr = _steamos_manager_dtb._read_cstr
+evaluate_profiles_against_dtb = _steamos_manager_dtb.evaluate_profiles_against_dtb
+match_device_config_against_dt = _steamos_manager_dtb.match_device_config_against_dt
+parse_fdt_devicetree_identity = _steamos_manager_dtb.parse_fdt_devicetree_identity
+
 RELEASED_PICO4_DTB_SIZE = 156848
 DEFAULT_QEMU_CPU = "cortex-a76"
 
@@ -78,58 +110,6 @@ HOST_LIB_SEARCH_DIRS: tuple[Path, ...] = (
     Path("/lib"),
 )
 
-STEAMOS_MANAGER_TARGET: dict[str, Any] = {
-    "package_name": "steamos-manager",
-    "package_version": "26.4.1-2",
-    "package_arch": "aarch64",
-    "package_license": "MIT",
-    "package_filename": "steamos-manager-26.4.1-2-aarch64.pkg.tar.zst",
-    "package_size": 2990176,
-    "package_sha256": "7b48224c305685487896434ca253250b9c63104ca22d6fd3ce4b497b9cc72931",
-    "manager_binary_relpath": PINNED_STEAMOS_MANAGER_BIN_RELPATH,
-    "manager_binary_size": PINNED_STEAMOS_MANAGER_BIN_SIZE,
-    "manager_binary_sha256": PINNED_STEAMOS_MANAGER_BIN_SHA256,
-    "steamosctl_binary_relpath": PINNED_STEAMOSCTL_BIN_RELPATH,
-    "steamosctl_binary_size": PINNED_STEAMOSCTL_BIN_SIZE,
-    "steamosctl_binary_sha256": PINNED_STEAMOSCTL_BIN_SHA256,
-    "channel_url": (
-        "https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/"
-        "release/0.3.x/steamos-manager-26.4.1-2-aarch64.pkg.tar.zst"
-    ),
-    "overpressure_lock_commit": "a78867170d00cbc4cfc6854eb6968813da10eaf3",
-    "runtime_devices_dir": f"/{STEAMOS_MANAGER_DEVICES_DIR}",
-    "runtime_dt_compatible_path": "/proc/device-tree/compatible",
-    "profile_relpath": PICO4_PROFILE_RELPATH,
-    "shipped_pico4_profile_exists": False,
-    "schema_version_note": (
-        "GitLab tag v26.4.1 predates DeviceTreeMatch, while GitLab main later refactored "
-        "[performance_profile]. The shipped archlinux-deckard-hotfixes/release/0.3.x binary "
-        "(26.4.1-2) implements DeviceMatch (dmi, dt, device, variant, friendly_name, oui) "
-        "and DeviceTreeMatch (compatible, present, matches), so an identity-only [[device]] "
-        "profile is verified compatible with shipped 26.4.1-2 and main without tuning drift."
-    ),
-}
-
-TUNING_CONFIG_SECTIONS: tuple[str, ...] = (
-    "tdp_limit",
-    "fan_speed",
-    "gpu_performance",
-    "gpu_power_profile",
-    "battery_charge_limit",
-    "performance_profile",
-    "inputplumber",
-    "cec_hw",
-    "firmware_debug",
-)
-
-# Ambiguous/generic compatibles that must never be used alone to identify PICO 4.
-AMBIGUOUS_PICO4_COMPATIBLES: frozenset[str] = frozenset(
-    {
-        PICO4_SOC_COMPATIBLE,  # "qcom,sm8250" (shared across all mainline SM8250 boards)
-        "qcom,kona-mtp",       # Stock Qualcomm ABL overlay compatible (shared across Kona boards)
-        "qcom,kona",           # Downstream Qualcomm SoC compatible
-    }
-)
 
 # Host system directories that private staging must never target.
 FORBIDDEN_HOST_PREFIXES: tuple[Path, ...] = tuple(
@@ -151,450 +131,6 @@ FORBIDDEN_HOST_PREFIXES: tuple[Path, ...] = tuple(
     )
 )
 
-OUI_PATTERN = re.compile(r"^[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}$")
-
-FDT_MAGIC = 0xD00DFEED
-FDT_BEGIN_NODE = 0x00000001
-FDT_END_NODE = 0x00000002
-FDT_PROP = 0x00000003
-FDT_NOP = 0x00000004
-FDT_END = 0x00000009
-MAX_DTB_BYTES = 16 * 1024 * 1024
-MAX_DTB_TOKENS = 200_000
-
-
-class SteamosManagerError(ValueError):
-    """Raised on invalid steamos-manager profile, DTB input, staging path, or check failure."""
-
-
-@dataclass(frozen=True)
-class FdtDeviceTreeIdentity:
-    root_compatible: tuple[str, ...]
-    root_model: str | None
-    present_paths: frozenset[str]
-    string_properties: dict[str, str]
-
-
-def render_pico4_identity_profile() -> str:
-    """Return the verified minimal identity-only PICO 4 profile for steamos-manager 26.4.1-2."""
-    return f"""\
-# SPDX-License-Identifier: MIT
-# Frico minimal identity-only steamos-manager device profile for PICO 4 (A8110, phoenix).
-# Target package: Valve steamos-manager 26.4.1-2 (archlinux-deckard-hotfixes/release/0.3.x).
-# Target rootfs path: /{PICO4_PROFILE_RELPATH}
-#
-# Identity-only by design: omits all power, thermal, TDP, fan, battery, CPU, GPU,
-# InputPlumber, CEC, and sysfs tuning tables so no unverified hardware controls run.
-# Matches ONLY exact Devicetree compatible "{PICO4_BOARD_COMPATIBLE}" via /proc/device-tree/compatible;
-# excludes generic "{PICO4_SOC_COMPATIBLE}", Steam Frame "qcom,sm8650", and stock/ABL "qcom,kona-mtp".
-
-[[device]]
-dt.compatible = "{PICO4_BOARD_COMPATIBLE}"
-device = "pico_4"
-variant = "phoenix"
-friendly_name = "PICO 4"
-"""
-
-
-_UNSET = object()
-
-
-def validate_device_config_toml(
-    rel_path: str,
-    text: str,
-    *,
-    toml_module: Any = _UNSET,
-) -> dict[str, Any]:
-    """Validate a steamos-manager DeviceConfig TOML against shipped 26.4.1-2 Serde rules.
-
-    Enforces exact requirements verified against the shipped ``steamos-manager 26.4.1-2``
-    binary and ``steamos-manager/src/hardware.rs``:
-      - Non-empty ``[[device]]`` array of ``DeviceMatch`` tables
-      - Required non-empty ``device: String`` and ``variant: String``
-      - Optional ``friendly_name: String`` and ``oui`` (3 hyphen-separated hex octets)
-      - When ``dmi`` is present: required non-empty ``sys_vendor: String``, optional
-        ``board_name`` / ``product_name`` strings
-      - When ``dt`` is present: required non-empty ``compatible: String``, optional
-        ``present`` array of safe relative paths, optional ``matches`` table of strings
-      - At least one matcher (``dmi`` or ``dt``) on each ``[[device]]`` entry
-    """
-    parser = tomllib if toml_module is _UNSET else toml_module
-    if parser is None:
-        return {
-            "path": rel_path,
-            "valid_schema": False,
-            "unverified_reason": "TOML parser unavailable (requires Python 3.11+ stdlib tomllib).",
-            "matches": [],
-            "dt_matchers": [],
-            "dt_compatible": [],
-            "declared_dt_compatible": [],
-            "tuning_sections": [],
-            "identity_only": False,
-            "schema_errors": ["TOML parser unavailable; DeviceConfig schema cannot be verified."],
-        }
-
-    try:
-        doc = parser.loads(text)
-    except ValueError as exc:
-        return {
-            "path": rel_path,
-            "valid_schema": False,
-            "matches": [],
-            "dt_matchers": [],
-            "dt_compatible": [],
-            "declared_dt_compatible": [],
-            "tuning_sections": [],
-            "identity_only": False,
-            "schema_errors": [f"TOML syntax error: {exc}"],
-        }
-
-    if not isinstance(doc, dict):
-        return {
-            "path": rel_path,
-            "valid_schema": False,
-            "matches": [],
-            "dt_matchers": [],
-            "dt_compatible": [],
-            "declared_dt_compatible": [],
-            "tuning_sections": [],
-            "identity_only": False,
-            "schema_errors": ["TOML root must be a table."],
-        }
-
-    tuning_sections = [sec for sec in TUNING_CONFIG_SECTIONS if sec in doc]
-    raw_devices = doc.get("device")
-    if not isinstance(raw_devices, list) or not raw_devices:
-        return {
-            "path": rel_path,
-            "valid_schema": False,
-            "matches": [],
-            "dt_matchers": [],
-            "dt_compatible": [],
-            "declared_dt_compatible": [],
-            "tuning_sections": tuning_sections,
-            "identity_only": len(tuning_sections) == 0,
-            "schema_errors": ["Missing non-empty [[device]] array of DeviceMatch tables."],
-        }
-
-    schema_errors: list[str] = []
-    dt_compats: list[str] = []
-    dt_matchers: list[dict[str, Any]] = []
-    matches: list[dict[str, Any]] = []
-
-    for idx, entry in enumerate(raw_devices):
-        if not isinstance(entry, dict):
-            schema_errors.append(f"device[{idx}] is not a table")
-            continue
-
-        dev_name = entry.get("device")
-        variant = entry.get("variant")
-        if not isinstance(dev_name, str) or not dev_name.strip():
-            schema_errors.append(f"device[{idx}] missing required non-empty string field 'device'")
-        if not isinstance(variant, str) or not variant.strip():
-            schema_errors.append(f"device[{idx}] missing required non-empty string field 'variant'")
-        if "friendly_name" in entry and not isinstance(entry["friendly_name"], str):
-            schema_errors.append(f"device[{idx}].friendly_name must be a string")
-        if "oui" in entry:
-            oui_val = entry["oui"]
-            if not isinstance(oui_val, str) or not OUI_PATTERN.fullmatch(oui_val):
-                schema_errors.append(
-                    f"device[{idx}].oui must be 3 hyphen-separated hex octets (e.g. 'e0-31-9e')"
-                )
-
-        dmi_val = entry.get("dmi")
-        if dmi_val is not None:
-            if not isinstance(dmi_val, dict):
-                schema_errors.append(f"device[{idx}].dmi must be a table")
-            else:
-                vendor = dmi_val.get("sys_vendor")
-                if not isinstance(vendor, str) or not vendor.strip():
-                    schema_errors.append(
-                        f"device[{idx}].dmi missing required non-empty string 'sys_vendor'"
-                    )
-                for opt_k in ("board_name", "product_name"):
-                    if opt_k in dmi_val and not isinstance(dmi_val[opt_k], str):
-                        schema_errors.append(f"device[{idx}].dmi.{opt_k} must be a string")
-
-        dt_val = entry.get("dt")
-        compat: str | None = None
-        present_list: list[str] = []
-        matches_map: dict[str, str] = {}
-        if dt_val is not None:
-            if not isinstance(dt_val, dict):
-                schema_errors.append(f"device[{idx}].dt must be a table")
-            else:
-                raw_compat = dt_val.get("compatible")
-                if not isinstance(raw_compat, str) or not raw_compat.strip():
-                    schema_errors.append(
-                        f"device[{idx}].dt missing required non-empty string 'compatible'"
-                    )
-                else:
-                    compat = raw_compat
-                    dt_compats.append(compat)
-                if "present" in dt_val:
-                    pres = dt_val["present"]
-                    if not isinstance(pres, list) or not all(
-                        isinstance(x, str)
-                        and x.strip()
-                        and not x.startswith("/")
-                        and ".." not in x.split("/")
-                        for x in pres
-                    ):
-                        schema_errors.append(
-                            f"device[{idx}].dt.present must be an array of safe relative paths"
-                        )
-                    else:
-                        present_list = list(pres)
-                if "matches" in dt_val:
-                    mt = dt_val["matches"]
-                    if not isinstance(mt, dict) or not all(
-                        isinstance(k, str)
-                        and k.strip()
-                        and not k.startswith("/")
-                        and ".." not in k.split("/")
-                        and isinstance(v, str)
-                        for k, v in mt.items()
-                    ):
-                        schema_errors.append(
-                            f"device[{idx}].dt.matches must be a table of safe relative paths to strings"
-                        )
-                    else:
-                        matches_map = dict(mt)
-
-        if dmi_val is None and dt_val is None:
-            schema_errors.append(f"device[{idx}] must define at least one matcher ('dmi' or 'dt')")
-
-        match_entry = {
-            "dt_compatible": compat,
-            "dt_present": present_list,
-            "dt_matches": matches_map,
-            "device": dev_name if isinstance(dev_name, str) else None,
-            "variant": variant if isinstance(variant, str) else None,
-            "friendly_name": (
-                entry.get("friendly_name") if isinstance(entry.get("friendly_name"), str) else None
-            ),
-        }
-        matches.append(match_entry)
-        if compat is not None:
-            dt_matchers.append(match_entry)
-
-    valid_schema = len(schema_errors) == 0
-    return {
-        "path": rel_path,
-        "valid_schema": valid_schema,
-        "matches": matches,
-        "dt_matchers": dt_matchers if valid_schema else [],
-        "dt_compatible": dt_compats if valid_schema else [],
-        "declared_dt_compatible": dt_compats,
-        "tuning_sections": tuning_sections,
-        "identity_only": len(tuning_sections) == 0,
-        "schema_errors": schema_errors,
-        "has_gpu_performance": "gpu_performance" in doc,
-        "has_performance_profile": "performance_profile" in doc,
-    }
-
-
-def _align4(offset: int) -> int:
-    return (offset + 3) & ~3
-
-
-def _read_cstr(blob: bytes, start: int) -> tuple[str, int]:
-    end = blob.find(b"\x00", start)
-    if end == -1:
-        raise SteamosManagerError("Unterminated string in FDT blob")
-    return blob[start:end].decode("utf-8", errors="replace"), end + 1
-
-
-def parse_fdt_devicetree_identity(dtb_bytes: bytes) -> FdtDeviceTreeIdentity:
-    """Parse a compiled Flattened Device Tree (.dtb) and extract /proc/device-tree identity.
-
-    Returns root ``compatible`` string list (exact NUL-delimited entries), root ``model``,
-    all present relative node/property paths under ``/``, and UTF-8 property string values.
-    """
-    if len(dtb_bytes) < 40 or len(dtb_bytes) > MAX_DTB_BYTES:
-        raise SteamosManagerError(
-            f"DTB size {len(dtb_bytes)} bytes out of valid bounds (40..{MAX_DTB_BYTES})"
-        )
-    magic, totalsize, off_struct, off_strings, _off_mem, version, _last_comp, _boot_cpu, size_strings, size_struct = struct.unpack_from(
-        ">10I", dtb_bytes, 0
-    )
-    if magic != FDT_MAGIC:
-        raise SteamosManagerError(f"Invalid FDT magic: 0x{magic:08x} (expected 0xd00dfeed)")
-    if totalsize > len(dtb_bytes) or version < 17:
-        raise SteamosManagerError(
-            f"Malformed FDT header: totalsize={totalsize}, len={len(dtb_bytes)}, version={version}"
-        )
-    if off_struct + size_struct > totalsize or off_strings + size_strings > totalsize:
-        raise SteamosManagerError("FDT structure or strings block exceeds totalsize")
-
-    struct_end = off_struct + size_struct
-    strings_end = off_strings + size_strings
-    pos = off_struct
-    stack: list[str] = []
-    root_compatible: tuple[str, ...] = ()
-    root_model: str | None = None
-    present_paths: set[str] = set()
-    string_properties: dict[str, str] = {}
-    saw_end = False
-
-    for _ in range(MAX_DTB_TOKENS):
-        if pos + 4 > struct_end:
-            raise SteamosManagerError("Unexpected end of FDT structure block")
-        token = struct.unpack_from(">I", dtb_bytes, pos)[0]
-        pos += 4
-
-        if token == FDT_NOP:
-            continue
-        if token == FDT_END:
-            saw_end = True
-            break
-        if token == FDT_BEGIN_NODE:
-            name, next_pos = _read_cstr(dtb_bytes, pos)
-            if next_pos > struct_end:
-                raise SteamosManagerError("FDT node name extends past structure block")
-            pos = _align4(next_pos)
-            stack.append(name)
-            rel_node = "/".join(p for p in stack if p)
-            if rel_node:
-                present_paths.add(rel_node)
-        elif token == FDT_END_NODE:
-            if not stack:
-                raise SteamosManagerError("Unbalanced FDT_END_NODE token")
-            stack.pop()
-        elif token == FDT_PROP:
-            if pos + 8 > struct_end:
-                raise SteamosManagerError("Truncated FDT_PROP header")
-            prop_len, nameoff = struct.unpack_from(">2I", dtb_bytes, pos)
-            pos += 8
-            if pos + prop_len > struct_end or off_strings + nameoff >= strings_end:
-                raise SteamosManagerError("FDT_PROP payload or name offset out of bounds")
-            prop_name, str_end_pos = _read_cstr(dtb_bytes, off_strings + nameoff)
-            if str_end_pos > strings_end:
-                raise SteamosManagerError("FDT property name extends past strings block")
-            prop_data = dtb_bytes[pos : pos + prop_len]
-            pos = _align4(pos + prop_len)
-
-            if not stack:
-                raise SteamosManagerError("FDT_PROP outside of any node")
-            parent_rel = "/".join(p for p in stack if p)
-            prop_rel = f"{parent_rel}/{prop_name}" if parent_rel else prop_name
-            present_paths.add(prop_rel)
-
-            if len(stack) == 1 and stack[0] == "":
-                if prop_name == "compatible":
-                    trimmed = prop_data[:-1] if prop_data.endswith(b"\x00") else prop_data
-                    root_compatible = tuple(
-                        item.decode("utf-8", errors="replace")
-                        for item in trimmed.split(b"\x00")
-                        if item
-                    )
-                elif prop_name == "model":
-                    root_model = prop_data.rstrip(b"\x00").decode("utf-8", errors="replace")
-
-            try:
-                string_properties[prop_rel] = prop_data.decode("utf-8")
-            except UnicodeDecodeError:
-                pass
-        else:
-            raise SteamosManagerError(f"Unknown FDT token: 0x{token:08x}")
-
-    if not saw_end or stack:
-        raise SteamosManagerError("Malformed FDT: missing FDT_END or unclosed node")
-
-    return FdtDeviceTreeIdentity(
-        root_compatible=root_compatible,
-        root_model=root_model,
-        present_paths=frozenset(present_paths),
-        string_properties=string_properties,
-    )
-
-
-def match_device_config_against_dt(
-    parsed_profile: dict[str, Any],
-    compatible_list: Sequence[str],
-    *,
-    present_paths: AbstractSet[str] = frozenset(),
-    dt_properties: Mapping[str, str] | None = None,
-) -> dict[str, Any] | None:
-    """Replicate Valve steamos-manager ``DeviceConfig::device_match()`` Devicetree logic."""
-    if not parsed_profile.get("valid_schema", False):
-        return None
-    props = dt_properties or {}
-    compat_tuple = tuple(compatible_list)
-
-    for entry in parsed_profile.get("dt_matchers", []):
-        compat = entry.get("dt_compatible")
-        if not compat or compat not in compat_tuple:
-            continue
-        if any(req not in present_paths for req in entry.get("dt_present", [])):
-            continue
-        req_matches = entry.get("dt_matches", {})
-        if any(props.get(k) != v for k, v in req_matches.items()):
-            continue
-        return {
-            "profile_path": parsed_profile.get("path"),
-            "dt_compatible": compat,
-            "device": entry["device"],
-            "variant": entry["variant"],
-            "friendly_name": entry.get("friendly_name"),
-            "identity_only": parsed_profile.get("identity_only", False),
-        }
-    return None
-
-
-def evaluate_profiles_against_dtb(
-    dtb_path: Path,
-    profiles: Sequence[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Evaluate one or more steamos-manager DeviceConfig profiles against a compiled .dtb file."""
-    try:
-        st = os.stat(dtb_path)
-    except OSError as exc:
-        raise SteamosManagerError(f"Cannot access DTB file {dtb_path}: {exc}") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise SteamosManagerError(f"DTB path is not a regular file: {dtb_path}")
-    if st.st_size > MAX_DTB_BYTES:
-        raise SteamosManagerError(f"DTB file exceeds {MAX_DTB_BYTES} byte limit: {dtb_path}")
-
-    dtb_bytes = dtb_path.read_bytes()
-    dt_id = parse_fdt_devicetree_identity(dtb_bytes)
-
-    if profiles is None:
-        profiles = [
-            validate_device_config_toml(
-                f"/{PICO4_PROFILE_RELPATH}", render_pico4_identity_profile()
-            )
-        ]
-
-    matched: list[dict[str, Any]] = []
-    for prof in profiles:
-        hit = match_device_config_against_dt(
-            prof,
-            dt_id.root_compatible,
-            present_paths=dt_id.present_paths,
-            dt_properties=dt_id.string_properties,
-        )
-        if hit is not None:
-            matched.append(hit)
-
-    ambiguous = len(matched) > 1
-    if len(matched) == 1:
-        device_model = (matched[0]["device"], matched[0]["variant"])
-    else:
-        device_model = ("unknown", "unknown")
-
-    return {
-        "dtb_path": str(dtb_path),
-        "root_model": dt_id.root_model,
-        "root_compatible": list(dt_id.root_compatible),
-        "matched": len(matched) == 1,
-        "ambiguous_shadowing": ambiguous,
-        "matched_profiles": matched,
-        "device_model": list(device_model),
-        "target_steamos_manager": dict(STEAMOS_MANAGER_TARGET),
-        "boot_ready": False,
-    }
-
 
 def _reject_host_system_path(out_dir: Path) -> None:
     """Refuse staging into host OS system directories (even if non-existent)."""
@@ -608,7 +144,7 @@ def _reject_host_system_path(out_dir: Path) -> None:
             )
 
 
-def build_pico4_steamos_manager_cpio_entry() -> Any:
+def build_pico4_steamos_manager_cpio_entry() -> CpioEntry:
     """Return a single opt-in ``CpioEntry`` for ``/usr/share/steamos-manager/devices/pico-phoenix.toml``.
 
     Reuses ``vm/frico_vm/initramfs.py`` read-only so integrated ext4/initramfs runs can
@@ -630,7 +166,9 @@ def build_pico4_steamos_manager_cpio_entry() -> Any:
     content = render_pico4_identity_profile()
     parsed = validate_device_config_toml(f"/{PICO4_PROFILE_RELPATH}", content)
     if not parsed["valid_schema"] or not parsed["identity_only"]:
-        raise SteamosManagerError("Internal error: rendered PICO 4 profile failed self-validation")
+        raise SteamosManagerError(
+            "Internal error: rendered PICO 4 profile failed self-validation"
+        )
 
     return vm_initramfs.CpioEntry(
         path=PICO4_PROFILE_RELPATH,
@@ -650,7 +188,9 @@ def stage_pico4_steamos_manager_profile(out_dir: Path) -> dict[str, Any]:
     content = render_pico4_identity_profile()
     parsed = validate_device_config_toml(f"/{PICO4_PROFILE_RELPATH}", content)
     if not parsed["valid_schema"] or not parsed["identity_only"]:
-        raise SteamosManagerError("Internal error: rendered PICO 4 profile failed self-validation")
+        raise SteamosManagerError(
+            "Internal error: rendered PICO 4 profile failed self-validation"
+        )
 
     try:
         root_fd, out_real = _create_confined_fresh_root(out_dir)
@@ -670,7 +210,9 @@ def stage_pico4_steamos_manager_profile(out_dir: Path) -> dict[str, Any]:
             "artifact_kind": "verified_steamos_manager_identity_profile_overlay",
             "target_steamos_manager": dict(STEAMOS_MANAGER_TARGET),
             "target_board_compatible": PICO4_BOARD_COMPATIBLE,
-            "excluded_compatibles": sorted(AMBIGUOUS_PICO4_COMPATIBLES | {"qcom,sm8650"}),
+            "excluded_compatibles": sorted(
+                AMBIGUOUS_PICO4_COMPATIBLES | {"qcom,sm8650"}
+            ),
             "identity_only": True,
             "auto_tuning": False,
             "contains_sysfs_controls": False,
@@ -730,7 +272,9 @@ def _verify_pinned_guest_binary(
 ) -> Path:
     """Ensure a guest binary inside sysroot_dir matches the exact pinned 26.4.1-2 AArch64 ELF."""
     if not sysroot_dir.is_dir():
-        raise SteamosManagerError(f"Verified FOSS sysroot directory does not exist: {sysroot_dir}")
+        raise SteamosManagerError(
+            f"Verified FOSS sysroot directory does not exist: {sysroot_dir}"
+        )
     sysroot_real = sysroot_dir.resolve()
     _reject_host_system_path(sysroot_real)
 
@@ -738,9 +282,13 @@ def _verify_pinned_guest_binary(
     try:
         bin_resolved = bin_path.resolve(strict=True)
     except OSError as exc:
-        raise SteamosManagerError(f"Missing pinned {label} at {bin_path}: {exc}") from exc
+        raise SteamosManagerError(
+            f"Missing pinned {label} at {bin_path}: {exc}"
+        ) from exc
     if sysroot_real not in bin_resolved.parents:
-        raise SteamosManagerError(f"Pinned {label} escapes sysroot directory: {bin_path}")
+        raise SteamosManagerError(
+            f"Pinned {label} escapes sysroot directory: {bin_path}"
+        )
 
     size, digest = _sha256_regular_file(bin_path, label)
     if size != expected_size or digest != expected_sha256:
@@ -759,7 +307,9 @@ def _verify_pinned_guest_binary(
     return bin_path
 
 
-def _resolve_host_elf_closure(binaries: Sequence[Path]) -> tuple[Path, list[tuple[Path, str]]]:
+def _resolve_host_elf_closure(
+    binaries: Sequence[Path],
+) -> tuple[Path, list[tuple[Path, str]]]:
     """Resolve ONLY the exact host interpreter + transitive DT_NEEDED libraries via pure-Python ELF parsing."""
     interp_path: Path | None = None
     soname_to_real: dict[str, Path] = {}
@@ -777,12 +327,16 @@ def _resolve_host_elf_closure(binaries: Sequence[Path]) -> tuple[Path, list[tupl
         try:
             elf = analyze_elf(cur, follow_symlinks=True)
         except ELFParseError as exc:
-            raise SteamosManagerError(f"Failed to inspect host helper ELF {cur}: {exc}") from exc
+            raise SteamosManagerError(
+                f"Failed to inspect host helper ELF {cur}: {exc}"
+            ) from exc
 
         if elf.interp:
             cand_interp = Path(elf.interp)
             if not cand_interp.is_file():
-                raise SteamosManagerError(f"Host ELF interpreter missing: {cand_interp}")
+                raise SteamosManagerError(
+                    f"Host ELF interpreter missing: {cand_interp}"
+                )
             real_interp = cand_interp.resolve(strict=True)
             if interp_path is None:
                 interp_path = real_interp
@@ -811,9 +365,13 @@ def _resolve_host_elf_closure(binaries: Sequence[Path]) -> tuple[Path, list[tupl
                 queue.append(found)
 
     if interp_path is None:
-        raise SteamosManagerError("Could not determine host ELF dynamic linker for bwrap sandbox")
+        raise SteamosManagerError(
+            "Could not determine host ELF dynamic linker for bwrap sandbox"
+        )
 
-    return interp_path, sorted((real_p, soname) for soname, real_p in soname_to_real.items())
+    return interp_path, sorted(
+        (real_p, soname) for soname, real_p in soname_to_real.items()
+    )
 
 
 def _require_host_sandbox_tool(name: str) -> Path:
@@ -898,7 +456,13 @@ def _build_bwrap_sandbox_command(
         "info",
     ]
     for bin_name, real_bin in sorted(host_bins.items()):
-        cmd.extend(["--ro-bind", str(real_bin.resolve(strict=True)), f"/host-emu/bin/{bin_name}"])
+        cmd.extend(
+            [
+                "--ro-bind",
+                str(real_bin.resolve(strict=True)),
+                f"/host-emu/bin/{bin_name}",
+            ]
+        )
     for real_lib, soname in host_libs:
         cmd.extend(["--ro-bind", str(real_lib), f"/host-emu/lib/{soname}"])
     cmd.extend(extra_bwrap_args)
@@ -925,7 +489,9 @@ def verify_profile_with_manager_binary(
         real ``/sys``, real ``/etc``, host D-Bus, mounts, devices, or network.
     """
     if not (1.0 <= timeout_sec <= 60.0):
-        raise SteamosManagerError(f"timeout_sec must be between 1 and 60, got {timeout_sec}")
+        raise SteamosManagerError(
+            f"timeout_sec must be between 1 and 60, got {timeout_sec}"
+        )
     if not profile_path.is_file():
         raise SteamosManagerError(f"Profile path is not a regular file: {profile_path}")
 
@@ -940,7 +506,9 @@ def verify_profile_with_manager_binary(
     )
     sysroot_usr = sysroot_dir.resolve() / "usr"
     if not sysroot_usr.is_dir() or sysroot_usr.is_symlink():
-        raise SteamosManagerError(f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}")
+        raise SteamosManagerError(
+            f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}"
+        )
 
     interp_real, _ = _resolve_host_elf_closure([qemu_bin])
     cmd, _ = _build_bwrap_sandbox_command(
@@ -990,13 +558,19 @@ def verify_profile_with_manager_binary(
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SteamosManagerError(f"Sandboxed steamos-manager invocation failed: {exc}") from exc
+        raise SteamosManagerError(
+            f"Sandboxed steamos-manager invocation failed: {exc}"
+        ) from exc
 
     if proc.stderr.lstrip().startswith("bwrap:"):
-        raise SteamosManagerError(f"bwrap sandbox enforcement failed: {proc.stderr.strip()}")
+        raise SteamosManagerError(
+            f"bwrap sandbox enforcement failed: {proc.stderr.strip()}"
+        )
 
     combined = f"{proc.stdout}\n{proc.stderr}"
-    toml_error = "TOML parse error" in proc.stderr or "Failed to read config file" in combined
+    toml_error = (
+        "TOML parse error" in proc.stderr or "Failed to read config file" in combined
+    )
     reached_closed_dbus = "Error connecting to DBus" in combined and not toml_error
     return {
         "sandbox": "bwrap_unshare_all_qemu_aarch64",
@@ -1062,7 +636,9 @@ def verify_automatic_selection_in_sandbox(
         verifies ``dt.compatible`` selection and explicitly documents that boundary.
     """
     if not (2.0 <= timeout_sec <= 60.0):
-        raise SteamosManagerError(f"timeout_sec must be between 2 and 60, got {timeout_sec}")
+        raise SteamosManagerError(
+            f"timeout_sec must be between 2 and 60, got {timeout_sec}"
+        )
     if (dtb_path is None) == (compatible_list is None):
         raise SteamosManagerError("Specify exactly one of dtb_path or compatible_list")
 
@@ -1071,7 +647,9 @@ def verify_automatic_selection_in_sandbox(
     if dtb_path is not None:
         dtb_size, dtb_sha256 = _sha256_regular_file(dtb_path, "DTB file")
         if dtb_size > MAX_DTB_BYTES:
-            raise SteamosManagerError(f"DTB file exceeds {MAX_DTB_BYTES} byte limit: {dtb_path}")
+            raise SteamosManagerError(
+                f"DTB file exceeds {MAX_DTB_BYTES} byte limit: {dtb_path}"
+            )
         dt_id = parse_fdt_devicetree_identity(dtb_path.read_bytes())
         compat_tuple = dt_id.root_compatible
         dtb_model = dt_id.root_model
@@ -1080,7 +658,9 @@ def verify_automatic_selection_in_sandbox(
         cleaned: list[str] = []
         for entry in compatible_list:
             if not isinstance(entry, str) or not entry or "\x00" in entry:
-                raise SteamosManagerError(f"Invalid Devicetree compatible entry: {entry!r}")
+                raise SteamosManagerError(
+                    f"Invalid Devicetree compatible entry: {entry!r}"
+                )
             cleaned.append(entry)
         compat_tuple = tuple(cleaned)
     if not compat_tuple:
@@ -1112,7 +692,9 @@ def verify_automatic_selection_in_sandbox(
     sysroot_real = sysroot_dir.resolve()
     sysroot_usr = sysroot_real / "usr"
     if not sysroot_usr.is_dir() or sysroot_usr.is_symlink():
-        raise SteamosManagerError(f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}")
+        raise SteamosManagerError(
+            f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}"
+        )
     shipped_devices_dir = sysroot_real / STEAMOS_MANAGER_DEVICES_DIR
     if not shipped_devices_dir.is_dir() or shipped_devices_dir.is_symlink():
         raise SteamosManagerError(
@@ -1160,12 +742,15 @@ def verify_automatic_selection_in_sandbox(
 
         # Empty platform.toml ensures zero external helper scripts or systemd units are configured
         (sm_share / "platform.toml").write_text(
-            "# Empty isolated test platform.toml (no scripts/services)\n", encoding="utf-8"
+            "# Empty isolated test platform.toml (no scripts/services)\n",
+            encoding="utf-8",
         )
 
         dt_dir = tmp / "device-tree"
         dt_dir.mkdir()
-        (dt_dir / "compatible").write_bytes(("\x00".join(compat_tuple) + "\x00").encode("utf-8"))
+        (dt_dir / "compatible").write_bytes(
+            ("\x00".join(compat_tuple) + "\x00").encode("utf-8")
+        )
 
         syn_etc = tmp / "syn_etc"
         syn_etc.mkdir()
@@ -1173,15 +758,19 @@ def verify_automatic_selection_in_sandbox(
             "sandbox:x:1000:1000::/tmp/home:/host-emu/bin/sh\n", encoding="utf-8"
         )
         (syn_etc / "group").write_text("sandbox:x:1000:\n", encoding="utf-8")
-        (syn_etc / "nsswitch.conf").write_text("passwd: files\ngroup: files\n", encoding="utf-8")
+        (syn_etc / "nsswitch.conf").write_text(
+            "passwd: files\ngroup: files\n", encoding="utf-8"
+        )
 
         sys_bus_conf = tmp / "dbus-system.conf"
         ses_bus_conf = tmp / "dbus-session.conf"
         sys_bus_conf.write_text(
-            _make_ephemeral_dbus_config("system", "/tmp/run/system-bus"), encoding="utf-8"
+            _make_ephemeral_dbus_config("system", "/tmp/run/system-bus"),
+            encoding="utf-8",
         )
         ses_bus_conf.write_text(
-            _make_ephemeral_dbus_config("session", "/tmp/run/session-bus"), encoding="utf-8"
+            _make_ephemeral_dbus_config("session", "/tmp/run/session-bus"),
+            encoding="utf-8",
         )
 
         runner_script = tmp / "run-auto-select.sh"
@@ -1304,7 +893,9 @@ exit 0
             ) from exc
 
     if proc.stderr.lstrip().startswith("bwrap:"):
-        raise SteamosManagerError(f"bwrap sandbox enforcement failed: {proc.stderr.strip()}")
+        raise SteamosManagerError(
+            f"bwrap sandbox enforcement failed: {proc.stderr.strip()}"
+        )
 
     match = DEVICE_MODEL_RE.search(proc.stdout)
     if match is None:
