@@ -365,6 +365,7 @@ pub(crate) struct StreamApi {
         *const *const c_void,
         u32,
     ) -> c_int,
+    pub(crate) stream_get_node_id: unsafe extern "C" fn(*mut c_void) -> u32,
     pub(crate) stream_disconnect: unsafe extern "C" fn(*mut c_void) -> c_int,
     pub(crate) stream_destroy: unsafe extern "C" fn(*mut c_void),
     pub(crate) stream_dequeue_buffer: unsafe extern "C" fn(*mut c_void) -> *mut PwBuffer,
@@ -437,6 +438,11 @@ impl StreamApi {
                     *const *const c_void,
                     u32,
                 ) -> c_int
+            )?,
+            stream_get_node_id: symbol!(
+                lib,
+                c"pw_stream_get_node_id",
+                unsafe extern "C" fn(*mut c_void) -> u32
             )?,
             stream_disconnect: symbol!(
                 lib,

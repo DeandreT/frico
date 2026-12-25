@@ -29,6 +29,7 @@ pub struct GraphEvidence {
     pub playback_links: usize,
     pub monitor_links: usize,
     pub total_links: usize,
+    link_ids: Option<[u32; 4]>,
     pub hardware_devices: usize,
     pub hardware_nodes: usize,
 }
@@ -179,7 +180,7 @@ pub fn verify_pw_dump_graph(
     let mut saw_default_metadata = false;
     let mut default_sink: Option<String> = None;
     let mut ports: BTreeMap<u32, PortInfo> = BTreeMap::new();
-    let mut links: Vec<(u32, u32, u32, u32, String)> = Vec::new();
+    let mut links = BTreeMap::new();
 
     for obj in objects {
         let Some(kind) = obj.get("type").and_then(Value::as_str) else {
@@ -297,6 +298,7 @@ pub fn verify_pw_dump_graph(
                 }
             }
             "PipeWire:Interface:Link" => {
+                let link_id = id.ok_or("invalid_pw_dump_json")?;
                 let info = obj.get("info").ok_or("invalid_pw_dump_json")?;
                 let out_node = info
                     .get("output-node-id")
@@ -317,9 +319,13 @@ pub fn verify_pw_dump_graph(
                 let state = info
                     .get("state")
                     .and_then(Value::as_str)
-                    .ok_or("invalid_pw_dump_json")?
-                    .to_owned();
-                links.push((out_node, out_port, in_node, in_port, state));
+                    .ok_or("invalid_pw_dump_json")?;
+                if links
+                    .insert(link_id, (out_node, out_port, in_node, in_port, state))
+                    .is_some()
+                {
+                    return Err("duplicate_link_id");
+                }
             }
             _ => {}
         }
@@ -349,6 +355,7 @@ pub fn verify_pw_dump_graph(
             playback_links: 0,
             monitor_links: 0,
             total_links: 0,
+            link_ids: None,
             hardware_devices: 0,
             hardware_nodes: 0,
         });
@@ -359,57 +366,60 @@ pub fn verify_pw_dump_graph(
         return Err("wrong_default_sink");
     }
 
-    let mut playback_fl = false;
-    let mut playback_fr = false;
-    let mut monitor_fl = false;
-    let mut monitor_fr = false;
+    let mut playback_fl = None;
+    let mut playback_fr = None;
+    let mut monitor_fl = None;
+    let mut monitor_fr = None;
 
-    for (out_node, out_port, in_node, in_port, state) in &links {
-        if *out_node == producer_id && *in_node == consumer_id {
+    for (&id, &(out_node, out_port, in_node, in_port, state)) in &links {
+        if out_node == producer_id && in_node == consumer_id {
             return Err("direct_bypass_link");
         }
         if state != "active" {
             return Err("inactive_link");
         }
-        let op = ports.get(out_port).ok_or("unknown_link_port")?;
-        let ip = ports.get(in_port).ok_or("unknown_link_port")?;
-        if op.node_id != *out_node
-            || ip.node_id != *in_node
+        let op = ports.get(&out_port).ok_or("unknown_link_port")?;
+        let ip = ports.get(&in_port).ok_or("unknown_link_port")?;
+        if op.node_id != out_node
+            || ip.node_id != in_node
             || op.dir != PortDir::Out
             || ip.dir != PortDir::In
         {
             return Err("invalid_link_port");
         }
 
-        if *out_node == producer_id && *in_node == fallback_sink_id {
+        let route = if out_node == producer_id && in_node == fallback_sink_id {
             if ip.is_monitor {
                 return Err("invalid_playback_port");
             }
             match (op.channel, ip.channel) {
-                (Some(Channel::Fl), Some(Channel::Fl)) if !playback_fl => playback_fl = true,
-                (Some(Channel::Fr), Some(Channel::Fr)) if !playback_fr => playback_fr = true,
+                (Some(Channel::Fl), Some(Channel::Fl)) => &mut playback_fl,
+                (Some(Channel::Fr), Some(Channel::Fr)) => &mut playback_fr,
                 _ => return Err("channel_mismatch_link"),
             }
-        } else if *out_node == fallback_sink_id && *in_node == consumer_id {
+        } else if out_node == fallback_sink_id && in_node == consumer_id {
             if !op.is_monitor {
                 return Err("non_monitor_capture_link");
             }
             match (op.channel, ip.channel) {
-                (Some(Channel::Fl), Some(Channel::Fl)) if !monitor_fl => monitor_fl = true,
-                (Some(Channel::Fr), Some(Channel::Fr)) if !monitor_fr => monitor_fr = true,
+                (Some(Channel::Fl), Some(Channel::Fl)) => &mut monitor_fl,
+                (Some(Channel::Fr), Some(Channel::Fr)) => &mut monitor_fr,
                 _ => return Err("channel_mismatch_link"),
             }
         } else {
             return Err("unexpected_link");
+        };
+        if route.replace(id).is_some() {
+            return Err("channel_mismatch_link");
         }
     }
 
-    if !(playback_fl && playback_fr) {
+    let (Some(playback_fl), Some(playback_fr)) = (playback_fl, playback_fr) else {
         return Err("missing_playback_link");
-    }
-    if !(monitor_fl && monitor_fr) {
+    };
+    let (Some(monitor_fl), Some(monitor_fr)) = (monitor_fl, monitor_fr) else {
         return Err("missing_monitor_link");
-    }
+    };
 
     Ok(GraphEvidence {
         fallback_sink_id,
@@ -420,13 +430,14 @@ pub fn verify_pw_dump_graph(
         playback_links: 2,
         monitor_links: 2,
         total_links: links.len(),
+        link_ids: Some([playback_fl, playback_fr, monitor_fl, monitor_fr]),
         hardware_devices: 0,
         hardware_nodes: 0,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const POSITIVE_EXPECTED: ExpectedRouting<'static> = ExpectedRouting {
@@ -445,7 +456,7 @@ mod tests {
         min_quantum_floor: 1024,
     };
 
-    fn positive_dump() -> String {
+    pub(in crate::audio) fn positive_dump() -> String {
         r#"[
           {"id": 0, "type": "PipeWire:Interface:Core", "info": {"props": {"default.clock.min-quantum": 1024}}},
           {"id": 10, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
@@ -504,6 +515,7 @@ mod tests {
                 playback_links: 2,
                 monitor_links: 2,
                 total_links: 4,
+                link_ids: Some([60, 61, 62, 63]),
                 hardware_devices: 0,
                 hardware_nodes: 0,
             }

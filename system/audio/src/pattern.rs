@@ -238,7 +238,10 @@ pub(crate) enum VerifyFailure {
     DuplicatedChannel,
     MissingRightChannel,
     MissingLeftChannel,
-    SilenceOnly,
+    NoInput,
+    PrimingIncomplete,
+    PrimingLimit,
+    PostLockSilence,
     StaleOrRepeatedFrame,
     ReversedFrame,
     DroppedFrame,
@@ -254,7 +257,10 @@ impl VerifyFailure {
             Self::DuplicatedChannel => "duplicated_channel",
             Self::MissingRightChannel => "missing_right_channel",
             Self::MissingLeftChannel => "missing_left_channel",
-            Self::SilenceOnly => "silence_only",
+            Self::NoInput => "no_input",
+            Self::PrimingIncomplete => "priming_incomplete",
+            Self::PrimingLimit => "priming_limit",
+            Self::PostLockSilence => "post_lock_silence",
             Self::StaleOrRepeatedFrame => "stale_or_repeated_frame",
             Self::ReversedFrame => "reversed_frame",
             Self::DroppedFrame => "dropped_frame",
@@ -339,6 +345,9 @@ impl StereoWindowVerifier {
         match &self.state {
             State::Done(Err(err)) => *err,
             State::Seeking {
+                priming_frames: 0, ..
+            } => VerifyFailure::NoInput,
+            State::Seeking {
                 saw_left_only,
                 saw_right_only,
                 ..
@@ -348,7 +357,7 @@ impl StereoWindowVerifier {
                 } else if *saw_right_only && !*saw_left_only {
                     VerifyFailure::MissingLeftChannel
                 } else {
-                    VerifyFailure::SilenceOnly
+                    VerifyFailure::PrimingIncomplete
                 }
             }
             State::Locked { .. } => VerifyFailure::DroppedFrame,
@@ -451,7 +460,7 @@ impl StereoWindowVerifier {
                             } else if *saw_right_only && !*saw_left_only {
                                 VerifyFailure::MissingLeftChannel
                             } else {
-                                VerifyFailure::SilenceOnly
+                                VerifyFailure::PrimingLimit
                             };
                             self.state = State::Done(Err(err));
                         }
@@ -493,7 +502,7 @@ impl StereoWindowVerifier {
                 let err = if let Some(defect) = Self::classify_channel_defect(fl, fr) {
                     defect
                 } else if fl == 0.0 && fr == 0.0 {
-                    VerifyFailure::SilenceOnly
+                    VerifyFailure::PostLockSilence
                 } else if decode_left(fl).is_some() && fr == 0.0 {
                     VerifyFailure::MissingRightChannel
                 } else if decode_right(fr).is_some() && fl == 0.0 {
@@ -595,7 +604,7 @@ mod tests {
         let mut v = StereoWindowVerifier::try_new(4096, 128, 65_536).expect("valid");
         assert_eq!(
             v.push_interleaved(&vec![0.0; 130 * 2]),
-            VerifierOutcome::Rejected(VerifyFailure::SilenceOnly)
+            VerifierOutcome::Rejected(VerifyFailure::PrimingLimit)
         );
 
         // 2. Swapped channels
@@ -705,6 +714,24 @@ mod tests {
         assert_eq!(
             v.push_interleaved(&[f32::NAN, right_sample(0)]),
             VerifierOutcome::Rejected(VerifyFailure::SampleMismatch)
+        );
+    }
+
+    #[test]
+    fn distinguishes_no_input_incomplete_priming_and_silence_after_lock() {
+        let mut verifier = StereoWindowVerifier::try_new(4096, 2, 65_536).unwrap();
+        assert_eq!(verifier.finalize_timeout(), VerifyFailure::NoInput);
+        assert_eq!(
+            verifier.push_interleaved(&[0.0; 4]),
+            VerifierOutcome::Pending
+        );
+        assert_eq!(
+            verifier.finalize_timeout(),
+            VerifyFailure::PrimingIncomplete
+        );
+        assert_eq!(
+            verifier.push_interleaved(&[left_sample(0), right_sample(0), 0.0, -0.0]),
+            VerifierOutcome::Rejected(VerifyFailure::PostLockSilence)
         );
     }
 
