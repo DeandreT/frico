@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import io
 import json
+import os
 from pathlib import Path
-import inspect
 import shutil
 import stat
 import subprocess
@@ -16,8 +17,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from frico_steamframe import steamos_manager as manager
 from frico_steamframe.cli import main as cli_main
-from frico_steamframe.elf_audit import EM_AARCH64
+from frico_steamframe.elf_audit import EM_AARCH64, ELFAnalysis
 from frico_steamframe.rootfs_audit import audit_rootfs
 from frico_steamframe.steamos_manager import (
     DEVICE_MODEL_RE,
@@ -37,6 +39,8 @@ from frico_steamframe.steamos_manager import (
     verify_automatic_selection_in_sandbox,
     verify_profile_with_manager_binary,
 )
+
+from tests.fixtures import build_elf64_bytes
 from tests.test_rootfs_and_overlay import _populate_valid_base_rootfs, _write
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -404,7 +408,7 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
                 esc_sysroot = root / "esc_sysroot"
                 esc_sysroot.mkdir()
                 (esc_sysroot / "usr").symlink_to("/usr")
-                with self.assertRaisesRegex(SteamosManagerError, "escapes sysroot|Missing pinned"):
+                with self.assertRaisesRegex(SteamosManagerError, "missing real usr/"):
                     verify_profile_with_manager_binary(profile, sysroot_dir=esc_sysroot)
 
     def test_bwrap_command_enforces_minimal_host_allowlist_and_unshare_all(self) -> None:
@@ -542,6 +546,206 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(m_neg)
         assert m_neg is not None
         self.assertEqual([m_neg.group(1), m_neg.group(2)], ["unknown", "unknown"])
+
+
+class SteamOSManagerSnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sysroot = self.root / "sysroot"
+        self.profile = self.root / "profile.toml"
+        self.profile.write_text(render_pico4_identity_profile(), encoding="utf-8")
+        _write(
+            self.sysroot,
+            f"{manager.STEAMOS_MANAGER_DEVICES_DIR}/steam-frame.toml",
+            SHIPPED_STEAM_FRAME_TOML,
+        )
+        self.manager = self.sysroot / PINNED_STEAMOS_MANAGER_BIN_RELPATH
+        self.ctl = self.sysroot / PINNED_STEAMOSCTL_BIN_RELPATH
+        self.expected = {
+            self.manager: build_elf64_bytes(machine=EM_AARCH64, needed_libs=["libc.so.6"]),
+            self.ctl: build_elf64_bytes(machine=EM_AARCH64, needed_libs=["libm.so.6"]),
+        }
+        for binary, data in self.expected.items():
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(data)
+        self.enterContext(mock.patch.multiple(
+            manager,
+            PINNED_STEAMOS_MANAGER_BIN_SIZE=len(self.expected[self.manager]),
+            PINNED_STEAMOS_MANAGER_BIN_SHA256=hashlib.sha256(self.expected[self.manager]).hexdigest(),
+            PINNED_STEAMOSCTL_BIN_SIZE=len(self.expected[self.ctl]),
+            PINNED_STEAMOSCTL_BIN_SHA256=hashlib.sha256(self.expected[self.ctl]).hexdigest(),
+        ))
+        tool = self.root / "mock-tool"
+        tool.touch()
+        self.enterContext(mock.patch.object(manager, "_require_host_sandbox_tool", return_value=tool))
+        self.enterContext(mock.patch.object(manager, "_resolve_host_elf_closure", return_value=(tool, [])))
+
+    def _verify_profile(self) -> dict[str, object]:
+        return verify_profile_with_manager_binary(self.profile, sysroot_dir=self.sysroot)
+
+    def _verify_auto(self) -> dict[str, object]:
+        return verify_automatic_selection_in_sandbox(
+            sysroot_dir=self.sysroot, compatible_list=["pico,phoenix"]
+        )
+
+    def _assert_private_launch(self, *, automatic: bool) -> None:
+        inspect_elf = manager.analyze_elf
+        inspected: dict[str, Path] = {}
+
+        def inspect_snapshot(
+            path: Path, display_path: str, *, follow_symlinks: bool
+        ) -> ELFAnalysis:
+            source = self.sysroot / display_path.lstrip("/")
+            replacement = b"x" * len(self.expected[source])
+            if source == self.manager:
+                new_file = source.with_suffix(".replacement")
+                new_file.write_bytes(replacement)
+                new_file.replace(source)
+            else:
+                source.write_bytes(replacement)
+            self.assertEqual(path.read_bytes(), self.expected[source])
+            inspected[source.name] = path
+            return inspect_elf(path, display_path, follow_symlinks=follow_symlinks)
+
+        def launch(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.assertNotIn("pass_fds", kwargs)
+            self.assertIn("--unshare-all", cmd)
+            self.assertIn("--clearenv", cmd)
+            binds = {
+                cmd[i + 2]: Path(cmd[i + 1])
+                for i, arg in enumerate(cmd[:-2]) if arg == "--ro-bind"
+            }
+            argv = cmd[cmd.index("--") + 1 :]
+            if automatic:
+                script = binds["/tmp/run-auto-select.sh"].read_text(encoding="utf-8")
+                self.assertIn("-L /guest /frico-pinned/steamos-manager -r", script)
+                self.assertIn("-L /guest /frico-pinned/steamosctl get-all-properties", script)
+            else:
+                self.assertIn("/frico-pinned/steamos-manager", argv)
+                self.assertNotIn("/frico-pinned/steamosctl", binds)
+            self.assertEqual(binds["/guest/usr"], self.sysroot / "usr")
+            for source in self.expected if automatic else (self.manager,):
+                bound = binds[f"/frico-pinned/{source.name}"]
+                self.assertEqual(bound, inspected[source.name])
+                self.assertEqual(stat.S_IMODE(bound.stat().st_mode), 0o500)
+                self.assertEqual(stat.S_IMODE(bound.parent.stat().st_mode), 0o700)
+                self.assertEqual(bound.read_bytes(), self.expected[source])
+                self.assertNotEqual(source.read_bytes(), self.expected[source])
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                stdout='Manager2.DeviceModel: ("pico_4", "phoenix")\n',
+                stderr="Error connecting to DBus",
+            )
+
+        with (
+            mock.patch.object(manager, "analyze_elf", side_effect=inspect_snapshot),
+            mock.patch.object(manager.subprocess, "run", side_effect=launch) as launched,
+        ):
+            report = self._verify_auto() if automatic else self._verify_profile()
+        launched.assert_called_once()
+        self.assertTrue(report["selected" if automatic else "toml_accepted"])
+        self.assertFalse(report["boot_ready"])
+        for path in inspected.values():
+            self.assertFalse(path.exists())
+            self.assertNotIn(str(path.parent), json.dumps(report))
+
+    def test_profile_launch_uses_exact_private_elf_after_path_replacement(self) -> None:
+        self._assert_private_launch(automatic=False)
+
+    def test_automatic_launch_uses_exact_private_elfs_after_both_replacements(self) -> None:
+        self._assert_private_launch(automatic=True)
+
+    def test_binary_refusals_precede_launch(self) -> None:
+        with mock.patch.object(manager.subprocess, "run") as launch:
+            self.ctl.write_bytes(b"x" * len(self.expected[self.ctl]))
+            with self.assertRaisesRegex(SteamosManagerError, "SHA-256 mismatch.*steamosctl"):
+                self._verify_auto()
+            self.ctl.unlink()
+            target = self.root / "outside-ctl"
+            target.write_bytes(self.expected[self.ctl])
+            self.ctl.symlink_to(target)
+            with self.assertRaisesRegex(SteamosManagerError, "Cannot access steamosctl"):
+                self._verify_auto()
+            self.manager.parent.rename(self.sysroot / "lib-moved")
+            self.manager.parent.symlink_to(self.sysroot / "lib-moved", target_is_directory=True)
+            with self.assertRaisesRegex(SteamosManagerError, "without following symlinks"):
+                self._verify_profile()
+        launch.assert_not_called()
+
+    def test_matching_non_elf_and_missing_or_incompatible_pairing_refuse(self) -> None:
+        invalid = b"x" * len(self.expected[self.manager])
+        with mock.patch.object(manager.subprocess, "run") as launch:
+            self.manager.write_bytes(invalid)
+            with (
+                mock.patch.object(manager, "PINNED_STEAMOS_MANAGER_BIN_SHA256", hashlib.sha256(invalid).hexdigest()),
+                self.assertRaisesRegex(SteamosManagerError, "failed ELF check"),
+            ):
+                self._verify_profile()
+            self.manager.write_bytes(self.expected[self.manager])
+            with (
+                mock.patch.dict(os.environ, FRICO_RS_BIN=str(self.root / "missing" / "frico-rs")),
+                self.assertRaisesRegex(SteamosManagerError, "engine is unavailable"),
+            ):
+                self._verify_profile()
+            from frico_system import native_boundary
+
+            old_reply = b'{"protocol":"frico.artifact.bridge.v0","result":[]}'
+            with (
+                mock.patch.object(native_boundary, "_run_request", return_value=(0, old_reply)),
+                self.assertRaisesRegex(SteamosManagerError, "engine is unavailable or incompatible"),
+            ):
+                self._verify_auto()
+        launch.assert_not_called()
+
+    def test_auto_selection_uses_one_bounded_dtb_read(self) -> None:
+        dts = self.root / "fixture.dts"
+        dtb = self.root / "fixture.dtb"
+        dts.write_text('/dts-v1/; / { compatible = "pico,phoenix"; model = "Fixture"; };', encoding="utf-8")
+        _compile_dts_to_dtb(dts, dtb)
+        original = dtb.read_bytes()
+        read_regular = manager._read_regular_file
+
+        def read_then_replace(
+            path: Path, label: str, *, limit: int, dir_fd: int | None = None
+        ) -> bytes:
+            data = read_regular(path, label, limit=limit, dir_fd=dir_fd)
+            if path == dtb:
+                dtb.write_bytes(b"changed after read")
+            return data
+
+        with (
+            mock.patch.object(manager, "_read_regular_file", side_effect=read_then_replace) as read,
+            mock.patch.object(manager.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["mock-bwrap"], 0, 'Manager2.DeviceModel: ("pico_4", "phoenix")', ""
+            )) as launch,
+        ):
+            report = verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+        launch.assert_called_once()
+        self.assertEqual(
+            [call for call in read.call_args_list if call.args[0] == dtb],
+            [mock.call(dtb, "DTB file", limit=manager.MAX_DTB_BYTES)],
+        )
+        self.assertEqual(report["dtb_sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(report["synthetic_root_compatible"], ["pico,phoenix"])
+        self.assertEqual(report["dtb_model"], "Fixture")
+
+        alias = self.root / "alias.dtb"
+        alias.symlink_to(dtb)
+        with mock.patch.object(manager.subprocess, "run") as launch:
+            with self.assertRaisesRegex(SteamosManagerError, "Cannot access DTB"):
+                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=alias)
+            dtb.unlink()
+            os.mkfifo(dtb)
+            with self.assertRaisesRegex(SteamosManagerError, "regular non-symlink file"):
+                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+            dtb.unlink()
+            dtb.write_bytes(original)
+            with (
+                mock.patch.object(manager, "MAX_DTB_BYTES", 1),
+                self.assertRaisesRegex(SteamosManagerError, "DTB file exceeds"),
+            ):
+                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+        launch.assert_not_called()
 
 
 if __name__ == "__main__":

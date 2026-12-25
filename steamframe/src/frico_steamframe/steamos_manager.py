@@ -24,6 +24,7 @@ Key runtime facts verified directly from the shipped ``26.4.1-2`` binary and sou
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -101,6 +102,10 @@ parse_fdt_devicetree_identity = _steamos_manager_dtb.parse_fdt_devicetree_identi
 
 RELEASED_PICO4_DTB_SIZE = 156848
 DEFAULT_QEMU_CPU = "cortex-a76"
+_SANDBOX_PIN_DIR = "/frico-pinned"
+# Keep executable bind destinations outside the caller's /guest/usr tree.
+_SANDBOX_MANAGER = f"{_SANDBOX_PIN_DIR}/{Path(PINNED_STEAMOS_MANAGER_BIN_RELPATH).name}"
+_SANDBOX_CTL = f"{_SANDBOX_PIN_DIR}/{Path(PINNED_STEAMOSCTL_BIN_RELPATH).name}"
 
 DEVICE_MODEL_RE = re.compile(r'Manager2\.DeviceModel:\s*\("([^"]*)",\s*"([^"]*)"\)')
 HOST_LIB_SEARCH_DIRS: tuple[Path, ...] = (
@@ -246,65 +251,103 @@ def stage_pico4_steamos_manager_profile(out_dir: Path) -> dict[str, Any]:
         os.close(root_fd)
 
 
-def _sha256_regular_file(path: Path, label: str) -> tuple[int, str]:
+def _read_regular_file(
+    path: Path, label: str, *, limit: int, dir_fd: int | None = None
+) -> bytes:
+    def open_no_follow(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+
     try:
-        st = os.lstat(path)
+        with open(path, "rb", opener=open_no_follow) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise SteamosManagerError(f"{label} must be a regular non-symlink file")
+            if info.st_size > limit:
+                raise SteamosManagerError(f"{label} exceeds {limit} byte limit")
+            data = source.read(limit + 1)
     except OSError as exc:
         raise SteamosManagerError(f"Cannot access {label} ({path}): {exc}") from exc
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise SteamosManagerError(f"{label} must be a regular non-symlink file: {path}")
-    h = hashlib.sha256()
-    total = 0
-    with path.open("rb") as fh:
-        while chunk := fh.read(1 << 20):
-            total += len(chunk)
-            h.update(chunk)
-    return total, h.hexdigest()
+    if len(data) > limit:
+        raise SteamosManagerError(f"{label} exceeds {limit} byte limit")
+    return data
+
+
+def _sandbox_sysroot(sysroot_dir: Path) -> Path:
+    _reject_host_system_path(sysroot_dir)
+    try:
+        root = sysroot_dir.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise SteamosManagerError(f"Cannot resolve FOSS sysroot: {sysroot_dir}") from exc
+    _reject_host_system_path(root)
+    usr = root / "usr"
+    if usr.is_symlink() or not usr.is_dir():
+        raise SteamosManagerError(f"Verified FOSS sysroot missing real usr/ directory: {usr}")
+    return root
 
 
 def _verify_pinned_guest_binary(
-    sysroot_dir: Path,
+    sysroot: Path,
     relpath: str,
     *,
     expected_size: int,
     expected_sha256: str,
     label: str,
+    snapshot_dir: Path,
 ) -> Path:
-    """Ensure a guest binary inside sysroot_dir matches the exact pinned 26.4.1-2 AArch64 ELF."""
-    if not sysroot_dir.is_dir():
-        raise SteamosManagerError(
-            f"Verified FOSS sysroot directory does not exist: {sysroot_dir}"
-        )
-    sysroot_real = sysroot_dir.resolve()
-    _reject_host_system_path(sysroot_real)
-
-    bin_path = sysroot_real / relpath
+    """Copy through a confined read and admit only the private, pinned ELF."""
+    source = sysroot / relpath
+    snapshot = snapshot_dir / source.name
+    dir_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        bin_resolved = bin_path.resolve(strict=True)
+        with ExitStack() as directories:
+            directory = os.open("/", dir_flags)
+            directories.callback(os.close, directory)
+            for name in source.parts[1:-1]:
+                directory = os.open(name, dir_flags, dir_fd=directory)
+                directories.callback(os.close, directory)
+            raw = _read_regular_file(
+                Path(source.name), label, limit=expected_size, dir_fd=directory
+            )
     except OSError as exc:
         raise SteamosManagerError(
-            f"Missing pinned {label} at {bin_path}: {exc}"
+            f"Cannot open pinned {label} below the sysroot without following symlinks"
         ) from exc
-    if sysroot_real not in bin_resolved.parents:
-        raise SteamosManagerError(
-            f"Pinned {label} escapes sysroot directory: {bin_path}"
-        )
-
-    size, digest = _sha256_regular_file(bin_path, label)
-    if size != expected_size or digest != expected_sha256:
+    if len(raw) != expected_size:
         raise SteamosManagerError(
             f"Pinned {label} integrity mismatch (refusing unpinned/arbitrary binary): "
-            f"got size={size} sha256={digest}, expected size={expected_size} sha256={expected_sha256}"
+            f"got size={len(raw)}, expected size={expected_size}"
         )
+    system_src = REPO_ROOT / "system" / "src"
+    if (system_src / "frico_system").is_dir() and str(system_src) not in sys.path:
+        sys.path.insert(0, str(system_src))
     try:
-        elf = analyze_elf(bin_path, display_path=f"/{relpath}", follow_symlinks=False)
+        from frico_system.integrity import IntegrityError, verify_file_sha256
+    except ImportError:
+        raise SteamosManagerError("The offline Rust artifact adapter is unavailable.") from None
+    try:
+        with snapshot.open("xb") as output:
+            output.write(raw)
+            os.fchmod(output.fileno(), 0o500)
+        _, size = verify_file_sha256(
+            snapshot, expected_sha256, max_bytes=expected_size, label=label
+        )
+    except IntegrityError as exc:
+        detail = str(exc).replace(str(snapshot), f"/{relpath}")
+        raise SteamosManagerError(f"Pinned {label} integrity mismatch: {detail}") from None
+    except OSError:
+        raise SteamosManagerError(f"Cannot create private snapshot for {label}") from None
+    if size != expected_size:
+        raise SteamosManagerError(f"Pinned {label} snapshot size mismatch")
+    try:
+        elf = analyze_elf(snapshot, display_path=f"/{relpath}", follow_symlinks=False)
     except ELFParseError as exc:
-        raise SteamosManagerError(f"Pinned {label} failed ELF check: {exc}") from exc
+        detail = str(exc).replace(str(snapshot), f"/{relpath}")
+        raise SteamosManagerError(f"Pinned {label} failed ELF check: {detail}") from None
     if elf.machine_id != EM_AARCH64:
         raise SteamosManagerError(
             f"Pinned {label} is not AArch64 ELF (machine={elf.machine_name}); native execution forbidden"
         )
-    return bin_path
+    return snapshot
 
 
 def _resolve_host_elf_closure(
@@ -482,11 +525,12 @@ def verify_profile_with_manager_binary(
     Fail-closed confinement:
       - Requires ``bwrap`` (``--unshare-all``) and ``qemu-aarch64``; no native execution or
         unisolated fallback if prerequisites are missing.
-      - Verifies the exact pinned SHA-256 of ``usr/lib/steamos-manager`` (``26.4.1-2``)
-        and AArch64 ELF header before executing anything.
+      - Verifies the exact pinned SHA-256 and AArch64 ELF of the private
+        ``steamos-manager`` (``26.4.1-2``) snapshot passed to QEMU.
       - Exposes ONLY minimal allowlisted host libraries for ``qemu-aarch64`` under
-        ``/host-emu/lib`` and read-only guest ``/guest/usr``; zero host ``/usr``, ``/home``,
-        real ``/sys``, real ``/etc``, host D-Bus, mounts, devices, or network.
+        ``/host-emu/lib`` and the caller's read-only guest ``/guest/usr`` for runtime
+        dependencies; zero host ``/usr``, ``/home``, real ``/sys``, real ``/etc``,
+        host D-Bus, mounts, devices, or network.
     """
     if not (1.0 <= timeout_sec <= 60.0):
         raise SteamosManagerError(
@@ -497,79 +541,79 @@ def verify_profile_with_manager_binary(
 
     bwrap_bin = _require_host_sandbox_tool("bwrap")
     qemu_bin = _require_host_sandbox_tool("qemu-aarch64")
-    _verify_pinned_guest_binary(
-        sysroot_dir,
-        PINNED_STEAMOS_MANAGER_BIN_RELPATH,
-        expected_size=PINNED_STEAMOS_MANAGER_BIN_SIZE,
-        expected_sha256=PINNED_STEAMOS_MANAGER_BIN_SHA256,
-        label="steamos-manager 26.4.1-2 binary",
-    )
-    sysroot_usr = sysroot_dir.resolve() / "usr"
-    if not sysroot_usr.is_dir() or sysroot_usr.is_symlink():
-        raise SteamosManagerError(
-            f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}"
+    sysroot = _sandbox_sysroot(sysroot_dir)
+    with tempfile.TemporaryDirectory(prefix="frico-sm-profile-") as td:
+        manager = _verify_pinned_guest_binary(
+            sysroot,
+            PINNED_STEAMOS_MANAGER_BIN_RELPATH,
+            expected_size=PINNED_STEAMOS_MANAGER_BIN_SIZE,
+            expected_sha256=PINNED_STEAMOS_MANAGER_BIN_SHA256,
+            label="steamos-manager 26.4.1-2 binary",
+            snapshot_dir=Path(td),
         )
-
-    interp_real, _ = _resolve_host_elf_closure([qemu_bin])
-    cmd, _ = _build_bwrap_sandbox_command(
-        bwrap_bin=bwrap_bin,
-        host_bins={"qemu-aarch64": qemu_bin},
-        extra_bwrap_args=[
-            "--tmpfs",
-            "/guest",
-            "--ro-bind",
-            str(sysroot_usr),
-            "/guest/usr",
-            "--symlink",
-            "usr/lib",
-            "/guest/lib",
-            "--ro-bind",
-            str(profile_path.resolve(strict=True)),
-            "/tmp/profile.toml",
-            "--setenv",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/tmp/run/closed-session-bus",
-            "--setenv",
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            "unix:path=/tmp/run/closed-system-bus",
-        ],
-        inner_argv=[
-            f"/host-emu/lib/{interp_real.name}",
-            "--library-path",
-            "/host-emu/lib",
-            "/host-emu/bin/qemu-aarch64",
-            "-cpu",
-            DEFAULT_QEMU_CPU,
-            "-L",
-            "/guest",
-            f"/guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH}",
-            "--device-config",
-            "/tmp/profile.toml",
-        ],
-    )
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
+        interp_real, _ = _resolve_host_elf_closure([qemu_bin])
+        cmd, _ = _build_bwrap_sandbox_command(
+            bwrap_bin=bwrap_bin,
+            host_bins={"qemu-aarch64": qemu_bin},
+            extra_bwrap_args=[
+                "--tmpfs",
+                "/guest",
+                "--ro-bind",
+                str(sysroot / "usr"),
+                "/guest/usr",
+                "--symlink",
+                "usr/lib",
+                "/guest/lib",
+                "--dir",
+                _SANDBOX_PIN_DIR,
+                "--ro-bind",
+                str(manager),
+                _SANDBOX_MANAGER,
+                "--ro-bind",
+                str(profile_path.resolve(strict=True)),
+                "/tmp/profile.toml",
+                "--setenv",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/tmp/run/closed-session-bus",
+                "--setenv",
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                "unix:path=/tmp/run/closed-system-bus",
+            ],
+            inner_argv=[
+                f"/host-emu/lib/{interp_real.name}",
+                "--library-path",
+                "/host-emu/lib",
+                "/host-emu/bin/qemu-aarch64",
+                "-cpu",
+                DEFAULT_QEMU_CPU,
+                "-L",
+                "/guest",
+                _SANDBOX_MANAGER,
+                "--device-config",
+                "/tmp/profile.toml",
+            ],
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SteamosManagerError(
-            f"Sandboxed steamos-manager invocation failed: {exc}"
-        ) from exc
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            detail = str(exc).replace(td, "<private snapshot>")
+            raise SteamosManagerError(f"Sandboxed steamos-manager invocation failed: {detail}") from None
 
-    if proc.stderr.lstrip().startswith("bwrap:"):
-        raise SteamosManagerError(
-            f"bwrap sandbox enforcement failed: {proc.stderr.strip()}"
-        )
+    stdout = proc.stdout.strip().replace(td, "<private snapshot>")
+    stderr = proc.stderr.strip().replace(td, "<private snapshot>")
+    if stderr.startswith("bwrap:"):
+        raise SteamosManagerError(f"bwrap sandbox enforcement failed: {stderr}")
 
-    combined = f"{proc.stdout}\n{proc.stderr}"
+    combined = f"{stdout}\n{stderr}"
     toml_error = (
-        "TOML parse error" in proc.stderr or "Failed to read config file" in combined
+        "TOML parse error" in stderr or "Failed to read config file" in combined
     )
     reached_closed_dbus = "Error connecting to DBus" in combined and not toml_error
     return {
@@ -580,8 +624,8 @@ def verify_profile_with_manager_binary(
         "return_code": proc.returncode,
         "toml_accepted": reached_closed_dbus,
         "toml_rejected": toml_error,
-        "stdout": proc.stdout.strip(),
-        "stderr": proc.stderr.strip(),
+        "stdout": stdout,
+        "stderr": stderr,
         "host_isolated": True,
         "physical_hardware_verified": False,
         "boot_ready": False,
@@ -629,6 +673,8 @@ def verify_automatic_selection_in_sandbox(
     Isolation & limits:
       - Strictly inside ``bwrap --unshare-all`` (zero host bus, host ``/home``, real
         ``/sys``, real ``/etc``, host ``/usr``, mounts, devices, activation, or network).
+      - QEMU opens private pinned copies of both executables; guest dependencies
+        still come from the caller's read-only sysroot.
       - Uses an empty read-only ``platform.toml`` and private in-memory tmpfs ``/sys``
         (never touches real sysfs).
       - Exercises synthetic Devicetree fixtures only (``physical_hardware_verified: False``).
@@ -646,12 +692,9 @@ def verify_automatic_selection_in_sandbox(
     dtb_sha256: str | None = None
     dtb_model: str | None = None
     if dtb_path is not None:
-        dtb_size, dtb_sha256 = _sha256_regular_file(dtb_path, "DTB file")
-        if dtb_size > MAX_DTB_BYTES:
-            raise SteamosManagerError(
-                f"DTB file exceeds {MAX_DTB_BYTES} byte limit: {dtb_path}"
-            )
-        dt_id = parse_fdt_devicetree_identity(dtb_path.read_bytes())
+        dtb = _read_regular_file(dtb_path, "DTB file", limit=MAX_DTB_BYTES)
+        dtb_sha256 = hashlib.sha256(dtb).hexdigest()
+        dt_id = parse_fdt_devicetree_identity(dtb)
         compat_tuple = dt_id.root_compatible
         dtb_model = dt_id.root_model
     else:
@@ -675,32 +718,8 @@ def verify_automatic_selection_in_sandbox(
     mkdir_bin = _require_host_sandbox_tool("mkdir")
     mkfifo_bin = _require_host_sandbox_tool("mkfifo")
 
-    _verify_pinned_guest_binary(
-        sysroot_dir,
-        PINNED_STEAMOS_MANAGER_BIN_RELPATH,
-        expected_size=PINNED_STEAMOS_MANAGER_BIN_SIZE,
-        expected_sha256=PINNED_STEAMOS_MANAGER_BIN_SHA256,
-        label="steamos-manager 26.4.1-2 binary",
-    )
-    _verify_pinned_guest_binary(
-        sysroot_dir,
-        PINNED_STEAMOSCTL_BIN_RELPATH,
-        expected_size=PINNED_STEAMOSCTL_BIN_SIZE,
-        expected_sha256=PINNED_STEAMOSCTL_BIN_SHA256,
-        label="steamosctl 26.4.1-2 binary",
-    )
-
-    sysroot_real = sysroot_dir.resolve()
-    sysroot_usr = sysroot_real / "usr"
-    if not sysroot_usr.is_dir() or sysroot_usr.is_symlink():
-        raise SteamosManagerError(
-            f"Verified FOSS sysroot missing real usr/ directory: {sysroot_usr}"
-        )
+    sysroot_real = _sandbox_sysroot(sysroot_dir)
     shipped_devices_dir = sysroot_real / STEAMOS_MANAGER_DEVICES_DIR
-    if not shipped_devices_dir.is_dir() or shipped_devices_dir.is_symlink():
-        raise SteamosManagerError(
-            f"Verified FOSS sysroot missing real shipped devices dir: {shipped_devices_dir}"
-        )
 
     host_bins = {
         "qemu-aarch64": qemu_bin,
@@ -710,10 +729,32 @@ def verify_automatic_selection_in_sandbox(
         "mkdir": mkdir_bin,
         "mkfifo": mkfifo_bin,
     }
-    interp_real, _ = _resolve_host_elf_closure(list(host_bins.values()))
-
     with tempfile.TemporaryDirectory(prefix="frico-sm-autosel-") as td:
         tmp = Path(td)
+        manager = _verify_pinned_guest_binary(
+            sysroot_real,
+            PINNED_STEAMOS_MANAGER_BIN_RELPATH,
+            expected_size=PINNED_STEAMOS_MANAGER_BIN_SIZE,
+            expected_sha256=PINNED_STEAMOS_MANAGER_BIN_SHA256,
+            label="steamos-manager 26.4.1-2 binary",
+            snapshot_dir=tmp,
+        )
+        steamosctl = _verify_pinned_guest_binary(
+            sysroot_real,
+            PINNED_STEAMOSCTL_BIN_RELPATH,
+            expected_size=PINNED_STEAMOSCTL_BIN_SIZE,
+            expected_sha256=PINNED_STEAMOSCTL_BIN_SHA256,
+            label="steamosctl 26.4.1-2 binary",
+            snapshot_dir=tmp,
+        )
+        if (
+            not shipped_devices_dir.is_dir()
+            or shipped_devices_dir.resolve() != shipped_devices_dir
+        ):
+            raise SteamosManagerError(
+                f"Verified FOSS sysroot missing real shipped devices dir: {shipped_devices_dir}"
+            )
+        interp_real, _ = _resolve_host_elf_closure(list(host_bins.values()))
         sm_share = tmp / "sm_share"
         sm_devs = sm_share / "devices"
         sm_devs.mkdir(parents=True)
@@ -799,14 +840,14 @@ while {{ [ ! -S /tmp/run/system-bus ] || [ ! -S /tmp/run/session-bus ]; }} && [ 
 done
 
 # Start pinned steamos-manager 26.4.1-2 with NO --device-config (default automatic discovery)
-"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} -r >/tmp/sm-root.log 2>&1 &
+"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest {_SANDBOX_MANAGER} -r >/tmp/sm-root.log 2>&1 &
 "$LD" --library-path /host-emu/lib /host-emu/bin/sleep 0.3
-"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOS_MANAGER_BIN_RELPATH} >/tmp/sm-user.log 2>&1 &
+"$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest {_SANDBOX_MANAGER} >/tmp/sm-user.log 2>&1 &
 
 out=""
 i=0
 while [ $i -lt 40 ]; do
-    out=$("$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest /guest/{PINNED_STEAMOSCTL_BIN_RELPATH} get-all-properties 2>/tmp/ctl.err || true)
+    out=$("$LD" --library-path /host-emu/lib "$QEMU" -cpu "$QEMU_CPU" -L /guest {_SANDBOX_CTL} get-all-properties 2>/tmp/ctl.err || true)
     case "$out" in
         *DeviceModel*) break ;;
     esac
@@ -849,6 +890,14 @@ exit 0
                 "--symlink",
                 "usr/lib",
                 "/guest/lib",
+                "--dir",
+                _SANDBOX_PIN_DIR,
+                "--ro-bind",
+                str(manager),
+                _SANDBOX_MANAGER,
+                "--ro-bind",
+                str(steamosctl),
+                _SANDBOX_CTL,
                 "--ro-bind",
                 str(sm_share),
                 "/guest/usr/share/steamos-manager",
@@ -889,20 +938,19 @@ exit 0
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise SteamosManagerError(
-                f"Sandboxed automatic selection run failed: {exc}"
-            ) from exc
+            detail = str(exc).replace(td, "<private snapshot>")
+            raise SteamosManagerError(f"Sandboxed automatic selection run failed: {detail}") from None
 
-    if proc.stderr.lstrip().startswith("bwrap:"):
-        raise SteamosManagerError(
-            f"bwrap sandbox enforcement failed: {proc.stderr.strip()}"
-        )
+    stdout = proc.stdout.replace(td, "<private snapshot>")
+    stderr = proc.stderr.strip().replace(td, "<private snapshot>")
+    if stderr.startswith("bwrap:"):
+        raise SteamosManagerError(f"bwrap sandbox enforcement failed: {stderr}")
 
-    match = DEVICE_MODEL_RE.search(proc.stdout)
+    match = DEVICE_MODEL_RE.search(stdout)
     if match is None:
         raise SteamosManagerError(
             "Sandboxed steamos-manager/steamosctl did not return Manager2.DeviceModel "
-            f"(rc={proc.returncode}, stderr={proc.stderr.strip()!r}, stdout={proc.stdout.strip()!r})"
+            f"(rc={proc.returncode}, stderr={stderr!r}, stdout={stdout.strip()!r})"
         )
     device_model = [match.group(1), match.group(2)]
     return {
