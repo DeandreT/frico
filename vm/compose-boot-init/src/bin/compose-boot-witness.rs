@@ -14,13 +14,14 @@ const BTRFS_MAGIC: u64 = 0x9123_683e;
 const TMPFS_MAGIC: u64 = libc::TMPFS_MAGIC as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+enum Mode<'a> {
     Minimal,
     Services,
     UserServices,
+    Graphics(&'a str),
 }
 
-fn context(bytes: &[u8]) -> Check<(&str, &str, Mode)> {
+fn context(bytes: &[u8]) -> Check<(&str, &str, Mode<'_>)> {
     let text = std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
@@ -35,6 +36,13 @@ fn context(bytes: &[u8]) -> Check<(&str, &str, Mode)> {
         (None, _, _) => Mode::Minimal,
         (Some(SERVICES_POLICY), None, _) => Mode::Services,
         (Some(SERVICES_POLICY), Some(USER_SERVICES_POLICY), None) => Mode::UserServices,
+        (Some(SERVICES_POLICY), Some(USER_SERVICES_POLICY), Some(record)) => {
+            let (mode, manifest) = record.split_once(' ').ok_or("witness_context")?;
+            if mode != graphics::POLICY || !is_hex(manifest, 64) || lines.next().is_some() {
+                return Err("witness_context");
+            }
+            Mode::Graphics(manifest)
+        }
         _ => return Err("witness_context"),
     };
     Ok((nonce, digest, mode))
@@ -112,7 +120,17 @@ fn witness(nonce: &str) -> Check {
 }
 
 fn main() -> ExitCode {
-    let raw = bounded_read("/run/frico-compose/context", 192);
+    let mut args = std::env::args_os().skip(1);
+    if let Some(role) = args.next() {
+        if role == "--graphics-worker" && args.next().is_none() {
+            return match graphics::worker() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
+        return ExitCode::FAILURE;
+    }
+    let raw = bounded_read("/run/frico-compose/context", 320);
     let result = raw
         .as_deref()
         .map_err(|_| "witness_context")
@@ -127,7 +145,7 @@ fn main() -> ExitCode {
                 }
             })
             .and_then(|()| {
-                if mode == Mode::UserServices {
+                if matches!(mode, Mode::UserServices | Mode::Graphics(_)) {
                     user_services::verify_all()
                 } else {
                     Ok(())
@@ -138,7 +156,7 @@ fn main() -> ExitCode {
                 let emitted = match mode {
                     Mode::Minimal => Ok(()),
                     Mode::Services => emit(nonce, "services", &services_digest),
-                    Mode::UserServices => {
+                    Mode::UserServices | Mode::Graphics(_) => {
                         emit(nonce, "services", &services_digest).and_then(|()| {
                             emit(
                                 nonce,
@@ -147,13 +165,23 @@ fn main() -> ExitCode {
                             )
                         })
                     }
-                }
-                .and_then(|()| emit(nonce, "pass", digest));
-                return if emitted.is_ok() {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
                 };
+                if emitted.is_err() {
+                    return ExitCode::FAILURE;
+                }
+                let graphics = match mode {
+                    Mode::Graphics(manifest) => graphics::run(nonce, digest, manifest),
+                    _ => Ok(()),
+                };
+                if let Err(reason) = graphics {
+                    (nonce, reason)
+                } else {
+                    return if emit(nonce, "pass", digest).is_ok() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    };
+                }
             }
             Err(reason) => (nonce, reason),
         },
@@ -194,5 +222,20 @@ mod tests {
         assert!(context(minimal.trim_end().as_bytes()).is_err());
         assert!(context(format!("{minimal}pass\n").as_bytes()).is_err());
         assert!(context(format!("{with_services}extra\n").as_bytes()).is_err());
+
+        let graphics_pin = "c".repeat(64);
+        let graphics_record = format!("{} {graphics_pin}\n", graphics::POLICY);
+        let with_graphics = format!("{with_user}{graphics_record}");
+        assert_eq!(
+            context(with_graphics.as_bytes()),
+            Ok((
+                &"a".repeat(32)[..],
+                &"b".repeat(64)[..],
+                Mode::Graphics(&graphics_pin)
+            ))
+        );
+        assert!(context(format!("{with_services}{graphics_record}").as_bytes()).is_err());
+        assert!(context(format!("{with_graphics}{graphics_record}").as_bytes()).is_err());
+        assert!(context(with_graphics.replace(&graphics_pin, "bad").as_bytes()).is_err());
     }
 }

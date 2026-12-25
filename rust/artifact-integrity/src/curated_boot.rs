@@ -12,9 +12,7 @@ use std::fmt::{self, Write as _};
 use std::io::{BufRead, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{
-    self, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, readlinkat_raw,
-};
+use rustix::fs::{self, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, readlinkat_raw};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
@@ -51,8 +49,7 @@ pub const BASE_ENTRIES: usize = 2884;
 pub const TARGET_ENTRIES: usize = 191;
 
 pub const SYSTEMD_PATH: &str = "usr/lib/systemd/systemd";
-pub const SYSTEMD_SHA256: &str =
-    "e1c5a7e5631b928d8910164f98bde1b26c7fe1b93e99a3952ed26d189c8e3fa1";
+pub const SYSTEMD_SHA256: &str = "e1c5a7e5631b928d8910164f98bde1b26c7fe1b93e99a3952ed26d189c8e3fa1";
 pub const SYSTEMD_SIZE: u64 = 128_456;
 pub const SYSTEMD_MODE: u16 = 0o755;
 
@@ -69,8 +66,7 @@ pub const SHUTDOWN_SIZE: u64 = 56_568;
 pub const SHUTDOWN_MODE: u16 = 0o755;
 
 pub const LOADER_PATH: &str = "usr/lib/ld-linux-aarch64.so.1";
-pub const LOADER_SHA256: &str =
-    "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1";
+pub const LOADER_SHA256: &str = "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1";
 pub const LOADER_SIZE: u64 = 201_824;
 pub const LOADER_MODE: u16 = 0o755;
 
@@ -95,16 +91,18 @@ pub const WITNESS_TARGET_SHA256: &str =
 pub const WITNESS_TARGET_SIZE: u64 = 1_218;
 pub const WITNESS_TARGET_MODE: u16 = 0o644;
 
-/// Reviewed `vm/compose-boot-init` package files plus the two shared `#[path]` sources
+/// Reviewed `vm/compose-boot-init` package files plus the shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "1cb1b38f9a1e3fdd0f4c2867de16a3c32e95e7ab17b1078d8c422b566691ba57";
+    "108a0c5b66ada27331911e205a457d0a59bbed507fbb96d3b0e0b773ac8a19b4";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
     "vm/compose-boot-init/Cargo.toml",
     "vm/compose-boot-init/README.md",
     "vm/compose-boot-init/src/bin/compose-boot-witness.rs",
+    "vm/compose-boot-init/src/graphics.rs",
+    "vm/compose-boot-init/src/graphics/session.rs",
     "vm/compose-boot-init/src/inventory.rs",
     "vm/compose-boot-init/src/lib.rs",
     "vm/compose-boot-init/src/loader.rs",
@@ -121,6 +119,15 @@ const GUEST_SHARED_FILES: &[&str] = &[
     "rust/artifact-integrity/src/elf.rs",
     "rust/artifact-integrity/src/user_service_inputs_policy.rs",
     "vm/compose-init/src/tree.rs",
+    "vm/guest-user-gamescope/Cargo.lock",
+    "vm/guest-user-gamescope/Cargo.toml",
+    "vm/guest-user-gamescope/src/bin/user-gamescope-client/main.rs",
+    "vm/guest-user-gamescope/src/bin/user-gamescope-client/x11.rs",
+    "vm/guest-user-gamescope/src/bin/user-gamescope-exec.rs",
+    "vm/guest-user-gamescope/src/bin/user-gamescope-frames.rs",
+    "vm/guest-user-gamescope/src/lib.rs",
+    "vm/guest-xr/src/process.rs",
+    "vm/manifests/gamescope_software_smoke.json",
 ];
 
 pub const MAX_STATIC_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
@@ -354,8 +361,9 @@ impl Inventory {
             if fs::flistxattr_query(&reader).map_err(|_| Substituted)? != 0 {
                 return Err(Mismatched);
             }
-            let (sha, len) = hash_regular_from_start(reader.as_fd(), self.bytes.min(MAX_FILE_BYTES))
-                .map_err(|_| Substituted)?;
+            let (sha, len) =
+                hash_regular_from_start(reader.as_fd(), self.bytes.min(MAX_FILE_BYTES))
+                    .map_err(|_| Substituted)?;
             if u64::try_from(meta.st_size).ok() != Some(len) {
                 return Err(Substituted);
             }
@@ -471,7 +479,11 @@ pub(crate) fn render_foss_root_index(base: &Entries) -> Check<Vec<u8>> {
                 let _ = writeln!(out, "{path}\tdir\t{mode:04o}\t0\t\t");
             }
             Kind::File(size, digest) => {
-                let _ = writeln!(out, "{path}\tfile\t{mode:04o}\t{size}\t{}\t", digest.to_hex());
+                let _ = writeln!(
+                    out,
+                    "{path}\tfile\t{mode:04o}\t{size}\t{}\t",
+                    digest.to_hex()
+                );
             }
             Kind::Link(target) => {
                 let _ = writeln!(out, "{path}\tsymlink\t{mode:04o}\t0\t\t{target}");
@@ -504,9 +516,27 @@ fn require_base_witnesses(base: &Entries) -> Check<()> {
     if base.get("") != Some(&(0o755, Kind::Dir)) {
         return Err(Mismatched);
     }
-    require_file_witness(base, SYSTEMD_PATH, SYSTEMD_MODE, SYSTEMD_SIZE, SYSTEMD_SHA256)?;
-    require_file_witness(base, EXECUTOR_PATH, EXECUTOR_MODE, EXECUTOR_SIZE, EXECUTOR_SHA256)?;
-    require_file_witness(base, SHUTDOWN_PATH, SHUTDOWN_MODE, SHUTDOWN_SIZE, SHUTDOWN_SHA256)?;
+    require_file_witness(
+        base,
+        SYSTEMD_PATH,
+        SYSTEMD_MODE,
+        SYSTEMD_SIZE,
+        SYSTEMD_SHA256,
+    )?;
+    require_file_witness(
+        base,
+        EXECUTOR_PATH,
+        EXECUTOR_MODE,
+        EXECUTOR_SIZE,
+        EXECUTOR_SHA256,
+    )?;
+    require_file_witness(
+        base,
+        SHUTDOWN_PATH,
+        SHUTDOWN_MODE,
+        SHUTDOWN_SIZE,
+        SHUTDOWN_SHA256,
+    )?;
     require_file_witness(base, LOADER_PATH, LOADER_MODE, LOADER_SIZE, LOADER_SHA256)?;
     match base.get(LIB_LINK_PATH) {
         Some((_, Kind::Link(target))) if target == LIB_LINK_TARGET => Ok(()),
@@ -588,9 +618,8 @@ pub fn verify_readback(workspace: BorrowedFd<'_>, owner: (u32, u32)) -> Check<()
     Ok(())
 }
 
-/// Verify that `vm/compose-boot-init` contains only the exact 12 reviewed files (no
-/// symlinks, no extra files, no `build.rs`) and that those 12 files plus the two
-/// shared `#[path]` sources match `GUEST_SOURCE_BUNDLE_SHA256`.
+/// Verify the exact reviewed crate files (no symlinks, extra files or `build.rs`)
+/// and shared `#[path]` sources against `GUEST_SOURCE_BUNDLE_SHA256`.
 pub fn verify_guest_source_bundle(repo_root: BorrowedFd<'_>, owner: (u32, u32)) -> Check<()> {
     let crate_entries = scan_tree(repo_root, "vm/compose-boot-init", owner, 64)?;
     let mut crate_files = Vec::new();
@@ -604,6 +633,17 @@ pub fn verify_guest_source_bundle(repo_root: BorrowedFd<'_>, owner: (u32, u32)) 
         }
     }
     if crate_files.len() != GUEST_CRATE_FILES.len() {
+        return Err(Mismatched);
+    }
+    const GRAPHICS_CRATE: &str = "vm/guest-user-gamescope";
+    let graphics_entries = scan_tree(repo_root, GRAPHICS_CRATE, owner, 64)?;
+    let expected_graphics_files = GUEST_SHARED_FILES
+        .iter()
+        .filter_map(|path| path.strip_prefix("vm/guest-user-gamescope/"));
+    let graphics_files = graphics_entries
+        .iter()
+        .filter_map(|(path, (_, kind))| (!matches!(kind, Kind::Dir)).then_some(path.as_str()));
+    if !graphics_files.eq(expected_graphics_files) {
         return Err(Mismatched);
     }
     let mut hash = Sha256::new();
@@ -761,7 +801,10 @@ pub fn is_static_aarch64_exec(bytes: &[u8]) -> bool {
 }
 
 pub fn is_valid_boot_nonce(nonce: &str) -> bool {
-    nonce.len() == 32 && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    nonce.len() == 32
+        && nonce
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Format the authoritative 205-byte, 4-line `FRICO_COMPOSE_BOOT_PINS` file

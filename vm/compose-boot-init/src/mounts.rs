@@ -400,6 +400,27 @@ pub fn runtime_path() -> &'static str {
     RUNTIME
 }
 
+pub fn graphics() -> Check {
+    let path = "/work/runtime/frico-gfx";
+    create(path)?;
+    mount(crate::graphics::PAYLOAD, path, "", libc::MS_BIND, "")?;
+    mount(
+        "",
+        path,
+        "",
+        libc::MS_BIND | libc::MS_REMOUNT | TMP_FLAGS | libc::MS_RDONLY,
+        "",
+    )?;
+    create("/dev/shm")?;
+    mount(
+        "tmpfs",
+        "/dev/shm",
+        "tmpfs",
+        TMP_FLAGS | libc::MS_NOEXEC,
+        "mode=1777,size=16m",
+    )
+}
+
 pub fn writable_root() -> Check {
     mount(
         "tmpfs",
