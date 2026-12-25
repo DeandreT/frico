@@ -118,7 +118,7 @@ def build_clean_base(
     """Build a fresh, private (0700), test-free ARM64 SteamOS base tree outside the repo."""
     profile = _validate_profile(profile)
     sf_vm, _, _ = import_frico_steamframe()
-    vm_manifest_mod, vm_initramfs = import_frico_vm()
+    vm_manifest_mod, _ = import_frico_vm()
     _, _, _, sys_vfs = import_frico_system()
     needs_xr = profile in (PROFILE_XR_EXTENDED, PROFILE_PICO4_RUNTIME)
     xr_smoke = import_frico_xr_driver() if needs_xr else None
@@ -203,7 +203,7 @@ def build_clean_base(
         else CORE_CLEAN_EXTRA_EXTRACT
     )
     for src_label, ent in _extract_core_clean_expansions(
-        sf_manifest, vm_initramfs, records_by_name, extra_map
+        sf_manifest, records_by_name, extra_map
     ):
         _merge_cpio_entry(
             staged,
@@ -214,9 +214,9 @@ def build_clean_base(
             target_prefixes=target_prefixes,
         )
 
-    # 3. Real Holo Core OpenXR loader (1.1.53) + jsoncpp + libstdc++/libdl via vm/ helpers.
+    # 3. Real Holo Core OpenXR loader (1.1.53) + jsoncpp + libstdc++/libdl via paired index.
     vm_xr_entries, verified_openxr_members = _extract_vm_openxr_loader_entries(
-        vm_manifest, vm_manifest_mod, vm_initramfs, records_by_name
+        vm_manifest, vm_manifest_mod, records_by_name
     )
     for src_label, ent in vm_xr_entries:
         _merge_cpio_entry(
@@ -228,23 +228,19 @@ def build_clean_base(
             target_prefixes=target_prefixes,
         )
 
-    # 4. Optional extended XR library closure via frico_xr_driver.smoke.verified_driver_guest_entries.
+    # 4. Optional extended XR library closure via paired selective Arch package reader.
     xr_extended_verified_members: dict[str, dict[str, Any]] = {}
     if needs_xr:
         assert xr_smoke is not None and xr_base_manifest is not None
-        xr_pkg_names = {p.name for p in xr_base_manifest.packages}
-        xr_dir = _find_dir_covering_packages(
-            resolved_inputs_dirs, xr_pkg_names, records_by_name
-        )
         try:
-            if xr_dir is not None:
-                drv_entries = xr_smoke.verified_driver_guest_entries(
-                    xr_base_manifest, xr_dir
-                )
-            else:
-                drv_entries = _extract_xr_base_entries_split(
-                    xr_base_manifest, vm_manifest_mod, vm_initramfs, records_by_name
-                )
+            drv_entries = _extract_xr_base_entries_split(
+                xr_base_manifest,
+                vm_manifest_mod,
+                records_by_name,
+                extract_build_id=xr_smoke._extract_elf_build_id_bytes,
+            )
+        except BaseBuildError:
+            raise
         except Exception as exc:
             raise BaseBuildError(
                 f"xr/driver verified base library extraction failed: {exc}"
@@ -272,7 +268,6 @@ def build_clean_base(
         p4_entries, pico4_runtime_verified_members = _extract_pico4_runtime_entries(
             info,
             vm_manifest_mod,
-            vm_initramfs,
             records_by_name,
             exact_extract_override=pico4_exact_extract_override,
             prefix_extract_override=pico4_prefix_extract_override,

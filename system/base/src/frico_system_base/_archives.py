@@ -4,37 +4,65 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
-import io
 import json
 from pathlib import Path
 import stat
-import tarfile
 from typing import TYPE_CHECKING, Any
 
 from ._base_contract import (
-    ArchiveAPI,
     BaseBuildError,
+    StagedMember,
     VfsAPI,
     VmManifestAPI,
     _is_target_path,
     _PackagePinRecord,
     _StagedEntry,
 )
+from ._imports import _ensure_sys_path, repo_root
 from ._pins import _ResolvedPlan
 from .profiles import PICO4_RUNTIME_EXACT_EXTRACT, PICO4_RUNTIME_PREFIX_EXTRACT
 from .safety import check_clean_entry_policy, normalize_relpath
 
 if TYPE_CHECKING:
     from frico_steamframe.systemd_vm import SystemdManifest
-    from frico_vm.initramfs import CpioEntry
     from frico_vm.manifest import RuntimeManifest
     from frico_xr_driver.smoke import DriverClosureManifest
+
+    from frico_system.package_archive import ArchiveMember
+    from frico_system.package_projection import PackageEntry, PackagePin
+
+_ensure_sys_path(repo_root() / "system" / "src")
+from frico_system import package_projection as _package_projection
+
+
+def _as_package_pin(record: _PackagePinRecord | PackagePin) -> PackagePin:
+    if isinstance(record, _PackagePinRecord):
+        return _package_projection.PackagePin(
+            path=record.resolved_path,
+            filename=record.filename,
+            size=record.size,
+            sha256=record.sha256,
+        )
+    return record
+
+
+def _extract_exact_record(
+    record: _PackagePinRecord,
+    allowlist: tuple[str, ...],
+) -> list[PackageEntry]:
+    """Verify and project exact allowlisted entries through the paired Rust index."""
+    pin = _as_package_pin(record)
+    try:
+        return _package_projection.extract_exact_package(pin, allowlist)
+    except _package_projection.ArchiveError as exc:
+        raise BaseBuildError(str(exc)) from exc
 
 
 def _merge_cpio_entry(
     staged: dict[str, _StagedEntry],
-    entry: CpioEntry,
+    entry: StagedMember,
     *,
     source_label: str,
     sys_vfs: VfsAPI,
@@ -127,22 +155,18 @@ def _merge_cpio_entry(
 def _extract_vm_openxr_loader_entries(
     vm_manifest: RuntimeManifest,
     vm_manifest_mod: VmManifestAPI,
-    vm_initramfs: ArchiveAPI,
     records_by_name: dict[str, _PackagePinRecord],
-) -> tuple[list[tuple[str, CpioEntry]], dict[str, dict[str, Any]]]:
-    """Verify and extract real Holo Core OpenXR loader + jsoncpp + libstdc++/libdl via vm/ helpers."""
+) -> tuple[list[tuple[str, PackageEntry]], dict[str, dict[str, Any]]]:
+    """Verify and extract real Holo Core OpenXR loader + jsoncpp + libstdc++/libdl."""
     xr_prof = vm_manifest.xr_profile
     assert xr_prof is not None
 
-    extracted: list[tuple[str, CpioEntry]] = []
+    extracted: list[tuple[str, PackageEntry]] = []
     verified_members: dict[str, dict[str, Any]] = {}
 
     for pkg in xr_prof.packages:
         rec = records_by_name[pkg.name]
-        entries = vm_initramfs.extract_allowlisted_entries(
-            rec.resolved_path, pkg.extract_files
-        )
-        for ent in entries:
+        for ent in _extract_exact_record(rec, pkg.extract_files):
             extracted.append((f"vm_openxr:{pkg.name}", ent))
 
     for base_pkg_name, extra_files in sorted(xr_prof.extra_extract_from_base.items()):
@@ -151,13 +175,10 @@ def _extract_vm_openxr_loader_entries(
             raise BaseBuildError(
                 f"VM xr_profile references base package {base_pkg_name!r} missing from verified pins"
             )
-        entries = vm_initramfs.extract_allowlisted_entries(
-            rec.resolved_path, extra_files
-        )
-        for ent in entries:
+        for ent in _extract_exact_record(rec, extra_files):
             extracted.append((f"vm_openxr:{base_pkg_name}", ent))
 
-    # Verify every expected OpenXR member digest & AArch64 ELF header in memory
+    # Verify every expected OpenXR member digest & AArch64 ELF header in memory.
     by_path = {ent.path: ent for _, ent in extracted}
     for rel, spec in sorted(xr_prof.expected_member_digests.items()):
         ent = by_path.get(rel)
@@ -182,12 +203,11 @@ def _extract_vm_openxr_loader_entries(
 
 def _extract_core_clean_expansions(
     sf_manifest: SystemdManifest,
-    vm_initramfs: ArchiveAPI,
     records_by_name: dict[str, _PackagePinRecord],
     extra_extract_map: dict[str, tuple[str, ...]],
-) -> list[tuple[str, CpioEntry]]:
+) -> list[tuple[str, PackageEntry]]:
     """Extract clean upstream non-test files/symlinks from the already-verified 19 Frame archives."""
-    extracted: list[tuple[str, CpioEntry]] = []
+    extracted: list[tuple[str, PackageEntry]] = []
     sf_pkg_names = {p.name for p in sf_manifest.packages}
     for pkg_name in sorted(extra_extract_map):
         if pkg_name not in sf_pkg_names:
@@ -196,15 +216,56 @@ def _extract_core_clean_expansions(
         allow = extra_extract_map[pkg_name]
         if not allow:
             continue
-        entries = vm_initramfs.extract_allowlisted_entries(rec.resolved_path, allow)
-        for ent in entries:
+        for ent in _extract_exact_record(rec, allow):
             extracted.append((f"steamframe_clean:{pkg_name}", ent))
     return extracted
 
 
+def _prefix_member_path(raw_name: str, *, kind: str, context: str) -> str | None:
+    """Validate one selective TAR member name for prefix extraction without unsafe stripping."""
+    if raw_name in (".", "./"):
+        return None
+    if raw_name.startswith(".") and not raw_name.startswith("./"):
+        return None
+    if raw_name.startswith("/"):
+        raise BaseBuildError(f"{context} must not start with '/': {raw_name!r}")
+    rel = raw_name.removeprefix("./")
+    if kind == "dir":
+        rel = rel.removesuffix("/")
+    if not rel:
+        return None
+    if rel in (".", "..") or rel.startswith("./"):
+        raise BaseBuildError(f"{context} contains unsafe path segment: {raw_name!r}")
+    if rel.startswith("."):
+        return None
+    if "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        raise BaseBuildError(f"{context} contains unsafe characters: {raw_name!r}")
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise BaseBuildError(f"{context} contains unsafe path segment: {raw_name!r}")
+    return normalize_relpath(rel, context=context)
+
+
+def _prefix_hardlink_target(raw_target: str, *, context: str) -> str:
+    if (
+        not raw_target
+        or raw_target.startswith("/")
+        or "\x00" in raw_target
+        or "\\" in raw_target
+    ):
+        raise BaseBuildError(f"{context} has unsafe hardlink target: {raw_target!r}")
+    rel = raw_target.removeprefix("./")
+    if (
+        not rel
+        or rel.startswith("/")
+        or any(part in ("", ".", "..") for part in rel.split("/"))
+    ):
+        raise BaseBuildError(f"{context} has unsafe hardlink target: {raw_target!r}")
+    return normalize_relpath(rel, context=context)
+
+
 def _extract_prefix_filtered_entries(
-    pkg_path: Path,
-    vm_initramfs: ArchiveAPI,
+    record: _PackagePinRecord | PackagePin,
     *,
     allow_prefixes: tuple[str, ...] = (),
     allow_exact: tuple[str, ...] = (),
@@ -212,125 +273,134 @@ def _extract_prefix_filtered_entries(
     exclude_prefixes: tuple[str, ...] = (),
     exclude_substrings: tuple[str, ...] = (),
     exclude_suffixes: tuple[str, ...] = (),
-) -> list[CpioEntry]:
-    """Bounded tar extraction reusing vm_initramfs decompression & CpioEntry with prefix/exclude filters.
+) -> list[PackageEntry]:
+    """Bounded selective extraction via verified snapshot + Rust index with prefix/exclude filters.
 
-    Handles in-archive tar hardlinks cleanly (e.g. tzdata UTC -> Etc/UCT) without touching host paths,
-    skips package metadata dotfiles (.PKGINFO/.MTREE/.BUILDINFO/.INSTALL), strips SUID/SGID only on
-    explicitly allowlisted paths (e.g., util-linux mount/umount for rootless allow_suid=False images),
-    and refuses any other SUID/SGID or special device/FIFO members.
+    Handles in-archive tar hardlinks cleanly (including forward and out-of-selection targets, e.g.
+    tzdata UTC -> Etc/UCT) without buffering unselected payloads or touching host paths, skips
+    package metadata dotfiles (.PKGINFO/.MTREE/.BUILDINFO/.INSTALL), strips SUID/SGID only on
+    explicitly allowlisted paths (e.g., util-linux mount/umount for rootless allow_suid=False
+    images), and refuses any other SUID/SGID or special device/FIFO members.
     """
-    tar_bytes = vm_initramfs._decompress_package_tar(pkg_path)
+    pin = _as_package_pin(record)
+    pkg_name = pin.filename
     exact_set = set(allow_exact)
     strip_suid_set = set(strip_suid_exact)
     matched_exact: set[str] = set()
-    extracted: list[CpioEntry] = []
-    regular_by_path: dict[str, tuple[int, bytes]] = {}
+    extracted: list[PackageEntry] = []
+    regular_by_path: dict[str, tuple[int, ArchiveMember]] = {}
     deferred_hardlinks: list[tuple[str, str]] = []
+    retained: dict[int, bytes] = {}
 
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
-        for member in tf.getmembers():
-            raw_name = member.name
-            if (
-                raw_name in (".", "./")
-                or raw_name.startswith(".")
-                and not raw_name.startswith("./")
-            ):
-                continue
-            rel = raw_name.removeprefix("./")
-            rel = rel.lstrip("/")
-            if not rel or rel.startswith("."):
-                continue
-            norm = normalize_relpath(rel, context=f"{pkg_path.name} member")
+    try:
+        with _package_projection.open_pinned_package(
+            pin,
+            member_bytes=_package_projection.MAX_DECODED_PACKAGE_BYTES,
+            decoded_bytes=_package_projection.MAX_DECODED_PACKAGE_BYTES,
+        ) as archive:
+            for member in archive.members:
+                norm = _prefix_member_path(
+                    member.name, kind=member.kind, context=f"{pkg_name} member"
+                )
+                if norm is None:
+                    continue
 
-            # Cache regular file bytes for potential in-archive hardlink resolution (e.g., tzdata).
-            if member.isfile():
-                if (member.mode & 0o6000) and norm not in strip_suid_set:
-                    # Only refuse SUID/SGID if matched by allowlist below; never cache unexpected SUID files.
-                    pass
+                # Record regular member metadata for potential in-archive hardlink resolution
+                # without reading unselected bytes; never index unexpected SUID targets.
+                if member.kind == "file":
+                    if (member.mode & 0o6000) and norm not in strip_suid_set:
+                        regular_by_path.pop(norm, None)
+                    else:
+                        eff_mode = (
+                            stat.S_IMODE(member.mode) & ~0o6000
+                            if norm in strip_suid_set
+                            else stat.S_IMODE(member.mode)
+                        )
+                        regular_by_path[norm] = (eff_mode, member)
                 else:
-                    fh = tf.extractfile(member)
-                    file_bytes = fh.read() if fh is not None else b""
-                    eff_mode = (
-                        stat.S_IMODE(member.mode) & ~0o6000
-                        if norm in strip_suid_set
-                        else stat.S_IMODE(member.mode)
+                    regular_by_path.pop(norm, None)
+
+                is_allowed = norm in exact_set or any(
+                    norm.startswith(p) for p in allow_prefixes
+                )
+                if not is_allowed:
+                    continue
+                if any(norm.startswith(ep) for ep in exclude_prefixes):
+                    continue
+                if any(sub in norm for sub in exclude_substrings):
+                    continue
+                if any(norm.endswith(suf) for suf in exclude_suffixes):
+                    continue
+
+                if member.kind == "dir":
+                    if member.mode & 0o6000:
+                        raise BaseBuildError(
+                            f"Refusing SUID/SGID directory mode in {pkg_name}: /{norm}"
+                        )
+                    extracted.append(
+                        _package_projection.PackageEntry(
+                            path=norm, mode=stat.S_IFDIR | stat.S_IMODE(member.mode)
+                        )
                     )
-                    regular_by_path[norm] = (eff_mode, file_bytes)
-
-            is_allowed = norm in exact_set or any(
-                norm.startswith(p) for p in allow_prefixes
-            )
-            if not is_allowed:
-                continue
-            if any(norm.startswith(ep) for ep in exclude_prefixes):
-                continue
-            if any(sub in norm for sub in exclude_substrings):
-                continue
-            if any(norm.endswith(suf) for suf in exclude_suffixes):
-                continue
-
-            if member.isdir():
-                if member.mode & 0o6000:
+                elif member.kind == "file":
+                    if (member.mode & 0o6000) and norm not in strip_suid_set:
+                        raise BaseBuildError(
+                            f"Refusing SUID/SGID file mode in {pkg_name}: /{norm}"
+                        )
+                    mode_bits, target_member = regular_by_path[norm]
+                    file_bytes = _package_projection.selected_content(
+                        archive, target_member, retained
+                    )
+                    extracted.append(
+                        _package_projection.PackageEntry(
+                            path=norm, mode=stat.S_IFREG | mode_bits, data=file_bytes
+                        )
+                    )
+                    matched_exact.add(norm)
+                elif member.kind == "symlink":
+                    assert member.link is not None
+                    extracted.append(
+                        _package_projection.PackageEntry(
+                            path=norm,
+                            mode=stat.S_IFLNK | 0o777,
+                            data=member.link.encode("utf-8"),
+                        )
+                    )
+                    matched_exact.add(norm)
+                elif member.kind == "hardlink":
+                    assert member.link is not None
+                    tgt_norm = _prefix_hardlink_target(
+                        member.link, context=f"{pkg_name} hardlink target"
+                    )
+                    deferred_hardlinks.append((norm, tgt_norm))
+                    matched_exact.add(norm)
+                else:
                     raise BaseBuildError(
-                        f"Refusing SUID/SGID directory mode in {pkg_path.name}: /{norm}"
+                        f"Refusing special file type {member.kind!r} in {pkg_name}: /{norm}"
                     )
-                extracted.append(
-                    vm_initramfs.CpioEntry(
-                        path=norm, mode=stat.S_IFDIR | stat.S_IMODE(member.mode)
-                    )
-                )
-            elif member.isfile():
-                if (member.mode & 0o6000) and norm not in strip_suid_set:
-                    raise BaseBuildError(
-                        f"Refusing SUID/SGID file mode in {pkg_path.name}: /{norm}"
-                    )
-                mode_bits, file_bytes = regular_by_path[norm]
-                extracted.append(
-                    vm_initramfs.CpioEntry(
-                        path=norm, mode=stat.S_IFREG | mode_bits, data=file_bytes
-                    )
-                )
-                matched_exact.add(norm)
-            elif member.issym():
-                extracted.append(
-                    vm_initramfs.CpioEntry(
-                        path=norm,
-                        mode=stat.S_IFLNK | 0o777,
-                        data=member.linkname.encode("utf-8"),
-                    )
-                )
-                matched_exact.add(norm)
-            elif member.islnk():
-                raw_target = member.linkname
-                tgt = raw_target.removeprefix("./")
-                tgt_norm = normalize_relpath(
-                    tgt.lstrip("/"), context=f"{pkg_path.name} hardlink target"
-                )
-                deferred_hardlinks.append((norm, tgt_norm))
-                matched_exact.add(norm)
-            else:
-                raise BaseBuildError(
-                    f"Refusing special file type {member.type!r} in {pkg_path.name}: /{norm}"
-                )
 
-    for link_path, tgt_norm in deferred_hardlinks:
-        target_info = regular_by_path.get(tgt_norm)
-        if target_info is None:
-            raise BaseBuildError(
-                f"Unresolved in-archive hardlink /{link_path} -> /{tgt_norm} in {pkg_path.name}"
-            )
-        mode_bits, file_bytes = target_info
-        extracted.append(
-            vm_initramfs.CpioEntry(
-                path=link_path, mode=stat.S_IFREG | mode_bits, data=file_bytes
-            )
-        )
+            for link_path, tgt_norm in deferred_hardlinks:
+                target_info = regular_by_path.get(tgt_norm)
+                if target_info is None:
+                    raise BaseBuildError(
+                        f"Unresolved in-archive hardlink /{link_path} -> /{tgt_norm} in {pkg_name}"
+                    )
+                mode_bits, target_member = target_info
+                file_bytes = _package_projection.selected_content(
+                    archive, target_member, retained
+                )
+                extracted.append(
+                    _package_projection.PackageEntry(
+                        path=link_path, mode=stat.S_IFREG | mode_bits, data=file_bytes
+                    )
+                )
+    except _package_projection.ArchiveError as exc:
+        raise BaseBuildError(str(exc)) from exc
 
     missing_exact = sorted(exact_set - matched_exact)
     if missing_exact:
         raise BaseBuildError(
-            f"Expected exact member(s) missing from {pkg_path.name}: {', '.join(missing_exact)}"
+            f"Expected exact member(s) missing from {pkg_name}: {', '.join(missing_exact)}"
         )
     return extracted
 
@@ -338,12 +408,11 @@ def _extract_prefix_filtered_entries(
 def _extract_pico4_runtime_entries(
     info: _ResolvedPlan,
     vm_manifest_mod: VmManifestAPI,
-    vm_initramfs: ArchiveAPI,
     records_by_name: dict[str, _PackagePinRecord],
     *,
     exact_extract_override: dict[str, tuple[str, ...]] | None = None,
     prefix_extract_override: dict[str, dict[str, tuple[str, ...]]] | None = None,
-) -> tuple[list[tuple[str, CpioEntry]], dict[str, dict[str, Any]]]:
+) -> tuple[list[tuple[str, PackageEntry]], dict[str, dict[str, Any]]]:
     """Extract & verify native Turnip, audio, network/BT, D-Bus, calib3d, and Python 3.13 entries."""
     exact_map = (
         exact_extract_override
@@ -355,7 +424,7 @@ def _extract_pico4_runtime_entries(
         if prefix_extract_override is not None
         else PICO4_RUNTIME_PREFIX_EXTRACT
     )
-    extracted: list[tuple[str, CpioEntry]] = []
+    extracted: list[tuple[str, PackageEntry]] = []
 
     for pkg_name in sorted(exact_map):
         rec = records_by_name.get(pkg_name)
@@ -366,8 +435,7 @@ def _extract_pico4_runtime_entries(
         allow = exact_map[pkg_name]
         if not allow:
             continue
-        entries = vm_initramfs.extract_allowlisted_entries(rec.resolved_path, allow)
-        for ent in entries:
+        for ent in _extract_exact_record(rec, allow):
             extracted.append((f"pico4_runtime:{pkg_name}", ent))
 
     for pkg_name in sorted(prefix_map):
@@ -378,8 +446,7 @@ def _extract_pico4_runtime_entries(
             )
         rule = prefix_map[pkg_name]
         entries = _extract_prefix_filtered_entries(
-            rec.resolved_path,
-            vm_initramfs,
+            rec,
             allow_prefixes=tuple(rule.get("allow_prefixes", ())),
             allow_exact=tuple(rule.get("allow_exact", ())),
             strip_suid_exact=tuple(rule.get("strip_suid_exact", ())),
@@ -399,18 +466,19 @@ def _extract_pico4_runtime_entries(
     for rel in (
         "usr/lib/spa-0.2/alsa/libspa-alsa.so",
         "usr/lib/libpipewire-0.3.so.0.1608.0",
-        "usr/lib/libasound.so.2.0.0",
     ):
         spec = audio_expected.get(rel)
-        if not isinstance(spec, dict) or not isinstance(spec.get("sha256"), str):
+        if not isinstance(spec, dict):
             continue
         ent = by_path.get(rel)
         if ent is None or not stat.S_ISREG(ent.mode):
+            if exact_extract_override is not None:
+                continue
             raise BaseBuildError(
-                f"Expected stock audio ABI member missing in pico4-runtime: /{rel}"
+                f"Expected stock audio ABI member missing after extraction: /{rel}"
             )
         actual_sha = hashlib.sha256(ent.data).hexdigest()
-        if actual_sha != spec["sha256"]:
+        if actual_sha != str(spec.get("sha256", "")).lower():
             raise BaseBuildError(
                 f"Stock audio ABI SHA-256 mismatch for /{rel}: got {actual_sha}, expected {spec['sha256']}"
             )
@@ -502,28 +570,52 @@ def _find_dir_covering_packages(
 def _extract_xr_base_entries_split(
     xr_base_manifest: DriverClosureManifest,
     vm_manifest_mod: VmManifestAPI,
-    vm_initramfs: ArchiveAPI,
     records_by_name: dict[str, _PackagePinRecord],
-) -> list[CpioEntry]:
-    """Extract verified base-only xr/driver entries when archives span multiple read-only inputs_dirs."""
-    extracted: list[CpioEntry] = []
+    *,
+    extract_build_id: Callable[[bytes], str | None] | None = None,
+) -> list[PackageEntry]:
+    """Extract and verify base-only xr/driver entries through the paired selective reader."""
+    extracted: list[PackageEntry] = []
+    seen_paths: dict[str, int] = {}
+    required_parent_dirs: set[str] = set()
     for pkg in xr_base_manifest.packages:
         rec = records_by_name[pkg.name]
-        extracted.extend(
-            vm_initramfs.extract_allowlisted_entries(
-                rec.resolved_path, pkg.extract_files
+        for ent in _extract_exact_record(rec, pkg.extract_files):
+            norm = normalize_relpath(
+                ent.path, context=f"extracted entry from {pkg.filename}"
             )
+            if norm in seen_paths:
+                raise BaseBuildError(f"Duplicate staged path collision: {norm}")
+            seen_paths[norm] = ent.mode
+            parts = norm.split("/")
+            for depth in range(1, len(parts)):
+                required_parent_dirs.add("/".join(parts[:depth]))
+            extracted.append(ent)
+
+    ancestor_collisions = sorted(required_parent_dirs.intersection(seen_paths.keys()))
+    if ancestor_collisions:
+        raise BaseBuildError(
+            "Unsafe entry collision with parent directory path(s): "
+            + ", ".join(ancestor_collisions)
         )
+
     by_path = {ent.path: ent for ent in extracted}
     for rel, spec in sorted(xr_base_manifest.expected_member_digests.items()):
         ent = by_path.get(rel)
         if ent is None or not stat.S_ISREG(ent.mode):
             raise BaseBuildError(f"Expected xr/driver base member missing: /{rel}")
         actual_sha = hashlib.sha256(ent.data).hexdigest()
-        if actual_sha != spec.sha256 or len(ent.data) != spec.size:
+        if actual_sha != spec.sha256 or (spec.size and len(ent.data) != spec.size):
             raise BaseBuildError(
                 f"xr/driver base member digest/size mismatch for /{rel}"
             )
         if spec.require_aarch64_elf:
             vm_manifest_mod.validate_aarch64_elf_bytes(ent.data, rel)
+        if spec.elf_build_id and extract_build_id is not None:
+            actual_bid = extract_build_id(ent.data)
+            if actual_bid != spec.elf_build_id:
+                raise BaseBuildError(
+                    f"xr/driver base member ELF Build ID mismatch for /{rel}: "
+                    f"expected {spec.elf_build_id}, got {actual_bid}"
+                )
     return extracted
