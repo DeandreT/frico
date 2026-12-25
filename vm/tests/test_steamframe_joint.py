@@ -10,16 +10,19 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_vm import _joint_probe_bin
 from frico_vm.cli import main as cli_main
 from frico_vm.ext4_root import (
-    Ext4RootError,
     FRAME_PREFERRED_DRIVER_PACKAGES,
     JOINT_TARGET_KEY_CHECKS,
     STEAMFRAME_INIT_PATH,
     STEAMFRAME_SMOKE_TARGET,
+    Ext4RootError,
     _import_frico_steamframe,
     _import_frico_xr_driver_smoke,
     _import_frico_xr_monado_diag,
@@ -32,13 +35,51 @@ from frico_vm.ext4_root import (
     verify_steamframe_joint_inputs,
 )
 from frico_vm.initramfs import CpioEntry
-from frico_vm.manifest import DEFAULT_MANIFEST_PATH, load_manifest, verify_inputs
+from frico_vm.manifest import (
+    DEFAULT_MANIFEST_PATH,
+    ELF_CLASS_64,
+    ELF_DATA_LSB,
+    ELF_MACHINE_AARCH64,
+    ELF_MAGIC,
+    load_manifest,
+    verify_inputs,
+)
 from frico_vm.runner import (
     MAX_MONADO_STDERR_CHARS,
     build_qemu_command,
     evaluate_steamframe_joint_console,
     parse_guest_console,
 )
+
+
+def _synthetic_static_aarch64_elf() -> bytes:
+    image = bytearray(128)
+    image[0:4] = ELF_MAGIC
+    image[4] = ELF_CLASS_64
+    image[5] = ELF_DATA_LSB
+    image[6] = 1
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        image,
+        16,
+        2,
+        ELF_MACHINE_AARCH64,
+        1,
+        0x400000,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    struct.pack_into(
+        "<IIQQQQQQ", image, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 4096
+    )
+    return bytes(image)
 
 
 def _build_valid_joint_console(
@@ -480,27 +521,42 @@ class SteamFrameJointTests(unittest.TestCase):
                 )
 
     def test_joint_systemd_units_ordering_and_non_interference(self) -> None:
-        entries = build_frico_joint_systemd_entries(enable_xr=True)
+        fake_elf = _synthetic_static_aarch64_elf()
+        with patch.object(
+            _joint_probe_bin, "_build_joint_probe_bin", return_value=fake_elf
+        ):
+            entries = build_frico_joint_systemd_entries(enable_xr=True)
         by_path = {e.path: e for e in entries}
         self.assertIn("etc/systemd/system/frico-vm-joint-probe.service", by_path)
         self.assertIn(
             "etc/systemd/system/frico-steamframe-smoke.target.wants/frico-vm-joint-probe.service",
             by_path,
         )
+        self.assertIn("usr/libexec/frico/frico-vm-joint-probe", by_path)
+        self.assertIn("usr/libexec/frico/frico-vm-joint-probe-options-v1", by_path)
+        self.assertNotIn("usr/libexec/frico/frico-vm-joint-probe.sh", by_path)
         self.assertNotIn("init", by_path)
+        self.assertEqual(
+            by_path["usr/libexec/frico/frico-vm-joint-probe"].mode,
+            stat.S_IFREG | 0o755,
+        )
+        self.assertEqual(
+            by_path["usr/libexec/frico/frico-vm-joint-probe-options-v1"].mode,
+            stat.S_IFREG | 0o400,
+        )
+        self.assertEqual(
+            by_path["usr/libexec/frico/frico-vm-joint-probe-options-v1"].data,
+            b"FRICOJP1\x01\x0fsteam_frame_ref",
+        )
         unit_text = by_path["etc/systemd/system/frico-vm-joint-probe.service"].data.decode("utf-8")
         self.assertIn("Before=frico-steamframe-report.service", unit_text)
         self.assertIn("After=basic.target frico-steamframe-ok.service frico-steamframe-deliberate-fail.service", unit_text)
+        self.assertIn("ExecStart=/usr/libexec/frico/frico-vm-joint-probe", unit_text)
+        self.assertNotIn(".sh", unit_text)
 
-        script = render_steamframe_joint_probe_script(enable_xr=True)
-        code_lines = "\n".join(
-            line for line in script.splitlines() if not line.lstrip().startswith("#")
-        )
-        self.assertNotIn("poweroff", code_lines)
-        self.assertNotIn("sysrq-trigger", code_lines)
-        self.assertNotIn("mount -t tmpfs tmpfs /run", code_lines)
-        self.assertIn("unset XR_RUNTIME_JSON", code_lines)
-        self.assertIn("head -c 4096 /run/frico-vm-monado.stderr", code_lines)
+        # Generated shell fallback is retired and fails closed.
+        with self.assertRaises(Ext4RootError):
+            render_steamframe_joint_probe_script(enable_xr=True)
 
     def test_cli_and_cmdline_guards_for_verified_steamframe_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -863,28 +919,51 @@ class SteamFrameJointTests(unittest.TestCase):
             reconcile_driver_entries_with_target(missing_req, staged_by_path)
 
     def test_driver_smoke_probe_script_opt_in_only_and_no_activation(self) -> None:
-        base_script = render_steamframe_joint_probe_script(enable_xr=True, enable_driver_smoke=False)
-        self.assertNotIn("FRICO_VM_XR_DRIVER_ENABLED", base_script)
-        self.assertNotIn("frico-driver-smoke", base_script)
+        fake_elf = _synthetic_static_aarch64_elf()
+        with patch.object(
+            _joint_probe_bin, "_build_joint_probe_bin", return_value=fake_elf
+        ):
+            no_xr_by_path = {
+                e.path: e
+                for e in build_frico_joint_systemd_entries(
+                    enable_xr=False, enable_driver_smoke=False
+                )
+            }
+            base_by_path = {
+                e.path: e
+                for e in build_frico_joint_systemd_entries(
+                    enable_xr=True, enable_driver_smoke=False
+                )
+            }
+            drv_by_path = {
+                e.path: e
+                for e in build_frico_joint_systemd_entries(
+                    enable_xr=True, enable_driver_smoke=True
+                )
+            }
+        self.assertEqual(
+            no_xr_by_path["usr/libexec/frico/frico-vm-joint-probe-options-v1"].data,
+            b"FRICOJP1\x00\x00",
+        )
+        self.assertEqual(
+            base_by_path["usr/libexec/frico/frico-vm-joint-probe-options-v1"].data,
+            b"FRICOJP1\x01\x0fsteam_frame_ref",
+        )
+        self.assertEqual(
+            drv_by_path["usr/libexec/frico/frico-vm-joint-probe-options-v1"].data,
+            b"FRICOJP1\x03\x0fsteam_frame_ref",
+        )
+        for mapping in (no_xr_by_path, base_by_path, drv_by_path):
+            self.assertNotIn("usr/libexec/frico/frico-vm-joint-probe.sh", mapping)
 
-        drv_script = render_steamframe_joint_probe_script(enable_xr=True, enable_driver_smoke=True)
-        code_lines = "\n".join(
-            line for line in drv_script.splitlines() if not line.lstrip().startswith("#")
-        )
-        self.assertIn("FRICO_VM_XR_DRIVER_ENABLED=1", code_lines)
-        self.assertIn(
-            "/usr/bin/frico-driver-smoke /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
-            code_lines,
-        )
-        self.assertIn("/usr/bin/frico-driver-smoke --vit /usr/lib/libbasalt.so.2.0.1", code_lines)
-        self.assertIn(
-            "LD_WARN=yes LD_BIND_NOW=yes /usr/lib/ld-linux-aarch64.so.1 --list /usr/bin/monado-service",
-            code_lines,
-        )
-        self.assertIn("head -c 4096 /run/frico-vm-monado-svc-ldd.stderr", code_lines)
-        self.assertNotIn("poweroff", code_lines)
-        self.assertNotIn("systemctl start", code_lines)
-        self.assertNotIn("monado-service &", code_lines)
+        with self.assertRaises(Ext4RootError):
+            build_frico_joint_systemd_entries(
+                enable_xr=False, enable_driver_smoke=True
+            )
+        with self.assertRaises(Ext4RootError):
+            render_steamframe_joint_probe_script(
+                enable_xr=True, enable_driver_smoke=True
+            )
 
     def test_joint_console_evaluator_driver_smoke_pass_and_negatives(self) -> None:
         manifest = load_manifest(DEFAULT_MANIFEST_PATH)
