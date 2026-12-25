@@ -21,22 +21,82 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import struct
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
+from ._kbuild_elf import (
+    ARM64_IMAGE_HEADER_SIZE,
+    ARM64_IMAGE_MAGIC,
+    ELF_MAGIC,
+    ELFCLASS64,
+    ELFDATA2LSB,
+    EM_AARCH64,
+    ET_REL,
+    MODULE_SIG_MARKER,
+    Arm64ImageHeader,
+    DtbArtifact,
+    Elf64Aarch64Info,
+    ImageGzArtifact,
+    KbuildError,
+    KernelModuleElfInfo,
+    ModinfoMetadata,
+    ModulesArtifact,
+    ResolvedConfigArtifact,
+    VerifiedArtifacts,
+    _assert_arm64_le_4k_image,
+    _extract_elf64_modinfo,
+    _parse_arm64_image_bytes,
+    inspect_kernel_module_elf,
+    parse_arm64_image_header,
+    verify_elf64_aarch64,
+)
 from .audit import audit_board, audit_rust_readiness
 from .fdt import load_devicetree
 from .kconfig import load_kconfig, parse_kconfig_text
 
-ARM64_IMAGE_MAGIC = 0x644D5241  # "ARM\x64" little-endian
-ARM64_IMAGE_HEADER_SIZE = 64
-ELF_MAGIC = b"\x7fELF"
-ELFCLASS64 = 2
-ELFDATA2LSB = 1
-EM_AARCH64 = 183
-ET_REL = 1
-MODULE_SIG_MARKER = b"~Module signature appended~\n"
+__all__ = [
+    "ARM64_IMAGE_HEADER_SIZE",
+    "ARM64_IMAGE_MAGIC",
+    "DEFAULT_BASE_DEFCONFIG_REL",
+    "DEFAULT_COMMUNITY_FRAGMENT_REL",
+    "DEFAULT_DTB_TARGET",
+    "DEFAULT_TARGETS",
+    "ELFCLASS64",
+    "ELFDATA2LSB",
+    "ELF_MAGIC",
+    "EM_AARCH64",
+    "ET_REL",
+    "MODULE_SIG_MARKER",
+    "REQUIRED_LLVM_TOOLS",
+    "SANDBOX_BINDGEN",
+    "SANDBOX_RUSTC",
+    "SANDBOX_RUST_BIN",
+    "SANDBOX_RUST_LIB",
+    "SANDBOX_RUST_LIB_SRC",
+    "SANDBOX_RUST_ROOT",
+    "TESTED_KBUILD_PROVENANCE",
+    "Arm64ImageHeader",
+    "DtbArtifact",
+    "Elf64Aarch64Info",
+    "ImageGzArtifact",
+    "KbuildError",
+    "KbuildPlan",
+    "KernelModuleElfInfo",
+    "ModinfoMetadata",
+    "ModulesArtifact",
+    "ResolvedConfigArtifact",
+    "VerifiedArtifacts",
+    "_assert_arm64_le_4k_image",
+    "_extract_elf64_modinfo",
+    "_parse_arm64_image_bytes",
+    "build_sandbox_command",
+    "inspect_kernel_module_elf",
+    "parse_arm64_image_header",
+    "plan_kernel_build",
+    "run_kernel_build",
+    "verify_config_fragment_applied",
+    "verify_elf64_aarch64",
+]
 
 SANDBOX_RUST_ROOT = "/frico-rust"
 SANDBOX_RUST_BIN = "/frico-rust/bin"
@@ -46,7 +106,7 @@ SANDBOX_RUST_LIB_SRC = "/frico-rust/lib/rustlib/src/rust/library"
 SANDBOX_BINDGEN = "/frico-tools/bindgen"
 
 _SYSTEM_USR_ROOT = Path("/usr")
-REQUIRED_LLVM_TOOLS: Tuple[str, ...] = (
+REQUIRED_LLVM_TOOLS: tuple[str, ...] = (
     "clang",
     "clang++",
     "ld.lld",
@@ -73,7 +133,7 @@ _SAFE_MAKE_VAR_RE = re.compile(r"^[A-Z0-9_]+=[A-Za-z0-9_./+:-]+$")
 DEFAULT_BASE_DEFCONFIG_REL = Path("arch/arm64/configs/gabe_defconfig")
 DEFAULT_COMMUNITY_FRAGMENT_REL = Path("arch/arm64/configs/pico4.config")
 DEFAULT_DTB_TARGET = "qcom/sm8250-pico4-phoenix.dtb"
-DEFAULT_TARGETS: List[str] = ["Image", "Image.gz", DEFAULT_DTB_TARGET, "modules"]
+DEFAULT_TARGETS: list[str] = ["Image", "Image.gz", DEFAULT_DTB_TARGET, "modules"]
 
 _FORBIDDEN_BUILD_DIRS = frozenset(
     {
@@ -94,7 +154,7 @@ _FORBIDDEN_BUILD_DIRS = frozenset(
     }
 )
 
-TESTED_KBUILD_PROVENANCE: Dict[str, Any] = {
+TESTED_KBUILD_PROVENANCE: dict[str, Any] = {
     "repository": "https://github.com/overpressure/linux",
     "branch": "phoenix/7.2",
     "tag": "phoenix/7.2-15",
@@ -107,195 +167,6 @@ TESTED_KBUILD_PROVENANCE: Dict[str, Any] = {
     ),
     "license": "GPL-2.0-only (with per-file SPDX headers)",
 }
-
-
-class KbuildError(RuntimeError):
-    """Raised when sandboxed Kbuild planning, execution, or postcondition checks fail."""
-
-
-def _parse_arm64_image_bytes(data: bytes, label: str) -> Dict[str, Any]:
-    if len(data) < ARM64_IMAGE_HEADER_SIZE:
-        raise KbuildError(
-            f"Truncated ARM64 Image ({len(data)} bytes < {ARM64_IMAGE_HEADER_SIZE}): {label}"
-        )
-
-    (
-        _code0,
-        _code1,
-        text_offset,
-        image_size,
-        flags,
-        _res2,
-        _res3,
-        _res4,
-        magic,
-        _pe_off,
-    ) = struct.unpack("<IIQQQQQQII", data[:ARM64_IMAGE_HEADER_SIZE])
-
-    if magic != ARM64_IMAGE_MAGIC:
-        raise KbuildError(
-            f"Invalid ARM64 Image magic 0x{magic:08x} (expected 0x{ARM64_IMAGE_MAGIC:08x}): {label}"
-        )
-
-    endian = "big-endian" if (flags & 1) else "little-endian"
-    page_code = (flags >> 1) & 0x3
-    page_size = {0: "unspecified", 1: "4K", 2: "16K", 3: "64K"}[page_code]
-    phys_placement = (flags >> 3) & 0x1
-
-    banner: Optional[str] = None
-    idx = data.find(b"Linux version ")
-    if idx != -1:
-        end = data.find(b"\x00", idx)
-        raw_banner = data[idx : end if end != -1 else idx + 256]
-        banner = raw_banner.decode("ascii", errors="replace").strip()
-
-    return {
-        "path": label,
-        "file_size_bytes": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "magic": f"0x{magic:08x}",
-        "text_offset": f"0x{text_offset:x}",
-        "image_size_bytes": image_size,
-        "image_size_hex": f"0x{image_size:x}",
-        "flags": f"0x{flags:x}",
-        "endianness": endian,
-        "page_size": page_size,
-        "phys_placement": phys_placement,
-        "banner": banner,
-    }
-
-
-def parse_arm64_image_header(path: Path) -> Dict[str, Any]:
-    """Parse an ARM64 Linux kernel `Image` 64-byte header and extract banner metadata."""
-    if not path.is_file():
-        raise KbuildError(f"Expected ARM64 Image artifact missing: {path}")
-    return _parse_arm64_image_bytes(path.read_bytes(), str(path))
-
-
-def _assert_arm64_le_4k_image(info: Dict[str, Any]) -> None:
-    if info["endianness"] != "little-endian":
-        raise KbuildError(
-            f"ARM64 Image format mismatch ({info['path']}): expected little-endian, got {info['endianness']}."
-        )
-    if info["page_size"] != "4K":
-        raise KbuildError(
-            f"ARM64 Image page-size mismatch ({info['path']}): expected 4K pages, got {info['page_size']}."
-        )
-    if info["image_size_bytes"] <= 0:
-        raise KbuildError(
-            f"ARM64 Image reports non-positive image_size ({info['image_size_bytes']}): {info['path']}."
-        )
-
-
-def verify_elf64_aarch64(path: Path) -> Dict[str, Any]:
-    """Verify a compiled object/module/vmlinux is ELF64 Little-Endian AArch64 (EM_AARCH64)."""
-    if not path.is_file():
-        raise KbuildError(f"Expected ELF artifact missing: {path}")
-    raw = path.read_bytes()
-    if len(raw) < 20:
-        raise KbuildError(f"Truncated ELF header ({len(raw)} bytes < 20): {path}")
-    if raw[:4] != ELF_MAGIC:
-        raise KbuildError(f"Invalid ELF magic in {path}")
-    ei_class = raw[4]
-    ei_data = raw[5]
-    if ei_class != ELFCLASS64 or ei_data != ELFDATA2LSB:
-        raise KbuildError(
-            f"Unexpected ELF class/endianness in {path}: class={ei_class} data={ei_data} "
-            "(expected ELF64 little-endian)."
-        )
-    e_type, e_machine = struct.unpack("<HH", raw[16:20])
-    if e_machine != EM_AARCH64:
-        raise KbuildError(
-            f"Unexpected ELF machine {e_machine} in {path} (expected EM_AARCH64={EM_AARCH64})."
-        )
-    return {
-        "path": str(path),
-        "file_size_bytes": len(raw),
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "elf_type": e_type,
-        "machine": "AArch64",
-        "endianness": "little-endian",
-    }
-
-
-def _extract_elf64_modinfo(raw: bytes) -> Dict[str, Any]:
-    """Extract bounded `.modinfo` key/value metadata from an ELF64 LE relocatable object."""
-    if len(raw) < 64:
-        return {}
-    e_shoff = struct.unpack_from("<Q", raw, 40)[0]
-    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", raw, 58)
-    if (
-        e_shoff == 0
-        or e_shentsize < 64
-        or e_shnum == 0
-        or e_shnum > 4096
-        or e_shstrndx >= e_shnum
-    ):
-        return {}
-    table_end = e_shoff + e_shentsize * e_shnum
-    if table_end > len(raw):
-        return {}
-
-    shstr_hdr_off = e_shoff + e_shstrndx * e_shentsize
-    shstr_off, shstr_size = struct.unpack_from("<QQ", raw, shstr_hdr_off + 24)
-    if shstr_off + shstr_size > len(raw):
-        return {}
-    shstr = raw[shstr_off : shstr_off + shstr_size]
-
-    for idx in range(e_shnum):
-        hdr_off = e_shoff + idx * e_shentsize
-        sh_name = struct.unpack_from("<I", raw, hdr_off)[0]
-        if sh_name >= len(shstr):
-            continue
-        name_end = shstr.find(b"\x00", sh_name)
-        sec_name = shstr[sh_name : name_end if name_end != -1 else len(shstr)]
-        if sec_name != b".modinfo":
-            continue
-        sec_off, sec_size = struct.unpack_from("<QQ", raw, hdr_off + 24)
-        if sec_off + sec_size > len(raw) or sec_size > 262144:
-            return {}
-        modinfo_raw = raw[sec_off : sec_off + sec_size]
-        fields: Dict[str, List[str]] = {}
-        for item in modinfo_raw.split(b"\x00"):
-            if not item or b"=" not in item:
-                continue
-            k_b, v_b = item.split(b"=", 1)
-            key = k_b.decode("ascii", errors="replace").strip()
-            val = v_b.decode("utf-8", errors="replace").strip()
-            if key in ("vermagic", "license", "description", "name", "depends", "author"):
-                fields.setdefault(key, []).append(val)
-        return {
-            "vermagic": fields.get("vermagic", [None])[0],
-            "license": fields.get("license", [None])[0],
-            "name": fields.get("name", [None])[0],
-            "description": fields.get("description", [None])[0],
-            "depends": fields.get("depends", [None])[0],
-        }
-    return {}
-
-
-def inspect_kernel_module_elf(path: Path) -> Dict[str, Any]:
-    """Verify an ELF64 LE AArch64 `.ko` and record non-secret build-time metadata."""
-    info = verify_elf64_aarch64(path)
-    if info["elf_type"] != ET_REL:
-        raise KbuildError(
-            f"Kernel module {path} is not a relocatable ELF object (e_type={info['elf_type']}, expected ET_REL={ET_REL})."
-        )
-    raw = path.read_bytes()
-    modinfo = _extract_elf64_modinfo(raw)
-    sig_present = raw.endswith(MODULE_SIG_MARKER)
-    info.update(
-        {
-            "modinfo": modinfo,
-            "signature_marker_present": sig_present,
-            "hardware_load_verified": False,
-            "evidence_scope": (
-                "Offline ELF64 AArch64 build-time artifact check only; trailing module signature "
-                "marker presence does not verify a trusted device keyring or live hardware loading."
-            ),
-        }
-    )
-    return info
 
 
 def _reject_symlink_components(path: Path, label: str) -> Path:
@@ -329,11 +200,13 @@ def _paths_overlap(a: Path, b: Path) -> bool:
     return ra == rb or ra.is_relative_to(rb) or rb.is_relative_to(ra)
 
 
-def _validate_rust_toolchain_dir(tc_dir: Path) -> Tuple[Path, Path, Path]:
+def _validate_rust_toolchain_dir(tc_dir: Path) -> tuple[Path, Path, Path]:
     """Validate a single Rust toolchain sysroot dir (with rustc + rust-src) for narrow ro-bind."""
     tc = _reject_symlink_components(tc_dir, "rust_toolchain_dir")
     if not tc.exists() or not tc.is_dir():
-        raise KbuildError(f"rust_toolchain_dir does not exist or is not a directory: {tc_dir}")
+        raise KbuildError(
+            f"rust_toolchain_dir does not exist or is not a directory: {tc_dir}"
+        )
 
     home_real = Path.home().resolve()
     forbidden_roots = set(_FORBIDDEN_BUILD_DIRS) | {
@@ -376,9 +249,13 @@ def _validate_rust_toolchain_dir(tc_dir: Path) -> Tuple[Path, Path, Path]:
             "Supply a concrete toolchain sysroot directory."
         )
     if not rustc_real.is_file() or not os.access(rustc_real, os.X_OK):
-        raise KbuildError(f"rust_toolchain_dir 'bin/rustc' is not an executable regular file: {rustc_path}")
+        raise KbuildError(
+            f"rust_toolchain_dir 'bin/rustc' is not an executable regular file: {rustc_path}"
+        )
 
-    core_lib = lib_dir / "rustlib" / "src" / "rust" / "library" / "core" / "src" / "lib.rs"
+    core_lib = (
+        lib_dir / "rustlib" / "src" / "rust" / "library" / "core" / "src" / "lib.rs"
+    )
     if not core_lib.exists():
         raise KbuildError(
             f"rust_toolchain_dir is missing rust-src ('lib/rustlib/src/rust/library/core/src/lib.rs'): {tc}"
@@ -399,13 +276,15 @@ def _validate_bindgen_bin(bindgen_bin: Path) -> Path:
         raise KbuildError(f"bindgen executable does not exist: {bindgen_bin}")
     st = os.lstat(bg)
     if not stat.S_ISREG(st.st_mode):
-        raise KbuildError(f"bindgen must be a regular executable file, not a directory/special file: {bg}")
+        raise KbuildError(
+            f"bindgen must be a regular executable file, not a directory/special file: {bg}"
+        )
     if not os.access(bg, os.X_OK):
         raise KbuildError(f"bindgen file is not executable: {bg}")
     return bg
 
 
-def _validate_llvm_dir(llvm_dir: Path) -> Tuple[Path, Path, Path]:
+def _validate_llvm_dir(llvm_dir: Path) -> tuple[Path, Path, Path]:
     """Validate a complete system LLVM prefix strictly inside /usr (e.g. /usr/lib/llvm21)."""
     ldir = _reject_symlink_components(llvm_dir, "llvm_dir")
     usr_root = _SYSTEM_USR_ROOT.resolve()
@@ -424,15 +303,21 @@ def _validate_llvm_dir(llvm_dir: Path) -> Tuple[Path, Path, Path]:
     if lib_dir.is_symlink() or not lib_dir.is_dir():
         raise KbuildError(f"llvm_dir is missing 'lib/' directory: {ldir}")
 
-    missing_tools: List[str] = []
+    missing_tools: list[str] = []
     for tool_name in REQUIRED_LLVM_TOOLS:
         tool_p = bin_dir / tool_name
         if not tool_p.exists():
             missing_tools.append(tool_name)
             continue
         tool_real = tool_p.resolve(strict=True)
-        if not tool_real.is_relative_to(usr_root) or not tool_real.is_file() or not os.access(tool_real, os.X_OK):
-            raise KbuildError(f"llvm_dir 'bin/{tool_name}' is invalid or escapes {usr_root}: {tool_p}")
+        if (
+            not tool_real.is_relative_to(usr_root)
+            or not tool_real.is_file()
+            or not os.access(tool_real, os.X_OK)
+        ):
+            raise KbuildError(
+                f"llvm_dir 'bin/{tool_name}' is invalid or escapes {usr_root}: {tool_p}"
+            )
     if missing_tools:
         raise KbuildError(
             f"llvm_dir {ldir} has an incomplete LLVM bin/ toolset for deterministic LLVM=<dir>/bin/ "
@@ -442,7 +327,8 @@ def _validate_llvm_dir(llvm_dir: Path) -> Tuple[Path, Path, Path]:
     libclang_matches = [
         p
         for p in sorted(lib_dir.glob("libclang.so*"))
-        if p.resolve(strict=False).is_relative_to(usr_root) and p.resolve(strict=False).is_file()
+        if p.resolve(strict=False).is_relative_to(usr_root)
+        and p.resolve(strict=False).is_file()
     ]
     if not libclang_matches:
         raise KbuildError(f"llvm_dir is missing libclang.so* under 'lib/': {ldir}")
@@ -450,9 +336,11 @@ def _validate_llvm_dir(llvm_dir: Path) -> Tuple[Path, Path, Path]:
     return ldir, bin_dir, lib_dir
 
 
-def _collect_effective_kconfig_options(config_paths: List[Path]) -> Dict[str, Tuple[Optional[str], str]]:
+def _collect_effective_kconfig_options(
+    config_paths: list[Path],
+) -> dict[str, tuple[str | None, str]]:
     """Collect ordered effective Kconfig entries (later files override earlier assignments/unsets)."""
-    effective: Dict[str, Tuple[Optional[str], str]] = {}
+    effective: dict[str, tuple[str | None, str]] = {}
     for cfg_path in config_paths:
         parsed = parse_kconfig_text(
             cfg_path.read_text(encoding="utf-8", errors="replace"),
@@ -463,12 +351,15 @@ def _collect_effective_kconfig_options(config_paths: List[Path]) -> Dict[str, Tu
     return effective
 
 
-def _validate_build_dir(build_dir: Path, input_paths: List[Path]) -> Path:
+def _validate_build_dir(build_dir: Path, input_paths: list[Path]) -> Path:
     """Enforce a private, fresh, dedicated, non-symlink, non-overlapping output directory."""
     raw_abs = _reject_symlink_components(build_dir, "build_dir")
 
     resolved_build = raw_abs.resolve(strict=False)
-    if resolved_build in _FORBIDDEN_BUILD_DIRS or resolved_build == Path.home().resolve():
+    if (
+        resolved_build in _FORBIDDEN_BUILD_DIRS
+        or resolved_build == Path.home().resolve()
+    ):
         raise KbuildError(
             f"Refusing broad system/home directory as build_dir: {resolved_build}. "
             "Use a dedicated private disposable output subdirectory."
@@ -493,13 +384,13 @@ def _validate_build_dir(build_dir: Path, input_paths: List[Path]) -> Path:
 
 def verify_config_fragment_applied(
     resolved_config_path: Path,
-    fragment_paths: List[Path],
-) -> List[Dict[str, str]]:
+    fragment_paths: list[Path],
+) -> list[dict[str, str]]:
     """Verify every effective requested option across ordered fragments survived `olddefconfig`."""
     resolved = load_kconfig(resolved_config_path)
     effective = _collect_effective_kconfig_options(fragment_paths)
 
-    mismatches: List[Dict[str, str]] = []
+    mismatches: list[dict[str, str]] = []
     for sym, (wanted_val, frag_src) in effective.items():
         actual = resolved.get(sym)
         if wanted_val is None:
@@ -535,12 +426,12 @@ def verify_config_fragment_applied(
 def build_sandbox_command(
     kernel_tree: Path,
     build_dir: Path,
-    inner_cmd: List[str],
-    ro_extra_binds: Optional[Dict[str, Path]] = None,
-    extra_env: Optional[Dict[str, str]] = None,
-    path_prefixes: Optional[List[Path]] = None,
+    inner_cmd: list[str],
+    ro_extra_binds: dict[str, Path] | None = None,
+    extra_env: dict[str, str] | None = None,
+    path_prefixes: list[Path] | None = None,
     bwrap_bin: str = "bwrap",
-) -> List[str]:
+) -> list[str]:
     """Build an unprivileged, no-network, zero-/home `bwrap` command for Kbuild.
 
     `ro_extra_binds` maps fixed sandbox destination paths (e.g. `/frico-inputs/frag-00.config`,
@@ -548,7 +439,7 @@ def build_sandbox_command(
     containing spaces or special characters are never parsed by a shell and `/home` is never bound.
     """
     usr_root_prefix = f"{_SYSTEM_USR_ROOT.resolve()}/"
-    cmd: List[str] = [
+    cmd: list[str] = [
         bwrap_bin,
         "--ro-bind",
         "/usr",
@@ -582,28 +473,42 @@ def build_sandbox_command(
     )
 
     for sandbox_path, host_path in sorted((ro_extra_binds or {}).items()):
-        if not sandbox_path.startswith(("/frico-inputs/", "/frico-rust/", "/frico-tools/")):
+        if not sandbox_path.startswith(
+            ("/frico-inputs/", "/frico-rust/", "/frico-tools/")
+        ):
             raise KbuildError(
                 f"Refusing unexpected sandbox bind destination {sandbox_path!r}; "
                 "must live under /frico-inputs/, /frico-rust/, or /frico-tools/."
             )
         cmd.extend(["--ro-bind", str(host_path.resolve()), sandbox_path])
 
-    sandbox_path_entries: List[str] = []
+    sandbox_path_entries: list[str] = []
     for pfx in path_prefixes or []:
         pfx_s = str(pfx)
-        if not pfx_s.startswith(usr_root_prefix) or any(ch in pfx_s for ch in ("\x00", "\n", "\r", ":")):
+        if not pfx_s.startswith(usr_root_prefix) or any(
+            ch in pfx_s for ch in ("\x00", "\n", "\r", ":")
+        ):
             raise KbuildError(f"Refusing unsafe sandbox PATH prefix: {pfx_s!r}")
         sandbox_path_entries.append(pfx_s)
     sandbox_path_entries.append("/usr/bin")
     sandbox_path = ":".join(sandbox_path_entries)
 
-    env_args: List[str] = []
+    env_args: list[str] = []
     for key, val in sorted((extra_env or {}).items()):
         if key not in _ALLOWED_SANDBOX_ENV_KEYS:
-            raise KbuildError(f"Refusing unsupported sandbox environment variable: {key!r}")
-        if not val or "\x00" in val or "\n" in val or "\r" in val or not val.startswith(usr_root_prefix):
-            raise KbuildError(f"Refusing unsafe sandbox environment value for {key!r}: {val!r}")
+            raise KbuildError(
+                f"Refusing unsupported sandbox environment variable: {key!r}"
+            )
+        if (
+            not val
+            or "\x00" in val
+            or "\n" in val
+            or "\r" in val
+            or not val.startswith(usr_root_prefix)
+        ):
+            raise KbuildError(
+                f"Refusing unsafe sandbox environment value for {key!r}: {val!r}"
+            )
         env_args.extend(["--setenv", key, val])
 
     cmd.extend(
@@ -637,24 +542,26 @@ class KbuildPlan:
     kernel_tree: Path
     build_dir: Path
     base_defconfig: Path
-    fragments: List[Path]
-    targets: List[str]
+    fragments: list[Path]
+    targets: list[str]
     jobs: int
     build_user: str
     build_host: str
     build_version: str
     build_timestamp: str
-    rust_toolchain_dir: Optional[Path] = None
-    bindgen_bin: Optional[Path] = None
-    llvm_dir: Optional[Path] = None
+    rust_toolchain_dir: Path | None = None
+    bindgen_bin: Path | None = None
+    llvm_dir: Path | None = None
     rust_requested: bool = False
-    make_vars: List[str] = field(default_factory=list)
-    sandbox_config_cmd: List[str] = field(default_factory=list)
-    sandbox_build_cmd: List[str] = field(default_factory=list)
-    sandbox_rustavailable_cmd: List[str] = field(default_factory=list)
+    make_vars: list[str] = field(default_factory=list)
+    sandbox_config_cmd: list[str] = field(default_factory=list)
+    sandbox_build_cmd: list[str] = field(default_factory=list)
+    sandbox_rustavailable_cmd: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
-        rust_enabled_toolchain = self.rust_toolchain_dir is not None and self.bindgen_bin is not None
+    def to_dict(self) -> dict[str, Any]:
+        rust_enabled_toolchain = (
+            self.rust_toolchain_dir is not None and self.bindgen_bin is not None
+        )
         return {
             "kernel_tree": str(self.kernel_tree),
             "build_dir": str(self.build_dir),
@@ -664,17 +571,23 @@ class KbuildPlan:
             "jobs": self.jobs,
             "rust_requested": self.rust_requested,
             "rust_toolchain_configured": rust_enabled_toolchain,
-            "rust_toolchain_dir": str(self.rust_toolchain_dir) if self.rust_toolchain_dir else None,
+            "rust_toolchain_dir": str(self.rust_toolchain_dir)
+            if self.rust_toolchain_dir
+            else None,
             "bindgen_bin": str(self.bindgen_bin) if self.bindgen_bin else None,
             "llvm_dir": str(self.llvm_dir) if self.llvm_dir else None,
-            "llvm_make_var": f"LLVM={self.llvm_dir / 'bin'}/" if self.llvm_dir else "LLVM=1",
+            "llvm_make_var": f"LLVM={self.llvm_dir / 'bin'}/"
+            if self.llvm_dir
+            else "LLVM=1",
             "sandbox_toolchain_binds": (
                 {
                     SANDBOX_RUST_BIN: str(self.rust_toolchain_dir / "bin"),
                     SANDBOX_RUST_LIB: str(self.rust_toolchain_dir / "lib"),
                     SANDBOX_BINDGEN: str(self.bindgen_bin),
                 }
-                if rust_enabled_toolchain and self.rust_toolchain_dir and self.bindgen_bin
+                if rust_enabled_toolchain
+                and self.rust_toolchain_dir
+                and self.bindgen_bin
                 else {}
             ),
             "make_vars": self.make_vars,
@@ -697,17 +610,17 @@ class KbuildPlan:
 def plan_kernel_build(
     kernel_tree: Path,
     build_dir: Path,
-    base_defconfig: Optional[Path] = None,
-    fragments: Optional[List[Path]] = None,
-    targets: Optional[List[str]] = None,
+    base_defconfig: Path | None = None,
+    fragments: list[Path] | None = None,
+    targets: list[str] | None = None,
     jobs: int = 4,
     build_user: str = "frico",
     build_host: str = "pico4",
     build_version: str = "dc26a086d974",
     build_timestamp: str = "Thu Dec 10 15:23:24 UTC 2026",
-    rust_toolchain_dir: Optional[Path] = None,
-    bindgen_bin: Optional[Path] = None,
-    llvm_dir: Optional[Path] = None,
+    rust_toolchain_dir: Path | None = None,
+    bindgen_bin: Path | None = None,
+    llvm_dir: Path | None = None,
     bwrap_bin: str = "bwrap",
 ) -> KbuildPlan:
     """Validate local inputs and generate a sandboxed ARM64 LLVM Kbuild plan."""
@@ -731,7 +644,7 @@ def plan_kernel_build(
     if not defcfg.is_file():
         raise KbuildError(f"Base defconfig not found: {defcfg}")
 
-    resolved_frags: List[Path] = []
+    resolved_frags: list[Path] = []
     if fragments:
         for frag in fragments:
             p = frag.resolve()
@@ -766,16 +679,16 @@ def plan_kernel_build(
                     f"{incompat}=y alongside CONFIG_RUST=y."
                 )
 
-    validated_tc: Optional[Path] = None
-    validated_tc_bin: Optional[Path] = None
-    validated_tc_lib: Optional[Path] = None
-    validated_bindgen: Optional[Path] = None
-    validated_llvm: Optional[Path] = None
+    validated_tc: Path | None = None
+    validated_tc_bin: Path | None = None
+    validated_tc_lib: Path | None = None
+    validated_bindgen: Path | None = None
+    validated_llvm: Path | None = None
     llvm_make_var = "LLVM=1"
-    sandbox_path_prefixes: List[Path] = []
-    toolchain_make_vars: List[str] = []
-    ro_toolchain_binds: Dict[str, Path] = {}
-    sandbox_env: Dict[str, str] = {}
+    sandbox_path_prefixes: list[Path] = []
+    toolchain_make_vars: list[str] = []
+    ro_toolchain_binds: dict[str, Path] = {}
+    sandbox_env: dict[str, str] = {}
 
     if llvm_dir is not None:
         validated_llvm, llvm_bin_dir, libclang_dir = _validate_llvm_dir(llvm_dir)
@@ -785,7 +698,9 @@ def plan_kernel_build(
         sandbox_env["CLANG_PATH"] = str(llvm_bin_dir / "clang")
 
     if rust_toolchain_dir is not None and bindgen_bin is not None:
-        validated_tc, validated_tc_bin, validated_tc_lib = _validate_rust_toolchain_dir(rust_toolchain_dir)
+        validated_tc, validated_tc_bin, validated_tc_lib = _validate_rust_toolchain_dir(
+            rust_toolchain_dir
+        )
         validated_bindgen = _validate_bindgen_bin(bindgen_bin)
         if _paths_overlap(validated_tc, tree):
             raise KbuildError(
@@ -818,7 +733,7 @@ def plan_kernel_build(
         if not _SAFE_MAKE_VAR_RE.match(mv):
             raise KbuildError(f"Unsafe Kbuild toolchain variable rejected: {mv!r}")
 
-    overlap_inputs: List[Path] = [tree, defcfg, *resolved_frags]
+    overlap_inputs: list[Path] = [tree, defcfg, *resolved_frags]
     if validated_tc is not None:
         overlap_inputs.append(validated_tc)
     if validated_bindgen is not None:
@@ -838,8 +753,11 @@ def plan_kernel_build(
             raise KbuildError(f"Invalid Kbuild target: {tgt!r}")
 
     # Bind ALL Kconfig inputs to fixed, sanitized sandbox paths and pass via positional args
-    ro_config_binds: Dict[str, Path] = {"/frico-inputs/base.config": defcfg, **ro_toolchain_binds}
-    sb_frag_args: List[str] = []
+    ro_config_binds: dict[str, Path] = {
+        "/frico-inputs/base.config": defcfg,
+        **ro_toolchain_binds,
+    }
+    sb_frag_args: list[str] = []
     for idx, frag in enumerate(resolved_frags):
         sb_path = f"/frico-inputs/frag-{idx:02d}.config"
         ro_config_binds[sb_path] = frag
@@ -895,7 +813,14 @@ def plan_kernel_build(
     sandbox_build_cmd = build_sandbox_command(
         kernel_tree=tree,
         build_dir=out_dir,
-        inner_cmd=["/usr/bin/make", "-C", "/src", "O=/build", *make_vars, *build_targets],
+        inner_cmd=[
+            "/usr/bin/make",
+            "-C",
+            "/src",
+            "O=/build",
+            *make_vars,
+            *build_targets,
+        ],
         ro_extra_binds=ro_toolchain_binds or None,
         extra_env=sandbox_env or None,
         path_prefixes=sandbox_path_prefixes or None,
@@ -905,7 +830,14 @@ def plan_kernel_build(
     sandbox_rust_cmd = build_sandbox_command(
         kernel_tree=tree,
         build_dir=out_dir,
-        inner_cmd=["/usr/bin/make", "-C", "/src", "O=/build", *base_make_vars, "rustavailable"],
+        inner_cmd=[
+            "/usr/bin/make",
+            "-C",
+            "/src",
+            "O=/build",
+            *base_make_vars,
+            "rustavailable",
+        ],
         ro_extra_binds=ro_toolchain_binds or None,
         extra_env=sandbox_env or None,
         path_prefixes=sandbox_path_prefixes or None,
@@ -934,7 +866,7 @@ def plan_kernel_build(
     )
 
 
-def _verify_resolved_rust_readiness(resolved_cfg_path: Path) -> Dict[str, Any]:
+def _verify_resolved_rust_readiness(resolved_cfg_path: Path) -> dict[str, Any]:
     """Fail closed on resolved .config Linux 7.2 Rust readiness and compiler version gates."""
     cfg_obj = load_kconfig(resolved_cfg_path)
     rust_audit = audit_rust_readiness(cfg_obj)
@@ -954,69 +886,94 @@ def _verify_resolved_rust_readiness(resolved_cfg_path: Path) -> Dict[str, Any]:
     return rust_audit
 
 
-def _verify_requested_artifacts(plan: KbuildPlan, resolved_cfg_path: Path) -> Dict[str, Any]:
+def _verify_requested_artifacts(
+    plan: KbuildPlan, resolved_cfg_path: Path
+) -> VerifiedArtifacts:
     """Strictly verify every explicitly requested build target exists and meets ARM64/board postconditions."""
     cfg_obj = load_kconfig(resolved_cfg_path)
-    if cfg_obj.get("CONFIG_ARM64") != "y" or cfg_obj.get("CONFIG_CPU_BIG_ENDIAN") == "y":
+    if (
+        cfg_obj.get("CONFIG_ARM64") != "y"
+        or cfg_obj.get("CONFIG_CPU_BIG_ENDIAN") == "y"
+    ):
         raise KbuildError(
             "Resolved .config is not ARM64 little-endian "
             f"(CONFIG_ARM64={cfg_obj.get('CONFIG_ARM64')!r}, "
             f"CONFIG_CPU_BIG_ENDIAN={cfg_obj.get('CONFIG_CPU_BIG_ENDIAN')!r})."
         )
 
-    artifacts: Dict[str, Any] = {
-        "resolved_config": {
-            "path": str(resolved_cfg_path),
-            "sha256": hashlib.sha256(resolved_cfg_path.read_bytes()).hexdigest(),
-            "builtin_count": sum(1 for e in cfg_obj.entries.values() if e.value == "y"),
-            "module_count": sum(1 for e in cfg_obj.entries.values() if e.value == "m"),
-            "config_rust": cfg_obj.get("CONFIG_RUST"),
-            "config_rustc_version": cfg_obj.get("CONFIG_RUSTC_VERSION"),
-        }
+    resolved_config: ResolvedConfigArtifact = {
+        "path": str(resolved_cfg_path),
+        "sha256": hashlib.sha256(resolved_cfg_path.read_bytes()).hexdigest(),
+        "builtin_count": sum(1 for e in cfg_obj.entries.values() if e.value == "y"),
+        "module_count": sum(1 for e in cfg_obj.entries.values() if e.value == "m"),
+        "config_rust": cfg_obj.get("CONFIG_RUST"),
+        "config_rustc_version": cfg_obj.get("CONFIG_RUSTC_VERSION"),
     }
+    artifacts: VerifiedArtifacts = {"resolved_config": resolved_config}
 
     krel_path = plan.build_dir / "include/config/kernel.release"
     if krel_path.is_file():
-        artifacts["kernel_release"] = krel_path.read_text(encoding="utf-8", errors="replace").strip()
+        artifacts["kernel_release"] = krel_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()
 
     if plan.rust_requested:
         artifacts["rust_readiness"] = _verify_resolved_rust_readiness(resolved_cfg_path)
 
+    image_info: Arm64ImageHeader | None = None
+    image_gz_info: ImageGzArtifact | None = None
+    dtbs: list[DtbArtifact] = []
+    verified_ko_modules: list[KernelModuleElfInfo] = []
+    elf_targets: list[Elf64Aarch64Info | KernelModuleElfInfo] = []
+    other_targets: list[str] = []
+
     for tgt in plan.targets:
         if tgt == "Image":
             img_path = plan.build_dir / "arch/arm64/boot/Image"
-            img_info = parse_arm64_image_header(img_path)
-            _assert_arm64_le_4k_image(img_info)
-            artifacts["image"] = img_info
+            image_info = parse_arm64_image_header(img_path)
+            _assert_arm64_le_4k_image(image_info)
+            artifacts["image"] = image_info
 
         elif tgt == "Image.gz":
             imggz_path = plan.build_dir / "arch/arm64/boot/Image.gz"
             if not imggz_path.is_file():
-                raise KbuildError(f"Requested artifact missing after make: {imggz_path}")
+                raise KbuildError(
+                    f"Requested artifact missing after make: {imggz_path}"
+                )
             gz_bytes = imggz_path.read_bytes()
             try:
                 decompressed = gzip.decompress(gz_bytes)
             except (OSError, EOFError) as exc:
-                raise KbuildError(f"Corrupt gzip archive in Image.gz: {imggz_path}") from exc
-            inner_info = _parse_arm64_image_bytes(decompressed, f"{imggz_path} (decompressed)")
+                raise KbuildError(
+                    f"Corrupt gzip archive in Image.gz: {imggz_path}"
+                ) from exc
+            inner_info = _parse_arm64_image_bytes(
+                decompressed, f"{imggz_path} (decompressed)"
+            )
             _assert_arm64_le_4k_image(inner_info)
-            artifacts["image_gz"] = {
+            image_gz_info = {
                 "path": str(imggz_path),
                 "file_size_bytes": len(gz_bytes),
                 "sha256": hashlib.sha256(gz_bytes).hexdigest(),
                 "decompressed_header": inner_info,
             }
+            artifacts["image_gz"] = image_gz_info
 
         elif tgt.endswith(".dtb"):
             dtb_path = plan.build_dir / "arch/arm64/boot/dts" / tgt
             if not dtb_path.is_file():
-                raise KbuildError(f"Requested DTB artifact missing after make: {dtb_path}")
+                raise KbuildError(
+                    f"Requested DTB artifact missing after make: {dtb_path}"
+                )
             dtb_bytes = dtb_path.read_bytes()
             dtb_doc = load_devicetree(dtb_path)
             if dtb_doc.source_kind != "dtb":
                 raise KbuildError(f"Artifact is not a compiled FDT binary: {dtb_path}")
             board_audit = audit_board(dtb_doc, config=cfg_obj)
-            if board_audit["overall_status"] != "board-artifacts-aligned-pending-hardware-gates":
+            if (
+                board_audit["overall_status"]
+                != "board-artifacts-aligned-pending-hardware-gates"
+            ):
                 raise KbuildError(
                     f"Board compatibility postcondition failed for {tgt}: "
                     f"status={board_audit['overall_status']} "
@@ -1027,7 +984,7 @@ def _verify_requested_artifacts(plan: KbuildPlan, resolved_cfg_path: Path) -> Di
                     f"kconfig_conflicts={board_audit['summary_counts']['kconfig_conflicts']}, "
                     f"dt_findings={board_audit['summary_counts']['non_info_dt_findings']})."
                 )
-            dtb_entry = {
+            dtb_entry: DtbArtifact = {
                 "target": tgt,
                 "path": str(dtb_path),
                 "file_size_bytes": len(dtb_bytes),
@@ -1035,25 +992,29 @@ def _verify_requested_artifacts(plan: KbuildPlan, resolved_cfg_path: Path) -> Di
                 "board_audit": board_audit,
             }
             artifacts["dtb"] = dtb_entry
-            artifacts.setdefault("dtbs", []).append(dtb_entry)
+            dtbs.append(dtb_entry)
 
         elif tgt == "modules":
             mod_order = plan.build_dir / "modules.order"
             if not mod_order.is_file():
-                raise KbuildError(f"Requested 'modules' build produced no modules.order: {mod_order}")
+                raise KbuildError(
+                    f"Requested 'modules' build produced no modules.order: {mod_order}"
+                )
             entries = [
                 ln.strip()
-                for ln in mod_order.read_text(encoding="utf-8", errors="replace").splitlines()
+                for ln in mod_order.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
                 if ln.strip()
             ]
-            configured_m = artifacts["resolved_config"]["module_count"]
+            configured_m = resolved_config["module_count"]
             if configured_m > 0 and not entries:
                 raise KbuildError(
                     f"Resolved .config enables {configured_m} module(s) (=m), "
                     f"but modules.order is empty: {mod_order}"
                 )
-            verified_ko: List[str] = []
-            ko_details: List[Dict[str, Any]] = []
+            verified_ko: list[str] = []
+            ko_details: list[KernelModuleElfInfo] = []
             for entry in entries:
                 ko_rel = entry[:-2] + ".ko" if entry.endswith(".o") else entry
                 if ko_rel.startswith("/") or ".." in Path(ko_rel).parts:
@@ -1071,30 +1032,44 @@ def _verify_requested_artifacts(plan: KbuildPlan, resolved_cfg_path: Path) -> Di
                 "sample_modules": verified_ko[:20],
             }
             if ko_details:
-                artifacts.setdefault("verified_ko_modules", []).extend(ko_details)
+                verified_ko_modules.extend(ko_details)
 
         elif tgt.endswith(".ko"):
             obj_path = plan.build_dir / tgt
-            info = inspect_kernel_module_elf(obj_path)
-            artifacts.setdefault("elf_targets", []).append(info)
-            artifacts.setdefault("verified_ko_modules", []).append(info)
+            ko_info = inspect_kernel_module_elf(obj_path)
+            elf_targets.append(ko_info)
+            verified_ko_modules.append(ko_info)
 
         elif tgt.endswith(".o") or tgt == "vmlinux":
             obj_path = plan.build_dir / tgt
-            info = verify_elf64_aarch64(obj_path)
-            artifacts.setdefault("elf_targets", []).append(info)
+            elf_info = verify_elf64_aarch64(obj_path)
+            elf_targets.append(elf_info)
 
         else:
             out_path = plan.build_dir / tgt
             if not out_path.exists():
-                raise KbuildError(f"Requested build target missing after make: {out_path}")
-            artifacts.setdefault("other_targets", []).append(str(out_path))
+                raise KbuildError(
+                    f"Requested build target missing after make: {out_path}"
+                )
+            other_targets.append(str(out_path))
 
-    if "image" in artifacts and "image_gz" in artifacts:
-        if artifacts["image_gz"]["decompressed_header"]["sha256"] != artifacts["image"]["sha256"]:
-            raise KbuildError(
-                "Decompressed Image.gz payload does not match built Image SHA-256."
-            )
+    if dtbs:
+        artifacts["dtbs"] = dtbs
+    if verified_ko_modules:
+        artifacts["verified_ko_modules"] = verified_ko_modules
+    if elf_targets:
+        artifacts["elf_targets"] = elf_targets
+    if other_targets:
+        artifacts["other_targets"] = other_targets
+
+    if (
+        image_info is not None
+        and image_gz_info is not None
+        and image_gz_info["decompressed_header"]["sha256"] != image_info["sha256"]
+    ):
+        raise KbuildError(
+            "Decompressed Image.gz payload does not match built Image SHA-256."
+        )
 
     return artifacts
 
@@ -1103,23 +1078,33 @@ def run_kernel_build(
     plan: KbuildPlan,
     check_rustavailable: bool = False,
     verify_outputs: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Execute a planned sandboxed Kbuild and strictly verify requested outputs offline."""
     if not shutil.which(plan.sandbox_build_cmd[0]):
-        raise KbuildError(f"Sandbox executable not found on PATH: {plan.sandbox_build_cmd[0]}")
+        raise KbuildError(
+            f"Sandbox executable not found on PATH: {plan.sandbox_build_cmd[0]}"
+        )
 
     # Re-validate build_dir and optional Rust/bindgen/LLVM inputs at execution time
-    overlap_inputs: List[Path] = [plan.kernel_tree, plan.base_defconfig, *plan.fragments]
+    overlap_inputs: list[Path] = [
+        plan.kernel_tree,
+        plan.base_defconfig,
+        *plan.fragments,
+    ]
     if plan.rust_toolchain_dir is not None or plan.bindgen_bin is not None:
         if plan.rust_toolchain_dir is None or plan.bindgen_bin is None:
-            raise KbuildError("Rust Kbuild plan must specify both rust_toolchain_dir and bindgen_bin.")
+            raise KbuildError(
+                "Rust Kbuild plan must specify both rust_toolchain_dir and bindgen_bin."
+            )
         _validate_rust_toolchain_dir(plan.rust_toolchain_dir)
         _validate_bindgen_bin(plan.bindgen_bin)
         overlap_inputs.extend([plan.rust_toolchain_dir, plan.bindgen_bin])
     if plan.llvm_dir is not None:
         _validate_llvm_dir(plan.llvm_dir)
         overlap_inputs.append(plan.llvm_dir)
-    if plan.rust_requested and (plan.rust_toolchain_dir is None or plan.bindgen_bin is None):
+    if plan.rust_requested and (
+        plan.rust_toolchain_dir is None or plan.bindgen_bin is None
+    ):
         raise KbuildError(
             "Refusing CONFIG_RUST=y build without explicit rust_toolchain_dir and bindgen_bin."
         )
@@ -1129,18 +1114,23 @@ def run_kernel_build(
     plan.build_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(plan.build_dir, 0o700)
 
-    result: Dict[str, Any] = {"plan": plan.to_dict()}
+    result: dict[str, Any] = {"plan": plan.to_dict()}
 
     must_check_rust = check_rustavailable or plan.rust_requested
     if must_check_rust:
-        rproc = subprocess.run(plan.sandbox_rustavailable_cmd, capture_output=True, text=True)
+        rproc = subprocess.run(
+            plan.sandbox_rustavailable_cmd, capture_output=True, text=True, check=False
+        )
         combined = (rproc.stdout + "\n" + rproc.stderr).strip()
-        narrow_rust_bound = plan.rust_toolchain_dir is not None and plan.bindgen_bin is not None
+        narrow_rust_bound = (
+            plan.rust_toolchain_dir is not None and plan.bindgen_bin is not None
+        )
         result["rustavailable"] = {
             "returncode": rproc.returncode,
             "available": rproc.returncode == 0,
             "output": combined,
-            "missing_bindgen": "bindgen" in combined and "could not be found" in combined,
+            "missing_bindgen": "bindgen" in combined
+            and "could not be found" in combined,
             "sandbox_note": (
                 "Inside the no-/home bwrap sandbox, rustavailable inspected only /usr plus the "
                 "narrowly read-only bound Rust sysroot (/frico-rust/{bin,lib}) and single-file "
@@ -1158,7 +1148,9 @@ def run_kernel_build(
                 f"{combined}"
             )
 
-    cfg_proc = subprocess.run(plan.sandbox_config_cmd, capture_output=True, text=True)
+    cfg_proc = subprocess.run(
+        plan.sandbox_config_cmd, capture_output=True, text=True, check=False
+    )
     if cfg_proc.returncode != 0:
         raise KbuildError(
             f"Sandboxed Kbuild olddefconfig failed (exit {cfg_proc.returncode}):\n"
@@ -1167,7 +1159,9 @@ def run_kernel_build(
 
     resolved_cfg = plan.build_dir / ".config"
     if not resolved_cfg.is_file():
-        raise KbuildError(f"Kbuild olddefconfig succeeded but wrote no .config: {resolved_cfg}")
+        raise KbuildError(
+            f"Kbuild olddefconfig succeeded but wrote no .config: {resolved_cfg}"
+        )
 
     mismatches = verify_config_fragment_applied(resolved_cfg, plan.fragments)
     result["kconfig_fragment_mismatches"] = mismatches
@@ -1179,10 +1173,16 @@ def run_kernel_build(
     if plan.rust_requested:
         result["rust_readiness"] = _verify_resolved_rust_readiness(resolved_cfg)
 
-    build_proc = subprocess.run(plan.sandbox_build_cmd, capture_output=True, text=True)
+    build_proc = subprocess.run(
+        plan.sandbox_build_cmd, capture_output=True, text=True, check=False
+    )
     if build_proc.returncode != 0:
-        tail = "\n".join((build_proc.stdout + "\n" + build_proc.stderr).splitlines()[-40:])
-        raise KbuildError(f"Sandboxed Kbuild failed (exit {build_proc.returncode}):\n{tail}")
+        tail = "\n".join(
+            (build_proc.stdout + "\n" + build_proc.stderr).splitlines()[-40:]
+        )
+        raise KbuildError(
+            f"Sandboxed Kbuild failed (exit {build_proc.returncode}):\n{tail}"
+        )
 
     if verify_outputs:
         result["artifacts"] = _verify_requested_artifacts(plan, resolved_cfg)

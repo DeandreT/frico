@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Host-only checks for the separate ARM64 virt dummy USB kernel."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import unittest
@@ -10,21 +12,20 @@ import virt_usb_fixture as fixture
 
 
 class FixtureConfigTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.config = (
             b"# Linux/arm64 7.2.0 Kernel Configuration\n"
             b"CONFIG_ARM64=y\n"
             b"CONFIG_CC_IS_CLANG=y\n"
-            b"CONFIG_CLANG_VERSION=210108\n"
-            + fixture.FRAGMENT.read_bytes()
+            b"CONFIG_CLANG_VERSION=210108\n" + fixture.FRAGMENT.read_bytes()
         )
 
-    def test_fixture_config(self):
+    def test_fixture_config(self) -> None:
         fixture.audit_config(self.config)
         with self.assertRaises(production.AuditError):
             production.audit_config(self.config)
 
-    def test_required_emulation_and_storage_exclusions(self):
+    def test_required_emulation_and_storage_exclusions(self) -> None:
         samples = {
             "CONFIG_USB_DUMMY_HCD": "n",
             "CONFIG_USB_ACM": "n",
@@ -45,9 +46,11 @@ class FixtureConfigTests(unittest.TestCase):
                 fixture.audit_config(self.config + f"{name}={value}\n".encode("ascii"))
 
 
-@unittest.skipUnless(os.environ.get("FRICO_VIRT_USB_TEST_BUNDLE"), "actual fixture bundle not supplied")
+@unittest.skipUnless(
+    os.environ.get("FRICO_VIRT_USB_TEST_BUNDLE"), "actual fixture bundle not supplied"
+)
 class BuiltFixtureTests(unittest.TestCase):
-    def test_audited_fixture_is_not_a_phoenix_package_input(self):
+    def test_audited_fixture_is_not_a_phoenix_package_input(self) -> None:
         bundle = Path(os.environ["FRICO_VIRT_USB_TEST_BUNDLE"])
         report = fixture.audit_fixture(bundle)
         self.assertTrue(report["verified"])

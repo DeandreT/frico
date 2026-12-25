@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import shlex
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .audit import audit_board, audit_rust_readiness
 from .catalog import load_board_catalog
@@ -18,8 +18,8 @@ from .kbuild import KbuildError, plan_kernel_build, run_kernel_build
 from .kconfig import merge_kconfigs
 
 
-def _render_audit_text(report: Dict[str, Any]) -> str:
-    lines: List[str] = []
+def _render_audit_text(report: dict[str, Any]) -> str:
+    lines: list[str] = []
     inp = report["input_summary"]
     counts = report["summary_counts"]
     ev = report["evidence_levels"]
@@ -118,7 +118,7 @@ def _render_audit_text(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_rust_text(report: Dict[str, Any]) -> str:
+def _render_rust_text(report: dict[str, Any]) -> str:
     lines = [
         "Frico Linux 7.2 ARM64 CONFIG_RUST Readiness Audit",
         "=" * 56,
@@ -161,7 +161,7 @@ def _render_rust_text(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_build_dtb_text(payload: Dict[str, Any]) -> str:
+def _render_build_dtb_text(payload: dict[str, Any]) -> str:
     b = payload["build"]
     fdt = b["parsed_fdt_summary"]
     lines = [
@@ -179,7 +179,9 @@ def _render_build_dtb_text(payload: Dict[str, Any]) -> str:
             f"{fdt['symbol_count']} symbols, {fdt['reserved_region_count']} reserved-memory regions"
         )
         lines.append(f"Root Model     : {fdt['root_model'] or '<unspecified>'}")
-        lines.append(f"Root Compat    : {', '.join(fdt['root_compatibles']) or '<none>'}")
+        lines.append(
+            f"Root Compat    : {', '.join(fdt['root_compatibles']) or '<none>'}"
+        )
         lines.append(
             f"Qualcomm IDs   : msm-id={fdt['qcom_msm_id']} board-id={fdt['qcom_board_id']}"
         )
@@ -189,7 +191,7 @@ def _render_build_dtb_text(payload: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_kbuild_text(payload: Dict[str, Any]) -> str:
+def _render_kbuild_text(payload: dict[str, Any]) -> str:
     plan = payload["plan"]
     lines = [
         "Frico Sandboxed ARM64 Kbuild Recipe (PICO 4 / Linux 7.2 / LLVM=1)",
@@ -204,11 +206,17 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
         f"Mode        : {'dry-run (plan only)' if payload.get('dry_run') else 'executed'}",
     ]
     if plan.get("llvm_dir"):
-        lines.append(f"LLVM Dir    : {plan['llvm_dir']} ({plan.get('llvm_make_var', 'LLVM=1')})")
+        lines.append(
+            f"LLVM Dir    : {plan['llvm_dir']} ({plan.get('llvm_make_var', 'LLVM=1')})"
+        )
     if plan.get("rust_toolchain_dir"):
-        lines.append(f"Rust Sysroot: {plan['rust_toolchain_dir']} -> /frico-rust ({{bin,lib}} ro)")
+        lines.append(
+            f"Rust Sysroot: {plan['rust_toolchain_dir']} -> /frico-rust ({{bin,lib}} ro)"
+        )
     if plan.get("bindgen_bin"):
-        lines.append(f"Bindgen Bin : {plan['bindgen_bin']} -> /frico-tools/bindgen (ro)")
+        lines.append(
+            f"Bindgen Bin : {plan['bindgen_bin']} -> /frico-tools/bindgen (ro)"
+        )
     if payload.get("rustavailable") is not None:
         ra = payload["rustavailable"]
         if ra["available"]:
@@ -216,7 +224,9 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
         else:
             ra_str = f"UNAVAILABLE (exit {ra['returncode']}, missing_bindgen={ra['missing_bindgen']})"
         lines.append(f"rustavailable: {ra_str}")
-    if payload.get("rust_readiness") is not None and not (payload.get("artifacts") or {}).get("rust_readiness"):
+    if payload.get("rust_readiness") is not None and not (
+        payload.get("artifacts") or {}
+    ).get("rust_readiness"):
         rr = payload["rust_readiness"]
         lines.append(
             f"Rust Audit  : {rr['status']} (rustc={rr.get('config_rustc_version')}, blockers={len(rr['blockers'])})"
@@ -247,7 +257,9 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
                 lines.append(f"Banner      : {im['banner']}")
         if "image_gz" in art:
             gz = art["image_gz"]
-            lines.append(f"Image.gz    : {gz['file_size_bytes']} B, sha256={gz['sha256']}")
+            lines.append(
+                f"Image.gz    : {gz['file_size_bytes']} B, sha256={gz['sha256']}"
+            )
         if "dtb" in art:
             dtb = art["dtb"]
             lines.append(
@@ -269,7 +281,9 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
                     f"vermagic={mi.get('vermagic') or '<none>'}, sha256={ko['sha256']})"
                 )
         if "elf_targets" in art:
-            lines.append(f"ELF Targets : {len(art['elf_targets'])} AArch64 ELF object(s) verified")
+            lines.append(
+                f"ELF Targets : {len(art['elf_targets'])} AArch64 ELF object(s) verified"
+            )
     elif payload.get("dry_run"):
         lines.append("\nSandbox Kconfig Command:")
         lines.append("  " + shlex.join(plan["sandbox_config_cmd"]))
@@ -278,12 +292,14 @@ def _render_kbuild_text(payload: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_catalog_text(cat: Dict[str, Any]) -> str:
+def _render_catalog_text(cat: dict[str, Any]) -> str:
     tb = cat["target_board"]
     lines = [
         f"Target Board: {tb['name']} ({tb['model_code']} / {tb['codename']})",
-        f"SoC         : {tb['soc_marketing']} -> mainline {tb['soc_mainline_family']} "
-        f"(msm-id={tb['qcom_msm_id']}, rev={tb['qcom_soc_rev_hex']})",
+        (
+            f"SoC         : {tb['soc_marketing']} -> mainline {tb['soc_mainline_family']} "
+            f"(msm-id={tb['qcom_msm_id']}, rev={tb['qcom_soc_rev_hex']})"
+        ),
         f"PMICs       : {', '.join(tb['pmics'])} (absent: {', '.join(tb['absent_pmics'])})",
         f"Stock Ref   : {tb['stock_kernel']}",
         f"Target Base : {tb['target_kernel_series']}",
@@ -400,7 +416,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Kbuild target(s) (repeatable; defaults to Image Image.gz qcom/sm8250-pico4-phoenix.dtb modules)",
     )
-    p_kbuild.add_argument("--jobs", "-j", type=int, default=4, help="Parallel make jobs (default: 4)")
+    p_kbuild.add_argument(
+        "--jobs", "-j", type=int, default=4, help="Parallel make jobs (default: 4)"
+    )
     p_kbuild.add_argument(
         "--dry-run",
         action="store_true",
@@ -435,7 +453,9 @@ def build_parser() -> argparse.ArgumentParser:
         "audit",
         help="Audit a local .dtb/.dts (+ optional .dtbo overlay and .config/fragments) against PICO 4 board requirements.",
     )
-    p_audit.add_argument("devicetree", type=Path, help="Path to local .dtb or .dts/.dtsi file")
+    p_audit.add_argument(
+        "devicetree", type=Path, help="Path to local .dtb or .dts/.dtsi file"
+    )
     p_audit.add_argument(
         "--overlay",
         type=Path,
@@ -467,8 +487,12 @@ def build_parser() -> argparse.ArgumentParser:
         "merge-config",
         help="Deterministically merge a base Linux .config with ordered Kconfig fragments (unresolved textual request).",
     )
-    p_merge.add_argument("configs", nargs="+", type=Path, help="Base .config + ordered fragments")
-    p_merge.add_argument("--output", "-o", type=Path, default=None, help="Write merged config to file")
+    p_merge.add_argument(
+        "configs", nargs="+", type=Path, help="Base .config + ordered fragments"
+    )
+    p_merge.add_argument(
+        "--output", "-o", type=Path, default=None, help="Write merged config to file"
+    )
     p_merge.add_argument("--format", choices=("kconfig", "json"), default="kconfig")
 
     p_cat = sub.add_parser(
@@ -480,7 +504,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -493,7 +517,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 extra_include_dirs=args.include_dir,
                 emit_symbols=args.symbols,
             )
-            audit_report: Optional[Dict[str, Any]] = None
+            audit_report: dict[str, Any] | None = None
             if args.audit or args.overlay or args.config:
                 assert result.parsed_document is not None
                 overlay_doc = load_devicetree(args.overlay) if args.overlay else None
@@ -521,7 +545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 llvm_dir=args.llvm_dir,
             )
             if args.dry_run:
-                payload: Dict[str, Any] = {"dry_run": True, "plan": plan.to_dict()}
+                payload: dict[str, Any] = {"dry_run": True, "plan": plan.to_dict()}
             else:
                 payload = run_kernel_build(
                     plan,
@@ -592,7 +616,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(_render_catalog_text(cat))
             return 0
 
-    except (FileNotFoundError, FdtParseError, DtbBuildError, KbuildError, ValueError, OSError) as exc:
+    except (
+        FileNotFoundError,
+        FdtParseError,
+        DtbBuildError,
+        KbuildError,
+        ValueError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

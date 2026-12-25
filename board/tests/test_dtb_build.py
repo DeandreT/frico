@@ -15,11 +15,16 @@ from frico_board.cli import main as cli_main
 from frico_board.dtb_build import DtbBuildError, build_dtb_offline
 
 MOCK_TREE = Path(__file__).resolve().parent / "fixtures" / "mock_tree"
-HAS_TOOLS = bool(shutil.which("dtc") and (shutil.which("cpp") or shutil.which("gcc") or shutil.which("clang")))
+HAS_TOOLS = bool(
+    shutil.which("dtc")
+    and (shutil.which("cpp") or shutil.which("gcc") or shutil.which("clang"))
+)
 
 
 class TestOfflineDtbBuild(unittest.TestCase):
-    @unittest.skipUnless(HAS_TOOLS, "cpp/gcc and dtc binaries required for offline build-dtb tests")
+    @unittest.skipUnless(
+        HAS_TOOLS, "cpp/gcc and dtc binaries required for offline build-dtb tests"
+    )
     def test_build_dtb_offline_with_includes_and_macro_expansion(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-build-dtb-test-") as tmpdir:
             out_dtb = Path(tmpdir) / "sm8250-pico4-phoenix.dtb"
@@ -44,7 +49,9 @@ class TestOfflineDtbBuild(unittest.TestCase):
             # Compiled without -@ so explicit /__symbols__ DTBO sink is preserved untouched
             self.assertEqual(doc.symbols, {"tlmm": "/pico4-dtbo-sink/tlmm"})
 
-    @unittest.skipUnless(HAS_TOOLS, "cpp/gcc and dtc binaries required for offline build-dtb tests")
+    @unittest.skipUnless(
+        HAS_TOOLS, "cpp/gcc and dtc binaries required for offline build-dtb tests"
+    )
     def test_cli_build_dtb_with_audit_json(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-build-dtb-cli-") as tmpdir:
             out_dtb = Path(tmpdir) / "mock.dtb"
@@ -64,7 +71,10 @@ class TestOfflineDtbBuild(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
-            self.assertEqual(payload["build"]["parsed_fdt_summary"]["qcom_msm_id"], [[356, "0x20001"]])
+            self.assertEqual(
+                payload["build"]["parsed_fdt_summary"]["qcom_msm_id"],
+                [[356, "0x20001"]],
+            )
             self.assertEqual(
                 payload["audit"]["evidence_levels"]["devicetree"]["kind"],
                 "compiled-fdt-binary",
@@ -78,10 +88,20 @@ class TestOfflineDtbBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="frico-build-dtb-err-") as tmpdir:
             out_dtb = Path(tmpdir) / "out.dtb"
             with self.assertRaises(DtbBuildError):
-                build_dtb_offline(output_dtb=out_dtb, kernel_tree=Path("/nonexistent/tree"))
+                build_dtb_offline(
+                    output_dtb=out_dtb, kernel_tree=Path("/nonexistent/tree")
+                )
             err = io.StringIO()
             with redirect_stderr(err):
-                rc = cli_main(["build-dtb", "--kernel-tree", "/nonexistent/tree", "-o", str(out_dtb)])
+                rc = cli_main(
+                    [
+                        "build-dtb",
+                        "--kernel-tree",
+                        "/nonexistent/tree",
+                        "-o",
+                        str(out_dtb),
+                    ]
+                )
             self.assertEqual(rc, 2)
             self.assertIn("error:", err.getvalue())
 

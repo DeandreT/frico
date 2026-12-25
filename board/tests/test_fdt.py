@@ -10,7 +10,13 @@ import subprocess
 import tempfile
 import unittest
 
-from frico_board.fdt import FDT_MAGIC, FdtParseError, load_devicetree, parse_dtb_bytes, parse_dts_text
+from frico_board.fdt import (
+    FDT_MAGIC,
+    FdtParseError,
+    load_devicetree,
+    parse_dtb_bytes,
+    parse_dts_text,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HAS_DTC = shutil.which("dtc") is not None
@@ -81,8 +87,12 @@ class TestFdtAndDtsParsing(unittest.TestCase):
             overlay_dtbo = tmp / "abl_overlay.dtbo"
 
             _compile_dtc(FIXTURES / "pico4_linux72_model.dts", pico_dtb, symbols=False)
-            _compile_dtc(FIXTURES / "mainline_sm8250_generic.dts", generic_dtb, symbols=True)
-            _compile_dtc(FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False)
+            _compile_dtc(
+                FIXTURES / "mainline_sm8250_generic.dts", generic_dtb, symbols=True
+            )
+            _compile_dtc(
+                FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False
+            )
 
             pico_doc = load_devicetree(pico_dtb)
             self.assertEqual(pico_doc.source_kind, "dtb")
@@ -90,7 +100,9 @@ class TestFdtAndDtsParsing(unittest.TestCase):
             self.assertEqual(pico_doc.root_compatibles, ["pico,phoenix", "qcom,sm8250"])
             self.assertEqual(pico_doc.qcom_msm_id, [(356, 0x20001)])
             self.assertEqual(pico_doc.symbols.get("tlmm"), "/pico4-dtbo-sink/tlmm")
-            self.assertEqual(pico_doc.symbols.get("spmi_bus"), "/pico4-dtbo-sink/spmi-bus")
+            self.assertEqual(
+                pico_doc.symbols.get("spmi_bus"), "/pico4-dtbo-sink/spmi-bus"
+            )
 
             generic_doc = load_devicetree(generic_dtb)
             self.assertEqual(generic_doc.symbols.get("tlmm"), "/soc@0/pinctrl@f100000")
@@ -113,7 +125,10 @@ class TestFdtAndDtsParsing(unittest.TestCase):
         bad_size = struct.pack(">10I", FDT_MAGIC, 4096, 40, 40, 40, 17, 16, 0, 0, 0)
         with self.assertRaises(FdtParseError):
             parse_dtb_bytes(bad_size)
-        missing_end = struct.pack(">10I", FDT_MAGIC, 44, 40, 44, 40, 17, 16, 0, 0, 4) + b"\x00\x00\x00\x04"
+        missing_end = (
+            struct.pack(">10I", FDT_MAGIC, 44, 40, 44, 40, 17, 16, 0, 0, 4)
+            + b"\x00\x00\x00\x04"
+        )
         with self.assertRaises(FdtParseError):
             parse_dtb_bytes(missing_end)
 
