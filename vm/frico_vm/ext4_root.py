@@ -62,8 +62,8 @@ from .manifest import (
     ManifestError,
     RuntimeManifest,
     VerifiedInput,
+    archive_file_digests,
     resolve_input_file,
-    sha256_file,
     validate_aarch64_elf_file,
     verify_inputs,
 )
@@ -304,18 +304,55 @@ def verify_steamframe_joint_inputs(
     # Verify all 19 Steam Frame systemd FOSS packages (no Debian kernel needed)
     systemd_vm = _import_frico_steamframe()
     sf_manifest = systemd_vm.load_systemd_manifest()
-    for pkg in sf_manifest.packages:
-        pkg_path = resolve_input_file(
-            inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
+    sf_packages = [
+        (
+            pkg,
+            resolve_input_file(inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)),
         )
+        for pkg in sf_manifest.packages
+    ]
+
+    # Verify curated PICO 4 target/ SHA256SUMS + all 12 curated FOSS packages
+    target_catalog, _, _ = _import_frico_target()
+    selections = target_catalog.resolve_package_selection(profile="default")
+    pkg_dir, sha_path = _resolve_target_pkg_dir(inputs_dir, selections)
+    expected_sums_sha = str(target_catalog.UPSTREAM_PIN["sha256sums_sha256"])
+    sha_target = sha_path if sha_path is not None and sha_path.is_file() else None
+    target_packages = [
+        (sel, (pkg_dir / sel.filename) if (pkg_dir / sel.filename).is_file() else None)
+        for sel in selections
+    ]
+
+    vk_pin: dict[str, Any] | None = None
+    vk_filename = ""
+    vk_path: Path | None = None
+    if enable_xr:
+        # Verify the minimal vulkan-icd-loader delta pin needed for real PICO 4 libopenxr_monado.so client ABI.
+        xr_diag = _import_frico_xr_monado_diag()
+        vk_pin = xr_diag.VULKAN_ICD_LOADER_DELTA_PIN
+        assert vk_pin is not None
+        vk_filename = str(vk_pin["filename"])
+        vk_path = resolve_input_file(
+            inputs_dir, vk_filename, ("holo", "packages", str(vk_pin.get("repo", "extra")))
+        )
+
+    paths_to_hash: list[Path] = [pkg_path for _, pkg_path in sf_packages if pkg_path is not None]
+    if sha_target is not None:
+        paths_to_hash.append(sha_target)
+    paths_to_hash.extend(tpkg_path for _, tpkg_path in target_packages if tpkg_path is not None)
+    if enable_xr and vk_path is not None:
+        paths_to_hash.append(vk_path)
+    digests = archive_file_digests(paths_to_hash, follow_symlinks=True)
+
+    for pkg, pkg_path in sf_packages:
         if pkg_path is None:
             errors.append(f"Missing Steam Frame package {pkg.filename!r} under {inputs_dir}")
             continue
-        try:
-            size, digest = sha256_file(pkg_path)
-        except ManifestError as exc:
-            errors.append(str(exc))
+        result = next(digests)
+        if isinstance(result, ManifestError):
+            errors.append(str(result))
             continue
+        size, digest = result
         ok = True
         if size != pkg.size:
             errors.append(
@@ -342,50 +379,43 @@ def verify_steamframe_joint_inputs(
                     )
                 )
 
-    # Verify curated PICO 4 target/ SHA256SUMS + all 12 curated FOSS packages
-    target_catalog, _, _ = _import_frico_target()
-    selections = target_catalog.resolve_package_selection(profile="default")
-    pkg_dir, sha_path = _resolve_target_pkg_dir(inputs_dir, selections)
-    expected_sums_sha = str(target_catalog.UPSTREAM_PIN["sha256sums_sha256"])
-
-    if sha_path is None or not sha_path.is_file():
+    if sha_target is None:
         errors.append(f"Missing curated PICO 4 target SHA256SUMS under {inputs_dir}")
     else:
-        try:
-            sums_size, sums_sha = sha256_file(sha_path)
-        except ManifestError as exc:
-            errors.append(str(exc))
+        sums_result = next(digests)
+        if isinstance(sums_result, ManifestError):
+            errors.append(str(sums_result))
         else:
+            sums_size, sums_sha = sums_result
             if sums_sha != expected_sums_sha:
                 errors.append(
-                    f"Target SHA256SUMS digest mismatch for {sha_path}: "
+                    f"Target SHA256SUMS digest mismatch for {sha_target}: "
                     f"got {sums_sha}, expected {expected_sums_sha}"
                 )
             else:
-                resolved = str(sha_path.resolve())
+                resolved = str(sha_target.resolve())
                 if resolved not in seen_verified_paths:
                     seen_verified_paths.add(resolved)
                     verified.append(
                         VerifiedInput(
                             role="target_sha256sums",
                             name="overpressure-packages-2026.12.6-SHA256SUMS",
-                            path=str(sha_path),
+                            path=str(sha_target),
                             size=sums_size,
                             sha256=sums_sha,
                             pinned=True,
                         )
                     )
 
-    for sel in selections:
-        tpkg_path = pkg_dir / sel.filename
-        if not tpkg_path.is_file():
+    for sel, tpkg_path in target_packages:
+        if tpkg_path is None:
             errors.append(f"Missing curated PICO 4 target package {sel.filename!r} under {pkg_dir}")
             continue
-        try:
-            tsize, tdigest = sha256_file(tpkg_path)
-        except ManifestError as exc:
-            errors.append(str(exc))
+        target_result = next(digests)
+        if isinstance(target_result, ManifestError):
+            errors.append(str(target_result))
             continue
+        tsize, tdigest = target_result
         if tdigest != sel.sha256:
             errors.append(
                 f"Target package SHA-256 mismatch for {sel.filename}: got {tdigest}, expected {sel.sha256}"
@@ -406,19 +436,15 @@ def verify_steamframe_joint_inputs(
                 )
 
     if enable_xr:
-        # Verify the minimal vulkan-icd-loader delta pin needed for real PICO 4 libopenxr_monado.so client ABI.
-        xr_diag = _import_frico_xr_monado_diag()
-        vk_pin = xr_diag.VULKAN_ICD_LOADER_DELTA_PIN
-        vk_filename = str(vk_pin["filename"])
-        vk_path = resolve_input_file(inputs_dir, vk_filename, ("holo", "packages", str(vk_pin.get("repo", "extra"))))
+        assert vk_pin is not None
         if vk_path is None:
             errors.append(f"Missing Vulkan ICD loader package {vk_filename!r} under {inputs_dir}")
         else:
-            try:
-                vsize, vdigest = sha256_file(vk_path)
-            except ManifestError as exc:
-                errors.append(str(exc))
+            vk_result = next(digests)
+            if isinstance(vk_result, ManifestError):
+                errors.append(str(vk_result))
             else:
+                vsize, vdigest = vk_result
                 vk_ok = True
                 if vsize != int(vk_pin["size"]):
                     errors.append(
@@ -455,7 +481,10 @@ def verify_steamframe_joint_inputs(
         else:
             try:
                 dsize, dsha = validate_aarch64_elf_file(
-                    xr_driver_probe_bin, "Frico ARM64 OpenVR/Basalt driver smoke probe"
+                    xr_driver_probe_bin,
+                    "Frico ARM64 OpenVR/Basalt driver smoke probe",
+                    follow_symlinks=False,
+                    max_bytes=MAX_EXTRACTED_FILE_BYTES,
                 )
             except ManifestError as exc:
                 errors.append(str(exc))
@@ -819,7 +848,12 @@ def build_ext4_rootfs(
                 )
             for guest_path, host_path, label in xr_bins_to_inject:
                 try:
-                    fsize, fsha = validate_aarch64_elf_file(host_path, label)
+                    fsize, fsha = validate_aarch64_elf_file(
+                        host_path,
+                        label,
+                        follow_symlinks=not (enable_driver_smoke and host_path is xr_driver_probe_bin),
+                        max_bytes=MAX_EXTRACTED_FILE_BYTES,
+                    )
                 except ManifestError as exc:
                     raise Ext4RootError(str(exc)) from exc
                 if fsize > MAX_EXTRACTED_FILE_BYTES:

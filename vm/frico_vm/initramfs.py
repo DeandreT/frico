@@ -28,10 +28,10 @@ from .manifest import (
     MemberDigestSpec,
     PackageSpec,
     RuntimeManifest,
+    _read_aarch64_elf_file,
     resolve_input_file,
     sha256_file,
     validate_aarch64_elf_bytes,
-    validate_aarch64_elf_file,
     verify_inputs,
 )
 
@@ -502,15 +502,11 @@ def build_initramfs(
             if guest_path in seen_paths:
                 raise InitramfsError(f"Duplicate initramfs path: {guest_path}")
             try:
-                fsize, fsha = validate_aarch64_elf_file(host_path, label)
+                _, fsha, data = _read_aarch64_elf_file(
+                    host_path, label, max_bytes=MAX_EXTRACTED_FILE_BYTES
+                )
             except ManifestError as exc:
                 raise InitramfsError(str(exc)) from exc
-            if fsize > MAX_EXTRACTED_FILE_BYTES:
-                raise InitramfsError(f"{label} exceeds size limit ({fsize} bytes)")
-            try:
-                data = host_path.read_bytes()
-            except OSError as exc:
-                raise InitramfsError(f"Failed reading {label} {host_path}: {exc}") from exc
             seen_paths.add(guest_path)
             extracted.append(CpioEntry(path=guest_path, mode=stat.S_IFREG | 0o755, data=data))
             caller_xr_fixtures[guest_path] = fsha

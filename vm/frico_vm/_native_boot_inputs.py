@@ -32,8 +32,7 @@ from ._native_boot_contract import (
     NativeBootError,
     _repo_root,
 )
-from .manifest import ManifestError, sha256_file
-from .runner import EXT4_SUPERBLOCK_MAGIC, EXT4_SUPERBLOCK_MAGIC_OFFSET
+from .manifest import ManifestError, archive_file_digests
 
 
 def _import_frico_native() -> ModuleType:
@@ -62,11 +61,24 @@ def _import_frico_system_ext4() -> ModuleType:
         raise NativeBootError(f"Failed importing frico_system.ext4: {exc}") from exc
 
 
-def _verify_file_digest(path: Path, expected_size: int, expected_sha256: str) -> tuple[bool, str, int, str]:
+def _import_frico_system_native_boundary() -> ModuleType:
+    sys_src = _repo_root() / "system" / "src"
+    if not (sys_src / "frico_system" / "native_boundary.py").is_file():
+        raise NativeBootError(f"Sibling system/ module not found at {sys_src}")
+    src_str = str(sys_src)
+    if src_str not in sys.path:
+        sys.path.insert(0, src_str)
     try:
-        actual_size, actual_sha = sha256_file(path)
-    except ManifestError as exc:
-        return False, str(exc), 0, ""
+        return importlib.import_module("frico_system.native_boundary")
+    except Exception as exc:
+        raise NativeBootError(f"Failed importing frico_system.native_boundary: {exc}") from exc
+
+
+def _verify_file_digest(path: Path, expected_size: int, expected_sha256: str) -> tuple[bool, str, int, str]:
+    result = next(archive_file_digests((path,), follow_symlinks=True))
+    if isinstance(result, ManifestError):
+        return False, str(result), 0, ""
+    actual_size, actual_sha = result
     if actual_size != expected_size:
         return False, f"size mismatch: got {actual_size}, expected {expected_size}", actual_size, actual_sha
     if actual_sha != expected_sha256:
@@ -87,30 +99,16 @@ def _validate_native_ext4_regular_file(ext4_path: Path) -> tuple[int, str]:
         raise NativeBootError(f"Refusing block device path as native ext4 image: {ext4_path}")
     if ext4_path.is_symlink():
         raise NativeBootError(f"Refusing symlink native ext4 image path: {ext4_path}")
+    sys_ext4 = _import_frico_system_ext4()
     try:
-        st = ext4_path.lstat()
-    except OSError as exc:
-        raise NativeBootError(f"Native ext4 image not accessible: {ext4_path} ({exc})") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise NativeBootError(f"Native ext4 image must be an ordinary regular file: {ext4_path}")
-    if st.st_size < 2048 or st.st_size > MAX_NATIVE_EXT4_BYTES:
-        raise NativeBootError(
-            f"Native ext4 image size {st.st_size} outside permitted bounds (2048..{MAX_NATIVE_EXT4_BYTES})"
+        digest, size = sys_ext4.measure_native_ext4_image(
+            ext4_path, max_image_bytes=MAX_NATIVE_EXT4_BYTES
         )
-    try:
-        with ext4_path.open("rb") as fh:
-            fh.seek(EXT4_SUPERBLOCK_MAGIC_OFFSET)
-            magic = fh.read(2)
-    except OSError as exc:
-        raise NativeBootError(f"Failed reading ext4 superblock from {ext4_path}: {exc}") from exc
-    if magic != EXT4_SUPERBLOCK_MAGIC:
-        raise NativeBootError(
-            f"File is not a valid ext4 filesystem image (missing 0xEF53 superblock magic): {ext4_path}"
-        )
-    try:
-        return sha256_file(ext4_path)
-    except ManifestError as exc:
+    except sys_ext4.Ext4Error as exc:
         raise NativeBootError(str(exc)) from exc
+    if type(size) is not int or not isinstance(digest, str):
+        raise NativeBootError("Malformed frico_system ext4 measurement evidence")
+    return size, digest
 
 
 def _read_json_file_bounded(path: Path, label: str) -> dict[str, Any]:
