@@ -139,3 +139,43 @@ PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
 - **Scope limits:** Proves software-emulated coexistence in TCG only; it makes
   no physical hardware, display, ALSA device, headset, or general readiness
   claims.
+
+## Boot the authenticated session from disk
+
+`session-disk build` puts the pinned Phoenix Image, combined initramfs, and
+U-Boot FIT script in the first GPT partition. The second partition holds the
+unchanged 1 GiB curated Btrfs system. Add `--withheld-output` to build the
+WirePlumber-withheld control from the same root and client binaries. Each boot
+uses one sealed disk. The build also writes the paired host frame verifier.
+
+From the paired Python environment, use the same pinned inputs as above:
+
+```bash
+PYTHONPATH=vm python3 -B -m frico_vm session-disk build \
+  --packages "$FOSS_PACKAGES" --user-service-packages "$USER_SERVICE_PACKAGES" \
+  --gamescope-packages "$GAMESCOPE_PACKAGES" --lavapipe-packages "$LAVAPIPE_PACKAGES" \
+  --kernel-gzip "$PHOENIX_KERNEL" --work-dir "$PRIVATE_WORK_DIR" \
+  --output "$ROUTED_DISK_SET" --withheld-output "$WITHHELD_DISK_SET" \
+  --verifier-output "$PRIVATE_WORK_DIR/user-gamescope-frames"
+```
+
+Keep the returned manifest pins separately. Verify or boot an existing disk
+set with the pinned stock QEMU U-Boot used by `native-disk`. Boot also needs the
+paired `frico-rs`, `user-gamescope-frames`, and Pillow for evidence verification.
+The launcher does not use the build inputs or compiler.
+
+```bash
+PYTHONPATH=vm python3 -B -m frico_vm session-disk verify \
+  --disk-set "$ROUTED_DISK_SET" --manifest-sha256 "$ROUTED_PIN" --firmware "$UBOOT"
+PYTHONPATH=vm python3 -B -m frico_vm session-disk boot \
+  --disk-set "$ROUTED_DISK_SET" --manifest-sha256 "$ROUTED_PIN" --firmware "$UBOOT" \
+  --frame-verifier "$PRIVATE_WORK_DIR/user-gamescope-frames"
+```
+
+U-Boot loads the kernel, initrd, and fixed command line from disk and relocates
+QEMU's device tree below `0x90000000`. Linux checks the in-place initrd range
+and verifies `/dev/nvme0n1p2` before asking for one fresh serial challenge. The
+launcher supplies only that challenge after Linux is ready. The same PAM,
+graphics, XR, and audio checks bind their ordered evidence to it. Each run starts
+with a fresh RAM upper layer and verifies clean poweroff and unchanged root and
+disk. This is a QEMU-only proof.

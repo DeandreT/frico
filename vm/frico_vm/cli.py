@@ -35,6 +35,7 @@ from .runner import (
     RunnerError,
     run_qemu_boot_probe,
 )
+from .session_disk import configure_session_disk_cli
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
@@ -1127,6 +1128,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_native.set_defaults(func=_cmd_native_boot)
     configure_native_disk_cli(
         sub.add_parser("native-disk", help="Package and boot a pinned native QEMU disk")
+    )
+    configure_session_disk_cli(
+        sub.add_parser(
+            "session-disk", help="Package and boot a pinned ARM64 XR and audio session"
+        )
     )
 
     return parser

@@ -20,6 +20,7 @@ mod inventory;
 mod loader;
 mod mounts;
 mod pins;
+mod session_disk;
 #[path = "../../compose-init/src/tree.rs"]
 mod tree;
 
@@ -335,8 +336,9 @@ fn stage_units(services: bool, user: bool, xr: bool, combined_audio: bool) -> Ch
     Ok(())
 }
 
-fn boot(nonce: &str) -> Check<Infallible> {
+fn boot(nonce: &mut Option<String>) -> Check<Infallible> {
     mounts::configure()?;
+    session_disk::verify_profile()?;
     let services = read_services_flag(Path::new(SERVICES_FLAG), (0, 0))?;
     let user = user_services::read_flag(Path::new(USER_SERVICES_FLAG), (0, 0))?;
     if user && !services {
@@ -375,7 +377,9 @@ fn boot(nonce: &str) -> Check<Infallible> {
         xr_manifest.is_some(),
         audio_admission.is_some(),
     )?;
-    let context = pins.context(nonce);
+    if session_disk::ENABLED && !combined_audio {
+        return Err("session_disk_profile");
+    }
     let witness = bounded_read("/boot-witness", pins::MAX_EXEC).map_err(|_| "witness_input")?;
     if digest(&witness) != pins.witness {
         return Err("witness_pin");
@@ -405,6 +409,14 @@ fn boot(nonce: &str) -> Check<Infallible> {
     mounts::lower(&pins)?;
     inventory::verify()?;
     loader::verify(services)?;
+    let nonce = match nonce {
+        Some(nonce) => nonce,
+        None => {
+            let audio = audio_admission.as_ref().ok_or("session_disk_profile")?;
+            nonce.insert(session_disk::receive_nonce(&pins, audio.negative)?)
+        }
+    };
+    let context = pins.context(nonce);
     mounts::runtime(services)?;
     write_runtime("frico-compose/witness", &witness, 0o500)?;
     let mut context_record = if user {
@@ -496,19 +508,28 @@ fn main() -> ExitCode {
     {
         return ExitCode::FAILURE;
     }
-    let nonce = read_nonce();
-    let label = nonce
-        .as_deref()
-        .unwrap_or("00000000000000000000000000000000");
+    let mut nonce = if session_disk::ENABLED {
+        Ok(None)
+    } else {
+        read_nonce().map(Some)
+    };
     if let Err(reason) = mounts::guest() {
-        let _ = emit(label, "fail", reason);
+        let _ = emit(nonce_label(&nonce), "fail", reason);
         loop {
             std::thread::park();
         }
     }
-    let Err(reason) = nonce.as_deref().map_err(|&reason| reason).and_then(boot);
-    let _ = emit(label, "fail", reason);
+    let Err(reason) = nonce.as_mut().map_err(|reason| *reason).and_then(boot);
+    let _ = emit(nonce_label(&nonce), "fail", reason);
     mounts::poweroff()
+}
+
+fn nonce_label(nonce: &Check<Option<String>>) -> &str {
+    nonce
+        .as_ref()
+        .ok()
+        .and_then(Option::as_deref)
+        .unwrap_or("00000000000000000000000000000000")
 }
 
 #[cfg(test)]

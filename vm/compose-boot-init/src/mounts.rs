@@ -19,7 +19,13 @@ pub const LOWER: &str = "/work/system";
 pub const TARGET: &str = "/work/target";
 pub const INSPECT: &str = "/work/merged";
 pub const ROOT: &str = "/sysroot";
-const DISK: &str = "/dev/nvme0n1";
+const DIRECT_DISK: &str = "/dev/nvme0n1";
+const SESSION_DISK: &str = "/dev/nvme0n1p2";
+const DISK: &str = if crate::session_disk::ENABLED {
+    SESSION_DISK
+} else {
+    DIRECT_DISK
+};
 const LOWERDIR: &str = "lowerdir=/work/system:/work/target";
 const RUNTIME: &str = "/work/runtime";
 const RAM: &str = "/work/ram";
@@ -309,10 +315,10 @@ pub fn inspect(subvol: u64) -> Check {
 fn check_topology(subvol: u64) -> Check {
     let raw = bounded_read("/proc/self/mountinfo", 64 * 1024).map_err(|_| "mount_contract")?;
     let raw = std::str::from_utf8(&raw).map_err(|_| "mount_contract")?;
-    verify_inspection(raw, subvol)
+    verify_inspection(raw, subvol, DISK)
 }
 
-fn verify_inspection(text: &str, subvol: u64) -> Check {
+fn verify_inspection(text: &str, subvol: u64, disk: &str) -> Check {
     let mut seen = [false; 3];
     for line in text.lines() {
         let (left, right) = line.split_once(" - ").ok_or("mount_contract")?;
@@ -348,7 +354,7 @@ fn verify_inspection(text: &str, subvol: u64) -> Check {
         let valid = match slot {
             0 => {
                 kind == "btrfs"
-                    && source == DISK
+                    && source == disk
                     && has("ro")
                     && has(&format!("subvolid={subvol}"))
                     && (has("nologreplay") || has("rescue=nologreplay"))
@@ -594,7 +600,19 @@ mod tests {
             "11 1 0:2 /target /work/target ro,nosuid,nodev,noexec - rootfs rootfs rw\n",
             "12 1 0:3 / /work/merged ro,nosuid,nodev,noexec - overlay overlay ro,lowerdir=/work/system:/work/target\n",
         );
-        assert_eq!(verify_inspection(raw, 5), Ok(()));
+        assert_eq!(verify_inspection(raw, 5, DIRECT_DISK), Ok(()));
+        let packaged = raw.replace(DIRECT_DISK, SESSION_DISK);
+        assert_eq!(verify_inspection(&packaged, 5, SESSION_DISK), Ok(()));
+        for disk in [DIRECT_DISK, "/dev/nvme0n1p1", "/dev/nvme1n1p2"] {
+            assert_eq!(
+                verify_inspection(&raw.replace(DIRECT_DISK, disk), 5, SESSION_DISK),
+                Err("mount_contract")
+            );
+        }
+        assert_eq!(
+            verify_inspection(&packaged, 5, DIRECT_DISK),
+            Err("mount_contract")
+        );
         for (before, after) in [
             ("nologreplay", "ignorebadroots"),
             ("noexec", "exec"),
@@ -603,7 +621,7 @@ mod tests {
             (LOWERDIR, "upperdir=/tmp"),
         ] {
             assert_eq!(
-                verify_inspection(&raw.replace(before, after), 5),
+                verify_inspection(&raw.replace(before, after), 5, DIRECT_DISK),
                 Err("mount_contract")
             );
         }

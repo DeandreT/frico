@@ -222,10 +222,14 @@ def _boot_script(kernel_size: int, initramfs_size: int) -> bytes:
 
 
 def _build_boot_script(output: Path, kernel_size: int, initramfs_size: int) -> str:
+    return _compile_boot_script(output, _boot_script(kernel_size, initramfs_size))
+
+
+def _compile_boot_script(output: Path, script: bytes) -> str:
     """Compile the fixed disk script as a standard U-Boot FIT with stock dtc."""
     text = output.with_name("boot.cmd")
     definition = output.with_name("boot.its")
-    text.write_bytes(_boot_script(kernel_size, initramfs_size))
+    text.write_bytes(script)
     definition.write_text(_SCRIPT_FIT, encoding="ascii")
     _tool("/usr/bin/dtc", "-I", "dts", "-O", "dtb", "-o", str(output), str(definition))
     if not 0 < output.stat().st_size <= 4096:
@@ -435,7 +439,9 @@ def _open_disk_set(
         raise NativeBootError(f"Cannot open pinned native QEMU disk: {exc}") from exc
 
 
-def _firmware_qemu_command(disk_fd: int, firmware_fd: int) -> list[str]:
+def _firmware_qemu_command(
+    disk_fd: int, firmware_fd: int, *, session: bool = False
+) -> list[str]:
     block_file = json.dumps(
         {
             "driver": "file",
@@ -463,7 +469,7 @@ def _firmware_qemu_command(disk_fd: int, firmware_fd: int) -> list[str]:
         "-smp",
         "2",
         "-m",
-        "768M",
+        "2816M" if session else "768M",
         "-nodefaults",
         "-no-user-config",
         "-nographic",

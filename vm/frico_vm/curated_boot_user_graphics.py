@@ -236,7 +236,7 @@ def _read_frames(
     *,
     nonce: str,
     manifest: str,
-    verifier: Path,
+    verifier: Path | int,
 ) -> _Frames:
     lines = console.splitlines()
     prefix = f"FRICO_USER_GRAPHICS {nonce} {POLICY} ".encode()
@@ -308,12 +308,16 @@ def _read_frames(
         not in lines[index + 1 :]
     ):
         raise SmokeError("graphics_context")
+    verifier_path = (
+        f"/proc/self/fd/{verifier}" if isinstance(verifier, int) else verifier
+    )
     result = subprocess.run(
-        [verifier],
+        [verifier_path],
         input=b"".join(raw_frames),
         capture_output=True,
         check=False,
         timeout=5,
+        pass_fds=(verifier,) if isinstance(verifier, int) else (),
         env={"LC_ALL": "C"},
     )
     counts = result.stdout.strip().split()

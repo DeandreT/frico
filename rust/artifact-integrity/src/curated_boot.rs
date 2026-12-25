@@ -94,7 +94,7 @@ pub const WITNESS_TARGET_MODE: u16 = 0o644;
 /// Reviewed `vm/compose-boot-init` package files plus the shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "56a1a4da7aa4a28eeb70b4f4990120317587354c2ce52aa0c602de116daa07fa";
+    "c4eb9c650a3436f1247ea8a51b35a11a8619c6f931638a25b9eb4d9256731f04";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
@@ -117,6 +117,7 @@ const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/src/pins.rs",
     "vm/compose-boot-init/src/services.rs",
     "vm/compose-boot-init/src/services/parse.rs",
+    "vm/compose-boot-init/src/session_disk.rs",
     "vm/compose-boot-init/src/user_services.rs",
     "vm/compose-boot-init/src/user_services/parse.rs",
     "vm/compose-boot-init/src/user_services/proof.rs",
