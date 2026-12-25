@@ -306,6 +306,37 @@ impl Node {
         self.read(1, true).map(|_| ())
     }
 
+    pub fn child(&self, name: &str) -> Result<Node, Status> {
+        if self.kind != FileType::Directory {
+            return Err("wrong_kind");
+        }
+        let fd =
+            at::openat(&self.fd, name, NODE_FLAGS, Mode::empty()).map_err(|error| match error {
+                Errno::NOENT => "absent",
+                Errno::NOTDIR => "wrong_kind",
+                _ => "unreadable",
+            })?;
+        let st = at::fstat(&fd).map_err(|_| "unreadable")?;
+        Ok(Node {
+            fd,
+            relative: self.relative.join(name),
+            kind: FileType::from_raw_mode(st.st_mode),
+            mode: st.st_mode,
+        })
+    }
+
+    pub fn link_target(&self) -> Result<PathBuf, Status> {
+        if self.kind != FileType::Symlink {
+            return Err("wrong_kind");
+        }
+        let target = at::readlinkat(&self.fd, "", Vec::new()).map_err(|_| "unreadable")?;
+        let raw = target.as_bytes();
+        if raw.is_empty() || raw.starts_with(b"//") {
+            return Err("blocked");
+        }
+        Ok(PathBuf::from(OsStr::from_bytes(raw)))
+    }
+
     pub fn names(&self, limit: usize) -> Result<Vec<OsString>, Status> {
         if self.kind != FileType::Directory {
             return Err("wrong_kind");

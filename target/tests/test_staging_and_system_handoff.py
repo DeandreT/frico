@@ -406,10 +406,31 @@ class TestStagingAndSystemHandoff(unittest.TestCase):
         self.assertIn("/usr/share/qcom/pico4-audio/acdb/adsp_avs_config.acdb", adsp_joined)
         self.assertIn("/usr/lib/pico4-audio/acdb/*.acdb", adsp_joined)
         self.assertIn("P4AC v2", adsp_joined)
+        adsp_fw = fw_by_sub["dsp-adsp-audio"]
+        self.assertIn("va_macro (3370000.codec)", adsp_fw["driver"])
+        self.assertIn(
+            "pico4-q6-calibration (17300000.remoteproc:glink-edge:apr:service@8:calibration",
+            adsp_fw["driver"],
+        )
+        self.assertIn("3370000.codec -> va_macro", adsp_fw["required_for"])
+        self.assertIn(
+            "17300000.remoteproc:glink-edge:apr:service@8:calibration",
+            adsp_fw["required_for"],
+        )
+        self.assertNotIn("*:calibration", adsp_fw["required_for"])
         persist_paths = {p["path"] for p in pre_doc["persist_prerequisites"]}
         self.assertIn("/mnt/vendor/persist/picoconfig/audiotype", persist_paths)
         self.assertTrue(
             any("/usr/libexec/frico/pico4-dsp-runtime" in c for c in pre_doc["native_session_conditions"])
+        )
+        self.assertTrue(
+            any(
+                "3370000.codec -> va_macro" in c
+                and "17300000.remoteproc:glink-edge:apr:service@8:calibration" in c
+                and "pico4-q6-calibration" in c
+                and "*:calibration" not in c
+                for c in pre_doc["native_session_conditions"]
+            )
         )
 
     def test_default_and_xr_core_profiles_stage_dsp_runtime_helper_deterministically_and_run_cli_standalone(self) -> None:

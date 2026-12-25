@@ -7,7 +7,7 @@ The MIT-licensed Rust `dsp-runtime` binary is staged as `/usr/libexec/frico/pico
 - **`check` (read-only; zero writes):** Evaluates three distinct categories inside `--root`:
   1. `required_static`: staged binaries/UCM2, owner-supplied firmware headers (`slpi.mdt`, `adsp.mdt`), SLPI sensor files/persist-linked registry, `audiopd` AVS/DSP tree, and valid `QCMSNDDB` (`GCDB` + `AVDB`) calibration databases.
   2. `conditional_inputs`: optional firmware segments/PD maps, `pico4-imu`, `sami_audio_config.json`, `/mnt/vendor/persist/picoconfig/audiotype`, exported `P4AC` v2 `audio-calibration.bin`, and optional `samivolume`/`micmute` user helpers.
-   3. `operating_state`: read-only observation of device-tree board identity (required for active SLPI, ADSP, and top-level operating state), mainline `qcom_socinfo`/`soc0` attributes, `slpi`/`adsp` remoteproc state and crash recovery (preferring sysfs `/sys/class/remoteproc/*/recovery` with debugfs fallback only when unavailable), `/dev/fastrpc-{sdsp,adsp}` (metadata only), `3370000.codec` / `*:calibration` bindings, and `/proc/asound/PICO4`.
+   3. `operating_state`: read-only observation of device-tree board identity (required for active SLPI, ADSP, and top-level operating state), mainline `qcom_socinfo`/`soc0` attributes, `slpi`/`adsp` remoteproc state and crash recovery (preferring sysfs `/sys/class/remoteproc/*/recovery` with debugfs fallback only when unavailable), `/dev/fastrpc-{sdsp,adsp}` (metadata only), exact platform driver bindings (`3370000.codec` -> `va_macro` and `17300000.remoteproc:glink-edge:apr:service@8:calibration` -> `pico4-q6-calibration`), and `/proc/asound/PICO4` resolving to `/proc/asound/card<N>` with regular-file `id` matching `PICO4`.
 - **`prepare-sensors-root` (explicit fresh path under `<root>/run/`):** Validates exact `pico,phoenix` + `qcom,sm8250` board identity, mainline `qcom_socinfo`/`soc0` values (refusing unknowns without synthesizing defaults), and confined persist-backed SLPI sensor paths, then creates a fresh `0700` runtime root containing:
   - `socinfo/{hw_platform,platform_subtype,platform_subtype_id,platform_version,machine,soc_id,revision}` (`0600`), and
   - `sensors/{config,sns_reg.conf,registry,sns_reg_version}` (symlinks only, zero vendor data copied; relative in-root links on synthetic roots so no host-only absolute paths are exposed).
@@ -68,8 +68,9 @@ the complete default target. The stager checks the exact compiled size,
 independent SHA-256, and static ELF role before writing the overlay. The
 environment selects a path only. Read-only verifiers need no local ELF;
 they validate the staged helper against checked-in identities. Genuine old
-stages with no helper or the exact previously staged Python helper can
-still be verified. New stages only accept the Rust ELF.
+stages with no helper, a previously pinned Rust helper, or the exact previously
+staged Python helper can still be verified. New stages only accept the current
+pinned Rust ELF.
 
 Run the synthetic CLI fixtures against the exact staging artifact on an
 ARM64 host, or set `DSP_RUNTIME_RUNNER` to an installed `qemu-aarch64` on
@@ -91,4 +92,4 @@ Outside this helper, operator-owned bring-up on an authorized PICO 4 running `ph
 
 1. **Read-only persist & vendor layout:** Mount `/mnt/vendor/persist` read-only (`ro,noload,nodev,nosuid,noexec`) and ensure owner-supplied firmware and vendor trees/symlinks are in place.
 2. **SLPI / IMU sequence:** Confirm `slpi` crash recovery is `enabled` before booting the `slpi` remoteproc and waiting for `/dev/fastrpc-sdsp`; prepare a fresh runtime root under `/run/` and run `/usr/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R <sensors-root>` (restarting `hexagonrpcd` after any SLPI subsystem restart); wait for IMU readiness (`pico4-imu wait`) before starting Monado.
-3. **ADSP / Audio ordering constraint:** Export `audio-calibration.bin` via `pico4-audiocal export` before ADSP/calibration binds, confirm `adsp` recovery is `enabled`, boot the `adsp` remoteproc, and start `/usr/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -P audiopd -R /usr/share/qcom/pico4-audio`. Built-in `va_macro` (`3370000.codec`) fails its early-boot probe when ADSP AFE rejects votes prior to `audiopd` (and has no `bind` sysfs file), and `q6calibration-pico4` maps topologies only after `audiopd` and the card are up — so operator-managed LPASS VA macro and calibration driver binding must happen *after* `audiopd` is running.
+3. **ADSP / Audio ordering constraint:** Export `audio-calibration.bin` via `pico4-audiocal export` before ADSP/calibration binds, confirm `adsp` recovery is `enabled`, boot the `adsp` remoteproc, and start `/usr/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -P audiopd -R /usr/share/qcom/pico4-audio`. Built-in `va_macro` (`3370000.codec`) fails its early-boot probe when ADSP AFE rejects votes prior to `audiopd` (and has no `bind` sysfs file), and `pico4-q6-calibration` (`17300000.remoteproc:glink-edge:apr:service@8:calibration`, built from `q6calibration-pico4.c`) maps topologies only after `audiopd` and the `/proc/asound/PICO4` (`card<N>/id == PICO4`) card are up — so operator-managed LPASS VA macro and calibration driver binding must happen *after* `audiopd` is running.

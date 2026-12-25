@@ -938,7 +938,12 @@ FIRMWARE_PREREQUISITES: tuple[dict[str, Any], ...] = (
     },
     {
         "subsystem": "dsp-adsp-audio",
-        "driver": "qcom_q6v5_pas + snd_soc_sm8250 + q6calibration-pico4 + hexagonrpcd (-d adsp -P audiopd -R /usr/share/qcom/pico4-audio)",
+        "driver": (
+            "qcom_q6v5_pas + snd_soc_sm8250 + va_macro (3370000.codec) + "
+            "pico4-q6-calibration (17300000.remoteproc:glink-edge:apr:service@8:calibration, "
+            "built from q6calibration-pico4.c) + "
+            "hexagonrpcd (-d adsp -P audiopd -R /usr/share/qcom/pico4-audio)"
+        ),
         "linux_paths": [
             "/usr/lib/firmware/adsp.mdt (required; conditional split segments adsp.b00..b18 and PD maps adspr.jsn, adspua.jsn)",
             "/usr/share/qcom/pico4-audio/acdb/adsp_avs_config.acdb (required regular file)",
@@ -950,7 +955,9 @@ FIRMWARE_PREREQUISITES: tuple[dict[str, Any], ...] = (
         "required_for": (
             "Dual WSA8810 speakers and WCD9380 microphone under ALSA UCM2 'PICO4' and PipeWire. "
             "Operator exports audio-calibration.bin via pico4-audiocal before ADSP/calibration binding and "
-            "binds LPASS VA macro (3370000.codec) and q6calibration-pico4 (*:calibration) after audiopd is running."
+            "binds LPASS VA macro (3370000.codec -> va_macro) and pico4-q6-calibration "
+            "(17300000.remoteproc:glink-edge:apr:service@8:calibration, built from q6calibration-pico4.c) "
+            "after audiopd is running."
         ),
     },
     {
@@ -1050,7 +1057,9 @@ NATIVE_SESSION_CONDITIONS: tuple[str, ...] = (
     "no systemd units; omitted from xr-core). Operators use it to check static/conditional/operating prerequisites "
     "and prepare a fresh private <root>/run/ sensors-root (socinfo + confined sensor symlinks) before manually "
     "starting SLPI hexagonrpcd, exporting P4AC v2 audio-calibration.bin via pico4-audiocal, starting ADSP audiopd, "
-    "and then binding LPASS VA macro (3370000.codec) and q6calibration-pico4 (*:calibration) (see target/docs/pico4-dsp-runtime.md).",
+    "and then binding LPASS VA macro (3370000.codec -> va_macro) and pico4-q6-calibration "
+    "(17300000.remoteproc:glink-edge:apr:service@8:calibration, built from q6calibration-pico4.c) "
+    "(see target/docs/pico4-dsp-runtime.md).",
     "DRM Panel Probe: On mainline drm/msm, the dual-DSI panel connector remains unprobed until 'detect' is written to "
     "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode.",
     "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,15 @@ const BOARD_SYSFS: &str = "sys/firmware/devicetree/base/compatible";
 const RPROC: &str = "sys/class/remoteproc";
 const RECOVERY_SYSFS: &str = "/sys/class/remoteproc/*/recovery";
 const RECOVERY_DEBUGFS: &str = "/sys/kernel/debug/remoteproc/*/recovery";
-const PLATFORM: &str = "sys/bus/platform/devices";
+const PLATFORM_DRIVERS: &str = "sys/bus/platform/drivers";
+const VA_MACRO_DEVICE: &str = "sys/bus/platform/devices/3370000.codec";
+const VA_MACRO_DRIVER: &str = "va_macro";
+const Q6_CAL_DEVICE: &str =
+    "sys/bus/platform/devices/17300000.remoteproc:glink-edge:apr:service@8:calibration";
+const Q6_CAL_DRIVER: &str = "pico4-q6-calibration";
+const ALSA_ASOUND_DIR: &str = "proc/asound";
+const ALSA_PICO4_CARD: &str = "proc/asound/PICO4";
+const ALSA_PICO4_ID: &str = "PICO4";
 const SENSOR_DIR: &str = "usr/share/qcom/pico4/sensors";
 const PICO4_DIR: &str = "usr/share/qcom/pico4";
 const CHECK_NOTE: &str = "Read-only check inspects static files, headers, and kernel state nodes only; never boots DSPs or proves live hardware.";
@@ -554,31 +563,69 @@ fn device_dir(root: &Root, device: &Path) -> Result<Node, Status> {
     }
 }
 
-fn binding(root: &Root, device: &Path) -> Result<(), Status> {
-    device_dir(root, device)?;
-    match root.resolve(device.join("driver")) {
-        Ok(_) => Ok(()),
-        Err("absent" | "dangling_symlink") => Err("unbound_reprobe_required"),
-        Err(status) => Err(status),
+fn binding(root: &Root, device: &str, driver_name: &str) -> Result<(), Status> {
+    let device_path = Path::new(device);
+    let dev = device_dir(root, device_path)?;
+    if dev.relative.file_name() != device_path.file_name()
+        || (!dev.relative.starts_with("sys/devices") && dev.relative != device_path)
+    {
+        return Err("wrong_device_target");
     }
+    let link = match dev.child("driver") {
+        Ok(node) => node,
+        Err("absent") => return Err("unbound_reprobe_required"),
+        Err(status) => return Err(status),
+    };
+    let target = link.link_target()?;
+    let driver = match root.resolve(dev.relative.join("driver")) {
+        Ok(node) => node,
+        Err("absent" | "dangling_symlink") => return Err("unbound_reprobe_required"),
+        Err(status) => return Err(status),
+    };
+    if driver.kind != FileType::Directory {
+        return Err("wrong_kind");
+    }
+    let expected = Path::new(PLATFORM_DRIVERS).join(driver_name);
+    if driver.relative != expected || target.file_name() != Some(OsStr::new(driver_name)) {
+        return Err("wrong_driver");
+    }
+    Ok(())
 }
 
-fn calibration(root: &Root) -> Result<(), Status> {
-    let path = Path::new(PLATFORM);
-    let names = device_dir(root, path)?.names(SENSOR_LIMIT)?;
-    let mut matches = names
-        .iter()
-        .filter(|name| name.as_bytes().ends_with(b":calibration"))
-        .peekable();
-    if matches.peek().is_none() {
-        return Err("device_absent");
+fn is_alsa_card_dir_name(name: &OsStr) -> bool {
+    let Some(suffix) = name.as_bytes().strip_prefix(b"card") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.iter().all(u8::is_ascii_digit)
+        && (suffix.len() == 1 || suffix[0] != b'0')
+}
+
+fn alsa_card(root: &Root) -> Result<(), Status> {
+    let card = root.resolve(ALSA_PICO4_CARD)?;
+    if card.kind != FileType::Directory {
+        return Err("wrong_kind");
     }
-    let matches: Vec<_> = matches.take(33).collect();
-    if matches.len() > 32 {
-        return Err("too_many_entries");
+    if card.relative.parent() != Some(Path::new(ALSA_ASOUND_DIR))
+        || !card.relative.file_name().is_some_and(is_alsa_card_dir_name)
+    {
+        return Err("wrong_card_target");
     }
-    for name in matches {
-        binding(root, &path.join(name))?;
+    let id_node = match card.child("id") {
+        Ok(node) => node,
+        Err("absent") => return Err("missing_card_id"),
+        Err(status) => return Err(status),
+    };
+    if id_node.kind == FileType::Symlink {
+        return match root.resolve(card.relative.join("id")) {
+            Err("blocked") => Err("blocked"),
+            _ => Err("wrong_kind"),
+        };
+    }
+    let raw = id_node.read(64, false)?;
+    let text = String::from_utf8(raw).map_err(|_| "invalid_encoding")?;
+    if text.strip_suffix('\n').unwrap_or(&text) != ALSA_PICO4_ID {
+        return Err("wrong_card_id");
     }
     Ok(())
 }
@@ -646,29 +693,28 @@ fn adsp(root: &Root, board: Board) -> Section {
     let exported = conditional_inputs
         .iter()
         .any(|i| i.item_id == P4AC_ITEM && i.ok);
-    let codec = "sys/bus/platform/devices/3370000.codec";
-    let va = binding(root, Path::new(codec));
-    let calibration = calibration(root);
-    let card = root.resolve("proc/asound/PICO4");
+    let va = binding(root, VA_MACRO_DEVICE, VA_MACRO_DRIVER);
+    let calibration = binding(root, Q6_CAL_DEVICE, Q6_CAL_DRIVER);
+    let card = alsa_card(root);
     let mut operating_state = vec![board.item()];
     operating_state.extend(rpc_items(root, "adsp", "dev/fastrpc-adsp"));
     operating_state.extend([
         Item::operating(
             "lpass_va_macro_binding",
-            codec,
+            VA_MACRO_DEVICE,
             va.err().unwrap_or("bound"),
             va.is_ok(),
         ),
         Item::operating(
             "q6calibration_binding",
-            "sys/bus/platform/devices/*:calibration",
+            Q6_CAL_DEVICE,
             calibration.err().unwrap_or("bound"),
             calibration.is_ok(),
         ),
         Item::operating(
             "alsa_pico4_card",
-            "proc/asound/PICO4",
-            card.as_ref().err().copied().unwrap_or("present"),
+            ALSA_PICO4_CARD,
+            card.err().unwrap_or("present"),
             card.is_ok(),
         ),
     ]);
@@ -892,5 +938,154 @@ impl PrepareReport {
             self.sensor_links_created.len()
         );
         println!("Note: {PREPARE_NOTE}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{CWD, Mode, mknodat};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    fn mkfifo(path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        mknodat(CWD, path, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+    }
+
+    fn seed_binding(root: &Path, sys_dev_rel: &str, bus_dev: &str, driver: &str, up: &str) {
+        fs::create_dir_all(root.join(PLATFORM_DRIVERS).join(driver)).unwrap();
+        fs::create_dir_all(root.join("sys/bus/platform/devices")).unwrap();
+        fs::create_dir_all(root.join(sys_dev_rel)).unwrap();
+        symlink(
+            format!("{up}bus/platform/drivers/{driver}"),
+            root.join(sys_dev_rel).join("driver"),
+        )
+        .unwrap();
+        let target = format!(
+            "../../../{}",
+            sys_dev_rel.strip_prefix("sys/").unwrap_or(sys_dev_rel)
+        );
+        symlink(target, root.join("sys/bus/platform/devices").join(bus_dev)).unwrap();
+    }
+
+    #[test]
+    fn platform_bindings_require_exact_device_and_driver_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = temp.path();
+        let cal_dev = "17300000.remoteproc:glink-edge:apr:service@8:calibration";
+        let cal_sys = format!(
+            "sys/devices/platform/soc@0/17300000.remoteproc/17300000.remoteproc:glink-edge/17300000.remoteproc:glink-edge.apr.-1.-1/17300000.remoteproc:glink-edge:apr:service@8/{cal_dev}"
+        );
+        seed_binding(
+            fixture,
+            "sys/devices/platform/soc@0/3370000.codec",
+            "3370000.codec",
+            VA_MACRO_DRIVER,
+            "../../../../",
+        );
+        seed_binding(
+            fixture,
+            &cal_sys,
+            cal_dev,
+            Q6_CAL_DRIVER,
+            "../../../../../../../../",
+        );
+        let root = Root::open(fixture).unwrap();
+        assert_eq!(binding(&root, VA_MACRO_DEVICE, VA_MACRO_DRIVER), Ok(()));
+        assert_eq!(binding(&root, Q6_CAL_DEVICE, Q6_CAL_DRIVER), Ok(()));
+
+        // Unproved alias (q6calibration-pico4) and symlinked alias indirection must fail.
+        let cal_driver_link = fixture.join(&cal_sys).join("driver");
+        fs::remove_file(&cal_driver_link).unwrap();
+        fs::create_dir_all(fixture.join(PLATFORM_DRIVERS).join("q6calibration-pico4")).unwrap();
+        symlink(
+            "../../../../../../../../bus/platform/drivers/q6calibration-pico4",
+            &cal_driver_link,
+        )
+        .unwrap();
+        assert_eq!(
+            binding(&root, Q6_CAL_DEVICE, Q6_CAL_DRIVER),
+            Err("wrong_driver")
+        );
+        fs::remove_dir(fixture.join(PLATFORM_DRIVERS).join("q6calibration-pico4")).unwrap();
+        symlink(
+            Q6_CAL_DRIVER,
+            fixture.join(PLATFORM_DRIVERS).join("q6calibration-pico4"),
+        )
+        .unwrap();
+        assert_eq!(
+            binding(&root, Q6_CAL_DEVICE, Q6_CAL_DRIVER),
+            Err("wrong_driver")
+        );
+
+        // Fake dir, fake regular file, FIFO placeholder, unbound, and escape all fail closed.
+        let va_driver_link = fixture.join("sys/devices/platform/soc@0/3370000.codec/driver");
+        fs::remove_file(&va_driver_link).unwrap();
+        assert_eq!(
+            binding(&root, VA_MACRO_DEVICE, VA_MACRO_DRIVER),
+            Err("unbound_reprobe_required")
+        );
+        fs::create_dir(&va_driver_link).unwrap();
+        assert_eq!(
+            binding(&root, VA_MACRO_DEVICE, VA_MACRO_DRIVER),
+            Err("wrong_kind")
+        );
+        fs::remove_dir(&va_driver_link).unwrap();
+        mkfifo(&va_driver_link);
+        assert_eq!(
+            binding(&root, VA_MACRO_DEVICE, VA_MACRO_DRIVER),
+            Err("wrong_kind")
+        );
+        fs::remove_file(&va_driver_link).unwrap();
+        symlink("../../../../../../../../outside", &va_driver_link).unwrap();
+        assert_eq!(
+            binding(&root, VA_MACRO_DEVICE, VA_MACRO_DRIVER),
+            Err("blocked")
+        );
+    }
+
+    #[test]
+    fn alsa_card_requires_card_dir_with_regular_matching_id_without_blocking() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = temp.path();
+        fs::create_dir_all(fixture.join("proc/asound/card0")).unwrap();
+        fs::write(fixture.join("proc/asound/card0/id"), b"PICO4\n").unwrap();
+        symlink("card0", fixture.join("proc/asound/PICO4")).unwrap();
+        let root = Root::open(fixture).unwrap();
+        assert_eq!(alsa_card(&root), Ok(()));
+
+        // Non-zero card index works too; leading zeros are rejected.
+        fs::remove_file(fixture.join("proc/asound/PICO4")).unwrap();
+        fs::create_dir_all(fixture.join("proc/asound/card12")).unwrap();
+        fs::write(fixture.join("proc/asound/card12/id"), b"PICO4\n").unwrap();
+        symlink("card12", fixture.join("proc/asound/PICO4")).unwrap();
+        assert_eq!(alsa_card(&root), Ok(()));
+
+        // Wrong ID, missing ID, symlinked ID, and FIFO ID all fail without blocking.
+        fs::write(fixture.join("proc/asound/card12/id"), b"Dummy\n").unwrap();
+        assert_eq!(alsa_card(&root), Err("wrong_card_id"));
+        fs::remove_file(fixture.join("proc/asound/card12/id")).unwrap();
+        assert_eq!(alsa_card(&root), Err("missing_card_id"));
+        mkfifo(&fixture.join("proc/asound/card12/id"));
+        assert_eq!(alsa_card(&root), Err("wrong_kind"));
+        fs::remove_file(fixture.join("proc/asound/card12/id")).unwrap();
+        symlink(
+            "../../../../../../outside",
+            fixture.join("proc/asound/card12/id"),
+        )
+        .unwrap();
+        assert_eq!(alsa_card(&root), Err("blocked"));
+
+        // Bare directory proc/asound/PICO4 (even with id) and FIFO at PICO4 fail closed.
+        fs::remove_file(fixture.join("proc/asound/PICO4")).unwrap();
+        fs::create_dir_all(fixture.join("proc/asound/PICO4")).unwrap();
+        fs::write(fixture.join("proc/asound/PICO4/id"), b"PICO4\n").unwrap();
+        assert_eq!(alsa_card(&root), Err("wrong_card_target"));
+        fs::remove_dir_all(fixture.join("proc/asound/PICO4")).unwrap();
+        mkfifo(&fixture.join("proc/asound/PICO4"));
+        assert_eq!(alsa_card(&root), Err("wrong_kind"));
     }
 }
