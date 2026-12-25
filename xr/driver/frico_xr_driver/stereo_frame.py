@@ -229,6 +229,9 @@ def _compile_openxr_client(
         prefix=f"stereo-{arch}-", dir=work_dir.resolve()
     ) as temp:
         build = Path(temp)
+        cargo_home: Path | None = None
+        cargo_registry: Path | None = None
+        rustup_home: Path | None = None
         if visible_capture:
             # The visible guest has a fixed compiler, source and output path.
             # Private Cargo state can read the installed dependency cache.
@@ -240,20 +243,23 @@ def _compile_openxr_client(
                 ) from exc
             cargo_home = build / "cargo"
             cargo_home.mkdir()
-            cache = account_home / ".cargo/registry"
-            (cargo_home / "registry").symlink_to(cache, target_is_directory=True)
+            cargo_registry = account_home / ".cargo/registry"
+            rustup_home = account_home / ".rustup"
+            (cargo_home / "registry").symlink_to(
+                cargo_registry, target_is_directory=True
+            )
             env = {
                 "PATH": "/usr/bin:/bin",
                 "LANG": "C",
+                "LC_ALL": "C",
                 "HOME": str(build),
                 "TMPDIR": str(build),
                 "CARGO_HOME": str(cargo_home),
-                "RUSTUP_HOME": str(account_home / ".rustup"),
+                "RUSTUP_HOME": str(rustup_home),
                 "RUSTUP_AUTO_INSTALL": "0",
                 "RUSTC": _system_stereo_tool("rustc"),
                 "RUSTC_WRAPPER": "",
                 "STEREO_FRAME_HEADERS": str(hdr_dir.resolve()),
-                "RUSTFLAGS": "-Zthreads=4",
                 "CARGO_BUILD_JOBS": "4",
             }
         cmd = [
@@ -281,9 +287,9 @@ def _compile_openxr_client(
                     "ARM64 stereo frame client requires Zig and an aarch64 Linux glibc target"
                 )
             for scope in ("LOCAL", "GLOBAL"):
-                cache = build / f"zig-{scope.lower()}"
-                cache.mkdir()
-                env[f"ZIG_{scope}_CACHE_DIR"] = str(cache)
+                zig_cache = build / f"zig-{scope.lower()}"
+                zig_cache.mkdir()
+                env[f"ZIG_{scope}_CACHE_DIR"] = str(zig_cache)
             linker = build / "link-aarch64"
             linker.write_text(
                 "#!/bin/sh\n"
@@ -296,11 +302,25 @@ def _compile_openxr_client(
             rust_target = "aarch64-unknown-linux-gnu"
             env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"] = str(linker)
             cmd.extend(("--target", rust_target))
-            cmd.extend(
-                _stereo_arm64_std(
-                    cargo, manifest, build, env, arch, deadline, timeout_seconds
-                )
+            std_args, sysroot = _stereo_arm64_std(
+                cargo, manifest, build, env, arch, deadline, timeout_seconds
             )
+            cmd.extend(std_args)
+            if visible_capture:
+                assert (
+                    cargo_home is not None
+                    and cargo_registry is not None
+                    and rustup_home is not None
+                )
+                env["CARGO_ENCODED_RUSTFLAGS"] = _visible_encoded_rustflags(
+                    crate_root=manifest.parent,
+                    build_root=build,
+                    hdr_root=hdr_dir,
+                    cargo_home=cargo_home,
+                    cargo_registry=cargo_registry,
+                    rustup_home=rustup_home,
+                    sysroot=sysroot,
+                )
             artifact /= rust_target
         else:
             env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
@@ -315,6 +335,50 @@ def _compile_openxr_client(
         shutil.copyfile(artifact, output_bin)
         output_bin.chmod(0o755)
     return output_bin
+
+
+def _visible_encoded_rustflags(
+    *,
+    crate_root: Path,
+    build_root: Path,
+    hdr_root: Path,
+    cargo_home: Path,
+    cargo_registry: Path,
+    rustup_home: Path,
+    sysroot: Path,
+) -> str:
+    """Encode visible-capture rustc flags with deterministic path remapping."""
+    flags = ["-Zthreads=4"]
+    seen: set[str] = set()
+    # Order general prefixes before more specific ones: rustc applies the last
+    # matching --remap-path-prefix rule. CARGO_ENCODED_RUSTFLAGS delimits flags
+    # with ASCII 0x1f so build and source paths containing spaces stay intact.
+    mappings: tuple[tuple[Path, str], ...] = (
+        (rustup_home, "/rustup"),
+        (rustup_home.resolve(), "/rustup"),
+        (sysroot, "/rust"),
+        (sysroot.resolve(), "/rust"),
+        (hdr_root, "/include"),
+        (hdr_root.resolve(), "/include"),
+        (crate_root, "/src"),
+        (crate_root.resolve(), "/src"),
+        (build_root, "/tmp"),
+        (build_root.resolve(), "/tmp"),
+        (cargo_registry, "/cargo/registry"),
+        (cargo_registry.resolve(), "/cargo/registry"),
+        (cargo_home / "registry", "/cargo/registry"),
+    )
+    for source_root, target_prefix in mappings:
+        raw = str(source_root)
+        if not raw or raw in seen:
+            continue
+        if "\x1f" in raw or "\x00" in raw:
+            raise DriverSmokeError(
+                "Visible stereo build path contains unsupported control characters"
+            )
+        seen.add(raw)
+        flags.append(f"--remap-path-prefix={raw}={target_prefix}")
+    return "\x1f".join(flags)
 
 
 def _system_stereo_tool(name: str) -> str:
@@ -332,23 +396,25 @@ def _stereo_arm64_std(
     arch: str,
     deadline: float,
     timeout: int,
-) -> list[str]:
+) -> tuple[list[str], Path]:
     rustc = env.get("RUSTC") or shutil.which("rustc", path=env.get("PATH"))
     if not rustc:
         raise DriverSmokeError(
             "Cached nightly rustc is required for the ARM64 stereo client"
         )
-    sysroot = _run_stereo_build(
-        [rustc, "+nightly", "--print", "sysroot"],
-        env,
-        build,
-        arch,
-        deadline,
-        timeout,
-    ).strip()
-    rustlib = Path(sysroot) / "lib/rustlib"
+    sysroot_path = Path(
+        _run_stereo_build(
+            [rustc, "+nightly", "--print", "sysroot"],
+            env,
+            build,
+            arch,
+            deadline,
+            timeout,
+        ).strip()
+    )
+    rustlib = sysroot_path / "lib/rustlib"
     if any((rustlib / "aarch64-unknown-linux-gnu/lib").glob("libstd-*.rlib")):
-        return []
+        return [], sysroot_path
     std_vendor = rustlib / "src/rust/library/vendor"
     if not std_vendor.is_dir():
         raise DriverSmokeError(
@@ -378,7 +444,12 @@ def _stereo_arm64_std(
             (vendor / dependency.name).symlink_to(dependency, target_is_directory=True)
     config_path = build / "vendored-std.toml"
     config_path.write_text(config, encoding="utf-8")
-    return ["-Z", "build-std=std,panic_abort", "--config", str(config_path)]
+    return [
+        "-Z",
+        "build-std=std,panic_abort",
+        "--config",
+        str(config_path),
+    ], sysroot_path
 
 
 def _run_stereo_build(

@@ -22,6 +22,7 @@ from frico_xr_driver.stereo_frame import (
     DEFAULT_STEREO_SRC_PATH,
     DEFAULT_VULKAN_INCLUDE_DIR,
     EXPECTED_SIMULATED_SYSTEM_NAME,
+    _visible_encoded_rustflags,
     compile_stereo_frame_client,
     evaluate_stereo_frame_outcome,
     run_stereo_frame_diagnostic,
@@ -34,6 +35,17 @@ HAS_OXR_VK_HDRS = (DEFAULT_OPENXR_INCLUDE_DIR / "openxr.h").is_file() and (
 HAS_HOST_CC = bool(shutil.which("gcc") or shutil.which("clang"))
 HAS_ZIG = bool(shutil.which("zig"))
 HAS_CARGO = bool(shutil.which("cargo"))
+
+
+def _has_system_visible_tools() -> bool:
+    for tool in ("cargo", "rustc", "zig"):
+        found = shutil.which(tool, path="/usr/bin:/bin")
+        if not found or not Path(found).resolve().is_relative_to("/usr/bin"):
+            return False
+    return True
+
+
+HAS_SYSTEM_VISIBLE_TOOLS = _has_system_visible_tools()
 
 
 def _sample_render_report() -> dict[str, Any]:
@@ -517,6 +529,131 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
             self.assertEqual(int.from_bytes(raw[18:20], "little"), 183)  # EM_AARCH64
             self.assertLessEqual(len(raw), 2 * 1024**2)
             self.assertIn(b"/lib/ld-linux-aarch64.so.1\0", raw)
+
+    def test_visible_encoded_rustflags_remaps_roots_and_refuses_bad_inputs(
+        self,
+    ) -> None:
+        rustup = Path("/private/home with space/.rustup")
+        sysroot = rustup / "toolchains/nightly-x86_64-unknown-linux-gnu"
+        build = Path("/private/work dir/stereo-aarch64-12345678")
+        encoded = _visible_encoded_rustflags(
+            crate_root=Path("/private/source tree/xr/driver/stereo-frame"),
+            build_root=build,
+            hdr_root=Path("/private/work dir/hdr_inc_aarch64"),
+            cargo_home=build / "cargo",
+            cargo_registry=Path("/private/home with space/.cargo/registry"),
+            rustup_home=rustup,
+            sysroot=sysroot,
+        )
+        args = encoded.split("\x1f")
+        self.assertEqual(args[0], "-Zthreads=4")
+        self.assertIn(f"--remap-path-prefix={rustup}=/rustup", args)
+        self.assertIn(f"--remap-path-prefix={sysroot}=/rust", args)
+        self.assertLess(
+            args.index(f"--remap-path-prefix={rustup}=/rustup"),
+            args.index(f"--remap-path-prefix={sysroot}=/rust"),
+        )
+        self.assertIn(f"--remap-path-prefix={build}=/tmp", args)
+        self.assertIn(
+            f"--remap-path-prefix={build / 'cargo/registry'}=/cargo/registry", args
+        )
+        self.assertLess(
+            args.index(f"--remap-path-prefix={build}=/tmp"),
+            args.index(
+                f"--remap-path-prefix={build / 'cargo/registry'}=/cargo/registry"
+            ),
+        )
+        self.assertIn(
+            "--remap-path-prefix=/private/source tree/xr/driver/stereo-frame=/src",
+            args,
+        )
+        with self.assertRaises(DriverSmokeError):
+            _visible_encoded_rustflags(
+                crate_root=Path("/private/bad\x1fpath"),
+                build_root=build,
+                hdr_root=Path("/private/hdr"),
+                cargo_home=build / "cargo",
+                cargo_registry=Path("/private/reg"),
+                rustup_home=rustup,
+                sysroot=sysroot,
+            )
+        with tempfile.TemporaryDirectory(prefix="frico-visible-refusal-") as td:
+            tmp = Path(td)
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    work_dir=tmp,
+                    arch="host",
+                    visible_capture=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    work_dir=tmp,
+                    arch="aarch64",
+                    glibc_target="aarch64-linux-gnu.2.38",
+                    visible_capture=True,
+                )
+            alt_crate = tmp / "alt"
+            (alt_crate / "src").mkdir(parents=True)
+            (alt_crate / "Cargo.toml").write_text(
+                "[package]\nname='x'\n", encoding="utf-8"
+            )
+            alt_main = alt_crate / "src/main.rs"
+            alt_main.write_text("fn main() {}\n", encoding="utf-8")
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    src_path=alt_main,
+                    work_dir=tmp,
+                    arch="aarch64",
+                    visible_capture=True,
+                )
+
+    @unittest.skipUnless(
+        HAS_OXR_VK_HDRS and HAS_SYSTEM_VISIBLE_TOOLS,
+        "Requires /usr/bin nightly Cargo, rustc, Zig, and Khronos headers",
+    )
+    def test_visible_arm64_cross_compile_is_reproducible_and_redacts_private_roots(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-vis-repro-") as td:
+            tmp = Path(td).resolve()
+            work_short = tmp / "w1"
+            work_long = tmp / "longer work dir two"
+            work_short.mkdir(mode=0o700)
+            work_long.mkdir(mode=0o700)
+            out1 = compile_stereo_frame_client(
+                work_short / "stereo-visible-1",
+                work_dir=work_short,
+                timeout_seconds=90,
+                visible_capture=True,
+            )
+            out2 = compile_stereo_frame_client(
+                work_long / "stereo-visible-2",
+                work_dir=work_long,
+                timeout_seconds=90,
+                visible_capture=True,
+            )
+            raw1 = out1.read_bytes()
+            raw2 = out2.read_bytes()
+            self.assertEqual(raw1, raw2)
+            self.assertEqual(raw1[:4], b"\x7fELF")
+            self.assertEqual(raw1[4:6], b"\x02\x01")
+            self.assertEqual(int.from_bytes(raw1[18:20], "little"), 183)
+            self.assertLessEqual(len(raw1), 2 * 1024**2)
+            self.assertIn(b"/lib/ld-linux-aarch64.so.1\0", raw1)
+            for forbidden in (
+                str(tmp).encode(),
+                str(work_short).encode(),
+                str(work_long).encode(),
+                str(REPO_ROOT.resolve()).encode(),
+                str(Path.home().resolve()).encode(),
+                b"stereo-aarch64-",
+                b".rustup",
+                b".cargo",
+            ):
+                self.assertNotIn(forbidden, raw1)
 
 
 if __name__ == "__main__":
