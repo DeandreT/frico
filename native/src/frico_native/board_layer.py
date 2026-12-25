@@ -469,6 +469,25 @@ def _read_confined_file_by_rel(
                 pass
 
 
+def _verify_helper_elf(raw: bytes, *, path: str, helper: str) -> None:
+    from frico_system.native_boundary import (
+        ArtifactEngineUnavailable,
+        StaticElfRefusal,
+        verify_static_aarch64_elf,
+    )
+
+    try:
+        verify_static_aarch64_elf("exec_2m", raw)
+    except StaticElfRefusal as exc:
+        raise BundleVerifyError(
+            f"Bundle target/overlay/{path} failed static AArch64 {helper} ELF pin verification"
+        ) from exc
+    except ArtifactEngineUnavailable as exc:
+        raise BundleVerifyError(
+            f"Cannot verify static AArch64 {helper} ELF: {exc}"
+        ) from exc
+
+
 def _enforce_current_production_helpers(
     target_dir: Path,
     target_manifest: dict[str, Any],
@@ -515,11 +534,11 @@ def _enforce_current_production_helpers(
     if (
         len(dsp_raw) != dsp_pin.size
         or hashlib.sha256(dsp_raw).hexdigest() != dsp_pin.sha256
-        or not dsp_helper_asset.is_static_aarch64_dsp_elf(dsp_raw)
     ):
         raise BundleVerifyError(
             f"Bundle target/overlay/{dsp_rel} failed static AArch64 DSP ELF pin verification"
         )
+    _verify_helper_elf(dsp_raw, path=dsp_rel, helper="DSP")
 
     ss_helper_rel = standalone_session.STANDALONE_HELPER_REL
     ss_unit_rel = standalone_session.STANDALONE_UNIT_REL
@@ -553,11 +572,11 @@ def _enforce_current_production_helpers(
     if (
         len(ss_raw) != ss_pin.size
         or hashlib.sha256(ss_raw).hexdigest() != ss_pin.sha256
-        or not standalone_session._static_aarch64_exec(ss_raw)
     ):
         raise BundleVerifyError(
             f"Bundle target/overlay/{ss_helper_rel} failed static AArch64 standalone ELF pin verification"
         )
+    _verify_helper_elf(ss_raw, path=ss_helper_rel, helper="standalone")
 
     unit_entry = target_entries.get(ss_unit_rel)
     if (
