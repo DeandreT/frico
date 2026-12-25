@@ -307,6 +307,158 @@ req(d["display"]["selected_mode"]["vtotal"] == 2781, d)
 PY
 echo "PASS: combined lavapipe stereo render + 72 Hz display fixture verification"
 
+# Passive DRM sysfs regressions: legacy msm, Phoenix msm_dpu (uevent + driver symlink),
+# driver/card mismatches, unrelated/missing drivers, and non-sysfs strictness.
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --drm-sysfs-dir "${FIX}/drm_sysfs_pico4_ok" > "${TMPD}/disp_sysfs_msm.json"
+"${TMPD}/frico-gfx-check-dlopen" --skip-render --drm-sysfs-dir "${FIX}/drm_sysfs_pico4_msm_dpu_ok" > "${TMPD}/disp_sysfs_msm_dpu.json"
+
+"${PYTHON_CHECK}" -IB - "${TMPD}" "${TMPD}/frico-gfx-check-dlopen" "${TMPD}/disp_sysfs_msm.json" "${TMPD}/disp_sysfs_msm_dpu.json" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+tmpd = Path(sys.argv[1])
+binary = sys.argv[2]
+
+def req(cond, msg=""):
+    if not cond:
+        raise SystemExit(f"CHECK FAILED: {msg}")
+
+def check_sysfs_ok(doc, expected_driver, expected_connector):
+    req(doc["verdict"] == "display_fixture_ok", doc)
+    req(doc["hardware_ready"] is False and doc["gpu_offscreen_ready"] is False, doc)
+    req(doc["live_display_mode_advertised"] is False and doc["scanout_verified"] is False, doc)
+    disp = doc["display"]
+    req(disp["source"] == "drm_sysfs" and disp["driver"] == expected_driver, disp)
+    req(disp["connector"] == expected_connector and disp["driver_is_msm"] is True, disp)
+    req(disp["ready"] is True and disp["is_live_source"] is False, disp)
+    req(disp["refresh_verified"] is False and disp["mode_advertised"] is False, disp)
+
+check_sysfs_ok(json.load(open(sys.argv[3])), "msm", "card0-DSI-1")
+check_sysfs_ok(json.load(open(sys.argv[4])), "msm_dpu", "card0-DSI-1")
+
+# Phoenix platform driver symlink layout (matching ae01000.display-controller -> msm_dpu)
+sym_root = tmpd / "sysfs_phoenix_symlink"
+dpu = sym_root / "sys/devices/platform/soc@0/ae00000.display-subsystem/ae01000.display-controller"
+drv = sym_root / "sys/bus/platform/drivers/msm_dpu"
+primary = dpu / "drm/card7"
+dsi = primary / "card7-DSI-2"
+drm = sym_root / "drm"
+drv.mkdir(parents=True)
+dsi.mkdir(parents=True)
+drm.mkdir(parents=True)
+(dpu / "driver").symlink_to(drv)
+(primary / "device").symlink_to(dpu)
+(dsi / "device").symlink_to(primary)
+(dsi / "status").write_text("connected\n", encoding="utf-8")
+(dsi / "modes").write_text("4320x2160\n", encoding="utf-8")
+(drm / "card7").symlink_to(primary)
+(drm / "card7-DSI-2").symlink_to(dsi)
+
+# Unrelated card0 alongside Phoenix card7 must select Phoenix without mixing cards.
+(drm / "card0/device").mkdir(parents=True)
+(drm / "card0/device/uevent").write_text("DRIVER=simpledrm\n", encoding="utf-8")
+(drm / "card0-DSI-1").mkdir(parents=True)
+(drm / "card0-DSI-1/status").write_text("connected\n", encoding="utf-8")
+(drm / "card0-DSI-1/modes").write_text("4320x2160\n", encoding="utf-8")
+
+res_sym = subprocess.run(
+    [binary, "--skip-render", "--drm-sysfs-dir", str(drm)],
+    capture_output=True, text=True, check=False,
+)
+req(res_sym.returncode == 0, res_sym.stdout + res_sym.stderr)
+check_sysfs_ok(json.loads(res_sym.stdout), "msm_dpu", "card7-DSI-2")
+
+res_txt = subprocess.run(
+    [binary, "--skip-render", "--drm-sysfs-dir", str(drm), "--format", "text"],
+    capture_output=True, text=True, check=False,
+)
+req(res_txt.returncode == 0 and "driver=msm_dpu " in res_txt.stdout and "hardware_ready=false" in res_txt.stdout, res_txt.stdout)
+
+# Negative 1: uevent DRIVER vs driver symlink mismatch must fail closed.
+mismatch = tmpd / "sysfs_mismatch"
+(mismatch / "card0/device").mkdir(parents=True)
+(mismatch / "card0/device/uevent").write_text("DRIVER=msm_dpu\n", encoding="utf-8")
+(mismatch / "card0/device/driver").symlink_to("../../../../bus/platform/drivers/amdgpu")
+(mismatch / "card0-DSI-1").mkdir(parents=True)
+(mismatch / "card0-DSI-1/status").write_text("connected\n", encoding="utf-8")
+(mismatch / "card0-DSI-1/modes").write_text("4320x2160\n", encoding="utf-8")
+res_mis = subprocess.run(
+    [binary, "--skip-render", "--drm-sysfs-dir", str(mismatch)],
+    capture_output=True, text=True, check=False,
+)
+req(res_mis.returncode != 0, res_mis.stdout)
+doc_mis = json.loads(res_mis.stdout)
+req(doc_mis["display"]["ready"] is False and "conflicting DRM sysfs driver" in doc_mis["display"]["diagnostic"], doc_mis)
+
+# Negative 2: connector device symlink pointing at a different card must fail closed.
+mixed = tmpd / "sysfs_mixed_cards"
+(mixed / "card0/device").mkdir(parents=True)
+(mixed / "card0/device/uevent").write_text("DRIVER=msm_dpu\n", encoding="utf-8")
+(mixed / "card1/device").mkdir(parents=True)
+(mixed / "card1/device/uevent").write_text("DRIVER=simpledrm\n", encoding="utf-8")
+(mixed / "card0-DSI-1").mkdir(parents=True)
+(mixed / "card0-DSI-1/device").symlink_to(mixed / "card1")
+(mixed / "card0-DSI-1/status").write_text("connected\n", encoding="utf-8")
+(mixed / "card0-DSI-1/modes").write_text("4320x2160\n", encoding="utf-8")
+res_mix = subprocess.run(
+    [binary, "--skip-render", "--drm-sysfs-dir", str(mixed)],
+    capture_output=True, text=True, check=False,
+)
+req(res_mix.returncode != 0, res_mix.stdout)
+doc_mix = json.loads(res_mix.stdout)
+req(doc_mix["display"]["ready"] is False and "does not belong to 'card0'" in doc_mix["display"]["diagnostic"], doc_mix)
+
+# Negative 3: unrelated driver alone and missing driver on sysfs must fail closed.
+for tag, uevent, expected_diag in [
+    ("unrelated", "DRIVER=simpledrm\n", "incompatible_drm_driver:simpledrm (expected msm or msm_dpu)"),
+    ("missing", None, "missing_drm_driver (expected msm or msm_dpu)"),
+]:
+    neg = tmpd / f"sysfs_{tag}"
+    (neg / "card0-DSI-1").mkdir(parents=True)
+    (neg / "card0-DSI-1/status").write_text("connected\n", encoding="utf-8")
+    (neg / "card0-DSI-1/modes").write_text("4320x2160\n", encoding="utf-8")
+    if uevent is not None:
+        (neg / "card0/device").mkdir(parents=True)
+        (neg / "card0/device/uevent").write_text(uevent, encoding="utf-8")
+    res_neg = subprocess.run(
+        [binary, "--skip-render", "--drm-sysfs-dir", str(neg)],
+        capture_output=True, text=True, check=False,
+    )
+    req(res_neg.returncode != 0, res_neg.stdout)
+    doc_neg = json.loads(res_neg.stdout)
+    req(
+        doc_neg["display"]["ready"] is False
+        and doc_neg["display"]["driver_is_msm"] is False
+        and doc_neg["display"]["diagnostic"] == expected_diag,
+        doc_neg,
+    )
+
+# Negative 4: non-sysfs modes-file with driver=msm_dpu must be rejected (expects DRM_VERSION "msm").
+modes_dpu = tmpd / "modes_msm_dpu.txt"
+modes_dpu.write_text(
+    "driver=msm_dpu\nconnector=card0-DSI-1\nconnector_type=DSI\nstatus=connected\n"
+    "size_mm=92x46\nmode name=4320x2160@90 clock_khz=907932 h=4320,4428,4468,4534 "
+    "v=2160,2217,2221,2225 preferred=1\n",
+    encoding="utf-8",
+)
+res_mf = subprocess.run(
+    [binary, "--skip-render", "--modes-file", str(modes_dpu)],
+    capture_output=True, text=True, check=False,
+)
+req(res_mf.returncode != 0, res_mf.stdout)
+doc_mf = json.loads(res_mf.stdout)
+req(
+    doc_mf["display"]["ready"] is False
+    and doc_mf["display"]["driver"] == "msm_dpu"
+    and doc_mf["display"]["driver_is_msm"] is False
+    and "expected msm)" in doc_mf["display"]["diagnostic"],
+    doc_mf,
+)
+PY
+echo "PASS: passive DRM sysfs msm/msm_dpu, symlink, mismatch, mixed-card, and non-sysfs version regressions"
+
 # Negative display regressions: unprobed 1024x768 DSI hazard & incompatible modes
 set +e
 "${TMPD}/frico-gfx-check-dlopen" --skip-render --drm-sysfs-dir "${FIX}/drm_sysfs_unprobed" > "${TMPD}/disp_unprobed.json"

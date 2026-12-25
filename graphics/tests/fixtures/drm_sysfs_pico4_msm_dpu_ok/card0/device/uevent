@@ -1,0 +1,4 @@
+DRIVER=msm_dpu
+OF_NAME=display-controller
+OF_FULLNAME=/soc@0/display-subsystem@ae00000/display-controller@ae01000
+OF_COMPATIBLE_0=qcom,sm8250-dpu

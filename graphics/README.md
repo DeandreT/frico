@@ -121,7 +121,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
 ./frico-gfx-check-aarch64 --skip-render --drm-sysfs-dir /sys/class/drm
 ```
 
-Note on Linux primary DRM nodes: `--drm-card` opens the node `O_RDONLY` and issues only read-only `DRM_IOCTL_VERSION`, `DRM_IOCTL_MODE_GETRESOURCES`, and probe-free `DRM_IOCTL_MODE_GETCONNECTOR` ioctls (never `SETMASTER`, `SETCRTC`, or atomic commits). On Linux, however, the first opener of a primary `/dev/dri/cardN` node when no master is active can implicitly hold DRM master until closed. Use `--drm-sysfs-dir /sys/class/drm` to avoid opening a primary node (noting kernel sysfs `modes` reports resolution only and cannot verify refresh rate).
+Note on Linux primary DRM nodes: `--drm-card` opens the node `O_RDONLY` and issues only read-only `DRM_IOCTL_VERSION`, `DRM_IOCTL_MODE_GETRESOURCES`, and probe-free `DRM_IOCTL_MODE_GETCONNECTOR` ioctls (never `SETMASTER`, `SETCRTC`, or atomic commits). On Linux, however, the first opener of a primary `/dev/dri/cardN` node when no master is active can implicitly hold DRM master until closed. Use `--drm-sysfs-dir /sys/class/drm` to avoid opening a primary node (noting kernel sysfs `modes` reports resolution only and cannot verify refresh rate). On `--drm-sysfs-dir`, both `msm` and Phoenix's `msm_dpu` platform driver binding are recognized while preserving the raw reported driver name; `--drm-card` and `--modes-file` continue to require the `DRM_IOCTL_VERSION` driver string `msm`.
 
 ## Readiness Semantics and Limits
 
