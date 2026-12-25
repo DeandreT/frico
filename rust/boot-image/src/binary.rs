@@ -22,5 +22,3 @@ macro_rules! integer {
 integer!(le16, u16, from_le_bytes, 2);
 integer!(le32, u32, from_le_bytes, 4);
 integer!(le64, u64, from_le_bytes, 8);
-integer!(be32, u32, from_be_bytes, 4);
-integer!(be64, u64, from_be_bytes, 8);

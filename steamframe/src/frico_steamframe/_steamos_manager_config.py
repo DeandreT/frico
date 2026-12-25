@@ -256,7 +256,11 @@ def validate_device_config_toml(
                 schema_errors.append(f"device[{idx}].dt must be a table")
             else:
                 raw_compat = dt_val.get("compatible")
-                if not isinstance(raw_compat, str) or not raw_compat.strip():
+                if (
+                    not isinstance(raw_compat, str)
+                    or not raw_compat.strip()
+                    or "\x00" in raw_compat
+                ):
                     schema_errors.append(
                         f"device[{idx}].dt missing required non-empty string 'compatible'"
                     )
@@ -268,8 +272,10 @@ def validate_device_config_toml(
                     if not isinstance(pres, list) or not all(
                         isinstance(x, str)
                         and x.strip()
+                        and "\x00" not in x
                         and not x.startswith("/")
-                        and ".." not in x.split("/")
+                        and not x.endswith("/")
+                        and all(seg and seg not in (".", "..") for seg in x.split("/"))
                         for x in pres
                     ):
                         schema_errors.append(
@@ -282,8 +288,10 @@ def validate_device_config_toml(
                     if not isinstance(mt, dict) or not all(
                         isinstance(k, str)
                         and k.strip()
+                        and "\x00" not in k
                         and not k.startswith("/")
-                        and ".." not in k.split("/")
+                        and not k.endswith("/")
+                        and all(seg and seg not in (".", "..") for seg in k.split("/"))
                         and isinstance(v, str)
                         for k, v in mt.items()
                     ):

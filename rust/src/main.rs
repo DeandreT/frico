@@ -49,6 +49,8 @@ enum Command {
     #[command(hide = true)]
     ElfSessionV1 { role: elf_session::Role },
     #[command(hide = true)]
+    SteamosDtbV1,
+    #[command(hide = true)]
     CuratedBootV1 { operation: curated_boot::Operation },
     #[command(hide = true)]
     Artifact {
@@ -246,6 +248,7 @@ fn main() -> ExitCode {
             io::stdin().lock(),
             io::stdout().lock(),
         )),
+        Command::SteamosDtbV1 => ExitCode::from(device_tools::steamos_dtb::serve_stdio()),
         Command::CuratedBootV1 { operation } => curated_boot::run(operation),
         Command::Artifact {
             command: ArtifactCommand::PythonV1,
