@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import importlib
 import io
 import itertools
 import json
@@ -18,12 +19,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import Protocol, TypedDict, cast, overload
 import zlib
 
-import libfdt
-
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "board"))
+_BOARD_DIR = str(HERE.parents[1] / "board")
+if _BOARD_DIR not in sys.path:
+    sys.path.insert(0, _BOARD_DIR)
 
 from frico_board.audit import audit_abl_dtbo_safety
 from frico_board.fdt import parse_dtb_bytes
@@ -35,6 +37,65 @@ from frico_board.kbuild import (
     plan_kernel_build,
 )
 from frico_board.kconfig import parse_kconfig_text
+
+
+class FdtProperty(Protocol):
+    def as_str(self) -> str: ...
+    def __bytes__(self) -> bytes: ...
+
+
+class FdtTree(Protocol):
+    def path_offset(self, path: str, quiet: tuple[int, ...] = ()) -> int: ...
+    @overload
+    def getprop(self, nodeoffset: int, prop_name: str) -> FdtProperty: ...
+    @overload
+    def getprop(
+        self, nodeoffset: int, prop_name: str, quiet: tuple[int, ...]
+    ) -> FdtProperty | int: ...
+    def setprop(
+        self, nodeoffset: int, prop_name: str, val: bytes, quiet: tuple[int, ...] = ()
+    ) -> int: ...
+    def setprop_str(
+        self, nodeoffset: int, prop_name: str, val: str, quiet: tuple[int, ...] = ()
+    ) -> int: ...
+    def setprop_u32(
+        self, nodeoffset: int, prop_name: str, val: int, quiet: tuple[int, ...] = ()
+    ) -> int: ...
+    def resize(self, size: int, quiet: tuple[int, ...] = ()) -> int: ...
+    def pack(self, quiet: tuple[int, ...] = ()) -> int: ...
+    def as_bytearray(self) -> bytearray: ...
+    def first_subnode(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
+    def next_subnode(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
+    def get_name(self, nodeoffset: int) -> str: ...
+    def del_node(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
+
+
+class LibFdtModule(Protocol):
+    NOTFOUND: int
+    FdtException: type[Exception]
+
+    def Fdt(self, data: bytes) -> FdtTree: ...
+    def check_err(self, val: int, quiet: tuple[int, ...] = ()) -> int: ...
+    def fdt_check_full(self, fdt: bytearray, bufsize: int) -> int: ...
+
+
+class _SafetyFields(TypedDict):
+    battery: str
+    physical_usb: str
+    physical_init: str
+    physical_validation: bool
+
+
+class PhoenixAuditReport(_SafetyFields):
+    verified: bool
+    sha256: dict[str, str]
+    sizes: dict[str, int]
+    kernel_footprint_bytes: int
+    kernel_text_offset: int
+    declared_thermal_zones: dict[str, int]
+
+
+libfdt: LibFdtModule = cast(LibFdtModule, importlib.import_module("libfdt"))
 
 COMMIT = TESTED_KBUILD_PROVENANCE["commit"]
 TAG = TESTED_KBUILD_PROVENANCE["tag"]
@@ -54,7 +115,7 @@ LIMITS = {
 }
 COMPATIBLES = ["pico,phoenix", "qcom,sm8250"]
 MODEL = "PICO 4 (phoenix)"
-SAFETY = {
+SAFETY: _SafetyFields = {
     "battery": "unavailable: PM8150B battery driver and node disabled",
     "physical_usb": "blocked by mandatory battery guard",
     "physical_init": "expected to fail closed and request poweroff before USB",
@@ -114,16 +175,24 @@ def audit_config(data: bytes) -> None:
         name for name, entry in expected.entries.items() if cfg.get(name) != entry.value
     ]
     require(not mismatches, f"config policy mismatch: {', '.join(sorted(mismatches))}")
-    require(cfg.is_explicitly_disabled("CONFIG_BLOCK"), "CONFIG_BLOCK must explicitly be off")
+    require(
+        cfg.is_explicitly_disabled("CONFIG_BLOCK"),
+        "CONFIG_BLOCK must explicitly be off",
+    )
     require(
         not any(entry.value == "m" for entry in cfg.entries.values()),
         "loadable modules are forbidden",
     )
     charging = sorted(
-        name for name, entry in cfg.entries.items()
-        if name.startswith(("CONFIG_BATTERY_", "CONFIG_CHARGER_")) and entry.value == "y"
+        name
+        for name, entry in cfg.entries.items()
+        if name.startswith(("CONFIG_BATTERY_", "CONFIG_CHARGER_"))
+        and entry.value == "y"
     )
-    require(not charging, f"battery and charger drivers are forbidden: {', '.join(charging)}")
+    require(
+        not charging,
+        f"battery and charger drivers are forbidden: {', '.join(charging)}",
+    )
     require(
         cfg.get("CONFIG_CPU_BIG_ENDIAN") is None
         and cfg.get("CONFIG_ARM64_16K_PAGES") is None
@@ -134,7 +203,10 @@ def audit_config(data: bytes) -> None:
 
 def audit_dtb(data: bytes) -> None:
     doc = parse_dtb_bytes(data)
-    require(doc.total_size == len(data) and not doc.is_overlay, "expected exactly one base DTB")
+    require(
+        doc.total_size == len(data) and not doc.is_overlay,
+        "expected exactly one base DTB",
+    )
     libfdt.check_err(libfdt.fdt_check_full(bytearray(data), len(data)))
     tree = libfdt.Fdt(data)
     nodes = {node.path: node for node in doc.nodes}
@@ -160,9 +232,12 @@ def audit_dtb(data: bytes) -> None:
     )
     abl = audit_abl_dtbo_safety(doc)
     require(
-        abl["identity_verified"]
-        and doc.symbols
-        and all(path.startswith("/pico4-dtbo-sink/") and path in nodes for path in doc.symbols.values()),
+        abl["identity_verified"] is True
+        and bool(doc.symbols)
+        and all(
+            path.startswith("/pico4-dtbo-sink/") and path in nodes
+            for path in doc.symbols.values()
+        ),
         "Phoenix board matching identifiers or pinned DT symbols are missing or unsafe",
     )
     require(
@@ -223,19 +298,35 @@ def audit_dtb(data: bytes) -> None:
         if not enabled(node.path):
             continue
         for compatible in node.compatibles:
-            require(compatible not in forbidden, f"unsafe enabled DT hardware: {forbidden.get(compatible)}")
+            require(
+                compatible not in forbidden,
+                f"unsafe enabled DT hardware: {forbidden.get(compatible)}",
+            )
         require("usb-role-switch" not in node.properties, "enabled USB role switching")
         if node.path != USB_CONTROLLER:
-            require("snps,dwc3" not in node.compatibles, "unexpected enabled DWC3 controller")
-    for compatible in ("qcom,pm8150b-typec", "qcom,pm8150b-vbus-reg", "pico,phoenix-pm8150b-battery"):
+            require(
+                "snps,dwc3" not in node.compatibles,
+                "unexpected enabled DWC3 controller",
+            )
+    for compatible in (
+        "qcom,pm8150b-typec",
+        "qcom,pm8150b-vbus-reg",
+        "pico,phoenix-pm8150b-battery",
+    ):
         matches = [node for node in doc.nodes if compatible in node.compatibles]
         require(
             len(matches) == 1 and matches[0].status == "disabled",
             f"expected one explicitly disabled {forbidden[compatible]} node",
         )
     require(
-        any(enabled(node.path) and "qcom,pshold" in node.compatibles for node in doc.nodes)
-        and any(enabled(node.path) and "arm,psci-1.0" in node.compatibles for node in doc.nodes),
+        any(
+            enabled(node.path) and "qcom,pshold" in node.compatibles
+            for node in doc.nodes
+        )
+        and any(
+            enabled(node.path) and "arm,psci-1.0" in node.compatibles
+            for node in doc.nodes
+        ),
         "missing Phoenix PS_HOLD or PSCI poweroff declarations",
     )
     fan_uart = doc.aliases.get("serial1", "")
@@ -259,20 +350,30 @@ def audit_dtb(data: bytes) -> None:
             for node in doc.nodes
             if enabled(node.path) and compatible in node.compatibles
         }
-        require(actual_paths == expected_paths, f"{prefix} thermal providers missing or unexpected")
-        providers = {}
+        require(
+            actual_paths == expected_paths,
+            f"{prefix} thermal providers missing or unexpected",
+        )
+        providers: dict[str, bytes] = {}
         for path in expected_paths:
             phandle = prop(path, "phandle")
             channels = TSENS_PROVIDERS.get(path)
+            if (
+                phandle is None
+                or len(phandle) != 4
+                or phandle in (b"\0" * 4, b"\xff" * 4)
+                or phandle in seen_providers
+            ):
+                raise AuditError(
+                    f"{prefix} thermal provider has an invalid or duplicate phandle: {path}"
+                )
             require(
-                phandle is not None and len(phandle) == 4
-                and phandle not in (b"\0" * 4, b"\xff" * 4)
-                and phandle not in seen_providers,
-                f"{prefix} thermal provider has an invalid or duplicate phandle: {path}",
-            )
-            require(
-                prop(path, "#thermal-sensor-cells") == struct.pack(">I", int(channels is not None))
-                and (channels is None or prop(path, "#qcom,sensors") == struct.pack(">I", channels)),
+                prop(path, "#thermal-sensor-cells")
+                == struct.pack(">I", int(channels is not None))
+                and (
+                    channels is None
+                    or prop(path, "#qcom,sensors") == struct.pack(">I", channels)
+                ),
                 f"{prefix} thermal provider has an invalid specifier arity or channel count: {path}",
             )
             providers[path] = phandle
@@ -281,15 +382,19 @@ def audit_dtb(data: bytes) -> None:
             path = f"/thermal-zones/{name}"
             require(enabled(path), f"{prefix} thermal zone missing: {name}")
             sensors = prop(path, "thermal-sensors")
-            expected_specifier = providers[provider_path] + struct.pack(f">{len(arguments)}I", *arguments)
+            expected_specifier = providers[provider_path] + struct.pack(
+                f">{len(arguments)}I", *arguments
+            )
             require(
                 sensors == expected_specifier and sensors not in seen_sensors,
                 f"{prefix} thermal zone has an invalid or duplicate sensor mapping: {name}",
             )
             seen_sensors.add(expected_specifier)
             critical = [
-                node for node in doc.nodes
-                if node.path.startswith(path + "/trips/") and prop(node.path, "type") == b"critical\0"
+                node
+                for node in doc.nodes
+                if node.path.startswith(path + "/trips/")
+                and prop(node.path, "type") == b"critical\0"
             ]
             require(
                 len(critical) == 1 and enabled(critical[0].path),
@@ -297,11 +402,12 @@ def audit_dtb(data: bytes) -> None:
             )
             ceiling = 110_000 if prefix == "TSENS" else 145_000
             temperature = prop(critical[0].path, "temperature")
-            require(
-                temperature is not None and len(temperature) == 4
-                and 0 < int.from_bytes(temperature, "big") <= ceiling,
-                f"invalid critical thermal cutoff: {name}",
-            )
+            if (
+                temperature is None
+                or len(temperature) != 4
+                or not (0 < int.from_bytes(temperature, "big") <= ceiling)
+            ):
+                raise AuditError(f"invalid critical thermal cutoff: {name}")
 
 
 def read_member(directory_fd: int, name: str, limit: int) -> bytes:
@@ -309,7 +415,9 @@ def read_member(directory_fd: int, name: str, limit: int) -> bytes:
     try:
         meta = os.fstat(fd)
         require(
-            stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and 0 < meta.st_size <= limit,
+            stat.S_ISREG(meta.st_mode)
+            and meta.st_nlink == 1
+            and 0 < meta.st_size <= limit,
             f"invalid artifact type or size: {name}",
         )
         with open(f"/proc/self/fd/{fd}", "rb") as handle:
@@ -326,7 +434,7 @@ def read_member(directory_fd: int, name: str, limit: int) -> bytes:
         os.close(fd)
 
 
-def verify_payloads(files: dict[str, bytes]) -> dict[str, object]:
+def verify_payloads(files: dict[str, bytes]) -> PhoenixAuditReport:
     config = files["config"]
     audit_config(config)
     audit_dtb(files[DT_NAME])
@@ -342,14 +450,16 @@ def verify_payloads(files: dict[str, bytes]) -> dict[str, object]:
         # Compare in bounded pieces rather than retaining another uncompressed Image.
         image_view = memoryview(image)
         for offset in range(0, len(image), 1024 * 1024):
-            part = image_view[offset:offset + 1024 * 1024]
+            part = image_view[offset : offset + 1024 * 1024]
             require(wrapped.read(len(part)) == part, "Image.gz does not contain Image")
         require(not wrapped.read(1), "Image.gz has extra decompressed bytes")
     start = image.find(b"IKCFG_ST")
     end = image.find(b"IKCFG_ED", start + 8)
     require(0 <= start < end, "Image does not embed a Kbuild config")
     decompressor = zlib.decompressobj(wbits=31)
-    config_in_image = decompressor.decompress(image[start + 8:end], LIMITS["config"] + 1)
+    config_in_image = decompressor.decompress(
+        image[start + 8 : end], LIMITS["config"] + 1
+    )
     require(
         decompressor.eof and not decompressor.unused_data and config_in_image == config,
         "Image embedded config does not equal config",
@@ -358,28 +468,42 @@ def verify_payloads(files: dict[str, bytes]) -> dict[str, object]:
         "verified": True,
         "sha256": {name: digest(data) for name, data in files.items()},
         "sizes": {name: len(data) for name, data in files.items()},
-        "kernel_footprint_bytes": header["image_size_bytes"],
+        "kernel_footprint_bytes": int(header["image_size_bytes"]),
         "kernel_text_offset": int(header["text_offset"], 16),
         "declared_thermal_zones": {"tsens": len(TSENS_ZONES), "pmic": len(PMIC_ZONES)},
-        **SAFETY,
+        "battery": SAFETY["battery"],
+        "physical_usb": SAFETY["physical_usb"],
+        "physical_init": SAFETY["physical_init"],
+        "physical_validation": SAFETY["physical_validation"],
     }
 
 
-def audit_bundle_fd(directory_fd: int) -> dict[str, object]:
+def audit_bundle_fd(directory_fd: int) -> PhoenixAuditReport:
     """Verify a caller-held directory without reopening a bundle path."""
     with os.scandir(directory_fd) as entries:
         members = {entry.name for entry in itertools.islice(entries, len(LIMITS) + 1)}
     require(members == set(LIMITS), "unexpected bundle members")
-    files = {name: read_member(directory_fd, name, limit) for name, limit in LIMITS.items()}
+    files = {
+        name: read_member(directory_fd, name, limit) for name, limit in LIMITS.items()
+    }
     record = json.loads(files.pop(RECORD))
-    require(isinstance(record, dict) and record.get("source_commit") == COMMIT, "wrong source pin")
+    require(
+        isinstance(record, dict) and record.get("source_commit") == COMMIT,
+        "wrong source pin",
+    )
     report = verify_payloads(files)
-    for key in ("sha256", "sizes"):
-        require(record.get(key) == report[key], f"artifact record mismatch: {key}")
+    require(
+        record.get("sha256") == report["sha256"],
+        "artifact record mismatch: sha256",
+    )
+    require(
+        record.get("sizes") == report["sizes"],
+        "artifact record mismatch: sizes",
+    )
     return report
 
 
-def audit_bundle(bundle: Path) -> dict[str, object]:
+def audit_bundle(bundle: Path) -> PhoenixAuditReport:
     """Verify exact artifact bytes and local build record; raise on any failure."""
     directory_fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -393,29 +517,44 @@ def extract_source(archive: Path, work: Path) -> None:
     if system_src not in sys.path:
         sys.path.insert(0, system_src)
     try:
-        from frico_system._file_integrity import DigestMismatchError, verified_package_snapshot
+        from frico_system._file_integrity import (
+            DigestMismatchError,
+            verified_package_snapshot,
+        )
     except ImportError as exc:
-        raise AuditError("The offline Rust artifact adapter is unavailable or incompatible.") from exc
+        raise AuditError(
+            "The offline Rust artifact adapter is unavailable or incompatible."
+        ) from exc
 
     # Source aliases have always been accepted. Resolve them before passing the
     # regular file to the snapshot engine, whose final open does not follow links.
     source = archive.resolve(strict=True)
     try:
-        with verified_package_snapshot(
-            source, SOURCE_SHA256, max_bytes=SOURCE_MAX_BYTES, directory=work
-        ) as (verified, _):
-            with tarfile.open(fileobj=verified, mode="r:gz") as tar:
-                require(tar.pax_headers.get("comment") == COMMIT, "source archive commit ID mismatch")
-                tar.extractall(work, filter="data")
+        with (
+            verified_package_snapshot(
+                source, SOURCE_SHA256, max_bytes=SOURCE_MAX_BYTES, directory=work
+            ) as (verified, _),
+            tarfile.open(fileobj=verified, mode="r:gz") as tar,
+        ):
+            require(
+                tar.pax_headers.get("comment") == COMMIT,
+                "source archive commit ID mismatch",
+            )
+            tar.extractall(work, filter="data")
     except DigestMismatchError as exc:
-        raise AuditError("source archive does not match the pinned codeload archive") from exc
+        raise AuditError(
+            "source archive does not match the pinned codeload archive"
+        ) from exc
 
 
 def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
     require(1 <= jobs <= 4, "jobs must be between 1 and 4")
-    require(not bundle.exists() and not bundle.is_symlink(), "bundle path already exists")
     require(
-        workspace.is_dir() and workspace.stat().st_uid == os.getuid()
+        not bundle.exists() and not bundle.is_symlink(), "bundle path already exists"
+    )
+    require(
+        workspace.is_dir()
+        and workspace.stat().st_uid == os.getuid()
         and stat.S_IMODE(workspace.stat().st_mode) == 0o700,
         "build workspace must be an owned, private 0700 directory",
     )
@@ -426,8 +565,13 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         output = work / "output"
         output.mkdir(mode=0o700)
         plan = plan_kernel_build(
-            tree, output, fragments=[FRAGMENT], targets=["Image", "Image.gz"],
-            jobs=jobs, llvm_dir=LLVM, build_host="phoenix-diag",
+            tree,
+            output,
+            fragments=[FRAGMENT],
+            targets=["Image", "Image.gz"],
+            jobs=jobs,
+            llvm_dir=LLVM,
+            build_host="phoenix-diag",
         )
         subprocess.run(plan.sandbox_config_cmd, check=True)
         config = (output / ".config").read_bytes()
@@ -437,26 +581,38 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         # not a runtime overlay, and must retain the upstream explicit symbol table.
         dts = "/src/arch/arm64/boot/dts/qcom"
         dt_cmd = build_sandbox_command(
-            tree, output,
-            ["/usr/bin/sh", "-ceu",
-             f"/usr/bin/cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp "
-             f"-I {dts} -I /src/scripts/dtc/include-prefixes -I /src/include "
-             f"/frico-inputs/diagnostic.dts /build/diagnostic.pp.dts\n"
-             f"/usr/bin/dtc -I dts -O dtb -o /build/{DT_NAME} /build/diagnostic.pp.dts"],
+            tree,
+            output,
+            [
+                "/usr/bin/sh",
+                "-ceu",
+                (
+                    f"/usr/bin/cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp "
+                    f"-I {dts} -I /src/scripts/dtc/include-prefixes -I /src/include "
+                    f"/frico-inputs/diagnostic.dts /build/diagnostic.pp.dts\n"
+                    f"/usr/bin/dtc -I dts -O dtb -o /build/{DT_NAME} /build/diagnostic.pp.dts"
+                ),
+            ],
             ro_extra_binds={"/frico-inputs/diagnostic.dts": DT_SOURCE},
         )
         subprocess.run(dt_cmd, check=True)
         dtb = (output / DT_NAME).read_bytes()
         audit_dtb(dtb)
         subprocess.run(plan.sandbox_build_cmd, check=True)
-        require((output / ".config").read_bytes() == config, "Kbuild changed the audited config")
+        require(
+            (output / ".config").read_bytes() == config,
+            "Kbuild changed the audited config",
+        )
         files = {
             "Image": (output / "arch/arm64/boot/Image").read_bytes(),
             "Image.gz": (output / "arch/arm64/boot/Image.gz").read_bytes(),
             DT_NAME: dtb,
             "config": config,
         }
-        require(all(0 < len(data) <= LIMITS[name] for name, data in files.items()), "artifact too large")
+        require(
+            all(0 < len(data) <= LIMITS[name] for name, data in files.items()),
+            "artifact too large",
+        )
         report = verify_payloads(files)
         record = {"source_commit": COMMIT, "source_tag": TAG, **report}
         bundle.mkdir(mode=0o700)
@@ -464,8 +620,9 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
             for name, data in files.items():
                 (bundle / name).write_bytes(data)
                 (bundle / name).chmod(0o600)
-            (bundle / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
-                                         encoding="utf-8")
+            (bundle / RECORD).write_text(
+                json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
             (bundle / RECORD).chmod(0o600)
         except OSError:
             for name in LIMITS:
@@ -481,7 +638,9 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     auditor = sub.add_parser("audit", help="verify a built five-file diagnostic bundle")
     auditor.add_argument("--bundle", type=Path, required=True)
-    builder = sub.add_parser("build", help="build offline from the fixed public source-only archive")
+    builder = sub.add_parser(
+        "build", help="build offline from the fixed public source-only archive"
+    )
     builder.add_argument("--source-archive", type=Path, required=True)
     builder.add_argument("--workspace", type=Path, required=True)
     builder.add_argument("--bundle", type=Path, required=True)
@@ -491,8 +650,16 @@ def main() -> int:
         if args.command == "build":
             build(args.source_archive, args.workspace, args.bundle, args.jobs)
         print(json.dumps(audit_bundle(args.bundle), sort_keys=True))
-    except (ValueError, RuntimeError, OSError, EOFError, zlib.error, libfdt.FdtException,
-            subprocess.CalledProcessError, tarfile.TarError) as exc:
+    except (
+        ValueError,
+        RuntimeError,
+        OSError,
+        EOFError,
+        zlib.error,
+        libfdt.FdtException,
+        subprocess.CalledProcessError,
+        tarfile.TarError,
+    ) as exc:
         print(f"phoenix-kernel: {exc}", file=sys.stderr)
         return 1
     return 0

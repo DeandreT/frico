@@ -7,11 +7,7 @@ d57b6cd9c6ce8e71d58289c516332fb6e0b88159 (#93). Runtime tests need neither.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
 import gzip
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -30,221 +26,30 @@ _ROOT = _HERE.parents[1]
 sys.path[:0] = [str(_HERE), str(_ROOT / "src"), str(_ROOT)]
 
 import _bridge
+from _test_fixture import (
+    _CONFIG,
+    _DTB,
+    _HANDOFF_REPORT_PIN,
+    _IMAGE_PINS,
+    _KERNEL_GZIP,
+    _LAYOUT,
+    _PAIRED_BINARY,
+    _PRODUCTION,
+    _QEMU,
+    _RAMDISK_PIN,
+    _REPORT_PINS,
+    Fixture,
+    _aosp_pack,
+    _digest,
+    _dtb,
+    _elf,
+    _invoke,
+    _kernel,
+    _run,
+)
 import bootimg
 
 from frico import _engine
-
-_DTB = "sm8250-pico4-phoenix.dtb"
-_CONFIG = b"""CONFIG_ARM64=y
-CONFIG_ARM64_4K_PAGES=y
-CONFIG_BLK_DEV_INITRD=y
-CONFIG_RD_GZIP=y
-CONFIG_BINFMT_ELF=y
-CONFIG_DEBUG_FS=y
-CONFIG_DEBUG_FS_ALLOW_NONE=y
-# CONFIG_DEBUG_FS_ALLOW_ALL is not set
-# CONFIG_BLOCK is not set
-CONFIG_I2C_MUX_PCA954x=y
-CONFIG_INITRAMFS_SOURCE=""
-CONFIG_CMDLINE=""
-"""
-# Recorded from the frozen independent Python implementation at #93.
-_IMAGE_PINS = {
-    "raw": "7b26662d3feac903177fc2e9cb8e49e52b3302fece773606176216c809eff910",
-    "gzip": "d078217818a0774b54a4aa467eddbe209f299c424988089a1285acdd1ffe210d",
-}
-_REPORT_PINS = {
-    "raw": "f70118b379e22f9f6d7bf286c09310cbaee53884c76166f57be36b9d92860dea",
-    "gzip": "e685f087b0cc95124b5d24dc87b1e58186be8c8f628a2d1c14b13ec8039e2000",
-}
-_RAMDISK_PIN = "ae186dee6ed4cbd26c7873749ed98deb8067c649ac5247a19a08eca9e10cb297"
-_HANDOFF_REPORT_PIN = "723e61560232ab5d858898b9aff41ecc01ba72367e4fba73a01b0c818ed73988"
-_KERNEL_GZIP = bytes.fromhex(
-    "1f8b08000000000002ff636080010e28ed0026b918f003c720df148651300a46c19006008df25ee700040000",
-)
-_PRODUCTION = b"FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1"
-_QEMU = b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"
-_LAYOUT = {
-    "page_size": 4096, "kernel_addr": 0x02080000, "ramdisk_addr": 0x12200000,
-    "tags_addr": 0, "dtb_addr": 0x12600000, "window_start": 0x02000000, "window_size": 0x11000000,
-}
-_PAIRED_BINARY = Path(os.environ.get("FRICO_BOOT_IMAGE_BIN", str(Path(sys.prefix) / "bin/boot-image")))
-
-
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _elf(marker: bytes = _PRODUCTION, *, machine: int = 183, extra_segment: int = 0) -> bytes:
-    data = bytearray(256)
-    data[:7] = b"\x7fELF\x02\x01\x01"
-    struct.pack_into("<HHIQQQI6H", data, 16, 2, machine, 1, 0x4000C0, 64, 0, 0,
-                     64, 56, 1 + bool(extra_segment), 0, 0, 0)
-    struct.pack_into("<II6Q", data, 64, 1, 5, 0, 0x400000, 0, 256, 256, 4096)
-    data[192:192 + len(marker)] = marker
-    if extra_segment:
-        struct.pack_into("<I", data, 120, extra_segment)
-    return bytes(data)
-
-
-def _dtb(
-    args: bytes | None = None,
-    status: bytes = b"disabled",
-    *,
-    board: bytes = b"pico,phoenix",
-    duplicate: bool = False,
-    banks: tuple[tuple[int, int], ...] = (),
-    reservations: tuple[tuple[int, int], ...] = (),
-    reserved_regs: tuple[tuple[int, int], ...] = (),
-    dynamic: bool = False,
-) -> bytes:
-    """Freeze the original synthetic vector inputs, not the reference packer."""
-    strings = bytearray()
-    body = bytearray()
-
-    def cells(*values: int) -> bytes:
-        return struct.pack(">" + "I" * len(values), *values)
-
-    def emit(value: bytes) -> None:
-        body.extend(value + b"\0" * (-len(value) % 4))
-
-    def node(name: bytes) -> None:
-        emit(cells(1) + name + b"\0")
-
-    def prop(name: bytes, value: bytes) -> None:
-        emit(cells(3, len(value), len(strings)) + value)
-        strings.extend(name + b"\0")
-
-    node(b"")
-    prop(b"compatible", board + b"\0qcom,sm8250\0")
-    if duplicate:
-        prop(b"compatible", b"qcom,sm8250\0")
-    prop(b"#address-cells", cells(2))
-    prop(b"#size-cells", cells(2))
-    if args is not None:
-        node(b"chosen")
-        prop(b"bootargs", args + b"\0")
-        emit(cells(2))
-    if banks:
-        node(b"memory@2000000")
-        prop(b"device_type", b"memory\0")
-        prop(b"reg", b"".join(struct.pack(">QQ", *bank) for bank in banks))
-        emit(cells(2))
-    if reserved_regs or dynamic:
-        node(b"reserved-memory")
-        prop(b"#address-cells", cells(2))
-        prop(b"#size-cells", cells(2))
-        prop(b"ranges", b"")
-        if reserved_regs:
-            node(b"static@4000000")
-            prop(b"reg", b"".join(struct.pack(">QQ", *region) for region in reserved_regs))
-            emit(cells(2))
-        if dynamic:
-            node(b"dynamic")
-            prop(b"size", cells(0, 0x200000))
-            emit(cells(2))
-        emit(cells(2))
-    node(b"soc@0")
-    node(b"ufshc@1d84000")
-    prop(b"compatible", b"qcom,sm8250-ufshc\0jedec,ufs-2.0\0")
-    prop(b"status", status + b"\0")
-    emit(cells(2))
-    node(b"phy@1d87000")
-    prop(b"compatible", b"qcom,sm8250-qmp-ufs-phy\0")
-    prop(b"status", b"disabled\0")
-    emit(cells(2, 2, 2, 9))
-    reserved = b"".join(struct.pack(">QQ", *region) for region in reservations) + bytes(16)
-    structure = 40 + len(reserved)
-    return cells(0xD00DFEED, structure + len(body) + len(strings), structure, structure + len(body), 40,
-                 17, 16, 0, len(strings), len(body)) + reserved + body + strings
-
-
-def _kernel(*, efi: bool = False) -> bytes:
-    data = bytearray(1024)
-    struct.pack_into("<6Q2I", data, 8, 0x80000, 4 << 20, 10, 0, 0, 0, 0x644D5241, 64 if efi else 0)
-    if efi:
-        data[:2] = b"MZ"
-        data[64:68] = b"PE\0\0"
-        struct.pack_into("<HH", data, 68, 0xAA64, 1)
-        struct.pack_into("<H", data, 84, 112)
-        struct.pack_into("<H", data, 88, 0x20B)
-        struct.pack_into("<I", data, 120, 4096)
-        struct.pack_into("<I", data, 144, 8 << 20)
-    return bytes(data)
-
-
-class Fixture:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.bundle = root / "bundle-do-not-echo"
-        self.bundle.mkdir(mode=0o700)
-        self.init = root / "init-do-not-echo"
-        self.init.write_bytes(_elf())
-        self.image = root / "boot.img"
-        self.files = {"Image": _kernel(), "Image.gz": _KERNEL_GZIP, _DTB: _dtb(), "config": _CONFIG}
-        for name, data in self.files.items():
-            (self.bundle / name).write_bytes(data)
-        (self.bundle / "artifacts.json").write_text("{}", encoding="ascii")
-
-    def receipt(self) -> _bridge.AuditReceipt:
-        return {"verified": True, "sha256": {name: _digest(data) for name, data in self.files.items()}}
-
-    def replace(self, name: str, data: bytes) -> None:
-        self.files[name] = data
-        (self.bundle / name).write_bytes(data)
-
-    def replace_kernel(self, data: bytes) -> None:
-        self.replace("Image", data)
-        self.replace("Image.gz", gzip.compress(data, mtime=0))
-
-    def layout(self, **changes: int) -> list[str]:
-        path = self.root / "layout-do-not-echo.json"
-        path.write_text(json.dumps({**_LAYOUT, **changes}), encoding="ascii")
-        return ["--layout", str(path)]
-
-    def fake_audit(self, fd: int) -> _bridge.AuditReceipt:
-        assert os.path.samestat(os.fstat(fd), self.bundle.stat())
-        return self.receipt()
-
-    def common(self, encoding: str = "raw") -> list[str]:
-        return ["--kernel-bundle", str(self.bundle), "--init", str(self.init),
-                "--init-sha256", _digest(self.init.read_bytes()), "--kernel-format", encoding]
-
-    def pack(self, encoding: str = "raw") -> list[str]:
-        return ["pack", *self.common(encoding), "--output", str(self.image)]
-
-    def verify(self, encoding: str = "raw") -> list[str]:
-        return ["verify", *self.common(encoding), "--boot-image", str(self.image)]
-
-
-def _invoke(argv: list[str], audit: Callable[[int], object] | None = None) -> tuple[int, str, str]:
-    out, errors = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(errors):
-        if audit is None:
-            code = bootimg.main(argv)
-        else:
-            with patch.object(bootimg, "_load_audit", return_value=audit):
-                code = bootimg.main(argv)
-    return code, out.getvalue(), errors.getvalue()
-
-
-def _run(argv: list[str], audit: Callable[[int], object]) -> dict[str, object]:
-    code, output, error = _invoke(argv, audit)
-    assert code == 0 and not error, error
-    result: dict[str, object] = json.loads(output)
-    return result
-
-
-def _aosp_pack(kernel: Path, ramdisk: Path, dtb: Path, output: Path) -> None:
-    tool = shutil.which("mkbootimg")
-    assert tool is not None, "installed AOSP mkbootimg is required"
-    subprocess.run([
-        tool, "--kernel", kernel, "--ramdisk", ramdisk, "--dtb", dtb,
-        "--header_version", "2", "--pagesize", "4096", "--base", "0",
-        "--kernel_offset", "0x02080000", "--ramdisk_offset", "0x12200000",
-        "--dtb_offset", "0x12600000", "--tags_offset", "0", "--board", "frico-offline",
-        "--cmdline", "rdinit=/init debugfs=off loglevel=7", "-o", output,
-    ], capture_output=True, check=True, timeout=20)
 
 
 class WrapperTests(unittest.TestCase):
@@ -253,9 +58,13 @@ class WrapperTests(unittest.TestCase):
         try:
             _engine.require_engine(_engine.EngineSpec.BOOT_IMAGE)
         except _engine.EngineUnavailable:
-            raise RuntimeError("bringup-image requires the paired host boot-image executable") from None
+            raise RuntimeError(
+                "bringup-image requires the paired host boot-image executable"
+            ) from None
 
-    def _refused(self, result: tuple[int, str, str], detail: str = "frico bootimg:") -> None:
+    def _refused(
+        self, result: tuple[int, str, str], detail: str = "frico bootimg:"
+    ) -> None:
         code, stdout, stderr = result
         self.assertEqual((code, stdout), (1, ""))
         self.assertIn(detail, stderr)
@@ -276,13 +85,19 @@ class WrapperTests(unittest.TestCase):
             (b"init", 0o100755, 0, 0, init),
             (b"TRAILER!!!", 0, 0, 0, b""),
         ):
-            self.assertEqual(archive[offset:offset + 6], b"070701")
-            fields = [int(archive[offset + field:offset + field + 8], 16) for field in range(6, 110, 8)]
-            self.assertEqual(fields[1:], [mode, 0, 0, 1, 0, len(expected), 0, 0, major, minor, len(name) + 1, 0])
+            self.assertEqual(archive[offset : offset + 6], b"070701")
+            fields = [
+                int(archive[offset + field : offset + field + 8], 16)
+                for field in range(6, 110, 8)
+            ]
+            self.assertEqual(
+                fields[1:],
+                [mode, 0, 0, 1, 0, len(expected), 0, 0, major, minor, len(name) + 1, 0],
+            )
             start = offset + 110
-            self.assertEqual(archive[start:start + len(name) + 1], name + b"\0")
+            self.assertEqual(archive[start : start + len(name) + 1], name + b"\0")
             data = (start + len(name) + 4) & ~3
-            self.assertEqual(archive[data:data + len(expected)], expected)
+            self.assertEqual(archive[data : data + len(expected)], expected)
             offset = (data + len(expected) + 3) & ~3
         self.assertEqual(offset, len(archive))
 
@@ -300,18 +115,42 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(_digest(f.image.read_bytes()), immutable_pin)
                 self.assertEqual(packed["boot_sha256"], immutable_pin)
                 self.assertEqual(f.image.stat().st_mode & 0o777, 0o600)
-                extracted, aosp, rebuilt = (f.root / name for name in ("readback", "aosp", "aosp.img"))
-                self.assertEqual(_run([*f.verify(mode), "--extract-to", str(extracted)], f.fake_audit), packed)
+                extracted, aosp, rebuilt = (
+                    f.root / name for name in ("readback", "aosp", "aosp.img")
+                )
+                self.assertEqual(
+                    _run(
+                        [*f.verify(mode), "--extract-to", str(extracted)], f.fake_audit
+                    ),
+                    packed,
+                )
                 self.assertEqual(extracted.stat().st_mode & 0o777, 0o700)
-                self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in extracted.iterdir()))
+                self.assertTrue(
+                    all(
+                        path.stat().st_mode & 0o777 == 0o600
+                        for path in extracted.iterdir()
+                    )
+                )
                 self.assertEqual((extracted / "Image").read_bytes(), f.files["Image"])
                 self.assertEqual((extracted / "Image.gz").exists(), mode == "gzip")
-                subprocess.run([unpack, "--boot_img", f.image, "--out", aosp],
-                               capture_output=True, check=True, timeout=20)
-                self.assertEqual({item.name for item in aosp.iterdir()}, {"kernel", "ramdisk", "dtb"})
-                for original, output in (("kernel", "Image.gz" if mode == "gzip" else "Image"),
-                                         ("ramdisk", "initramfs.cpio.gz"), ("dtb", _DTB)):
-                    self.assertEqual((aosp / original).read_bytes(), (extracted / output).read_bytes())
+                subprocess.run(
+                    [unpack, "--boot_img", f.image, "--out", aosp],
+                    capture_output=True,
+                    check=True,
+                    timeout=20,
+                )
+                self.assertEqual(
+                    {item.name for item in aosp.iterdir()}, {"kernel", "ramdisk", "dtb"}
+                )
+                for original, output in (
+                    ("kernel", "Image.gz" if mode == "gzip" else "Image"),
+                    ("ramdisk", "initramfs.cpio.gz"),
+                    ("dtb", _DTB),
+                ):
+                    self.assertEqual(
+                        (aosp / original).read_bytes(),
+                        (extracted / output).read_bytes(),
+                    )
                 ramdisk = (aosp / "ramdisk").read_bytes()
                 self.assertEqual(_digest(ramdisk), _RAMDISK_PIN)
                 self._assert_newc(gzip.decompress(ramdisk), f.init.read_bytes())
@@ -336,18 +175,43 @@ class WrapperTests(unittest.TestCase):
             valid = f.image.read_bytes()
             unused = f.root / "never-created"
             for value in (
-                "", "rdinit=/init loglevel=7", "debugfs=off loglevel=7", "rdinit=/init debugfs=on",
-                'rdinit=/init debugfs="off"', "rdinit=/init debugfs=off debugfs=on",
-                "rdinit=/init debugfs=off debugfs=off", "rdinit=/init debugfs=off loglevel=9",
-                "root=/dev/do-not-echo", "rdinit=/bin/sh", "init=/init", "bootconfig", "rw", "console=tty0",
-                "androidboot.serialno=do-not-echo", "loglevel=7 loglevel=0", "rdinit=/init\tloglevel=7",
-                "rdinit=/init ", "loglevel=９", "x" * 512,
+                "",
+                "rdinit=/init loglevel=7",
+                "debugfs=off loglevel=7",
+                "rdinit=/init debugfs=on",
+                'rdinit=/init debugfs="off"',
+                "rdinit=/init debugfs=off debugfs=on",
+                "rdinit=/init debugfs=off debugfs=off",
+                "rdinit=/init debugfs=off loglevel=9",
+                "root=/dev/do-not-echo",
+                "rdinit=/bin/sh",
+                "init=/init",
+                "bootconfig",
+                "rw",
+                "console=tty0",
+                "androidboot.serialno=do-not-echo",
+                "loglevel=7 loglevel=0",
+                "rdinit=/init\tloglevel=7",
+                "rdinit=/init ",
+                "loglevel=９",
+                "x" * 512,
             ):
-                self._exact_refusal(_invoke([*f.pack(), "--output", str(unused), "--cmdline", value], f.fake_audit), detail)
-                self._exact_refusal(_invoke([*f.verify(), "--cmdline", value], f.fake_audit), detail)
-                f.image.write_bytes(valid[:64] + value.encode()[:512].ljust(512, b"\0") + valid[576:])
                 self._exact_refusal(
-                    _invoke(f.verify(), f.fake_audit), "boot image: invalid or nonmatching Android v2 container",
+                    _invoke(
+                        [*f.pack(), "--output", str(unused), "--cmdline", value],
+                        f.fake_audit,
+                    ),
+                    detail,
+                )
+                self._exact_refusal(
+                    _invoke([*f.verify(), "--cmdline", value], f.fake_audit), detail
+                )
+                f.image.write_bytes(
+                    valid[:64] + value.encode()[:512].ljust(512, b"\0") + valid[576:]
+                )
+                self._exact_refusal(
+                    _invoke(f.verify(), f.fake_audit),
+                    "boot image: invalid or nonmatching Android v2 container",
                 )
                 f.image.write_bytes(valid)
             self.assertFalse(unused.exists())
@@ -360,36 +224,80 @@ class WrapperTests(unittest.TestCase):
             for config in (
                 _CONFIG.replace(b"CONFIG_DEBUG_FS=y", b"CONFIG_DEBUG_FS=n"),
                 _CONFIG.replace(b"CONFIG_DEBUG_FS_ALLOW_NONE=y\n", b""),
-                _CONFIG.replace(b"# CONFIG_DEBUG_FS_ALLOW_ALL is not set", b"CONFIG_DEBUG_FS_ALLOW_ALL=y"),
+                _CONFIG.replace(
+                    b"# CONFIG_DEBUG_FS_ALLOW_ALL is not set",
+                    b"CONFIG_DEBUG_FS_ALLOW_ALL=y",
+                ),
                 _CONFIG.replace(b"# CONFIG_BLOCK is not set", b"CONFIG_BLOCK=y"),
                 _CONFIG.replace(b"# CONFIG_BLOCK is not set\n", b""),
-                _CONFIG.replace(b'CONFIG_INITRAMFS_SOURCE=""', b'CONFIG_INITRAMFS_SOURCE="/init"'),
-                *(_CONFIG + item + b"\n" for item in (
-                    b"CONFIG_DEBUG_FS_DISALLOW_MOUNT=y", b"CONFIG_CMDLINE_FORCE=y", b"CONFIG_CMDLINE_EXTEND=y",
-                    b"CONFIG_MTD=y", b"CONFIG_PHY_QCOM_QMP_UFS=y", b"CONFIG_MODULES=y", b"CONFIG_BLOCK=y",
-                    b"# CONFIG_I2C_MUX_PCA954x is not set", b'CONFIG_EXTRA_FIRMWARE="do-not-echo"',
-                )),
+                _CONFIG.replace(
+                    b'CONFIG_INITRAMFS_SOURCE=""', b'CONFIG_INITRAMFS_SOURCE="/init"'
+                ),
+                *(
+                    _CONFIG + item + b"\n"
+                    for item in (
+                        b"CONFIG_DEBUG_FS_DISALLOW_MOUNT=y",
+                        b"CONFIG_CMDLINE_FORCE=y",
+                        b"CONFIG_CMDLINE_EXTEND=y",
+                        b"CONFIG_MTD=y",
+                        b"CONFIG_PHY_QCOM_QMP_UFS=y",
+                        b"CONFIG_MODULES=y",
+                        b"CONFIG_BLOCK=y",
+                        b"# CONFIG_I2C_MUX_PCA954x is not set",
+                        b'CONFIG_EXTRA_FIRMWARE="do-not-echo"',
+                    )
+                ),
             ):
                 f.replace("config", config)
                 self._exact_refusal(_invoke(f.pack(), f.fake_audit), config_detail)
-            for value in (b"debugfs=on", b'debugfs="off"', b"debugfs=off", b"debugfs=off debugfs=off", b"root=/dev/do-not-echo"):
-                f.replace("config", _CONFIG.replace(b'CONFIG_CMDLINE=""', b'CONFIG_CMDLINE="' + value + b'"'))
+            for value in (
+                b"debugfs=on",
+                b'debugfs="off"',
+                b"debugfs=off",
+                b"debugfs=off debugfs=off",
+                b"root=/dev/do-not-echo",
+            ):
+                f.replace(
+                    "config",
+                    _CONFIG.replace(
+                        b'CONFIG_CMDLINE=""', b'CONFIG_CMDLINE="' + value + b'"'
+                    ),
+                )
                 self._exact_refusal(_invoke(f.pack(), f.fake_audit), args_detail)
                 f.replace("config", _CONFIG)
                 f.replace(_DTB, _dtb(value))
                 self._exact_refusal(_invoke(f.pack(), f.fake_audit), args_detail)
-            for dtb in (_dtb(board=b"qemu,virt"), _dtb(duplicate=True), _dtb(b"loglevel=7\0root=/dev/do-not-echo"),
-                        _dtb(reservations=((1 << 48, 4096),))):
+            for dtb in (
+                _dtb(board=b"qemu,virt"),
+                _dtb(duplicate=True),
+                _dtb(b"loglevel=7\0root=/dev/do-not-echo"),
+                _dtb(reservations=((1 << 48, 4096),)),
+            ):
                 f.replace(_DTB, dtb)
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "DTB: invalid or disallowed diagnostic device tree")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "DTB: invalid or disallowed diagnostic device tree",
+                )
             for data in (_dtb() * 2, _dtb()[:-8]):
                 f.replace(_DTB, data)
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "DTB: expected one complete v17 FDT with bounded blocks")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "DTB: expected one complete v17 FDT with bounded blocks",
+                )
             f.replace(_DTB, _dtb(b""))
-            for data in (_KERNEL_GZIP[:-1], _KERNEL_GZIP + b"\0", _KERNEL_GZIP * 2, b"arbitrary",
-                         gzip.compress(f.files["Image"] + b"x" * (2 << 20)), gzip.compress(b"x" * 1024)):
+            for data in (
+                _KERNEL_GZIP[:-1],
+                _KERNEL_GZIP + b"\0",
+                _KERNEL_GZIP * 2,
+                b"arbitrary",
+                gzip.compress(f.files["Image"] + b"x" * (2 << 20)),
+                gzip.compress(b"x" * 1024),
+            ):
                 f.replace("Image.gz", data)
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "gzip: invalid or nonmatching diagnostic payload")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "gzip: invalid or nonmatching diagnostic payload",
+                )
             self.assertFalse(f.image.exists())
             f.replace("Image.gz", _KERNEL_GZIP)
             _run(f.pack(), f.fake_audit)
@@ -397,27 +305,52 @@ class WrapperTests(unittest.TestCase):
     def test_static_elf_and_efi_footprint(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
-            for data in (b"#!/bin/sh\n", _elf(machine=62), _elf(extra_segment=2), _elf(extra_segment=3), _elf()[:125]):
+            for data in (
+                b"#!/bin/sh\n",
+                _elf(machine=62),
+                _elf(extra_segment=2),
+                _elf(extra_segment=3),
+                _elf()[:125],
+            ):
                 f.init.write_bytes(data)
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "init: invalid production AArch64 ELF")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "init: invalid production AArch64 ELF",
+                )
             for marker in (_QEMU, _PRODUCTION + _QEMU):
                 f.init.write_bytes(_elf(marker))
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "init: QEMU fixture marker is forbidden")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "init: QEMU fixture marker is forbidden",
+                )
             elf = bytearray(_elf())
             struct.pack_into("<Q", elf, 24, 0x4000C1)
             f.init.write_bytes(elf)
-            self._exact_refusal(_invoke(f.pack(), f.fake_audit), "init: AArch64 entry point must be four-byte aligned")
+            self._exact_refusal(
+                _invoke(f.pack(), f.fake_audit),
+                "init: AArch64 entry point must be four-byte aligned",
+            )
             struct.pack_into("<Q", elf, 24, 0x4000FC)
             struct.pack_into("<Q", elf, 96, len(elf) - 1)
             f.init.write_bytes(elf)
-            self._exact_refusal(_invoke(f.pack(), f.fake_audit), "init: entry point needs four file-backed executable bytes")
-            for offset, fmt, value in ((144, "<I", 0xFFFFFFFF), (16, "<Q", 64), (60, "<I", 0xFFFFFFF0)):
+            self._exact_refusal(
+                _invoke(f.pack(), f.fake_audit),
+                "init: entry point needs four file-backed executable bytes",
+            )
+            for offset, fmt, value in (
+                (144, "<I", 0xFFFFFFFF),
+                (16, "<Q", 64),
+                (60, "<I", 0xFFFFFFF0),
+            ):
                 mutant = bytearray(_kernel(efi=True))
                 struct.pack_into(fmt, mutant, offset, value)
                 struct.pack_into("<Q", elf, 96, len(elf))
                 f.init.write_bytes(elf)
                 f.replace_kernel(bytes(mutant))
-                self._exact_refusal(_invoke(f.pack(), f.fake_audit), "Image: invalid ARM64 header or footprint")
+                self._exact_refusal(
+                    _invoke(f.pack(), f.fake_audit),
+                    "Image: invalid ARM64 header or footprint",
+                )
             self.assertFalse(f.image.exists())
             f.replace_kernel(_kernel(efi=True))
             self._exact_refusal(
@@ -425,7 +358,10 @@ class WrapperTests(unittest.TestCase):
                 "layout: invalid or conflicting diagnostic layout",
             )
             report = _run(f.pack("gzip"), f.fake_audit)
-            self.assertEqual((report["kernel_arm64_image_size"], report["kernel_efi_image_size"]), (4 << 20, 8 << 20))
+            self.assertEqual(
+                (report["kernel_arm64_image_size"], report["kernel_efi_image_size"]),
+                (4 << 20, 8 << 20),
+            )
             self.assertEqual(_run(f.verify("gzip"), f.fake_audit), report)
 
     def test_layout_dtb_memory_and_reservations(self) -> None:
@@ -434,30 +370,66 @@ class WrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
             for changes in (
-                {"kernel_addr": 0x02081000}, {"dtb_addr": 0x13000000}, {"tags_addr": 0x12600000},
-                {"page_size": 8192}, {"ramdisk_addr": 0x12200001}, {"window_size": 0},
+                {"kernel_addr": 0x02081000},
+                {"dtb_addr": 0x13000000},
+                {"tags_addr": 0x12600000},
+                {"page_size": 8192},
+                {"ramdisk_addr": 0x12200001},
+                {"window_size": 0},
             ):
-                self._exact_refusal(_invoke([*f.pack(), *f.layout(**changes)], f.fake_audit), detail)
+                self._exact_refusal(
+                    _invoke([*f.pack(), *f.layout(**changes)], f.fake_audit), detail
+                )
             args = f.layout()
             path = Path(args[1])
-            for data in ('{"page_size":4096,"page_size":4096}', json.dumps({**_LAYOUT, "page_size": True})):
+            for data in (
+                '{"page_size":4096,"page_size":4096}',
+                json.dumps({**_LAYOUT, "page_size": True}),
+            ):
                 path.write_text(data, encoding="ascii")
                 self._exact_refusal(_invoke([*f.pack(), *args], f.fake_audit), detail)
 
             for tree, expected in (
-                (_dtb(banks=((0x80000000, 0),), reservations=((0x90000000, 4096),), dynamic=True),
-                 {"dtb_ram_coverage": "unknown", "outside_described_dtb_ram": [],
-                  "dtb_static_reservations": 1, "dtb_dynamic_reservations": 1}),
-                (_dtb(banks=((0x02000000, 0x200000), (0x02200000, 0x10E00000))),
-                 {"dtb_ram_coverage": "covered", "outside_described_dtb_ram": []}),
-                (_dtb(banks=((0x02000000, 0x200000), (0x02201000, 0x10DFF000))),
-                 {"dtb_ram_coverage": "conflicting", "outside_described_dtb_ram": ["kernel"]}),
-                (_dtb(banks=((0x02000000, 0x10400000), (0x12600000, 0x1000))),
-                 {"dtb_ram_coverage": "conflicting", "outside_described_dtb_ram": ["dtb"],
-                  "dtb_mapping_interval_end_exclusive": [0x12600000, 0x12800000]}),
-                (_dtb(reserved_regs=((0x4000000, 0x1000), (0x02080000, 0x1000))),
-                 {"dtb_reservation_overlaps": ["kernel"]}),
-                (_dtb(reservations=((0x12700000, 4096),)), {"dtb_reservation_overlaps": ["dtb"]}),
+                (
+                    _dtb(
+                        banks=((0x80000000, 0),),
+                        reservations=((0x90000000, 4096),),
+                        dynamic=True,
+                    ),
+                    {
+                        "dtb_ram_coverage": "unknown",
+                        "outside_described_dtb_ram": [],
+                        "dtb_static_reservations": 1,
+                        "dtb_dynamic_reservations": 1,
+                    },
+                ),
+                (
+                    _dtb(banks=((0x02000000, 0x200000), (0x02200000, 0x10E00000))),
+                    {"dtb_ram_coverage": "covered", "outside_described_dtb_ram": []},
+                ),
+                (
+                    _dtb(banks=((0x02000000, 0x200000), (0x02201000, 0x10DFF000))),
+                    {
+                        "dtb_ram_coverage": "conflicting",
+                        "outside_described_dtb_ram": ["kernel"],
+                    },
+                ),
+                (
+                    _dtb(banks=((0x02000000, 0x10400000), (0x12600000, 0x1000))),
+                    {
+                        "dtb_ram_coverage": "conflicting",
+                        "outside_described_dtb_ram": ["dtb"],
+                        "dtb_mapping_interval_end_exclusive": [0x12600000, 0x12800000],
+                    },
+                ),
+                (
+                    _dtb(reserved_regs=((0x4000000, 0x1000), (0x02080000, 0x1000))),
+                    {"dtb_reservation_overlaps": ["kernel"]},
+                ),
+                (
+                    _dtb(reservations=((0x12700000, 4096),)),
+                    {"dtb_reservation_overlaps": ["dtb"]},
+                ),
             ):
                 f.replace(_DTB, tree)
                 layout = _run(f.pack(), f.fake_audit)["layout"]
@@ -466,17 +438,29 @@ class WrapperTests(unittest.TestCase):
                 self.assertIs(layout["physical_handoff_verified"], False)
                 f.image.unlink()
                 args = [*f.pack(), *f.layout()]
-                if layout["dtb_ram_coverage"] == "conflicting" or layout["dtb_reservation_overlaps"]:
+                if (
+                    layout["dtb_ram_coverage"] == "conflicting"
+                    or layout["dtb_reservation_overlaps"]
+                ):
                     self._exact_refusal(_invoke(args, f.fake_audit), conflict)
                 else:
                     report = _run(args, f.fake_audit)
-                    self.assertEqual(report, _run([*f.verify(), *f.layout()], f.fake_audit))
+                    self.assertEqual(
+                        report, _run([*f.verify(), *f.layout()], f.fake_audit)
+                    )
                     f.image.unlink()
             # A blob can fit while its early mapping crosses into the next 2 MiB granule.
-            f.replace(_DTB, _dtb(banks=((0x02000000, 0x10400000), (0x12600000, 0x201000))))
-            self._exact_refusal(_invoke([*f.pack(), *f.layout(dtb_addr=0x127FFF00)], f.fake_audit), conflict)
+            f.replace(
+                _DTB, _dtb(banks=((0x02000000, 0x10400000), (0x12600000, 0x201000)))
+            )
+            self._exact_refusal(
+                _invoke([*f.pack(), *f.layout(dtb_addr=0x127FFF00)], f.fake_audit),
+                conflict,
+            )
             f.replace(_DTB, _dtb(banks=((0x40000000, 0x40000000),)))
-            self._exact_refusal(_invoke([*f.pack(), *f.layout()], f.fake_audit), conflict)
+            self._exact_refusal(
+                _invoke([*f.pack(), *f.layout()], f.fake_audit), conflict
+            )
             self.assertFalse(f.image.exists())
 
     def test_aosp_container_mutations_and_noncanonical_archive(self) -> None:
@@ -502,10 +486,20 @@ class WrapperTests(unittest.TestCase):
             compressed = ramdisk.read_bytes()
             archive = gzip.decompress(compressed)
             trailer = archive.index(b"TRAILER!!!") - 110
-            extra = archive[:trailer] + archive[trailer:].replace(b"TRAILER!!!", b"extra-file") + archive[trailer:]
+            extra = (
+                archive[:trailer]
+                + archive[trailer:].replace(b"TRAILER!!!", b"extra-file")
+                + archive[trailer:]
+            )
             for replacement, reason in (
-                (gzip.compress(extra, mtime=0), "ramdisk newc differs from the exact six-entry production archive"),
-                (compressed[:4] + b"\x01" + compressed[5:], "ramdisk gzip differs from the deterministic encoding"),
+                (
+                    gzip.compress(extra, mtime=0),
+                    "ramdisk newc differs from the exact six-entry production archive",
+                ),
+                (
+                    compressed[:4] + b"\x01" + compressed[5:],
+                    "ramdisk gzip differs from the deterministic encoding",
+                ),
             ):
                 ramdisk.write_bytes(replacement)
                 _aosp_pack(parts / "Image", ramdisk, parts / _DTB, f.image)
@@ -527,7 +521,10 @@ class WrapperTests(unittest.TestCase):
                 "kernel_addr": base + 0x80000,
                 "ramdisk_span": [base + 0x1000010, base + 0x1000010 + 238],
                 "dtb_span": [base + 0x1FFFFF8, base + 0x2002000],
-                "ram_banks": [[base, base + 0x100000], [base + 0x100000, base + 0x2400000]],
+                "ram_banks": [
+                    [base, base + 0x100000],
+                    [base + 0x100000, base + 0x2400000],
+                ],
                 "reserved_ranges": [[base + 0x900000, base + 0x901000]],
             }
             args = [*f.verify(), "--handoff-evidence", str(evidence)]
@@ -550,7 +547,12 @@ class WrapperTests(unittest.TestCase):
                 {"ram_banks": [[value, value + 1] for value in range(129)]},
                 {"ram_banks": []},
                 {"ram_banks": [[base, base + 0x2100000]]},
-                {"ram_banks": [[base, base + 0x100000], [base + 0x101000, base + 0x2400000]]},
+                {
+                    "ram_banks": [
+                        [base, base + 0x100000],
+                        [base + 0x101000, base + 0x2400000],
+                    ]
+                },
                 {"ramdisk_span": [base + 0x1000010, base + 0x1000011]},
                 {"ramdisk_span": [4, 3]},
                 {"do-not-echo": "private"},
@@ -560,14 +562,22 @@ class WrapperTests(unittest.TestCase):
                     _invoke(args, f.fake_audit),
                     "handoff evidence: invalid input, overlapping load ranges, or outside supplied RAM",
                 )
-            for data in (b"{", b"{}", b'{"x":1,"x":2}', b"[" * 1500, b" " * (16 * 1024 + 1)):
+            for data in (
+                b"{",
+                b"{}",
+                b'{"x":1,"x":2}',
+                b"[" * 1500,
+                b" " * (16 * 1024 + 1),
+            ):
                 evidence.write_bytes(data)
                 self._refused(_invoke(args, f.fake_audit), "handoff evidence:")
             evidence.unlink()
             self._refused(_invoke(args, f.fake_audit), "handoff evidence:")
             evidence.write_text(json.dumps(values), encoding="ascii")
             self.assertEqual(f.image.read_bytes(), before)
-            self.assertEqual(set(f.root.iterdir()), {f.bundle, f.init, f.image, evidence})
+            self.assertEqual(
+                set(f.root.iterdir()), {f.bundle, f.init, f.image, evidence}
+            )
             f.image.unlink()
             f.replace_kernel(_kernel(efi=True))
             f.replace(_DTB, _dtb(dynamic=True))
@@ -576,9 +586,18 @@ class WrapperTests(unittest.TestCase):
             compared = result["handoff_comparison"]
             assert isinstance(compared, dict)
             self.assertIs(compared["physical_handoff_verified"], False)
-            self.assertEqual(compared["load_intervals_end_exclusive"]["kernel"], [base + 0x80000, base + 0x880000])
-            self.assertEqual(compared["dtb_mapping_interval_end_exclusive"], [base + 0x1E00000, base + 0x2200000])
-            self.assertEqual(compared["ramdisk_page_interval_end_exclusive"], [base + 0x1000000, base + 0x1001000])
+            self.assertEqual(
+                compared["load_intervals_end_exclusive"]["kernel"],
+                [base + 0x80000, base + 0x880000],
+            )
+            self.assertEqual(
+                compared["dtb_mapping_interval_end_exclusive"],
+                [base + 0x1E00000, base + 0x2200000],
+            )
+            self.assertEqual(
+                compared["ramdisk_page_interval_end_exclusive"],
+                [base + 0x1000000, base + 0x1001000],
+            )
             f.image.unlink()
             f.replace(_DTB, _dtb(reservations=((base + 0x2100000, 4096),)))
             _run(f.pack(), f.fake_audit)
@@ -597,8 +616,14 @@ class WrapperTests(unittest.TestCase):
                 {"verified": True, "sha256": {**valid["sha256"], "config": "Z" * 64}},
                 {"verified": True, "sha256": {**valid["sha256"], "other": "0" * 64}},
             ):
-                with self.subTest(receipt=fake), patch.object(_bridge, "run_engine") as engine:
-                    self._refused(_invoke(f.pack(), lambda _, fake=fake: fake), "kernel bundle audit")
+                with (
+                    self.subTest(receipt=fake),
+                    patch.object(_bridge, "run_engine") as engine,
+                ):
+                    self._refused(
+                        _invoke(f.pack(), lambda _, fake=fake: fake),
+                        "kernel bundle audit",
+                    )
                     engine.assert_not_called()
             for name, original in f.files.items():
                 (f.bundle / name).write_bytes(original + b"drift")
@@ -614,8 +639,18 @@ class WrapperTests(unittest.TestCase):
             script = Path(bootimg.__file__).resolve()
             with patch.dict(os.environ, {"FRICO_BOOT_IMAGE_AUDIT": str(approved)}):
                 result = subprocess.run(
-                    [sys.executable, "-B", "-I", script, *f.pack(), "--kernel-audit", approved],
-                    capture_output=True, check=False, timeout=15,
+                    [
+                        sys.executable,
+                        "-B",
+                        "-I",
+                        script,
+                        *f.pack(),
+                        "--kernel-audit",
+                        approved,
+                    ],
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
                 )
             self.assertEqual((result.returncode, result.stdout), (2, b""))
             self.assertIn(b"invalid arguments", result.stderr)
@@ -625,7 +660,9 @@ class WrapperTests(unittest.TestCase):
     def test_private_argv_and_only_paired_fd(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
-            with patch.object(_engine.subprocess, "Popen", wraps=subprocess.Popen) as launch:
+            with patch.object(
+                _engine.subprocess, "Popen", wraps=subprocess.Popen
+            ) as launch:
                 _run(f.pack(), f.fake_audit)
                 launch.assert_called_once()
                 call = launch.call_args
@@ -634,14 +671,37 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(len(call.kwargs["pass_fds"]), 1)
                 self.assertEqual(call.kwargs["env"], {"LC_ALL": "C"})
                 self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
-            self.assertEqual({item.name for item in f.root.iterdir()}, {f.bundle.name, f.init.name, f.image.name})
+            self.assertEqual(
+                {item.name for item in f.root.iterdir()},
+                {f.bundle.name, f.init.name, f.image.name},
+            )
             self._refused(_invoke(f.pack(), f.fake_audit), "output already exists")
             extraction = f.root / "extract"
-            self._refused(_invoke([*f.verify(), "--extract-to", str(extraction),
-                                   "--handoff-evidence", str(f.root / "do-not-echo")], f.fake_audit), "handoff evidence:")
+            self._refused(
+                _invoke(
+                    [
+                        *f.verify(),
+                        "--extract-to",
+                        str(extraction),
+                        "--handoff-evidence",
+                        str(f.root / "do-not-echo"),
+                    ],
+                    f.fake_audit,
+                ),
+                "handoff evidence:",
+            )
             spare = f.root / "never-created"
             self._exact_refusal(
-                _invoke([*f.pack(), "--output", str(spare), "--handoff-evidence", str(spare)], f.fake_audit),
+                _invoke(
+                    [
+                        *f.pack(),
+                        "--output",
+                        str(spare),
+                        "--handoff-evidence",
+                        str(spare),
+                    ],
+                    f.fake_audit,
+                ),
                 "handoff evidence: requires read-only verify without --extract-to",
             )
             self.assertFalse(extraction.exists())
@@ -663,15 +723,27 @@ class WrapperTests(unittest.TestCase):
             os.mkfifo(pipe)
             args = f.pack()
             args[args.index("--init") + 1] = str(pipe)
-            self._exact_refusal(_invoke(args, f.fake_audit), "expected a bounded nonempty regular file")
+            self._exact_refusal(
+                _invoke(args, f.fake_audit), "expected a bounded nonempty regular file"
+            )
             binary = _PAIRED_BINARY
             exe = f.root / "boot-image"
             exe.symlink_to(binary)
             with patch.dict(os.environ, {"FRICO_BOOT_IMAGE_BIN": str(exe)}):
-                self._refused(_invoke(f.pack(), f.fake_audit), "unavailable or incompatible")
-            with patch.dict(os.environ, {"FRICO_BOOT_IMAGE_BIN": "boot-image", "PATH": str(binary.parent)}):
-                self._refused(_invoke(f.pack(), f.fake_audit), "unavailable or incompatible")
-            with patch.dict(os.environ, {"FRICO_RS_BIN": str(binary)}), self.assertRaises(_engine.EngineUnavailable):
+                self._refused(
+                    _invoke(f.pack(), f.fake_audit), "unavailable or incompatible"
+                )
+            with patch.dict(
+                os.environ,
+                {"FRICO_BOOT_IMAGE_BIN": "boot-image", "PATH": str(binary.parent)},
+            ):
+                self._refused(
+                    _invoke(f.pack(), f.fake_audit), "unavailable or incompatible"
+                )
+            with (
+                patch.dict(os.environ, {"FRICO_RS_BIN": str(binary)}),
+                self.assertRaises(_engine.EngineUnavailable),
+            ):
                 _engine.require_engine()  # The default role still requires the name frico-rs.
             self.assertFalse(f.image.exists())
 
@@ -710,20 +782,32 @@ class WrapperTests(unittest.TestCase):
             )
             for output, reason in (
                 ("relative-do-not-echo.img", "output path must be absolute"),
-                (str(alias / f.image.name), "path must use existing non-symlink directories"),
-                (str(_HERE / "never-created.img"), "output must be outside the repository"),
+                (
+                    str(alias / f.image.name),
+                    "path must use existing non-symlink directories",
+                ),
+                (
+                    str(_HERE / "never-created.img"),
+                    "output must be outside the repository",
+                ),
             ):
-                self._exact_refusal(_invoke([*f.pack(), "--output", output], f.fake_audit), reason)
+                self._exact_refusal(
+                    _invoke([*f.pack(), "--output", output], f.fake_audit), reason
+                )
             self.assertFalse(f.image.exists())
             _run(f.pack(), f.fake_audit)
             before = f.image.read_bytes()
             extraction = f.root / "existing-extraction"
             extraction.mkdir(mode=0o700)
-            self._refused(_invoke([*f.verify(), "--extract-to", str(extraction)], f.fake_audit))
+            self._refused(
+                _invoke([*f.verify(), "--extract-to", str(extraction)], f.fake_audit)
+            )
             self.assertEqual(list(extraction.iterdir()), [])
             self.assertEqual(f.image.read_bytes(), before)
 
-    def test_malformed_inputs_and_untrusted_bridge_diagnostics_are_redacted(self) -> None:
+    def test_malformed_inputs_and_untrusted_bridge_diagnostics_are_redacted(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
 
@@ -731,55 +815,104 @@ class WrapperTests(unittest.TestCase):
                 raise EOFError("do-not-echo")
 
             self._refused(_invoke(f.pack(), truncated), "end-of-stream")
-            for data, reason in ((_dtb()[:-1], "complete v17 FDT"),
-                                 (_dtb(b"\xff"), "ascii"), (_dtb(status=b"okay"), "disallowed")):
+            for data, reason in (
+                (_dtb()[:-1], "complete v17 FDT"),
+                (_dtb(b"\xff"), "ascii"),
+                (_dtb(status=b"okay"), "disallowed"),
+            ):
                 f.files[_DTB] = data
                 (f.bundle / _DTB).write_bytes(data)
                 self._refused(_invoke(f.pack(), f.fake_audit), reason)
             f.init.write_bytes(_elf(b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"))
             self._refused(_invoke(f.pack(), f.fake_audit), "QEMU fixture")
             for result in (
-                _engine.EngineResult(1, b'{"protocol":"frico.boot-image.bridge.v1","stop_code":"do-not-echo"}'),
-                _engine.EngineResult(0, b'{"protocol":"wrong","result":{"path":"do-not-echo"}}'),
-                _engine.EngineResult(0, b'{"protocol":"frico.boot-image.bridge.v1","result":{"verified":true}}'),
+                _engine.EngineResult(
+                    1,
+                    b'{"protocol":"frico.boot-image.bridge.v1","stop_code":"do-not-echo"}',
+                ),
+                _engine.EngineResult(
+                    0, b'{"protocol":"wrong","result":{"path":"do-not-echo"}}'
+                ),
+                _engine.EngineResult(
+                    0,
+                    b'{"protocol":"frico.boot-image.bridge.v1","result":{"verified":true}}',
+                ),
             ):
                 with patch.object(_bridge, "run_engine", return_value=result):
-                    self._refused(_invoke(f.pack(), f.fake_audit), "unavailable or incompatible")
+                    self._refused(
+                        _invoke(f.pack(), f.fake_audit), "unavailable or incompatible"
+                    )
             self.assertFalse(f.image.exists())
 
     def test_native_stdin_is_bounded_and_fails_closed(self) -> None:
         binary = _PAIRED_BINARY
-        for bad in (bytes(129 * 1024), b'{"protocol":"do-not-echo","protocol":"frico.boot-image.bridge.v1"}'):
-            result = subprocess.run([binary, "python-v1"], input=bad, capture_output=True, timeout=10, check=False)
+        for bad in (
+            bytes(129 * 1024),
+            b'{"protocol":"do-not-echo","protocol":"frico.boot-image.bridge.v1"}',
+        ):
+            result = subprocess.run(
+                [binary, "python-v1"],
+                input=bad,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stderr, b"")
-            self.assertEqual(json.loads(result.stdout), {
-                "protocol": "frico.boot-image.bridge.v1", "stop_code": "BRIDGE_REQUEST",
-            })
+            self.assertEqual(
+                json.loads(result.stdout),
+                {
+                    "protocol": "frico.boot-image.bridge.v1",
+                    "stop_code": "BRIDGE_REQUEST",
+                },
+            )
 
     def test_native_bridge_rejects_bad_receipts_in_complete_requests(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
-            with patch.object(_bridge, "run_engine", wraps=_bridge.run_engine) as launch:
+            with patch.object(
+                _bridge, "run_engine", wraps=_bridge.run_engine
+            ) as launch:
                 _run(f.pack(), f.fake_audit)
             call = launch.call_args
             assert call is not None
             request = bytes(call.kwargs["payload"])
             f.image.unlink()
             for data, code in (
-                (request.replace(b'"verified":true', b'"verified":false'), "AUDIT_RECEIPT"),
-                (request.replace(b'"verified":true', b'"verified":true,"verified":true'), "BRIDGE_REQUEST"),
+                (
+                    request.replace(b'"verified":true', b'"verified":false'),
+                    "AUDIT_RECEIPT",
+                ),
+                (
+                    request.replace(
+                        b'"verified":true', b'"verified":true,"verified":true'
+                    ),
+                    "BRIDGE_REQUEST",
+                ),
                 (request.replace(b'"Image.gz":', b'"other":'), "BRIDGE_REQUEST"),
-                (request.replace(f.receipt()["sha256"]["Image.gz"].encode(), b"Z" * 64), "AUDIT_RECEIPT"),
+                (
+                    request.replace(
+                        f.receipt()["sha256"]["Image.gz"].encode(), b"Z" * 64
+                    ),
+                    "AUDIT_RECEIPT",
+                ),
             ):
                 self.assertNotEqual(data, request)
                 result = subprocess.run(
-                    [_PAIRED_BINARY, "python-v1"], input=data, capture_output=True, check=False, timeout=10,
+                    [_PAIRED_BINARY, "python-v1"],
+                    input=data,
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
                 )
                 self.assertEqual((result.returncode, result.stderr), (1, b""))
-                self.assertEqual(json.loads(result.stdout), {
-                    "protocol": "frico.boot-image.bridge.v1", "stop_code": code,
-                })
+                self.assertEqual(
+                    json.loads(result.stdout),
+                    {
+                        "protocol": "frico.boot-image.bridge.v1",
+                        "stop_code": code,
+                    },
+                )
             self.assertFalse(f.image.exists())
 
 
@@ -791,22 +924,35 @@ class RealAuditTests(unittest.TestCase):
             f = Fixture(Path(folder))
             record = f.bundle / "artifacts.json"
             for pin in ("0" * 40, phoenix_kernel.COMMIT):
-                record.write_text(json.dumps({"source_commit": pin, "sha256": f.receipt()["sha256"]}), encoding="ascii")
+                record.write_text(
+                    json.dumps({"source_commit": pin, "sha256": f.receipt()["sha256"]}),
+                    encoding="ascii",
+                )
                 with (
-                    patch.object(bootimg, "_load_audit", wraps=bootimg._load_audit) as audit,
+                    patch.object(
+                        bootimg, "_load_audit", wraps=bootimg._load_audit
+                    ) as audit,
                     patch.object(_bridge, "run_engine") as engine,
                 ):
                     code, output, error = _invoke(f.pack())
                     self.assertEqual((code, output), (1, ""))
-                    self.assertIn("kernel bundle audit did not verify the bundle", error)
+                    self.assertIn(
+                        "kernel bundle audit did not verify the bundle", error
+                    )
                     audit.assert_called_once()
                     engine.assert_not_called()
-                expected = "wrong source pin" if pin != phoenix_kernel.COMMIT else "LLVM 21.1.8-resolved"
+                expected = (
+                    "wrong source pin"
+                    if pin != phoenix_kernel.COMMIT
+                    else "LLVM 21.1.8-resolved"
+                )
                 with self.assertRaisesRegex(phoenix_kernel.AuditError, expected):
                     phoenix_kernel.audit_bundle(f.bundle)
             self.assertFalse(f.image.exists())
 
-    def test_real_cli_ignores_environment_receipt_and_rejects_unverified_bundle(self) -> None:
+    def test_real_cli_ignores_environment_receipt_and_rejects_unverified_bundle(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
             receipt = f.root / "receipt-do-not-echo.json"
@@ -815,11 +961,18 @@ class RealAuditTests(unittest.TestCase):
             with patch.dict(os.environ, {"FRICO_BOOT_IMAGE_AUDIT": str(receipt)}):
                 result = subprocess.run(
                     [sys.executable, "-B", "-I", script, *f.pack()],
-                    capture_output=True, check=False, timeout=15, text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
+                    text=True,
                 )
             self.assertEqual(
                 (result.returncode, result.stdout, result.stderr),
-                (1, "", "frico bootimg: kernel bundle audit did not verify the bundle\n"),
+                (
+                    1,
+                    "",
+                    "frico bootimg: kernel bundle audit did not verify the bundle\n",
+                ),
             )
             self.assertFalse(f.image.exists())
 

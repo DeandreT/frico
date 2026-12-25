@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Real staging CLI to native compare-base, using invented firmware and fixture pins."""
 
+from __future__ import annotations
+
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 import hashlib
@@ -11,7 +13,7 @@ import os
 from pathlib import Path
 import stat
 import sys
-import unittest
+from typing import Protocol, cast
 from unittest import mock
 
 import test_stage
@@ -20,40 +22,56 @@ REPO = Path(__file__).resolve().parents[2]
 # Only this opt-in firmware suite imports native's fixture builders.
 sys.path.insert(0, str(REPO / "native/src"))
 try:
-    spec = importlib.util.spec_from_file_location("_frico_native_fixture_builders", REPO / "native/tests/fixtures.py")
+    spec = importlib.util.spec_from_file_location(
+        "_frico_native_fixture_builders", REPO / "native/tests/fixtures.py"
+    )
     assert spec is not None and spec.loader is not None
-    fixtures = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixtures)
+    _loaded_fixtures = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(_loaded_fixtures)
     from frico_native import build_native_bundle, compare_bundle_to_base
     from frico_native import cli as native_cli
+    from frico_native.pins import KernelPinSpec
 finally:
     sys.path.remove(str(REPO / "native/src"))
+
+
+class _NativeFixtures(Protocol):
+    def populate_minimal_steamframe_base(self, base_dir: Path) -> Path: ...
+    def build_synthetic_kernel_dir(self, kernel_dir: Path) -> KernelPinSpec: ...
+    def build_synthetic_target_pkg_dir(
+        self, pkg_dir: Path
+    ) -> tuple[list[object], Path, str]: ...
+
+
+fixtures = cast(_NativeFixtures, _loaded_fixtures)
 
 ZAP = "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap"
 WIFI_BOARD = "usr/lib/firmware/ath11k/QCA6390/hw2.0/board.bin"
 DEVICE_ACDB = "usr/lib/pico4-audio/acdb/device.acdb"
 
 
-def fingerprint(root: Path):
+def fingerprint(root: Path) -> dict[Path, tuple[int, int, int, int, str | None]]:
     """Detect changed modes, links, bytes or entries, without following symlinks."""
-    state = {}
+    state: dict[Path, tuple[int, int, int, int, str | None]] = {}
     for path in (root, *sorted(root.rglob("*"))):
         st = path.lstat()
-        material = None
+        material: str | None = None
         if stat.S_ISLNK(st.st_mode):
             material = os.readlink(path)
         elif stat.S_ISREG(st.st_mode):
             material = hashlib.sha256(path.read_bytes()).hexdigest()
-        state[path.relative_to(root)] = (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, material)
+        state[path.relative_to(root)] = (
+            st.st_mode,
+            st.st_uid,
+            st.st_gid,
+            st.st_mtime_ns,
+            material,
+        )
     return state
 
 
-class NativeCompareStageTests(unittest.TestCase):
-    setUp = test_stage.StageTests.setUp
-    fixture = test_stage.StageTests.fixture
-    cli = test_stage.StageTests.cli
-
-    def native_fixture(self):
+class NativeCompareStageTests(test_stage.StageFixtureCase):
+    def native_fixture(self) -> tuple[Path, Path, KernelPinSpec]:
         kernel = self.root / "kernel"
         packages = self.root / "packages"
         bundle = self.root / "native"
@@ -61,30 +79,55 @@ class NativeCompareStageTests(unittest.TestCase):
         kpin = fixtures.build_synthetic_kernel_dir(kernel)
         selections, sums, sums_sha = fixtures.build_synthetic_target_pkg_dir(packages)
         build_native_bundle(
-            kernel_dir=kernel, pkg_dir=packages, out_dir=bundle, sha256sums_path=sums,
-            kernel_pin_spec=kpin, target_selections_override=selections,
+            kernel_dir=kernel,
+            pkg_dir=packages,
+            out_dir=bundle,
+            sha256sums_path=sums,
+            kernel_pin_spec=kpin,
+            target_selections_override=selections,
             expected_sha256sums_sha256=sums_sha,
         )
         return base, bundle, kpin
 
-    def compare(self, base, bundle, kpin, stage=None, *, fmt="json"):
-        args = ["compare-base", "--bundle", str(bundle), "--base-dir", str(base), "--format", fmt]
+    def compare(
+        self,
+        base: Path,
+        bundle: Path,
+        kpin: KernelPinSpec,
+        stage: Path | None = None,
+        *,
+        fmt: str = "json",
+    ) -> tuple[int, str, str]:
+        args = [
+            "compare-base",
+            "--bundle",
+            str(bundle),
+            "--base-dir",
+            str(base),
+            "--format",
+            fmt,
+        ]
         if stage is not None:
             args.extend(("--firmware-stage", str(stage)))
         stdout, stderr = io.StringIO(), io.StringIO()
         # The normal command has no such option. The fixture uses the same Python-only
         # kernel pin hook as native's tests and still runs real bundle and target verification.
         with (
-            mock.patch.object(native_cli, "compare_bundle_to_base", partial(compare_bundle_to_base, kernel_pin_spec=kpin)),
-            redirect_stdout(stdout), redirect_stderr(stderr),
+            mock.patch.object(
+                native_cli,
+                "compare_bundle_to_base",
+                partial(compare_bundle_to_base, kernel_pin_spec=kpin),
+            ),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
         ):
             rc = native_cli.main(args)
         return rc, stdout.getvalue(), stderr.getvalue()
 
-    def test_real_firmware_stage_to_native_comparison(self):
+    def test_real_firmware_stage_to_native_comparison(self) -> None:
         vendor_image = test_stage.vendor_image
 
-        def split_zap(vendor):
+        def split_zap(vendor: Path) -> bytes:
             (vendor / "firmware/a650_zap.mdt").write_bytes(test_stage.mdt())
             (vendor / "firmware/a650_zap.b00").write_bytes(test_stage.SEGMENT)
             return vendor_image(vendor)
@@ -111,16 +154,20 @@ class NativeCompareStageTests(unittest.TestCase):
         self.assertEqual(rc, 0, stderr)
         self.assertIn("Private firmware stage: stage_compatible", text)
         self.assertNotIn(str(self.output), text)
-        self.assertEqual([fingerprint(path) for path in (base, bundle, self.output)], stable)
+        self.assertEqual(
+            [fingerprint(path) for path in (base, bundle, self.output)], stable
+        )
 
         optional = self.root / "without-bluetooth"
         staged = self.cli(ota, output=optional)
         self.assertEqual(staged.returncode, 0, staged.stderr)
         rc, text, stderr = self.compare(base, bundle, kpin, optional)
         self.assertEqual(rc, 0, stderr + text)
-        self.assertEqual(json.loads(text)["firmware_stage"]["bluetooth"], "not_staged_optional")
+        self.assertEqual(
+            json.loads(text)["firmware_stage"]["bluetooth"], "not_staged_optional"
+        )
 
-        def assert_rejected(expected):
+        def assert_rejected(expected: str) -> None:
             before = [fingerprint(path) for path in (base, bundle, self.output)]
             rc, text, stderr = self.compare(base, bundle, kpin, self.output)
             self.assertEqual(rc, 2, stderr)
@@ -128,7 +175,9 @@ class NativeCompareStageTests(unittest.TestCase):
             self.assertIn(expected, text)
             self.assertNotIn(str(self.output), text + stderr)
             self.assertNotIn("private-sentinel", text + stderr)
-            self.assertEqual([fingerprint(path) for path in (base, bundle, self.output)], before)
+            self.assertEqual(
+                [fingerprint(path) for path in (base, bundle, self.output)], before
+            )
 
         for relative, data, expected in (
             (ZAP + ".b00", b"wrong length", "wrong-sized MDT sibling"),
@@ -175,15 +224,26 @@ class NativeCompareStageTests(unittest.TestCase):
         assert_rejected("mode 0700 directory")
         self.output.chmod(0o700)
 
-        (base / "etc/os-release").write_text("ID=steamos\nVARIANT_ID=steamdeck\n", encoding="ascii")
+        (base / "etc/os-release").write_text(
+            "ID=steamos\nVARIANT_ID=steamdeck\n", encoding="ascii"
+        )
         assert_rejected("Resolve base or overlay compatibility blockers")
         self.assertEqual(hashlib.sha256(ota.read_bytes()).digest(), ota_before)
 
         # Without the fixture hook, the CLI must reject the synthetic bundle before stage inspection.
         stderr = io.StringIO()
         with redirect_stderr(stderr):
-            rc = native_cli.main(["compare-base", "--bundle", str(bundle), "--base-dir", str(base),
-                                  "--firmware-stage", str(self.output)])
+            rc = native_cli.main(
+                [
+                    "compare-base",
+                    "--bundle",
+                    str(bundle),
+                    "--base-dir",
+                    str(base),
+                    "--firmware-stage",
+                    str(self.output),
+                ]
+            )
         self.assertEqual(rc, 2)
         self.assertIn("invalid or unverified bundle", stderr.getvalue())
         self.assertNotIn(str(self.output), stderr.getvalue())
