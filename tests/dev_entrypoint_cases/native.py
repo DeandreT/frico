@@ -40,6 +40,7 @@ class NativeCases(unittest.TestCase):
                     include_wifi=True,
                     include_audio=True,
                     assemble_rootfs=True,
+                    pico_only_driver=root / "driver.so",
                     output_format="json",
                     runner=runner,
                 )
@@ -73,6 +74,8 @@ class NativeCases(unittest.TestCase):
                     "--include-wifi",
                     "--include-audio",
                     "--assemble-rootfs",
+                    "--pico-only-driver",
+                    str(root / "driver.so"),
                 ],
             )
             self.assertEqual(
@@ -110,6 +113,7 @@ class NativeCases(unittest.TestCase):
                 "--include-wifi",
                 "--include-audio",
                 "--assemble-rootfs",
+                "--pico-only-driver",
             ):
                 self.assertNotIn(opt_flag, default_cmd)
 
@@ -164,6 +168,10 @@ class NativeCases(unittest.TestCase):
                     "Offline native inputs directory not found",
                 ),
                 ({"assemble_rootfs": True}, "--assemble-rootfs requires --base-dir"),
+                (
+                    {"pico_only_driver": root / "driver.so"},
+                    "--pico-only-driver requires --assemble-rootfs",
+                ),
                 ({"include_audio": True}, "--include-audio requires --base-dir"),
                 ({"output_dir": repo / "bundle"}, "outside"),
                 ({"output_dir": inputs}, "already exists"),

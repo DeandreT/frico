@@ -302,6 +302,7 @@ def _cmd_native_build(args: argparse.Namespace) -> int:
         include_wifi=args.include_wifi,
         include_audio=args.include_audio,
         assemble_rootfs=args.assemble_rootfs,
+        pico_only_driver=args.pico_only_driver,
         output_format=args.format,
     )
 
@@ -594,6 +595,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Opt-in (requires --base-dir; no activation or stock replacement): stage separate "
             "SPA_PLUGIN_DIR ALSA override after verifying clean-base PipeWire 1:1.6.8 runtime prerequisites"
         ),
+    )
+    p_nb.add_argument(
+        "--pico-only-driver",
+        type=Path,
+        help="Select the pinned PICO-only OpenVR driver in combined ext4 only",
     )
     p_nb.add_argument(
         "--assemble-rootfs",

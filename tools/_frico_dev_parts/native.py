@@ -28,6 +28,7 @@ def run_native_build(
     include_wifi: bool = False,
     include_audio: bool = False,
     assemble_rootfs: bool = False,
+    pico_only_driver: Path | None = None,
     output_format: str = "text",
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
@@ -81,6 +82,10 @@ def run_native_build(
         cmd.append("--include-audio")
     if assemble_rootfs:
         cmd.append("--assemble-rootfs")
+    if pico_only_driver is not None:
+        if not assemble_rootfs:
+            raise DevToolError("--pico-only-driver requires --assemble-rootfs")
+        cmd.extend(["--pico-only-driver", str(pico_only_driver.absolute())])
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str((repo_root / "native" / "src").resolve())

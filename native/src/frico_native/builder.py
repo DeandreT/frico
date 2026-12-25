@@ -25,7 +25,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import _bundle_files, _bundle_verify, _manager_overlay
+from . import _bundle_files, _bundle_verify, _manager_overlay, _pico_driver
 from ._bundle_files import (
     AUDIO_REPORT,
     BASE_REPORTS,
@@ -226,6 +226,7 @@ def build_native_bundle(
     include_wifi: bool = False,
     include_audio: bool = False,
     assemble_rootfs: bool = False,
+    pico_only_driver: Path | None = None,
     allow_overlay_replace: bool = False,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
@@ -258,6 +259,10 @@ def build_native_bundle(
         kernel_abs = validate_existing_input_dir(kernel_dir, "kernel_dir")
         pkg_abs = validate_existing_input_dir(pkg_dir, "pkg_dir")
         base_abs = validate_offline_base_dir(base_dir) if base_dir is not None else None
+        if pico_only_driver is not None:
+            pico_only_driver = _pico_driver.validate_driver_input(
+                pico_only_driver, assemble_rootfs, allow_overlay_replace
+            )
     except PathSafetyError as exc:
         raise BundleBuildError(str(exc)) from exc
 
@@ -650,6 +655,7 @@ def build_native_bundle(
                     )
 
                 combined_rootfs_record = _assemble_combined_rootfs(
+                    pico_only_driver=pico_only_driver,
                     root_fd=root_fd,
                     out_abs=out_abs,
                     base_abs=base_abs,
@@ -840,6 +846,8 @@ def build_native_bundle(
                 )
                 if enabled
             )
+            if pico_only_driver is not None:
+                handoff_args.extend(["--pico-only-driver", str(pico_only_driver)])
             handoff_args.extend(["--output", "/path/to/new-private-native-bundle"])
         else:
             handoff_action = "compare-base"
