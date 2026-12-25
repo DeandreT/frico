@@ -12,7 +12,15 @@ use crate::confined::open_dir_path;
 
 use super::{Check, Status};
 
+const MAX_DIR_ENTRIES: usize = 64;
+
 pub(super) struct Root(OwnedFd, u64);
+
+pub(super) enum EntryKind {
+    Absent,
+    Regular(u64),
+    Symlink(Vec<u8>),
+}
 
 fn lookup_error(error: Errno) -> Status {
     match error {
@@ -86,6 +94,114 @@ impl Root {
         }
     }
 
+    pub(super) fn open_dir(&self, directory: &str) -> Check<Option<OwnedFd>> {
+        match self.lookup(directory, OFlags::RDONLY | OFlags::DIRECTORY) {
+            Ok(fd) => Ok(Some(fd)),
+            Err("missing") => Ok(None),
+            Err(status) => Err(status),
+        }
+    }
+
+    pub(super) fn stat_child(&self, dir: &OwnedFd, leaf: &str) -> Check<EntryKind> {
+        if leaf.is_empty() || leaf.contains('/') || matches!(leaf, "." | "..") {
+            return Err("unsafe_path");
+        }
+        let node = match fs::openat2(
+            dir,
+            leaf,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(EntryKind::Absent),
+            Err(error) => return Err(lookup_error(error)),
+        };
+        let st = fs::fstat(&node).map_err(lookup_error)?;
+        let kind = FileType::from_raw_mode(st.st_mode);
+        if st.st_dev != self.1
+            || st.st_nlink != 1
+            || (st.st_ino == 256 && kind == FileType::Directory)
+        {
+            return Err("unsafe_path");
+        }
+        match kind {
+            FileType::RegularFile => {
+                let len = u64::try_from(st.st_size).map_err(|_| "unreadable")?;
+                Ok(EntryKind::Regular(len))
+            }
+            FileType::Symlink => {
+                // O_PATH | O_NOFOLLOW pins the symlink inode itself for readlinkat("", ...).
+                let dest = fs::readlinkat(&node, "", Vec::new()).map_err(lookup_error)?;
+                let bytes = dest.into_bytes();
+                if bytes.len() > 4096 {
+                    return Err("limit");
+                }
+                Ok(EntryKind::Symlink(bytes))
+            }
+            _ => Err("unsafe_path"),
+        }
+    }
+
+    pub(super) fn regular_child_present(&self, directory: &str, leaf: &str) -> Check<bool> {
+        let Some(dir) = self.open_dir(directory)? else {
+            return Ok(false);
+        };
+        match self.stat_child(&dir, leaf)? {
+            EntryKind::Absent => Ok(false),
+            EntryKind::Regular(_) => Ok(true),
+            EntryKind::Symlink(_) => Err("unsafe_path"),
+        }
+    }
+
+    pub(super) fn has_conf_entry(
+        &self,
+        directory: &str,
+        exclude: Option<&str>,
+        allow_symlink: bool,
+    ) -> Check<bool> {
+        let Some(dir) = self.open_dir(directory)? else {
+            return Ok(false);
+        };
+        let mut found = false;
+        let entries = Dir::read_from(&dir).map_err(lookup_error)?;
+        for (index, entry) in entries.enumerate() {
+            if index >= MAX_DIR_ENTRIES {
+                return Err("limit");
+            }
+            let entry = entry.map_err(lookup_error)?;
+            let name = entry.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            if !name.ends_with(b".conf") || exclude.map(str::as_bytes) == Some(name) {
+                continue;
+            }
+            let node = fs::openat2(
+                &dir,
+                entry.file_name(),
+                OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+            )
+            .map_err(lookup_error)?;
+            let st = fs::fstat(&node).map_err(lookup_error)?;
+            let kind = FileType::from_raw_mode(st.st_mode);
+            if st.st_dev != self.1
+                || st.st_nlink != 1
+                || (st.st_ino == 256 && kind == FileType::Directory)
+            {
+                return Err("unsafe_path");
+            }
+            match kind {
+                FileType::RegularFile => found = true,
+                FileType::Symlink if allow_symlink => found = true,
+                _ => return Err("unsafe_path"),
+            }
+        }
+        Ok(found)
+    }
+
     pub(super) fn reject_other_config(&self, directory: &str, chosen: &str) -> Check<()> {
         let fd = match self.lookup(directory, OFlags::RDONLY | OFlags::DIRECTORY) {
             Ok(fd) => fd,
@@ -97,7 +213,7 @@ impl Root {
             .and_then(|p| p.strip_prefix('/'));
         let entries = Dir::read_from(&fd).map_err(lookup_error)?;
         for (index, entry) in entries.enumerate() {
-            if index >= 64 {
+            if index >= MAX_DIR_ENTRIES {
                 return Err("limit");
             }
             let entry = entry.map_err(lookup_error)?;

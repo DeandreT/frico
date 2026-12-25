@@ -2,6 +2,7 @@
 //! Bounded observations of a caller-declared system-only session layout.
 
 mod files;
+mod packaged;
 mod profile;
 
 use std::fs::{File, Metadata};
@@ -11,6 +12,7 @@ use std::path::Path;
 use crate::elf::{EM_AARCH64, Header, PT_LOAD, Segment};
 
 use files::Root;
+pub use packaged::{PACKAGED_POLICY, PackagedSessionObservation, inspect_packaged_session};
 pub use profile::{POLICY, Profile};
 
 type Status = &'static str;
