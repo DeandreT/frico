@@ -17,6 +17,7 @@ use super::{
 mod adb_policy;
 mod cli;
 mod identity_intake;
+mod steam_launch;
 
 const PROTOCOL: &str = "frico.assessment.bridge.v1";
 
@@ -71,6 +72,9 @@ enum Request {
     EvaluateAdbPolicy {
         inputs: adb_policy::Input,
     },
+    EvaluateSteamLaunch {
+        inputs: Box<steam_launch::Input>,
+    },
 }
 
 #[derive(Serialize)]
@@ -85,6 +89,7 @@ enum Report {
     PowerMatrix(crate::power::matrix::MatrixFindings),
     IntakeIdentity(identity_intake::IdentityReport),
     AdbPolicy(adb_policy::Report),
+    SteamLaunch(steam_launch::Report),
 }
 
 #[derive(Serialize)]
@@ -135,6 +140,12 @@ pub fn run(input: impl Read) -> Result<Response, FricoError> {
         return Err(invalid_request());
     }
     let result = match request {
+        Request::EvaluateSteamLaunch { inputs } => {
+            return Ok(Response {
+                protocol: PROTOCOL,
+                result: Report::SteamLaunch(inputs.evaluate(raw.len())?),
+            });
+        }
         Request::EvaluateAdbPolicy { inputs } => {
             return Ok(Response {
                 protocol: PROTOCOL,

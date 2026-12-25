@@ -307,3 +307,130 @@ class TestSteamSessionCompare(unittest.TestCase):
                 self.assertEqual((rc, stderr), (2, ""))
                 self.assertFalse(json.loads(stdout)["firmware_stage"]["passed"])
                 self.assertEqual(audit.call_count, 2)
+
+    def test_masks_changed_aliases_and_symlink_escapes_preserve_static_contract(self) -> None:
+        graph = import_steam_launch_graph()
+        overlay = self.bundle / "target/overlay"
+
+        # 0-byte drop-in mask neutralizes a lower-tier bad drop-in; continuations and resets work.
+        write(self.vendor / f"{GAMESCOPE}.d/10-bad.conf", b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope --backend drm\n")
+        write(self.local / f"{GAMESCOPE}.d/10-bad.conf", b"")
+        write(
+            self.local / f"{GAMESCOPE}.d/20-reset.conf",
+            b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope \\\n; comment\n--backend=openvr -- --backend=drm\n",
+        )
+        self.session("static_launch_contract_satisfied")
+        (self.local / f"{GAMESCOPE}.d/10-bad.conf").unlink()
+        (self.vendor / f"{GAMESCOPE}.d/10-bad.conf").unlink()
+        (self.local / f"{GAMESCOPE}.d/20-reset.conf").unlink()
+
+        # Broad drop-in directory is inconclusive.
+        (self.local / "service.d").mkdir(parents=True)
+        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][GAMESCOPE], "unsupported_broad_dropins")
+        (self.local / "service.d").rmdir()
+
+        # 0-byte unit mask blocks the service.
+        write(self.local / STEAMVR, b"")
+        self.assertEqual(self.session("blocked")["steam_session"]["services"][STEAMVR], "masked")
+        (self.local / STEAMVR).unlink()
+
+        # Changed unit alias outside unit tiers is inconclusive; launcher alias to matching file passes,
+        # while launcher alias to a different binary or payload link to another directory is inconclusive.
+        alt_unit = self.base / "etc/custom-steamvr.service"
+        write(alt_unit, (self.vendor / STEAMVR).read_bytes())
+        (self.local / STEAMVR).symlink_to("/etc/custom-steamvr.service")
+        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAMVR], "unsupported_unit_alias")
+        (self.local / STEAMVR).unlink()
+        alt_unit.unlink()
+
+        steam_alias = self.base / "usr/bin/steam"
+        steam_alias.symlink_to("../lib/steam/steamrtarm64/steam")
+        write(self.local / STEAM, b"[Service]\nExecStart=/usr/bin/steam -vrgamepadui\n")
+        self.session("static_launch_contract_satisfied")
+        steam_alias.unlink()
+        write(steam_alias, executable_elf(), 0o755)
+        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAM], "unsupported_launcher")
+        steam_alias.unlink()
+        (self.local / STEAM).unlink()
+
+        vrserver = self.base / VR_BIN / "vrserver"
+        vrserver_bytes = vrserver.read_bytes()
+        vrserver.unlink()
+        vrserver.symlink_to("/usr/bin/gamescope")
+        self.assertEqual(self.session("inconclusive")["steam_session"]["steamvr_binaries"]["vrserver"], "unsupported_payload_link")
+        vrserver.unlink()
+        write(vrserver, vrserver_bytes, 0o755)
+
+        # Shebang wrapper at expected launcher path is unsupported_launcher (inconclusive).
+        vrstartup = self.base / VR_BIN / "vrstartup"
+        vrstartup_bytes = vrstartup.read_bytes()
+        write(vrstartup, b"#!/bin/sh\nexit 0\n", 0o755)
+        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAMVR], "unsupported_launcher")
+        write(vrstartup, vrstartup_bytes, 0o755)
+
+        # Non-symlink regular file in .wants is invalid_dependency_link (blocked).
+        wants_steam = self.vendor / f"{TARGET}.wants/{STEAM}"
+        wants_target = os.readlink(wants_steam)
+        wants_steam.unlink()
+        write(wants_steam, b"[Service]\n")
+        self.assertEqual(self.session("blocked")["steam_session"]["target"]["status"], "invalid_dependency_link")
+        wants_steam.unlink()
+        wants_steam.symlink_to(wants_target)
+
+        # Direct launch_graph checks for escaping symlink, symlink loop, private tree exclusion and runtime tree.
+        (self.local / STEAMVR).symlink_to("../../../../../../etc/passwd")
+        escaped = graph.inspect_static_launch_graph(self.base, overlay)
+        self.assertEqual((escaped["status"], escaped["services"][STEAMVR]), ("blocked", "escaping_symlink"))
+        (self.local / STEAMVR).unlink()
+
+        (self.local / STEAMVR).symlink_to("loop.service")
+        (self.local / "loop.service").symlink_to(STEAMVR)
+        looped = graph.inspect_static_launch_graph(self.base, overlay)
+        self.assertEqual((looped["status"], looped["services"][STEAMVR]), ("blocked", "symlink_loop"))
+        (self.local / STEAMVR).unlink()
+        (self.local / "loop.service").unlink()
+
+        (self.local / STEAMVR).symlink_to(f"/home/{PRIVATE}/steamvr.service")
+        excluded = graph.inspect_static_launch_graph(self.base, overlay)
+        self.assertEqual((excluded["status"], excluded["services"][STEAMVR]), ("blocked", "excluded_path"))
+        (self.local / STEAMVR).unlink()
+
+        (self.base / "run/systemd/user").mkdir(parents=True)
+        runtime_tree = graph.inspect_static_launch_graph(self.base, overlay)
+        self.assertEqual((runtime_tree["status"], runtime_tree["issue"]), ("inconclusive", "runtime_unit_tree_present"))
+        (self.base / "run/systemd/user").rmdir()
+
+    def test_unpaired_or_malformed_rust_engine_refuses_without_python_fallback(self) -> None:
+        graph = import_steam_launch_graph()
+        overlay = self.bundle / "target/overlay"
+        with tempfile.TemporaryDirectory() as empty_prefix:
+            empty_base = Path(empty_prefix) / "empty-base"
+            empty_base.mkdir()
+            with (
+                mock.patch.dict(os.environ),
+                mock.patch("sys.prefix", empty_prefix),
+            ):
+                os.environ.pop("FRICO_RS_BIN", None)
+                for tree in (self.base, empty_base):
+                    unpaired = graph.inspect_static_launch_graph(tree, overlay)
+                    self.assertEqual(
+                        unpaired,
+                        {
+                            "status": "inconclusive",
+                            "passed": False,
+                            "runtime_verified": False,
+                            "inputs_executed": False,
+                            "issue": "rust_launch_policy_unavailable",
+                        },
+                    )
+        bad_reply = mock.Mock(returncode=0, stdout=b'{"protocol":"wrong","result":{}}')
+        with mock.patch.object(graph, "run_engine", return_value=bad_reply):
+            malformed = graph.inspect_static_launch_graph(self.base, overlay)
+            self.assertEqual((malformed["status"], malformed["issue"]), ("inconclusive", "rust_launch_policy_unavailable"))
+        with mock.patch.object(graph, "run_engine", side_effect=graph.EngineUnavailable()):
+            report = self.session("inconclusive")
+            self.assertEqual(report["steam_session"]["issue"], "rust_launch_policy_unavailable")
+            rc, text, stderr = self.cli("--check-steam-session", fmt="text")
+            self.assertEqual((rc, stderr), (2, ""))
+            self.assertIn("rust_launch_policy_unavailable", text)
+            self.assertNotIn(PRIVATE, text)

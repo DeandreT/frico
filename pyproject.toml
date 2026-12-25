@@ -97,6 +97,7 @@ src = ["src", "system/src", "tools"]
 "tools/_frico_dev_parts/suites.py" = "py311"
 "tools/_frico_dev_parts/vm.py" = "py311"
 "tools/python_quality.py" = "py315"
+"xr/session/frico_xr_session/launch_graph.py" = "py310"
 
 [tool.ruff.lint]
 extend-select = ["ANN", "I", "PYI"]
