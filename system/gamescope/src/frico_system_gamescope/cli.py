@@ -237,6 +237,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sbx.add_argument("--timeout", type=int, default=30)
     p_sbx.add_argument("--format", choices=("text", "json"), default="text")
+    client = sub.add_parser(
+        "compose-client-libraries",
+        help="Add pinned GTK2 and IBus libraries to a fresh copy of the shipped Gamescope base",
+    )
+    client.add_argument(
+        "--base-dir", required=True, type=Path, help="compose-base output's base/ tree"
+    )
+    client.add_argument("--inputs-dir", required=True, action="append", type=Path)
+    client.add_argument(
+        "--output", required=True, type=Path, help="New private output containing base/"
+    )
+    client.add_argument(
+        "--probe-loader",
+        action="store_true",
+        help="Test ARM64 SONAMEs in isolated QEMU",
+    )
+    client.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -244,6 +261,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "compose-client-libraries":
+            from .client_libraries import compose_client_libraries
+
+            result = compose_client_libraries(
+                args.base_dir,
+                args.inputs_dir,
+                args.output,
+                probe_loader=args.probe_loader,
+            )
+            _emit(
+                result,
+                args.format,
+                [
+                    f"Client libraries: {result['base_dir']}",
+                    f"Tree SHA-256: {result['tree_sha256']}",
+                    f"ARM64 loader tested: {result['loader_verified']} (Steam not run)",
+                ],
+            )
+            return 0
+
         if args.command == "layer-inputs":
             res = describe_layer_inputs(delta_manifest_path=args.manifest)
             lines = [
