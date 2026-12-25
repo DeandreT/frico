@@ -94,6 +94,8 @@ PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope verify-sandbox
 
 Importable Python API (`frico_system_gamescope`): `describe_layer_inputs`, `plan_gamescope_layer`, `build_gamescope_layer`, `verify_gamescope_layer`, `compose_base_with_gamescope`, `verify_composed_base`, `check_composed_viability`, `inspect_composed_session`, `compose_and_verify_ext4`, `verify_sandbox_execution`, `LAYER_NAME`, `COMPATIBLE_BASE_PROFILE`, `DELTA_MANIFEST_RELPATH`.
 
+`check-viability` exit codes: `0` when all reported ELFs are viable (ABI/4 KiB page-size compatible, valid ELF, resolved `PT_INTERP`, and satisfied `DT_NEEDED`) and all script `#!` interpreters resolve across the composed base and any supplied `--target-overlay-dir`; `1` on any reported nonviable ELF, missing SONAME, or unresolved interpreter; and `2` on input or paired `frico-rs` errors. JSON reports still record `boot_ready: false`, and `frico_system_base check-viability` retains its diagnostic exit behavior.
+
 ## Offline Tests
 
 ```bash
