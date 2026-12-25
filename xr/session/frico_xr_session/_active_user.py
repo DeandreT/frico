@@ -23,12 +23,18 @@ from ._systemd_env import (
     _KNOWN_STEAMVR_DROPIN_NAMES,
     BASALT_SO_PATH,
     BASALT_VIO_CONFIG_PATH,
+    PACKAGED_DECKARD_MESAVARS_ENV,
+    PACKAGED_DECKARD_MESAVARS_PATH,
+    PACKAGED_MESAVARS_PIN,
     RECOMMENDED_STEAMVR_PACING_ENV,
     RECOMMENDED_STEAMVR_USER_ENV,
     STEAMVR_USER_ENV_DROPIN_REL,
     SWAPCHAIN_LAYER_DISABLE_ENV,
     apply_systemd_env_ops,
     parse_systemd_env_dropin,
+    summarize_packaged_env,
+    verify_base_vendor_unit_file,
+    verify_pinned_base_file,
 )
 from ._user_units import (
     _effective_staged_dropins,
@@ -88,6 +94,7 @@ def _validate_steamvr_env_dropins(
     user_seed_dropin_seen = False
     all_env_ops: list[tuple[str, ...]] = []
     all_unset_ops: list[tuple[str, ...]] = []
+    env_file_vars: tuple[tuple[str, str], ...] = ()
     exec_start: list[str] = []
     custom_dropin_idx: dict[str, int] = {}
 
@@ -125,7 +132,17 @@ def _validate_steamvr_env_dropins(
                 {"code": f"steamvr_service_{status}", "message": f"{path}: {status}"}
             )
         else:
-            parsed_u = parse_systemd_env_dropin(text)
+            vendor_base_unit = (
+                winning_unit["tier"] == "system_lib"
+                and winning_unit["layer"] == "base_root"
+                and verify_base_vendor_unit_file(
+                    root, "usr/lib/systemd/user/steamvr.service", max_text_bytes
+                )
+                == "ok"
+            )
+            parsed_u = parse_systemd_env_dropin(
+                text, allow_packaged_mesavars_env_file=vendor_base_unit
+            )
             winning_unit["unsupported_features"] = parsed_u["unsupported_features"]
             if parsed_u["unsupported_features"]:
                 winning_unit["status"] = "unsupported_override"
@@ -137,6 +154,31 @@ def _validate_steamvr_env_dropins(
                         + ").",
                     }
                 )
+            if parsed_u["packaged_env_file"] == PACKAGED_DECKARD_MESAVARS_PATH:
+                mv_status = verify_pinned_base_file(root, PACKAGED_MESAVARS_PIN)
+                winning_unit["packaged_env_file"] = {
+                    "path": PACKAGED_DECKARD_MESAVARS_PATH,
+                    "status": mv_status,
+                }
+                if mv_status == "matched" and not parsed_u["unsupported_features"]:
+                    env_file_vars = PACKAGED_DECKARD_MESAVARS_ENV
+                elif mv_status != "matched":
+                    unsafe_hit |= mv_status in _UNSAFE_STATUSES
+                    if winning_unit["status"] == "ok":
+                        winning_unit["status"] = (
+                            mv_status
+                            if mv_status in _UNSAFE_STATUSES
+                            else f"packaged_env_file_{mv_status}"
+                        )
+                    errors.append(
+                        {
+                            "code": f"steamvr_packaged_env_file_{mv_status}",
+                            "message": (
+                                f"{path}: pinned packaged EnvironmentFile "
+                                f"{PACKAGED_DECKARD_MESAVARS_PATH} invalid ({mv_status})."
+                            ),
+                        }
+                    )
             all_env_ops.extend(parsed_u["env_ops"])
             all_unset_ops.extend(parsed_u["unset_ops"])
             exec_start.extend(parsed_u["exec_start"])
@@ -340,7 +382,9 @@ def _validate_steamvr_env_dropins(
         all_unset_ops.extend(parsed["unset_ops"])
         exec_start.extend(parsed["exec_start"])
 
-    merged_env = apply_systemd_env_ops(all_env_ops, all_unset_ops)
+    merged_env = apply_systemd_env_ops(
+        all_env_ops, all_unset_ops, env_file_vars=env_file_vars
+    )
     launch_status = winning_unit["status"] if winning_unit is not None else "missing"
     if launch_status == "ok":
         launch_status = _exec_start_status(root, exec_start)
@@ -360,6 +404,7 @@ def _validate_steamvr_env_dropins(
                 "files": [],
                 "effective_basalt_env": {},
                 "effective_pacing_env": {},
+                "effective_packaged_env": {},
                 "observed_sources": [],
                 "errors": [],
                 "unsafe": False,
@@ -571,6 +616,9 @@ def _validate_steamvr_env_dropins(
             for k in RECOMMENDED_STEAMVR_PACING_ENV
             if k in merged_env
         },
+        "effective_packaged_env": (
+            summarize_packaged_env(merged_env) if env_file_vars and not errors else {}
+        ),
         "observed_sources": sorted(observed_sources),
         "errors": all_errors,
         "unsafe": unsafe_hit,
