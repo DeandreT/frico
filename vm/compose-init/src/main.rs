@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Static initramfs PID 1. This program never runs another executable.
 
+mod ext4;
 mod fixture;
 mod mounts;
 mod session_binding;
@@ -8,16 +9,16 @@ mod system_observation;
 mod tree;
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use mounts::{LOWER, MERGED, Mounts, Options};
+use mounts::{LOWER, MERGED, Mode, Mounts, Options};
 use tree::{Counts, Index};
 
 type Check<T> = Result<T, &'static str>;
 
-fn bounded_read(path: &str, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn bounded_read(path: &str, limit: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut data)?;
     if data.len() as u64 > limit {
@@ -47,7 +48,7 @@ fn same_directory(lower: &Path, merged: &Path) -> Check<()> {
     Ok(())
 }
 
-fn refuse_write(tree: &str) -> Check<()> {
+pub(crate) fn refuse_write(tree: &str) -> Check<()> {
     let probe = Path::new(tree).join(".frico-compose-write-check");
     match probe.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -102,24 +103,46 @@ fn main() {
         std::process::exit(2);
     }
     let input = bounded_read("/compose-options", 128).unwrap_or_default();
-    if let Some(options) = Options::parse(&input) {
+    if let Some(mode) = Mode::parse(&input) {
         let mut mounts = Mounts::default();
-        let mut result = inspect(&mut mounts, options);
-        if mounts.close().is_err() {
-            result = Err("unmount");
+        match mode {
+            Mode::Btrfs(options) => {
+                let mut result = inspect(&mut mounts, options);
+                if mounts.close().is_err() {
+                    result = Err("unmount");
+                }
+                let nonce = options.nonce;
+                match result {
+                    Ok(counts) => println!(
+                        "FRICO_COMPOSE_BTRFS {nonce} pass {} {} {} {}",
+                        options.subvolid,
+                        counts.leaves,
+                        counts.shared,
+                        u8::from(options.metadata_fixture)
+                    ),
+                    Err(code) => println!("FRICO_COMPOSE_BTRFS {nonce} fail {code}"),
+                }
+                println!("FRICO_COMPOSE_BTRFS {nonce} shutdown");
+            }
+            Mode::Ext4(options) => {
+                let mut result = ext4::inspect(&mut mounts, options);
+                if mounts.close().is_err() {
+                    result = Err("unmount");
+                }
+                let nonce = options.nonce;
+                match result {
+                    Ok(counts) => println!(
+                        "FRICO_COMPOSE {nonce} pass {} {} {}",
+                        counts.leaves,
+                        counts.shared,
+                        u8::from(options.metadata_fixture)
+                    ),
+                    Err(code) => println!("FRICO_COMPOSE {nonce} fail {code}"),
+                }
+                println!("FRICO_COMPOSE {nonce} shutdown");
+            }
         }
-        let nonce = options.nonce;
-        match result {
-            Ok(counts) => println!(
-                "FRICO_COMPOSE_BTRFS {nonce} pass {} {} {} {}",
-                options.subvolid,
-                counts.leaves,
-                counts.shared,
-                u8::from(options.metadata_fixture)
-            ),
-            Err(code) => println!("FRICO_COMPOSE_BTRFS {nonce} fail {code}"),
-        }
-        println!("FRICO_COMPOSE_BTRFS {nonce} shutdown");
+        let _ = io::stdout().flush();
     }
     // SAFETY: PID 1 requests poweroff of the isolated QEMU machine only.
     unsafe { libc::reboot(libc::RB_POWER_OFF) };

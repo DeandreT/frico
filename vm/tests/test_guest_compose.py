@@ -2,16 +2,14 @@
 """Focused offline tests; these fixtures never mount a filesystem or start QEMU."""
 
 from argparse import Namespace
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import struct
-import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -19,6 +17,12 @@ from unittest.mock import Mock, patch
 
 from frico_vm import guest_compose as compose
 from frico_vm import guest_compose_btrfs as btrfs
+from frico_vm.manifest import (
+    ELF_CLASS_64,
+    ELF_DATA_LSB,
+    ELF_MACHINE_AARCH64,
+    ELF_MAGIC,
+)
 
 
 def raw_header():
@@ -29,6 +33,37 @@ def raw_header():
     struct.pack_into("<HH", data, 1024 + 56, 0xEF53, 1)
     struct.pack_into("<III", data, 1024 + 92, 0, 0x40, 0)
     return data
+
+
+def synthetic_static_aarch64_elf():
+    """Minimal syntactically valid static ARM64 ET_EXEC ELF for offline wiring tests."""
+    image = bytearray(128)
+    image[0:4] = ELF_MAGIC
+    image[4] = ELF_CLASS_64
+    image[5] = ELF_DATA_LSB
+    image[6] = 1
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        image,
+        16,
+        2,
+        ELF_MACHINE_AARCH64,
+        1,
+        0x400000,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    struct.pack_into(
+        "<IIQQQQQQ", image, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 4096
+    )
+    return bytes(image)
 
 
 def file_record(path, data):
@@ -239,28 +274,45 @@ class GuestComposeTests(unittest.TestCase):
         self.assertNotIn("-virtfs", command)
         self.assertNotIn("systemd", command[command.index("-append") + 1])
 
-    @unittest.skipUnless(shutil.which("awk"), "host awk is required for the script regression")
-    def test_guest_mountinfo_awk_accepts_only_read_only_system_first(self):
-        script = Path(compose.__file__).with_name("guest_compose_guest.sh").read_text()
-        awk = script.split('-v merged="$merged" \'\n', 1)[1].split("\n' /proc/self/mountinfo", 1)[0]
-        mountinfo = (
-            "10 1 259:0 / /work/system ro,nosuid,nodev,noexec - ext4 /dev/nvme0n1 ro,norecovery\n"
-            "11 1 0:1 /target /work/target ro,nosuid,nodev,noexec - rootfs rootfs rw\n"
-            "12 1 0:2 / /work/merged ro,nosuid,nodev,noexec - overlay overlay "
-            "ro,lowerdir=/work/system:/work/target\n"
+    def test_shell_pid1_removed_and_rust_options_and_elf_validation_enforced(self):
+        self.assertFalse(Path(compose.__file__).with_name("guest_compose_guest.sh").exists())
+        nonce = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(
+            compose.encode_ext4_compose_options(nonce, False),
+            f"{nonce} ext4 0\n".encode("ascii"),
         )
-        command = ["awk", "-v", "system_mount=/work/system", "-v", "target=/work/target",
-                   "-v", "merged=/work/merged", awk]
-        for text, expected in (
-            (mountinfo, 0),
-            (mountinfo.replace("ro,norecovery", "ro"), 1),
-            (mountinfo.replace("/work/system:/work/target", "/work/target:/work/system"), 1),
-            (mountinfo.replace(":/work/target", ":/work/target,upperdir=/other"), 1),
-            (mountinfo.replace("noexec", "exec"), 1),
+        self.assertEqual(
+            compose.encode_ext4_compose_options(nonce, True),
+            f"{nonce} ext4 1\n".encode("ascii"),
+        )
+        for bad_nonce, bad_meta in (
+            ("short", False),
+            (nonce.upper(), False),
+            ("g" * 32, False),
+            (f"{nonce}\n", False),
+            (nonce, 1),
+            (nonce, 0),
         ):
-            with self.subTest(expected=expected, mountinfo=text):
-                result = subprocess.run(command, input=text, text=True, capture_output=True, timeout=3)
-                self.assertEqual(result.returncode, expected, result.stderr)
+            with (
+                self.subTest(nonce=bad_nonce, metadata=bad_meta),
+                self.assertRaisesRegex(compose.ComposeError, "^invalid_compose_options$"),
+            ):
+                compose.encode_ext4_compose_options(bad_nonce, bad_meta)
+
+        valid = synthetic_static_aarch64_elf()
+        compose._validate_compose_init_elf(valid)
+        for offset, value in ((18, 62), (16, 3), (64, 2), (64, 3), (68, 4), (24, 121)):
+            mutated = bytearray(valid)
+            mutated[offset] = value
+            with (
+                self.subTest(offset=offset, value=value),
+                self.assertRaisesRegex(compose.ComposeError, "^init_not_static_aarch64$"),
+            ):
+                compose._validate_compose_init_elf(bytes(mutated))
+        with self.assertRaisesRegex(compose.ComposeError, "^init_not_static_aarch64$"):
+            compose._validate_compose_init_elf(b"#!/usr/bin/busybox sh\n")
+        with self.assertRaisesRegex(compose.ComposeError, "^init_not_static_aarch64$"):
+            compose._validate_compose_init_elf(valid + b"\0" * (compose.MAX_INIT_BYTES + 1 - len(valid)))
 
     def test_relative_work_dir_passes_absolute_paths_to_qemu_after_cwd_change(self):
         relative = Path("private-work")
@@ -354,6 +406,21 @@ class GuestComposeTests(unittest.TestCase):
     def test_cli_has_no_override_for_kernel_loader_or_vm_devices(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             compose.main(["--linkage"])
+        base = [
+            "--system", str(self.disk), "--system-sha256", hashlib.sha256(self.data).hexdigest(),
+            "--bundle-dir", str(self.root / "bundle"), "--bundle-manifest-sha256", "1" * 64,
+            "--work-dir", str(self.root),
+        ]
+        for extra in ([], ["--inputs-dir", str(self.root / "unused-inputs")]):
+            out = io.StringIO()
+            with (
+                patch.object(compose, "run", return_value={"passed": True}) as runner,
+                redirect_stdout(out),
+            ):
+                rc = compose.main(base + extra)
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out.getvalue()), {"passed": True})
+            self.assertEqual(runner.call_count, 1)
 
 
 if __name__ == "__main__":

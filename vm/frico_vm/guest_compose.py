@@ -23,8 +23,13 @@ import time
 import zlib
 
 from ._package_snapshot import PackageSnapshotError, verified_package_path
-from .initramfs import CpioEntry, encode_cpio_newc, extract_allowlisted_entries
-from .manifest import load_manifest, resolve_input_file, sha256_file
+from .initramfs import CpioEntry, encode_cpio_newc
+from .manifest import (
+    ManifestError,
+    load_manifest,
+    sha256_file,
+    validate_aarch64_elf_bytes,
+)
 from .native_boot import _import_frico_native, build_native_boot_qemu_command
 from .runner import _decompress_gzip_kernel, _terminate_process_group
 
@@ -33,12 +38,16 @@ MAX_DISK = 1024 * MIB
 MAX_TARGET = 128 * MIB
 MAX_MEMBER = 64 * MIB
 MAX_RECORD = 2 * MIB
+MAX_INIT_BYTES = 4 * MIB
 MAX_ENTRIES = 4096
 MAX_OUTPUT = 256 * 1024
+INIT_BUILD_TIMEOUT = 120
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+NONCE_RE = re.compile(r"[0-9a-f]{32}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REPO = Path(__file__).resolve().parents[2]
-ATTR_MANIFEST = REPO / "steamframe/manifests/steamframe_systemd_257_foss.json"
+COMPOSE_INIT_CRATE = REPO / "vm/compose-init"
+COMPOSE_INIT_TRIPLE = "aarch64-unknown-linux-musl"
 GUEST_FAILURES = frozenset((
     "setup", "disk", "guest_block_read_only", "lower_mount", "leaf_overlap", "symlink_ancestor", "structure",
     "unsupported_lower", "overlay_mount", "mount_contract", "system_metadata",
@@ -281,7 +290,147 @@ def verified_bootstrap_input(
             raise ComposeError(failure) from None
 
 
-def prepare_bootstrap(bundle: Path, bundle_sha256: str, inputs: Path, scratch: Path, nonce: str, metadata: bool):
+def encode_ext4_compose_options(nonce: str, metadata: bool) -> bytes:
+    """Encode the fixed, distinctly selected ext4 mode options for compose-init."""
+    if not isinstance(nonce, str) or NONCE_RE.fullmatch(nonce) is None or type(metadata) is not bool:
+        raise ComposeError("invalid_compose_options")
+    return f"{nonce} ext4 {1 if metadata else 0}\n".encode("ascii")
+
+
+def _validate_compose_init_elf(data: bytes) -> None:
+    try:
+        validate_aarch64_elf_bytes(data, "compose-init")
+    except ManifestError:
+        raise ComposeError("init_not_static_aarch64") from None
+    if not 64 <= len(data) <= MAX_INIT_BYTES:
+        raise ComposeError("init_not_static_aarch64")
+    (kind,) = struct.unpack_from("<H", data, 16)
+    entry, table = struct.unpack_from("<QQ", data, 24)
+    stride, count = struct.unpack_from("<HH", data, 54)
+    if (
+        kind != 2
+        or entry == 0
+        or entry % 4
+        or stride != 56
+        or not 0 < count <= 32
+        or table < 64
+        or table + stride * count > len(data)
+    ):
+        raise ComposeError("init_not_static_aarch64")
+    executable_entry = False
+    for index in range(count):
+        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
+            "<IIQQQQQQ", data, table + index * stride
+        )
+        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
+            raise ComposeError("init_not_static_aarch64")
+        if segment == 1:  # PT_LOAD
+            if offset + filesz > len(data) or filesz > memsz:
+                raise ComposeError("init_not_static_aarch64")
+            executable_entry |= bool(
+                flags & 1 and address <= entry and entry + 4 <= address + filesz
+            )
+    if not executable_entry:
+        raise ComposeError("init_not_static_aarch64")
+
+
+def _build_compose_init(scratch: Path) -> bytes:
+    """Build the locked static ARM64 compose-init binary offline inside scratch."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise ComposeError("missing_cargo")
+    manifest_path = COMPOSE_INIT_CRATE / "Cargo.toml"
+    lock_path = COMPOSE_INIT_CRATE / "Cargo.lock"
+    if not manifest_path.is_file() or not lock_path.is_file():
+        raise ComposeError("init_build_failed")
+    build_env = os.environ.copy()
+    for name in (
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_BUILD_DIR",
+        "CARGO_BUILD_TARGET",
+        "CARGO_TARGET_DIR",
+    ):
+        build_env.pop(name, None)
+    try:
+        resolved_scratch = scratch.resolve(strict=True)
+        with tempfile.TemporaryDirectory(
+            prefix="compose-init-", dir=resolved_scratch
+        ) as temp:
+            target = Path(temp) / "target"
+            build_env.update(
+                RUSTUP_AUTO_INSTALL="0",
+                CARGO_NET_OFFLINE="true",
+                LC_ALL="C",
+                TMPDIR=temp,
+                CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="rust-lld",
+                RUSTFLAGS=(
+                    "-Zthreads=4 -Clinker-flavor=ld.lld "
+                    "-Ctarget-feature=+crt-static -Crelocation-model=static "
+                    f"--remap-path-prefix={COMPOSE_INIT_CRATE}=/src "
+                    f"--remap-path-prefix={temp}=/tmp"
+                ),
+            )
+            with subprocess.Popen(
+                [
+                    cargo,
+                    "+nightly",
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--offline",
+                    "--no-default-features",
+                    "--manifest-path",
+                    str(manifest_path),
+                    "--target-dir",
+                    str(target),
+                    "--target",
+                    COMPOSE_INIT_TRIPLE,
+                    "--bin",
+                    "compose-init",
+                    "-j",
+                    "4",
+                ],
+                cwd=temp,
+                env=build_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            ) as proc:
+                try:
+                    proc.communicate(timeout=INIT_BUILD_TIMEOUT)
+                except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
+                    _terminate_process_group(proc)
+                    proc.communicate()
+                    if isinstance(exc, KeyboardInterrupt):
+                        raise
+                    raise ComposeError("init_build_timeout") from None
+                if proc.returncode:
+                    raise ComposeError("init_build_failed")
+            binary = target / COMPOSE_INIT_TRIPLE / "release/compose-init"
+            fd = os.open(
+                binary,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            )
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ComposeError("init_build_failed")
+                data = stream.read(MAX_INIT_BYTES + 1)
+    except OSError:
+        raise ComposeError("init_build_failed") from None
+    _validate_compose_init_elf(data)
+    return data
+
+
+def prepare_bootstrap(
+    bundle: Path,
+    bundle_sha256: str,
+    inputs: Path | None,
+    scratch: Path,
+    nonce: str,
+    metadata: bool,
+):
+    del inputs  # Preserved for signature compatibility; ext4 PID 1 is static Rust.
     target, index, leaf_count, dir_count = checked_bundle(bundle, bundle_sha256)
     manifest = load_manifest()
     kernel = manifest.select_kernel("phoenix-7.2-15")
@@ -292,37 +441,16 @@ def prepare_bootstrap(bundle: Path, bundle_sha256: str, inputs: Path, scratch: P
         _decompress_gzip_kernel(compressed, image)
     if sha256_file(image) != (kernel.decompressed_size, kernel.decompressed_sha256):
         raise ComposeError("kernel_pin")
-    pins = {package.name: vars(package) for package in manifest.packages}
-    members = {
-        "busybox": ("usr/bin/busybox",),
-        "glibc": ("usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6"),
-        "attr": ("usr/bin/getfattr", "usr/lib/libattr.so.1", "usr/lib/libattr.so.1.1.2502"),
-    }
-    packages = json.loads(ATTR_MANIFEST.read_bytes())["packages"]
-    pins["attr"] = next(package for package in packages if package["name"] == "attr")
+    options = encode_ext4_compose_options(nonce, metadata)
+    init = _build_compose_init(scratch)
     entries = [CpioEntry(name, stat.S_IFDIR | 0o755) for name in (
-        "dev", "proc", "sys", "work", "target", "usr", "usr/bin", "usr/lib",
+        "dev", "proc", "sys", "work", "target",
     )]
     entries.extend((
-        CpioEntry("lib", stat.S_IFLNK | 0o777, b"usr/lib"),
         CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
-        CpioEntry("dev/null", stat.S_IFCHR | 0o666, rdev_major=1, rdev_minor=3),
-    ))
-    for name, allowed in members.items():
-        pin = pins[name]
-        archive = resolve_input_file(inputs, pin["filename"], ("holo", "packages", pin["repo"]))
-        if archive is None:
-            raise ComposeError(f"missing_bootstrap_{name}")
-        with verified_bootstrap_input(
-            archive, pin["size"], pin["sha256"], f"bootstrap_pin_{name}", scratch=scratch,
-        ) as staged:
-            entries.extend(extract_allowlisted_entries(staged, allowed))
-    script = Path(__file__).with_name("guest_compose_guest.sh").read_bytes()
-    entries.extend((
-        CpioEntry("init", stat.S_IFREG | 0o755, script),
+        CpioEntry("init", stat.S_IFREG | 0o755, init),
         CpioEntry("target-index", stat.S_IFREG | 0o400, index),
-        CpioEntry("compose-options", stat.S_IFREG | 0o400,
-                  f"{nonce} {1 if metadata else 0}\n".encode()),
+        CpioEntry("compose-options", stat.S_IFREG | 0o400, options),
     ))
     initrd = scratch / "initramfs.cpio.gz"
     compressor = zlib.compressobj(level=3, wbits=31)
@@ -409,7 +537,7 @@ def run(args):
                         phase = "bootstrap"
                         nonce = secrets.token_hex(16)
                         image, initrd, leaves, dirs = prepare_bootstrap(
-                            args.bundle_dir, args.bundle_manifest_sha256, args.inputs_dir,
+                            args.bundle_dir, args.bundle_manifest_sha256, getattr(args, "inputs_dir", None),
                             scratch, nonce, args.metadata_fixture,
                         )
                         phase = "qemu"
@@ -448,7 +576,10 @@ def main(argv=None):
     parser.add_argument("--system-sha256", required=True, help="independently known whole-file digest")
     parser.add_argument("--bundle-dir", required=True, type=Path, help="verified standard native bundle")
     parser.add_argument("--bundle-manifest-sha256", required=True, help="independently known bundle manifest digest")
-    parser.add_argument("--inputs-dir", required=True, type=Path, help="staged pinned bootstrap archives")
+    parser.add_argument(
+        "--inputs-dir", type=Path, default=None,
+        help="optional unused compatibility option; ext4 PID 1 is static Rust",
+    )
     parser.add_argument("--work-dir", required=True, type=Path, help="caller-owned 0700 scratch parent")
     parser.add_argument("--timeout", type=int, default=80, metavar="SECONDS")
     parser.add_argument("--metadata-fixture", action="store_true", help="assert the inert fixture metadata contract")
