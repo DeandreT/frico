@@ -5,11 +5,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Any
+from typing import Any, cast
 
 from ._contracts import (
     _SEARCH_SUBDIRS,
@@ -19,7 +18,7 @@ from ._contracts import (
     _is_hex64,
     _ResolvedPin,
 )
-from ._imports import repo_root
+from ._imports import import_frico_system, repo_root
 from .profile import (
     COMPATIBLE_BASE_PROFILE,
     DELTA_MANIFEST_RELPATH,
@@ -224,36 +223,13 @@ def _locate_archive(inputs_dirs: tuple[Path, ...], filename: str) -> Path | None
 
 
 def _hash_regular_file_bounded(path: Path, max_bytes: int) -> tuple[str, int]:
-    limit = max_bytes
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    _, _, integrity, _ = import_frico_system()
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise GamescopeBuildError(f"Cannot open {path.name}: {exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise GamescopeBuildError(f"Input is not a regular file: {path.name}")
-        if st.st_size > limit:
-            raise GamescopeBuildError(
-                f"File {path.name} exceeds bounded size limit ({st.st_size} > {limit})"
-            )
-        hasher = hashlib.sha256()
-        total = 0
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise GamescopeBuildError(
-                    f"File {path.name} grew past bounded size limit"
-                )
-            hasher.update(chunk)
-        return hasher.hexdigest(), total
-    except GamescopeBuildError:
-        raise
-    except OSError as exc:
-        raise GamescopeBuildError(f"Cannot read {path.name}: {exc}") from exc
-    finally:
-        os.close(fd)
+        return cast(
+            "tuple[str, int]",
+            integrity.sha256_file_bounded(
+                path, max_bytes=max_bytes, follow_symlinks=False
+            ),
+        )
+    except integrity.IntegrityError as exc:
+        raise GamescopeBuildError(str(exc)) from exc
