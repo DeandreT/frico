@@ -12,17 +12,19 @@ import shutil
 import stat
 import struct
 import tempfile
+from typing import Any
 import unittest
 from unittest import mock
 
 from fixtures import (
-    build_synthetic_kernel_dir, build_synthetic_target_pkg_dir,
-    make_minimal_elf64, populate_minimal_steamframe_base,
+    build_synthetic_kernel_dir,
+    build_synthetic_target_pkg_dir,
+    make_minimal_elf64,
+    populate_minimal_steamframe_base,
 )
 from frico_native import build_native_bundle, compare_bundle_to_base
 from frico_native._imports import import_frico_steamframe, import_steam_launch_graph
 from frico_native.cli import main
-
 
 TARGET = "gamescope-session.target"
 GAMESCOPE = "gamescope-session.service"
@@ -40,25 +42,42 @@ def write(path: Path, data: bytes, mode: int = 0o644) -> None:
 
 
 def executable_elf(
-    *, machine: int = 183, extra: bytes = b"", entry: int = 0x10100, flags: int = 5, file_size: int = 4096,
+    *,
+    machine: int = 183,
+    extra: bytes = b"",
+    entry: int = 0x10100,
+    flags: int = 5,
+    file_size: int = 4096,
 ) -> bytes:
     # File offset zero maps to virtual address 0x10000.
-    image = bytearray(make_minimal_elf64(machine=machine, extra=extra).ljust(4096, b"\x00"))
+    image = bytearray(
+        make_minimal_elf64(machine=machine, extra=extra).ljust(4096, b"\x00")
+    )
     struct.pack_into("<Q", image, 24, entry)
-    struct.pack_into("<IIQQQQQQ", image, 64, 1, flags, 0, 0x10000, 0, file_size, 4096, 4096)
+    struct.pack_into(
+        "<IIQQQQQQ", image, 64, 1, flags, 0, 0x10000, 0, file_size, 4096, 4096
+    )
     return bytes(image)
 
 
-def fingerprint(root: Path) -> dict:
-    result = {}
+def fingerprint(
+    root: Path,
+) -> dict[Path, tuple[int, int, int, int, str | bytes | None]]:
+    result: dict[Path, tuple[int, int, int, int, str | bytes | None]] = {}
     for path in (root, *root.rglob("*")):
         info = path.lstat()
-        value = None
+        value: str | bytes | None = None
         if stat.S_ISLNK(info.st_mode):
             value = os.readlink(path)
         elif stat.S_ISREG(info.st_mode):
             value = hashlib.sha256(path.read_bytes()).digest()
-        result[path.relative_to(root)] = (info.st_mode, info.st_uid, info.st_gid, info.st_mtime_ns, value)
+        result[path.relative_to(root)] = (
+            info.st_mode,
+            info.st_uid,
+            info.st_gid,
+            info.st_mtime_ns,
+            value,
+        )
     return result
 
 
@@ -75,8 +94,12 @@ class TestSteamSessionCompare(unittest.TestCase):
         selections, sums, sums_sha = build_synthetic_target_pkg_dir(packages)
         cls.bundle = cls.root / "native"
         build_native_bundle(
-            kernel_dir=kernel, pkg_dir=packages, out_dir=cls.bundle, sha256sums_path=sums,
-            kernel_pin_spec=cls.kpin, target_selections_override=selections,
+            kernel_dir=kernel,
+            pkg_dir=packages,
+            out_dir=cls.bundle,
+            sha256sums_path=sums,
+            kernel_pin_spec=cls.kpin,
+            target_selections_override=selections,
             expected_sha256sums_sha256=sums_sha,
         )
 
@@ -94,11 +117,18 @@ class TestSteamSessionCompare(unittest.TestCase):
         }
         write(self.vendor / TARGET, b"[Unit]\nWants=gamescope-session.service\n")
         for name, command in commands.items():
-            write(self.vendor / name, f"[Service]\nExecStart={command}\nEnvironment=TOKEN={PRIVATE}\n".encode())
+            write(
+                self.vendor / name,
+                f"[Service]\nExecStart={command}\nEnvironment=TOKEN={PRIVATE}\n".encode(),
+            )
         self.link(f"{TARGET}.requires/{STEAMVR}", f"/usr/lib/systemd/user/{STEAMVR}")
         self.link(f"{TARGET}.wants/{STEAM}", f"../{STEAM}")
         markers = import_steam_launch_graph().GAMESCOPE_OPENVR_MARKERS
-        write(self.base / "usr/bin/gamescope", executable_elf(extra=b"\0".join(markers)), 0o755)
+        write(
+            self.base / "usr/bin/gamescope",
+            executable_elf(extra=b"\0".join(markers)),
+            0o755,
+        )
         for name in ("vrstartup", "vrserver", "vrcompositor"):
             write(self.base / VR_BIN / name, executable_elf(), 0o755)
         write(self.client, executable_elf(), 0o755)
@@ -108,26 +138,48 @@ class TestSteamSessionCompare(unittest.TestCase):
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target)
 
-    def cli(self, *flags, base=None, bundle=None, fixture_pins=True, fmt="json"):
-        args = ["compare-base", "--bundle", str(bundle or self.bundle),
-                "--base-dir", str(base or self.base), "--format", fmt, *flags]
+    def cli(
+        self,
+        *flags: str,
+        base: Path | str | None = None,
+        bundle: Path | str | None = None,
+        fixture_pins: bool = True,
+        fmt: str = "json",
+    ) -> tuple[int, str, str]:
+        args = [
+            "compare-base",
+            "--bundle",
+            str(bundle or self.bundle),
+            "--base-dir",
+            str(base or self.base),
+            "--format",
+            fmt,
+            *flags,
+        ]
         stdout, stderr = io.StringIO(), io.StringIO()
-        compare = partial(compare_bundle_to_base, kernel_pin_spec=self.kpin) if fixture_pins else compare_bundle_to_base
+        compare = (
+            partial(compare_bundle_to_base, kernel_pin_spec=self.kpin)
+            if fixture_pins
+            else compare_bundle_to_base
+        )
         with (
             mock.patch("frico_native.cli.compare_bundle_to_base", compare),
-            redirect_stdout(stdout), redirect_stderr(stderr),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
         ):
             rc = main(args)
         return rc, stdout.getvalue(), stderr.getvalue()
 
-    def session(self, expected: str, *flags):
+    def session(self, expected: str, *flags: str) -> dict[str, Any]:
         rc, stdout, stderr = self.cli("--check-steam-session", *flags)
         self.assertEqual(stderr, "")
         self.assertNotIn(PRIVATE, stdout)
         report = json.loads(stdout)
         self.assertEqual(report["steam_session"]["status"], expected, report)
         self.assertFalse(report["steam_session"]["runtime_verified"])
-        ok = report["steam_session"]["passed"] and report.get("firmware_stage", {}).get("passed", True)
+        ok = report["steam_session"]["passed"] and report.get("firmware_stage", {}).get(
+            "passed", True
+        )
         self.assertEqual(rc, 0 if ok else 2)
         return report
 
@@ -138,14 +190,19 @@ class TestSteamSessionCompare(unittest.TestCase):
         before = [fingerprint(path) for path in (self.bundle, self.base)]
         session = self.session("static_launch_contract_satisfied")["steam_session"]
         self.assertEqual(session["steam_client"], "arm64_present")
-        self.assertEqual(session["target"]["edges"], {GAMESCOPE: ["wants"], STEAMVR: ["requires"], STEAM: ["wants"]})
+        self.assertEqual(
+            session["target"]["edges"],
+            {GAMESCOPE: ["wants"], STEAMVR: ["requires"], STEAM: ["wants"]},
+        )
         self.assertEqual(set(session["services"].values()), {"ok_aarch64"})
         rc, text, error = self.cli("--check-steam-session", fmt="text")
         self.assertEqual((rc, error), (0, ""))
         self.assertIn("offline static check only", text)
         self.assertNotIn(PRIVATE, text)
         self.assertEqual(self.cli(), baseline)
-        self.assertEqual([fingerprint(path) for path in (self.bundle, self.base)], before)
+        self.assertEqual(
+            [fingerprint(path) for path in (self.bundle, self.base)], before
+        )
 
     def test_missing_edge_and_dangling_dependency_link(self) -> None:
         edge = self.vendor / f"{TARGET}.wants/{STEAM}"
@@ -154,27 +211,49 @@ class TestSteamSessionCompare(unittest.TestCase):
         self.assertEqual(session["target"]["status"], "missing_dependency")
         self.assertEqual(session["services"][STEAM], "ok_aarch64")
         edge.symlink_to(f"/usr/lib/systemd/user/{PRIVATE}/{STEAM}")
-        self.assertEqual(self.session("blocked")["steam_session"]["target"]["status"], "invalid_dependency_link")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["target"]["status"],
+            "invalid_dependency_link",
+        )
         edge.unlink()
         self.link(f"{PRIVATE}.service", STEAM)
         edge.symlink_to(f"../{PRIVATE}.service")
-        self.assertEqual(self.session("blocked")["steam_session"]["target"]["status"], "invalid_dependency_link")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["target"]["status"],
+            "invalid_dependency_link",
+        )
         edge.unlink()
         edge.symlink_to("../../../../../../etc/passwd")
-        self.assertEqual(self.session("blocked")["steam_session"]["issue"], "base_incompatible")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["issue"], "base_incompatible"
+        )
 
     def test_effective_dropins_masks_and_known_unit_override(self) -> None:
-        write(self.vendor / f"{GAMESCOPE}.d/80-mode.conf", b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope --backend drm\n")
-        self.assertEqual(self.session("blocked")["steam_session"]["services"][GAMESCOPE], "wrong_gamescope_backend")
+        write(
+            self.vendor / f"{GAMESCOPE}.d/80-mode.conf",
+            b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope --backend drm\n",
+        )
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["services"][GAMESCOPE],
+            "wrong_gamescope_backend",
+        )
         mask = self.local / f"{GAMESCOPE}.d/80-mode.conf"
         mask.parent.mkdir(parents=True)
         mask.symlink_to("/dev/null")
         self.session("static_launch_contract_satisfied")
-        write(self.local / f"{TARGET}.d/80-guard.conf", b"[Unit]\nConditionPathExists=/dev/fake\n")
-        self.assertEqual(self.session("inconclusive")["steam_session"]["target"]["status"], "unsupported_unit_directive")
+        write(
+            self.local / f"{TARGET}.d/80-guard.conf",
+            b"[Unit]\nConditionPathExists=/dev/fake\n",
+        )
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["target"]["status"],
+            "unsupported_unit_directive",
+        )
         (self.local / f"{TARGET}.d/80-guard.conf").unlink()
         (self.local / STEAM).symlink_to("/dev/null")
-        self.assertEqual(self.session("blocked")["steam_session"]["services"][STEAM], "masked")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["services"][STEAM], "masked"
+        )
 
     def test_arm64_client_bootstrap_and_wrong_elf(self) -> None:
         write(self.client, executable_elf(machine=62), 0o755)
@@ -182,13 +261,23 @@ class TestSteamSessionCompare(unittest.TestCase):
         self.assertEqual(session["services"][STEAM], "wrong_elf_arch")
         self.assertEqual(session["steam_client"], "incompatible")
         write(self.client, b"\x7fELF truncated", 0o755)
-        self.assertEqual(self.session("blocked")["steam_session"]["steam_client"], "incompatible")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["steam_client"], "incompatible"
+        )
         self.client.unlink()
-        self.assertEqual(self.session("blocked")["steam_session"]["steam_client"], "missing")
-        write(self.base / "usr/lib/steam/steam.tar.zst", b"\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["steam_client"], "missing"
+        )
+        write(
+            self.base / "usr/lib/steam/steam.tar.zst",
+            b"\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00",
+        )
         write(self.vendor / STEAM, b"[Service]\nExecStart=/usr/bin/steam\n")
         write(self.base / "usr/bin/steam", b"#!/bin/sh\nexit 1\n", 0o755)
-        self.assertEqual(self.session("inconclusive")["steam_session"]["steam_client"], "bootstrap_only")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["steam_client"],
+            "bootstrap_only",
+        )
 
     def test_direct_exec_requires_a_file_backed_aarch64_instruction(self) -> None:
         vrserver = self.base / VR_BIN / "vrserver"
@@ -196,8 +285,14 @@ class TestSteamSessionCompare(unittest.TestCase):
             ("data-only load", executable_elf(flags=4)),
             ("shared object with zero entry", executable_elf(entry=0)),
             ("unaligned entry", executable_elf(entry=0x10101)),
-            ("entry given as file offset instead of virtual address", executable_elf(entry=0x100)),
-            ("entry crosses into zero-filled memory", executable_elf(entry=0x10FFC, file_size=4094)),
+            (
+                "entry given as file offset instead of virtual address",
+                executable_elf(entry=0x100),
+            ),
+            (
+                "entry crosses into zero-filled memory",
+                executable_elf(entry=0x10FFC, file_size=4094),
+            ),
         ):
             with self.subTest(label=label):
                 write(self.client, elf, 0o755)
@@ -205,17 +300,25 @@ class TestSteamSessionCompare(unittest.TestCase):
                 session = self.session("blocked")["steam_session"]
                 self.assertEqual(session["services"][STEAM], "invalid_elf_entry")
                 self.assertEqual(session["steam_client"], "incompatible")
-                self.assertEqual(session["steamvr_binaries"]["vrserver"], "invalid_elf_entry")
+                self.assertEqual(
+                    session["steamvr_binaries"]["vrserver"], "invalid_elf_entry"
+                )
         write(self.client, executable_elf(), 0o755)
         # An instruction ending exactly at the last file-backed byte is valid.
         write(vrserver, executable_elf(entry=0x10FFC), 0o755)
         self.session("static_launch_contract_satisfied")
 
     def test_strict_launch_path_does_not_infer_usr_merge_alias(self) -> None:
-        write(self.vendor / GAMESCOPE, b"[Service]\nExecStart=/bin/gamescope --backend openvr\n")
+        write(
+            self.vendor / GAMESCOPE,
+            b"[Service]\nExecStart=/bin/gamescope --backend openvr\n",
+        )
         alias = self.base / "bin"
         alias.unlink()
-        self.assertEqual(self.session("blocked")["steam_session"]["services"][GAMESCOPE], "unusable_launcher")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["services"][GAMESCOPE],
+            "unusable_launcher",
+        )
         alias.symlink_to("usr/bin")
         self.session("static_launch_contract_satisfied")
 
@@ -226,7 +329,9 @@ class TestSteamSessionCompare(unittest.TestCase):
         game.unlink()
         graph = import_steam_launch_graph()
         session = graph.inspect_static_launch_graph(
-            self.base, self.bundle / "target/overlay", additional_overlays=(("fixture_extra", extra),),
+            self.base,
+            self.bundle / "target/overlay",
+            additional_overlays=(("fixture_extra", extra),),
         )
         self.assertTrue(session["passed"], session)
         write(self.base / "usr/bin/monado-service", b"would require replacement", 0o755)
@@ -239,10 +344,19 @@ class TestSteamSessionCompare(unittest.TestCase):
         alias.symlink_to(self.base)
         nested = self.base / "nested"
         nested.mkdir()
-        for base, bundle in ((alias, self.bundle), (f"/{self.base}", self.bundle),
-                             (self.base, f"{self.base}/../native"), (self.base, nested)):
-            with self.subTest(base=base, bundle=bundle), mock.patch("frico_native.builder.verify_native_bundle") as verify:
-                rc, stdout, stderr = self.cli("--check-steam-session", base=base, bundle=bundle)
+        for base, bundle in (
+            (alias, self.bundle),
+            (f"/{self.base}", self.bundle),
+            (self.base, f"{self.base}/../native"),
+            (self.base, nested),
+        ):
+            with (
+                self.subTest(base=base, bundle=bundle),
+                mock.patch("frico_native.builder.verify_native_bundle") as verify,
+            ):
+                rc, stdout, stderr = self.cli(
+                    "--check-steam-session", base=base, bundle=bundle
+                )
                 self.assertEqual((rc, stdout), (2, ""))
                 self.assertNotIn(PRIVATE, stderr)
                 verify.assert_not_called()
@@ -253,13 +367,26 @@ class TestSteamSessionCompare(unittest.TestCase):
             compare.assert_not_called()
         home = self.base / "home"
         var_home = self.base / "var/home"
-        write(home / "steamos/.config/systemd/user/steam.service", b"not an inspected unit")
-        write(var_home / "steamos/.config/systemd/user/steam.service", b"not an inspected unit")
+        write(
+            home / "steamos/.config/systemd/user/steam.service",
+            b"not an inspected unit",
+        )
+        write(
+            var_home / "steamos/.config/systemd/user/steam.service",
+            b"not an inspected unit",
+        )
         scandir = os.scandir
 
-        def forbid_home_walk(path):
+        def forbid_home_walk(
+            path: str | bytes | os.PathLike[str] | os.PathLike[bytes] | int = ".",
+        ) -> object:
             if not isinstance(path, int):
-                self.assertFalse(any(Path(path).is_relative_to(tree) for tree in (home, var_home)))
+                self.assertFalse(
+                    any(
+                        Path(os.fsdecode(path)).is_relative_to(tree)
+                        for tree in (home, var_home)
+                    )
+                )
             return scandir(path)
 
         with mock.patch("os.scandir", side_effect=forbid_home_walk):
@@ -273,10 +400,16 @@ class TestSteamSessionCompare(unittest.TestCase):
         stage = self.base.parent / "synthetic-stage"
         stage.mkdir(mode=0o700)
         before = [fingerprint(path) for path in (self.bundle, self.base, stage)]
-        report = self.session("static_launch_contract_satisfied", "--firmware-stage", str(stage))
+        report = self.session(
+            "static_launch_contract_satisfied", "--firmware-stage", str(stage)
+        )
         self.assertFalse(report["firmware_stage"]["passed"])
-        self.assertIn("Missing firmware-manifest.json", report["firmware_stage"]["errors"][0])
-        self.assertEqual([fingerprint(path) for path in (self.bundle, self.base, stage)], before)
+        self.assertIn(
+            "Missing firmware-manifest.json", report["firmware_stage"]["errors"][0]
+        )
+        self.assertEqual(
+            [fingerprint(path) for path in (self.bundle, self.base, stage)], before
+        )
 
     def test_incomplete_home_screening_stops_before_following_audit(self) -> None:
         os_release = self.base / "etc/os-release"
@@ -299,7 +432,9 @@ class TestSteamSessionCompare(unittest.TestCase):
             # The existing lanes still run the ordinary audit, with their old exit semantics.
             os_release.unlink()
             write(os_release, original)
-            with mock.patch.object(rootfs, "audit_rootfs", wraps=rootfs.audit_rootfs) as audit:
+            with mock.patch.object(
+                rootfs, "audit_rootfs", wraps=rootfs.audit_rootfs
+            ) as audit:
                 rc, stdout, stderr = self.cli()
                 self.assertEqual((rc, stderr), (0, ""))
                 self.assertTrue(json.loads(stdout)["tree_scan_truncated"])
@@ -308,12 +443,17 @@ class TestSteamSessionCompare(unittest.TestCase):
                 self.assertFalse(json.loads(stdout)["firmware_stage"]["passed"])
                 self.assertEqual(audit.call_count, 2)
 
-    def test_masks_changed_aliases_and_symlink_escapes_preserve_static_contract(self) -> None:
+    def test_masks_changed_aliases_and_symlink_escapes_preserve_static_contract(
+        self,
+    ) -> None:
         graph = import_steam_launch_graph()
         overlay = self.bundle / "target/overlay"
 
         # 0-byte drop-in mask neutralizes a lower-tier bad drop-in; continuations and resets work.
-        write(self.vendor / f"{GAMESCOPE}.d/10-bad.conf", b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope --backend drm\n")
+        write(
+            self.vendor / f"{GAMESCOPE}.d/10-bad.conf",
+            b"[Service]\nExecStart=\nExecStart=/usr/bin/gamescope --backend drm\n",
+        )
         write(self.local / f"{GAMESCOPE}.d/10-bad.conf", b"")
         write(
             self.local / f"{GAMESCOPE}.d/20-reset.conf",
@@ -326,12 +466,17 @@ class TestSteamSessionCompare(unittest.TestCase):
 
         # Broad drop-in directory is inconclusive.
         (self.local / "service.d").mkdir(parents=True)
-        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][GAMESCOPE], "unsupported_broad_dropins")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["services"][GAMESCOPE],
+            "unsupported_broad_dropins",
+        )
         (self.local / "service.d").rmdir()
 
         # 0-byte unit mask blocks the service.
         write(self.local / STEAMVR, b"")
-        self.assertEqual(self.session("blocked")["steam_session"]["services"][STEAMVR], "masked")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["services"][STEAMVR], "masked"
+        )
         (self.local / STEAMVR).unlink()
 
         # Changed unit alias outside unit tiers is inconclusive; launcher alias to matching file passes,
@@ -339,7 +484,10 @@ class TestSteamSessionCompare(unittest.TestCase):
         alt_unit = self.base / "etc/custom-steamvr.service"
         write(alt_unit, (self.vendor / STEAMVR).read_bytes())
         (self.local / STEAMVR).symlink_to("/etc/custom-steamvr.service")
-        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAMVR], "unsupported_unit_alias")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["services"][STEAMVR],
+            "unsupported_unit_alias",
+        )
         (self.local / STEAMVR).unlink()
         alt_unit.unlink()
 
@@ -349,7 +497,10 @@ class TestSteamSessionCompare(unittest.TestCase):
         self.session("static_launch_contract_satisfied")
         steam_alias.unlink()
         write(steam_alias, executable_elf(), 0o755)
-        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAM], "unsupported_launcher")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["services"][STEAM],
+            "unsupported_launcher",
+        )
         steam_alias.unlink()
         (self.local / STEAM).unlink()
 
@@ -357,7 +508,12 @@ class TestSteamSessionCompare(unittest.TestCase):
         vrserver_bytes = vrserver.read_bytes()
         vrserver.unlink()
         vrserver.symlink_to("/usr/bin/gamescope")
-        self.assertEqual(self.session("inconclusive")["steam_session"]["steamvr_binaries"]["vrserver"], "unsupported_payload_link")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["steamvr_binaries"][
+                "vrserver"
+            ],
+            "unsupported_payload_link",
+        )
         vrserver.unlink()
         write(vrserver, vrserver_bytes, 0o755)
 
@@ -365,7 +521,10 @@ class TestSteamSessionCompare(unittest.TestCase):
         vrstartup = self.base / VR_BIN / "vrstartup"
         vrstartup_bytes = vrstartup.read_bytes()
         write(vrstartup, b"#!/bin/sh\nexit 0\n", 0o755)
-        self.assertEqual(self.session("inconclusive")["steam_session"]["services"][STEAMVR], "unsupported_launcher")
+        self.assertEqual(
+            self.session("inconclusive")["steam_session"]["services"][STEAMVR],
+            "unsupported_launcher",
+        )
         write(vrstartup, vrstartup_bytes, 0o755)
 
         # Non-symlink regular file in .wants is invalid_dependency_link (blocked).
@@ -373,34 +532,50 @@ class TestSteamSessionCompare(unittest.TestCase):
         wants_target = os.readlink(wants_steam)
         wants_steam.unlink()
         write(wants_steam, b"[Service]\n")
-        self.assertEqual(self.session("blocked")["steam_session"]["target"]["status"], "invalid_dependency_link")
+        self.assertEqual(
+            self.session("blocked")["steam_session"]["target"]["status"],
+            "invalid_dependency_link",
+        )
         wants_steam.unlink()
         wants_steam.symlink_to(wants_target)
 
         # Direct launch_graph checks for escaping symlink, symlink loop, private tree exclusion and runtime tree.
         (self.local / STEAMVR).symlink_to("../../../../../../etc/passwd")
         escaped = graph.inspect_static_launch_graph(self.base, overlay)
-        self.assertEqual((escaped["status"], escaped["services"][STEAMVR]), ("blocked", "escaping_symlink"))
+        self.assertEqual(
+            (escaped["status"], escaped["services"][STEAMVR]),
+            ("blocked", "escaping_symlink"),
+        )
         (self.local / STEAMVR).unlink()
 
         (self.local / STEAMVR).symlink_to("loop.service")
         (self.local / "loop.service").symlink_to(STEAMVR)
         looped = graph.inspect_static_launch_graph(self.base, overlay)
-        self.assertEqual((looped["status"], looped["services"][STEAMVR]), ("blocked", "symlink_loop"))
+        self.assertEqual(
+            (looped["status"], looped["services"][STEAMVR]), ("blocked", "symlink_loop")
+        )
         (self.local / STEAMVR).unlink()
         (self.local / "loop.service").unlink()
 
         (self.local / STEAMVR).symlink_to(f"/home/{PRIVATE}/steamvr.service")
         excluded = graph.inspect_static_launch_graph(self.base, overlay)
-        self.assertEqual((excluded["status"], excluded["services"][STEAMVR]), ("blocked", "excluded_path"))
+        self.assertEqual(
+            (excluded["status"], excluded["services"][STEAMVR]),
+            ("blocked", "excluded_path"),
+        )
         (self.local / STEAMVR).unlink()
 
         (self.base / "run/systemd/user").mkdir(parents=True)
         runtime_tree = graph.inspect_static_launch_graph(self.base, overlay)
-        self.assertEqual((runtime_tree["status"], runtime_tree["issue"]), ("inconclusive", "runtime_unit_tree_present"))
+        self.assertEqual(
+            (runtime_tree["status"], runtime_tree["issue"]),
+            ("inconclusive", "runtime_unit_tree_present"),
+        )
         (self.base / "run/systemd/user").rmdir()
 
-    def test_unpaired_or_malformed_rust_engine_refuses_without_python_fallback(self) -> None:
+    def test_unpaired_or_malformed_rust_engine_refuses_without_python_fallback(
+        self,
+    ) -> None:
         graph = import_steam_launch_graph()
         overlay = self.bundle / "target/overlay"
         with tempfile.TemporaryDirectory() as empty_prefix:
@@ -426,10 +601,17 @@ class TestSteamSessionCompare(unittest.TestCase):
         bad_reply = mock.Mock(returncode=0, stdout=b'{"protocol":"wrong","result":{}}')
         with mock.patch.object(graph, "run_engine", return_value=bad_reply):
             malformed = graph.inspect_static_launch_graph(self.base, overlay)
-            self.assertEqual((malformed["status"], malformed["issue"]), ("inconclusive", "rust_launch_policy_unavailable"))
-        with mock.patch.object(graph, "run_engine", side_effect=graph.EngineUnavailable()):
+            self.assertEqual(
+                (malformed["status"], malformed["issue"]),
+                ("inconclusive", "rust_launch_policy_unavailable"),
+            )
+        with mock.patch.object(
+            graph, "run_engine", side_effect=graph.EngineUnavailable()
+        ):
             report = self.session("inconclusive")
-            self.assertEqual(report["steam_session"]["issue"], "rust_launch_policy_unavailable")
+            self.assertEqual(
+                report["steam_session"]["issue"], "rust_launch_policy_unavailable"
+            )
             rc, text, stderr = self.cli("--check-steam-session", fmt="text")
             self.assertEqual((rc, stderr), (2, ""))
             self.assertIn("rust_launch_policy_unavailable", text)

@@ -249,7 +249,9 @@ def _verify_manager_overlay(
             )
         if not errors:
             txt = read_admitted_bytes(
-                prof_path, (actual_sha, actual_size), max_bytes=256 * 1024,
+                prof_path,
+                (actual_sha, actual_size),
+                max_bytes=256 * 1024,
                 label="manager-profile",
             ).decode("utf-8")
             parsed = sf_manager.validate_device_config_toml(f"/{expected_rel}", txt)

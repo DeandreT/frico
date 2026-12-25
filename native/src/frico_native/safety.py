@@ -9,10 +9,10 @@ overlapping input/output paths, and overwriting existing outputs.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import os
 from pathlib import Path
 import stat
-from typing import Iterable
 
 from ._imports import repo_root
 
@@ -76,7 +76,9 @@ def _basic_path_checks(raw_path: Path, label: str) -> Path:
     return Path(os.path.abspath(raw))
 
 
-def _check_no_symlink_components(abs_path: Path, label: str, *, require_existing: bool) -> None:
+def _check_no_symlink_components(
+    abs_path: Path, label: str, *, require_existing: bool
+) -> None:
     cur = Path(abs_path.anchor)
     for idx, part in enumerate(abs_path.parts[1:]):
         cur = cur / part
@@ -93,7 +95,9 @@ def _check_no_symlink_components(abs_path: Path, label: str, *, require_existing
             raise PathSafetyError(f"Refusing symlink component in {label} path: {cur}")
 
 
-def _assert_not_host_or_home_path(abs_path: Path, label: str, *, allow_inside_repo: bool = False) -> None:
+def _assert_not_host_or_home_path(
+    abs_path: Path, label: str, *, allow_inside_repo: bool = False
+) -> None:
     if abs_path in _FORBIDDEN_EXACT_DIRS:
         raise PathSafetyError(f"Refusing broad system directory as {label}: {abs_path}")
 
@@ -106,13 +110,19 @@ def _assert_not_host_or_home_path(abs_path: Path, label: str, *, allow_inside_re
     try:
         home_real = Path.home().resolve()
         if abs_path == home_real or abs_path.is_relative_to(home_real):
-            raise PathSafetyError(f"Refusing user home directory path as {label}: {abs_path}")
+            raise PathSafetyError(
+                f"Refusing user home directory path as {label}: {abs_path}"
+            )
     except RuntimeError:
         pass
 
     if not allow_inside_repo:
         rroot = repo_root().resolve()
-        if abs_path == rroot or abs_path.is_relative_to(rroot) or rroot.is_relative_to(abs_path):
+        if (
+            abs_path == rroot
+            or abs_path.is_relative_to(rroot)
+            or rroot.is_relative_to(abs_path)
+        ):
             raise PathSafetyError(
                 f"Refusing path inside or containing Frico repository ({rroot}) as {label}: {abs_path}"
             )
@@ -131,11 +141,15 @@ def validate_existing_input_dir(path: Path, label: str) -> Path:
     _check_no_symlink_components(abs_path, label, require_existing=True)
     _assert_not_host_or_home_path(abs_path, label, allow_inside_repo=False)
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         fd = os.open(abs_path, dir_flags)
     except OSError as exc:
-        raise PathSafetyError(f"{label} is not an accessible non-symlink directory ({abs_path}): {exc}") from exc
+        raise PathSafetyError(
+            f"{label} is not an accessible non-symlink directory ({abs_path}): {exc}"
+        ) from exc
     os.close(fd)
     return abs_path
 
@@ -160,7 +174,9 @@ def validate_offline_base_dir(path: Path) -> Path:
     return abs_path
 
 
-def validate_private_work_dir(path: Path, *, forbidden_overlaps: Iterable[tuple[Path, str]] = ()) -> Path:
+def validate_private_work_dir(
+    path: Path, *, forbidden_overlaps: Iterable[tuple[Path, str]] = ()
+) -> Path:
     """Validate a private scratch parent directory outside the repo and system/home roots."""
     abs_path = _basic_path_checks(path, "work_dir")
     _assert_not_host_or_home_path(abs_path, "work_dir", allow_inside_repo=False)
@@ -171,7 +187,9 @@ def validate_private_work_dir(path: Path, *, forbidden_overlaps: Iterable[tuple[
         cur = cur / part
         if os.path.lexists(cur):
             if os.path.islink(cur):
-                raise PathSafetyError(f"Refusing symlink component in work_dir path: {cur}")
+                raise PathSafetyError(
+                    f"Refusing symlink component in work_dir path: {cur}"
+                )
         else:
             break
 
@@ -195,14 +213,18 @@ def create_private_bundle_root(
         _assert_non_overlapping(abs_path, "output", other, other_label)
 
     if os.path.lexists(abs_path):
-        raise PathSafetyError(f"Output directory already exists (refusing overwrite): {abs_path}")
+        raise PathSafetyError(
+            f"Output directory already exists (refusing overwrite): {abs_path}"
+        )
 
     parent_parts = abs_path.parent.parts
     leaf = abs_path.name
     if not leaf or leaf in (".", ".."):
         raise PathSafetyError(f"Invalid output directory leaf name: {leaf!r}")
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         cur_fd = os.open("/", dir_flags)
     except OSError as exc:
@@ -227,7 +249,9 @@ def create_private_bundle_root(
                 f"Output directory already exists (refusing overwrite): {abs_path}"
             ) from exc
         except OSError as exc:
-            raise PathSafetyError(f"Cannot create private output directory {abs_path}: {exc}") from exc
+            raise PathSafetyError(
+                f"Cannot create private output directory {abs_path}: {exc}"
+            ) from exc
 
         root_fd = os.open(leaf, dir_flags, dir_fd=cur_fd)
         try:
@@ -251,7 +275,13 @@ def write_confined_new_file(
     mode: int = 0o600,
 ) -> None:
     """Create a brand-new regular file inside ``parent_fd`` using O_CREAT | O_EXCL | O_NOFOLLOW."""
-    if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\x00" in filename:
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or filename in (".", "..")
+        or "\x00" in filename
+    ):
         raise PathSafetyError(f"Unsafe confined filename: {filename!r}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -274,7 +304,9 @@ def write_confined_new_file(
 def assert_private_dir_mode(path: Path, label: str) -> list[str]:
     """Check that ``path`` is a non-symlink directory with private mode (no group/other bits)."""
     if os.path.islink(path) or not path.is_dir():
-        raise PathSafetyError(f"{label} is missing, not a directory, or a symlink: {path}")
+        raise PathSafetyError(
+            f"{label} is missing, not a directory, or a symlink: {path}"
+        )
     st = os.lstat(path)
     mode = stat.S_IMODE(st.st_mode)
     if mode & 0o077:

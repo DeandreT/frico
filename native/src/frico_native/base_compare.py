@@ -109,6 +109,7 @@ def _batch_elf_audit(audit: Callable[_P, _T]) -> Callable[_P, _T]:
             return batched(*args, **kwargs)
         except sf_elf.ELFParseError as exc:
             raise BaseCompareError(str(exc)) from exc
+
     return run
 
 

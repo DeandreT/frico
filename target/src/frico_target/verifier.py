@@ -18,7 +18,6 @@ against an independently trusted tree/manifest SHA-256 pin).
 
 from __future__ import annotations
 
-from collections import deque
 import hashlib
 import json
 import os
@@ -30,10 +29,14 @@ from typing import Any, TypeGuard
 
 from ._imports import import_frico_system
 from ._staged_overlay import (
-    OverlayReport,
+    IN_OVERLAY_MANIFEST_REL,
+    MAX_MANIFEST_BYTES,
     StagedTreeRefusal,
+    _inspect_overlay_files,
+    _xr_symlink_safe,
     file_stamp,
     read_confined_regular,
+    validate_staged_xr_contract,
     verify_target_tree,
 )
 from .catalog import CURATED_BY_NAME, PROFILES, UPSTREAM_PIN
@@ -44,17 +47,10 @@ from .dsp_helper_asset import (
     DSP_RUNTIME_REQUIRED_PACKAGES,
     MAX_DSP_RUNTIME_HELPER_BYTES,
     dsp_helper_identity,
-    is_static_aarch64_dsp_elf,
 )
 from .safety import (
     check_overlay_dir_mode,
     check_path_safety,
-    scan_file_content_safety,
-)
-from .stager import (
-    IN_OVERLAY_MANIFEST_REL,
-    XR_CONTRACT_FILES,
-    validate_staged_xr_contract,
 )
 from .standalone_session import (
     STANDALONE_HELPER_REL,
@@ -65,23 +61,10 @@ from .standalone_session import (
     standalone_asset_identity,
 )
 
-MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MODE_RE = re.compile(r"^[0-7]{4}$")
 _VALID_PROFILES = frozenset(set(PROFILES) | {"custom"})
 _VALID_FILE_MODES = frozenset({"0644", "0755"})
-_XR_DRIVER_MANIFEST = "usr/share/steamvr-monado/driver.vrdrivermanifest"
-_XR_FULL_READS = (
-    "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
-    "usr/lib/libopenxr_monado.so",
-    "usr/share/openxr/1/openxr_monado.json",
-    "usr/share/steamvr-monado/resources/rendermodels",
-    "usr/share/steamvr-monado/resources/input/pico4_vrlink_bindings.json",
-    "usr/share/steamvr-monado/resources/input/pico4_hmd_profile.json",
-    "usr/share/steamvr-monado/resources/input/pico4_hmd_vrcompositor_bindings.json",
-    "usr/lib/libbasalt.so.2.0.1",
-    "usr/share/pico4-basalt/pico4-vio.json",
-)
 
 _AUTHENTICITY_NOTE_SELF = (
     "Matching a self-supplied manifest.json proves internal overlay/manifest coherence, "
@@ -114,7 +97,13 @@ def _is_sha256(val: object) -> TypeGuard[str]:
 
 
 def _is_canonical_rel_path(val: object) -> TypeGuard[str]:
-    if not isinstance(val, str) or not val or val.startswith("/") or val.endswith("/") or "\x00" in val:
+    if (
+        not isinstance(val, str)
+        or not val
+        or val.startswith("/")
+        or val.endswith("/")
+        or "\x00" in val
+    ):
         return False
     parts = val.split("/")
     return not any(p in ("", ".", "..") for p in parts)
@@ -136,12 +125,18 @@ def _validate_dsp_helper_metadata(
     if meta.get("services_activated") is not False:
         errs.append(f"{label}: dsp_runtime_helper.services_activated must be false")
     if meta.get("helper") != "/" + DSP_RUNTIME_HELPER_REL:
-        errs.append(f"{label}: dsp_runtime_helper.helper must be '/{DSP_RUNTIME_HELPER_REL}'")
+        errs.append(
+            f"{label}: dsp_runtime_helper.helper must be '/{DSP_RUNTIME_HELPER_REL}'"
+        )
     if meta.get("mode") != DSP_RUNTIME_HELPER_MODE_STR:
-        errs.append(f"{label}: dsp_runtime_helper.mode must be {DSP_RUNTIME_HELPER_MODE_STR!r}")
+        errs.append(
+            f"{label}: dsp_runtime_helper.mode must be {DSP_RUNTIME_HELPER_MODE_STR!r}"
+        )
     sha = meta.get("sha256")
     if not _is_sha256(sha):
-        errs.append(f"{label}: dsp_runtime_helper.sha256 must be 64 lowercase hex chars")
+        errs.append(
+            f"{label}: dsp_runtime_helper.sha256 must be 64 lowercase hex chars"
+        )
     elif expected_sha256 is not None and sha != expected_sha256:
         errs.append(
             f"{label}: dsp_runtime_helper.sha256 mismatch ({sha} != {expected_sha256})"
@@ -165,9 +160,19 @@ def _validate_manifest_schema(
     """Validate outer manifest.json strictly without unhandled KeyError/AttributeError/TypeError."""
     errors: list[str] = []
     if not isinstance(manifest, dict):
-        return ["manifest.json: root JSON value must be an object"], None, False, False, {}, {}, []
+        return (
+            ["manifest.json: root JSON value must be an object"],
+            None,
+            False,
+            False,
+            {},
+            {},
+            [],
+        )
 
-    if manifest.get("schema_version") != 1 or not _is_strict_int(manifest.get("schema_version")):
+    if manifest.get("schema_version") != 1 or not _is_strict_int(
+        manifest.get("schema_version")
+    ):
         errors.append(
             f"manifest.json: schema_version must be integer 1, got {manifest.get('schema_version')!r}"
         )
@@ -180,7 +185,9 @@ def _validate_manifest_schema(
             f"manifest.json: frico_license must be 'MIT', got {manifest.get('frico_license')!r}"
         )
     if manifest.get("boot_ready") is not False:
-        errors.append(f"manifest.json: boot_ready must be false, got {manifest.get('boot_ready')!r}")
+        errors.append(
+            f"manifest.json: boot_ready must be false, got {manifest.get('boot_ready')!r}"
+        )
     if manifest.get("flashable_image") is not False:
         errors.append(
             f"manifest.json: flashable_image must be false, got {manifest.get('flashable_image')!r}"
@@ -233,9 +240,13 @@ def _validate_manifest_schema(
     else:
         for key in ("repository", "tag", "commit"):
             if not _is_nonempty_str(upin.get(key)):
-                errors.append(f"manifest.json: upstream_pin.{key} must be a non-empty string")
+                errors.append(
+                    f"manifest.json: upstream_pin.{key} must be a non-empty string"
+                )
         if not _is_sha256(upin.get("sha256sums_sha256")):
-            errors.append("manifest.json: upstream_pin.sha256sums_sha256 must be 64 lowercase hex chars")
+            errors.append(
+                "manifest.json: upstream_pin.sha256sums_sha256 must be 64 lowercase hex chars"
+            )
         if profile in PROFILES:
             for key in ("repository", "tag", "commit", "sha256sums_sha256"):
                 if upin.get(key) != UPSTREAM_PIN[key]:
@@ -263,21 +274,41 @@ def _validate_manifest_schema(
             staged_cnt = pkg.get("staged_entry_count")
 
             if not _is_nonempty_str(pkgname):
-                errors.append(f"manifest.json: packages[{idx}].pkgname must be a non-empty string")
+                errors.append(
+                    f"manifest.json: packages[{idx}].pkgname must be a non-empty string"
+                )
                 continue
             if pkgname in declared_pkgs:
                 errors.append(f"manifest.json: duplicate package record {pkgname!r}")
                 continue
             if not _is_nonempty_str(pkgver):
-                errors.append(f"manifest.json: package {pkgname!r} missing valid pkgver")
-            if not _is_nonempty_str(filename) or "/" in str(filename) or "\\" in str(filename):
-                errors.append(f"manifest.json: package {pkgname!r} has invalid filename {filename!r}")
+                errors.append(
+                    f"manifest.json: package {pkgname!r} missing valid pkgver"
+                )
+            if (
+                not _is_nonempty_str(filename)
+                or "/" in str(filename)
+                or "\\" in str(filename)
+            ):
+                errors.append(
+                    f"manifest.json: package {pkgname!r} has invalid filename {filename!r}"
+                )
             if not _is_sha256(sha256):
-                errors.append(f"manifest.json: package {pkgname!r} has invalid sha256 {sha256!r}")
+                errors.append(
+                    f"manifest.json: package {pkgname!r} has invalid sha256 {sha256!r}"
+                )
             if arch not in ("aarch64", "any"):
-                errors.append(f"manifest.json: package {pkgname!r} has disallowed arch {arch!r}")
-            if not isinstance(licenses, list) or not licenses or not all(_is_nonempty_str(x) for x in licenses):
-                errors.append(f"manifest.json: package {pkgname!r} must declare non-empty licenses list")
+                errors.append(
+                    f"manifest.json: package {pkgname!r} has disallowed arch {arch!r}"
+                )
+            if (
+                not isinstance(licenses, list)
+                or not licenses
+                or not all(_is_nonempty_str(x) for x in licenses)
+            ):
+                errors.append(
+                    f"manifest.json: package {pkgname!r} must declare non-empty licenses list"
+                )
             else:
                 lic_viols = sys_contract.validate_package_license_policy(
                     pkgname, licenses, policy="foss-only"
@@ -306,7 +337,9 @@ def _validate_manifest_schema(
         prev_rel: str | None = None
         for idx, item in enumerate(raw_staged):
             if not isinstance(item, dict):
-                errors.append(f"manifest.json: staged_files[{idx}] must be an object, got {type(item).__name__}")
+                errors.append(
+                    f"manifest.json: staged_files[{idx}] must be an object, got {type(item).__name__}"
+                )
                 continue
             rel = item.get("relative_path")
             kind = item.get("kind")
@@ -316,24 +349,32 @@ def _validate_manifest_schema(
             lic = item.get("license")
 
             if not _is_canonical_rel_path(rel):
-                errors.append(f"manifest.json: staged_files[{idx}].relative_path is not canonical: {rel!r}")
+                errors.append(
+                    f"manifest.json: staged_files[{idx}].relative_path is not canonical: {rel!r}"
+                )
                 continue
             if rel in expected_by_path:
                 errors.append(f"manifest.json: duplicate staged_files entry /{rel}")
                 continue
             if prev_rel is not None and rel < prev_rel:
-                errors.append(f"manifest.json: staged_files is not canonically sorted near /{rel}")
+                errors.append(
+                    f"manifest.json: staged_files is not canonically sorted near /{rel}"
+                )
             prev_rel = rel
 
             entry_ok = True
             if kind not in ("file", "symlink"):
-                errors.append(f"manifest.json: /{rel} has invalid kind {kind!r} (expected 'file' or 'symlink')")
+                errors.append(
+                    f"manifest.json: /{rel} has invalid kind {kind!r} (expected 'file' or 'symlink')"
+                )
                 entry_ok = False
             if not isinstance(mode, str) or not _MODE_RE.fullmatch(mode):
                 errors.append(f"manifest.json: /{rel} has invalid octal mode {mode!r}")
                 entry_ok = False
             elif kind == "symlink" and mode != "0777":
-                errors.append(f"manifest.json: symlink /{rel} must declare mode '0777', got {mode!r}")
+                errors.append(
+                    f"manifest.json: symlink /{rel} must declare mode '0777', got {mode!r}"
+                )
                 entry_ok = False
             elif kind == "file" and mode not in _VALID_FILE_MODES:
                 errors.append(
@@ -342,7 +383,9 @@ def _validate_manifest_schema(
                 entry_ok = False
 
             if not _is_strict_int(size_bytes) or size_bytes < 0:
-                errors.append(f"manifest.json: /{rel} size_bytes must be non-negative integer, got {size_bytes!r}")
+                errors.append(
+                    f"manifest.json: /{rel} size_bytes must be non-negative integer, got {size_bytes!r}"
+                )
                 entry_ok = False
 
             if not _is_nonempty_str(src_pkg):
@@ -355,7 +398,9 @@ def _validate_manifest_schema(
                     )
                     entry_ok = False
                 if lic != "MIT":
-                    errors.append(f"manifest.json: Frico file /{rel} must declare license 'MIT', got {lic!r}")
+                    errors.append(
+                        f"manifest.json: Frico file /{rel} must declare license 'MIT', got {lic!r}"
+                    )
                     entry_ok = False
             elif src_pkg not in declared_pkgs:
                 errors.append(
@@ -369,18 +414,26 @@ def _validate_manifest_schema(
 
             if kind == "file":
                 if not _is_sha256(item.get("sha256")):
-                    errors.append(f"manifest.json: file /{rel} missing valid 64-hex sha256")
+                    errors.append(
+                        f"manifest.json: file /{rel} missing valid 64-hex sha256"
+                    )
                     entry_ok = False
                 if item.get("linkname") is not None:
-                    errors.append(f"manifest.json: regular file /{rel} must not declare linkname")
+                    errors.append(
+                        f"manifest.json: regular file /{rel} must not declare linkname"
+                    )
                     entry_ok = False
             elif kind == "symlink":
                 linkname = item.get("linkname")
                 if not isinstance(linkname, str) or not linkname or "\x00" in linkname:
-                    errors.append(f"manifest.json: symlink /{rel} missing valid linkname")
+                    errors.append(
+                        f"manifest.json: symlink /{rel} missing valid linkname"
+                    )
                     entry_ok = False
                 if item.get("sha256") is not None:
-                    errors.append(f"manifest.json: symlink /{rel} must not declare sha256")
+                    errors.append(
+                        f"manifest.json: symlink /{rel} must not declare sha256"
+                    )
                     entry_ok = False
 
             expected_by_path[rel] = item
@@ -390,7 +443,9 @@ def _validate_manifest_schema(
     # Staged entry count coherence
     declared_count = manifest.get("staged_entry_count")
     if not _is_strict_int(declared_count) or declared_count < 1:
-        errors.append(f"manifest.json: staged_entry_count must be integer >= 1, got {declared_count!r}")
+        errors.append(
+            f"manifest.json: staged_entry_count must be integer >= 1, got {declared_count!r}"
+        )
     elif isinstance(raw_staged, list) and declared_count != len(raw_staged):
         errors.append(
             f"manifest.json: staged_entry_count ({declared_count}) != len(staged_files) ({len(raw_staged)})"
@@ -420,9 +475,13 @@ def _validate_manifest_schema(
             missing_p = sorted(expected_pkg_names - actual_pkg_names)
             extra_p = sorted(actual_pkg_names - expected_pkg_names)
             if missing_p:
-                errors.append(f"manifest.json: profile {profile!r} missing required packages: {missing_p}")
+                errors.append(
+                    f"manifest.json: profile {profile!r} missing required packages: {missing_p}"
+                )
             if extra_p:
-                errors.append(f"manifest.json: profile {profile!r} has unexpected packages: {extra_p}")
+                errors.append(
+                    f"manifest.json: profile {profile!r} has unexpected packages: {extra_p}"
+                )
 
         for pkgname in sorted(expected_pkg_names & actual_pkg_names):
             cur = CURATED_BY_NAME[pkgname]
@@ -445,7 +504,9 @@ def _validate_manifest_schema(
                         f"manifest.json: profile {profile!r} missing required path /{req_rel} from {pkgname}"
                     )
             for rel, item in expected_by_path.items():
-                if item.get("source_package") == pkgname and not cur.is_path_allowed(rel):
+                if item.get("source_package") == pkgname and not cur.is_path_allowed(
+                    rel
+                ):
                     errors.append(
                         f"manifest.json: /{rel} from {pkgname!r} is outside its curated allowlist"
                     )
@@ -487,14 +548,19 @@ def _validate_manifest_schema(
                 errors.append(
                     f"manifest.json: standalone session power helper /{req_pwr} must be a 0755 regular file from 'pico4-power'"
                 )
-        for req_rel, req_mode in ((STANDALONE_HELPER_REL, "0755"), (STANDALONE_UNIT_REL, "0644")):
+        for req_rel, req_mode in (
+            (STANDALONE_HELPER_REL, "0755"),
+            (STANDALONE_UNIT_REL, "0644"),
+        ):
             item = expected_by_path.get(req_rel)
             if item is None:
                 errors.append(
                     f"manifest.json: include_standalone_session=true requires /{req_rel} in staged_files"
                 )
                 continue
-            identity = standalone_asset_identity(req_rel, item.get("sha256"), item.get("size_bytes"))
+            identity = standalone_asset_identity(
+                req_rel, item.get("sha256"), item.get("size_bytes")
+            )
             if (
                 item.get("kind") != "file"
                 or item.get("mode") != req_mode
@@ -551,13 +617,16 @@ def _validate_manifest_schema(
                     f"manifest.json: /{DSP_RUNTIME_HELPER_REL} must be a {DSP_RUNTIME_HELPER_MODE_STR} MIT regular file from 'frico_target'"
                 )
             if identity is None or (
-                dsp_item.get("size_bytes") != identity.size or dsp_item.get("elf_arch") != identity.elf_arch
+                dsp_item.get("size_bytes") != identity.size
+                or dsp_item.get("elf_arch") != identity.elf_arch
             ):
                 errors.append(
                     f"manifest.json: /{DSP_RUNTIME_HELPER_REL} digest, size or ELF role does not match an independent pin"
                 )
         if not has_dsp_meta:
-            errors.append("manifest.json: missing dsp_runtime_helper metadata while include_dsp_runtime_helper=true")
+            errors.append(
+                "manifest.json: missing dsp_runtime_helper metadata while include_dsp_runtime_helper=true"
+            )
         else:
             errors.extend(
                 _validate_dsp_helper_metadata(
@@ -565,7 +634,8 @@ def _validate_manifest_schema(
                     "manifest.json",
                     expected_sha256=(
                         dsp_item.get("sha256")
-                        if isinstance(dsp_item, dict) and _is_sha256(dsp_item.get("sha256"))
+                        if isinstance(dsp_item, dict)
+                        and _is_sha256(dsp_item.get("sha256"))
                         else None
                     ),
                 )
@@ -608,22 +678,34 @@ def _verify_embedded_provenance(
     """
     try:
         if raw is None:
-            raw = read_confined_regular(overlay_fd, IN_OVERLAY_MANIFEST_REL, MAX_MANIFEST_BYTES)
+            raw = read_confined_regular(
+                overlay_fd, IN_OVERLAY_MANIFEST_REL, MAX_MANIFEST_BYTES
+            )
         emb = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as exc:
         return [f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: {exc}"]
     if not isinstance(emb, dict):
-        return [f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: root JSON must be an object"]
+        return [
+            f"embedded provenance /{IN_OVERLAY_MANIFEST_REL}: root JSON must be an object"
+        ]
 
     errors: list[str] = []
     if emb.get("schema_version") != 1 or not _is_strict_int(emb.get("schema_version")):
-        errors.append(f"embedded provenance: schema_version must be 1, got {emb.get('schema_version')!r}")
+        errors.append(
+            f"embedded provenance: schema_version must be 1, got {emb.get('schema_version')!r}"
+        )
     if emb.get("generator") != "frico_target":
-        errors.append(f"embedded provenance: generator must be 'frico_target', got {emb.get('generator')!r}")
+        errors.append(
+            f"embedded provenance: generator must be 'frico_target', got {emb.get('generator')!r}"
+        )
     if emb.get("frico_license") != "MIT":
-        errors.append(f"embedded provenance: frico_license must be 'MIT', got {emb.get('frico_license')!r}")
+        errors.append(
+            f"embedded provenance: frico_license must be 'MIT', got {emb.get('frico_license')!r}"
+        )
     if emb.get("boot_ready") is not False or emb.get("flashable_image") is not False:
-        errors.append("embedded provenance: boot_ready and flashable_image must both be false")
+        errors.append(
+            "embedded provenance: boot_ready and flashable_image must both be false"
+        )
 
     outer_pin = manifest.get("upstream_pin")
     emb_pin = emb.get("upstream_pin")
@@ -646,7 +728,9 @@ def _verify_embedded_provenance(
             if not isinstance(p, dict):
                 errors.append(f"embedded provenance: packages[{idx}] must be an object")
                 continue
-            emb_tuples.add((p.get("pkgname"), p.get("pkgver"), p.get("filename"), p.get("sha256")))
+            emb_tuples.add(
+                (p.get("pkgname"), p.get("pkgver"), p.get("filename"), p.get("sha256"))
+            )
         outer_tuples = {
             (p.get("pkgname"), p.get("pkgver"), p.get("filename"), p.get("sha256"))
             for p in declared_pkgs.values()
@@ -659,10 +743,17 @@ def _verify_embedded_provenance(
     if include_standalone_session:
         ss = emb.get("standalone_session")
         if not isinstance(ss, dict):
-            errors.append("embedded provenance: missing standalone_session metadata for opt-in stage")
+            errors.append(
+                "embedded provenance: missing standalone_session metadata for opt-in stage"
+            )
         else:
-            if ss.get("enabled_by_default") is not False or ss.get("slam_backend") != "basalt":
-                errors.append("embedded provenance: invalid standalone_session metadata")
+            if (
+                ss.get("enabled_by_default") is not False
+                or ss.get("slam_backend") != "basalt"
+            ):
+                errors.append(
+                    "embedded provenance: invalid standalone_session metadata"
+                )
     elif "standalone_session" in emb:
         errors.append(
             "embedded provenance: unexpected standalone_session metadata while include_standalone_session=false"
@@ -671,9 +762,13 @@ def _verify_embedded_provenance(
     if include_dsp_runtime_helper:
         outer_dsp = manifest.get("dsp_runtime_helper")
         outer_dsp_sha = outer_dsp.get("sha256") if isinstance(outer_dsp, dict) else None
-        exp_sha = expected_dsp_sha256 or (outer_dsp_sha if _is_sha256(outer_dsp_sha) else None)
+        exp_sha = expected_dsp_sha256 or (
+            outer_dsp_sha if _is_sha256(outer_dsp_sha) else None
+        )
         if "dsp_runtime_helper" not in emb:
-            errors.append("embedded provenance: missing dsp_runtime_helper metadata for claimed stage")
+            errors.append(
+                "embedded provenance: missing dsp_runtime_helper metadata for claimed stage"
+            )
         else:
             errors.extend(
                 _validate_dsp_helper_metadata(
@@ -696,107 +791,6 @@ def _verify_embedded_provenance(
         )
 
     return errors
-
-
-def _inspect_overlay_files(
-    overlay_fd: int,
-    report: OverlayReport,
-    records: list[dict[str, Any]],
-    errors: list[str],
-    *,
-    allow_standalone: bool,
-    allow_dsp: bool,
-) -> bytes | None:
-    """Apply target content policy to confined reopens, using Rust's file observations."""
-    embedded = None
-    for file in report.files:
-        record = records[file.index]
-        rel = record["relative_path"]
-        size = file.stamp[3]
-        if file.wrong_sha256 is not None:
-            errors.append(
-                f"SHA-256 mismatch at /{rel}: expected {record['sha256']!r}, got {file.wrong_sha256}"
-            )
-        if size != record["size_bytes"]:
-            errors.append(f"Size mismatch at /{rel}: expected {record['size_bytes']!r}, got {size}")
-        limit = 2 * 1024 * 1024
-        if rel == DSP_RUNTIME_HELPER_REL:
-            limit = MAX_DSP_RUNTIME_HELPER_BYTES
-        elif rel == IN_OVERLAY_MANIFEST_REL:
-            limit = MAX_MANIFEST_BYTES
-        if size > limit:
-            if rel in STANDALONE_SESSION_PATHS or rel == IN_OVERLAY_MANIFEST_REL:
-                errors.append(f"Cannot capture bounded policy input /{rel}")
-            continue
-        try:
-            raw = read_confined_regular(overlay_fd, rel, limit, file.stamp)
-        except (OSError, ValueError) as exc:
-            errors.append(f"Cannot read policy input /{rel}: {exc}")
-            continue
-        if rel == IN_OVERLAY_MANIFEST_REL:
-            embedded = raw
-        errors.extend(
-            scan_file_content_safety(
-                rel, raw,
-                allow_opt_in_standalone_session=allow_standalone,
-                allow_dsp_runtime_helper=allow_dsp,
-            )
-        )
-        if rel == DSP_RUNTIME_HELPER_REL and allow_dsp:
-            identity = dsp_helper_identity(record["sha256"])
-            if identity is None or file.wrong_sha256 is not None or size != identity.size:
-                errors.append(f"Content mismatch at /{rel}: staged bytes do not match an independent pin")
-            elif identity.elf_arch is not None and not is_static_aarch64_dsp_elf(raw):
-                errors.append(f"Invalid static AArch64 ELF at /{rel}")
-    return embedded
-
-
-def _xr_symlink_safe(
-    records: list[dict[str, Any]],
-) -> bool:
-    """An XR host-path read may follow a relative contained alias, never a virtual absolute one."""
-    symlinks = {
-        record["relative_path"]: record["linkname"]
-        for record in records if record["kind"] == "symlink"
-    }
-    files = {record["relative_path"] for record in records if record["kind"] == "file"}
-
-    def resolve(rel: str, *, readlink_only: bool = False) -> str | None:
-        pending = deque(rel.split("/"))
-        resolved: list[str] = []
-        remaining_links = 40
-        while pending:
-            part = pending.popleft()
-            if part in ("", "."):
-                continue
-            if part == "..":
-                if not resolved:
-                    return None
-                resolved.pop()
-                continue
-            path = "/".join((*resolved, part))
-            target = symlinks.get(path)
-            if target is None or (not pending and readlink_only):
-                resolved.append(part)
-                continue
-            if target.startswith("/") or remaining_links == 0:
-                return None
-            remaining_links -= 1
-            pending.extendleft(reversed(target.split("/")))
-        return "/".join(resolved)
-
-    probes = {key: resolve(rel, readlink_only=True) for key, rel in XR_CONTRACT_FILES.items()}
-    driver = resolve(_XR_DRIVER_MANIFEST)
-    if driver is None or any(path is None for path in probes.values()):
-        return False
-    if driver not in files or not any(probes[key] in files for key in ("openvrpaths", "vrsettings")):
-        return True
-    return all(resolve(path) is not None for path in _XR_FULL_READS) and all(
-        resolve(path, readlink_only=True) is not None for path in (
-            "etc/openxr/1/active_runtime.json",
-            "usr/share/steamvr-monado/resources/input/default_pico_controller_remapping.json",
-        )
-    )
 
 
 def verify_staged_target(
@@ -824,11 +818,15 @@ def verify_staged_target(
     sys_contract, _, _ = import_frico_system()
     errors: list[str] = []
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         stage_fd = os.open(stage_dir, dir_flags)
     except OSError as exc:
-        raise VerifyError(f"Staged target path is missing, not a directory, or a symlink: {stage_dir} ({exc})") from exc
+        raise VerifyError(
+            f"Staged target path is missing, not a directory, or a symlink: {stage_dir} ({exc})"
+        ) from exc
 
     overlay_fd: int | None = None
     try:
@@ -844,14 +842,20 @@ def verify_staged_target(
         overlay_dir = stage_dir / "overlay"
 
         try:
-            manifest_raw = read_confined_regular(stage_fd, "manifest.json", MAX_MANIFEST_BYTES)
+            manifest_raw = read_confined_regular(
+                stage_fd, "manifest.json", MAX_MANIFEST_BYTES
+            )
         except (OSError, ValueError) as exc:
-            raise VerifyError(f"Missing or invalid manifest.json in {stage_dir}: {exc}") from exc
+            raise VerifyError(
+                f"Missing or invalid manifest.json in {stage_dir}: {exc}"
+            ) from exc
 
         try:
             overlay_fd = os.open("overlay", dir_flags, dir_fd=stage_fd)
         except OSError as exc:
-            raise VerifyError(f"Missing or invalid overlay/ directory in {stage_dir}: {exc}") from exc
+            raise VerifyError(
+                f"Missing or invalid overlay/ directory in {stage_dir}: {exc}"
+            ) from exc
 
         # Verify overlay/ root itself has 0755 traversal mode inside the private 0700 stage root
         overlay_st = os.fstat(overlay_fd)
@@ -860,11 +864,23 @@ def verify_staged_target(
         try:
             manifest = json.loads(manifest_raw.decode("utf-8"))
         except (ValueError, RecursionError) as exc:
-            raise VerifyError(f"Cannot parse {manifest_path}: invalid UTF-8/JSON: {exc}") from exc
+            raise VerifyError(
+                f"Cannot parse {manifest_path}: invalid UTF-8/JSON: {exc}"
+            ) from exc
 
-        pin_supplied = expected_manifest_sha256 is not None or expected_tree_sha256 is not None
-        exp_m = expected_manifest_sha256.strip().lower() if expected_manifest_sha256 is not None else None
-        exp_t = expected_tree_sha256.strip().lower() if expected_tree_sha256 is not None else None
+        pin_supplied = (
+            expected_manifest_sha256 is not None or expected_tree_sha256 is not None
+        )
+        exp_m = (
+            expected_manifest_sha256.strip().lower()
+            if expected_manifest_sha256 is not None
+            else None
+        )
+        exp_t = (
+            expected_tree_sha256.strip().lower()
+            if expected_tree_sha256 is not None
+            else None
+        )
         if _is_sha256(exp_m):
             from frico_system.native_boundary import check_manifest_pin
 
@@ -878,7 +894,9 @@ def verify_staged_target(
             manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
             pin_matched = expected_manifest_sha256 is None
             if not pin_matched:
-                errors.append(f"Invalid expected_manifest_sha256: {expected_manifest_sha256!r}")
+                errors.append(
+                    f"Invalid expected_manifest_sha256: {expected_manifest_sha256!r}"
+                )
 
         (
             schema_errors,
@@ -893,42 +911,67 @@ def verify_staged_target(
 
         allow_dsp_helper = include_dsp_runtime_helper and profile == "default"
         dsp_record = expected_by_path.get(DSP_RUNTIME_HELPER_REL)
-        dsp_identity = dsp_helper_identity(dsp_record.get("sha256")) if allow_dsp_helper and dsp_record else None
+        dsp_identity = (
+            dsp_helper_identity(dsp_record.get("sha256"))
+            if allow_dsp_helper and dsp_record
+            else None
+        )
 
         for rel in expected_by_path:
-            errors.extend(check_path_safety(
-                rel,
-                allow_opt_in_standalone_session=include_standalone_session,
-                allow_dsp_runtime_helper=allow_dsp_helper,
-            ))
+            errors.extend(
+                check_path_safety(
+                    rel,
+                    allow_opt_in_standalone_session=include_standalone_session,
+                    allow_dsp_runtime_helper=allow_dsp_helper,
+                )
+            )
 
         report = None
         embedded = None
-        file_indexes = [i for i, record in enumerate(valid_staged_records) if record["kind"] == "file"]
+        file_indexes = [
+            i
+            for i, record in enumerate(valid_staged_records)
+            if record["kind"] == "file"
+        ]
         if not file_indexes:
-            errors.append("overlay/ contains zero regular files (empty staged overlay is invalid)")
+            errors.append(
+                "overlay/ contains zero regular files (empty staged overlay is invalid)"
+            )
         elif len(valid_staged_records) == len(expected_by_path):
             paths = [record["relative_path"] for record in valid_staged_records]
             file_limit = (
                 (paths.index(DSP_RUNTIME_HELPER_REL), MAX_DSP_RUNTIME_HELPER_BYTES)
-                if dsp_record and dsp_record.get("kind") == "file" else None
+                if dsp_record and dsp_record.get("kind") == "file"
+                else None
             )
             try:
                 report = verify_target_tree(
-                    stage_dir, manifest_sha, paths, file_indexes, file_limit,
+                    stage_dir,
+                    manifest_sha,
+                    paths,
+                    file_indexes,
+                    file_limit,
                     expected_tree_sha256=exp_t if _is_sha256(exp_t) else None,
                 )
                 if report.overlay_stamp != file_stamp(os.fstat(overlay_fd)):
-                    raise StagedTreeRefusal("overlay/ changed during staged-tree verification")
+                    raise StagedTreeRefusal(
+                        "overlay/ changed during staged-tree verification"
+                    )
             except StagedTreeRefusal as exc:
                 errors.append(str(exc))
                 report = None
             if report is not None:
                 embedded = _inspect_overlay_files(
-                    overlay_fd, report, valid_staged_records, errors,
-                    allow_standalone=include_standalone_session, allow_dsp=allow_dsp_helper,
+                    overlay_fd,
+                    report,
+                    valid_staged_records,
+                    errors,
+                    allow_standalone=include_standalone_session,
+                    allow_dsp=allow_dsp_helper,
                 )
-        if include_dsp_runtime_helper and (report is None or not dsp_record or dsp_record.get("kind") != "file"):
+        if include_dsp_runtime_helper and (
+            report is None or not dsp_record or dsp_record.get("kind") != "file"
+        ):
             errors.append(
                 f"Claimed /{DSP_RUNTIME_HELPER_REL}: not encountered as a real regular file during verified no-follow walk"
             )
@@ -946,24 +989,33 @@ def verify_staged_target(
                         declared_pkgs,
                         include_standalone_session=include_standalone_session,
                         include_dsp_runtime_helper=include_dsp_runtime_helper,
-                        expected_dsp_sha256=dsp_identity.sha256 if dsp_identity else None,
+                        expected_dsp_sha256=dsp_identity.sha256
+                        if dsp_identity
+                        else None,
                         raw=embedded,
                     )
                 )
 
         recomputed_tree_sha = report.tree_sha256 if report is not None else None
-        manifest_tree_sha = manifest.get("overlay_tree_sha256") if isinstance(manifest, dict) else None
+        manifest_tree_sha = (
+            manifest.get("overlay_tree_sha256") if isinstance(manifest, dict) else None
+        )
         if not _is_sha256(manifest_tree_sha):
             errors.append(
                 f"manifest.json: overlay_tree_sha256 must be 64 lowercase hex chars, got {manifest_tree_sha!r}"
             )
         if recomputed_tree_sha is not None:
-            if _is_sha256(manifest_tree_sha) and manifest_tree_sha != recomputed_tree_sha:
+            if (
+                _is_sha256(manifest_tree_sha)
+                and manifest_tree_sha != recomputed_tree_sha
+            ):
                 errors.append(
                     f"overlay_tree_sha256 mismatch: manifest={manifest_tree_sha}, recomputed={recomputed_tree_sha}"
                 )
         elif len(valid_staged_records) != len(expected_by_path):
-            errors.append("Cannot compute canonical overlay_tree_sha256 because staged_files contains malformed records")
+            errors.append(
+                "Cannot compute canonical overlay_tree_sha256 because staged_files contains malformed records"
+            )
 
         if expected_tree_sha256 is not None:
             if not _is_sha256(exp_t):
@@ -981,7 +1033,9 @@ def verify_staged_target(
             xr_result = {
                 "checked": False,
                 "passed": False,
-                "errors": ["skipped XR contract validation because the staged overlay or its XR symlinks were refused"],
+                "errors": [
+                    "skipped XR contract validation because the staged overlay or its XR symlinks were refused"
+                ],
             }
             errors.extend(f"XR contract: {e}" for e in xr_result["errors"])
         else:
@@ -990,9 +1044,13 @@ def verify_staged_target(
                 errors.extend(f"XR contract: {e}" for e in xr_result["errors"])
         if report is not None:
             try:
-                overlay_now = file_stamp(os.stat("overlay", dir_fd=stage_fd, follow_symlinks=False))
+                overlay_now = file_stamp(
+                    os.stat("overlay", dir_fd=stage_fd, follow_symlinks=False)
+                )
                 stage_now = file_stamp(os.stat(stage_dir, follow_symlinks=False))
-                if report.overlay_stamp != overlay_now or stage_now != file_stamp(root_st):
+                if report.overlay_stamp != overlay_now or stage_now != file_stamp(
+                    root_st
+                ):
                     errors.append("overlay/ changed after staged-tree verification")
             except OSError:
                 errors.append("overlay/ changed after staged-tree verification")
@@ -1001,8 +1059,16 @@ def verify_staged_target(
             os.close(overlay_fd)
         os.close(stage_fd)
 
-    scope = "pinned_manifest_and_policy" if (pin_supplied and pin_matched) else "self_supplied_manifest_and_policy"
-    note = _AUTHENTICITY_NOTE_PINNED if (pin_supplied and pin_matched) else _AUTHENTICITY_NOTE_SELF
+    scope = (
+        "pinned_manifest_and_policy"
+        if (pin_supplied and pin_matched)
+        else "self_supplied_manifest_and_policy"
+    )
+    note = (
+        _AUTHENTICITY_NOTE_PINNED
+        if (pin_supplied and pin_matched)
+        else _AUTHENTICITY_NOTE_SELF
+    )
 
     return {
         "schema_version": 1,

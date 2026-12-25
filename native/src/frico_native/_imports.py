@@ -34,13 +34,21 @@ def _load_sibling_module(module_name: str, rel_file_path: str) -> ModuleType:
     if existing is not None:
         return existing
 
-    for rel_dir in ("native/src", "system/src", "target/src", "steamframe/src", "board"):
+    for rel_dir in (
+        "native/src",
+        "system/src",
+        "target/src",
+        "steamframe/src",
+        "board",
+    ):
         _ensure_sys_path(rel_dir)
 
     rroot = repo_root().resolve()
     target = (rroot / rel_file_path).resolve()
     if not target.is_relative_to(rroot) or not target.is_file():
-        raise ImportError(f"Sibling module not found inside repository: {rel_file_path}")
+        raise ImportError(
+            f"Sibling module not found inside repository: {rel_file_path}"
+        )
 
     spec = importlib.util.spec_from_file_location(module_name, target)
     if spec is None or spec.loader is None:
@@ -108,22 +116,28 @@ def import_frico_system() -> tuple[ModuleType, ModuleType, ModuleType, ModuleTyp
 
 def import_system_audio() -> ModuleType:
     """Import ``system/audio/check_audio_stack.py`` read-only."""
-    return _load_sibling_module("_frico_system_audio_check", "system/audio/check_audio_stack.py")
+    return _load_sibling_module(
+        "_frico_system_audio_check", "system/audio/check_audio_stack.py"
+    )
 
 
 def import_system_network() -> ModuleType:
     """Import ``system/network/check_network.py`` read-only."""
-    return _load_sibling_module("_frico_system_network_check", "system/network/check_network.py")
+    return _load_sibling_module(
+        "_frico_system_network_check", "system/network/check_network.py"
+    )
 
 
 def import_system_power() -> ModuleType:
     """Import ``system/power/check_power_prereqs.py`` read-only."""
-    return _load_sibling_module("_frico_system_power_check", "system/power/check_power_prereqs.py")
+    return _load_sibling_module(
+        "_frico_system_power_check", "system/power/check_power_prereqs.py"
+    )
 
 
 def import_steam_launch_graph() -> ModuleType:
     """Load the shared XR static launch inspector only for an explicit session check."""
     _ensure_sys_path("xr/session")
-    import frico_xr_session.launch_graph as launch_graph  # type: ignore[import-not-found]
+    from frico_xr_session import launch_graph  # type: ignore[import-not-found]
 
     return launch_graph

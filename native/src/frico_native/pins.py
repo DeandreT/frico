@@ -143,11 +143,20 @@ KERNEL_PIN = KernelPinSpec(
 
 # The five community PICO 4 board drivers in overpressure/linux phoenix/7.2.
 COMMUNITY_PICO4_DRIVER_SYMBOLS: tuple[tuple[str, str], ...] = (
-    ("CONFIG_DRM_PANEL_PICO4_LS026B3SA", "Dual-DSI 2160x2160 Sharp LS026B3SA panel driver"),
-    ("CONFIG_VIDEO_PICO4_OV7251", "OV7251 tracking camera sensor driver (4x monochrome)"),
+    (
+        "CONFIG_DRM_PANEL_PICO4_LS026B3SA",
+        "Dual-DSI 2160x2160 Sharp LS026B3SA panel driver",
+    ),
+    (
+        "CONFIG_VIDEO_PICO4_OV7251",
+        "OV7251 tracking camera sensor driver (4x monochrome)",
+    ),
     ("CONFIG_VIDEO_PICO4_IMX471", "IMX471 RGB passthrough camera sensor driver"),
     ("CONFIG_BATTERY_PICO4_PM8150B", "PM8150B battery/charger power_supply driver"),
-    ("CONFIG_SND_SOC_QDSP6_ROUTING", "ADSP QDSP6 routing & q6calibration-pico4 audio path"),
+    (
+        "CONFIG_SND_SOC_QDSP6_ROUTING",
+        "ADSP QDSP6 routing & q6calibration-pico4 audio path",
+    ),
 )
 
 # Core non-board runtime kernel symbols expected built-in when no /usr/lib/modules tree is shipped.

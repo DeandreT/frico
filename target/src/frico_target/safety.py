@@ -14,8 +14,8 @@ Enforces defense-in-depth independently of the curated package allowlist:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import re
-from typing import Iterable
 
 from .dsp_helper_asset import DSP_RUNTIME_HELPER_REL
 from .standalone_session import (
@@ -30,7 +30,10 @@ FORBIDDEN_PATH_PREFIXES: tuple[tuple[str, str], ...] = (
     # Privileged service startup & systemd system-level policy
     ("usr/lib/systemd/system/", "privileged systemd system unit/drop-in"),
     ("etc/systemd/system/", "privileged systemd system unit/drop-in"),
-    ("usr/lib/systemd/system-preset/", "systemd preset auto-enabling privileged services"),
+    (
+        "usr/lib/systemd/system-preset/",
+        "systemd preset auto-enabling privileged services",
+    ),
     ("etc/systemd/system-preset/", "systemd preset auto-enabling privileged services"),
     ("usr/lib/systemd/system-sleep/", "privileged systemd-sleep hook"),
     ("usr/lib/systemd/logind.conf.d/", "system logind power-key policy override"),
@@ -70,7 +73,10 @@ FORBIDDEN_PATH_PREFIXES: tuple[tuple[str, str], ...] = (
     ("usr/lib/systemd/user/steam.service.d/", "Steam client user service hook"),
     ("usr/lib/systemd/user/steamvr.service.d/", "SteamVR user service hook"),
     ("etc/systemd/user/steamvr.service.d/", "SteamVR user service hook"),
-    ("usr/lib/systemd/user/pipewire.service.d/", "PipeWire user service auto-start hook"),
+    (
+        "usr/lib/systemd/user/pipewire.service.d/",
+        "PipeWire user service auto-start hook",
+    ),
 )
 
 FORBIDDEN_EXACT_PATHS: dict[str, str] = {
@@ -108,14 +114,22 @@ _USER_DROPIN_FORBIDDEN_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _SCRIPT_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"/usr/libexec/overpressure/lib\.sh"), "depends on unshipped /usr/libexec/overpressure/lib.sh"),
+    (
+        re.compile(r"/usr/libexec/overpressure/lib\.sh"),
+        "depends on unshipped /usr/libexec/overpressure/lib.sh",
+    ),
     (re.compile(r"\boverpressure-update\b"), "references Overpressure remote updater"),
-    (re.compile(r"\bfail-to-fastboot\b"), "references Overpressure fail-to-fastboot hook"),
+    (
+        re.compile(r"\bfail-to-fastboot\b"),
+        "references Overpressure fail-to-fastboot hook",
+    ),
     (re.compile(r"\bpkexec\b"), "invokes polkit privilege escalation (pkexec)"),
     (re.compile(r"(?:^|[;&|]\s*)sudo\s+"), "invokes sudo privilege escalation"),
 )
 
-_BINARY_EXTENSIONS = frozenset({".so", ".spv", ".png", ".gif", ".jpg", ".jpeg", ".webp", ".gz", ".xz", ".zst"})
+_BINARY_EXTENSIONS = frozenset(
+    {".so", ".spv", ".png", ".gif", ".jpg", ".jpeg", ".webp", ".gz", ".xz", ".zst"}
+)
 
 
 class SafetyPolicyError(ValueError):
@@ -143,11 +157,12 @@ def check_path_safety(
     for prefix, reason in FORBIDDEN_PATH_PREFIXES:
         if rel_path.startswith(prefix):
             violations.append(f"/{rel_path} blocked by safety policy ({reason})")
-    if _SYSTEMD_USER_UNIT_RE.match(rel_path):
-        if not (allow_opt_in_standalone_session and rel_path == STANDALONE_UNIT_REL):
-            violations.append(
-                f"/{rel_path} blocked by safety policy (systemd user unit file; avoid service auto-startup)"
-            )
+    if _SYSTEMD_USER_UNIT_RE.match(rel_path) and not (
+        allow_opt_in_standalone_session and rel_path == STANDALONE_UNIT_REL
+    ):
+        violations.append(
+            f"/{rel_path} blocked by safety policy (systemd user unit file; avoid service auto-startup)"
+        )
     if rel_path == STANDALONE_HELPER_REL and not allow_opt_in_standalone_session:
         violations.append(
             f"/{rel_path} blocked unless opt-in standalone session is explicitly enabled"
@@ -188,7 +203,7 @@ def check_entry_mode_and_kind(rel_path: str, kind: str, mode: int) -> list[str]:
 
 
 def _is_likely_binary(rel_path: str, data: bytes) -> bool:
-    if data.startswith(b"\x7fELF") or data.startswith(b"\x03\x02\x23\x07"):  # ELF or SPIR-V
+    if data.startswith((b"\x7fELF", b"\x03\x02\x23\x07")):  # ELF or SPIR-V
         return True
     lower = rel_path.lower()
     if any(lower.endswith(ext) for ext in _BINARY_EXTENSIONS) or ".so." in lower:
@@ -199,7 +214,7 @@ def _is_likely_binary(rel_path: str, data: bytes) -> bool:
 def _non_comment_lines(text: str) -> Iterable[str]:
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#") or line.startswith("//"):
+        if not line or line.startswith(("#", "//")):
             continue
         yield line
 
@@ -214,7 +229,9 @@ def scan_file_content_safety(
     """Scan staged text/config/script payloads for forbidden rules, credentials, or broken hooks."""
     violations: list[str] = []
     if rel_path == DSP_RUNTIME_HELPER_REL and not allow_dsp_runtime_helper:
-        return [f"/{rel_path}: manual DSP runtime helper not permitted for this profile"]
+        return [
+            f"/{rel_path}: manual DSP runtime helper not permitted for this profile"
+        ]
     if rel_path == STANDALONE_HELPER_REL:
         if not allow_opt_in_standalone_session:
             return [f"/{rel_path}: opt-in standalone helper not enabled"]
@@ -251,7 +268,9 @@ def scan_file_content_safety(
                     f"/{rel_path}: network config sets credentials or DHCP server ({line!r})"
                 )
 
-    if rel_path.startswith(("usr/lib/systemd/user/", "etc/systemd/user/")) and rel_path.endswith(".conf"):
+    if rel_path.startswith(
+        ("usr/lib/systemd/user/", "etc/systemd/user/")
+    ) and rel_path.endswith(".conf"):
         for line in _non_comment_lines(text):
             if _USER_DROPIN_FORBIDDEN_KEY_RE.search(line):
                 violations.append(

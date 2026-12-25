@@ -6,16 +6,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
-from pathlib import Path
+
+from test_image_inspect import _build_fdt_blob, _build_gpt_image
 
 from frico.image_inspect import ImageInspectionError, inspect_local_artifact
-from test_image_inspect import _build_fdt_blob, _build_gpt_image
 
 
 class ImageBridgeTests(unittest.TestCase):

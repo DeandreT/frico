@@ -595,7 +595,9 @@ def verify_native_bundle(
             ext4_man_path = bundle_dir / ROOTFS_MANIFEST
             _check_regular_files(rootfs_dir, {ext4_path.name, ext4_man_path.name})
             pinned = read_pinned_manifest(
-                ext4_man_path, "ext4 manifest", man_rootfs["manifest_sha256"],
+                ext4_man_path,
+                "ext4 manifest",
+                man_rootfs["manifest_sha256"],
                 max_bytes=max_json_bytes,
                 allow_large=True,
             )
@@ -616,9 +618,13 @@ def verify_native_bundle(
                     "Combined rootfs tree SHA-256 does not match its ext4 manifest"
                 )
             rootfs_check = sys_ext4.verify_ext4_image(
-                ext4_path, manifest=ext4_man, check_all_bytes=True,
+                ext4_path,
+                manifest=ext4_man,
+                check_all_bytes=True,
                 expected_image=sys_ext4.Ext4ImagePin(
-                    man_rootfs["sha256"], man_rootfs["size_bytes"], "Combined rootfs ext4 image",
+                    man_rootfs["sha256"],
+                    man_rootfs["size_bytes"],
+                    "Combined rootfs ext4 image",
                 ),
                 max_image_bytes=2 * 1024 * 1024 * 1024,
             )

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import sys
@@ -23,7 +24,11 @@ from .kernel import KernelVerifyError
 from .safety import PathSafetyError
 
 
-def _print_result(payload: dict[str, Any], fmt: str, text_renderer: Any) -> None:
+def _print_result(
+    payload: dict[str, Any],
+    fmt: str,
+    text_renderer: Callable[[dict[str, Any]], str],
+) -> None:
     if fmt == "json":
         print(json.dumps(payload, indent=2))
     else:
@@ -42,7 +47,9 @@ def _render_plan_text(res: dict[str, Any]) -> str:
     if res["all_inputs_ready"] is not None:
         lines.append(f"  All inputs ready : {res['all_inputs_ready']}")
     lines.append("")
-    lines.append("Pinned Kernel Release Files (4 files; Image.gz or phoenix-7.2-15-Image.gz accepted):")
+    lines.append(
+        "Pinned Kernel Release Files (4 files; Image.gz or phoenix-7.2-15-Image.gz accepted):"
+    )
     for f in res["kernel"]["files"]:
         tag = ""
         if f["pin_verified"] is True:
@@ -53,10 +60,14 @@ def _render_plan_text(res: dict[str, Any]) -> str:
             tag = f" [ERROR: {f['error']}]"
         lines.append(f"  - {f['canonical_name']:26s} sha256={f['sha256'][:16]}...{tag}")
     lines.append("")
-    lines.append(f"Curated PICO 4 FOSS Packages ({len(res['target']['selected_packages'])} packages + SHA256SUMS):")
+    lines.append(
+        f"Curated PICO 4 FOSS Packages ({len(res['target']['selected_packages'])} packages + SHA256SUMS):"
+    )
     sums = res["target"].get("sha256sums")
     if sums is not None:
-        s_tag = "[VERIFIED]" if sums.get("verified") else f"[ERROR: {sums.get('error')}]"
+        s_tag = (
+            "[VERIFIED]" if sums.get("verified") else f"[ERROR: {sums.get('error')}]"
+        )
         lines.append(f"  - SHA256SUMS                {s_tag}")
     for pkg in res["target"]["selected_packages"]:
         tag = ""
@@ -86,11 +97,15 @@ def _render_build_text(res: dict[str, Any]) -> str:
         f"  Board audit        : {brd['board_audit_status']}",
         f"  Steam Frame kernel : prereqs_met={brd['steamframe_kernel_prereqs_met']} (warnings={brd['steamframe_kernel_warnings']})",
         f"  Offline DTB match  : steamos-manager device_model={sm['device_model']} (offline FDT match only; daemon not run)",
-        f"  Drivers/modules    : required_builtin={drv['all_required_pico4_drivers_builtin']} "
-        f"(required_modules_needed={drv['required_loadable_modules_needed']}, "
-        f"optional_unshipped_m={drv['optional_unshipped_modules_count']}, host_modules_copied={drv['host_modules_copied']})",
-        f"  Target overlay     : {tgt['package_count']} packages, {tgt['staged_entry_count']} staged "
-        f"({tgt['omitted_entry_count']} omitted), XR contract={'PASS' if tgt['xr_contract_validation']['passed'] else 'FAIL'}",
+        (
+            f"  Drivers/modules    : required_builtin={drv['all_required_pico4_drivers_builtin']} "
+            f"(required_modules_needed={drv['required_loadable_modules_needed']}, "
+            f"optional_unshipped_m={drv['optional_unshipped_modules_count']}, host_modules_copied={drv['host_modules_copied']})"
+        ),
+        (
+            f"  Target overlay     : {tgt['package_count']} packages, {tgt['staged_entry_count']} staged "
+            f"({tgt['omitted_entry_count']} omitted), XR contract={'PASS' if tgt['xr_contract_validation']['passed'] else 'FAIL'}"
+        ),
         f"  Overlay tree SHA256: {tgt['overlay_tree_sha256']}",
     ]
     if res.get("standalone_session"):
@@ -101,7 +116,9 @@ def _render_build_text(res: dict[str, Any]) -> str:
             f"services_activated={ss['services_activated']}, base_verified={ss['base_prerequisites_verified']})"
         )
     else:
-        lines.append("  Standalone session : not staged (pass --include-standalone-session to opt in)")
+        lines.append(
+            "  Standalone session : not staged (pass --include-standalone-session to opt in)"
+        )
     if res.get("manager_profile"):
         mp = res["manager_profile"]
         lines.append(
@@ -109,7 +126,9 @@ def _render_build_text(res: dict[str, Any]) -> str:
             f"(/{mp['profile_relative_path']})"
         )
     else:
-        lines.append("  Manager overlay    : not staged (pass --include-manager-profile to opt in)")
+        lines.append(
+            "  Manager overlay    : not staged (pass --include-manager-profile to opt in)"
+        )
     if res.get("wifi_overlay"):
         wf = res["wifi_overlay"]
         lines.append(
@@ -118,7 +137,9 @@ def _render_build_text(res: dict[str, Any]) -> str:
             f"base_verified={wf['base_prerequisites_verified']})"
         )
     else:
-        lines.append("  Wi-Fi overlay      : not staged (pass --include-wifi to opt in)")
+        lines.append(
+            "  Wi-Fi overlay      : not staged (pass --include-wifi to opt in)"
+        )
     if res.get("audio_overlay"):
         au = res["audio_overlay"]
         lines.append(
@@ -127,7 +148,9 @@ def _render_build_text(res: dict[str, Any]) -> str:
             f"services_activated={au['services_activated']}, files={len(au['staged_files'])})"
         )
     else:
-        lines.append("  Audio overlay      : not staged (pass --include-audio --base-dir <BASE> to opt in)")
+        lines.append(
+            "  Audio overlay      : not staged (pass --include-audio --base-dir <BASE> to opt in)"
+        )
     if res.get("base_comparison_summary"):
         bc = res["base_comparison_summary"]
         cnt = bc["counts"]
@@ -162,46 +185,66 @@ def _render_compare_text(res: dict[str, Any]) -> str:
     pre = mp["frico_system_limits_preflight"]
     lim = pre["resource_limits_defaults"]
     obs = pre["observed"]
-    firmware_label = "Missing base firmware" if "firmware_stage" in res else "Missing firmware"
+    firmware_label = (
+        "Missing base firmware" if "firmware_stage" in res else "Missing firmware"
+    )
     lines = [
         "Frico Native Offline Base Comparison (Read-Only, Confined)",
         f"  Base dir           : {res['base_dir']}",
         f"  OS classification  : {mp['os_classification']}",
         f"  Recommended action : {mp['recommended_action']}",
-        f"  Overlay review     : {mp['separate_overlay_review_status']} "
-        f"(suitable={mp['suitable_for_separate_overlay_review']}; read-only review only, "
-        "does not authorize overwriting owner files or verify boot/runtime)",
-        f"  Subset ext4 elig.  : clean={mp['suitable_for_frico_system_clean_assembly']}, "
-        f"with_explicit_replace={mp['suitable_for_frico_system_with_explicit_replace']}",
-        f"  Scan & limits      : complete={pre['scan_complete']} (cap={pre['max_base_entries_scan_cap']}), "
-        f"entries={obs['base_entries_scanned']}/{lim['max_entries']}, "
-        f"est_regular_bytes={obs['estimated_regular_file_bytes']}/{lim['max_uncompressed_bytes']} (lstat sum), "
-        f"largest_file={obs['largest_regular_file_bytes']}/{lim['max_file_bytes']}, "
-        f"sampled_elfs={obs['sampled_elf_count']}/{obs['sampled_elf_cap']}",
-        f"  Counts             : checked={cnt['overlay_entries_checked']}, additions={cnt['clean_additions']}, "
-        f"identical={cnt['identical_entries']}, conflicts={cnt['file_conflicts']} "
-        f"(blocking_type={cnt['blocking_type_collisions']}), unanswered={cnt['unanswered_overlay_entries']}",
+        (
+            f"  Overlay review     : {mp['separate_overlay_review_status']} "
+            f"(suitable={mp['suitable_for_separate_overlay_review']}; read-only review only, "
+            "does not authorize overwriting owner files or verify boot/runtime)"
+        ),
+        (
+            f"  Subset ext4 elig.  : clean={mp['suitable_for_frico_system_clean_assembly']}, "
+            f"with_explicit_replace={mp['suitable_for_frico_system_with_explicit_replace']}"
+        ),
+        (
+            f"  Scan & limits      : complete={pre['scan_complete']} (cap={pre['max_base_entries_scan_cap']}), "
+            f"entries={obs['base_entries_scanned']}/{lim['max_entries']}, "
+            f"est_regular_bytes={obs['estimated_regular_file_bytes']}/{lim['max_uncompressed_bytes']} (lstat sum), "
+            f"largest_file={obs['largest_regular_file_bytes']}/{lim['max_file_bytes']}, "
+            f"sampled_elfs={obs['sampled_elf_count']}/{obs['sampled_elf_cap']}"
+        ),
+        (
+            f"  Counts             : checked={cnt['overlay_entries_checked']}, additions={cnt['clean_additions']}, "
+            f"identical={cnt['identical_entries']}, conflicts={cnt['file_conflicts']} "
+            f"(blocking_type={cnt['blocking_type_collisions']}), unanswered={cnt['unanswered_overlay_entries']}"
+        ),
         f"  Missing base deps  : {', '.join(res['runtime_prerequisites']['missing_runtime_components']) or 'none'}",
-        f"  {firmware_label:18s} : "
-        f"{res['runtime_prerequisites']['device_firmware_check']['missing_count']} key paths",
+        (
+            f"  {firmware_label:18s} : "
+            f"{res['runtime_prerequisites']['device_firmware_check']['missing_count']} key paths"
+        ),
     ]
     if stage := res.get("firmware_stage"):
-        lines.append(f"  Private firmware stage: {stage['status']} (offline input check only)")
+        lines.append(
+            f"  Private firmware stage: {stage['status']} (offline input check only)"
+        )
         if stage["bluetooth"] is not None:
             lines.append(f"  Bluetooth firmware : {stage['bluetooth']}")
         lines.extend(f"    - {error}" for error in stage["errors"])
     if mp["base_compatibility_blockers"]:
-        lines.append("  Base compatibility blockers (disqualify overlay review and subset ext4 assembly):")
+        lines.append(
+            "  Base compatibility blockers (disqualify overlay review and subset ext4 assembly):"
+        )
         for b in mp["base_compatibility_blockers"]:
             lines.append(f"    - {b}")
     if mp["rootless_ext4_assembly_blockers"]:
-        lines.append("  Rootless subset ext4 assembly-only blockers (do not disqualify read-only overlay review):")
+        lines.append(
+            "  Rootless subset ext4 assembly-only blockers (do not disqualify read-only overlay review):"
+        )
         for b in mp["rootless_ext4_assembly_blockers"]:
             lines.append(f"    - {b}")
     if res["file_conflicts"]:
         lines.append("  Per-file conflicts:")
         for c in res["file_conflicts"]:
-            lines.append(f"    - {c['path']} [{c['conflict_kind']}]: {c['resolution_guidance']}")
+            lines.append(
+                f"    - {c['path']} [{c['conflict_kind']}]: {c['resolution_guidance']}"
+            )
     if res["runtime_prerequisites"]["semantic_conflicts"]:
         lines.append("  Semantic conflicts:")
         for s in res["runtime_prerequisites"]["semantic_conflicts"]:
@@ -214,8 +257,10 @@ def _render_steam_compare_text(res: dict[str, Any]) -> str:
     counts = res["comparison"]
     lines = [
         f"Steam session: {session['status']} (offline static check only)",
-        f"  Base blockers: {counts['base_compatibility_blockers']}; "
-        f"overlay conflicts: {counts['overlay_conflicts']}; semantic conflicts: {counts['semantic_conflicts']}",
+        (
+            f"  Base blockers: {counts['base_compatibility_blockers']}; "
+            f"overlay conflicts: {counts['overlay_conflicts']}; semantic conflicts: {counts['semantic_conflicts']}"
+        ),
     ]
     if session["issue"]:
         lines.append(f"  Issue: {session['issue']}")
@@ -224,7 +269,10 @@ def _render_steam_compare_text(res: dict[str, Any]) -> str:
         for unit, status in session["services"].items():
             edges = ", ".join(session["target"]["edges"][unit]) or "no target edge"
             lines.append(f"  {unit}: {status} ({edges})")
-        lines.extend(f"  {name}: {status}" for name, status in session["steamvr_binaries"].items())
+        lines.extend(
+            f"  {name}: {status}"
+            for name, status in session["steamvr_binaries"].items()
+        )
         lines.append(f"  Steam Client: {session['steam_client']}")
     if stage := res.get("firmware_stage"):
         lines.append(f"  Private firmware stage: {stage['status']}")
@@ -264,19 +312,60 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_plan = sub.add_parser("plan", help="Inspect pinned kernel & curated target inputs without writing")
-    p_plan.add_argument("--inputs-dir", type=Path, help="Shared local dir containing kernel & package inputs")
-    p_plan.add_argument("--kernel-dir", type=Path, help="Local dir containing phoenix/7.2-15 kernel.json files")
-    p_plan.add_argument("--pkg-dir", type=Path, help="Local dir containing 12 curated 2026.12.6 packages + SHA256SUMS")
-    p_plan.add_argument("--sha256sums", type=Path, help="Explicit overpressure/packages 2026.12.6 SHA256SUMS path")
+    p_plan = sub.add_parser(
+        "plan", help="Inspect pinned kernel & curated target inputs without writing"
+    )
+    p_plan.add_argument(
+        "--inputs-dir",
+        type=Path,
+        help="Shared local dir containing kernel & package inputs",
+    )
+    p_plan.add_argument(
+        "--kernel-dir",
+        type=Path,
+        help="Local dir containing phoenix/7.2-15 kernel.json files",
+    )
+    p_plan.add_argument(
+        "--pkg-dir",
+        type=Path,
+        help="Local dir containing 12 curated 2026.12.6 packages + SHA256SUMS",
+    )
+    p_plan.add_argument(
+        "--sha256sums",
+        type=Path,
+        help="Explicit overpressure/packages 2026.12.6 SHA256SUMS path",
+    )
     p_plan.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_build = sub.add_parser("build", help="Build a fresh private (0700) non-flashable native board bundle")
-    p_build.add_argument("--inputs-dir", type=Path, help="Shared local dir containing kernel & package inputs")
-    p_build.add_argument("--kernel-dir", type=Path, help="Local dir containing phoenix/7.2-15 kernel.json files")
-    p_build.add_argument("--pkg-dir", type=Path, help="Local dir containing 12 curated 2026.12.6 packages + SHA256SUMS")
-    p_build.add_argument("--sha256sums", type=Path, help="Explicit SHA256SUMS path (defaults to <pkg-dir>/SHA256SUMS)")
-    p_build.add_argument("--output", type=Path, required=True, help="Non-existent private output dir outside the repo")
+    p_build = sub.add_parser(
+        "build", help="Build a fresh private (0700) non-flashable native board bundle"
+    )
+    p_build.add_argument(
+        "--inputs-dir",
+        type=Path,
+        help="Shared local dir containing kernel & package inputs",
+    )
+    p_build.add_argument(
+        "--kernel-dir",
+        type=Path,
+        help="Local dir containing phoenix/7.2-15 kernel.json files",
+    )
+    p_build.add_argument(
+        "--pkg-dir",
+        type=Path,
+        help="Local dir containing 12 curated 2026.12.6 packages + SHA256SUMS",
+    )
+    p_build.add_argument(
+        "--sha256sums",
+        type=Path,
+        help="Explicit SHA256SUMS path (defaults to <pkg-dir>/SHA256SUMS)",
+    )
+    p_build.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Non-existent private output dir outside the repo",
+    )
     p_build.add_argument(
         "--workdir",
         "--work-dir",
@@ -330,9 +419,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_build.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_cmp = sub.add_parser("compare-base", help="Read-only confined comparison of a bundle against an offline base")
-    p_cmp.add_argument("--bundle", type=Path, required=True, help="Existing frico_native bundle directory")
-    p_cmp.add_argument("--base-dir", type=Path, required=True, help="Offline prepared ARM64 base directory")
+    p_cmp = sub.add_parser(
+        "compare-base",
+        help="Read-only confined comparison of a bundle against an offline base",
+    )
+    p_cmp.add_argument(
+        "--bundle",
+        type=Path,
+        required=True,
+        help="Existing frico_native bundle directory",
+    )
+    p_cmp.add_argument(
+        "--base-dir",
+        type=Path,
+        required=True,
+        help="Offline prepared ARM64 base directory",
+    )
     p_cmp.add_argument(
         "--firmware-stage",
         type=Path,
@@ -341,12 +443,20 @@ def build_parser() -> argparse.ArgumentParser:
             "firmware-image (FRICO_FIRMWARE_IMAGE_BIN or sys.prefix/bin/firmware-image)."
         ),
     )
-    p_cmp.add_argument("--check-steam-session", action="store_true",
-                       help="Check the static Steam user launch graph on the proposed offline overlay")
+    p_cmp.add_argument(
+        "--check-steam-session",
+        action="store_true",
+        help="Check the static Steam user launch graph on the proposed offline overlay",
+    )
     p_cmp.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_ver = sub.add_parser("verify", help="Strictly read-only verification of an existing native board bundle")
-    p_ver.add_argument("bundle_dir", type=Path, help="Existing frico_native bundle directory")
+    p_ver = sub.add_parser(
+        "verify",
+        help="Strictly read-only verification of an existing native board bundle",
+    )
+    p_ver.add_argument(
+        "bundle_dir", type=Path, help="Existing frico_native bundle directory"
+    )
     p_ver.add_argument("--format", choices=("text", "json"), default="text")
 
     return parser
@@ -396,12 +506,22 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "compare-base":
             res = compare_bundle_to_base(
-                args.bundle, args.base_dir, firmware_stage=args.firmware_stage,
+                args.bundle,
+                args.base_dir,
+                firmware_stage=args.firmware_stage,
                 check_steam_session=args.check_steam_session,
             )
-            render = _render_steam_compare_text if args.check_steam_session else _render_compare_text
+            render = (
+                _render_steam_compare_text
+                if args.check_steam_session
+                else _render_compare_text
+            )
             _print_result(res, args.format, render)
-            failed = any(not res[key]["passed"] for key in ("steam_session", "firmware_stage") if key in res)
+            failed = any(
+                not res[key]["passed"]
+                for key in ("steam_session", "firmware_stage")
+                if key in res
+            )
             return 2 if failed else 0
 
         if args.command == "verify":
@@ -420,17 +540,26 @@ def main(argv: list[str] | None = None) -> int:
     ) as exc:
         if args.command == "compare-base" and args.check_steam_session:
             if isinstance(exc, (BundleVerifyError, KernelVerifyError)):
-                print("error: Steam session comparison requires a valid, verified native bundle.", file=sys.stderr)
+                print(
+                    "error: Steam session comparison requires a valid, verified native bundle.",
+                    file=sys.stderr,
+                )
                 return 2
             if not isinstance(exc, PathSafetyError):
-                print("error: Steam session comparison could not inspect the offline inputs.", file=sys.stderr)
+                print(
+                    "error: Steam session comparison could not inspect the offline inputs.",
+                    file=sys.stderr,
+                )
                 return 2
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except OSError:
         if args.command != "compare-base" or not args.check_steam_session:
             raise
-        print("error: Steam session comparison could not read the offline inputs.", file=sys.stderr)
+        print(
+            "error: Steam session comparison could not read the offline inputs.",
+            file=sys.stderr,
+        )
         return 2
 
 

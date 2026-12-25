@@ -301,11 +301,15 @@ def build_native_bundle(
                     config_snapshot, dtb_snapshot, verify_pins=verify_integration_pins
                 )
             except IntegrationError as exc:
-                raise BundleBuildError(str(exc).replace(work, str(kernel_abs))) from None
+                raise BundleBuildError(
+                    str(exc).replace(work, str(kernel_abs))
+                ) from None
             if not pre_pwr.get("passed"):
                 raise BundleBuildError(
                     "Refusing --include-standalone-session: kernel/DTB power & thermal prerequisites failed: "
-                    + "; ".join(pre_pwr.get("blocking_reasons", [])).replace(work, str(kernel_abs))
+                    + "; ".join(pre_pwr.get("blocking_reasons", [])).replace(
+                        work, str(kernel_abs)
+                    )
                 )
 
         if include_wifi:
@@ -1039,9 +1043,14 @@ def compare_bundle_to_base(
 
     with TemporaryDirectory(prefix="frico-native-board-") as work:
         return _compare_bundle_to_base(
-            bundle_dir, base_dir, metadata_dir=Path(work), firmware_stage=firmware_stage,
-            check_steam_session=check_steam_session, validate_xr=validate_xr,
-            kernel_pin_spec=kernel_pin_spec, verify_integration_pins=verify_integration_pins,
+            bundle_dir,
+            base_dir,
+            metadata_dir=Path(work),
+            firmware_stage=firmware_stage,
+            check_steam_session=check_steam_session,
+            validate_xr=validate_xr,
+            kernel_pin_spec=kernel_pin_spec,
+            verify_integration_pins=verify_integration_pins,
         )
 
 
@@ -1079,11 +1088,14 @@ def _compare_bundle_to_base(
     if bundle_manifest is None:
         raise BundleVerifyError("Verified bundle manifest receipt is missing.")
     target = _bundle_files.read_pinned_manifest(
-        bundle_dir / "target" / "manifest.json", "target/manifest.json",
+        bundle_dir / "target" / "manifest.json",
+        "target/manifest.json",
         bundle_manifest["target"]["manifest_sha256"],
     )
     if not target.matched:
-        raise BundleVerifyError("target/ manifest_sha256 does not match bundle manifest.json")
+        raise BundleVerifyError(
+            "target/ manifest_sha256 does not match bundle manifest.json"
+        )
 
     include_manager = bundle_manifest.get("manager_profile") is not None
     wifi_manifest: dict[str, Any] | None = None
@@ -1107,7 +1119,9 @@ def _compare_bundle_to_base(
             bundle_manifest["audio_overlay"]["manifest_sha256"],
         )
         if not audio.matched:
-            raise BundleVerifyError("audio-overlay/ manifest_sha256 does not match bundle manifest.json")
+            raise BundleVerifyError(
+                "audio-overlay/ manifest_sha256 does not match bundle manifest.json"
+            )
         audio_manifest, audio_man_sha = audio.document, audio.sha256
 
     include_standalone = bundle_manifest.get("standalone_session") is not None
@@ -1158,7 +1172,11 @@ def verify_native_bundle(
     with ExitStack() as snapshots:
         metadata_dir = _metadata_dir
         if metadata_dir is None:
-            metadata_dir = Path(snapshots.enter_context(TemporaryDirectory(prefix="frico-native-board-")))
+            metadata_dir = Path(
+                snapshots.enter_context(
+                    TemporaryDirectory(prefix="frico-native-board-")
+                )
+            )
         return _bundle_verify.verify_native_bundle(
             bundle_dir,
             validate_xr=validate_xr,

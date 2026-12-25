@@ -12,13 +12,13 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import tomllib
 from typing import Any
 import unittest
 from unittest.mock import patch
 
 from tests.test_image_inspect import _build_gpt_image
 from tests.test_probe_mock_adb import _MOCK_ADB_SCRIPT, _pico4_device_fixture
-import tomllib
 
 from frico._assessment import AssessmentError, require_assessment_engine
 from frico._engine import EngineUnavailable, run_engine
@@ -99,7 +99,10 @@ class CompatAndCliTests(unittest.TestCase):
             ):
                 self.assertEqual(main(["probe", "--usb", "--format", "json"]), 2)
             collect.assert_not_called()
-            self.assertEqual(json.loads(output.getvalue())["stop_code"], "ASSESSMENT_ENGINE_UNAVAILABLE")
+            self.assertEqual(
+                json.loads(output.getvalue())["stop_code"],
+                "ASSESSMENT_ENGINE_UNAVAILABLE",
+            )
             self.assertNotIn(tmp, output.getvalue())
 
             with (
@@ -114,7 +117,10 @@ class CompatAndCliTests(unittest.TestCase):
             prefix = Path(tmp)
             (prefix / "bin").mkdir()
             shutil.copy2(engine, prefix / "bin/frico-rs")
-            with patch.dict(os.environ, {"PATH": "/nonexistent"}, clear=True), patch.object(sys, "prefix", tmp):
+            with (
+                patch.dict(os.environ, {"PATH": "/nonexistent"}, clear=True),
+                patch.object(sys, "prefix", tmp),
+            ):
                 report = assess_probe_report(_sample_probe_report())
         self.assertEqual(report["schema_version"], "frico.assessment.v1")
         self.assertFalse(report["device_installation_allowed"])
@@ -127,7 +133,9 @@ class CompatAndCliTests(unittest.TestCase):
         self.assertEqual(
             run_engine(arguments, timeout=5, output_limit=len(version.stdout)), version
         )
-        with self.assertRaisesRegex(EngineUnavailable, "^The offline Rust engine is unavailable"):
+        with self.assertRaisesRegex(
+            EngineUnavailable, "^The offline Rust engine is unavailable"
+        ):
             run_engine(arguments, timeout=5, output_limit=len(version.stdout) - 1)
         with self.assertRaises(EngineUnavailable):
             run_engine(arguments, timeout=1e-9, output_limit=1024)
@@ -201,7 +209,9 @@ class CompatAndCliTests(unittest.TestCase):
             by_id["os_artifact_licensing"]["evidence"],
         )
 
-    def test_assess_unlocked_modern_kernel_still_gates_boot_rust_panel_and_tracking(self) -> None:
+    def test_assess_unlocked_modern_kernel_still_gates_boot_rust_panel_and_tracking(
+        self,
+    ) -> None:
         assessment = assess_probe_report(
             _sample_probe_report(
                 flash_locked="0",
@@ -215,19 +225,29 @@ class CompatAndCliTests(unittest.TestCase):
         self.assertEqual(by_id["bootloader_authorization"]["status"], "WARN")
         # Live CONFIG_RUST config is unknown from a read-only ADB probe even for >= 6.1.
         self.assertEqual(by_id["kernel_and_rust_support"]["status"], "UNKNOWN")
-        self.assertEqual(by_id["kernel_and_rust_support"]["evidence"]["parsed_version"], [6, 12, 0])
-        self.assertNotIn("min_rust_kernel", by_id["kernel_and_rust_support"]["evidence"])
+        self.assertEqual(
+            by_id["kernel_and_rust_support"]["evidence"]["parsed_version"], [6, 12, 0]
+        )
+        self.assertNotIn(
+            "min_rust_kernel", by_id["kernel_and_rust_support"]["evidence"]
+        )
         self.assertFalse(assessment["native_boot_ready"])
         self.assertEqual(assessment["overall_status"], "BLOCKED_ON_PREREQUISITES")
 
-    def test_unlocked_stock_candidate_is_independent_of_oem_flag_and_rechecks_identity(self) -> None:
-        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+    def test_unlocked_stock_candidate_is_independent_of_oem_flag_and_rechecks_identity(
+        self,
+    ) -> None:
+        report = _sample_probe_report(
+            flash_locked="0", vbmeta_state="unlocked", vboot_state="orange"
+        )
         identity = report["properties"]["identity"]
-        identity.update({
-            "ro.product.model": "A8110",
-            "ro.product.device": "PICOA8110",
-            "ro.product.name": "Phoenix_ovs",
-        })
+        identity.update(
+            {
+                "ro.product.model": "A8110",
+                "ro.product.device": "PICOA8110",
+                "ro.product.name": "Phoenix_ovs",
+            }
+        )
         report["runtime_observed"]["device_tree"] = {"compatible": ["qcom,kona-mtp"]}
         boot = report["properties"]["boot_and_os"]
         boot["ro.build.display.id"] = "5.13.8"
@@ -250,7 +270,9 @@ class CompatAndCliTests(unittest.TestCase):
                 self.assertEqual(assessed["observed_boot_state"], "unknown")
                 self.assertFalse(assessed["already_unlocked"])
 
-    def test_assess_rejects_string_false_missing_identity_and_conflicting_boot_evidence(self) -> None:
+    def test_assess_rejects_string_false_missing_identity_and_conflicting_boot_evidence(
+        self,
+    ) -> None:
         # Defect (3): string "false" must NEVER be treated as boolean True.
         for bad_allowed in ("false", "true", 1, None, False):
             with self.subTest(bad_allowed=bad_allowed):
@@ -308,35 +330,71 @@ class CompatAndCliTests(unittest.TestCase):
                 self.assertFalse(assessed["already_unlocked"])
                 self.assertFalse(assessed["native_boot_ready"])
 
-    def test_cli_assess_rejects_nonfinite_and_duplicate_fields_in_both_inputs(self) -> None:
-        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+    def test_cli_assess_rejects_nonfinite_and_duplicate_fields_in_both_inputs(
+        self,
+    ) -> None:
+        report = _sample_probe_report(
+            flash_locked="0", vbmeta_state="unlocked", vboot_state="orange"
+        )
         with tempfile.TemporaryDirectory() as directory:
             probe = Path(directory) / "probe.json"
             backup = Path(directory) / "backup.json"
             valid_probe = json.dumps(report)
-            for field in ('"ignored":NaN', '"ignored":Infinity', '"ignored":-Infinity',
-                          '"ignored":1e999', '"ignored":0,"ignored":1'):
+            for field in (
+                '"ignored":NaN',
+                '"ignored":Infinity',
+                '"ignored":-Infinity',
+                '"ignored":1e999',
+                '"ignored":0,"ignored":1',
+            ):
                 with self.subTest(field=field):
-                    probe.write_text("{" + field + "," + valid_probe[1:], encoding="utf-8")
+                    probe.write_text(
+                        "{" + field + "," + valid_probe[1:], encoding="utf-8"
+                    )
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
-                        self.assertEqual(main(["assess", str(probe), "--format", "json"]), 2)
-                    self.assertEqual(json.loads(output.getvalue())["stop_code"], "INVALID_PROBE_JSON")
+                        self.assertEqual(
+                            main(["assess", str(probe), "--format", "json"]), 2
+                        )
+                    self.assertEqual(
+                        json.loads(output.getvalue())["stop_code"], "INVALID_PROBE_JSON"
+                    )
 
                     probe.write_text(valid_probe, encoding="utf-8")
                     backup.write_text("{" + field + "}", encoding="utf-8")
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
-                        self.assertEqual(main([
-                            "assess", str(probe), "--backup-verify-json", str(backup), "--format", "json"
-                        ]), 2)
-                    self.assertEqual(json.loads(output.getvalue())["stop_code"], "INVALID_BACKUP_VERIFY_JSON")
+                        self.assertEqual(
+                            main(
+                                [
+                                    "assess",
+                                    str(probe),
+                                    "--backup-verify-json",
+                                    str(backup),
+                                    "--format",
+                                    "json",
+                                ]
+                            ),
+                            2,
+                        )
+                    self.assertEqual(
+                        json.loads(output.getvalue())["stop_code"],
+                        "INVALID_BACKUP_VERIFY_JSON",
+                    )
 
-    def test_assessment_canonicalizes_unexpected_status_and_optional_boot_properties(self) -> None:
-        report = _sample_probe_report(flash_locked="0", vbmeta_state="unlocked", vboot_state="orange")
+    def test_assessment_canonicalizes_unexpected_status_and_optional_boot_properties(
+        self,
+    ) -> None:
+        report = _sample_probe_report(
+            flash_locked="0", vbmeta_state="unlocked", vboot_state="orange"
+        )
         sentinel = "PRIVATE_UNEXPECTED_PROPERTY_91"
         report["identity"]["status"] = sentinel
-        prop_names = ("ro.build.ab_update", "ro.boot.slot_suffix", "ro.boot.dynamic_partitions")
+        prop_names = (
+            "ro.build.ab_update",
+            "ro.boot.slot_suffix",
+            "ro.boot.dynamic_partitions",
+        )
         report["properties"]["boot_and_os"].update(dict.fromkeys(prop_names, sentinel))
         with tempfile.TemporaryDirectory() as directory:
             probe = Path(directory) / "probe.json"
@@ -345,13 +403,23 @@ class CompatAndCliTests(unittest.TestCase):
                 with self.subTest(fmt=fmt):
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
-                        self.assertEqual(main(["assess", str(probe), "--format", fmt]), 0)
+                        self.assertEqual(
+                            main(["assess", str(probe), "--format", fmt]), 0
+                        )
                     self.assertNotIn(sentinel, output.getvalue())
                     if fmt == "json":
-                        gates = {gate["gate_id"]: gate["evidence"] for gate in json.loads(output.getvalue())["gates"]}
-                        self.assertEqual(gates["target_identity"]["reported_status"], "unrecognized_status")
+                        gates = {
+                            gate["gate_id"]: gate["evidence"]
+                            for gate in json.loads(output.getvalue())["gates"]
+                        }
+                        self.assertEqual(
+                            gates["target_identity"]["reported_status"],
+                            "unrecognized_status",
+                        )
                         for prop in prop_names:
-                            self.assertEqual(gates["bootloader_authorization"][prop], "unrecognized")
+                            self.assertEqual(
+                                gates["bootloader_authorization"][prop], "unrecognized"
+                            )
 
     def test_assess_rejects_malformed_schema_and_types(self) -> None:
         with self.assertRaises(ValueError):
@@ -399,7 +467,9 @@ class CompatAndCliTests(unittest.TestCase):
             adb_bin = root / "mock-adb"
             state_file = root / "state.json"
             log_file = root / "log.jsonl"
-            adb_bin.write_text(_MOCK_ADB_SCRIPT.format(python=sys.executable), encoding="utf-8")
+            adb_bin.write_text(
+                _MOCK_ADB_SCRIPT.format(python=sys.executable), encoding="utf-8"
+            )
             adb_bin.chmod(0o755)
             state_file.write_text(
                 json.dumps({"devices": [_pico4_device_fixture("PA8110CLITEST")]}),
@@ -495,7 +565,9 @@ class CompatAndCliTests(unittest.TestCase):
                 corrupt_json_path.write_text("{not valid json", encoding="utf-8")
                 bad_assess_out = io.StringIO()
                 with contextlib.redirect_stdout(bad_assess_out):
-                    rc_bad_assess = main(["assess", str(corrupt_json_path), "--format", "json"])
+                    rc_bad_assess = main(
+                        ["assess", str(corrupt_json_path), "--format", "json"]
+                    )
                 self.assertEqual(rc_bad_assess, 2)
 
                 # Defect (5): explicit `--usb` CLI flow works without any serial on CLI or output.
@@ -516,7 +588,9 @@ class CompatAndCliTests(unittest.TestCase):
                 self.assertNotIn("PA8110CLITEST", usb_text)
                 self.assertNotIn("usb:1-1", usb_text)
                 usb_report = json.loads(usb_text)
-                self.assertEqual(usb_report["target_selection"], "explicit_usb_verified_redacted")
+                self.assertEqual(
+                    usb_report["target_selection"], "explicit_usb_verified_redacted"
+                )
 
                 usb_text_out = io.StringIO()
                 with contextlib.redirect_stdout(usb_text_out):
@@ -549,14 +623,20 @@ class CompatAndCliTests(unittest.TestCase):
             (["probe", "--serial=-SECRETCLI02", "--format", "json"], "SECRETCLI02"),
             (["probe", "SECRETCLI03"], "SECRETCLI03"),
             (["probe", "--serial", "SECRETCLI04", "--unknown-flag"], "SECRETCLI04"),
-            (["probe", "--usb", "--serial", "SECRETCLI05", "--format", "json"], "SECRETCLI05"),
+            (
+                ["probe", "--usb", "--serial", "SECRETCLI05", "--format", "json"],
+                "SECRETCLI05",
+            ),
             (["SECRETCLI06"], "SECRETCLI06"),
         ]
         for argv, secret in leak_cases:
             with self.subTest(argv=argv):
                 out_buf = io.StringIO()
                 err_buf = io.StringIO()
-                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                with (
+                    contextlib.redirect_stdout(out_buf),
+                    contextlib.redirect_stderr(err_buf),
+                ):
                     rc = main(argv)
                 self.assertEqual(rc, 2)
                 combined = out_buf.getvalue() + "\n" + err_buf.getvalue()
@@ -575,9 +655,13 @@ class CompatAndCliTests(unittest.TestCase):
             "MISSING_TARGET_SELECTOR",
         )
 
-    def test_pyproject_build_requires_matches_pep639_license_and_gitignore_covers_reports(self) -> None:
+    def test_pyproject_build_requires_matches_pep639_license_and_gitignore_covers_reports(
+        self,
+    ) -> None:
         repo_root = Path(__file__).resolve().parent.parent
-        pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+        pyproject = tomllib.loads(
+            (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
         self.assertEqual(pyproject["project"]["license"], "MIT")
         requires = pyproject["build-system"]["requires"]
         self.assertTrue(
@@ -589,24 +673,36 @@ class CompatAndCliTests(unittest.TestCase):
         for expected in ("probe.json", "*.sanitized.json", "*-probe*.json"):
             self.assertIn(expected, gitignore)
 
-    def test_cli_end_to_end_mock_a8110_libusb_nonfinite_timeout_remote_env_and_nontarget(self) -> None:
+    def test_cli_end_to_end_mock_a8110_libusb_nonfinite_timeout_remote_env_and_nontarget(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-cli-e2e-") as td:
             root = Path(td)
             adb_bin = root / "mock-adb"
             state_file = root / "state.json"
             log_file = root / "log.jsonl"
-            adb_bin.write_text(_MOCK_ADB_SCRIPT.format(python=sys.executable), encoding="utf-8")
+            adb_bin.write_text(
+                _MOCK_ADB_SCRIPT.format(python=sys.executable), encoding="utf-8"
+            )
             adb_bin.chmod(0o755)
 
             stock_a8110 = _pico4_device_fixture("PA8110E2ELIBUSB")
-            stock_a8110["devices_l_meta"] = "1-2.3 product:Phoenix_ovs model:A8110 device:PICOA8110 transport_id:4"
+            stock_a8110["devices_l_meta"] = (
+                "1-2.3 product:Phoenix_ovs model:A8110 device:PICOA8110 transport_id:4"
+            )
             stock_a8110["devpath"] = "1-2.3"
             stock_a8110["props"]["ro.product.model"] = "A8110"
             stock_a8110["props"]["ro.product.device"] = "PICOA8110"
             stock_a8110["props"]["ro.product.name"] = "Phoenix_ovs"
-            stock_a8110["proc"]["/proc/device-tree/compatible"] = list(b"qcom,kona-mtp\x00")
-            stock_a8110["proc"]["/proc/device-tree/model"] = "Qualcomm Technologies, Inc. Kona MTP\x00"
-            state_file.write_text(json.dumps({"devices": [stock_a8110]}), encoding="utf-8")
+            stock_a8110["proc"]["/proc/device-tree/compatible"] = list(
+                b"qcom,kona-mtp\x00"
+            )
+            stock_a8110["proc"]["/proc/device-tree/model"] = (
+                "Qualcomm Technologies, Inc. Kona MTP\x00"
+            )
+            state_file.write_text(
+                json.dumps({"devices": [stock_a8110]}), encoding="utf-8"
+            )
 
             env_keys = (
                 "FRICO_MOCK_ADB_STATE",
@@ -624,7 +720,14 @@ class CompatAndCliTests(unittest.TestCase):
                 probe_out = io.StringIO()
                 with contextlib.redirect_stdout(probe_out):
                     rc_probe = main(
-                        ["probe", "--usb", "--adb-bin", str(adb_bin), "--format", "json"]
+                        [
+                            "probe",
+                            "--usb",
+                            "--adb-bin",
+                            str(adb_bin),
+                            "--format",
+                            "json",
+                        ]
                     )
                 self.assertEqual(rc_probe, 0)
                 probe_text = probe_out.getvalue()
@@ -640,9 +743,14 @@ class CompatAndCliTests(unittest.TestCase):
                 assessed = json.loads(assess_out.getvalue())
                 by_id = {g["gate_id"]: g for g in assessed["gates"]}
                 self.assertEqual(by_id["target_identity"]["status"], "PASS")
-                self.assertIs(by_id["target_identity"]["evidence"]["a8110_edition_disambiguated"], False)
                 self.assertIs(
-                    by_id["kernel_and_rust_support"]["evidence"]["rust_required_for_existing_upstream_drivers"],
+                    by_id["target_identity"]["evidence"]["a8110_edition_disambiguated"],
+                    False,
+                )
+                self.assertIs(
+                    by_id["kernel_and_rust_support"]["evidence"][
+                        "rust_required_for_existing_upstream_drivers"
+                    ],
                     False,
                 )
 
@@ -651,7 +759,10 @@ class CompatAndCliTests(unittest.TestCase):
                     with self.subTest(timeout=bad_t):
                         t_out = io.StringIO()
                         t_err = io.StringIO()
-                        with contextlib.redirect_stdout(t_out), contextlib.redirect_stderr(t_err):
+                        with (
+                            contextlib.redirect_stdout(t_out),
+                            contextlib.redirect_stderr(t_err),
+                        ):
                             rc_t = main(
                                 [
                                     "probe",
@@ -674,11 +785,20 @@ class CompatAndCliTests(unittest.TestCase):
                 rem_out = io.StringIO()
                 with contextlib.redirect_stdout(rem_out):
                     rc_rem = main(
-                        ["probe", "--usb", "--adb-bin", str(adb_bin), "--format", "json"]
+                        [
+                            "probe",
+                            "--usb",
+                            "--adb-bin",
+                            str(adb_bin),
+                            "--format",
+                            "json",
+                        ]
                     )
                 self.assertEqual(rc_rem, 2)
                 rem_text = rem_out.getvalue()
-                self.assertEqual(json.loads(rem_text)["stop_code"], "REMOTE_ADB_SERVER_OVERRIDE")
+                self.assertEqual(
+                    json.loads(rem_text)["stop_code"], "REMOTE_ADB_SERVER_OVERRIDE"
+                )
                 self.assertNotIn("10.20.30.40", rem_text)
                 self.assertFalse(log_file.exists())
                 os.environ.pop("ADB_SERVER_SOCKET", None)
@@ -694,16 +814,32 @@ class CompatAndCliTests(unittest.TestCase):
                         "ro.product.cpu.abi": "arm64-v8a",
                     },
                 }
-                state_file.write_text(json.dumps({"devices": [nontarget]}), encoding="utf-8")
+                state_file.write_text(
+                    json.dumps({"devices": [nontarget]}), encoding="utf-8"
+                )
                 nt_out = io.StringIO()
                 with contextlib.redirect_stdout(nt_out):
                     rc_nt = main(
-                        ["probe", "--usb", "--adb-bin", str(adb_bin), "--format", "json"]
+                        [
+                            "probe",
+                            "--usb",
+                            "--adb-bin",
+                            str(adb_bin),
+                            "--format",
+                            "json",
+                        ]
                     )
                 self.assertEqual(rc_nt, 2)
                 nt_text = nt_out.getvalue()
-                self.assertEqual(json.loads(nt_text)["stop_code"], "IDENTITY_STOP_NON_PICO_DEVICE")
-                for secret in ("SECRETCLIOTHER01", "UnknownVendorZ", "SecretModelZ", "SecretBoardZ"):
+                self.assertEqual(
+                    json.loads(nt_text)["stop_code"], "IDENTITY_STOP_NON_PICO_DEVICE"
+                )
+                for secret in (
+                    "SECRETCLIOTHER01",
+                    "UnknownVendorZ",
+                    "SecretModelZ",
+                    "SecretBoardZ",
+                ):
                     self.assertNotIn(secret, nt_text)
             finally:
                 for k, v in saved.items():
@@ -719,10 +855,18 @@ class CompatAndCliTests(unittest.TestCase):
         self.assertEqual(rc_m, 0)
         matrix_blob = matrix_out.getvalue()
         self.assertIn("dc26a086d9744a3fbc6f0adedd0927ea4422a67f", matrix_blob)
-        self.assertIn("docs.overpressure.org/phoenix/docs/internals/kernel/", matrix_blob)
-        self.assertIn("docs.overpressure.org/phoenix/docs/internals/audio/", matrix_blob)
-        self.assertIn("docs.overpressure.org/phoenix/docs/internals/network/", matrix_blob)
-        self.assertIn("docs.overpressure.org/phoenix/docs/internals/userspace/", matrix_blob)
+        self.assertIn(
+            "docs.overpressure.org/phoenix/docs/internals/kernel/", matrix_blob
+        )
+        self.assertIn(
+            "docs.overpressure.org/phoenix/docs/internals/audio/", matrix_blob
+        )
+        self.assertIn(
+            "docs.overpressure.org/phoenix/docs/internals/network/", matrix_blob
+        )
+        self.assertIn(
+            "docs.overpressure.org/phoenix/docs/internals/userspace/", matrix_blob
+        )
         self.assertIn("A8110", matrix_blob)
 
 

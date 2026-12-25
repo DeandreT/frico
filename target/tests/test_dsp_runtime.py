@@ -34,7 +34,13 @@ Q6_CAL_SYS = (
     f"{Q6_CAL_DEV}"
 )
 EXPORT = "run/pico4/audio-calibration.bin"
-HONESTY_FLAGS = ("hardware_verified", "dsp_boot_performed", "sysfs_writes_performed", "services_activated", "live_imu_or_audio_verified")
+HONESTY_FLAGS = (
+    "hardware_verified",
+    "dsp_boot_performed",
+    "sysfs_writes_performed",
+    "services_activated",
+    "live_imu_or_audio_verified",
+)
 
 
 def write(root: Path, relative: str, payload: str | bytes) -> Path:
@@ -103,13 +109,25 @@ def fixture(root: Path, *, var_mnt: bool = False) -> None:
     }.items():
         link(root, relative, target)
 
-    for relative in ("usr/bin/hexagonrpcd", "usr/bin/pico4-audiocal", "usr/bin/pico4-imu"):
+    for relative in (
+        "usr/bin/hexagonrpcd",
+        "usr/bin/pico4-audiocal",
+        "usr/bin/pico4-imu",
+    ):
         write(root, relative, b"non-executed synthetic tool").chmod(0o755)
     for number, (subsystem, node) in enumerate((("slpi", "sdsp"), ("adsp", "adsp"))):
         sysfs = f"sys/devices/platform/soc@0/{subsystem}/remoteproc{number}"
-        for field, value in (("name", subsystem), ("state", "running"), ("recovery", "enabled")):
+        for field, value in (
+            ("name", subsystem),
+            ("state", "running"),
+            ("recovery", "enabled"),
+        ):
             write(root, f"{sysfs}/{field}", value + "\n")
-        link(root, f"{RPROC}/remoteproc{number}", f"../../devices/platform/soc@0/{subsystem}/remoteproc{number}")
+        link(
+            root,
+            f"{RPROC}/remoteproc{number}",
+            f"../../devices/platform/soc@0/{subsystem}/remoteproc{number}",
+        )
         write(root, f"dev/fastrpc-{node}", b"")
     for driver, device, sys_dev, up in (
         ("va_macro", VA_MACRO_DEV, VA_MACRO_SYS, "../../../../"),
@@ -117,12 +135,18 @@ def fixture(root: Path, *, var_mnt: bool = False) -> None:
     ):
         (root / f"{PLATFORM}/drivers" / driver).mkdir(parents=True, exist_ok=True)
         link(root, f"{sys_dev}/driver", f"{up}bus/platform/drivers/{driver}")
-        link(root, f"{PLATFORM}/devices/{device}", f"../../../{sys_dev.removeprefix('sys/')}")
+        link(
+            root,
+            f"{PLATFORM}/devices/{device}",
+            f"../../../{sys_dev.removeprefix('sys/')}",
+        )
     write(root, "proc/asound/card0/id", "PICO4\n")
     link(root, "proc/asound/PICO4", "card0")
 
 
-def statuses(report: dict[str, Any], section: str, category: str) -> dict[str, dict[str, Any]]:
+def statuses(
+    report: dict[str, Any], section: str, category: str
+) -> dict[str, dict[str, Any]]:
     return {item["item_id"]: item for item in report[section][category]}
 
 
@@ -147,8 +171,12 @@ class RustDspRuntimeTests(unittest.TestCase):
             umask=umask,
         )
 
-    def check(self, root: Path, subsystem: str = "all", *, code: int = 0) -> dict[str, Any]:
-        result = self.run_cli("check", "--root", str(root), "--subsystem", subsystem, "--format=json")
+    def check(
+        self, root: Path, subsystem: str = "all", *, code: int = 0
+    ) -> dict[str, Any]:
+        result = self.run_cli(
+            "check", "--root", str(root), "--subsystem", subsystem, "--format=json"
+        )
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertEqual(result.stderr, "")
         report = json.loads(result.stdout)
@@ -160,8 +188,18 @@ class RustDspRuntimeTests(unittest.TestCase):
             self.assertIs(report[field], False)
         return report
 
-    def prepare(self, root: Path, output: Path | str, *, code: int = 0) -> dict[str, Any]:
-        result = self.run_cli("prepare-sensors-root", "--root", str(root), "--output", str(output), "--format=json", umask=0o777)
+    def prepare(
+        self, root: Path, output: Path | str, *, code: int = 0
+    ) -> dict[str, Any]:
+        result = self.run_cli(
+            "prepare-sensors-root",
+            "--root",
+            str(root),
+            "--output",
+            str(output),
+            "--format=json",
+            umask=0o777,
+        )
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertEqual(result.stderr, "")
         report = json.loads(result.stdout)
@@ -178,7 +216,11 @@ class RustDspRuntimeTests(unittest.TestCase):
                 fixture(root, var_mnt=var_mnt)
                 original = snapshot(root)
                 report = self.check(root)
-                for key in ("static_requirements_met", "sensors_root_preparable", "operating_state_signals_active"):
+                for key in (
+                    "static_requirements_met",
+                    "sensors_root_preparable",
+                    "operating_state_signals_active",
+                ):
                     self.assertIs(report[key], True)
                 self.assertNotIn("adsp_audio", self.check(root, "slpi"))
                 self.assertNotIn("slpi_sensors", self.check(root, "adsp"))
@@ -186,12 +228,22 @@ class RustDspRuntimeTests(unittest.TestCase):
                 self.assertEqual(text.returncode, 0)
                 self.assertIn("[SLPI/Sensors]", text.stdout)
                 self.assertIn("[ADSP/Audio]", text.stdout)
-                for secret in ("SENTINEL_CFG", "SENTINEL_REG", "SENTINEL_SAMI", "65536", "2.1", temp):
+                for secret in (
+                    "SENTINEL_CFG",
+                    "SENTINEL_REG",
+                    "SENTINEL_SAMI",
+                    "65536",
+                    "2.1",
+                    temp,
+                ):
                     self.assertNotIn(secret, json.dumps(report) + text.stdout)
                 self.assertEqual(snapshot(root), original)
                 out = root / "run/pico4/private/sensors-root"
                 prepared = self.prepare(root, out)
-                self.assertEqual((prepared["mode"], prepared["link_mode"]), ("prepare_sensors_root", "relative_in_root"))
+                self.assertEqual(
+                    (prepared["mode"], prepared["link_mode"]),
+                    ("prepare_sensors_root", "relative_in_root"),
+                )
                 self.assertTrue(prepared["prepared"])
                 self.assertFalse(prepared["vendor_data_copied"])
                 for field in HONESTY_FLAGS:
@@ -200,16 +252,27 @@ class RustDspRuntimeTests(unittest.TestCase):
                 for directory in (out.parent, out, out / "sensors", out / "socinfo"):
                     self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
                 for name, value in {
-                    "hw_platform": "MTP", "platform_subtype": "Unknown", "platform_subtype_id": "0",
-                    "platform_version": "65536", "machine": "KONA", "soc_id": "356", "revision": "2.1",
+                    "hw_platform": "MTP",
+                    "platform_subtype": "Unknown",
+                    "platform_subtype_id": "0",
+                    "platform_version": "65536",
+                    "machine": "KONA",
+                    "soc_id": "356",
+                    "revision": "2.1",
                 }.items():
                     path = out / "socinfo" / name
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
                     self.assertEqual(path.read_text(), value + "\n")
                 self.assertEqual(len(prepared["socinfo_files_written"]), 7)
-                self.assertEqual(set(prepared["sensor_links_created"]), {
-                    "sensors/config", "sensors/sns_reg.conf", "sensors/registry", "sensors/sns_reg_version",
-                })
+                self.assertEqual(
+                    set(prepared["sensor_links_created"]),
+                    {
+                        "sensors/config",
+                        "sensors/sns_reg.conf",
+                        "sensors/registry",
+                        "sensors/sns_reg_version",
+                    },
+                )
                 for relative in prepared["sensor_links_created"]:
                     path = out / relative
                     self.assertFalse(os.readlink(path).startswith("/"))
@@ -252,9 +315,17 @@ class RustDspRuntimeTests(unittest.TestCase):
             writable.chmod(0o777)
             before = snapshot(Path(temp))
             for bad in (
-                "relative", str(outside / "bad"), str(root / "run"), str(root / "run/link/bad"),
-                str(root / "run/dangling"), str(root / "run/pico4/firmware/bad"), str(root / "run/writable/bad"),
-                str(root / "run/keep"), str(root / "run/../bad"), "/" + str(output), "/run/pico4/host-run-from-fixture",
+                "relative",
+                str(outside / "bad"),
+                str(root / "run"),
+                str(root / "run/link/bad"),
+                str(root / "run/dangling"),
+                str(root / "run/pico4/firmware/bad"),
+                str(root / "run/writable/bad"),
+                str(root / "run/keep"),
+                str(root / "run/../bad"),
+                "/" + str(output),
+                "/run/pico4/host-run-from-fixture",
             ):
                 with self.subTest(output=bad):
                     self.prepare(root, bad, code=2)
@@ -267,12 +338,24 @@ class RustDspRuntimeTests(unittest.TestCase):
             os.mkfifo(root / f"{SENSORS}/config/trap.fifo")
             os.mkfifo(root / f"{ACDB}/trap.acdb")
             report = self.check(root)
-            self.assertEqual(statuses(report, "slpi_sensors", "required_static")["slpi_sensor_config"]["count"], 1)
-            self.assertEqual(statuses(report, "adsp_audio", "required_static")["pico4_acdb_database"]["count"], 2)
+            self.assertEqual(
+                statuses(report, "slpi_sensors", "required_static")[
+                    "slpi_sensor_config"
+                ]["count"],
+                1,
+            )
+            self.assertEqual(
+                statuses(report, "adsp_audio", "required_static")[
+                    "pico4_acdb_database"
+                ]["count"],
+                2,
+            )
             sensor_file = root / f"{SENSORS}/config/icm42688.json"
             sensor_file.chmod(0o000)
             try:
-                self.assertFalse(self.check(root, "slpi", code=2)["sensors_root_preparable"])
+                self.assertFalse(
+                    self.check(root, "slpi", code=2)["sensors_root_preparable"]
+                )
                 self.prepare(root, root / "run/out", code=2)
             finally:
                 sensor_file.chmod(0o644)
@@ -287,28 +370,50 @@ class RustDspRuntimeTests(unittest.TestCase):
                     write(root, "replacement", "1")
                     path.symlink_to("/replacement")
                 report = self.check(root, "slpi", code=2)
-                self.assertEqual(statuses(report, "slpi_sensors", "required_static")[f"slpi_sensor_{resource}"]["status"], "wrong_persist_target")
+                self.assertEqual(
+                    statuses(report, "slpi_sensors", "required_static")[
+                        f"slpi_sensor_{resource}"
+                    ]["status"],
+                    "wrong_persist_target",
+                )
                 self.prepare(root, root / "run/out", code=2)
                 path.unlink()
                 path.symlink_to(target)
             escape = root / f"{SENSORS}/config/escape"
             escape.symlink_to("../" * 12 + "outside")
-            self.assertFalse(self.check(root, "slpi", code=2)["sensors_root_preparable"])
+            self.assertFalse(
+                self.check(root, "slpi", code=2)["sensors_root_preparable"]
+            )
             self.prepare(root, root / "run/out", code=2)
             escape.unlink()
             registry = "mnt/vendor/persist/sensors/registry/registry"
             for index in range(520):
                 write(root, f"{registry}/{index}.json", "{}")
             report = self.check(root, "slpi")
-            self.assertEqual(statuses(report, "slpi_sensors", "required_static")["slpi_sensor_registry"]["count"], 521)
+            self.assertEqual(
+                statuses(report, "slpi_sensors", "required_static")[
+                    "slpi_sensor_registry"
+                ]["count"],
+                521,
+            )
             self.assertTrue(report["sensors_root_preparable"])
             for index in range(520, 4096):
                 (root / f"{registry}/{index}.json").touch()
             for index in range(512):
                 (root / f"{ACDB}/{index}.acdb").touch()
             report = self.check(root, code=2)
-            self.assertEqual(statuses(report, "slpi_sensors", "required_static")["slpi_sensor_registry"]["status"], "too_many_entries")
-            self.assertEqual(statuses(report, "adsp_audio", "required_static")["pico4_acdb_database"]["status"], "too_many_entries")
+            self.assertEqual(
+                statuses(report, "slpi_sensors", "required_static")[
+                    "slpi_sensor_registry"
+                ]["status"],
+                "too_many_entries",
+            )
+            self.assertEqual(
+                statuses(report, "adsp_audio", "required_static")[
+                    "pico4_acdb_database"
+                ]["status"],
+                "too_many_entries",
+            )
             self.prepare(root, root / "run/out", code=2)
 
     def test_audio_calibration_and_live_state_are_distinct(self) -> None:
@@ -326,25 +431,55 @@ class RustDspRuntimeTests(unittest.TestCase):
             report = self.check(root, "adsp")
             self.assertFalse(report["operating_state_signals_active"])
             conditions = statuses(report, "adsp_audio", "conditional_inputs")
-            self.assertEqual(conditions["exported_audio_calibration_bin"]["status"], "not_exported_dangling_link")
-            self.assertEqual(conditions["persist_audiotype"]["status"], "absent_default_10002")
+            self.assertEqual(
+                conditions["exported_audio_calibration_bin"]["status"],
+                "not_exported_dangling_link",
+            )
+            self.assertEqual(
+                conditions["persist_audiotype"]["status"], "absent_default_10002"
+            )
             operating = statuses(report, "adsp_audio", "operating_state")
             for item in ("lpass_va_macro_binding", "q6calibration_binding"):
                 self.assertEqual(operating[item]["status"], "unbound_reprobe_required")
             self.assertEqual(operating["alsa_pico4_card"]["status"], "absent")
-            for malformed in (p4ac(version=1), p4ac()[:-2], p4ac() + b"\0", p4ac(mic_port=0xDEAD), p4ac(mic_port=0xB000)):
+            for malformed in (
+                p4ac(version=1),
+                p4ac()[:-2],
+                p4ac() + b"\0",
+                p4ac(mic_port=0xDEAD),
+                p4ac(mic_port=0xB000),
+            ):
                 write(root, EXPORT, malformed)
                 report = self.check(root, "adsp")
-                self.assertEqual(statuses(report, "adsp_audio", "conditional_inputs")["exported_audio_calibration_bin"]["status"], "invalid_p4ac_file")
-            for raw, expected in (("S0", "sami_s0_default_10002"), ("S1", "sami_s1_default_10002"),
-                                  ("S2", "sami_s2_10003"), ("RAW_CUSTOM_TYPE", "other_default_10002")):
+                self.assertEqual(
+                    statuses(report, "adsp_audio", "conditional_inputs")[
+                        "exported_audio_calibration_bin"
+                    ]["status"],
+                    "invalid_p4ac_file",
+                )
+            for raw, expected in (
+                ("S0", "sami_s0_default_10002"),
+                ("S1", "sami_s1_default_10002"),
+                ("S2", "sami_s2_10003"),
+                ("RAW_CUSTOM_TYPE", "other_default_10002"),
+            ):
                 write(root, "mnt/vendor/persist/picoconfig/audiotype", raw)
                 report = self.check(root, "adsp")
-                self.assertEqual(statuses(report, "adsp_audio", "conditional_inputs")["persist_audiotype"]["status"], expected)
+                self.assertEqual(
+                    statuses(report, "adsp_audio", "conditional_inputs")[
+                        "persist_audiotype"
+                    ]["status"],
+                    expected,
+                )
                 self.assertNotIn("RAW_CUSTOM_TYPE", json.dumps(report))
             (root / f"{ACDB}/Global_cal.acdb").unlink()
             report = self.check(root, "adsp", code=2)
-            self.assertEqual(statuses(report, "adsp_audio", "required_static")["pico4_acdb_database"]["status"], "missing_global_gcdb")
+            self.assertEqual(
+                statuses(report, "adsp_audio", "required_static")[
+                    "pico4_acdb_database"
+                ]["status"],
+                "missing_global_gcdb",
+            )
 
     def test_board_gate_and_bounded_recovery_precedence(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-dsp-kernel-") as temp:
@@ -357,23 +492,48 @@ class RustDspRuntimeTests(unittest.TestCase):
             status = self.check(root)
             self.assertEqual(status["board_identity"], "pico_phoenix_sm8250")
             items = statuses(status, "slpi_sensors", "operating_state")
-            self.assertEqual(items["slpi_fastrpc_node"]["status"], "present_synthetic_placeholder")
+            self.assertEqual(
+                items["slpi_fastrpc_node"]["status"], "present_synthetic_placeholder"
+            )
             state = f"{RPROC}/remoteproc0/state"
-            for raw, expected in ((b"", "empty_file"), (b"r" * 129, "oversized"), (b"offline\n", "offline")):
+            for raw, expected in (
+                (b"", "empty_file"),
+                (b"r" * 129, "oversized"),
+                (b"offline\n", "offline"),
+            ):
                 write(root, state, raw)
-                self.assertEqual(statuses(self.check(root, "slpi"), "slpi_sensors", "operating_state")["slpi_remoteproc_state"]["status"], expected)
+                self.assertEqual(
+                    statuses(
+                        self.check(root, "slpi"), "slpi_sensors", "operating_state"
+                    )["slpi_remoteproc_state"]["status"],
+                    expected,
+                )
             write(root, state, "running\n")
             sys_recovery = f"{RPROC}/remoteproc0/recovery"
             write(root, "sys/kernel/debug/remoteproc/remoteproc0/recovery", "enabled\n")
-            for raw, expected in ((b"enabled", "enabled"), (b"disabled", "disabled"), (b"bogus", "other"),
-                                  (b"", "empty_file"), (b"x" * 129, "oversized"), (None, "enabled")):
+            for raw, expected in (
+                (b"enabled", "enabled"),
+                (b"disabled", "disabled"),
+                (b"bogus", "other"),
+                (b"", "empty_file"),
+                (b"x" * 129, "oversized"),
+                (None, "enabled"),
+            ):
                 if raw is None:
                     (root / sys_recovery).unlink()
                 else:
                     write(root, sys_recovery, raw)
-                item = statuses(self.check(root, "slpi"), "slpi_sensors", "operating_state")["slpi_remoteproc_recovery"]
-                self.assertEqual((item["status"], item["ok"]), (expected, expected == "enabled"))
-                expected_src = "/sys/kernel/debug/remoteproc/*/recovery" if raw is None else "/sys/class/remoteproc/*/recovery"
+                item = statuses(
+                    self.check(root, "slpi"), "slpi_sensors", "operating_state"
+                )["slpi_remoteproc_recovery"]
+                self.assertEqual(
+                    (item["status"], item["ok"]), (expected, expected == "enabled")
+                )
+                expected_src = (
+                    "/sys/kernel/debug/remoteproc/*/recovery"
+                    if raw is None
+                    else "/sys/class/remoteproc/*/recovery"
+                )
                 self.assertEqual(item["logical_path"], expected_src)
             (root / "proc/device-tree").unlink()
             (root / real_dt).unlink()
@@ -392,7 +552,9 @@ class RustDspRuntimeTests(unittest.TestCase):
                 else:
                     path.unlink()
 
-        def expect_adsp_fail(root: Path, item_id: str, expected_status: str) -> dict[str, Any]:
+        def expect_adsp_fail(
+            root: Path, item_id: str, expected_status: str
+        ) -> dict[str, Any]:
             report = self.check(root, "adsp")
             self.assertTrue(report["static_requirements_met"])
             self.assertFalse(report["operating_state_signals_active"])
@@ -411,31 +573,77 @@ class RustDspRuntimeTests(unittest.TestCase):
             self.assertTrue(report["operating_state_signals_active"])
             self.assertTrue(report["adsp_audio"]["operating_state_active"])
             operating = statuses(report, "adsp_audio", "operating_state")
-            self.assertEqual(operating["lpass_va_macro_binding"]["logical_path"], f"/{PLATFORM}/devices/{VA_MACRO_DEV}")
-            self.assertEqual(operating["q6calibration_binding"]["logical_path"], f"/{PLATFORM}/devices/{Q6_CAL_DEV}")
-            self.assertEqual(operating["alsa_pico4_card"]["logical_path"], "/proc/asound/PICO4")
+            self.assertEqual(
+                operating["lpass_va_macro_binding"]["logical_path"],
+                f"/{PLATFORM}/devices/{VA_MACRO_DEV}",
+            )
+            self.assertEqual(
+                operating["q6calibration_binding"]["logical_path"],
+                f"/{PLATFORM}/devices/{Q6_CAL_DEV}",
+            )
+            self.assertEqual(
+                operating["alsa_pico4_card"]["logical_path"], "/proc/asound/PICO4"
+            )
 
             root_card1 = Path(temp) / "card1"
             shutil.copytree(base, root_card1, symlinks=True)
             (root_card1 / "proc/asound/PICO4").unlink()
             write(root_card1, "proc/asound/card1/id", "PICO4\n")
             link(root_card1, "proc/asound/PICO4", "card1")
-            self.assertTrue(self.check(root_card1, "adsp")["adsp_audio"]["operating_state_active"])
+            self.assertTrue(
+                self.check(root_card1, "adsp")["adsp_audio"]["operating_state_active"]
+            )
 
             # Unrelated calibration device (qcom:calibration) cannot satisfy exact Phoenix calibration device.
             root_unrel = Path(temp) / "unrelated-cal"
             shutil.copytree(base, root_unrel, symlinks=True)
             (root_unrel / f"{PLATFORM}/devices/{Q6_CAL_DEV}").unlink()
-            link(root_unrel, "sys/devices/platform/soc@0/qcom:calibration/driver", "../../../../bus/platform/drivers/pico4-q6-calibration")
-            link(root_unrel, f"{PLATFORM}/devices/qcom:calibration", "../../../devices/platform/soc@0/qcom:calibration")
+            link(
+                root_unrel,
+                "sys/devices/platform/soc@0/qcom:calibration/driver",
+                "../../../../bus/platform/drivers/pico4-q6-calibration",
+            )
+            link(
+                root_unrel,
+                f"{PLATFORM}/devices/qcom:calibration",
+                "../../../devices/platform/soc@0/qcom:calibration",
+            )
             expect_adsp_fail(root_unrel, "q6calibration_binding", "device_absent")
 
             # Wrong drivers, unproved aliases (including q6calibration-pico4 & lpass-va-macro), and alias symlinks.
             for label, item_id, sys_dev, up, bad_driver, alias_to in (
-                ("cal-c-file-alias", "q6calibration_binding", Q6_CAL_SYS, "../../../../../../../../", "q6calibration-pico4", None),
-                ("cal-symlink-alias", "q6calibration_binding", Q6_CAL_SYS, "../../../../../../../../", "q6calibration-pico4", "pico4-q6-calibration"),
-                ("va-wrong-alias", "lpass_va_macro_binding", VA_MACRO_SYS, "../../../../", "lpass-va-macro", None),
-                ("va-symlink-alias", "lpass_va_macro_binding", VA_MACRO_SYS, "../../../../", "lpass-va-macro", "va_macro"),
+                (
+                    "cal-c-file-alias",
+                    "q6calibration_binding",
+                    Q6_CAL_SYS,
+                    "../../../../../../../../",
+                    "q6calibration-pico4",
+                    None,
+                ),
+                (
+                    "cal-symlink-alias",
+                    "q6calibration_binding",
+                    Q6_CAL_SYS,
+                    "../../../../../../../../",
+                    "q6calibration-pico4",
+                    "pico4-q6-calibration",
+                ),
+                (
+                    "va-wrong-alias",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "../../../../",
+                    "lpass-va-macro",
+                    None,
+                ),
+                (
+                    "va-symlink-alias",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "../../../../",
+                    "lpass-va-macro",
+                    "va_macro",
+                ),
             ):
                 root = Path(temp) / label
                 shutil.copytree(base, root, symlinks=True)
@@ -454,23 +662,65 @@ class RustDspRuntimeTests(unittest.TestCase):
             shutil.copytree(base, root_redir, symlinks=True)
             (root_redir / f"{PLATFORM}/drivers/dummy").mkdir(parents=True)
             (root_redir / f"{PLATFORM}/drivers/pico4-q6-calibration").rmdir()
-            (root_redir / f"{PLATFORM}/drivers/pico4-q6-calibration").symlink_to("dummy")
+            (root_redir / f"{PLATFORM}/drivers/pico4-q6-calibration").symlink_to(
+                "dummy"
+            )
             expect_adsp_fail(root_redir, "q6calibration_binding", "wrong_driver")
 
             root_hijack = Path(temp) / "device-hijack"
             shutil.copytree(base, root_hijack, symlinks=True)
-            link(root_hijack, "sys/devices/platform/soc@0/unrelated.codec/driver", "../../../../bus/platform/drivers/va_macro")
+            link(
+                root_hijack,
+                "sys/devices/platform/soc@0/unrelated.codec/driver",
+                "../../../../bus/platform/drivers/va_macro",
+            )
             (root_hijack / f"{PLATFORM}/devices/{VA_MACRO_DEV}").unlink()
-            link(root_hijack, f"{PLATFORM}/devices/{VA_MACRO_DEV}", "../../../devices/platform/soc@0/unrelated.codec")
-            expect_adsp_fail(root_hijack, "lpass_va_macro_binding", "wrong_device_target")
+            link(
+                root_hijack,
+                f"{PLATFORM}/devices/{VA_MACRO_DEV}",
+                "../../../devices/platform/soc@0/unrelated.codec",
+            )
+            expect_adsp_fail(
+                root_hijack, "lpass_va_macro_binding", "wrong_device_target"
+            )
 
             # Fake files, fake directories, dangling driver links, and escapes on platform bindings.
             for label, item_id, sys_dev, mode, expected in (
-                ("va-driver-file", "lpass_va_macro_binding", VA_MACRO_SYS, "file", "wrong_kind"),
-                ("va-driver-dir", "lpass_va_macro_binding", VA_MACRO_SYS, "dir", "wrong_kind"),
-                ("va-driver-dangling", "lpass_va_macro_binding", VA_MACRO_SYS, "dangling", "unbound_reprobe_required"),
-                ("va-driver-escape", "lpass_va_macro_binding", VA_MACRO_SYS, "escape", "blocked"),
-                ("cal-driver-escape", "q6calibration_binding", Q6_CAL_SYS, "escape", "blocked"),
+                (
+                    "va-driver-file",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "file",
+                    "wrong_kind",
+                ),
+                (
+                    "va-driver-dir",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "dir",
+                    "wrong_kind",
+                ),
+                (
+                    "va-driver-dangling",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "dangling",
+                    "unbound_reprobe_required",
+                ),
+                (
+                    "va-driver-escape",
+                    "lpass_va_macro_binding",
+                    VA_MACRO_SYS,
+                    "escape",
+                    "blocked",
+                ),
+                (
+                    "cal-driver-escape",
+                    "q6calibration_binding",
+                    Q6_CAL_SYS,
+                    "escape",
+                    "blocked",
+                ),
             ):
                 root = Path(temp) / label
                 shutil.copytree(base, root, symlinks=True)
@@ -495,22 +745,123 @@ class RustDspRuntimeTests(unittest.TestCase):
 
             # ALSA card refusals: bare dir (empty or with id), wrong target, wrong/missing/symlinked id, file, escape.
             alsa_cases = [
-                ("alsa-regfile", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/PICO4", "PICO4\n")), "wrong_kind"),
-                ("alsa-bare-empty-dir", lambda r: (remove_any(r / "proc/asound/PICO4"), (r / "proc/asound/PICO4").mkdir()), "wrong_card_target"),
-                ("alsa-bare-dir-with-id", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/PICO4/id", "PICO4\n")), "wrong_card_target"),
-                ("alsa-wrong-dir-target", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/fake/id", "PICO4\n"), link(r, "proc/asound/PICO4", "fake")), "wrong_card_target"),
-                ("alsa-out-of-asound-target", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "tmp/card0/id", "PICO4\n"), link(r, "proc/asound/PICO4", "/tmp/card0")), "wrong_card_target"),
-                ("alsa-leading-zero-card", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/card00/id", "PICO4\n"), link(r, "proc/asound/PICO4", "card00")), "wrong_card_target"),
-                ("alsa-dangling", lambda r: (remove_any(r / "proc/asound/PICO4"), link(r, "proc/asound/PICO4", "card9")), "dangling_symlink"),
-                ("alsa-card-regfile", lambda r: (remove_any(r / "proc/asound/card0"), write(r, "proc/asound/card0", "PICO4\n")), "wrong_kind"),
-                ("alsa-missing-id", lambda r: (r / "proc/asound/card0/id").unlink(), "missing_card_id"),
-                ("alsa-wrong-id", lambda r: write(r, "proc/asound/card0/id", "SENTINEL_OTHER_CARD\n"), "wrong_card_id"),
-                ("alsa-padded-id", lambda r: write(r, "proc/asound/card0/id", " PICO4\n"), "wrong_card_id"),
-                ("alsa-empty-id", lambda r: write(r, "proc/asound/card0/id", b""), "empty_file"),
-                ("alsa-oversized-id", lambda r: write(r, "proc/asound/card0/id", b"P" * 65), "oversized"),
-                ("alsa-symlink-id", lambda r: ((r / "proc/asound/card0/id").unlink(), write(r, "tmp/fake_id", "PICO4\n"), link(r, "proc/asound/card0/id", "/tmp/fake_id")), "wrong_kind"),
-                ("alsa-escape-card", lambda r: (remove_any(r / "proc/asound/PICO4"), link(r, "proc/asound/PICO4", "../" * 10 + "outside")), "blocked"),
-                ("alsa-escape-id", lambda r: ((r / "proc/asound/card0/id").unlink(), link(r, "proc/asound/card0/id", "../" * 10 + "outside")), "blocked"),
+                (
+                    "alsa-regfile",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        write(r, "proc/asound/PICO4", "PICO4\n"),
+                    ),
+                    "wrong_kind",
+                ),
+                (
+                    "alsa-bare-empty-dir",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        (r / "proc/asound/PICO4").mkdir(),
+                    ),
+                    "wrong_card_target",
+                ),
+                (
+                    "alsa-bare-dir-with-id",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        write(r, "proc/asound/PICO4/id", "PICO4\n"),
+                    ),
+                    "wrong_card_target",
+                ),
+                (
+                    "alsa-wrong-dir-target",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        write(r, "proc/asound/fake/id", "PICO4\n"),
+                        link(r, "proc/asound/PICO4", "fake"),
+                    ),
+                    "wrong_card_target",
+                ),
+                (
+                    "alsa-out-of-asound-target",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        write(r, "tmp/card0/id", "PICO4\n"),
+                        link(r, "proc/asound/PICO4", "/tmp/card0"),
+                    ),
+                    "wrong_card_target",
+                ),
+                (
+                    "alsa-leading-zero-card",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        write(r, "proc/asound/card00/id", "PICO4\n"),
+                        link(r, "proc/asound/PICO4", "card00"),
+                    ),
+                    "wrong_card_target",
+                ),
+                (
+                    "alsa-dangling",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        link(r, "proc/asound/PICO4", "card9"),
+                    ),
+                    "dangling_symlink",
+                ),
+                (
+                    "alsa-card-regfile",
+                    lambda r: (
+                        remove_any(r / "proc/asound/card0"),
+                        write(r, "proc/asound/card0", "PICO4\n"),
+                    ),
+                    "wrong_kind",
+                ),
+                (
+                    "alsa-missing-id",
+                    lambda r: (r / "proc/asound/card0/id").unlink(),
+                    "missing_card_id",
+                ),
+                (
+                    "alsa-wrong-id",
+                    lambda r: write(r, "proc/asound/card0/id", "SENTINEL_OTHER_CARD\n"),
+                    "wrong_card_id",
+                ),
+                (
+                    "alsa-padded-id",
+                    lambda r: write(r, "proc/asound/card0/id", " PICO4\n"),
+                    "wrong_card_id",
+                ),
+                (
+                    "alsa-empty-id",
+                    lambda r: write(r, "proc/asound/card0/id", b""),
+                    "empty_file",
+                ),
+                (
+                    "alsa-oversized-id",
+                    lambda r: write(r, "proc/asound/card0/id", b"P" * 65),
+                    "oversized",
+                ),
+                (
+                    "alsa-symlink-id",
+                    lambda r: (
+                        (r / "proc/asound/card0/id").unlink(),
+                        write(r, "tmp/fake_id", "PICO4\n"),
+                        link(r, "proc/asound/card0/id", "/tmp/fake_id"),
+                    ),
+                    "wrong_kind",
+                ),
+                (
+                    "alsa-escape-card",
+                    lambda r: (
+                        remove_any(r / "proc/asound/PICO4"),
+                        link(r, "proc/asound/PICO4", "../" * 10 + "outside"),
+                    ),
+                    "blocked",
+                ),
+                (
+                    "alsa-escape-id",
+                    lambda r: (
+                        (r / "proc/asound/card0/id").unlink(),
+                        link(r, "proc/asound/card0/id", "../" * 10 + "outside"),
+                    ),
+                    "blocked",
+                ),
             ]
             for label, mutate, expected in alsa_cases:
                 root = Path(temp) / label
@@ -525,7 +876,11 @@ class RustDspRuntimeTests(unittest.TestCase):
                 ("fifo-alsa-card", "alsa_pico4_card", "proc/asound/card0"),
                 ("fifo-alsa-id", "alsa_pico4_card", "proc/asound/card0/id"),
                 ("fifo-va-driver", "lpass_va_macro_binding", f"{VA_MACRO_SYS}/driver"),
-                ("fifo-va-drvdir", "lpass_va_macro_binding", f"{PLATFORM}/drivers/va_macro"),
+                (
+                    "fifo-va-drvdir",
+                    "lpass_va_macro_binding",
+                    f"{PLATFORM}/drivers/va_macro",
+                ),
                 ("fifo-cal-driver", "q6calibration_binding", f"{Q6_CAL_SYS}/driver"),
                 ("fifo-fastrpc-adsp", "adsp_fastrpc_node", "dev/fastrpc-adsp"),
             ]

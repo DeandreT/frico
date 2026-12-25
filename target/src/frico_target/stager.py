@@ -20,7 +20,13 @@ import stat
 import tempfile
 from typing import Any
 
-from ._imports import import_frico_system, import_xr_contract_validator
+from ._imports import import_frico_system
+from ._staged_overlay import (
+    IN_OVERLAY_MANIFEST_REL,
+    XR_CONTRACT_FILES,
+    compute_overlay_tree_sha256,
+    validate_staged_xr_contract,
+)
 from .catalog import (
     FIRMWARE_PREREQUISITES,
     NATIVE_SESSION_CONDITIONS,
@@ -59,27 +65,34 @@ from .standalone_session import (
     render_standalone_user_unit,
 )
 
-# Relative paths inside <OUT>/overlay/ checked by xr/bridge/validate_steamvr_contract.py
-XR_CONTRACT_FILES: dict[str, str] = {
-    "openvrpaths": "usr/share/pico4/openvrpaths.vrpath",
-    "vrsettings": "usr/share/pico4/steamvr.vrsettings",
-    "profile": "usr/share/steamvr-monado/resources/input/pico4_controller_profile.json",
-    "bindings": "usr/share/steamvr-monado/resources/input/pico4_vrcompositor_bindings.json",
-    "remapping": "usr/share/pico4/frame-controller-remapping.json",
-}
-
-IN_OVERLAY_MANIFEST_REL = "usr/share/frico/pico4-target-manifest.json"
 DEFAULT_MAX_COMPRESSED_PKG_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 20_000
+
+__all__ = [
+    "DEFAULT_MAX_COMPRESSED_PKG_BYTES",
+    "DEFAULT_MAX_ENTRIES",
+    "DEFAULT_MAX_FILE_BYTES",
+    "DEFAULT_MAX_UNCOMPRESSED_BYTES",
+    "IN_OVERLAY_MANIFEST_REL",
+    "XR_CONTRACT_FILES",
+    "StageError",
+    "compute_overlay_tree_sha256",
+    "create_confined_fresh_root",
+    "plan_target_staging",
+    "stage_pico4_target",
+    "validate_staged_xr_contract",
+]
 
 
 class StageError(RuntimeError):
     """Raised when PICO 4 target overlay planning, staging, or validation fails."""
 
 
-def _validate_no_symlink_ancestors_and_open_parent(out_dir: Path) -> tuple[int, str, Path]:
+def _validate_no_symlink_ancestors_and_open_parent(
+    out_dir: Path,
+) -> tuple[int, str, Path]:
     """Walk every ancestor top-down with O_NOFOLLOW and return (parent_fd, leaf_name, abs_path)."""
     if not str(out_dir).strip():
         raise StageError("Output path must not be empty")
@@ -94,7 +107,9 @@ def _validate_no_symlink_ancestors_and_open_parent(out_dir: Path) -> tuple[int, 
     if not leaf or leaf in (".", ".."):
         raise StageError(f"Invalid output directory leaf name: {leaf!r}")
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         cur_fd = os.open("/", dir_flags)
     except OSError as exc:
@@ -125,7 +140,9 @@ def _validate_no_symlink_ancestors_and_open_parent(out_dir: Path) -> tuple[int, 
 def create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
     """Create a fresh, non-existent, mode-0700 private directory with O_NOFOLLOW confinement."""
     parent_fd, leaf, abs_path = _validate_no_symlink_ancestors_and_open_parent(out_dir)
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         try:
             os.mkdir(leaf, 0o700, dir_fd=parent_fd)
@@ -134,12 +151,16 @@ def create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
                 f"Output directory already exists (refusing to overwrite): {abs_path}"
             ) from exc
         except OSError as exc:
-            raise StageError(f"Cannot create fresh output directory {abs_path}: {exc}") from exc
+            raise StageError(
+                f"Cannot create fresh output directory {abs_path}: {exc}"
+            ) from exc
 
         try:
             root_fd = os.open(leaf, dir_flags, dir_fd=parent_fd)
         except OSError as exc:
-            raise StageError(f"Cannot safely open created directory {abs_path}: {exc}") from exc
+            raise StageError(
+                f"Cannot safely open created directory {abs_path}: {exc}"
+            ) from exc
 
         st = os.fstat(root_fd)
         if not stat.S_ISDIR(st.st_mode):
@@ -159,7 +180,9 @@ def _open_or_mkdir_rel_dir(
     created_dirs: set[str] | None = None,
 ) -> tuple[int, list[int]]:
     """Descend/create relative directory components under ``root_fd`` using O_NOFOLLOW."""
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     cur_fd = root_fd
     opened: list[int] = []
     rel_acc: list[str] = []
@@ -214,7 +237,9 @@ def _write_confined_file_bytes(
         try:
             fd = os.open(leaf, flags, mode, dir_fd=parent_fd)
         except OSError as exc:
-            raise StageError(f"Cannot safely create staged file {rel_path}: {exc}") from exc
+            raise StageError(
+                f"Cannot safely create staged file {rel_path}: {exc}"
+            ) from exc
         try:
             with os.fdopen(fd, "wb", closefd=False) as fh:
                 fh.write(data)
@@ -257,9 +282,10 @@ def _copy_confined_blob(
             try:
                 hasher = hashlib.sha256()
                 total = 0
-                with os.fdopen(src_fd, "rb", closefd=False) as src_fh, os.fdopen(
-                    dst_fd, "wb", closefd=False
-                ) as dst_fh:
+                with (
+                    os.fdopen(src_fd, "rb", closefd=False) as src_fh,
+                    os.fdopen(dst_fd, "wb", closefd=False) as dst_fh,
+                ):
                     while True:
                         chunk = src_fh.read(65536)
                         if not chunk:
@@ -308,7 +334,9 @@ def _create_confined_symlink(
         try:
             os.symlink(target, leaf, dir_fd=parent_fd)
         except OSError as exc:
-            raise StageError(f"Cannot safely create symlink /{rel_path} -> {target}: {exc}") from exc
+            raise StageError(
+                f"Cannot safely create symlink /{rel_path} -> {target}: {exc}"
+            ) from exc
         try:
             os.utime(leaf, (mtime, mtime), dir_fd=parent_fd, follow_symlinks=False)
         except (NotImplementedError, OSError):
@@ -328,97 +356,6 @@ def _clamp_dir_mtimes(overlay_root: Path, dir_rel_paths: set[str], mtime: int) -
         if not os.path.islink(target) and target.is_dir():
             os.utime(target, (mtime, mtime))
     os.utime(overlay_root, (mtime, mtime))
-
-
-def compute_overlay_tree_sha256(staged_files: list[dict[str, Any]]) -> str:
-    """Compute a deterministic digest across all staged overlay entries."""
-    hasher = hashlib.sha256()
-    for item in sorted(staged_files, key=lambda r: r["relative_path"]):
-        payload = item.get("sha256") if item["kind"] == "file" else item.get("linkname", "")
-        line = f"{item['relative_path']}\t{item['kind']}\t{item['mode']}\t{payload}\n"
-        hasher.update(line.encode("utf-8"))
-    return hasher.hexdigest()
-
-
-def validate_staged_xr_contract(overlay_dir: Path) -> dict[str, Any]:
-    """Run ``xr/bridge/validate_steamvr_contract.py`` read-only on staged OpenVR/SteamVR payloads.
-
-    Uses ``validate_staged_root(overlay_dir)`` directly when both ``pico4-monado`` and
-    ``pico4-session`` artifacts are staged; otherwise checks whichever individual contract
-    files are present in a partial custom package subset.
-    """
-    present: dict[str, Path] = {}
-    for key, rel in XR_CONTRACT_FILES.items():
-        cand = overlay_dir / rel
-        if os.path.lexists(cand) and not os.path.islink(cand) and cand.is_file():
-            present[key] = cand
-
-    has_monado = (overlay_dir / "usr/share/steamvr-monado/driver.vrdrivermanifest").is_file()
-    has_session = "openvrpaths" in present or "vrsettings" in present
-
-    if not present and not has_monado:
-        return {
-            "checked": False,
-            "passed": True,
-            "mode": "none",
-            "validator": "xr/bridge/validate_steamvr_contract.py",
-            "checked_files": {},
-            "errors": [],
-            "note": "No OpenVR/SteamVR contract artifacts present in selected profile.",
-        }
-
-    validator = import_xr_contract_validator()
-
-    if has_monado and has_session and hasattr(validator, "validate_staged_root"):
-        errors, notes = validator.validate_staged_root(overlay_dir)
-        return {
-            "checked": True,
-            "passed": len(errors) == 0,
-            "mode": "validate_staged_root",
-            "validator": "xr/bridge/validate_steamvr_contract.py",
-            "checked_files": {k: "/" + XR_CONTRACT_FILES[k] for k in sorted(present)},
-            "notes": notes,
-            "errors": errors,
-        }
-
-    errors: list[str] = []
-
-    def _load_json(path: Path) -> dict[str, Any]:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
-        try:
-            with os.fdopen(fd, "rb", closefd=False) as fh:
-                return json.loads(fh.read(2 * 1024 * 1024).decode("utf-8"))
-        finally:
-            os.close(fd)
-
-    profile_doc: dict[str, Any] | None = None
-    if "openvrpaths" in present:
-        errors.extend(validator.validate_openvrpaths(_load_json(present["openvrpaths"])))
-    if "vrsettings" in present:
-        errors.extend(validator.validate_steamvr_settings(_load_json(present["vrsettings"])))
-    if "profile" in present:
-        profile_doc = _load_json(present["profile"])
-        errors.extend(validator.validate_controller_profile(profile_doc))
-    if "bindings" in present:
-        if profile_doc is None:
-            errors.append("pico4_vrcompositor_bindings.json staged without pico4_controller_profile.json")
-        else:
-            errors.extend(validator.validate_bindings(profile_doc, _load_json(present["bindings"])))
-    if "remapping" in present:
-        if profile_doc is None:
-            errors.append("frame-controller-remapping.json staged without pico4_controller_profile.json")
-        else:
-            errors.extend(validator.validate_remapping(profile_doc, _load_json(present["remapping"])))
-
-    return {
-        "checked": True,
-        "passed": len(errors) == 0,
-        "mode": "partial_files",
-        "validator": "xr/bridge/validate_steamvr_contract.py",
-        "checked_files": {k: "/" + XR_CONTRACT_FILES[k] for k in sorted(present)},
-        "errors": errors,
-    }
 
 
 def _verify_optional_sha256sums(
@@ -475,7 +412,9 @@ def plan_target_staging(
     )
 
     sha256sums_status = _verify_optional_sha256sums(
-        sha256sums_path, selections, expected_sha256sums_sha256=expected_sha256sums_sha256
+        sha256sums_path,
+        selections,
+        expected_sha256sums_sha256=expected_sha256sums_sha256,
     )
 
     pkg_statuses: list[dict[str, Any]] = []
@@ -496,7 +435,7 @@ def plan_target_staging(
                         label=f"package {sel.filename}",
                     )
                     verified = True
-                except Exception as exc:
+                except (sys_integrity.IntegrityError, OSError, ValueError) as exc:
                     error = str(exc)
                     all_ready = False
             else:
@@ -573,7 +512,9 @@ def stage_pico4_target(
     _, sys_integrity, sys_vfs = import_frico_system()
 
     if os.path.islink(pkg_dir) or not pkg_dir.is_dir():
-        raise StageError(f"Package directory must be an existing non-symlink directory: {pkg_dir}")
+        raise StageError(
+            f"Package directory must be an existing non-symlink directory: {pkg_dir}"
+        )
 
     selections = (
         list(selections_override)
@@ -606,7 +547,9 @@ def stage_pico4_target(
     dsp_helper_bytes: bytes | None = None
     dsp_helper_sha256: str | None = None
     if include_dsp_runtime_helper:
-        missing_for_dsp = sorted(DSP_RUNTIME_REQUIRED_PACKAGES - {sel.pkgname for sel in selections})
+        missing_for_dsp = sorted(
+            DSP_RUNTIME_REQUIRED_PACKAGES - {sel.pkgname for sel in selections}
+        )
         if missing_for_dsp:
             raise StageError(
                 "Default profile DSP runtime helper requires packages "
@@ -622,7 +565,9 @@ def stage_pico4_target(
             raise StageError(str(exc)) from exc
     if include_dsp_runtime_helper:
         assert dsp_helper_bytes is not None
-        dsp_p_errs = check_path_safety(DSP_RUNTIME_HELPER_REL, allow_dsp_runtime_helper=True)
+        dsp_p_errs = check_path_safety(
+            DSP_RUNTIME_HELPER_REL, allow_dsp_runtime_helper=True
+        )
         if dsp_p_errs:
             raise SafetyPolicyError("; ".join(dsp_p_errs))
         dsp_c_errs = scan_file_content_safety(
@@ -632,14 +577,18 @@ def stage_pico4_target(
             raise SafetyPolicyError("; ".join(dsp_c_errs))
 
     sha256sums_record = _verify_optional_sha256sums(
-        sha256sums_path, selections, expected_sha256sums_sha256=expected_sha256sums_sha256
+        sha256sums_path,
+        selections,
+        expected_sha256sums_sha256=expected_sha256sums_sha256,
     )
 
     # Pre-verify every selected local archive before creating out_dir.
     for sel in selections:
         pkg_path = pkg_dir / sel.filename
         if not os.path.lexists(pkg_path):
-            raise StageError(f"Required pinned package missing in {pkg_dir}: {sel.filename}")
+            raise StageError(
+                f"Required pinned package missing in {pkg_dir}: {sel.filename}"
+            )
         try:
             sys_integrity.verify_file_sha256(
                 pkg_path,
@@ -655,7 +604,9 @@ def stage_pico4_target(
         if os.path.islink(work_dir):
             raise StageError(f"Refusing symlink work_dir: {work_dir}")
         work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        scratch_root = Path(tempfile.mkdtemp(prefix="frico-target-work-", dir=str(work_dir)))
+        scratch_root = Path(
+            tempfile.mkdtemp(prefix="frico-target-work-", dir=str(work_dir))
+        )
     else:
         scratch_root = Path(tempfile.mkdtemp(prefix="frico-target-work-"))
     os.chmod(scratch_root, 0o700)
@@ -703,7 +654,9 @@ def stage_pico4_target(
                     allow_override=False,
                 )
             except Exception as exc:
-                raise StageError(f"Failed confined ingestion of {sel.filename}: {exc}") from exc
+                raise StageError(
+                    f"Failed confined ingestion of {sel.filename}: {exc}"
+                ) from exc
 
             if rec.pkgname != sel.pkgname:
                 raise StageError(
@@ -752,7 +705,11 @@ def stage_pico4_target(
                             f"Unresolved hardlink /{rel_path} -> {entry.linkname!r} in {sel.filename}"
                         )
                     tgt = vfs.entries[entry.linkname]
-                    if tgt.kind != "file" or tgt.content_path is None or tgt.sha256 is None:
+                    if (
+                        tgt.kind != "file"
+                        or tgt.content_path is None
+                        or tgt.sha256 is None
+                    ):
                         raise StageError(
                             f"Hardlink /{rel_path} does not target a regular file in {sel.filename}"
                         )
@@ -764,7 +721,9 @@ def stage_pico4_target(
                     eff_linkname = None
                     eff_elf = tgt.elf_info
 
-                mode_violations = check_entry_mode_and_kind(rel_path, eff_kind, eff_mode)
+                mode_violations = check_entry_mode_and_kind(
+                    rel_path, eff_kind, eff_mode
+                )
                 if mode_violations:
                     raise SafetyPolicyError("; ".join(mode_violations))
 
@@ -772,7 +731,9 @@ def stage_pico4_target(
 
                 if eff_kind == "file":
                     if eff_blob is None or eff_sha is None:
-                        raise StageError(f"Missing backing blob for /{rel_path} in {sel.filename}")
+                        raise StageError(
+                            f"Missing backing blob for /{rel_path} in {sel.filename}"
+                        )
                     # Enforce aarch64-only ELFs in the staged PICO 4 overlay
                     if eff_elf is not None:
                         arch = str(eff_elf.get("arch", "unknown"))
@@ -784,18 +745,24 @@ def stage_pico4_target(
 
                     # Run content safety scanner on non-binary payloads (bounded read)
                     if eff_size <= 2 * 1024 * 1024:
-                        in_fd = os.open(eff_blob, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                        in_fd = os.open(
+                            eff_blob, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                        )
                         try:
                             with os.fdopen(in_fd, "rb", closefd=False) as bf:
                                 raw_data = bf.read(eff_size + 1)
                         finally:
                             os.close(in_fd)
-                        content_violations = scan_file_content_safety(rel_path, raw_data)
+                        content_violations = scan_file_content_safety(
+                            rel_path, raw_data
+                        )
                         if content_violations:
                             raise SafetyPolicyError("; ".join(content_violations))
                 elif eff_kind == "symlink":
                     if not eff_linkname:
-                        raise StageError(f"Empty symlink target on /{rel_path} in {sel.filename}")
+                        raise StageError(
+                            f"Empty symlink target on /{rel_path} in {sel.filename}"
+                        )
                     # Re-verify symlink target stays confined inside virtual rootfs
                     sys_vfs.resolve_virtual_symlink(rel_path, eff_linkname)
 
@@ -820,7 +787,9 @@ def stage_pico4_target(
                 }
                 pkg_staged_paths.add(rel_path)
 
-            missing_required = [p for p in sel.required_paths if p not in pkg_staged_paths]
+            missing_required = [
+                p for p in sel.required_paths if p not in pkg_staged_paths
+            ]
             if missing_required:
                 raise StageError(
                     f"Package {sel.filename} missing required curated paths: "
@@ -968,10 +937,16 @@ def stage_pico4_target(
 
                 standalone_assets: tuple[tuple[str, bytes, int], ...] = (
                     (STANDALONE_HELPER_REL, standalone_helper, 0o755),
-                    (STANDALONE_UNIT_REL, render_standalone_user_unit().encode("utf-8"), 0o644),
+                    (
+                        STANDALONE_UNIT_REL,
+                        render_standalone_user_unit().encode("utf-8"),
+                        0o644,
+                    ),
                 )
                 for rel_path, raw_bytes, file_mode in standalone_assets:
-                    p_errs = check_path_safety(rel_path, allow_opt_in_standalone_session=True)
+                    p_errs = check_path_safety(
+                        rel_path, allow_opt_in_standalone_session=True
+                    )
                     if p_errs:
                         raise SafetyPolicyError("; ".join(p_errs))
                     c_errs = scan_file_content_safety(
@@ -1029,8 +1004,8 @@ def stage_pico4_target(
             }
             if include_dsp_runtime_helper:
                 assert dsp_helper_sha256 is not None
-                in_overlay_payload["dsp_runtime_helper"] = build_dsp_runtime_helper_metadata(
-                    dsp_helper_sha256
+                in_overlay_payload["dsp_runtime_helper"] = (
+                    build_dsp_runtime_helper_metadata(dsp_helper_sha256)
                 )
             if include_standalone_session:
                 in_overlay_payload["standalone_session"] = {
@@ -1040,9 +1015,9 @@ def stage_pico4_target(
                     "helper": "/" + STANDALONE_HELPER_REL,
                     "user_unit": "/" + STANDALONE_UNIT_REL,
                 }
-            in_overlay_bytes = (json.dumps(in_overlay_payload, indent=2, sort_keys=True) + "\n").encode(
-                "utf-8"
-            )
+            in_overlay_bytes = (
+                json.dumps(in_overlay_payload, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
             _write_confined_file_bytes(
                 overlay_fd,
                 IN_OVERLAY_MANIFEST_REL,
@@ -1099,7 +1074,11 @@ def stage_pico4_target(
             "include_standalone_session": bool(include_standalone_session),
             "include_dsp_runtime_helper": bool(include_dsp_runtime_helper),
             **(
-                {"dsp_runtime_helper": build_dsp_runtime_helper_metadata(dsp_helper_sha256)}
+                {
+                    "dsp_runtime_helper": build_dsp_runtime_helper_metadata(
+                        dsp_helper_sha256
+                    )
+                }
                 if include_dsp_runtime_helper and dsp_helper_sha256 is not None
                 else {}
             ),
