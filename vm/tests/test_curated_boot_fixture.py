@@ -7,9 +7,9 @@ Never executes QEMU, host mounts, or staged guest payloads.
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from collections.abc import Callable
+from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
-import fcntl
 import gzip
 import hashlib
 import io
@@ -17,171 +17,57 @@ import json
 import os
 from pathlib import Path
 import stat
-import struct
 import sys
 import tempfile
-from time import monotonic
+from typing import Literal, cast
 import unittest
 from unittest.mock import patch
 
 from frico_vm import curated_boot_driver as driver
 from frico_vm import curated_boot_fixture as fixture
 from frico_vm.guest_compose import ComposeError
-from frico_vm.guest_compose_btrfs import REQUIRED_SEALS, TargetSnapshot, VerifiedVolume
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 
-from frico._engine import (
-    EngineSpec,
-    EngineUnavailable,
-    _pinned_engine,
-    _pinned_installed_system_volume,
-    installed_engines,
-    require_engine,
-    run_engine,
-    verify_held_vm_input,
+from tests.curated_boot_test_stubs import (
+    _assert_local_engine_module,
+    _decode_cpio_newc,
+    _fixture_installed_frico_rs,
+    _minimal_static_aarch64_elf,
+    _repo_src_on_path,
+    _StubSealedVolumeMixin,
 )
-from tests.guest_compose_btrfs_fixture import F_ADD_SEALS
-
-
-def _minimal_static_aarch64_elf(
-    tag: bytes = b"stub", *, kind: int = 2, machine: int = 183, dynamic: bool = False
-) -> bytes:
-    """Construct minimal static ELF64 AArch64 data bytes (never executed)."""
-    buf = bytearray(0x400)
-    phnum = 2 if dynamic else 1
-    buf[0:7] = b"\x7fELF\x02\x01\x01"
-    struct.pack_into(
-        "<HHIQQQIHHH", buf, 16, kind, machine, 1, 0x40_0100, 64, 0, 0, 64, 56, phnum
-    )
-    struct.pack_into("<IIQQQQQQ", buf, 64, 1, 5, 0, 0x40_0000, 0, 0x200, 0x200, 0x1000)
-    if dynamic:
-        struct.pack_into("<IIQQQQQQ", buf, 64 + 56, 3, 4, 0, 0x40_0000, 0, 0x20, 0x20, 1)
-    buf[0x300 : 0x300 + len(tag)] = tag
-    return bytes(buf)
-
-
-def _decode_cpio_newc(archive: bytes) -> dict[str, tuple[int, bytes]]:
-    entries: dict[str, tuple[int, bytes]] = {}
-    offset = 0
-    while offset < len(archive):
-        header = archive[offset : offset + 110]
-        assert header[:6] == b"070701"
-        fields = [int(header[i : i + 8], 16) for i in range(6, 110, 8)]
-        _, mode, uid, gid, _, _, size, _, _, _, _, namesize, _ = fields
-        assert (uid, gid) == (0, 0)
-        name = archive[offset + 110 : offset + 110 + namesize - 1].decode("utf-8")
-        data_offset = (offset + 110 + namesize + 3) & ~3
-        data = archive[data_offset : data_offset + size]
-        offset = (data_offset + size + 3) & ~3
-        if name == "TRAILER!!!":
-            break
-        entries[name] = (mode, data)
-    return entries
-
-
-class _StubSealedVolumeMixin(unittest.TestCase):
-    """Create a small sealed read-only memfd for offline lease and driver tests."""
-
-    def _make_sealed_memfd(
-        self, data: bytes = b"sealed-curated-volume-stub"
-    ) -> tuple[int, VerifiedVolume]:
-        writer = os.memfd_create("curated-test", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
-        self.addCleanup(os.close, writer)
-        self.assertEqual(os.write(writer, data), len(data))
-        readonly = os.open(f"/proc/self/fd/{writer}", os.O_RDONLY | os.O_CLOEXEC)
-
-        def _close_quiet(fd: int) -> None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-        self.addCleanup(_close_quiet, readonly)
-        fcntl.fcntl(writer, F_ADD_SEALS, REQUIRED_SEALS)
-        vol = VerifiedVolume(readonly, len(data), hashlib.sha256(data).hexdigest(), 5)
-        return writer, vol
-
-    def _mint_test_lease(
-        self,
-        *,
-        volume: VerifiedVolume,
-        ttl: float = 60.0,
-    ) -> fixture.CuratedFixtureLease:
-        target_entries = (
-            CpioEntry("target/usr", stat.S_IFDIR | 0o755),
-            CpioEntry("target/usr/share", stat.S_IFDIR | 0o755),
-            CpioEntry("target/usr/share/pico4", stat.S_IFDIR | 0o755),
-            CpioEntry(
-                "target/usr/share/pico4/frame-controller-remapping.json",
-                stat.S_IFREG | 0o644,
-                b"{}",
-            ),
-        )
-        target_index = (
-            b"dir\t755\t-\tusr\n"
-            b"dir\t755\t-\tusr/share\n"
-            b"dir\t755\t-\tusr/share/pico4\n"
-            b"file\t644\t44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\t"
-            b"usr/share/pico4/frame-controller-remapping.json\n"
-        )
-        target_cpio = encode_cpio_newc(list(target_entries))
-        foss_root_index = b"frico-system-base-v1\nprofile=pico4-runtime\n"
-        snapshot = TargetSnapshot(target_entries, target_index, 1, 3)
-        stub_witness = replace(
-            fixture.CURATED_BOOT_WITNESS,
-            volume_bytes=volume.length,
-            foss_root_index_bytes=len(foss_root_index),
-            foss_root_index_sha256=hashlib.sha256(foss_root_index).hexdigest(),
-            target_index_sha256=hashlib.sha256(target_index).hexdigest(),
-            target_cpio_sha256=hashlib.sha256(target_cpio).hexdigest(),
-            target_leaves=1,
-            target_directories_below_root=3,
-        )
-        selection = fixture.CuratedFixtureSelection(
-            volume=volume,
-            target_snapshot=snapshot,
-            target_cpio=target_cpio,
-            target_index=target_index,
-            foss_root_index=foss_root_index,
-            witness=stub_witness,
-            deadline=monotonic() + ttl,
-        )
-        with (
-            patch.object(fixture, "_VOLUME_BYTES", volume.length),
-            patch.object(fixture, "CURATED_BOOT_WITNESS", stub_witness),
-        ):
-            stamp = fixture._selected_stamp(volume)
-        return fixture.CuratedFixtureLease(
-            _token=fixture._MINT_TOKEN, selection=selection, stamp=stamp
-        )
 
 
 class EngineTrustAndPinningTests(unittest.TestCase):
     def test_public_engine_spec_preserves_exact_three_members_and_command_limits(
         self,
     ) -> None:
+        with _repo_src_on_path() as repo_src:
+            from frico import _engine
+
+        _assert_local_engine_module(_engine, repo_src)
         self.assertEqual(
-            [spec.name for spec in EngineSpec],
+            [spec.name for spec in _engine.EngineSpec],
             ["FRICO_RS", "BOOT_IMAGE", "FIRMWARE_IMAGE"],
         )
-        self.assertFalse(hasattr(EngineSpec, "SYSTEM_VOLUME"))
-        with self.assertRaises(EngineUnavailable):
-            run_engine(
+        self.assertFalse(hasattr(_engine.EngineSpec, "SYSTEM_VOLUME"))
+        with self.assertRaises(_engine.EngineUnavailable):
+            _engine.run_engine(
                 ["--version"],
                 timeout=5.0,
                 output_limit=64,
-                spec="system-volume",  # type: ignore[arg-type]
+                spec=cast("_engine.EngineSpec", "system-volume"),
             )
-        with self.assertRaises(EngineUnavailable):
-            run_engine(
+        with self.assertRaises(_engine.EngineUnavailable):
+            _engine.run_engine(
                 ["artifact", "not-python-v1"],
                 timeout=5.0,
                 output_limit=64,
                 stdout_sink=io.BytesIO(),
             )
-        with self.assertRaises(EngineUnavailable):
-            verify_held_vm_input(
-                "invalid",  # type: ignore[arg-type]
+        with self.assertRaises(_engine.EngineUnavailable):
+            _engine.verify_held_vm_input(
+                cast('Literal["source", "guest_run"]', "invalid"),
                 64,
                 "0" * 64,
                 iter([b"x" * 64]),
@@ -191,6 +77,10 @@ class EngineTrustAndPinningTests(unittest.TestCase):
     def test_poisoned_env_overrides_are_ignored_for_installed_engines_and_selector(
         self,
     ) -> None:
+        with _repo_src_on_path() as repo_src:
+            from frico import _engine
+
+        _assert_local_engine_module(_engine, repo_src)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             poisoned_dir = root / "poisoned"
@@ -221,28 +111,32 @@ class EngineTrustAndPinningTests(unittest.TestCase):
                 patch.object(sys, "prefix", str(fake_prefix)),
             ):
                 # Ordinary EngineSpec still honors its override outside installed_engines().
-                require_engine(EngineSpec.FRICO_RS)
-                require_engine(EngineSpec.BOOT_IMAGE)
-                require_engine(EngineSpec.FIRMWARE_IMAGE)
+                _engine.require_engine(_engine.EngineSpec.FRICO_RS)
+                _engine.require_engine(_engine.EngineSpec.BOOT_IMAGE)
+                _engine.require_engine(_engine.EngineSpec.FIRMWARE_IMAGE)
 
                 # Inside installed_engines(), every EngineSpec ignores env overrides.
-                with installed_engines():
-                    for spec in EngineSpec:
+                with _engine.installed_engines():
+                    for spec in _engine.EngineSpec:
                         with (
                             self.subTest(spec=spec.name),
-                            self.assertRaises(EngineUnavailable),
-                            _pinned_engine(spec),
+                            self.assertRaises(_engine.EngineUnavailable),
+                            _engine._pinned_engine(spec),
                         ):
                             pass
 
                 # Private fixed system-volume binding NEVER honors env overrides even outside installed_engines().
                 with (
-                    self.assertRaises(EngineUnavailable),
-                    _pinned_installed_system_volume(),
+                    self.assertRaises(_engine.EngineUnavailable),
+                    _engine._pinned_installed_system_volume(),
                 ):
                     pass
 
     def test_private_system_volume_pinning_checks_executable_trust(self) -> None:
+        with _repo_src_on_path() as repo_src:
+            from frico import _engine
+
+        _assert_local_engine_module(_engine, repo_src)
         with tempfile.TemporaryDirectory() as tmp:
             prefix = Path(tmp)
             bindir = prefix / "bin"
@@ -252,15 +146,15 @@ class EngineTrustAndPinningTests(unittest.TestCase):
             target.chmod(0o500)
 
             with patch.object(sys, "prefix", str(prefix)):
-                with _pinned_installed_system_volume() as fd:
+                with _engine._pinned_installed_system_volume() as fd:
                     self.assertEqual(os.pread(fd, 4, 0), b"\x7fELF")
 
                 # Non-ELF rejected
                 target.chmod(0o700)
                 target.write_bytes(b"#!/bin/sh\necho bad\n")
                 with (
-                    self.assertRaises(EngineUnavailable),
-                    _pinned_installed_system_volume(),
+                    self.assertRaises(_engine.EngineUnavailable),
+                    _engine._pinned_installed_system_volume(),
                 ):
                     pass
 
@@ -271,8 +165,8 @@ class EngineTrustAndPinningTests(unittest.TestCase):
                 target.unlink()
                 target.symlink_to(real_elf)
                 with (
-                    self.assertRaises(EngineUnavailable),
-                    _pinned_installed_system_volume(),
+                    self.assertRaises(_engine.EngineUnavailable),
+                    _engine._pinned_installed_system_volume(),
                 ):
                     pass
 
@@ -281,16 +175,16 @@ class EngineTrustAndPinningTests(unittest.TestCase):
                 target.write_bytes(b"\x7fELF" + b"\x00" * 60)
                 target.chmod(0o775)
                 with (
-                    self.assertRaises(EngineUnavailable),
-                    _pinned_installed_system_volume(),
+                    self.assertRaises(_engine.EngineUnavailable),
+                    _engine._pinned_installed_system_volume(),
                 ):
                     pass
                 target.chmod(0o500)
                 bindir.chmod(0o777)
                 try:
                     with (
-                        self.assertRaises(EngineUnavailable),
-                        _pinned_installed_system_volume(),
+                        self.assertRaises(_engine.EngineUnavailable),
+                        _engine._pinned_installed_system_volume(),
                     ):
                         pass
                 finally:
@@ -353,7 +247,7 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
             self.assertEqual(ctx.exception.code, "fixture_invalid")
 
             boot_report = driver.boot_curated_fixture(
-                lease=forged,  # type: ignore[arg-type]
+                lease=cast("fixture.CuratedFixtureLease", forged),
                 kernel_gzip=Path("/nonexistent"),
                 work_dir=Path("/nonexistent"),
             )
@@ -432,17 +326,25 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
     def test_guest_source_bundle_pin_accepts_reviewed_tree_and_rejects_tampered(
         self,
     ) -> None:
-        driver.verify_guest_source_bundle()
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp)
-            (bad / "vm/compose-boot-init").mkdir(parents=True)
-            (bad / "vm/compose-boot-init/Cargo.toml").write_text("tampered")
-            with self.assertRaises(fixture.FixtureError) as ctx:
-                driver.verify_guest_source_bundle(bad)
-            self.assertEqual(ctx.exception.code, "fixture_mismatched")
+        with _fixture_installed_frico_rs():
+            driver.verify_guest_source_bundle()
+            with tempfile.TemporaryDirectory() as tmp:
+                bad = Path(tmp)
+                (bad / "vm/compose-boot-init").mkdir(parents=True)
+                (bad / "vm/compose-boot-init/Cargo.toml").write_text("tampered")
+                with self.assertRaises(fixture.FixtureError) as ctx:
+                    driver.verify_guest_source_bundle(bad)
+                self.assertEqual(ctx.exception.code, "fixture_mismatched")
 
 
 class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(_fixture_installed_frico_rs())
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -480,7 +382,7 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
         rc: int | None = 0,
         stop: str | None = None,
         artifacts: driver._TrustedBootArtifacts | None = None,
-        kernel_unpacker: object = None,
+        kernel_unpacker: Callable[[Path, Path], None] | None = None,
         mutate_volume_during_run: bool = False,
         ttl: float = 60.0,
         include_boot_services: bool = False,
@@ -515,6 +417,10 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
             return rc, stop, console
 
         with (
+            patch(
+                "frico_vm.curated_boot_qemu._check_qemu_binary",
+                return_value="/usr/bin/qemu-system-aarch64",
+            ),
             patch.object(fixture, "_VOLUME_BYTES", volume.length),
             patch.object(fixture, "CURATED_BOOT_WITNESS", stub_witness),
             patch.object(driver, "CURATED_BOOT_WITNESS", stub_witness),
@@ -525,7 +431,7 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
                 work_dir=self.work,
                 artifacts_builder=lambda _sel, _scratch: selected_artifacts,
                 runner=fake_runner,
-                kernel_unpacker=kernel_unpacker or self._stub_kernel_unpack,  # type: ignore[arg-type]
+                kernel_unpacker=kernel_unpacker or self._stub_kernel_unpack,
                 include_boot_services=include_boot_services,
             )
         return report, captured_cmd, captured_cpio

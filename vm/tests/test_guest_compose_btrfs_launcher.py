@@ -119,7 +119,9 @@ class LauncherTests(unittest.TestCase):
                 encoding="ascii",
             )
             observer.chmod(0o500)
-            inherited = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+            probe_dir = scratch / "inherited"
+            probe_dir.mkdir(mode=0o700)
+            inherited = os.open(probe_dir, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.set_inheritable(inherited, True)
                 original = os.fstat(inherited)

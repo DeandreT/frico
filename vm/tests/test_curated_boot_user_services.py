@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import gzip
 import hashlib
 import io
@@ -23,8 +23,9 @@ from frico_vm import curated_boot_driver as driver
 from frico_vm import curated_boot_fixture as fixture
 from frico_vm import curated_boot_user_services as user
 
-from tests.test_curated_boot_fixture import (
+from tests.curated_boot_test_stubs import (
     _decode_cpio_newc,
+    _fixture_installed_frico_rs,
     _minimal_static_aarch64_elf,
     _StubSealedVolumeMixin,
 )
@@ -77,6 +78,13 @@ def _stub_kernel(_src: Path, dest: Path) -> None:
 
 
 class UserServicesDriverStubTests(_StubSealedVolumeMixin):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(_fixture_installed_frico_rs())
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -136,6 +144,10 @@ class UserServicesDriverStubTests(_StubSealedVolumeMixin):
             return 0, None, console_builder(nonce, ctx)
 
         with (
+            patch(
+                "frico_vm.curated_boot_qemu._check_qemu_binary",
+                return_value="/usr/bin/qemu-system-aarch64",
+            ),
             patch.object(fixture, "_VOLUME_BYTES", volume.length),
             patch.object(fixture, "CURATED_BOOT_WITNESS", stub_witness),
             patch.object(driver, "CURATED_BOOT_WITNESS", stub_witness),
@@ -257,6 +269,13 @@ class UserServicesDriverStubTests(_StubSealedVolumeMixin):
 
 
 class UserServicePayloadAndCliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(_fixture_installed_frico_rs())
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

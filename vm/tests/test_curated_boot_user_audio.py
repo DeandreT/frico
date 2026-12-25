@@ -164,13 +164,18 @@ class TestCuratedBootUserAudio(unittest.TestCase):
             self.assertEqual(ctx_xr.exception.code, "fixture_invalid")
 
     def test_plain_user_audio_qemu_command_keeps_768mib_and_no_hardware(self) -> None:
-        cmd = build_curated_boot_qemu_command(
-            kernel_image=Path("/tmp/Image"),
-            initramfs=Path("/tmp/initramfs.cpio.gz"),
-            volume_fd=9,
-            user_graphics=False,
-            user_xr=False,
-        )
+        with patch(
+            "frico_vm.curated_boot_qemu._check_qemu_binary",
+            return_value="/usr/bin/qemu-system-aarch64",
+        ):
+            cmd = build_curated_boot_qemu_command(
+                kernel_image=Path("/tmp/Image"),
+                initramfs=Path("/tmp/initramfs.cpio.gz"),
+                volume_fd=9,
+                user_graphics=False,
+                user_xr=False,
+            )
+        self.assertEqual(cmd[0], "/usr/bin/qemu-system-aarch64")
         self.assertIn("768M", cmd)
         self.assertIn("-nic", cmd)
         self.assertIn("none", cmd)
