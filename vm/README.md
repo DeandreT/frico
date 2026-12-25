@@ -491,12 +491,22 @@ PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_graphics \
   --gamescope-packages "$GAMESCOPE_PACKAGES" \
   --kernel-gzip "$PHOENIX_IMAGE_GZ" \
   --work-dir "$WORK"
+
+# 6. Opt-in integrated simulated Monado OpenXR + Gamescope user-service proof
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
+  --packages "$INPUTS" \
+  --user-service-packages "$USER_ARCHIVES" \
+  --gamescope-packages "$GAMESCOPE_PACKAGES" \
+  --lavapipe-packages "$LAVAPIPE_PACKAGES" \
+  --kernel-gzip "$PHOENIX_IMAGE_GZ" \
+  --work-dir "$WORK"
 ```
 
 - `boot` omits `/boot-services`, `/boot-user-services`, and `/user-service-payload` from initramfs and requires ordered `handoff` -> `pass` -> clean poweroff evidence.
 - `boot-services` adds only the root-owned mode-`0400` `/boot-services` (`foss-compose-services-v1\n`) initramfs marker and requires the ordered `handoff` -> `services` -> `pass` -> clean poweroff sequence bound to the run context, recording explicit boolean outcomes for core services (`sysusers`, `ldconfig`, `dbus-broker`, `logind`), system D-Bus properties (`systemd1-architecture`, `login1-idle-hint`), and `target-loader` only after verification succeeds without emitting raw bus or process data.
 - `boot-user-services` is opt-in and extends `boot-services` with the root-owned mode-`0400` `/boot-user-services` (`foss-compose-user-services-v1\n`) marker and `/user-service-payload` collected by `frico-rs` (`artifact_integrity::user_service_inputs`) from the five pinned FOSS archives. The guest verifies the payload and materializes its 40 regular files and 3 compiled symlinks exclusively into the RAM overlay upper, leaving the sealed Btrfs lower untouched. It runs stock `user@.service` with unmodified `PAMName=systemd-user` (`system-login`/`system-auth`) for one fixed locked non-shadowed RAM account (`frico-user`, UID/GID `1000`, `/run/frico-user`, `/usr/bin/false`) with no privileged helpers, credentials, seat, or interactive login. The host requires the ordered `handoff` -> `services` -> `user-services` -> `pass` -> clean poweroff sequence bound to the run context, services digest, payload, and policy spec, and records explicit boolean outcomes without raw bus, process, or path diagnostics. `verify`, `boot`, and `boot-services` never accept or consume this extra payload.
 - `frico_vm.curated_boot_user_graphics` is opt-in on top of `boot-user-services` (fixed 2304 MiB guest RAM; requires local Pillow, `/usr/bin/zstd`, `mold`, and the 95 pinned Gamescope smoke archives); see [Curated headless user graphics](CURATED_USER_GRAPHICS.md).
+- `frico_vm.curated_boot_user_xr` is opt-in on top of `curated_boot_user_graphics` (fixed 2816 MiB guest RAM; requires local Pillow, `/usr/bin/zstd`, `mold`, `zig`, Khronos OpenXR/Vulkan headers, and the 6 pinned Holo Core Lavapipe archives); see [Curated integrated OpenXR user session](CURATED_USER_XR.md).
 
 ## Standalone Modes & Tests
 

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 pub mod graphics;
 pub mod services;
 pub mod user_services;
+pub mod xr;
 // Fixed #241 user-service FOSS policy shared verbatim with the host verifier.
 #[path = "../../../rust/artifact-integrity/src/user_service_inputs_policy.rs"]
 pub mod user_policy;

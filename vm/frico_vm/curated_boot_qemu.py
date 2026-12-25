@@ -34,9 +34,16 @@ def build_curated_boot_qemu_command(
     volume_fd: int,
     qemu_bin: Path = QEMU_BIN,
     user_graphics: bool = False,
+    user_xr: bool = False,
 ) -> list[str]:
     """Build the fixed ARM64 virt command with one read-only NVMe and no NIC."""
-    if type(volume_fd) is not int or volume_fd < 3 or type(user_graphics) is not bool:
+    if (
+        type(volume_fd) is not int
+        or volume_fd < 3
+        or type(user_graphics) is not bool
+        or type(user_xr) is not bool
+        or (user_xr and not user_graphics)
+    ):
         raise FixtureError("fixture_invalid")
     qemu_path = _check_qemu_binary(qemu_bin)
     raw_command = qemu_command(qemu_path, kernel_image, initramfs, volume_fd)
@@ -59,7 +66,9 @@ def build_curated_boot_qemu_command(
         or command[command.index("-add-fd") + 1] != f"fd={volume_fd},set=1"
     ):
         raise FixtureError("fixture_invalid")
-    if user_graphics:
+    if user_xr:
+        command[command.index("-m") + 1] = "2816M"
+    elif user_graphics:
         command[command.index("-m") + 1] = "2304M"
     blockdevs = [
         json.loads(command[i + 1])

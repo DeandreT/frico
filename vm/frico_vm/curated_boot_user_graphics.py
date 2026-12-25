@@ -384,6 +384,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             report["boot"] = boot
             if boot["passed"]:
+                if any(
+                    line.startswith(b"FRICO_USER_XR")
+                    for line in raw_console.splitlines()
+                ):
+                    raise SmokeError("graphics_evidence")
                 report["frames"] = _read_frames(
                     raw_console, nonce=challenge, manifest=manifest, verifier=verifier
                 )

@@ -32,6 +32,7 @@ const PNG_TAIL: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
 const LOG_LIMIT: u64 = 256 * 1024;
 const START_TIME: Duration = Duration::from_secs(85);
 const TOOL_TIME: Duration = Duration::from_secs(12);
+const XR_POST_REPAINT_WAIT: Duration = Duration::from_secs(90);
 const USER_RUNTIME: &str = "/run/user/1000";
 const CLIENT: &str = "/run/frico-gfx/bin/client";
 
@@ -190,7 +191,7 @@ fn capture(game: &Process, filename: &str) -> Check {
     })
 }
 
-fn run_worker() -> Check {
+fn run_worker(xr_coexist: bool) -> Check {
     handle_signals().map_err(|_| "graphics_worker")?;
     official_process(std::process::id())?;
     OpenOptions::new()
@@ -270,7 +271,18 @@ fn run_worker() -> Check {
         capture(&game, "after.png")?;
         verify_stack(Some(game.pid()))?;
         fs::write(path("ready"), b"frames\n").map_err(|_| "graphics_worker")?;
-        wait_for(&game, TOOL_TIME, "graphics_worker", || {
+        let post_wait = if xr_coexist {
+            XR_POST_REPAINT_WAIT
+        } else {
+            TOOL_TIME
+        };
+        wait_for(&game, post_wait, "graphics_worker", || {
+            if xr_coexist
+                && !fs::symlink_metadata(format!("{USER_RUNTIME}/gamescope-0"))
+                    .is_ok_and(|m| m.file_type().is_socket())
+            {
+                return Err("graphics_ready");
+            }
             let stop = fs::symlink_metadata(path("stop")).is_ok();
             Ok(stop.then_some(()))
         })
@@ -293,8 +305,8 @@ fn run_worker() -> Check {
     Ok(())
 }
 
-pub fn worker() -> Check {
-    let result = run_worker();
+pub fn worker(xr_coexist: bool) -> Check {
+    let result = run_worker(xr_coexist);
     if let Err(reason) = result {
         let _ = fs::write(path("failed"), reason);
     }
@@ -342,7 +354,27 @@ fn wait_marker(name: &str, expected: &[u8], duration: Duration) -> Check {
     }
 }
 
-pub fn run(nonce: &str, context: &str, manifest: &str) -> Check {
+fn verify_graphics_live(expected_worker: u32) -> Check {
+    let workers: Vec<_> = pids()?
+        .into_iter()
+        .filter(|pid| {
+            fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p == Path::new(SESSION))
+        })
+        .collect();
+    if workers.as_slice() != [expected_worker] {
+        return Err("graphics_identity");
+    }
+    official_process(expected_worker)?;
+    verify_stack(None)?;
+    if !fs::symlink_metadata(format!("{USER_RUNTIME}/gamescope-0"))
+        .is_ok_and(|m| m.file_type().is_socket())
+    {
+        return Err("graphics_ready");
+    }
+    Ok(())
+}
+
+pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>) -> Check {
     systemctl("start")?;
     let flow = (|| {
         wait_marker("ready", b"frames\n", Duration::from_secs(125))?;
@@ -355,22 +387,27 @@ pub fn run(nonce: &str, context: &str, manifest: &str) -> Check {
         let [pid] = workers.as_slice() else {
             return Err("graphics_identity");
         };
-        official_process(*pid)?;
-        verify_stack(None)?;
+        let worker_pid = *pid;
+        verify_graphics_live(worker_pid)?;
         let before =
             bounded_read(&path("before.png"), FRAME_LIMIT).map_err(|_| "graphics_capture")?;
         let after =
             bounded_read(&path("after.png"), FRAME_LIMIT).map_err(|_| "graphics_capture")?;
+        let xr_report = if xr_manifest.is_some() {
+            Some(crate::xr::run(|| verify_graphics_live(worker_pid))?)
+        } else {
+            None
+        };
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path("stop"))
             .map_err(|_| "graphics_teardown")?;
         wait_marker("done", b"stopped\n", TOOL_TIME)?;
-        Ok((before, after))
+        Ok((before, after, xr_report))
     })();
     let stopped = systemctl("stop");
-    let (before, after) = flow?;
+    let (before, after, xr_report) = flow?;
     stopped?;
     if !pids()?.is_empty() {
         return Err("graphics_teardown");
@@ -386,6 +423,9 @@ pub fn run(nonce: &str, context: &str, manifest: &str) -> Check {
         fs::remove_file(path(name)).map_err(|_| "graphics_teardown")?;
     }
     fs::remove_dir(OUTPUT).map_err(|_| "graphics_teardown")?;
+    if xr_manifest.is_some() {
+        crate::xr::verify_no_failed_user_units()?;
+    }
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -394,7 +434,11 @@ pub fn run(nonce: &str, context: &str, manifest: &str) -> Check {
     .map_err(|_| "graphics_console")?;
     emit(&mut out, &before)
         .and_then(|()| emit(&mut out, &after))
-        .map_err(|_| "graphics_console")
+        .map_err(|_| "graphics_console")?;
+    if let (Some(xr_pin), Some(report)) = (xr_manifest, xr_report.as_deref()) {
+        crate::xr::emit_packet(&mut out, nonce, context, xr_pin, report)?;
+    }
+    Ok(())
 }
 
 // Console uses hex and the independently checked digest of the exact bytes.
