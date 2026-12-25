@@ -39,6 +39,7 @@ from frico_board.kconfig import parse_kconfig_text
 COMMIT = TESTED_KBUILD_PROVENANCE["commit"]
 TAG = TESTED_KBUILD_PROVENANCE["tag"]
 SOURCE_SHA256 = "32ba66d6f174bbf20c4f582eac26d94cfa922d929686ed4eb30fb01b5f840092"
+SOURCE_MAX_BYTES = 400_000_000
 LLVM = Path("/usr/lib/llvm21")
 FRAGMENT = HERE / "diagnostic.config"
 DT_SOURCE = HERE / "phoenix-diagnostic.dts"
@@ -387,6 +388,29 @@ def audit_bundle(bundle: Path) -> dict[str, object]:
         os.close(directory_fd)
 
 
+def extract_source(archive: Path, work: Path) -> None:
+    system_src = str(HERE.parents[1] / "system" / "src")
+    if system_src not in sys.path:
+        sys.path.insert(0, system_src)
+    try:
+        from frico_system._file_integrity import DigestMismatchError, verified_package_snapshot
+    except ImportError as exc:
+        raise AuditError("The offline Rust artifact adapter is unavailable or incompatible.") from exc
+
+    # Source aliases have always been accepted. Resolve them before passing the
+    # regular file to the snapshot engine, whose final open does not follow links.
+    source = archive.resolve(strict=True)
+    try:
+        with verified_package_snapshot(
+            source, SOURCE_SHA256, max_bytes=SOURCE_MAX_BYTES, directory=work
+        ) as (verified, _):
+            with tarfile.open(fileobj=verified, mode="r:gz") as tar:
+                require(tar.pax_headers.get("comment") == COMMIT, "source archive commit ID mismatch")
+                tar.extractall(work, filter="data")
+    except DigestMismatchError as exc:
+        raise AuditError("source archive does not match the pinned codeload archive") from exc
+
+
 def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
     require(1 <= jobs <= 4, "jobs must be between 1 and 4")
     require(not bundle.exists() and not bundle.is_symlink(), "bundle path already exists")
@@ -395,65 +419,59 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         and stat.S_IMODE(workspace.stat().st_mode) == 0o700,
         "build workspace must be an owned, private 0700 directory",
     )
-    with archive.open("rb") as source_archive:
-        require(hashlib.file_digest(source_archive, "sha256").hexdigest() == SOURCE_SHA256,
-                "source archive does not match the pinned codeload archive")
-        source_archive.seek(0)
-        with tempfile.TemporaryDirectory(prefix="kbuild-", dir=workspace) as temporary:
-            work = Path(temporary)
-            with tarfile.open(fileobj=source_archive, mode="r:gz") as tar:
-                require(tar.pax_headers.get("comment") == COMMIT, "source archive commit ID mismatch")
-                tar.extractall(work, filter="data")
-            tree = work / f"linux-{COMMIT}"
-            output = work / "output"
-            output.mkdir(mode=0o700)
-            plan = plan_kernel_build(
-                tree, output, fragments=[FRAGMENT], targets=["Image", "Image.gz"],
-                jobs=jobs, llvm_dir=LLVM, build_host="phoenix-diag",
-            )
-            subprocess.run(plan.sandbox_config_cmd, check=True)
-            config = (output / ".config").read_bytes()
-            audit_config(config)
+    with tempfile.TemporaryDirectory(prefix="kbuild-", dir=workspace) as temporary:
+        work = Path(temporary)
+        extract_source(archive, work)
+        tree = work / f"linux-{COMMIT}"
+        output = work / "output"
+        output.mkdir(mode=0o700)
+        plan = plan_kernel_build(
+            tree, output, fragments=[FRAGMENT], targets=["Image", "Image.gz"],
+            jobs=jobs, llvm_dir=LLVM, build_host="phoenix-diag",
+        )
+        subprocess.run(plan.sandbox_config_cmd, check=True)
+        config = (output / ".config").read_bytes()
+        audit_config(config)
 
-            # The source include wrapper is bind-mounted read-only. This is a base DTB,
-            # not a runtime overlay, and must retain the upstream explicit symbol table.
-            dts = "/src/arch/arm64/boot/dts/qcom"
-            dt_cmd = build_sandbox_command(
-                tree, output,
-                ["/usr/bin/sh", "-ceu",
-                 f"/usr/bin/cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp "
-                 f"-I {dts} -I /src/scripts/dtc/include-prefixes -I /src/include "
-                 f"/frico-inputs/diagnostic.dts /build/diagnostic.pp.dts\n"
-                 f"/usr/bin/dtc -I dts -O dtb -o /build/{DT_NAME} /build/diagnostic.pp.dts"],
-                ro_extra_binds={"/frico-inputs/diagnostic.dts": DT_SOURCE},
-            )
-            subprocess.run(dt_cmd, check=True)
-            dtb = (output / DT_NAME).read_bytes()
-            audit_dtb(dtb)
-            subprocess.run(plan.sandbox_build_cmd, check=True)
-            require((output / ".config").read_bytes() == config, "Kbuild changed the audited config")
-            files = {
-                "Image": (output / "arch/arm64/boot/Image").read_bytes(),
-                "Image.gz": (output / "arch/arm64/boot/Image.gz").read_bytes(),
-                DT_NAME: dtb,
-                "config": config,
-            }
-            require(all(0 < len(data) <= LIMITS[name] for name, data in files.items()), "artifact too large")
-            report = verify_payloads(files)
-            record = {"source_commit": COMMIT, "source_tag": TAG, **report}
-            bundle.mkdir(mode=0o700)
-            try:
-                for name, data in files.items():
-                    (bundle / name).write_bytes(data)
-                    (bundle / name).chmod(0o600)
-                (bundle / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
-                                             encoding="utf-8")
-                (bundle / RECORD).chmod(0o600)
-            except OSError:
-                for name in LIMITS:
-                    (bundle / name).unlink(missing_ok=True)
-                bundle.rmdir()
-                raise
+        # The source include wrapper is bind-mounted read-only. This is a base DTB,
+        # not a runtime overlay, and must retain the upstream explicit symbol table.
+        dts = "/src/arch/arm64/boot/dts/qcom"
+        dt_cmd = build_sandbox_command(
+            tree, output,
+            ["/usr/bin/sh", "-ceu",
+             f"/usr/bin/cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp "
+             f"-I {dts} -I /src/scripts/dtc/include-prefixes -I /src/include "
+             f"/frico-inputs/diagnostic.dts /build/diagnostic.pp.dts\n"
+             f"/usr/bin/dtc -I dts -O dtb -o /build/{DT_NAME} /build/diagnostic.pp.dts"],
+            ro_extra_binds={"/frico-inputs/diagnostic.dts": DT_SOURCE},
+        )
+        subprocess.run(dt_cmd, check=True)
+        dtb = (output / DT_NAME).read_bytes()
+        audit_dtb(dtb)
+        subprocess.run(plan.sandbox_build_cmd, check=True)
+        require((output / ".config").read_bytes() == config, "Kbuild changed the audited config")
+        files = {
+            "Image": (output / "arch/arm64/boot/Image").read_bytes(),
+            "Image.gz": (output / "arch/arm64/boot/Image.gz").read_bytes(),
+            DT_NAME: dtb,
+            "config": config,
+        }
+        require(all(0 < len(data) <= LIMITS[name] for name, data in files.items()), "artifact too large")
+        report = verify_payloads(files)
+        record = {"source_commit": COMMIT, "source_tag": TAG, **report}
+        bundle.mkdir(mode=0o700)
+        try:
+            for name, data in files.items():
+                (bundle / name).write_bytes(data)
+                (bundle / name).chmod(0o600)
+            (bundle / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
+                                         encoding="utf-8")
+            (bundle / RECORD).chmod(0o600)
+        except OSError:
+            for name in LIMITS:
+                (bundle / name).unlink(missing_ok=True)
+            bundle.rmdir()
+            raise
 
 
 def main() -> int:

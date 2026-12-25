@@ -27,6 +27,10 @@ class IntegrityError(ValueError):
     """Raised when an input fails independent SHA-256 or safety checks."""
 
 
+class DigestMismatchError(IntegrityError):
+    """The engine read the input, but its bytes did not match the pin."""
+
+
 @dataclass(frozen=True)
 class FileCheck:
     path: Path
@@ -168,7 +172,7 @@ def _refusal(error: object, check: FileCheck) -> IntegrityError:
         case {"code": "DIGEST_MISMATCH", "expected": expected, "actual": actual} if (
             check.expected_sha256 is not None
         ):
-            return IntegrityError(
+            return DigestMismatchError(
                 f"SHA-256 mismatch for {label} ({path.name}): expected {_digest(expected)}, got {_digest(actual)}"
             )
         case {"code": "LOCKFILE_NOT_UTF8", "offset": offset}:
@@ -328,17 +332,16 @@ def verified_package_snapshot(
     )
     with ExitStack() as files:
         try:
-            snapshot = files.enter_context(
-                TemporaryFile(mode="w+b", buffering=0, dir=directory)
-            )
-            digest = _receive_package(check, min(max_bytes, _UINT64_MAX), snapshot)
-            if digest[0] != expected_sha256.strip().lower():
-                raise bridge.ArtifactEngineUnavailable()
-            # Reopen only our anonymous spool, read-only and from byte zero;
-            # the external codec can use it as ordinary stdin.
-            verified = files.enter_context(
-                open(f"/proc/self/fd/{snapshot.fileno()}", "rb", buffering=0)
-            )
+            with TemporaryFile(mode="w+b", buffering=0, dir=directory) as snapshot:
+                digest = _receive_package(check, min(max_bytes, _UINT64_MAX), snapshot)
+                if digest[0] != expected_sha256.strip().lower():
+                    raise bridge.ArtifactEngineUnavailable()
+                # Hand off only the anonymous spool, read-only from byte zero.
+                # Close the writer before any consumer can use the snapshot.
+                os.fchmod(snapshot.fileno(), 0o400)
+                verified = files.enter_context(
+                    open(f"/proc/self/fd/{snapshot.fileno()}", "rb", buffering=0)
+                )
         except UnicodeError:
             raise IntegrityError(
                 f"Cannot safely open {path}: invalid file path"

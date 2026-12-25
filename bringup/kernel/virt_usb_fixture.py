@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ import tarfile
 import tempfile
 import zlib
 
-from phoenix_kernel import COMMIT, LLVM, SOURCE_SHA256, digest, read_member, require
+from phoenix_kernel import COMMIT, LLVM, digest, extract_source, read_member, require
 from frico_board.kbuild import (
     _assert_arm64_le_4k_image,
     _parse_arm64_image_bytes,
@@ -108,57 +107,49 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         and stat.S_IMODE(workspace.stat().st_mode) == 0o700,
         "fixture workspace must be an owned, private 0700 directory",
     )
-    with archive.open("rb") as source_archive:
-        require(
-            hashlib.file_digest(source_archive, "sha256").hexdigest() == SOURCE_SHA256,
-            "source archive does not match the pinned codeload archive",
+    with tempfile.TemporaryDirectory(prefix="usb-fixture-", dir=workspace) as temporary:
+        work = Path(temporary)
+        extract_source(archive, work)
+        tree = work / f"linux-{COMMIT}"
+        output = work / "output"
+        output.mkdir(mode=0o700)
+        make = [
+            "/usr/bin/make", "-C", "/src", "O=/build", "ARCH=arm64",
+            f"LLVM={LLVM}/bin/", f"-j{jobs}",
+            "KBUILD_BUILD_USER=frico", "KBUILD_BUILD_HOST=virt-usb-test",
+            f"KBUILD_BUILD_VERSION={COMMIT[:12]}",
+            "KBUILD_BUILD_TIMESTAMP=Thu Dec 10 15:23:24 UTC 2026",
+            "KCFLAGS=-ffile-prefix-map=/src/= -ffile-prefix-map=/build/=",
+            "KAFLAGS=-ffile-prefix-map=/src/= -ffile-prefix-map=/build/=",
+        ]
+        configure = build_sandbox_command(
+            tree, output,
+            [*make, "KCONFIG_ALLCONFIG=/frico-inputs/virt.config", "allnoconfig"],
+            ro_extra_binds={"/frico-inputs/virt.config": FRAGMENT},
         )
-        source_archive.seek(0)
-        with tempfile.TemporaryDirectory(prefix="usb-fixture-", dir=workspace) as temporary:
-            work = Path(temporary)
-            with tarfile.open(fileobj=source_archive, mode="r:gz") as sources:
-                require(sources.pax_headers.get("comment") == COMMIT, "source archive commit ID mismatch")
-                sources.extractall(work, filter="data")
-            tree = work / f"linux-{COMMIT}"
-            output = work / "output"
-            output.mkdir(mode=0o700)
-            make = [
-                "/usr/bin/make", "-C", "/src", "O=/build", "ARCH=arm64",
-                f"LLVM={LLVM}/bin/", f"-j{jobs}",
-                "KBUILD_BUILD_USER=frico", "KBUILD_BUILD_HOST=virt-usb-test",
-                f"KBUILD_BUILD_VERSION={COMMIT[:12]}",
-                "KBUILD_BUILD_TIMESTAMP=Thu Dec 10 15:23:24 UTC 2026",
-                "KCFLAGS=-ffile-prefix-map=/src/= -ffile-prefix-map=/build/=",
-                "KAFLAGS=-ffile-prefix-map=/src/= -ffile-prefix-map=/build/=",
-            ]
-            configure = build_sandbox_command(
-                tree, output,
-                [*make, "KCONFIG_ALLCONFIG=/frico-inputs/virt.config", "allnoconfig"],
-                ro_extra_binds={"/frico-inputs/virt.config": FRAGMENT},
-            )
-            subprocess.run(configure, check=True)
-            config = (output / ".config").read_bytes()
-            audit_config(config)
-            subprocess.run(build_sandbox_command(tree, output, [*make, "Image"]), check=True)
-            require((output / ".config").read_bytes() == config, "Kbuild changed the audited fixture config")
-            image = (output / "arch/arm64/boot/Image").read_bytes()
-            require(len(image) <= LIMITS["Image"], "fixture Image is too large")
-            report = verify_payloads(image, config)
-            bundle.mkdir(mode=0o700)
-            try:
-                for name, data in (
-                    ("Image", image),
-                    ("config", config),
-                    (RECORD, (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")),
-                ):
-                    with (bundle / name).open("xb") as artifact:
-                        artifact.write(data)
-                    (bundle / name).chmod(0o600)
-            except OSError:
-                for name in LIMITS:
-                    (bundle / name).unlink(missing_ok=True)
-                bundle.rmdir()
-                raise
+        subprocess.run(configure, check=True)
+        config = (output / ".config").read_bytes()
+        audit_config(config)
+        subprocess.run(build_sandbox_command(tree, output, [*make, "Image"]), check=True)
+        require((output / ".config").read_bytes() == config, "Kbuild changed the audited fixture config")
+        image = (output / "arch/arm64/boot/Image").read_bytes()
+        require(len(image) <= LIMITS["Image"], "fixture Image is too large")
+        report = verify_payloads(image, config)
+        bundle.mkdir(mode=0o700)
+        try:
+            for name, data in (
+                ("Image", image),
+                ("config", config),
+                (RECORD, (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")),
+            ):
+                with (bundle / name).open("xb") as artifact:
+                    artifact.write(data)
+                (bundle / name).chmod(0o600)
+        except OSError:
+            for name in LIMITS:
+                (bundle / name).unlink(missing_ok=True)
+            bundle.rmdir()
+            raise
 
 
 def main() -> int:

@@ -15,11 +15,23 @@ does not imply a successful headset boot, actual poweroff or USB enumeration.
 ## Build
 
 Set `$WORK` to a caller-owned directory with mode `0700` outside the checkout,
-with space for the public source, Kbuild objects, and verified output bundle. Use LLVM/Clang
+with space for the public source, its temporary compressed snapshot, Kbuild
+objects, and the verified output bundle. Use LLVM/Clang
 21.1.8 in `/usr/lib/llvm21`, `make`, `bwrap`, the Kbuild host tools, `cpp`,
 `dtc`, and Python 3.12+ with the system `libfdt` bindings. The source is the
 [public Linux tree](https://github.com/overpressure/linux/tree/dc26a086d9744a3fbc6f0adedd0927ea4422a67f);
 no proprietary inputs, package installers or prebuilt kernel are used.
+
+The `build` entry points for `phoenix_kernel.py` and `virt_usb_fixture.py`
+both require the matching trusted Linux `frico-rs` from this checkout
+(the `device-tools` binary; see the
+[offline Rust build instructions](../../rust/README.md#userspace-workspace--builds)).
+Set `FRICO_RS_BIN` to its absolute path, with basename `frico-rs`, or use
+`bin/frico-rs` under the current Python `sys.prefix`. The paired executable
+and its directory chain must satisfy the standard [artifact engine trust
+checks](../../src/frico/_engine.py) and support `artifact python-v1` with
+`stage_pinned_package`. A missing or incompatible engine stops the build
+before extraction. `audit` and `--help` do not need the engine.
 
 ```bash
 commit=dc26a086d9744a3fbc6f0adedd0927ea4422a67f
@@ -36,9 +48,12 @@ python3 -B bringup/kernel/phoenix_kernel.py build \
   --workspace "$WORK" --bundle "$WORK/bundle" --jobs 2
 ```
 
-Tracked source pin: the exact codeload archive and its embedded upstream
-commit ID are checked before extraction. Build Kconfig against the upstream
-Gabe defconfig, strictly verify the resolved diagnostic requests, compile a
+The paired engine copies and SHA-256-verifies the exact codeload archive,
+bounded to 400,000,000 compressed bytes, into a private snapshot. Source
+symlinks are accepted. Tar reads only the read-only snapshot, independently
+checks its embedded upstream commit ID, and uses the `data` extraction filter.
+Build Kconfig against the upstream Gabe defconfig, strictly verify the
+resolved diagnostic requests, compile a
 Phoenix base DT with `dtc` without `-@`, and build `Image` and `Image.gz`.
 The board helper's Bubblewrap isolation binds the source and original DTS
 wrapper read-only, provides only a private writable `O=` directory, and
@@ -68,6 +83,10 @@ Recheck the real bundle and exercise config and DT negative cases without a VM:
 FRICO_KERNEL_TEST_BUNDLE="$WORK/bundle" \
   python3 -B -m unittest discover -s bringup/kernel -v
 ```
+
+With the paired `FRICO_RS_BIN` set, the same discovery command also exercises
+source custody with synthetic tarballs and a stub Kbuild consumer. It does
+not need a real bundle, source download or kernel build for those tests.
 
 ## Diagnostic limits
 
