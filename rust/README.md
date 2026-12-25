@@ -95,6 +95,30 @@ EOF
   --module "$WORK_DIR/sample.ko" --release 7.2.0-pico4
 ```
 
+### Packaged Steam Frame Session Check
+
+`frico-rs --format json steam-packaged-session --root /absolute/isolated/root`
+checks the compiled-in MIT `deckard-steamvr-session` `1.6.1-8` (`aarch64`) pins
+inside an already-prepared, isolated offline OS root without QEMU or synthetic
+assumptions. It uses the shared `system_observation::packaged` verifier over one
+confined root descriptor (`openat2`, no symlinks, no mount or nested Btrfs
+subvolume crossings), refuses the live root (`/` and aliases), relative paths,
+symlink components, private home directories, and kernel virtual trees, and
+never executes inputs or prints raw paths, contents, commands, or usernames.
+
+The report separates the seven packaged session members (`packaged_files` and
+`members`), the three directly referenced `0755` support helpers
+(`required_helpers` and `helpers`: `mesavars.sh`, `gamescope-cleanup`,
+`gamescope-env-list`), and five independent system-wide conflict checks
+(`conflicts`: vendor/etc SDDM configs, duplicate desktop entries, systemd user
+unit overrides/masks, and broad prefix/type-wide drop-ins). Exit `0`
+(`status: "exact_match_clear"`, `passed: true`) requires all 7 + 3 exact pins to
+match with every conflict check `"none"`; matched pins with competing overrides
+exit `2` as `"matched_with_conflicts"` while preserving member and helper match
+statuses. Every report leaves `inputs_executed`, `effective_startup_verified`,
+`client_or_runtime_verified`, and `physical_hardware_verified` false. See
+[`native/steam-session.md`](../native/steam-session.md).
+
 ### Synthetic Steam Session Loader Preflight
 
 `frico-rs steam-loader-preflight --policy synthetic-arm64-v1 --root <synthetic-tree> --format json`
