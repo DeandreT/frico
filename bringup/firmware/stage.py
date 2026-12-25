@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Inventory or stage owner-approved PICO 4 firmware with the paired Rust engine."""
 
+from __future__ import annotations
+
 import argparse
 from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
-from typing import NoReturn, cast
+from typing import Literal, NoReturn
 
 _CHECKOUT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_CHECKOUT / "src"))
@@ -27,6 +30,18 @@ class _QuietParser(argparse.ArgumentParser):
         super().error("Invalid arguments; use --help")
 
 
+@dataclass
+class _Parsed(argparse.Namespace):
+    mode: Literal["inventory", "stage"] = "inventory"
+    ota: str = ""
+    expected_sha256: str | None = None
+    expected_component_set: ComponentSet | None = None
+    expected_target: str = ""
+    expected_version: str = ""
+    bluetooth: bool = False
+    output: str | None = None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _QuietParser(
         description=__doc__,
@@ -36,26 +51,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument("mode", choices=("inventory", "stage"))
-    parser.add_argument("--ota", required=True, help="absolute path to the owner-approved stock ZIP")
+    parser.add_argument(
+        "--ota", required=True, help="absolute path to the owner-approved stock ZIP"
+    )
     pin = parser.add_mutually_exclusive_group(required=True)
-    pin.add_argument("--expected-sha256", help="independently recorded whole ZIP SHA-256")
-    pin.add_argument("--expected-component-set", choices=("b10102", "b10113"),
-                     help="verify a published set of three firmware component hashes")
-    parser.add_argument("--expected-target", required=True, help="expected OTA product (phoenix_ovs)")
-    parser.add_argument("--expected-version", required=True, help="expected OTA version (5.13.8)")
-    parser.add_argument("--bluetooth", action="store_true", help="include the optional QCA6390 UART firmware")
-    parser.add_argument("--output", help="new absolute private destination, required only for stage")
-    args = parser.parse_args(argv)
+    pin.add_argument(
+        "--expected-sha256", help="independently recorded whole ZIP SHA-256"
+    )
+    pin.add_argument(
+        "--expected-component-set",
+        choices=("b10102", "b10113"),
+        help="verify a published set of three firmware component hashes",
+    )
+    parser.add_argument(
+        "--expected-target", required=True, help="expected OTA product (phoenix_ovs)"
+    )
+    parser.add_argument(
+        "--expected-version", required=True, help="expected OTA version (5.13.8)"
+    )
+    parser.add_argument(
+        "--bluetooth",
+        action="store_true",
+        help="include the optional QCA6390 UART firmware",
+    )
+    parser.add_argument(
+        "--output", help="new absolute private destination, required only for stage"
+    )
+    args = parser.parse_args(argv, namespace=_Parsed())
     try:
-        if bool(args.output) != (args.mode == "stage"):
+        output = args.output
+        if args.mode == "stage":
+            if not output:
+                raise FirmwareEngineError("--output is required only for stage")
+            if Path(output).is_relative_to(_CHECKOUT):
+                raise FirmwareEngineError("Output must be outside the Frico checkout.")
+        elif output:
             raise FirmwareEngineError("--output is required only for stage")
-        if args.output and Path(args.output).is_relative_to(_CHECKOUT):
-            raise FirmwareEngineError("Output must be outside the Frico checkout.")
         verification: WholePin | ComponentPin
-        if args.expected_component_set is None:
+        if args.expected_component_set is not None:
+            verification = {
+                "kind": "component-set",
+                "set": args.expected_component_set,
+            }
+        elif args.expected_sha256 is not None:
             verification = {"kind": "whole-archive", "sha256": args.expected_sha256}
         else:
-            verification = {"kind": "component-set", "set": cast(ComponentSet, args.expected_component_set)}
+            raise FirmwareEngineError("An explicit verification pin is required.")
         request: Input = {
             "ota_hex": encode_path(args.ota),
             "target": args.expected_target,
@@ -63,8 +104,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "bluetooth": args.bluetooth,
             "verification": verification,
         }
-        if args.mode == "stage":
-            result = firmware({"operation": "stage", "input": request, "output_hex": encode_path(args.output)})
+        if output:
+            result = firmware(
+                {
+                    "operation": "stage",
+                    "input": request,
+                    "output_hex": encode_path(output),
+                }
+            )
         else:
             result = firmware({"operation": "inventory", "input": request})
         print(json.dumps(result, sort_keys=True))

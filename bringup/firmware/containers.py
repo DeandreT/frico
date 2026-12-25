@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Descriptor-confined local I/O for the native firmware stage consumer."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 import os
 from typing import Final
 
-_LOCAL_FS: Final = {b"btrfs", b"ext4", b"xfs", b"f2fs", b"tmpfs", b"zfs", b"bcachefs"}
+_LOCAL_FS: Final[frozenset[bytes]] = frozenset(
+    {b"btrfs", b"ext4", b"xfs", b"f2fs", b"tmpfs", b"zfs", b"bcachefs"}
+)
 _PROC_LIMIT: Final = 4 * 1024 * 1024
 
 
@@ -14,7 +18,9 @@ class Refused(ValueError):
 
 
 def parent_fd(parts: Sequence[str]) -> int:
-    if not parts or any(part in ("", ".", "..") or "/" in part or "\0" in part for part in parts):
+    if not parts or any(
+        part in ("", ".", "..") or "/" in part or "\0" in part for part in parts
+    ):
         raise Refused("Unsafe local path.")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open("/", flags)
@@ -39,8 +45,14 @@ def _proc_bytes(path: str) -> bytes:
 
 def require_local(fd: int) -> None:
     info = _proc_bytes(f"/proc/self/fdinfo/{fd}")
-    mount = next((line.partition(b":")[2].strip() for line in info.splitlines()
-                  if line.startswith(b"mnt_id:")), b"")
+    mount = next(
+        (
+            line.partition(b":")[2].strip()
+            for line in info.splitlines()
+            if line.startswith(b"mnt_id:")
+        ),
+        b"",
+    )
     if mount:
         for line in _proc_bytes("/proc/self/mountinfo").splitlines():
             left, sep, right = line.partition(b" - ")

@@ -1,9 +1,12 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 """Pack the fixture-only ramdisk or qualify PID 1 in a diskless ARM64 guest."""
 
+from __future__ import annotations
+
 import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass
 import gzip
 import json
 import os
@@ -15,22 +18,39 @@ import struct
 import subprocess
 import tempfile
 import time
+from typing import BinaryIO, Final, Literal, Protocol
 
-FIXTURE = b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"
-PRODUCTION = b"FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1"
-USB_FIXTURE = b"FRICO_ARM64_DIAG_INIT_USB_LOOPBACK_V1"
-USB_PASS = (
+FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"
+PRODUCTION: Final = b"FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1"
+USB_FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_USB_LOOPBACK_V1"
+USB_PASS: Final = (
     b"FRICO_USB_LOOPBACK ACM=received NCM_HOST=present NCM_GADGET=present "
     b"NCM_ADMIN=down IP=disabled DETACH=confirmed"
 )
-USB_FAILURES = (
-    "acm_byte_limit", "acm_host_missing", "acm_open", "acm_payload_missing", "acm_read",
-    "detach_binding_set", "detach_ncm_present", "detach_read", "detach_timeout",
-    "detach_tty_present", "ip_or_block", "ncm_admin_up", "ncm_ifname",
-    "ncm_pair_missing", "net_class", "net_count", "net_flags", "pass_output", "shared_gadget",
-    "udc_configuration_missing", "unexpected_net_driver",
+USB_FAILURES: Final[tuple[str, ...]] = (
+    "acm_byte_limit",
+    "acm_host_missing",
+    "acm_open",
+    "acm_payload_missing",
+    "acm_read",
+    "detach_binding_set",
+    "detach_ncm_present",
+    "detach_read",
+    "detach_timeout",
+    "detach_tty_present",
+    "ip_or_block",
+    "ncm_admin_up",
+    "ncm_ifname",
+    "ncm_pair_missing",
+    "net_class",
+    "net_count",
+    "net_flags",
+    "pass_output",
+    "shared_gadget",
+    "udc_configuration_missing",
+    "unexpected_net_driver",
 )
-CASE = {
+CASE: Final[dict[str, tuple[str, bool]]] = {
     "deadline": ("deadline", True),
     "incompatible": ("incompatible_board", False),
     "stalled": ("sample_stalled", True),
@@ -44,21 +64,58 @@ CASE = {
     "battery-hot": ("battery_hot", False),
     "battery-low": ("battery_low", False),
 }
-MAX_ELF = 4 * 1024 * 1024
-MAX_OUTPUT = 256 * 1024
+MAX_ELF: Final = 4 * 1024 * 1024
+MAX_OUTPUT: Final = 256 * 1024
 
 
 class FixtureError(Exception):
     pass
 
 
-def input_file(path):
+class _HostInputs(Protocol):
+    @property
+    def kernel(self) -> Path: ...
+    @property
+    def work_dir(self) -> Path: ...
+
+
+class _UsbRunArgs(_HostInputs, Protocol):
+    @property
+    def fixture(self) -> Path: ...
+    @property
+    def qemu(self) -> str: ...
+    @property
+    def timeout(self) -> int: ...
+
+
+class _RunArgs(_UsbRunArgs, Protocol):
+    @property
+    def case(self) -> Sequence[str] | None: ...
+    @property
+    def production_initrd(self) -> Path | None: ...
+
+
+@dataclass
+class _Parsed(argparse.Namespace):
+    command: Literal["pack", "pack-usb", "run", "run-usb"] = "run"
+    fixture: Path = Path()
+    pack_case: str = ""
+    case: list[str] | None = None
+    output: Path = Path()
+    kernel: Path = Path()
+    work_dir: Path = Path()
+    qemu: str = "qemu-system-aarch64"
+    timeout: int = 35
+    production_initrd: Path | None = None
+
+
+def input_file(path: Path) -> BinaryIO:
     if not stat.S_ISREG(path.lstat().st_mode):
         raise FixtureError("input must be a regular, non-symlink file")
     return path.open("rb")
 
 
-def fixture_elf(path, marker=FIXTURE):
+def fixture_elf(path: Path, marker: bytes = FIXTURE) -> bytes:
     with input_file(path) as stream:
         elf = stream.read(MAX_ELF + 1)
     if len(elf) > MAX_ELF or len(elf) < 64 or elf[:6] != b"\x7fELF\x02\x01":
@@ -66,7 +123,12 @@ def fixture_elf(path, marker=FIXTURE):
     kind, machine = struct.unpack_from("<HH", elf, 16)
     header = struct.unpack_from("<Q", elf, 32)[0]
     entry_len, entries = struct.unpack_from("<HH", elf, 54)
-    if kind not in (2, 3) or machine != 183 or entry_len != 56 or not 0 < entries <= 128:
+    if (
+        kind not in (2, 3)
+        or machine != 183
+        or entry_len != 56
+        or not 0 < entries <= 128
+    ):
         raise FixtureError("fixture must be an ARM64 executable")
     if header < 64 or header + entry_len * entries > len(elf):
         raise FixtureError("fixture program headers are out of bounds")
@@ -96,13 +158,36 @@ def fixture_elf(path, marker=FIXTURE):
     return elf
 
 
-def archive(elf, case):
+def archive(elf: bytes, case: str | None) -> bytes:
     output = bytearray()
 
-    def add(name, mode, content=b"", major=0, minor=0, inode=0):
+    def add(
+        name: str,
+        mode: int,
+        content: bytes = b"",
+        major: int = 0,
+        minor: int = 0,
+        inode: int = 0,
+    ) -> None:
         encoded = name.encode("ascii") + b"\0"
-        fields = (inode, mode, 0, 0, 1, 0, len(content), 0, 0, major, minor, len(encoded), 0)
-        output.extend(b"070701" + "".join(f"{value:08x}" for value in fields).encode("ascii"))
+        fields = (
+            inode,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            len(content),
+            0,
+            0,
+            major,
+            minor,
+            len(encoded),
+            0,
+        )
+        output.extend(
+            b"070701" + "".join(f"{value:08x}" for value in fields).encode("ascii")
+        )
         output.extend(encoded)
         output.extend(b"\0" * (-len(output) % 4))
         output.extend(content)
@@ -114,37 +199,73 @@ def archive(elf, case):
     add("dev/console", stat.S_IFCHR | 0o600, major=5, minor=1, inode=4)
     add("init", stat.S_IFREG | 0o755, elf, inode=5)
     if case is not None:
-        add("frico-fixture-case", stat.S_IFREG | 0o400, (case + "\n").encode("ascii"), inode=6)
+        add(
+            "frico-fixture-case",
+            stat.S_IFREG | 0o400,
+            (case + "\n").encode("ascii"),
+            inode=6,
+        )
     add("TRAILER!!!", 0)
     return gzip.compress(output, mtime=0)
 
 
-def pack(elf, case, output):
+def pack(elf: bytes, case: str | None, output: Path) -> None:
     payload = archive(elf, case)
     with output.open("xb") as stream:
         stream.write(payload)
 
 
-def qemu_command(qemu, kernel, initrd, fd):
+def qemu_command(qemu: str, kernel: Path, initrd: Path, fd: int) -> list[str]:
     return [
-        qemu, "-machine", "virt,gic-version=3", "-accel", "tcg", "-cpu", "cortex-a76",
-        "-smp", "2", "-m", "256M", "-nodefaults", "-display", "none", "-nic", "none",
-        "-serial", "stdio", "-chardev", f"socket,id=control,fd={fd}",
-        "-mon", "chardev=control,mode=control",
-        "-action", "reboot=shutdown,shutdown=poweroff,panic=exit-failure",
-        "-kernel", str(kernel), "-initrd", str(initrd),
-        "-append", "console=ttyAMA0,115200 rdinit=/init debugfs=off quiet loglevel=3 panic=1",
+        qemu,
+        "-machine",
+        "virt,gic-version=3",
+        "-accel",
+        "tcg",
+        "-cpu",
+        "cortex-a76",
+        "-smp",
+        "2",
+        "-m",
+        "256M",
+        "-nodefaults",
+        "-display",
+        "none",
+        "-nic",
+        "none",
+        "-serial",
+        "stdio",
+        "-chardev",
+        f"socket,id=control,fd={fd}",
+        "-mon",
+        "chardev=control,mode=control",
+        "-action",
+        "reboot=shutdown,shutdown=poweroff,panic=exit-failure",
+        "-kernel",
+        str(kernel),
+        "-initrd",
+        str(initrd),
+        "-append",
+        "console=ttyAMA0,115200 rdinit=/init debugfs=off quiet loglevel=3 panic=1",
     ]
 
 
-def read_guest(guest, control, timeout):
+def read_guest(
+    guest: subprocess.Popen[bytes], control: socket.socket, timeout: float
+) -> tuple[bytes, bytes]:
+    if guest.stdout is None:
+        raise FixtureError("QEMU console pipe is unavailable")
     control.sendall(b'{"execute":"qmp_capabilities"}\n')
     deadline = time.monotonic() + timeout
     console = bytearray()
     qmp = bytearray()
+    buffers: dict[int, bytearray] = {
+        guest.stdout.fileno(): console,
+        control.fileno(): qmp,
+    }
     with selectors.DefaultSelector() as ready:
-        ready.register(guest.stdout, selectors.EVENT_READ, console)
-        ready.register(control, selectors.EVENT_READ, qmp)
+        ready.register(guest.stdout, selectors.EVENT_READ)
+        ready.register(control, selectors.EVENT_READ)
         while ready.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -154,18 +275,23 @@ def read_guest(guest, control, timeout):
                 if not chunk:
                     ready.unregister(key.fileobj)
                     continue
-                key.data.extend(chunk)
-                if len(key.data) > MAX_OUTPUT:
+                buffer = buffers[key.fd]
+                buffer.extend(chunk)
+                if len(buffer) > MAX_OUTPUT:
                     raise FixtureError("guest output exceeded byte limit")
     if guest.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
         raise FixtureError("QEMU did not exit successfully")
     return bytes(console), bytes(qmp)
 
 
-def check_result(console, qmp, image, stop, sample):
-    shutdowns = []
+def check_result(
+    console: bytes, qmp: bytes, image: bytes, stop: str, sample: bool
+) -> None:
+    shutdowns: list[object] = []
     for line in qmp.splitlines():
-        event = json.loads(line)
+        event: object = json.loads(line)
+        if not isinstance(event, dict):
+            raise FixtureError("QMP emitted a non-object event")
         if event.get("event") == "SHUTDOWN":
             shutdowns.append(event.get("data"))
         if event.get("event") in ("GUEST_PANICKED", "RESET"):
@@ -180,24 +306,46 @@ def check_result(console, qmp, image, stop, sample):
     stops = [line for line in messages if line.startswith(b"FRICO_DIAG STOP=")]
     if stops != [b"FRICO_DIAG STOP=" + stop.encode("ascii")]:
         allowed = {value for value, _ in CASE.values()} | {
-            "clock", "mount", "block_device", "sampler_lost", "thermal_scan",
-            "invalid_battery", "no_udc", "gadget", "fixture_invalid",
+            "clock",
+            "mount",
+            "block_device",
+            "sampler_lost",
+            "thermal_scan",
+            "invalid_battery",
+            "no_udc",
+            "gadget",
+            "fixture_invalid",
         }
-        reasons = [reason for reason in allowed if stops == [b"FRICO_DIAG STOP=" + reason.encode("ascii")]]
+        reasons = [
+            reason
+            for reason in allowed
+            if stops == [b"FRICO_DIAG STOP=" + reason.encode("ascii")]
+        ]
         usb_observed = any(line.startswith(b"FRICO_DIAG USB ") for line in messages)
         hint = ", USB records observed" if usb_observed else ", no USB records"
         if image == USB_FIXTURE:
-            reported = [code for code in USB_FAILURES if b"FRICO_USB_FAILURE=" + code.encode("ascii") in lines]
+            reported = [
+                code
+                for code in USB_FAILURES
+                if b"FRICO_USB_FAILURE=" + code.encode("ascii") in lines
+            ]
             if reported:
                 hint += f", fixture phase: {', '.join(reported)}"
-        raise FixtureError(f"unexpected PID 1 stop reason: {reasons[0] if reasons else 'unknown'}{hint}")
+        raise FixtureError(
+            f"unexpected PID 1 stop reason: {reasons[0] if reasons else 'unknown'}{hint}"
+        )
     if messages.count(b"FRICO_DIAG FIXTURE_SAMPLE=valid") != int(sample):
         raise FixtureError("unexpected fixture sample status")
     usb = [line for line in messages if line.startswith(b"FRICO_DIAG USB ")]
     if image == USB_FIXTURE:
         if lines.count(USB_PASS) != 1:
-            raise FixtureError("USB fixture did not demonstrate ACM receipt and isolated NCM")
-        if b"FRICO_DIAG USB udc=configured ncm=registered_down carrier=unmeasured" not in usb:
+            raise FixtureError(
+                "USB fixture did not demonstrate ACM receipt and isolated NCM"
+            )
+        if (
+            b"FRICO_DIAG USB udc=configured ncm=registered_down carrier=unmeasured"
+            not in usb
+        ):
             raise FixtureError("USB fixture did not observe gadget configuration")
     elif usb or USB_PASS in lines:
         raise FixtureError("USB diagnostics activated in a non-USB guest")
@@ -205,13 +353,24 @@ def check_result(console, qmp, image, stop, sample):
         raise FixtureError("physical diagnostics activated in the diskless guest")
 
 
-def boot(qemu, kernel, initrd, image, stop, sample, timeout):
+def boot(
+    qemu: str,
+    kernel: Path,
+    initrd: Path,
+    image: bytes,
+    stop: str,
+    sample: bool,
+    timeout: float,
+) -> None:
     control, remote = socket.socketpair(socket.AF_UNIX)
     with control, remote:
         command = qemu_command(qemu, kernel, initrd, remote.fileno())
         with subprocess.Popen(
-            command, pass_fds=(remote.fileno(),), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            command,
+            pass_fds=(remote.fileno(),),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         ) as guest:
             remote.close()
             try:
@@ -223,16 +382,20 @@ def boot(qemu, kernel, initrd, image, stop, sample, timeout):
     check_result(console, qmp, image, stop, sample)
 
 
-def check_inputs(args):
+def check_inputs(args: _HostInputs) -> None:
     with input_file(args.kernel) as stream:
         if stream.read(64)[56:60] != b"ARM\x64":
             raise FixtureError("use an unpacked ARM64 Linux Image")
     mode = args.work_dir.lstat()
-    if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.geteuid() or mode.st_mode & 0o077:
+    if (
+        not stat.S_ISDIR(mode.st_mode)
+        or mode.st_uid != os.geteuid()
+        or mode.st_mode & 0o077
+    ):
         raise FixtureError("scratch must be an owned, private directory")
 
 
-def runner(args):
+def runner(args: _RunArgs) -> None:
     check_inputs(args)
     elf = fixture_elf(args.fixture)
     with tempfile.TemporaryDirectory(prefix="frico-virt-", dir=args.work_dir) as folder:
@@ -248,47 +411,70 @@ def runner(args):
                 if stream.read(2) != b"\x1f\x8b":
                     raise FixtureError("production ramdisk must be gzip")
             boot(
-                args.qemu, args.kernel, args.production_initrd,
-                PRODUCTION, "incompatible_board", False, args.timeout,
+                args.qemu,
+                args.kernel,
+                args.production_initrd,
+                PRODUCTION,
+                "incompatible_board",
+                False,
+                args.timeout,
             )
-            print("PASS production-foreign-dt: incompatible_board, guest power-off", flush=True)
+            print(
+                "PASS production-foreign-dt: incompatible_board, guest power-off",
+                flush=True,
+            )
 
 
-def usb_runner(args):
+def usb_runner(args: _UsbRunArgs) -> None:
     check_inputs(args)
     elf = fixture_elf(args.fixture, USB_FIXTURE)
-    with tempfile.TemporaryDirectory(prefix="frico-usb-virt-", dir=args.work_dir) as folder:
+    with tempfile.TemporaryDirectory(
+        prefix="frico-usb-virt-", dir=args.work_dir
+    ) as folder:
         initrd = Path(folder) / "usb-loopback.cpio.gz"
         pack(elf, None, initrd)
-        boot(args.qemu, args.kernel, initrd, USB_FIXTURE, "deadline", False, args.timeout)
-    print("PASS USB loopback: ACM received, isolated NCM enumerated, detached, guest power-off", flush=True)
+        boot(
+            args.qemu, args.kernel, initrd, USB_FIXTURE, "deadline", False, args.timeout
+        )
+    print(
+        "PASS USB loopback: ACM received, isolated NCM enumerated, detached, guest power-off",
+        flush=True,
+    )
 
 
-def main():
+def main(argv: Sequence[str] | None = None) -> None:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("pack", help="write one fixture-only ramdisk to a fresh path")
+    plan = commands.add_parser(
+        "pack", help="write one fixture-only ramdisk to a fresh path"
+    )
     plan.add_argument("--fixture", type=Path, required=True)
-    plan.add_argument("--case", choices=CASE, required=True)
+    plan.add_argument("--case", dest="pack_case", choices=CASE, required=True)
     plan.add_argument("--output", type=Path, required=True)
-    usb_plan = commands.add_parser("pack-usb", help="write the USB loopback fixture ramdisk")
+    usb_plan = commands.add_parser(
+        "pack-usb", help="write the USB loopback fixture ramdisk"
+    )
     usb_plan.add_argument("--fixture", type=Path, required=True)
     usb_plan.add_argument("--output", type=Path, required=True)
     launch = commands.add_parser("run", help="qualify cases in diskless, isolated QEMU")
-    usb = commands.add_parser("run-usb", help="qualify guest-local USB with a dedicated dummy_hcd kernel")
+    usb = commands.add_parser(
+        "run-usb", help="qualify guest-local USB with a dedicated dummy_hcd kernel"
+    )
     for command in (launch, usb):
         command.add_argument("--kernel", type=Path, required=True)
         command.add_argument("--fixture", type=Path, required=True)
         command.add_argument("--work-dir", type=Path, required=True)
         command.add_argument("--qemu", default="qemu-system-aarch64")
-        command.add_argument("--timeout", type=int, default=35, choices=range(20, 61), metavar="20..60")
+        command.add_argument(
+            "--timeout", type=int, default=35, choices=range(20, 61), metavar="20..60"
+        )
     launch.add_argument("--production-initrd", type=Path)
     launch.add_argument("--case", choices=CASE, action="append")
-    args = parser.parse_args()
+    args = parser.parse_args(argv, namespace=_Parsed())
     try:
         if args.command == "pack":
-            pack(fixture_elf(args.fixture), args.case, args.output)
+            pack(fixture_elf(args.fixture), args.pack_case, args.output)
         elif args.command == "pack-usb":
             pack(fixture_elf(args.fixture, USB_FIXTURE), None, args.output)
         elif args.command == "run-usb":

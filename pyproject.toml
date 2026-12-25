@@ -37,8 +37,11 @@ src = ["src", "system/src", "tools"]
 
 [tool.ruff.per-file-target-version]
 "board/frico_board/dtb_build.py" = "py310"
+"bringup/firmware/containers.py" = "py310"
+"bringup/firmware/stage.py" = "py310"
 "bringup/image/_bridge.py" = "py312"
 "bringup/image/bootimg.py" = "py312"
+"bringup/init/qemu_fixture.py" = "py310"
 "src/frico/__init__.py" = "py310"
 "src/frico/__main__.py" = "py310"
 "src/frico/_assessment.py" = "py310"
