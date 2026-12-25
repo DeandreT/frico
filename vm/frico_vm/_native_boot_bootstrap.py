@@ -46,8 +46,19 @@ def build_native_bootstrap_initramfs(
     has_dsp_runtime_helper: bool = False,
     ephemeral_overlay: bool = False,
     request_logind: bool = False,
+    gpt_root: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(gpt_root) is not bool:
+        raise NativeBootError("GPT root selection must be a bool")
+    if gpt_root and (
+        ephemeral_overlay
+        or xr_probe_bin is not None
+        or xr_driver_probe_bin is not None
+        or has_standalone_session
+    ):
+        raise NativeBootError("GPT root requires the strict native boot profile")
+
     entries: list[CpioEntry] = [
         CpioEntry(path=d, mode=stat.S_IFDIR | 0o755)
         for d in (
@@ -81,6 +92,15 @@ def build_native_bootstrap_initramfs(
     )
 
     initramfs_sources: list[str] = []
+    if gpt_root:
+        entries.append(
+            CpioEntry(
+                path="native-boot-gpt-root-v1", mode=stat.S_IFREG | 0o400, data=b"1\n"
+            )
+        )
+        initramfs_sources.append(
+            "native-boot-gpt-root-v1 (selects /dev/nvme0n1p2 in the initrd)"
+        )
     bootstrap_members = {
         "glibc": ("usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6"),
         "busybox": ("usr/bin/busybox",),

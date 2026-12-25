@@ -27,6 +27,7 @@ from .native_boot import (
     run_native_filesystem_boot_check,
     verify_native_boot_inputs,
 )
+from .native_disk import configure_native_disk_cli
 from .runner import (
     ALLOWED_CPUS,
     ALLOWED_PROBE_MODES,
@@ -1124,6 +1125,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Parent directory for temporary ephemeral files (cleaned up automatically)",
     )
     p_native.set_defaults(func=_cmd_native_boot)
+    configure_native_disk_cli(
+        sub.add_parser("native-disk", help="Package and boot a pinned native QEMU disk")
+    )
 
     return parser
 

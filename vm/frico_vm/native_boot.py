@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -550,6 +551,93 @@ def verify_native_boot_inputs(
     )
 
 
+@dataclass(frozen=True)
+class _NativeSerialRun:
+    console: str
+    truncated: bool
+    handshake_sent: bool
+    exit_code: int | None
+    timed_out: bool
+    elapsed: float
+
+
+def _run_native_serial(
+    command: list[str],
+    *,
+    nonce: str,
+    timeout: float,
+    fds: tuple[int, ...] = (),
+    cwd: Path | None = None,
+    gpt_root: bool = False,
+) -> _NativeSerialRun:
+    t0 = time.monotonic()
+    deadline = t0 + timeout
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+        start_new_session=True,
+        pass_fds=fds,
+        cwd=cwd,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    output = bytearray()
+    truncated = handshake_sent = timed_out = False
+    try:
+        stdout_fd = proc.stdout.fileno()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([stdout_fd], [], [], min(0.2, remaining))
+            if not ready:
+                continue
+            chunk = os.read(stdout_fd, 4096)
+            if not chunk:
+                break
+            room = MAX_CONSOLE_BYTES - len(output)
+            output.extend(chunk[:room])
+            truncated |= len(chunk) > room
+            if handshake_sent:
+                continue
+            start = (
+                output.find(b"FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT=1") if gpt_root else 0
+            )
+            if gpt_root and start < 0:
+                continue
+            if re.search(rb"FRICO_VM_HANDSHAKE_READY\r?\n", output[max(0, start) :]):
+                try:
+                    proc.stdin.write(f"FRICO_PING {nonce}\n".encode("ascii"))
+                    proc.stdin.flush()
+                    handshake_sent = True
+                except BrokenPipeError:
+                    pass
+        if not timed_out:
+            try:
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    finally:
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            _terminate_process_group(proc)
+    return _NativeSerialRun(
+        output.decode("utf-8", errors="replace"),
+        truncated,
+        handshake_sent,
+        proc.poll(),
+        timed_out,
+        time.monotonic() - t0,
+    )
+
+
 def run_native_filesystem_boot_check(
     bundle_dir: Path,
     inputs_dir: Path,
@@ -655,90 +743,10 @@ def run_native_filesystem_boot_check(
             probe_mode=probe_mode,
         )
 
-        t0 = time.monotonic()
-        deadline = t0 + timeout_sec
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0,
-            start_new_session=True,
-        )
-        assert proc.stdin is not None and proc.stdout is not None
-
-        output = bytearray()
-        truncated = False
-        handshake_sent = False
-        timed_out = False
-        exit_code: int | None = None
-
-        try:
-            stdout_fd = proc.stdout.fileno()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    timed_out = True
-                    break
-                ready, _, _ = select.select([stdout_fd], [], [], min(0.2, remaining))
-                if ready:
-                    chunk = os.read(stdout_fd, 4096)
-                    if not chunk:
-                        break
-                    if len(output) < MAX_CONSOLE_BYTES:
-                        room = MAX_CONSOLE_BYTES - len(output)
-                        output.extend(chunk[:room])
-                        if len(chunk) > room:
-                            truncated = True
-                    else:
-                        truncated = True
-                    if (not handshake_sent) and (
-                        b"FRICO_VM_HANDSHAKE_READY\n" in output
-                        or b"FRICO_VM_HANDSHAKE_READY\r\n" in output
-                    ):
-                        try:
-                            proc.stdin.write(
-                                f"FRICO_PING {run_nonce}\n".encode("ascii")
-                            )
-                            proc.stdin.flush()
-                            handshake_sent = True
-                        except BrokenPipeError:
-                            pass
-                elif proc.poll() is not None:
-                    while True:
-                        r_drain, _, _ = select.select([stdout_fd], [], [], 0.05)
-                        if not r_drain:
-                            break
-                        chunk = os.read(stdout_fd, 4096)
-                        if not chunk:
-                            break
-                        if len(output) < MAX_CONSOLE_BYTES:
-                            room = MAX_CONSOLE_BYTES - len(output)
-                            output.extend(chunk[:room])
-                            if len(chunk) > room:
-                                truncated = True
-                        else:
-                            truncated = True
-                    break
-
-            if timed_out:
-                _terminate_process_group(proc)
-                exit_code = proc.poll()
-            else:
-                exit_code = proc.wait(timeout=5.0)
-        finally:
-            for stream in (proc.stdin, proc.stdout):
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-            if proc.poll() is None:
-                _terminate_process_group(proc)
-        elapsed = time.monotonic() - t0
+        serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
 
     # Post-boot byte-identity check on the unmodified native ext4 disk
     ext4_size_after, ext4_sha_after = _measure_native_ext4(ext4_path)
-    console_text = output.decode("utf-8", errors="replace")
 
     (
         parsed,
@@ -750,12 +758,12 @@ def run_native_filesystem_boot_check(
         ext_monado_report,
         ext_driver_report,
     ) = evaluate_native_boot_console(
-        console_text,
-        truncated=truncated,
+        serial.console,
+        truncated=serial.truncated,
         nonce=run_nonce,
-        handshake_sent=handshake_sent,
-        qemu_exit_code=exit_code,
-        timed_out=timed_out,
+        handshake_sent=serial.handshake_sent,
+        qemu_exit_code=serial.exit_code,
+        timed_out=serial.timed_out,
         ext4_sha256_before=ext4_sha_before,
         ext4_sha256_after=ext4_sha_after,
         ext4_size_before=ext4_size_before,
@@ -833,11 +841,11 @@ def run_native_filesystem_boot_check(
         smp=smp,
         probe_mode=probe_mode,
         nonce=run_nonce,
-        handshake_sent=handshake_sent,
-        qemu_exit_code=exit_code,
-        timed_out=timed_out,
-        elapsed_seconds=elapsed,
-        console_truncated=truncated,
+        handshake_sent=serial.handshake_sent,
+        qemu_exit_code=serial.exit_code,
+        timed_out=serial.timed_out,
+        elapsed_seconds=serial.elapsed,
+        console_truncated=serial.truncated,
         ephemeral_instrumentation=disclosure,
         profile_capabilities=ver.profile_capabilities,
         profile_gaps_observed=observed_gaps,
@@ -853,5 +861,5 @@ def run_native_filesystem_boot_check(
         ephemeral_overlay=ephemeral_overlay,
         system_services_report=system_services_report,
         scope_boundaries=scope_boundaries,
-        console_output=console_text,
+        console_output=serial.console,
     )

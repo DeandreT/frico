@@ -278,6 +278,7 @@ def evaluate_native_boot_console(
     ephemeral_overlay: bool = False,
     xr_diag_mod: ModuleType | None = None,
     driver_smoke_mod: ModuleType | None = None,
+    gpt_root: bool = False,
 ) -> tuple[
     ParsedNativeConsole,
     dict[str, bool],
@@ -289,6 +290,16 @@ def evaluate_native_boot_console(
     dict[str, Any] | None,
 ]:
     """Evaluate unmodified native filesystem boot console against strict invariants."""
+    if type(gpt_root) is not bool:
+        raise NativeBootError("GPT root selection must be a bool")
+    if gpt_root and (
+        ephemeral_overlay
+        or expect_external_xr_probe
+        or expect_external_driver_probe
+        or profile_capabilities.get("has_standalone_session")
+    ):
+        raise NativeBootError("GPT root requires the strict native boot profile")
+
     parsed = parse_native_boot_console(console_text, truncated=truncated)
     f = parsed.fields
     checks: dict[str, bool] = {}
@@ -378,6 +389,7 @@ def evaluate_native_boot_console(
                 }
             )
     else:
+        expected_device = "nvme0n1p2" if gpt_root else "nvme0n1"
         root_opts_tokens = [
             tok.strip()
             for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",")
@@ -385,13 +397,16 @@ def evaluate_native_boot_console(
         ]
         has_ro = "ro" in root_opts_tokens and "rw" not in root_opts_tokens
         has_noload = "norecovery" in root_opts_tokens or "noload" in root_opts_tokens
+        # Legacy direct receipts prove the whole device through the sysfs block name.
         record(
             "direct_ro_nvme_ext4_root",
             f.get("FRICO_NATIVE_ROOT_FSTYPE") == "ext4"
-            and f.get("FRICO_NATIVE_ROOT_BLOCK_DEV") == "nvme0n1"
+            and (not gpt_root or f.get("FRICO_NATIVE_ROOT_SOURCE") == "/dev/nvme0n1p2")
+            and f.get("FRICO_NATIVE_ROOT_BLOCK_DEV") == expected_device
             and has_ro
             and has_noload
             and f.get("FRICO_NATIVE_RUN_FSTYPE") == "tmpfs",
+            f"expected=/dev/{expected_device}, source={f.get('FRICO_NATIVE_ROOT_SOURCE')!r}, "
             f"fstype={f.get('FRICO_NATIVE_ROOT_FSTYPE')!r}, blk={f.get('FRICO_NATIVE_ROOT_BLOCK_DEV')!r}, "
             f"opts={f.get('FRICO_NATIVE_ROOT_OPTS')!r}, run={f.get('FRICO_NATIVE_RUN_FSTYPE')!r}",
         )
