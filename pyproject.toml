@@ -33,7 +33,7 @@ required-version = "==0.14.0"
 
 [tool.ruff]
 target-version = "py310"
-src = ["src", "system/src", "tools"]
+src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 
 [tool.ruff.per-file-target-version]
 "board/frico_board/dtb_build.py" = "py310"
@@ -63,6 +63,18 @@ src = ["src", "system/src", "tools"]
 "src/frico/probe.py" = "py310"
 "src/frico/recovery.py" = "py310"
 "src/frico/sanitize.py" = "py310"
+"steamframe/src/frico_steamframe/_systemd_guest_helper.py" = "py311"
+"steamframe/src/frico_steamframe/_systemd_guest_units.py" = "py311"
+"steamframe/src/frico_steamframe/systemd_vm.py" = "py311"
+"steamframe/tests/guest_smoke_real_build.py" = "py311"
+"steamframe/tests/test_systemd_guest_helper.py" = "py311"
+"steamframe/tests/test_systemd_kernel_snapshot.py" = "py311"
+"system/gamescope/src/frico_system_gamescope/_handoff.py" = "py310"
+"system/gamescope/src/frico_system_gamescope/_inputs.py" = "py310"
+"system/gamescope/src/frico_system_gamescope/_verification.py" = "py310"
+"system/gamescope/src/frico_system_gamescope/builder.py" = "py310"
+"system/gamescope/tests/test_gamescope_archive_intake.py" = "py310"
+"system/gamescope/tests/test_gamescope_pair_handoff.py" = "py310"
 "system/src/frico_system/native_boundary.py" = "py310"
 "tests/test_offline_engine.py" = "py311"
 "tests/test_probe_identity_intake.py" = "py310"
@@ -109,7 +121,7 @@ extend-select = ["ANN", "I", "PYI"]
 force-sort-within-sections = true
 
 [tool.ty.environment]
-root = ["src", "system/src", "tools", "."]
+root = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools", "."]
 python-version = "3.15"
 
 [tool.ty.rules]

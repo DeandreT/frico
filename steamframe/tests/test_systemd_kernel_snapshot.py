@@ -8,13 +8,19 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 import unittest
 from unittest.mock import patch
 
 from frico_steamframe import _systemd_guest_helper, systemd_vm
-from test_systemd_vm import _make_valid_fixture_manifest
 
-from tests.fixtures import synthetic_static_aarch64_smoke_elf
+if TYPE_CHECKING or __package__:
+    from .fixtures import synthetic_static_aarch64_smoke_elf
+    from .test_systemd_vm import _make_valid_fixture_manifest
+else:
+    from test_systemd_vm import _make_valid_fixture_manifest
+
+    from tests.fixtures import synthetic_static_aarch64_smoke_elf
 
 
 class SystemdKernelSnapshotTests(unittest.TestCase):

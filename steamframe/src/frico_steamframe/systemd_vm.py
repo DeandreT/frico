@@ -27,6 +27,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import gzip
 import hashlib
+from importlib import import_module
 import os
 from pathlib import Path
 import select
@@ -45,6 +46,7 @@ from . import (
     _systemd_guest_units,
     _systemd_manifest,
 )
+from ._systemd_guest_helper import _KernelHeaderInfoLike, _VmManifestAPI
 
 # Preserve the original module access paths for these definitions.
 ANSI_ESCAPE_RE = _systemd_console.ANSI_ESCAPE_RE
@@ -103,22 +105,52 @@ MAX_CONSOLE_BYTES = 1024 * 1024
 DETERMINISTIC_TEST_MACHINE_ID = "f1c057ea3f4a3e000000000000000001\n"
 
 
-def _import_vm_helpers() -> tuple[Any, Any]:
+class _CpioEntryLike(Protocol):
+    @property
+    def path(self) -> str: ...
+    @property
+    def mode(self) -> int: ...
+    @property
+    def data(self) -> bytes: ...
+
+
+class _CpioEntryFactory(Protocol):
+    def __call__(
+        self,
+        *,
+        path: str,
+        mode: int,
+        data: bytes = ...,
+        rdev_major: int = ...,
+        rdev_minor: int = ...,
+    ) -> _CpioEntryLike: ...
+
+
+class _VmInitramfsAPI(Protocol):
+    CpioEntry: _CpioEntryFactory
+
+    def encode_cpio_newc(self, entries: Sequence[_CpioEntryLike]) -> bytes: ...
+    def extract_allowlisted_entries(
+        self, pkg_path: Path, allowlist: tuple[str, ...]
+    ) -> list[_CpioEntryLike]: ...
+
+
+def _import_vm_helpers() -> tuple[_VmManifestAPI, _VmInitramfsAPI]:
     """Import read-only CPIO and verification helpers from sibling ``vm/``."""
     try:
-        from frico_vm import initramfs as vm_initramfs  # type: ignore[import-not-found]
-        from frico_vm import manifest as vm_manifest  # type: ignore[import-not-found]
-
-        return vm_manifest, vm_initramfs
+        return (
+            cast("_VmManifestAPI", import_module("frico_vm.manifest")),
+            cast("_VmInitramfsAPI", import_module("frico_vm.initramfs")),
+        )
     except ImportError:
         vm_str = str(SIBLING_VM_DIR)
         if SIBLING_VM_DIR.is_dir() and vm_str not in sys.path:
             sys.path.insert(0, vm_str)
         try:
-            from frico_vm import initramfs as vm_initramfs  # type: ignore[import-not-found]
-            from frico_vm import manifest as vm_manifest  # type: ignore[import-not-found]
-
-            return vm_manifest, vm_initramfs
+            return (
+                cast("_VmManifestAPI", import_module("frico_vm.manifest")),
+                cast("_VmInitramfsAPI", import_module("frico_vm.initramfs")),
+            )
         except ImportError as exc:
             raise SystemdVmError(
                 f"Unable to import read-only helpers from sibling vm/ ({SIBLING_VM_DIR}): {exc}"
@@ -158,7 +190,7 @@ class _PackageProjectionAPI(Protocol):
 def _import_package_projection() -> _PackageProjectionAPI:
     """Import the shared verified selective package adapter from sibling ``system/src``."""
     try:
-        from frico_system import package_projection  # type: ignore[import-not-found]
+        from frico_system import package_projection
 
         return cast("_PackageProjectionAPI", package_projection)
     except ImportError:
@@ -168,7 +200,7 @@ def _import_package_projection() -> _PackageProjectionAPI:
         ).is_dir() and system_str not in sys.path:
             sys.path.insert(0, system_str)
         try:
-            from frico_system import package_projection  # type: ignore[import-not-found]
+            from frico_system import package_projection
 
             return cast("_PackageProjectionAPI", package_projection)
         except ImportError as exc:
@@ -324,6 +356,8 @@ def _verify_systemd_packages(
         if isinstance(result, vm_manifest.ManifestError):
             errors.append(str(result))
             continue
+        if isinstance(result, Exception):
+            raise result
         size, digest = result
         pkg_ok = True
         if size != pkg.size:
@@ -364,7 +398,9 @@ def verify_systemd_inputs(
     allow_unpinned_kernel: bool = False,
 ) -> SystemdInputVerificationReport:
     """Verify kernel Image header and all pinned FOSS package SHA-256 digests offline."""
-    return _verify_systemd_inputs(manifest, inputs_dir, kernel_override, allow_unpinned_kernel)
+    return _verify_systemd_inputs(
+        manifest, inputs_dir, kernel_override, allow_unpinned_kernel
+    )
 
 
 def _verify_systemd_inputs(
@@ -372,7 +408,7 @@ def _verify_systemd_inputs(
     inputs_dir: Path,
     kernel_override: Path | None,
     allow_unpinned_kernel: bool,
-    inspect_kernel: Callable[[Path], Any] | None = None,
+    inspect_kernel: Callable[[Path], _KernelHeaderInfoLike] | None = None,
 ) -> SystemdInputVerificationReport:
     vm_manifest, _ = _import_vm_helpers()
 
@@ -393,7 +429,11 @@ def _verify_systemd_inputs(
         )
     else:
         try:
-            inspect = vm_manifest.inspect_arm64_kernel_image if inspect_kernel is None else inspect_kernel
+            inspect = (
+                vm_manifest.inspect_arm64_kernel_image
+                if inspect_kernel is None
+                else inspect_kernel
+            )
             kinfo = inspect(kernel_path)
         except vm_manifest.ManifestError as exc:
             errors.append(str(exc))
@@ -576,7 +616,9 @@ def collect_systemd_userspace_entries(
 
             for entry in pkg_entries:
                 if entry.path in seen_paths:
-                    raise SystemdVmError(f"Duplicate extracted guest path: {entry.path}")
+                    raise SystemdVmError(
+                        f"Duplicate extracted guest path: {entry.path}"
+                    )
                 seen_paths.add(entry.path)
                 digest_spec = manifest.expected_member_digests.get(entry.path)
                 if digest_spec is not None:
@@ -961,9 +1003,13 @@ def run_systemd_boot_probe(
         vm_manifest, _ = _import_vm_helpers()
         boot_kernel: Path | None = None
 
-        def inspect_snapshot(source: Path) -> Any:
+        def inspect_snapshot(source: Path) -> _KernelHeaderInfoLike:
             nonlocal boot_kernel
-            pins = None if allow_unpinned_kernel else ((manifest.kernel.size, manifest.kernel.sha256),)
+            pins = (
+                None
+                if allow_unpinned_kernel
+                else ((manifest.kernel.size, manifest.kernel.sha256),)
+            )
             snapshot = kernel_files.enter_context(
                 vm_manifest._kernel_snapshot(source, pins, directory=scratch)
             )
@@ -985,7 +1031,10 @@ def run_systemd_boot_probe(
         # Packages are bound to verified Rust snapshots at extraction; kernel stays in boot_kernel.
         initramfs_path = scratch / "frico-steamframe-systemd.cpio.gz"
         build_report = _write_systemd_initramfs(
-            manifest, inputs_dir, initramfs_path, extra_entries,
+            manifest,
+            inputs_dir,
+            initramfs_path,
+            extra_entries,
         )
 
         cmd = build_systemd_qemu_command(

@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager
+from importlib import import_module
 import os
 from pathlib import Path
 import shutil
@@ -26,25 +29,65 @@ _MAX_HELPER_BYTES = 2 * 1024 * 1024
 _BUILD_TIMEOUT = 120
 
 
+class _KernelHeaderInfoLike(Protocol):
+    @property
+    def path(self) -> str: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def little_endian(self) -> bool: ...
+    @property
+    def page_size_hint(self) -> str: ...
+    @property
+    def image_size(self) -> int: ...
+    @property
+    def sha256(self) -> str: ...
+
+
+class _KernelSnapshotLike(Protocol):
+    @property
+    def path(self) -> Path: ...
+
+
 class _VmManifestAPI(Protocol):
     ManifestError: type[Exception]
 
+    def resolve_input_file(
+        self, inputs_dir: Path, filename: str, subdirs: tuple[str, ...]
+    ) -> Path | None: ...
+    def archive_file_digests(
+        self, paths: Iterable[Path], *, follow_symlinks: bool
+    ) -> Iterator[tuple[int, str] | Exception]: ...
+    def inspect_arm64_kernel_image(
+        self,
+        path: Path,
+        *,
+        allow_gzip: bool = ...,
+        _snapshot: _KernelSnapshotLike | None = ...,
+    ) -> _KernelHeaderInfoLike: ...
     def validate_aarch64_elf_bytes(self, data: bytes, label: str) -> None: ...
+    def sha256_file(self, path: Path) -> tuple[int, str]: ...
+    def _kernel_snapshot(
+        self,
+        path: Path,
+        pins: tuple[tuple[int, str], ...] | None,
+        *,
+        directory: Path | None = ...,
+    ) -> AbstractContextManager[_KernelSnapshotLike]: ...
+    def verified_package_path(
+        self, *args: object, **kwargs: object
+    ) -> AbstractContextManager[Path]: ...
 
 
 def _import_vm_manifest() -> _VmManifestAPI:
     try:
-        from frico_vm import manifest as vm_manifest
-
-        return cast("_VmManifestAPI", vm_manifest)
+        return cast("_VmManifestAPI", import_module("frico_vm.manifest"))
     except ImportError:
         vm_str = str(_SIBLING_VM_DIR)
         if _SIBLING_VM_DIR.is_dir() and vm_str not in sys.path:
             sys.path.insert(0, vm_str)
         try:
-            from frico_vm import manifest as vm_manifest
-
-            return cast("_VmManifestAPI", vm_manifest)
+            return cast("_VmManifestAPI", import_module("frico_vm.manifest"))
         except ImportError as exc:
             raise SystemdVmError(
                 f"Unable to import sibling vm/ manifest validator ({_SIBLING_VM_DIR}): {exc}"

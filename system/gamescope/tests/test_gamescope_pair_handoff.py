@@ -25,7 +25,7 @@ from frico_system_gamescope._imports import import_frico_system
 from frico_system_gamescope.cli import main as cli_main
 from frico_system_gamescope.safety import MAX_JSON_READ_BYTES, GamescopeSafetyError
 
-if not TYPE_CHECKING and __package__:
+if TYPE_CHECKING or __package__:
     from ._gamescope_composed_cases import _base_verdict
     from ._gamescope_fixtures import (
         _create_synthetic_manifest_and_pkgs,
