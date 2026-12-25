@@ -12,11 +12,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
 from tests.test_compat_and_cli import _sample_probe_report
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDENS = ROOT / "tests" / "fixtures" / "offline-device-cli"
