@@ -241,13 +241,20 @@ class TestQemuUserCpuPolicy(unittest.TestCase):
             (comp_dir / "base" / "usr").mkdir(parents=True)
             (comp_dir / "base" / "etc").mkdir(parents=True)
             os.chmod(comp_dir, 0o700)
+            manifest = comp_dir / gs_builder.COMPOSED_MANIFEST_NAME
+            manifest.write_text("{}\n", encoding="utf-8")
+            os.chmod(manifest, 0o600)
             with (
-                mock.patch.object(gs_builder, "verify_composed_base", return_value=fake_comp),
+                mock.patch.object(
+                    gs_builder, "verify_composed_base", return_value=fake_comp
+                ) as verify_mock,
                 mock.patch.object(gs_builder, "import_frico_xr_driver", return_value=fake_xr),
                 mock.patch.object(gs_builder.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}"),
                 mock.patch.object(gs_builder.subprocess, "run", side_effect=_capture),
             ):
                 gs_builder.verify_sandbox_execution(composed_base_dir=comp_dir)
+            verify_mock.assert_called_once()
+            self.assertNotEqual(verify_mock.call_args.args[0], comp_dir)
 
         self.assertTrue(captured)
         for cmd in captured:
