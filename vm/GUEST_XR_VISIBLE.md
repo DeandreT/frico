@@ -28,8 +28,8 @@ Prepare inputs **offline from the checked-in project pins**:
   listed in the corresponding pin, not symlinks.
 
 With an existing mode-`0700` scratch parent outside the checkout and the
-input trees, and the normal offline e2fsprogs, Zig, OpenXR/Vulkan header,
-`bwrap`, QEMU, zstd, and Pillow prerequisites:
+input trees, and the normal offline e2fsprogs, nightly Rust (`aarch64-unknown-linux-musl`),
+Zig, OpenXR/Vulkan header, `bwrap`, QEMU, zstd, and Pillow prerequisites:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=vm python3 -m frico_vm.guest_xr_visible \
@@ -37,16 +37,19 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=vm python3 -m frico_vm.guest_xr_visible \
   --boot-inputs "$BOOT" --holo-inputs "$HOLO" --work-dir "$SCRATCH"
 ```
 
-The two userlands keep their pinned CPU providers separate and share only
-the local guest X11 endpoint. The compiled test-only stereo client still
-reads back every eye pixel and submits real two-view projection layers.
-The test first captures a neutral window with no OpenXR client. It waits
-for verified left and right patterns in the mapped, focused Monado X11
-window, then requests exactly one stock Gamescope screenshot during active
-submissions. It samples the submission count after the image completes and
-requires a new successful submission before acknowledging capture. The
-Gamescope process must exit normally or in response to the guest's shutdown
-signal. The two opaque backgrounds and two colored centers must be in
-their corresponding 640×240 screenshot regions; successful client
-submission alone cannot pass. The JSON receipt contains bounded counts and
-digests, with no guest logs, screenshot bytes, or filesystem paths.
+The guest orchestration builds offline from the locked static ARM64 Rust crate
+[`vm/guest-xr-visible`](guest-xr-visible/README.md) and is staged as `/init`,
+`/guest-run`, and `/target/opt/xr-run`, replacing the legacy guest shell scripts
+while preserving the Gamescope `guest_scripts` override boundary. The two
+userlands keep their pinned CPU providers separate and share only the local
+guest X11 endpoint. The compiled test-only stereo client still reads back every
+eye pixel and submits real two-view projection layers. The test first captures
+a neutral window with no OpenXR client. It waits for verified left and right
+patterns in the mapped, focused Monado X11 window, then requests exactly one
+stock Gamescope screenshot during active submissions. It samples the submission
+count after the image completes and requires a new successful submission before
+acknowledging capture. The Gamescope process must exit normally or in response
+to the guest's shutdown signal. The two opaque backgrounds and two colored
+centers must be in their corresponding 640×240 screenshot regions; successful
+client submission alone cannot pass. The JSON receipt contains bounded counts
+and digests, with no guest logs, screenshot bytes, or filesystem paths.
