@@ -45,6 +45,10 @@ class DspSafetyNegativeCases(unittest.TestCase):
 
         for historical_rust_sha, historical_size in (
             (
+                "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532",
+                586072,
+            ),
+            (
                 "ede77f3cc399ed53f00f6b3630e065b45698802e4aa70146807c45b8e90861d9",
                 587864,
             ),

@@ -11,7 +11,42 @@ The MIT-licensed Rust `dsp-runtime` binary is staged as `/usr/libexec/frico/pico
 - **`prepare-sensors-root` (explicit fresh path under `<root>/run/`):** Validates exact `pico,phoenix` + `qcom,sm8250` board identity, mainline `qcom_socinfo`/`soc0` values (refusing unknowns without synthesizing defaults), and confined persist-backed SLPI sensor paths, then creates a fresh `0700` runtime root containing:
   - `socinfo/{hw_platform,platform_subtype,platform_subtype_id,platform_version,machine,soc_id,revision}` (`0600`), and
   - `sensors/{config,sns_reg.conf,registry,sns_reg_version}` (symlinks only, zero vendor data copied; relative in-root links on synthetic roots so no host-only absolute paths are exposed).
-- **Confinement & honesty:** Rejects leading `//`, `..` traversal, existing destinations, symlinked parents, outputs outside `<root>/run/` or overlapping `/run/pico4/firmware` or input trees, and escaping symlinks. Reports emit fixed labels, booleans, and counts only — never raw owner values or host paths — and always report `hardware_verified: false` and `live_imu_or_audio_verified: false`. Never boots DSPs, writes sysfs, enables/starts services, alters permissions, provisions firmware, or runs subprocesses.
+- **`prepare-controller-tables` (manual, before starting tracking):** Publishes a private pair of gyro bias tables for the specified non-root session account. See below.
+- **Confinement & honesty:** Rejects existing destinations, symlinked output parents, outputs outside `<root>/run/` or overlapping `/run/pico4/firmware` or input trees, and escaping symlinks. Reports emit fixed labels, booleans, and counts only — never raw owner values or host paths. Never boots DSPs, writes sysfs, enables/starts services, changes existing permissions, provisions firmware, or runs subprocesses.
+
+## Controller gyro handoff
+
+On the authorized headset, mount persist read-only and confirm the numeric UID
+of the dedicated account that will run Monado or SteamVR. Before starting that
+session, the operator runs as root:
+
+```bash
+/usr/libexec/frico/pico4-dsp-runtime prepare-controller-tables \
+  --session-uid "$SESSION_UID" --format json
+```
+
+The pinned [tracker](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_ctrack.cpp#L280-L301)
+first tries the calibration directory's `pvr/` and falls back to
+`/run/pico4-controllers/` when it cannot read the factory table. The helper
+requires exactly two candidate files under `/mnt/vendor/persist/pvr/`.
+It uses the [station](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_station.h)
+and [exporter](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-base/controller-tables)
+convention: 17 ASCII letters or digits followed by `.txt`, case preserved.
+Each regular, single-link input must contain exactly 100 finite XYZ triples
+in the [reader's format](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_ctrack_calib.cpp#L187-L204)
+(rad/s, temperature bins 0–99 °C), with at least one nonzero bin of norm
+at most 0.15. Limits: 512 directory entries and 32 KiB per table.
+
+The command publishes both copies together on `/run` tmpfs (directory
+`0700`, files `0400`, owned by the specified UID). A missing, ambiguous or
+malformed pair, an existing destination or stale staging directory stops the
+handoff. Never change persist to make it pass. Keep this account exclusive
+to the intended session: access is per UID and lasts until the operator
+retires the runtime directory after session shutdown or tmpfs is cleared
+on reboot. There is no automatic cleanup on logout. Successful publication
+does not verify pairing, serial matches, tracking or drift correction.
+An alternate `--root` is for isolated unprivileged fixtures only; it allows
+only the caller's own UID and does not require separate mounts.
 
 ## Verified Upstream Contracts
 

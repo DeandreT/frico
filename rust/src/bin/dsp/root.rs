@@ -13,6 +13,9 @@ use rustix::fs::{self as at, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 
+#[path = "controllers.rs"]
+mod controllers;
+
 pub type Status = &'static str;
 pub const SCAN_LIMIT: usize = 512;
 pub const SENSOR_LIMIT: usize = 4096;
@@ -396,10 +399,9 @@ impl NewEntries {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             PRIVATE_FILE,
         )
-        .map_err(|_| "Cannot create fresh socinfo output file.")?;
+        .map_err(|_| "Cannot create fresh private output file.")?;
         self.0.push((owner, name.to_os_string(), AtFlags::empty()));
-        at::fchmod(&fd, PRIVATE_FILE)
-            .map_err(|_| "Cannot set private socinfo output file mode.")?;
+        at::fchmod(&fd, PRIVATE_FILE).map_err(|_| "Cannot set private output file mode.")?;
         Ok(fd)
     }
 

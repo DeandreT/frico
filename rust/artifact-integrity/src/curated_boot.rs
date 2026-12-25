@@ -75,8 +75,8 @@ pub const LIB_LINK_TARGET: &str = "usr/lib";
 
 pub const DSP_HELPER_PATH: &str = "usr/libexec/frico/pico4-dsp-runtime";
 pub const DSP_HELPER_SHA256: &str =
-    "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532";
-pub const DSP_HELPER_SIZE: u64 = 586_072;
+    "42919174eae5b08d0ad23792afa390ef5ba79395317f47d88d530f4485d77921";
+pub const DSP_HELPER_SIZE: u64 = 615_512;
 pub const DSP_HELPER_MODE: u16 = 0o755;
 
 pub const TARGET_MANIFEST_PATH: &str = "usr/share/frico/pico4-target-manifest.json";
