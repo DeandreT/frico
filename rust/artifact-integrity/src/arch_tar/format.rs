@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use super::{BLOCK, Result, metadata::MAX_NAME_BYTES};
+use super::{BLOCK, Profile, Result, metadata::MAX_NAME_BYTES};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,6 +14,9 @@ pub(super) enum MemberKind {
     Directory,
     Symlink,
     Hardlink,
+    CharacterDevice,
+    BlockDevice,
+    Fifo,
 }
 
 #[derive(Clone, Copy)]
@@ -76,12 +79,27 @@ impl<'a> Header<'a> {
         })
     }
 
-    pub(super) fn effective(&self, global: &Extensions, local: Extensions) -> Result<Member> {
+    pub(super) fn effective(
+        &self,
+        global: &Extensions,
+        local: Extensions,
+        profile: Profile,
+    ) -> Result<Member> {
         let kind = match self.block[156] {
             0 | b'0' => MemberKind::File,
             b'1' => MemberKind::Hardlink,
             b'2' => MemberKind::Symlink,
             b'5' => MemberKind::Directory,
+            b'3' | b'4' if profile == Profile::Selective => {
+                unsigned_field::<u32>(&self.block[329..337])?;
+                unsigned_field::<u32>(&self.block[337..345])?;
+                if self.block[156] == b'3' {
+                    MemberKind::CharacterDevice
+                } else {
+                    MemberKind::BlockDevice
+                }
+            }
+            b'6' if profile == Profile::Selective => MemberKind::Fifo,
             _ => return Err("unsupported_member_type"),
         };
         let path = match local.path {

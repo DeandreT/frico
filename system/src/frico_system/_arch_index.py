@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Private spool and fixed stdin-only handoff for VFS Arch packages."""
+"""Fixed stdin-only handoff to the paired Arch TAR index."""
 
 from __future__ import annotations
 
@@ -16,15 +16,20 @@ from tempfile import TemporaryFile
 from time import monotonic
 from typing import BinaryIO, Literal, cast
 
-from ._vfs_records import VfsError
-
 CHUNK = 64 * 1024
 STREAM_LIMIT = 16 * 1024**3
 INDEX_LIMIT = 64 * 1024**2
 HEADER_LIMIT = 262_144
 RECORD_LIMIT = 2 * 1024**2
 _TIMEOUT = 900
-_MemberKind = Literal["file", "dir", "symlink", "hardlink"]
+MemberKind = Literal[
+    "file", "dir", "symlink", "hardlink", "character_device", "block_device", "fifo"
+]
+_SPECIAL = ("character_device", "block_device", "fifo")
+
+
+class ArchiveError(ValueError):
+    """An archive, codec, limit, or paired index handoff was refused."""
 
 
 def time_left(deadline: float) -> float:
@@ -51,7 +56,7 @@ def copy_process_output(
                     return process.wait(timeout=time_left(deadline)), count
                 count += len(data)
                 if count > limit:
-                    raise VfsError(limit_error)
+                    raise ArchiveError(limit_error)
                 sink.write(data)
             raise subprocess.TimeoutExpired("Arch archive reader", _TIMEOUT)
     finally:
@@ -61,10 +66,11 @@ def copy_process_output(
 
 
 @dataclass(frozen=True, slots=True)
-class Member:
-    path: str
-    path_chars: int
-    kind: _MemberKind
+class ArchiveMember:
+    ordinal: int
+    name: str
+    name_chars: int
+    kind: MemberKind
     mode: int
     uid: int
     gid: int
@@ -75,29 +81,58 @@ class Member:
 
 
 @dataclass(frozen=True, slots=True)
-class PackageInfo:
+class PackageMetadata:
     pkgname: str
     pkgver: str
     arch: str
     pkgdesc: str
-    licenses: list[str]
+    licenses: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Index:
+    pkginfo: PackageMetadata | None
     install_scripts: int
+    members: tuple[ArchiveMember, ...]
 
 
 def _records(report: BinaryIO) -> Iterator[object]:
     while line := report.readline(RECORD_LIMIT + 1):
         if len(line) > RECORD_LIMIT or not line.endswith(b"\n"):
-            raise VfsError("Invalid Rust Arch index record")
+            raise ArchiveError("Invalid Rust Arch index record")
         yield json.loads(line)
 
 
+def _decode_pkginfo(raw: object, *, selective: bool) -> PackageMetadata | None:
+    match raw:
+        case None if selective:
+            return None
+        case {
+            "pkgname": str(name),
+            "pkgver": str(version),
+            "arch": str(arch),
+            "pkgdesc": str(description),
+            "licenses": list(values),
+        }:
+            licenses: list[str] = []
+            for value in values:
+                if not isinstance(value, str):
+                    raise ArchiveError("Invalid license in Rust Arch index")
+                licenses.append(value)
+            return PackageMetadata(name, version, arch, description, tuple(licenses))
+    raise ArchiveError("Invalid package metadata in Rust Arch index")
+
+
 def _decode_index(
-    report: BinaryIO, status: int, spool_size: int
-) -> tuple[PackageInfo, list[Member]]:
+    report: BinaryIO, status: int, spool_size: int, *, selective: bool
+) -> _Index:
     records = _records(report)
-    if next(records, None) != {"type": "header", "version": 1}:
-        raise VfsError("Missing Rust Arch index header")
-    members: list[Member] = []
+    header: dict[str, object] = {"type": "header", "version": 1}
+    if selective:
+        header["profile"] = "selective"
+    if next(records, None) != header:
+        raise ArchiveError("Missing or incompatible Rust Arch index header")
+    members: list[ArchiveMember] = []
     end = 0
     eof = object()
     for record in records:
@@ -107,12 +142,20 @@ def _decode_index(
                     "missing_pkginfo": "missing .PKGINFO metadata",
                     "bad_checksum": "invalid TAR checksum",
                 }.get(code, code)
-                raise VfsError(f"Rust Arch index refused archive: {detail}")
+                raise ArchiveError(f"Rust Arch index refused archive: {detail}")
             case {
                 "type": "member",
                 "path": str(path),
                 "path_chars": int(path_chars),
-                "kind": ("file" | "dir" | "symlink" | "hardlink") as kind,
+                "kind": (
+                    "file"
+                    | "dir"
+                    | "symlink"
+                    | "hardlink"
+                    | "character_device"
+                    | "block_device"
+                    | "fifo"
+                ) as kind,
                 "mode": int(mode),
                 "uid": int(uid),
                 "gid": int(gid),
@@ -123,6 +166,8 @@ def _decode_index(
             } if (
                 len(members) < HEADER_LIMIT
                 and 0 < path_chars <= 16 * 1024
+                and (not selective or len(path) == path_chars)
+                and (selective or kind not in _SPECIAL)
                 and 0 <= mode <= 0o7777
                 and 0 <= uid < 2**32
                 and 0 <= gid < 2**32
@@ -133,10 +178,11 @@ def _decode_index(
                 and (link is not None) == (kind in ("symlink", "hardlink"))
             ):
                 members.append(
-                    Member(
+                    ArchiveMember(
+                        len(members),
                         path,
                         path_chars,
-                        cast("_MemberKind", kind),
+                        cast("MemberKind", kind),
                         mode,
                         uid,
                         gid,
@@ -152,13 +198,7 @@ def _decode_index(
                 "bytes": int(size),
                 "members": int(count),
                 "install_scripts": int(installs),
-                "pkginfo": {
-                    "pkgname": str(name),
-                    "pkgver": str(version),
-                    "arch": str(arch),
-                    "pkgdesc": str(description),
-                    "licenses": list(values),
-                },
+                "pkginfo": pkginfo,
             } if (
                 status == 0
                 and size == spool_size
@@ -166,23 +206,20 @@ def _decode_index(
                 and 0 <= installs <= HEADER_LIMIT
                 and next(records, eof) is eof
             ):
-                licenses: list[str] = []
-                for value in values:
-                    if not isinstance(value, str):
-                        raise VfsError("Invalid license in Rust Arch index")
-                    licenses.append(value)
-                return PackageInfo(
-                    name, version, arch, description, licenses, installs
-                ), members
+                return _Index(
+                    _decode_pkginfo(pkginfo, selective=selective),
+                    installs,
+                    tuple(members),
+                )
             case _:
-                raise VfsError("Invalid Rust Arch index record")
-    raise VfsError("Incomplete Rust Arch index")
+                raise ArchiveError("Invalid Rust Arch index record")
+    raise ArchiveError("Incomplete Rust Arch index")
 
 
 @contextmanager
 def index_spool(
-    spool: BinaryIO, size: int, directory: Path
-) -> Generator[tuple[PackageInfo, list[Member]], None, None]:
+    spool: BinaryIO, size: int, directory: Path, *, selective: bool = False
+) -> Generator[_Index, None, None]:
     # Match standalone system/src entry points without altering the paired
     # engine's transport or granting this role a path or a configurable argv.
     system_dir = Path(__file__).resolve().parents[2]
@@ -200,7 +237,10 @@ def index_spool(
             TemporaryFile(dir=directory) as report,
             _pinned_engine(EngineSpec.FRICO_RS) as executable,
             subprocess.Popen(
-                ("frico-rs", "arch-tar-index-v1"),
+                (
+                    "frico-rs",
+                    "arch-tar-select-v1" if selective else "arch-tar-index-v1",
+                ),
                 executable=f"/proc/self/fd/{executable}",
                 stdin=spool,
                 stdout=subprocess.PIPE,
@@ -213,22 +253,23 @@ def index_spool(
                 process, report, INDEX_LIMIT, "Rust Arch index exceeds its output limit"
             )
             report.seek(0)
-            index = _decode_index(report, status, size)
+            index = _decode_index(report, status, size, selective=selective)
     except (
         EngineUnavailable,
         OSError,
         json.JSONDecodeError,
         UnicodeError,
         RecursionError,
+        subprocess.TimeoutExpired,
     ) as exc:
-        raise VfsError("Cannot read the paired Rust Arch index") from exc
+        raise ArchiveError("Cannot read the paired Rust Arch index") from exc
     yield index
 
 
 class RangeReader:
     """Expose just one validated regular member to the existing blob writer."""
 
-    def __init__(self, spool: BinaryIO, member: Member) -> None:
+    def __init__(self, spool: BinaryIO, member: ArchiveMember) -> None:
         self._spool = spool
         self._remaining = member.size
         spool.seek(member.offset)
