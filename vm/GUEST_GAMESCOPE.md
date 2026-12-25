@@ -15,7 +15,9 @@ The host QEMU binary, ELF loader and libraries must be available through the rea
 Stage these exact basenames as regular local files in one input directory; do not use symlinks:
 
 - `phoenix-7.2-15-Image.gz` and `busybox-1.36.1-2.2-aarch64.pkg.tar.zst`, pinned in [`holo_core_aarch64_preview.json`](manifests/holo_core_aarch64_preview.json). The kernel release asset is named `Image.gz` upstream.
-- The 95 package archives under `packages` in [`gamescope_software_smoke.json`](manifests/gamescope_software_smoke.json). Use each `filename` as written, including any epoch prefix. The source URL templates, versions, sizes, SHA-256 digests and upstream license metadata are recorded there. Use trusted copies matching those pins.
+- The 95 package archives under `packages` in [`gamescope_software_smoke.json`](manifests/gamescope_software_smoke.json). Use each `filename` as written, including any epoch prefix (URL-encode `:` as `%3A` if needed when fetching over HTTPS). The source URL templates, versions, sizes, SHA-256 digests and upstream license metadata are recorded there. Use trusted copies matching those pins.
+
+If the rolling Arch Linux ARM mirror (`ca.us.mirror.archlinuxarm.org`) no longer serves a pinned version—for example, `systemd-libs-262.3-1-aarch64.pkg.tar.xz`—use a previously held local copy or a third-party Arch Linux ARM package archive such as [`systemd-libs-262.3-1-aarch64.pkg.tar.xz`](https://pkgmirror.sametimetomorrow.net/aarch64/packages/s/systemd-libs/systemd-libs-262.3-1-aarch64.pkg.tar.xz). Third-party mirrors carry no permanence guarantee, and pin checks verify file bytes only (size and SHA-256 against [`gamescope_software_smoke.json`](manifests/gamescope_software_smoke.json)), not publisher identity. Never substitute an unpinned version.
 
 The check does not fetch packages or run install hooks. It verifies the complete local set before assembly and copies only allowlisted members into a RAM-backed guest initramfs. Its package pins and guest filesystem are independent of Frico's native assembly. Frico harness source is MIT; the input archives and their contents remain under their upstream licenses.
 

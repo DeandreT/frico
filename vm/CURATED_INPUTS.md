@@ -78,10 +78,13 @@ PYTHONPATH=vm python3 -B -m frico_vm.curated_boot_driver boot-user-services \
 
 ## Separate Gamescope smoke inputs
 
-The [standalone Gamescope software smoke](GUEST_GAMESCOPE.md) has its own
+The standalone Gamescope software smoke has its own
 [95-archive manifest](manifests/gamescope_software_smoke.json), distinct from
-the native fetcher's `--include gamescope` plan. Follow
-the smoke guide's local staging instructions: preserve exact filenames,
-including epochs, and verify against the manifest. The rolling Arch Linux
-ARM mirror may drop old versions; use only copies matching the existing
-pins.
+the native fetcher's `--include gamescope` plan. Follow the
+[Gamescope smoke local staging instructions](GUEST_GAMESCOPE.md#local-inputs):
+preserve exact filenames, including epochs, and verify against the manifest.
+If the rolling Arch Linux ARM mirror no longer serves a pinned archive such as
+[`systemd-libs-262.3-1-aarch64.pkg.tar.xz`](https://pkgmirror.sametimetomorrow.net/aarch64/packages/s/systemd-libs/systemd-libs-262.3-1-aarch64.pkg.tar.xz),
+use a previously held local copy or that third-party package archive fallback.
+Third-party mirrors have no permanence guarantee, and pin checks verify file
+bytes only, not publisher identity; use only copies matching the existing pins.
