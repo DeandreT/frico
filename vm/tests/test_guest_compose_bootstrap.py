@@ -332,11 +332,14 @@ class BootstrapTests(unittest.TestCase):
         kill_pg.assert_called_once()
         self.assertEqual(list(scratch.iterdir()), [])
 
+        real_popen = compose.subprocess.Popen
+
         def write_artifact(
             payload: bytes | None, *, symlink_target: str | None = None
-        ) -> Callable[..., FakeProc]:
-            def popen(command: list[str], **kwargs: object) -> FakeProc:
-                del kwargs
+        ) -> Callable[..., object]:
+            def popen(command: list[str], **kwargs: object) -> object:
+                if not command or command[0] != "/usr/bin/cargo":
+                    return real_popen(command, **kwargs)
                 target_dir = Path(command[command.index("--target-dir") + 1])
                 out = target_dir / compose.COMPOSE_INIT_TRIPLE / "release/compose-init"
                 out.parent.mkdir(parents=True, exist_ok=True)

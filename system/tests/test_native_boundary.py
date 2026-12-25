@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -259,3 +261,308 @@ class TestOverlayBoundary(unittest.TestCase):
         overlay = json.loads(bad.stdout)["overlays"][0]
         self.assertFalse(overlay["manifest_verified"])
         self.assertIn("Verified overlay contains unlisted file", overlay["error"])
+
+
+def _synthetic_static_elf(
+    *, elf_type: int = 2, entry: int = 0x400078, size: int = 128
+) -> bytearray:
+    total = max(size, 120)
+    image = bytearray(total)
+    image[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        image,
+        16,
+        elf_type,
+        183,
+        1,
+        entry,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    struct.pack_into(
+        "<IIQQQQQQ", image, 64, 1, 5, 0, 0x400000, 0x400000, total, total, 4096
+    )
+    return image
+
+
+class TestStaticElfBoundary(unittest.TestCase):
+    def test_accepts_static_exec_all_roles_and_static_et_dyn_only_for_gamescope(
+        self,
+    ) -> None:
+        exec_elf = bytes(_synthetic_static_elf(elf_type=2))
+        exec_sha = hashlib.sha256(exec_elf).hexdigest()
+        for role in ("exec_512k", "exec_2m", "exec_4m", "gamescope_guest_run"):
+            verdict = native_boundary.verify_static_aarch64_elf(role, exec_elf)
+            self.assertEqual(verdict.role, role)
+            self.assertEqual(verdict.size_bytes, len(exec_elf))
+            self.assertEqual(verdict.elf_type, 2)
+            self.assertEqual(verdict.entry, 0x400078)
+            self.assertEqual(verdict.sha256, exec_sha)
+
+        static_pie = bytes(_synthetic_static_elf(elf_type=3))
+        pie_verdict = native_boundary.verify_static_aarch64_elf(
+            "gamescope_guest_run", static_pie
+        )
+        self.assertEqual(pie_verdict.elf_type, 3)
+        self.assertEqual(pie_verdict.sha256, hashlib.sha256(static_pie).hexdigest())
+
+        for role in ("exec_512k", "exec_2m", "exec_4m"):
+            with (
+                self.subTest(role=role),
+                self.assertRaises(native_boundary.StaticElfRefusal) as raised,
+            ):
+                native_boundary.verify_static_aarch64_elf(role, static_pie)
+            self.assertEqual(raised.exception.code, "INVALID_HEADER")
+
+    def test_rejects_caps_malformed_unaligned_truncated_and_non_elf(self) -> None:
+        for role, cap in (
+            ("exec_512k", 512 * 1024),
+            ("exec_2m", 2 * 1024 * 1024),
+            ("exec_4m", 4 * 1024 * 1024),
+            ("gamescope_guest_run", 512 * 1024),
+        ):
+            at_cap = bytes(_synthetic_static_elf(size=cap))
+            self.assertEqual(
+                native_boundary.verify_static_aarch64_elf(role, at_cap).size_bytes, cap
+            )
+            with (
+                self.subTest(role=role, oversize=True),
+                self.assertRaises(native_boundary.StaticElfRefusal) as raised,
+            ):
+                native_boundary.verify_static_aarch64_elf(role, at_cap + b"\x00")
+            self.assertEqual(raised.exception.code, "INVALID_SIZE")
+
+        base = _synthetic_static_elf()
+        bad_cases: list[tuple[str, bytes, str]] = [
+            ("empty", b"", "INVALID_SIZE"),
+            ("short_script", b"#!/bin/sh\n", "INVALID_SIZE"),
+            ("long_script", b"#!/bin/sh\n" * 8, "INVALID_HEADER"),
+            ("truncated_phdr", bytes(base[:119]), "INVALID_HEADER"),
+            ("truncated_load", bytes(base[:-1]), "INVALID_LOAD_SEGMENT"),
+        ]
+
+        def mutated(fn: Callable[[bytearray], object]) -> bytes:
+            buf = bytearray(base)
+            fn(buf)
+            return bytes(buf)
+
+        bad_cases.extend(
+            [
+                (
+                    "ident_version_0",
+                    mutated(lambda b: b.__setitem__(6, 0)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "e_version_0",
+                    mutated(lambda b: struct.pack_into("<I", b, 20, 0)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "ehsize_60",
+                    mutated(lambda b: struct.pack_into("<H", b, 52, 60)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "phentsize_64",
+                    mutated(lambda b: struct.pack_into("<H", b, 54, 64)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "phnum_0",
+                    mutated(lambda b: struct.pack_into("<H", b, 56, 0)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "phoff_60",
+                    mutated(lambda b: struct.pack_into("<Q", b, 32, 60)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "entry_zero",
+                    mutated(lambda b: struct.pack_into("<Q", b, 24, 0)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "entry_unaligned",
+                    mutated(lambda b: struct.pack_into("<Q", b, 24, 0x400079)),
+                    "INVALID_HEADER",
+                ),
+                (
+                    "filesz_gt_memsz",
+                    mutated(lambda b: struct.pack_into("<Q", b, 104, 120)),
+                    "INVALID_LOAD_SEGMENT",
+                ),
+                (
+                    "non_exec_load",
+                    mutated(lambda b: struct.pack_into("<I", b, 68, 4)),
+                    "ENTRY_NOT_EXECUTABLE",
+                ),
+                (
+                    "partial_4byte_entry",
+                    mutated(
+                        lambda b: (
+                            struct.pack_into("<Q", b, 24, 0x400078),
+                            struct.pack_into("<Q", b, 96, 122),
+                        )
+                    ),
+                    "ENTRY_NOT_EXECUTABLE",
+                ),
+            ]
+        )
+        for seg_kind in (2, 3):
+            dyn_pie = _synthetic_static_elf(elf_type=3) + bytearray(56)
+            struct.pack_into("<H", dyn_pie, 56, 2)
+            struct.pack_into("<I", dyn_pie, 120, seg_kind)
+            bad_cases.append(
+                (f"et_dyn_seg_{seg_kind}", bytes(dyn_pie), "DYNAMIC_LOADER_SEGMENT")
+            )
+
+        for label, payload, expected_code in bad_cases:
+            with (
+                self.subTest(case=label),
+                self.assertRaises(native_boundary.StaticElfRefusal) as raised,
+            ):
+                native_boundary.verify_static_aarch64_elf(
+                    "gamescope_guest_run", payload
+                )
+            self.assertEqual(raised.exception.code, expected_code)
+
+    def test_requires_paired_engine_and_rejects_forged_responses(self) -> None:
+        valid = bytes(_synthetic_static_elf())
+        digest = hashlib.sha256(valid).hexdigest()
+
+        with (
+            patch.dict(os.environ, FRICO_RS_BIN="/nonexistent/frico-rs"),
+            self.assertRaises(native_boundary.ArtifactEngineUnavailable),
+        ):
+            native_boundary.verify_static_aarch64_elf("exec_2m", valid)
+
+        forged_responses = [
+            (0, b""),
+            (0, b"not json"),
+            (0, b'{"protocol":"frico.artifact.bridge.v2","result":{}}'),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "gamescope_guest_run",
+                            "bytes": len(valid),
+                            "elf_type": 2,
+                            "entry": 0x400078,
+                            "sha256": digest,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "exec_2m",
+                            "bytes": len(valid),
+                            "elf_type": 3,
+                            "entry": 0x400078,
+                            "sha256": digest,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "exec_2m",
+                            "bytes": len(valid),
+                            "elf_type": 2,
+                            "entry": 0x400079,
+                            "sha256": digest,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "exec_2m",
+                            "bytes": len(valid),
+                            "elf_type": 2,
+                            "entry": 0x400078,
+                            "sha256": "0" * 64,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "exec_2m",
+                            "bytes": True,
+                            "elf_type": 2,
+                            "entry": 0x400078,
+                            "sha256": digest,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                0,
+                json.dumps(
+                    {
+                        "protocol": _PROTOCOL,
+                        "result": {
+                            "role": "exec_2m",
+                            "bytes": len(valid),
+                            "elf_type": 2,
+                            "entry": 0x400078,
+                            "sha256": digest,
+                            "extra": 1,
+                        },
+                    }
+                ).encode(),
+            ),
+            (
+                2,
+                b'{"protocol":"frico.artifact.bridge.v1","error":{"code":"INVALID_REQUEST"}}',
+            ),
+            (
+                2,
+                b'{"protocol":"frico.artifact.bridge.v1","error":{"code":"UNKNOWN_CODE"}}',
+            ),
+            (
+                1,
+                b'{"protocol":"frico.artifact.bridge.v1","error":{"code":"INVALID_HEADER"}}',
+            ),
+        ]
+        for rc, raw in forged_responses:
+            with (
+                self.subTest(rc=rc, raw=raw),
+                patch.object(native_boundary, "_run_request", return_value=(rc, raw)),
+                self.assertRaises(native_boundary.ArtifactEngineUnavailable),
+            ):
+                native_boundary.verify_static_aarch64_elf("exec_2m", valid)
+
+        # Even unknown roles or non-bytes fail closed before invocation.
+        for bad_role, bad_data in (("unknown", valid), ("exec_2m", bytearray(valid))):
+            with self.assertRaises(native_boundary.ArtifactEngineUnavailable):
+                native_boundary.verify_static_aarch64_elf(bad_role, bad_data)  # type: ignore[arg-type]

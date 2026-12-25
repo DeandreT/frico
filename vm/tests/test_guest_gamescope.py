@@ -206,6 +206,55 @@ class ConfinementTests(unittest.TestCase):
                 path.write_bytes(image)
                 with self.assertRaisesRegex(smoke.SmokeError, "^guest_run_not_static_aarch64$"):
                     smoke.read_guest_run(path, hashlib.sha256(image).hexdigest())
+            # Static PIE (ET_DYN without PT_DYNAMIC/PT_INTERP) remains accepted.
+            static_pie = guest_run_image()
+            struct.pack_into("<H", static_pie, 16, 3)
+            path.write_bytes(static_pie)
+            pie_pin = hashlib.sha256(static_pie).hexdigest()
+            self.assertEqual(smoke.read_guest_run(path, pie_pin), bytes(static_pie))
+
+            # Newly enforced strict static-ELF checks reject bad header/entry/segment invariants.
+            strict_bad = []
+            for label, patcher in (
+                ("ident_version", lambda b: b.__setitem__(6, 0)),
+                ("e_version", lambda b: struct.pack_into("<I", b, 20, 0)),
+                ("ehsize", lambda b: struct.pack_into("<H", b, 52, 60)),
+                ("phentsize", lambda b: struct.pack_into("<H", b, 54, 64)),
+                ("entry_zero", lambda b: struct.pack_into("<Q", b, 24, 0)),
+                ("entry_unaligned", lambda b: struct.pack_into("<Q", b, 24, 0x400001)),
+                (
+                    "partial_4byte_entry",
+                    lambda b: (
+                        struct.pack_into("<Q", b, 24, 0x400074),
+                        struct.pack_into("<Q", b, 96, 118),
+                    ),
+                ),
+                ("filesz_gt_memsz", lambda b: struct.pack_into("<Q", b, 104, 112)),
+            ):
+                mutated = guest_run_image()
+                patcher(mutated)
+                strict_bad.append((label, bytes(mutated)))
+            dynamic_pie = guest_run_image() + bytearray(56)
+            struct.pack_into("<H", dynamic_pie, 16, 3)
+            struct.pack_into("<H", dynamic_pie, 56, 2)
+            struct.pack_into("<I", dynamic_pie, 120, 2)
+            strict_bad.append(("et_dyn_with_pt_dynamic", bytes(dynamic_pie)))
+            for label, payload in strict_bad:
+                path.write_bytes(payload)
+                with (
+                    self.subTest(case=label),
+                    self.assertRaisesRegex(smoke.SmokeError, "^guest_run_not_static_aarch64$"),
+                ):
+                    smoke.read_guest_run(path, hashlib.sha256(payload).hexdigest())
+
+            # Missing paired engine fails closed cleanly with no fallback.
+            path.write_bytes(static_pie)
+            with (
+                patch.dict(os.environ, FRICO_RS_BIN="/nonexistent/frico-rs"),
+                self.assertRaisesRegex(smoke.SmokeError, "^input_or_fixture_error$"),
+            ):
+                smoke.read_guest_run(path, pie_pin)
+
             path.write_bytes(b"\0" * (smoke.MAX_GUEST_RUN_BYTES + 1))
             with self.assertRaisesRegex(smoke.SmokeError, "^invalid_guest_run$"):
                 smoke.read_guest_run(path, pin)

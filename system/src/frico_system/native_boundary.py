@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import hashlib
 import json
 import math
 import os
@@ -18,10 +19,31 @@ _REQUEST_LIMIT: Final = 64 * 1024
 _MANIFEST_PIN_LIMIT: Final = 8 * 1024 * 1024
 _LARGE_MANIFEST_PIN_LIMIT: Final = 16 * 1024 * 1024
 _MANIFEST_PIN_PREFIX: Final = b"frico.manifest-pin.v1\0"
+_STATIC_ELF_MAGIC: Final = b"FRICOEL1"
 _RESPONSE_LIMIT: Final = 32 * 1024 * 1024
 _TIMEOUT_SECONDS: Final = 900
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 _HEX: Final = re.compile(r"[0-9a-f]*")
+
+StaticElfRole = Literal[
+    "exec_512k",
+    "exec_2m",
+    "exec_4m",
+    "gamescope_guest_run",
+]
+StaticElfRefusalCode = Literal[
+    "INVALID_SIZE",
+    "INVALID_HEADER",
+    "DYNAMIC_LOADER_SEGMENT",
+    "INVALID_LOAD_SEGMENT",
+    "ENTRY_NOT_EXECUTABLE",
+]
+_STATIC_ELF_ROLES: Final[dict[str, tuple[int, int, tuple[int, ...]]]] = {
+    "exec_512k": (1, 512 * 1024, (2,)),
+    "exec_2m": (2, 2 * 1024 * 1024, (2,)),
+    "exec_4m": (3, 4 * 1024 * 1024, (2,)),
+    "gamescope_guest_run": (4, 512 * 1024, (2, 3)),
+}
 
 
 class ArtifactEngineUnavailable(ValueError):
@@ -35,6 +57,22 @@ class ArtifactEngineUnavailable(ValueError):
 
 class ArtifactRefusal(ValueError):
     """The Rust verifier refused an overlay."""
+
+
+class StaticElfRefusal(ArtifactRefusal):
+    """The Rust verifier refused a candidate static AArch64 ELF."""
+
+    def __init__(self, code: StaticElfRefusalCode) -> None:
+        self.code: StaticElfRefusalCode = code
+        super().__init__(code)
+
+
+class StaticElfVerdict(NamedTuple):
+    role: StaticElfRole
+    size_bytes: int
+    elf_type: int
+    entry: int
+    sha256: str
 
 
 class OverlayFileIdentity(NamedTuple):
@@ -123,7 +161,9 @@ def _run_request(
     *,
     output_limit: int | None = None,
     stdout_sink: BinaryIO | None = None,
-    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
+    command: Literal[
+        "python-v1", "tree-digest-python-v1", "static-elf-v1"
+    ] = "python-v1",
 ) -> tuple[int, bytes]:
     _select_checkout_engine()
     from frico._engine import EngineUnavailable, run_engine
@@ -165,6 +205,65 @@ def verify_held_vm_input(
         and receipt == {"bytes": size, "sha256": pin}
     ):
         return True
+    raise ArtifactEngineUnavailable()
+
+
+def verify_static_aarch64_elf(role: StaticElfRole, data: bytes) -> StaticElfVerdict:
+    """Verify one bounded static AArch64 ELF through the paired Rust bridge."""
+    spec = _STATIC_ELF_ROLES.get(role) if isinstance(role, str) else None
+    if spec is None or type(data) is not bytes:
+        raise ArtifactEngineUnavailable()
+    tag, max_bytes, allowed_types = spec
+    size = len(data)
+    header = _STATIC_ELF_MAGIC + bytes((tag,)) + size.to_bytes(8, "big")
+    frame = header + data if size <= max_bytes else header
+    code, output = _run_request(frame, output_limit=4096, command="static-elf-v1")
+    ok, body = _response(code, output, output_limit=4096)
+    if not ok:
+        match body:
+            case {"code": str(reason), **extra} if not extra:
+                if reason == "INVALID_SIZE":
+                    raise StaticElfRefusal("INVALID_SIZE")
+                if reason == "INVALID_HEADER":
+                    raise StaticElfRefusal("INVALID_HEADER")
+                if reason == "DYNAMIC_LOADER_SEGMENT":
+                    raise StaticElfRefusal("DYNAMIC_LOADER_SEGMENT")
+                if reason == "INVALID_LOAD_SEGMENT":
+                    raise StaticElfRefusal("INVALID_LOAD_SEGMENT")
+                if reason == "ENTRY_NOT_EXECUTABLE":
+                    raise StaticElfRefusal("ENTRY_NOT_EXECUTABLE")
+        raise ArtifactEngineUnavailable()
+    if size > max_bytes:
+        raise ArtifactEngineUnavailable()
+    expected_digest = hashlib.sha256(data).hexdigest()
+    match body:
+        case {
+            "role": str(returned_role),
+            "bytes": returned_bytes,
+            "elf_type": elf_type,
+            "entry": entry,
+            "sha256": str(digest),
+            **extra,
+        } if (
+            not extra
+            and returned_role == role
+            and type(returned_bytes) is int
+            and returned_bytes == size
+            and 64 <= returned_bytes <= max_bytes
+            and type(elf_type) is int
+            and elf_type in allowed_types
+            and type(entry) is int
+            and 0 < entry < (1 << 64)
+            and entry % 4 == 0
+            and digest == expected_digest
+        ):
+            return StaticElfVerdict(
+                role=role,
+                size_bytes=returned_bytes,
+                elf_type=elf_type,
+                entry=entry,
+                sha256=digest,
+            )
     raise ArtifactEngineUnavailable()
 
 

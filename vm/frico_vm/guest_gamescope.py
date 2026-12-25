@@ -29,6 +29,11 @@ from typing import BinaryIO
 
 from ._guest_gamescope_init import GuestGamescopeInitError, build_guest_gamescope_init
 from ._package_snapshot import PackageSnapshotError, verify_held_vm_input
+from ._static_elf import (
+    StaticElfRefusal,
+    StaticElfUnavailable,
+    verify_static_aarch64_elf,
+)
 from .guest_compose import ComposeError, directory, regular_at, stamp
 from .manifest import (
     MAX_DECOMPRESSED_KERNEL_BYTES,
@@ -182,24 +187,11 @@ def read_guest_run(path: Path, pin: str) -> bytes:
                 raise SmokeError("input_or_fixture_error") from exc
             data = target.getvalue()
     try:
-        validate_aarch64_elf_bytes(data, "Gamescope supervisor")
-    except ManifestError as exc:
+        verify_static_aarch64_elf("gamescope_guest_run", data)
+    except StaticElfRefusal as exc:
         raise SmokeError("guest_run_not_static_aarch64") from exc
-    require(struct.unpack_from("<H", data, 16)[0] in (2, 3), "guest_run_not_static_aarch64")
-    offset = struct.unpack_from("<Q", data, 32)[0]
-    stride, count = struct.unpack_from("<HH", data, 54)
-    require(offset >= 64 and stride >= 56 and count > 0 and offset + stride * count <= len(data),
-            "guest_run_not_static_aarch64")
-    entry = struct.unpack_from("<Q", data, 24)[0]
-    executable_entry = False
-    for index in range(count):
-        kind, flags, start, vaddr, _, size, _ = struct.unpack_from(
-            "<IIQQQQQ", data, offset + index * stride
-        )
-        require(kind not in (2, 3), "guest_run_not_static_aarch64")
-        if kind == 1 and flags & 1 and vaddr <= entry < vaddr + size and start + size <= len(data):
-            executable_entry = True
-    require(executable_entry, "guest_run_not_static_aarch64")
+    except StaticElfUnavailable as exc:
+        raise SmokeError("input_or_fixture_error") from exc
     return data
 
 

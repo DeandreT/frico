@@ -58,6 +58,32 @@ class SystemdGuestHelperBoundaryTests(unittest.TestCase):
         with self.assertRaises(systemd_vm.SystemdVmError):
             _systemd_guest_helper._validate_smoke_elf(bytes(oversized))
 
+        # Newly enforced header versions, ehsize, partial 4-byte entry, and non-ELF.
+        extra_cases = (
+            ("ident_version_0", 6, b"\x00"),
+            ("e_version_0", 20, struct.pack("<I", 0)),
+            ("ehsize_60", 52, struct.pack("<H", 60)),
+            ("partial_4byte_entry", 96, struct.pack("<Q", 122)),
+        )
+        for label, offset, patch_bytes in extra_cases:
+            with self.subTest(case=label):
+                mutated = bytearray(valid)
+                mutated[offset : offset + len(patch_bytes)] = patch_bytes
+                with self.assertRaises(systemd_vm.SystemdVmError):
+                    _systemd_guest_helper._validate_smoke_elf(bytes(mutated))
+        with self.assertRaises(systemd_vm.SystemdVmError):
+            _systemd_guest_helper._validate_smoke_elf(b"#!/bin/sh\n" * 8)
+
+        # Missing paired engine fails closed cleanly without Python fallback.
+        with (
+            patch.dict(os.environ, FRICO_RS_BIN="/nonexistent/frico-rs"),
+            self.assertRaisesRegex(
+                systemd_vm.SystemdVmError,
+                "offline Rust artifact engine is unavailable or incompatible",
+            ),
+        ):
+            _systemd_guest_helper._validate_smoke_elf(valid)
+
     def test_unit_builder_validates_helper_elf_and_rejects_invalid_bytes(self) -> None:
         with (
             patch.object(

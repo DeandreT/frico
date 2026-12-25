@@ -25,7 +25,9 @@ use crate::overlay::{OverlayError, verify_overlay_manifest};
 use crate::staged_tree_bridge::{self, MAX_MANIFEST_PIN_FRAME_BYTES, TreeRequest};
 
 mod held_vm_input;
+mod static_elf;
 pub use held_vm_input::serve_held_vm_input_stdio;
+pub use static_elf::serve_static_elf_stdio;
 
 pub const PROTOCOL: &str = "frico.artifact.bridge.v1";
 /// Limit for ordinary JSON requests.

@@ -92,6 +92,8 @@ enum ArtifactCommand {
     #[command(hide = true)]
     TreeDigestPythonV1,
     HeldVmInputV1,
+    #[command(hide = true)]
+    StaticElfV1,
 }
 
 #[derive(Debug, Subcommand)]
@@ -259,6 +261,9 @@ fn main() -> ExitCode {
         Command::Artifact {
             command: ArtifactCommand::HeldVmInputV1,
         } => ExitCode::from(artifact_integrity::bridge::serve_held_vm_input_stdio()),
+        Command::Artifact {
+            command: ArtifactCommand::StaticElfV1,
+        } => ExitCode::from(artifact_integrity::bridge::serve_static_elf_stdio()),
         Command::Device { command } => match command {
             DeviceCommand::Assess(args) => emit_result(
                 device::assess_with_recovery_manifest(
