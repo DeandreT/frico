@@ -4,18 +4,17 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
-from ._contracts import MAX_ARCHIVE_FILE_BYTES, GamescopeBuildError
-from ._verification import _materialized_file_digests
+from ._contracts import MAX_ARCHIVE_FILE_BYTES, GamescopeBuildError, _is_hex64
+from ._imports import import_frico_system
+from ._verification import _materialized_file_digests, _scan_confined_root
 from .safety import (
     MAX_JSON_READ_BYTES,
     _open_source_dir,
     read_regular_file_bounded_nofollow,
-    scan_tree_structure,
 )
 
 
@@ -29,7 +28,17 @@ def source_entries(root: Path, verdict: dict[str, Any]) -> dict[str, dict[str, A
             max_bytes=MAX_JSON_READ_BYTES,
             dir_fd=fd,
         )
-    if hashlib.sha256(raw).hexdigest() != verdict.get("manifest_sha256"):
+    expected = verdict.get("manifest_sha256")
+    if not _is_hex64(expected):
+        raise GamescopeBuildError(f"Verified source manifest changed: {root}")
+    import_frico_system()
+    from frico_system import native_boundary  # type: ignore[import-not-found]
+
+    try:
+        _, matched = native_boundary.check_manifest_pin(raw, expected, allow_large=True)
+    except native_boundary.ArtifactEngineUnavailable as exc:
+        raise GamescopeBuildError(str(exc)) from exc
+    if not matched:
         raise GamescopeBuildError(f"Verified source manifest changed: {root}")
     return {record["path"]: record for record in json.loads(raw)["entries"]}
 
@@ -66,11 +75,16 @@ def verify_composed_copy(
     _check_structure(copied_base, base, "Clean base")
     _check_structure(copied_layer, layer, "Gamescope overlay")
     expected = layer | base  # No leaf collisions; the base owns any shared directory.
-    actual = scan_tree_structure(merged)
+    merged_abs = merged.absolute()
+    root_id, actual = _scan_confined_root(merged_abs)
     _check_structure(actual, expected, "Composed copy")
     digests = _materialized_file_digests(
-        merged, expected, actual, MAX_ARCHIVE_FILE_BYTES
+        merged_abs, expected, actual, MAX_ARCHIVE_FILE_BYTES
     )
+    if _scan_confined_root(merged_abs) != (root_id, actual):
+        raise GamescopeBuildError(
+            f"Composed copy changed during verification: {merged}"
+        )
 
     records: list[dict[str, Any]] = []
     for rel, rec in sorted(expected.items()):
@@ -83,6 +97,10 @@ def verify_composed_copy(
         }
         if kind == "file":
             digest = digests[rel]
+            if isinstance(digest, str):
+                raise GamescopeBuildError(
+                    f"Composed copy differs from verified source digest at /{rel}: {digest}"
+                )
             if digest != (rec["sha256"], rec["size_bytes"]):
                 raise GamescopeBuildError(
                     f"Composed copy differs from verified source digest at /{rel}"

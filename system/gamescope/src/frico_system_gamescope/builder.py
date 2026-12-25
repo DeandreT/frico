@@ -126,9 +126,7 @@ def _hash_regular_file_bounded(
 
 
 def _hash_tree_as_composed_base(root_dir: Path) -> str:
-    return _verification._hash_tree_as_composed_base(
-        root_dir, _hash_regular_file_bounded
-    )
+    return _verification._hash_tree_as_composed_base(root_dir, MAX_ARCHIVE_FILE_BYTES)
 
 
 def _verify_gamescope_runtime_artifacts(

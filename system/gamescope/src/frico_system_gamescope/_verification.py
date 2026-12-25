@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from ._contracts import (
     _EXPECTED_LAYER_SCOPE_BOUNDARIES,
     COMPOSED_ARTIFACT_KIND,
     COMPOSED_MANIFEST_NAME,
+    MAX_ARCHIVE_FILE_BYTES,
     GamescopeBuildError,
     GamescopeVerifyError,
     PinCatalog,
@@ -35,6 +37,8 @@ from .profile import (
 )
 from .safety import (
     GamescopeSafetyError,
+    _open_source_dir,
+    _scan_tree,
     assert_private_dir_mode,
     detect_tree_conflicts,
     normalize_relpath,
@@ -256,22 +260,73 @@ def _verify_gamescope_runtime_artifacts(
     return elf_checks, errors
 
 
+def _scan_confined_root(
+    root_abs: Path,
+) -> tuple[tuple[int, int], dict[str, dict[str, Any]]]:
+    with ExitStack() as stack:
+        root_fd = _open_source_dir(stack, root_abs.parts)
+        st = os.fstat(root_fd)
+        return (st.st_dev, st.st_ino), _scan_tree(root_fd, check_links=True)
+
+
 def _hash_tree_as_composed_base(
-    root_dir: Path, hash_file: Callable[[Path], tuple[str, int]]
+    root_dir: Path, max_file_bytes: int = MAX_ARCHIVE_FILE_BYTES
 ) -> str:
     """Compute the deterministic composed-base tree SHA-256 directly from a materialized rootfs."""
-    struct_map = scan_tree_structure(root_dir)
+    raw_root = str(root_dir)
+    if (
+        not raw_root
+        or "\x00" in raw_root
+        or "\n" in raw_root
+        or "\r" in raw_root
+        or ".." in root_dir.parts
+    ):
+        raise GamescopeSafetyError(f"Unsafe root directory path: {root_dir!r}")
+    root_abs = root_dir.absolute()
+    root_id, struct_map = _scan_confined_root(root_abs)
+    ordered = sorted(struct_map.items())
+    regular_files = [rel for rel, meta in ordered if meta["kind"] == "file"]
+    digests: dict[str, tuple[str, int]] = {}
+    if regular_files:
+        _, _, integrity, _ = import_frico_system()
+        for batch in integrity.file_batches(regular_files):
+            checks = [
+                integrity.FileCheck(
+                    root_abs / rel,
+                    max_bytes=max_file_bytes,
+                    follow_symlinks=False,
+                    reject_symlink_ancestry=True,
+                )
+                for rel in batch
+            ]
+            for rel, result in zip(batch, integrity.check_files(checks), strict=True):
+                if isinstance(result, integrity.IntegrityError):
+                    raise GamescopeBuildError(str(result))
+                sha, sz = result
+                if sz != struct_map[rel]["size"]:
+                    raise GamescopeBuildError(
+                        f"Merged tree file changed during hashing: /{rel}"
+                    )
+                digests[rel] = (sha, sz)
     records: list[dict[str, Any]] = []
-    for rel, meta in sorted(struct_map.items()):
+    for rel, meta in ordered:
         kind = meta["kind"]
-        rec: dict[str, Any] = {"path": rel, "kind": kind, "mode": f"{meta['mode']:04o}"}
+        rec: dict[str, Any] = {
+            "path": rel,
+            "kind": kind,
+            "mode": f"{meta['mode']:04o}",
+        }
         if kind == "symlink":
             rec["linkname"] = meta["linkname"]
         elif kind == "file":
-            sha, sz = hash_file(root_dir / rel)
+            sha, sz = digests[rel]
             rec["size_bytes"] = sz
             rec["sha256"] = sha
         records.append(rec)
+    if _scan_confined_root(root_abs) != (root_id, struct_map):
+        raise GamescopeBuildError(
+            f"Merged tree changed during verification: {root_dir}"
+        )
     return _compute_composed_base_tree_sha256(records)
 
 
@@ -283,6 +338,7 @@ def _materialized_file_digests(
 ) -> dict[str, tuple[str, int] | str]:
     """Read only declared regular files through the paired artifact engine."""
     _, _, integrity, _ = import_frico_system()
+    root_abs = root_dir.absolute()
     files = (
         rel
         for rel, rec in expected.items()
@@ -294,7 +350,10 @@ def _materialized_file_digests(
     for batch in integrity.file_batches(files):
         checks = [
             integrity.FileCheck(
-                root_dir / rel, max_bytes=max_file_bytes, follow_symlinks=False
+                root_abs / rel,
+                max_bytes=max_file_bytes,
+                follow_symlinks=False,
+                reject_symlink_ancestry=True,
             )
             for rel in batch
         ]
