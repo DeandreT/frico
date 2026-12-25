@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use artifact_integrity::fdt::{self, FdtError, Limits};
+use artifact_integrity::fdt::{self, FdtError, Limits, ParsedFdt};
 
 use crate::layout::Span;
 use crate::payload::boot_args;
@@ -16,6 +16,29 @@ pub(crate) struct Dtb {
     pub(crate) ram: Vec<Span>,
     pub(crate) reserved: Vec<Span>,
     pub(crate) dynamic_reservations: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct HandoffDtb {
+    pub(crate) byte_len: usize,
+    pub(crate) initrd: Span,
+    pub(crate) ram: Vec<Span>,
+    pub(crate) reserved: Vec<Span>,
+    pub(crate) memreserve_entries: usize,
+    pub(crate) static_reserved_memory_entries: usize,
+    pub(crate) dynamic_reservations: usize,
+    pub(crate) chosen_bootargs_present: bool,
+}
+
+fn fdt_limits() -> Limits {
+    Limits {
+        max_bytes: MAX_DTB,
+        max_depth: 64,
+        max_tokens: MAX_DTB / 4,
+        max_name_bytes: 256,
+        max_reservations: MAX_DTB / 16,
+        require_nonempty_strings: true,
+    }
 }
 
 fn map_fdt_error(error: FdtError) -> Error {
@@ -41,11 +64,45 @@ fn map_fdt_error(error: FdtError) -> Error {
     }
 }
 
+fn map_handoff_fdt_error(error: FdtError) -> Error {
+    match error {
+        FdtError::InvalidSize => Error("handoff DTB: invalid size"),
+        FdtError::Header => Error("handoff DTB: expected one complete v17 FDT with bounded blocks"),
+        FdtError::UnterminatedReservationMap => Error("handoff DTB: unterminated reservation map"),
+        FdtError::ReservationLimitExceeded => Error("handoff DTB: reservation map limit exceeded"),
+        FdtError::NestingTooDeep => Error("handoff DTB: node nesting too deep"),
+        FdtError::InvalidNameTerminator => Error("handoff DTB: invalid name or terminator"),
+        FdtError::NonAsciiName => Error("handoff DTB: non-ASCII name"),
+        FdtError::InvalidNodeName => Error("handoff DTB: invalid node name"),
+        FdtError::ExpectedSingleRoot => Error("handoff DTB: expected a single unnamed root"),
+        FdtError::DuplicateNode => Error("handoff DTB: duplicate node"),
+        FdtError::PropertyOutsideNode => Error("handoff DTB: property outside a node"),
+        FdtError::InvalidPropertyNameOffset => Error("handoff DTB: invalid property name offset"),
+        FdtError::InvalidPropertyName => Error("handoff DTB: invalid property name"),
+        FdtError::DuplicateProperty => Error("handoff DTB: duplicate property"),
+        FdtError::TokenLimitExceeded | FdtError::InvalidToken => {
+            Error("handoff DTB: invalid structure token or unexpected end")
+        }
+        FdtError::MissingEnd => Error("handoff DTB: missing FDT_END"),
+    }
+}
+
 fn strings(raw: &[u8]) -> Result<impl Iterator<Item = &[u8]>> {
     let inner = raw
         .strip_suffix(b"\0")
         .ok_or(Error("DTB: missing string terminator"))?;
     Ok(inner.split(|&byte| byte == 0))
+}
+
+fn single_string<'a>(
+    raw: &'a [u8],
+    missing_msg: &'static str,
+    multi_msg: &'static str,
+) -> Result<&'a [u8]> {
+    let mut items = strings(raw).map_err(|_| Error(missing_msg))?;
+    let first = items.next().ok_or(Error(missing_msg))?;
+    require(items.next().is_none(), multi_msg)?;
+    Ok(first)
 }
 
 fn prop<'a>(props: &Properties<'a>, key: &str, fallback: &'a [u8]) -> &'a [u8] {
@@ -86,6 +143,52 @@ fn memory(raw: &[u8], ab: usize, sb: usize, placeholder: bool, into: &mut Vec<Sp
     Ok(())
 }
 
+fn check_ufs_safeguard<'a>(
+    node: &str,
+    compatible: impl Iterator<Item = &'a [u8]>,
+    status: &[u8],
+    host_disabled: &mut bool,
+    phy_disabled: &mut bool,
+    refusal: &'static str,
+) -> Result<()> {
+    let mut is_phy = false;
+    let mut is_host = matches!(node, "ufs" | "ufshc");
+    for value in compatible {
+        is_phy |= has_word(value, b"ufs") && has_word(value, b"phy");
+        is_host |= has_word(value, b"ufshc") || has_word(value, b"ufs-controller");
+    }
+    if is_host || is_phy {
+        require(status == b"disabled", refusal)?;
+        if is_phy {
+            *phy_disabled = true;
+        } else {
+            *host_disabled = true;
+        }
+    }
+    Ok(())
+}
+
+fn check_root_compatible(parsed: &ParsedFdt<'_>, refusal: &'static str) -> Result<()> {
+    let root = &parsed.root().properties;
+    let mut compatible = strings(prop(root, "compatible", b"")).map_err(|_| Error(refusal))?;
+    require(
+        compatible.next() == Some(b"pico,phoenix") && compatible.any(|item| item == b"qcom,sm8250"),
+        refusal,
+    )
+}
+
+fn is_status_okay(status: &[u8]) -> bool {
+    status == b"okay" || status == b"ok"
+}
+
+fn is_unsupported_global_layout_prop(key: &str) -> bool {
+    key.starts_with("linux,usable-memory")
+        || key.starts_with("linux,elfcorehdr")
+        || key.starts_with("linux,uefi-")
+        || key.starts_with("linux,ima-kexec")
+        || key == "bootconfig"
+}
+
 fn chosen(props: &Properties<'_>) -> Result<()> {
     let mut args = strings(prop(props, "bootargs", b"\0"))?;
     let value = args
@@ -107,19 +210,52 @@ fn chosen(props: &Properties<'_>) -> Result<()> {
     )
 }
 
+fn handoff_chosen(props: &Properties<'_>) -> Result<(Span, bool)> {
+    require(
+        props
+            .keys()
+            .all(|key| matches!(*key, "bootargs" | "linux,initrd-start" | "linux,initrd-end")),
+        "handoff DTB: missing /chosen or unsupported /chosen property",
+    )?;
+    let start_raw = props.get("linux,initrd-start").copied().ok_or(Error(
+        "handoff DTB: invalid or missing /chosen initrd range",
+    ))?;
+    let end_raw = props.get("linux,initrd-end").copied().ok_or(Error(
+        "handoff DTB: invalid or missing /chosen initrd range",
+    ))?;
+    require(
+        matches!(start_raw.len(), 4 | 8) && start_raw.len() == end_raw.len(),
+        "handoff DTB: invalid or missing /chosen initrd range",
+    )?;
+    let start = cells(start_raw);
+    let end = cells(end_raw);
+    require(
+        start != 0 && start < end && end <= PHYS_LIMIT,
+        "handoff DTB: invalid or missing /chosen initrd range",
+    )?;
+    let chosen_bootargs_present = if let Some(&raw) = props.get("bootargs") {
+        let value = single_string(
+            raw,
+            "handoff DTB: invalid or disallowed /chosen bootargs",
+            "handoff DTB: invalid or disallowed /chosen bootargs",
+        )?;
+        let text = std::str::from_utf8(value)
+            .map_err(|_| Error("handoff DTB: invalid or disallowed /chosen bootargs"))?;
+        if text.is_empty() {
+            false
+        } else {
+            boot_args(text, true)
+                .map_err(|_| Error("handoff DTB: invalid or disallowed /chosen bootargs"))?;
+            true
+        }
+    } else {
+        false
+    };
+    Ok((Span(start, end), chosen_bootargs_present))
+}
+
 pub(crate) fn check_dtb(data: &[u8]) -> Result<Dtb> {
-    let parsed = fdt::parse(
-        data,
-        Limits {
-            max_bytes: MAX_DTB,
-            max_depth: 64,
-            max_tokens: MAX_DTB / 4,
-            max_name_bytes: 256,
-            max_reservations: MAX_DTB / 16,
-            require_nonempty_strings: true,
-        },
-    )
-    .map_err(map_fdt_error)?;
+    let parsed = fdt::parse(data, fdt_limits()).map_err(map_fdt_error)?;
 
     let mut reserved = Vec::with_capacity(parsed.reservations.len());
     for &(address, size) in &parsed.reservations {
@@ -164,27 +300,18 @@ pub(crate) fn check_dtb(data: &[u8]) -> Result<Dtb> {
         let mut statuses = strings(prop(props, "status", b"okay\0"))?;
         let status = statuses.next().ok_or(Error("DTB: missing status string"))?;
         require(statuses.next().is_none(), "DTB: expected one status string")?;
-        let mut is_phy = false;
-        let mut is_host = matches!(node, "ufs" | "ufshc");
-        for value in compatible {
-            is_phy |= has_word(value, b"ufs") && has_word(value, b"phy");
-            is_host |= has_word(value, b"ufshc") || has_word(value, b"ufs-controller");
-        }
-        if is_host || is_phy {
-            require(
-                status == b"disabled",
-                "DTB: UFS controller and PHY must be explicitly disabled",
-            )?;
-            if is_phy {
-                phy_disabled = true;
-            } else {
-                host_disabled = true;
-            }
-        }
+        check_ufs_safeguard(
+            node,
+            compatible,
+            status,
+            &mut host_disabled,
+            &mut phy_disabled,
+            "DTB: UFS controller and PHY must be explicitly disabled",
+        )?;
         if node_entry.depth == 1 && node == "chosen" {
             chosen(props)?;
         }
-        if status != b"okay" && status != b"ok" {
+        if !is_status_okay(status) {
             continue;
         }
         if node_entry.depth == 1 && prop(props, "device_type", b"") == b"memory\0" {
@@ -219,6 +346,248 @@ pub(crate) fn check_dtb(data: &[u8]) -> Result<Dtb> {
         ram,
         reserved,
         dynamic_reservations,
+    })
+}
+
+pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
+    let parsed = fdt::parse(data, fdt_limits()).map_err(map_handoff_fdt_error)?;
+
+    let mut reserved = Vec::with_capacity(parsed.reservations.len());
+    for &(address, size) in &parsed.reservations {
+        reserved.push(
+            Span::with_size(address, size)
+                .ok_or(Error("handoff DTB: invalid /memreserve/ range"))?,
+        );
+    }
+    let memreserve_entries = parsed.reservations.len();
+
+    let root = &parsed.root().properties;
+    check_root_compatible(
+        &parsed,
+        "handoff DTB: expected PICO 4 Phoenix SM8250 root compatible",
+    )?;
+    require(
+        !parsed.root().children.keys().any(|part| {
+            *part == "__fixups__" || *part == "__local_fixups__" || part.starts_with("fragment@")
+        }),
+        "handoff DTB: an overlay is not a board DTB",
+    )?;
+    require(
+        !root.keys().any(|key| {
+            matches!(*key, "ranges" | "dma-ranges") || is_unsupported_global_layout_prop(key)
+        }),
+        "handoff DTB: unsupported layout-affecting property",
+    )?;
+    if let Some(&raw_status) = root.get("status") {
+        let root_status = single_string(
+            raw_status,
+            "handoff DTB: unsupported layout-affecting property",
+            "handoff DTB: unsupported layout-affecting property",
+        )?;
+        require(
+            is_status_okay(root_status),
+            "handoff DTB: unsupported layout-affecting property",
+        )?;
+    }
+
+    let ac = prop(root, "#address-cells", b"\0\0\0\x02");
+    let sc = prop(root, "#size-cells", b"\0\0\0\x01");
+    let (ab, sb) = (
+        cell_count(ac).map_err(|_| Error("handoff DTB: unsupported root memory cell widths"))?,
+        cell_count(sc).map_err(|_| Error("handoff DTB: unsupported root memory cell widths"))?,
+    );
+
+    if let Some(reserve) = parsed.node(&["reserved-memory"]) {
+        require(
+            reserve.properties.keys().all(|key| {
+                matches!(
+                    *key,
+                    "#address-cells"
+                        | "#size-cells"
+                        | "ranges"
+                        | "status"
+                        | "phandle"
+                        | "linux,phandle"
+                )
+            }) && reserve.properties.get("#address-cells") == Some(&ac)
+                && reserve.properties.get("#size-cells") == Some(&sc)
+                && reserve
+                    .properties
+                    .get("ranges")
+                    .is_some_and(|value| value.is_empty()),
+            "handoff DTB: unsupported reserved-memory structure or address mapping",
+        )?;
+        if let Some(&raw_status) = reserve.properties.get("status") {
+            let status = single_string(
+                raw_status,
+                "handoff DTB: unsupported reserved-memory structure or address mapping",
+                "handoff DTB: unsupported reserved-memory structure or address mapping",
+            )?;
+            require(
+                is_status_okay(status),
+                "handoff DTB: unsupported reserved-memory structure or address mapping",
+            )?;
+        }
+    }
+
+    let mut ram = Vec::new();
+    let mut static_reserved_memory_entries = 0usize;
+    let mut dynamic_reservations = 0usize;
+    let (mut host_disabled, mut phy_disabled) = (false, false);
+    let mut chosen_info: Option<(Span, bool)> = None;
+
+    for node_entry in &parsed.nodes[1..] {
+        let props = &node_entry.properties;
+        let node = node_entry.name.split('@').next().unwrap_or("");
+        let compatible = strings(prop(props, "compatible", b"\0"))
+            .map_err(|_| Error("handoff DTB: malformed compatible property"))?;
+        let status = single_string(
+            prop(props, "status", b"okay\0"),
+            "handoff DTB: malformed status property",
+            "handoff DTB: malformed status property",
+        )?;
+        require(
+            !props
+                .keys()
+                .any(|key| is_unsupported_global_layout_prop(key)),
+            "handoff DTB: unsupported layout-affecting property",
+        )?;
+        check_ufs_safeguard(
+            node,
+            compatible,
+            status,
+            &mut host_disabled,
+            &mut phy_disabled,
+            "handoff DTB: UFS controller and PHY must be explicitly disabled",
+        )?;
+
+        if node == "chosen" {
+            require(
+                node_entry.depth == 1
+                    && node_entry.name == "chosen"
+                    && node_entry.children.is_empty(),
+                "handoff DTB: missing /chosen or unsupported /chosen property",
+            )?;
+            chosen_info = Some(handoff_chosen(props)?);
+            continue;
+        }
+        if node == "reserved-memory" {
+            require(
+                node_entry.depth == 1 && node_entry.name == "reserved-memory",
+                "handoff DTB: unsupported reserved-memory structure or address mapping",
+            )?;
+            continue;
+        }
+
+        let is_memory_device_type = prop(props, "device_type", b"") == b"memory\0";
+        if is_memory_device_type || (node_entry.depth == 1 && node == "memory") {
+            require(
+                node_entry.depth == 1
+                    && is_memory_device_type
+                    && node_entry.children.is_empty()
+                    && is_status_okay(status)
+                    && props.keys().all(|key| {
+                        matches!(
+                            *key,
+                            "device_type" | "reg" | "status" | "phandle" | "linux,phandle"
+                        )
+                    }),
+                "handoff DTB: invalid, unpopulated, or unsupported memory layout",
+            )?;
+            let reg = props.get("reg").copied().ok_or(Error(
+                "handoff DTB: invalid, unpopulated, or unsupported memory layout",
+            ))?;
+            memory(reg, ab, sb, false, &mut ram).map_err(|_| {
+                Error("handoff DTB: invalid, unpopulated, or unsupported memory layout")
+            })?;
+            continue;
+        }
+
+        if node_entry.depth == 2
+            && node_entry
+                .parent
+                .is_some_and(|parent| parsed.nodes[parent].name == "reserved-memory")
+        {
+            require(
+                node_entry.children.is_empty()
+                    && !props.keys().any(|key| {
+                        matches!(
+                            *key,
+                            "ranges" | "dma-ranges" | "#address-cells" | "#size-cells"
+                        )
+                    }),
+                "handoff DTB: unsupported reserved-memory structure or address mapping",
+            )?;
+            if !is_status_okay(status) {
+                continue;
+            }
+            if let Some(&reg) = props.get("reg") {
+                require(
+                    !props.contains_key("size")
+                        && !props.contains_key("alignment")
+                        && !props.contains_key("alloc-ranges"),
+                    "handoff DTB: unsupported reserved-memory structure or address mapping",
+                )?;
+                let before = reserved.len();
+                memory(reg, ab, sb, false, &mut reserved).map_err(|_| {
+                    Error("handoff DTB: unsupported reserved-memory structure or address mapping")
+                })?;
+                static_reserved_memory_entries += reserved.len() - before;
+            } else {
+                let size = prop(props, "size", b"");
+                require(
+                    size.len() == sb && Span::with_size(0, cells(size)).is_some(),
+                    "handoff DTB: unsupported reserved-memory structure or address mapping",
+                )?;
+                if let Some(&align) = props.get("alignment") {
+                    let align_value = cells(align);
+                    require(
+                        align.len() == sb
+                            && align_value != 0
+                            && align_value.is_power_of_two()
+                            && align_value < PHYS_LIMIT,
+                        "handoff DTB: unsupported reserved-memory structure or address mapping",
+                    )?;
+                }
+                if let Some(&ranges) = props.get("alloc-ranges") {
+                    memory(ranges, ab, sb, false, &mut Vec::new()).map_err(|_| {
+                        Error(
+                            "handoff DTB: unsupported reserved-memory structure or address mapping",
+                        )
+                    })?;
+                }
+                dynamic_reservations += 1;
+            }
+        }
+    }
+
+    require(
+        host_disabled && phy_disabled,
+        "handoff DTB: missing disabled UFS controller or PHY",
+    )?;
+    let (initrd, chosen_bootargs_present) = chosen_info.ok_or(Error(
+        "handoff DTB: missing /chosen or unsupported /chosen property",
+    ))?;
+    require(
+        !ram.is_empty(),
+        "handoff DTB: invalid, unpopulated, or unsupported memory layout",
+    )?;
+    let mut sorted_ram = ram.clone();
+    sorted_ram.sort_unstable();
+    require(
+        sorted_ram.windows(2).all(|pair| pair[0].1 <= pair[1].0),
+        "handoff DTB: invalid, unpopulated, or unsupported memory layout",
+    )?;
+
+    Ok(HandoffDtb {
+        byte_len: data.len(),
+        initrd,
+        ram,
+        reserved,
+        memreserve_entries,
+        static_reserved_memory_entries,
+        dynamic_reservations,
+        chosen_bootargs_present,
     })
 }
 

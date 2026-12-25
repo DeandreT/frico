@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::arm64::Kernel;
-use crate::fdt::Dtb;
+use crate::fdt::{Dtb, HandoffDtb};
 use crate::{Error, M2, MAX_DTB, MIB, PAGE, PHYS_LIMIT, Result, require};
 
 pub(crate) const MAX_EVIDENCE: usize = 16 * 1024;
@@ -146,16 +146,27 @@ fn check_load_intervals(regions: &Regions) -> Result<()> {
     Ok(())
 }
 
-fn outside_ram(banks: &[Span], regions: &Regions) -> Vec<&'static str> {
-    let mut sorted = banks.to_vec();
+fn normalize_spans(spans: &[Span]) -> Vec<Span> {
+    let mut sorted = spans.to_vec();
     sorted.sort_unstable();
     let mut continuous: Vec<Span> = Vec::new();
-    for bank in sorted {
+    for span in sorted {
         match continuous.last_mut() {
-            Some(last) if bank.0 <= last.1 => last.1 = last.1.max(bank.1),
-            _ => continuous.push(bank),
+            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+            _ => continuous.push(span),
         }
     }
+    continuous
+}
+
+fn spans_covered_by(required: &[Span], normalized_container: &[Span]) -> bool {
+    required
+        .iter()
+        .all(|&span| normalized_container.iter().any(|area| area.covers(span)))
+}
+
+fn outside_ram(banks: &[Span], regions: &Regions) -> Vec<&'static str> {
+    let continuous = normalize_spans(banks);
     regions
         .iter()
         .filter_map(|&(name, span)| {
@@ -322,6 +333,18 @@ fn strict_ranges(values: &mut [Span]) -> bool {
 }
 
 #[derive(Serialize)]
+pub struct HandoffDtbReport {
+    consistency_only: bool,
+    dtb_bytes: usize,
+    ram_banks: usize,
+    memreserve_entries: usize,
+    static_reserved_memory_entries: usize,
+    dynamic_reservations: usize,
+    chosen_bootargs_present: bool,
+    physical_handoff_verified: bool,
+}
+
+#[derive(Serialize)]
 pub struct HandoffReport {
     kind: &'static str,
     load_intervals_end_exclusive: BTreeMap<&'static str, Span>,
@@ -329,11 +352,14 @@ pub struct HandoffReport {
     dtb_mapping_interval_end_exclusive: Span,
     supplied_ram_banks: usize,
     supplied_reserved_ranges: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_dtb: Option<HandoffDtbReport>,
     physical_handoff_verified: bool,
 }
 
 pub(crate) fn compare_handoff(
     data: &[u8],
+    handoff_dtb: Option<&HandoffDtb>,
     kernel: &Kernel,
     ramdisk_size: usize,
     dtb: &Dtb,
@@ -390,8 +416,59 @@ pub(crate) fn compare_handoff(
         reserved_overlaps(&dtb.reserved, &mapped).is_empty(),
         "handoff evidence: overlap with packaged DT static reservations",
     )?;
+    let final_dtb = if let Some(final_tree) = handoff_dtb {
+        require(
+            dt_end - dt_start == final_tree.byte_len as u64,
+            "handoff DTB: final DTB length does not match evidence dtb_span",
+        )?;
+        require(
+            final_tree.initrd == evidence.ramdisk_span
+                && final_tree.initrd.1 - final_tree.initrd.0 == ramdisk_size as u64,
+            "handoff DTB: /chosen initrd range does not match evidence or verified gzip ramdisk",
+        )?;
+        let final_ram = normalize_spans(&final_tree.ram);
+        let json_ram = normalize_spans(&evidence.ram_banks);
+        require(
+            outside_ram(&final_ram, &mapped).is_empty(),
+            "handoff DTB: boot footprint outside final DTB RAM banks",
+        )?;
+        require(
+            json_ram == final_ram,
+            "handoff DTB: evidence ram_banks contradict final DTB RAM",
+        )?;
+        let final_reserved = normalize_spans(&final_tree.reserved);
+        let json_reserved = normalize_spans(&evidence.reserved_ranges);
+        require(
+            reserved_overlaps(&final_reserved, &mapped).is_empty(),
+            "handoff DTB: boot footprint overlaps final DTB static reservation",
+        )?;
+        require(
+            json_reserved == final_reserved,
+            "handoff DTB: evidence reserved_ranges contradict final DTB static exclusions",
+        )?;
+        require(
+            spans_covered_by(&dtb.reserved, &final_reserved),
+            "handoff DTB: final DTB omits a packaged DT static reservation",
+        )?;
+        Some(HandoffDtbReport {
+            consistency_only: true,
+            dtb_bytes: final_tree.byte_len,
+            ram_banks: final_tree.ram.len(),
+            memreserve_entries: final_tree.memreserve_entries,
+            static_reserved_memory_entries: final_tree.static_reserved_memory_entries,
+            dynamic_reservations: final_tree.dynamic_reservations,
+            chosen_bootargs_present: final_tree.chosen_bootargs_present,
+            physical_handoff_verified: false,
+        })
+    } else {
+        None
+    };
     Ok(HandoffReport {
-        kind: "caller-supplied-range-comparison",
+        kind: if final_dtb.is_some() {
+            "caller-supplied-final-dtb-consistency"
+        } else {
+            "caller-supplied-range-comparison"
+        },
         load_intervals_end_exclusive: [
             ("kernel", kernel),
             ("ramdisk", evidence.ramdisk_span),
@@ -403,6 +480,7 @@ pub(crate) fn compare_handoff(
         dtb_mapping_interval_end_exclusive: mapping,
         supplied_ram_banks: evidence.ram_banks.len(),
         supplied_reserved_ranges: evidence.reserved_ranges.len(),
+        final_dtb,
         physical_handoff_verified: false,
     })
 }

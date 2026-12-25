@@ -39,6 +39,7 @@ enum Operation {
         boot_image: Vec<u8>,
         extract_to: Option<Vec<u8>>,
         handoff_evidence: Option<Vec<u8>>,
+        handoff_dtb: Option<Vec<u8>>,
     },
 }
 
@@ -65,10 +66,12 @@ fn request(data: &[u8]) -> Result<Report> {
             boot_image,
             extract_to,
             handoff_evidence,
+            handoff_dtb,
         } => Action::Verify {
             boot_image: local_path(boot_image)?,
             extract_to: extract_to.map(local_path).transpose()?,
             handoff_evidence: handoff_evidence.map(local_path).transpose()?,
+            handoff_dtb: handoff_dtb.map(local_path).transpose()?,
         },
     };
     run_audited(Options {
@@ -109,6 +112,34 @@ fn stop_code(error: Error) -> &'static str {
         "path must use existing non-symlink directories" => "PATH_DIRECTORY",
         "ramdisk newc differs from the exact six-entry production archive" => "ARCHIVE_CONTENT",
         "ramdisk gzip differs from the deterministic encoding" => "ARCHIVE_ENCODING",
+        "handoff DTB: requires --handoff-evidence in read-only verify without extraction" => {
+            "HANDOFF_DTB_FLAGS"
+        }
+        "handoff DTB: expected a readable bounded regular file" => "HANDOFF_DTB_FILE",
+        "handoff DTB: expected one complete v17 FDT with bounded blocks"
+        | "handoff DTB: invalid size"
+        | "handoff DTB: unterminated reservation map"
+        | "handoff DTB: reservation map limit exceeded"
+        | "handoff DTB: node nesting too deep"
+        | "handoff DTB: invalid name or terminator"
+        | "handoff DTB: non-ASCII name"
+        | "handoff DTB: invalid node name"
+        | "handoff DTB: expected a single unnamed root"
+        | "handoff DTB: duplicate node"
+        | "handoff DTB: property outside a node"
+        | "handoff DTB: invalid property name offset"
+        | "handoff DTB: invalid property name"
+        | "handoff DTB: duplicate property"
+        | "handoff DTB: invalid structure token or unexpected end"
+        | "handoff DTB: missing FDT_END" => "HANDOFF_DTB_STRUCTURE",
+        "handoff DTB: final DTB length does not match evidence dtb_span"
+        | "handoff DTB: /chosen initrd range does not match evidence or verified gzip ramdisk"
+        | "handoff DTB: boot footprint outside final DTB RAM banks"
+        | "handoff DTB: evidence ram_banks contradict final DTB RAM"
+        | "handoff DTB: boot footprint overlaps final DTB static reservation"
+        | "handoff DTB: evidence reserved_ranges contradict final DTB static exclusions"
+        | "handoff DTB: final DTB omits a packaged DT static reservation" => "HANDOFF_DTB_CONFLICT",
+        _ if message.starts_with("handoff DTB:") => "HANDOFF_DTB_POLICY",
         _ if message.starts_with("handoff evidence") => "HANDOFF_RANGES",
         _ if message.starts_with("kernel audit") || message.starts_with("kernel bundle") => {
             "AUDIT_RECEIPT"

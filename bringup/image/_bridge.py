@@ -30,6 +30,7 @@ _LAYOUT_NUMBERS: Final = frozenset(
 _MAX_REQUEST: Final = 128 * 1024
 _MAX_REPLY: Final = 16 * 1024
 _MAX_PATH: Final = 4096
+_MAX_DTB: Final = 2 * 1024 * 1024
 _PHYSICAL_LIMIT: Final = 1 << 48
 _UNAVAILABLE: Final = (
     "the offline Rust boot image engine is unavailable or incompatible"
@@ -50,6 +51,11 @@ _MESSAGES: Final = {
     "ARCHIVE_CONTENT": "ramdisk newc differs from the exact six-entry production archive",
     "ARCHIVE_ENCODING": "ramdisk gzip differs from the deterministic encoding",
     "HANDOFF_RANGES": "handoff evidence: invalid input, overlapping load ranges, or outside supplied RAM",
+    "HANDOFF_DTB_FLAGS": "handoff DTB: requires --handoff-evidence in read-only verify without --extract-to",
+    "HANDOFF_DTB_FILE": "handoff DTB: expected a readable bounded regular file",
+    "HANDOFF_DTB_STRUCTURE": "handoff DTB: expected one complete v17 FDT with bounded blocks",
+    "HANDOFF_DTB_POLICY": "handoff DTB: invalid or disallowed final diagnostic device tree",
+    "HANDOFF_DTB_CONFLICT": "handoff DTB: final DTB contradicts the supplied handoff evidence or verified payloads",
     "AUDIT_RECEIPT": "kernel bundle audit did not verify the bundle",
     "BOOT_ARGS": "boot args must use unique rdinit=/init, debugfs=off, and optional loglevel=0..8",
     "DTB_POLICY": "DTB: invalid or disallowed diagnostic device tree",
@@ -85,6 +91,7 @@ class VerifyRequest(TypedDict):
     boot_image: list[int]
     extract_to: list[int] | None
     handoff_evidence: list[int] | None
+    handoff_dtb: list[int] | None
 
 
 Action = PackRequest | VerifyRequest
@@ -116,14 +123,32 @@ class LayoutReport(TypedDict):
     physical_handoff_verified: Literal[False]
 
 
-class HandoffReport(TypedDict):
-    kind: Literal["caller-supplied-range-comparison"]
+class HandoffDtbReport(TypedDict):
+    consistency_only: Literal[True]
+    dtb_bytes: int
+    ram_banks: int
+    memreserve_entries: int
+    static_reserved_memory_entries: int
+    dynamic_reservations: int
+    chosen_bootargs_present: bool
+    physical_handoff_verified: Literal[False]
+
+
+class _HandoffReportCore(TypedDict):
+    kind: Literal[
+        "caller-supplied-range-comparison",
+        "caller-supplied-final-dtb-consistency",
+    ]
     load_intervals_end_exclusive: dict[str, list[int]]
     ramdisk_page_interval_end_exclusive: list[int]
     dtb_mapping_interval_end_exclusive: list[int]
     supplied_ram_banks: int
     supplied_reserved_ranges: int
     physical_handoff_verified: Literal[False]
+
+
+class HandoffReport(_HandoffReportCore, total=False):
+    final_dtb: HandoffDtbReport
 
 
 class _ReportCore(TypedDict):
@@ -246,12 +271,47 @@ def _layout(value: object, request: Request) -> bool:
     )
 
 
-def _handoff(value: object) -> bool:
+def _handoff_dtb(value: object, dtb_span: object) -> bool:
     result = _object(value)
+    if (
+        result is None
+        or result.keys() != HandoffDtbReport.__required_keys__
+        or not _span(dtb_span)
+    ):
+        return False
+    dtb_bytes = result["dtb_bytes"]
+    if isinstance(dtb_bytes, bool) or not isinstance(dtb_bytes, int):
+        return False
+    span = cast(list[int], dtb_span)
     return (
-        result is not None
-        and result.keys() == HandoffReport.__required_keys__
-        and result["kind"] == "caller-supplied-range-comparison"
+        result["consistency_only"] is True
+        and 40 <= dtb_bytes <= _MAX_DTB
+        and dtb_bytes == span[1] - span[0]
+        and _uint(result["ram_banks"], _MAX_DTB // 8)
+        and result["ram_banks"] != 0
+        and _uint(result["memreserve_entries"], _MAX_DTB // 16)
+        and _uint(result["static_reserved_memory_entries"], _MAX_DTB // 8)
+        and _uint(result["dynamic_reservations"], _MAX_DTB // 4)
+        and isinstance(result["chosen_bootargs_present"], bool)
+        and result["physical_handoff_verified"] is False
+    )
+
+
+def _handoff(value: object, *, with_dtb: bool) -> bool:
+    result = _object(value)
+    if result is None:
+        return False
+    expected_keys = _HandoffReportCore.__required_keys__ | (
+        {"final_dtb"} if with_dtb else set()
+    )
+    expected_kind = (
+        "caller-supplied-final-dtb-consistency"
+        if with_dtb
+        else "caller-supplied-range-comparison"
+    )
+    if not (
+        result.keys() == expected_keys
+        and result["kind"] == expected_kind
         and _regions(result["load_intervals_end_exclusive"])
         and _span(result["ramdisk_page_interval_end_exclusive"])
         and _span(result["dtb_mapping_interval_end_exclusive"])
@@ -259,12 +319,20 @@ def _handoff(value: object) -> bool:
         and result["supplied_ram_banks"] != 0
         and _uint(result["supplied_reserved_ranges"], 128)
         and result["physical_handoff_verified"] is False
-    )
+    ):
+        return False
+    if not with_dtb:
+        return True
+    regions = _object(result["load_intervals_end_exclusive"])
+    return regions is not None and _handoff_dtb(result["final_dtb"], regions.get("dtb"))
 
 
 def _report(value: object, request: Request) -> Report:
     action = request["action"]
     handoff = action["mode"] == "verify" and action["handoff_evidence"] is not None
+    handoff_dtb = action["mode"] == "verify" and action["handoff_dtb"] is not None
+    if handoff_dtb and not handoff:
+        raise BootImageError(_UNAVAILABLE)
     keys = Report.__required_keys__ | ({"handoff_comparison"} if handoff else set())
     result = _object(value)
     payload_names = _PAYLOADS | (
@@ -293,7 +361,10 @@ def _report(value: object, request: Request) -> Report:
         and result["init_sha256"] == request["init_sha256"]
         and _hashes(result["payload_sha256"], payload_names) is not None
         and result["cmdline"] == request["cmdline"]
-        and (not handoff or _handoff(result.get("handoff_comparison")))
+        and (
+            not handoff
+            or _handoff(result.get("handoff_comparison"), with_dtb=handoff_dtb)
+        )
     ):
         return cast(Report, result)
     raise BootImageError(_UNAVAILABLE)
