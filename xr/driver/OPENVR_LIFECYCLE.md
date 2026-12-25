@@ -1,5 +1,65 @@
 # Opt-in ARM64 OpenVR Driver Lifecycle Diagnostic (`frico_xr_driver.openvr_lifecycle`)
 
+## PICO-only board plugin (`frico_xr_driver.pico_driver`)
+
+The opt-in `pico-only` build uses the same public sources and toolchain below.
+It disables the simulated driver at build time, so a failed PICO probe cannot
+select the fallback simulated HMD. It changes only the OpenVR plugin. The
+stock package, standalone OpenXR service and default staging stay unchanged.
+
+Overpressure's [PICO driver](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L1900-L1913)
+creates controllers only when the station and radio service are available.
+Monado's [OpenVR provider](https://gitlab.freedesktop.org/monado/monado/-/blob/3b450e37b624f5edea366492ee2d267d673a35aa/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp#L1556-1581)
+allocates each wrapper conditionally but dereferences both during cleanup.
+The board build and `controller-fixture` share the same source edit: safely
+delete and reset optional wrappers, signal pose threads with atomic flags and
+free each joined thread. Only the fixture includes the simulated driver and
+its battery callback repair. Neither variant establishes stock activation.
+
+With the verified source archives, package directory, paired `frico-rs` and
+unmodified OpenVR header described below, use fresh output paths in private
+working storage:
+
+```bash
+export PYTHONPATH=xr/driver:system/src:src
+for variant in pico-only controller-fixture; do
+  python3 -m frico_xr_driver.reproduce_repaired_driver \
+    --pkg-dir "$PKG_DIR" --monado-tarball "$MONADO" \
+    --overpressure-tarball "$OVERPRESSURE" --variant "$variant" \
+    --work-dir "$WORK/build-$variant" --output "$WORK/$variant.so" || exit 1
+done
+python3 -m frico_xr_driver.pico_driver check \
+  --pkg-dir "$PKG_DIR" --openvr-header "$WORK/openvr_driver.h" \
+  --work-dir "$WORK/check" --pico-only-driver "$WORK/pico-only.so" \
+  --controller-fixture "$WORK/controller-fixture.so"
+```
+
+`check` resolves the staged plugin through the Frico system injection parser
+and virtual rootfs over the exact stock predecessor. It loads the resulting
+blob at `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` in the
+isolated ARM64 guest and requires `HmdNotFound` (108) with zero registrations
+even when simulation is requested. The separate fixture exercises HMD-only,
+left-only, right-only and both-controller activation through unload. Each
+build must reject a withheld settings interface (105). These checks use the
+public SDK host shim; actual SteamVR selection and hardware remain unverified.
+
+To opt in during offline board assembly, use the verified stock target
+overlay as `--stock-root`:
+
+```bash
+python3 -m frico_xr_driver.pico_driver stage \
+  --stock-root "$TARGET/overlay" --pico-only-driver "$WORK/pico-only.so" \
+  --output "$WORK/board-plugin"
+```
+
+Append the returned `frico_system_args` as two arguments to `frico_system
+plan` and `assemble` using that same target overlay. The SHA-256-pinned
+`--inject-file` selects only this plugin as the final layer. Keep the stock
+driver manifest, input resources and licenses. The separate staging tree
+contains only the plugin; using it alone would omit the required board stack.
+
+## Stock and repaired simulation diagnostics
+
 This separate opt-in diagnostic exercises the ARM64 Monado SteamVR plugin
 (`driver_monado.so`) inside the same 31-archive unprivileged
 `bwrap --unshare-all --clearenv` + `qemu-aarch64` isolation used by
