@@ -71,6 +71,9 @@ enum Command {
     SteamLoaderPreflight(steam_loader::Args),
     /// Check pinned MIT deckard-steamvr-session files, required helpers, and conflicts in an isolated OS root.
     SteamPackagedSession(steam_packaged_session::Args),
+    /// Stage an offline PICO 4 compatibility config without changing the inputs.
+    #[cfg(target_os = "linux")]
+    SteamProtonMapping(device_tools::proton_mapping::Args),
     /// Offline cryptographic SHA-256 verification of local firmware and artifact files.
     Firmware {
         #[command(subcommand)]
@@ -291,6 +294,10 @@ fn main() -> ExitCode {
             }
         },
         Command::SteamLoaderPreflight(args) => emit_result(steam_loader::inspect(&args), format),
+        #[cfg(target_os = "linux")]
+        Command::SteamProtonMapping(args) => {
+            emit_result(device_tools::proton_mapping::stage(&args), format)
+        }
         Command::SteamPackagedSession(args) => {
             emit_result(steam_packaged_session::inspect(&args), format)
         }
