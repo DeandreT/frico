@@ -23,13 +23,13 @@ import time
 import zlib
 
 from ._package_snapshot import PackageSnapshotError, verified_package_path
-from .initramfs import CpioEntry, encode_cpio_newc
-from .manifest import (
-    ManifestError,
-    load_manifest,
-    sha256_file,
-    validate_aarch64_elf_bytes,
+from ._static_elf import (
+    StaticElfRefusal,
+    StaticElfUnavailable,
+    verify_static_aarch64_elf,
 )
+from .initramfs import CpioEntry, encode_cpio_newc
+from .manifest import load_manifest, sha256_file
 from .native_boot import _import_frico_native, build_native_boot_qemu_command
 from .runner import _decompress_gzip_kernel, _terminate_process_group
 
@@ -299,39 +299,11 @@ def encode_ext4_compose_options(nonce: str, metadata: bool) -> bytes:
 
 def _validate_compose_init_elf(data: bytes) -> None:
     try:
-        validate_aarch64_elf_bytes(data, "compose-init")
-    except ManifestError:
+        verify_static_aarch64_elf("exec_4m", data)
+    except StaticElfRefusal:
         raise ComposeError("init_not_static_aarch64") from None
-    if not 64 <= len(data) <= MAX_INIT_BYTES:
-        raise ComposeError("init_not_static_aarch64")
-    (kind,) = struct.unpack_from("<H", data, 16)
-    entry, table = struct.unpack_from("<QQ", data, 24)
-    stride, count = struct.unpack_from("<HH", data, 54)
-    if (
-        kind != 2
-        or entry == 0
-        or entry % 4
-        or stride != 56
-        or not 0 < count <= 32
-        or table < 64
-        or table + stride * count > len(data)
-    ):
-        raise ComposeError("init_not_static_aarch64")
-    executable_entry = False
-    for index in range(count):
-        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
-            "<IIQQQQQQ", data, table + index * stride
-        )
-        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
-            raise ComposeError("init_not_static_aarch64")
-        if segment == 1:  # PT_LOAD
-            if offset + filesz > len(data) or filesz > memsz:
-                raise ComposeError("init_not_static_aarch64")
-            executable_entry |= bool(
-                flags & 1 and address <= entry and entry + 4 <= address + filesz
-            )
-    if not executable_entry:
-        raise ComposeError("init_not_static_aarch64")
+    except StaticElfUnavailable:
+        raise ComposeError("artifact_engine_unavailable") from None
 
 
 def _build_compose_init(scratch: Path) -> bytes:

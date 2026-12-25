@@ -10,11 +10,15 @@ import re
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import tempfile
 
-from .manifest import ManifestError, validate_aarch64_elf_bytes
+from ._static_elf import (
+    StaticElfRefusal,
+    StaticElfUnavailable,
+    static_elf_refusal_message,
+    verify_static_aarch64_elf,
+)
 
 BOOT_PROBE_OPTIONS_NAME = "frico-boot-probe-options-v1"
 
@@ -85,47 +89,13 @@ def encode_boot_probe_options(
 
 def _validate_init_elf(data: bytes) -> None:
     try:
-        validate_aarch64_elf_bytes(data, "boot-probe guest init")
-    except ManifestError as exc:
-        raise BootProbeInitError(str(exc)) from exc
-    if len(data) < 64 or len(data) > _MAX_INIT_BYTES:
+        verify_static_aarch64_elf("exec_2m", data)
+    except StaticElfRefusal as exc:
         raise BootProbeInitError(
-            "Invalid size for the static ARM64 boot-probe guest init"
-        )
-    (kind,) = struct.unpack_from("<H", data, 16)
-    entry, table = struct.unpack_from("<QQ", data, 24)
-    stride, count = struct.unpack_from("<HH", data, 54)
-    if (
-        kind != 2
-        or entry == 0
-        or entry % 4
-        or stride != 56
-        or not 0 < count <= 32
-        or table < 64
-        or table + stride * count > len(data)
-    ):
-        raise BootProbeInitError(
-            "Expected a static ARM64 boot-probe guest init executable"
-        )
-    executable_entry = False
-    for index in range(count):
-        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
-            "<IIQQQQQQ", data, table + index * stride
-        )
-        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
-            raise BootProbeInitError(
-                "Boot-probe guest init must not require a dynamic loader"
-            )
-        if segment == 1:  # PT_LOAD
-            if offset + filesz > len(data) or filesz > memsz:
-                raise BootProbeInitError("Invalid boot-probe guest init load segment")
-            executable_entry |= bool(
-                flags & 1 and address <= entry and entry + 4 <= address + filesz
-            )
-    if not executable_entry:
-        raise BootProbeInitError(
-            "Boot-probe guest init entry is not backed by executable bytes"
-        )
+            static_elf_refusal_message(exc.code, "boot-probe guest init")
+        ) from None
+    except StaticElfUnavailable as exc:
+        raise BootProbeInitError(str(exc)) from None
 
 
 def _build_boot_probe_init(scratch: Path) -> bytes:

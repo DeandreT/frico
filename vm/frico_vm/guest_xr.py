@@ -18,7 +18,6 @@ import shlex
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tarfile
@@ -27,6 +26,12 @@ import time
 from typing import Any, Callable
 
 from ._package_snapshot import PackageSnapshotError, verified_package_path
+from ._static_elf import (
+    StaticElfRefusal,
+    StaticElfUnavailable,
+    static_elf_refusal_message,
+    verify_static_aarch64_elf,
+)
 from .initramfs import (
     CpioEntry,
     InitramfsError,
@@ -428,28 +433,14 @@ def _build_client(stereo: Any, scratch: Path) -> bytes:
 
 
 def _validate_supervisor_elf(data: bytes) -> None:
-    validate_aarch64_elf_bytes(data, "guest XR supervisor")
-    if len(data) < 64 or len(data) > MAX_SUPERVISOR_BYTES:
-        raise GuestXRError("Invalid size for the static ARM64 guest XR executable")
-    elf_type, = struct.unpack_from("<H", data, 16)
-    entry, entries = struct.unpack_from("<QQ", data, 24)
-    entry_size, count = struct.unpack_from("<HH", data, 54)
-    if (elf_type != 2 or entry == 0 or entry % 4 or entry_size != 56 or not 0 < count <= 32
-            or entries < 64 or entries + entry_size * count > len(data)):
-        raise GuestXRError("Expected a static ARM64 guest XR executable")
-    executable_entry = False
-    for index in range(count):
-        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
-            "<IIQQQQQQ", data, entries + entry_size * index,
-        )
-        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
-            raise GuestXRError("Guest XR supervisor must not require a dynamic loader")
-        if segment == 1:  # PT_LOAD
-            if offset + filesz > len(data) or filesz > memsz:
-                raise GuestXRError("Invalid static ARM64 guest XR load segment")
-            executable_entry |= bool(flags & 1 and address <= entry and entry + 4 <= address + filesz)
-    if not executable_entry:
-        raise GuestXRError("Guest XR supervisor entry is not backed by executable bytes")
+    try:
+        verify_static_aarch64_elf("exec_512k", data)
+    except StaticElfRefusal as exc:
+        raise GuestXRError(
+            static_elf_refusal_message(exc.code, "guest XR supervisor")
+        ) from None
+    except StaticElfUnavailable as exc:
+        raise GuestXRError(str(exc)) from None
 
 
 def _build_supervisor(scratch: Path) -> bytes:

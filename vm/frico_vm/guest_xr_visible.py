@@ -15,7 +15,6 @@ import pwd
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -25,11 +24,15 @@ from typing import Any
 
 from . import guest_gamescope as gfx
 from . import guest_xr
+from ._static_elf import (
+    StaticElfRefusal,
+    StaticElfUnavailable,
+    verify_static_aarch64_elf,
+)
 from .guest_compose import ComposeError, directory, regular_at, stamp
 from .guest_xr_visible_evidence import pillow, qualify
 from .initramfs import MAX_DECOMPRESSED_TAR_BYTES
 from .manifest import (
-    ManifestError,
     load_manifest,
     sha256_file,
     validate_aarch64_elf_bytes,
@@ -211,38 +214,11 @@ def client_bytes(scratch: Path, stereo: ModuleType) -> bytes:
 
 def validate_supervisor_elf(data: bytes) -> None:
     try:
-        validate_aarch64_elf_bytes(data, "visible XR supervisor")
-    except ManifestError as exc:
-        raise SmokeError("supervisor_not_static_aarch64") from exc
-    require(64 <= len(data) <= MAX_SUPERVISOR_BYTES, "supervisor_not_static_aarch64")
-    (elf_type,) = struct.unpack_from("<H", data, 16)
-    entry, phoff = struct.unpack_from("<QQ", data, 24)
-    phentsize, phnum = struct.unpack_from("<HH", data, 54)
-    require(
-        elf_type == 2
-        and entry != 0
-        and entry % 4 == 0
-        and phentsize == 56
-        and 0 < phnum <= 32
-        and phoff >= 64
-        and phoff + phentsize * phnum <= len(data),
-        "supervisor_not_static_aarch64",
-    )
-    executable_entry = False
-    for index in range(phnum):
-        kind, flags, offset, vaddr, _, filesz, memsz, _ = struct.unpack_from(
-            "<IIQQQQQQ", data, phoff + index * phentsize
-        )
-        require(kind not in (2, 3), "supervisor_not_static_aarch64")
-        if kind == 1:
-            require(
-                offset + filesz <= len(data) and filesz <= memsz,
-                "supervisor_not_static_aarch64",
-            )
-            executable_entry |= bool(
-                flags & 1 and vaddr <= entry and entry + 4 <= vaddr + filesz
-            )
-    require(executable_entry, "supervisor_not_static_aarch64")
+        verify_static_aarch64_elf("exec_2m", data)
+    except StaticElfRefusal:
+        raise SmokeError("supervisor_not_static_aarch64") from None
+    except StaticElfUnavailable:
+        raise SmokeError("input_or_fixture_error") from None
 
 
 def _system_rust_tool(name: str) -> str:

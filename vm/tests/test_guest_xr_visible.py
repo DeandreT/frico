@@ -296,6 +296,15 @@ class VisibleOfflineTests(unittest.TestCase):
             (fake_home / ".cargo/registry").mkdir(parents=True)
             pw = SimpleNamespace(pw_dir=str(fake_home))
 
+            real_popen = visible.subprocess.Popen
+
+            def fake_valid_cargo(cmd: list[str], **kw: object) -> object:
+                if cmd and cmd[0] == "/usr/bin/cargo":
+                    env = kw["env"]
+                    assert isinstance(env, dict)
+                    return FakeProc(cmd, env=env, artifact=valid_elf)
+                return real_popen(cmd, **kw)
+
             with (
                 patch.object(
                     visible,
@@ -306,9 +315,7 @@ class VisibleOfflineTests(unittest.TestCase):
                 patch.object(
                     visible.subprocess,
                     "Popen",
-                    side_effect=lambda cmd, **kw: FakeProc(
-                        cmd, env=kw["env"], artifact=valid_elf
-                    ),
+                    side_effect=fake_valid_cargo,
                 ),
             ):
                 built = visible.supervisor_bytes(scratch)
@@ -348,13 +355,18 @@ class VisibleOfflineTests(unittest.TestCase):
                 def make_proc(
                     c: list[str],
                     *,
-                    env: dict[str, str],
                     _rc: int = rc_val,
                     _art: bytes | None = art_val,
                     _link: bool = link_val,
-                    **_extra: object,
-                ) -> FakeProc:
-                    return FakeProc(c, env=env, rc=_rc, artifact=_art, link=_link)
+                    **extra: object,
+                ) -> object:
+                    if c and c[0] == "/usr/bin/cargo":
+                        proc_env = extra["env"]
+                        assert isinstance(proc_env, dict)
+                        return FakeProc(
+                            c, env=proc_env, rc=_rc, artifact=_art, link=_link
+                        )
+                    return real_popen(c, **extra)
 
                 with (
                     self.subTest(label=label),

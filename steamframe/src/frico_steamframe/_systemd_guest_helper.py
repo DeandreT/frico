@@ -12,7 +12,6 @@ from pathlib import Path
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,7 @@ from ._systemd_manifest import SystemdVmError
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CRATE = Path(__file__).resolve().parents[2] / "guest-smoke"
+_SIBLING_SYSTEM_SRC = _REPO_ROOT / "system" / "src"
 _SIBLING_VM_DIR = _REPO_ROOT / "vm"
 _TRIPLE = "aarch64-unknown-linux-musl"
 _BIN_NAME = "frico-steamframe-smoke"
@@ -122,52 +122,50 @@ def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _select_system_adapter() -> None:
+    system_src = str(_SIBLING_SYSTEM_SRC)
+    if system_src not in sys.path and (_SIBLING_SYSTEM_SRC / "frico_system").is_dir():
+        sys.path.insert(0, system_src)
+
+
 def _validate_smoke_elf(data: bytes) -> None:
-    vm_manifest = _import_vm_manifest()
+    _select_system_adapter()
     try:
-        vm_manifest.validate_aarch64_elf_bytes(data, "Steam Frame guest smoke helper")
-    except vm_manifest.ManifestError as exc:
-        raise SystemdVmError(str(exc)) from exc
-    if len(data) < 64 or len(data) > _MAX_HELPER_BYTES:
+        from frico_system.native_boundary import (
+            ArtifactEngineUnavailable,
+            StaticElfRefusal,
+            verify_static_aarch64_elf,
+        )
+    except ImportError as exc:
         raise SystemdVmError(
-            "Invalid size for the static ARM64 Steam Frame guest smoke helper"
-        )
-    (kind,) = struct.unpack_from("<H", data, 16)
-    entry, table = struct.unpack_from("<QQ", data, 24)
-    stride, count = struct.unpack_from("<HH", data, 54)
-    if (
-        kind != 2
-        or entry == 0
-        or entry % 4
-        or stride != 56
-        or not 0 < count <= 32
-        or table < 64
-        or table + stride * count > len(data)
-    ):
-        raise SystemdVmError(
-            "Expected a static ARM64 Steam Frame guest smoke executable"
-        )
-    executable_entry = False
-    for index in range(count):
-        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
-            "<IIQQQQQQ", data, table + index * stride
-        )
-        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
+            "The offline Rust artifact engine is unavailable or incompatible."
+        ) from exc
+    try:
+        verify_static_aarch64_elf("exec_2m", data)
+    except StaticElfRefusal as exc:
+        if exc.code == "INVALID_SIZE":
+            raise SystemdVmError(
+                "Invalid size for the static ARM64 Steam Frame guest smoke helper"
+            ) from None
+        if exc.code == "DYNAMIC_LOADER_SEGMENT":
             raise SystemdVmError(
                 "Steam Frame guest smoke helper must not require a dynamic loader"
-            )
-        if segment == 1:  # PT_LOAD
-            if offset + filesz > len(data) or filesz > memsz:
-                raise SystemdVmError(
-                    "Invalid Steam Frame guest smoke helper load segment"
-                )
-            executable_entry |= bool(
-                flags & 1 and address <= entry and entry + 4 <= address + filesz
-            )
-    if not executable_entry:
+            ) from None
+        if exc.code == "INVALID_LOAD_SEGMENT":
+            raise SystemdVmError(
+                "Invalid Steam Frame guest smoke helper load segment"
+            ) from None
+        if exc.code == "ENTRY_NOT_EXECUTABLE":
+            raise SystemdVmError(
+                "Steam Frame guest smoke helper entry is not backed by executable bytes"
+            ) from None
         raise SystemdVmError(
-            "Steam Frame guest smoke helper entry is not backed by executable bytes"
-        )
+            "Expected a static ARM64 Steam Frame guest smoke executable"
+        ) from None
+    except (ArtifactEngineUnavailable, ImportError) as exc:
+        raise SystemdVmError(
+            "The offline Rust artifact engine is unavailable or incompatible."
+        ) from exc
 
 
 def _is_inside_repo(path: Path) -> bool:
