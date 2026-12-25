@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -50,6 +50,168 @@ StandardError=tty
 TTYPath=/dev/console
 TimeoutStartSec=20s
 ";
+const SERVICES_TARGET_UNIT: &str = "\
+[Unit]
+Description=Frico curated FOSS composed boot services
+DefaultDependencies=no
+AllowIsolate=yes
+Wants=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service
+Requires=frico-compose-witness.service
+After=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service frico-compose-witness.service
+";
+const JOURNALD_SOCKET_UNIT: &str = "\
+[Unit]
+Description=Journal Socket
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+[Socket]
+ListenDatagram=/run/systemd/journal/socket
+ListenStream=/run/systemd/journal/stdout
+PassCredentials=yes
+PassSecurity=yes
+Service=systemd-journald.service
+SocketMode=0666
+";
+const JOURNALD_SERVICE_UNIT: &str = "\
+[Unit]
+Description=Journal Service
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+Requires=systemd-journald.socket
+After=systemd-journald.socket
+[Service]
+Type=notify
+Sockets=systemd-journald.socket
+ExecStart=/usr/lib/systemd/systemd-journald
+RuntimeDirectory=systemd/journal
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_SYS_PTRACE CAP_SYSLOG CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID CAP_MAC_OVERRIDE
+DeviceAllow=char-* rw
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+ProtectClock=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+StandardOutput=null
+StandardError=null
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+TimeoutStartSec=30s
+Restart=no
+";
+const SYSUSERS_UNIT: &str = "\
+[Unit]
+Description=Create System Users
+DefaultDependencies=no
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemd-sysusers
+TimeoutStartSec=30s
+";
+const LDCONFIG_UNIT: &str = "\
+[Unit]
+Description=Build Private RAM Linker Cache
+DefaultDependencies=no
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ProtectSystem=strict
+ReadWritePaths=/run/frico-compose/cache
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+ExecStart=/usr/bin/ldconfig -i -X -C /run/frico-compose/cache/ld.so.cache
+TimeoutStartSec=30s
+";
+const DBUS_SOCKET_UNIT: &str = "\
+[Unit]
+Description=D-Bus System Message Bus Socket
+DefaultDependencies=no
+Requires=systemd-sysusers.service
+After=systemd-sysusers.service
+[Socket]
+ListenStream=/run/dbus/system_bus_socket
+Service=dbus-broker.service
+";
+const DBUS_BROKER_UNIT: &str = "\
+[Unit]
+Description=D-Bus System Message Bus
+DefaultDependencies=no
+Requires=dbus.socket systemd-journald.socket systemd-sysusers.service
+After=dbus.socket systemd-journald.socket systemd-sysusers.service
+[Service]
+Type=notify-reload
+Sockets=dbus.socket
+OOMScoreAdjust=-900
+LimitNOFILE=16384
+ProtectSystem=full
+PrivateTmp=true
+PrivateDevices=true
+ExecStart=/usr/bin/dbus-broker-launch --scope system --audit
+TimeoutStartSec=30s
+";
+const LOGIND_UNIT: &str = "\
+[Unit]
+Description=User Login Management
+DefaultDependencies=no
+Requires=dbus.socket dbus.service systemd-sysusers.service
+After=dbus.socket dbus.service systemd-sysusers.service
+[Service]
+BusName=org.freedesktop.login1
+Type=notify-reload
+ExecStart=/usr/lib/systemd/systemd-logind
+RuntimeDirectory=systemd/sessions systemd/seats systemd/users systemd/inhibit systemd/shutdown
+RuntimeDirectoryPreserve=yes
+StateDirectory=systemd/linger
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MAC_ADMIN CAP_AUDIT_CONTROL CAP_CHOWN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_TTY_CONFIG CAP_LINUX_IMMUTABLE
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+ReadWritePaths=/etc /run
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+TimeoutStartSec=30s
+Restart=no
+";
+const SERVICES_WITNESS_UNIT: &str = "\
+[Unit]
+Description=Frico composed boot services witness
+DefaultDependencies=no
+Wants=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service
+After=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+[Service]
+Type=oneshot
+ExecStart=/run/frico-compose/witness
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TimeoutStartSec=60s
+";
 
 fn same_directory(a: &Path, b: &Path) -> Check {
     let a = fs::symlink_metadata(a).map_err(|_| "system_metadata")?;
@@ -67,8 +229,42 @@ fn write_runtime(relative: &str, data: &[u8], mode: u32) -> Check {
         .map_err(|_| "stage_runtime")
 }
 
+fn stage_units(services: bool) -> Check {
+    if !services {
+        write_runtime(
+            "systemd/system/frico-compose-boot.target",
+            TARGET_UNIT.as_bytes(),
+            0o400,
+        )?;
+        return write_runtime(
+            "systemd/system/frico-compose-witness.service",
+            WITNESS_UNIT.as_bytes(),
+            0o400,
+        );
+    }
+    for (name, body) in [
+        ("frico-compose-boot.target", SERVICES_TARGET_UNIT),
+        ("systemd-journald.socket", JOURNALD_SOCKET_UNIT),
+        ("systemd-journald.service", JOURNALD_SERVICE_UNIT),
+        ("systemd-sysusers.service", SYSUSERS_UNIT),
+        ("frico-compose-ldconfig.service", LDCONFIG_UNIT),
+        ("dbus.socket", DBUS_SOCKET_UNIT),
+        ("dbus-broker.service", DBUS_BROKER_UNIT),
+        ("systemd-logind.service", LOGIND_UNIT),
+        ("frico-compose-witness.service", SERVICES_WITNESS_UNIT),
+    ] {
+        write_runtime(&format!("systemd/system/{name}"), body.as_bytes(), 0o400)?;
+    }
+    symlink(
+        "dbus-broker.service",
+        Path::new(mounts::runtime_path()).join("systemd/system/dbus.service"),
+    )
+    .map_err(|_| "stage_runtime")
+}
+
 fn boot(nonce: &str) -> Check<Infallible> {
     mounts::configure()?;
+    let services = read_services_flag(Path::new(SERVICES_FLAG), (0, 0))?;
     let pins = pins::Pins::parse(BUILD_PINS)?;
     let context = pins.context(nonce);
     let witness = bounded_read("/boot-witness", pins::MAX_EXEC).map_err(|_| "witness_input")?;
@@ -99,24 +295,16 @@ fn boot(nonce: &str) -> Check<Infallible> {
     }
     mounts::lower(&pins)?;
     inventory::verify()?;
-    loader::verify()?;
-    mounts::runtime()?;
+    loader::verify(services)?;
+    mounts::runtime(services)?;
     write_runtime("frico-compose/witness", &witness, 0o500)?;
-    write_runtime(
-        "frico-compose/context",
-        format!("{nonce}\n{context}\n").as_bytes(),
-        0o400,
-    )?;
-    write_runtime(
-        "systemd/system/frico-compose-boot.target",
-        TARGET_UNIT.as_bytes(),
-        0o400,
-    )?;
-    write_runtime(
-        "systemd/system/frico-compose-witness.service",
-        WITNESS_UNIT.as_bytes(),
-        0o400,
-    )?;
+    let context_record = if services {
+        format!("{nonce}\n{context}\n{SERVICES_POLICY}\n")
+    } else {
+        format!("{nonce}\n{context}\n")
+    };
+    write_runtime("frico-compose/context", context_record.as_bytes(), 0o400)?;
+    stage_units(services)?;
     mounts::writable_root()?;
     inspect_fs(c"/sysroot", 0x794c_7630, false, false)?;
     mounts::switch_root()?;

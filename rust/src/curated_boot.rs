@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use artifact_integrity::curated_boot::{
     AdmissionError, MAX_CONSOLE_BYTES, MAX_STATIC_ARTIFACT_BYTES, boot_context_sha256,
-    format_compose_boot_pins, is_static_aarch64_exec, verify_boot_evidence, verify_disk_owners,
+    boot_services_digest_sha256, format_compose_boot_pins, is_static_aarch64_exec,
+    verify_boot_evidence, verify_boot_services_evidence, verify_disk_owners,
     verify_guest_source_bundle, verify_readback, verify_staged,
 };
 use artifact_integrity::digest::Sha256Digest;
@@ -26,6 +27,8 @@ pub(crate) enum Operation {
     BootPins,
     BootContext,
     BootEvidence,
+    BootServicesDigest,
+    BootServicesEvidence,
 }
 
 fn open_cwd(require_0700: bool) -> Result<(rustix::fd::OwnedFd, (u32, u32)), AdmissionError> {
@@ -190,7 +193,20 @@ fn run_boot_context() -> ExitCode {
     }
 }
 
-fn run_boot_evidence() -> ExitCode {
+fn run_boot_services_digest() -> ExitCode {
+    let Ok(line) = read_bounded_line(128) else {
+        println!("{}", AdmissionError::Invalid);
+        return ExitCode::from(2);
+    };
+    let Ok(context_sha) = Sha256Digest::parse_strict(&line) else {
+        println!("{}", AdmissionError::Invalid);
+        return ExitCode::from(2);
+    };
+    println!("{}", boot_services_digest_sha256(&context_sha).to_hex());
+    ExitCode::SUCCESS
+}
+
+fn run_boot_evidence(require_services: bool) -> ExitCode {
     let mut payload = Vec::new();
     let max_total = MAX_CONSOLE_BYTES + 128;
     let Ok(n) = io::stdin()
@@ -222,9 +238,18 @@ fn run_boot_evidence() -> ExitCode {
         return ExitCode::from(2);
     };
     let console = &payload[nl + 1..];
-    match verify_boot_evidence(parts[0], &expected, console) {
+    let outcome = if require_services {
+        verify_boot_services_evidence(parts[0], &expected, console)
+    } else {
+        verify_boot_evidence(parts[0], &expected, console)
+    };
+    match outcome {
         Ok(()) => {
-            println!("curated_boot_evidence_pass_v1");
+            if require_services {
+                println!("curated_boot_services_evidence_pass_v1");
+            } else {
+                println!("curated_boot_evidence_pass_v1");
+            }
             ExitCode::SUCCESS
         }
         Err(reason) => {
@@ -253,7 +278,9 @@ fn check(operation: Operation) -> Result<(), AdmissionError> {
         Operation::StaticElf
         | Operation::BootPins
         | Operation::BootContext
-        | Operation::BootEvidence => Err(AdmissionError::Invalid),
+        | Operation::BootEvidence
+        | Operation::BootServicesDigest
+        | Operation::BootServicesEvidence => Err(AdmissionError::Invalid),
     }
 }
 
@@ -262,7 +289,9 @@ pub(crate) fn run(operation: Operation) -> ExitCode {
         Operation::StaticElf => run_static_elf(),
         Operation::BootPins => run_boot_pins(),
         Operation::BootContext => run_boot_context(),
-        Operation::BootEvidence => run_boot_evidence(),
+        Operation::BootEvidence => run_boot_evidence(false),
+        Operation::BootServicesDigest => run_boot_services_digest(),
+        Operation::BootServicesEvidence => run_boot_evidence(true),
         _ => match check(operation) {
             Ok(()) => {
                 println!("curated_fixture_verified_v1");

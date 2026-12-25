@@ -9,11 +9,12 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use artifact_integrity::curated_boot::{
-    AdmissionError, BASE_ROOT_INDEX_SHA256, BootEvidenceError, COMPOSE_BOOT_PINS_BYTES,
-    CURATED_SUBVOLID, CURATED_VOLUME_BYTES, FOSS_COMPOSE_BOOT_PROTOCOL, TARGET_INDEX_SHA256,
-    TARGET_TREE_SHA256, boot_context_sha256, format_compose_boot_pins, inventory_digest_for_test,
-    is_static_aarch64_exec, verify_boot_evidence, verify_guest_source_bundle,
-    verify_owner_listing, verify_staged_custom_for_test,
+    AdmissionError, BASE_ROOT_INDEX_SHA256, BOOT_SERVICES_FILE_CONTENT, BootEvidenceError,
+    COMPOSE_BOOT_PINS_BYTES, CURATED_SUBVOLID, CURATED_VOLUME_BYTES, FOSS_COMPOSE_BOOT_PROTOCOL,
+    FOSS_COMPOSE_SERVICES_PROTOCOL, TARGET_INDEX_SHA256, TARGET_TREE_SHA256, boot_context_sha256,
+    boot_services_digest_sha256, format_compose_boot_pins, inventory_digest_for_test,
+    is_static_aarch64_exec, verify_boot_evidence, verify_boot_services_evidence,
+    verify_guest_source_bundle, verify_owner_listing, verify_staged_custom_for_test,
 };
 use artifact_integrity::digest::Sha256Digest;
 use tempfile::{TempDir, tempdir};
@@ -402,5 +403,183 @@ fn boot_pins_context_and_evidence_bind_path_independent_target_tree() {
     assert_eq!(
         verify_boot_evidence(nonce, &ctx, stray.as_bytes()),
         Err(BootEvidenceError::InvalidEvidence)
+    );
+}
+
+#[test]
+fn boot_services_digest_and_evidence_enforce_order_and_reject_cross_mode_or_downgrade() {
+    assert_eq!(FOSS_COMPOSE_SERVICES_PROTOCOL, "foss-compose-services-v1");
+    assert_eq!(BOOT_SERVICES_FILE_CONTENT, b"foss-compose-services-v1\n");
+
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let vol = Sha256Digest::of(b"volume");
+    let wit = Sha256Digest::of(b"witness");
+    let ctx = boot_context_sha256(nonce, &vol, &wit).unwrap();
+    let other_ctx = boot_context_sha256("fedcba9876543210fedcba9876543210", &vol, &wit).unwrap();
+
+    // Exact 9-line LF-terminated ASCII preimage without commas or extra whitespace.
+    let expected_svc_preimage = format!(
+        "foss-compose-services-v1\n{}\nsysusers\nldconfig\ndbus-broker\nlogind\nsystemd1-architecture\nlogin1-idle-hint\ntarget-loader\n",
+        ctx.to_hex(),
+    );
+    assert_eq!(expected_svc_preimage.lines().count(), 9);
+    let svc = boot_services_digest_sha256(&ctx);
+    assert_eq!(svc, Sha256Digest::of(expected_svc_preimage.as_bytes()));
+    assert_ne!(svc, ctx);
+    assert_ne!(svc, boot_services_digest_sha256(&other_ctx));
+
+    let services_console = format!(
+        "[    0.100000] Booting Linux\r\n\
+         FRICO_COMPOSE_BOOT {nonce} handoff {}\r\n\
+         [    1.200000] systemd[1]: Reached target\r\n\
+         FRICO_COMPOSE_BOOT {nonce} services {}\r\n\
+         FRICO_COMPOSE_BOOT {nonce} pass {}\r\n\
+         [    3.456789] reboot: Power down\r\n",
+        ctx.to_hex(),
+        svc.to_hex(),
+        ctx.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, services_console.as_bytes()),
+        Ok(())
+    );
+
+    // Cross-mode confusion: minimal boot MUST reject any services marker.
+    assert_eq!(
+        verify_boot_evidence(nonce, &ctx, services_console.as_bytes()),
+        Err(BootEvidenceError::InvalidEvidence)
+    );
+
+    // Downgrade attempt: boot-services MUST reject minimal console lacking services marker.
+    let minimal_console = format!(
+        "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+         FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+         reboot: Power down\n",
+        ctx.to_hex(),
+        ctx.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_evidence(nonce, &ctx, minimal_console.as_bytes()),
+        Ok(())
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, minimal_console.as_bytes()),
+        Err(BootEvidenceError::InvalidEvidence)
+    );
+
+    // Services marker carrying context digest instead of services digest -> ContextMismatch.
+    let wrong_svc_digest = format!(
+        "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+         FRICO_COMPOSE_BOOT {nonce} services {}\n\
+         FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+         reboot: Power down\n",
+        ctx.to_hex(),
+        ctx.to_hex(),
+        ctx.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, wrong_svc_digest.as_bytes()),
+        Err(BootEvidenceError::ContextMismatch)
+    );
+
+    // Ordering violations, duplicate services, prefix-polluted line, malformed digest -> InvalidEvidence.
+    let invalid_cases = [
+        // services before handoff
+        format!(
+            "FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+             FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+             reboot: Power down\n",
+            svc.to_hex(),
+            ctx.to_hex(),
+            ctx.to_hex(),
+        ),
+        // services after pass
+        format!(
+            "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+             FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+             FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             reboot: Power down\n",
+            ctx.to_hex(),
+            ctx.to_hex(),
+            svc.to_hex(),
+        ),
+        // duplicate services
+        format!(
+            "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+             FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+             reboot: Power down\n",
+            ctx.to_hex(),
+            svc.to_hex(),
+            svc.to_hex(),
+            ctx.to_hex(),
+        ),
+        // prefix-polluted line (safe refusal policy retained)
+        format!(
+            "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+             [  1.234] FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+             reboot: Power down\n",
+            ctx.to_hex(),
+            svc.to_hex(),
+            ctx.to_hex(),
+        ),
+        // uppercase hex digest
+        format!(
+            "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+             FRICO_COMPOSE_BOOT {nonce} services {}\n\
+             FRICO_COMPOSE_BOOT {nonce} pass {}\n\
+             reboot: Power down\n",
+            ctx.to_hex(),
+            svc.to_hex().to_uppercase(),
+            ctx.to_hex(),
+        ),
+    ];
+    for case in &invalid_cases {
+        assert_eq!(
+            verify_boot_services_evidence(nonce, &ctx, case.as_bytes()),
+            Err(BootEvidenceError::InvalidEvidence)
+        );
+    }
+
+    // Missing pass after services -> Incomplete.
+    let no_pass = format!(
+        "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+         FRICO_COMPOSE_BOOT {nonce} services {}\n\
+         reboot: Power down\n",
+        ctx.to_hex(),
+        svc.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, no_pass.as_bytes()),
+        Err(BootEvidenceError::Incomplete)
+    );
+
+    // Missing poweroff after pass -> UncleanShutdown.
+    let no_poweroff = format!(
+        "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+         FRICO_COMPOSE_BOOT {nonce} services {}\n\
+         FRICO_COMPOSE_BOOT {nonce} pass {}\n",
+        ctx.to_hex(),
+        svc.to_hex(),
+        ctx.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, no_poweroff.as_bytes()),
+        Err(BootEvidenceError::UncleanShutdown)
+    );
+
+    // Explicit fail token preserved in services mode.
+    let fail_console = format!(
+        "FRICO_COMPOSE_BOOT {nonce} handoff {}\n\
+         FRICO_COMPOSE_BOOT {nonce} fail dbus_broker\n\
+         reboot: Power down\n",
+        ctx.to_hex(),
+    );
+    assert_eq!(
+        verify_boot_services_evidence(nonce, &ctx, fail_console.as_bytes()),
+        Err(BootEvidenceError::GuestFailed("dbus_broker".to_owned()))
     );
 }

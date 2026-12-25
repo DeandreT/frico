@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -13,16 +13,23 @@ const OVERLAY_MAGIC: u64 = 0x794c_7630;
 const BTRFS_MAGIC: u64 = 0x9123_683e;
 const TMPFS_MAGIC: u64 = libc::TMPFS_MAGIC as u64;
 
-fn context(bytes: &[u8]) -> Check<(&str, &str)> {
-    let (nonce, digest) = std::str::from_utf8(bytes)
+fn context(bytes: &[u8]) -> Check<(&str, &str, bool)> {
+    let text = std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
-        .and_then(|text| text.split_once('\n'))
         .ok_or("witness_context")?;
+    let mut lines = text.split('\n');
+    let nonce = lines.next().ok_or("witness_context")?;
+    let digest = lines.next().ok_or("witness_context")?;
     if !is_hex(nonce, 32) || !is_hex(digest, 64) {
         return Err("witness_context");
     }
-    Ok((nonce, digest))
+    let services = match lines.next() {
+        None => false,
+        Some(policy) if policy == SERVICES_POLICY && lines.next().is_none() => true,
+        Some(_) => return Err("witness_context"),
+    };
+    Ok((nonce, digest, services))
 }
 
 fn witness(nonce: &str) -> Check {
@@ -33,27 +40,7 @@ fn witness(nonce: &str) -> Check {
     {
         return Err("witness_not_systemd_service");
     }
-    let executable = "/proc/1/exe";
-    let running = fs::metadata(executable).map_err(|_| "witness_pid1")?;
-    let expected = fs::symlink_metadata(SYSTEMD).map_err(|_| "witness_pid1")?;
-    if !only_directories(Path::new("/"), "usr/lib/systemd")
-        || !expected.is_file()
-        || !running.is_file()
-        || running.len() > 8 * 1024 * 1024
-        || (running.dev(), running.ino()) != (expected.dev(), expected.ino())
-        || fs::read_link(executable).map_err(|_| "witness_pid1")? != Path::new(SYSTEMD)
-        || file_digest(SYSTEMD, 8 * 1024 * 1024).map_err(|_| "witness_pid1")? != SYSTEMD_SHA
-    {
-        return Err("witness_pid1");
-    }
-    let running_file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(executable)
-        .map_err(|_| "witness_pid1")?;
-    if digest_reader(running_file, running.len()).map_err(|_| "witness_pid1")? != SYSTEMD_SHA {
-        return Err("witness_pid1");
-    }
+    verify_process_exe(1, SYSTEMD, SYSTEMD_SHA, "witness_pid1")?;
     inspect_fs(c"/", OVERLAY_MAGIC, false, false)?;
     inspect_fs(
         c"/run/frico-compose/backing/system",
@@ -117,15 +104,27 @@ fn witness(nonce: &str) -> Check {
 }
 
 fn main() -> ExitCode {
-    let raw = bounded_read("/run/frico-compose/context", 98);
+    let raw = bounded_read("/run/frico-compose/context", 128);
     let result = raw
         .as_deref()
         .map_err(|_| "witness_context")
         .and_then(context);
     let outcome = match result {
-        Ok((nonce, digest)) => match witness(nonce) {
+        Ok((nonce, digest, run_services)) => match witness(nonce).and_then(|()| {
+            if run_services {
+                services::verify_all()
+            } else {
+                Ok(())
+            }
+        }) {
             Ok(()) => {
-                return if emit(nonce, "pass", digest).is_ok() {
+                let emitted = if run_services {
+                    emit(nonce, "services", &services_digest(digest))
+                        .and_then(|()| emit(nonce, "pass", digest))
+                } else {
+                    emit(nonce, "pass", digest)
+                };
+                return if emitted.is_ok() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::FAILURE
@@ -145,9 +144,18 @@ mod tests {
 
     #[test]
     fn witness_context_rejects_truncated_and_extended_records() {
-        let good = format!("{}\n{}\n", "a".repeat(32), "b".repeat(64));
-        assert!(context(good.as_bytes()).is_ok());
-        assert!(context(good.trim_end().as_bytes()).is_err());
-        assert!(context(format!("{good}pass\n").as_bytes()).is_err());
+        let minimal = format!("{}\n{}\n", "a".repeat(32), "b".repeat(64));
+        assert_eq!(
+            context(minimal.as_bytes()),
+            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], false))
+        );
+        let with_services = format!("{minimal}{SERVICES_POLICY}\n");
+        assert_eq!(
+            context(with_services.as_bytes()),
+            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], true))
+        );
+        assert!(context(minimal.trim_end().as_bytes()).is_err());
+        assert!(context(format!("{minimal}pass\n").as_bytes()).is_err());
+        assert!(context(format!("{with_services}extra\n").as_bytes()).is_err());
     }
 }

@@ -373,7 +373,7 @@ fn verify_inspection(text: &str, subvol: u64) -> Check {
     (seen == [true; 3]).then_some(()).ok_or("mount_contract")
 }
 
-pub fn runtime() -> Check {
+pub fn runtime(services: bool) -> Check {
     mount(
         "tmpfs",
         RUNTIME,
@@ -389,6 +389,9 @@ pub fn runtime() -> Check {
         "systemd/system",
     ] {
         create(&format!("{RUNTIME}/{suffix}"))?;
+    }
+    if services {
+        create(&format!("{RUNTIME}/frico-compose/cache"))?;
     }
     Ok(())
 }
