@@ -139,7 +139,9 @@ class SealedHandoffTests(unittest.TestCase):
             )
             self.assertEqual(evidence.result, "invalid_evidence")
 
-    def test_loader_fixture_digest_requires_a_single_pre_result_metadata_marker(self) -> None:
+    def test_loader_fixture_digest_requires_a_single_pre_result_metadata_marker(
+        self,
+    ) -> None:
         nonce = "a" * 32
         marker = f"FRICO_COMPOSE_BTRFS {nonce} ".encode()
         receipt = f"FRICO_LOADER_FIXTURE {nonce} ".encode()
@@ -160,7 +162,9 @@ class SealedHandoffTests(unittest.TestCase):
             self.assertEqual(refused.result, "invalid_evidence")
             self.assertIsNone(refused.loader_fixture_sha256)
 
-    def test_session_receipt_rejects_stale_forged_reordered_and_unrequested_results(self) -> None:
+    def test_session_receipt_rejects_stale_forged_reordered_and_unrequested_results(
+        self,
+    ) -> None:
         nonce = "a" * 32
         marker = f"FRICO_COMPOSE_BTRFS {nonce} ".encode()
         finish = marker + b"pass 5 1 1 0\n" + marker + b"shutdown\nreboot: Power down\n"
@@ -172,7 +176,8 @@ class SealedHandoffTests(unittest.TestCase):
         observed = compose._evidence(receipt + finish, nonce, 5, TARGET, False, request)
         self.assertEqual(observed.session_binding, ("pass", digest))
         for raw in (
-            finish, receipt + receipt + finish,
+            finish,
+            receipt + receipt + finish,
             finish + receipt,
             receipt.replace(nonce.encode(), b"d" * 32) + finish,
             receipt.replace(b" pass ", b" wrong_main ") + finish,
@@ -184,18 +189,30 @@ class SealedHandoffTests(unittest.TestCase):
         for stale in (
             selection.request(nonce, "d" * 64, 5, TARGET.index),
             selection.request(nonce, "c" * 64, 257, TARGET.index),
-            replace(selection, target_sha256="d" * 64).request(nonce, "c" * 64, 5, TARGET.index),
+            replace(selection, target_sha256="d" * 64).request(
+                nonce, "c" * 64, 5, TARGET.index
+            ),
             selection.request(nonce, "c" * 64, 5, b"replacement-index"),
-            replace(selection, sha256="d" * 64).request(nonce, "c" * 64, 5, TARGET.index),
+            replace(selection, sha256="d" * 64).request(
+                nonce, "c" * 64, 5, TARGET.index
+            ),
         ):
             self.assertEqual(
-                compose._evidence(receipt + finish, nonce, 5, TARGET, False, stale).result,
+                compose._evidence(
+                    receipt + finish, nonce, 5, TARGET, False, stale
+                ).result,
                 "invalid_evidence",
             )
-        self.assertEqual(compose._evidence(receipt + finish, nonce, 5, TARGET, False).result, "invalid_evidence")
+        self.assertEqual(
+            compose._evidence(receipt + finish, nonce, 5, TARGET, False).result,
+            "invalid_evidence",
+        )
         # A mount or composition refusal occurs before a loader receipt is due.
         failed = finish.replace(b"pass 5 1 1 0", b"fail lower_mount")
-        self.assertEqual(compose._evidence(failed, nonce, 5, TARGET, False, request).result, "lower_mount")
+        self.assertEqual(
+            compose._evidence(failed, nonce, 5, TARGET, False, request).result,
+            "lower_mount",
+        )
 
     def _selector_case(self) -> tuple[receiver.SelectionPins, dict[str, object]]:
         pins = receiver.SelectionPins(

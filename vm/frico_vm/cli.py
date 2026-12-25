@@ -12,10 +12,10 @@ from typing import Any
 
 from . import __version__
 from .ext4_root import (
-    Ext4RootError,
-    OverlayMountSpec,
     STEAMFRAME_INIT_PATH,
     STEAMFRAME_SMOKE_TARGET,
+    Ext4RootError,
+    OverlayMountSpec,
     build_ext4_rootfs,
     verify_steamframe_joint_inputs,
 )
@@ -23,10 +23,17 @@ from .initramfs import InitramfsError, build_initramfs
 from .manifest import DEFAULT_MANIFEST_PATH, ManifestError, load_manifest, verify_inputs
 from .native_boot import (
     NativeBootError,
+    NativeBootReport,
     run_native_filesystem_boot_check,
     verify_native_boot_inputs,
 )
-from .runner import ALLOWED_CPUS, ALLOWED_PROBE_MODES, RunnerError, run_qemu_boot_probe
+from .runner import (
+    ALLOWED_CPUS,
+    ALLOWED_PROBE_MODES,
+    BootProbeReport,
+    RunnerError,
+    run_qemu_boot_probe,
+)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
@@ -48,7 +55,9 @@ def _parse_overlay_spec(raw: str, *, verify_manifest: bool) -> OverlayMountSpec:
 
 
 def _cmd_manifest(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     if args.format == "json":
         _emit_json(manifest.to_dict())
         return 0
@@ -64,10 +73,14 @@ def _cmd_manifest(args: argparse.Namespace) -> int:
     if manifest.alternate_kernels:
         print("Alt Kernels :")
         for kname, kspec in sorted(manifest.alternate_kernels.items()):
-            print(f"  - {kname}: {kspec.filename} ({kspec.size} bytes, {kspec.license})")
+            print(
+                f"  - {kname}: {kspec.filename} ({kspec.size} bytes, {kspec.license})"
+            )
             print(f"    URL     : {kspec.url}")
             print(f"    SHA-256 : {kspec.sha256}")
-    print(f"Base Pkgs   : {len(manifest.packages)} FOSS Holo Core aarch64 preview packages")
+    print(
+        f"Base Pkgs   : {len(manifest.packages)} FOSS Holo Core aarch64 preview packages"
+    )
     for pkg in manifest.packages:
         print(
             f"  - {pkg.name} {pkg.version} [{pkg.repo}] ({pkg.size} bytes, {', '.join(pkg.license)})"
@@ -75,7 +88,9 @@ def _cmd_manifest(args: argparse.Namespace) -> int:
         print(f"    SHA-256 : {pkg.sha256}")
         print(f"    Files   : {', '.join(pkg.extract_files)}")
     if manifest.xr_profile is not None:
-        print(f"XR Profile  : {len(manifest.xr_profile.packages)} optional Holo Core OpenXR packages")
+        print(
+            f"XR Profile  : {len(manifest.xr_profile.packages)} optional Holo Core OpenXR packages"
+        )
         for pkg in manifest.xr_profile.packages:
             print(
                 f"  - {pkg.name} {pkg.version} [{pkg.repo}] ({pkg.size} bytes, {', '.join(pkg.license)})"
@@ -93,21 +108,31 @@ def _cmd_manifest(args: argparse.Namespace) -> int:
                 f"  - {pkg.name} {pkg.version} [{pkg.repo}] ({pkg.size} bytes, {', '.join(pkg.license)})"
             )
             print(f"    SHA-256 : {pkg.sha256}")
-    print("Scope       : Host QEMU ARM64 virt only (pico4_hardware_booted=False, steamvr_executed=False)")
+    print(
+        "Scope       : Host QEMU ARM64 virt only (pico4_hardware_booted=False, steamvr_executed=False)"
+    )
     return 0
 
 
 def _cmd_verify_inputs(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     enable_ext4 = args.root_mode == "ext4"
     steamframe = bool(getattr(args, "steamframe", False))
     xr_driver_probe_bin = (
-        Path(args.xr_driver_probe_bin) if getattr(args, "xr_driver_probe_bin", None) else None
+        Path(args.xr_driver_probe_bin)
+        if getattr(args, "xr_driver_probe_bin", None)
+        else None
     )
     if steamframe and not enable_ext4:
         raise RunnerError("--steamframe requires --root-mode ext4")
-    if xr_driver_probe_bin is not None and not (enable_ext4 and steamframe and args.enable_xr):
-        raise RunnerError("--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr")
+    if xr_driver_probe_bin is not None and not (
+        enable_ext4 and steamframe and args.enable_xr
+    ):
+        raise RunnerError(
+            "--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr"
+        )
     if steamframe:
         report = verify_steamframe_joint_inputs(
             manifest,
@@ -117,7 +142,9 @@ def _cmd_verify_inputs(args: argparse.Namespace) -> int:
             allow_unpinned_kernel=args.allow_unpinned_kernel,
             enable_xr=args.enable_xr,
             xr_probe_bin=Path(args.xr_probe_bin) if args.xr_probe_bin else None,
-            xr_mock_runtime=Path(args.xr_mock_runtime) if args.xr_mock_runtime else None,
+            xr_mock_runtime=Path(args.xr_mock_runtime)
+            if args.xr_mock_runtime
+            else None,
             xr_driver_probe_bin=xr_driver_probe_bin,
         )
     else:
@@ -130,7 +157,9 @@ def _cmd_verify_inputs(args: argparse.Namespace) -> int:
             enable_xr=args.enable_xr,
             enable_ext4=enable_ext4,
             xr_probe_bin=Path(args.xr_probe_bin) if args.xr_probe_bin else None,
-            xr_mock_runtime=Path(args.xr_mock_runtime) if args.xr_mock_runtime else None,
+            xr_mock_runtime=Path(args.xr_mock_runtime)
+            if args.xr_mock_runtime
+            else None,
         )
     if args.format == "json":
         _emit_json(report.to_dict())
@@ -151,14 +180,18 @@ def _cmd_verify_inputs(args: argparse.Namespace) -> int:
             )
         for item in report.verified_inputs:
             pin_label = "pinned" if item.pinned else "caller-unpinned"
-            print(f"  [OK] {item.role:18s} {item.name:30s} ({pin_label}, {item.size} bytes)")
+            print(
+                f"  [OK] {item.role:18s} {item.name:30s} ({pin_label}, {item.size} bytes)"
+            )
         for err in report.errors:
             print(f"  [FAIL] {err}")
     return 0 if report.passed else 2
 
 
 def _cmd_build_initramfs(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     report = build_initramfs(
         manifest,
         Path(args.inputs_dir),
@@ -174,18 +207,22 @@ def _cmd_build_initramfs(args: argparse.Namespace) -> int:
         _emit_json(report.to_dict())
     else:
         print(f"Built deterministic Holo Core aarch64 initramfs: {report.output_path}")
-        print(f"  Profile : kernel={report.kernel_profile} enable_xr={report.enable_xr}")
+        print(
+            f"  Profile : kernel={report.kernel_profile} enable_xr={report.enable_xr}"
+        )
         print(f"  Size    : {report.size} bytes ({report.entry_count} cpio entries)")
         print(f"  SHA-256 : {report.sha256}")
         print(f"  Files   : {', '.join(report.extracted_files)}")
     return 0
 
 
-def _print_boot_report(report: Any, *, include_console: bool) -> None:
+def _print_boot_report(report: BootProbeReport, *, include_console: bool) -> None:
     status = "PASS" if report.overall_passed else "FAIL"
     print(f"Frico Isolated ARM64 QEMU Boot Probe: {status}")
     print("=" * 72)
-    driver_suffix = ", driver_smoke=True" if getattr(report, "expect_driver_smoke", False) else ""
+    driver_suffix = (
+        ", driver_smoke=True" if getattr(report, "expect_driver_smoke", False) else ""
+    )
     print(
         f"Manifest     : {report.manifest_name} "
         f"(root={report.root_mode}, steamframe={report.steamframe}, kernel={report.kernel_profile}, "
@@ -260,7 +297,9 @@ def _print_boot_report(report: Any, *, include_console: bool) -> None:
                 f"api={pos_rt.get('negotiated_api_version', '-')}) "
                 f"neg_rc={gf.get('FRICO_VM_XR_NEG_RC', '-')} ({neg_rt.get('enumerate_extensions_result', '-')})"
             )
-            if report.steamframe and isinstance(report.xr_monado_client_abi_report, dict):
+            if report.steamframe and isinstance(
+                report.xr_monado_client_abi_report, dict
+            ):
                 mc = report.xr_monado_client_abi_report
                 print(
                     f"Monado ABI   : scope={mc.get('scope')} cls={mc.get('classification')} "
@@ -268,14 +307,22 @@ def _print_boot_report(report: Any, *, include_console: bool) -> None:
                     f"create={mc.get('create_instance_result')} ipc_absent={mc.get('ipc_absence_detected')} "
                     f"live_inst={mc.get('live_instance_created')} live_hmd={mc.get('live_hmd_reported')}"
                 )
+            ds: object = getattr(report, "xr_driver_smoke_report", None)
             if (
                 report.steamframe
                 and getattr(report, "expect_driver_smoke", False)
-                and isinstance(getattr(report, "xr_driver_smoke_report", None), dict)
+                and isinstance(ds, dict)
             ):
-                ds = report.xr_driver_smoke_report
-                dabi = ds.get("driver_monado_abi", {}) if isinstance(ds.get("driver_monado_abi"), dict) else {}
-                bvit = ds.get("basalt_vit", {}) if isinstance(ds.get("basalt_vit"), dict) else {}
+                dabi = (
+                    ds.get("driver_monado_abi", {})
+                    if isinstance(ds.get("driver_monado_abi"), dict)
+                    else {}
+                )
+                bvit = (
+                    ds.get("basalt_vit", {})
+                    if isinstance(ds.get("basalt_vit"), dict)
+                    else {}
+                )
                 mld = (
                     ds.get("monado_service_ld_list", {})
                     if isinstance(ds.get("monado_service_ld_list"), dict)
@@ -314,7 +361,9 @@ def _print_boot_report(report: Any, *, include_console: bool) -> None:
 
 
 def _cmd_boot_probe(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     effective_timeout = args.timeout if args.timeout is not None else 30.0
     report = run_qemu_boot_probe(
         manifest,
@@ -341,25 +390,35 @@ def _cmd_boot_probe(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     inputs_dir = Path(args.inputs_dir)
     kernel_override = Path(args.kernel) if args.kernel else None
     xr_probe_bin = Path(args.xr_probe_bin) if args.xr_probe_bin else None
     xr_mock_runtime = Path(args.xr_mock_runtime) if args.xr_mock_runtime else None
     xr_driver_probe_bin = (
-        Path(args.xr_driver_probe_bin) if getattr(args, "xr_driver_probe_bin", None) else None
+        Path(args.xr_driver_probe_bin)
+        if getattr(args, "xr_driver_probe_bin", None)
+        else None
     )
     enable_ext4 = args.root_mode == "ext4"
     steamframe = bool(args.steamframe)
 
-    if xr_driver_probe_bin is not None and not (enable_ext4 and steamframe and args.enable_xr):
-        raise RunnerError("--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr")
+    if xr_driver_probe_bin is not None and not (
+        enable_ext4 and steamframe and args.enable_xr
+    ):
+        raise RunnerError(
+            "--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr"
+        )
 
     overlays: list[OverlayMountSpec] = [
-        _parse_overlay_spec(item, verify_manifest=False) for item in (args.overlay_dir or [])
+        _parse_overlay_spec(item, verify_manifest=False)
+        for item in (args.overlay_dir or [])
     ]
     overlays.extend(
-        _parse_overlay_spec(item, verify_manifest=True) for item in (args.verified_overlay_dir or [])
+        _parse_overlay_spec(item, verify_manifest=True)
+        for item in (args.verified_overlay_dir or [])
     )
 
     if steamframe:
@@ -378,7 +437,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 f"--systemd-unit cannot be overridden in verified --steamframe mode (target is pinned to {STEAMFRAME_SMOKE_TARGET})"
             )
         if args.allow_unpinned_kernel:
-            raise RunnerError("--allow-unpinned-kernel is not allowed in verified --steamframe mode")
+            raise RunnerError(
+                "--allow-unpinned-kernel is not allowed in verified --steamframe mode"
+            )
         effective_init_path = STEAMFRAME_INIT_PATH
         effective_systemd_unit: str | None = STEAMFRAME_SMOKE_TARGET
         effective_timeout = args.timeout if args.timeout is not None else 60.0
@@ -387,14 +448,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         effective_systemd_unit = args.systemd_unit
         effective_timeout = args.timeout if args.timeout is not None else 30.0
         if not enable_ext4 and (
-            overlays or effective_init_path != "/init" or effective_systemd_unit is not None
+            overlays
+            or effective_init_path != "/init"
+            or effective_systemd_unit is not None
         ):
             raise RunnerError(
                 "--overlay-dir, --verified-overlay-dir, --init-path, and --systemd-unit require --root-mode ext4"
             )
 
     if args.enable_xr and (xr_probe_bin is None or xr_mock_runtime is None):
-        raise RunnerError("--enable-xr requires both --xr-probe-bin and --xr-mock-runtime paths")
+        raise RunnerError(
+            "--enable-xr requires both --xr-probe-bin and --xr-mock-runtime paths"
+        )
 
     effective_kp = args.kernel_profile
     if effective_kp is None and enable_ext4 and manifest.ext4_profile is not None:
@@ -427,7 +492,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not verification.passed:
         if args.format == "json":
             _emit_json(
-                {"stage": "verify-inputs", "verification": verification.to_dict(), "overall_passed": False}
+                {
+                    "stage": "verify-inputs",
+                    "verification": verification.to_dict(),
+                    "overall_passed": False,
+                }
             )
         else:
             print("Input verification failed:")
@@ -443,9 +512,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         try:
             workdir_parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise RunnerError(f"Failed creating workdir {workdir_parent}: {exc}") from exc
+            raise RunnerError(
+                f"Failed creating workdir {workdir_parent}: {exc}"
+            ) from exc
 
-    with tempfile.TemporaryDirectory(prefix="frico-vm-run-", dir=workdir_parent) as tmpdir:
+    with tempfile.TemporaryDirectory(
+        prefix="frico-vm-run-", dir=workdir_parent
+    ) as tmpdir:
         tmp_root = Path(tmpdir)
         if enable_ext4:
             ext4_path = tmp_root / "holo-core-rootfs.ext4"
@@ -479,7 +552,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 kernel_profile=effective_kp,
                 allow_unpinned_kernel=args.allow_unpinned_kernel,
                 initramfs_provenance=(
-                    "frico_system_ext4_steamframe_joint" if steamframe else "frico_system_ext4_run"
+                    "frico_system_ext4_steamframe_joint"
+                    if steamframe
+                    else "frico_system_ext4_run"
                 ),
                 expect_xr=args.enable_xr,
                 expect_driver_smoke=(xr_driver_probe_bin is not None),
@@ -488,7 +563,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 systemd_unit=effective_systemd_unit,
                 workdir=tmp_root,
                 steamframe=steamframe,
-                expected_target_digests=build_report.target_member_digests if steamframe else None,
+                expected_target_digests=build_report.target_member_digests
+                if steamframe
+                else None,
             )
             artifact_key = "ext4_rootfs"
         else:
@@ -539,12 +616,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if boot_report.overall_passed else 2
 
 
-def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
+def _print_native_boot_report(
+    report: NativeBootReport, *, include_console: bool
+) -> None:
     status = "PASS" if report.overall_passed else "FAIL"
     print(f"Frico Isolated ARM64 Unmodified Native Filesystem Boot Check: {status}")
     print("=" * 72)
     print(f"Bundle       : {report.bundle_dir}")
-    print(f"Kernel       : {report.kernel_path} (sha256={report.kernel_sha256[:16]}...)")
+    print(
+        f"Kernel       : {report.kernel_path} (sha256={report.kernel_sha256[:16]}...)"
+    )
     print(
         f"Native Ext4  : {report.ext4_path} ({report.ext4_size_before} B, "
         f"before={report.ext4_sha256_before[:16]}..., after={report.ext4_sha256_after[:16]}..., "
@@ -590,8 +671,8 @@ def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
             f"Handshake    : sent={report.handshake_sent} nonce={report.nonce} "
             f"pong={gf.get('FRICO_VM_HANDSHAKE_PONG', '-')}"
         )
-    if isinstance(getattr(report, "system_services_report", None), dict):
-        sr = report.system_services_report
+    sr: object = getattr(report, "system_services_report", None)
+    if isinstance(sr, dict):
         su = sr.get("systemd_sysusers", {})
         lc = sr.get("ldconfig", {})
         rs = sr.get("systemd_random_seed", {})
@@ -615,9 +696,11 @@ def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
             f"(target requested={lg.get('requested_by_target')})"
         )
     ld_ok = sum(1 for v in report.ld_list_results.values() if v.get("ok"))
-    print(f"Native ELF ld: {ld_ok}/{len(report.ld_list_results)} clean via ld.so --list (executed=False)")
-    if isinstance(getattr(report, "standalone_check_report", None), dict):
-        sc = report.standalone_check_report
+    print(
+        f"Native ELF ld: {ld_ok}/{len(report.ld_list_results)} clean via ld.so --list (executed=False)"
+    )
+    sc: object = getattr(report, "standalone_check_report", None)
+    if isinstance(sc, dict):
         print(
             f"Standalone   : rc={sc.get('returncode')} ready={sc.get('ready')} "
             f"ordinary_user={sc.get('ordinary_user_ok')} runtime_dir={sc.get('runtime_dir_ok')} "
@@ -665,13 +748,17 @@ def _print_native_boot_report(report: Any, *, include_console: bool) -> None:
 
 
 def _cmd_native_boot(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH)
+    manifest = load_manifest(
+        Path(args.manifest) if args.manifest else DEFAULT_MANIFEST_PATH
+    )
     bundle_dir = Path(args.bundle_dir)
     inputs_dir = Path(args.inputs_dir)
     ext4_image = Path(args.ext4_image) if args.ext4_image else None
     ext4_manifest = Path(args.ext4_manifest) if args.ext4_manifest else None
     xr_probe_bin = Path(args.xr_probe_bin) if args.xr_probe_bin else None
-    xr_driver_probe_bin = Path(args.xr_driver_probe_bin) if args.xr_driver_probe_bin else None
+    xr_driver_probe_bin = (
+        Path(args.xr_driver_probe_bin) if args.xr_driver_probe_bin else None
+    )
     ephemeral_overlay = bool(getattr(args, "ephemeral_overlay", False))
 
     if args.verify_only:
@@ -690,7 +777,9 @@ def _cmd_native_boot(args: argparse.Namespace) -> int:
         else:
             status = "PASS" if ver.passed else "FAIL"
             mode_label = " [ephemeral-overlay]" if ephemeral_overlay else ""
-            print(f"Frico Native Boot Pre-Check{mode_label}: {status} ({ver.bundle_dir})")
+            print(
+                f"Frico Native Boot Pre-Check{mode_label}: {status} ({ver.bundle_dir})"
+            )
             if ver.ext4_path:
                 print(
                     f"  Native Ext4 : {ver.ext4_path} ({ver.ext4_size_bytes} B, "
@@ -740,12 +829,19 @@ def build_parser() -> argparse.ArgumentParser:
             "with optional OpenXR loader integration) offline (host emulation only)."
         ),
     )
-    parser.add_argument("--version", action="version", version=f"frico-vm {__version__}")
+    parser.add_argument(
+        "--version", action="version", version=f"frico-vm {__version__}"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--manifest", help="Path to pinned runtime manifest JSON (defaults to built-in manifest)")
-        p.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+        p.add_argument(
+            "--manifest",
+            help="Path to pinned runtime manifest JSON (defaults to built-in manifest)",
+        )
+        p.add_argument(
+            "--format", choices=("text", "json"), default="text", help="Output format"
+        )
 
     def add_profile_opts(
         p: argparse.ArgumentParser,
@@ -780,7 +876,10 @@ def build_parser() -> argparse.ArgumentParser:
             help="Enable optional Holo Core libopenxr_loader + Frico ARM64 OpenXR probe checks",
         )
         if include_xr_bins:
-            p.add_argument("--xr-probe-bin", help="Path to compiled ARM64 frico-xr-probe CLI binary")
+            p.add_argument(
+                "--xr-probe-bin",
+                help="Path to compiled ARM64 frico-xr-probe CLI binary",
+            )
             p.add_argument(
                 "--xr-mock-runtime",
                 help="Path to compiled ARM64 libfrico_mock_openxr_runtime.so fixture",
@@ -794,14 +893,25 @@ def build_parser() -> argparse.ArgumentParser:
                     ),
                 )
 
-    p_manifest = sub.add_parser("manifest", help="Print the pinned upstream kernel + Holo Core manifest")
+    p_manifest = sub.add_parser(
+        "manifest", help="Print the pinned upstream kernel + Holo Core manifest"
+    )
     add_common(p_manifest)
     p_manifest.set_defaults(func=_cmd_manifest)
 
-    p_verify = sub.add_parser("verify-inputs", help="Verify local offline inputs against pinned SHA-256 digests")
+    p_verify = sub.add_parser(
+        "verify-inputs",
+        help="Verify local offline inputs against pinned SHA-256 digests",
+    )
     add_common(p_verify)
-    p_verify.add_argument("--inputs-dir", required=True, help="Directory holding offline kernel and Holo Core packages")
-    p_verify.add_argument("--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path")
+    p_verify.add_argument(
+        "--inputs-dir",
+        required=True,
+        help="Directory holding offline kernel and Holo Core packages",
+    )
+    p_verify.add_argument(
+        "--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path"
+    )
     p_verify.add_argument(
         "--allow-unpinned-kernel",
         action="store_true",
@@ -810,18 +920,34 @@ def build_parser() -> argparse.ArgumentParser:
     add_profile_opts(p_verify, include_xr_bins=True, include_root_mode=True)
     p_verify.set_defaults(func=_cmd_verify_inputs)
 
-    p_build = sub.add_parser("build-initramfs", help="Build a deterministic fresh-only cpio.gz initramfs offline")
+    p_build = sub.add_parser(
+        "build-initramfs",
+        help="Build a deterministic fresh-only cpio.gz initramfs offline",
+    )
     add_common(p_build)
-    p_build.add_argument("--inputs-dir", required=True, help="Directory holding verified offline inputs")
-    p_build.add_argument("--output", required=True, help="Fresh destination path for .cpio.gz initramfs")
-    p_build.add_argument("--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path")
+    p_build.add_argument(
+        "--inputs-dir", required=True, help="Directory holding verified offline inputs"
+    )
+    p_build.add_argument(
+        "--output", required=True, help="Fresh destination path for .cpio.gz initramfs"
+    )
+    p_build.add_argument(
+        "--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path"
+    )
     p_build.add_argument("--allow-unpinned-kernel", action="store_true")
     add_profile_opts(p_build, include_xr_bins=True)
     p_build.set_defaults(func=_cmd_build_initramfs)
 
     def add_qemu_opts(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--qemu-bin", help="Explicit qemu-system-aarch64 executable path")
-        p.add_argument("--cpu", choices=ALLOWED_CPUS, default="cortex-a76", help="QEMU ARM64 CPU model")
+        p.add_argument(
+            "--qemu-bin", help="Explicit qemu-system-aarch64 executable path"
+        )
+        p.add_argument(
+            "--cpu",
+            choices=ALLOWED_CPUS,
+            default="cortex-a76",
+            help="QEMU ARM64 CPU model",
+        )
         p.add_argument(
             "--memory-mb",
             type=int,
@@ -835,16 +961,42 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="Wall-clock timeout in seconds (1..120; defaults to 60 in --steamframe mode, else 30)",
         )
-        p.add_argument("--probe-mode", choices=ALLOWED_PROBE_MODES, default="normal", help="Guest probe mode")
-        p.add_argument("--nonce", help="Explicit serial handshake nonce (defaults to random per-run token)")
-        p.add_argument("--include-console", action="store_true", help="Include raw guest serial output")
-        p.add_argument("--workdir", help="Parent directory for temporary files (cleaned up automatically)")
+        p.add_argument(
+            "--probe-mode",
+            choices=ALLOWED_PROBE_MODES,
+            default="normal",
+            help="Guest probe mode",
+        )
+        p.add_argument(
+            "--nonce",
+            help="Explicit serial handshake nonce (defaults to random per-run token)",
+        )
+        p.add_argument(
+            "--include-console",
+            action="store_true",
+            help="Include raw guest serial output",
+        )
+        p.add_argument(
+            "--workdir",
+            help="Parent directory for temporary files (cleaned up automatically)",
+        )
         p.add_argument("--allow-unpinned-kernel", action="store_true")
 
-    p_boot = sub.add_parser("boot-probe", help="Boot a prebuilt initramfs + verified kernel in isolated QEMU ARM64")
+    p_boot = sub.add_parser(
+        "boot-probe",
+        help="Boot a prebuilt initramfs + verified kernel in isolated QEMU ARM64",
+    )
     add_common(p_boot)
-    p_boot.add_argument("--kernel", required=True, help="ARM64 Linux kernel Image/Image.gz path (verified before boot)")
-    p_boot.add_argument("--initramfs", required=True, help="Caller-provided prebuilt initramfs .cpio.gz path")
+    p_boot.add_argument(
+        "--kernel",
+        required=True,
+        help="ARM64 Linux kernel Image/Image.gz path (verified before boot)",
+    )
+    p_boot.add_argument(
+        "--initramfs",
+        required=True,
+        help="Caller-provided prebuilt initramfs .cpio.gz path",
+    )
     add_profile_opts(p_boot, include_xr_bins=False)
     add_qemu_opts(p_boot)
     p_boot.set_defaults(func=_cmd_boot_probe)
@@ -854,8 +1006,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Offline verify inputs, assemble temporary initramfs or ext4 root, boot isolated QEMU ARM64, verify, and clean up",
     )
     add_common(p_run)
-    p_run.add_argument("--inputs-dir", required=True, help="Directory holding offline kernel and package inputs")
-    p_run.add_argument("--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path")
+    p_run.add_argument(
+        "--inputs-dir",
+        required=True,
+        help="Directory holding offline kernel and package inputs",
+    )
+    p_run.add_argument(
+        "--kernel", help="Explicit ARM64 Linux kernel Image/Image.gz path"
+    )
     add_profile_opts(p_run, include_xr_bins=True, include_root_mode=True)
     p_run.add_argument(
         "--overlay-dir",
@@ -929,8 +1087,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Verify native bundle, ext4 cleanliness, kernel pin, and bootstrap inputs offline without booting QEMU",
     )
-    p_native.add_argument("--qemu-bin", help="Explicit qemu-system-aarch64 executable path")
-    p_native.add_argument("--cpu", choices=ALLOWED_CPUS, default="cortex-a76", help="QEMU ARM64 CPU model")
+    p_native.add_argument(
+        "--qemu-bin", help="Explicit qemu-system-aarch64 executable path"
+    )
+    p_native.add_argument(
+        "--cpu", choices=ALLOWED_CPUS, default="cortex-a76", help="QEMU ARM64 CPU model"
+    )
     p_native.add_argument(
         "--memory-mb",
         type=int,
@@ -944,10 +1106,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=60.0,
         help="Wall-clock timeout in seconds (1..120; default 60)",
     )
-    p_native.add_argument("--probe-mode", choices=ALLOWED_PROBE_MODES, default="normal", help="Guest probe mode")
-    p_native.add_argument("--nonce", help="Explicit serial handshake nonce (defaults to random per-run token)")
-    p_native.add_argument("--include-console", action="store_true", help="Include raw guest serial output")
-    p_native.add_argument("--workdir", help="Parent directory for temporary ephemeral files (cleaned up automatically)")
+    p_native.add_argument(
+        "--probe-mode",
+        choices=ALLOWED_PROBE_MODES,
+        default="normal",
+        help="Guest probe mode",
+    )
+    p_native.add_argument(
+        "--nonce",
+        help="Explicit serial handshake nonce (defaults to random per-run token)",
+    )
+    p_native.add_argument(
+        "--include-console", action="store_true", help="Include raw guest serial output"
+    )
+    p_native.add_argument(
+        "--workdir",
+        help="Parent directory for temporary ephemeral files (cleaned up automatically)",
+    )
     p_native.set_defaults(func=_cmd_native_boot)
 
     return parser
@@ -958,6 +1133,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ManifestError, InitramfsError, Ext4RootError, NativeBootError, RunnerError) as exc:
+    except (
+        ManifestError,
+        InitramfsError,
+        Ext4RootError,
+        NativeBootError,
+        RunnerError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

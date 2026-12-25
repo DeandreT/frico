@@ -27,7 +27,9 @@ from .fixtures import _build_valid_native_console, _make_clean_ext4_manifest
 
 
 class NativeBootDspCases(unittest.TestCase):
-    def test_verified_dsp_helper_independent_mixed_legacy_and_tamper_rejected(self) -> None:
+    def test_verified_dsp_helper_independent_mixed_legacy_and_tamper_rejected(
+        self,
+    ) -> None:
         dsp_asset = _import_frico_target_dsp_helper_asset()
         dsp_sha = dsp_asset.DSP_RUNTIME_ELF.sha256
         dsp_size = dsp_asset.DSP_RUNTIME_ELF.size
@@ -71,7 +73,9 @@ class NativeBootDspCases(unittest.TestCase):
         }
 
         # 1. Legacy disk (no DSP helper, no standalone pair) passes without loading DSP pins.
-        man_legacy = _make_clean_ext4_manifest(with_mount_bin=True, with_empty_machine_id=True)
+        man_legacy = _make_clean_ext4_manifest(
+            with_mount_bin=True, with_empty_machine_id=True
+        )
         with mock.patch(
             "frico_vm.native_boot._import_frico_target_dsp_helper_asset",
             side_effect=AssertionError("Legacy disk must not load dsp_helper_asset"),
@@ -90,7 +94,9 @@ class NativeBootDspCases(unittest.TestCase):
         )
         with mock.patch(
             "frico_vm.native_boot._import_frico_target_dsp_helper_asset",
-            side_effect=AssertionError("Standalone-only disk must not load dsp_helper_asset"),
+            side_effect=AssertionError(
+                "Standalone-only disk must not load dsp_helper_asset"
+            ),
         ):
             so_errs, so_caps, so_digests, _, _ = audit_native_ext4_manifest(man_sa_only)
         self.assertEqual(so_errs, [])
@@ -104,15 +110,21 @@ class NativeBootDspCases(unittest.TestCase):
             with_empty_machine_id=True,
             extra_entries=[libexec_dir, valid_dsp],
         )
-        with mock.patch.dict(os.environ, {dsp_asset.DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}):
-            d_errs, d_caps, d_digests, _, d_gaps = audit_native_ext4_manifest(man_dsp_only)
+        with mock.patch.dict(
+            os.environ, {dsp_asset.DSP_RUNTIME_INPUT_ENV: "/unused/staging/input"}
+        ):
+            d_errs, d_caps, d_digests, _, d_gaps = audit_native_ext4_manifest(
+                man_dsp_only
+            )
         self.assertEqual(d_errs, [], f"Expected DSP-only disk to pass, got: {d_errs}")
         self.assertTrue(d_caps["has_dsp_runtime_helper"])
         self.assertFalse(d_caps["has_standalone_session"])
         self.assertEqual(d_digests[DSP_HELPER_REL], dsp_sha)
         self.assertNotIn(STANDALONE_HELPER_REL, d_digests)
         self.assertNotIn(STANDALONE_UNIT_REL, d_digests)
-        self.assertNotIn("missing_python3_for_standalone_helper", {g["gap"] for g in d_gaps})
+        self.assertNotIn(
+            "missing_python3_for_standalone_helper", {g["gap"] for g in d_gaps}
+        )
 
         # size_bytes alias also accepted when exact
         dsp_size_bytes = {k: v for k, v in valid_dsp.items() if k != "size"}
@@ -130,9 +142,13 @@ class NativeBootDspCases(unittest.TestCase):
         # A historical Python helper is accepted by identity, without loading or executing its source.
         legacy = dsp_asset.DSP_RUNTIME_LEGACY
         claimed_legacy = {**valid_dsp, "size": legacy.size, "sha256": legacy.sha256}
-        le, lc, ld, _, _ = audit_native_ext4_manifest(_make_clean_ext4_manifest(
-            with_mount_bin=True, with_empty_machine_id=True, extra_entries=[libexec_dir, claimed_legacy],
-        ))
+        le, lc, ld, _, _ = audit_native_ext4_manifest(
+            _make_clean_ext4_manifest(
+                with_mount_bin=True,
+                with_empty_machine_id=True,
+                extra_entries=[libexec_dir, claimed_legacy],
+            )
+        )
         self.assertEqual(le, [])
         self.assertTrue(lc["has_dsp_runtime_helper"])
         self.assertEqual(ld[DSP_HELPER_REL], legacy.sha256)
@@ -144,7 +160,9 @@ class NativeBootDspCases(unittest.TestCase):
             extra_entries=[libexec_dir, valid_dsp, valid_sa_helper, valid_sa_unit],
         )
         m_errs, m_caps, m_digests, _, _ = audit_native_ext4_manifest(man_mixed)
-        self.assertEqual(m_errs, [], f"Expected mixed DSP+standalone disk to pass, got: {m_errs}")
+        self.assertEqual(
+            m_errs, [], f"Expected mixed DSP+standalone disk to pass, got: {m_errs}"
+        )
         self.assertTrue(m_caps["has_dsp_runtime_helper"])
         self.assertTrue(m_caps["has_standalone_session"])
         self.assertEqual(m_digests[DSP_HELPER_REL], dsp_sha)
@@ -155,9 +173,21 @@ class NativeBootDspCases(unittest.TestCase):
         #    unpaired-standalone, and service-activation attempts all fail closed
         bad_dsp_cases: list[tuple[str, list[dict[str, object]], bool]] = [
             ("forged_dsp_sha", [libexec_dir, {**valid_dsp, "sha256": "0" * 64}], False),
-            ("wrong_dsp_mode_0644", [libexec_dir, {**valid_dsp, "mode": "0644"}], False),
-            ("wrong_dsp_mode_0777", [libexec_dir, {**valid_dsp, "mode": "0777"}], False),
-            ("wrong_dsp_mode_4755", [libexec_dir, {**valid_dsp, "mode": "4755"}], False),
+            (
+                "wrong_dsp_mode_0644",
+                [libexec_dir, {**valid_dsp, "mode": "0644"}],
+                False,
+            ),
+            (
+                "wrong_dsp_mode_0777",
+                [libexec_dir, {**valid_dsp, "mode": "0777"}],
+                False,
+            ),
+            (
+                "wrong_dsp_mode_4755",
+                [libexec_dir, {**valid_dsp, "mode": "4755"}],
+                False,
+            ),
             (
                 "missing_dsp_mode",
                 [libexec_dir, {k: v for k, v in valid_dsp.items() if k != "mode"}],
@@ -165,12 +195,28 @@ class NativeBootDspCases(unittest.TestCase):
             ),
             (
                 "wrong_dsp_kind_symlink",
-                [libexec_dir, {**valid_dsp, "kind": "symlink", "mode": "0777", "target": "/usr/bin/true"}],
+                [
+                    libexec_dir,
+                    {
+                        **valid_dsp,
+                        "kind": "symlink",
+                        "mode": "0777",
+                        "target": "/usr/bin/true",
+                    },
+                ],
                 False,
             ),
             ("wrong_dsp_kind_dir", [libexec_dir, {**valid_dsp, "kind": "dir"}], False),
-            ("wrong_dsp_size_int", [libexec_dir, {**valid_dsp, "size": dsp_size - 1}], False),
-            ("legacy_digest_with_elf_size", [libexec_dir, {**valid_dsp, "sha256": legacy.sha256}], False),
+            (
+                "wrong_dsp_size_int",
+                [libexec_dir, {**valid_dsp, "size": dsp_size - 1}],
+                False,
+            ),
+            (
+                "legacy_digest_with_elf_size",
+                [libexec_dir, {**valid_dsp, "sha256": legacy.sha256}],
+                False,
+            ),
             ("wrong_dsp_size_bool", [libexec_dir, {**valid_dsp, "size": True}], False),
             (
                 "missing_dsp_size",
@@ -180,10 +226,22 @@ class NativeBootDspCases(unittest.TestCase):
             ("wrong_dsp_uid", [libexec_dir, {**valid_dsp, "uid": 1000}], False),
             ("wrong_dsp_gid", [libexec_dir, {**valid_dsp, "gid": 1000}], False),
             ("missing_libexec_dir_entry", [valid_dsp], False),
-            ("bad_libexec_dir_mode_0775", [{**libexec_dir, "mode": "0775"}, valid_dsp], False),
+            (
+                "bad_libexec_dir_mode_0775",
+                [{**libexec_dir, "mode": "0775"}, valid_dsp],
+                False,
+            ),
             (
                 "bad_libexec_dir_symlink",
-                [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "symlink", "mode": "0777", "target": "/tmp"}, valid_dsp],
+                [
+                    {
+                        "path": "/" + STANDALONE_LIBEXEC_DIR,
+                        "kind": "symlink",
+                        "mode": "0777",
+                        "target": "/tmp",
+                    },
+                    valid_dsp,
+                ],
                 False,
             ),
             ("bad_libexec_dir_uid", [{**libexec_dir, "uid": 1000}, valid_dsp], False),
@@ -193,7 +251,13 @@ class NativeBootDspCases(unittest.TestCase):
                 [
                     libexec_dir,
                     valid_dsp,
-                    {"path": "/usr/libexec/frico/unknown-helper", "kind": "file", "mode": "0755", "size": 10, "sha256": "e" * 64},
+                    {
+                        "path": "/usr/libexec/frico/unknown-helper",
+                        "kind": "file",
+                        "mode": "0755",
+                        "size": 10,
+                        "sha256": "e" * 64,
+                    },
                 ],
                 False,
             ),
@@ -202,7 +266,13 @@ class NativeBootDspCases(unittest.TestCase):
                 [
                     libexec_dir,
                     valid_dsp,
-                    {"path": "/usr/libexec/frico/.hidden", "kind": "file", "mode": "0644", "size": 4, "sha256": "d" * 64},
+                    {
+                        "path": "/usr/libexec/frico/.hidden",
+                        "kind": "file",
+                        "mode": "0644",
+                        "size": 4,
+                        "sha256": "d" * 64,
+                    },
                 ],
                 False,
             ),
@@ -211,7 +281,13 @@ class NativeBootDspCases(unittest.TestCase):
                 [
                     libexec_dir,
                     valid_dsp,
-                    {"path": "/usr/libexec/frico/frico-vm-joint-probe.sh", "kind": "file", "mode": "0755", "size": 10, "sha256": "e" * 64},
+                    {
+                        "path": "/usr/libexec/frico/frico-vm-joint-probe.sh",
+                        "kind": "file",
+                        "mode": "0755",
+                        "size": 10,
+                        "sha256": "e" * 64,
+                    },
                 ],
                 False,
             ),
@@ -222,18 +298,38 @@ class NativeBootDspCases(unittest.TestCase):
                     valid_dsp,
                     valid_sa_helper,
                     valid_sa_unit,
-                    {"path": "/usr/libexec/frico/extra", "kind": "file", "mode": "0755", "size": 10, "sha256": "e" * 64},
+                    {
+                        "path": "/usr/libexec/frico/extra",
+                        "kind": "file",
+                        "mode": "0755",
+                        "size": 10,
+                        "sha256": "e" * 64,
+                    },
                 ],
                 False,
             ),
-            ("dsp_plus_unpaired_standalone_helper", [libexec_dir, valid_dsp, valid_sa_helper], True),
-            ("dsp_plus_unpaired_standalone_unit", [libexec_dir, valid_dsp, valid_sa_unit], True),
+            (
+                "dsp_plus_unpaired_standalone_helper",
+                [libexec_dir, valid_dsp, valid_sa_helper],
+                True,
+            ),
+            (
+                "dsp_plus_unpaired_standalone_unit",
+                [libexec_dir, valid_dsp, valid_sa_unit],
+                True,
+            ),
             (
                 "dsp_systemd_service_forbidden",
                 [
                     libexec_dir,
                     valid_dsp,
-                    {"path": "/usr/lib/systemd/system/pico4-dsp-runtime.service", "kind": "file", "mode": "0644", "size": 16, "sha256": "f" * 64},
+                    {
+                        "path": "/usr/lib/systemd/system/pico4-dsp-runtime.service",
+                        "kind": "file",
+                        "mode": "0644",
+                        "size": 16,
+                        "sha256": "f" * 64,
+                    },
                 ],
                 False,
             ),
@@ -242,7 +338,12 @@ class NativeBootDspCases(unittest.TestCase):
                 [
                     libexec_dir,
                     valid_dsp,
-                    {"path": "/etc/systemd/system/multi-user.target.wants/pico4-dsp-runtime.service", "kind": "symlink", "mode": "0777", "target": "/usr/lib/systemd/system/pico4-dsp-runtime.service"},
+                    {
+                        "path": "/etc/systemd/system/multi-user.target.wants/pico4-dsp-runtime.service",
+                        "kind": "symlink",
+                        "mode": "0777",
+                        "target": "/usr/lib/systemd/system/pico4-dsp-runtime.service",
+                    },
                 ],
                 False,
             ),
@@ -253,10 +354,20 @@ class NativeBootDspCases(unittest.TestCase):
             )
             b_errs, b_caps, b_digests, _, _ = audit_native_ext4_manifest(bad_man)
             self.assertTrue(b_errs, f"Expected rejection for DSP case {label!r}")
-            self.assertFalse(b_caps.get("has_standalone_session"), f"Case {label!r} must not mark standalone verified")
+            self.assertFalse(
+                b_caps.get("has_standalone_session"),
+                f"Case {label!r} must not mark standalone verified",
+            )
             if not dsp_itself_valid:
-                self.assertFalse(b_caps.get("has_dsp_runtime_helper"), f"Case {label!r} must not mark DSP verified")
-                self.assertNotIn(DSP_HELPER_REL, b_digests, f"Case {label!r} must not emit forged DSP digest")
+                self.assertFalse(
+                    b_caps.get("has_dsp_runtime_helper"),
+                    f"Case {label!r} must not mark DSP verified",
+                )
+                self.assertNotIn(
+                    DSP_HELPER_REL,
+                    b_digests,
+                    f"Case {label!r} must not emit forged DSP digest",
+                )
 
         # 6. Independent identity source unavailable: fail closed cleanly.
         with mock.patch.object(
@@ -265,7 +376,10 @@ class NativeBootDspCases(unittest.TestCase):
             side_effect=dsp_asset.DspHelperAssetError("synthetic missing identity"),
         ):
             e_errs, e_caps, e_digests, _, _ = audit_native_ext4_manifest(man_dsp_only)
-        self.assertTrue(any("synthetic missing identity" in e for e in e_errs), f"Unexpected errors: {e_errs}")
+        self.assertTrue(
+            any("synthetic missing identity" in e for e in e_errs),
+            f"Unexpected errors: {e_errs}",
+        )
         self.assertFalse(e_caps["has_dsp_runtime_helper"])
         self.assertNotIn(DSP_HELPER_REL, e_digests)
 
@@ -291,7 +405,11 @@ class NativeBootDspCases(unittest.TestCase):
                 has_dsp_runtime_helper=True,
             ),
             "sa_only": build_native_probe_args(
-                expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL, STANDALONE_UNIT_REL),
+                expected_digest_paths=(
+                    "usr/lib/systemd/systemd",
+                    STANDALONE_HELPER_REL,
+                    STANDALONE_UNIT_REL,
+                ),
                 ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
                 has_standalone_session=True,
                 has_dsp_runtime_helper=False,
@@ -309,9 +427,17 @@ class NativeBootDspCases(unittest.TestCase):
             ),
         }
         self.assertEqual(profiles["legacy"], ["strict", "--digests=0001", "--ld=003"])
-        self.assertEqual(profiles["dsp_only"], ["strict", "--digests=4001", "--ld=003", "--dsp"])
-        self.assertEqual(profiles["sa_only"], ["strict", "--digests=3001", "--ld=003", "--standalone"])
-        self.assertEqual(profiles["mixed"], ["strict", "--digests=7001", "--ld=003", "--standalone", "--dsp"])
+        self.assertEqual(
+            profiles["dsp_only"], ["strict", "--digests=4001", "--ld=003", "--dsp"]
+        )
+        self.assertEqual(
+            profiles["sa_only"],
+            ["strict", "--digests=3001", "--ld=003", "--standalone"],
+        )
+        self.assertEqual(
+            profiles["mixed"],
+            ["strict", "--digests=7001", "--ld=003", "--standalone", "--dsp"],
+        )
         with self.assertRaises(NativeBootError):
             build_native_probe_args(
                 expected_digest_paths=("usr/lib/systemd/systemd", DSP_HELPER_REL),

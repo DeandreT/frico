@@ -67,7 +67,9 @@ def reconcile_driver_entries_with_target(
             try:
                 entry_link = entry.data.decode("utf-8")
             except UnicodeDecodeError as exc:
-                raise Ext4RootError(f"Non-UTF-8 symlink target for /{entry.path}") from exc
+                raise Ext4RootError(
+                    f"Non-UTF-8 symlink target for /{entry.path}"
+                ) from exc
             if entry_link != target_rec.get("linkname"):
                 raise Ext4RootError(
                     f"Target overlap symlink target mismatch at /{entry.path}: "
@@ -79,7 +81,9 @@ def reconcile_driver_entries_with_target(
                 f"Unsupported driver entry type colliding with target at /{entry.path}"
             )
 
-    missing_required = sorted(set(REQUIRED_DRIVER_TARGET_OVERLAPS) - set(verified_overlaps))
+    missing_required = sorted(
+        set(REQUIRED_DRIVER_TARGET_OVERLAPS) - set(verified_overlaps)
+    )
     if missing_required:
         raise Ext4RootError(
             "Expected driver/target overlap(s) missing from curated target verification: "
@@ -93,14 +97,20 @@ def _validate_rel_entry_path(raw_path: str) -> tuple[str, ...]:
     if not raw_path or "\x00" in raw_path or "\\" in raw_path:
         raise Ext4RootError(f"Unsafe staging entry path: {raw_path!r}")
     if raw_path.startswith("/") or raw_path.endswith("/"):
-        raise Ext4RootError(f"Staging entry path must be relative without leading/trailing slash: {raw_path!r}")
+        raise Ext4RootError(
+            f"Staging entry path must be relative without leading/trailing slash: {raw_path!r}"
+        )
     parts = tuple(raw_path.split("/"))
     if any(part in ("", ".", "..") for part in parts):
-        raise Ext4RootError(f"Unsafe path traversal or empty segment in staging path: {raw_path!r}")
+        raise Ext4RootError(
+            f"Unsafe path traversal or empty segment in staging path: {raw_path!r}"
+        )
     return parts
 
 
-def merge_verified_entries(entries: list[CpioEntry]) -> tuple[list[CpioEntry], tuple[str, ...]]:
+def merge_verified_entries(
+    entries: list[CpioEntry],
+) -> tuple[list[CpioEntry], tuple[str, ...]]:
     """Deduplicate identical entries across verified layers and reject conflicts or symlink-ancestor paths."""
     dirs: dict[str, CpioEntry] = {}
     non_dirs: dict[str, CpioEntry] = {}
@@ -110,17 +120,23 @@ def merge_verified_entries(entries: list[CpioEntry]) -> tuple[list[CpioEntry], t
         _validate_rel_entry_path(entry.path)
         if stat.S_ISDIR(entry.mode):
             if entry.path in non_dirs:
-                raise Ext4RootError(f"Path conflict between directory and non-directory: {entry.path!r}")
+                raise Ext4RootError(
+                    f"Path conflict between directory and non-directory: {entry.path!r}"
+                )
             if entry.path not in dirs:
                 dirs[entry.path] = entry
         elif stat.S_ISREG(entry.mode) or stat.S_ISLNK(entry.mode):
             if entry.path in dirs:
-                raise Ext4RootError(f"Path conflict between directory and non-directory: {entry.path!r}")
+                raise Ext4RootError(
+                    f"Path conflict between directory and non-directory: {entry.path!r}"
+                )
             if stat.S_ISLNK(entry.mode):
                 try:
                     target = entry.data.decode("utf-8")
                 except UnicodeDecodeError as exc:
-                    raise Ext4RootError(f"Non-UTF-8 symlink target for {entry.path!r}") from exc
+                    raise Ext4RootError(
+                        f"Non-UTF-8 symlink target for {entry.path!r}"
+                    ) from exc
                 try:
                     _validate_symlink_target(entry.path, target)
                 except InitramfsError as exc:
@@ -150,20 +166,32 @@ def merge_verified_entries(entries: list[CpioEntry]) -> tuple[list[CpioEntry], t
         for depth in range(1, len(parts)):
             ancestor = "/".join(parts[:depth])
             if ancestor in non_dirs:
-                anc_kind = "symlink" if stat.S_ISLNK(non_dirs[ancestor].mode) else "non-directory"
+                anc_kind = (
+                    "symlink"
+                    if stat.S_ISLNK(non_dirs[ancestor].mode)
+                    else "non-directory"
+                )
                 raise Ext4RootError(
                     f"Refusing path {path!r} beneath {anc_kind} ancestor {ancestor!r}"
                 )
 
     merged: list[CpioEntry] = [dirs[p] for p in sorted(dirs)]
-    merged.extend(non_dirs[p] for p in sorted(non_dirs) if stat.S_ISREG(non_dirs[p].mode))
-    merged.extend(non_dirs[p] for p in sorted(non_dirs) if stat.S_ISLNK(non_dirs[p].mode))
+    merged.extend(
+        non_dirs[p] for p in sorted(non_dirs) if stat.S_ISREG(non_dirs[p].mode)
+    )
+    merged.extend(
+        non_dirs[p] for p in sorted(non_dirs) if stat.S_ISLNK(non_dirs[p].mode)
+    )
     return merged, tuple(sorted(deduped))
 
 
-def _open_or_create_confined_dir(root_fd: int, parts: tuple[str, ...]) -> tuple[int, list[int]]:
+def _open_or_create_confined_dir(
+    root_fd: int, parts: tuple[str, ...]
+) -> tuple[int, list[int]]:
     """Walk/create directory segments strictly via dir_fd + O_DIRECTORY | O_NOFOLLOW (never follows symlinks)."""
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     cur_fd = root_fd
     opened: list[int] = []
     try:
@@ -175,12 +203,16 @@ def _open_or_create_confined_dir(root_fd: int, parts: tuple[str, ...]) -> tuple[
                     os.mkdir(part, 0o755, dir_fd=cur_fd)
                 except OSError as exc:
                     rel = "/".join(parts[: idx + 1])
-                    raise Ext4RootError(f"Failed creating staging directory {rel!r}: {exc}") from exc
+                    raise Ext4RootError(
+                        f"Failed creating staging directory {rel!r}: {exc}"
+                    ) from exc
                 try:
                     next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
                 except OSError as exc:
                     rel = "/".join(parts[: idx + 1])
-                    raise Ext4RootError(f"Failed opening created staging directory {rel!r}: {exc}") from exc
+                    raise Ext4RootError(
+                        f"Failed opening created staging directory {rel!r}: {exc}"
+                    ) from exc
                 os.fchmod(next_fd, 0o755)
             except OSError as exc:
                 rel = "/".join(parts[: idx + 1])
@@ -207,11 +239,15 @@ def _materialize_entries(stage_dir: Path, entries: list[CpioEntry]) -> None:
     """
     merged, _ = merge_verified_entries(entries)
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         root_fd = os.open(stage_dir, dir_flags)
     except OSError as exc:
-        raise Ext4RootError(f"Staging directory must be an existing non-symlink directory: {stage_dir} ({exc})") from exc
+        raise Ext4RootError(
+            f"Staging directory must be an existing non-symlink directory: {stage_dir} ({exc})"
+        ) from exc
 
     file_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 
@@ -256,7 +292,9 @@ def _materialize_entries(stage_dir: Path, entries: list[CpioEntry]) -> None:
                             f"Refusing conflicting symlink destination during staging: {entry.path!r} ({exc})"
                         ) from exc
                 else:
-                    raise Ext4RootError(f"Unsupported entry type during ext4 staging: {entry.path!r}")
+                    raise Ext4RootError(
+                        f"Unsupported entry type during ext4 staging: {entry.path!r}"
+                    )
             finally:
                 for fd in reversed(opened):
                     os.close(fd)
@@ -273,33 +311,47 @@ def _resolve_staged_file_sha256(
     for _ in range(5):
         rec = staged_by_path.get(cur)
         if rec is None:
-            raise Ext4RootError(f"Curated target manifest missing expected key path: /{cur}")
+            raise Ext4RootError(
+                f"Curated target manifest missing expected key path: /{cur}"
+            )
         kind = rec.get("kind")
         if kind == "file":
             sha = rec.get("sha256")
             if not isinstance(sha, str) or len(sha) != 64:
-                raise Ext4RootError(f"Curated target manifest missing valid sha256 for /{cur}")
+                raise Ext4RootError(
+                    f"Curated target manifest missing valid sha256 for /{cur}"
+                )
             return sha
         if kind == "symlink":
             linkname = rec.get("linkname")
             if not isinstance(linkname, str) or not linkname:
-                raise Ext4RootError(f"Curated target manifest has invalid symlink target for /{cur}")
+                raise Ext4RootError(
+                    f"Curated target manifest has invalid symlink target for /{cur}"
+                )
             if linkname.startswith("/"):
-                next_parts = [p for p in PurePosixPath(linkname).parts if p not in ("/", "", ".")]
+                next_parts = [
+                    p for p in PurePosixPath(linkname).parts if p not in ("/", "", ".")
+                ]
             else:
                 parent_parts = list(PurePosixPath(cur).parent.parts)
                 if parent_parts == ["."]:
                     parent_parts = []
-                next_parts = parent_parts + [p for p in PurePosixPath(linkname).parts if p not in ("", ".")]
+                next_parts = parent_parts + [
+                    p for p in PurePosixPath(linkname).parts if p not in ("", ".")
+                ]
             resolved: list[str] = []
             for part in next_parts:
                 if part == "..":
                     if not resolved:
-                        raise Ext4RootError(f"Symlink /{cur} -> {linkname!r} escapes overlay root")
+                        raise Ext4RootError(
+                            f"Symlink /{cur} -> {linkname!r} escapes overlay root"
+                        )
                     resolved.pop()
                 else:
                     resolved.append(part)
             cur = "/".join(resolved)
             continue
         raise Ext4RootError(f"Unsupported staged entry kind {kind!r} for /{cur}")
-    raise Ext4RootError(f"Symlink loop while resolving curated target path: /{rel_path}")
+    raise Ext4RootError(
+        f"Symlink loop while resolving curated target path: /{rel_path}"
+    )

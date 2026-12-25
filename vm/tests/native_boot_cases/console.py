@@ -51,7 +51,9 @@ class EvaluationOverrides(TypedDict, total=False):
 
 
 class NativeBootConsoleCases(unittest.TestCase):
-    def test_evaluate_native_boot_console_pass_gap_classification_and_negatives(self) -> None:
+    def test_evaluate_native_boot_console_pass_gap_classification_and_negatives(
+        self,
+    ) -> None:
         ext4_sha = "c" * 64
         caps_xr = {
             "has_native_systemd": True,
@@ -63,28 +65,36 @@ class NativeBootConsoleCases(unittest.TestCase):
 
         # 1. Pure native PASS (zero optional external probes, 12 real native ELF ld.so checks)
         console, exp_digests, _, ld_targets = _build_valid_native_console()
-        _, checks, failures, gaps, unexpected, ld_res, ext_mon, ext_drv = evaluate_native_boot_console(
-            console,
-            nonce="frico-natnonce",
-            handshake_sent=True,
-            qemu_exit_code=0,
-            timed_out=False,
-            ext4_sha256_before=ext4_sha,
-            ext4_sha256_after=ext4_sha,
-            ext4_size_before=155189248,
-            ext4_size_after=155189248,
-            profile_capabilities=caps_xr,
-            expected_guest_digests=exp_digests,
-            ld_list_targets=ld_targets,
+        _, checks, failures, gaps, unexpected, ld_res, ext_mon, ext_drv = (
+            evaluate_native_boot_console(
+                console,
+                nonce="frico-natnonce",
+                handshake_sent=True,
+                qemu_exit_code=0,
+                timed_out=False,
+                ext4_sha256_before=ext4_sha,
+                ext4_sha256_after=ext4_sha,
+                ext4_size_before=155189248,
+                ext4_size_after=155189248,
+                profile_capabilities=caps_xr,
+                expected_guest_digests=exp_digests,
+                ld_list_targets=ld_targets,
+            )
         )
         self.assertEqual(failures, (), f"Unexpected native boot failures: {failures}")
         self.assertTrue(all(checks.values()))
         self.assertEqual(unexpected, ())
         self.assertEqual(len(ld_res), 12)
-        self.assertTrue(all(v["ok"] and v["executed"] is False for v in ld_res.values()))
+        self.assertTrue(
+            all(v["ok"] and v["executed"] is False for v in ld_res.values())
+        )
         self.assertIsNone(ext_mon)
         self.assertIsNone(ext_drv)
-        self.assertTrue(any(g["gap"] == "runtime_systemd_missing_machine_id_on_ro_etc" for g in gaps))
+        self.assertTrue(
+            any(
+                g["gap"] == "runtime_systemd_missing_machine_id_on_ro_etc" for g in gaps
+            )
+        )
 
         # 2. Full PASS with opt-in external ephemeral Monado + Driver/Basalt probes (no mock runtime)
         c_ext, ed_ext, ep_ext, lt_ext = _build_valid_native_console(
@@ -148,23 +158,39 @@ class NativeBootConsoleCases(unittest.TestCase):
 
         # 4. Negative controls (disk mutation, wrong kernel/PID1, dirty root, RW mount, unexpected failed unit, bad ld.so, bad external ABI)
         negatives: list[tuple[ConsoleOverrides, EvaluationOverrides, str]] = [
-            ({}, {"ext4_sha256_after": "0" * 64}, "native_ext4_byte_identical_after_boot"),
+            (
+                {},
+                {"ext4_sha256_after": "0" * 64},
+                "native_ext4_byte_identical_after_boot",
+            ),
             ({"uname_r": "6.12.117+deb13-arm64"}, {}, "pinned_pico4_kernel_release"),
             ({"pid1_exe": "/usr/bin/busybox"}, {}, "native_systemd_pid1_from_disk"),
             ({"root_clean": "0"}, {}, "guest_clean_no_vm_artifacts_on_root"),
             ({"root_opts": "rw,relatime,rw"}, {}, "direct_ro_nvme_ext4_root"),
             ({"root_write_rc": "0"}, {}, "ro_root_write_blocked"),
-            ({"digest_overrides": {"usr/lib/systemd/systemd": "0" * 64}}, {}, "native_file_digests_match_manifest"),
+            (
+                {"digest_overrides": {"usr/lib/systemd/systemd": "0" * 64}},
+                {},
+                "native_file_digests_match_manifest",
+            ),
             ({"fail_exit": "0"}, {}, "native_systemd_deliberate_fail_service"),
             ({}, {"incomplete_report": True}, "clean_systemd_poweroff"),
             ({}, {"timed_out": True}, "qemu_clean_exit"),
             (
-                {"failed_units": ["systemd-journald.service loaded failed failed Journal Service"]},
+                {
+                    "failed_units": [
+                        "systemd-journald.service loaded failed failed Journal Service"
+                    ]
+                },
                 {},
                 "unexpected_failed_units_absent",
             ),
             (
-                {"ld_extra_line_for": {"/usr/bin/monado-service": "  libfmt.so.12 => not found"}},
+                {
+                    "ld_extra_line_for": {
+                        "/usr/bin/monado-service": "  libfmt.so.12 => not found"
+                    }
+                },
                 {},
                 "native_xr_userspace_ld_list_clean",
             ),
@@ -206,7 +232,9 @@ class NativeBootConsoleCases(unittest.TestCase):
                 ld_list_targets=ltn,
                 external_probe_digests=epn,
                 expect_external_xr_probe=ev_ov.get("expect_external_xr_probe", False),
-                expect_external_driver_probe=ev_ov.get("expect_external_driver_probe", False),
+                expect_external_driver_probe=ev_ov.get(
+                    "expect_external_driver_probe", False
+                ),
             )
             self.assertFalse(
                 ch_n[expected_fail],
@@ -214,7 +242,9 @@ class NativeBootConsoleCases(unittest.TestCase):
             )
 
         # 5. Automatic tightening when future profile declares has_mount_binary=True & has_empty_machine_id_mountpoint=True
-        caps_future = dict(caps_xr, has_mount_binary=True, has_empty_machine_id_mountpoint=True)
+        caps_future = dict(
+            caps_xr, has_mount_binary=True, has_empty_machine_id_mountpoint=True
+        )
         _, ch_tf, _, _, unexp_tf, _, _, _ = evaluate_native_boot_console(
             console,
             nonce="frico-natnonce",
@@ -244,17 +274,26 @@ class NativeBootConsoleCases(unittest.TestCase):
         self.assertNotIn("--standalone", base_args)
         with self.assertRaises(NativeBootError):
             build_native_probe_args(
-                expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL),
+                expected_digest_paths=(
+                    "usr/lib/systemd/systemd",
+                    STANDALONE_HELPER_REL,
+                ),
                 ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
                 has_standalone_session=False,
             )
 
         sa_args = build_native_probe_args(
-            expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL, STANDALONE_UNIT_REL),
+            expected_digest_paths=(
+                "usr/lib/systemd/systemd",
+                STANDALONE_HELPER_REL,
+                STANDALONE_UNIT_REL,
+            ),
             ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
             has_standalone_session=True,
         )
-        self.assertEqual(sa_args, ["strict", "--digests=3001", "--ld=003", "--standalone"])
+        self.assertEqual(
+            sa_args, ["strict", "--digests=3001", "--ld=003", "--standalone"]
+        )
 
         # 2. Valid offline --check JSON under QEMU passes and emits ONLY compact summary fields
         valid_sc_json = json.dumps(
@@ -280,7 +319,9 @@ class NativeBootConsoleCases(unittest.TestCase):
         self.assertEqual(summary["checks_total"], 3)
         self.assertEqual(summary["checks_passed"], 1)
         self.assertEqual(summary["checks_failed"], 2)
-        self.assertEqual(summary["failed_check_names"], ["ordinary_user", "board_identity"])
+        self.assertEqual(
+            summary["failed_check_names"], ["ordinary_user", "board_identity"]
+        )
         self.assertFalse(summary["launched"])
         self.assertNotIn("launch_env", summary)
         self.assertNotIn("checks", summary)
@@ -288,11 +329,27 @@ class NativeBootConsoleCases(unittest.TestCase):
         # 3. Missing interpreter, garbage output, rc!=2, ready=True, or board_identity!=False MUST fail
         bad_outputs = [
             ("missing_interpreter_127", "127", ""),
-            ("missing_interpreter_env_msg", "127", "/usr/bin/env: 'python3': No such file or directory"),
-            ("garbage_with_rc2", "2", "Traceback (most recent call last):\nSyntaxError"),
+            (
+                "missing_interpreter_env_msg",
+                "127",
+                "/usr/bin/env: 'python3': No such file or directory",
+            ),
+            (
+                "garbage_with_rc2",
+                "2",
+                "Traceback (most recent call last):\nSyntaxError",
+            ),
             ("empty_stdout_with_rc2", "2", ""),
-            ("unexpected_rc0_ready_true", "0", valid_sc_json.replace('"ready": false', '"ready": true')),
-            ("ready_true_even_rc2", "2", valid_sc_json.replace('"ready": false', '"ready": true')),
+            (
+                "unexpected_rc0_ready_true",
+                "0",
+                valid_sc_json.replace('"ready": false', '"ready": true'),
+            ),
+            (
+                "ready_true_even_rc2",
+                "2",
+                valid_sc_json.replace('"ready": false', '"ready": true'),
+            ),
             (
                 "board_identity_true_on_qemu",
                 "2",
@@ -404,7 +461,9 @@ class NativeBootConsoleCases(unittest.TestCase):
         )
         self.assertFalse(ch_bad["standalone_helper_check_blocked"])
 
-    def test_ephemeral_overlay_console_evaluator_pass_privacy_and_negatives(self) -> None:
+    def test_ephemeral_overlay_console_evaluator_pass_privacy_and_negatives(
+        self,
+    ) -> None:
         ext4_sha = "d" * 64
         ss = _import_frico_target_standalone_session()
         h_sha = ss.STANDALONE_RUST.sha256
@@ -436,7 +495,11 @@ class NativeBootConsoleCases(unittest.TestCase):
 
         def build_overlay_console(
             *,
-            dbus_names: tuple[str, ...] = ("org.freedesktop.DBus", "org.freedesktop.systemd1", "org.freedesktop.login1"),
+            dbus_names: tuple[str, ...] = (
+                "org.freedesktop.DBus",
+                "org.freedesktop.systemd1",
+                "org.freedesktop.login1",
+            ),
             omit_queries: tuple[str, ...] = (),
             extra_failed: tuple[str, ...] = (),
             overrides: dict[str, str] | None = None,
@@ -450,11 +513,24 @@ class NativeBootConsoleCases(unittest.TestCase):
                 "FRICO_NATIVE_BOOTSTRAP_OVERLAY=1\n"
                 "FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT=1\n",
             )
-            c = c.replace("FRICO_NATIVE_SYSTEMD_INVOCATION_ID=abcd1234abcd1234abcd1234abcd1234", "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=present")
-            c = c.replace("FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=0\nFRICO_NATIVE_ETC_MACHINE_ID_LEN=0", "FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=1\nFRICO_NATIVE_ETC_MACHINE_ID_LEN=32")
-            c = c.replace("FRICO_NATIVE_ROOT_FSTYPE=ext4", "FRICO_NATIVE_ROOT_FSTYPE=overlay")
-            c = c.replace("FRICO_NATIVE_ROOT_BLOCK_DEV=nvme0n1", "FRICO_NATIVE_ROOT_BLOCK_DEV=")
-            c = c.replace("FRICO_NATIVE_ROOT_OPTS=ro,relatime,ro,norecovery", "FRICO_NATIVE_ROOT_OPTS=rw,relatime")
+            c = c.replace(
+                "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=abcd1234abcd1234abcd1234abcd1234",
+                "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=present",
+            )
+            c = c.replace(
+                "FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=0\nFRICO_NATIVE_ETC_MACHINE_ID_LEN=0",
+                "FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=1\nFRICO_NATIVE_ETC_MACHINE_ID_LEN=32",
+            )
+            c = c.replace(
+                "FRICO_NATIVE_ROOT_FSTYPE=ext4", "FRICO_NATIVE_ROOT_FSTYPE=overlay"
+            )
+            c = c.replace(
+                "FRICO_NATIVE_ROOT_BLOCK_DEV=nvme0n1", "FRICO_NATIVE_ROOT_BLOCK_DEV="
+            )
+            c = c.replace(
+                "FRICO_NATIVE_ROOT_OPTS=ro,relatime,ro,norecovery",
+                "FRICO_NATIVE_ROOT_OPTS=rw,relatime",
+            )
             c = c.replace(
                 "FRICO_NATIVE_ROOT_WRITE_RC=1\n",
                 "FRICO_NATIVE_LOWER_FSTYPE=ext4\n"
@@ -468,7 +544,8 @@ class NativeBootConsoleCases(unittest.TestCase):
                 f"FRICO_NATIVE_{service.upper()}_QUERY_RC=0\n"
                 f"FRICO_NATIVE_{service.upper()}_REPLY_VALID=1\n"
                 for service in ("systemd1", "login1")
-                if f"org.freedesktop.{service}" in dbus_names and service not in omit_queries
+                if f"org.freedesktop.{service}" in dbus_names
+                and service not in omit_queries
             )
             framed_preflight = "\n".join(
                 f"FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE={line}"
@@ -497,7 +574,10 @@ class NativeBootConsoleCases(unittest.TestCase):
                 "FRICO_NATIVE_DBUS_LIST_NAMES_RC=0\n"
                 f"{query_lines}"
             )
-            c = c.replace("FRICO_NATIVE_ALL_LD_OK=1\n", "FRICO_NATIVE_ALL_LD_OK=1\n" + overlay_tail)
+            c = c.replace(
+                "FRICO_NATIVE_ALL_LD_OK=1\n",
+                "FRICO_NATIVE_ALL_LD_OK=1\n" + overlay_tail,
+            )
             svc_states = (
                 "FRICO_NATIVE_SYSUSERS_ACTIVE_STATE=active\n"
                 "FRICO_NATIVE_SYSUSERS_SUB_STATE=exited\n"
@@ -528,17 +608,30 @@ class NativeBootConsoleCases(unittest.TestCase):
                 "FRICO_NATIVE_UNPRIVSA_RESULT=success\n"
                 "FRICO_NATIVE_UNPRIVSA_EXIT_STATUS=0\n"
             )
-            c = c.replace("FRICO_NATIVE_FAILED_UNITS_BEGIN\n", svc_states + "FRICO_NATIVE_FAILED_UNITS_BEGIN\n")
+            c = c.replace(
+                "FRICO_NATIVE_FAILED_UNITS_BEGIN\n",
+                svc_states + "FRICO_NATIVE_FAILED_UNITS_BEGIN\n",
+            )
             c = c.replace(
                 "FRICO_NATIVE_FAILED_UNITS_END\n",
                 "FRICO_NATIVE_FAILED_UNITS_END\nFRICO_NATIVE_FAILED_UNITS_RC=0\n",
             )
             if extra_failed:
-                extra_lines = "".join(f"  {u} loaded failed failed\n" for u in extra_failed)
-                c = c.replace("FRICO_NATIVE_FAILED_UNITS_END\n", extra_lines + "FRICO_NATIVE_FAILED_UNITS_END\n")
+                extra_lines = "".join(
+                    f"  {u} loaded failed failed\n" for u in extra_failed
+                )
+                c = c.replace(
+                    "FRICO_NATIVE_FAILED_UNITS_END\n",
+                    extra_lines + "FRICO_NATIVE_FAILED_UNITS_END\n",
+                )
             if probe_mode == "force-fail":
-                c = c.replace("FRICO_VM_PROBE_MODE=normal", "FRICO_VM_PROBE_MODE=force-fail")
-                c = c.replace("FRICO_VM_RESULT=PASS", "FRICO_VM_FORCED_FAILURE=1\nFRICO_VM_RESULT=FAIL")
+                c = c.replace(
+                    "FRICO_VM_PROBE_MODE=normal", "FRICO_VM_PROBE_MODE=force-fail"
+                )
+                c = c.replace(
+                    "FRICO_VM_RESULT=PASS",
+                    "FRICO_VM_FORCED_FAILURE=1\nFRICO_VM_RESULT=FAIL",
+                )
             for k, v in (overrides or {}).items():
                 c = re.sub(rf"(?m)^{re.escape(k)}=.*$", f"{k}={v}", c)
             return c
@@ -594,7 +687,11 @@ class NativeBootConsoleCases(unittest.TestCase):
         _, _, svc_summary = evaluate_ephemeral_overlay_services(parsed_ok, caps)
         self.assertEqual(
             svc_summary["dbus_list_names"]["well_known_names"],
-            ["org.freedesktop.DBus", "org.freedesktop.login1", "org.freedesktop.systemd1"],
+            [
+                "org.freedesktop.DBus",
+                "org.freedesktop.login1",
+                "org.freedesktop.systemd1",
+            ],
         )
         self.assertEqual(svc_summary["dbus_list_names"]["unique_connection_count"], 2)
         self.assertTrue(svc_summary["systemd1_bus_name_present"])
@@ -608,7 +705,7 @@ class NativeBootConsoleCases(unittest.TestCase):
 
         # Verify parse_dbus_list_names surfaces systemd1/login1 when present on future profiles
         dbus_with_sd = parse_dbus_list_names(
-            'method return sender=org.freedesktop.DBus\n'
+            "method return sender=org.freedesktop.DBus\n"
             '   string "org.freedesktop.DBus"\n'
             '   string "org.freedesktop.systemd1"\n'
             '   string "org.freedesktop.login1"\n'
@@ -617,7 +714,11 @@ class NativeBootConsoleCases(unittest.TestCase):
         self.assertTrue(dbus_with_sd["method_return"])
         self.assertEqual(
             dbus_with_sd["well_known_names"],
-            ("org.freedesktop.DBus", "org.freedesktop.login1", "org.freedesktop.systemd1"),
+            (
+                "org.freedesktop.DBus",
+                "org.freedesktop.login1",
+                "org.freedesktop.systemd1",
+            ),
         )
         self.assertEqual(dbus_with_sd["unique_connection_count"], 1)
 
@@ -626,66 +727,189 @@ class NativeBootConsoleCases(unittest.TestCase):
             (
                 {"org.freedesktop.systemd1": True},
                 ("org.freedesktop.DBus", "org.freedesktop.systemd1"),
-                "verified", "untested",
+                "verified",
+                "untested",
             ),
             (
                 {"org.freedesktop.login1": True},
                 ("org.freedesktop.DBus", "org.freedesktop.login1"),
-                "untested", "verified",
+                "untested",
+                "verified",
             ),
         ):
             with self.subTest(policies=policies):
                 partial_console = build_overlay_console(dbus_names=names)
-                partial_caps = dict(caps, has_systemd_dbus_policies=False, systemd_dbus_policies=policies)
-                partial_parsed, partial_checks, partial_failures, gaps, _, _, _, _ = evaluate_native_boot_console(
-                    partial_console,
-                    nonce="frico-natnonce",
-                    handshake_sent=True,
-                    qemu_exit_code=0,
-                    timed_out=False,
-                    ext4_sha256_before=ext4_sha,
-                    ext4_sha256_after=ext4_sha,
-                    ext4_size_before=281018368,
-                    ext4_size_after=281018368,
-                    profile_capabilities=partial_caps,
-                    expected_guest_digests=exp_digests,
-                    ld_list_targets=ld_targets,
-                    ephemeral_overlay=True,
+                partial_caps = dict(
+                    caps,
+                    has_systemd_dbus_policies=False,
+                    systemd_dbus_policies=policies,
+                )
+                partial_parsed, partial_checks, partial_failures, gaps, _, _, _, _ = (
+                    evaluate_native_boot_console(
+                        partial_console,
+                        nonce="frico-natnonce",
+                        handshake_sent=True,
+                        qemu_exit_code=0,
+                        timed_out=False,
+                        ext4_sha256_before=ext4_sha,
+                        ext4_sha256_after=ext4_sha,
+                        ext4_size_before=281018368,
+                        ext4_size_after=281018368,
+                        profile_capabilities=partial_caps,
+                        expected_guest_digests=exp_digests,
+                        ld_list_targets=ld_targets,
+                        ephemeral_overlay=True,
+                    )
                 )
                 self.assertEqual(partial_failures, ())
                 self.assertTrue(partial_checks["system_dbus_method_verified"])
-                _, _, partial_summary = evaluate_ephemeral_overlay_services(partial_parsed, partial_caps)
+                _, _, partial_summary = evaluate_ephemeral_overlay_services(
+                    partial_parsed, partial_caps
+                )
                 queries = partial_summary["system_dbus_service_queries"]
                 self.assertEqual(queries["systemd1"]["status"], systemd1_status)
                 self.assertEqual(queries["login1"]["status"], login1_status)
-                gap = next(g["detail"] for g in gaps if g["gap"] == "system_dbus_services_untested")
+                gap = next(
+                    g["detail"]
+                    for g in gaps
+                    if g["gap"] == "system_dbus_services_untested"
+                )
                 for service, query in queries.items():
-                    self.assertEqual(query["bus_name"] in gap, query["status"] == "untested")
-                    self.assertEqual(f"system_dbus_{service}_query_verified" in partial_checks, query["status"] == "verified")
+                    self.assertEqual(
+                        query["bus_name"] in gap, query["status"] == "untested"
+                    )
+                    self.assertEqual(
+                        f"system_dbus_{service}_query_verified" in partial_checks,
+                        query["status"] == "verified",
+                    )
 
         # 2. Negative controls: every invariant and zero-masking rule must fail closed
         neg_cases = [
-            ("lower_mounted_rw", build_overlay_console(overrides={"FRICO_NATIVE_LOWER_OPTS": "rw,relatime"}), "ephemeral_overlay_and_lower_ro_ext4"),
-            ("upper_not_empty", build_overlay_console(overrides={"FRICO_NATIVE_OVERLAY_UPPER_EMPTY": "0"}), "ephemeral_overlay_and_lower_ro_ext4"),
-            ("lower_write_succeeded", build_overlay_console(overrides={"FRICO_NATIVE_LOWER_WRITE_RC": "0"}), "lower_ro_disk_write_blocked"),
-            ("overlay_ram_not_writable", build_overlay_console(overrides={"FRICO_NATIVE_OVERLAY_WRITE_RC": "1"}), "ephemeral_overlay_ram_writable"),
-            ("sysusers_no_dbus_user", build_overlay_console(overrides={"FRICO_NATIVE_SYSUSERS_DBUS_PRESENT": "0"}), "systemd_sysusers_active"),
-            ("ldconfig_empty_cache", build_overlay_console(overrides={"FRICO_NATIVE_LD_SO_CACHE_SIZE": "0"}), "ldconfig_cache_generated"),
-            ("ldconfig_failed_unmasked", build_overlay_console(extra_failed=("ldconfig.service",)), "unexpected_failed_units_absent"),
-            ("random_seed_zero_bytes", build_overlay_console(overrides={"FRICO_NATIVE_RANDOM_SEED_SIZE": "0"}), "systemd_random_seed_active"),
-            ("random_seed_failed_unmasked", build_overlay_console(extra_failed=("systemd-random-seed.service",)), "unexpected_failed_units_absent"),
-            ("logind_failed_unmasked", build_overlay_console(extra_failed=("systemd-logind.service",)), "unexpected_failed_units_absent"),
-            ("failed_units_query_failed", build_overlay_console(overrides={"FRICO_NATIVE_FAILED_UNITS_RC": "1"}), "unexpected_failed_units_absent"),
-            ("logind_inactive", build_overlay_console(overrides={"FRICO_NATIVE_LOGIND_ACTIVE_STATE": "inactive"}), "systemd_logind_healthy"),
-            ("dbus_broker_not_running", build_overlay_console(overrides={"FRICO_NATIVE_DBUSBROKER_SUB_STATE": "failed"}), "system_dbus_method_verified"),
-            ("dbus_missing_well_known", build_overlay_console(dbus_names=(":1.0",)), "system_dbus_method_verified"),
-            ("systemd1_name_missing", build_overlay_console(dbus_names=("org.freedesktop.DBus", "org.freedesktop.login1")), "system_dbus_systemd1_query_verified"),
-            ("login1_listed_but_unqueried", build_overlay_console(omit_queries=("login1",)), "system_dbus_login1_query_verified"),
-            ("systemd1_wrong_reply", build_overlay_console(overrides={"FRICO_NATIVE_SYSTEMD1_REPLY_VALID": "0"}), "system_dbus_systemd1_query_verified"),
-            ("login1_query_failed", build_overlay_console(overrides={"FRICO_NATIVE_LOGIN1_QUERY_RC": "1"}), "system_dbus_login1_query_verified"),
-            ("unpriv_running_as_root", build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO": "0"}), "unprivileged_standalone_service_ran"),
-            ("unpriv_xdg_bad_mode", build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE": "755"}), "unprivileged_standalone_service_ran"),
-            ("unpriv_xdg_symlink", build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK": "1"}), "unprivileged_standalone_service_ran"),
+            (
+                "lower_mounted_rw",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_LOWER_OPTS": "rw,relatime"}
+                ),
+                "ephemeral_overlay_and_lower_ro_ext4",
+            ),
+            (
+                "upper_not_empty",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_OVERLAY_UPPER_EMPTY": "0"}
+                ),
+                "ephemeral_overlay_and_lower_ro_ext4",
+            ),
+            (
+                "lower_write_succeeded",
+                build_overlay_console(overrides={"FRICO_NATIVE_LOWER_WRITE_RC": "0"}),
+                "lower_ro_disk_write_blocked",
+            ),
+            (
+                "overlay_ram_not_writable",
+                build_overlay_console(overrides={"FRICO_NATIVE_OVERLAY_WRITE_RC": "1"}),
+                "ephemeral_overlay_ram_writable",
+            ),
+            (
+                "sysusers_no_dbus_user",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_SYSUSERS_DBUS_PRESENT": "0"}
+                ),
+                "systemd_sysusers_active",
+            ),
+            (
+                "ldconfig_empty_cache",
+                build_overlay_console(overrides={"FRICO_NATIVE_LD_SO_CACHE_SIZE": "0"}),
+                "ldconfig_cache_generated",
+            ),
+            (
+                "ldconfig_failed_unmasked",
+                build_overlay_console(extra_failed=("ldconfig.service",)),
+                "unexpected_failed_units_absent",
+            ),
+            (
+                "random_seed_zero_bytes",
+                build_overlay_console(overrides={"FRICO_NATIVE_RANDOM_SEED_SIZE": "0"}),
+                "systemd_random_seed_active",
+            ),
+            (
+                "random_seed_failed_unmasked",
+                build_overlay_console(extra_failed=("systemd-random-seed.service",)),
+                "unexpected_failed_units_absent",
+            ),
+            (
+                "logind_failed_unmasked",
+                build_overlay_console(extra_failed=("systemd-logind.service",)),
+                "unexpected_failed_units_absent",
+            ),
+            (
+                "failed_units_query_failed",
+                build_overlay_console(overrides={"FRICO_NATIVE_FAILED_UNITS_RC": "1"}),
+                "unexpected_failed_units_absent",
+            ),
+            (
+                "logind_inactive",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_LOGIND_ACTIVE_STATE": "inactive"}
+                ),
+                "systemd_logind_healthy",
+            ),
+            (
+                "dbus_broker_not_running",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_DBUSBROKER_SUB_STATE": "failed"}
+                ),
+                "system_dbus_method_verified",
+            ),
+            (
+                "dbus_missing_well_known",
+                build_overlay_console(dbus_names=(":1.0",)),
+                "system_dbus_method_verified",
+            ),
+            (
+                "systemd1_name_missing",
+                build_overlay_console(
+                    dbus_names=("org.freedesktop.DBus", "org.freedesktop.login1")
+                ),
+                "system_dbus_systemd1_query_verified",
+            ),
+            (
+                "login1_listed_but_unqueried",
+                build_overlay_console(omit_queries=("login1",)),
+                "system_dbus_login1_query_verified",
+            ),
+            (
+                "systemd1_wrong_reply",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_SYSTEMD1_REPLY_VALID": "0"}
+                ),
+                "system_dbus_systemd1_query_verified",
+            ),
+            (
+                "login1_query_failed",
+                build_overlay_console(overrides={"FRICO_NATIVE_LOGIN1_QUERY_RC": "1"}),
+                "system_dbus_login1_query_verified",
+            ),
+            (
+                "unpriv_running_as_root",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO": "0"}
+                ),
+                "unprivileged_standalone_service_ran",
+            ),
+            (
+                "unpriv_xdg_bad_mode",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE": "755"}
+                ),
+                "unprivileged_standalone_service_ran",
+            ),
+            (
+                "unpriv_xdg_symlink",
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK": "1"}
+                ),
+                "unprivileged_standalone_service_ran",
+            ),
             (
                 "unpriv_wrapper_refusal_exit_19",
                 build_overlay_console(
@@ -701,14 +925,17 @@ class NativeBootConsoleCases(unittest.TestCase):
             ),
             (
                 "unpriv_wrapper_timeout_rc",
-                build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_CHECK_RC": "124"}),
+                build_overlay_console(
+                    overrides={"FRICO_NATIVE_STANDALONE_CHECK_RC": "124"}
+                ),
                 "standalone_helper_check_blocked",
             ),
             (
                 "standalone_ordinary_user_false",
                 build_overlay_console(
                     sc_json=unpriv_sc_json.replace(
-                        '{"check": "ordinary_user", "ok": true', '{"check": "ordinary_user", "ok": false'
+                        '{"check": "ordinary_user", "ok": true',
+                        '{"check": "ordinary_user", "ok": false',
                     )
                 ),
                 "standalone_helper_check_blocked",
@@ -717,7 +944,8 @@ class NativeBootConsoleCases(unittest.TestCase):
                 "standalone_runtime_dir_false",
                 build_overlay_console(
                     sc_json=unpriv_sc_json.replace(
-                        '{"check": "runtime_dir", "ok": true', '{"check": "runtime_dir", "ok": false'
+                        '{"check": "runtime_dir", "ok": true',
+                        '{"check": "runtime_dir", "ok": false',
                     )
                 ),
                 "standalone_helper_check_blocked",
@@ -739,7 +967,10 @@ class NativeBootConsoleCases(unittest.TestCase):
                 ld_list_targets=ld_targets,
                 ephemeral_overlay=True,
             )
-            self.assertFalse(n_ch.get(expected_fail_check), f"Case {label!r} should fail {expected_fail_check}")
+            self.assertFalse(
+                n_ch.get(expected_fail_check),
+                f"Case {label!r} should fail {expected_fail_check}",
+            )
             self.assertTrue(n_fl, f"Case {label!r} must record failure details")
 
         # 3. Forced negative control & disk mutation detection in overlay mode

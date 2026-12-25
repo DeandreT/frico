@@ -23,6 +23,7 @@ from ._static_elf import (
     StaticElfUnavailable,
     verify_static_aarch64_elf,
 )
+from ._stream_digest import sha256_stream
 from ._user_gamescope_packages import graphics_entries, verify_graphics_readback
 from .curated_boot_driver import (
     _DEFAULT_BOOT_TIMEOUT,
@@ -353,7 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             shutil.copyfileobj(stream, combined)
                 output.chmod(0o400)
                 with output.open("rb") as image:
-                    return hashlib.file_digest(image, "sha256").hexdigest()
+                    return sha256_stream(image)
 
             def run(
                 command: list[str], fd: int, cwd: Path, timeout: int

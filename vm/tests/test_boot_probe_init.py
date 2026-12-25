@@ -117,17 +117,17 @@ class BootProbeInitTests(unittest.TestCase):
             "bad\nline",
             "x" * 65,
         ):
-            with (
-                self.subTest(bad_profile=bad_profile),
-                self.assertRaises(BootProbeInitError),
-            ):
-                encode_boot_probe_options(
+            with self.subTest(bad_profile=bad_profile):
+                self.assertRaises(
+                    BootProbeInitError,
+                    encode_boot_probe_options,
                     expect_ext4_root=False,
                     enable_xr=True,
-                    mock_profile=bad_profile,  # type: ignore[arg-type]
+                    mock_profile=bad_profile,
                 )
-        with self.assertRaises(BootProbeInitError):
-            encode_boot_probe_options(expect_ext4_root=1)  # type: ignore[arg-type]
+        self.assertRaises(
+            BootProbeInitError, encode_boot_probe_options, expect_ext4_root=1
+        )
 
     def test_validate_init_elf_accepts_static_and_rejects_invalid_headers(self) -> None:
         valid = _synthetic_static_elf()

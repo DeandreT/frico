@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-from frico_vm.guest_compose import target_payload
+from frico_vm import guest_compose
 from frico_vm.guest_compose_btrfs import (
     MAX_INIT_BYTES,
     MIB,
@@ -215,7 +215,7 @@ def make_target(path: Path, relative: str = "usr/bin/inert") -> TargetSnapshot:
     leaf.chmod(0o644)
     link = leaf.with_name("inert-link")
     link.symlink_to(leaf.name)
-    records = [
+    records: list[guest_compose._TargetRecord] = [
         {
             "relative_path": relative,
             "kind": "file",
@@ -230,7 +230,7 @@ def make_target(path: Path, relative: str = "usr/bin/inert") -> TargetSnapshot:
             "mode": "0777",
         },
     ]
-    entries, index, directories = target_payload(path, records)
+    entries, index, directories = guest_compose.target_payload(path, records)
     return TargetSnapshot(tuple(entries), index, len(records), directories)
 
 

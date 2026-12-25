@@ -18,12 +18,32 @@ PATHS = (
     "opt/steamvr/bin/linuxarm64/vrserver",
     "opt/steamvr/bin/linuxarm64/vrcompositor",
 )
-RESULTS = frozenset({
-    "pass", "root", "unit_path", "unit_size", "unit_missing", "unit_masked", "unit_syntax",
-    "unsupported_override", "target_edge", "exec_start", "exec_args", "wrong_main",
-    "wrapper", "not_executable", "main_digest", "budget", "translation_required",
-    "interpreter", "missing_library", "shadowed_library", "unsupported_search", "invalid_elf",
-})
+RESULTS = frozenset(
+    {
+        "pass",
+        "root",
+        "unit_path",
+        "unit_size",
+        "unit_missing",
+        "unit_masked",
+        "unit_syntax",
+        "unsupported_override",
+        "target_edge",
+        "exec_start",
+        "exec_args",
+        "wrong_main",
+        "wrapper",
+        "not_executable",
+        "main_digest",
+        "budget",
+        "translation_required",
+        "interpreter",
+        "missing_library",
+        "shadowed_library",
+        "unsupported_search",
+        "invalid_elf",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -49,13 +69,19 @@ class SessionBinding:
             not text.endswith("\n")
             or hashlib.sha256(pins).hexdigest() != sha256
             or len(lines) != len(PATHS)
-            or any(len(line) != 65 + len(name) or not SHA256.fullmatch(line[:64])
-                   or line[64:] != f" {name}" for line, name in zip(lines, PATHS))
+            or any(
+                len(line) != 65 + len(name)
+                or not SHA256.fullmatch(line[:64])
+                or line[64:] != f" {name}"
+                for line, name in zip(lines, PATHS)
+            )
         ):
             raise ComposeError("session_pins")
         return cls(pins, sha256, target_sha256)
 
-    def request(self, nonce: str, volume_sha256: str, subvolid: int, index: bytes) -> BindingRequest:
+    def request(
+        self, nonce: str, volume_sha256: str, subvolid: int, index: bytes
+    ) -> BindingRequest:
         index_sha256 = hashlib.sha256(index).hexdigest()
         context = (
             f"{POLICY} {nonce} {subvolid} {volume_sha256} {self.target_sha256} "
@@ -70,7 +96,9 @@ class BindingRequest:
     context: bytes
     pins: bytes
 
-    def evidence(self, events: list[tuple[int, bytes]], before: int) -> tuple[str, str] | None:
+    def evidence(
+        self, events: list[tuple[int, bytes]], before: int
+    ) -> tuple[str, str] | None:
         if len(events) != 1 or events[0][0] >= before:
             return None
         try:
@@ -79,8 +107,10 @@ class BindingRequest:
             return None
         if (
             marker != MARKER.decode("ascii")
-            or nonce != self.nonce or status not in RESULTS
-            or digest != hashlib.sha256(self.context + f"{status}\n".encode("ascii")).hexdigest()
+            or nonce != self.nonce
+            or status not in RESULTS
+            or digest
+            != hashlib.sha256(self.context + f"{status}\n".encode("ascii")).hexdigest()
         ):
             return None
         return status, digest

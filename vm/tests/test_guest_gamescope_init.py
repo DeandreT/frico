@@ -14,7 +14,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -101,36 +100,15 @@ def _assemble_with_fake_runtime(
     guest_run: bytes | None = None,
     guest_scripts: dict[str, bytes] | None = None,
 ) -> Path:
-    raw = b"synthetic kernel"
-    kernel = SimpleNamespace(
-        filename="kernel.gz",
-        decompressed_size=len(raw),
-        decompressed_sha256=smoke.sha256(raw),
-    )
-    pins: dict[str, dict[str, str]] = {"expected_members": {}, "runtime_links": {}}
-
-    def runtime_members(
-        _path: Path,
-        _pin: dict[str, object],
-        initrd: smoke.Initrd,
-        _expected: dict[str, str],
-    ) -> set[str]:
-        for name in (
-            "usr/share/vulkan/icd.d/lvp_icd.json",
-            "usr/share/X11/xkb",
-            "usr/share/xkeyboard-config-2/rules/evdev",
-            "usr/share/X11/app-defaults/XLogo",
-        ):
-            initrd.file(name, b"")
-        return set()
-
-    (scratch / "pinned").mkdir(parents=True, exist_ok=True)
-    (scratch / "pinned" / kernel.filename).write_bytes(gzip.compress(raw))
-    with patch.object(smoke, "extract_package", side_effect=runtime_members):
+    kernel, package = _gamescope_tests._stage_assembly_fixture(scratch)
+    pins: smoke._AssemblyPins = {"expected_members": {}, "runtime_links": {}}
+    with patch.object(
+        smoke, "extract_package", side_effect=_gamescope_tests._extract_fixture_runtime
+    ):
         return smoke.assemble(
             scratch,
             pins,
-            [{"filename": "inert"}],
+            [package],
             kernel,
             guest_run=guest_run,
             guest_scripts=guest_scripts,

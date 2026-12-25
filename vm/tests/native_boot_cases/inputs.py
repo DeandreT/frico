@@ -26,7 +26,9 @@ from .fixtures import _make_clean_ext4_manifest
 
 
 class NativeBootInputCases(unittest.TestCase):
-    def test_audit_native_ext4_manifest_clean_xr_extended_minimal_and_contamination(self) -> None:
+    def test_audit_native_ext4_manifest_clean_xr_extended_minimal_and_contamination(
+        self,
+    ) -> None:
         # 1. Clean published xr-extended profile
         man_xr = _make_clean_ext4_manifest(xr_extended=True)
         errs, caps, digests, ld_targets, gaps = audit_native_ext4_manifest(man_xr)
@@ -63,12 +65,49 @@ class NativeBootInputCases(unittest.TestCase):
 
         # 4. Rejects VM/test contamination baked into native ext4
         contaminated_cases = [
-            [{"path": "/etc/machine-id", "kind": "file", "mode": "0444", "sha256": hashlib.sha256(b"0123456789abcdef0123456789abcdef\n").hexdigest()}],
-            [{"path": "/etc/systemd/system/frico-steamframe-smoke.target", "kind": "file", "mode": "0644", "sha256": "a" * 64}],
-            [{"path": "/etc/openxr/frico_mock_runtime.json", "kind": "file", "mode": "0644", "sha256": "a" * 64}],
-            [{"path": "/usr/bin/busybox", "kind": "file", "mode": "0755", "sha256": "a" * 64}],
+            [
+                {
+                    "path": "/etc/machine-id",
+                    "kind": "file",
+                    "mode": "0444",
+                    "sha256": hashlib.sha256(
+                        b"0123456789abcdef0123456789abcdef\n"
+                    ).hexdigest(),
+                }
+            ],
+            [
+                {
+                    "path": "/etc/systemd/system/frico-steamframe-smoke.target",
+                    "kind": "file",
+                    "mode": "0644",
+                    "sha256": "a" * 64,
+                }
+            ],
+            [
+                {
+                    "path": "/etc/openxr/frico_mock_runtime.json",
+                    "kind": "file",
+                    "mode": "0644",
+                    "sha256": "a" * 64,
+                }
+            ],
+            [
+                {
+                    "path": "/usr/bin/busybox",
+                    "kind": "file",
+                    "mode": "0755",
+                    "sha256": "a" * 64,
+                }
+            ],
             [{"path": "/init", "kind": "file", "mode": "0755", "sha256": "a" * 64}],
-            [{"path": "/usr/lib/libvulkan_lvp.so", "kind": "file", "mode": "0755", "sha256": "a" * 64}],
+            [
+                {
+                    "path": "/usr/lib/libvulkan_lvp.so",
+                    "kind": "file",
+                    "mode": "0755",
+                    "sha256": "a" * 64,
+                }
+            ],
         ]
         for extra in contaminated_cases:
             bad_man = _make_clean_ext4_manifest(xr_extended=True, extra_entries=extra)
@@ -76,11 +115,15 @@ class NativeBootInputCases(unittest.TestCase):
             self.assertTrue(bad_errs, f"Expected contamination rejection for {extra}")
 
         # 5. Rejects missing genuine systemd
-        no_systemd = _make_clean_ext4_manifest(xr_extended=True, drop_paths={"usr/lib/systemd/systemd"})
+        no_systemd = _make_clean_ext4_manifest(
+            xr_extended=True, drop_paths={"usr/lib/systemd/systemd"}
+        )
         ns_errs, _, _, _, _ = audit_native_ext4_manifest(no_systemd)
         self.assertTrue(any("usr/lib/systemd/systemd" in e for e in ns_errs))
 
-    def test_cli_native_boot_verify_only_rejects_missing_bundle_and_symlink_probe(self) -> None:
+    def test_cli_native_boot_verify_only_rejects_missing_bundle_and_symlink_probe(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)
             inputs = p / "inputs"
@@ -114,7 +157,9 @@ class NativeBootInputCases(unittest.TestCase):
             self.assertFalse(payload["passed"])
             self.assertTrue(any("Refusing symlink" in e for e in payload["errors"]))
 
-    def test_verified_standalone_session_pair_allowed_and_unauthorized_libexec_rejected(self) -> None:
+    def test_verified_standalone_session_pair_allowed_and_unauthorized_libexec_rejected(
+        self,
+    ) -> None:
         ss = _import_frico_target_standalone_session()
         # Exact historical #99 registration; no Python code is needed to audit it.
         helper_sha = "d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121"
@@ -145,7 +190,9 @@ class NativeBootInputCases(unittest.TestCase):
             extra_entries=list(valid_pair),
         )
         errs, caps, digests, _, gaps = audit_native_ext4_manifest(man_ok)
-        self.assertEqual(errs, [], f"Expected verified standalone pair to pass, got: {errs}")
+        self.assertEqual(
+            errs, [], f"Expected verified standalone pair to pass, got: {errs}"
+        )
         self.assertTrue(caps["has_standalone_session"])
         self.assertFalse(caps["has_python3_runtime"])
         self.assertEqual(digests[STANDALONE_HELPER_REL], helper_sha)
@@ -157,17 +204,31 @@ class NativeBootInputCases(unittest.TestCase):
             with_mount_bin=True,
             with_empty_machine_id=True,
             extra_entries=list(valid_pair)
-            + [{"path": "/usr/bin/python3", "kind": "file", "mode": "0755", "size": 128, "sha256": "b" * 64}],
+            + [
+                {
+                    "path": "/usr/bin/python3",
+                    "kind": "file",
+                    "mode": "0755",
+                    "size": 128,
+                    "sha256": "b" * 64,
+                }
+            ],
         )
         errs_py, caps_py, _, _, gaps_py = audit_native_ext4_manifest(man_py)
         self.assertEqual(errs_py, [])
         self.assertTrue(caps_py["has_standalone_session"])
         self.assertTrue(caps_py["has_python3_runtime"])
-        self.assertNotIn("missing_python3_for_standalone_helper", {g["gap"] for g in gaps_py})
+        self.assertNotIn(
+            "missing_python3_for_standalone_helper", {g["gap"] for g in gaps_py}
+        )
 
         rust_pair = [
             valid_pair[0],
-            {**valid_pair[1], "sha256": ss.STANDALONE_RUST.sha256, "size": ss.STANDALONE_RUST.size},
+            {
+                **valid_pair[1],
+                "sha256": ss.STANDALONE_RUST.sha256,
+                "size": ss.STANDALONE_RUST.size,
+            },
             valid_pair[2],
         ]
         rust_manifest = _make_clean_ext4_manifest(
@@ -175,16 +236,27 @@ class NativeBootInputCases(unittest.TestCase):
             with_empty_machine_id=True,
             extra_entries=rust_pair,
         )
-        errors_rust, caps_rust, digests_rust, _, gaps_rust = audit_native_ext4_manifest(rust_manifest)
+        errors_rust, caps_rust, digests_rust, _, gaps_rust = audit_native_ext4_manifest(
+            rust_manifest
+        )
         self.assertEqual(errors_rust, [])
         self.assertTrue(caps_rust["has_standalone_session"])
         self.assertEqual(digests_rust[STANDALONE_HELPER_REL], ss.STANDALONE_RUST.sha256)
-        self.assertNotIn("missing_python3_for_standalone_helper", {gap["gap"] for gap in gaps_rust})
+        self.assertNotIn(
+            "missing_python3_for_standalone_helper", {gap["gap"] for gap in gaps_rust}
+        )
         with_power = _make_clean_ext4_manifest(
             with_mount_bin=True,
             with_empty_machine_id=True,
-            extra_entries=rust_pair + [
-                {"path": "/usr/bin/pico4-fan", "kind": "file", "mode": "0755", "size": 64, "sha256": "c" * 64}
+            extra_entries=rust_pair
+            + [
+                {
+                    "path": "/usr/bin/pico4-fan",
+                    "kind": "file",
+                    "mode": "0755",
+                    "size": 64,
+                    "sha256": "c" * 64,
+                }
             ],
         )
         self.assertIn(
@@ -194,7 +266,10 @@ class NativeBootInputCases(unittest.TestCase):
 
         # 2. Unauthorized, unpaired, tampered, wrong-mode, or pre-enabled standalone entries fail closed
         bad_cases: list[tuple[str, list[dict[str, object]]]] = [
-            ("bare_libexec_dir", [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"}]),
+            (
+                "bare_libexec_dir",
+                [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"}],
+            ),
             ("unpaired_helper", [valid_pair[0], valid_pair[1]]),
             ("unpaired_unit", [valid_pair[2]]),
             (
@@ -219,22 +294,54 @@ class NativeBootInputCases(unittest.TestCase):
             ),
             (
                 "symlink_libexec_dir",
-                [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "symlink", "mode": "0777", "target": "/tmp"}, valid_pair[1], valid_pair[2]],
+                [
+                    {
+                        "path": "/" + STANDALONE_LIBEXEC_DIR,
+                        "kind": "symlink",
+                        "mode": "0777",
+                        "target": "/tmp",
+                    },
+                    valid_pair[1],
+                    valid_pair[2],
+                ],
             ),
             (
                 "unknown_extra_helper_alongside_valid_pair",
                 list(valid_pair)
-                + [{"path": "/usr/libexec/frico/unknown-helper", "kind": "file", "mode": "0755", "size": 10, "sha256": "e" * 64}],
+                + [
+                    {
+                        "path": "/usr/libexec/frico/unknown-helper",
+                        "kind": "file",
+                        "mode": "0755",
+                        "size": 10,
+                        "sha256": "e" * 64,
+                    }
+                ],
             ),
             (
                 "test_helper_alongside_valid_pair",
                 list(valid_pair)
-                + [{"path": "/usr/libexec/frico/frico-steamframe-ok.sh", "kind": "file", "mode": "0755", "size": 10, "sha256": "e" * 64}],
+                + [
+                    {
+                        "path": "/usr/libexec/frico/frico-steamframe-ok.sh",
+                        "kind": "file",
+                        "mode": "0755",
+                        "size": 10,
+                        "sha256": "e" * 64,
+                    }
+                ],
             ),
             (
                 "pre_enabled_user_wants_symlink",
                 list(valid_pair)
-                + [{"path": "/usr/lib/systemd/user/default.target.wants/frico-pico4-monado.service", "kind": "symlink", "mode": "0777", "target": "../frico-pico4-monado.service"}],
+                + [
+                    {
+                        "path": "/usr/lib/systemd/user/default.target.wants/frico-pico4-monado.service",
+                        "kind": "symlink",
+                        "mode": "0777",
+                        "target": "../frico-pico4-monado.service",
+                    }
+                ],
             ),
         ]
         for label, extra in bad_cases:
@@ -243,20 +350,34 @@ class NativeBootInputCases(unittest.TestCase):
             )
             b_errs, b_caps, _, _, _ = audit_native_ext4_manifest(bad_man)
             self.assertTrue(b_errs, f"Expected rejection for standalone case {label!r}")
-            self.assertFalse(b_caps.get("has_standalone_session"), f"Case {label!r} must not mark standalone verified")
+            self.assertFalse(
+                b_caps.get("has_standalone_session"),
+                f"Case {label!r} must not mark standalone verified",
+            )
 
     def test_ephemeral_overlay_manifest_capabilities_and_cli_default(self) -> None:
         # Default CLI keeps strict RO mode (ephemeral_overlay=False); opt-in enables it
         parser = build_parser()
-        args_default = parser.parse_args(["native-boot", "--bundle-dir", "/b", "--inputs-dir", "/i"])
+        args_default = parser.parse_args(
+            ["native-boot", "--bundle-dir", "/b", "--inputs-dir", "/i"]
+        )
         self.assertFalse(args_default.ephemeral_overlay)
         args_ov = parser.parse_args(
-            ["native-boot", "--bundle-dir", "/b", "--inputs-dir", "/i", "--ephemeral-overlay"]
+            [
+                "native-boot",
+                "--bundle-dir",
+                "/b",
+                "--inputs-dir",
+                "/i",
+                "--ephemeral-overlay",
+            ]
         )
         self.assertTrue(args_ov.ephemeral_overlay)
 
         # Base xr-extended manifest lacks D-Bus / mutable tools -> overlay capabilities False
-        base_man = _make_clean_ext4_manifest(with_mount_bin=False, with_empty_machine_id=False)
+        base_man = _make_clean_ext4_manifest(
+            with_mount_bin=False, with_empty_machine_id=False
+        )
         b_errs, b_caps, _, _, _ = audit_native_ext4_manifest(base_man)
         self.assertEqual(b_errs, [])
         self.assertFalse(b_caps["has_dbus_system_bus"])
@@ -327,7 +448,10 @@ class NativeBootInputCases(unittest.TestCase):
         self.assertNotIn("missing_systemd_dbus_policies", {g["gap"] for g in p_gaps})
         self.assertEqual(
             p_caps["missing_logind_paths"],
-            ["usr/lib/systemd/systemd-logind", "usr/lib/systemd/system/systemd-logind.service"],
+            [
+                "usr/lib/systemd/systemd-logind",
+                "usr/lib/systemd/system/systemd-logind.service",
+            ],
         )
         partial_man = _make_clean_ext4_manifest(extra_entries=pol_extra[:-1])
         _, partial_caps, _, _, partial_gaps = audit_native_ext4_manifest(partial_man)
@@ -335,6 +459,10 @@ class NativeBootInputCases(unittest.TestCase):
             partial_caps["systemd_dbus_policies"],
             {"org.freedesktop.systemd1": True, "org.freedesktop.login1": False},
         )
-        missing_policy = next(g["detail"] for g in partial_gaps if g["gap"] == "missing_systemd_dbus_policies")
+        missing_policy = next(
+            g["detail"]
+            for g in partial_gaps
+            if g["gap"] == "missing_systemd_dbus_policies"
+        )
         self.assertIn("org.freedesktop.login1.conf", missing_policy)
         self.assertNotIn("org.freedesktop.systemd1.conf", missing_policy)

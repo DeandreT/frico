@@ -132,21 +132,27 @@ __all__ = [
     "verify_native_boot_inputs",
 ]
 
+
 def _expected_dsp_helper_asset(claimed_sha256: object) -> tuple[str, int, int]:
     """Resolve the DSP identity through the established lazy asset loader."""
-    return resolve_dsp_helper_identity(_import_frico_target_dsp_helper_asset, claimed_sha256)
+    return resolve_dsp_helper_identity(
+        _import_frico_target_dsp_helper_asset, claimed_sha256
+    )
 
 
 def audit_native_ext4_manifest(
     ext4_manifest: dict[str, Any],
-) -> tuple[list[str], dict[str, Any], dict[str, str], tuple[str, ...], list[dict[str, str]]]:
+) -> tuple[
+    list[str], dict[str, Any], dict[str, str], tuple[str, ...], list[dict[str, str]]
+]:
     """Audit a verified frico_system ext4 manifest for clean native boot suitability.
 
     Returns ``(errors, capabilities, expected_guest_digests, ld_list_targets, static_profile_gaps)``.
     Refuses any VM/test/mock/synthetic-ID contamination baked into the native ext4 image.
     """
     return _audit_native_ext4_manifest(
-        ext4_manifest, expected_dsp_helper_asset=_expected_dsp_helper_asset,
+        ext4_manifest,
+        expected_dsp_helper_asset=_expected_dsp_helper_asset,
     )
 
 
@@ -155,7 +161,9 @@ def _guard_native_ext4_path(path: Path) -> None:
     if any(ch in raw for ch in ("\x00", "\n", "\r")):
         raise NativeBootError(f"Unsafe characters in native ext4 path: {raw!r}")
     if raw.startswith("/dev/"):
-        raise NativeBootError(f"Refusing block device path as native ext4 image: {path}")
+        raise NativeBootError(
+            f"Refusing block device path as native ext4 image: {path}"
+        )
     if path.is_symlink():
         raise NativeBootError(f"Refusing symlink native ext4 image path: {path}")
 
@@ -164,9 +172,12 @@ def _measure_native_ext4(path: Path) -> tuple[int, str]:
     _guard_native_ext4_path(path)
     sys_ext4 = _import_frico_system_ext4()
     try:
-        digest, size = sys_ext4.measure_native_ext4_image(path, max_image_bytes=MAX_NATIVE_EXT4_BYTES)
+        measured: tuple[str, int] = sys_ext4.measure_native_ext4_image(
+            path, max_image_bytes=MAX_NATIVE_EXT4_BYTES
+        )
     except sys_ext4.Ext4Error as exc:
         raise NativeBootError(str(exc)) from exc
+    digest, size = measured
     return size, digest
 
 
@@ -178,14 +189,23 @@ def _verify_explicit_ext4(
     _guard_native_ext4_path(path)
     sys_ext4 = _import_frico_system_ext4()
     if system_ext4_mod is not None and system_ext4_mod is not sys_ext4:
-        raise NativeBootError("Explicit ext4 verification requires the paired frico_system verifier")
+        raise NativeBootError(
+            "Explicit ext4 verification requires the paired frico_system verifier"
+        )
     report = sys_ext4.verify_ext4_image(
-        path, manifest=manifest, check_all_bytes=True,
-        max_image_bytes=MAX_NATIVE_EXT4_BYTES, require_ext4_magic=True,
+        path,
+        manifest=manifest,
+        check_all_bytes=True,
+        max_image_bytes=MAX_NATIVE_EXT4_BYTES,
+        require_ext4_magic=True,
     )
     if isinstance(report, dict) and report.get("verified") is False:
         errors = report.get("errors")
-        if isinstance(errors, list) and errors and all(isinstance(error, str) for error in errors):
+        if (
+            isinstance(errors, list)
+            and errors
+            and all(isinstance(error, str) for error in errors)
+        ):
             return 0, None, [f"ext4 verify: {error}" for error in errors]
     if isinstance(report, dict) and (
         report.get("verified") is True
@@ -198,11 +218,15 @@ def _verify_explicit_ext4(
         and 0 <= report["checked_file_bytes"] == report["expected_regular_files"]
     ):
         size, digest = report.get("image_size_bytes"), report.get("image_sha256")
-        if type(size) is int and 2048 <= size <= MAX_NATIVE_EXT4_BYTES and (
-            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+        if (
+            type(size) is int
+            and 2048 <= size <= MAX_NATIVE_EXT4_BYTES
+            and (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest))
         ):
             return size, digest, []
-    raise NativeBootError("Malformed or incomplete frico_system ext4 verification evidence")
+    raise NativeBootError(
+        "Malformed or incomplete frico_system ext4 verification evidence"
+    )
 
 
 def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[str, Any]:
@@ -212,15 +236,21 @@ def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[st
         try:
             info = os.fstat(fd)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                raise NativeBootError(f"Bundled ext4 manifest must be a regular file: {path}")
+                raise NativeBootError(
+                    f"Bundled ext4 manifest must be a regular file: {path}"
+                )
             if info.st_size > MAX_MANIFEST_JSON_BYTES:
-                raise NativeBootError(f"Bundled ext4 manifest exceeds size limit: {path}")
+                raise NativeBootError(
+                    f"Bundled ext4 manifest exceeds size limit: {path}"
+                )
             with open(f"/proc/self/fd/{fd}", "rb") as stream:
                 raw = stream.read(MAX_MANIFEST_JSON_BYTES + 1)
         finally:
             os.close(fd)
     except OSError as exc:
-        raise NativeBootError(f"Bundled ext4 manifest not accessible: {path} ({exc})") from exc
+        raise NativeBootError(
+            f"Bundled ext4 manifest not accessible: {path} ({exc})"
+        ) from exc
     expected_size = expected.get("manifest_size_bytes")
     expected_sha = expected.get("manifest_sha256")
     if (
@@ -230,14 +260,20 @@ def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[st
         or not isinstance(expected_sha, str)
         or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)
     ):
-        raise NativeBootError("Bundled ext4 manifest changed after native bundle verification")
+        raise NativeBootError(
+            "Bundled ext4 manifest changed after native bundle verification"
+        )
     boundary = _import_frico_system_native_boundary()
     try:
-        digest, matched = boundary.check_manifest_pin(raw, expected_sha, allow_large=True)
+        digest, matched = boundary.check_manifest_pin(
+            raw, expected_sha, allow_large=True
+        )
     except boundary.ArtifactEngineUnavailable as exc:
         raise NativeBootError(str(exc)) from None
     if not matched or digest != expected_sha:
-        raise NativeBootError("Bundled ext4 manifest changed after native bundle verification")
+        raise NativeBootError(
+            "Bundled ext4 manifest changed after native bundle verification"
+        )
     result = json.loads(raw.decode("utf-8"))
     if not isinstance(result, dict):
         raise NativeBootError("Bundled ext4 manifest root must be a JSON object")
@@ -258,7 +294,9 @@ def verify_native_boot_inputs(
     system_ext4_mod: ModuleType | None = None,
 ) -> NativeBootVerification:
     """Strictly read-only offline verification of a native board bundle, clean ext4, and bootstrap pins."""
-    eff_manifest = manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
+    eff_manifest = (
+        manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
+    )
     errors: list[str] = []
     bootstrap_packages: list[dict[str, Any]] = []
     external_probe_digests: dict[str, str] = {}
@@ -277,6 +315,7 @@ def verify_native_boot_inputs(
     ld_targets: tuple[str, ...] = ()
     static_gaps: list[dict[str, str]] = []
 
+    nat = native_mod
     try:
         nat = native_mod if native_mod is not None else _import_frico_native()
         b_res = nat.verify_native_bundle(bundle_dir)
@@ -302,7 +341,9 @@ def verify_native_boot_inputs(
                 kernel_sha256 = kh.sha256
                 kp_spec = eff_manifest.alternate_kernels.get("phoenix-7.2-15")
                 if kp_spec is None:
-                    errors.append("VM manifest missing pinned phoenix-7.2-15 kernel entry")
+                    errors.append(
+                        "VM manifest missing pinned phoenix-7.2-15 kernel entry"
+                    )
                 elif kh.sha256 != kp_spec.sha256 or kh.size != kp_spec.size:
                     errors.append(
                         f"Bundle kernel board/Image.gz digest/size mismatch vs pinned phoenix-7.2-15 "
@@ -316,19 +357,29 @@ def verify_native_boot_inputs(
         # Resolve clean native ext4 image + manifest (either bundled or explicitly supplied)
         if ext4_image is not None:
             if ext4_manifest_path is None:
-                errors.append("--ext4-image requires --ext4-manifest for read-only verification")
+                errors.append(
+                    "--ext4-image requires --ext4-manifest for read-only verification"
+                )
             else:
                 resolved_ext4 = ext4_image
                 resolved_ext4_man = ext4_manifest_path
                 try:
-                    ext4_man_obj = _read_json_file_bounded(ext4_manifest_path, "ext4 manifest")
+                    ext4_man_obj = _read_json_file_bounded(
+                        ext4_manifest_path, "ext4 manifest"
+                    )
                     ext4_size, ext4_sha256, ext4_errors = _verify_explicit_ext4(
-                        ext4_image, ext4_man_obj, system_ext4_mod,
+                        ext4_image,
+                        ext4_man_obj,
+                        system_ext4_mod,
                     )
                     errors.extend(ext4_errors)
-                    audit_errs, capabilities, expected_digests, ld_targets, static_gaps = (
-                        audit_native_ext4_manifest(ext4_man_obj)
-                    )
+                    (
+                        audit_errs,
+                        capabilities,
+                        expected_digests,
+                        ld_targets,
+                        static_gaps,
+                    ) = audit_native_ext4_manifest(ext4_man_obj)
                     errors.extend(audit_errs)
                     ext4_entry_count = int(capabilities.get("ext4_entry_count", 0))
                 except Exception as exc:  # noqa: BLE001 - Report explicit disk verification errors.
@@ -343,22 +394,39 @@ def verify_native_boot_inputs(
                 )
             else:
                 resolved_ext4 = bundle_dir / "rootfs" / "pico4-native-combined.ext4"
-                resolved_ext4_man = bundle_dir / "rootfs" / "pico4-native-combined.ext4.manifest.json"
+                resolved_ext4_man = (
+                    bundle_dir / "rootfs" / "pico4-native-combined.ext4.manifest.json"
+                )
                 try:
                     # This is a new open at the VM boundary: the native bundle
                     # report does not own the inode the VM is about to consume.
                     if native_mod is not None and nat is not _import_frico_native():
-                        raise NativeBootError("Bundled ext4 verification requires the native bundle verifier")
+                        raise NativeBootError(
+                            "Bundled ext4 verification requires the native bundle verifier"
+                        )
                     identity = b_res.get("combined_rootfs_identity")
                     if not isinstance(identity, dict):
-                        raise NativeBootError("Native bundle verification supplied no ext4 identity")
+                        raise NativeBootError(
+                            "Native bundle verification supplied no ext4 identity"
+                        )
                     ext4_size, ext4_sha256 = _measure_native_ext4(resolved_ext4)
-                    if (ext4_size, ext4_sha256) != (identity.get("size_bytes"), identity.get("sha256")):
-                        raise NativeBootError("Bundled ext4 image changed after native bundle verification")
-                    ext4_man_obj = _read_bundled_ext4_manifest(resolved_ext4_man, identity)
-                    audit_errs, capabilities, expected_digests, ld_targets, static_gaps = (
-                        audit_native_ext4_manifest(ext4_man_obj)
+                    if (ext4_size, ext4_sha256) != (
+                        identity.get("size_bytes"),
+                        identity.get("sha256"),
+                    ):
+                        raise NativeBootError(
+                            "Bundled ext4 image changed after native bundle verification"
+                        )
+                    ext4_man_obj = _read_bundled_ext4_manifest(
+                        resolved_ext4_man, identity
                     )
+                    (
+                        audit_errs,
+                        capabilities,
+                        expected_digests,
+                        ld_targets,
+                        static_gaps,
+                    ) = audit_native_ext4_manifest(ext4_man_obj)
                     errors.extend(audit_errs)
                     ext4_entry_count = int(capabilities.get("ext4_entry_count", 0))
                 except (NativeBootError, ValueError) as exc:
@@ -372,14 +440,18 @@ def verify_native_boot_inputs(
         for pkg in eff_manifest.packages:
             if pkg.name not in ("busybox", "glibc"):
                 continue
-            pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
+            pkg_path = resolve_input_file(
+                inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+            )
             if pkg_path is None:
                 errors.append(
                     f"Missing pinned bootstrap package {pkg.filename!r} under {inputs_dir} "
                     f"(required strictly for external ephemeral switch_root initramfs)"
                 )
                 continue
-            ok, msg, actual_size, actual_sha = _verify_file_digest(pkg_path, pkg.size, pkg.sha256)
+            ok, msg, actual_size, actual_sha = _verify_file_digest(
+                pkg_path, pkg.size, pkg.sha256
+            )
             if not ok:
                 errors.append(f"Bootstrap package {pkg.name}: {msg}")
             else:
@@ -396,7 +468,11 @@ def verify_native_boot_inputs(
 
     # 3. Verify optional external ARM64 probe binaries (staged strictly in /run tmpfs, NEVER in ext4)
     for label, guest_key, probe_path in (
-        ("External ARM64 OpenXR probe (--xr-probe-bin)", "run/frico-native-check/bin/frico-xr-probe", xr_probe_bin),
+        (
+            "External ARM64 OpenXR probe (--xr-probe-bin)",
+            "run/frico-native-check/bin/frico-xr-probe",
+            xr_probe_bin,
+        ),
         (
             "External ARM64 OpenVR/Basalt driver probe (--xr-driver-probe-bin)",
             "run/frico-native-check/bin/frico-driver-smoke",
@@ -495,8 +571,12 @@ def run_native_filesystem_boot_check(
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
-        raise NativeBootError(f"timeout_sec must be between 1 and 120, got {timeout_sec}")
-    eff_manifest = manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
+        raise NativeBootError(
+            f"timeout_sec must be between 1 and 120, got {timeout_sec}"
+        )
+    eff_manifest = (
+        manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
+    )
 
     ver = verify_native_boot_inputs(
         bundle_dir,
@@ -510,7 +590,8 @@ def run_native_filesystem_boot_check(
     )
     if not ver.passed:
         raise NativeBootError(
-            "Pre-boot native bundle / ext4 verification failed:\n  - " + "\n  - ".join(ver.errors)
+            "Pre-boot native bundle / ext4 verification failed:\n  - "
+            + "\n  - ".join(ver.errors)
         )
 
     assert ver.kernel_path is not None and ver.kernel_sha256 is not None
@@ -533,7 +614,9 @@ def run_native_filesystem_boot_check(
         except OSError as exc:
             raise NativeBootError(f"Failed creating workdir {workdir}: {exc}") from exc
 
-    with tempfile.TemporaryDirectory(prefix="frico-native-boot-", dir=workdir) as tmpdir:
+    with tempfile.TemporaryDirectory(
+        prefix="frico-native-boot-", dir=workdir
+    ) as tmpdir:
         tmp_root = Path(tmpdir)
         os.chmod(tmp_root, 0o700)
         boot_kernel = tmp_root / "Image"
@@ -556,7 +639,9 @@ def run_native_filesystem_boot_check(
             has_standalone_session=has_standalone,
             has_dsp_runtime_helper=has_dsp_helper,
             ephemeral_overlay=ephemeral_overlay,
-            request_logind=_has_systemd_bus_policy(ver.profile_capabilities, "org.freedesktop.login1"),
+            request_logind=_has_systemd_bus_policy(
+                ver.profile_capabilities, "org.freedesktop.login1"
+            ),
         )
 
         cmd = build_native_boot_qemu_command(
@@ -612,7 +697,9 @@ def run_native_filesystem_boot_check(
                         or b"FRICO_VM_HANDSHAKE_READY\r\n" in output
                     ):
                         try:
-                            proc.stdin.write(f"FRICO_PING {run_nonce}\n".encode("ascii"))
+                            proc.stdin.write(
+                                f"FRICO_PING {run_nonce}\n".encode("ascii")
+                            )
                             proc.stdin.flush()
                             handshake_sent = True
                         except BrokenPipeError:
@@ -736,7 +823,9 @@ def run_native_filesystem_boot_check(
         ext4_sha256_after=ext4_sha_after,
         ext4_size_before=ext4_size_before,
         ext4_size_after=ext4_size_after,
-        ext4_byte_identical=(ext4_sha_before == ext4_sha_after and ext4_size_before == ext4_size_after),
+        ext4_byte_identical=(
+            ext4_sha_before == ext4_sha_after and ext4_size_before == ext4_size_after
+        ),
         qemu_binary=resolved_qemu,
         qemu_command=tuple(cmd),
         cpu_model=cpu,

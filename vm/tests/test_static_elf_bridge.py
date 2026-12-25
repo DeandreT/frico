@@ -153,6 +153,10 @@ class VmStaticElfBridgeTests(unittest.TestCase):
                             with self.assertRaises(exc_type) as raised:
                                 validator(payload)
                             if name == "guest_gamescope_init":
+                                assert isinstance(
+                                    raised.exception,
+                                    _guest_gamescope_init.GuestGamescopeInitError,
+                                )
                                 self.assertEqual(
                                     raised.exception.code,
                                     "guest_init_not_static_aarch64",
@@ -166,6 +170,10 @@ class VmStaticElfBridgeTests(unittest.TestCase):
                     with self.assertRaises(exc_type) as raised:
                         validator(oversized)
                     if name == "guest_gamescope_init":
+                        assert isinstance(
+                            raised.exception,
+                            _guest_gamescope_init.GuestGamescopeInitError,
+                        )
                         self.assertEqual(
                             raised.exception.code, "guest_init_not_static_aarch64"
                         )
@@ -178,6 +186,10 @@ class VmStaticElfBridgeTests(unittest.TestCase):
                         with self.assertRaises(exc_type) as raised:
                             validator(valid)
                         if name == "guest_gamescope_init":
+                            assert isinstance(
+                                raised.exception,
+                                _guest_gamescope_init.GuestGamescopeInitError,
+                            )
                             self.assertEqual(
                                 raised.exception.code, "input_or_fixture_error"
                             )

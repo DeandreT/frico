@@ -57,8 +57,8 @@ from .manifest import (
     MAX_DECOMPRESSED_KERNEL_BYTES,
     ManifestError,
     RuntimeManifest,
-    _KernelPinError,
     _kernel_snapshot,
+    _KernelPinError,
     sha256_file,
     verify_kernel_file,
 )
@@ -116,7 +116,9 @@ def evaluate_guest_console(
     ext4_sha256_before: str | None = None,
     ext4_sha256_after: str | None = None,
     expected_xr_fixture_digests: dict[str, str] | None = None,
-) -> tuple[dict[str, bool], tuple[str, ...], dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[
+    dict[str, bool], tuple[str, ...], dict[str, Any] | None, dict[str, Any] | None
+]:
     """Evaluate boot, identity, Holo Core binary, handshake, ext4 root, XR, failure, and shutdown checks."""
     facts = manifest.expected_guest_facts
     kernel_spec = manifest.select_kernel(kernel_profile)
@@ -194,7 +196,9 @@ def evaluate_guest_console(
         root_source = fields.get("FRICO_VM_ROOT_SOURCE", "")
         root_blk = fields.get("FRICO_VM_ROOT_BLOCK_DEV", "")
         root_opts_tokens = [
-            tok.strip() for tok in fields.get("FRICO_VM_ROOT_OPTS", "").split(",") if tok.strip()
+            tok.strip()
+            for tok in fields.get("FRICO_VM_ROOT_OPTS", "").split(",")
+            if tok.strip()
         ]
         write_rc = fields.get("FRICO_VM_ROOT_WRITE_RC", "")
         write_rejected = write_rc.isdigit() and int(write_rc) != 0
@@ -228,9 +232,15 @@ def evaluate_guest_console(
         )
         if manifest.ext4_profile is not None:
             p4_pairs = [
-                ("usr/lib/systemd/zram-generator.conf.d/50-pico4.conf", "FRICO_VM_PICO4_ZRAM_SHA256"),
+                (
+                    "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf",
+                    "FRICO_VM_PICO4_ZRAM_SHA256",
+                ),
                 ("etc/sysctl.d/50-pico4-memory.conf", "FRICO_VM_PICO4_SYSCTL_SHA256"),
-                ("usr/lib/systemd/system-preset/50-pico4-base.preset", "FRICO_VM_PICO4_PRESET_SHA256"),
+                (
+                    "usr/lib/systemd/system-preset/50-pico4-base.preset",
+                    "FRICO_VM_PICO4_PRESET_SHA256",
+                ),
             ]
             p4_mismatches: list[str] = []
             for mpath, fname in p4_pairs:
@@ -247,10 +257,14 @@ def evaluate_guest_console(
             )
 
     bash_banner = fields.get("FRICO_VM_BASH_BANNER", "")
-    bash_banner_ok = all(sub in bash_banner for sub in facts.get("bash_banner_substrings", ()))
+    bash_banner_ok = all(
+        sub in bash_banner for sub in facts.get("bash_banner_substrings", ())
+    )
     record(
         "holo_bash_execution",
-        fields.get("FRICO_VM_BASH_VERSION", "").startswith(str(facts.get("bash_version_prefix", "")))
+        fields.get("FRICO_VM_BASH_VERSION", "").startswith(
+            str(facts.get("bash_version_prefix", ""))
+        )
         and fields.get("FRICO_VM_MACHTYPE") == facts.get("machtype")
         and bash_banner_ok,
         f"unexpected Holo bash output version={fields.get('FRICO_VM_BASH_VERSION')!r} banner={bash_banner!r}",
@@ -278,7 +292,9 @@ def evaluate_guest_console(
 
     ldd_joined = "\n".join(parsed.ldd_bash_lines)
     missing_libs = [
-        lib for lib in facts.get("required_bash_linked_libs", ()) if lib not in ldd_joined
+        lib
+        for lib in facts.get("required_bash_linked_libs", ())
+        if lib not in ldd_joined
     ]
     record(
         "holo_dynamic_linking",
@@ -354,7 +370,11 @@ def _evaluate_xr_driver_smoke(
     expected_target_digests: dict[str, str] | None = None,
     driver_smoke_mod: ModuleType | None = None,
 ) -> dict[str, Any]:
-    driver = driver_smoke_mod if driver_smoke_mod is not None else _import_frico_xr_driver_smoke()
+    driver = (
+        driver_smoke_mod
+        if driver_smoke_mod is not None
+        else _import_frico_xr_driver_smoke()
+    )
     return evaluate_driver_smoke(
         parsed,
         record,
@@ -395,7 +415,9 @@ def evaluate_steamframe_joint_console(
     dict[str, Any] | None,
 ]:
     """Evaluate joint Steam Frame systemd PID 1 + pinned PICO 4 kernel + RO ext4 + curated target + XR console."""
-    sf_mod = systemd_vm_mod if systemd_vm_mod is not None else _import_frico_steamframe()
+    sf_mod = (
+        systemd_vm_mod if systemd_vm_mod is not None else _import_frico_steamframe()
+    )
     sf_manifest = sf_mod.load_systemd_manifest()
     banner_sub = str(
         sf_manifest.expected_guest_facts.get(
@@ -483,14 +505,18 @@ def evaluate_steamframe_joint_console(
 
     # Read-only NVMe ext4 rootfs + systemd /run tmpfs + host before/after disk hash equality
     expected_dev = (
-        manifest.ext4_profile.block_device if manifest.ext4_profile is not None else "/dev/nvme0n1"
+        manifest.ext4_profile.block_device
+        if manifest.ext4_profile is not None
+        else "/dev/nvme0n1"
     )
     expected_blk_name = Path(expected_dev).name
     root_fstype = fields.get("FRICO_VM_ROOT_FSTYPE", "")
     root_source = fields.get("FRICO_VM_ROOT_SOURCE", "")
     root_blk = fields.get("FRICO_VM_ROOT_BLOCK_DEV", "")
     root_opts_tokens = [
-        tok.strip() for tok in fields.get("FRICO_VM_ROOT_OPTS", "").split(",") if tok.strip()
+        tok.strip()
+        for tok in fields.get("FRICO_VM_ROOT_OPTS", "").split(",")
+        if tok.strip()
     ]
     write_rc = fields.get("FRICO_VM_ROOT_WRITE_RC", "")
     write_rejected = write_rc.isdigit() and int(write_rc) != 0
@@ -526,7 +552,8 @@ def evaluate_steamframe_joint_console(
     # Supplemental vm/ Holo Core binary + libm/libdl digests & BusyBox output
     bb_banner = fields.get("FRICO_VM_BUSYBOX_BANNER", "")
     bb_banner_ok = all(
-        sub in bb_banner for sub in manifest.expected_guest_facts.get("busybox_banner_substrings", ())
+        sub in bb_banner
+        for sub in manifest.expected_guest_facts.get("busybox_banner_substrings", ())
     )
     supp_mismatches: list[str] = []
     bb_spec = manifest.expected_member_digests.get("usr/bin/busybox")
@@ -555,7 +582,9 @@ def evaluate_steamframe_joint_console(
     # Curated PICO 4 target/ key hashes + embedded provenance vs host stage_dir/manifest.json & sys_manifest
     target_mismatches: list[str] = []
     if not expected_target_digests:
-        target_mismatches.append("missing host expected_target_digests (refusing unverified target check)")
+        target_mismatches.append(
+            "missing host expected_target_digests (refusing unverified target check)"
+        )
     else:
         for rel_path, field_name, _ in JOINT_TARGET_KEY_CHECKS:
             exp_sha = expected_target_digests.get(rel_path)
@@ -600,7 +629,9 @@ def evaluate_steamframe_joint_console(
             fields.get("FRICO_VM_XR_SIMULATION_MODE") == "mock_openxr_runtime",
             f"expected FRICO_VM_XR_SIMULATION_MODE='mock_openxr_runtime', got {fields.get('FRICO_VM_XR_SIMULATION_MODE')!r}",
         )
-        exp_active_sha = (expected_target_digests or {}).get("etc/openxr/1/active_runtime.json", "")
+        exp_active_sha = (expected_target_digests or {}).get(
+            "etc/openxr/1/active_runtime.json", ""
+        )
         post_active_sha = fields.get("FRICO_VM_TARGET_ACTIVE_RUNTIME_POST_SHA256", "")
         record(
             "target_monado_active_runtime_preserved",
@@ -624,7 +655,8 @@ def evaluate_steamframe_joint_console(
 
     record(
         "guest_probe_result_pass",
-        fields.get("FRICO_VM_RESULT") == "PASS" and fields.get("FRICO_VM_FORCED_FAILURE") != "1",
+        fields.get("FRICO_VM_RESULT") == "PASS"
+        and fields.get("FRICO_VM_FORCED_FAILURE") != "1",
         f"guest reported FRICO_VM_RESULT={fields.get('FRICO_VM_RESULT')!r} "
         f"FRICO_VM_FORCED_FAILURE={fields.get('FRICO_VM_FORCED_FAILURE')!r}",
     )
@@ -714,15 +746,21 @@ def run_qemu_boot_probe(
     if (initramfs_path is None) == (ext4_root_path is None):
         raise RunnerError("Specify exactly one of initramfs_path or ext4_root_path")
     if expect_driver_smoke and not (steamframe and expect_xr):
-        raise RunnerError("expect_driver_smoke requires steamframe=True and expect_xr=True")
+        raise RunnerError(
+            "expect_driver_smoke requires steamframe=True and expect_xr=True"
+        )
 
     expect_ext4 = ext4_root_path is not None
     root_mode = "ext4" if expect_ext4 else "initramfs"
     if steamframe:
         if not expect_ext4:
-            raise RunnerError("Verified --steamframe mode requires direct read-only ext4 root mode")
+            raise RunnerError(
+                "Verified --steamframe mode requires direct read-only ext4 root mode"
+            )
         if allow_unpinned_kernel:
-            raise RunnerError("Verified --steamframe mode does not allow --allow-unpinned-kernel")
+            raise RunnerError(
+                "Verified --steamframe mode does not allow --allow-unpinned-kernel"
+            )
         if init_path != STEAMFRAME_INIT_PATH:
             raise RunnerError(
                 f"Verified --steamframe mode requires init_path={STEAMFRAME_INIT_PATH!r}, got {init_path!r}"
@@ -732,16 +770,21 @@ def run_qemu_boot_probe(
                 f"Verified --steamframe mode requires systemd_unit={STEAMFRAME_SMOKE_TARGET!r}, got {systemd_unit!r}"
             )
         if not expected_target_digests:
-            raise RunnerError("Verified --steamframe mode requires host-verified expected_target_digests")
+            raise RunnerError(
+                "Verified --steamframe mode requires host-verified expected_target_digests"
+            )
 
     kernel_spec = manifest.select_kernel(kernel_profile)
     if steamframe and (
-        manifest.ext4_profile is None or kernel_spec.id != manifest.ext4_profile.default_kernel_profile
+        manifest.ext4_profile is None
+        or kernel_spec.id != manifest.ext4_profile.default_kernel_profile
     ):
         raise RunnerError(
             f"Verified --steamframe mode requires pinned PICO 4 kernel profile, got {kernel_spec.id!r}"
         )
-    effective_memory_mb = memory_mb if memory_mb is not None else kernel_spec.recommended_memory_mb
+    effective_memory_mb = (
+        memory_mb if memory_mb is not None else kernel_spec.recommended_memory_mb
+    )
 
     initramfs_sha256: str | None = None
     ext4_sha256_before: str | None = None
@@ -783,7 +826,9 @@ def run_qemu_boot_probe(
         except ManifestError as exc:
             raise RunnerError(f"Kernel validation failed: {exc}") from exc
         if kernel_errors:
-            raise RunnerError("Kernel integrity check failed: " + "; ".join(kernel_errors))
+            raise RunnerError(
+                "Kernel integrity check failed: " + "; ".join(kernel_errors)
+            )
 
         if initramfs_path is not None:
             if not initramfs_path.is_file():
@@ -791,7 +836,9 @@ def run_qemu_boot_probe(
             try:
                 _, initramfs_sha256 = sha256_file(initramfs_path)
             except ManifestError as exc:
-                raise RunnerError(f"Failed reading initramfs {initramfs_path}: {exc}") from exc
+                raise RunnerError(
+                    f"Failed reading initramfs {initramfs_path}: {exc}"
+                ) from exc
         else:
             assert ext4_root_path is not None
             _, ext4_sha256_before = validate_ext4_image_file(ext4_root_path)
@@ -860,7 +907,9 @@ def run_qemu_boot_probe(
                         or b"FRICO_VM_HANDSHAKE_READY\r\n" in output
                     ):
                         try:
-                            proc.stdin.write(f"FRICO_PING {run_nonce}\n".encode("ascii"))
+                            proc.stdin.write(
+                                f"FRICO_PING {run_nonce}\n".encode("ascii")
+                            )
                             proc.stdin.flush()
                             handshake_sent = True
                         except BrokenPipeError:

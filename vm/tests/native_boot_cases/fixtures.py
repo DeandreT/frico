@@ -51,7 +51,9 @@ def _make_clean_ext4_manifest(
         if rel in drop or rel in seen:
             return
         seen.add(rel)
-        entries.append({"path": "/" + rel, "kind": "symlink", "mode": "0777", "target": target})
+        entries.append(
+            {"path": "/" + rel, "kind": "symlink", "mode": "0777", "target": target}
+        )
 
     for p in REQUIRED_NATIVE_ROOT_PATHS:
         if p == "etc/os-release":
@@ -61,7 +63,9 @@ def _make_clean_ext4_manifest(
     for rel, _, req_always in NATIVE_KEY_DIGEST_CHECKS:
         if req_always:
             add_file(rel)
-    add_link("etc/openxr/1/active_runtime.json", "/usr/share/openxr/1/openxr_monado.json")
+    add_link(
+        "etc/openxr/1/active_runtime.json", "/usr/share/openxr/1/openxr_monado.json"
+    )
     for t in NATIVE_LD_LIST_BASE_TARGETS:
         add_file(t.lstrip("/"))
 
@@ -130,7 +134,9 @@ def _build_valid_native_console(
         "Welcome to SteamOS!",
     ]
     if missing_machine_id_ro:
-        lines.append("System cannot boot: Missing /etc/machine-id and /etc is mounted read-only.")
+        lines.append(
+            "System cannot boot: Missing /etc/machine-id and /etc is mounted read-only."
+        )
 
     lines.extend(
         [
@@ -186,8 +192,13 @@ def _build_valid_native_console(
 
     if include_external_xr_probe:
         xr_diag = _import_frico_xr_monado_diag()
-        exp_monado = xr_diag.guest_contract()["expected_outcomes"]["monado_active_runtime"]
-        req_exts = [{"name": k, "version": v} for k, v in exp_monado["required_extensions"].items()]
+        exp_monado = xr_diag.guest_contract()["expected_outcomes"][
+            "monado_active_runtime"
+        ]
+        req_exts = [
+            {"name": k, "version": v}
+            for k, v in exp_monado["required_extensions"].items()
+        ]
         while len(req_exts) < ext_monado_ext_count:
             req_exts.append({"name": f"XR_EXTRA_TEST_{len(req_exts)}", "version": 1})
         req_exts = req_exts[:ext_monado_ext_count]
@@ -257,9 +268,13 @@ def _build_valid_native_console(
             "page_size": 4096,
             "dlopen_flags": "RTLD_NOW|RTLD_LOCAL",
             "vit_version_rc": 0,
-            "vit_version": list(ext_vit_version) if ext_vit_version is not None else [2, 0, 1],
+            "vit_version": list(ext_vit_version)
+            if ext_vit_version is not None
+            else [2, 0, 1],
             "found_vit_exports": list(bfacts["required_vit_exports"]),
-            "loaded_objects": [f"/usr/lib/{s}" for s in bfacts["required_resolved_sonames"]],
+            "loaded_objects": [
+                f"/usr/lib/{s}" for s in bfacts["required_resolved_sonames"]
+            ],
             "isolation": {
                 "home_entry_count": 0,
                 "has_dev_dri": False,

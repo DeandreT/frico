@@ -75,8 +75,14 @@ def parse_guest_console(console_text: str, *, truncated: bool = False) -> Parsed
         "FRICO_VM_XR_LDD_MONADO_END": ("xr_ldd_monado", False),
         "FRICO_VM_XR_LDD_MONADO_SERVICE_BEGIN": ("xr_ldd_monado_service", True),
         "FRICO_VM_XR_LDD_MONADO_SERVICE_END": ("xr_ldd_monado_service", False),
-        "FRICO_VM_XR_LDD_MONADO_SERVICE_STDERR_BEGIN": ("xr_ldd_monado_service_stderr", True),
-        "FRICO_VM_XR_LDD_MONADO_SERVICE_STDERR_END": ("xr_ldd_monado_service_stderr", False),
+        "FRICO_VM_XR_LDD_MONADO_SERVICE_STDERR_BEGIN": (
+            "xr_ldd_monado_service_stderr",
+            True,
+        ),
+        "FRICO_VM_XR_LDD_MONADO_SERVICE_STDERR_END": (
+            "xr_ldd_monado_service_stderr",
+            False,
+        ),
         "FRICO_VM_XR_POS_JSON_BEGIN": ("xr_pos_json", True),
         "FRICO_VM_XR_POS_JSON_END": ("xr_pos_json", False),
         "FRICO_VM_XR_NEG_JSON_BEGIN": ("xr_neg_json", True),
@@ -175,10 +181,14 @@ def parse_guest_console(console_text: str, *, truncated: bool = False) -> Parsed
 
     monado_stderr_raw: str | None = None
     if xr_monado_stderr_seen:
-        monado_stderr_raw = "\n".join(xr_monado_stderr_lines).strip()[:MAX_MONADO_STDERR_CHARS]
+        monado_stderr_raw = "\n".join(xr_monado_stderr_lines).strip()[
+            :MAX_MONADO_STDERR_CHARS
+        ]
     monado_svc_stderr_raw: str | None = None
     if xr_ldd_monado_service_stderr_seen:
-        monado_svc_stderr_raw = "\n".join(xr_ldd_monado_service_stderr_lines).strip()[:MAX_MONADO_STDERR_CHARS]
+        monado_svc_stderr_raw = "\n".join(xr_ldd_monado_service_stderr_lines).strip()[
+            :MAX_MONADO_STDERR_CHARS
+        ]
 
     return ParsedConsole(
         fields=fields,
@@ -191,9 +201,13 @@ def parse_guest_console(console_text: str, *, truncated: bool = False) -> Parsed
         kernel_poweroff_seen=kernel_poweroff_seen,
         truncated=truncated,
         xr_ldd_monado_lines=tuple(xr_ldd_monado_lines),
-        xr_monado_json_raw="\n".join(xr_monado_json_lines).strip() if xr_monado_seen else None,
+        xr_monado_json_raw="\n".join(xr_monado_json_lines).strip()
+        if xr_monado_seen
+        else None,
         xr_monado_stderr_raw=monado_stderr_raw,
-        xr_driver_json_raw="\n".join(xr_driver_json_lines).strip() if xr_driver_seen else None,
+        xr_driver_json_raw="\n".join(xr_driver_json_lines).strip()
+        if xr_driver_seen
+        else None,
         xr_vit_json_raw="\n".join(xr_vit_json_lines).strip() if xr_vit_seen else None,
         xr_ldd_monado_service_lines=tuple(xr_ldd_monado_service_lines),
         xr_ldd_monado_service_stderr_raw=monado_svc_stderr_raw,

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import hashlib
 import importlib
 import io
@@ -33,6 +33,7 @@ from .guest_compose import ComposeError, directory, regular_at, stamp
 from .guest_xr_visible_evidence import pillow, qualify
 from .initramfs import MAX_DECOMPRESSED_TAR_BYTES
 from .manifest import (
+    KernelSpec,
     load_manifest,
     sha256_file,
     validate_aarch64_elf_bytes,
@@ -196,7 +197,7 @@ def pinned_target(path: Path) -> dict[str, bytes]:
     return result
 
 
-def client_bytes(scratch: Path, stereo: ModuleType) -> bytes:
+def client_bytes(scratch: Path, stereo: guest_xr._StereoHelpers) -> bytes:
     # This private build alone enables progress publication to the guest supervisor.
     client = scratch / "stereo-client"
     try:
@@ -337,7 +338,7 @@ def add_xr_payload(
     layer: gfx.Initrd,
     scratch: Path,
     stock_target: dict[str, bytes],
-    stereo: ModuleType,
+    stereo: guest_xr._StereoHelpers,
     supervisor: bytes,
 ) -> None:
     software, _ = guest_xr._lavapipe_payload(
@@ -380,9 +381,13 @@ def add_xr_payload(
 
 
 def source_pins() -> tuple[
-    dict[str, Any], list[dict[str, Any]], Any, dict[str, Any], list[dict[str, Any]]
+    gfx._GamescopePins,
+    list[gfx._GamescopePackage],
+    KernelSpec,
+    gfx._PackageMembers,
+    list[gfx._ArchivePin],
 ]:
-    pins = json.loads(gfx.PINS.read_bytes())
+    pins: gfx._GamescopePins = json.loads(gfx.PINS.read_bytes())
     stock = load_manifest()
     kernel = stock.select_kernel(pins["bootstrap"]["kernel_profile"])
     busy = next(p for p in stock.packages if p.name == pins["bootstrap"]["package"])
@@ -403,7 +408,9 @@ def source_pins() -> tuple[
     holo = json.loads(
         (REPO / "graphics/manifests/holo_core_arm64_lavapipe.json").read_bytes()
     )
-    software = [p for p in holo["packages"] if p["name"] in guest_xr.LAVAPIPE_MEMBERS]
+    software: list[gfx._ArchivePin] = [
+        p for p in holo["packages"] if p["name"] in guest_xr.LAVAPIPE_MEMBERS
+    ]
     require(len(software) == 6, "holo_pins")
     return (
         pins,
@@ -419,7 +426,7 @@ def source_pins() -> tuple[
     )
 
 
-def copy_pins(path: Path, records: list[dict[str, Any]], dest: Path) -> None:
+def copy_pins(path: Path, records: Sequence[gfx._ArchivePin], dest: Path) -> None:
     with directory(path) as fd:
         for pin in records:
             gfx.verified_copy(
@@ -427,7 +434,7 @@ def copy_pins(path: Path, records: list[dict[str, Any]], dest: Path) -> None:
             )
 
 
-def require_pins_unchanged(path: Path, records: list[dict[str, Any]]) -> None:
+def require_pins_unchanged(path: Path, records: Sequence[gfx._ArchivePin]) -> None:
     with directory(path) as fd:
         for pin in records:
             with regular_at(fd, pin["filename"], failure="input_changed") as source:
@@ -471,11 +478,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         reference = pinned_base(args.base)
         target = pinned_target(args.target)
         pins, packages, kernel, busybox, software = source_pins()
-        boot = [
+        boot: list[gfx._ArchivePin] = [
             busybox,
             {"filename": kernel.filename, "size": kernel.size, "sha256": kernel.sha256},
         ]
-        records = packages + boot + software
+        records = [*packages, *boot, *software]
         require(
             sum(pin["size"] for pin in records) <= gfx.MAX_INPUT_BYTES
             and not ({p["filename"] for p in packages} & {p["filename"] for p in boot}),
@@ -498,7 +505,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             guest = gfx.assemble(
                 scratch,
                 pins,
-                packages + [busybox],
+                [*packages, busybox],
                 kernel,
                 guest_scripts=scripts,
                 extend=lambda layer: add_xr_payload(

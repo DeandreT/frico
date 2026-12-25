@@ -48,7 +48,10 @@ def build_native_probe_args(
         bit = _DIGEST_BIT_BY_REL.get(rel)
         if bit is None:
             raise NativeBootError(f"Unknown native probe digest target: {rel!r}")
-        if rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL) and not has_standalone_session:
+        if (
+            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL)
+            and not has_standalone_session
+        ):
             raise NativeBootError(
                 f"Standalone digest target {rel!r} requires has_standalone_session=True"
             )
@@ -206,7 +209,9 @@ TTYPath=/dev/console
 """,
     }
     if ephemeral_overlay and has_standalone_session:
-        units["frico-native-standalone-unpriv.service"] = f"""# SPDX-License-Identifier: MIT
+        units[
+            "frico-native-standalone-unpriv.service"
+        ] = f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Unprivileged Standalone Preflight Check (DynamicUser, No Launch)
 After=basic.target dbus.socket dbus.service frico-native-ok.service frico-native-deliberate-fail.service

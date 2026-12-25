@@ -22,7 +22,7 @@ from frico_vm._boot_probe_init import (
     encode_boot_probe_options,
 )
 from frico_vm.cli import main as cli_main
-from frico_vm.ext4_root import Ext4RootError, OverlayMountSpec, build_ext4_rootfs
+from frico_vm.ext4_root import OverlayMountSpec, build_ext4_rootfs
 from frico_vm.manifest import (
     ARM64_IMAGE_MAGIC,
     DEFAULT_MANIFEST_PATH,
@@ -63,7 +63,9 @@ def _make_aarch64_elf(tag: bytes = b"demo") -> bytes:
 
 def _make_fake_ext4(path: Path, size: int = 4096) -> Path:
     buf = bytearray(size)
-    buf[EXT4_SUPERBLOCK_MAGIC_OFFSET : EXT4_SUPERBLOCK_MAGIC_OFFSET + 2] = EXT4_SUPERBLOCK_MAGIC
+    buf[EXT4_SUPERBLOCK_MAGIC_OFFSET : EXT4_SUPERBLOCK_MAGIC_OFFSET + 2] = (
+        EXT4_SUPERBLOCK_MAGIC
+    )
     path.write_bytes(bytes(buf))
     return path
 
@@ -171,13 +173,17 @@ sys.exit(0)
 
 
 class Ext4RootTests(unittest.TestCase):
-    def test_default_manifest_has_ext4_profile_and_community_kernel_wording(self) -> None:
+    def test_default_manifest_has_ext4_profile_and_community_kernel_wording(
+        self,
+    ) -> None:
         manifest = load_manifest(DEFAULT_MANIFEST_PATH)
         self.assertIsNotNone(manifest.ext4_profile)
         assert manifest.ext4_profile is not None
         self.assertEqual(manifest.ext4_profile.default_kernel_profile, "phoenix-7.2-15")
         self.assertEqual(manifest.ext4_profile.block_device, "/dev/nvme0n1")
-        self.assertEqual([p.name for p in manifest.ext4_profile.packages], ["pico4-base"])
+        self.assertEqual(
+            [p.name for p in manifest.ext4_profile.packages], ["pico4-base"]
+        )
         phoenix = manifest.select_kernel("phoenix-7.2-15")
         self.assertIn("not an official PICO kernel", phoenix.description)
 
@@ -198,7 +204,9 @@ class Ext4RootTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
 
             blockdevs = [
-                json.loads(cmd[i + 1]) for i, tok in enumerate(cmd) if tok == "-blockdev"
+                json.loads(cmd[i + 1])
+                for i, tok in enumerate(cmd)
+                if tok == "-blockdev"
             ]
             self.assertEqual(len(blockdevs), 2)
             self.assertEqual(blockdevs[0]["driver"], "file")
@@ -380,7 +388,17 @@ class Ext4RootTests(unittest.TestCase):
                 0,
             )
             struct.pack_into(
-                "<IIQQQQQQ", static_init, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 4096
+                "<IIQQQQQQ",
+                static_init,
+                64,
+                1,
+                5,
+                0,
+                0x400000,
+                0x400000,
+                128,
+                128,
+                4096,
             )
             init_bytes = bytes(static_init)
             with patch.object(
@@ -397,11 +415,15 @@ class Ext4RootTests(unittest.TestCase):
             self.assertTrue(rep.e2fsck_verified)
             self.assertEqual(rep.overlay_count, 1)
             self.assertEqual(rep.frico_system_packages, ("pico4-base-2026.12.4-1",))
-            sys_manifest = json.loads(Path(rep.system_manifest_path).read_text(encoding="utf-8"))
+            sys_manifest = json.loads(
+                Path(rep.system_manifest_path).read_text(encoding="utf-8")
+            )
             entry_by_path = {e["path"].lstrip("/"): e for e in sys_manifest["entries"]}
             entry_paths = set(entry_by_path)
             self.assertIn("usr/bin/bash", entry_paths)
-            self.assertIn("usr/lib/systemd/zram-generator.conf.d/50-pico4.conf", entry_paths)
+            self.assertIn(
+                "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf", entry_paths
+            )
             self.assertIn("usr/lib/systemd/system/frico-future.service", entry_paths)
             self.assertIn("usr/share/frico/assembly-info.json", entry_paths)
             self.assertIn("init", entry_paths)
@@ -446,7 +468,9 @@ class Ext4RootTests(unittest.TestCase):
             kern.write_bytes(_make_arm64_image(size=512))
             ext4 = _make_fake_ext4(root / "root.ext4")
             mock_qemu = root / "mock-ext4-qemu"
-            mock_qemu.write_text(f"#!{sys.executable}\n{MOCK_EXT4_QEMU_BODY}\n", encoding="utf-8")
+            mock_qemu.write_text(
+                f"#!{sys.executable}\n{MOCK_EXT4_QEMU_BODY}\n", encoding="utf-8"
+            )
             mock_qemu.chmod(0o755)
 
             old_beh = os.environ.get("MOCK_EXT4_BEHAVIOR")
@@ -485,7 +509,10 @@ class Ext4RootTests(unittest.TestCase):
                         nonce=f"ext4-{beh}",
                     )
                     self.assertFalse(rep.overall_passed, f"{beh} should fail")
-                    self.assertFalse(rep.checks[failed_check], f"{beh} expected {failed_check} to fail")
+                    self.assertFalse(
+                        rep.checks[failed_check],
+                        f"{beh} expected {failed_check} to fail",
+                    )
             finally:
                 if old_beh is None:
                     os.environ.pop("MOCK_EXT4_BEHAVIOR", None)

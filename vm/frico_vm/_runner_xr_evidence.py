@@ -16,7 +16,11 @@ from .manifest import RuntimeManifest
 
 
 def _json_object(value: object) -> dict[str, object]:
-    return value if isinstance(value, dict) else {}
+    if isinstance(value, dict):
+        # All callers pass values decoded from JSON, whose object keys are strings.
+        result: dict[str, object] = value
+        return result
+    return {}
 
 
 def _evaluate_xr_console(
@@ -126,8 +130,12 @@ def _evaluate_xr_console(
             pos_issues.append(f"runtime.name={rt_obj.get('name')!r}")
         if rt_obj.get("version") != xf.get("expected_runtime_version"):
             pos_issues.append(f"runtime.version={rt_obj.get('version')!r}")
-        if rt_obj.get("negotiated_api_version") != xf.get("expected_negotiated_api_version"):
-            pos_issues.append(f"negotiated_api_version={rt_obj.get('negotiated_api_version')!r}")
+        if rt_obj.get("negotiated_api_version") != xf.get(
+            "expected_negotiated_api_version"
+        ):
+            pos_issues.append(
+                f"negotiated_api_version={rt_obj.get('negotiated_api_version')!r}"
+            )
         if hmd_obj.get("available") is not True:
             pos_issues.append("hmd.available != true")
         for flag in (
@@ -138,21 +146,35 @@ def _evaluate_xr_console(
         ):
             if trk_obj.get(flag) is not True:
                 pos_issues.append(f"tracking_capabilities.{flag} != true")
-        if stereo_obj.get("available") is not True or stereo_obj.get("view_count") != xf.get("expected_view_count"):
+        if stereo_obj.get("available") is not True or stereo_obj.get(
+            "view_count"
+        ) != xf.get("expected_view_count"):
             pos_issues.append(
                 f"stereo_view_configuration available={stereo_obj.get('available')!r} view_count={stereo_obj.get('view_count')!r}"
             )
         if not views or not isinstance(views[0], dict):
             pos_issues.append("stereo_view_configuration.views missing")
         else:
-            if views[0].get("recommended_image_rect_width") != xf.get("expected_recommended_width"):
-                pos_issues.append(f"view0 width={views[0].get('recommended_image_rect_width')!r}")
-            if views[0].get("recommended_image_rect_height") != xf.get("expected_recommended_height"):
-                pos_issues.append(f"view0 height={views[0].get('recommended_image_rect_height')!r}")
+            if views[0].get("recommended_image_rect_width") != xf.get(
+                "expected_recommended_width"
+            ):
+                pos_issues.append(
+                    f"view0 width={views[0].get('recommended_image_rect_width')!r}"
+                )
+            if views[0].get("recommended_image_rect_height") != xf.get(
+                "expected_recommended_height"
+            ):
+                pos_issues.append(
+                    f"view0 height={views[0].get('recommended_image_rect_height')!r}"
+                )
         if rr_obj.get("query_status") != "enumerated_headless":
-            pos_issues.append(f"display_refresh_rate.query_status={rr_obj.get('query_status')!r}")
+            pos_issues.append(
+                f"display_refresh_rate.query_status={rr_obj.get('query_status')!r}"
+            )
         if rr_obj.get("supported_rates_hz") != xf.get("expected_refresh_rates_hz"):
-            pos_issues.append(f"supported_rates_hz={rr_obj.get('supported_rates_hz')!r}")
+            pos_issues.append(
+                f"supported_rates_hz={rr_obj.get('supported_rates_hz')!r}"
+            )
         for prof in xf.get("expected_accepted_profiles", ()):
             if ip_map.get(prof) != "accepted":
                 pos_issues.append(f"profile {prof} status={ip_map.get(prof)!r}")
@@ -184,7 +206,10 @@ def _evaluate_xr_console(
         if n_rt.get("available") is not False:
             neg_issues.append("no-runtime runtime.available != false")
         allowed_results = tuple(xf.get("expected_no_runtime_results", ()))
-        if allowed_results and n_rt.get("enumerate_extensions_result") not in allowed_results:
+        if (
+            allowed_results
+            and n_rt.get("enumerate_extensions_result") not in allowed_results
+        ):
             neg_issues.append(
                 f"unexpected enumerate_extensions_result={n_rt.get('enumerate_extensions_result')!r}"
             )
@@ -199,7 +224,9 @@ def _evaluate_xr_console(
         "; ".join(neg_issues) if neg_issues else "ok",
     )
 
-    combined_xr_json = ((parsed.xr_pos_json_raw or "") + "\n" + (parsed.xr_neg_json_raw or "")).lower()
+    combined_xr_json = (
+        (parsed.xr_pos_json_raw or "") + "\n" + (parsed.xr_neg_json_raw or "")
+    ).lower()
     leaked_canaries = [
         tok
         for tok in xf.get("forbidden_canary_tokens", ())
@@ -207,7 +234,9 @@ def _evaluate_xr_console(
     ]
     record(
         "xr_probe_privacy_canaries",
-        len(leaked_canaries) == 0 and bool(parsed.xr_pos_json_raw) and bool(parsed.xr_neg_json_raw),
+        len(leaked_canaries) == 0
+        and bool(parsed.xr_pos_json_raw)
+        and bool(parsed.xr_neg_json_raw),
         f"privacy canary leaked or missing XR JSON: {leaked_canaries}",
     )
 
@@ -263,12 +292,18 @@ def evaluate_real_monado_client_abi(
     )
 
     monado_ldd_joined = "\n".join(parsed.xr_ldd_monado_lines)
-    required_monado_libs = contract.get("required_linked_libs", {}).get("libopenxr_monado.so", ())
-    missing_monado_libs = [lib for lib in required_monado_libs if lib not in monado_ldd_joined]
+    required_monado_libs = contract.get("required_linked_libs", {}).get(
+        "libopenxr_monado.so", ()
+    )
+    missing_monado_libs = [
+        lib for lib in required_monado_libs if lib not in monado_ldd_joined
+    ]
     has_not_found = "not found" in monado_ldd_joined.lower()
     record(
         "xr_monado_dynamic_linking",
-        bool(parsed.xr_ldd_monado_lines) and len(missing_monado_libs) == 0 and not has_not_found,
+        bool(parsed.xr_ldd_monado_lines)
+        and len(missing_monado_libs) == 0
+        and not has_not_found,
         f"missing libopenxr_monado.so libs={missing_monado_libs}, has_not_found={has_not_found}",
     )
 
@@ -278,7 +313,10 @@ def evaluate_real_monado_client_abi(
     monado_stderr = (parsed.xr_monado_stderr_raw or "")[:MAX_MONADO_STDERR_CHARS]
 
     issues: list[str] = []
-    if fields.get("FRICO_VM_XR_MONADO_SCOPE") != "client_abi_only_no_service_or_hardware":
+    if (
+        fields.get("FRICO_VM_XR_MONADO_SCOPE")
+        != "client_abi_only_no_service_or_hardware"
+    ):
         issues.append(
             f"unexpected scope label FRICO_VM_XR_MONADO_SCOPE={fields.get('FRICO_VM_XR_MONADO_SCOPE')!r}"
         )
@@ -300,9 +338,13 @@ def evaluate_real_monado_client_abi(
         # VM-specific guards: independence from mock simulation & zero privacy canary leakage
         raw_lower = (parsed.xr_monado_json_raw or "").lower()
         if "frico mock" in raw_lower or "mock_openxr" in raw_lower:
-            issues.append("real Monado probe unexpectedly referenced mock OpenXR runtime")
+            issues.append(
+                "real Monado probe unexpectedly referenced mock OpenXR runtime"
+            )
         if manifest.xr_profile is not None:
-            for tok in manifest.xr_profile.expected_guest_xr_facts.get("forbidden_canary_tokens", ()):
+            for tok in manifest.xr_profile.expected_guest_xr_facts.get(
+                "forbidden_canary_tokens", ()
+            ):
                 if str(tok).lower() in raw_lower:
                     issues.append(f"privacy canary leaked in real Monado JSON: {tok}")
 
@@ -319,17 +361,22 @@ def evaluate_real_monado_client_abi(
         "scope": "client_abi_only_no_service_or_hardware",
         "independent_of_mock": True,
         "monado_service_started": False,
-        "live_instance_created": bool(outcome_summary.get("live_instance_created", False)),
+        "live_instance_created": bool(
+            outcome_summary.get("live_instance_created", False)
+        ),
         "live_hmd_reported": bool(outcome_summary.get("live_hmd_reported", False)),
         "active_runtime_symlink": got_link,
         "classification": outcome_summary.get("classification"),
         "exit_code": monado_rc,
-        "enumerate_extensions_result": outcome_summary.get("enumerate_extensions_result"),
+        "enumerate_extensions_result": outcome_summary.get(
+            "enumerate_extensions_result"
+        ),
         "extension_count": outcome_summary.get("extension_count"),
         "create_instance_result": outcome_summary.get("create_instance_result"),
         "ipc_absence_detected": bool(expected_monado.get("expected_stderr_substrings"))
         and all(
-            sub in monado_stderr for sub in expected_monado.get("expected_stderr_substrings", ())
+            sub in monado_stderr
+            for sub in expected_monado.get("expected_stderr_substrings", ())
         ),
     }
 
@@ -355,12 +402,18 @@ def evaluate_driver_smoke(
 
     # Verify in-guest SHA-256 for caller frico-driver-smoke, monado-service, and libbasalt.so.2.0.1
     digest_issues: list[str] = []
-    exp_probe_sha = (expected_xr_fixture_digests or {}).get("usr/bin/frico-driver-smoke", "")
+    exp_probe_sha = (expected_xr_fixture_digests or {}).get(
+        "usr/bin/frico-driver-smoke", ""
+    )
     got_probe_sha = fields.get("FRICO_VM_XR_DRIVER_PROBE_SHA256", "")
     if not exp_probe_sha:
-        digest_issues.append("/usr/bin/frico-driver-smoke(missing host expected digest)")
+        digest_issues.append(
+            "/usr/bin/frico-driver-smoke(missing host expected digest)"
+        )
     elif got_probe_sha != exp_probe_sha:
-        digest_issues.append(f"/usr/bin/frico-driver-smoke({got_probe_sha!r}!={exp_probe_sha!r})")
+        digest_issues.append(
+            f"/usr/bin/frico-driver-smoke({got_probe_sha!r}!={exp_probe_sha!r})"
+        )
 
     for rel, fld in (
         ("usr/bin/monado-service", "FRICO_VM_XR_MONADO_SERVICE_SHA256"),
@@ -391,8 +444,14 @@ def evaluate_driver_smoke(
     if drv_err is not None or driver_json is None:
         drv_issues.append(f"driver smoke JSON invalid: {drv_err or 'missing'}")
     else:
-        drv_issues.extend(driver_smoke_mod.validate_smoke_output(drv_manifest, driver_json, allow_empty_mnt=True))
-        exp_ifaces = drv_manifest.expected_smoke_facts.get("expected_interface_versions", [])
+        drv_issues.extend(
+            driver_smoke_mod.validate_smoke_output(
+                drv_manifest, driver_json, allow_empty_mnt=True
+            )
+        )
+        exp_ifaces = drv_manifest.expected_smoke_facts.get(
+            "expected_interface_versions", []
+        )
         got_ifaces = driver_json.get("reported_interface_versions")
         if not isinstance(got_ifaces, list) or len(got_ifaces) != len(exp_ifaces):
             drv_issues.append(
@@ -412,8 +471,14 @@ def evaluate_driver_smoke(
     if vit_err is not None or vit_json is None:
         vit_issues.append(f"Basalt VIT JSON invalid: {vit_err or 'missing'}")
     else:
-        vit_issues.extend(driver_smoke_mod.validate_vit_smoke_output(delta, vit_json, allow_empty_mnt=True))
-        exp_exports = delta.expected_linkage_facts.get("basalt", {}).get("required_vit_exports", [])
+        vit_issues.extend(
+            driver_smoke_mod.validate_vit_smoke_output(
+                delta, vit_json, allow_empty_mnt=True
+            )
+        )
+        exp_exports = delta.expected_linkage_facts.get("basalt", {}).get(
+            "required_vit_exports", []
+        )
         got_exports = vit_json.get("found_vit_exports")
         if not isinstance(got_exports, list) or len(got_exports) != len(exp_exports):
             vit_issues.append(
@@ -427,17 +492,25 @@ def evaluate_driver_smoke(
 
     # 3. /usr/bin/monado-service dynamic loader --list only (LD_WARN=yes LD_BIND_NOW=yes; no daemon activation)
     ld_stdout = "\n".join(parsed.xr_ldd_monado_service_lines)
-    ld_stderr = (parsed.xr_ldd_monado_service_stderr_raw or "")[:MAX_MONADO_STDERR_CHARS]
+    ld_stderr = (parsed.xr_ldd_monado_service_stderr_raw or "")[
+        :MAX_MONADO_STDERR_CHARS
+    ]
     ld_parsed = driver_smoke_mod.parse_ld_list_output(ld_stdout, ld_stderr)
     ld_issues: list[str] = []
     if fields.get("FRICO_VM_XR_LDD_MONADO_SERVICE_RC") != "0":
-        ld_issues.append(f"rc={fields.get('FRICO_VM_XR_LDD_MONADO_SERVICE_RC')!r} (expected '0')")
+        ld_issues.append(
+            f"rc={fields.get('FRICO_VM_XR_LDD_MONADO_SERVICE_RC')!r} (expected '0')"
+        )
     if ld_parsed["resolved_count"] <= 0:
-        ld_issues.append("ld.so --list resolved 0 libraries for /usr/bin/monado-service")
+        ld_issues.append(
+            "ld.so --list resolved 0 libraries for /usr/bin/monado-service"
+        )
     if ld_parsed["not_found"]:
         ld_issues.append(f"missing libraries: {ld_parsed['not_found']}")
     if ld_parsed["undefined_symbols"]:
-        ld_issues.append(f"undefined symbols/errors: {ld_parsed['undefined_symbols'][:5]}")
+        ld_issues.append(
+            f"undefined symbols/errors: {ld_parsed['undefined_symbols'][:5]}"
+        )
     if ld_parsed["non_sysroot_paths"]:
         ld_issues.append(f"non-sysroot paths: {ld_parsed['non_sysroot_paths']}")
     req_sonames = delta.expected_linkage_facts.get("monado_service", {}).get(
@@ -455,31 +528,51 @@ def evaluate_driver_smoke(
     return {
         "scope": "abi_and_dynamic_linkage_only_no_init_tracking_or_daemon",
         "driver_monado_abi": {
-            "ok": bool(driver_json.get("ok")) if isinstance(driver_json, dict) else False,
-            "init_called": driver_json.get("init_called") if isinstance(driver_json, dict) else None,
-            "server_interface": driver_json.get("server_interface") if isinstance(driver_json, dict) else None,
-            "watchdog_interface": driver_json.get("watchdog_interface") if isinstance(driver_json, dict) else None,
-            "unsupported_rc": driver_json.get("unsupported_rc") if isinstance(driver_json, dict) else None,
+            "ok": bool(driver_json.get("ok"))
+            if isinstance(driver_json, dict)
+            else False,
+            "init_called": driver_json.get("init_called")
+            if isinstance(driver_json, dict)
+            else None,
+            "server_interface": driver_json.get("server_interface")
+            if isinstance(driver_json, dict)
+            else None,
+            "watchdog_interface": driver_json.get("watchdog_interface")
+            if isinstance(driver_json, dict)
+            else None,
+            "unsupported_rc": driver_json.get("unsupported_rc")
+            if isinstance(driver_json, dict)
+            else None,
             "reported_interface_count": (
                 len(driver_json.get("reported_interface_versions") or [])
                 if isinstance(driver_json, dict)
                 else 0
             ),
             "loaded_object_count": (
-                len(driver_json.get("loaded_objects") or []) if isinstance(driver_json, dict) else 0
+                len(driver_json.get("loaded_objects") or [])
+                if isinstance(driver_json, dict)
+                else 0
             ),
         },
         "basalt_vit": {
             "ok": bool(vit_json.get("ok")) if isinstance(vit_json, dict) else False,
             "tracking_api_called": (
-                vit_json.get("tracking_api_called") if isinstance(vit_json, dict) else None
+                vit_json.get("tracking_api_called")
+                if isinstance(vit_json, dict)
+                else None
             ),
-            "vit_version": vit_json.get("vit_version") if isinstance(vit_json, dict) else None,
+            "vit_version": vit_json.get("vit_version")
+            if isinstance(vit_json, dict)
+            else None,
             "found_vit_export_count": (
-                len(vit_json.get("found_vit_exports") or []) if isinstance(vit_json, dict) else 0
+                len(vit_json.get("found_vit_exports") or [])
+                if isinstance(vit_json, dict)
+                else 0
             ),
             "loaded_object_count": (
-                len(vit_json.get("loaded_objects") or []) if isinstance(vit_json, dict) else 0
+                len(vit_json.get("loaded_objects") or [])
+                if isinstance(vit_json, dict)
+                else 0
             ),
         },
         "monado_service_ld_list": {

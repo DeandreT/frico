@@ -30,10 +30,8 @@ def verify_held_vm_input(
 ) -> bool:
     _select_system_adapter()
     try:
-        from frico_system.native_boundary import (
-            ArtifactEngineUnavailable,
-            verify_held_vm_input as verify,
-        )
+        from frico_system.native_boundary import ArtifactEngineUnavailable
+        from frico_system.native_boundary import verify_held_vm_input as verify
     except ImportError as exc:
         raise PackageSnapshotError(_ADAPTER_UNAVAILABLE) from exc
     try:

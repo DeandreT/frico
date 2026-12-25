@@ -23,26 +23,34 @@ from ._native_boot_services import (
 )
 from .runner import MAX_MONADO_STDERR_CHARS, _try_parse_json_object
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]"
+)
 
 
 def _import_frico_xr_monado_diag() -> ModuleType:
     xr_tools = _repo_root() / "xr" / "tools"
     if not (xr_tools / "real_monado_openxr_diag.py").is_file():
-        raise NativeBootError(f"Sibling xr/tools/real_monado_openxr_diag.py not found under {xr_tools}")
+        raise NativeBootError(
+            f"Sibling xr/tools/real_monado_openxr_diag.py not found under {xr_tools}"
+        )
     src_str = str(xr_tools)
     if src_str not in sys.path:
         sys.path.insert(0, src_str)
     try:
         return importlib.import_module("real_monado_openxr_diag")
     except Exception as exc:
-        raise NativeBootError(f"Failed importing real_monado_openxr_diag: {exc}") from exc
+        raise NativeBootError(
+            f"Failed importing real_monado_openxr_diag: {exc}"
+        ) from exc
 
 
 def _import_frico_xr_driver_smoke() -> ModuleType:
     drv_root = _repo_root() / "xr" / "driver"
     if not (drv_root / "frico_xr_driver" / "smoke.py").is_file():
-        raise NativeBootError(f"Sibling xr/driver/frico_xr_driver/smoke.py not found under {drv_root}")
+        raise NativeBootError(
+            f"Sibling xr/driver/frico_xr_driver/smoke.py not found under {drv_root}"
+        )
     src_str = str(drv_root)
     if src_str not in sys.path:
         sys.path.insert(0, src_str)
@@ -52,7 +60,9 @@ def _import_frico_xr_driver_smoke() -> ModuleType:
         raise NativeBootError(f"Failed importing frico_xr_driver.smoke: {exc}") from exc
 
 
-def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> ParsedNativeConsole:
+def parse_native_boot_console(
+    console_text: str, *, truncated: bool = False
+) -> ParsedNativeConsole:
     """Parse structured FRICO_NATIVE_* / FRICO_VM_* markers, ld.so blocks, and systemd messages."""
     fields: dict[str, str] = {}
     ld_stdout_map: dict[str, list[str]] = {}
@@ -191,7 +201,7 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         if mode == "standalone_framed_json":
             prefix = "FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE="
             if clean.startswith(prefix):
-                standalone_json_lines.append(clean[len(prefix):])
+                standalone_json_lines.append(clean[len(prefix) :])
             continue
         if mode == "standalone_stderr":
             standalone_stderr_lines.append(clean)
@@ -216,7 +226,9 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         ld_outputs[target] = (out_s, err_s)
 
     monado_stderr_raw = (
-        "\n".join(monado_stderr_lines)[:MAX_MONADO_STDERR_CHARS] if monado_stderr_lines else None
+        "\n".join(monado_stderr_lines)[:MAX_MONADO_STDERR_CHARS]
+        if monado_stderr_lines
+        else None
     )
     standalone_stderr_raw = (
         "\n".join(standalone_stderr_lines)[:MAX_MONADO_STDERR_CHARS]
@@ -231,7 +243,9 @@ def parse_native_boot_console(console_text: str, *, truncated: bool = False) -> 
         xr_monado_stderr_raw=monado_stderr_raw,
         xr_driver_json_raw="\n".join(driver_json_lines) if driver_json_lines else None,
         xr_vit_json_raw="\n".join(vit_json_lines) if vit_json_lines else None,
-        standalone_check_json_raw="\n".join(standalone_json_lines) if standalone_json_lines else None,
+        standalone_check_json_raw="\n".join(standalone_json_lines)
+        if standalone_json_lines
+        else None,
         standalone_check_stderr_raw=standalone_stderr_raw,
         dbus_list_names_raw="\n".join(dbus_list_lines) if dbus_list_lines else None,
         systemd_banner_seen=systemd_banner_seen,
@@ -345,22 +359,30 @@ def evaluate_native_boot_console(
 
     # 4. Root filesystem & ephemeral overlay / service checks
     if ephemeral_overlay:
-        ov_checks, ov_failures, services = evaluate_ephemeral_overlay_services(parsed, profile_capabilities)
+        ov_checks, ov_failures, services = evaluate_ephemeral_overlay_services(
+            parsed, profile_capabilities
+        )
         checks.update(ov_checks)
         failures.extend(ov_failures)
         untested = [
-            query["bus_name"] for query in services["system_dbus_service_queries"].values()
+            query["bus_name"]
+            for query in services["system_dbus_service_queries"].values()
             if query["status"] == "untested"
         ]
         if untested:
             observed_gaps.append(
                 {
                     "gap": "system_dbus_services_untested",
-                    "detail": "No upstream policy and no verified owned system-bus name for: " + ", ".join(untested),
+                    "detail": "No upstream policy and no verified owned system-bus name for: "
+                    + ", ".join(untested),
                 }
             )
     else:
-        root_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",") if tok.strip()]
+        root_opts_tokens = [
+            tok.strip()
+            for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",")
+            if tok.strip()
+        ]
         has_ro = "ro" in root_opts_tokens and "rw" not in root_opts_tokens
         has_noload = "norecovery" in root_opts_tokens or "noload" in root_opts_tokens
         record(
@@ -396,7 +418,8 @@ def evaluate_native_boot_console(
     )
     record(
         "target_openxr_active_symlink_preserved",
-        f.get("FRICO_NATIVE_OPENXR_ACTIVE_LINK") == "/usr/share/openxr/1/openxr_monado.json",
+        f.get("FRICO_NATIVE_OPENXR_ACTIVE_LINK")
+        == "/usr/share/openxr/1/openxr_monado.json",
         f"active_runtime_link={f.get('FRICO_NATIVE_OPENXR_ACTIVE_LINK')!r}",
     )
 
@@ -450,15 +473,15 @@ def evaluate_native_boot_console(
             for u in parsed.failed_units
             if u not in allowed_known_gap_units
             and not (
-                f.get("FRICO_VM_PROBE_MODE") == "force-fail" and u == "frico-native-probe.service"
+                f.get("FRICO_VM_PROBE_MODE") == "force-fail"
+                and u == "frico-native-probe.service"
             )
         )
     )
     record(
         "unexpected_failed_units_absent",
-        len(unexpected_failed) == 0 and (
-            not ephemeral_overlay or f.get("FRICO_NATIVE_FAILED_UNITS_RC") == "0"
-        ),
+        len(unexpected_failed) == 0
+        and (not ephemeral_overlay or f.get("FRICO_NATIVE_FAILED_UNITS_RC") == "0"),
         f"unexpected failed units: {list(unexpected_failed)}, "
         f"failed-unit list rc={f.get('FRICO_NATIVE_FAILED_UNITS_RC')!r}",
     )
@@ -485,18 +508,25 @@ def evaluate_native_boot_console(
             }
         )
     ro_failed_units = [
-        u for u in parsed.failed_units if u != "frico-native-deliberate-fail.service" and u in allowed_known_gap_units
+        u
+        for u in parsed.failed_units
+        if u != "frico-native-deliberate-fail.service" and u in allowed_known_gap_units
     ]
     if ro_failed_units:
         observed_gaps.append(
             {
                 "gap": "runtime_ro_profile_failed_units",
-                "detail": "Upstream units failed due to missing profile binaries/RO paths: " + ", ".join(ro_failed_units),
+                "detail": "Upstream units failed due to missing profile binaries/RO paths: "
+                + ", ".join(ro_failed_units),
             }
         )
 
     # 8. Real native XR/userspace dynamic loader checks (LD_WARN=yes LD_BIND_NOW=yes ld.so --list, no activation)
-    drv_mod = driver_smoke_mod if driver_smoke_mod is not None else _import_frico_xr_driver_smoke()
+    drv_mod = (
+        driver_smoke_mod
+        if driver_smoke_mod is not None
+        else _import_frico_xr_driver_smoke()
+    )
     ld_results: dict[str, dict[str, Any]] = {}
     ld_issues: list[str] = []
     for idx, target in enumerate(ld_list_targets):
@@ -546,9 +576,13 @@ def evaluate_native_boot_console(
     # 9. Optional external ephemeral real-ABI probes (strictly in /run tmpfs, ZERO mock runtime!)
     ext_monado_report: dict[str, Any] | None = None
     if expect_external_xr_probe:
-        exp_xr_sha = (external_probe_digests or {}).get("run/frico-native-check/bin/frico-xr-probe", "")
+        exp_xr_sha = (external_probe_digests or {}).get(
+            "run/frico-native-check/bin/frico-xr-probe", ""
+        )
         got_xr_sha = f.get("FRICO_NATIVE_EXT_XR_PROBE_SHA256", "")
-        xr_diag = xr_diag_mod if xr_diag_mod is not None else _import_frico_xr_monado_diag()
+        xr_diag = (
+            xr_diag_mod if xr_diag_mod is not None else _import_frico_xr_monado_diag()
+        )
         monado_json, monado_err = _try_parse_json_object(parsed.xr_monado_json_raw)
         monado_rc_raw = f.get("FRICO_VM_XR_MONADO_RC", "")
         try:
@@ -558,8 +592,13 @@ def evaluate_native_boot_console(
         monado_issues: list[str] = []
         if not exp_xr_sha or got_xr_sha != exp_xr_sha:
             monado_issues.append(f"probe SHA mismatch ({got_xr_sha!r}!={exp_xr_sha!r})")
-        if f.get("FRICO_VM_XR_MONADO_SCOPE") != "client_abi_only_no_service_or_hardware":
-            monado_issues.append(f"unexpected scope {f.get('FRICO_VM_XR_MONADO_SCOPE')!r}")
+        if (
+            f.get("FRICO_VM_XR_MONADO_SCOPE")
+            != "client_abi_only_no_service_or_hardware"
+        ):
+            monado_issues.append(
+                f"unexpected scope {f.get('FRICO_VM_XR_MONADO_SCOPE')!r}"
+            )
         outcome_summary: dict[str, Any] = {}
         if monado_err is not None or monado_json is None:
             monado_issues.append(f"invalid JSON: {monado_err or 'missing'}")
@@ -577,26 +616,40 @@ def evaluate_native_boot_console(
             len(monado_issues) == 0,
             "; ".join(monado_issues) if monado_issues else "ok",
         )
-        exts_obj = monado_json.get("extensions", {}) if isinstance(monado_json, dict) else {}
+        exts_obj = (
+            monado_json.get("extensions", {}) if isinstance(monado_json, dict) else {}
+        )
         rt_obj = monado_json.get("runtime", {}) if isinstance(monado_json, dict) else {}
         ext_monado_report = {
             "scope": "client_abi_only_no_service_or_hardware",
             "probe_location": "/run/frico-native-check/bin/frico-xr-probe (ephemeral tmpfs, not on ext4)",
             "mock_runtime_present": False,
             "monado_service_started": False,
-            "classification": outcome_summary.get("classification") if isinstance(outcome_summary, dict) else None,
+            "classification": outcome_summary.get("classification")
+            if isinstance(outcome_summary, dict)
+            else None,
             "exit_code": monado_rc_int,
-            "extension_count": exts_obj.get("total_count") if isinstance(exts_obj, dict) else None,
-            "enumerate_extensions_result": rt_obj.get("enumerate_extensions_result") if isinstance(rt_obj, dict) else None,
-            "create_instance_result": rt_obj.get("create_instance_result") if isinstance(rt_obj, dict) else None,
-            "live_instance_created": bool(rt_obj.get("available")) if isinstance(rt_obj, dict) else False,
+            "extension_count": exts_obj.get("total_count")
+            if isinstance(exts_obj, dict)
+            else None,
+            "enumerate_extensions_result": rt_obj.get("enumerate_extensions_result")
+            if isinstance(rt_obj, dict)
+            else None,
+            "create_instance_result": rt_obj.get("create_instance_result")
+            if isinstance(rt_obj, dict)
+            else None,
+            "live_instance_created": bool(rt_obj.get("available"))
+            if isinstance(rt_obj, dict)
+            else False,
         }
 
     ext_driver_report: dict[str, Any] | None = None
     if expect_external_driver_probe:
         drv_manifest = drv_mod.load_manifest()
         delta = drv_mod.load_service_basalt_delta()
-        exp_drv_sha = (external_probe_digests or {}).get("run/frico-native-check/bin/frico-driver-smoke", "")
+        exp_drv_sha = (external_probe_digests or {}).get(
+            "run/frico-native-check/bin/frico-driver-smoke", ""
+        )
         got_drv_sha = f.get("FRICO_NATIVE_EXT_DRIVER_PROBE_SHA256", "")
 
         drv_json, drv_err = _try_parse_json_object(parsed.xr_driver_json_raw)
@@ -608,11 +661,19 @@ def evaluate_native_boot_console(
         if drv_err is not None or drv_json is None:
             drv_issues.append(f"driver JSON invalid: {drv_err or 'missing'}")
         else:
-            drv_issues.extend(drv_mod.validate_smoke_output(drv_manifest, drv_json, allow_empty_mnt=True))
-            exp_ifaces = drv_manifest.expected_smoke_facts.get("expected_interface_versions", [])
+            drv_issues.extend(
+                drv_mod.validate_smoke_output(
+                    drv_manifest, drv_json, allow_empty_mnt=True
+                )
+            )
+            exp_ifaces = drv_manifest.expected_smoke_facts.get(
+                "expected_interface_versions", []
+            )
             got_ifaces = drv_json.get("reported_interface_versions")
             if not isinstance(got_ifaces, list) or len(got_ifaces) != len(exp_ifaces):
-                drv_issues.append(f"expected {len(exp_ifaces)} OpenVR interface versions")
+                drv_issues.append(
+                    f"expected {len(exp_ifaces)} OpenVR interface versions"
+                )
         record(
             "external_driver_monado_abi",
             len(drv_issues) == 0,
@@ -626,8 +687,12 @@ def evaluate_native_boot_console(
         if vit_err is not None or vit_json is None:
             vit_issues.append(f"VIT JSON invalid: {vit_err or 'missing'}")
         else:
-            vit_issues.extend(drv_mod.validate_vit_smoke_output(delta, vit_json, allow_empty_mnt=True))
-            exp_exp = delta.expected_linkage_facts.get("basalt", {}).get("required_vit_exports", [])
+            vit_issues.extend(
+                drv_mod.validate_vit_smoke_output(delta, vit_json, allow_empty_mnt=True)
+            )
+            exp_exp = delta.expected_linkage_facts.get("basalt", {}).get(
+                "required_vit_exports", []
+            )
             got_exp = vit_json.get("found_vit_exports")
             if not isinstance(got_exp, list) or len(got_exp) != len(exp_exp):
                 vit_issues.append(f"expected {len(exp_exp)} Basalt VIT exports")
@@ -642,24 +707,40 @@ def evaluate_native_boot_console(
             "probe_location": "/run/frico-native-check/bin/frico-driver-smoke (ephemeral tmpfs, not on ext4)",
             "driver_monado_abi": {
                 "ok": bool(drv_json.get("ok")) if isinstance(drv_json, dict) else False,
-                "init_called": drv_json.get("init_called") if isinstance(drv_json, dict) else None,
+                "init_called": drv_json.get("init_called")
+                if isinstance(drv_json, dict)
+                else None,
                 "reported_interface_count": (
-                    len(drv_json.get("reported_interface_versions") or []) if isinstance(drv_json, dict) else 0
+                    len(drv_json.get("reported_interface_versions") or [])
+                    if isinstance(drv_json, dict)
+                    else 0
                 ),
-                "unsupported_rc": drv_json.get("unsupported_rc") if isinstance(drv_json, dict) else None,
+                "unsupported_rc": drv_json.get("unsupported_rc")
+                if isinstance(drv_json, dict)
+                else None,
                 "loaded_object_count": (
-                    len(drv_json.get("loaded_objects") or []) if isinstance(drv_json, dict) else 0
+                    len(drv_json.get("loaded_objects") or [])
+                    if isinstance(drv_json, dict)
+                    else 0
                 ),
             },
             "basalt_vit": {
                 "ok": bool(vit_json.get("ok")) if isinstance(vit_json, dict) else False,
-                "tracking_api_called": vit_json.get("tracking_api_called") if isinstance(vit_json, dict) else None,
-                "vit_version": vit_json.get("vit_version") if isinstance(vit_json, dict) else None,
+                "tracking_api_called": vit_json.get("tracking_api_called")
+                if isinstance(vit_json, dict)
+                else None,
+                "vit_version": vit_json.get("vit_version")
+                if isinstance(vit_json, dict)
+                else None,
                 "found_vit_export_count": (
-                    len(vit_json.get("found_vit_exports") or []) if isinstance(vit_json, dict) else 0
+                    len(vit_json.get("found_vit_exports") or [])
+                    if isinstance(vit_json, dict)
+                    else 0
                 ),
                 "loaded_object_count": (
-                    len(vit_json.get("loaded_objects") or []) if isinstance(vit_json, dict) else 0
+                    len(vit_json.get("loaded_objects") or [])
+                    if isinstance(vit_json, dict)
+                    else 0
                 ),
             },
         }

@@ -7,10 +7,8 @@ Never executes QEMU, host mounts, or staged guest payloads.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from dataclasses import replace
-import gzip
 import hashlib
 import io
 import json
@@ -30,10 +28,10 @@ from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 
 from tests.curated_boot_test_stubs import (
     _assert_local_engine_module,
-    _decode_cpio_newc,
     _fixture_installed_frico_rs,
     _minimal_static_aarch64_elf,
     _repo_src_on_path,
+    _StubCuratedBootDriver,
     _StubSealedVolumeMixin,
 )
 
@@ -211,7 +209,9 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
 
     def test_stale_outer_manifest_hash_removed_from_trusted_identities(self) -> None:
         stale = "7cb3c029"
-        self.assertFalse(hasattr(fixture.CURATED_BOOT_WITNESS, "target_context_manifest_pin_sha256"))
+        self.assertFalse(
+            hasattr(fixture.CURATED_BOOT_WITNESS, "target_context_manifest_pin_sha256")
+        )
         self.assertEqual(
             fixture.CURATED_BOOT_WITNESS.target_tree_sha256,
             "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8",
@@ -337,105 +337,7 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
                 self.assertEqual(ctx.exception.code, "fixture_mismatched")
 
 
-class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
-    @classmethod
-    def setUpClass(cls) -> None:
-        super().setUpClass()
-        stack = ExitStack()
-        cls.addClassCleanup(stack.close)
-        stack.enter_context(_fixture_installed_frico_rs())
-
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.work = self.root / "work"
-        self.work.mkdir(mode=0o700)
-        self.work.chmod(0o700)
-
-        self.init_bytes = _minimal_static_aarch64_elf(b"compose-boot-init")
-        self.witness_bytes = _minimal_static_aarch64_elf(b"compose-boot-witness")
-        self.init_path = self.root / "compose-boot-init"
-        self.witness_path = self.root / "compose-boot-witness"
-        self.init_path.write_bytes(self.init_bytes)
-        self.witness_path.write_bytes(self.witness_bytes)
-        self.init_sha = hashlib.sha256(self.init_bytes).hexdigest()
-        self.witness_sha = hashlib.sha256(self.witness_bytes).hexdigest()
-        self.artifacts = driver._TrustedBootArtifacts(
-            init_elf=self.init_path,
-            init_sha256=self.init_sha,
-            witness_elf=self.witness_path,
-            witness_sha256=self.witness_sha,
-            pins_sha256="b" * 64,
-        )
-        self.kernel_gz = self.root / "phoenix-7.2-15-Image.gz"
-        self.kernel_gz.write_bytes(b"stub-kernel-gz")
-
-    @staticmethod
-    def _stub_kernel_unpack(_src: Path, dest: Path) -> None:
-        dest.write_bytes(b"stub-decompressed-kernel")
-
-    def _run_stub_boot(
-        self,
-        *,
-        console_builder: object,
-        rc: int | None = 0,
-        stop: str | None = None,
-        artifacts: driver._TrustedBootArtifacts | None = None,
-        kernel_unpacker: Callable[[Path, Path], None] | None = None,
-        mutate_volume_during_run: bool = False,
-        ttl: float = 60.0,
-        include_boot_services: bool = False,
-    ) -> tuple[driver.CuratedBootReport, list[str], dict[str, tuple[int, bytes]]]:
-        _, volume = self._make_sealed_memfd()
-        lease = self._mint_test_lease(volume=volume, ttl=ttl)
-        assert lease._selection is not None
-        stub_witness = lease._selection.witness
-        captured_cmd: list[str] = []
-        captured_cpio: dict[str, tuple[int, bytes]] = {}
-        selected_artifacts = artifacts or self.artifacts
-
-        def fake_runner(
-            command: list[str], fd: int, _cwd: Path, _timeout: int
-        ) -> tuple[int | None, str | None, bytes]:
-            captured_cmd.extend(command)
-            initrd_path = Path(command[command.index("-initrd") + 1])
-            captured_cpio.update(
-                _decode_cpio_newc(gzip.decompress(initrd_path.read_bytes()))
-            )
-            nonce = captured_cpio["boot-nonce"][1].decode("ascii").strip()
-            ctx = driver._expected_boot_context(
-                nonce=nonce,
-                volume_sha256=volume.sha256,
-                witness_sha256=selected_artifacts.witness_sha256,
-            )
-            if mutate_volume_during_run:
-                os.close(volume.fd)
-            assert callable(console_builder)
-            console = console_builder(nonce, ctx)
-            assert isinstance(console, bytes)
-            return rc, stop, console
-
-        with (
-            patch(
-                "frico_vm.curated_boot_qemu._check_qemu_binary",
-                return_value="/usr/bin/qemu-system-aarch64",
-            ),
-            patch.object(fixture, "_VOLUME_BYTES", volume.length),
-            patch.object(fixture, "CURATED_BOOT_WITNESS", stub_witness),
-            patch.object(driver, "CURATED_BOOT_WITNESS", stub_witness),
-        ):
-            report = driver._run_curated_boot(
-                lease=lease,
-                kernel_gzip=self.kernel_gz,
-                work_dir=self.work,
-                artifacts_builder=lambda _sel, _scratch: selected_artifacts,
-                runner=fake_runner,
-                kernel_unpacker=kernel_unpacker or self._stub_kernel_unpack,
-                include_boot_services=include_boot_services,
-            )
-        return report, captured_cmd, captured_cpio
-
+class CuratedBootDriverOfflineStubTests(_StubCuratedBootDriver):
     def test_expected_boot_context_uses_path_independent_target_tree_line_7(
         self,
     ) -> None:
@@ -496,9 +398,7 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
         )
         self.assertEqual(cpio["boot-nonce"][0], stat.S_IFREG | 0o400)
         self.assertEqual(len(cpio["boot-nonce"][1]), 33)
-        self.assertEqual(
-            cpio["boot-nonce"][1].decode("ascii").strip(), report["nonce"]
-        )
+        self.assertEqual(cpio["boot-nonce"][1].decode("ascii").strip(), report["nonce"])
         self.assertTrue(
             cpio["foss-root-index"][1].startswith(
                 b"frico-system-base-v1\nprofile=pico4-runtime\n"
@@ -737,7 +637,9 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
         assert lease._selection is not None
         smuggled_entries = (
             *lease._selection.target_snapshot.entries,
-            CpioEntry("boot-services", stat.S_IFREG | 0o400, b"foss-compose-services-v1\n"),
+            CpioEntry(
+                "boot-services", stat.S_IFREG | 0o400, b"foss-compose-services-v1\n"
+            ),
         )
         smuggled_cpio = encode_cpio_newc(list(smuggled_entries))
         smuggled_witness = replace(
@@ -925,17 +827,123 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
     ) -> None:
         # Forbidden caller switches must always be rejected with exit code 2.
         for bad_argv in (
-            ["verify", "--packages", str(self.root), "--work-dir", str(self.work), "--profile", "custom"],
-            ["verify", "--packages", str(self.root), "--work-dir", str(self.work), "--manifest", "fake.json"],
-            ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--image", "owner.img"],
-            ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--cmdline", "init=/bin/sh"],
-            ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--unit", "owner.target"],
-            ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--init", "/tmp/init"],
-            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--image", "owner.img"],
-            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--cmdline", "init=/bin/sh"],
-            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--unit", "owner.target"],
-            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--services", "custom"],
-            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--profile", "custom"],
+            [
+                "verify",
+                "--packages",
+                str(self.root),
+                "--work-dir",
+                str(self.work),
+                "--profile",
+                "custom",
+            ],
+            [
+                "verify",
+                "--packages",
+                str(self.root),
+                "--work-dir",
+                str(self.work),
+                "--manifest",
+                "fake.json",
+            ],
+            [
+                "boot",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--image",
+                "owner.img",
+            ],
+            [
+                "boot",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--cmdline",
+                "init=/bin/sh",
+            ],
+            [
+                "boot",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--unit",
+                "owner.target",
+            ],
+            [
+                "boot",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--init",
+                "/tmp/init",
+            ],
+            [
+                "boot-services",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--image",
+                "owner.img",
+            ],
+            [
+                "boot-services",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--cmdline",
+                "init=/bin/sh",
+            ],
+            [
+                "boot-services",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--unit",
+                "owner.target",
+            ],
+            [
+                "boot-services",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--services",
+                "custom",
+            ],
+            [
+                "boot-services",
+                "--packages",
+                str(self.root),
+                "--kernel-gzip",
+                str(self.kernel_gz),
+                "--work-dir",
+                str(self.work),
+                "--profile",
+                "custom",
+            ],
             ["exec", "/bin/sh"],
         ):
             buf = io.StringIO()

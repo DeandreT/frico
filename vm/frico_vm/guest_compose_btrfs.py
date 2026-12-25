@@ -277,7 +277,11 @@ def _borrow(volume: VerifiedVolume) -> Generator[int, None, None]:
 def _kernel_image(path: Path, output: Path) -> None:
     kernel = load_manifest().select_kernel("phoenix-7.2-15")
     with verified_bootstrap_input(
-        path, kernel.size, kernel.sha256, "kernel_pin", scratch=output.parent,
+        path,
+        kernel.size,
+        kernel.sha256,
+        "kernel_pin",
+        scratch=output.parent,
     ) as compressed:
         size = kernel.decompressed_size
         if size is None or kernel.decompressed_sha256 is None:
@@ -327,11 +331,19 @@ def _initramfs(
         )
     )
     if binding is not None:
-        entries.append(CpioEntry("session-binding", stat.S_IFREG | 0o400, binding.context + binding.pins))
+        entries.append(
+            CpioEntry(
+                "session-binding", stat.S_IFREG | 0o400, binding.context + binding.pins
+            )
+        )
     if observation is not None:
-        entries.append(CpioEntry(
-            "system-observation", stat.S_IFREG | 0o400, observation.context + observation.profile
-        ))
+        entries.append(
+            CpioEntry(
+                "system-observation",
+                stat.S_IFREG | 0o400,
+                observation.context + observation.profile,
+            )
+        )
     entries.extend(target.entries)
     output.write_bytes(
         gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
@@ -371,10 +383,16 @@ def _evidence(
         for line in lines[events[1][0] + 1 :]
     )
     result = events[0][1]
-    session_events = [(i, line) for i, line in enumerate(lines) if line.startswith(MARKER)]
+    session_events = [
+        (i, line) for i, line in enumerate(lines) if line.startswith(MARKER)
+    ]
     if binding is None and session_events:
         return _Evidence("invalid_evidence", clean_shutdown)
-    observations = [(i, line) for i, line in enumerate(lines) if line.startswith(observation_wire.MARKER)]
+    observations = [
+        (i, line)
+        for i, line in enumerate(lines)
+        if line.startswith(observation_wire.MARKER)
+    ]
     observed = None
     if observations:
         if observation is None:
@@ -408,13 +426,23 @@ def _evidence(
         and 1 <= int(match[3]) <= target.directories + 1
         and int(match[4]) == int(metadata_fixture)
     ):
-        receipt = binding.evidence(session_events, events[0][0]) if binding is not None else None
-        if (binding is not None and receipt is None) or (observation is not None and observed is None):
+        receipt = (
+            binding.evidence(session_events, events[0][0])
+            if binding is not None
+            else None
+        )
+        if (binding is not None and receipt is None) or (
+            observation is not None and observed is None
+        ):
             return _Evidence("invalid_evidence", clean_shutdown)
-        return _Evidence("pass", clean_shutdown, int(match[3]), loader_digest, receipt, observed)
+        return _Evidence(
+            "pass", clean_shutdown, int(match[3]), loader_digest, receipt, observed
+        )
     reason = result.removeprefix(b"fail ").decode("ascii", "replace")
     if result.startswith(b"fail ") and reason in GUEST_FAILURES:
-        return _Evidence(reason, clean_shutdown and reason != "unmount", observation=observed)
+        return _Evidence(
+            reason, clean_shutdown and reason != "unmount", observation=observed
+        )
     return _Evidence("invalid_evidence", clean_shutdown)
 
 
@@ -487,11 +515,19 @@ def compose_verified_volume(
                     scratch = Path(temporary)
                     image, initrd = scratch / "Image", scratch / "initramfs.cpio.gz"
                     nonce = secrets.token_hex(16)
-                    binding = (session_binding.request(nonce, volume.sha256, volume.subvolid, target.index)
-                               if session_binding is not None else None)
+                    binding = (
+                        session_binding.request(
+                            nonce, volume.sha256, volume.subvolid, target.index
+                        )
+                        if session_binding is not None
+                        else None
+                    )
                     observation = (
-                        observation_profile.request(nonce, volume.sha256, volume.subvolid, target.index)
-                        if observation_profile is not None else None
+                        observation_profile.request(
+                            nonce, volume.sha256, volume.subvolid, target.index
+                        )
+                        if observation_profile is not None
+                        else None
                     )
                     _kernel_image(bootstrap.kernel_gzip, image)
                     _initramfs(
@@ -513,7 +549,13 @@ def compose_verified_volume(
                         command, fd=fd, cwd=scratch, timeout=timeout
                     )
                     evidence = _evidence(
-                        console, nonce, volume.subvolid, target, metadata_fixture, binding, observation
+                        console,
+                        nonce,
+                        volume.subvolid,
+                        target,
+                        metadata_fixture,
+                        binding,
+                        observation,
                     )
                     clean = evidence.shutdown and stop is None and rc == 0
                     report.update(
@@ -531,15 +573,20 @@ def compose_verified_volume(
                             lower_and_merge_writes_refused=True,
                         )
                         if evidence.loader_fixture_sha256 is not None:
-                            report["loader_fixture_sha256"] = evidence.loader_fixture_sha256
+                            report["loader_fixture_sha256"] = (
+                                evidence.loader_fixture_sha256
+                            )
                         if evidence.session_binding is not None:
                             assert session_binding is not None
                             status, digest = evidence.session_binding
                             report.update(
-                                session_binding_policy=POLICY, session_binding_result=status,
-                                session_binding_sha256=digest, session_target_manifest_sha256=session_binding.target_sha256,
+                                session_binding_policy=POLICY,
+                                session_binding_result=status,
+                                session_binding_sha256=digest,
+                                session_target_manifest_sha256=session_binding.target_sha256,
                                 session_pins_sha256=session_binding.sha256,
-                                installed_system_verified=False, runtime_verified=False,
+                                installed_system_verified=False,
+                                runtime_verified=False,
                             )
                             if status != "pass":
                                 report["error"] = "session_binding_refused"

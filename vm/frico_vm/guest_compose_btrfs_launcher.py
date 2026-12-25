@@ -151,13 +151,20 @@ def compose_with_selector(
             raise ComposeError("session_pins")
         binding = None
         if session_binding_pins is not None and session_binding_sha256 is not None:
-            binding = SessionBinding.read(session_binding_pins, session_binding_sha256, target_manifest_sha256)
+            binding = SessionBinding.read(
+                session_binding_pins, session_binding_sha256, target_manifest_sha256
+            )
         if (system_observation_profile is None) != (system_observation_sha256 is None):
             raise ComposeError("system_observation_profile")
         observation = None
-        if system_observation_profile is not None and system_observation_sha256 is not None:
+        if (
+            system_observation_profile is not None
+            and system_observation_sha256 is not None
+        ):
             observation = SystemObservation.read(
-                system_observation_profile, system_observation_sha256, target_manifest_sha256
+                system_observation_profile,
+                system_observation_sha256,
+                target_manifest_sha256,
             )
         snapshot = TargetSnapshot.from_verified_target(
             target_stage, target_manifest_sha256
@@ -301,8 +308,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="add the stricter inert fixture metadata assertions",
     )
-    parser.add_argument("--session-binding-pins", type=Path, help="opt in with the five synthetic main digests")
-    parser.add_argument("--session-binding-sha256", type=_pin, help="independent SHA-256 of the synthetic pins file")
+    parser.add_argument(
+        "--session-binding-pins",
+        type=Path,
+        help="opt in with the five synthetic main digests",
+    )
+    parser.add_argument(
+        "--session-binding-sha256",
+        type=_pin,
+        help="independent SHA-256 of the synthetic pins file",
+    )
     parser.add_argument(
         "--system-observation-profile",
         type=Path,

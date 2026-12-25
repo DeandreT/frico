@@ -3,7 +3,7 @@
 
 from argparse import Namespace
 from array import array
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import fcntl
 import gzip
@@ -161,7 +161,7 @@ class BtrfsKernelTests(unittest.TestCase):
             *,
             follow_symlinks: bool,
             directory: Path,
-        ) -> Iterator[Path]:
+        ) -> Generator[Path, None, None]:
             self.assertFalse(follow_symlinks)
             self.assertNotEqual(candidate, self.source)
             with verify(

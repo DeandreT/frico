@@ -336,8 +336,7 @@ class NativeBootScriptCases(unittest.TestCase):
     def test_guest_bus_probe_checks_reply_types_and_redacts_list_names(self) -> None:
         # Confirm Rust fixed probe tables stay in exact 1:1 order with Python contract tables.
         rust_probe = (
-            Path(__file__).resolve().parents[2]
-            / "native-boot-init/src/probe/mod.rs"
+            Path(__file__).resolve().parents[2] / "native-boot-init/src/probe/mod.rs"
         ).read_text(encoding="utf-8")
         for rel, fld, _ in NATIVE_KEY_DIGEST_CHECKS:
             if rel in (
