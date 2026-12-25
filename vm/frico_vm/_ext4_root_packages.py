@@ -38,9 +38,13 @@ def _load_composed_driver_manifest(
 ) -> tuple[DriverClosureManifest, ServiceBasaltDeltaManifest, DriverClosureManifest]:
     """Load and compose xr/driver/ base + service/Basalt delta manifests, verifying Frame pins."""
     try:
-        base_manifest = driver_smoke.load_manifest()
-        delta_manifest = driver_smoke.load_service_basalt_delta()
-        full_manifest: DriverClosureManifest = driver_smoke.compose_service_basalt_manifest(base_manifest, delta_manifest)
+        base_manifest: DriverClosureManifest = driver_smoke.load_manifest()
+        delta_manifest: ServiceBasaltDeltaManifest = (
+            driver_smoke.load_service_basalt_delta()
+        )
+        full_manifest: DriverClosureManifest = (
+            driver_smoke.compose_service_basalt_manifest(base_manifest, delta_manifest)
+        )
     except Exception as exc:
         raise Ext4RootError(f"Failed loading xr/driver/ manifests: {exc}") from exc
 
@@ -55,7 +59,9 @@ def _load_composed_driver_manifest(
     return base_manifest, delta_manifest, full_manifest
 
 
-def _resolve_target_pkg_dir(inputs_dir: Path, selections: Sequence[PackageSelection]) -> tuple[Path, Path | None]:
+def _resolve_target_pkg_dir(
+    inputs_dir: Path, selections: Sequence[PackageSelection]
+) -> tuple[Path, Path | None]:
     """Locate the directory containing the 12 curated target packages and SHA256SUMS (flat dir preferred)."""
     pkg_dir = inputs_dir
     if selections:
@@ -68,7 +74,9 @@ def _resolve_target_pkg_dir(inputs_dir: Path, selections: Sequence[PackageSelect
                     break
     sha_path = pkg_dir / "SHA256SUMS"
     if not sha_path.is_file():
-        sha_path_opt = resolve_input_file(inputs_dir, "SHA256SUMS", ("overpressure", "target", "packages"))
+        sha_path_opt = resolve_input_file(
+            inputs_dir, "SHA256SUMS", ("overpressure", "target", "packages")
+        )
         return pkg_dir, sha_path_opt
     return pkg_dir, sha_path
 
@@ -81,16 +89,22 @@ def _collect_vm_supplemental_entries(
 ) -> tuple[list[CpioEntry], dict[str, str]]:
     """Extract & verify BusyBox, glibc libm/libdl, and optional XR libs from vm/ manifest."""
     if manifest.xr_profile is None:
-        raise Ext4RootError("Manifest missing 'xr_profile' required for libm/libdl/XR member pins")
+        raise Ext4RootError(
+            "Manifest missing 'xr_profile' required for libm/libdl/XR member pins"
+        )
 
     base_by_name = {pkg.name: pkg for pkg in manifest.packages}
     for req in ("busybox", "glibc"):
         if req not in base_by_name:
-            raise Ext4RootError(f"Manifest missing required supplemental package {req!r}")
+            raise Ext4RootError(
+                f"Manifest missing required supplemental package {req!r}"
+            )
 
     glibc_extra = manifest.xr_profile.extra_extract_from_base.get("glibc", ())
     if not glibc_extra:
-        raise Ext4RootError("Manifest xr_profile missing glibc libm/libdl extra_extract_from_base")
+        raise Ext4RootError(
+            "Manifest xr_profile missing glibc libm/libdl extra_extract_from_base"
+        )
 
     extraction_plan: list[tuple[PackageSpec, tuple[str, ...]]] = [
         (base_by_name["busybox"], base_by_name["busybox"].extract_files),
@@ -98,7 +112,9 @@ def _collect_vm_supplemental_entries(
     ]
     expected_digests: dict[str, MemberDigestSpec] = {}
     if "usr/bin/busybox" in manifest.expected_member_digests:
-        expected_digests["usr/bin/busybox"] = manifest.expected_member_digests["usr/bin/busybox"]
+        expected_digests["usr/bin/busybox"] = manifest.expected_member_digests[
+            "usr/bin/busybox"
+        ]
     for rel in glibc_extra:
         if rel in manifest.xr_profile.expected_member_digests:
             expected_digests[rel] = manifest.xr_profile.expected_member_digests[rel]
@@ -112,14 +128,22 @@ def _collect_vm_supplemental_entries(
     verified_digests: dict[str, str] = {}
 
     for pkg, allowlist in extraction_plan:
-        pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
+        pkg_path = resolve_input_file(
+            inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+        )
         if pkg_path is None:
-            raise Ext4RootError(f"Missing supplemental package {pkg.filename!r} under {inputs_dir}")
+            raise Ext4RootError(
+                f"Missing supplemental package {pkg.filename!r} under {inputs_dir}"
+            )
         try:
-            with verified_package_path(pkg_path, pkg.size, pkg.sha256, follow_symlinks=True) as archive:
+            with verified_package_path(
+                pkg_path, pkg.size, pkg.sha256, follow_symlinks=True
+            ) as archive:
                 pkg_entries = extract_allowlisted_entries(archive, allowlist)
         except PackageSnapshotError as exc:
-            raise Ext4RootError(f"Supplemental package integrity mismatch for {pkg.filename}: {exc}") from exc
+            raise Ext4RootError(
+                f"Supplemental package integrity mismatch for {pkg.filename}: {exc}"
+            ) from exc
         except InitramfsError as exc:
             raise Ext4RootError(str(exc)) from exc
 
@@ -127,7 +151,9 @@ def _collect_vm_supplemental_entries(
             spec = expected_digests.get(entry.path)
             if spec is not None:
                 if not stat.S_ISREG(entry.mode):
-                    raise Ext4RootError(f"Expected regular file for verified member {entry.path!r}")
+                    raise Ext4RootError(
+                        f"Expected regular file for verified member {entry.path!r}"
+                    )
                 actual_sha = hashlib.sha256(entry.data).hexdigest()
                 if actual_sha != spec.sha256:
                     raise Ext4RootError(
@@ -142,9 +168,12 @@ def _collect_vm_supplemental_entries(
                 verified_digests[entry.path] = actual_sha
             entries.append(entry)
 
-    missing_verified = sorted(set(expected_digests.keys()) - set(verified_digests.keys()))
+    missing_verified = sorted(
+        set(expected_digests.keys()) - set(verified_digests.keys())
+    )
     if missing_verified:
         raise Ext4RootError(
-            "Supplemental expected_member_digests were not verified: " + ", ".join(missing_verified)
+            "Supplemental expected_member_digests were not verified: "
+            + ", ".join(missing_verified)
         )
     return entries, verified_digests

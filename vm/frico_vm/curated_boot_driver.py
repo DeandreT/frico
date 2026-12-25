@@ -403,7 +403,9 @@ def _load_verified_static_elf(path: Path, expected_sha256: str) -> bytes:
             raw, _ = read_at(parent, path.name, _MAX_STATIC_ELF_BYTES)
     except (OSError, ComposeError):
         raise FixtureError("fixture_substituted") from None
-    result = _run_rust_curated("static-elf", f"{expected_sha256}\n".encode("ascii") + raw)
+    result = _run_rust_curated(
+        "static-elf", f"{expected_sha256}\n".encode("ascii") + raw
+    )
     if result.returncode == 0 and result.stdout == b"curated_static_elf_verified_v1\n":
         return raw
     if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
@@ -760,9 +762,7 @@ def _run_curated_boot(
     runner: _QemuRunner = _default_runner,
     kernel_unpacker: Callable[[Path, Path], None] = _unpack_pinned_kernel,
     qemu_bin: Path = _QEMU_BIN,
-    initramfs_builder: Callable[
-        [CuratedFixtureSelection, bytes, bytes, str, Path], str
-    ]
+    initramfs_builder: Callable[[CuratedFixtureSelection, bytes, bytes, str, Path], str]
     | None = None,
     include_boot_services: bool = False,
     user_service_payload: bytes | None = None,
@@ -784,7 +784,9 @@ def _run_curated_boot(
             or (
                 user_graphics
                 and not (
-                    user_mode and include_boot_services and initramfs_builder is not None
+                    user_mode
+                    and include_boot_services
+                    and initramfs_builder is not None
                 )
             )
         ):
@@ -883,7 +885,9 @@ def _run_curated_boot(
                         user_graphics=user_graphics,
                         user_xr=user_xr,
                     )
-                    rc, stop, console = runner(command, dup_fd, scratch, bounded_timeout)
+                    rc, stop, console = runner(
+                        command, dup_fd, scratch, bounded_timeout
+                    )
                 finally:
                     os.close(dup_fd)
 

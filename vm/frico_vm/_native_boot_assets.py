@@ -24,27 +24,35 @@ from ._native_boot_contract import (
 def _import_frico_target_standalone_session() -> ModuleType:
     target_src = _repo_root() / "target" / "src"
     if not (target_src / "frico_target" / "standalone_session.py").is_file():
-        raise NativeBootError(f"Sibling target/ standalone_session.py not found under {target_src}")
+        raise NativeBootError(
+            f"Sibling target/ standalone_session.py not found under {target_src}"
+        )
     src_str = str(target_src)
     if src_str not in sys.path:
         sys.path.insert(0, src_str)
     try:
         return importlib.import_module("frico_target.standalone_session")
     except Exception as exc:
-        raise NativeBootError(f"Failed importing frico_target.standalone_session: {exc}") from exc
+        raise NativeBootError(
+            f"Failed importing frico_target.standalone_session: {exc}"
+        ) from exc
 
 
 def _import_frico_target_dsp_helper_asset() -> ModuleType:
     target_src = _repo_root() / "target" / "src"
     if not (target_src / "frico_target" / "dsp_helper_asset.py").is_file():
-        raise NativeBootError(f"Sibling target/ dsp_helper_asset.py not found under {target_src}")
+        raise NativeBootError(
+            f"Sibling target/ dsp_helper_asset.py not found under {target_src}"
+        )
     src_str = str(target_src)
     if src_str not in sys.path:
         sys.path.insert(0, src_str)
     try:
         return importlib.import_module("frico_target.dsp_helper_asset")
     except Exception as exc:
-        raise NativeBootError(f"Failed importing frico_target.dsp_helper_asset: {exc}") from exc
+        raise NativeBootError(
+            f"Failed importing frico_target.dsp_helper_asset: {exc}"
+        ) from exc
 
 
 def _parse_mode_octal(raw: object) -> int | None:
@@ -89,9 +97,13 @@ def resolve_dsp_helper_identity(
     try:
         identity = asset.dsp_helper_identity(claimed_sha256)
     except Exception as exc:
-        raise NativeBootError(f"Failed loading trusted frico_target DSP helper identity: {exc}") from exc
+        raise NativeBootError(
+            f"Failed loading trusted frico_target DSP helper identity: {exc}"
+        ) from exc
     if identity is None:
-        raise NativeBootError(f"Native ext4 /{DSP_HELPER_REL} SHA-256 does not match an independent DSP helper pin")
+        raise NativeBootError(
+            f"Native ext4 /{DSP_HELPER_REL} SHA-256 does not match an independent DSP helper pin"
+        )
     digest: object = identity.sha256
     size: object = identity.size
     if type(digest) is not str or type(size) is not int:
@@ -110,7 +122,9 @@ def _verify_manifest_regular_asset(
     errors: list[str],
 ) -> bool:
     if rec.get("kind") != "file":
-        errors.append(f"Native ext4 /{rel} must be a regular file, got {rec.get('kind')!r}")
+        errors.append(
+            f"Native ext4 /{rel} must be a regular file, got {rec.get('kind')!r}"
+        )
         return False
     ok = True
     if _parse_mode_octal(rec.get("mode")) != exp_mode:
@@ -119,8 +133,12 @@ def _verify_manifest_regular_asset(
         )
         ok = False
     for owner_key in ("uid", "gid"):
-        if owner_key in rec and (type(rec[owner_key]) is not int or rec[owner_key] != 0):
-            errors.append(f"Native ext4 /{rel} must have {owner_key}=0, got {rec[owner_key]!r}")
+        if owner_key in rec and (
+            type(rec[owner_key]) is not int or rec[owner_key] != 0
+        ):
+            errors.append(
+                f"Native ext4 /{rel} must have {owner_key}=0, got {rec[owner_key]!r}"
+            )
             ok = False
     if rec.get("sha256") != exp_sha:
         errors.append(
@@ -136,7 +154,9 @@ def _verify_manifest_regular_asset(
         for sk in size_keys:
             raw_sz = rec[sk]
             if type(raw_sz) is not int or raw_sz != exp_size:
-                errors.append(f"Native ext4 /{rel} {sk} mismatch: got {raw_sz!r}, expected {exp_size}")
+                errors.append(
+                    f"Native ext4 /{rel} {sk} mismatch: got {raw_sz!r}, expected {exp_size}"
+                )
                 ok = False
     return ok
 
@@ -150,7 +170,9 @@ def verify_native_guest_assets(
     """Validate the standalone pair and independent, manual-only DSP helper."""
     # The shared 0755 directory permits the standalone pair, the manual DSP helper, or both.
     libexec_entries = sorted(
-        rel for rel in by_path if rel == STANDALONE_LIBEXEC_DIR or rel.startswith(STANDALONE_LIBEXEC_DIR + "/")
+        rel
+        for rel in by_path
+        if rel == STANDALONE_LIBEXEC_DIR or rel.startswith(STANDALONE_LIBEXEC_DIR + "/")
     )
     has_helper = STANDALONE_HELPER_REL in by_path
     has_unit = STANDALONE_UNIT_REL in by_path
@@ -162,7 +184,8 @@ def verify_native_guest_assets(
         unknown_libexec = [
             rel
             for rel in libexec_entries
-            if rel not in (STANDALONE_LIBEXEC_DIR, STANDALONE_HELPER_REL, DSP_HELPER_REL)
+            if rel
+            not in (STANDALONE_LIBEXEC_DIR, STANDALONE_HELPER_REL, DSP_HELPER_REL)
         ]
         for bad_rel in unknown_libexec:
             errors.append(
@@ -215,7 +238,9 @@ def verify_native_guest_assets(
             ):
                 record = by_path[rel_s]
                 identity = asset.standalone_asset_identity(
-                    rel_s, record.get("sha256"), record.get("size", record.get("size_bytes"))
+                    rel_s,
+                    record.get("sha256"),
+                    record.get("size", record.get("size_bytes")),
                 )
                 if identity is None:
                     errors.append(
@@ -241,7 +266,9 @@ def verify_native_guest_assets(
         if has_dsp_helper:
             dsp_ok = dir_ok
             try:
-                exp_d_sha, exp_d_size, exp_d_mode = expected_dsp_helper_asset(by_path[DSP_HELPER_REL].get("sha256"))
+                exp_d_sha, exp_d_size, exp_d_mode = expected_dsp_helper_asset(
+                    by_path[DSP_HELPER_REL].get("sha256")
+                )
             except NativeBootError as exc:
                 errors.append(str(exc))
                 dsp_ok = False

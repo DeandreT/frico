@@ -9,8 +9,9 @@ import json
 from pathlib import Path
 import posixpath
 import stat
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING
 
+from ._stream_digest import sha256_stream
 from .curated_boot_fixture import _ensure_repo_packages
 from .guest_compose import directory, regular_at, stamp
 from .guest_gamescope import (
@@ -19,6 +20,7 @@ from .guest_gamescope import (
     MAX_TAR_BYTES,
     PINS,
     SmokeError,
+    _GamescopePins,
     require,
     safe_member,
 )
@@ -27,24 +29,9 @@ if TYPE_CHECKING:
     from frico_system.package_projection import PackageEntry
 
 
-class _Package(TypedDict):
-    filename: str
-    size: int
-    sha256: str
-    files: list[str]
-    trees: NotRequired[list[str]]
-
-
-class _Manifest(TypedDict):
-    schema_version: int
-    packages: list[_Package]
-    runtime_links: dict[str, str]
-    expected_members: dict[str, str]
-
-
 def verify_graphics_readback(inputs: Path) -> None:
     """Check the exact archive pins again after the sealed boot has ended."""
-    manifest: _Manifest = json.loads(PINS.read_bytes())
+    manifest: _GamescopePins = json.loads(PINS.read_bytes())
     with directory(inputs) as parent:
         for pkg in manifest["packages"]:
             with regular_at(
@@ -52,7 +39,7 @@ def verify_graphics_readback(inputs: Path) -> None:
             ) as archive:
                 before = stamp(archive)
                 require(before[2] == pkg["size"], "graphics_readback")
-                observed = hashlib.file_digest(archive, "sha256").hexdigest()
+                observed = sha256_stream(archive)
                 require(
                     observed == pkg["sha256"] and stamp(archive) == before,
                     "graphics_readback",
@@ -86,7 +73,7 @@ def graphics_entries(inputs: Path, scratch: Path) -> Iterator[PackageEntry]:
         open_pinned_package,
     )
 
-    manifest: _Manifest = json.loads(PINS.read_bytes())
+    manifest: _GamescopePins = json.loads(PINS.read_bytes())
     packages = manifest["packages"]
     expected = manifest["expected_members"]
     require(

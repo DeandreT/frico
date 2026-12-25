@@ -51,7 +51,9 @@ def evaluate_standalone_check_output(
         if type(sv) is not int or sv != 1:
             issues.append(f"unexpected schema_version={sv!r} (expected 1)")
         if sc_json.get("ready") is not False:
-            issues.append(f"expected ready=false under QEMU, got {sc_json.get('ready')!r}")
+            issues.append(
+                f"expected ready=false under QEMU, got {sc_json.get('ready')!r}"
+            )
         if sc_json.get("proves_runtime_rendering_or_tracking") is not False:
             issues.append("proves_runtime_rendering_or_tracking must be false")
         if sc_json.get("proves_physical_thermal_or_battery_safety") is not False:
@@ -86,19 +88,29 @@ def evaluate_standalone_check_output(
                 elif cname == "runtime_dir":
                     runtime_dir_ok = cok
             if board_id_ok is not False:
-                issues.append(f"expected board_identity ok=false under QEMU, got {board_id_ok!r}")
+                issues.append(
+                    f"expected board_identity ok=false under QEMU, got {board_id_ok!r}"
+                )
             if require_unprivileged_and_runtime_dir:
                 if ordinary_user_ok is not True:
-                    issues.append(f"expected ordinary_user ok=true under DynamicUser, got {ordinary_user_ok!r}")
+                    issues.append(
+                        f"expected ordinary_user ok=true under DynamicUser, got {ordinary_user_ok!r}"
+                    )
                 if runtime_dir_ok is not True:
-                    issues.append(f"expected runtime_dir ok=true with private 0700 XDG_RUNTIME_DIR, got {runtime_dir_ok!r}")
+                    issues.append(
+                        f"expected runtime_dir ok=true with private 0700 XDG_RUNTIME_DIR, got {runtime_dir_ok!r}"
+                    )
             if not failed_names:
-                issues.append("expected at least one failed preflight check consistent with ready=false")
+                issues.append(
+                    "expected at least one failed preflight check consistent with ready=false"
+                )
 
     summary = {
         "helper_path": "/" + STANDALONE_HELPER_REL,
         "returncode": rc_raw,
-        "schema_version": sc_json.get("schema_version") if isinstance(sc_json, dict) else None,
+        "schema_version": sc_json.get("schema_version")
+        if isinstance(sc_json, dict)
+        else None,
         "ready": sc_json.get("ready") if isinstance(sc_json, dict) else None,
         "board_identity_ok": board_id_ok,
         "ordinary_user_ok": ordinary_user_ok,
@@ -123,14 +135,19 @@ def parse_dbus_list_names(raw: str | None) -> dict[str, Any]:
             "well_known_names": (),
             "unique_connection_count": 0,
         }
-    method_return = any(line.strip().startswith("method return") for line in raw.splitlines())
+    method_return = any(
+        line.strip().startswith("method return") for line in raw.splitlines()
+    )
     well_known: list[str] = []
     unique_count = 0
     for m in _DBUS_STRING_RE.finditer(raw):
         name = m.group(1).strip()
         if name.startswith(":"):
             unique_count += 1
-        elif name in ("org.freedesktop.DBus", *SYSTEMD_BUS_NAMES) and name not in well_known:
+        elif (
+            name in ("org.freedesktop.DBus", *SYSTEMD_BUS_NAMES)
+            and name not in well_known
+        ):
             well_known.append(name)
     count = re.search(r"^unique connections: (\d{1,9})$", raw, re.MULTILINE)
     if count:
@@ -167,10 +184,20 @@ def evaluate_ephemeral_overlay_services(
         if not ok:
             failures.append(f"{name}: {detail}")
 
-    root_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",") if tok.strip()]
-    lower_opts_tokens = [tok.strip() for tok in f.get("FRICO_NATIVE_LOWER_OPTS", "").split(",") if tok.strip()]
+    root_opts_tokens = [
+        tok.strip()
+        for tok in f.get("FRICO_NATIVE_ROOT_OPTS", "").split(",")
+        if tok.strip()
+    ]
+    lower_opts_tokens = [
+        tok.strip()
+        for tok in f.get("FRICO_NATIVE_LOWER_OPTS", "").split(",")
+        if tok.strip()
+    ]
     lower_has_ro = "ro" in lower_opts_tokens and "rw" not in lower_opts_tokens
-    lower_has_noload = "norecovery" in lower_opts_tokens or "noload" in lower_opts_tokens
+    lower_has_noload = (
+        "norecovery" in lower_opts_tokens or "noload" in lower_opts_tokens
+    )
     overlay_rw = "rw" in root_opts_tokens
 
     rec(
@@ -346,7 +373,10 @@ def evaluate_ephemeral_overlay_services(
             "exit_status": f.get("FRICO_NATIVE_UNPRIVSA_EXIT_STATUS"),
             "euid_nonzero": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO") == "1",
             "xdg_runtime_mode": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE"),
-            "xdg_runtime_is_symlink": f.get("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK") == "1",
+            "xdg_runtime_is_symlink": f.get(
+                "FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK"
+            )
+            == "1",
         }
 
     summary: dict[str, Any] = {
@@ -397,7 +427,9 @@ def evaluate_ephemeral_overlay_services(
             "well_known_names": list(well_known),
             "unique_connection_count": dbus_parsed["unique_connection_count"],
             "has_org_freedesktop_dbus": has_org_dbus,
-            "has_org_freedesktop_systemd1": service_queries["systemd1"]["bus_name_present"],
+            "has_org_freedesktop_systemd1": service_queries["systemd1"][
+                "bus_name_present"
+            ],
             "has_org_freedesktop_login1": login1["bus_name_present"],
         },
         "systemd_logind": {
@@ -408,7 +440,9 @@ def evaluate_ephemeral_overlay_services(
         },
         "systemd1_bus_name_present": service_queries["systemd1"]["bus_name_present"],
         "login1_bus_name_present": login1["bus_name_present"],
-        "systemd_dbus_policies_present": bool(profile_capabilities.get("has_systemd_dbus_policies")),
+        "systemd_dbus_policies_present": bool(
+            profile_capabilities.get("has_systemd_dbus_policies")
+        ),
         "system_dbus_service_queries": service_queries,
         "unprivileged_standalone_service": unpriv_sa_report,
     }

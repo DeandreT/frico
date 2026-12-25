@@ -15,6 +15,12 @@ import tempfile
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
+from ._boot_probe_init import (
+    BOOT_PROBE_OPTIONS_NAME,
+    BootProbeInitError,
+    _build_boot_probe_init,
+    encode_boot_probe_options,
+)
 from ._ext4_root_contract import (
     FORBIDDEN_UNCROPPED_TARGET_PATHS,
     JOINT_TARGET_KEY_CHECKS,
@@ -41,12 +47,6 @@ from ._ext4_root_staging import (
     _validate_rel_entry_path,  # noqa: F401 - Compatibility import.
     merge_verified_entries,
     reconcile_driver_entries_with_target,
-)
-from ._boot_probe_init import (
-    BOOT_PROBE_OPTIONS_NAME,
-    BootProbeInitError,
-    _build_boot_probe_init,
-    encode_boot_probe_options,
 )
 from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
@@ -154,7 +154,9 @@ class Ext4RootBuildReport:
             payload["target_member_digests"] = dict(self.target_member_digests)
             payload["deduped_paths"] = list(self.deduped_paths)
             if self.driver_smoke_enabled:
-                payload["target_verified_overlaps"] = list(self.target_verified_overlaps)
+                payload["target_verified_overlaps"] = list(
+                    self.target_verified_overlaps
+                )
         return payload
 
 
@@ -166,6 +168,7 @@ def _import_frico_system() -> tuple[ModuleType, ModuleType]:
     """Import sibling system/src/frico_system strictly read-only without modifying system/."""
     try:
         from frico_system import assembler, vfs  # type: ignore[import-not-found]
+
         return assembler, vfs
     except ImportError:
         system_src = _repo_root() / "system" / "src"
@@ -177,15 +180,19 @@ def _import_frico_system() -> tuple[ModuleType, ModuleType]:
             sys.path.insert(0, str(system_src))
         try:
             from frico_system import assembler, vfs  # type: ignore[import-not-found]
+
             return assembler, vfs
         except ImportError as exc:
-            raise Ext4RootError(f"Failed importing frico_system from {system_src}: {exc}") from exc
+            raise Ext4RootError(
+                f"Failed importing frico_system from {system_src}: {exc}"
+            ) from exc
 
 
 def _import_frico_steamframe() -> ModuleType:
     """Import sibling steamframe/src/frico_steamframe.systemd_vm strictly read-only."""
     try:
         from frico_steamframe import systemd_vm  # type: ignore[import-not-found]
+
         return systemd_vm
     except ImportError:
         sf_src = _repo_root() / "steamframe" / "src"
@@ -197,15 +204,19 @@ def _import_frico_steamframe() -> ModuleType:
             sys.path.insert(0, str(sf_src))
         try:
             from frico_steamframe import systemd_vm  # type: ignore[import-not-found]
+
             return systemd_vm
         except ImportError as exc:
-            raise Ext4RootError(f"Failed importing frico_steamframe from {sf_src}: {exc}") from exc
+            raise Ext4RootError(
+                f"Failed importing frico_steamframe from {sf_src}: {exc}"
+            ) from exc
 
 
 def _import_frico_target() -> tuple[ModuleType, ModuleType, ModuleType]:
     """Import sibling target/src/frico_target.{catalog,stager,verifier} strictly read-only."""
     try:
         from frico_target import catalog, stager, verifier  # type: ignore[import-not-found]
+
         return catalog, stager, verifier
     except ImportError:
         tgt_src = _repo_root() / "target" / "src"
@@ -217,9 +228,12 @@ def _import_frico_target() -> tuple[ModuleType, ModuleType, ModuleType]:
             sys.path.insert(0, str(tgt_src))
         try:
             from frico_target import catalog, stager, verifier  # type: ignore[import-not-found]
+
             return catalog, stager, verifier
         except ImportError as exc:
-            raise Ext4RootError(f"Failed importing frico_target from {tgt_src}: {exc}") from exc
+            raise Ext4RootError(
+                f"Failed importing frico_target from {tgt_src}: {exc}"
+            ) from exc
 
 
 _XR_MONADO_DIAG_CACHE: ModuleType | None = None
@@ -235,7 +249,9 @@ def _import_frico_xr_monado_diag() -> ModuleType:
         raise Ext4RootError(
             f"Sibling real Monado OpenXR diagnostic not found at {diag_path}; cannot run --steamframe --enable-xr"
         )
-    spec = importlib.util.spec_from_file_location("_frico_xr_real_monado_diag_ro", diag_path)
+    spec = importlib.util.spec_from_file_location(
+        "_frico_xr_real_monado_diag_ro", diag_path
+    )
     if spec is None or spec.loader is None:
         raise Ext4RootError(f"Failed creating module spec for {diag_path}")
     mod = importlib.util.module_from_spec(spec)
@@ -253,6 +269,7 @@ def _import_frico_xr_driver_smoke() -> ModuleType:
     """Import sibling xr/driver/frico_xr_driver.smoke strictly read-only."""
     try:
         from frico_xr_driver import smoke as driver_smoke  # type: ignore[import-not-found]
+
         return driver_smoke
     except ImportError:
         drv_dir = _repo_root() / "xr" / "driver"
@@ -264,9 +281,12 @@ def _import_frico_xr_driver_smoke() -> ModuleType:
             sys.path.insert(0, str(drv_dir))
         try:
             from frico_xr_driver import smoke as driver_smoke  # type: ignore[import-not-found]
+
             return driver_smoke
         except ImportError as exc:
-            raise Ext4RootError(f"Failed importing frico_xr_driver from {drv_dir}: {exc}") from exc
+            raise Ext4RootError(
+                f"Failed importing frico_xr_driver from {drv_dir}: {exc}"
+            ) from exc
 
 
 def verify_steamframe_joint_inputs(
@@ -283,7 +303,9 @@ def verify_steamframe_joint_inputs(
 ) -> InputVerificationReport:
     """Verify flat offline inputs across vm/, steamframe/, curated target/, and optional xr/ delta pins."""
     if os.path.islink(inputs_dir) or not inputs_dir.is_dir():
-        raise Ext4RootError(f"Inputs directory must be an existing non-symlink directory: {inputs_dir}")
+        raise Ext4RootError(
+            f"Inputs directory must be an existing non-symlink directory: {inputs_dir}"
+        )
     base_report = verify_inputs(
         manifest,
         inputs_dir,
@@ -299,7 +321,9 @@ def verify_steamframe_joint_inputs(
 
     errors = list(base_report.errors)
     verified = list(base_report.verified_inputs)
-    seen_verified_paths: set[str] = {str(Path(item.path).resolve()) for item in verified}
+    seen_verified_paths: set[str] = {
+        str(Path(item.path).resolve()) for item in verified
+    }
 
     # Verify all 19 Steam Frame systemd FOSS packages (no Debian kernel needed)
     systemd_vm = _import_frico_steamframe()
@@ -307,7 +331,9 @@ def verify_steamframe_joint_inputs(
     sf_packages = [
         (
             pkg,
-            resolve_input_file(inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)),
+            resolve_input_file(
+                inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
+            ),
         )
         for pkg in sf_manifest.packages
     ]
@@ -333,20 +359,28 @@ def verify_steamframe_joint_inputs(
         assert vk_pin is not None
         vk_filename = str(vk_pin["filename"])
         vk_path = resolve_input_file(
-            inputs_dir, vk_filename, ("holo", "packages", str(vk_pin.get("repo", "extra")))
+            inputs_dir,
+            vk_filename,
+            ("holo", "packages", str(vk_pin.get("repo", "extra"))),
         )
 
-    paths_to_hash: list[Path] = [pkg_path for _, pkg_path in sf_packages if pkg_path is not None]
+    paths_to_hash: list[Path] = [
+        pkg_path for _, pkg_path in sf_packages if pkg_path is not None
+    ]
     if sha_target is not None:
         paths_to_hash.append(sha_target)
-    paths_to_hash.extend(tpkg_path for _, tpkg_path in target_packages if tpkg_path is not None)
+    paths_to_hash.extend(
+        tpkg_path for _, tpkg_path in target_packages if tpkg_path is not None
+    )
     if enable_xr and vk_path is not None:
         paths_to_hash.append(vk_path)
     digests = archive_file_digests(paths_to_hash, follow_symlinks=True)
 
     for pkg, pkg_path in sf_packages:
         if pkg_path is None:
-            errors.append(f"Missing Steam Frame package {pkg.filename!r} under {inputs_dir}")
+            errors.append(
+                f"Missing Steam Frame package {pkg.filename!r} under {inputs_dir}"
+            )
             continue
         result = next(digests)
         if isinstance(result, ManifestError):
@@ -409,7 +443,9 @@ def verify_steamframe_joint_inputs(
 
     for sel, tpkg_path in target_packages:
         if tpkg_path is None:
-            errors.append(f"Missing curated PICO 4 target package {sel.filename!r} under {pkg_dir}")
+            errors.append(
+                f"Missing curated PICO 4 target package {sel.filename!r} under {pkg_dir}"
+            )
             continue
         target_result = next(digests)
         if isinstance(target_result, ManifestError):
@@ -438,7 +474,9 @@ def verify_steamframe_joint_inputs(
     if enable_xr:
         assert vk_pin is not None
         if vk_path is None:
-            errors.append(f"Missing Vulkan ICD loader package {vk_filename!r} under {inputs_dir}")
+            errors.append(
+                f"Missing Vulkan ICD loader package {vk_filename!r} under {inputs_dir}"
+            )
         else:
             vk_result = next(digests)
             if isinstance(vk_result, ManifestError):
@@ -477,7 +515,9 @@ def verify_steamframe_joint_inputs(
         if not enable_xr:
             errors.append("--xr-driver-probe-bin requires --enable-xr")
         if xr_driver_probe_bin.is_symlink():
-            errors.append(f"Refusing symlink --xr-driver-probe-bin: {xr_driver_probe_bin}")
+            errors.append(
+                f"Refusing symlink --xr-driver-probe-bin: {xr_driver_probe_bin}"
+            )
         else:
             try:
                 dsize, dsha = validate_aarch64_elf_file(
@@ -511,7 +551,9 @@ def verify_steamframe_joint_inputs(
         driver_smoke = _import_frico_xr_driver_smoke()
         _, _, full_driver_manifest = _load_composed_driver_manifest(driver_smoke)
         try:
-            drv_report = driver_smoke.verify_package_inputs(full_driver_manifest, inputs_dir)
+            drv_report = driver_smoke.verify_package_inputs(
+                full_driver_manifest, inputs_dir
+            )
         except Exception as exc:  # noqa: BLE001 - Surface sibling verification failures in the input report.
             errors.append(f"Driver closure input verification failed: {exc}")
         else:
@@ -578,16 +620,24 @@ def build_ext4_rootfs(
     ``frico_xr_driver.smoke.verified_driver_guest_entries`` without duplicating target files.
     """
     if manifest.ext4_profile is None:
-        raise Ext4RootError("Manifest does not define an optional 'ext4_profile' section")
+        raise Ext4RootError(
+            "Manifest does not define an optional 'ext4_profile' section"
+        )
     if enable_xr and (xr_probe_bin is None or xr_mock_runtime is None):
-        raise Ext4RootError("--enable-xr requires both --xr-probe-bin and --xr-mock-runtime paths")
+        raise Ext4RootError(
+            "--enable-xr requires both --xr-probe-bin and --xr-mock-runtime paths"
+        )
     enable_driver_smoke = xr_driver_probe_bin is not None
     if enable_driver_smoke and not (steamframe and enable_xr):
-        raise Ext4RootError("--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr")
+        raise Ext4RootError(
+            "--xr-driver-probe-bin requires --root-mode ext4 --steamframe --enable-xr"
+        )
 
     if steamframe:
         if allow_unpinned_kernel:
-            raise Ext4RootError("Verified --steamframe mode does not allow --allow-unpinned-kernel")
+            raise Ext4RootError(
+                "Verified --steamframe mode does not allow --allow-unpinned-kernel"
+            )
         if overlays:
             raise Ext4RootError(
                 "Verified --steamframe mode does not accept caller --overlay-dir/--verified-overlay-dir; "
@@ -598,7 +648,9 @@ def build_ext4_rootfs(
                 f"Verified --steamframe mode pins init_path to {STEAMFRAME_INIT_PATH!r}, got {init_path!r}"
             )
         if init_script is not None:
-            raise Ext4RootError("Verified --steamframe mode does not allow custom /init scripts")
+            raise Ext4RootError(
+                "Verified --steamframe mode does not allow custom /init scripts"
+            )
 
     effective_kp = kernel_profile or manifest.ext4_profile.default_kernel_profile
     if steamframe:
@@ -636,7 +688,9 @@ def build_ext4_rootfs(
     mock_profile = "steam_frame_ref"
     if enable_xr and manifest.xr_profile is not None:
         mock_profile = str(
-            manifest.xr_profile.expected_guest_xr_facts.get("mock_profile", "steam_frame_ref")
+            manifest.xr_profile.expected_guest_xr_facts.get(
+                "mock_profile", "steam_frame_ref"
+            )
         )
 
     deduped_paths: tuple[str, ...] = ()
@@ -646,7 +700,9 @@ def build_ext4_rootfs(
     target_verified_overlaps: tuple[str, ...] = ()
 
     work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stage_root = Path(tempfile.mkdtemp(prefix="frico-vm-ext4-stage-", dir=str(work_dir)))
+    stage_root = Path(
+        tempfile.mkdtemp(prefix="frico-vm-ext4-stage-", dir=str(work_dir))
+    )
     os.chmod(stage_root, 0o700)
 
     try:
@@ -667,7 +723,9 @@ def build_ext4_rootfs(
             selections = target_catalog.resolve_package_selection(profile="default")
             pkg_dir, sha_path = _resolve_target_pkg_dir(inputs_dir, selections)
             if sha_path is None:
-                raise Ext4RootError(f"Missing curated PICO 4 target SHA256SUMS under {inputs_dir}")
+                raise Ext4RootError(
+                    f"Missing curated PICO 4 target SHA256SUMS under {inputs_dir}"
+                )
             target_stage_dir = stage_root / "pico4-target"
             try:
                 target_manifest = target_stager.stage_pico4_target(
@@ -683,14 +741,18 @@ def build_ext4_rootfs(
                     validate_xr=True,
                 )
             except Exception as exc:
-                raise Ext4RootError(f"Curated PICO 4 target staging/verification failed: {exc}") from exc
+                raise Ext4RootError(
+                    f"Curated PICO 4 target staging/verification failed: {exc}"
+                ) from exc
             if not target_verify.get("verified"):
                 raise Ext4RootError(
                     "Curated PICO 4 target verifier failed: "
                     + "; ".join(str(e) for e in target_verify.get("errors", ()))
                 )
 
-            target_overlay_tree_sha = str(target_manifest.get("overlay_tree_sha256", ""))
+            target_overlay_tree_sha = str(
+                target_manifest.get("overlay_tree_sha256", "")
+            )
             target_pkg_names = tuple(
                 f"{p.get('pkgname', '')}-{p.get('pkgver', '')}"
                 for p in target_manifest.get("packages", [])
@@ -702,7 +764,9 @@ def build_ext4_rootfs(
                 if isinstance(rec, dict)
             }
             for rel_path, _, _ in JOINT_TARGET_KEY_CHECKS:
-                target_member_digests[rel_path] = _resolve_staged_file_sha256(staged_by_path, rel_path)
+                target_member_digests[rel_path] = _resolve_staged_file_sha256(
+                    staged_by_path, rel_path
+                )
 
             overlay_specs.append(
                 sys_asm.DirectoryLayerSpec(
@@ -723,7 +787,9 @@ def build_ext4_rootfs(
                     include_test_machine_id=True,
                 )
             except Exception as exc:
-                raise Ext4RootError(f"Steam Frame systemd guest staging failed: {exc}") from exc
+                raise Ext4RootError(
+                    f"Steam Frame systemd guest staging failed: {exc}"
+                ) from exc
 
             vm_supp_entries, verified_members = _collect_vm_supplemental_entries(
                 manifest, inputs_dir, enable_xr=enable_xr
@@ -748,22 +814,34 @@ def build_ext4_rootfs(
                     ("holo", "packages", str(vk_pin.get("repo", "extra"))),
                 )
                 if vk_pkg_path is None:
-                    raise Ext4RootError(f"Missing verified Vulkan ICD loader archive: {vk_pin['filename']}")
+                    raise Ext4RootError(
+                        f"Missing verified Vulkan ICD loader archive: {vk_pin['filename']}"
+                    )
                 try:
                     with verified_package_path(
-                        vk_pkg_path, vk_pin["size"], vk_pin["sha256"],
-                        follow_symlinks=True, directory=stage_root,
+                        vk_pkg_path,
+                        vk_pin["size"],
+                        vk_pin["sha256"],
+                        follow_symlinks=True,
+                        directory=stage_root,
                     ) as archive:
                         vk_entries = extract_allowlisted_entries(archive, vk_extract)
                 except (InitramfsError, PackageSnapshotError) as exc:
                     raise Ext4RootError(str(exc)) from exc
                 for ventry in vk_entries:
                     if ventry.path not in diag_extracted:
-                        raise Ext4RootError(f"Verified vulkan-icd-loader missing expected file {ventry.path!r}")
+                        raise Ext4RootError(
+                            f"Verified vulkan-icd-loader missing expected file {ventry.path!r}"
+                        )
                     dkind, dpayload = diag_extracted[ventry.path]
                     if (
-                        (dkind == "symlink" and stat.S_ISLNK(ventry.mode) and ventry.data.decode("utf-8") == dpayload)
-                        or (dkind == "file" and stat.S_ISREG(ventry.mode) and ventry.data == dpayload)
+                        dkind == "symlink"
+                        and stat.S_ISLNK(ventry.mode)
+                        and ventry.data.decode("utf-8") == dpayload
+                    ) or (
+                        dkind == "file"
+                        and stat.S_ISREG(ventry.mode)
+                        and ventry.data == dpayload
                     ):
                         monado_vulkan_entries.append(ventry)
                     else:
@@ -771,25 +849,40 @@ def build_ext4_rootfs(
                             f"Mismatch between verified vulkan-icd-loader member and extracted entry at {ventry.path!r}"
                         )
                 for rel, meta in diag_report.get("verified_member_digests", {}).items():
-                    if rel in vk_extract and isinstance(meta, dict) and isinstance(meta.get("sha256"), str):
+                    if (
+                        rel in vk_extract
+                        and isinstance(meta, dict)
+                        and isinstance(meta.get("sha256"), str)
+                    ):
                         verified_members[rel] = meta["sha256"]
 
             driver_lib_entries: list[CpioEntry] = []
             if enable_driver_smoke:
                 # Reuse frico_xr_driver.smoke.verified_driver_guest_entries directly (no duplicate extractor).
                 driver_smoke = _import_frico_xr_driver_smoke()
-                _, _, full_driver_manifest = _load_composed_driver_manifest(driver_smoke)
+                _, _, full_driver_manifest = _load_composed_driver_manifest(
+                    driver_smoke
+                )
                 try:
                     raw_driver_entries = driver_smoke.verified_driver_guest_entries(
                         full_driver_manifest, inputs_dir
                     )
                 except Exception as exc:
-                    raise Ext4RootError(f"Verified xr/driver/ guest entry extraction failed: {exc}") from exc
-                driver_lib_entries, target_verified_overlaps = reconcile_driver_entries_with_target(
-                    list(raw_driver_entries), staged_by_path
+                    raise Ext4RootError(
+                        f"Verified xr/driver/ guest entry extraction failed: {exc}"
+                    ) from exc
+                driver_lib_entries, target_verified_overlaps = (
+                    reconcile_driver_entries_with_target(
+                        list(raw_driver_entries), staged_by_path
+                    )
                 )
-                for rel_extra in ("usr/bin/monado-service", "usr/lib/libbasalt.so.2.0.1"):
-                    target_member_digests[rel_extra] = _resolve_staged_file_sha256(staged_by_path, rel_extra)
+                for rel_extra in (
+                    "usr/bin/monado-service",
+                    "usr/lib/libbasalt.so.2.0.1",
+                ):
+                    target_member_digests[rel_extra] = _resolve_staged_file_sha256(
+                        staged_by_path, rel_extra
+                    )
 
             joint_unit_entries = build_frico_joint_systemd_entries(
                 enable_xr=enable_xr,
@@ -805,8 +898,12 @@ def build_ext4_rootfs(
                 + list(post_xr_units)
             )
             # Enforce zero non-directory overlap between base_stage and curated target/ overlay (no replacement).
-            non_dir_base_paths = {e.path for e in all_base_entries if not stat.S_ISDIR(e.mode)}
-            unexpected_overlaps = sorted(non_dir_base_paths & set(staged_by_path.keys()))
+            non_dir_base_paths = {
+                e.path for e in all_base_entries if not stat.S_ISDIR(e.mode)
+            }
+            unexpected_overlaps = sorted(
+                non_dir_base_paths & set(staged_by_path.keys())
+            )
             if unexpected_overlaps:
                 raise Ext4RootError(
                     "Refusing base/overlay replacement overlap against curated target/ on: "
@@ -828,7 +925,11 @@ def build_ext4_rootfs(
         if enable_xr:
             assert xr_probe_bin is not None and xr_mock_runtime is not None
             xr_bins_to_inject: list[tuple[str, Path, str]] = [
-                ("/usr/bin/frico-xr-probe", xr_probe_bin, "Frico ARM64 OpenXR probe CLI"),
+                (
+                    "/usr/bin/frico-xr-probe",
+                    xr_probe_bin,
+                    "Frico ARM64 OpenXR probe CLI",
+                ),
                 (
                     "/usr/lib/libfrico_mock_openxr_runtime.so",
                     xr_mock_runtime,
@@ -838,7 +939,9 @@ def build_ext4_rootfs(
             if enable_driver_smoke:
                 assert xr_driver_probe_bin is not None
                 if xr_driver_probe_bin.is_symlink():
-                    raise Ext4RootError(f"Refusing symlink --xr-driver-probe-bin: {xr_driver_probe_bin}")
+                    raise Ext4RootError(
+                        f"Refusing symlink --xr-driver-probe-bin: {xr_driver_probe_bin}"
+                    )
                 xr_bins_to_inject.append(
                     (
                         "/usr/bin/frico-driver-smoke",
@@ -851,7 +954,9 @@ def build_ext4_rootfs(
                     fsize, fsha = validate_aarch64_elf_file(
                         host_path,
                         label,
-                        follow_symlinks=not (enable_driver_smoke and host_path is xr_driver_probe_bin),
+                        follow_symlinks=not (
+                            enable_driver_smoke and host_path is xr_driver_probe_bin
+                        ),
                         max_bytes=MAX_EXTRACTED_FILE_BYTES,
                     )
                 except ManifestError as exc:
@@ -921,7 +1026,9 @@ def build_ext4_rootfs(
 
             for pkg in manifest.ext4_profile.packages:
                 pkg_path = resolve_input_file(
-                    inputs_dir, pkg.filename, ("overpressure", "p4", "holo", "packages", pkg.repo)
+                    inputs_dir,
+                    pkg.filename,
+                    ("overpressure", "p4", "holo", "packages", pkg.repo),
                 )
                 if pkg_path is None:
                     raise Ext4RootError(
@@ -932,7 +1039,9 @@ def build_ext4_rootfs(
                         path=pkg_path,
                         sha256=pkg.sha256,
                         origin_url=pkg.url,
-                        declared_license=", ".join(pkg.license) if pkg.license else None,
+                        declared_license=", ".join(pkg.license)
+                        if pkg.license
+                        else None,
                     )
                 )
 
@@ -946,11 +1055,15 @@ def build_ext4_rootfs(
                 for ov in overlays
             ]
             extra_symlinks = [
-                sys_asm.SymlinkSpec(path="/etc/os-release", target="../usr/lib/os-release"),
+                sys_asm.SymlinkSpec(
+                    path="/etc/os-release", target="../usr/lib/os-release"
+                ),
             ]
 
         config = sys_asm.AssemblyConfig(
-            name=f"{manifest.name}-steamframe-ext4" if steamframe else f"{manifest.name}-ext4",
+            name=f"{manifest.name}-steamframe-ext4"
+            if steamframe
+            else f"{manifest.name}-ext4",
             description=(
                 "Private read-only ARM64 ext4 rootfs combining Steam Frame FOSS systemd 257.7-2.2 PID 1, "
                 "curated PICO 4 target/ payload, and isolated Frico verification probe (non-deployment)."
@@ -995,8 +1108,12 @@ def build_ext4_rootfs(
             # Verify embedded assembly-info.json & curated target key digests in assembled ext4 manifest
             asm_rec = entries_by_path.get("usr/share/frico/assembly-info.json")
             if asm_rec is None or not isinstance(asm_rec.get("sha256"), str):
-                raise Ext4RootError("Assembled ext4 manifest missing /usr/share/frico/assembly-info.json")
-            target_member_digests["usr/share/frico/assembly-info.json"] = str(asm_rec["sha256"])
+                raise Ext4RootError(
+                    "Assembled ext4 manifest missing /usr/share/frico/assembly-info.json"
+                )
+            target_member_digests["usr/share/frico/assembly-info.json"] = str(
+                asm_rec["sha256"]
+            )
 
             for forbidden in FORBIDDEN_UNCROPPED_TARGET_PATHS:
                 if forbidden in entries_by_path:
@@ -1007,7 +1124,9 @@ def build_ext4_rootfs(
             for rel_path, expected_sha in target_member_digests.items():
                 rec = entries_by_path.get(rel_path)
                 if rec is None:
-                    raise Ext4RootError(f"Assembled ext4 manifest missing expected target file: /{rel_path}")
+                    raise Ext4RootError(
+                        f"Assembled ext4 manifest missing expected target file: /{rel_path}"
+                    )
                 if rec.get("kind") == "file" and rec.get("sha256") != expected_sha:
                     raise Ext4RootError(
                         f"Assembled ext4 SHA-256 mismatch for /{rel_path}: "
@@ -1043,7 +1162,9 @@ def build_ext4_rootfs(
             system_manifest_path=str(sys_manifest["manifest_path"]),
             size=int(image_info["image_size_bytes"]),
             sha256=str(image_info["image_sha256"]),
-            volume_label=str(image_info.get("volume_label", manifest.ext4_profile.volume_label)),
+            volume_label=str(
+                image_info.get("volume_label", manifest.ext4_profile.volume_label)
+            ),
             entry_count=int(sys_manifest["entry_count"]),
             e2fsck_verified=bool(ver_info.get("verified", False)),
             frico_system_packages=sys_pkg_names,

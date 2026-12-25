@@ -71,16 +71,25 @@ def _import_frico_system_native_boundary() -> ModuleType:
     try:
         return importlib.import_module("frico_system.native_boundary")
     except Exception as exc:
-        raise NativeBootError(f"Failed importing frico_system.native_boundary: {exc}") from exc
+        raise NativeBootError(
+            f"Failed importing frico_system.native_boundary: {exc}"
+        ) from exc
 
 
-def _verify_file_digest(path: Path, expected_size: int, expected_sha256: str) -> tuple[bool, str, int, str]:
+def _verify_file_digest(
+    path: Path, expected_size: int, expected_sha256: str
+) -> tuple[bool, str, int, str]:
     result = next(archive_file_digests((path,), follow_symlinks=True))
     if isinstance(result, ManifestError):
         return False, str(result), 0, ""
     actual_size, actual_sha = result
     if actual_size != expected_size:
-        return False, f"size mismatch: got {actual_size}, expected {expected_size}", actual_size, actual_sha
+        return (
+            False,
+            f"size mismatch: got {actual_size}, expected {expected_size}",
+            actual_size,
+            actual_sha,
+        )
     if actual_sha != expected_sha256:
         return (
             False,
@@ -96,7 +105,9 @@ def _validate_native_ext4_regular_file(ext4_path: Path) -> tuple[int, str]:
     if any(ch in raw_str for ch in ("\x00", "\n", "\r")):
         raise NativeBootError(f"Unsafe characters in native ext4 path: {raw_str!r}")
     if raw_str.startswith("/dev/"):
-        raise NativeBootError(f"Refusing block device path as native ext4 image: {ext4_path}")
+        raise NativeBootError(
+            f"Refusing block device path as native ext4 image: {ext4_path}"
+        )
     if ext4_path.is_symlink():
         raise NativeBootError(f"Refusing symlink native ext4 image path: {ext4_path}")
     sys_ext4 = _import_frico_system_ext4()
@@ -135,7 +146,9 @@ def audit_native_ext4_manifest(
     ext4_manifest: dict[str, Any],
     *,
     expected_dsp_helper_asset: Callable[[object], tuple[str, int, int]],
-) -> tuple[list[str], dict[str, Any], dict[str, str], tuple[str, ...], list[dict[str, str]]]:
+) -> tuple[
+    list[str], dict[str, Any], dict[str, str], tuple[str, ...], list[dict[str, str]]
+]:
     """Audit a verified frico_system ext4 manifest for clean native boot suitability.
 
     Returns ``(errors, capabilities, expected_guest_digests, ld_list_targets, static_profile_gaps)``.
@@ -155,7 +168,9 @@ def audit_native_ext4_manifest(
             by_path[rel] = item
 
     assets = verify_native_guest_assets(
-        by_path, errors, expected_dsp_helper_asset=expected_dsp_helper_asset,
+        by_path,
+        errors,
+        expected_dsp_helper_asset=expected_dsp_helper_asset,
     )
     has_verified_standalone = assets.standalone is not None
     has_verified_dsp_helper = assets.dsp
@@ -166,7 +181,9 @@ def audit_native_ext4_manifest(
             continue
         for sub in FORBIDDEN_NATIVE_SUBSTRINGS:
             if sub in rel:
-                errors.append(f"Native ext4 contains forbidden VM/test substring {sub!r}: /{rel}")
+                errors.append(
+                    f"Native ext4 contains forbidden VM/test substring {sub!r}: /{rel}"
+                )
                 break
         if (
             rel != STANDALONE_UNIT_REL
@@ -188,7 +205,9 @@ def audit_native_ext4_manifest(
             has_verified_dsp_helper = False
         if rel == "etc/machine-id":
             if rec.get("kind") != "file":
-                errors.append(f"Native ext4 /etc/machine-id must be an empty regular file if present, got {rec.get('kind')!r}")
+                errors.append(
+                    f"Native ext4 /etc/machine-id must be an empty regular file if present, got {rec.get('kind')!r}"
+                )
             else:
                 mid_sha = rec.get("sha256")
                 if mid_sha not in ALLOWED_UNINITIALIZED_MACHINE_ID_SHA256S:
@@ -203,7 +222,9 @@ def audit_native_ext4_manifest(
         if rec is None:
             errors.append(f"Native ext4 missing required native OS file: /{req}")
         elif req == "usr/lib/systemd/systemd" and rec.get("kind") != "file":
-            errors.append(f"Native ext4 /usr/lib/systemd/systemd must be a regular file, got {rec.get('kind')!r}")
+            errors.append(
+                f"Native ext4 /usr/lib/systemd/systemd must be a regular file, got {rec.get('kind')!r}"
+            )
 
     # 3. Profile capability detection (honest, manifest-driven)
     mid_rec = by_path.get("etc/machine-id")
@@ -214,7 +235,9 @@ def audit_native_ext4_manifest(
     )
     has_mount_bin = "usr/bin/mount" in by_path
     has_ld_so_cache = "etc/ld.so.cache" in by_path
-    has_manager_profile = "usr/share/steamos-manager/devices/pico-phoenix.toml" in by_path
+    has_manager_profile = (
+        "usr/share/steamos-manager/devices/pico-phoenix.toml" in by_path
+    )
     has_python3_runtime = "usr/bin/python3" in by_path
     dbus_markers = (
         "usr/bin/dbus-broker",
@@ -229,11 +252,16 @@ def audit_native_ext4_manifest(
     )
     has_dbus_system_bus = all(p in by_path for p in dbus_markers)
     systemd_dbus_policies = {
-        name: f"usr/share/dbus-1/system.d/{name}.conf" in by_path for name in SYSTEMD_BUS_NAMES
+        name: f"usr/share/dbus-1/system.d/{name}.conf" in by_path
+        for name in SYSTEMD_BUS_NAMES
     }
     has_systemd_dbus_policies = all(systemd_dbus_policies.values())
     missing_logind_paths = [
-        path for path in ("usr/lib/systemd/systemd-logind", f"usr/lib/systemd/system/{LOGIND_UNIT}")
+        path
+        for path in (
+            "usr/lib/systemd/systemd-logind",
+            f"usr/lib/systemd/system/{LOGIND_UNIT}",
+        )
         if path not in by_path
     ]
     has_mutable_boot_tools = all(
@@ -258,9 +286,16 @@ def audit_native_ext4_manifest(
     capabilities: dict[str, Any] = {
         "has_native_systemd": "usr/lib/systemd/systemd" in by_path,
         "has_systemd_shutdown": "usr/lib/systemd/systemd-shutdown" in by_path,
-        "has_os_release": "usr/lib/os-release" in by_path and "etc/os-release" in by_path,
+        "has_os_release": "usr/lib/os-release" in by_path
+        and "etc/os-release" in by_path,
         "has_bash_and_coreutils": all(
-            p in by_path for p in ("usr/bin/bash", "usr/bin/uname", "usr/bin/sha256sum", "usr/bin/readlink")
+            p in by_path
+            for p in (
+                "usr/bin/bash",
+                "usr/bin/uname",
+                "usr/bin/sha256sum",
+                "usr/bin/readlink",
+            )
         ),
         "has_mount_binary": has_mount_bin,
         "has_empty_machine_id_mountpoint": has_empty_machine_id,
@@ -287,11 +322,16 @@ def audit_native_ext4_manifest(
                 "detail": "System D-Bus broker is present; missing upstream systemd D-Bus policies: "
                 + ", ".join(
                     f"/usr/share/dbus-1/system.d/{name}.conf"
-                    for name, present in systemd_dbus_policies.items() if not present
+                    for name, present in systemd_dbus_policies.items()
+                    if not present
                 ),
             }
         )
-    if has_verified_standalone and assets.standalone == "legacy-python" and not has_python3_runtime:
+    if (
+        has_verified_standalone
+        and assets.standalone == "legacy-python"
+        and not has_python3_runtime
+    ):
         static_gaps.append(
             {
                 "gap": "missing_python3_for_standalone_helper",
@@ -301,8 +341,13 @@ def audit_native_ext4_manifest(
                 ),
             }
         )
-    elif has_verified_standalone and not has_python3_runtime and any(
-        path in by_path for path in ("usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard")
+    elif (
+        has_verified_standalone
+        and not has_python3_runtime
+        and any(
+            path in by_path
+            for path in ("usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard")
+        )
     ):
         static_gaps.append(
             {
@@ -360,7 +405,10 @@ def audit_native_ext4_manifest(
     for rel, _, req_always in NATIVE_KEY_DIGEST_CHECKS:
         if rel == DSP_HELPER_REL and not has_verified_dsp_helper:
             continue
-        if rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL) and not has_verified_standalone:
+        if (
+            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL)
+            and not has_verified_standalone
+        ):
             continue
         rec = by_path.get(rel)
         if rec is None:
@@ -370,7 +418,9 @@ def audit_native_ext4_manifest(
         if rec.get("kind") == "file" and isinstance(rec.get("sha256"), str):
             expected_digests[rel] = rec["sha256"]
         elif req_always:
-            errors.append(f"Native ext4 /{rel} has no regular-file SHA-256 digest in manifest")
+            errors.append(
+                f"Native ext4 /{rel} has no regular-file SHA-256 digest in manifest"
+            )
 
     # 6. Determine authentic native ELF ld.so --list targets present in the filesystem
     ld_targets: list[str] = []

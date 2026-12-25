@@ -30,6 +30,7 @@ import tempfile
 from time import monotonic
 from typing import BinaryIO, Literal
 
+from ._stream_digest import sha256_stream
 from .guest_compose import MAX_RECORD, ComposeError, directory, read_at, regular_at
 from .guest_compose_btrfs import (
     TargetSnapshot,
@@ -533,7 +534,7 @@ def _file_pin(path: Path, size: int) -> str:
             or stat.S_IMODE(before.st_mode) != 0o400
         ):
             raise FixtureError("fixture_invalid")
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = sha256_stream(stream)
         after = os.fstat(stream.fileno())
         if (before.st_ctime_ns, before.st_size) != (after.st_ctime_ns, after.st_size):
             raise FixtureError("fixture_substituted")
@@ -603,7 +604,16 @@ def _make_disk(scratch: Path) -> tuple[Path, SelectionPins]:
     raw.chmod(0o400)
     raw_pin = _file_pin(raw, _VOLUME_BYTES)
     reader = [*sandbox, "--ro-bind", str(raw), "/volume"]
-    _tool([*reader, "/usr/bin/btrfs", "check", "--readonly", "--check-data-csum", "/volume"])
+    _tool(
+        [
+            *reader,
+            "/usr/bin/btrfs",
+            "check",
+            "--readonly",
+            "--check-data-csum",
+            "/volume",
+        ]
+    )
     with tempfile.TemporaryFile(dir=scratch) as listing:
         _tool(
             [
@@ -800,9 +810,7 @@ def prepare_curated_fixture(
             yield lease
 
 
-def verify_curated_fixture(
-    *, packages: Path, work_dir: Path
-) -> CuratedFixtureReceipt:
+def verify_curated_fixture(*, packages: Path, work_dir: Path) -> CuratedFixtureReceipt:
     """Non-boot verification path: build, seal, and verify before/after without QEMU."""
     with prepare_curated_fixture(packages=packages, work_dir=work_dir) as lease:
         checked_lease = require_curated_fixture_lease(lease)

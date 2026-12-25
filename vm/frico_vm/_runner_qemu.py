@@ -85,7 +85,9 @@ def build_qemu_command(
 ) -> list[str]:
     """Construct a strictly isolated, network-free, headless qemu-system-aarch64 argv."""
     if cpu not in ALLOWED_CPUS:
-        raise RunnerError(f"Unsupported CPU model {cpu!r}; allowed: {', '.join(ALLOWED_CPUS)}")
+        raise RunnerError(
+            f"Unsupported CPU model {cpu!r}; allowed: {', '.join(ALLOWED_CPUS)}"
+        )
     if not (128 <= memory_mb <= 1024):
         raise RunnerError(f"memory_mb must be between 128 and 1024, got {memory_mb}")
     if not (1 <= smp <= 4):

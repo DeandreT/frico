@@ -99,7 +99,9 @@ class BootProbeReport:
             payload["xr_negative_report"] = self.xr_negative_report
             if self.steamframe:
                 payload["xr_ldd_monado_lines"] = list(self.xr_ldd_monado_lines)
-                payload["xr_monado_client_abi_report"] = self.xr_monado_client_abi_report
+                payload["xr_monado_client_abi_report"] = (
+                    self.xr_monado_client_abi_report
+                )
                 if self.expect_driver_smoke:
                     payload["xr_driver_smoke_report"] = self.xr_driver_smoke_report
         if include_console:

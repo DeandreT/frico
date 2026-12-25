@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import errno
@@ -19,10 +19,24 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ._manifest_models import (
+    Ext4ProfileSpec,
+    InputVerificationReport,
+    KernelHeaderInfo,
+    KernelSpec,
+    ManifestError,
+    MemberDigestSpec,
+    PackageSpec,
+    RuntimeManifest,
+    VerifiedInput,
+    XrProfileSpec,
+)
 from ._package_snapshot import PackageSnapshotError, verified_package_path
 
 DEFAULT_MANIFEST_PATH = (
-    Path(__file__).resolve().parent.parent / "manifests" / "holo_core_aarch64_preview.json"
+    Path(__file__).resolve().parent.parent
+    / "manifests"
+    / "holo_core_aarch64_preview.json"
 )
 
 ARM64_IMAGE_MAGIC = b"ARM\x64"
@@ -35,265 +49,15 @@ ELF_DATA_LSB = 1
 ELF_MACHINE_AARCH64 = 183
 
 
-class ManifestError(ValueError):
-    """Raised when a manifest is malformed or an input artifact fails integrity checks."""
-
-
-@dataclass(frozen=True)
-class KernelSpec:
-    id: str
-    filename: str
-    description: str
-    url: str
-    license: str
-    size: int
-    sha256: str
-    upstream_index_entry: str
-    expected_uname_r_prefix: str
-    compressed: str | None = None
-    decompressed_size: int | None = None
-    decompressed_sha256: str | None = None
-    recommended_memory_mb: int = 512
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "filename": self.filename,
-            "description": self.description,
-            "url": self.url,
-            "license": self.license,
-            "size": self.size,
-            "sha256": self.sha256,
-            "upstream_index_entry": self.upstream_index_entry,
-            "expected_uname_r_prefix": self.expected_uname_r_prefix,
-            "compressed": self.compressed,
-            "decompressed_size": self.decompressed_size,
-            "decompressed_sha256": self.decompressed_sha256,
-            "recommended_memory_mb": self.recommended_memory_mb,
-        }
-
-
-@dataclass(frozen=True)
-class PackageSpec:
-    name: str
-    repo: str
-    version: str
-    arch: str
-    filename: str
-    url: str
-    license: tuple[str, ...]
-    packager: str
-    size: int
-    sha256: str
-    extract_files: tuple[str, ...]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "repo": self.repo,
-            "version": self.version,
-            "arch": self.arch,
-            "filename": self.filename,
-            "url": self.url,
-            "license": list(self.license),
-            "packager": self.packager,
-            "size": self.size,
-            "sha256": self.sha256,
-            "extract_files": list(self.extract_files),
-        }
-
-
-@dataclass(frozen=True)
-class MemberDigestSpec:
-    path: str
-    sha256: str
-    elf_build_id: str | None
-    require_aarch64_elf: bool
-
-
-@dataclass(frozen=True)
-class XrProfileSpec:
-    description: str
-    extra_extract_from_base: dict[str, tuple[str, ...]]
-    packages: tuple[PackageSpec, ...]
-    expected_member_digests: dict[str, MemberDigestSpec]
-    expected_guest_xr_facts: dict[str, Any]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "description": self.description,
-            "extra_extract_from_base": {k: list(v) for k, v in self.extra_extract_from_base.items()},
-            "packages": [p.to_dict() for p in self.packages],
-            "expected_member_digests": {
-                k: {
-                    "sha256": v.sha256,
-                    "elf_build_id": v.elf_build_id,
-                    "require_aarch64_elf": v.require_aarch64_elf,
-                }
-                for k, v in self.expected_member_digests.items()
-            },
-            "expected_guest_xr_facts": dict(self.expected_guest_xr_facts),
-        }
-
-
-@dataclass(frozen=True)
-class Ext4ProfileSpec:
-    description: str
-    default_kernel_profile: str
-    volume_label: str
-    block_device: str
-    packages: tuple[PackageSpec, ...]
-    expected_member_digests: dict[str, MemberDigestSpec]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "description": self.description,
-            "default_kernel_profile": self.default_kernel_profile,
-            "volume_label": self.volume_label,
-            "block_device": self.block_device,
-            "packages": [p.to_dict() for p in self.packages],
-            "expected_member_digests": {
-                k: {
-                    "sha256": v.sha256,
-                    "elf_build_id": v.elf_build_id,
-                    "require_aarch64_elf": v.require_aarch64_elf,
-                }
-                for k, v in self.expected_member_digests.items()
-            },
-        }
-
-
-@dataclass(frozen=True)
-class RuntimeManifest:
-    schema_version: int
-    name: str
-    description: str
-    scope_boundaries: dict[str, Any]
-    primary_sources: dict[str, Any]
-    kernel: KernelSpec
-    alternate_kernels: dict[str, KernelSpec]
-    packages: tuple[PackageSpec, ...]
-    expected_member_digests: dict[str, MemberDigestSpec]
-    expected_guest_facts: dict[str, Any]
-    xr_profile: XrProfileSpec | None = None
-    ext4_profile: Ext4ProfileSpec | None = None
-    source_path: Path | None = None
-
-    def select_kernel(self, profile: str | None = None) -> KernelSpec:
-        if profile is None or profile in ("default", self.kernel.id):
-            return self.kernel
-        if profile in self.alternate_kernels:
-            return self.alternate_kernels[profile]
-        valid = ["default", self.kernel.id, *sorted(self.alternate_kernels.keys())]
-        raise ManifestError(
-            f"Unknown kernel profile {profile!r}; available: {', '.join(valid)}"
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "schema_version": self.schema_version,
-            "name": self.name,
-            "description": self.description,
-            "scope_boundaries": dict(self.scope_boundaries),
-            "primary_sources": dict(self.primary_sources),
-            "kernel": self.kernel.to_dict(),
-            "alternate_kernels": {k: v.to_dict() for k, v in self.alternate_kernels.items()},
-            "packages": [p.to_dict() for p in self.packages],
-            "expected_member_digests": {
-                k: {
-                    "sha256": v.sha256,
-                    "elf_build_id": v.elf_build_id,
-                    "require_aarch64_elf": v.require_aarch64_elf,
-                }
-                for k, v in self.expected_member_digests.items()
-            },
-            "expected_guest_facts": dict(self.expected_guest_facts),
-        }
-        if self.xr_profile is not None:
-            payload["xr_profile"] = self.xr_profile.to_dict()
-        if self.ext4_profile is not None:
-            payload["ext4_profile"] = self.ext4_profile.to_dict()
-        return payload
-
-
-@dataclass(frozen=True)
-class KernelHeaderInfo:
-    path: str
-    size: int
-    little_endian: bool
-    page_size_hint: str
-    image_size: int
-    sha256: str
-    compressed: str | None = None
-    decompressed_size: int | None = None
-    decompressed_sha256: str | None = None
-
-
-@dataclass(frozen=True)
-class VerifiedInput:
-    role: str
-    name: str
-    path: str
-    size: int
-    sha256: str
-    pinned: bool
-
-
-@dataclass(frozen=True)
-class InputVerificationReport:
-    manifest_name: str
-    kernel_profile: str
-    enable_xr: bool
-    passed: bool
-    kernel_path: str | None
-    kernel_header: KernelHeaderInfo | None
-    verified_inputs: tuple[VerifiedInput, ...]
-    errors: tuple[str, ...]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "manifest_name": self.manifest_name,
-            "kernel_profile": self.kernel_profile,
-            "enable_xr": self.enable_xr,
-            "passed": self.passed,
-            "kernel_path": self.kernel_path,
-            "kernel_header": (
-                {
-                    "path": self.kernel_header.path,
-                    "size": self.kernel_header.size,
-                    "little_endian": self.kernel_header.little_endian,
-                    "page_size_hint": self.kernel_header.page_size_hint,
-                    "image_size": self.kernel_header.image_size,
-                    "sha256": self.kernel_header.sha256,
-                    "compressed": self.kernel_header.compressed,
-                    "decompressed_size": self.kernel_header.decompressed_size,
-                    "decompressed_sha256": self.kernel_header.decompressed_sha256,
-                }
-                if self.kernel_header
-                else None
-            ),
-            "verified_inputs": [
-                {
-                    "role": v.role,
-                    "name": v.name,
-                    "path": v.path,
-                    "size": v.size,
-                    "sha256": v.sha256,
-                    "pinned": v.pinned,
-                }
-                for v in self.verified_inputs
-            ],
-            "errors": list(self.errors),
-        }
-
-
-def _require_mapping(value: Any, label: str) -> dict[str, Any]:
+def _require_mapping(value: object, label: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ManifestError(f"{label} must be a JSON object")
-    return value
+    # JSON objects have string keys.
+    mapping: dict[str, object] = value
+    return mapping
 
 
-def _require_str(mapping: dict[str, Any], key: str, label: str) -> str:
+def _require_str(mapping: dict[str, object], key: str, label: str) -> str:
     if key not in mapping:
         raise ManifestError(f"{label} missing required field {key!r}")
     val = mapping[key]
@@ -302,7 +66,7 @@ def _require_str(mapping: dict[str, Any], key: str, label: str) -> str:
     return val
 
 
-def _require_nonneg_int(mapping: dict[str, Any], key: str, label: str) -> int:
+def _require_nonneg_int(mapping: dict[str, object], key: str, label: str) -> int:
     if key not in mapping:
         raise ManifestError(f"{label} missing required field {key!r}")
     val = mapping[key]
@@ -311,9 +75,11 @@ def _require_nonneg_int(mapping: dict[str, Any], key: str, label: str) -> int:
     return val
 
 
-def _validate_sha256_hex(value: Any, label: str) -> str:
+def _validate_sha256_hex(value: object, label: str) -> str:
     if not isinstance(value, str) or len(value) != 64:
-        raise ManifestError(f"{label} must be a 64-character lowercase hex SHA-256 digest")
+        raise ManifestError(
+            f"{label} must be a 64-character lowercase hex SHA-256 digest"
+        )
     try:
         int(value, 16)
     except ValueError as exc:
@@ -323,7 +89,7 @@ def _validate_sha256_hex(value: Any, label: str) -> str:
     return value
 
 
-def _validate_safe_relpath(path_str: Any, label: str) -> str:
+def _validate_safe_relpath(path_str: object, label: str) -> str:
     if not isinstance(path_str, str) or not path_str:
         raise ManifestError(f"{label} must be a non-empty relative path")
     if "\x00" in path_str or path_str.startswith("/") or "\\" in path_str:
@@ -355,10 +121,9 @@ def _import_file_integrity() -> tuple[Any, Any, Any, Any]:
     # As with the other VM sibling imports, support the fixed checkout layout
     # as well as explicitly supplied adapter packages in a standalone export.
     system_src = Path(__file__).resolve().parents[2] / "system" / "src"
-    if (
-        (system_src / "frico_system" / "_file_integrity.py").is_file()
-        and str(system_src) not in sys.path
-    ):
+    if (system_src / "frico_system" / "_file_integrity.py").is_file() and str(
+        system_src
+    ) not in sys.path:
         sys.path.insert(0, str(system_src))
     from frico_system._file_integrity import (
         FileCheck,
@@ -372,10 +137,9 @@ def _import_file_integrity() -> tuple[Any, Any, Any, Any]:
 
 def _import_elf_session() -> tuple[Any, Any]:
     checkout_src = Path(__file__).resolve().parents[2] / "src"
-    if (
-        (checkout_src / "frico" / "_elf_session.py").is_file()
-        and str(checkout_src) not in sys.path
-    ):
+    if (checkout_src / "frico" / "_elf_session.py").is_file() and str(
+        checkout_src
+    ) not in sys.path:
         sys.path.insert(0, str(checkout_src))
     try:
         from frico._elf_session import ElfSessionError, inspect_steamframe
@@ -397,7 +161,9 @@ def archive_file_digests(
     ordered = chain((first,), remaining)
     unavailable = "The offline Rust artifact adapter is unavailable."
     try:
-        file_check_cls, integrity_error_cls, check_files, file_batches = _import_file_integrity()
+        file_check_cls, integrity_error_cls, check_files, file_batches = (
+            _import_file_integrity()
+        )
     except ImportError:
         yield from (ManifestError(unavailable) for _ in ordered)
         return
@@ -405,7 +171,9 @@ def archive_file_digests(
     for batch in file_batches(ordered):
         # Keep the streamed length even when a digest is wrong: some callers
         # report both mismatches and others report only the first.
-        checks = [file_check_cls(path, follow_symlinks=follow_symlinks) for path in batch]
+        checks = [
+            file_check_cls(path, follow_symlinks=follow_symlinks) for path in batch
+        ]
         try:
             results = list(check_files(checks))
         except ImportError:
@@ -444,38 +212,48 @@ def _kernel_snapshot(
     pins: tuple[tuple[int, str], ...] | None,
     *,
     directory: Path | None = None,
-) -> Iterator[_KernelSnapshot]:
+) -> Generator[_KernelSnapshot, None, None]:
     """Keep the exact bytes inspected and booted private, following legacy input aliases."""
     try:
         info = path.stat()
     except (FileNotFoundError, NotADirectoryError):
-        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}") from None
+        raise ManifestError(
+            f"Kernel file does not exist or is not a regular file: {path}"
+        ) from None
     except OSError as exc:
         raise ManifestError(f"Failed to read {path}: {exc}") from exc
     if not stat.S_ISREG(info.st_mode):
-        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+        raise ManifestError(
+            f"Kernel file does not exist or is not a regular file: {path}"
+        )
 
     with ExitStack() as files:
         if pins is None:
             # Explicit opt-out still uses one private copy, with its own reporting digest.
             try:
-                scratch = Path(files.enter_context(
-                    TemporaryDirectory(prefix="frico-vm-kernel-", dir=directory)
-                ))
+                scratch = Path(
+                    files.enter_context(
+                        TemporaryDirectory(prefix="frico-vm-kernel-", dir=directory)
+                    )
+                )
                 staged = scratch / path.name
                 digest = hashlib.sha256()
                 size = 0
                 fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as source, staged.open("xb") as output:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+                        raise ManifestError(
+                            f"Kernel file does not exist or is not a regular file: {path}"
+                        )
                     while chunk := source.read(1 << 20):
                         output.write(chunk)
                         digest.update(chunk)
                         size += len(chunk)
                 staged.chmod(0o400)
             except OSError as exc:
-                raise ManifestError(f"Failed to snapshot kernel {path}: {exc.strerror}") from exc
+                raise ManifestError(
+                    f"Failed to snapshot kernel {path}: {exc.strerror}"
+                ) from exc
             yield _KernelSnapshot(path, staged, size, digest.hexdigest())
             return
 
@@ -484,12 +262,19 @@ def _kernel_snapshot(
             raise _KernelPinError(
                 f"Kernel size mismatch for {path.name}: got {info.st_size}, expected {pins[0][0]}"
             )
+        actual = ""  # Every unsuccessful candidate below reports a digest.
         for size, digest in candidates:
             _validate_sha256_hex(digest, "kernel SHA-256 pin")
             try:
-                staged = files.enter_context(verified_package_path(
-                    path, size, digest, follow_symlinks=True, directory=directory,
-                ))
+                staged = files.enter_context(
+                    verified_package_path(
+                        path,
+                        size,
+                        digest,
+                        follow_symlinks=True,
+                        directory=directory,
+                    )
+                )
             except PackageSnapshotError as exc:
                 # Equal-sized compressed and raw pins are both legal. Retry only a proven digest mismatch.
                 message = str(exc)
@@ -506,7 +291,9 @@ def _kernel_snapshot(
 
 def _parse_arm64_header_bytes(header: bytes, label: str) -> tuple[bool, str, int]:
     if len(header) < ARM64_IMAGE_HEADER_SIZE:
-        raise ManifestError(f"Kernel image too small ({len(header)} bytes) for ARM64 Image header: {label}")
+        raise ManifestError(
+            f"Kernel image too small ({len(header)} bytes) for ARM64 Image header: {label}"
+        )
     magic = header[56:60]
     if magic != ARM64_IMAGE_MAGIC:
         raise ManifestError(
@@ -519,7 +306,9 @@ def _parse_arm64_header_bytes(header: bytes, label: str) -> tuple[bool, str, int
     page_map = {0: "unspecified", 1: "4K", 2: "16K", 3: "64K"}
     page_hint = page_map[page_code]
     if not little_endian:
-        raise ManifestError(f"ARM64 kernel Image is big-endian, expected little-endian: {label}")
+        raise ManifestError(
+            f"ARM64 kernel Image is big-endian, expected little-endian: {label}"
+        )
     return little_endian, page_hint, image_size
 
 
@@ -534,7 +323,9 @@ def inspect_arm64_kernel_image(
     """Validate an ARM64 Image header, optionally writing the checked gzip output."""
     if _snapshot is None:
         if not path.is_file():
-            raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+            raise ManifestError(
+                f"Kernel file does not exist or is not a regular file: {path}"
+            )
         source = path
         size, digest = (sha256_file if _file_digest is None else _file_digest)(path)
     else:
@@ -555,7 +346,11 @@ def inspect_arm64_kernel_image(
         try:
             with (
                 gzip.open(source, "rb") as gz,
-                (_decompressed_output().open("xb") if _decompressed_output else nullcontext()) as out,
+                (
+                    _decompressed_output().open("xb")
+                    if _decompressed_output
+                    else nullcontext()
+                ) as out,
             ):
                 while True:
                     chunk = gz.read(1 << 20)
@@ -573,8 +368,12 @@ def inspect_arm64_kernel_image(
                     if out is not None:
                         out.write(chunk)
         except (OSError, EOFError, gzip.BadGzipFile) as exc:
-            raise ManifestError(f"Failed to decompress gzip kernel {path}: {exc}") from exc
-        little_endian, page_hint, image_size = _parse_arm64_header_bytes(bytes(header_buf), str(path))
+            raise ManifestError(
+                f"Failed to decompress gzip kernel {path}: {exc}"
+            ) from exc
+        little_endian, page_hint, image_size = _parse_arm64_header_bytes(
+            bytes(header_buf), str(path)
+        )
         return KernelHeaderInfo(
             path=str(path),
             size=size,
@@ -613,12 +412,17 @@ def verify_kernel_file(
     """Validate an ARM64 kernel file against header invariants and (unless overridden) pinned SHA-256."""
     errors: list[str] = []
     header = inspect_arm64_kernel_image(
-        kernel_path, allow_gzip=True, _file_digest=_file_digest,
-        _snapshot=_snapshot, _decompressed_output=_decompressed_output,
+        kernel_path,
+        allow_gzip=True,
+        _file_digest=_file_digest,
+        _snapshot=_snapshot,
+        _decompressed_output=_decompressed_output,
     )
 
     # Support matching either the pinned compressed Image.gz OR its pinned decompressed Image
-    matches_primary = header.size == kernel_spec.size and header.sha256 == kernel_spec.sha256
+    matches_primary = (
+        header.size == kernel_spec.size and header.sha256 == kernel_spec.sha256
+    )
     matches_decompressed = (
         kernel_spec.compressed == "gzip"
         and header.compressed is None
@@ -630,14 +434,20 @@ def verify_kernel_file(
     pinned_match = matches_primary or matches_decompressed
 
     if kernel_spec.compressed == "gzip" and header.compressed == "gzip":
-        if kernel_spec.decompressed_sha256 and header.decompressed_sha256 != kernel_spec.decompressed_sha256:
+        if (
+            kernel_spec.decompressed_sha256
+            and header.decompressed_sha256 != kernel_spec.decompressed_sha256
+        ):
             pinned_match = False
             if not allow_unpinned_kernel:
                 errors.append(
                     f"Decompressed kernel SHA-256 mismatch for {kernel_path.name}: "
                     f"got {header.decompressed_sha256}, expected {kernel_spec.decompressed_sha256}"
                 )
-        if kernel_spec.decompressed_size is not None and header.decompressed_size != kernel_spec.decompressed_size:
+        if (
+            kernel_spec.decompressed_size is not None
+            and header.decompressed_size != kernel_spec.decompressed_size
+        ):
             pinned_match = False
             if not allow_unpinned_kernel:
                 errors.append(
@@ -666,7 +476,9 @@ def validate_aarch64_elf_bytes(data: bytes, label: str) -> None:
         raise ManifestError(f"{label} is not ELF64 little-endian")
     machine = struct.unpack_from("<H", data, 18)[0]
     if machine != ELF_MACHINE_AARCH64:
-        raise ManifestError(f"{label} ELF machine is {machine}, expected AArch64 ({ELF_MACHINE_AARCH64})")
+        raise ManifestError(
+            f"{label} ELF machine is {machine}, expected AArch64 ({ELF_MACHINE_AARCH64})"
+        )
 
 
 def _file_stamp(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
@@ -680,7 +492,9 @@ def _file_stamp(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
     )
 
 
-def _validate_steamframe_elf_facts(facts: dict[str, object], label: str, path: Path) -> None:
+def _validate_steamframe_elf_facts(
+    facts: dict[str, object], label: str, path: Path
+) -> None:
     if isinstance(error := facts.get("error"), str):
         if error == "expected little-endian AArch64 ELF64":
             raise ManifestError(
@@ -715,9 +529,15 @@ def _inspect_aarch64_elf_file(
     try:
         path_fd = os.open(path, flags)
     except (FileNotFoundError, NotADirectoryError):
-        raise ManifestError(f"{label} does not exist or is not a regular file: {path}") from None
+        raise ManifestError(
+            f"{label} does not exist or is not a regular file: {path}"
+        ) from None
     except (OSError, ValueError) as exc:
-        if isinstance(exc, OSError) and not follow_symlinks and exc.errno == errno.ELOOP:
+        if (
+            isinstance(exc, OSError)
+            and not follow_symlinks
+            and exc.errno == errno.ELOOP
+        ):
             raise ManifestError(f"Refusing symlink {label}: {path}") from None
         raise ManifestError(f"Failed to read ELF header from {path}: {exc}") from exc
 
@@ -726,7 +546,9 @@ def _inspect_aarch64_elf_file(
         if not follow_symlinks and stat.S_ISLNK(initial.st_mode):
             raise ManifestError(f"Refusing symlink {label}: {path}")
         if not stat.S_ISREG(initial.st_mode):
-            raise ManifestError(f"{label} does not exist or is not a regular file: {path}")
+            raise ManifestError(
+                f"{label} does not exist or is not a regular file: {path}"
+            )
         if max_bytes is not None and initial.st_size > max_bytes:
             raise ManifestError(f"{label} exceeds size limit ({initial.st_size} bytes)")
 
@@ -739,7 +561,9 @@ def _inspect_aarch64_elf_file(
                     == _file_stamp(path_info)
                 )
                 if read_fd is not None:
-                    stable = stable and _file_stamp(initial) == _file_stamp(os.fstat(read_fd))
+                    stable = stable and _file_stamp(initial) == _file_stamp(
+                        os.fstat(read_fd)
+                    )
             except OSError:
                 stable = False
             if not stable:
@@ -750,7 +574,9 @@ def _inspect_aarch64_elf_file(
         try:
             read_fd = os.open(proc_fd, os.O_RDONLY | os.O_NONBLOCK)
         except OSError as exc:
-            raise ManifestError(f"Failed to read ELF header from {path}: {exc}") from exc
+            raise ManifestError(
+                f"Failed to read ELF header from {path}: {exc}"
+            ) from exc
 
         with os.fdopen(read_fd, "rb") as handle:
             _check_unchanged(handle.fileno())
@@ -768,31 +594,47 @@ def _inspect_aarch64_elf_file(
                     handle.seek(0)
                     data = handle.read(limit + 1)
                 except OSError as exc:
-                    raise ManifestError(f"Failed reading {label} {path}: {exc}") from exc
+                    raise ManifestError(
+                        f"Failed reading {label} {path}: {exc}"
+                    ) from exc
                 if max_bytes is not None and len(data) > max_bytes:
-                    raise ManifestError(f"{label} exceeds size limit ({len(data)} bytes)")
+                    raise ManifestError(
+                        f"{label} exceeds size limit ({len(data)} bytes)"
+                    )
                 payload = data
                 _check_unchanged(handle.fileno())
 
             try:
-                file_check_cls, integrity_error_cls, check_files, _ = _import_file_integrity()
+                file_check_cls, integrity_error_cls, check_files, _ = (
+                    _import_file_integrity()
+                )
             except ImportError:
-                raise ManifestError("The offline Rust artifact adapter is unavailable.") from None
+                raise ManifestError(
+                    "The offline Rust artifact adapter is unavailable."
+                ) from None
             try:
                 result = next(
                     check_files(
-                        [file_check_cls(proc_fd, max_bytes=max_bytes, follow_symlinks=True)]
+                        [
+                            file_check_cls(
+                                proc_fd, max_bytes=max_bytes, follow_symlinks=True
+                            )
+                        ]
                     )
                 )
             except ImportError:
-                raise ManifestError("The offline Rust artifact adapter is unavailable.") from None
+                raise ManifestError(
+                    "The offline Rust artifact adapter is unavailable."
+                ) from None
             if isinstance(result, integrity_error_cls):
                 raise ManifestError(str(result).replace(str(proc_fd), str(path)))
             digest, size = result
             if type(size) is not int or not isinstance(digest, str):
                 raise ManifestError("The offline Rust artifact adapter is unavailable.")
             _check_unchanged(handle.fileno())
-            if size != initial.st_size or (payload is not None and len(payload) != size):
+            if size != initial.st_size or (
+                payload is not None and len(payload) != size
+            ):
                 raise ManifestError(f"{label} changed while being verified: {path}")
             return size, digest, payload
     finally:
@@ -808,7 +650,11 @@ def _read_aarch64_elf_file(
 ) -> tuple[int, str, bytes]:
     """Validate and read a bounded AArch64 ELF file from one pinned regular inode."""
     size, digest, payload = _inspect_aarch64_elf_file(
-        path, label, follow_symlinks=follow_symlinks, max_bytes=max_bytes, read_bytes=True
+        path,
+        label,
+        follow_symlinks=follow_symlinks,
+        max_bytes=max_bytes,
+        read_bytes=True,
     )
     assert payload is not None
     return size, digest, payload
@@ -823,21 +669,33 @@ def validate_aarch64_elf_file(
 ) -> tuple[int, str]:
     """Validate an AArch64 ELF file on disk (read-only, never executes) and return (size, sha256)."""
     size, digest, _ = _inspect_aarch64_elf_file(
-        path, label, follow_symlinks=follow_symlinks, max_bytes=max_bytes, read_bytes=False
+        path,
+        label,
+        follow_symlinks=follow_symlinks,
+        max_bytes=max_bytes,
+        read_bytes=False,
     )
     return size, digest
 
 
-def _parse_kernel_spec(kraw: Any, label: str) -> KernelSpec:
+def _parse_kernel_spec(kraw: object, label: str) -> KernelSpec:
     km = _require_mapping(kraw, label)
     compressed_raw = km.get("compressed")
     if compressed_raw is not None and compressed_raw not in ("gzip",):
-        raise ManifestError(f"{label}.compressed must be null or 'gzip', got {compressed_raw!r}")
+        raise ManifestError(
+            f"{label}.compressed must be null or 'gzip', got {compressed_raw!r}"
+        )
     dec_size_raw = km.get("decompressed_size")
     dec_size: int | None = None
     if dec_size_raw is not None:
-        if isinstance(dec_size_raw, bool) or not isinstance(dec_size_raw, int) or dec_size_raw <= 0:
-            raise ManifestError(f"{label}.decompressed_size must be a positive integer or null")
+        if (
+            isinstance(dec_size_raw, bool)
+            or not isinstance(dec_size_raw, int)
+            or dec_size_raw <= 0
+        ):
+            raise ManifestError(
+                f"{label}.decompressed_size must be a positive integer or null"
+            )
         dec_size = dec_size_raw
     dec_sha_raw = km.get("decompressed_sha256")
     dec_sha = (
@@ -846,11 +704,19 @@ def _parse_kernel_spec(kraw: Any, label: str) -> KernelSpec:
         else None
     )
     rec_mem_raw = km.get("recommended_memory_mb", 512)
-    if isinstance(rec_mem_raw, bool) or not isinstance(rec_mem_raw, int) or not (128 <= rec_mem_raw <= 1024):
-        raise ManifestError(f"{label}.recommended_memory_mb must be an integer between 128 and 1024")
+    if (
+        isinstance(rec_mem_raw, bool)
+        or not isinstance(rec_mem_raw, int)
+        or not (128 <= rec_mem_raw <= 1024)
+    ):
+        raise ManifestError(
+            f"{label}.recommended_memory_mb must be an integer between 128 and 1024"
+        )
     return KernelSpec(
         id=_require_str(km, "id", label),
-        filename=_validate_safe_relpath(_require_str(km, "filename", label), f"{label}.filename"),
+        filename=_validate_safe_relpath(
+            _require_str(km, "filename", label), f"{label}.filename"
+        ),
         description=_require_str(km, "description", label),
         url=_require_str(km, "url", label),
         license=_require_str(km, "license", label),
@@ -858,14 +724,14 @@ def _parse_kernel_spec(kraw: Any, label: str) -> KernelSpec:
         sha256=_validate_sha256_hex(km.get("sha256"), f"{label}.sha256"),
         upstream_index_entry=str(km.get("upstream_index_entry", "")),
         expected_uname_r_prefix=str(km.get("expected_uname_r_prefix", "")),
-        compressed=compressed_raw,
+        compressed=None if compressed_raw is None else "gzip",
         decompressed_size=dec_size,
         decompressed_sha256=dec_sha,
         recommended_memory_mb=rec_mem_raw,
     )
 
 
-def _parse_package_list(praws: Any, label: str) -> tuple[PackageSpec, ...]:
+def _parse_package_list(praws: object, label: str) -> tuple[PackageSpec, ...]:
     if not isinstance(praws, list) or not praws:
         raise ManifestError(f"{label} must be a non-empty list")
     packages: list[PackageSpec] = []
@@ -873,7 +739,9 @@ def _parse_package_list(praws: Any, label: str) -> tuple[PackageSpec, ...]:
     for idx, praw in enumerate(praws):
         item_label = f"{label}[{idx}]"
         pm = _require_mapping(praw, item_label)
-        fname = _validate_safe_relpath(_require_str(pm, "filename", item_label), f"{item_label}.filename")
+        fname = _validate_safe_relpath(
+            _require_str(pm, "filename", item_label), f"{item_label}.filename"
+        )
         if "/" in fname:
             raise ManifestError(f"{item_label}.filename must be a basename: {fname!r}")
         if fname in seen_filenames:
@@ -892,7 +760,9 @@ def _parse_package_list(praws: Any, label: str) -> tuple[PackageSpec, ...]:
         elif isinstance(lic_raw, list) and all(isinstance(x, str) for x in lic_raw):
             lic = tuple(lic_raw)
         else:
-            raise ManifestError(f"{item_label}.license must be a string or list of strings")
+            raise ManifestError(
+                f"{item_label}.license must be a string or list of strings"
+            )
         packages.append(
             PackageSpec(
                 name=_require_str(pm, "name", item_label),
@@ -911,7 +781,7 @@ def _parse_package_list(praws: Any, label: str) -> tuple[PackageSpec, ...]:
     return tuple(packages)
 
 
-def _parse_member_digests(md_raw: Any, label: str) -> dict[str, MemberDigestSpec]:
+def _parse_member_digests(md_raw: object, label: str) -> dict[str, MemberDigestSpec]:
     md = _require_mapping(md_raw, label)
     result: dict[str, MemberDigestSpec] = {}
     for mpath, mspec in md.items():
@@ -919,13 +789,19 @@ def _parse_member_digests(md_raw: Any, label: str) -> dict[str, MemberDigestSpec
         sm = _require_mapping(mspec, f"{label}[{safe_mpath}]")
         build_id_raw = sm.get("elf_build_id")
         if build_id_raw is not None and not isinstance(build_id_raw, str):
-            raise ManifestError(f"{label}[{safe_mpath}].elf_build_id must be a string or null")
+            raise ManifestError(
+                f"{label}[{safe_mpath}].elf_build_id must be a string or null"
+            )
         req_elf = sm.get("require_aarch64_elf", False)
         if not isinstance(req_elf, bool):
-            raise ManifestError(f"{label}[{safe_mpath}].require_aarch64_elf must be a boolean")
+            raise ManifestError(
+                f"{label}[{safe_mpath}].require_aarch64_elf must be a boolean"
+            )
         result[safe_mpath] = MemberDigestSpec(
             path=safe_mpath,
-            sha256=_validate_sha256_hex(sm.get("sha256"), f"{label}[{safe_mpath}].sha256"),
+            sha256=_validate_sha256_hex(
+                sm.get("sha256"), f"{label}[{safe_mpath}].sha256"
+            ),
             elf_build_id=build_id_raw,
             require_aarch64_elf=req_elf,
         )
@@ -942,30 +818,48 @@ def load_manifest(path: Path | None = None) -> RuntimeManifest:
     try:
         root = _require_mapping(raw, "manifest")
         schema_version = root.get("schema_version")
-        if isinstance(schema_version, bool) or schema_version != 1:
-            raise ManifestError(f"Unsupported manifest schema_version: {schema_version!r}")
+        if (
+            not isinstance(schema_version, (int, float))
+            or isinstance(schema_version, bool)
+            or schema_version != 1
+        ):
+            raise ManifestError(
+                f"Unsupported manifest schema_version: {schema_version!r}"
+            )
 
         name = _require_str(root, "name", "manifest")
         desc = root.get("description", "")
         if not isinstance(desc, str):
             raise ManifestError("manifest.description must be a string")
-        scope_boundaries = _require_mapping(root.get("scope_boundaries", {}), "manifest.scope_boundaries")
-        primary_sources = _require_mapping(root.get("primary_sources", {}), "manifest.primary_sources")
+        scope_boundaries = _require_mapping(
+            root.get("scope_boundaries", {}), "manifest.scope_boundaries"
+        )
+        primary_sources = _require_mapping(
+            root.get("primary_sources", {}), "manifest.primary_sources"
+        )
 
         kernel = _parse_kernel_spec(root.get("kernel"), "manifest.kernel")
 
-        alt_kernels_raw = _require_mapping(root.get("alternate_kernels", {}), "manifest.alternate_kernels")
+        alt_kernels_raw = _require_mapping(
+            root.get("alternate_kernels", {}), "manifest.alternate_kernels"
+        )
         alternate_kernels: dict[str, KernelSpec] = {}
         for kname, kspec_raw in alt_kernels_raw.items():
             if not isinstance(kname, str) or not kname:
-                raise ManifestError("manifest.alternate_kernels keys must be non-empty strings")
-            alternate_kernels[kname] = _parse_kernel_spec(kspec_raw, f"manifest.alternate_kernels.{kname}")
+                raise ManifestError(
+                    "manifest.alternate_kernels keys must be non-empty strings"
+                )
+            alternate_kernels[kname] = _parse_kernel_spec(
+                kspec_raw, f"manifest.alternate_kernels.{kname}"
+            )
 
         packages = _parse_package_list(root.get("packages"), "manifest.packages")
         member_digests = _parse_member_digests(
             root.get("expected_member_digests", {}), "manifest.expected_member_digests"
         )
-        guest_facts = _require_mapping(root.get("expected_guest_facts", {}), "manifest.expected_guest_facts")
+        guest_facts = _require_mapping(
+            root.get("expected_guest_facts", {}), "manifest.expected_guest_facts"
+        )
 
         xr_profile: XrProfileSpec | None = None
         if "xr_profile" in root and root["xr_profile"] is not None:
@@ -974,24 +868,35 @@ def load_manifest(path: Path | None = None) -> RuntimeManifest:
             if not isinstance(xr_desc, str):
                 raise ManifestError("manifest.xr_profile.description must be a string")
             extra_base_raw = _require_mapping(
-                xm.get("extra_extract_from_base", {}), "manifest.xr_profile.extra_extract_from_base"
+                xm.get("extra_extract_from_base", {}),
+                "manifest.xr_profile.extra_extract_from_base",
             )
             extra_base: dict[str, tuple[str, ...]] = {}
             for pkg_name, paths_raw in extra_base_raw.items():
                 if not isinstance(pkg_name, str) or not pkg_name:
-                    raise ManifestError("xr_profile.extra_extract_from_base keys must be package names")
+                    raise ManifestError(
+                        "xr_profile.extra_extract_from_base keys must be package names"
+                    )
                 if not isinstance(paths_raw, list) or not paths_raw:
-                    raise ManifestError(f"xr_profile.extra_extract_from_base[{pkg_name}] must be a non-empty list")
+                    raise ManifestError(
+                        f"xr_profile.extra_extract_from_base[{pkg_name}] must be a non-empty list"
+                    )
                 extra_base[pkg_name] = tuple(
-                    _validate_safe_relpath(p, f"xr_profile.extra_extract_from_base[{pkg_name}]")
+                    _validate_safe_relpath(
+                        p, f"xr_profile.extra_extract_from_base[{pkg_name}]"
+                    )
                     for p in paths_raw
                 )
-            xr_packages = _parse_package_list(xm.get("packages"), "manifest.xr_profile.packages")
+            xr_packages = _parse_package_list(
+                xm.get("packages"), "manifest.xr_profile.packages"
+            )
             xr_member_digests = _parse_member_digests(
-                xm.get("expected_member_digests", {}), "manifest.xr_profile.expected_member_digests"
+                xm.get("expected_member_digests", {}),
+                "manifest.xr_profile.expected_member_digests",
             )
             xr_guest_facts = _require_mapping(
-                xm.get("expected_guest_xr_facts", {}), "manifest.xr_profile.expected_guest_xr_facts"
+                xm.get("expected_guest_xr_facts", {}),
+                "manifest.xr_profile.expected_guest_xr_facts",
             )
             xr_profile = XrProfileSpec(
                 description=xr_desc,
@@ -1006,13 +911,20 @@ def load_manifest(path: Path | None = None) -> RuntimeManifest:
             em = _require_mapping(root["ext4_profile"], "manifest.ext4_profile")
             e_desc = em.get("description", "")
             if not isinstance(e_desc, str):
-                raise ManifestError("manifest.ext4_profile.description must be a string")
-            e_default_kp = _require_str(em, "default_kernel_profile", "manifest.ext4_profile")
+                raise ManifestError(
+                    "manifest.ext4_profile.description must be a string"
+                )
+            e_default_kp = _require_str(
+                em, "default_kernel_profile", "manifest.ext4_profile"
+            )
             e_vol = _require_str(em, "volume_label", "manifest.ext4_profile")
             e_blk = _require_str(em, "block_device", "manifest.ext4_profile")
-            e_pkgs = _parse_package_list(em.get("packages"), "manifest.ext4_profile.packages")
+            e_pkgs = _parse_package_list(
+                em.get("packages"), "manifest.ext4_profile.packages"
+            )
             e_digests = _parse_member_digests(
-                em.get("expected_member_digests", {}), "manifest.ext4_profile.expected_member_digests"
+                em.get("expected_member_digests", {}),
+                "manifest.ext4_profile.expected_member_digests",
             )
             ext4_profile = Ext4ProfileSpec(
                 description=e_desc,
@@ -1044,9 +956,13 @@ def load_manifest(path: Path | None = None) -> RuntimeManifest:
     )
 
 
-def resolve_input_file(inputs_dir: Path, filename: str, subdirs: tuple[str, ...]) -> Path | None:
+def resolve_input_file(
+    inputs_dir: Path, filename: str, subdirs: tuple[str, ...]
+) -> Path | None:
     """Resolve an input file either directly under inputs_dir or inside a known subdir."""
-    candidates = [inputs_dir / filename] + [inputs_dir / sub / filename for sub in subdirs]
+    candidates = [inputs_dir / filename] + [
+        inputs_dir / sub / filename for sub in subdirs
+    ]
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -1071,13 +987,19 @@ def verify_inputs(
     verified: list[VerifiedInput] = []
     kernel_header: KernelHeaderInfo | None = None
     effective_kp = kernel_profile
-    if effective_kp is None and (enable_ext4 or steamframe) and manifest.ext4_profile is not None:
+    if (
+        effective_kp is None
+        and (enable_ext4 or steamframe)
+        and manifest.ext4_profile is not None
+    ):
         effective_kp = manifest.ext4_profile.default_kernel_profile
     kernel_spec = manifest.select_kernel(effective_kp)
 
     if steamframe:
         if allow_unpinned_kernel:
-            errors.append("Verified --steamframe mode does not allow --allow-unpinned-kernel")
+            errors.append(
+                "Verified --steamframe mode does not allow --allow-unpinned-kernel"
+            )
         if manifest.ext4_profile is None:
             errors.append("Manifest does not define an optional 'ext4_profile' section")
         elif kernel_spec.id != manifest.ext4_profile.default_kernel_profile:
@@ -1124,11 +1046,15 @@ def verify_inputs(
         # steamframe/ manifests; vm/ supplies BusyBox, glibc (libm/libdl), and optional XR libs.
         needed_base = {"busybox", "glibc"}
         packages_to_verify: list[tuple[str, PackageSpec]] = [
-            ("holo_package", pkg) for pkg in manifest.packages if pkg.name in needed_base
+            ("holo_package", pkg)
+            for pkg in manifest.packages
+            if pkg.name in needed_base
         ]
         found_names = {pkg.name for _, pkg in packages_to_verify}
         for missing_name in sorted(needed_base - found_names):
-            errors.append(f"Manifest missing required supplemental package {missing_name!r}")
+            errors.append(
+                f"Manifest missing required supplemental package {missing_name!r}"
+            )
     else:
         packages_to_verify = [("holo_package", pkg) for pkg in manifest.packages]
 
@@ -1150,7 +1076,9 @@ def verify_inputs(
             role,
             pkg,
             resolve_input_file(
-                inputs_dir, pkg.filename, ("holo", "packages", "overpressure", "p4", pkg.repo)
+                inputs_dir,
+                pkg.filename,
+                ("holo", "packages", "overpressure", "p4", pkg.repo),
             ),
         )
         for role, pkg in packages_to_verify
@@ -1193,7 +1121,11 @@ def verify_inputs(
     if enable_xr:
         for role, label, fpath in (
             ("xr_probe_bin", "Frico ARM64 OpenXR probe CLI", xr_probe_bin),
-            ("xr_mock_runtime", "Frico ARM64 mock OpenXR runtime fixture", xr_mock_runtime),
+            (
+                "xr_mock_runtime",
+                "Frico ARM64 mock OpenXR runtime fixture",
+                xr_mock_runtime,
+            ),
         ):
             if fpath is None:
                 continue
