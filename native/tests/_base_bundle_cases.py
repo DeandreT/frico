@@ -414,6 +414,32 @@ class BundleComparisonCases(unittest.TestCase):
                         )
                         self.assertTrue(verified["verified"], verified["errors"])
 
+    def test_native_init_conflict_is_not_an_overlay_replacement(self) -> None:
+        _require_dtc()
+        _require_e2fsprogs()
+        with tempfile.TemporaryDirectory(prefix="frico-init-conflict-") as td:
+            root = Path(td)
+            base = populate_minimal_steamframe_base(root / "base")
+            pin = build_synthetic_kernel_dir(root / "kernel")
+            selected, sums, digest = build_synthetic_target_pkg_dir(root / "pkgs")
+            init = base / "usr/bin/init"
+            init.parent.mkdir(exist_ok=True)
+            init.symlink_to("../lib/libc.so.6")
+            with self.assertRaisesRegex(BundleBuildError, "Conflict at /usr/bin/init"):
+                build_native_bundle(
+                    kernel_dir=root / "kernel",
+                    pkg_dir=root / "pkgs",
+                    out_dir=root / "bundle",
+                    sha256sums_path=sums,
+                    base_dir=base,
+                    assemble_rootfs=True,
+                    allow_overlay_replace=True,
+                    kernel_pin_spec=pin,
+                    target_selections_override=selected,
+                    expected_sha256sums_sha256=digest,
+                )
+            self.assertEqual(os.readlink(init), "../lib/libc.so.6")
+
     def test_suitable_base_with_opt_in_manager_profile_assembles_verified_ext4(
         self,
     ) -> None:
@@ -465,6 +491,11 @@ class BundleComparisonCases(unittest.TestCase):
                 (out / cr["manifest_relative_path"]).read_text(encoding="utf-8")
             )
             entries_by_path = {e["path"]: e for e in ext4_man["entries"]}
+            self.assertEqual(entries_by_path["/sbin"]["linkname"], "usr/bin")
+            self.assertEqual(
+                entries_by_path["/usr/bin/init"]["linkname"], "../lib/systemd/systemd"
+            )
+            self.assertFalse(os.path.lexists(base_dir / "usr/bin/init"))
             self.assertNotIn("/manifest.json", entries_by_path)
             self.assertIn("/etc/openxr/1/active_runtime.json", entries_by_path)
             self.assertIn("/usr/bin/monado-service", entries_by_path)

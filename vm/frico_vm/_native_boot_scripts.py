@@ -100,6 +100,7 @@ def _render_ephemeral_systemd_units(
     expected_digest_paths: tuple[str, ...] = (),
     ld_list_targets: tuple[str, ...] = (),
     request_logind: bool = False,
+    vendor_default: bool = False,
 ) -> dict[str, str]:
     target_wants = [
         "frico-native-ok.service",
@@ -133,8 +134,12 @@ def _render_ephemeral_systemd_units(
             bus_units.append(LOGIND_UNIT)
             report_args.append("--logind")
         target_wants = bus_units + target_wants
-        probe_after.extend(bus_units)
-        report_deps = bus_units + report_deps
+        if vendor_default:
+            # Observe the vendor transaction without pulling in the bus or logind.
+            probe_after.append("graphical.target")
+        else:
+            probe_after.extend(bus_units)
+            report_deps = bus_units + report_deps
         if has_standalone_session:
             target_wants.append("frico-native-standalone-unpriv.service")
             probe_after.append("frico-native-standalone-unpriv.service")
@@ -195,7 +200,7 @@ TTYPath=/dev/console
         "frico-native-report.service": f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Native Systemd Report and Clean Poweroff
-After=basic.target {" ".join(report_deps)}
+After={"graphical.target" if vendor_default else "basic.target"} {" ".join(report_deps)}
 Wants={" ".join(report_deps)}
 SuccessAction=poweroff
 FailureAction=poweroff
@@ -228,4 +233,6 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console
 """
+    if vendor_default:
+        del units[NATIVE_BOOT_TARGET]
     return units

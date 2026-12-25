@@ -44,6 +44,7 @@ impl RootDevice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub overlay: bool,
+    pub vendor_default: bool,
     xr: bool,
     driver: bool,
     unprivileged: bool,
@@ -52,12 +53,15 @@ pub struct Options {
 impl Options {
     fn parse(bytes: &[u8]) -> BootResult<Self> {
         match bytes {
-            [flags] if *flags < 16 && (flags & 8 == 0 || flags & 1 != 0) => Ok(Self {
-                overlay: flags & 1 != 0,
-                xr: flags & 2 != 0,
-                driver: flags & 4 != 0,
-                unprivileged: flags & 8 != 0,
-            }),
+            [flags] if *flags == 17 || (*flags < 16 && (flags & 8 == 0 || flags & 1 != 0)) => {
+                Ok(Self {
+                    overlay: flags & 1 != 0,
+                    vendor_default: *flags == 17,
+                    xr: flags & 2 != 0,
+                    driver: flags & 4 != 0,
+                    unprivileged: flags & 8 != 0,
+                })
+            }
             _ => Err("invalid_bootstrap_options"),
         }
     }
@@ -148,16 +152,23 @@ fn copy_from(
 }
 
 pub fn stage(options: Options) -> BootResult {
-    let wants = format!("/run/{UNIT_DIR}/{TARGET}.wants");
+    let target = if options.vendor_default {
+        "graphical.target"
+    } else {
+        TARGET
+    };
+    let wants = format!("/run/{UNIT_DIR}/{target}.wants");
     fs::create_dir_all(&wants).map_err(|_| "stage_unit_directory_failed")?;
     fs::create_dir_all(format!("/run/{SCRIPT_DIR}/tmp"))
         .map_err(|_| "stage_script_directory_failed")?;
-    copy(
-        &format!("{UNIT_DIR}/{TARGET}"),
-        0o644,
-        MAX_TEXT,
-        "stage_target_failed",
-    )?;
+    if !options.vendor_default {
+        copy(
+            &format!("{UNIT_DIR}/{TARGET}"),
+            0o644,
+            MAX_TEXT,
+            "stage_target_failed",
+        )?;
+    }
     for service in SERVICES
         .into_iter()
         .chain(options.unprivileged.then_some(UNPRIV))
@@ -233,7 +244,7 @@ mod tests {
         for flags in 0_u8..=255 {
             assert_eq!(
                 Options::parse(&[flags]).is_ok(),
-                flags < 16 && (flags & 8 == 0 || flags & 1 != 0)
+                flags == 17 || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
             );
         }
         assert!(Options::parse(&[]).is_err());
@@ -242,7 +253,7 @@ mod tests {
 
     #[test]
     fn root_profile_selects_only_the_fixed_device() {
-        for flags in [0, 1, 2, 4, 15] {
+        for flags in [0, 1, 2, 4, 15, 17] {
             let options = Options::parse(&[flags]).unwrap();
             let whole = options.select_root(Err(io::ErrorKind::NotFound.into()));
             assert_eq!(whole.unwrap().source(), c"/dev/nvme0n1");

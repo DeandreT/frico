@@ -11,6 +11,30 @@ from typing import Any
 
 from ._bundle_files import ROOTFS_IMAGE, ROOTFS_MANIFEST, BundleBuildError
 
+_INIT_LINK = "../lib/systemd/systemd"
+
+
+def _check_native_init(manifest: dict[str, Any]) -> None:
+    """Check the actual verified image entries, without following any host link."""
+    entries = {item["path"]: item for item in manifest["entries"]}
+    for path, target in (("/sbin", "usr/bin"), ("/usr/bin/init", _INIT_LINK)):
+        link = entries.get(path, {})
+        if link.get("kind") != "symlink" or link.get("linkname") != target:
+            raise BundleBuildError(f"Invalid native init link: {path}")
+    # The VFS rejects non-directory ancestors. Require the fixed destination
+    # itself to be the ARM64 executable, never another link or an interpreter.
+    init = entries.get("/usr/lib/systemd/systemd", {})
+    elf = init.get("elf", {})
+    if (
+        init.get("kind") != "file"
+        or not int(init["mode"], 8) & 0o111
+        or elf.get("arch") != "aarch64"
+        or elf.get("bits") != 64
+        or elf.get("endian") != "little"
+        or elf.get("e_type") not in (2, 3)
+    ):
+        raise BundleBuildError("Native /sbin/init requires an executable ARM64 systemd")
+
 
 def _assemble_combined_rootfs(
     *,
@@ -109,6 +133,11 @@ def _assemble_combined_rootfs(
         ),
         overlays=overlay_specs,
         inject_files=inject_specs,
+        symlinks=[
+            sys_assembler.SymlinkSpec(
+                path="/usr/bin/init", target=_INIT_LINK, allow_override=False
+            )
+        ],
     )
     try:
         asm_manifest = sys_assembler.assemble_ext4(
@@ -124,6 +153,7 @@ def _assemble_combined_rootfs(
             f"frico_system combined ext4 assembly failed: {exc}"
         ) from exc
 
+    _check_native_init(asm_manifest)
     ext4_man_sha, ext4_man_size = sys_integrity.sha256_file_bounded(
         ext4_man_path, max_bytes=max_json_bytes, follow_symlinks=False
     )

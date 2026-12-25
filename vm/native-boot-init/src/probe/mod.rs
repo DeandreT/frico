@@ -483,6 +483,26 @@ fn execute_probe(
         .unwrap_or_default();
     writeln!(out, "FRICO_NATIVE_PID1_COMM={pid1_comm}")?;
     writeln!(out, "FRICO_NATIVE_PID1_EXE={pid1_exe}")?;
+    if fs::read(root.join("proc/1/cmdline")).is_ok_and(|args| {
+        args.starts_with(b"/sbin/init\0")
+            && !args.split(|&b| b == 0).any(|arg| arg.starts_with(b"systemd.unit="))
+    }) && fs::read_to_string(root.join("proc/cmdline")).is_ok_and(|args| {
+        !args.split_ascii_whitespace().any(|arg| arg.starts_with("systemd.unit="))
+    }) {
+        let default = subject_first_line(root, "usr/bin/systemctl", &["get-default"]);
+        writeln!(out, "FRICO_NATIVE_DEFAULT_TARGET={default}")?;
+        for (tag, unit) in [
+            ("GRAPHICAL", "graphical.target"),
+            ("MULTI_USER", "multi-user.target"),
+            ("UDEV", "systemd-udevd.service"),
+            ("JOURNAL", "systemd-journald.service"),
+            ("DBUSBROKER", "dbus-broker.service"),
+            ("LOGIND", "systemd-logind.service"),
+        ] {
+            let state = subject_first_line(root, "usr/bin/systemctl", &["is-active", unit]);
+            writeln!(out, "FRICO_NATIVE_{tag}={state}")?;
+        }
+    }
 
     writeln!(
         out,

@@ -87,9 +87,11 @@ def _test(kernel_gz: Path, work: Path, qemu: str) -> None:
         ),
         ("strict_staged", False, True, "", "switch_root_exec_failed"),
         ("overlay_staged", True, True, "", "switch_root_exec_failed"),
+        ("missing_vendor_init", True, True, "", "invalid_native_init"),
     )
     for name, overlay, attach_disk, omit, expected in cases:
         initrd = work / f"{name}.gz"
+        vendor_default = name == "missing_vendor_init"
 
         def encode_fixture(
             entries: list[CpioEntry], omit: str = omit, name: str = name
@@ -110,8 +112,10 @@ def _test(kernel_gz: Path, work: Path, qemu: str) -> None:
                 initrd,
                 expected_digest_paths=(),
                 ld_list_targets=(),
-                has_standalone_session=overlay,
+                has_standalone_session=overlay and not vendor_default,
                 ephemeral_overlay=overlay,
+                request_logind=vendor_default,
+                vendor_default=vendor_default,
             )
         cmd = bootstrap.build_native_boot_qemu_command(
             qemu_bin=qemu,
@@ -119,6 +123,7 @@ def _test(kernel_gz: Path, work: Path, qemu: str) -> None:
             initramfs_path=initrd,
             ext4_root_path=disk,
             memory_mb=768,
+            vendor_default=vendor_default,
         )
         if not attach_disk:
             del cmd[cmd.index("-blockdev") : cmd.index("-append")]

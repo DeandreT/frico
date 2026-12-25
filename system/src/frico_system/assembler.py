@@ -86,6 +86,7 @@ class SymlinkSpec:
     target: str
     uid: int = 0
     gid: int = 0
+    allow_override: bool = True
 
 
 @dataclass
@@ -1007,7 +1008,7 @@ def assemble_ext4(
                 sspec.target,
                 uid=sspec.uid,
                 gid=sspec.gid,
-                allow_override=True,
+                allow_override=sspec.allow_override,
             )
 
         elf_summary = vfs.collect_elf_summary()

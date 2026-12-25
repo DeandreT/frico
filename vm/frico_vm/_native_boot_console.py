@@ -276,6 +276,7 @@ def evaluate_native_boot_console(
     expect_external_xr_probe: bool = False,
     expect_external_driver_probe: bool = False,
     ephemeral_overlay: bool = False,
+    vendor_default: bool = False,
     xr_diag_mod: ModuleType | None = None,
     driver_smoke_mod: ModuleType | None = None,
     gpt_root: bool = False,
@@ -329,6 +330,20 @@ def evaluate_native_boot_console(
         f"banner={parsed.systemd_banner_seen}, comm={f.get('FRICO_NATIVE_PID1_COMM')!r}, "
         f"exe={f.get('FRICO_NATIVE_PID1_EXE')!r}, ver={f.get('FRICO_NATIVE_SYSTEMCTL_VERSION')!r}",
     )
+
+    if vendor_default:
+        for key, expected in (
+            ("BOOTSTRAP_INIT", "/sbin/init"),
+            ("DEFAULT_TARGET", "graphical.target"),
+            ("GRAPHICAL", "active"),
+            ("MULTI_USER", "active"),
+            ("UDEV", "active"),
+            ("JOURNAL", "active"),
+            ("DBUSBROKER", "active"),
+            ("LOGIND", "active"),
+        ):
+            actual = f.get(f"FRICO_NATIVE_{key}")
+            record(f"vendor_{key.lower()}", actual == expected, f"observed {actual!r}")
 
     # 2. Pinned PICO 4 kernel release & ARM64 4K ABI
     uname_r = f.get("FRICO_NATIVE_UNAME_R", "")
