@@ -1,13 +1,33 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Guest XR supervisor
+# Guest XR bootstrap and supervisor
 
-`guest-xr` is built on the host from this offline lockfile and staged in
-the guest's read-only-at-service-uid RAM payload. It needs no Rust toolchain
-or dynamic loader in the guest. The host diagnostic remains
-[`frico_vm.guest_xr`](../GUEST_XR.md); the binary has no alternate runtime
-or diagnostic mode. It requires the ordinary systemd service UID, its
-mode-0700 runtime directory, the pinned ARM64 kernel, and the existing root
-and payload mount checks before launching any fixture or renderer.
+`guest-xr` is built on the host from this offline lockfile as one static ARM64
+binary with two fixed roles selected strictly by PID:
+
+1. **PID 1 bootstrap (`init.rs`, ARM64 root-only in QEMU `virt` initramfs):**
+   replaces the former BusyBox shell `/init` with no shell runtime or fallback.
+   It verifies initramfs root and QEMU `virt` Device Tree compatibility before
+   mounting `/sys`, `/proc`, `/dev`, and `/run` (`noexec` where applicable),
+   waits up to 8 s for `/dev/nvme0n1`, enforces read-only block access and
+   mounts `/sysroot` `ext4` `ro,noload`, checks real `/sysroot` mountpoints and
+   executable `/usr/lib/systemd/systemd`, mounts the executable 224 MiB
+   `/run/frico-native-xr` tmpfs, stages only the fixed allowlisted `/payload`
+   and `/units` files (reclaiming source RAM pages as each file copies),
+   verifies `/proc/self/mountinfo`, moves `/dev`, `/proc`, `/sys`, and `/run`
+   into `/sysroot`, purges remaining old-root initramfs entries on `root_dev`,
+   and hands PID 1 directly to `/usr/lib/systemd/systemd` targeting
+   `frico-guest-xr.target`. Any bootstrap failure emits
+   `FRICO_GUEST_XR_BOOT_FAILED` and powers off (only after QEMU `virt`
+   verification).
+2. **Unprivileged systemd supervisor (`main.rs`, non-PID-1 ordinary UID):**
+   runs from `/run/frico-native-xr/bin/guest-xr` under systemd
+   `DynamicUser=yes` and requires its mode-0700 runtime directory, the pinned
+   ARM64 kernel, and the existing root and payload mount/checksum checks before
+   launching any fixture or renderer.
+
+It needs no Rust toolchain, shell, BusyBox, or dynamic loader in the initramfs.
+The host diagnostic remains [`frico_vm.guest_xr`](../GUEST_XR.md); neither role
+accepts caller-chosen commands or alternate modes.
 
 Each case uses a private directory and a cleared, allowlisted environment.
 Monado gets an idle FIFO and must publish its own Unix socket while its
@@ -20,11 +40,14 @@ debug logs contribute only to the runtime-mapping proof; the console
 exposes the existing bounded JSON, stderr and service-log records.
 
 The production `unsafe` calls are the Linux interfaces that `std` does
-not expose here: UID and kernel identity queries, private temporary
-directory and FIFO creation, signal registration, non-reaping child
-status, and group signals. Each call documents its pointer or process
-ownership assumptions. Signal handlers only set an atomic flag; cleanup
-runs in ordinary Rust control flow.
+not expose here: UID/PID-1 boot verification (`statfs`, `mount`, `ioctl`
+`BLKROSET`/`BLKROGET`, `chroot`, `sync`, `reboot`), directory-descriptor
+cleanup (`fcntl`, `fdopendir`, `readdir`, `closedir`, `fstatat`, `openat`,
+`fstat`, `unlinkat`), kernel identity queries, private temporary directory and
+FIFO creation, signal registration, non-reaping child status, and group
+signals. Each call documents its pointer or process ownership assumptions.
+Signal handlers only set an atomic flag; cleanup runs in ordinary Rust control
+flow.
 
 ## Offline synthetic checks
 
