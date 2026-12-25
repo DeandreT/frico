@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager, redirect_stdout
 from dataclasses import replace
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -31,12 +34,51 @@ from test_network_compat import (
     SAMPLE_PICO4_LINK,
 )
 
-from frico_system import vfs
+from frico_system import _arch_index, _archive_codec, package_archive
 from frico_system.integrity import IntegrityError
 
 _KRB5 = "krb5-1.21.3-2-aarch64.pkg.tar.zst"
 _LIBRARY = "usr/lib/libfixture.so"
 _ORIGINAL = b"fabricated verified library"
+
+
+def _entry(
+    name: str,
+    kind: bytes = tarfile.REGTYPE,
+    *,
+    mode: int = 0o644,
+    target: str = "",
+) -> tarfile.TarInfo:
+    member = tarfile.TarInfo(name)
+    member.type = kind
+    member.mode = mode
+    member.linkname = target
+    return member
+
+
+def _raw_tar(*records: tuple[tarfile.TarInfo, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for member, data in records:
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data) if data else None)
+    return buffer.getvalue()
+
+
+def _pkginfo(
+    pkgname: str = "fixture",
+    *,
+    pkgver: str = "1-1",
+    arch: str = "aarch64",
+    licenses: tuple[str, ...] = ("MIT",),
+) -> bytes:
+    lines = [
+        f"pkgname = {pkgname}",
+        f"pkgver = {pkgver}",
+        f"arch = {arch}",
+        *(f"license = {lic}" for lic in licenses),
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def _tar(
@@ -46,22 +88,14 @@ def _tar(
     *,
     link: tuple[str, str] | None = None,
 ) -> bytes:
-    buffer = io.BytesIO()
-    meta = (
-        f"pkgname = {pkgname}\npkgver = 1-1\narch = aarch64\nlicense = {license_name}\n"
-    )
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name, data in {".PKGINFO": meta.encode(), **files}.items():
-            entry = tarfile.TarInfo(name)
-            entry.size = len(data)
-            archive.addfile(entry, io.BytesIO(data))
-        if link is not None:
-            name, target = link
-            member = tarfile.TarInfo(name)
-            member.type = tarfile.SYMTYPE
-            member.linkname = target
-            archive.addfile(member)
-    return buffer.getvalue()
+    records: list[tuple[tarfile.TarInfo, bytes]] = [
+        (_entry(".PKGINFO"), _pkginfo(pkgname, licenses=(license_name,))),
+        *((_entry(name), data) for name, data in files.items()),
+    ]
+    if link is not None:
+        name, target = link
+        records.append((_entry(name, tarfile.SYMTYPE, target=target), b""))
+    return _raw_tar(*records)
 
 
 def _zstd(data: bytes) -> bytes:
@@ -124,20 +158,31 @@ class NetworkArchiveIntakeTests(unittest.TestCase):
             replacement = _zstd(
                 _tar("krb5", "fictional-unvetted", {_LIBRARY: b"replacement"})
             )
-            opener = vfs._open_archive_stream
+            opener = package_archive.open_selective_archive
             swapped = False
 
             def replace_before_decode(
-                path: Path, *, snapshot: BinaryIO
-            ) -> vfs.ArchiveStream:
+                snapshot: BinaryIO,
+                *,
+                archive_name: str,
+                directory: Path,
+                limits: package_archive.ArchiveLimits,
+                expected_size: int | None = None,
+            ) -> AbstractContextManager[package_archive.SelectiveArchive]:
                 nonlocal swapped
-                if path == source:
+                if archive_name == _KRB5:
                     # Replace the directory entry after Rust has admitted the bytes.
                     substitute = packages / "replacement"
                     substitute.write_bytes(replacement)
                     substitute.replace(source)
                     swapped = True
-                return opener(path, snapshot=snapshot)
+                return opener(
+                    snapshot,
+                    archive_name=archive_name,
+                    directory=directory,
+                    limits=limits,
+                    expected_size=expected_size,
+                )
 
             def fake_nm(
                 usr_dir: Path, etc_dir: Path, *, nm_args: tuple[str, ...] = ()
@@ -214,7 +259,9 @@ class NetworkArchiveIntakeTests(unittest.TestCase):
             ):
                 unchanged = verify()
                 with patch.object(
-                    vfs, "_open_archive_stream", side_effect=replace_before_decode
+                    package_archive,
+                    "open_selective_archive",
+                    side_effect=replace_before_decode,
                 ):
                     self.assertEqual(verify(), unchanged)
                 self.assertTrue(swapped)
@@ -233,7 +280,7 @@ class NetworkArchiveIntakeTests(unittest.TestCase):
             package = root / "bounded.tar"
             data = _tar("fixture", "MIT", {_LIBRARY: _ORIGINAL})
             pin = hashlib.sha256(data).hexdigest()
-            with patch.object(vfs, "_open_archive_stream") as opener:
+            with patch.object(package_archive, "open_selective_archive") as opener:
                 with self.assertRaisesRegex(IntegrityError, "Cannot safely open"):
                     network._extract_verified_members(
                         package, pin, lambda _: True, dest
@@ -282,3 +329,388 @@ class NetworkArchiveIntakeTests(unittest.TestCase):
             )
             self.assertEqual(record["extracted_count"], 1)
             self.assertEqual((dest / "usr/lib/link.so").readlink(), Path("target.so"))
+
+    def test_preserves_order_modes_hardlink_policy_additional_foss_and_receipt(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "dest"
+            dest.mkdir()
+            raw = _raw_tar(
+                (
+                    _entry(".PKGINFO"),
+                    _pkginfo(
+                        "extra-foss",
+                        pkgver="2.3-1",
+                        arch="any",
+                        licenses=("GPL-2.0-or-later WITH Linux-syscall-note",),
+                    ),
+                ),
+                (_entry(".INSTALL"), b"post_install() { :; }\n"),
+                (_entry(".MTREE"), b"#mtree\n"),
+                (_entry("./", tarfile.DIRTYPE, mode=0o755), b""),
+                (_entry("./usr/lib/ordered.so", mode=0o750), b"first"),
+                (_entry("usr/lib/exec.so", mode=0o700), b"exec-bytes"),
+                (_entry("usr/lib/plain.so", mode=0o600), b"plain-bytes"),
+                (_entry("usr/lib/ordered.so", mode=0o640), b"second"),
+                (_entry("usr/lib/dir.so", tarfile.DIRTYPE, mode=0o755), b""),
+                (
+                    _entry(
+                        "usr/lib/hardlink.so",
+                        tarfile.LNKTYPE,
+                        target="usr/lib/plain.so",
+                    ),
+                    b"",
+                ),
+                (_entry("usr/share/doc/skip.txt", mode=0o644), b"ignored"),
+                (_entry("./usr/lib/link.so", tarfile.SYMTYPE, target="plain.so"), b""),
+            )
+            packed = _zstd(raw)
+            package = root / "extra-foss-2.3-1-any.pkg.tar.zst"
+            package.write_bytes(packed)
+            pin = hashlib.sha256(packed).hexdigest()
+
+            record = network._extract_verified_members(
+                package,
+                pin,
+                lambda name: name.startswith("usr/lib/") and ".so" in Path(name).name,
+                dest,
+            )
+
+            self.assertEqual(
+                record,
+                {
+                    "filename": package.name,
+                    "pkgname": "extra-foss",
+                    "pkgver": "2.3-1",
+                    "arch": "any",
+                    "sha256": pin,
+                    "compressed_bytes": len(packed),
+                    "extracted_count": 5,
+                },
+            )
+            self.assertEqual((dest / "usr/lib/ordered.so").read_bytes(), b"second")
+            self.assertEqual(
+                stat.S_IMODE((dest / "usr/lib/ordered.so").lstat().st_mode), 0o644
+            )
+            self.assertEqual((dest / "usr/lib/exec.so").read_bytes(), b"exec-bytes")
+            self.assertEqual(
+                stat.S_IMODE((dest / "usr/lib/exec.so").lstat().st_mode), 0o755
+            )
+            self.assertEqual((dest / "usr/lib/plain.so").read_bytes(), b"plain-bytes")
+            self.assertEqual(
+                stat.S_IMODE((dest / "usr/lib/plain.so").lstat().st_mode), 0o644
+            )
+            self.assertEqual((dest / "usr/lib/link.so").readlink(), Path("plain.so"))
+            for omitted in (
+                "usr/lib/hardlink.so",
+                "usr/lib/dir.so",
+                "usr/share/doc/skip.txt",
+                ".PKGINFO",
+                ".INSTALL",
+                ".MTREE",
+            ):
+                self.assertFalse(os.path.lexists(dest / omitted), omitted)
+
+    def test_refuses_missing_malformed_metadata_arch_and_prohibited_before_output(
+        self,
+    ) -> None:
+        good = (_entry(_LIBRARY), _ORIGINAL)
+        cases = (
+            ("missing_pkginfo", _raw_tar(good), "missing .PKGINFO"),
+            (
+                "malformed_pkginfo",
+                _raw_tar(good, (_entry(".PKGINFO"), b"not metadata\n")),
+                "invalid_pkginfo",
+            ),
+            (
+                "invalid_utf8_pkginfo",
+                _raw_tar(good, (_entry(".PKGINFO"), _pkginfo() + b"\xff")),
+                "invalid_pkginfo_utf8",
+            ),
+            (
+                "nonregular_mtree",
+                _raw_tar(
+                    (_entry(".PKGINFO"), _pkginfo()),
+                    good,
+                    (_entry(".MTREE", tarfile.SYMTYPE, target="elsewhere"), b""),
+                ),
+                "invalid_package_metadata_type",
+            ),
+            (
+                "bad_arch",
+                _raw_tar((_entry(".PKGINFO"), _pkginfo(arch="x86_64")), good),
+                "Unexpected arch 'x86_64'",
+            ),
+            (
+                "missing_license",
+                _raw_tar((_entry(".PKGINFO"), _pkginfo(licenses=())), good),
+                "has no declared license",
+            ),
+            (
+                "prohibited_package",
+                _raw_tar((_entry(".PKGINFO"), _pkginfo("steam")), good),
+                "prohibited package 'steam'",
+            ),
+        )
+        for label, data, pattern in cases:
+            with self.subTest(case=label), TemporaryDirectory() as directory:
+                root = Path(directory)
+                dest = root / "dest"
+                dest.mkdir()
+                package = root / f"{label}.tar"
+                package.write_bytes(data)
+                pin = hashlib.sha256(data).hexdigest()
+                with self.assertRaisesRegex(network.NetworkCompatError, pattern):
+                    network._extract_verified_members(
+                        package, pin, lambda _: True, dest
+                    )
+                self.assertEqual(list(dest.iterdir()), [])
+
+    def test_refuses_special_setid_links_and_size_caps_before_output(self) -> None:
+        good = (_entry(_LIBRARY), _ORIGINAL)
+        info = (_entry(".PKGINFO"), _pkginfo())
+        cases = (
+            (
+                "fifo",
+                _raw_tar(
+                    info, good, (_entry("usr/lib/pipe.so", tarfile.FIFOTYPE), b"")
+                ),
+                "Refusing special member",
+            ),
+            (
+                "char_device",
+                _raw_tar(info, good, (_entry("usr/lib/chr.so", tarfile.CHRTYPE), b"")),
+                "Refusing special member",
+            ),
+            (
+                "block_device",
+                _raw_tar(info, good, (_entry("usr/lib/blk.so", tarfile.BLKTYPE), b"")),
+                "Refusing special member",
+            ),
+            (
+                "setuid",
+                _raw_tar(info, good, (_entry("usr/lib/suid.so", mode=0o4755), b"x")),
+                "Refusing setuid/setgid member",
+            ),
+            (
+                "setgid",
+                _raw_tar(info, good, (_entry("usr/lib/sgid.so", mode=0o2755), b"x")),
+                "Refusing setuid/setgid member",
+            ),
+            (
+                "traversing_hardlink",
+                _raw_tar(
+                    info,
+                    good,
+                    (_entry("usr/share/hl", tarfile.LNKTYPE, target="../outside"), b""),
+                ),
+                "path_traversal",
+            ),
+            (
+                "escaping_symlink",
+                _raw_tar(
+                    info,
+                    good,
+                    (
+                        _entry(
+                            "usr/lib/escape.so",
+                            tarfile.SYMTYPE,
+                            target="../../../etc/passwd",
+                        ),
+                        b"",
+                    ),
+                ),
+                "link_escape",
+            ),
+            (
+                "intra_archive_abs_symlink_parent",
+                _raw_tar(
+                    info,
+                    good,
+                    (_entry("usr/lib/sub", tarfile.SYMTYPE, target="/outside"), b""),
+                    (_entry("usr/lib/sub/escaped.so"), b"payload"),
+                ),
+                "escapes destination root",
+            ),
+        )
+        for label, data, pattern in cases:
+            with self.subTest(case=label), TemporaryDirectory() as directory:
+                root = Path(directory)
+                dest = root / "dest"
+                dest.mkdir()
+                package = root / f"{label}.tar"
+                package.write_bytes(data)
+                pin = hashlib.sha256(data).hexdigest()
+                with self.assertRaisesRegex(network.NetworkCompatError, pattern):
+                    network._extract_verified_members(
+                        package,
+                        pin,
+                        lambda name: name.startswith("usr/lib/"),
+                        dest,
+                    )
+                self.assertEqual(list(dest.iterdir()), [])
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "dest"
+            dest.mkdir()
+            raw = _raw_tar(info, good, (_entry("usr/lib/big.so"), b"\0" * 4096))
+            packed = _zstd(raw)
+            package = root / "capped.pkg.tar.zst"
+            package.write_bytes(packed)
+            pin = hashlib.sha256(packed).hexdigest()
+
+            with (
+                patch.object(archives, "_MAX_UNCOMPRESSED_STREAM_BYTES", len(raw) - 1),
+                self.assertRaisesRegex(network.NetworkCompatError, "decoded limit"),
+            ):
+                network._extract_verified_members(package, pin, lambda _: True, dest)
+            self.assertEqual(list(dest.iterdir()), [])
+
+            self.assertLess(len(packed), 1024)
+            with (
+                patch.object(archives, "_MAX_PKG_BYTES", 1024),
+                self.assertRaisesRegex(
+                    network.NetworkCompatError, "exceeds size limit"
+                ),
+            ):
+                network._extract_verified_members(package, pin, lambda _: True, dest)
+            self.assertEqual(list(dest.iterdir()), [])
+
+    def test_refuses_late_decoder_failures_and_missing_or_old_pair_before_output(
+        self,
+    ) -> None:
+        raw = _tar("fixture", "MIT", {_LIBRARY: _ORIGINAL})
+        packed = _zstd(raw)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "dest"
+            dest.mkdir()
+
+            bad_zst = packed[:-1]
+            zst_pkg = root / "truncated.pkg.tar.zst"
+            zst_pkg.write_bytes(bad_zst)
+            zst_pin = hashlib.sha256(bad_zst).hexdigest()
+            with self.assertRaisesRegex(
+                network.NetworkCompatError,
+                "Truncated compressed frame|Invalid compressed frame",
+            ):
+                network._extract_verified_members(
+                    zst_pkg, zst_pin, lambda _: True, dest
+                )
+            self.assertEqual(list(dest.iterdir()), [])
+
+            if _archive_codec.find_system_binary("zstd") is not None:
+                with (
+                    patch.object(_archive_codec, "load_stdlib_zstd", return_value=None),
+                    self.assertRaisesRegex(
+                        network.NetworkCompatError, "zstd decompression failed"
+                    ),
+                ):
+                    network._extract_verified_members(
+                        zst_pkg, zst_pin, lambda _: True, dest
+                    )
+                self.assertEqual(list(dest.iterdir()), [])
+
+            for label, bad_tar, pattern in (
+                ("truncated_tar", raw[:512], "truncated_tar"),
+                ("bad_trailer", raw[:-1] + b"x", "invalid_trailer"),
+            ):
+                tar_pkg = root / f"{label}.tar"
+                tar_pkg.write_bytes(bad_tar)
+                tar_pin = hashlib.sha256(bad_tar).hexdigest()
+                with self.assertRaisesRegex(network.NetworkCompatError, pattern):
+                    network._extract_verified_members(
+                        tar_pkg, tar_pin, lambda _: True, dest
+                    )
+                self.assertEqual(list(dest.iterdir()), [])
+
+            good_pkg = root / "valid.pkg.tar.zst"
+            good_pkg.write_bytes(packed)
+            good_pin = hashlib.sha256(packed).hexdigest()
+
+            with (
+                patch.dict(
+                    os.environ, {"FRICO_RS_BIN": str(root / "missing/frico-rs")}
+                ),
+                patch.object(package_archive, "open_selective_archive") as opener,
+                self.assertRaises(IntegrityError),
+            ):
+                network._extract_verified_members(
+                    good_pkg, good_pin, lambda _: True, dest
+                )
+            opener.assert_not_called()
+            self.assertEqual(list(dest.iterdir()), [])
+
+            real_open = package_archive.open_selective_archive
+
+            @contextmanager
+            def open_with_missing_pair(
+                snapshot: BinaryIO,
+                *,
+                archive_name: str,
+                directory: Path,
+                limits: package_archive.ArchiveLimits,
+                expected_size: int | None = None,
+            ) -> Generator[package_archive.SelectiveArchive, None, None]:
+                with (
+                    patch.dict(
+                        os.environ, {"FRICO_RS_BIN": str(root / "missing/frico-rs")}
+                    ),
+                    real_open(
+                        snapshot,
+                        archive_name=archive_name,
+                        directory=directory,
+                        limits=limits,
+                        expected_size=expected_size,
+                    ) as archive,
+                ):
+                    yield archive
+
+            with (
+                patch.object(
+                    package_archive,
+                    "open_selective_archive",
+                    side_effect=open_with_missing_pair,
+                ),
+                self.assertRaisesRegex(
+                    network.NetworkCompatError, "Cannot read the paired Rust Arch index"
+                ),
+            ):
+                network._extract_verified_members(
+                    good_pkg, good_pin, lambda _: True, dest
+                )
+            self.assertEqual(list(dest.iterdir()), [])
+
+            real_popen = cast(
+                "Callable[..., subprocess.Popen[bytes]]", _arch_index.subprocess.Popen
+            )
+            for subcommand in ("arch-tar-index-v1", "nonexistent-subcommand"):
+
+                def popen_old_pair(
+                    args: object,
+                    *pos: object,
+                    _sub: str = subcommand,
+                    **kwargs: object,
+                ) -> subprocess.Popen[bytes]:
+                    if args == ("frico-rs", "arch-tar-select-v1"):
+                        args = ("frico-rs", _sub)
+                    return real_popen(args, *pos, **kwargs)
+
+                with (
+                    self.subTest(old_pair=subcommand),
+                    patch.object(
+                        _arch_index.subprocess, "Popen", side_effect=popen_old_pair
+                    ),
+                    self.assertRaisesRegex(
+                        network.NetworkCompatError,
+                        "Missing or incompatible Rust Arch index header",
+                    ),
+                ):
+                    network._extract_verified_members(
+                        good_pkg, good_pin, lambda _: True, dest
+                    )
+                self.assertEqual(list(dest.iterdir()), [])
