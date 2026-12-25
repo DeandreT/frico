@@ -178,28 +178,6 @@ _RUST_FIXTURE_CODES: dict[bytes, FixtureCode] = {
     b"fixture_collision\n": "fixture_collision",
 }
 
-_INITRAMFS_RESERVED = frozenset(
-    {
-        "dev",
-        "proc",
-        "sys",
-        "work",
-        "target",
-        "dev/console",
-        "init",
-        "boot-witness",
-        "boot-nonce",
-        "boot-services",
-        "boot-user-services",
-        "boot-user-audio",
-        "boot-user-xr-audio",
-        "user-audio",
-        "user-service-payload",
-        "target-index",
-        "foss-root-index",
-    }
-)
-
 
 class CuratedServicesChecks(TypedDict):
     """Explicit boolean outcomes for `foss-compose-services-v1` (no raw bus/process data)."""
@@ -466,11 +444,14 @@ def _build_trusted_guest_artifacts(
     user_xr_manifest: Callable[[bytes], str] | None = None,
     user_audio_client: Callable[[bytes], str] | None = None,
     user_xr_audio: bool = False,
+    session_disk: bool = False,
 ) -> _TrustedBootArtifacts:
     """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
     has_gfx = user_graphics_manifest is not None
     has_xr = user_xr_manifest is not None
     has_audio = user_audio_client is not None
+    if type(session_disk) is not bool or (session_disk and not user_xr_audio):
+        raise FixtureError("fixture_invalid")
     if type(user_xr_audio) is not bool or (
         not (has_gfx and has_xr and has_audio)
         if user_xr_audio
@@ -553,8 +534,9 @@ def _build_trusted_guest_artifacts(
             if not SHA256.fullmatch(audio_pin):
                 raise FixtureError("fixture_invalid")
             init_env["FRICO_USER_AUDIO_CLIENT_SHA256"] = audio_pin
+        flavor = ["--features", "session-disk"] if session_disk else []
         subprocess.run(
-            [*common_cmd, "--bin", "compose-boot-init"],
+            [*common_cmd, "--bin", "compose-boot-init", *flavor],
             cwd=repo_root,
             env=init_env,
             stdin=subprocess.DEVNULL,
@@ -588,13 +570,22 @@ def assemble_curated_boot_initramfs(
     *,
     init_elf: bytes,
     witness_elf: bytes,
-    nonce: str,
+    nonce: str | None,
     output: Path,
     include_boot_services: bool = False,
     user_service_payload: bytes | None = None,
+    session_disk: bool = False,
 ) -> str:
     """Build the fixed `foss-compose-boot-v1` gzip-compressed initramfs and return its SHA-256."""
-    if not _NONCE_RE.fullmatch(nonce) or type(include_boot_services) is not bool:
+    if (
+        type(session_disk) is not bool
+        or type(include_boot_services) is not bool
+        or (
+            nonce is not None or user_service_payload is None
+            if session_disk
+            else nonce is None or not _NONCE_RE.fullmatch(nonce)
+        )
+    ):
         raise FixtureError("fixture_invalid")
     if user_service_payload is not None and (
         not include_boot_services
@@ -619,20 +610,29 @@ def assemble_curated_boot_initramfs(
     except ComposeError:
         raise FixtureError("fixture_invalid") from None
     for entry in selection.target_snapshot.entries:
-        if entry.path in _INITRAMFS_RESERVED or not entry.path.startswith("target/"):
+        if not entry.path.startswith("target/"):
             raise FixtureError("fixture_invalid")
 
     entries: list[CpioEntry] = [
         CpioEntry(name, stat.S_IFDIR | 0o755)
         for name in ("dev", "proc", "sys", "work", "target")
     ]
+    boot_identity = (
+        CpioEntry(
+            "boot-session-disk",
+            stat.S_IFREG | 0o400,
+            b"foss-compose-user-xr-audio-disk-v1\n",
+        )
+        if session_disk
+        else CpioEntry("boot-nonce", stat.S_IFREG | 0o400, f"{nonce}\n".encode("ascii"))
+    )
     entries.extend(
         (
             CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
             CpioEntry("init", stat.S_IFREG | 0o755, init_elf),
             # Per vm/compose-boot-init/README.md: only /init executes from initramfs.
             CpioEntry("boot-witness", stat.S_IFREG | 0o400, witness_elf),
-            CpioEntry("boot-nonce", stat.S_IFREG | 0o400, f"{nonce}\n".encode("ascii")),
+            boot_identity,
             CpioEntry("target-index", stat.S_IFREG | 0o400, selection.target_index),
             CpioEntry(
                 "foss-root-index", stat.S_IFREG | 0o400, selection.foss_root_index
