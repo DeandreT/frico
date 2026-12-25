@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 
+use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
@@ -24,6 +25,21 @@ const UNPRIV: &str = "frico-native-standalone-unpriv.service";
 const MAX_TEXT: u64 = 64 * 1024;
 const MAX_INIT: u64 = 2 * 1024 * 1024;
 const MAX_PROBE: u64 = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootDevice {
+    Whole,
+    Gpt,
+}
+
+impl RootDevice {
+    pub fn source(self) -> &'static CStr {
+        match self {
+            Self::Whole => c"/dev/nvme0n1",
+            Self::Gpt => c"/dev/nvme0n1p2",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -50,6 +66,20 @@ impl Options {
         Self::parse(
             &read_bounded("/native-boot-options-v1", 1).map_err(|_| "invalid_bootstrap_options")?,
         )
+    }
+
+    pub fn root_device(self) -> BootResult<RootDevice> {
+        self.select_root(read_bounded("/native-boot-gpt-root-v1", 2))
+    }
+
+    fn select_root(self, marker: io::Result<Vec<u8>>) -> BootResult<RootDevice> {
+        match marker {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RootDevice::Whole),
+            Ok(bytes) if bytes == b"1\n" && !self.overlay && !self.xr && !self.driver => {
+                Ok(RootDevice::Gpt)
+            }
+            _ => Err("invalid_gpt_root_profile"),
+        }
     }
 }
 
@@ -208,5 +238,32 @@ mod tests {
         }
         assert!(Options::parse(&[]).is_err());
         assert!(Options::parse(&[0, 0]).is_err());
+    }
+
+    #[test]
+    fn root_profile_selects_only_the_fixed_device() {
+        for flags in [0, 1, 2, 4, 15] {
+            let options = Options::parse(&[flags]).unwrap();
+            let whole = options.select_root(Err(io::ErrorKind::NotFound.into()));
+            assert_eq!(whole.unwrap().source(), c"/dev/nvme0n1");
+            let gpt = options.select_root(Ok(b"1\n".to_vec()));
+            if flags == 0 {
+                assert_eq!(gpt.unwrap().source(), c"/dev/nvme0n1p2");
+            } else {
+                assert_eq!(gpt, Err("invalid_gpt_root_profile"));
+            }
+        }
+
+        let options = Options::parse(&[0]).unwrap();
+        for invalid in [b"".as_slice(), b"1", b"0\n", b"/dev/nvme0n1p1", b"1\n\n"] {
+            assert_eq!(
+                options.select_root(Ok(invalid.to_vec())),
+                Err("invalid_gpt_root_profile")
+            );
+        }
+        assert_eq!(
+            options.select_root(Err(io::ErrorKind::PermissionDenied.into())),
+            Err("invalid_gpt_root_profile")
+        );
     }
 }

@@ -3,11 +3,12 @@
 
 //! PID 1 for the external, QEMU-only native boot initramfs.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -21,7 +22,8 @@ mod standalone_check;
 
 type BootResult<T = ()> = Result<T, &'static str>;
 
-const NVME: &str = "/dev/nvme0n1";
+use payload::RootDevice;
+
 const SYSTEMD: &str = "/usr/lib/systemd/systemd";
 const RAMFS_MAGIC: u64 = 0x8584_58f6; // Linux UAPI linux/magic.h
 const RUN_TMPFS: &CStr = c"mode=0755,size=32m";
@@ -103,9 +105,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
     mount(c"proc", c"/proc", c"proc", 0, c"").map_err(|_| "mount_proc_failed")?;
     mount(c"devtmpfs", c"/dev", c"devtmpfs", 0, c"").map_err(|_| "mount_dev_failed")?;
     mount(c"tmpfs", c"/run", c"tmpfs", TMPFS_FLAGS, RUN_TMPFS).map_err(|_| "mount_run_failed")?;
-    wait_for_nvme()?;
     let options = payload::Options::read()?;
-    mount_root(options.overlay)?;
+    let device = options.root_device()?;
+    let device_id = wait_for_nvme(device)?;
+    mount_root(device, device_id, options.overlay)?;
     if !real_dir("/sysroot/run") {
         return Err("invalid_native_run_mountpoint");
     }
@@ -156,18 +159,27 @@ fn mount(
     }
 }
 
-fn wait_for_nvme() -> BootResult {
+fn wait_for_nvme(device: RootDevice) -> BootResult<u64> {
+    let path = OsStr::from_bytes(device.source().to_bytes());
+    let (invalid, inspect_failed, missing) = match device {
+        RootDevice::Whole => ("invalid_nvme0n1", "inspect_nvme0n1_failed", "no_nvme0n1"),
+        RootDevice::Gpt => (
+            "invalid_nvme0n1p2",
+            "inspect_nvme0n1p2_failed",
+            "no_nvme0n1p2",
+        ),
+    };
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        match fs::symlink_metadata(NVME) {
-            Ok(meta) if meta.file_type().is_block_device() => return Ok(()),
-            Ok(_) => return Err("invalid_nvme0n1"),
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_block_device() => return Ok(meta.rdev()),
+            Ok(_) => return Err(invalid),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err("inspect_nvme0n1_failed"),
+            Err(_) => return Err(inspect_failed),
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("no_nvme0n1");
+            return Err(missing);
         }
         thread::sleep(remaining.min(Duration::from_millis(100)));
     }
@@ -177,15 +189,34 @@ fn real_dir(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
-fn mount_root(overlay: bool) -> BootResult {
+fn verify_gpt_mount(device_id: u64) -> BootResult {
+    if !fs::metadata("/sysroot").is_ok_and(|meta| meta.dev() == device_id) {
+        return Err("invalid_gpt_root_device");
+    }
+    let mut info = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path is NUL-terminated and statvfs initializes info on success.
+    if unsafe { libc::statvfs(c"/sysroot".as_ptr(), info.as_mut_ptr()) } != 0 {
+        return Err("inspect_gpt_root_mount_failed");
+    }
+    // SAFETY: statvfs succeeded.
+    if unsafe { info.assume_init() }.f_flag & libc::ST_RDONLY == 0 {
+        return Err("gpt_root_not_read_only");
+    }
+    Ok(())
+}
+
+fn mount_root(device: RootDevice, device_id: u64, overlay: bool) -> BootResult {
     let lower = if overlay {
         fs::create_dir("/run/frico-native-lower").map_err(|_| "create_lower_mountpoint_failed")?;
         c"/run/frico-native-lower"
     } else {
         c"/sysroot"
     };
-    mount(c"/dev/nvme0n1", lower, c"ext4", libc::MS_RDONLY, c"noload")
+    mount(device.source(), lower, c"ext4", libc::MS_RDONLY, c"noload")
         .map_err(|_| "mount_ro_ext4_failed")?;
+    if device == RootDevice::Gpt {
+        verify_gpt_mount(device_id)?;
+    }
 
     let lower = lower.to_str().map_err(|_| "invalid_lower_mountpoint")?;
     // The stock usr-merged tree has real /usr and /usr/lib/systemd directories.

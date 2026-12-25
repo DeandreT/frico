@@ -172,6 +172,47 @@ from the frozen pre-port source against the same verified disk in strict RO,
 RAM-overlay, and forced-failure modes. The live runner has no legacy-init
 switch.
 
+### Firmware boot from a packaged native disk
+
+`native-disk build` packages the verified **default** `pico4-runtime` combined native
+root and pinned Phoenix `7.2-15` kernel for QEMU ARM64 `virt`. Use the independent
+manifest SHA-256 of the reviewed native bundle and the same pinned BusyBox/glibc
+archives as `native-boot`. Packaging uses paired `frico-rs`, cached offline ARM64
+musl Rust, `dtc`, `e2fsprogs` and `sfdisk`; it needs no mounts or device access.
+
+```bash
+PYTHONPATH=vm python3 -B -m frico_vm native-disk build \
+  --bundle-dir "$BUNDLE" --bundle-manifest-sha256 "$BUNDLE_PIN" \
+  --inputs-dir "$INPUTS" --output "$NEW_PRIVATE_DIR"
+```
+
+The output is `frico-native-qemu.img` and `manifest.json`. GPT p1 is a separate
+ext2 boot filesystem with the raw kernel stored without sparse blocks, native
+bootstrap initramfs, and standard U-Boot FIT `boot.scr`. GPT p2 is the verified
+combined ext4 byte for byte. Save the returned manifest pin independently.
+Verification and boot use the disk set and the pinned Debian Trixie `u-boot-qemu` `2025.01-3+deb13u1`
+`qemu_arm64/u-boot.bin`. The launcher uses the `frico_vm` and existing
+`frico_xr_driver` linkage-report Python packages, `sfdisk` for layout
+verification, and QEMU for boot. It does not need the original bundle,
+archives, Cargo, or image builder.
+
+```bash
+PYTHONPATH=vm:xr/driver python3 -B -m frico_vm native-disk verify \
+  --disk-set "$DISK_SET" --manifest-sha256 "$MANIFEST_PIN" --firmware "$UBOOT"
+PYTHONPATH=vm:xr/driver python3 -B -m frico_vm native-disk boot \
+  --disk-set "$DISK_SET" --manifest-sha256 "$MANIFEST_PIN" --firmware "$UBOOT"
+```
+
+The launcher verifies both pins, checks GPT and partition bytes, and passes
+sealed read-only disk and firmware descriptors to QEMU without host-supplied
+kernel, initrd or command line. U-Boot loads the boot files itself. Native
+systemd boots from `/dev/nvme0n1p2` with `ro,noload`; the existing guest probe
+checks root contents, including the manual-only DSP helper's digest, a fresh
+serial nonce and clean poweroff. The launcher compares whole-disk and root
+SHA-256 after QEMU. This mode has no RAM overlay, NIC, host share or physical
+device support. The disk is a QEMU-only artifact, neither flashable nor physical
+boot-readiness evidence.
+
 ## Guest-only additive composition
 
 Use a clean system-only **raw ext4 file** and its independently recorded whole-file SHA-256, plus the standard verified native bundle built without opt-ins or a combined rootfs. Pin the bundle with the independently recorded SHA-256 of its top-level `manifest.json`.
