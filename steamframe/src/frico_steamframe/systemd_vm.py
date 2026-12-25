@@ -22,7 +22,7 @@ Non-deployment notice:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 import gzip
@@ -37,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Protocol, cast
 
 from . import _systemd_console, _systemd_guest_units, _systemd_manifest
 
@@ -90,6 +90,7 @@ load_systemd_manifest = _systemd_manifest.load_systemd_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIBLING_VM_DIR = REPO_ROOT / "vm"
+SIBLING_SYSTEM_SRC = REPO_ROOT / "system" / "src"
 
 ALLOWED_CPUS = ("cortex-a76", "cortex-a72", "cortex-a57", "neoverse-n1", "max")
 MAX_CONSOLE_BYTES = 1024 * 1024
@@ -118,6 +119,58 @@ def _import_vm_helpers() -> tuple[Any, Any]:
         except ImportError as exc:
             raise SystemdVmError(
                 f"Unable to import read-only helpers from sibling vm/ ({SIBLING_VM_DIR}): {exc}"
+            ) from exc
+
+
+class _PackageEntryLike(Protocol):
+    @property
+    def path(self) -> str: ...
+    @property
+    def mode(self) -> int: ...
+    @property
+    def data(self) -> bytes: ...
+
+
+class _PackageProjectionAPI(Protocol):
+    ArchiveError: type[Exception]
+
+    def PackagePin(
+        self,
+        *,
+        path: Path,
+        filename: str,
+        size: int,
+        sha256: str,
+    ) -> object: ...
+
+    def extract_exact_package(
+        self,
+        pin: object,
+        allowlist: Sequence[str],
+        *,
+        scratch: Path | None = None,
+    ) -> Sequence[_PackageEntryLike]: ...
+
+
+def _import_package_projection() -> _PackageProjectionAPI:
+    """Import the shared verified selective package adapter from sibling ``system/src``."""
+    try:
+        from frico_system import package_projection  # type: ignore[import-not-found]
+
+        return cast("_PackageProjectionAPI", package_projection)
+    except ImportError:
+        system_str = str(SIBLING_SYSTEM_SRC)
+        if (
+            SIBLING_SYSTEM_SRC / "frico_system"
+        ).is_dir() and system_str not in sys.path:
+            sys.path.insert(0, system_str)
+        try:
+            from frico_system import package_projection  # type: ignore[import-not-found]
+
+            return cast("_PackageProjectionAPI", package_projection)
+        except ImportError as exc:
+            raise SystemdVmError(
+                f"Unable to import shared package adapter from sibling system/src ({SIBLING_SYSTEM_SRC}): {exc}"
             ) from exc
 
 
@@ -453,53 +506,104 @@ def build_frico_systemd_unit_entries() -> list[Any]:
     ]
 
 
+def _extract_verified_package_entries(
+    pkg: SystemdPackageSpec,
+    pkg_path: Path,
+    *,
+    scratch: Path,
+    projection: _PackageProjectionAPI,
+) -> Sequence[_PackageEntryLike]:
+    """Bind one pinned package to its Rust snapshot and extract its exact allowlist."""
+    try:
+        source = pkg_path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise SystemdVmError(f"Cannot resolve package {pkg.filename}: {exc}") from exc
+
+    pin = projection.PackagePin(
+        path=source,
+        filename=pkg.filename,
+        size=pkg.size,
+        sha256=pkg.sha256,
+    )
+    try:
+        return projection.extract_exact_package(
+            pin,
+            pkg.extract_files,
+            scratch=scratch,
+        )
+    except projection.ArchiveError as exc:
+        message = str(exc)
+        if (
+            "exceeds size limit" in message
+            or "exceeded size limit" in message
+            or "exceeds compressed limit" in message
+            or "size does not match" in message
+        ):
+            raise SystemdVmError(
+                f"Package size mismatch for {pkg.filename}: {message}"
+            ) from exc
+        raise SystemdVmError(message) from exc
+
+
 def collect_systemd_userspace_entries(
     manifest: SystemdManifest,
     inputs_dir: Path,
 ) -> tuple[list[Any], dict[str, str]]:
-    """Extract allowlisted FOSS files from verified packages and check member digests + AArch64 ELF."""
+    """Extract allowlisted FOSS files from Rust-verified package snapshots and check member digests + AArch64 ELF."""
     vm_manifest, vm_initramfs = _import_vm_helpers()
+    projection = _import_package_projection()
+    CpioEntry = vm_initramfs.CpioEntry
 
     extracted: list[Any] = []
     seen_paths: set[str] = set()
     verified_members: dict[str, str] = {}
 
-    for pkg in manifest.packages:
-        pkg_path = vm_manifest.resolve_input_file(
-            inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
-        )
-        if pkg_path is None:
-            raise SystemdVmError(f"Package {pkg.filename} missing during extraction")
-        try:
-            pkg_entries = vm_initramfs.extract_allowlisted_entries(
-                pkg_path, pkg.extract_files
+    with tempfile.TemporaryDirectory(prefix="frico-sf-pkg-") as scratch_dir:
+        scratch = Path(scratch_dir)
+        for pkg in manifest.packages:
+            pkg_path = vm_manifest.resolve_input_file(
+                inputs_dir, pkg.filename, ("packages", "holo", "deckard", pkg.repo)
             )
-        except vm_initramfs.InitramfsError as exc:
-            raise SystemdVmError(str(exc)) from exc
+            if pkg_path is None:
+                raise SystemdVmError(
+                    f"Package {pkg.filename} missing during extraction"
+                )
+            selected = _extract_verified_package_entries(
+                pkg,
+                pkg_path,
+                scratch=scratch,
+                projection=projection,
+            )
+            pkg_entries = [
+                CpioEntry(path=entry.path, mode=entry.mode, data=entry.data)
+                for entry in selected
+            ]
 
-        for entry in pkg_entries:
-            if entry.path in seen_paths:
-                raise SystemdVmError(f"Duplicate extracted guest path: {entry.path}")
-            seen_paths.add(entry.path)
-            digest_spec = manifest.expected_member_digests.get(entry.path)
-            if digest_spec is not None:
-                if not stat.S_ISREG(entry.mode):
-                    raise SystemdVmError(
-                        f"Expected regular file for verified member {entry.path}"
-                    )
-                actual_sha = hashlib.sha256(entry.data).hexdigest()
-                if actual_sha != digest_spec.sha256:
-                    raise SystemdVmError(
-                        f"Extracted member SHA-256 mismatch for {entry.path}: "
-                        f"got {actual_sha}, expected {digest_spec.sha256}"
-                    )
-                if digest_spec.require_aarch64_elf:
-                    try:
-                        vm_manifest.validate_aarch64_elf_bytes(entry.data, entry.path)
-                    except vm_manifest.ManifestError as exc:
-                        raise SystemdVmError(str(exc)) from exc
-                verified_members[entry.path] = actual_sha
-            extracted.append(entry)
+            for entry in pkg_entries:
+                if entry.path in seen_paths:
+                    raise SystemdVmError(f"Duplicate extracted guest path: {entry.path}")
+                seen_paths.add(entry.path)
+                digest_spec = manifest.expected_member_digests.get(entry.path)
+                if digest_spec is not None:
+                    if not stat.S_ISREG(entry.mode):
+                        raise SystemdVmError(
+                            f"Expected regular file for verified member {entry.path}"
+                        )
+                    actual_sha = hashlib.sha256(entry.data).hexdigest()
+                    if actual_sha != digest_spec.sha256:
+                        raise SystemdVmError(
+                            f"Extracted member SHA-256 mismatch for {entry.path}: "
+                            f"got {actual_sha}, expected {digest_spec.sha256}"
+                        )
+                    if digest_spec.require_aarch64_elf:
+                        try:
+                            vm_manifest.validate_aarch64_elf_bytes(
+                                entry.data, entry.path
+                            )
+                        except vm_manifest.ManifestError as exc:
+                            raise SystemdVmError(str(exc)) from exc
+                    verified_members[entry.path] = actual_sha
+                extracted.append(entry)
 
     missing_checks = set(manifest.expected_member_digests.keys()) - set(
         verified_members.keys()
@@ -562,18 +666,10 @@ def _build_verified_guest_bundle(
     *,
     include_smoke_units: bool = True,
     include_test_machine_id: bool = True,
-    verify_packages: bool = True,
 ) -> _VerifiedGuestBundle:
-    """Verify packages and build devtmpfs-ready guest CpioEntry items (no kernel, no char devices)."""
+    """Verify packages at extraction and build devtmpfs-ready guest CpioEntry items (no kernel, no char devices)."""
     _, vm_initramfs = _import_vm_helpers()
     CpioEntry = vm_initramfs.CpioEntry
-
-    if verify_packages:
-        _, pkg_errors = _verify_systemd_packages(manifest, inputs_dir)
-        if pkg_errors:
-            raise SystemdVmError(
-                "FOSS package integrity verification failed: " + "; ".join(pkg_errors)
-            )
 
     extracted, verified_members = collect_systemd_userspace_entries(
         manifest, inputs_dir
@@ -647,7 +743,6 @@ def verified_systemd_guest_entries(
         inputs_dir,
         include_smoke_units=include_smoke_units,
         include_test_machine_id=include_test_machine_id,
-        verify_packages=True,
     )
     return list(bundle.entries)
 
@@ -690,7 +785,6 @@ def _write_systemd_initramfs(
         inputs_dir,
         include_smoke_units=True,
         include_test_machine_id=True,
-        verify_packages=False,
     )
 
     initramfs_dev_nodes = [
@@ -880,13 +974,7 @@ def run_systemd_boot_probe(
                 "Offline input verification failed: " + "; ".join(verification.errors)
             )
 
-        # Recheck package inputs at the build boundary; the kernel stays in the same snapshot.
-        _, package_errors = _verify_systemd_packages(manifest, inputs_dir)
-        if package_errors:
-            raise SystemdVmError(
-                "Input integrity verification failed before initramfs build: "
-                + "; ".join(package_errors)
-            )
+        # Packages are bound to verified Rust snapshots at extraction; kernel stays in boot_kernel.
         initramfs_path = scratch / "frico-steamframe-systemd.cpio.gz"
         build_report = _write_systemd_initramfs(
             manifest, inputs_dir, initramfs_path, extra_entries,
