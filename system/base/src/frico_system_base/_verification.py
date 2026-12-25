@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import hashlib
 import json
 import os
@@ -15,16 +14,18 @@ from typing import Any, TypeGuard
 from ._base_contract import (
     MAX_BASE_FILE_BYTES,
     MAX_JSON_READ_BYTES,
-    BaseBuildError,
     BaseVerifyError,
-    _compute_base_tree_sha256,
     _is_target_path,
-    _StagedEntry,
     _target_exclusion_sets,
 )
 from ._imports import import_frico_system, import_frico_target
 from ._pins import _load_manifest_pins_only, _PinPlan
-from .profiles import PROFILE_PICO4_RUNTIME, SUPPORTED_PROFILES, profile_metadata
+from .profiles import (
+    EMPTY_FILE_SHA256,
+    PROFILE_PICO4_RUNTIME,
+    SUPPORTED_PROFILES,
+    profile_metadata,
+)
 from .safety import (
     BaseSafetyError,
     assert_private_dir_mode,
@@ -35,7 +36,7 @@ from .safety import (
 
 
 def _read_json_nofollow(path: Path, label: str) -> tuple[dict[str, Any], str]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -238,6 +239,8 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
     This consistency check does not cryptographically authenticate upstream package origins.
     """
     _, _, sys_integrity, sys_vfs = import_frico_system()
+    from frico_system._clean_base_tree import Unlisted, verify_clean_base_tree
+
     target_catalog, _ = import_frico_target()
     _, target_exact_paths, target_prefixes = _target_exclusion_sets(target_catalog)
 
@@ -448,68 +451,55 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
                 continue
             expected_entries[norm_p] = rec
 
-    observed_paths: set[str] = set()
-    rebuilt_entries: list[_StagedEntry] = []
-    observed_dirs = 0
-    observed_files = 0
-    observed_symlinks = 0
-    observed_regular_bytes = 0
     walk_errors_before = len(errors)
-
-    def _walk(cur: Path, rel_parts: list[str]) -> Iterator[tuple[Path, str, os.stat_result]]:
-        for dirent in sorted(os.scandir(cur), key=lambda d: d.name):
-            if dirent.name in (".", ".."):
+    tree = None
+    if entries_schema_ok:
+        try:
+            tree = verify_clean_base_tree(
+                resolved_out, manifest_sha, len(expected_entries)
+            )
+        except sys_integrity.IntegrityError as exc:
+            errors.append(str(exc))
+    if tree is not None:
+        records = list(expected_entries.items())
+        for event in tree.events:
+            if isinstance(event, Unlisted):
+                errors.append(f"Unlisted entry in base/: /{event.path}")
                 continue
-            child = Path(dirent.path)
-            st = os.lstat(child)
-            rel = "/".join(rel_parts + [dirent.name])
-            yield child, rel, st
-            if stat.S_ISDIR(st.st_mode):
-                yield from _walk(child, rel_parts + [dirent.name])
-
-    for batch in sys_integrity.file_batches(_walk(base_dir, [])):
-        checks = [
-            sys_integrity.FileCheck(child, MAX_BASE_FILE_BYTES)
-            for child, rel, st in batch
-            if stat.S_ISREG(st.st_mode) and rel in expected_entries
-        ]
-        digests = dict(zip((check.path for check in checks), sys_integrity.check_files(checks), strict=True))
-        for child, rel, st in batch:
-            observed_paths.add(rel)
-            mode = stat.S_IMODE(st.st_mode)
-            exp = expected_entries.get(rel)
-            if exp is None:
-                if entries_schema_ok:
-                    errors.append(f"Unlisted entry in base/: /{rel}")
+            rel, expected = records[event.index]
+            if event.code == "missing":
+                errors.append(f"Missing manifest entry in base/: /{rel}")
                 continue
-
-            if stat.S_ISDIR(st.st_mode):
-                kind = "dir"
-                linkname = None
-                sha = None
-                size = 0
-                observed_dirs += 1
-            elif stat.S_ISLNK(st.st_mode):
-                kind = "symlink"
-                mode = 0o777
-                linkname = os.readlink(child)
-                sha = None
-                size = 0
-                observed_symlinks += 1
-            elif stat.S_ISREG(st.st_mode):
-                kind = "file"
-                linkname = None
-                report = digests[child]
-                if isinstance(report, sys_integrity.IntegrityError):
-                    errors.append(f"Failed hashing /{rel}: {report}")
-                    continue
-                sha, size = report
-                observed_files += 1
-                observed_regular_bytes += size
-            else:
+            if event.code == "special":
                 errors.append(f"Forbidden special file node in base/: /{rel}")
                 continue
+            if event.code == "too_large":
+                errors.append(
+                    f"Failed hashing /{rel}: File {base_dir / rel} exceeds size limit "
+                    f"({event.detail} bytes > {MAX_BASE_FILE_BYTES} bytes)"
+                )
+                continue
+            if event.code == "read":
+                assert event.detail is not None
+                errors.append(
+                    f"Failed hashing /{rel}: Cannot read {base_dir / rel}: {os.strerror(event.detail)}"
+                )
+                continue
 
+            # A Rust match binds these manifest facts to the physical entry. For a
+            # mismatch, use observed facts to preserve the independent cleanliness errors.
+            if event.observed is None:
+                kind = expected["kind"]
+                mode = int(expected["mode"], 8)
+                linkname = expected.get("linkname") if kind == "symlink" else None
+                size = expected.get("size_bytes") if kind == "file" else None
+                sha = expected.get("sha256") if kind == "file" else None
+            else:
+                kind = event.observed.kind
+                mode = event.observed.mode
+                linkname = event.observed.linkname
+                size = event.observed.size_bytes if kind == "file" else None
+                sha = EMPTY_FILE_SHA256 if size == 0 else None
             if _is_target_path(rel, target_exact_paths, target_prefixes):
                 errors.append(f"Forbidden PICO target/ path found in base/: /{rel}")
             try:
@@ -521,56 +511,37 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
                     sys_vfs=sys_vfs,
                     forbidden_target_paths=target_exact_paths,
                     allow_empty_machine_id=(profile == PROFILE_PICO4_RUNTIME),
-                    size_bytes=size if kind == "file" else None,
-                    sha256=sha if kind == "file" else None,
+                    size_bytes=size,
+                    sha256=sha,
                 )
             except BaseSafetyError as exc:
                 errors.append(str(exc))
-
-            if exp.get("kind") != kind:
-                errors.append(
-                    f"Kind mismatch at /{rel}: expected {exp.get('kind')}, got {kind}"
-                )
-            elif exp.get("mode") != f"{mode:04o}":
-                errors.append(
-                    f"Mode mismatch at /{rel}: expected {exp.get('mode')}, got {mode:04o}"
-                )
-            elif kind == "file":
-                if exp.get("size_bytes") != size or exp.get("sha256") != sha:
+            else:
+                if event.difference in ("unsafe_mode", "unsafe_link"):
+                    errors.append(f"Unsafe mode or symlink in base/: /{rel}")
+            match event.difference:
+                case "kind":
+                    errors.append(
+                        f"Kind mismatch at /{rel}: expected {expected['kind']}, got {kind}"
+                    )
+                case "mode":
+                    errors.append(
+                        f"Mode mismatch at /{rel}: expected {expected['mode']}, got {mode:04o}"
+                    )
+                case "digest_size":
                     errors.append(f"Digest/size mismatch at /{rel}")
-            elif kind == "symlink" and exp.get("linkname") != linkname:
-                errors.append(
-                    f"Symlink target mismatch at /{rel}: expected {exp.get('linkname')!r}, got {linkname!r}"
-                )
+                case "link":
+                    errors.append(
+                        f"Symlink target mismatch at /{rel}: expected {expected['linkname']!r}, got {linkname!r}"
+                    )
 
-            # Record observed metadata without allocating file byte buffers in memory.
-            rebuilt_entries.append(
-                _StagedEntry(
-                    path=rel,
-                    kind=kind,
-                    mode=mode,
-                    size=size if kind == "file" else 0,
-                    linkname=linkname,
-                    sha256=sha,
-                )
-            )
-
-    if entries_schema_ok:
-        missing = sorted(set(expected_entries) - observed_paths)
-        for rel in missing:
-            errors.append(f"Missing manifest entry in base/: /{rel}")
-
-    walk_ok = entries_schema_ok and len(errors) == walk_errors_before
+    walk_ok = tree is not None and len(errors) == walk_errors_before
     if walk_ok and profile in SUPPORTED_PROFILES and _is_hex64(declared_tree_sha):
-        try:
-            actual_tree_sha = _compute_base_tree_sha256(rebuilt_entries, profile=profile)
-        except BaseBuildError as exc:
-            errors.append(str(exc))
-        else:
-            if actual_tree_sha != declared_tree_sha:
-                errors.append(
-                    f"base_tree_sha256 mismatch: expected {declared_tree_sha}, got {actual_tree_sha}"
-                )
+        assert tree is not None
+        if tree.tree_sha256 != declared_tree_sha:
+            errors.append(
+                f"base_tree_sha256 mismatch: expected {declared_tree_sha}, got {tree.tree_sha256}"
+            )
 
     # Validate manifest['counts'] against actual observed tree & package counts.
     raw_counts = manifest.get("counts")
@@ -581,11 +552,17 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
     else:
         expected_counts: dict[str, int | None] = {
             "packages": pkg_count,
-            "total_entries": len(observed_paths) if walk_ok else None,
-            "directories": observed_dirs if walk_ok else None,
-            "regular_files": observed_files if walk_ok else None,
-            "symlinks": observed_symlinks if walk_ok else None,
-            "regular_file_bytes": observed_regular_bytes if walk_ok else None,
+            "total_entries": tree.checked_entries
+            if walk_ok and tree is not None
+            else None,
+            "directories": tree.directories if walk_ok and tree is not None else None,
+            "regular_files": tree.regular_files
+            if walk_ok and tree is not None
+            else None,
+            "symlinks": tree.symlinks if walk_ok and tree is not None else None,
+            "regular_file_bytes": tree.regular_file_bytes
+            if walk_ok and tree is not None
+            else None,
         }
         for key, exp_val in expected_counts.items():
             act_val = raw_counts.get(key)
@@ -608,7 +585,7 @@ def verify_clean_base(out_dir: Path) -> dict[str, Any]:
         "base_tree_sha256": declared_tree_sha
         if isinstance(declared_tree_sha, str)
         else None,
-        "checked_entries": len(observed_paths),
+        "checked_entries": tree.checked_entries if tree is not None else 0,
         "shipped_provenance_checked": shipped_provenance_checked,
         "verification_scope": (
             "Verifies local base/ bytes, modes, symlinks, cleanliness policy, and manifest.json "

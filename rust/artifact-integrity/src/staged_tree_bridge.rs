@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //! Staged-tree requests for flat native reports and manifest-pinned target overlays.
 
+mod clean_base;
+pub(crate) use clean_base::verify_clean_base;
+
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -37,6 +40,10 @@ pub(crate) enum TreeRequest {
         expected_tree_sha256: Option<String>,
         file_limit: Option<(usize, u64)>,
     },
+    CleanBase {
+        root_hex: String,
+        manifest_sha256: String,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +75,10 @@ pub(crate) enum Refusal {
     TargetLink { index: usize },
     TargetRead { index: usize },
     TargetLimit,
+    CleanBaseRoot,
+    CleanBaseManifest,
+    CleanBaseChanged,
+    CleanBaseLimit,
 }
 
 impl From<TreeError> for Refusal {

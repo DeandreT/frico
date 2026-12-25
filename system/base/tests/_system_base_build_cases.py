@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 from typing import Any
+from unittest.mock import patch as mock_patch
 
 from _system_base_fixture import (
     SYSTEMD_DBUS_POLICIES,
@@ -33,6 +34,141 @@ from frico_system_base.safety import check_clean_entry_policy
 
 
 class SystemBaseBuildCases(SystemBaseFixture):
+    def _materialized_verification_fixture(self, out: Path) -> dict[str, Any]:
+        return build_clean_base(
+            self.fx["inputs"],
+            out,
+            profile=PROFILE_MINIMAL,
+            systemd_manifest_path=self.fx["sf_path"],
+            vm_manifest_path=self.fx["vm_path"],
+            extra_extract_override=self.fx["extra_extract"],
+        )
+
+    def test_materialized_tree_verifies_in_one_transaction_and_checks_file_dir_and_link_modes(
+        self,
+    ) -> None:
+        out = self.root / "one-tree"
+        manifest = self._materialized_verification_fixture(out)
+        from frico_system import native_boundary
+
+        with mock_patch.object(
+            native_boundary, "_run_request", wraps=native_boundary._run_request
+        ) as run:
+            report = verify_clean_base(out)
+        self.assertTrue(report["verified"], report["errors"])
+        self.assertEqual(report["base_tree_sha256"], manifest["base_tree_sha256"])
+        self.assertEqual(report["checked_entries"], manifest["counts"]["total_entries"])
+        run.assert_called_once()
+        request = json.loads(run.call_args.args[0])
+        self.assertEqual(request["operation"], "verify_staged_tree")
+        self.assertEqual(request["policy"], "clean_base")
+        self.assertEqual(
+            set(request), {"operation", "policy", "root_hex", "manifest_sha256"}
+        )
+
+        base = out / "base"
+        (base / "usr/lib/os-release").chmod(0o600)
+        (base / "usr").chmod(0o711)
+        (base / "bin").unlink()
+        (base / "bin").symlink_to("../../outside")
+        result = verify_clean_base(out)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["checked_entries"], report["checked_entries"])
+        for diagnostic in (
+            "Mode mismatch at /usr/lib/os-release",
+            "Mode mismatch at /usr:",
+            "Symlink target mismatch at /bin:",
+            "escapes clean base root",
+        ):
+            self.assertTrue(
+                any(diagnostic in error for error in result["errors"]), result["errors"]
+            )
+
+    def test_materialized_tree_reports_missing_extra_special_and_bounded_files(
+        self,
+    ) -> None:
+        out = self.root / "incomplete-tree"
+        self._materialized_verification_fixture(out)
+        base = out / "base"
+        (base / "etc/nsswitch.conf").unlink()
+        (base / "usr/bin/extra").write_bytes(b"unlisted fixture")
+        (base / "usr/bin/bash").unlink()
+        os.mkfifo(base / "usr/bin/bash")
+        (base / "bin").unlink()
+        (base / "bin").mkdir()
+        with (base / "usr/lib/os-release").open("r+b") as output:
+            output.truncate(64 * 1024 * 1024 + 1)
+        result = verify_clean_base(out)
+        self.assertFalse(result["verified"])
+        self.assertIn("Unlisted entry in base/: /usr/bin/extra", result["errors"])
+        self.assertIn(
+            "Missing manifest entry in base/: /etc/nsswitch.conf", result["errors"]
+        )
+        self.assertIn(
+            "Forbidden special file node in base/: /usr/bin/bash", result["errors"]
+        )
+        self.assertIn("Kind mismatch at /bin: expected symlink, got dir", result["errors"])
+        self.assertTrue(
+            any(
+                "Failed hashing /usr/lib/os-release:" in error
+                and "exceeds size limit" in error
+                for error in result["errors"]
+            ),
+            result["errors"],
+        )
+
+    def test_materialized_tree_refuses_manifest_and_parent_swaps_and_missing_pair(
+        self,
+    ) -> None:
+        parent = self.root / "parent"
+        parent.mkdir()
+        out = parent / "build"
+        self._materialized_verification_fixture(out)
+        from frico_system import native_boundary
+
+        with mock_patch.dict(
+            os.environ, FRICO_RS_BIN=str(self.root / "absent" / "frico-rs")
+        ):
+            report = verify_clean_base(out)
+        self.assertFalse(report["verified"])
+        self.assertTrue(
+            any(
+                "engine is unavailable or incompatible" in error
+                for error in report["errors"]
+            )
+        )
+
+        run = native_boundary._run_request
+        manifest_path = out / "manifest.json"
+        original = manifest_path.read_bytes()
+
+        def after_manifest_read(request: bytes) -> tuple[int, bytes]:
+            manifest_path.write_bytes(original + b" ")
+            return run(request)
+
+        with mock_patch.object(native_boundary, "_run_request", after_manifest_read):
+            changed = verify_clean_base(out)
+        self.assertFalse(changed["verified"])
+        self.assertTrue(
+            any("exact manifest.json bytes" in error for error in changed["errors"])
+        )
+        manifest_path.write_bytes(original)
+
+        def swap_parent(request: bytes) -> tuple[int, bytes]:
+            parent.rename(self.root / "same-bytes")
+            parent.symlink_to(self.root / "same-bytes", target_is_directory=True)
+            return run(request)
+
+        with mock_patch.object(native_boundary, "_run_request", swap_parent):
+            swapped = verify_clean_base(out)
+        self.assertFalse(swapped["verified"])
+        self.assertTrue(
+            any(
+                "Cannot safely open private clean base" in error
+                for error in swapped["errors"]
+            )
+        )
+
     def test_plan_reports_ordered_archive_refusals_without_following_links(self) -> None:
         inputs = self.fx["inputs"]
         bash = inputs / "bash-5.3.3-3-aarch64.pkg.tar.zst"

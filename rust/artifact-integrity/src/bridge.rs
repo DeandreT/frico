@@ -213,6 +213,13 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
         },
+        Request::VerifyStagedTree(TreeRequest::CleanBase {
+            root_hex,
+            manifest_sha256,
+        }) => match staged_tree_bridge::verify_clean_base(&root_hex, &manifest_sha256) {
+            Ok(report) => success(report),
+            Err(error) => refusal(FailureBody::StagedTree(&error)),
+        },
         Request::InspectMesaZink(facts) => match facts.decide() {
             Some(decision) => success(decision),
             None => invalid_request(),
