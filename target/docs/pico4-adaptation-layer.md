@@ -124,7 +124,7 @@ The staged overlay expects an existing ARM64 Holo Core / Steam Frame OS rootfs p
 
 ## 5. Opt-In Unprivileged Standalone Open Monado (Basalt) Session
 
-Passing `--include-standalone-session` to `frico_target stage` (or `include_standalone_session=True` to `stage_pico4_target`) adds two MIT-licensed files while leaving the default stage unchanged. It requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `/usr/bin/pico4-fan` and `/usr/libexec/pico4/battery-guard`); when combined with `--profile xr-core`, `pico4-power` is included automatically.
+Passing `--include-standalone-session` to `frico_target stage` (or `include_standalone_session=True` to `stage_pico4_target`) adds two MIT-licensed files while leaving the default stage unchanged. It requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `/usr/bin/pico4-fan` and `/usr/libexec/pico4/battery-guard`); when combined with `--profile xr-core`, `pico4-power` is included automatically. `/usr/libexec/frico/pico4-monado-standalone` is a static AArch64 Rust executable staged from `FRICO_STANDALONE_SESSION_BIN` (see [pico4-standalone-rust.md](pico4-standalone-rust.md#offline-asset)).
 
 | Staged Path | Mode | Role |
 |---|---|---|

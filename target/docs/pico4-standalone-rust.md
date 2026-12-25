@@ -66,9 +66,12 @@ unset CARGO_ENCODED_RUSTFLAGS
 export FRICO_STANDALONE_SESSION_BIN="$PRIVATE_WORK_DIR/cargo/aarch64-unknown-linux-musl/release/standalone-session"
 ```
 
-Creating an opt-in stage requires this exact static AArch64 ELF and the
-[current pinned DSP ELF](pico4-dsp-runtime.md). The DSP helper is still
-installed only by the `default` profile. Verification has independent
+Creating an opt-in stage requires this exact static AArch64 ELF via
+`FRICO_STANDALONE_SESSION_BIN`. `--profile default` (including
+`frico_native build`) also requires the
+[current pinned DSP ELF](pico4-dsp-runtime.md#offline-build-and-staging)
+(`FRICO_DSP_RUNTIME_BIN`); `--profile xr-core` omits the DSP stack and needs
+only the standalone ELF. Verification has independent
 digest, byte-length, mode and ELF-role checks. It does not use the staging
 environment variable or trust a digest merely because it appears in the
 manifest. Previous Rust helpers and the historical Python helpers from

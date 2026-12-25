@@ -23,7 +23,7 @@ make test
 
 The root suite uses a trusted `FRICO_RS_BIN` if supplied; otherwise it builds
 one temporary host `frico-rs` using installed nightly Rust and cached
-dependencies. See [offline Rust pairing](docs/python-tooling.md#offline-rust-pairing-for-the-root-suite).
+dependencies. See [offline Rust pairing](docs/python-tooling.md#offline-rust-pairing-for-developer-suites).
 
 Optional offline native suites (`make test-xr`, `make test-graphics`, `make test-rust`) are separate. See [PICO 4 bring-up](bringup/README.md#offline-checks) for the opt-in diagnostic tests.
 
@@ -52,7 +52,24 @@ Other single-directory opt-in profiles (use a separate fresh directory for each)
 
 ### 3. Offline Clean Base, Optional Gamescope, Native Bundle & QEMU Boot
 
-Host QEMU emulation only—guest `systemd` services run only inside the isolated QEMU VM, never on the host or a physical headset, and no stock OS is replaced. The steps below work directly with **either** `--include pico4-runtime` or `--include gamescope` staged in `FRICO_INPUTS`:
+Host QEMU emulation only—guest `systemd` services run only inside the isolated QEMU VM, never on the host or a physical headset, and no stock OS is replaced. The steps below work directly with **either** `--include pico4-runtime` or `--include gamescope` staged in `FRICO_INPUTS` (both include the PipeWire `1:1.6.8` and NetworkManager/`iwd` packages needed by `--include-audio` and `--include-wifi`).
+
+**Paired host `frico-rs` & pinned ARM64 helpers (required on a clean checkout):**
+
+Application commands do not auto-build Rust binaries or search `PATH`. Build host `frico-rs` once outside the checkout (required for Steps A–C, `vm-verify`, and `vm-boot`; see [rust/README.md](rust/README.md#userspace-workspace--builds) and [docs/pico4-recovery-evidence.md](docs/pico4-recovery-evidence.md)), or install it at `<Python sys.prefix>/bin/frico-rs`:
+
+```bash
+FRICO_RUST_TARGET="${PRIVATE_WORK_DIR:-$HOME}/frico-rust-target"
+mkdir -m 700 -p "$FRICO_RUST_TARGET"
+cargo build --manifest-path rust/Cargo.toml --bin frico-rs --offline --locked --release \
+  --target-dir "$FRICO_RUST_TARGET"
+export FRICO_RS_BIN="$FRICO_RUST_TARGET/release/frico-rs"
+```
+
+Before Step C's `make native-build`, also build and export the pinned static ARM64 helpers (read-only `native-verify` and `native-boot` do not need them):
+
+- **`FRICO_DSP_RUNTIME_BIN`** (required for all `make native-build` runs and `make vm-boot EXTRA_ARGS="--steamframe"`): follow [target/docs/pico4-dsp-runtime.md](target/docs/pico4-dsp-runtime.md#offline-build-and-staging).
+- **`FRICO_STANDALONE_SESSION_BIN`** (required only with `--include-standalone-session`): follow [target/docs/pico4-standalone-rust.md](target/docs/pico4-standalone-rust.md#offline-asset).
 
 **Step A — Build and verify a fresh clean base:**
 
@@ -90,9 +107,10 @@ make native-boot BUNDLE=/tmp/frico-native-bundle INPUTS="$FRICO_INPUTS"
 
 - **Optional QEMU guest overlay:** Pass `EXTRA_ARGS="--ephemeral-overlay"` on a live `make native-boot` to give only the QEMU guest a temporary RAM layer over the read-only disk for guest system services and an unprivileged launcher preflight (distinct from host or headset activity; see [vm/README.md](vm/README.md)). Adding `--verify-only` runs only the offline pre-check without starting a guest or creating an overlay.
 - **Optional simulated full-system stereo diagnostic:** See [vm/GUEST_XR.md](vm/GUEST_XR.md) for the opt-in `python3 -m frico_vm.guest_xr` check (`--bundle-dir`, `--inputs-dir`, `--work-dir`, optional `--expected-disk-sha256`), which boots a verified `pico4-runtime` bundle read-only in QEMU with CPU Lavapipe staged only in guest RAM (requires an inputs directory staged with `--include xr-service`, such as `--steamframe --include xr-service` or `--steamframe --native --include pico4-runtime --include xr-service`; simulated HMD only—no physical PICO 4, Adreno GPU, tracking, or deployable-image claims).
-- **Lighter offline paths:** For the joint Steam Frame QEMU check only (`--steamframe`), run `make vm-verify INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"` and `make vm-boot INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"`. For a kernel + overlay-only native bundle (`--native`), omit `EXTRA_ARGS` on `make native-build`.
+- **Optional authenticated read-only ARM64 Btrfs user-service & headless graphics path:** See [vm/CURATED_INPUTS.md](vm/CURATED_INPUTS.md) and [vm/CURATED_USER_GRAPHICS.md](vm/CURATED_USER_GRAPHICS.md) (uses paired installed `<Python sys.prefix>/bin/{frico-rs,system-volume}` without `FRICO_*_BIN` overrides; software-rendered QEMU proof only—no physical GPU, display, headset, or interactive login claims).
+- **Lighter offline paths:** For the joint Steam Frame QEMU check only (`--steamframe`), run `make vm-verify INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"` and `make vm-boot INPUTS="$FRICO_INPUTS" EXTRA_ARGS="--steamframe"` (needs paired `frico-rs`; live `vm-boot --steamframe` also needs `FRICO_DSP_RUNTIME_BIN`). For a kernel + overlay-only native bundle (`--native`), omit `EXTRA_ARGS` on `make native-build` (needs paired `frico-rs` and `FRICO_DSP_RUNTIME_BIN`, not `FRICO_STANDALONE_SESSION_BIN`).
 - **Combining separate read-only input folders:** Pass `EXTRA_ARGS="--inputs-dir /path/to/delta-dir"` on `clean-base-plan` / `clean-base-build` (or repeatable `--inputs-dir` on `frico_system_gamescope`) instead of copying archives.
-- **Prerequisites:** Python 3.11+ (`zstd` or Python 3.14+ for `.zst` archives), GNU `make` for the `make` recipes above (or invoke `python3 tools/frico_dev.py` directly), `e2fsprogs` for `ext4` assembly, `qemu-system-aarch64` for `native-boot` and `vm-boot`, and `zig` for `vm-verify` and `vm-boot` (see `make help` and each guide).
+- **Prerequisites:** Python 3.11+ (`zstd` or Python 3.14+ for `.zst` archives), GNU `make` for the `make` recipes above (or invoke `python3 tools/frico_dev.py` directly), Rust (`>= 1.88` for host `frico-rs`, plus the pinned nightly with `aarch64-unknown-linux-musl`, `rust-lld`, and cached lockfile crates for the ARM64 helpers and live `native-boot`/`vm-boot`; `--verify-only` needs neither Cargo nor QEMU), `e2fsprogs` for `ext4` assembly, `qemu-system-aarch64` for `native-boot` and `vm-boot`, and `zig` for `vm-verify` and `vm-boot` (see `make help` and each guide).
 
 ## Guides & Components
 
