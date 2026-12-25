@@ -3,19 +3,20 @@
 //! Unprivileged PipeWire 1.6.8 native IPC producer and consumer clients.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::abi::Library;
 use crate::ipc_abi::{
-    PW_DIRECTION_INPUT, PW_DIRECTION_OUTPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS,
-    PW_STREAM_STATE_ERROR, PW_STREAM_STATE_STREAMING, PwLoop, PwStreamEvents,
-    SPA_CHUNK_FLAG_CORRUPTED, SPA_PARAM_FORMAT, SpaHookStorage, SpaLoopControlMethods,
-    StereoF32Pod, StreamApi, parse_audio_format_pod,
+    PW_DIRECTION_INPUT, PW_DIRECTION_OUTPUT, PW_ID_ANY, PW_STREAM_FLAG_AUTOCONNECT,
+    PW_STREAM_FLAG_MAP_BUFFERS, PW_STREAM_STATE_ERROR, PW_STREAM_STATE_PAUSED,
+    PW_STREAM_STATE_STREAMING, PwLoop, PwStreamEvents, SPA_CHUNK_FLAG_CORRUPTED, SPA_PARAM_FORMAT,
+    SpaHookStorage, SpaLoopControlMethods, StereoF32Pod, StreamApi, parse_audio_format_pod,
 };
 use crate::pattern::{
     CHANNELS, DEFAULT_MAX_PRIMING_FRAMES, DEFAULT_MAX_START_FRAME, FRAME_RATE,
@@ -29,9 +30,78 @@ const SIGUSR1: c_int = 10;
 const SIGTERM: c_int = 15;
 pub(crate) const REQUESTED_LATENCY_FRAMES: u32 = 256;
 const REQUESTED_LATENCY_PROP: &CStr = c"256/48000";
+// Autoconnect under ARM64 TCG needs room for WirePlumber link setup while staying
+// well below half of SEQUENCE_PERIOD (1_048_576) to preserve bijective frame identity.
+const AUTOCONNECT_MAX_PRIMING_FRAMES: usize = 480_000;
+const AUTOCONNECT_MAX_START_FRAME: u32 = 480_000;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static START_EMITTING: AtomicBool = AtomicBool::new(true);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProducerOptions {
+    pub(crate) timeout_ms: u64,
+    pub(crate) node_name: String,
+    pub(crate) wait_signal: bool,
+    pub(crate) autoconnect: bool,
+    pub(crate) connected_file: Option<PathBuf>,
+    pub(crate) ready_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConsumerOptions {
+    pub(crate) target_frames: usize,
+    pub(crate) timeout_ms: u64,
+    pub(crate) node_name: String,
+    pub(crate) autoconnect: bool,
+    pub(crate) connected_file: Option<PathBuf>,
+    pub(crate) ready_file: Option<PathBuf>,
+    pub(crate) verified_file: Option<PathBuf>,
+    pub(crate) hold_signal: bool,
+}
+
+const fn stream_connect_flags(autoconnect: bool) -> u32 {
+    if autoconnect {
+        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
+    } else {
+        PW_STREAM_FLAG_MAP_BUFFERS
+    }
+}
+
+fn write_marker_exclusive(path: &Path, content: &[u8]) -> Result<(), &'static str> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("invalid_marker_path")?;
+    if path.file_name().is_none() {
+        return Err("invalid_marker_path");
+    }
+    let parent_meta = fs::symlink_metadata(parent).map_err(|_| "marker_write_failed")?;
+    if !parent_meta.file_type().is_dir() {
+        return Err("invalid_marker_path");
+    }
+    // O_CREAT | O_EXCL never follows a symlink at the final component and refuses overwrites.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| "marker_write_failed")?;
+    file.write_all(content).map_err(|_| "marker_write_failed")
+}
+
+const fn consumer_window_bounds(autoconnect: bool) -> (usize, u32) {
+    if autoconnect {
+        (AUTOCONNECT_MAX_PRIMING_FRAMES, AUTOCONNECT_MAX_START_FRAME)
+    } else {
+        (DEFAULT_MAX_PRIMING_FRAMES, DEFAULT_MAX_START_FRAME)
+    }
+}
+
+fn check_hold_release(hold_signal: bool, stop_requested: bool) -> Result<(), &'static str> {
+    if hold_signal && !stop_requested {
+        Err("hold_timeout")
+    } else {
+        Ok(())
+    }
+}
 
 unsafe extern "C" {
     fn getuid() -> u32;
@@ -122,6 +192,7 @@ struct ProducerState {
     min_quantum: u32,
     max_quantum: u32,
     negotiated_ok: bool,
+    paused_seen: bool,
     streaming_seen: bool,
     error_code: Option<&'static str>,
 }
@@ -135,7 +206,10 @@ unsafe extern "C" fn producer_state_changed(
     let Some(st) = (unsafe { data.cast::<ProducerState>().as_mut() }) else {
         return;
     };
-    if state == PW_STREAM_STATE_STREAMING {
+    if state == PW_STREAM_STATE_PAUSED {
+        st.paused_seen = true;
+    } else if state == PW_STREAM_STATE_STREAMING {
+        st.paused_seen = true;
         st.streaming_seen = true;
     } else if state == PW_STREAM_STATE_ERROR && st.error_code.is_none() {
         st.error_code = Some("stream_error");
@@ -226,6 +300,7 @@ struct ConsumerState {
     min_quantum: u32,
     max_quantum: u32,
     negotiated_ok: bool,
+    paused_seen: bool,
     streaming_seen: bool,
     error_code: Option<&'static str>,
 }
@@ -239,7 +314,10 @@ unsafe extern "C" fn consumer_state_changed(
     let Some(st) = (unsafe { data.cast::<ConsumerState>().as_mut() }) else {
         return;
     };
-    if state == PW_STREAM_STATE_STREAMING {
+    if state == PW_STREAM_STATE_PAUSED {
+        st.paused_seen = true;
+    } else if state == PW_STREAM_STATE_STREAMING {
+        st.paused_seen = true;
         st.streaming_seen = true;
     } else if state == PW_STREAM_STATE_ERROR && st.error_code.is_none() {
         st.error_code = Some("stream_error");
@@ -322,31 +400,31 @@ fn emit_client_error(role: &str, code: &str) -> u8 {
     CLIENT_ERROR_EXIT as u8
 }
 
-pub(crate) fn run_producer(
-    lib: &Library,
-    timeout_ms: u64,
-    node_name: &str,
-    wait_signal: bool,
-) -> Result<(), u8> {
-    install_signal_handlers(wait_signal);
+pub(crate) fn run_producer(lib: &Library, options: &ProducerOptions) -> Result<(), u8> {
+    install_signal_handlers(options.wait_signal);
     if let Err(code) = verify_unprivileged_runtime_dir() {
         return Err(emit_client_error("producer", code));
     }
     let api = StreamApi::load(lib)
         .ok_or_else(|| refusal(40, format_args!("missing libpipewire stream symbols")))?;
-    let c_name = CString::new(node_name).map_err(|_| emit_client_error("producer", "bad_name"))?;
+    let c_name =
+        CString::new(options.node_name.as_str()).map_err(|_| emit_client_error("producer", "bad_name"))?;
 
     let mut argc = 0;
     let mut argv = ptr::null_mut();
     // SAFETY: pinned PipeWire 1.6.8 C ABI initialization.
     unsafe { (api.init)(&mut argc, &mut argv) };
-    let res = run_producer_initialized(&api, &c_name, Duration::from_millis(timeout_ms));
+    let res = run_producer_initialized(&api, &c_name, options);
     // SAFETY: all PipeWire handles are destroyed before pw_deinit.
     unsafe { (api.deinit)() };
     res
 }
 
-fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration) -> Result<(), u8> {
+fn run_producer_initialized(
+    api: &StreamApi,
+    node_name: &CStr,
+    options: &ProducerOptions,
+) -> Result<(), u8> {
     let ml = NonNull::new(unsafe { (api.main_loop_new)(ptr::null()) })
         .ok_or_else(|| emit_client_error("producer", "main_loop_failed"))?;
     let pw_loop = unsafe { (api.main_loop_get_loop)(ml.as_ptr()) };
@@ -364,26 +442,49 @@ fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration
         return Err(emit_client_error("producer", "missing_server"));
     };
 
-    let props = unsafe {
-        (api.props_new)(
-            c"media.type".as_ptr(),
-            c"Audio".as_ptr(),
-            c"media.category".as_ptr(),
-            c"Playback".as_ptr(),
-            c"media.role".as_ptr(),
-            c"Test".as_ptr(),
-            c"node.name".as_ptr(),
-            node_name.as_ptr(),
-            c"node.autoconnect".as_ptr(),
-            c"false".as_ptr(),
-            c"node.always-process".as_ptr(),
-            c"true".as_ptr(),
-            c"node.latency".as_ptr(),
-            REQUESTED_LATENCY_PROP.as_ptr(),
-            c"adapter.auto-port-config".as_ptr(),
-            c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
-            ptr::null::<c_char>(),
-        )
+    let props = if options.autoconnect {
+        // Autoconnect playback leaves driving to the WirePlumber-linked sink (no always-process).
+        unsafe {
+            (api.props_new)(
+                c"media.type".as_ptr(),
+                c"Audio".as_ptr(),
+                c"media.category".as_ptr(),
+                c"Playback".as_ptr(),
+                c"media.role".as_ptr(),
+                c"Test".as_ptr(),
+                c"node.name".as_ptr(),
+                node_name.as_ptr(),
+                c"node.autoconnect".as_ptr(),
+                c"true".as_ptr(),
+                c"node.latency".as_ptr(),
+                REQUESTED_LATENCY_PROP.as_ptr(),
+                c"adapter.auto-port-config".as_ptr(),
+                c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
+    } else {
+        unsafe {
+            (api.props_new)(
+                c"media.type".as_ptr(),
+                c"Audio".as_ptr(),
+                c"media.category".as_ptr(),
+                c"Playback".as_ptr(),
+                c"media.role".as_ptr(),
+                c"Test".as_ptr(),
+                c"node.name".as_ptr(),
+                node_name.as_ptr(),
+                c"node.autoconnect".as_ptr(),
+                c"false".as_ptr(),
+                c"node.always-process".as_ptr(),
+                c"true".as_ptr(),
+                c"node.latency".as_ptr(),
+                REQUESTED_LATENCY_PROP.as_ptr(),
+                c"adapter.auto-port-config".as_ptr(),
+                c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
     };
     let stream = NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
     let Some(stream) = stream else {
@@ -404,6 +505,7 @@ fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration
         min_quantum: 0,
         max_quantum: 0,
         negotiated_ok: false,
+        paused_seen: false,
         streaming_seen: false,
         error_code: None,
     });
@@ -428,16 +530,38 @@ fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration
             stream.as_ptr(),
             PW_DIRECTION_OUTPUT,
             PW_ID_ANY,
-            PW_STREAM_FLAG_MAP_BUFFERS,
+            stream_connect_flags(options.autoconnect),
             params.as_ptr(),
             1,
         )
     };
+    let mut connected_written = false;
+    let mut ready_written = false;
     let loop_res = if connect_rc < 0 {
         Err("stream_connect_failed")
     } else {
-        let deadline = Instant::now() + timeout;
-        unsafe { run_loop_until(pw_loop, deadline, || state.error_code.is_some()) }
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
+        unsafe {
+            run_loop_until(pw_loop, deadline, || {
+                if state.paused_seen && !connected_written {
+                    connected_written = true;
+                    if let Some(path) = options.connected_file.as_deref()
+                        && let Err(code) = write_marker_exclusive(path, b"connected\n")
+                    {
+                        state.error_code = Some(code);
+                    }
+                }
+                if state.streaming_seen && !ready_written {
+                    ready_written = true;
+                    if let Some(path) = options.ready_file.as_deref()
+                        && let Err(code) = write_marker_exclusive(path, b"streaming\n")
+                    {
+                        state.error_code = Some(code);
+                    }
+                }
+                state.error_code.is_some()
+            })
+        }
     };
 
     unsafe {
@@ -456,6 +580,9 @@ fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration
     }
     println!("ipc_role=producer");
     println!("ipc_status=ok");
+    if options.autoconnect {
+        println!("autoconnect=true");
+    }
     println!("negotiated_format_ok={}", state.negotiated_ok);
     println!("streaming_seen={}", state.streaming_seen);
     println!("frames_sent={}", state.frames_sent);
@@ -466,27 +593,23 @@ fn run_producer_initialized(api: &StreamApi, node_name: &CStr, timeout: Duration
     Ok(())
 }
 
-pub(crate) fn run_consumer(
-    lib: &Library,
-    target_frames: usize,
-    timeout_ms: u64,
-    node_name: &str,
-) -> Result<(), u8> {
+pub(crate) fn run_consumer(lib: &Library, options: &ConsumerOptions) -> Result<(), u8> {
     install_signal_handlers(false);
     if let Err(code) = verify_unprivileged_runtime_dir() {
         return Err(emit_client_error("consumer", code));
     }
-    let target = validate_target_frames(target_frames)
+    let target = validate_target_frames(options.target_frames)
         .map_err(|code| emit_client_error("consumer", code))?;
     let api = StreamApi::load(lib)
         .ok_or_else(|| refusal(40, format_args!("missing libpipewire stream symbols")))?;
-    let c_name = CString::new(node_name).map_err(|_| emit_client_error("consumer", "bad_name"))?;
+    let c_name = CString::new(options.node_name.as_str())
+        .map_err(|_| emit_client_error("consumer", "bad_name"))?;
 
     let mut argc = 0;
     let mut argv = ptr::null_mut();
     // SAFETY: pinned PipeWire 1.6.8 C ABI initialization.
     unsafe { (api.init)(&mut argc, &mut argv) };
-    let res = run_consumer_initialized(&api, &c_name, target, Duration::from_millis(timeout_ms));
+    let res = run_consumer_initialized(&api, &c_name, target, options);
     // SAFETY: all PipeWire handles are destroyed before pw_deinit.
     unsafe { (api.deinit)() };
     res
@@ -496,7 +619,7 @@ fn run_consumer_initialized(
     api: &StreamApi,
     node_name: &CStr,
     target_frames: usize,
-    timeout: Duration,
+    options: &ConsumerOptions,
 ) -> Result<(), u8> {
     let ml = NonNull::new(unsafe { (api.main_loop_new)(ptr::null()) })
         .ok_or_else(|| emit_client_error("consumer", "main_loop_failed"))?;
@@ -515,24 +638,50 @@ fn run_consumer_initialized(
         return Err(emit_client_error("consumer", "missing_server"));
     };
 
-    let props = unsafe {
-        (api.props_new)(
-            c"media.type".as_ptr(),
-            c"Audio".as_ptr(),
-            c"media.category".as_ptr(),
-            c"Capture".as_ptr(),
-            c"media.role".as_ptr(),
-            c"Test".as_ptr(),
-            c"node.name".as_ptr(),
-            node_name.as_ptr(),
-            c"node.autoconnect".as_ptr(),
-            c"false".as_ptr(),
-            c"node.latency".as_ptr(),
-            REQUESTED_LATENCY_PROP.as_ptr(),
-            c"adapter.auto-port-config".as_ptr(),
-            c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
-            ptr::null::<c_char>(),
-        )
+    let props = if options.autoconnect {
+        // stream.capture.sink=true asks stock WirePlumber to link this capture stream
+        // to the default audio sink's monitor ports (auto_null:monitor_FL/FR).
+        unsafe {
+            (api.props_new)(
+                c"media.type".as_ptr(),
+                c"Audio".as_ptr(),
+                c"media.category".as_ptr(),
+                c"Capture".as_ptr(),
+                c"media.role".as_ptr(),
+                c"Test".as_ptr(),
+                c"node.name".as_ptr(),
+                node_name.as_ptr(),
+                c"node.autoconnect".as_ptr(),
+                c"true".as_ptr(),
+                c"stream.capture.sink".as_ptr(),
+                c"true".as_ptr(),
+                c"node.latency".as_ptr(),
+                REQUESTED_LATENCY_PROP.as_ptr(),
+                c"adapter.auto-port-config".as_ptr(),
+                c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
+    } else {
+        unsafe {
+            (api.props_new)(
+                c"media.type".as_ptr(),
+                c"Audio".as_ptr(),
+                c"media.category".as_ptr(),
+                c"Capture".as_ptr(),
+                c"media.role".as_ptr(),
+                c"Test".as_ptr(),
+                c"node.name".as_ptr(),
+                node_name.as_ptr(),
+                c"node.autoconnect".as_ptr(),
+                c"false".as_ptr(),
+                c"node.latency".as_ptr(),
+                REQUESTED_LATENCY_PROP.as_ptr(),
+                c"adapter.auto-port-config".as_ptr(),
+                c"{ mode = dsp, monitor = false, control = false, position = preserve }".as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
     };
     let stream = NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
     let Some(stream) = stream else {
@@ -544,11 +693,8 @@ fn run_consumer_initialized(
         return Err(emit_client_error("consumer", "stream_new_failed"));
     };
 
-    let verifier = match StereoWindowVerifier::try_new(
-        target_frames,
-        DEFAULT_MAX_PRIMING_FRAMES,
-        DEFAULT_MAX_START_FRAME,
-    ) {
+    let (max_priming, max_start) = consumer_window_bounds(options.autoconnect);
+    let verifier = match StereoWindowVerifier::try_new(target_frames, max_priming, max_start) {
         Ok(verifier) => verifier,
         Err(code) => {
             unsafe {
@@ -570,6 +716,7 @@ fn run_consumer_initialized(
         min_quantum: 0,
         max_quantum: 0,
         negotiated_ok: false,
+        paused_seen: false,
         streaming_seen: false,
         error_code: None,
     });
@@ -594,19 +741,55 @@ fn run_consumer_initialized(
             stream.as_ptr(),
             PW_DIRECTION_INPUT,
             PW_ID_ANY,
-            PW_STREAM_FLAG_MAP_BUFFERS,
+            stream_connect_flags(options.autoconnect),
             params.as_ptr(),
             1,
         )
     };
+    let mut connected_written = false;
+    let mut ready_written = false;
+    let mut verified_written = false;
     let loop_res = if connect_rc < 0 {
         Err("stream_connect_failed")
     } else {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
         unsafe {
             run_loop_until(pw_loop, deadline, || {
-                state.error_code.is_some()
-                    || !matches!(state.verifier.outcome(), VerifierOutcome::Pending)
+                if state.paused_seen && !connected_written {
+                    connected_written = true;
+                    if let Some(path) = options.connected_file.as_deref()
+                        && let Err(code) = write_marker_exclusive(path, b"connected\n")
+                    {
+                        state.error_code = Some(code);
+                    }
+                }
+                if state.streaming_seen && !ready_written {
+                    ready_written = true;
+                    if let Some(path) = options.ready_file.as_deref()
+                        && let Err(code) = write_marker_exclusive(path, b"streaming\n")
+                    {
+                        state.error_code = Some(code);
+                    }
+                }
+                if state.error_code.is_some() {
+                    return true;
+                }
+                match state.verifier.outcome() {
+                    VerifierOutcome::Pending => false,
+                    VerifierOutcome::Rejected(_) => true,
+                    VerifierOutcome::Verified(_) => {
+                        if !verified_written {
+                            verified_written = true;
+                            if let Some(path) = options.verified_file.as_deref()
+                                && let Err(code) = write_marker_exclusive(path, b"verified\n")
+                            {
+                                state.error_code = Some(code);
+                                return true;
+                            }
+                        }
+                        !options.hold_signal
+                    }
+                }
             })
         }
     };
@@ -631,8 +814,16 @@ fn run_consumer_initialized(
 
     match state.verifier.outcome() {
         VerifierOutcome::Verified(receipt) => {
+            if let Err(code) =
+                check_hold_release(options.hold_signal, STOP_REQUESTED.load(Ordering::SeqCst))
+            {
+                return Err(emit_client_error("consumer", code));
+            }
             println!("ipc_role=consumer");
             println!("ipc_status=ok");
+            if options.autoconnect {
+                println!("autoconnect=true");
+            }
             println!("format=F32LE");
             println!("rate={FRAME_RATE}");
             println!("channels={CHANNELS}");
@@ -664,10 +855,74 @@ fn run_consumer_initialized(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn requested_latency_is_strictly_below_pico4_min_quantum() {
         assert_eq!(REQUESTED_LATENCY_FRAMES, 256);
         assert!(REQUESTED_LATENCY_FRAMES < 1024);
+    }
+
+    #[test]
+    fn stream_connect_flags_opt_in_autoconnect_only() {
+        assert_eq!(stream_connect_flags(false), PW_STREAM_FLAG_MAP_BUFFERS);
+        assert_eq!(
+            stream_connect_flags(true),
+            PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
+        );
+        assert_eq!(
+            consumer_window_bounds(false),
+            (DEFAULT_MAX_PRIMING_FRAMES, DEFAULT_MAX_START_FRAME)
+        );
+        let (priming, start) = consumer_window_bounds(true);
+        assert!(priming > DEFAULT_MAX_PRIMING_FRAMES);
+        assert!(start < (1 << 19));
+    }
+
+    #[test]
+    fn hold_release_requires_stop_signal_when_holding() {
+        assert_eq!(check_hold_release(false, false), Ok(()));
+        assert_eq!(check_hold_release(false, true), Ok(()));
+        assert_eq!(check_hold_release(true, true), Ok(()));
+        assert_eq!(check_hold_release(true, false), Err("hold_timeout"));
+    }
+
+    #[test]
+    fn marker_writer_is_exclusive_mode_0600_and_refuses_symlinks() {
+        let base = std::env::temp_dir().join(format!("frico-audio-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir(&base).unwrap();
+
+        let marker = base.join("ready");
+        assert_eq!(write_marker_exclusive(&marker, b"streaming\n"), Ok(()));
+        let meta = fs::symlink_metadata(&marker).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(fs::read(&marker).unwrap(), b"streaming\n");
+        // Refuses overwrite on existing file.
+        assert_eq!(
+            write_marker_exclusive(&marker, b"again\n"),
+            Err("marker_write_failed")
+        );
+
+        // Refuses symlink at final component (dangling or pointing to file).
+        let link_file = base.join("link-marker");
+        symlink(base.join("target-absent"), &link_file).unwrap();
+        assert_eq!(
+            write_marker_exclusive(&link_file, b"nope\n"),
+            Err("marker_write_failed")
+        );
+
+        // Refuses symlink parent directory.
+        let real_sub = base.join("real-sub");
+        fs::create_dir(&real_sub).unwrap();
+        let link_dir = base.join("link-dir");
+        symlink(&real_sub, &link_dir).unwrap();
+        assert_eq!(
+            write_marker_exclusive(&link_dir.join("child"), b"nope\n"),
+            Err("invalid_marker_path")
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

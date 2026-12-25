@@ -434,6 +434,19 @@ pub fn xr() -> Check {
     )
 }
 
+pub fn audio() -> Check {
+    let path = "/work/runtime/frico-audio";
+    create(path)?;
+    mount(crate::audio::PAYLOAD, path, "", libc::MS_BIND, "")?;
+    mount(
+        "",
+        path,
+        "",
+        libc::MS_BIND | libc::MS_REMOUNT | TMP_FLAGS | libc::MS_RDONLY,
+        "",
+    )
+}
+
 pub fn writable_root() -> Check {
     mount(
         "tmpfs",

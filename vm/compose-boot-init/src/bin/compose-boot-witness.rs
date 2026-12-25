@@ -20,6 +20,7 @@ enum Mode<'a> {
     UserServices,
     Graphics(&'a str),
     UserXr(&'a str, &'a str),
+    UserAudio { client_sha: &'a str, negative: bool },
 }
 
 fn context(bytes: &[u8]) -> Check<(&str, &str, Mode<'_>)> {
@@ -38,20 +39,35 @@ fn context(bytes: &[u8]) -> Check<(&str, &str, Mode<'_>)> {
         (Some(SERVICES_POLICY), None, _) => Mode::Services,
         (Some(SERVICES_POLICY), Some(USER_SERVICES_POLICY), None) => Mode::UserServices,
         (Some(SERVICES_POLICY), Some(USER_SERVICES_POLICY), Some(record)) => {
-            let (mode, manifest) = record.split_once(' ').ok_or("witness_context")?;
-            if mode != graphics::POLICY || !is_hex(manifest, 64) {
+            let (mode, pin) = record.split_once(' ').ok_or("witness_context")?;
+            if !is_hex(pin, 64) {
                 return Err("witness_context");
             }
-            match lines.next() {
-                None => Mode::Graphics(manifest),
-                Some(xr_record) => {
-                    let (xr_mode, xr_manifest) =
-                        xr_record.split_once(' ').ok_or("witness_context")?;
-                    if xr_mode != xr::POLICY || !is_hex(xr_manifest, 64) || lines.next().is_some() {
-                        return Err("witness_context");
+            if mode == graphics::POLICY {
+                match lines.next() {
+                    None => Mode::Graphics(pin),
+                    Some(xr_record) => {
+                        let (xr_mode, xr_manifest) =
+                            xr_record.split_once(' ').ok_or("witness_context")?;
+                        if xr_mode != xr::POLICY
+                            || !is_hex(xr_manifest, 64)
+                            || lines.next().is_some()
+                        {
+                            return Err("witness_context");
+                        }
+                        Mode::UserXr(pin, xr_manifest)
                     }
-                    Mode::UserXr(manifest, xr_manifest)
                 }
+            } else if mode == audio::POLICY || mode == audio::NEGATIVE_POLICY {
+                if lines.next().is_some() {
+                    return Err("witness_context");
+                }
+                Mode::UserAudio {
+                    client_sha: pin,
+                    negative: mode == audio::NEGATIVE_POLICY,
+                }
+            } else {
+                return Err("witness_context");
             }
         }
         _ => return Err("witness_context"),
@@ -144,6 +160,17 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::FAILURE,
             };
         }
+        if role == "--audio-worker" {
+            let negative = match args.next() {
+                None => false,
+                Some(flag) if flag == "--no-wireplumber" && args.next().is_none() => true,
+                _ => return ExitCode::FAILURE,
+            };
+            return match audio::worker(negative) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         return ExitCode::FAILURE;
     }
     let raw = bounded_read("/run/frico-compose/context", 448);
@@ -163,7 +190,10 @@ fn main() -> ExitCode {
             .and_then(|()| {
                 if matches!(
                     mode,
-                    Mode::UserServices | Mode::Graphics(_) | Mode::UserXr(_, _)
+                    Mode::UserServices
+                        | Mode::Graphics(_)
+                        | Mode::UserXr(_, _)
+                        | Mode::UserAudio { .. }
                 ) {
                     user_services::verify_all()
                 } else {
@@ -175,7 +205,10 @@ fn main() -> ExitCode {
                 let emitted = match mode {
                     Mode::Minimal => Ok(()),
                     Mode::Services => emit(nonce, "services", &services_digest),
-                    Mode::UserServices | Mode::Graphics(_) | Mode::UserXr(_, _) => {
+                    Mode::UserServices
+                    | Mode::Graphics(_)
+                    | Mode::UserXr(_, _)
+                    | Mode::UserAudio { .. } => {
                         emit(nonce, "services", &services_digest).and_then(|()| {
                             emit(
                                 nonce,
@@ -188,14 +221,18 @@ fn main() -> ExitCode {
                 if emitted.is_err() {
                     return ExitCode::FAILURE;
                 }
-                let graphics = match mode {
+                let extra = match mode {
                     Mode::Graphics(manifest) => graphics::run(nonce, digest, manifest, None),
                     Mode::UserXr(gfx_manifest, xr_manifest) => {
                         graphics::run(nonce, digest, gfx_manifest, Some(xr_manifest))
                     }
+                    Mode::UserAudio {
+                        client_sha,
+                        negative,
+                    } => audio::run(nonce, digest, client_sha, negative),
                     _ => Ok(()),
                 };
-                if let Err(reason) = graphics {
+                if let Err(reason) = extra {
                     (nonce, reason)
                 } else {
                     return if emit(nonce, "pass", digest).is_ok() {
@@ -275,5 +312,38 @@ mod tests {
         assert!(context(format!("{with_user}{xr_record}").as_bytes()).is_err());
         assert!(context(format!("{with_xr}{xr_record}").as_bytes()).is_err());
         assert!(context(with_xr.replace(&xr_pin, "bad").as_bytes()).is_err());
+
+        let audio_pin = "e".repeat(64);
+        let audio_record = format!("{} {audio_pin}\n", audio::POLICY);
+        let neg_audio_record = format!("{} {audio_pin}\n", audio::NEGATIVE_POLICY);
+        let with_audio = format!("{with_user}{audio_record}");
+        let with_neg_audio = format!("{with_user}{neg_audio_record}");
+        assert!(with_neg_audio.len() <= 448);
+        assert_eq!(
+            context(with_audio.as_bytes()),
+            Ok((
+                &"a".repeat(32)[..],
+                &"b".repeat(64)[..],
+                Mode::UserAudio {
+                    client_sha: &audio_pin,
+                    negative: false,
+                }
+            ))
+        );
+        assert_eq!(
+            context(with_neg_audio.as_bytes()),
+            Ok((
+                &"a".repeat(32)[..],
+                &"b".repeat(64)[..],
+                Mode::UserAudio {
+                    client_sha: &audio_pin,
+                    negative: true,
+                }
+            ))
+        );
+        assert!(context(format!("{with_services}{audio_record}").as_bytes()).is_err());
+        assert!(context(format!("{with_graphics}{audio_record}").as_bytes()).is_err());
+        assert!(context(format!("{with_audio}{xr_record}").as_bytes()).is_err());
+        assert!(context(with_audio.replace(&audio_pin, "bad").as_bytes()).is_err());
     }
 }

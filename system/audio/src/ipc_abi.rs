@@ -11,9 +11,11 @@ pub(crate) const PW_DIRECTION_INPUT: c_int = 0;
 pub(crate) const PW_DIRECTION_OUTPUT: c_int = 1;
 pub(crate) const PW_ID_ANY: u32 = u32::MAX;
 pub(crate) const PW_VERSION_STREAM_EVENTS: u32 = 2;
+pub(crate) const PW_STREAM_FLAG_AUTOCONNECT: u32 = 0x1;
 pub(crate) const PW_STREAM_FLAG_MAP_BUFFERS: u32 = 0x4;
 
 pub(crate) const PW_STREAM_STATE_ERROR: c_int = -1;
+pub(crate) const PW_STREAM_STATE_PAUSED: c_int = 2;
 pub(crate) const PW_STREAM_STATE_STREAMING: c_int = 3;
 
 pub(crate) const SPA_PARAM_ENUM_FORMAT: u32 = 3;
@@ -619,5 +621,15 @@ mod tests {
         unfixated[8] = 3;
         let bad_bytes: Vec<u8> = unfixated.iter().flat_map(|w| w.to_ne_bytes()).collect();
         assert!(parse_audio_format_pod_bytes(&bad_bytes).is_none());
+    }
+
+    #[test]
+    fn stream_flags_and_states_match_pipewire_1_6_8_abi() {
+        assert_eq!(PW_STREAM_FLAG_AUTOCONNECT, 1 << 0);
+        assert_eq!(PW_STREAM_FLAG_MAP_BUFFERS, 1 << 2);
+        assert_eq!(PW_STREAM_FLAG_AUTOCONNECT & PW_STREAM_FLAG_MAP_BUFFERS, 0);
+        assert_eq!(PW_STREAM_STATE_ERROR, -1);
+        assert_eq!(PW_STREAM_STATE_PAUSED, 2);
+        assert_eq!(PW_STREAM_STATE_STREAMING, 3);
     }
 }

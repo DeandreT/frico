@@ -13,9 +13,11 @@ mod spa;
 use std::ffi::{CStr, CString, OsString, c_char};
 use std::fmt::Arguments;
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use abi::{Library, symbol};
+use ipc_client::{ConsumerOptions, ProducerOptions};
 use ipc_supervisor::Scenario;
 use pattern::{DEFAULT_TARGET_FRAMES, validate_target_frames};
 
@@ -38,15 +40,11 @@ enum Mode {
     },
     IpcProducer {
         expected_version: CString,
-        timeout_ms: u64,
-        node_name: String,
-        wait_signal: bool,
+        options: ProducerOptions,
     },
     IpcConsumer {
         expected_version: CString,
-        target_frames: usize,
-        timeout_ms: u64,
-        node_name: String,
+        options: ConsumerOptions,
     },
     IpcSupervisor {
         expected_version: CString,
@@ -89,6 +87,20 @@ fn parse_nonempty_flag(
     }
 }
 
+fn parse_marker_path_flag(
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<PathBuf, &'static str> {
+    let raw = parse_nonempty_flag(args, "invalid_marker_path")?;
+    let path = PathBuf::from(raw);
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path.parent().is_none_or(|p| p.as_os_str().is_empty())
+    {
+        return Err("invalid_marker_path");
+    }
+    Ok(path)
+}
+
 impl Mode {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, &'static str> {
         let mut args = args.into_iter();
@@ -99,47 +111,82 @@ impl Mode {
                 provider: argument(args.next(), WIREPLUMBER_CONFIG),
             }),
             Some("--ipc-producer") => {
-                let mut timeout_ms = 15_000u64;
-                let mut node_name = String::from("frico-ipc-producer");
-                let mut wait_signal = false;
+                let mut options = ProducerOptions {
+                    timeout_ms: 15_000,
+                    node_name: String::from("frico-ipc-producer"),
+                    wait_signal: false,
+                    autoconnect: false,
+                    connected_file: None,
+                    ready_file: None,
+                };
                 while let Some(flag) = args.next() {
                     match flag.to_str() {
-                        Some("--timeout-ms") => timeout_ms = parse_timeout_ms_flag(&mut args)?,
-                        Some("--node-name") => {
-                            node_name = parse_nonempty_flag(&mut args, "invalid_node_name")?;
+                        Some("--timeout-ms") => {
+                            options.timeout_ms = parse_timeout_ms_flag(&mut args)?;
                         }
-                        Some("--wait-signal") => wait_signal = true,
+                        Some("--node-name") => {
+                            options.node_name =
+                                parse_nonempty_flag(&mut args, "invalid_node_name")?;
+                        }
+                        Some("--wait-signal") => options.wait_signal = true,
+                        Some("--autoconnect") => options.autoconnect = true,
+                        Some("--connected-file") => {
+                            options.connected_file = Some(parse_marker_path_flag(&mut args)?);
+                        }
+                        Some("--ready-file") => {
+                            options.ready_file = Some(parse_marker_path_flag(&mut args)?);
+                        }
                         _ => return Err("unknown_ipc_flag"),
                     }
                 }
                 Ok(Self::IpcProducer {
                     expected_version: PIPEWIRE_VERSION.to_owned(),
-                    timeout_ms,
-                    node_name,
-                    wait_signal,
+                    options,
                 })
             }
             Some("--ipc-consumer") => {
-                let mut target_frames = DEFAULT_TARGET_FRAMES;
-                let mut timeout_ms = 15_000u64;
-                let mut node_name = String::from("frico-ipc-consumer");
+                let mut options = ConsumerOptions {
+                    target_frames: DEFAULT_TARGET_FRAMES,
+                    timeout_ms: 15_000,
+                    node_name: String::from("frico-ipc-consumer"),
+                    autoconnect: false,
+                    connected_file: None,
+                    ready_file: None,
+                    verified_file: None,
+                    hold_signal: false,
+                };
                 while let Some(flag) = args.next() {
                     match flag.to_str() {
                         Some("--target-frames") => {
-                            target_frames = parse_target_frames_flag(&mut args)?;
+                            options.target_frames = parse_target_frames_flag(&mut args)?;
                         }
-                        Some("--timeout-ms") => timeout_ms = parse_timeout_ms_flag(&mut args)?,
+                        Some("--timeout-ms") => {
+                            options.timeout_ms = parse_timeout_ms_flag(&mut args)?;
+                        }
                         Some("--node-name") => {
-                            node_name = parse_nonempty_flag(&mut args, "invalid_node_name")?;
+                            options.node_name =
+                                parse_nonempty_flag(&mut args, "invalid_node_name")?;
                         }
+                        Some("--autoconnect") => options.autoconnect = true,
+                        Some("--connected-file") => {
+                            options.connected_file = Some(parse_marker_path_flag(&mut args)?);
+                        }
+                        Some("--ready-file") => {
+                            options.ready_file = Some(parse_marker_path_flag(&mut args)?);
+                        }
+                        Some("--verified-file") => {
+                            options.verified_file = Some(parse_marker_path_flag(&mut args)?);
+                        }
+                        Some("--hold-signal") => options.hold_signal = true,
                         _ => return Err("unknown_ipc_flag"),
                     }
                 }
+                if options.hold_signal && !options.autoconnect {
+                    return Err("hold_requires_autoconnect");
+                }
                 Ok(Self::IpcConsumer {
                     expected_version: PIPEWIRE_VERSION.to_owned(),
-                    target_frames,
-                    timeout_ms,
-                    node_name,
+                    options,
                 })
             }
             Some("--ipc-supervisor") => {
@@ -237,18 +284,8 @@ fn run(mode: &Mode) -> Result<(), u8> {
             spa::probe_null_endpoints(provider)?;
             alsa::probe()
         }
-        Mode::IpcProducer {
-            timeout_ms,
-            node_name,
-            wait_signal,
-            ..
-        } => ipc_client::run_producer(&pipewire, *timeout_ms, node_name, *wait_signal),
-        Mode::IpcConsumer {
-            target_frames,
-            timeout_ms,
-            node_name,
-            ..
-        } => ipc_client::run_consumer(&pipewire, *target_frames, *timeout_ms, node_name),
+        Mode::IpcProducer { options, .. } => ipc_client::run_producer(&pipewire, options),
+        Mode::IpcConsumer { options, .. } => ipc_client::run_consumer(&pipewire, options),
         Mode::IpcSupervisor {
             scenario,
             qemu_cpu,
@@ -317,19 +354,100 @@ mod tests {
             Mode::parse(["--ipc-consumer".into(), "--timeout-ms".into(), "9000".into()]),
             Ok(Mode::IpcConsumer {
                 expected_version: PIPEWIRE_VERSION.to_owned(),
-                target_frames: DEFAULT_TARGET_FRAMES,
-                timeout_ms: 9000,
-                node_name: String::from("frico-ipc-consumer"),
+                options: ConsumerOptions {
+                    target_frames: DEFAULT_TARGET_FRAMES,
+                    timeout_ms: 9000,
+                    node_name: String::from("frico-ipc-consumer"),
+                    autoconnect: false,
+                    connected_file: None,
+                    ready_file: None,
+                    verified_file: None,
+                    hold_signal: false,
+                },
             })
         );
         assert_eq!(
             Mode::parse(["--ipc-producer".into(), "--wait-signal".into()]),
             Ok(Mode::IpcProducer {
                 expected_version: PIPEWIRE_VERSION.to_owned(),
-                timeout_ms: 15_000,
-                node_name: String::from("frico-ipc-producer"),
-                wait_signal: true,
+                options: ProducerOptions {
+                    timeout_ms: 15_000,
+                    node_name: String::from("frico-ipc-producer"),
+                    wait_signal: true,
+                    autoconnect: false,
+                    connected_file: None,
+                    ready_file: None,
+                },
             })
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-consumer".into(),
+                "--autoconnect".into(),
+                "--hold-signal".into(),
+                "--node-name".into(),
+                "frico-user-audio-consumer".into(),
+                "--connected-file".into(),
+                "/run/user/1000/frico-audio/connected".into(),
+                "--ready-file".into(),
+                "/run/user/1000/frico-audio/ready".into(),
+                "--verified-file".into(),
+                "/run/user/1000/frico-audio/verified".into(),
+            ]),
+            Ok(Mode::IpcConsumer {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                options: ConsumerOptions {
+                    target_frames: DEFAULT_TARGET_FRAMES,
+                    timeout_ms: 15_000,
+                    node_name: String::from("frico-user-audio-consumer"),
+                    autoconnect: true,
+                    connected_file: Some(PathBuf::from("/run/user/1000/frico-audio/connected")),
+                    ready_file: Some(PathBuf::from("/run/user/1000/frico-audio/ready")),
+                    verified_file: Some(PathBuf::from("/run/user/1000/frico-audio/verified")),
+                    hold_signal: true,
+                },
+            })
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-producer".into(),
+                "--autoconnect".into(),
+                "--node-name".into(),
+                "frico-user-audio-producer".into(),
+                "--connected-file".into(),
+                "/run/user/1000/frico-audio/prod-connected".into(),
+                "--ready-file".into(),
+                "/run/user/1000/frico-audio/prod-ready".into(),
+            ]),
+            Ok(Mode::IpcProducer {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                options: ProducerOptions {
+                    timeout_ms: 15_000,
+                    node_name: String::from("frico-user-audio-producer"),
+                    wait_signal: false,
+                    autoconnect: true,
+                    connected_file: Some(PathBuf::from(
+                        "/run/user/1000/frico-audio/prod-connected",
+                    )),
+                    ready_file: Some(PathBuf::from("/run/user/1000/frico-audio/prod-ready")),
+                },
+            })
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-consumer".into(), "--hold-signal".into()]),
+            Err("hold_requires_autoconnect")
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-consumer".into(),
+                "--ready-file".into(),
+                "relative/path".into(),
+            ]),
+            Err("invalid_marker_path")
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-producer".into(), "--connected-file".into(), "/".into()]),
+            Err("invalid_marker_path")
         );
         assert_eq!(
             Mode::parse([

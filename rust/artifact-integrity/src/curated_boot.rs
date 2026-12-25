@@ -94,12 +94,17 @@ pub const WITNESS_TARGET_MODE: u16 = 0o644;
 /// Reviewed `vm/compose-boot-init` package files plus the shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "3f38a5b8866600b104924ac08ab7f57bb28a69adc2595192abae069808b0d18d";
+    "7ffd34624a81d40de584a0813030c0eb01bb9cd968f29a827a4affae48e46f74";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
     "vm/compose-boot-init/Cargo.toml",
     "vm/compose-boot-init/README.md",
+    "vm/compose-boot-init/src/audio.rs",
+    "vm/compose-boot-init/src/audio/receipts.rs",
+    "vm/compose-boot-init/src/audio/routing.rs",
+    "vm/compose-boot-init/src/audio/session.rs",
+    "vm/compose-boot-init/src/audio/worker.rs",
     "vm/compose-boot-init/src/bin/compose-boot-witness.rs",
     "vm/compose-boot-init/src/graphics.rs",
     "vm/compose-boot-init/src/graphics/session.rs",
@@ -121,6 +126,7 @@ const GUEST_SHARED_FILES: &[&str] = &[
     "graphics/manifests/holo_core_arm64_lavapipe.json",
     "rust/artifact-integrity/src/elf.rs",
     "rust/artifact-integrity/src/user_service_inputs_policy.rs",
+    "system/audio/src/pattern.rs",
     "vm/compose-init/src/tree.rs",
     "vm/guest-user-gamescope/Cargo.lock",
     "vm/guest-user-gamescope/Cargo.toml",

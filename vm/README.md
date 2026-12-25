@@ -500,6 +500,14 @@ PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
   --lavapipe-packages "$LAVAPIPE_PACKAGES" \
   --kernel-gzip "$PHOENIX_IMAGE_GZ" \
   --work-dir "$WORK"
+
+# 7. Opt-in plain 768 MiB user-session PipeWire + WirePlumber audio proof
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_audio \
+  --packages "$INPUTS" \
+  --user-service-packages "$USER_ARCHIVES" \
+  --kernel-gzip "$PHOENIX_IMAGE_GZ" \
+  --work-dir "$WORK" \
+  --mode routed
 ```
 
 - `boot` omits `/boot-services`, `/boot-user-services`, and `/user-service-payload` from initramfs and requires ordered `handoff` -> `pass` -> clean poweroff evidence.
@@ -507,6 +515,7 @@ PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
 - `boot-user-services` is opt-in and extends `boot-services` with the root-owned mode-`0400` `/boot-user-services` (`foss-compose-user-services-v1\n`) marker and `/user-service-payload` collected by `frico-rs` (`artifact_integrity::user_service_inputs`) from the five pinned FOSS archives. The guest verifies the payload and materializes its 40 regular files and 3 compiled symlinks exclusively into the RAM overlay upper, leaving the sealed Btrfs lower untouched. It runs stock `user@.service` with unmodified `PAMName=systemd-user` (`system-login`/`system-auth`) for one fixed locked non-shadowed RAM account (`frico-user`, UID/GID `1000`, `/run/frico-user`, `/usr/bin/false`) with no privileged helpers, credentials, seat, or interactive login. The host requires the ordered `handoff` -> `services` -> `user-services` -> `pass` -> clean poweroff sequence bound to the run context, services digest, payload, and policy spec, and records explicit boolean outcomes without raw bus, process, or path diagnostics. `verify`, `boot`, and `boot-services` never accept or consume this extra payload.
 - `frico_vm.curated_boot_user_graphics` is opt-in on top of `boot-user-services` (fixed 2304 MiB guest RAM; requires local Pillow, `/usr/bin/zstd`, `mold`, and the 95 pinned Gamescope smoke archives); see [Curated headless user graphics](CURATED_USER_GRAPHICS.md).
 - `frico_vm.curated_boot_user_xr` is opt-in on top of `curated_boot_user_graphics` (fixed 2816 MiB guest RAM; requires local Pillow, `/usr/bin/zstd`, `mold`, `zig`, Khronos OpenXR/Vulkan headers, and the 6 pinned Holo Core Lavapipe archives); see [Curated integrated OpenXR user session](CURATED_USER_XR.md).
+- `frico_vm.curated_boot_user_audio` is opt-in on top of `boot-user-services` (fixed 768 MiB guest RAM, mutually exclusive with graphics and XR; requires `/usr/bin/zig` and vendored nightly `rust-src` with no extra sealed packages); see [Curated user-session audio proof](CURATED_USER_AUDIO.md).
 
 ## Standalone Modes & Tests
 
