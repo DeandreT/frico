@@ -44,6 +44,37 @@ user drop-in can shadow a vendor file; later assignments, `EnvironmentFile=`
 or `UnsetEnvironment=` can change the result. The seed report identifies the
 file only. `inspect` does not evaluate the effective Steam client environment.
 
+## Offline PICO 4 Proton mapping (opt-in, Linux)
+
+The [PICO session report](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/docs/internals/session.md#the-steam-client)
+observed DXVK 3.1 in Proton Experimental rejecting Adreno 650 because
+Turnip lacked `storageBuffer8BitAccess`. Proton 11 stable used DXVK 2.7
+in that test. **`proton-stable` is a moving alias.** Check the versions
+before choosing this workaround. Frico does not test the GPU or run games.
+
+Use only offline copies in a dedicated, owner-only directory named
+`frico-proton-stage` outside home and Steam trees. Supply plain file names
+and repeat `--log` oldest first. For example:
+
+```sh
+frico-rs steam-proton-mapping --stage /mnt/scratch/frico-proton-stage \
+  --config input.vdf --log previous.txt --log current.txt --output proposed.vdf
+```
+
+Following the [PICO mapping contract](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-session/steam-proton-mapping),
+the last non-user recommendation in file order wins. Only unmapped apps
+recommended `proton-experimental-arm64` get `proton-stable`, empty config
+and priority 250. Existing entries and defaults stay intact. The new
+private output contains the **entire sensitive config**, unchanged when
+nothing qualifies. Keep it private. No live discovery, installation or
+startup hook runs; incomplete logs can yield stale recommendations.
+
+Use UTF-8 quoted KeyValues with `//` comments, unique mapping paths and
+decimal app keys. Use single-link regular files, up to four logs, 8 MiB
+per file including output, 50,000 recommended apps and 64 nested blocks.
+The command requires Linux `openat2`, `/proc/self/fd` and a filesystem
+supporting linkable `O_TMPFILE`. It refuses existing output names.
+
 ## SteamVR User Environment
 
 Frico does not auto-activate `steamvr.service`. `frico_xr_session seed-user-config` writes an inert, environment-only user drop-in at `~/.config/systemd/user/steamvr.service.d/60-pico4-env.conf`:

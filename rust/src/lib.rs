@@ -12,6 +12,8 @@ pub mod hardware;
 pub mod image_inspect;
 pub mod kernel;
 mod power;
+#[cfg(target_os = "linux")]
+pub mod proton_mapping;
 pub mod steam_loader;
 pub mod steam_packaged_session;
 pub mod steamos_dtb;
