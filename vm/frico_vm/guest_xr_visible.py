@@ -30,7 +30,7 @@ from ._static_elf import (
     verify_static_aarch64_elf,
 )
 from .guest_compose import ComposeError, directory, regular_at, stamp
-from .guest_xr_visible_evidence import pillow, qualify
+from .guest_xr_visible_evidence import CaptureEyeError, pillow, qualify
 from .initramfs import MAX_DECOMPRESSED_TAR_BYTES
 from .manifest import (
     KernelSpec,
@@ -580,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
             software_only=True,
             pinned_inputs_unchanged=True,
         )
+    except CaptureEyeError as exc:
+        result.update(reason=exc.reason, capture_detail=exc.detail)
     except SmokeError as exc:
         result["reason"] = str(exc)
     except KeyboardInterrupt:

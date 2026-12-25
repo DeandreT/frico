@@ -29,7 +29,22 @@ except ImportError:
     ImageDraw = None
 
 
-def png(kind: str) -> bytes:
+PRIVATE_PATH = "/synthetic/private-visible-input"
+OPTIONS = [
+    value
+    for flag in (
+        "base",
+        "target",
+        "gamescope-inputs",
+        "holo-inputs",
+        "boot-inputs",
+        "work-dir",
+    )
+    for value in ("--" + flag, PRIVATE_PATH)
+]
+
+
+def png(kind: str, *, right_top_misses: int = 0) -> bytes:
     assert Image is not None
     image = Image.new("RGBA", (640, 240), (32, 32, 32, 255))
     if kind != "neutral":
@@ -38,13 +53,21 @@ def png(kind: str) -> bytes:
         colors = [("red", "blue"), ("lime", "yellow")]
         if kind == "swapped":
             colors.reverse()
+        if kind == "wrong_right":
+            colors[1] = ("red", "yellow")
         for index, (bg, middle) in enumerate(colors):
             x = 320 * index
             draw.rectangle((x, 0, x + 319, 239), fill=bg)
             # The shifted impostor has the correct four color areas in the
             # correct halves, but moves both center quadrants off center.
-            y = 0 if kind == "impostor" else 56
+            y = (
+                0
+                if kind == "impostor" or (kind == "impostor_right" and index == 1)
+                else 56
+            )
             draw.rectangle((x + 80, y, x + 239, y + 119), fill=middle)
+        for index in range(right_top_misses):
+            image.putpixel((410 + index % 140, 18 + index // 140), (32, 32, 32, 255))
         if kind == "transparent":
             image.putpixel((0, 0), (255, 0, 0, 0))
     buffer = io.BytesIO()
@@ -62,7 +85,10 @@ def packet(tag: str, value: bytes) -> bytes:
 
 
 def console(
-    *, progress: bytes = b"FRICO_VISIBLE_PROGRESS 43 63 65\n", frames: int = 66
+    *,
+    progress: bytes = b"FRICO_VISIBLE_PROGRESS 43 63 65\n",
+    frames: int = 66,
+    screenshot: bytes | None = None,
 ) -> bytes:
     report = {
         "rendered_frames_submitted": frames,
@@ -79,7 +105,7 @@ def console(
         b"FRICO_VISIBLE_IDENTITY 12345 992 0 0660\n"
         + packet("BASELINE", png("neutral"))
         + b"FRICO_VISIBLE_XCB verified\nFRICO_VISIBLE_FRONT 36\n"
-        + packet("CAPTURE", png("stereo"))
+        + packet("CAPTURE", png("stereo") if screenshot is None else screenshot)
         + progress
         + packet("CLIENT", json.dumps(report).encode())
         + b"FRICO_VISIBLE_CLEAN monado 0 gamescope 0\nFRICO_VISIBLE_SHUTDOWN poweroff\n"
@@ -141,7 +167,126 @@ class VisibleEvidenceTests(unittest.TestCase):
         self.assertEqual(receipt["image_complete_submission"], 63)
         self.assertEqual(receipt["post_image_submission"], 65)
         self.assertEqual(receipt["source_eye_size"], [896, 1007])
+        screenshot = png("stereo")
+        self.assertEqual(
+            receipt["capture"],
+            {
+                "width": 640,
+                "height": 240,
+                "sha256": hashlib.sha256(screenshot).hexdigest(),
+                "left_right_colors": [
+                    {"red": 57600, "blue": 19200, "green": 0, "yellow": 0},
+                    {"red": 0, "blue": 0, "green": 57600, "yellow": 19200},
+                ],
+            },
+        )
+        self.assertNotIn("capture_detail", receipt)
         self.stereo.evaluate_stereo_frame_outcome.assert_called_once()
+
+    def assert_refusal_json(
+        self, raw: bytes, reason: str, detail: dict[str, object] | None = None
+    ) -> None:
+        output = io.StringIO()
+        with (
+            patch.object(
+                visible,
+                "run",
+                side_effect=lambda _args: qualify(0, raw, self.stereo),
+            ),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(visible.main(OPTIONS), 1)
+        expected: dict[str, object] = {
+            "schema_version": 1,
+            "passed": False,
+            "hardware_tested": False,
+            "flashable_image": False,
+            "reason": reason,
+        }
+        if detail is not None:
+            expected["capture_detail"] = detail
+        self.assertEqual(json.loads(output.getvalue()), expected)
+
+    def test_whole_eye_refusal_reports_only_local_color_counts(self) -> None:
+        for tag, side, background, middle, counts in (
+            (
+                "swapped",
+                "left",
+                "red",
+                "blue",
+                {"red": 0, "blue": 0, "green": 57600, "yellow": 19200},
+            ),
+            (
+                "wrong_right",
+                "right",
+                "green",
+                "yellow",
+                {"red": 57600, "blue": 0, "green": 0, "yellow": 19200},
+            ),
+        ):
+            with self.subTest(tag=tag):
+                raw = b"untrusted guest log /private/raw-data\n" + console(
+                    screenshot=png(tag)
+                )
+                self.assert_refusal_json(
+                    raw,
+                    "capture_eye_colors",
+                    {
+                        "eye": side,
+                        "region": "full_eye",
+                        "expected_background": background,
+                        "expected_center": middle,
+                        "counts": counts,
+                    },
+                )
+
+    def test_misplaced_regions_report_first_failing_eye(self) -> None:
+        for tag, side, expected in (
+            ("impostor", "left", "blue"),
+            ("impostor_right", "right", "yellow"),
+        ):
+            with self.subTest(tag=tag):
+                self.assert_refusal_json(
+                    console(screenshot=png(tag)),
+                    "capture_eye_regions",
+                    {
+                        "eye": side,
+                        "region": "center",
+                        "expected": expected,
+                        "matching": 5828,
+                        "required": 11074,
+                    },
+                )
+
+    def test_region_accepts_exactly_95_percent(self) -> None:
+        exact = png("stereo", right_top_misses=168)
+        self.assertEqual(
+            qualify(0, console(screenshot=exact), self.stereo)["capture"],
+            capture(exact, baseline=False),
+        )
+        below = png("stereo", right_top_misses=169)
+        raw = console(screenshot=below)
+        with self.assertRaisesRegex(SmokeError, "^capture_eye_regions$"):
+            qualify(0, raw, self.stereo)
+        self.assert_refusal_json(
+            raw,
+            "capture_eye_regions",
+            {
+                "eye": "right",
+                "region": "top",
+                "expected": "green",
+                "matching": 3191,
+                "required": 3192,
+            },
+        )
+
+    def test_unrelated_refusal_json_keeps_its_shape(self) -> None:
+        self.assert_refusal_json(
+            console(screenshot=png("transparent")), "capture_transparency"
+        )
+        self.assert_refusal_json(
+            b"FRICO_VISIBLE_ERROR=/private/raw-data\n" + console(), "guest_failure"
+        )
 
     def test_wrong_spatial_pattern_and_transparency(self) -> None:
         for tag, reason in (
@@ -513,18 +658,6 @@ class VisibleOfflineTests(unittest.TestCase):
             tar_open.assert_not_called()
 
     def test_missing_pillow_fails_before_inputs(self) -> None:
-        options = [
-            v
-            for flag in (
-                "base",
-                "target",
-                "gamescope-inputs",
-                "holo-inputs",
-                "boot-inputs",
-                "work-dir",
-            )
-            for v in ("--" + flag, "unused-private-path")
-        ]
         try:
             with (
                 patch.dict("sys.modules", {"PIL": None}),
@@ -532,12 +665,12 @@ class VisibleOfflineTests(unittest.TestCase):
             ):
                 captured = io.StringIO()
                 with redirect_stdout(captured):
-                    self.assertEqual(visible.main(options), 1)
+                    self.assertEqual(visible.main(OPTIONS), 1)
                 launch.assert_not_called()
             self.assertEqual(
                 json.loads(captured.getvalue())["reason"], "missing_pillow"
             )
-            self.assertNotIn("unused-private-path", captured.getvalue())
+            self.assertNotIn(PRIVATE_PATH, captured.getvalue())
         except ImportError as exc:
             self.fail(str(exc))
 

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 import json
 import re
 from types import ModuleType
+from typing import Literal, TypedDict
 
 from .guest_gamescope import (
     MAX_CAPTURE_BYTES,
@@ -42,6 +43,38 @@ KNOWN_FAILURES = {
     b"monado_exit",
 }
 
+_Eye = Literal["left", "right"]
+_Color = Literal["red", "blue", "green", "yellow"]
+_Region = Literal["center", "left_side", "right_side", "top", "bottom"]
+_Box = tuple[int, int, int, int]
+
+
+class _EyeColorDetail(TypedDict):
+    eye: _Eye
+    region: Literal["full_eye"]
+    expected_background: _Color
+    expected_center: _Color
+    counts: dict[_Color, int]
+
+
+class _EyeRegionDetail(TypedDict):
+    eye: _Eye
+    region: _Region
+    expected: _Color
+    matching: int
+    required: int
+
+
+class CaptureEyeError(SmokeError):
+    def __init__(
+        self,
+        reason: Literal["capture_eye_colors", "capture_eye_regions"],
+        detail: _EyeColorDetail | _EyeRegionDetail,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
 
 def pillow() -> ModuleType:
     try:
@@ -50,7 +83,7 @@ def pillow() -> ModuleType:
         raise SmokeError("missing_pillow") from exc
 
 
-def rgb_class(r: int, g: int, b: int) -> str | None:
+def rgb_class(r: int, g: int, b: int) -> _Color | None:
     if r >= 150 and g <= 70 and b <= 70:
         return "red"
     if b >= 150 and r <= 70 and g <= 70:
@@ -71,61 +104,77 @@ def capture(png: bytes, *, baseline: bool) -> dict[str, object]:
         raw = image.tobytes()
         return zip(raw[::3], raw[1::3], raw[2::3])
 
-    def region(
+    def region_counts(
         eye: _Image,
-        box: tuple[int, int, int, int],
+        box: _Box,
         predicate: Callable[[int, int, int], bool],
-    ) -> bool:
+    ) -> tuple[int, int]:
         x0, y0, x1, y1 = box
         pixels_here = rgb_data(eye.crop(box))
-        return sum(predicate(*p) for p in pixels_here) * 100 >= 95 * (x1 - x0) * (
-            y1 - y0
-        )
+        area = (x1 - x0) * (y1 - y0)
+        return sum(predicate(*p) for p in pixels_here), (95 * area + 99) // 100
 
     counts = []
-    for index, (bg, center) in enumerate((("red", "blue"), ("green", "yellow"))):
+    patterns: tuple[tuple[_Eye, _Color, _Color], ...] = (
+        ("left", "red", "blue"),
+        ("right", "green", "yellow"),
+    )
+    for index, (side, bg, center) in enumerate(patterns):
         eye = pixels.crop((index * 320, 0, (index + 1) * 320, 240))
-        totals = {"red": 0, "blue": 0, "green": 0, "yellow": 0}
+        totals: dict[_Color, int] = {"red": 0, "blue": 0, "green": 0, "yellow": 0}
         for pixel in rgb_data(eye):
             tag = rgb_class(*pixel)
             if tag:
                 totals[tag] += 1
         counts.append(totals)
         if baseline:
-            require(
-                not any(totals.values())
-                and region(
-                    eye,
-                    (32, 24, 288, 216),
-                    lambda r, g, b: r == g == b and 22 <= r <= 42,
-                ),
-                "baseline_not_neutral",
+            require(not any(totals.values()), "baseline_not_neutral")
+            matching, required = region_counts(
+                eye, (32, 24, 288, 216), lambda r, g, b: r == g == b and 22 <= r <= 42
             )
+            require(matching >= required, "baseline_not_neutral")
             continue
-        require(
+        if not (
             49000 <= totals[bg] <= 64000
             and 13000 <= totals[center] <= 24500
             and not any(
                 value >= 400 for key, value in totals.items() if key not in (bg, center)
-            ),
-            "capture_eye_colors",
-        )
-        boxes = (
-            ((98, 73, 222, 167), center),
-            ((26, 24, 62, 216), bg),
-            ((258, 24, 294, 216), bg),
-            ((90, 18, 230, 42), bg),
-            ((90, 198, 230, 222), bg),
-        )
-        for box, expected in boxes:
-            require(
-                region(
-                    eye,
-                    box,
-                    lambda r, g, b, expected=expected: rgb_class(r, g, b) == expected,
-                ),
-                "capture_eye_regions",
             )
+        ):
+            raise CaptureEyeError(
+                "capture_eye_colors",
+                {
+                    "eye": side,
+                    "region": "full_eye",
+                    "expected_background": bg,
+                    "expected_center": center,
+                    "counts": totals,
+                },
+            )
+        boxes: tuple[tuple[_Region, _Box, _Color], ...] = (
+            ("center", (98, 73, 222, 167), center),
+            ("left_side", (26, 24, 62, 216), bg),
+            ("right_side", (258, 24, 294, 216), bg),
+            ("top", (90, 18, 230, 42), bg),
+            ("bottom", (90, 198, 230, 222), bg),
+        )
+        for label, box, expected in boxes:
+            matching, required = region_counts(
+                eye,
+                box,
+                lambda r, g, b, expected=expected: rgb_class(r, g, b) == expected,
+            )
+            if matching < required:
+                raise CaptureEyeError(
+                    "capture_eye_regions",
+                    {
+                        "eye": side,
+                        "region": label,
+                        "expected": expected,
+                        "matching": matching,
+                        "required": required,
+                    },
+                )
     return {
         "width": SIZE[0],
         "height": SIZE[1],
