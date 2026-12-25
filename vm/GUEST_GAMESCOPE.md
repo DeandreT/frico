@@ -6,6 +6,10 @@ This optional check boots the pinned Phoenix `7.2-15` ARM64 kernel in QEMU and r
 
 Use a Linux host with `qemu-system-aarch64`, Bubblewrap with namespace support, `zstd`, Python 3.10+, and Pillow. Use an existing, caller-owned `0700` work directory outside the checkout and disjoint from the inputs directory, with at least 1.3 GiB of free space.
 
+Use the paired host `frico-rs` from this checkout, installed in the Python
+environment or selected by its trusted absolute path in `FRICO_RS_BIN`. It
+verifies the input stream before Gamescope or visible XR uses the staged copy.
+
 The host QEMU binary, ELF loader and libraries must be available through the read-only `/usr` bind. The sandbox supports merged-`/usr` hosts with the 64-bit loader in `/usr/lib64` or `/usr/lib`. It does not mount separate host `/lib` or `/lib64` trees.
 
 Stage these exact basenames as regular local files in one input directory; do not use symlinks:

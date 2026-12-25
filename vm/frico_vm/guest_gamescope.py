@@ -24,8 +24,10 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from typing import BinaryIO
 
+from ._package_snapshot import PackageSnapshotError, verify_held_vm_input
 from .guest_compose import ComposeError, directory, regular_at, stamp
 from .manifest import (
     MAX_DECOMPRESSED_KERNEL_BYTES,
@@ -114,6 +116,19 @@ def run_bounded(command: list[str], *, timeout: float, limit: int, label: str) -
         require(proc.poll() is not None, f"{label}_cleanup")
 
 
+def _snapshot_chunks(
+    source: BinaryIO, before: tuple[int, int, int, int, int], target: BinaryIO, failure: str
+) -> Iterator[bytes]:
+    remaining = before[2]
+    while remaining:
+        chunk = source.read(min(65536, remaining))
+        require(chunk, failure)
+        require(target.write(chunk) == len(chunk), failure)
+        remaining -= len(chunk)
+        yield chunk
+    require(not source.read(1) and stamp(source) == before, failure)
+
+
 def verified_copy(parent: int, filename: str, size: int, expected: str, destination: Path) -> None:
     """Preflight without following symlinks; assemble only from the verified private copy."""
     require(BASENAME.fullmatch(filename) and type(size) is int and 0 < size <= MAX_INPUT_BYTES
@@ -122,19 +137,16 @@ def verified_copy(parent: int, filename: str, size: int, expected: str, destinat
         with regular_at(parent, filename, failure="invalid_input") as source:
             before = stamp(source)
             require(before[2] == size, "input_size")
-            digest = hashlib.sha256()
-            with destination.open("xb") as target:
-                remaining = size
-                while remaining:
-                    data = source.read(min(MIB, remaining))
-                    require(data, "input_changed")
-                    target.write(data)
-                    digest.update(data)
-                    remaining -= len(data)
-            require(not source.read(1) and stamp(source) == before, "input_changed")
-            require(digest.hexdigest() == expected, "input_digest")
+            with tempfile.TemporaryDirectory(prefix=".frico-input-", dir=destination.parent) as tmp:
+                candidate = Path(tmp) / "input"
+                with candidate.open("xb") as target:
+                    chunks = _snapshot_chunks(source, before, target, "input_changed")
+                    require(verify_held_vm_input("source", size, expected, chunks), "input_digest")
+                os.link(candidate, destination)
     except FileNotFoundError as exc:
         raise SmokeError("missing_input") from exc
+    except PackageSnapshotError as exc:
+        raise SmokeError("input_or_fixture_error") from exc
 
 
 def safe_member(name: str) -> bool:
@@ -161,9 +173,13 @@ def read_guest_run(path: Path, pin: str) -> bytes:
         info = os.fstat(source.fileno())
         require(info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o6022
                 and 64 <= before[2] <= MAX_GUEST_RUN_BYTES, "invalid_guest_run")
-        data = source.read(MAX_GUEST_RUN_BYTES + 1)
-        require(len(data) == before[2] and stamp(source) == before, "invalid_guest_run")
-    require(sha256(data) == pin, "guest_run_digest")
+        with io.BytesIO() as target:
+            chunks = _snapshot_chunks(source, before, target, "invalid_guest_run")
+            try:
+                require(verify_held_vm_input("guest_run", before[2], pin, chunks), "guest_run_digest")
+            except PackageSnapshotError as exc:
+                raise SmokeError("input_or_fixture_error") from exc
+            data = target.getvalue()
     try:
         validate_aarch64_elf_bytes(data, "Gamescope supervisor")
     except ManifestError as exc:
