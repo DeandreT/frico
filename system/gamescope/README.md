@@ -30,6 +30,42 @@ No upstream archives or binaries are stored in this repository. Pin metadata liv
 - `compose-base` emits `<OUT>/base/` (directly usable by `native-build --base-dir <OUT>/base` alongside native manager/audio/Wi-Fi overlays) and a distinct `0600` `<OUT>/composed-manifest.json` so it is never conflated with an unmodified `frico_system_base` `manifest.json`.
 - Strictly excludes Lavapipe (`vulkan-swrast`/`llvm-libs`), legacy `/usr/lib/dri/*` DRIL/swrast stubs, proprietary Valve SteamVR (`/opt/steamvr`), Steam Client, device firmware, SUID/SGID files, `lm_sensors` daemons/configs/utilities, PAM/polkit/sysusers/tmpfiles/udev/systemd service activation policy, and dev headers. Every manifest records `boot_ready: false` and `flashable_image: false`.
 
+## Optional GTK2 and IBus libraries
+
+The [ARM64 client](https://docs.overpressure.org/phoenix/docs/internals/session/#the-steam-client)
+loads GTK2 for the UI and IBus for its web helper. To prepare the libraries
+offline, supply the unmodified `compose-base` output, its original `libxcb`
+archive, and the public FOSS packages listed in
+[`client_libraries.json`](manifests/client_libraries.json). Keep the exact
+filenames, including version epochs. The command does no downloading.
+
+```bash
+PYTHONPATH=system/gamescope/src python3 -m frico_system_gamescope compose-client-libraries \
+  --base-dir /work/composed/base --inputs-dir /work/basepkgs \
+  --inputs-dir /work/clientpkgs --output /work/with-libraries \
+  --probe-loader --format json
+```
+
+Use `/work/with-libraries/base` as the offline system assembly's `--base-dir`.
+The paired `frico-rs` verifies archive snapshots and computes canonical tree
+digests. Only the pinned Gamescope tree is accepted; a different provider,
+broken link or existing addition requires separate review. The builder copies
+the base, adds only missing shared objects, SONAME links and package notices,
+and checks the complete result against a separate pin before publishing `base/`.
+The original `verify-composed-base` contract continues to cover the unextended
+composition. No client, input-method daemon, launch hook or service is included.
+Retain upstream notices and satisfy corresponding-source obligations before
+redistribution; the manifest records the GTK2 source release and digest.
+
+`--probe-loader` requires Linux, Bubblewrap and QEMU AArch64. It runs the
+guest loader and checks each SONAME and its symbols with immediate binding in
+separate guest processes. This checks shared-library loading only. Display,
+fonts, input-method services, Steam and physical hardware remain untested.
+For the optional integration test, set `FRICO_CLIENT_LIBRARY_FIXTURE` to the
+private directory containing `composed/base`, `basepkgs` and `clientpkgs`.
+The test removes selected links only inside a disposable copy and checks
+that missing dependencies and unresolved symbols fail.
+
 ## Stable CLI & Python API (for Root Workflows & Composition)
 
 Run from the repository root with `PYTHONPATH=system/gamescope/src`.

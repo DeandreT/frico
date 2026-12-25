@@ -382,7 +382,11 @@ def _extract_selected_entries(
     thirdparty_zstd: _ThirdPartyZstd | None = None,
 ) -> None:
     """Extract allowlisted clean entries from a verified archive into ``entries_by_path``."""
-    exact_allow = set(pin.extract_files) if pin.role == "reused_from_base" else None
+    exact_allow = (
+        set(pin.extract_files)
+        if pin.role == "reused_from_base" or pin.extract_files
+        else None
+    )
     found_exact: set[str] = set()
 
     with _open_verified_archive(

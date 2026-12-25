@@ -85,26 +85,14 @@ def _parse_sandbox_rtld_now_probe(
     return parsed, errs
 
 
-def _run_verified_sandbox(
-    merged: Path,
-    resolved_tgt: Path | None,
-    *,
+def _closed_runner(
     timeout: int,
     bwrap_bin: str,
     qemu_bin: str,
     qemu_cpu: str,
     import_xr_driver: Callable[[], Any],
-    import_xr_session: Callable[[], Any],
-    trusted_composed_sha: str,
-    rtld_probe_source: str,
-    rtld_libs: Sequence[str],
-    openvr_markers: Sequence[str],
-    parse_rtld_probe: Callable[
-        [dict[str, Any], Sequence[str]], tuple[dict[str, dict[str, Any]], list[str]]
-    ],
-) -> dict[str, Any]:
-    # Only AFTER full content, forbidden-path, and trusted shipped digest verification may
-    # host loader discovery or any subprocess execute.
+) -> Callable[[Path, list[str]], dict[str, Any]]:
+    """Only use after checking the private tree against its shipped digest."""
     xr_smoke = import_xr_driver()
     bwrap_path = shutil.which(bwrap_bin)
     qemu_found = shutil.which(qemu_bin)
@@ -185,6 +173,30 @@ def _run_verified_sandbox(
             "stderr": proc.stderr.strip(),
         }
 
+    return _run_closed
+
+
+def _run_verified_sandbox(
+    merged: Path,
+    resolved_tgt: Path | None,
+    *,
+    timeout: int,
+    bwrap_bin: str,
+    qemu_bin: str,
+    qemu_cpu: str,
+    import_xr_driver: Callable[[], Any],
+    import_xr_session: Callable[[], Any],
+    trusted_composed_sha: str,
+    rtld_probe_source: str,
+    rtld_libs: Sequence[str],
+    openvr_markers: Sequence[str],
+    parse_rtld_probe: Callable[
+        [dict[str, Any], Sequence[str]], tuple[dict[str, dict[str, Any]], list[str]]
+    ],
+) -> dict[str, Any]:
+    _run_closed = _closed_runner(
+        timeout, bwrap_bin, qemu_bin, qemu_cpu, import_xr_driver
+    )
     probes = {
         "ld_list_gamescope": _run_closed(
             merged, ["/usr/lib/ld-linux-aarch64.so.1", "--list", "/usr/bin/gamescope"]
