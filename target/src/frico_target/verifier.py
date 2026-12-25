@@ -27,6 +27,7 @@ import stat
 from types import ModuleType
 from typing import Any, TypeGuard
 
+from . import dsp_helper_asset as _dsp_helper_asset
 from ._imports import import_frico_system
 from ._staged_overlay import (
     IN_OVERLAY_MANIFEST_REL,
@@ -60,6 +61,9 @@ from .standalone_session import (
     STANDALONE_UNIT_REL,
     standalone_asset_identity,
 )
+
+# The VM Btrfs initramfs builder imports this verifier attribute.
+is_static_aarch64_dsp_elf = _dsp_helper_asset.is_static_aarch64_dsp_elf
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MODE_RE = re.compile(r"^[0-7]{4}$")
