@@ -72,6 +72,11 @@ from .curated_boot_fixture import (
     require_curated_fixture_lease,
     verify_curated_fixture,
 )
+from .curated_boot_qemu import (
+    KERNEL_CMDLINE,
+    build_curated_boot_qemu_command,
+)
+from .curated_boot_qemu import QEMU_BIN as _QEMU_BIN
 from .curated_boot_user_services import (
     _BOOT_USER_SERVICES_MARKER_BYTES,
     FOSS_COMPOSE_USER_SERVICES_PROTOCOL,
@@ -89,7 +94,6 @@ from .guest_compose import (
     SHA256,
     ComposeError,
     directory,
-    qemu_command,
     read_at,
     run_bounded,
 )
@@ -119,8 +123,6 @@ FOSS_COMPOSE_SERVICES_PROTOCOL: Literal["foss-compose-services-v1"] = (
     "foss-compose-services-v1"
 )
 _BOOT_SERVICES_MARKER_BYTES = b"foss-compose-services-v1\n"
-KERNEL_CMDLINE = "console=ttyAMA0,115200 rdinit=/init panic=-1 loglevel=4"
-_QEMU_BIN = Path("/usr/bin/qemu-system-aarch64")
 _CARGO_BIN = Path("/usr/bin/cargo")
 _GUEST_RUSTFLAGS = (
     "-Clinker=rust-lld -Clinker-flavor=ld.lld "
@@ -455,6 +457,7 @@ def _build_trusted_guest_artifacts(
     *,
     scratch: Path,
     repo_root: Path = REPO,
+    user_graphics_manifest: Callable[[bytes], str] | None = None,
 ) -> _TrustedBootArtifacts:
     """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
     verify_guest_source_bundle(repo_root)
@@ -472,6 +475,8 @@ def _build_trusted_guest_artifacts(
         "CARGO_BUILD_JOBS": "4",
         "RUSTFLAGS": _GUEST_RUSTFLAGS,
     }
+    if user_graphics_manifest is not None:
+        base_env["RUSTFLAGS"] += " -Zthreads=4"
     common_cmd = [
         str(_CARGO_BIN),
         "+nightly",
@@ -516,6 +521,11 @@ def _build_trusted_guest_artifacts(
 
         # Step 3: build compose-boot-init WITH FRICO_COMPOSE_BOOT_PINS set to absolute path.
         init_env = {**base_env, "FRICO_COMPOSE_BOOT_PINS": str(pins_path)}
+        if user_graphics_manifest is not None:
+            graphics_pin = user_graphics_manifest(witness_raw)
+            if not SHA256.fullmatch(graphics_pin):
+                raise FixtureError("fixture_invalid")
+            init_env["FRICO_USER_GRAPHICS_MANIFEST_SHA256"] = graphics_pin
         subprocess.run(
             [*common_cmd, "--bin", "compose-boot-init"],
             cwd=repo_root,
@@ -624,67 +634,6 @@ def assemble_curated_boot_initramfs(
     entries.extend(selection.target_snapshot.entries)
     compressed = gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
     return _write_readonly_file(output, compressed)
-
-
-def _check_qemu_binary(qemu_bin: Path) -> str:
-    try:
-        st = qemu_bin.lstat()
-    except OSError:
-        raise FixtureError("fixture_tool_failed") from None
-    if (
-        not stat.S_ISREG(st.st_mode)
-        or st.st_uid != 0
-        or st.st_mode & 0o6022
-        or not st.st_mode & 0o111
-    ):
-        raise FixtureError("fixture_invalid")
-    return str(qemu_bin)
-
-
-def build_curated_boot_qemu_command(
-    *,
-    kernel_image: Path,
-    initramfs: Path,
-    volume_fd: int,
-    qemu_bin: Path = _QEMU_BIN,
-) -> list[str]:
-    """Build the fixed QEMU ARM64 `virt` argv with one read-only raw NVMe FDset and no NIC."""
-    if type(volume_fd) is not int or volume_fd < 3:
-        raise FixtureError("fixture_invalid")
-    qemu_path = _check_qemu_binary(qemu_bin)
-    raw_command = qemu_command(qemu_path, kernel_image, initramfs, volume_fd)
-    if not isinstance(raw_command, list) or not all(
-        isinstance(arg, str) for arg in raw_command
-    ):
-        raise FixtureError("fixture_invalid")
-    command: list[str] = [str(arg) for arg in raw_command]
-    command[1:1] = ["-accel", "tcg,thread=single"]
-    if (
-        command[command.index("-machine") + 1] != "virt,gic-version=3"
-        or "-nodefaults" not in command
-        or "-no-reboot" not in command
-        or command[command.index("-nic") + 1] != "none"
-        or command[command.index("-append") + 1] != KERNEL_CMDLINE
-        or command.count("-blockdev") != 2
-        or command.count("-add-fd") != 1
-        or command[command.index("-add-fd") + 1] != f"fd={volume_fd},set=1"
-    ):
-        raise FixtureError("fixture_invalid")
-    blockdevs = [
-        json.loads(command[i + 1])
-        for i, arg in enumerate(command)
-        if arg == "-blockdev"
-    ]
-    if (
-        len(blockdevs) != 2
-        or blockdevs[0].get("driver") != "file"
-        or blockdevs[0].get("filename") != "/dev/fdset/1"
-        or blockdevs[0].get("read-only") is not True
-        or blockdevs[1].get("driver") != "raw"
-        or blockdevs[1].get("read-only") is not True
-    ):
-        raise FixtureError("fixture_invalid")
-    return command
 
 
 def _expected_boot_context(
@@ -797,6 +746,7 @@ def _run_curated_boot(
     | None = None,
     include_boot_services: bool = False,
     user_service_payload: bytes | None = None,
+    user_graphics: bool = False,
 ) -> CuratedBootReport:
     """Execute the complete host boot lifecycle over an unforgeable curated fixture hold."""
     if type(include_boot_services) is not bool:
@@ -806,6 +756,11 @@ def _run_curated_boot(
         include_boot_services=include_boot_services, include_user_services=user_mode
     )
     try:
+        if type(user_graphics) is not bool or (
+            user_graphics
+            and not (user_mode and include_boot_services and initramfs_builder is not None)
+        ):
+            raise FixtureError("fixture_invalid")
         checked_lease = require_curated_fixture_lease(lease)
         if type(timeout) is not int or not 1 <= timeout <= _MAX_BOOT_TIMEOUT:
             raise FixtureError("fixture_invalid")
@@ -897,6 +852,7 @@ def _run_curated_boot(
                         initramfs=initramfs_out,
                         volume_fd=dup_fd,
                         qemu_bin=qemu_bin,
+                        user_graphics=user_graphics,
                     )
                     rc, stop, console = runner(command, dup_fd, scratch, bounded_timeout)
                 finally:

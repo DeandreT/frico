@@ -6,7 +6,7 @@
 //! The payload is verified against the compiled host policy before anything is
 //! written. Nothing here accepts paths, units, commands, or destinations at runtime.
 
-mod parse;
+pub(crate) mod parse;
 mod proof;
 
 pub use proof::verify_all;

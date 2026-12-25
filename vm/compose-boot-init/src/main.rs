@@ -304,6 +304,8 @@ fn boot(nonce: &str) -> Check<Infallible> {
     if user && !services {
         return Err("user_services_input");
     }
+    let graphics_manifest =
+        graphics::admit(user, option_env!("FRICO_USER_GRAPHICS_MANIFEST_SHA256"))?;
     let payload = if user {
         Some(user_services::load_payload(
             Path::new(USER_SERVICES_PAYLOAD),
@@ -346,19 +348,28 @@ fn boot(nonce: &str) -> Check<Infallible> {
     loader::verify(services)?;
     mounts::runtime(services)?;
     write_runtime("frico-compose/witness", &witness, 0o500)?;
-    let context_record = if user {
+    let mut context_record = if user {
         format!("{nonce}\n{context}\n{SERVICES_POLICY}\n{USER_SERVICES_POLICY}\n")
     } else if services {
         format!("{nonce}\n{context}\n{SERVICES_POLICY}\n")
     } else {
         format!("{nonce}\n{context}\n")
     };
+    if let Some(manifest) = &graphics_manifest {
+        use std::fmt::Write as _;
+        writeln!(context_record, "{} {manifest}", graphics::POLICY)
+            .map_err(|_| "graphics_input")?;
+    }
     write_runtime("frico-compose/context", context_record.as_bytes(), 0o400)?;
     stage_units(services, user)?;
     mounts::writable_root()?;
     if let Some(payload) = payload.as_deref() {
         user_services::materialize(Path::new(mounts::ROOT), payload)?;
         user_services::stage_account(Path::new(mounts::ROOT))?;
+    }
+    if graphics_manifest.is_some() {
+        graphics::configure(Path::new(mounts::runtime_path()), Path::new(mounts::ROOT))?;
+        mounts::graphics()?;
     }
     inspect_fs(c"/sysroot", 0x794c_7630, false, false)?;
     mounts::switch_root()?;

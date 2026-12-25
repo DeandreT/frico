@@ -9,6 +9,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+pub mod graphics;
 pub mod services;
 pub mod user_services;
 // Fixed #241 user-service FOSS policy shared verbatim with the host verifier.
