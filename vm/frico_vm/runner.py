@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 import gzip
 import os
 from pathlib import Path
@@ -56,6 +57,8 @@ from .manifest import (
     MAX_DECOMPRESSED_KERNEL_BYTES,
     ManifestError,
     RuntimeManifest,
+    _KernelPinError,
+    _kernel_snapshot,
     sha256_file,
     verify_kernel_file,
 )
@@ -740,53 +743,70 @@ def run_qemu_boot_probe(
         )
     effective_memory_mb = memory_mb if memory_mb is not None else kernel_spec.recommended_memory_mb
 
-    try:
-        kernel_header, kernel_pinned, kernel_errors = verify_kernel_file(
-            kernel_spec,
-            kernel_path,
-            allow_unpinned_kernel=allow_unpinned_kernel,
-        )
-    except ManifestError as exc:
-        raise RunnerError(f"Kernel validation failed: {exc}") from exc
-    if kernel_errors:
-        raise RunnerError("Kernel integrity check failed: " + "; ".join(kernel_errors))
-
     initramfs_sha256: str | None = None
     ext4_sha256_before: str | None = None
     ext4_sha256_after: str | None = None
 
-    if initramfs_path is not None:
-        if not initramfs_path.is_file():
-            raise RunnerError(f"Initramfs file not found: {initramfs_path}")
+    with ExitStack() as kernel_files:
+        image: Path | None = None
+
+        def decompressed_image() -> Path:
+            nonlocal image
+            if workdir is not None:
+                workdir.mkdir(parents=True, exist_ok=True)
+            temporary = kernel_files.enter_context(
+                tempfile.TemporaryDirectory(prefix="frico-vm-kern-", dir=workdir)
+            )
+            image = Path(temporary) / "Image"
+            return image
+
+        pins = ((kernel_spec.size, kernel_spec.sha256),)
+        if (
+            kernel_spec.compressed == "gzip"
+            and kernel_spec.decompressed_size is not None
+            and kernel_spec.decompressed_sha256 is not None
+        ):
+            pins += ((kernel_spec.decompressed_size, kernel_spec.decompressed_sha256),)
         try:
-            _, initramfs_sha256 = sha256_file(initramfs_path)
+            snapshot = kernel_files.enter_context(
+                _kernel_snapshot(kernel_path, None if allow_unpinned_kernel else pins)
+            )
+            kernel_header, kernel_pinned, kernel_errors = verify_kernel_file(
+                kernel_spec,
+                kernel_path,
+                allow_unpinned_kernel=allow_unpinned_kernel,
+                _snapshot=snapshot,
+                _decompressed_output=decompressed_image,
+            )
+        except _KernelPinError as exc:
+            raise RunnerError(f"Kernel integrity check failed: {exc}") from exc
         except ManifestError as exc:
-            raise RunnerError(f"Failed reading initramfs {initramfs_path}: {exc}") from exc
-    else:
-        assert ext4_root_path is not None
-        _, ext4_sha256_before = validate_ext4_image_file(ext4_root_path)
+            raise RunnerError(f"Kernel validation failed: {exc}") from exc
+        if kernel_errors:
+            raise RunnerError("Kernel integrity check failed: " + "; ".join(kernel_errors))
 
-    resolved_qemu = qemu_bin or shutil.which("qemu-system-aarch64")
-    if not resolved_qemu:
-        raise RunnerError("qemu-system-aarch64 not found in PATH")
+        if initramfs_path is not None:
+            if not initramfs_path.is_file():
+                raise RunnerError(f"Initramfs file not found: {initramfs_path}")
+            try:
+                _, initramfs_sha256 = sha256_file(initramfs_path)
+            except ManifestError as exc:
+                raise RunnerError(f"Failed reading initramfs {initramfs_path}: {exc}") from exc
+        else:
+            assert ext4_root_path is not None
+            _, ext4_sha256_before = validate_ext4_image_file(ext4_root_path)
 
-    run_nonce = nonce if nonce is not None else f"frico-{secrets.token_hex(8)}"
-    if not NONCE_PATTERN.match(run_nonce):
-        raise RunnerError(f"Invalid handshake nonce {run_nonce!r}")
+        resolved_qemu = qemu_bin or shutil.which("qemu-system-aarch64")
+        if not resolved_qemu:
+            raise RunnerError("qemu-system-aarch64 not found in PATH")
 
-    temp_kernel_ctx: tempfile.TemporaryDirectory[str] | None = None
-    boot_kernel_path = kernel_path
-    if kernel_header.compressed == "gzip":
-        if workdir is not None:
-            workdir.mkdir(parents=True, exist_ok=True)
-        temp_kernel_ctx = tempfile.TemporaryDirectory(prefix="frico-vm-kern-", dir=workdir)
-        boot_kernel_path = Path(temp_kernel_ctx.name) / "Image"
-        _decompress_gzip_kernel(kernel_path, boot_kernel_path)
+        run_nonce = nonce if nonce is not None else f"frico-{secrets.token_hex(8)}"
+        if not NONCE_PATTERN.match(run_nonce):
+            raise RunnerError(f"Invalid handshake nonce {run_nonce!r}")
 
-    try:
         cmd = build_qemu_command(
             qemu_bin=resolved_qemu,
-            kernel_path=boot_kernel_path,
+            kernel_path=image if image is not None else snapshot.path,
             initramfs_path=initramfs_path,
             ext4_root_path=ext4_root_path,
             cpu=cpu,
@@ -877,10 +897,6 @@ def run_qemu_boot_probe(
             except OSError:
                 pass
             _terminate_process_group(proc)
-    finally:
-        if temp_kernel_ctx is not None:
-            temp_kernel_ctx.cleanup()
-
     elapsed = time.monotonic() - t0
     if ext4_root_path is not None:
         _, ext4_sha256_after = validate_ext4_image_file(ext4_root_path)
