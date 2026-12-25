@@ -11,12 +11,21 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from frico_steamframe import systemd_vm
+from frico_steamframe import _systemd_guest_helper, systemd_vm
 from test_systemd_vm import _make_valid_fixture_manifest
+
+from tests.fixtures import synthetic_static_aarch64_smoke_elf
 
 
 class SystemdKernelSnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(
+            patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                return_value=synthetic_static_aarch64_smoke_elf(),
+            )
+        )
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

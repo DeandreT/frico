@@ -17,9 +17,12 @@ import tarfile
 import tempfile
 from typing import Any
 import unittest
+from unittest.mock import patch
 
+from frico_steamframe import _systemd_guest_helper
 from frico_steamframe.cli import main as cli_main
 from frico_steamframe.systemd_vm import (
+    FRICO_SMOKE_HELPER_RELPATH,
     REQUIRED_CRITICAL_MEMBER_PATHS,
     SystemdVmError,
     build_frico_systemd_unit_entries,
@@ -31,7 +34,7 @@ from frico_steamframe.systemd_vm import (
     verified_systemd_guest_entries,
     verify_systemd_inputs,
 )
-from tests.fixtures import build_elf64_bytes
+from tests.fixtures import build_elf64_bytes, synthetic_static_aarch64_smoke_elf
 
 
 def _make_fake_arm64_kernel_image(size: int = 4096) -> bytes:
@@ -221,6 +224,7 @@ class SystemdVmTests(unittest.TestCase):
     def test_verified_systemd_guest_entries_requires_no_kernel_and_emits_no_char_devices(
         self,
     ) -> None:
+        smoke_elf = synthetic_static_aarch64_smoke_elf()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest_path, inputs_dir = _make_valid_fixture_manifest(
@@ -230,7 +234,13 @@ class SystemdVmTests(unittest.TestCase):
             self.assertFalse(manifest.is_shipped_default)
 
             # Without a kernel file, verified_systemd_guest_entries still succeeds after package checks
-            entries = verified_systemd_guest_entries(manifest, inputs_dir)
+            with patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                return_value=smoke_elf,
+            ) as build_helper:
+                entries = verified_systemd_guest_entries(manifest, inputs_dir)
+                build_helper.assert_called_once()
             by_path = {e.path: e for e in entries}
             self.assertEqual(len(by_path), len(entries))
 
@@ -254,6 +264,7 @@ class SystemdVmTests(unittest.TestCase):
                 "etc/systemd/system/frico-steamframe-ok.service",
                 "etc/systemd/system/frico-steamframe-deliberate-fail.service",
                 "etc/systemd/system/frico-steamframe-report.service",
+                FRICO_SMOKE_HELPER_RELPATH,
                 "bin",
                 "sbin",
                 "usr/sbin",
@@ -266,6 +277,11 @@ class SystemdVmTests(unittest.TestCase):
                 "run",
             ):
                 self.assertIn(expected, by_path)
+            self.assertEqual(
+                by_path[FRICO_SMOKE_HELPER_RELPATH].mode, stat.S_IFREG | 0o755
+            )
+            self.assertEqual(by_path[FRICO_SMOKE_HELPER_RELPATH].data, smoke_elf)
+            self.assertFalse(any(p.endswith(".sh") for p in by_path))
 
             # Smoke units explicitly state non-deployment nature
             self.assertIn(
@@ -273,47 +289,79 @@ class SystemdVmTests(unittest.TestCase):
                 by_path["etc/systemd/system/frico-steamframe-smoke.target"].data,
             )
 
-            # Optional omission of smoke units and static test machine-id for custom integrated runs
-            stripped = verified_systemd_guest_entries(
-                manifest,
-                inputs_dir,
-                include_smoke_units=False,
-                include_test_machine_id=False,
-            )
+            # Optional omission of smoke units and static test machine-id must never invoke Cargo
+            with patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                side_effect=AssertionError("clean root must not build smoke helper"),
+            ) as no_build:
+                stripped = verified_systemd_guest_entries(
+                    manifest,
+                    inputs_dir,
+                    include_smoke_units=False,
+                    include_test_machine_id=False,
+                )
+                no_build.assert_not_called()
             stripped_paths = {e.path for e in stripped}
             self.assertNotIn("etc/machine-id", stripped_paths)
             self.assertNotIn("etc/systemd/system/default.target", stripped_paths)
             self.assertNotIn("etc/systemd/system/frico-steamframe-smoke.target", stripped_paths)
+            self.assertNotIn(FRICO_SMOKE_HELPER_RELPATH, stripped_paths)
             self.assertIn("etc/os-release", stripped_paths)
             self.assertIn("usr/lib/systemd/systemd", stripped_paths)
 
-            # Existing initramfs path STILL requires kernel validation and fails when kernel missing
-            with self.assertRaises(SystemdVmError) as ctx:
+            # Existing initramfs path STILL requires kernel validation and fails before building helper
+            with (
+                patch.object(
+                    _systemd_guest_helper,
+                    "_build_steamframe_smoke_helper",
+                    side_effect=AssertionError("missing kernel must fail before helper build"),
+                ),
+                self.assertRaises(SystemdVmError) as ctx,
+            ):
                 build_systemd_initramfs(manifest, inputs_dir, root / "no-kernel.cpio.gz")
             self.assertIn("Missing kernel input", str(ctx.exception))
 
-            # Tampered package hash is rejected by verified_systemd_guest_entries
+            # Tampered package hash is rejected before building smoke helper
             pkg_file = inputs_dir / "systemd-fixture-257.7-2.2-aarch64.pkg.tar.zst"
             pkg_file.write_bytes(pkg_file.read_bytes() + b"\x00")
-            with self.assertRaises(SystemdVmError) as bad_ctx:
+            with (
+                patch.object(
+                    _systemd_guest_helper,
+                    "_build_steamframe_smoke_helper",
+                    side_effect=AssertionError("bad package must fail before helper build"),
+                ),
+                self.assertRaises(SystemdVmError) as bad_ctx,
+            ):
                 verified_systemd_guest_entries(manifest, inputs_dir)
             self.assertIn("mismatch", str(bad_ctx.exception))
 
     def test_offline_verify_and_deterministic_initramfs_build_with_zst_fixture(self) -> None:
+        smoke_elf = synthetic_static_aarch64_smoke_elf()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest_path, inputs_dir = _make_valid_fixture_manifest(root, include_kernel_file=True)
             manifest = load_systemd_manifest(manifest_path)
 
-            ver = verify_systemd_inputs(manifest, inputs_dir)
+            with patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                side_effect=AssertionError("verify_systemd_inputs must not build smoke helper"),
+            ):
+                ver = verify_systemd_inputs(manifest, inputs_dir)
             self.assertTrue(ver.passed, ver.errors)
             self.assertEqual(len(ver.verified_inputs), 2)
             self.assertFalse(ver.is_shipped_default_manifest)
 
             out1 = root / "initramfs1.cpio.gz"
             out2 = root / "initramfs2.cpio.gz"
-            rep1 = build_systemd_initramfs(manifest, inputs_dir, out1)
-            rep2 = build_systemd_initramfs(manifest, inputs_dir, out2)
+            with patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                return_value=smoke_elf,
+            ):
+                rep1 = build_systemd_initramfs(manifest, inputs_dir, out1)
+                rep2 = build_systemd_initramfs(manifest, inputs_dir, out2)
             self.assertEqual(rep1.sha256, rep2.sha256)
             self.assertFalse(rep1.to_dict()["suitable_for_device_deployment"])
             self.assertIn("etc/systemd/system/frico-steamframe-ok.service", rep1.frico_unit_files)
@@ -321,19 +369,31 @@ class SystemdVmTests(unittest.TestCase):
                 "etc/systemd/system/frico-steamframe-deliberate-fail.service",
                 rep1.frico_unit_files,
             )
+            self.assertIn(FRICO_SMOKE_HELPER_RELPATH, rep1.frico_unit_files)
+            self.assertFalse(any(p.endswith(".sh") for p in rep1.frico_unit_files))
 
-            # Verify valid gzipped newc cpio containing our units, usr/sbin, var/run, and initramfs dev nodes
+            # Verify valid gzipped newc cpio containing our units, static helper, usr/sbin, var/run, and dev nodes
             raw_cpio = gzip.decompress(out1.read_bytes())
             self.assertTrue(raw_cpio.startswith(b"070701"))
             self.assertIn(b"etc/systemd/system/frico-steamframe-smoke.target", raw_cpio)
-            self.assertIn(b"usr/libexec/frico/frico-steamframe-report.sh", raw_cpio)
+            self.assertIn(FRICO_SMOKE_HELPER_RELPATH.encode("ascii"), raw_cpio)
+            self.assertNotIn(b"frico-steamframe-ok.sh", raw_cpio)
+            self.assertNotIn(b"frico-steamframe-fail.sh", raw_cpio)
+            self.assertNotIn(b"frico-steamframe-report.sh", raw_cpio)
             self.assertIn(b"var/run\x00", raw_cpio)
             self.assertIn(b"usr/sbin\x00", raw_cpio)
             self.assertIn(b"dev/console\x00", raw_cpio)
             self.assertIn(b"dev/null\x00", raw_cpio)
 
             # Refuse overwriting existing output
-            with self.assertRaises(SystemdVmError):
+            with (
+                patch.object(
+                    _systemd_guest_helper,
+                    "_build_steamframe_smoke_helper",
+                    return_value=smoke_elf,
+                ),
+                self.assertRaises(SystemdVmError),
+            ):
                 build_systemd_initramfs(manifest, inputs_dir, out1)
 
             # File lookup follows package links and reports both pin mismatches in order.
@@ -482,7 +542,14 @@ class SystemdVmTests(unittest.TestCase):
 
     def test_cli_systemd_manifest_and_verify_missing_inputs(self) -> None:
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with (
+            patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                side_effect=AssertionError("manifest/verify CLI must not build smoke helper"),
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
             rc = cli_main(["systemd-manifest", "--format", "json"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
@@ -493,7 +560,14 @@ class SystemdVmTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as empty_dir:
             buf2 = io.StringIO()
-            with contextlib.redirect_stdout(buf2):
+            with (
+                patch.object(
+                    _systemd_guest_helper,
+                    "_build_steamframe_smoke_helper",
+                    side_effect=AssertionError("verify CLI must not build smoke helper"),
+                ),
+                contextlib.redirect_stdout(buf2),
+            ):
                 rc2 = cli_main(
                     ["verify-systemd-inputs", "--inputs-dir", empty_dir, "--format", "json"]
                 )
@@ -503,13 +577,41 @@ class SystemdVmTests(unittest.TestCase):
             self.assertGreaterEqual(len(vpayload["errors"]), 20)
 
     def test_modular_unit_entries_helper_exports_all_frico_units(self) -> None:
-        entries = build_frico_systemd_unit_entries()
-        paths = {e.path for e in entries}
-        self.assertIn("etc/systemd/system/frico-steamframe-smoke.target", paths)
-        self.assertIn("etc/systemd/system/default.target", paths)
-        self.assertIn("etc/systemd/system/frico-steamframe-ok.service", paths)
-        self.assertIn("etc/systemd/system/frico-steamframe-deliberate-fail.service", paths)
-        self.assertIn("etc/systemd/system/frico-steamframe-report.service", paths)
+        smoke_elf = synthetic_static_aarch64_smoke_elf()
+        with patch.object(
+            _systemd_guest_helper,
+            "_build_steamframe_smoke_helper",
+            return_value=smoke_elf,
+        ):
+            entries = build_frico_systemd_unit_entries()
+        by_path = {e.path: e for e in entries}
+        self.assertEqual(
+            set(by_path),
+            {
+                "etc/systemd/system/frico-steamframe-smoke.target",
+                "etc/systemd/system/default.target",
+                "etc/systemd/system/frico-steamframe-ok.service",
+                "etc/systemd/system/frico-steamframe-deliberate-fail.service",
+                "etc/systemd/system/frico-steamframe-report.service",
+                FRICO_SMOKE_HELPER_RELPATH,
+            },
+        )
+        self.assertIn(
+            b"ExecStart=/usr/libexec/frico/frico-steamframe-smoke ok\n",
+            by_path["etc/systemd/system/frico-steamframe-ok.service"].data,
+        )
+        self.assertIn(
+            b"ExecStart=/usr/libexec/frico/frico-steamframe-smoke fail\n",
+            by_path["etc/systemd/system/frico-steamframe-deliberate-fail.service"].data,
+        )
+        self.assertIn(
+            b"ExecStart=/usr/libexec/frico/frico-steamframe-smoke report\n",
+            by_path["etc/systemd/system/frico-steamframe-report.service"].data,
+        )
+        self.assertEqual(
+            by_path[FRICO_SMOKE_HELPER_RELPATH].mode, stat.S_IFREG | 0o755
+        )
+        self.assertEqual(by_path[FRICO_SMOKE_HELPER_RELPATH].data, smoke_elf)
 
 
 if __name__ == "__main__":

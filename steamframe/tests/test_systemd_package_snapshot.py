@@ -22,10 +22,10 @@ import unittest
 from unittest.mock import patch
 
 from compression import zstd
-from frico_steamframe import systemd_vm
+from frico_steamframe import _systemd_guest_helper, systemd_vm
 from test_systemd_vm import _make_fake_arm64_kernel_image, _make_valid_fixture_manifest
 
-from tests.fixtures import build_elf64_bytes
+from tests.fixtures import build_elf64_bytes, synthetic_static_aarch64_smoke_elf
 
 
 def _tar_member(
@@ -152,6 +152,13 @@ def _make_mock_qemu(
 
 class SystemdPackageSnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.build_helper = self.enterContext(
+            patch.object(
+                _systemd_guest_helper,
+                "_build_steamframe_smoke_helper",
+                return_value=synthetic_static_aarch64_smoke_elf(),
+            )
+        )
         self.root = Path(self.enterContext(TemporaryDirectory(prefix="sf-pkg-snap-")))
         self.manifest_path, self.inputs = _make_valid_fixture_manifest(self.root)
         self.manifest = systemd_vm.load_systemd_manifest(self.manifest_path)
@@ -216,6 +223,7 @@ class SystemdPackageSnapshotTests(unittest.TestCase):
                             manifest, inputs_dir=self.inputs, qemu_bin=str(self.qemu)
                         )
                     command.assert_not_called()
+                self.build_helper.assert_not_called()
                 self.assertFalse(out_direct.exists())
                 self.assertFalse(out_build.exists())
 
@@ -517,6 +525,7 @@ class SystemdPackageSnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(systemd_vm.SystemdVmError, "Rust Arch index"):
                 self._run_probe()
             command.assert_not_called()
+        self.build_helper.assert_not_called()
         self.assertFalse(out_idx.exists())
 
     def test_legacy_parity_hardlinks_symlinks_order_resolution_and_cpio(self) -> None:
