@@ -36,8 +36,8 @@ PYTHONPATH=target/src python3 -m frico_target stage \
   --output /path/to/pico4-stage
 
 # Optional opt-in: also stage the unprivileged standalone Monado (Basalt) launcher and
-# disabled-by-default systemd user unit (requires FRICO_STANDALONE_SESSION_BIN; also
-# requires FRICO_DSP_RUNTIME_BIN with --profile default, omitted with --profile xr-core)
+# disabled-by-default systemd user unit. Set both FRICO_STANDALONE_SESSION_BIN
+# and FRICO_DSP_RUNTIME_BIN for every standalone stage.
 PYTHONPATH=target/src python3 -m frico_target stage \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS \
@@ -61,7 +61,7 @@ PYTHONPATH=target/src python3 -m frico_target prerequisites
 Pinned static ARM64 helpers required for new stages:
 
 - **`--profile default`:** `FRICO_DSP_RUNTIME_BIN` ([docs/pico4-dsp-runtime.md](docs/pico4-dsp-runtime.md#offline-build-and-staging)).
-- **`--include-standalone-session` (`default` or `xr-core`):** `FRICO_STANDALONE_SESSION_BIN` ([docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md#offline-asset)); `--profile xr-core` needs only this helper.
+- **`--include-standalone-session` (all profiles and custom selections):** Set both `FRICO_STANDALONE_SESSION_BIN` ([build instructions](docs/pico4-standalone-rust.md#offline-asset)) and `FRICO_DSP_RUNTIME_BIN`. Only `default` installs the DSP helper.
 - **`plan`, read-only `verify`, and `--profile xr-core` without `--include-standalone-session`:** neither ARM64 helper is required (only paired host `frico-rs` for `plan` and `verify`).
 
 ### Verification Scope
