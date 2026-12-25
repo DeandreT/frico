@@ -8,11 +8,13 @@ use std::process::ExitCode;
 
 use artifact_integrity::curated_boot::{
     AdmissionError, MAX_CONSOLE_BYTES, MAX_STATIC_ARTIFACT_BYTES, boot_context_sha256,
-    boot_services_digest_sha256, format_compose_boot_pins, is_static_aarch64_exec,
-    verify_boot_evidence, verify_boot_services_evidence, verify_disk_owners,
-    verify_guest_source_bundle, verify_readback, verify_staged,
+    boot_services_digest_sha256, boot_user_services_digest_sha256, format_compose_boot_pins,
+    is_static_aarch64_exec, verify_boot_evidence, verify_boot_services_evidence,
+    verify_boot_user_services_evidence, verify_disk_owners, verify_guest_source_bundle,
+    verify_readback, verify_staged,
 };
 use artifact_integrity::digest::Sha256Digest;
+use artifact_integrity::user_service_inputs::collect_verified_payload;
 use clap::ValueEnum;
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::process::{getegid, geteuid};
@@ -29,6 +31,9 @@ pub(crate) enum Operation {
     BootEvidence,
     BootServicesDigest,
     BootServicesEvidence,
+    UserServicePayload,
+    BootUserServicesDigest,
+    BootUserServicesEvidence,
 }
 
 fn open_cwd(require_0700: bool) -> Result<(rustix::fd::OwnedFd, (u32, u32)), AdmissionError> {
@@ -193,6 +198,54 @@ fn run_boot_context() -> ExitCode {
     }
 }
 
+/// Authenticate the five fixed user-service archives in the current directory
+/// and write one header line plus the exact verified payload to stdout.
+fn run_user_service_payload() -> ExitCode {
+    let Ok((dir, _owner)) = open_cwd(false) else {
+        println!("fixture_user_service_inputs");
+        return ExitCode::from(2);
+    };
+    let payload = match collect_verified_payload(dir.as_fd()) {
+        Ok(payload) => payload,
+        Err(_) => {
+            println!("fixture_user_service_inputs");
+            return ExitCode::from(2);
+        }
+    };
+    let header = format!(
+        "curated_user_service_payload_v1 {} {} {}\n",
+        payload.as_bytes().len(),
+        payload.payload_sha256().to_hex(),
+        payload.spec_identity_sha256().to_hex(),
+    );
+    let mut out = io::stdout().lock();
+    if out
+        .write_all(header.as_bytes())
+        .and_then(|()| out.write_all(payload.as_bytes()))
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_boot_user_services_digest() -> ExitCode {
+    let Ok(line) = read_bounded_line(128) else {
+        println!("{}", AdmissionError::Invalid);
+        return ExitCode::from(2);
+    };
+    let Ok(context_sha) = Sha256Digest::parse_strict(&line) else {
+        println!("{}", AdmissionError::Invalid);
+        return ExitCode::from(2);
+    };
+    println!(
+        "{}",
+        boot_user_services_digest_sha256(&context_sha).to_hex()
+    );
+    ExitCode::SUCCESS
+}
+
 fn run_boot_services_digest() -> ExitCode {
     let Ok(line) = read_bounded_line(128) else {
         println!("{}", AdmissionError::Invalid);
@@ -206,7 +259,14 @@ fn run_boot_services_digest() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_boot_evidence(require_services: bool) -> ExitCode {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    Minimal,
+    Services,
+    UserServices,
+}
+
+fn run_boot_evidence(mode: Evidence) -> ExitCode {
     let mut payload = Vec::new();
     let max_total = MAX_CONSOLE_BYTES + 128;
     let Ok(n) = io::stdin()
@@ -238,18 +298,23 @@ fn run_boot_evidence(require_services: bool) -> ExitCode {
         return ExitCode::from(2);
     };
     let console = &payload[nl + 1..];
-    let outcome = if require_services {
-        verify_boot_services_evidence(parts[0], &expected, console)
-    } else {
-        verify_boot_evidence(parts[0], &expected, console)
+    let (outcome, token) = match mode {
+        Evidence::Minimal => (
+            verify_boot_evidence(parts[0], &expected, console),
+            "curated_boot_evidence_pass_v1",
+        ),
+        Evidence::Services => (
+            verify_boot_services_evidence(parts[0], &expected, console),
+            "curated_boot_services_evidence_pass_v1",
+        ),
+        Evidence::UserServices => (
+            verify_boot_user_services_evidence(parts[0], &expected, console),
+            "curated_boot_user_services_evidence_pass_v1",
+        ),
     };
     match outcome {
         Ok(()) => {
-            if require_services {
-                println!("curated_boot_services_evidence_pass_v1");
-            } else {
-                println!("curated_boot_evidence_pass_v1");
-            }
+            println!("{token}");
             ExitCode::SUCCESS
         }
         Err(reason) => {
@@ -280,7 +345,10 @@ fn check(operation: Operation) -> Result<(), AdmissionError> {
         | Operation::BootContext
         | Operation::BootEvidence
         | Operation::BootServicesDigest
-        | Operation::BootServicesEvidence => Err(AdmissionError::Invalid),
+        | Operation::BootServicesEvidence
+        | Operation::UserServicePayload
+        | Operation::BootUserServicesDigest
+        | Operation::BootUserServicesEvidence => Err(AdmissionError::Invalid),
     }
 }
 
@@ -289,9 +357,12 @@ pub(crate) fn run(operation: Operation) -> ExitCode {
         Operation::StaticElf => run_static_elf(),
         Operation::BootPins => run_boot_pins(),
         Operation::BootContext => run_boot_context(),
-        Operation::BootEvidence => run_boot_evidence(false),
+        Operation::BootEvidence => run_boot_evidence(Evidence::Minimal),
         Operation::BootServicesDigest => run_boot_services_digest(),
-        Operation::BootServicesEvidence => run_boot_evidence(true),
+        Operation::BootServicesEvidence => run_boot_evidence(Evidence::Services),
+        Operation::UserServicePayload => run_user_service_payload(),
+        Operation::BootUserServicesDigest => run_boot_user_services_digest(),
+        Operation::BootUserServicesEvidence => run_boot_evidence(Evidence::UserServices),
         _ => match check(operation) {
             Ok(()) => {
                 println!("curated_fixture_verified_v1");

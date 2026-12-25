@@ -21,10 +21,13 @@ use sha2::{Digest, Sha256};
 use crate::confined::{hash_regular_from_start, lstat_at, os_name};
 use crate::digest::Sha256Digest;
 use crate::elf::{EM_AARCH64, Header, PT_DYNAMIC, PT_INTERP, PT_LOAD, Segment};
+use crate::user_service_inputs::policy::{AGGREGATE_PAYLOAD_SHA256, SPEC_IDENTITY_SHA256};
 
 pub const FOSS_COMPOSE_BOOT_PROTOCOL: &str = "foss-compose-boot-v1";
 pub const FOSS_COMPOSE_SERVICES_PROTOCOL: &str = "foss-compose-services-v1";
 pub const BOOT_SERVICES_FILE_CONTENT: &[u8] = b"foss-compose-services-v1\n";
+pub const FOSS_COMPOSE_USER_SERVICES_PROTOCOL: &str = "foss-compose-user-services-v1";
+pub const BOOT_USER_SERVICES_FILE_CONTENT: &[u8] = b"foss-compose-user-services-v1\n";
 pub const CURATED_PARTITION_NAME: &str = "curated-foss-system";
 pub const CURATED_VOLUME_BYTES: u64 = 1024 * 1024 * 1024;
 pub const CURATED_SUBVOLID: u64 = 5;
@@ -95,7 +98,7 @@ pub const WITNESS_TARGET_MODE: u16 = 0o644;
 /// Reviewed `vm/compose-boot-init` package files plus the two shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "234de9a8d0808ef1c0f39f1e809fd33f1772c046ae0e59f133277d1cc23f4089";
+    "1cb1b38f9a1e3fdd0f4c2867de16a3c32e95e7ab17b1078d8c422b566691ba57";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
@@ -110,9 +113,13 @@ const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/src/pins.rs",
     "vm/compose-boot-init/src/services.rs",
     "vm/compose-boot-init/src/services/parse.rs",
+    "vm/compose-boot-init/src/user_services.rs",
+    "vm/compose-boot-init/src/user_services/parse.rs",
+    "vm/compose-boot-init/src/user_services/proof.rs",
 ];
 const GUEST_SHARED_FILES: &[&str] = &[
     "rust/artifact-integrity/src/elf.rs",
+    "rust/artifact-integrity/src/user_service_inputs_policy.rs",
     "vm/compose-init/src/tree.rs",
 ];
 
@@ -825,6 +832,37 @@ pub fn boot_services_digest_sha256(context_sha256: &Sha256Digest) -> Sha256Diges
     Sha256Digest::of(preimage.as_bytes())
 }
 
+/// Compute the authoritative `foss-compose-user-services-v1` marker SHA-256 from
+/// the exact 12 LF-terminated ASCII lines bound to the run's `context_sha256`,
+/// its services digest, and the fixed user-service payload and spec identities.
+pub fn boot_user_services_digest_sha256(context_sha256: &Sha256Digest) -> Sha256Digest {
+    let preimage = format!(
+        "{FOSS_COMPOSE_USER_SERVICES_PROTOCOL}\n\
+         {}\n\
+         {}\n\
+         {AGGREGATE_PAYLOAD_SHA256}\n\
+         {SPEC_IDENTITY_SHA256}\n\
+         user-payload\n\
+         user-account\n\
+         user-pam-session\n\
+         user-manager\n\
+         user-cgroup-delegation\n\
+         user-bus\n\
+         user-service\n",
+        context_sha256.to_hex(),
+        boot_services_digest_sha256(context_sha256).to_hex(),
+    );
+    Sha256Digest::of(preimage.as_bytes())
+}
+
+/// Ordered marker set required between `handoff` and `pass`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceMode {
+    Minimal,
+    Services,
+    UserServices,
+}
+
 fn is_valid_fail_code(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= 48
@@ -866,7 +904,7 @@ pub fn verify_boot_evidence(
     expected_context: &Sha256Digest,
     console: &[u8],
 ) -> Result<(), BootEvidenceError> {
-    verify_evidence_inner(nonce, expected_context, console, false)
+    verify_evidence_inner(nonce, expected_context, console, EvidenceMode::Minimal)
 }
 
 /// Strictly verify `foss-compose-services-v1` QEMU serial console evidence:
@@ -880,21 +918,37 @@ pub fn verify_boot_services_evidence(
     expected_context: &Sha256Digest,
     console: &[u8],
 ) -> Result<(), BootEvidenceError> {
-    verify_evidence_inner(nonce, expected_context, console, true)
+    verify_evidence_inner(nonce, expected_context, console, EvidenceMode::Services)
+}
+
+/// Strictly verify `foss-compose-user-services-v1` QEMU serial console evidence:
+/// exactly one each of `handoff`, `services`, `user-services`, and `pass`, strictly
+/// in that order with the expected digests, no `fail`, no stray or duplicate
+/// markers, and clean `reboot: Power down` strictly after `pass`.
+pub fn verify_boot_user_services_evidence(
+    nonce: &str,
+    expected_context: &Sha256Digest,
+    console: &[u8],
+) -> Result<(), BootEvidenceError> {
+    verify_evidence_inner(nonce, expected_context, console, EvidenceMode::UserServices)
 }
 
 fn verify_evidence_inner(
     nonce: &str,
     expected_context: &Sha256Digest,
     console: &[u8],
-    require_services: bool,
+    mode: EvidenceMode,
 ) -> Result<(), BootEvidenceError> {
     if !is_valid_boot_nonce(nonce) || console.len() > MAX_CONSOLE_BYTES {
         return Err(BootEvidenceError::InvalidInput);
     }
+    let require_services = mode != EvidenceMode::Minimal;
+    let require_user = mode == EvidenceMode::UserServices;
     let expected_services = require_services.then(|| boot_services_digest_sha256(expected_context));
+    let expected_user = require_user.then(|| boot_user_services_digest_sha256(expected_context));
     let mut handoff_line: Option<usize> = None;
     let mut services_line: Option<usize> = None;
+    let mut user_line: Option<usize> = None;
     let mut pass_line: Option<usize> = None;
     let mut poweroff_after_pass = false;
 
@@ -931,7 +985,11 @@ fn verify_evidence_inner(
                 return Err(BootEvidenceError::GuestFailed(parts[3].to_owned()));
             }
             "handoff" => {
-                if handoff_line.is_some() || services_line.is_some() || pass_line.is_some() {
+                if handoff_line.is_some()
+                    || services_line.is_some()
+                    || user_line.is_some()
+                    || pass_line.is_some()
+                {
                     return Err(BootEvidenceError::InvalidEvidence);
                 }
                 let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
@@ -949,7 +1007,11 @@ fn verify_evidence_inner(
                 let Some(h_idx) = handoff_line else {
                     return Err(BootEvidenceError::InvalidEvidence);
                 };
-                if services_line.is_some() || pass_line.is_some() || index <= h_idx {
+                if services_line.is_some()
+                    || user_line.is_some()
+                    || pass_line.is_some()
+                    || index <= h_idx
+                {
                     return Err(BootEvidenceError::InvalidEvidence);
                 }
                 let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
@@ -960,17 +1022,36 @@ fn verify_evidence_inner(
                 }
                 services_line = Some(index);
             }
+            "user-services" => {
+                let Some(ref expected_usr) = expected_user else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                let Some(s_idx) = services_line else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                if user_line.is_some() || pass_line.is_some() || index <= s_idx {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                }
+                let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                if !observed.ct_eq(expected_usr) {
+                    return Err(BootEvidenceError::ContextMismatch);
+                }
+                user_line = Some(index);
+            }
             "pass" => {
                 let Some(h_idx) = handoff_line else {
                     return Err(BootEvidenceError::InvalidEvidence);
                 };
-                let min_prev = if require_services {
-                    let Some(s_idx) = services_line else {
-                        return Err(BootEvidenceError::InvalidEvidence);
-                    };
-                    s_idx
-                } else {
-                    h_idx
+                let min_prev = match mode {
+                    EvidenceMode::Minimal => h_idx,
+                    EvidenceMode::Services => {
+                        services_line.ok_or(BootEvidenceError::InvalidEvidence)?
+                    }
+                    EvidenceMode::UserServices => {
+                        user_line.ok_or(BootEvidenceError::InvalidEvidence)?
+                    }
                 };
                 if pass_line.is_some() || index <= min_prev {
                     return Err(BootEvidenceError::InvalidEvidence);
@@ -989,6 +1070,7 @@ fn verify_evidence_inner(
 
     if handoff_line.is_none()
         || (require_services && services_line.is_none())
+        || (require_user && user_line.is_none())
         || pass_line.is_none()
     {
         return Err(BootEvidenceError::Incomplete);

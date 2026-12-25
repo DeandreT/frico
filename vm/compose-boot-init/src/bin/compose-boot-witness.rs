@@ -13,7 +13,14 @@ const OVERLAY_MAGIC: u64 = 0x794c_7630;
 const BTRFS_MAGIC: u64 = 0x9123_683e;
 const TMPFS_MAGIC: u64 = libc::TMPFS_MAGIC as u64;
 
-fn context(bytes: &[u8]) -> Check<(&str, &str, bool)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Minimal,
+    Services,
+    UserServices,
+}
+
+fn context(bytes: &[u8]) -> Check<(&str, &str, Mode)> {
     let text = std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
@@ -24,12 +31,13 @@ fn context(bytes: &[u8]) -> Check<(&str, &str, bool)> {
     if !is_hex(nonce, 32) || !is_hex(digest, 64) {
         return Err("witness_context");
     }
-    let services = match lines.next() {
-        None => false,
-        Some(policy) if policy == SERVICES_POLICY && lines.next().is_none() => true,
-        Some(_) => return Err("witness_context"),
+    let mode = match (lines.next(), lines.next(), lines.next()) {
+        (None, _, _) => Mode::Minimal,
+        (Some(SERVICES_POLICY), None, _) => Mode::Services,
+        (Some(SERVICES_POLICY), Some(USER_SERVICES_POLICY), None) => Mode::UserServices,
+        _ => return Err("witness_context"),
     };
-    Ok((nonce, digest, services))
+    Ok((nonce, digest, mode))
 }
 
 fn witness(nonce: &str) -> Check {
@@ -104,26 +112,43 @@ fn witness(nonce: &str) -> Check {
 }
 
 fn main() -> ExitCode {
-    let raw = bounded_read("/run/frico-compose/context", 128);
+    let raw = bounded_read("/run/frico-compose/context", 192);
     let result = raw
         .as_deref()
         .map_err(|_| "witness_context")
         .and_then(context);
     let outcome = match result {
-        Ok((nonce, digest, run_services)) => match witness(nonce).and_then(|()| {
-            if run_services {
-                services::verify_all()
-            } else {
-                Ok(())
-            }
-        }) {
-            Ok(()) => {
-                let emitted = if run_services {
-                    emit(nonce, "services", &services_digest(digest))
-                        .and_then(|()| emit(nonce, "pass", digest))
+        Ok((nonce, digest, mode)) => match witness(nonce)
+            .and_then(|()| {
+                if mode == Mode::Minimal {
+                    Ok(())
                 } else {
-                    emit(nonce, "pass", digest)
-                };
+                    services::verify_all()
+                }
+            })
+            .and_then(|()| {
+                if mode == Mode::UserServices {
+                    user_services::verify_all()
+                } else {
+                    Ok(())
+                }
+            }) {
+            Ok(()) => {
+                let services_digest = services_digest(digest);
+                let emitted = match mode {
+                    Mode::Minimal => Ok(()),
+                    Mode::Services => emit(nonce, "services", &services_digest),
+                    Mode::UserServices => {
+                        emit(nonce, "services", &services_digest).and_then(|()| {
+                            emit(
+                                nonce,
+                                "user-services",
+                                &user_services_digest(digest, &services_digest),
+                            )
+                        })
+                    }
+                }
+                .and_then(|()| emit(nonce, "pass", digest));
                 return if emitted.is_ok() {
                     ExitCode::SUCCESS
                 } else {
@@ -147,12 +172,24 @@ mod tests {
         let minimal = format!("{}\n{}\n", "a".repeat(32), "b".repeat(64));
         assert_eq!(
             context(minimal.as_bytes()),
-            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], false))
+            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], Mode::Minimal))
         );
         let with_services = format!("{minimal}{SERVICES_POLICY}\n");
         assert_eq!(
             context(with_services.as_bytes()),
-            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], true))
+            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], Mode::Services))
+        );
+        let with_user = format!("{with_services}{USER_SERVICES_POLICY}\n");
+        assert_eq!(
+            context(with_user.as_bytes()),
+            Ok((&"a".repeat(32)[..], &"b".repeat(64)[..], Mode::UserServices))
+        );
+        assert!(with_user.len() <= 192);
+        assert!(context(format!("{minimal}{USER_SERVICES_POLICY}\n").as_bytes()).is_err());
+        assert!(context(format!("{with_user}{USER_SERVICES_POLICY}\n").as_bytes()).is_err());
+        assert!(
+            context(format!("{minimal}{USER_SERVICES_POLICY}\n{SERVICES_POLICY}\n").as_bytes())
+                .is_err()
         );
         assert!(context(minimal.trim_end().as_bytes()).is_err());
         assert!(context(format!("{minimal}pass\n").as_bytes()).is_err());

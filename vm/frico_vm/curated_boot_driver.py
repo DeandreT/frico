@@ -32,6 +32,13 @@ Ordinary host CLI invocation (from the repository root with paired installed Rus
         --packages /abs/path/to/verified-foss-inputs \\
         --kernel-gzip /abs/path/to/phoenix-7.2-15-Image.gz \\
         --work-dir /abs/path/to/private-0700-work
+
+    # 4. Services boot plus the stock PAM-backed unprivileged `systemd --user` proof
+    PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot-user-services \\
+        --packages /abs/path/to/verified-foss-inputs \\
+        --user-service-packages /abs/path/to/five-user-service-archives \\
+        --kernel-gzip /abs/path/to/phoenix-7.2-15-Image.gz \\
+        --work-dir /abs/path/to/private-0700-work
 """
 
 from __future__ import annotations
@@ -65,6 +72,17 @@ from .curated_boot_fixture import (
     require_curated_fixture_lease,
     verify_curated_fixture,
 )
+from .curated_boot_user_services import (
+    _BOOT_USER_SERVICES_MARKER_BYTES,
+    FOSS_COMPOSE_USER_SERVICES_PROTOCOL,
+    USER_SERVICE_PAYLOAD_BYTES,
+    USER_SERVICE_PAYLOAD_SHA256,
+    USER_SERVICE_SPEC_SHA256,
+    CuratedUserServicesChecks,
+    _user_services_checks,
+    boot_curated_user_services_fixture,
+    collect_user_service_payload,
+)
 from .guest_compose import (
     MAX_OUTPUT,
     REPO,
@@ -81,10 +99,12 @@ from .initramfs import CpioEntry, encode_cpio_newc
 __all__ = [
     "FOSS_COMPOSE_BOOT_PROTOCOL",
     "FOSS_COMPOSE_SERVICES_PROTOCOL",
+    "FOSS_COMPOSE_USER_SERVICES_PROTOCOL",
     "KERNEL_CMDLINE",
     "BootErrorCode",
     "CuratedBootReport",
     "CuratedServicesChecks",
+    "CuratedUserServicesChecks",
     "assemble_curated_boot_initramfs",
     "boot_curated_fixture",
     "boot_curated_services_fixture",
@@ -121,6 +141,7 @@ BootErrorCode = Literal[
     "fixture_expired",
     "fixture_inputs",
     "fixture_tool_failed",
+    "fixture_user_service_inputs",
     "boot_incomplete",
     "boot_context_mismatch",
     "boot_invalid_evidence",
@@ -138,6 +159,7 @@ _BOOT_MESSAGES: dict[BootErrorCode, str] = {
     "fixture_expired": "The curated fixture hold expired or was already consumed. Stage a fresh fixture.",
     "fixture_inputs": "The fixed PICO 4 FOSS inputs failed staging or verification.",
     "fixture_tool_failed": "An installed offline host tool was unavailable, timed out or failed.",
+    "fixture_user_service_inputs": "The fixed user-service FOSS archives are missing, changed or failed verification.",
     "boot_incomplete": "The curated guest did not emit all required boot evidence lines.",
     "boot_context_mismatch": "The curated guest reported a context digest that does not match the expected run.",
     "boot_invalid_evidence": "The curated guest emitted malformed, out-of-order or unexpected boot evidence.",
@@ -166,6 +188,8 @@ _INITRAMFS_RESERVED = frozenset(
         "boot-witness",
         "boot-nonce",
         "boot-services",
+        "boot-user-services",
+        "user-service-payload",
         "target-index",
         "foss-root-index",
     }
@@ -224,6 +248,12 @@ class CuratedBootReport(_BootReportBase, total=False):
     system_bus_properties_verified: bool
     target_loader_verified: bool
     services_checks: CuratedServicesChecks
+    user_services_protocol: Literal["foss-compose-user-services-v1"]
+    user_services_digest_sha256: str
+    user_service_payload_sha256: str
+    user_service_spec_sha256: str
+    user_services_verified: bool
+    user_services_checks: CuratedUserServicesChecks
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +284,21 @@ def _services_checks(verified: bool) -> CuratedServicesChecks:
     }
 
 
-def _empty_boot_report(*, include_boot_services: bool = False) -> CuratedBootReport:
+def _set_services_outcome(report: CuratedBootReport, verified: bool) -> None:
+    if "services_verified" in report:
+        report["services_verified"] = verified
+        report["core_services_verified"] = verified
+        report["system_bus_properties_verified"] = verified
+        report["target_loader_verified"] = verified
+        report["services_checks"] = _services_checks(verified)
+    if "user_services_verified" in report:
+        report["user_services_verified"] = verified
+        report["user_services_checks"] = _user_services_checks(verified)
+
+
+def _empty_boot_report(
+    *, include_boot_services: bool = False, include_user_services: bool = False
+) -> CuratedBootReport:
     report: CuratedBootReport = {
         "passed": False,
         "protocol": FOSS_COMPOSE_BOOT_PROTOCOL,
@@ -276,6 +320,12 @@ def _empty_boot_report(*, include_boot_services: bool = False) -> CuratedBootRep
         report["system_bus_properties_verified"] = False
         report["target_loader_verified"] = False
         report["services_checks"] = _services_checks(False)
+    if include_user_services:
+        report["user_services_protocol"] = FOSS_COMPOSE_USER_SERVICES_PROTOCOL
+        report["user_service_payload_sha256"] = USER_SERVICE_PAYLOAD_SHA256
+        report["user_service_spec_sha256"] = USER_SERVICE_SPEC_SHA256
+        report["user_services_verified"] = False
+        report["user_services_checks"] = _user_services_checks(False)
     return report
 
 
@@ -284,12 +334,7 @@ def _fail_report(report: CuratedBootReport, code: BootErrorCode) -> CuratedBootR
     report["error_message"] = _BOOT_MESSAGES[code]
     report["passed"] = False
     report["effective_systemd_pid1"] = False
-    if "services_verified" in report:
-        report["services_verified"] = False
-        report["core_services_verified"] = False
-        report["system_bus_properties_verified"] = False
-        report["target_loader_verified"] = False
-        report["services_checks"] = _services_checks(False)
+    _set_services_outcome(report, False)
     return report
 
 
@@ -302,6 +347,9 @@ def _run_rust_curated(
         "boot-evidence",
         "boot-services-digest",
         "boot-services-evidence",
+        "user-service-payload",
+        "boot-user-services-digest",
+        "boot-user-services-evidence",
     ],
     payload: bytes = b"",
     *,
@@ -506,10 +554,19 @@ def assemble_curated_boot_initramfs(
     nonce: str,
     output: Path,
     include_boot_services: bool = False,
+    user_service_payload: bytes | None = None,
 ) -> str:
     """Build the fixed `foss-compose-boot-v1` gzip-compressed initramfs and return its SHA-256."""
     if not _NONCE_RE.fullmatch(nonce) or type(include_boot_services) is not bool:
         raise FixtureError("fixture_invalid")
+    if user_service_payload is not None and (
+        not include_boot_services
+        or type(user_service_payload) is not bytes
+        or len(user_service_payload) != USER_SERVICE_PAYLOAD_BYTES
+        or hashlib.sha256(user_service_payload).hexdigest()
+        != USER_SERVICE_PAYLOAD_SHA256
+    ):
+        raise FixtureError("fixture_user_service_inputs")
     w = CURATED_BOOT_WITNESS
     if (
         selection.witness != w
@@ -549,6 +606,19 @@ def assemble_curated_boot_initramfs(
         entries.append(
             CpioEntry(
                 "boot-services", stat.S_IFREG | 0o400, _BOOT_SERVICES_MARKER_BYTES
+            )
+        )
+    if user_service_payload is not None:
+        entries.extend(
+            (
+                CpioEntry(
+                    "boot-user-services",
+                    stat.S_IFREG | 0o400,
+                    _BOOT_USER_SERVICES_MARKER_BYTES,
+                ),
+                CpioEntry(
+                    "user-service-payload", stat.S_IFREG | 0o400, user_service_payload
+                ),
             )
         )
     entries.extend(selection.target_snapshot.entries)
@@ -632,11 +702,14 @@ def _expected_boot_context(
     return digest
 
 
-def _expected_boot_services_digest(*, context_sha256: str) -> str:
+def _expected_boot_services_digest(
+    *, context_sha256: str, user_services: bool = False
+) -> str:
     if not SHA256.fullmatch(context_sha256):
         raise FixtureError("fixture_invalid")
     result = _run_rust_curated(
-        "boot-services-digest", f"{context_sha256}\n".encode("ascii")
+        "boot-user-services-digest" if user_services else "boot-services-digest",
+        f"{context_sha256}\n".encode("ascii"),
     )
     if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
         raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
@@ -654,11 +727,15 @@ def _verify_boot_evidence(
     expected_context: str,
     console: bytes,
     require_services: bool = False,
+    require_user_services: bool = False,
 ) -> tuple[BootErrorCode | None, str]:
     if len(console) > MAX_OUTPUT:
         return "boot_invalid_evidence", "invalid_evidence"
     payload = f"{nonce} {expected_context}\n".encode("ascii") + console
-    if require_services:
+    if require_user_services:
+        result = _run_rust_curated("boot-user-services-evidence", payload)
+        expected_ok = b"curated_boot_user_services_evidence_pass_v1\n"
+    elif require_services:
         result = _run_rust_curated("boot-services-evidence", payload)
         expected_ok = b"curated_boot_services_evidence_pass_v1\n"
     else:
@@ -719,11 +796,15 @@ def _run_curated_boot(
     ]
     | None = None,
     include_boot_services: bool = False,
+    user_service_payload: bytes | None = None,
 ) -> CuratedBootReport:
     """Execute the complete host boot lifecycle over an unforgeable curated fixture hold."""
     if type(include_boot_services) is not bool:
         return _fail_report(_empty_boot_report(), "fixture_invalid")
-    report = _empty_boot_report(include_boot_services=include_boot_services)
+    user_mode = user_service_payload is not None
+    report = _empty_boot_report(
+        include_boot_services=include_boot_services, include_user_services=user_mode
+    )
     try:
         checked_lease = require_curated_fixture_lease(lease)
         if type(timeout) is not int or not 1 <= timeout <= _MAX_BOOT_TIMEOUT:
@@ -783,6 +864,12 @@ def _run_curated_boot(
                     report["services_digest_sha256"] = _expected_boot_services_digest(
                         context_sha256=expected_context
                     )
+                if user_mode:
+                    report["user_services_digest_sha256"] = (
+                        _expected_boot_services_digest(
+                            context_sha256=expected_context, user_services=True
+                        )
+                    )
                 if initramfs_builder is None:
                     report["initramfs_sha256"] = assemble_curated_boot_initramfs(
                         selection,
@@ -791,6 +878,7 @@ def _run_curated_boot(
                         nonce=nonce,
                         output=initramfs_out,
                         include_boot_services=include_boot_services,
+                        user_service_payload=user_service_payload,
                     )
                 else:
                     report["initramfs_sha256"] = initramfs_builder(
@@ -823,6 +911,7 @@ def _run_curated_boot(
                     expected_context=expected_context,
                     console=console,
                     require_services=include_boot_services,
+                    require_user_services=user_mode,
                 )
                 report["guest_result"] = guest_result
                 report["clean_shutdown"] = (
@@ -839,12 +928,7 @@ def _run_curated_boot(
         if "error" not in report and report["clean_shutdown"]:
             report["passed"] = True
             report["effective_systemd_pid1"] = True
-            if include_boot_services:
-                report["services_verified"] = True
-                report["core_services_verified"] = True
-                report["system_bus_properties_verified"] = True
-                report["target_loader_verified"] = True
-                report["services_checks"] = _services_checks(True)
+            _set_services_outcome(report, True)
         return report
     except FixtureError as exc:
         report["volume_byte_identical"] = False
@@ -950,6 +1034,13 @@ def _build_cli_parser() -> _FixedArgumentParser:
                 "core services, system D-Bus properties, and target-loader verification."
             ),
         ),
+        (
+            "boot-user-services",
+            (
+                "Run boot-services plus the RAM-only stock PAM-backed unprivileged "
+                "systemd --user, user D-Bus, and fixed probe service proof."
+            ),
+        ),
     ):
         p_boot = sub.add_parser(
             cmd_name,
@@ -968,6 +1059,13 @@ def _build_cli_parser() -> _FixedArgumentParser:
             required=True,
             help="Pinned phoenix-7.2-15-Image.gz kernel archive.",
         )
+        if cmd_name == "boot-user-services":
+            p_boot.add_argument(
+                "--user-service-packages",
+                type=Path,
+                required=True,
+                help="Directory holding the five pinned user-service FOSS archives.",
+            )
         p_boot.add_argument(
             "--work-dir",
             type=Path,
@@ -1055,12 +1153,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    services_mode = args.command == "boot-services"
+    services_mode = args.command in ("boot-services", "boot-user-services")
+    user_mode = args.command == "boot-user-services"
+    user_payload: bytes | None = None
     try:
+        if user_mode:
+            user_payload = collect_user_service_payload(args.user_service_packages)
         with prepare_curated_fixture(
             packages=args.packages, work_dir=args.work_dir
         ) as lease:
-            if services_mode:
+            if user_payload is not None:
+                report = boot_curated_user_services_fixture(
+                    lease=lease,
+                    kernel_gzip=args.kernel_gzip,
+                    work_dir=args.work_dir,
+                    user_service_payload=user_payload,
+                    timeout=args.timeout,
+                )
+            elif services_mode:
                 report = boot_curated_services_fixture(
                     lease=lease,
                     kernel_gzip=args.kernel_gzip,
@@ -1076,7 +1186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
     except FixtureError as exc:
         report = _fail_report(
-            _empty_boot_report(include_boot_services=services_mode), exc.code
+            _empty_boot_report(
+                include_boot_services=services_mode, include_user_services=user_mode
+            ),
+            exc.code,
         )
     print(json.dumps(report, indent=2))
     return 0 if report["passed"] else 2

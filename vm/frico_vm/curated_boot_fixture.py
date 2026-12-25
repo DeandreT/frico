@@ -76,6 +76,7 @@ FixtureCode = Literal[
     "fixture_expired",
     "fixture_inputs",
     "fixture_tool_failed",
+    "fixture_user_service_inputs",
 ]
 
 _MESSAGES: dict[FixtureCode, str] = {
@@ -86,6 +87,7 @@ _MESSAGES: dict[FixtureCode, str] = {
     "fixture_expired": "The curated fixture hold expired or was already consumed. Stage a fresh fixture.",
     "fixture_inputs": "The fixed PICO 4 FOSS archives, checksums or pinned DSP helper failed staging.",
     "fixture_tool_failed": "An installed offline fixture tool was unavailable, timed out or failed.",
+    "fixture_user_service_inputs": "The fixed user-service FOSS archives are missing, changed or failed verification.",
 }
 
 _RUST_ERRORS: dict[bytes, FixtureCode] = {
@@ -188,7 +190,7 @@ class CuratedBootWitness:
         "5a154fdb20619c372a353ab650aa7a55048a31860590c823a33f55ea01f7242b"
     )
     guest_source_bundle_sha256: str = (
-        "234de9a8d0808ef1c0f39f1e809fd33f1772c046ae0e59f133277d1cc23f4089"
+        "1cb1b38f9a1e3fdd0f4c2867de16a3c32e95e7ab17b1078d8c422b566691ba57"
     )
     lower_read_only: Literal[True] = True
     writable_layer: Literal["ram_tmpfs"] = "ram_tmpfs"

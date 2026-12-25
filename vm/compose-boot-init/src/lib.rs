@@ -10,6 +10,10 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 pub mod services;
+pub mod user_services;
+// Fixed #241 user-service FOSS policy shared verbatim with the host verifier.
+#[path = "../../../rust/artifact-integrity/src/user_service_inputs_policy.rs"]
+pub mod user_policy;
 
 pub type Check<T = ()> = Result<T, &'static str>;
 pub const SYSTEMD: &str = "/usr/lib/systemd/systemd";
@@ -43,6 +47,9 @@ pub const SHUTDOWN: &str = "/usr/lib/systemd/systemd-shutdown";
 pub const POLICY: &str = "foss-compose-boot-v1";
 pub const SERVICES_POLICY: &str = "foss-compose-services-v1";
 pub const SERVICES_FLAG: &str = "/boot-services";
+pub const USER_SERVICES_POLICY: &str = "foss-compose-user-services-v1";
+pub const USER_SERVICES_FLAG: &str = "/boot-user-services";
+pub const USER_SERVICES_PAYLOAD: &str = "/user-service-payload";
 pub const BOOT_DIR: &str = "/run/frico-compose";
 pub const SERVICES_CACHE_DIR: &str = "/run/frico-compose/cache";
 pub const SERVICES_CACHE: &str = "/run/frico-compose/cache/ld.so.cache";
@@ -164,21 +171,32 @@ pub fn read_nonce() -> Check<String> {
 }
 
 pub fn read_services_flag(path: &Path, expected_owners: (u32, u32)) -> Check<bool> {
+    read_marker(path, expected_owners, SERVICES_POLICY, "services_input")
+}
+
+/// Read one fixed root-owned mode-0400 initramfs mode marker. `ENOENT` means
+/// the mode is off; any other metadata, error, or content fails closed.
+pub fn read_marker(
+    path: &Path,
+    expected_owners: (u32, u32),
+    policy: &str,
+    fail: &'static str,
+) -> Check<bool> {
     let st = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err("services_input"),
+        Err(_) => return Err(fail),
     };
-    let expected = format!("{SERVICES_POLICY}\n");
+    let expected = format!("{policy}\n");
     if !st.is_file()
         || (st.uid(), st.gid()) != expected_owners
         || st.mode() & 0o7777 != 0o400
         || st.len() != expected.len() as u64
     {
-        return Err("services_input");
+        return Err(fail);
     }
-    let file = open_regular(path).map_err(|_| "services_input")?;
-    let opened = file.metadata().map_err(|_| "services_input")?;
+    let file = open_regular(path).map_err(|_| fail)?;
+    let opened = file.metadata().map_err(|_| fail)?;
     if (
         opened.dev(),
         opened.ino(),
@@ -188,14 +206,14 @@ pub fn read_services_flag(path: &Path, expected_owners: (u32, u32)) -> Check<boo
         opened.len(),
     ) != (st.dev(), st.ino(), st.mode(), st.uid(), st.gid(), st.len())
     {
-        return Err("services_input");
+        return Err(fail);
     }
     let mut data = Vec::new();
     file.take(expected.len() as u64 + 1)
         .read_to_end(&mut data)
-        .map_err(|_| "services_input")?;
+        .map_err(|_| fail)?;
     if data != expected.as_bytes() {
-        return Err("services_input");
+        return Err(fail);
     }
     Ok(true)
 }
@@ -204,6 +222,19 @@ pub fn services_digest(context_sha256: &str) -> String {
     digest(
         format!(
             "{SERVICES_POLICY}\n{context_sha256}\nsysusers\nldconfig\ndbus-broker\nlogind\nsystemd1-architecture\nlogin1-idle-hint\ntarget-loader\n"
+        )
+        .as_bytes(),
+    )
+}
+
+/// SHA-256 of the 12 LF-terminated `foss-compose-user-services-v1` lines bound
+/// to the run context, the services digest, and the fixed payload and spec.
+pub fn user_services_digest(context_sha256: &str, services_sha256: &str) -> String {
+    digest(
+        format!(
+            "{USER_SERVICES_POLICY}\n{context_sha256}\n{services_sha256}\n{}\n{}\nuser-payload\nuser-account\nuser-pam-session\nuser-manager\nuser-cgroup-delegation\nuser-bus\nuser-service\n",
+            user_policy::AGGREGATE_PAYLOAD_SHA256,
+            user_policy::SPEC_IDENTITY_SHA256,
         )
         .as_bytes(),
     )
@@ -242,6 +273,18 @@ pub fn verify_process_exe(
         return Err(fail);
     }
     Ok(())
+}
+
+/// Filesystem magic of `path`, or `None` when `statfs` fails.
+pub fn inspect_fs_kind(path: &str) -> Option<u64> {
+    let path = std::ffi::CString::new(path).ok()?;
+    let mut info = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: statfs initializes info on success.
+    if unsafe { libc::statfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statfs succeeded.
+    Some(unsafe { info.assume_init() }.f_type as u64)
 }
 
 pub fn inspect_fs(path: &CStr, kind: u64, read_only: bool, noexec: bool) -> Check {
