@@ -191,6 +191,8 @@ _INITRAMFS_RESERVED = frozenset(
         "boot-nonce",
         "boot-services",
         "boot-user-services",
+        "boot-user-audio",
+        "user-audio",
         "user-service-payload",
         "target-index",
         "foss-root-index",
@@ -459,9 +461,14 @@ def _build_trusted_guest_artifacts(
     repo_root: Path = REPO,
     user_graphics_manifest: Callable[[bytes], str] | None = None,
     user_xr_manifest: Callable[[bytes], str] | None = None,
+    user_audio_client: Callable[[bytes], str] | None = None,
 ) -> _TrustedBootArtifacts:
     """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
     if user_xr_manifest is not None and user_graphics_manifest is None:
+        raise FixtureError("fixture_invalid")
+    if user_audio_client is not None and (
+        user_graphics_manifest is not None or user_xr_manifest is not None
+    ):
         raise FixtureError("fixture_invalid")
     verify_guest_source_bundle(repo_root)
     manifest = repo_root / "vm/compose-boot-init/Cargo.toml"
@@ -478,7 +485,7 @@ def _build_trusted_guest_artifacts(
         "CARGO_BUILD_JOBS": "4",
         "RUSTFLAGS": _GUEST_RUSTFLAGS,
     }
-    if user_graphics_manifest is not None:
+    if user_graphics_manifest is not None or user_audio_client is not None:
         base_env["RUSTFLAGS"] += " -Zthreads=4"
     common_cmd = [
         str(_CARGO_BIN),
@@ -534,6 +541,11 @@ def _build_trusted_guest_artifacts(
             if not SHA256.fullmatch(xr_pin):
                 raise FixtureError("fixture_invalid")
             init_env["FRICO_USER_XR_MANIFEST_SHA256"] = xr_pin
+        if user_audio_client is not None:
+            audio_pin = user_audio_client(witness_raw)
+            if not SHA256.fullmatch(audio_pin):
+                raise FixtureError("fixture_invalid")
+            init_env["FRICO_USER_AUDIO_CLIENT_SHA256"] = audio_pin
         subprocess.run(
             [*common_cmd, "--bin", "compose-boot-init"],
             cwd=repo_root,

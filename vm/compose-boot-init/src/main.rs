@@ -340,6 +340,13 @@ fn boot(nonce: &str) -> Check<Infallible> {
         None
     };
     let pins = pins::Pins::parse(BUILD_PINS)?;
+    let audio_admission = audio::admit(
+        user,
+        graphics_manifest.is_some(),
+        xr_manifest.is_some(),
+        pins.witness,
+        option_env!("FRICO_USER_AUDIO_CLIENT_SHA256"),
+    )?;
     let context = pins.context(nonce);
     let witness = bounded_read("/boot-witness", pins::MAX_EXEC).map_err(|_| "witness_input")?;
     if digest(&witness) != pins.witness {
@@ -388,6 +395,16 @@ fn boot(nonce: &str) -> Check<Infallible> {
         use std::fmt::Write as _;
         writeln!(context_record, "{} {manifest}", xr::POLICY).map_err(|_| "xr_input")?;
     }
+    if let Some(ref admitted) = audio_admission {
+        use std::fmt::Write as _;
+        writeln!(
+            context_record,
+            "{} {}",
+            admitted.policy(),
+            admitted.client_sha
+        )
+        .map_err(|_| "audio_input")?;
+    }
     write_runtime("frico-compose/context", context_record.as_bytes(), 0o400)?;
     stage_units(services, user, xr_manifest.is_some())?;
     mounts::writable_root()?;
@@ -406,6 +423,14 @@ fn boot(nonce: &str) -> Check<Infallible> {
     if xr_manifest.is_some() {
         xr::configure(Path::new(mounts::runtime_path()))?;
         mounts::xr()?;
+    }
+    if let Some(ref admitted) = audio_admission {
+        audio::configure(
+            Path::new(mounts::runtime_path()),
+            Path::new(mounts::ROOT),
+            admitted.negative,
+        )?;
+        mounts::audio()?;
     }
     inspect_fs(c"/sysroot", 0x794c_7630, false, false)?;
     mounts::switch_root()?;
