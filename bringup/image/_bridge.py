@@ -16,14 +16,24 @@ PROTOCOL: Final = "frico.boot-image.bridge.v1"
 _AUDITED: Final = frozenset(("Image", "Image.gz", "sm8250-pico4-phoenix.dtb", "config"))
 _PAYLOADS: Final = frozenset(("Image", "initramfs.cpio.gz", "sm8250-pico4-phoenix.dtb"))
 _SPAN_NAMES: Final = frozenset(("kernel", "ramdisk", "dtb"))
-_LAYOUT_NUMBERS: Final = frozenset((
-    "page_size", "kernel_addr", "ramdisk_addr", "tags_addr", "dtb_addr", "window_start", "window_size",
-))
+_LAYOUT_NUMBERS: Final = frozenset(
+    (
+        "page_size",
+        "kernel_addr",
+        "ramdisk_addr",
+        "tags_addr",
+        "dtb_addr",
+        "window_start",
+        "window_size",
+    )
+)
 _MAX_REQUEST: Final = 128 * 1024
 _MAX_REPLY: Final = 16 * 1024
 _MAX_PATH: Final = 4096
 _PHYSICAL_LIMIT: Final = 1 << 48
-_UNAVAILABLE: Final = "the offline Rust boot image engine is unavailable or incompatible"
+_UNAVAILABLE: Final = (
+    "the offline Rust boot image engine is unavailable or incompatible"
+)
 
 _MESSAGES: Final = {
     "DTB_STRUCTURE": "DTB: expected one complete v17 FDT with bounded blocks",
@@ -148,7 +158,11 @@ def _sha(value: object) -> bool:
 
 def _hashes(value: object, expected: frozenset[str]) -> dict[str, str] | None:
     result = _object(value)
-    if result is None or result.keys() != expected or not all(_sha(item) for item in result.values()):
+    if (
+        result is None
+        or result.keys() != expected
+        or not all(_sha(item) for item in result.values())
+    ):
         return None
     return cast(dict[str, str], result)
 
@@ -159,7 +173,9 @@ def checked_receipt(value: object) -> AuditReceipt:
         raise BootImageError("kernel bundle audit did not verify the bundle")
     hashes = _hashes(report.get("sha256"), _AUDITED)
     if hashes is None:
-        raise BootImageError("kernel bundle audit did not return the four checked digests")
+        raise BootImageError(
+            "kernel bundle audit did not return the four checked digests"
+        )
     return {"verified": True, "sha256": hashes}
 
 
@@ -176,8 +192,10 @@ def _uint(value: object, upper: int = _PHYSICAL_LIMIT) -> bool:
 
 def _span(value: object) -> bool:
     return (
-        isinstance(value, list) and len(value) == 2
-        and type(value[0]) is int and type(value[1]) is int
+        isinstance(value, list)
+        and len(value) == 2
+        and type(value[0]) is int
+        and type(value[1]) is int
         and 0 <= value[0] < value[1] <= _PHYSICAL_LIMIT
     )
 
@@ -185,14 +203,19 @@ def _span(value: object) -> bool:
 def _regions(value: object, *, tags: bool = False) -> bool:
     regions = _object(value)
     return (
-        regions is not None and _SPAN_NAMES <= regions.keys() <= (_SPAN_NAMES | ({"tags"} if tags else set()))
+        regions is not None
+        and _SPAN_NAMES
+        <= regions.keys()
+        <= (_SPAN_NAMES | ({"tags"} if tags else set()))
         and all(_span(span) for span in regions.values())
     )
 
 
 def _region_names(value: object, *, kernel_base: bool = False) -> bool:
     names = _SPAN_NAMES | {"tags"} | ({"kernel-base"} if kernel_base else set())
-    return isinstance(value, list) and all(isinstance(item, str) and item in names for item in value)
+    return isinstance(value, list) and all(
+        isinstance(item, str) and item in names for item in value
+    )
 
 
 def _layout(value: object, request: Request) -> bool:
@@ -201,8 +224,15 @@ def _layout(value: object, request: Request) -> bool:
         return False
     fields = _object(result["fields"])
     return (
-        result["kind"] == ("synthetic-file-test" if request["layout"] is None else "caller-numeric-reference")
-        and fields is not None and fields.keys() == _LAYOUT_NUMBERS and all(_uint(item) for item in fields.values())
+        result["kind"]
+        == (
+            "synthetic-file-test"
+            if request["layout"] is None
+            else "caller-numeric-reference"
+        )
+        and fields is not None
+        and fields.keys() == _LAYOUT_NUMBERS
+        and all(_uint(item) for item in fields.values())
         and fields["page_size"] == 4096
         and _regions(result["load_intervals_end_exclusive"], tags=True)
         and _span(result["dtb_mapping_interval_end_exclusive"])
@@ -219,12 +249,14 @@ def _layout(value: object, request: Request) -> bool:
 def _handoff(value: object) -> bool:
     result = _object(value)
     return (
-        result is not None and result.keys() == HandoffReport.__required_keys__
+        result is not None
+        and result.keys() == HandoffReport.__required_keys__
         and result["kind"] == "caller-supplied-range-comparison"
         and _regions(result["load_intervals_end_exclusive"])
         and _span(result["ramdisk_page_interval_end_exclusive"])
         and _span(result["dtb_mapping_interval_end_exclusive"])
-        and _uint(result["supplied_ram_banks"], 128) and result["supplied_ram_banks"] != 0
+        and _uint(result["supplied_ram_banks"], 128)
+        and result["supplied_ram_banks"] != 0
         and _uint(result["supplied_reserved_ranges"], 128)
         and result["physical_handoff_verified"] is False
     )
@@ -235,17 +267,30 @@ def _report(value: object, request: Request) -> Report:
     handoff = action["mode"] == "verify" and action["handoff_evidence"] is not None
     keys = Report.__required_keys__ | ({"handoff_comparison"} if handoff else set())
     result = _object(value)
-    payload_names = _PAYLOADS | ({"Image.gz"} if request["kernel_format"] == "gzip" else set())
+    payload_names = _PAYLOADS | (
+        {"Image.gz"} if request["kernel_format"] == "gzip" else set()
+    )
     if (
-        result is not None and result.keys() == keys and result["verified"] is True
-        and result["offline_only"] is True and _uint(result["header_version"]) and result["header_version"] == 2
-        and _uint(result["boot_size"], 96 * 1024 * 1024) and result["boot_size"] != 0
-        and _sha(result["boot_sha256"]) and result["kernel_format"] == request["kernel_format"]
+        result is not None
+        and result.keys() == keys
+        and result["verified"] is True
+        and result["offline_only"] is True
+        and _uint(result["header_version"])
+        and result["header_version"] == 2
+        and _uint(result["boot_size"], 96 * 1024 * 1024)
+        and result["boot_size"] != 0
+        and _sha(result["boot_sha256"])
+        and result["kernel_format"] == request["kernel_format"]
         and _uint(result["kernel_arm64_image_size"], 256 * 1024 * 1024)
-        and (result["kernel_efi_image_size"] is None or _uint(result["kernel_efi_image_size"], 256 * 1024 * 1024))
+        and (
+            result["kernel_efi_image_size"] is None
+            or _uint(result["kernel_efi_image_size"], 256 * 1024 * 1024)
+        )
         and _layout(result["layout"], request)
-        and _hashes(result["kernel_bundle_sha256"], _AUDITED) == request["receipt"]["sha256"]
-        and _sha(result["init_sha256"]) and result["init_sha256"] == request["init_sha256"]
+        and _hashes(result["kernel_bundle_sha256"], _AUDITED)
+        == request["receipt"]["sha256"]
+        and _sha(result["init_sha256"])
+        and result["init_sha256"] == request["init_sha256"]
         and _hashes(result["payload_sha256"], payload_names) is not None
         and result["cmdline"] == request["cmdline"]
         and (not handoff or _handoff(result.get("handoff_comparison")))
@@ -262,14 +307,21 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def invoke(request: Request) -> Report:
-    data = json.dumps(request, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    data = json.dumps(
+        request, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+    ).encode("ascii")
     if len(data) > _MAX_REQUEST:
         raise BootImageError("boot image request exceeds its size limit")
     try:
         reply = run_engine(
-            ("python-v1",), payload=data, timeout=90, output_limit=_MAX_REPLY, spec=EngineSpec.BOOT_IMAGE,
+            ("python-v1",),
+            payload=data,
+            timeout=90,
+            output_limit=_MAX_REPLY,
+            spec=EngineSpec.BOOT_IMAGE,
         )
-        envelope = _object(json.loads(reply.stdout, object_pairs_hook=_unique))
+        decoded: object = json.loads(reply.stdout, object_pairs_hook=_unique)
+        envelope = _object(decoded)
     except (EngineUnavailable, ValueError, RecursionError):
         raise BootImageError(_UNAVAILABLE) from None
     if envelope is not None and envelope.get("protocol") == PROTOCOL:

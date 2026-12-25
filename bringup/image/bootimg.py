@@ -26,6 +26,7 @@ from _bridge import (
     KernelFormat,
     PackRequest,
     Report,
+    Request,
     VerifyRequest,
     at_path,
     checked_receipt,
@@ -65,10 +66,15 @@ def cli() -> argparse.ArgumentParser:
         command.add_argument("--init", type=Path, required=True)
         command.add_argument("--init-sha256", required=True)
         command.add_argument("--kernel-format", choices=("raw", "gzip"), default="raw")
-        command.add_argument("--layout", type=Path, help="numeric JSON reference, offline only")
         command.add_argument(
-            "--handoff-evidence", type=Path,
-            help="compare separately supplied numeric runtime ranges" if mode == "verify" else argparse.SUPPRESS,
+            "--layout", type=Path, help="numeric JSON reference, offline only"
+        )
+        command.add_argument(
+            "--handoff-evidence",
+            type=Path,
+            help="compare separately supplied numeric runtime ranges"
+            if mode == "verify"
+            else argparse.SUPPRESS,
         )
         command.add_argument("--cmdline", default=DEFAULT_ARGS)
         if mode == "pack":
@@ -83,7 +89,9 @@ def cli() -> argparse.ArgumentParser:
 def _bundle_directory(path: Path) -> Generator[int, None, None]:
     absolute = path.absolute()
     if absolute.anchor != "/" or ".." in absolute.parts:
-        raise BootImageError("kernel bundle path must not contain '..' or a non-local root")
+        raise BootImageError(
+            "kernel bundle path must not contain '..' or a non-local root"
+        )
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open("/", flags | os.O_PATH)
     try:
@@ -105,14 +113,15 @@ def _load_audit() -> Callable[[int], object]:
     # The repository's bringup directories are namespace packages. Loading from
     # the sibling file prevents another bringup package from supplying the audit.
     spec = spec_from_file_location(
-        "_frico_phoenix_kernel_audit", _ROOT / "bringup" / "kernel" / "phoenix_kernel.py",
+        "_frico_phoenix_kernel_audit",
+        _ROOT / "bringup" / "kernel" / "phoenix_kernel.py",
     )
     if spec is None or spec.loader is None:
         raise BootImageError("the independent kernel audit is unavailable")
     try:
         module = module_from_spec(spec)
         spec.loader.exec_module(module)
-        audit = getattr(module, "audit_bundle_fd", None)
+        audit: object = getattr(module, "audit_bundle_fd", None)
     except (ImportError, OSError):
         raise BootImageError("the independent kernel audit is unavailable") from None
     if not callable(audit):
@@ -128,7 +137,9 @@ def _audit(path: Path) -> AuditReceipt:
     except BootImageError:
         raise
     except EOFError:
-        raise BootImageError("kernel bundle audit: gzip ended before the end-of-stream marker") from None
+        raise BootImageError(
+            "kernel bundle audit: gzip ended before the end-of-stream marker"
+        ) from None
     # The pinned audit can raise parser/decompression errors with raw values; no such output is public.
     except Exception:  # noqa: BLE001 - libfdt and other audit parsers use unrelated exception types.
         raise BootImageError("kernel bundle audit did not verify the bundle") from None
@@ -136,8 +147,12 @@ def _audit(path: Path) -> AuditReceipt:
 
 
 def _action(args: Parsed) -> Action:
-    if args.handoff_evidence is not None and (args.mode != "verify" or args.extract_to is not None):
-        raise BootImageError("handoff evidence: requires read-only verify without --extract-to")
+    if args.handoff_evidence is not None and (
+        args.mode != "verify" or args.extract_to is not None
+    ):
+        raise BootImageError(
+            "handoff evidence: requires read-only verify without --extract-to"
+        )
     output = args.output if args.mode == "pack" else args.extract_to
     if output is not None and output.is_absolute() and output.is_relative_to(_ROOT):
         raise BootImageError("output must be outside the repository")
@@ -146,9 +161,14 @@ def _action(args: Parsed) -> Action:
         return pack
     if args.mode == "verify" and args.boot_image is not None:
         verify: VerifyRequest = {
-            "mode": "verify", "boot_image": at_path(args.boot_image),
-            "extract_to": at_path(args.extract_to) if args.extract_to is not None else None,
-            "handoff_evidence": at_path(args.handoff_evidence) if args.handoff_evidence is not None else None,
+            "mode": "verify",
+            "boot_image": at_path(args.boot_image),
+            "extract_to": at_path(args.extract_to)
+            if args.extract_to is not None
+            else None,
+            "handoff_evidence": at_path(args.handoff_evidence)
+            if args.handoff_evidence is not None
+            else None,
         }
         return verify
     raise BootImageError("missing the boot image or output path")
@@ -160,12 +180,18 @@ def run(args: Parsed) -> Report:
     init = at_path(args.init)
     layout = at_path(args.layout) if args.layout is not None else None
     receipt = _audit(args.kernel_bundle)
-    return invoke({
+    request: Request = {
         "protocol": PROTOCOL,
-        "action": action, "kernel_bundle": bundle, "receipt": receipt, "init": init,
-        "init_sha256": args.init_sha256, "kernel_format": args.kernel_format,
-        "layout": layout, "cmdline": args.cmdline,
-    })
+        "action": action,
+        "kernel_bundle": bundle,
+        "receipt": receipt,
+        "init": init,
+        "init_sha256": args.init_sha256,
+        "kernel_format": args.kernel_format,
+        "layout": layout,
+        "cmdline": args.cmdline,
+    }
+    return invoke(request)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
