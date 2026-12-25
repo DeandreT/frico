@@ -15,6 +15,7 @@ from typing import BinaryIO, Final, Literal, NamedTuple, NoReturn, TypedDict
 _PROTOCOL: Final = "frico.artifact.bridge.v1"
 _REQUEST_LIMIT: Final = 64 * 1024
 _MANIFEST_PIN_LIMIT: Final = 8 * 1024 * 1024
+_LARGE_MANIFEST_PIN_LIMIT: Final = 16 * 1024 * 1024
 _MANIFEST_PIN_PREFIX: Final = b"frico.manifest-pin.v1\0"
 _RESPONSE_LIMIT: Final = 32 * 1024 * 1024
 _TIMEOUT_SECONDS: Final = 900
@@ -77,9 +78,12 @@ def verify_overlay_manifest(
     return _decode_response(returncode, stdout, overlay_dir)
 
 
-def check_manifest_pin(raw: bytes, expected_sha256: str) -> tuple[str, bool]:
-    """Check a canonical pin against at most 8 MiB of already-read manifest bytes."""
-    if len(raw) > _MANIFEST_PIN_LIMIT or not _DIGEST.fullmatch(expected_sha256):
+def check_manifest_pin(
+    raw: bytes, expected_sha256: str, *, allow_large: bool = False
+) -> tuple[str, bool]:
+    """Check already-read bytes against a canonical pin; default to the 8 MiB cap."""
+    max_bytes = _LARGE_MANIFEST_PIN_LIMIT if allow_large else _MANIFEST_PIN_LIMIT
+    if len(raw) > max_bytes or not _DIGEST.fullmatch(expected_sha256):
         raise ArtifactEngineUnavailable()
     payload = _MANIFEST_PIN_PREFIX + expected_sha256.encode("ascii") + raw
     limit = 512

@@ -4,12 +4,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
-from typing import Any
+from typing import Any, cast
 
 from .safety import assert_private_dir_mode, write_confined_new_file
 
@@ -39,6 +40,14 @@ class BundleBuildError(RuntimeError):
 
 class BundleVerifyError(ValueError):
     """Raised when an existing native board bundle cannot be safely opened for verification."""
+
+
+@dataclass(frozen=True)
+class PinnedManifest:
+    document: dict[str, Any]
+    sha256: str
+    size_bytes: int
+    matched: bool
 
 
 def _copy_verified_regular_file(
@@ -130,17 +139,7 @@ def _check_regular_files(directory: Path, expected_names: set[str]) -> None:
         )
 
 
-def _read_json_nofollow(
-    path: Path, label: str, *, max_bytes: int = MAX_JSON_READ_BYTES
-) -> tuple[dict[str, Any], str]:
-    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"duplicate JSON key: {key!r}")
-            result[key] = value
-        return result
-
+def _read_json_bytes(path: Path, label: str, *, max_bytes: int) -> bytes:
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         with os.fdopen(os.open(path, flags), "rb") as fh:
@@ -149,9 +148,47 @@ def _read_json_nofollow(
             raw = fh.read(max_bytes + 1)
             if len(raw) > max_bytes:
                 raise BundleVerifyError(f"{label} exceeds the JSON size limit: {path}")
-            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
-    except (OSError, ValueError, RecursionError) as exc:
+            return raw
+    except (OSError, ValueError) as exc:
+        raise BundleVerifyError(f"Cannot parse {label} ({path}): {exc}") from exc
+
+
+def _parse_json_object(raw: bytes, path: Path, label: str) -> dict[str, Any]:
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        data: object = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as exc:
         raise BundleVerifyError(f"Cannot parse {label} ({path}): {exc}") from exc
     if not isinstance(data, dict):
         raise BundleVerifyError(f"{label} must be a JSON object: {path}")
-    return data, hashlib.sha256(raw).hexdigest()
+    return cast(dict[str, Any], data)
+
+
+def _read_json_nofollow(
+    path: Path, label: str, *, max_bytes: int = MAX_JSON_READ_BYTES
+) -> tuple[dict[str, Any], str]:
+    raw = _read_json_bytes(path, label, max_bytes=max_bytes)
+    return _parse_json_object(raw, path, label), hashlib.sha256(raw).hexdigest()
+
+
+def read_pinned_manifest(
+    path: Path,
+    label: str,
+    expected_sha256: str,
+    *,
+    max_bytes: int = MAX_JSON_READ_BYTES,
+    allow_large: bool = False,
+) -> PinnedManifest:
+    from frico_system.native_boundary import check_manifest_pin
+
+    raw = _read_json_bytes(path, label, max_bytes=max_bytes)
+    document = _parse_json_object(raw, path, label)
+    digest, matched = check_manifest_pin(raw, expected_sha256, allow_large=allow_large)
+    return PinnedManifest(document, digest, len(raw), matched)

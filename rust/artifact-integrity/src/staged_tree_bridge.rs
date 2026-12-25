@@ -20,7 +20,8 @@ use crate::staged_tree::{
     verify_staged_tree_with_file_limit,
 };
 
-pub(crate) const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TARGET_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_PIN_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "policy", rename_all = "snake_case", deny_unknown_fields)]
@@ -223,7 +224,7 @@ pub(crate) struct ManifestPinVerdict {
 
 /// Check the caller's pin against its bounded buffer without opening a path.
 pub(crate) fn check_manifest_pin(bytes: &[u8], expected: &str) -> Option<ManifestPinVerdict> {
-    if bytes.len() > MAX_MANIFEST_BYTES {
+    if bytes.len() > MAX_MANIFEST_PIN_FRAME_BYTES {
         return None;
     }
     let expected = Sha256Digest::parse_strict(expected).ok()?;
@@ -256,7 +257,7 @@ pub(crate) fn verify_target(
     let name = OsStr::new("manifest.json");
     let manifest = open_regular_at(stage.as_fd(), name).map_err(|_| Refusal::TargetManifest)?;
     let manifest_stat = fstat(&manifest).map_err(|_| Refusal::TargetManifest)?;
-    let bytes = read_regular_from_start(manifest.as_fd(), MAX_MANIFEST_BYTES as u64)
+    let bytes = read_regular_from_start(manifest.as_fd(), MAX_TARGET_MANIFEST_BYTES as u64)
         .map_err(|_| Refusal::TargetManifest)?;
     if !Sha256Digest::of(&bytes).ct_eq(&pin) {
         return Err(Refusal::TargetManifest);

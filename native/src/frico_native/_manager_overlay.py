@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -13,7 +12,7 @@ import shutil
 import stat
 from typing import Any
 
-from ._bundle_files import BundleBuildError, BundleVerifyError
+from ._bundle_files import BundleBuildError, BundleVerifyError, read_pinned_manifest
 from ._imports import import_frico_steamframe, import_frico_system
 from ._materialized import read_admitted_bytes
 from .safety import (
@@ -161,8 +160,7 @@ def _verify_manager_overlay(
     manager_dir: Path,
     *,
     dtb_path: Path,
-    read_json: Callable[[Path, str], tuple[dict[str, Any], str]],
-    expected_manifest_sha256: str | None = None,
+    expected_manifest_sha256: str,
 ) -> dict[str, Any]:
     """Strictly read-only verification of ``<OUT>/manager-profile/``."""
     _, _, sf_manager = import_frico_steamframe()
@@ -177,11 +175,14 @@ def _verify_manager_overlay(
             f"Missing or invalid manager-profile/overlay/ directory: {overlay_dir}"
         )
 
-    manifest, actual_man_sha = read_json(manifest_path, "manager-profile/manifest.json")
-    if (
-        expected_manifest_sha256 is not None
-        and actual_man_sha != expected_manifest_sha256
-    ):
+    pinned = read_pinned_manifest(
+        manifest_path,
+        "manager-profile/manifest.json",
+        expected_manifest_sha256,
+        allow_large=True,
+    )
+    manifest, actual_man_sha = pinned.document, pinned.sha256
+    if not pinned.matched:
         errors.append(
             f"manager-profile/manifest.json SHA-256 mismatch: expected {expected_manifest_sha256}, got {actual_man_sha}"
         )
@@ -276,5 +277,6 @@ def _verify_manager_overlay(
         "manifest_sha256": actual_man_sha,
         "profile_relpath": expected_rel,
         "profile_sha256": actual_sha,
+        "manifest": manifest,
         "errors": errors,
     }

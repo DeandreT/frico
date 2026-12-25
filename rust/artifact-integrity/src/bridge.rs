@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::digest::Sha256Digest;
 use crate::file_bridge::{self, FileError, FileRequest};
 use crate::overlay::{OverlayError, verify_overlay_manifest};
-use crate::staged_tree_bridge::{self, MAX_MANIFEST_BYTES, TreeRequest};
+use crate::staged_tree_bridge::{self, MAX_MANIFEST_PIN_FRAME_BYTES, TreeRequest};
 
 pub const PROTOCOL: &str = "frico.artifact.bridge.v1";
 /// Limit for ordinary JSON requests.
@@ -262,7 +262,7 @@ pub fn serve_stdio() -> u8 {
         return 70;
     }
     let limit = if input.starts_with(MANIFEST_PIN_PREFIX) {
-        MANIFEST_PIN_PREFIX.len() + MANIFEST_PIN_BYTES + MAX_MANIFEST_BYTES
+        MANIFEST_PIN_PREFIX.len() + MANIFEST_PIN_BYTES + MAX_MANIFEST_PIN_FRAME_BYTES
     } else {
         REQUEST_LIMIT
     };
@@ -324,8 +324,16 @@ mod tests {
             assert_eq!(body["result"]["manifest_sha256"], observed);
             assert_eq!(body["result"]["pin_matched"], matched);
         }
+        let maximum = vec![b'x'; MAX_MANIFEST_PIN_FRAME_BYTES];
+        let pin = Sha256Digest::of(&maximum).to_hex();
+        let request = [MANIFEST_PIN_PREFIX, pin.as_bytes(), &maximum].concat();
+        assert_eq!(run_python_v1(&request).exit_code, EXIT_OK);
         let mut oversized = [MANIFEST_PIN_PREFIX, observed.as_bytes()].concat();
-        oversized.resize(oversized.len() + MAX_MANIFEST_BYTES + 1, b'x');
+        oversized.resize(oversized.len() + MAX_MANIFEST_PIN_FRAME_BYTES + 1, b'x');
+        let mut json = br#"{"operation":"normalize_pins","pins":[]}"#.to_vec();
+        json.resize(REQUEST_LIMIT, b' ');
+        assert_eq!(run_python_v1(&json).exit_code, EXIT_OK);
+        json.push(b' ');
         for request in [
             [MANIFEST_PIN_PREFIX, b"short"].concat(),
             [
@@ -334,7 +342,7 @@ mod tests {
             ]
             .concat(),
             oversized,
-            vec![b' '; REQUEST_LIMIT + 1],
+            json,
         ] {
             assert_eq!(run_python_v1(&request), invalid_request());
         }
