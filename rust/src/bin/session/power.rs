@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use super::Check;
 use super::board::outcome;
+use super::devices;
 use super::root::{Links, Root, quote, strict_int};
 use super::services::{Service, Source};
 
@@ -28,7 +29,6 @@ const ZONES: [&str; 14] = [
     "gpu-top-thermal",
 ];
 const FAN_STATE: &str = "/run/pico4-fan/state.json";
-const TTY: &str = "/dev/ttyHS1";
 
 fn read_int(root: &Root, path: &str, prefix: bool) -> Option<i64> {
     strict_int(&root.text(path, 64, prefix)?)
@@ -236,15 +236,9 @@ fn check_state(state: &Map<String, Value>, pid: Option<u32>, now: f64, errors: &
 
 pub(super) fn fan(root: &Root, now: f64, source: Source) -> Check {
     let mut errors = Vec::new();
-    if root
-        .lookup("/sys/class/tty/ttyHS1", Links::Resolve)
-        .is_err()
-    {
-        errors.push("missing /sys/class/tty/ttyHS1 (GD32 MCU UART1 not bound)".to_owned());
-    }
-    if let Err(err) = root.lookup(TTY, Links::Resolve) {
-        errors.push(format!("missing {TTY} ({})", err.1));
-    }
+    let uart = devices::uart(root, false)
+        .map_err(|err| errors.push(err))
+        .ok();
     let pid = Service::Fan
         .observe(root, source)
         .map_err(|err| errors.push(err))
@@ -257,11 +251,14 @@ pub(super) fn fan(root: &Root, now: f64, source: Source) -> Check {
         "cooling_fan_protection",
         outcome(errors, || {
             let field = |name| py_value(state.as_ref().and_then(|state| state.get(name)));
+            let uart = uart.expect("uart evidence present when errors empty");
             format!(
-                "Observed active pico4-fan.service (pid={}), fresh state.json (duty={}%, rpm={}, error=null, sleep=false), and ttyHS1 presence without opening serial node (observation only; does not prove physical airflow/cooling).",
+                "Observed active pico4-fan.service (pid={}), fresh state.json (duty={}%, rpm={}, error=null, sleep=false), and bound GD32 UART1 /dev/ttyHS1 ({}:{}) without opening serial node (observation only; does not prove physical airflow/cooling).",
                 pid.unwrap_or_default(),
                 field("duty"),
-                field("rpm")
+                field("rpm"),
+                uart.major,
+                uart.minor,
             )
         }),
         "Outside this unprivileged session, ensure system-managed pico4-fan.service runs /usr/bin/pico4-fan run (no --dry-run/--no-state) with fresh /run/pico4-fan/state.json, error=null, sleep=false, valid duty 0..100, and positive rpm when duty>=30%.",

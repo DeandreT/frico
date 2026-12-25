@@ -13,6 +13,8 @@ import unittest
 from _standalone_fixture import (
     _OPENXR_MONADO_JSON,
     _TURNIP_ICD_JSON,
+    CHAR_NODES,
+    DRM_NODES,
     StandaloneFixture,
     _build_complete_pico4_sandbox,
     _failed_checks,
@@ -288,13 +290,17 @@ class StandalonePreflightCases(unittest.TestCase):
             self.assertIn(
                 "contents, split segments, and signatures unverified", gpu_chk["detail"]
             )
+            non_drm = {k: v for k, v in CHAR_NODES.items() if k not in DRM_NODES}
             for metadata, diagnostic in (
-                ({}, "not a character device"),
-                ({"/dev/dri/card0": (226, 7)}, "device number does not match"),
+                (non_drm, "not a character device"),
+                (
+                    {**non_drm, "/dev/dri/card0": (226, 7)},
+                    "device number does not match",
+                ),
             ):
                 with self.subTest(drm_metadata=metadata):
                     refusal = mod.run_preflight(
-                        root=sandbox, env=base_env, now=fixed_now, drm_nodes=metadata
+                        root=sandbox, env=base_env, now=fixed_now, char_nodes=metadata
                     )
                     self.assertFalse(refusal["ready"])
                     self.assertIsNone(refusal["_fixture_exec"])
@@ -761,6 +767,32 @@ class StandalonePreflightCases(unittest.TestCase):
             )
             slpi_state.write_text("running\n", encoding="utf-8")
 
+            # SLPI recovery=disabled and mismatched/non-char /dev/fastrpc-sdsp fail closed
+            slpi_recovery = sandbox / "sys/class/remoteproc/remoteproc0/recovery"
+            slpi_recovery.write_text("disabled\n", encoding="utf-8")
+            self.assertIn(
+                "slpi_sensor_dsp",
+                _failed_checks(
+                    mod.run_preflight(
+                        root=sandbox, env=base_env, machine="aarch64", now=fixed_now
+                    )
+                ),
+            )
+            slpi_recovery.write_text("enabled\n", encoding="utf-8")
+
+            for bad_fastrpc in (
+                {k: v for k, v in CHAR_NODES.items() if k != "/dev/fastrpc-sdsp"},
+                {**CHAR_NODES, "/dev/fastrpc-sdsp": (10, 123)},
+            ):
+                rep_slpi = mod.run_preflight(
+                    root=sandbox,
+                    env=base_env,
+                    machine="aarch64",
+                    now=fixed_now,
+                    char_nodes=bad_fastrpc,
+                )
+                self.assertEqual(_failed_checks(rep_slpi), {"slpi_sensor_dsp"})
+
             cam2 = (
                 sandbox / "usr/share/qcom/pico4/calibration/pvr/mav0/cam2/sensor.yaml"
             )
@@ -775,12 +807,90 @@ class StandalonePreflightCases(unittest.TestCase):
             )
             cam2.write_text("sensor_type: camera\n", encoding="utf-8")
 
+            # Venus video nodes cannot substitute for a missing CAMSS tracking video node
+            venus_dev = sandbox / "sys/devices/platform/soc@0/aa00000.video-codec"
+            venus_dev.mkdir(parents=True, exist_ok=True)
+            venus_drv = sandbox / "sys/bus/platform/drivers/qcom-venus"
+            venus_drv.mkdir(parents=True, exist_ok=True)
+            (sandbox / "sys/bus/platform/devices/aa00000.video-codec").symlink_to(
+                os.path.relpath(venus_dev, sandbox / "sys/bus/platform/devices")
+            )
+            (venus_dev / "driver").symlink_to(os.path.relpath(venus_drv, venus_dev))
+            venus_nodes = dict(CHAR_NODES)
+            for idx in range(32, 36):
+                vname = f"video{idx}"
+                vdir = venus_dev / "video4linux" / vname
+                vdir.mkdir(parents=True, exist_ok=True)
+                (vdir / "dev").write_text(f"81:{idx}\n", encoding="ascii")
+                (vdir / "device").symlink_to(os.path.relpath(venus_dev, vdir))
+                (sandbox / "sys/class/video4linux" / vname).symlink_to(
+                    os.path.relpath(vdir, sandbox / "sys/class/video4linux")
+                )
+                (sandbox / f"sys/dev/char/81:{idx}").symlink_to(
+                    os.path.relpath(vdir, sandbox / "sys/dev/char")
+                )
+                vdev = sandbox / "dev" / vname
+                vdev.write_bytes(b"")
+                os.chmod(vdev, 0o600)
+                venus_nodes[f"/dev/{vname}"] = (81, idx)
+            self.assertTrue(
+                mod.run_preflight(
+                    root=sandbox,
+                    env=base_env,
+                    machine="aarch64",
+                    now=fixed_now,
+                    char_nodes=venus_nodes,
+                )["ready"]
+            )
+
+            # Unbinding one OV7251 sensor or dropping one v4l-subdev fails basalt_6dof_hardware
+            cam3_drv = sandbox / "sys/devices/platform/camera-3/driver"
+            cam3_drv_target = os.readlink(cam3_drv)
+            cam3_drv.unlink()
+            self.assertEqual(
+                _failed_checks(
+                    mod.run_preflight(
+                        root=sandbox,
+                        env=base_env,
+                        machine="aarch64",
+                        now=fixed_now,
+                        char_nodes=venus_nodes,
+                    )
+                ),
+                {"basalt_6dof_hardware"},
+            )
+            cam3_drv.symlink_to(cam3_drv_target)
+
+            # Regular/mismatched /dev/spidev0.0 or /dev/media0 fails basalt_6dof_hardware
+            for bad_hw in (
+                {k: v for k, v in venus_nodes.items() if k != "/dev/spidev0.0"},
+                {**venus_nodes, "/dev/spidev0.0": (153, 9)},
+                {k: v for k, v in venus_nodes.items() if k != "/dev/media0"},
+                {**venus_nodes, "/dev/media0": (241, 9)},
+            ):
+                self.assertEqual(
+                    _failed_checks(
+                        mod.run_preflight(
+                            root=sandbox,
+                            env=base_env,
+                            machine="aarch64",
+                            now=fixed_now,
+                            char_nodes=bad_hw,
+                        )
+                    ),
+                    {"basalt_6dof_hardware"},
+                )
+
             (sandbox / "dev/video3").unlink()
             self.assertIn(
                 "basalt_6dof_hardware",
                 _failed_checks(
                     mod.run_preflight(
-                        root=sandbox, env=base_env, machine="aarch64", now=fixed_now
+                        root=sandbox,
+                        env=base_env,
+                        machine="aarch64",
+                        now=fixed_now,
+                        char_nodes=venus_nodes,
                     )
                 ),
             )

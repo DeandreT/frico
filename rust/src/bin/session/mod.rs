@@ -4,8 +4,10 @@
 
 mod assets;
 mod board;
+mod devices;
 mod drm;
 mod firmware;
+mod kernel;
 mod power;
 mod root;
 mod services;

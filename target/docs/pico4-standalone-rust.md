@@ -23,8 +23,23 @@ device numbers, checks access as the caller, and reads the primary's
 connected DSI connector and advertised `4320x2160` mode. It separately
 observes the pinned Adreno and bonded-panel bindings. Split GPU/KMS is
 unsupported. These checks do not open DRM nodes or prove GPU
-initialization, active mode, refresh rate or scanout. Operator-run
-`hexagonrpcd` readiness remains unverified.
+initialization, active mode, refresh rate or scanout.
+
+The tracking, fan UART, and SLPI checks apply the same non-following
+character-device and sysfs/Device Tree correlation without opening device
+nodes. Tracking correlates `894000.spi` (`geni_spi`, `spi0` alias,
+`spidev0.0`), `984000.serial` (`qcom_geni_serial`, `serial1`/`hsuart1`
+alias, `ttyHS1`), `ac6a000.camss` (`qcom-camss`, at least four
+caller-accessible CAMSS `video*` nodes excluding Venus, and one CAMSS
+`media*` graph node), and all four `pico,phoenix-ov7251` tracking sensors
+bound to `pico4-ov7251` with registered `v4l-subdev*` nodes. Cooling fan
+protection also verifies the correlated `ttyHS1` character node without
+requiring caller read/write access or opening the serial port. SLPI checks
+`5c00000.remoteproc` (`qcom_q6v5_pas`, `state='running'`,
+`recovery='enabled'`), the bound `qcom,fastrpc` SDSP rpmsg channel, and
+the `/dev/fastrpc-sdsp` character device without requiring caller
+read/write access; operator-run `hexagonrpcd` readiness and live QRTR IMU
+streaming remain unverified.
 
 ## Offline asset
 
@@ -56,7 +71,7 @@ Creating an opt-in stage requires this exact static AArch64 ELF and the
 installed only by the `default` profile. Verification has independent
 digest, byte-length, mode and ELF-role checks. It does not use the staging
 environment variable or trust a digest merely because it appears in the
-manifest. The Rust ELF from #140 and the historical Python helpers from
+manifest. Previous Rust helpers and the historical Python helpers from
 `0c68e48`, `07f2213` and `c9367b5` are recognized only for read-only
 verification by their exact identities.
 
@@ -91,11 +106,11 @@ Rust flags as the release recipe. Select its executable from
 On x86-64, the test driver uses `qemu-aarch64 -cpu cortex-a76` for it.
 
 The suite builds its own synthetic roots and checks 56 authored
-preflight expectations with libtest-only DRM metadata. The real
-installed ELF must refuse regular DRM placeholders in Bubblewrap.
-Packaging tests check the exact historical registrations and reject
-substituted bytes. No Git checkout or legacy helper source is needed.
-The standalone production ELF has no fixture interface.
+preflight expectations with libtest-only character-device metadata. The
+real installed ELF must refuse regular and FIFO device placeholders in
+Bubblewrap. Packaging tests check the exact historical registrations and
+reject substituted bytes. No Git checkout or legacy helper source is
+needed. The standalone production ELF has no fixture interface.
 
 ### Installed lifecycle in an isolated ARM64 guest
 
@@ -111,6 +126,6 @@ TMPDIR="$PRIVATE_WORK_DIR" PYTHONPATH=target/src \
 ```
 
 The runner checks both kernel digests and boots a disposable initramfs
-without network or host devices. Inert DRM character metadata exists
+without network or host devices. Inert character-device metadata exists
 only inside the guest. An unprivileged process runs the installed ELF
 through readiness, dry-run, sanitized stub exec, and refusal cases.

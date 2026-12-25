@@ -29,10 +29,27 @@ class StandaloneTelemetryCases(unittest.TestCase):
             _, base_env = _build_complete_pico4_sandbox(sandbox, now=fixed_now)
             mod = StandaloneFixture()
 
-            # A serial data-open would block on this fixture; metadata-only access passes.
+            # A serial data-open would block on a FIFO; metadata-only inspection
+            # must return promptly and refuse the FIFO as a non-character device.
             tty = sandbox / "dev/ttyHS1"
             tty.unlink()
             os.mkfifo(tty, 0o600)
+            rep_fifo = mod.run_preflight(
+                root=sandbox, env=base_env, machine="aarch64", now=fixed_now
+            )
+            self.assertFalse(rep_fifo["ready"], rep_fifo["checks"])
+            self.assertEqual(
+                _failed_checks(rep_fifo),
+                {"cooling_fan_protection", "basalt_6dof_hardware"},
+            )
+            for check_id in ("cooling_fan_protection", "basalt_6dof_hardware"):
+                detail = next(
+                    c["detail"] for c in rep_fifo["checks"] if c["check"] == check_id
+                )
+                self.assertIn("/dev/ttyHS1 is not a character device", detail)
+            tty.unlink()
+            tty.write_bytes(b"")
+            os.chmod(tty, 0o600)
             rep_ok = mod.run_preflight(
                 root=sandbox, env=base_env, machine="aarch64", now=fixed_now
             )
@@ -194,7 +211,9 @@ class StandaloneTelemetryCases(unittest.TestCase):
             )
 
             # 6. Missing /sys/class/tty/ttyHS1 or /dev/ttyHS1 fails
-            (sandbox / "sys/class/tty/ttyHS1").rmdir()
+            tty_class = sandbox / "sys/class/tty/ttyHS1"
+            tty_target = os.readlink(tty_class)
+            tty_class.unlink()
             self.assertIn(
                 "cooling_fan_protection",
                 _failed_checks(
@@ -203,7 +222,7 @@ class StandaloneTelemetryCases(unittest.TestCase):
                     )
                 ),
             )
-            (sandbox / "sys/class/tty/ttyHS1").mkdir()
+            tty_class.symlink_to(tty_target)
 
             (sandbox / "dev/ttyHS1").unlink()
             failed_tty = _failed_checks(

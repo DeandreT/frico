@@ -24,7 +24,7 @@ struct Request {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
     Inspect {
-        drm_nodes: BTreeMap<String, [u32; 2]>,
+        char_nodes: BTreeMap<String, [u32; 2]>,
         forwarded: Vec<String>,
         blocked_services: bool,
     },
@@ -53,11 +53,11 @@ fn run_python_fixture() {
     let root = Root::open(&path).unwrap();
     let response = match request.action {
         Action::Inspect {
-            drm_nodes,
+            char_nodes,
             forwarded,
             blocked_services,
         } => {
-            let root = root.with_drm_fixture(drm_nodes);
+            let root = root.with_char_fixture(char_nodes);
             let report = inspect(
                 &root,
                 &request.env,
