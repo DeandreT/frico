@@ -14,7 +14,13 @@ import struct
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_vm import initramfs as initramfs_mod
+from frico_vm._boot_probe_init import (
+    BOOT_PROBE_OPTIONS_NAME,
+    encode_boot_probe_options,
+)
 from frico_vm.cli import main as cli_main
 from frico_vm.initramfs import (
     CpioEntry,
@@ -39,6 +45,34 @@ def _make_arm64_image(size: int = 256) -> bytes:
     struct.pack_into("<Q", buf, 24, 1 << 1)  # LE + 4K
     buf[56:60] = ARM64_IMAGE_MAGIC
     return bytes(buf)
+
+
+def _make_static_aarch64_exec() -> bytes:
+    image = bytearray(128)
+    image[0:4] = ELF_MAGIC
+    image[4] = ELF_CLASS_64
+    image[5] = ELF_DATA_LSB
+    image[6] = 1
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        image,
+        16,
+        2,
+        ELF_MACHINE_AARCH64,
+        1,
+        0x400000,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    struct.pack_into("<IIQQQQQQ", image, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 4096)
+    return bytes(image)
 
 
 def _make_aarch64_elf(tag: bytes = b"demo") -> bytes:
@@ -235,11 +269,16 @@ class InitramfsTests(unittest.TestCase):
             root = Path(tmp)
             inputs, mpath, bash_elf, _ = self._build_synthetic_fixture(root)
             manifest = load_manifest(mpath)
+            static_init = _make_static_aarch64_exec()
 
             out_a = root / "a.cpio.gz"
             out_b = root / "b.cpio.gz"
-            rep_a = build_initramfs(manifest, inputs, out_a)
-            rep_b = build_initramfs(manifest, inputs, out_b)
+            with patch.object(
+                initramfs_mod, "_build_boot_probe_init", return_value=static_init
+            ) as build_init:
+                rep_a = build_initramfs(manifest, inputs, out_a)
+                rep_b = build_initramfs(manifest, inputs, out_b)
+            self.assertEqual(build_init.call_count, 2)
             self.assertEqual(rep_a.sha256, rep_b.sha256)
             self.assertEqual(out_a.read_bytes(), out_b.read_bytes())
 
@@ -248,7 +287,13 @@ class InitramfsTests(unittest.TestCase):
             self.assertIn("usr/bin/sh", parsed)
             self.assertEqual(parsed["usr/bin/hardcopy"][1], bash_elf)
             self.assertIn("dev/console", parsed)
-            self.assertIn("init", parsed)
+            self.assertEqual(parsed["init"][0], stat.S_IFREG | 0o755)
+            self.assertEqual(parsed["init"][1], static_init)
+            self.assertEqual(parsed[BOOT_PROBE_OPTIONS_NAME][0], stat.S_IFREG | 0o400)
+            self.assertEqual(
+                parsed[BOOT_PROBE_OPTIONS_NAME][1],
+                encode_boot_probe_options(expect_ext4_root=False, enable_xr=False),
+            )
             self.assertNotIn("usr/lib/libm.so.6", parsed)
             self.assertNotIn("usr/share/doc/unwanted.txt", parsed)
 
@@ -315,14 +360,18 @@ class InitramfsTests(unittest.TestCase):
             mock_rt.write_bytes(_make_aarch64_elf(b"mock-rt"))
 
             out_xr = root / "xr.cpio.gz"
-            rep = build_initramfs(
-                manifest,
-                inputs,
-                out_xr,
-                enable_xr=True,
-                xr_probe_bin=probe_bin,
-                xr_mock_runtime=mock_rt,
-            )
+            static_init = _make_static_aarch64_exec()
+            with patch.object(
+                initramfs_mod, "_build_boot_probe_init", return_value=static_init
+            ):
+                rep = build_initramfs(
+                    manifest,
+                    inputs,
+                    out_xr,
+                    enable_xr=True,
+                    xr_probe_bin=probe_bin,
+                    xr_mock_runtime=mock_rt,
+                )
             self.assertTrue(rep.enable_xr)
             self.assertIn("usr/bin/frico-xr-probe", rep.caller_xr_fixtures)
             self.assertIn("usr/lib/libfrico_mock_openxr_runtime.so", rep.caller_xr_fixtures)
@@ -336,9 +385,17 @@ class InitramfsTests(unittest.TestCase):
             self.assertEqual(
                 rt_manifest["runtime"]["library_path"], "/usr/lib/libfrico_mock_openxr_runtime.so"
             )
-            init_text = parsed["init"][1].decode("utf-8")
-            self.assertIn("FRICO_VM_XR_POS_JSON_BEGIN", init_text)
-            self.assertIn("FRICO_VM_XR_NEG_JSON_BEGIN", init_text)
+            self.assertEqual(parsed["init"][0], stat.S_IFREG | 0o755)
+            self.assertEqual(parsed["init"][1], static_init)
+            self.assertEqual(parsed[BOOT_PROBE_OPTIONS_NAME][0], stat.S_IFREG | 0o400)
+            self.assertEqual(
+                parsed[BOOT_PROBE_OPTIONS_NAME][1],
+                encode_boot_probe_options(
+                    expect_ext4_root=False,
+                    enable_xr=True,
+                    mock_profile="steam_frame_ref",
+                ),
+            )
 
     def test_rejects_traversal_and_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -42,6 +42,12 @@ from ._ext4_root_staging import (
     merge_verified_entries,
     reconcile_driver_entries_with_target,
 )
+from ._boot_probe_init import (
+    BOOT_PROBE_OPTIONS_NAME,
+    BootProbeInitError,
+    _build_boot_probe_init,
+    encode_boot_probe_options,
+)
 from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
     MAX_EXTRACTED_FILE_BYTES,
@@ -49,7 +55,6 @@ from .initramfs import (
     InitramfsError,
     collect_verified_holo_entries,
     extract_allowlisted_entries,
-    render_guest_init_script,
     render_mock_xr_runtime_manifest,
 )
 from .manifest import (
@@ -845,16 +850,29 @@ def build_ext4_rootfs(
         if not steamframe:
             # Standalone ext4 mode: inject verification /init when booting /init + pinned ext4_profile package.
             if init_path == "/init":
-                effective_init = (
-                    init_script
-                    if init_script is not None
-                    else render_guest_init_script(
-                        enable_xr=enable_xr,
-                        expect_ext4_root=True,
-                        mock_profile=mock_profile,
+                if init_script is not None:
+                    init_bytes = init_script.encode("utf-8")
+                else:
+                    try:
+                        options_bytes = encode_boot_probe_options(
+                            expect_ext4_root=True,
+                            enable_xr=enable_xr,
+                            mock_profile=mock_profile if enable_xr else None,
+                        )
+                        init_bytes = _build_boot_probe_init(stage_root)
+                    except BootProbeInitError as exc:
+                        raise Ext4RootError(str(exc)) from exc
+                    options_file = inject_stage / BOOT_PROBE_OPTIONS_NAME
+                    options_file.write_bytes(options_bytes)
+                    os.chmod(options_file, 0o400)
+                    inject_specs.append(
+                        sys_asm.InjectFileSpec(
+                            src=options_file,
+                            dest=f"/{BOOT_PROBE_OPTIONS_NAME}",
+                            mode=0o400,
+                            sha256=hashlib.sha256(options_bytes).hexdigest(),
+                        )
                     )
-                )
-                init_bytes = effective_init.encode("utf-8")
                 init_file = inject_stage / "init"
                 init_file.write_bytes(init_bytes)
                 os.chmod(init_file, 0o755)
