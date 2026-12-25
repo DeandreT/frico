@@ -31,12 +31,17 @@ class DspHelperIdentity:
 # Offline build recipe: target/docs/pico4-dsp-runtime.md. Verification never
 # trusts an identity supplied by the staged manifest or by the caller.
 DSP_RUNTIME_ELF = DspHelperIdentity(
-    "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532",
-    586072,
+    "42919174eae5b08d0ad23792afa390ef5ba79395317f47d88d530f4485d77921",
+    615512,
     "aarch64",
 )
 # Previously staged Rust DSP ELFs; verify existing stages, never select for new staging.
 _PREVIOUS_RUST_HELPERS = (
+    DspHelperIdentity(
+        "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532",
+        586072,
+        "aarch64",
+    ),
     DspHelperIdentity(
         "ede77f3cc399ed53f00f6b3630e065b45698802e4aa70146807c45b8e90861d9",
         587864,

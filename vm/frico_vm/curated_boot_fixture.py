@@ -175,9 +175,9 @@ class CuratedBootWitness:
         "/usr/libexec/frico/pico4-dsp-runtime"
     )
     dsp_helper_sha256: str = (
-        "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532"
+        "42919174eae5b08d0ad23792afa390ef5ba79395317f47d88d530f4485d77921"
     )
-    dsp_helper_size_bytes: int = 586072
+    dsp_helper_size_bytes: int = 615512
     target_manifest_path: Literal["/usr/share/frico/pico4-target-manifest.json"] = (
         "/usr/share/frico/pico4-target-manifest.json"
     )

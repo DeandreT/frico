@@ -29,6 +29,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Hand off the factory gyro tables to a single non-root session account.
+    PrepareControllerTables {
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        #[arg(long)]
+        session_uid: u32,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// Read-only DSP/SLPI/audio check.
     Check {
         #[arg(long, default_value = "/")]
@@ -96,7 +105,41 @@ fn emit(value: &impl Serialize, text: impl FnOnce(), format: Format) {
 }
 
 fn main() -> ExitCode {
-    let (result, format) = match Cli::parse().command {
+    let cli = Cli::try_parse().unwrap_or_else(|err| {
+        if err.use_stderr()
+            && std::env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == "prepare-controller-tables")
+        {
+            eprintln!(
+                "Invalid controller handoff arguments; see prepare-controller-tables --help."
+            );
+            std::process::exit(2);
+        }
+        err.exit()
+    });
+    let (result, format) = match cli.command {
+        Command::PrepareControllerTables {
+            root,
+            session_uid,
+            format,
+        } => {
+            let result = Root::open(&root).and_then(|root| {
+                inspect::require_phoenix(&root)?;
+                let count = root.prepare_controller_tables(session_uid)?;
+                emit(
+                    &serde_json::json!({
+                        "schema_version": 1, "ok": true, "tables": count,
+                        "hardware_verified": false, "live_tracking_verified": false,
+                        "live_imu_or_audio_verified": false,
+                    }),
+                    || println!("Prepared {count} controller tables. Live tracking unverified."),
+                    format,
+                );
+                Ok(true)
+            });
+            (result, format)
+        }
         Command::Check {
             root,
             subsystem,

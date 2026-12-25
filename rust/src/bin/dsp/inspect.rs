@@ -852,15 +852,20 @@ pub struct PrepareReport {
     honesty_note: &'static str,
 }
 
+pub fn require_phoenix(root: &Root) -> Result<(), String> {
+    let board = Board::inspect(root);
+    if board.status != BOARD_MATCH {
+        return Err(format!(
+            "Refusing prepare: board identity is {} (requires pico,phoenix).",
+            board.status
+        ));
+    }
+    Ok(())
+}
+
 impl PrepareReport {
     pub fn prepare(root: &Root, output: &Path) -> Result<Self, String> {
-        let board = Board::inspect(root);
-        if board.status != BOARD_MATCH {
-            return Err(format!(
-                "Refusing prepare: board identity is {} (requires pico,phoenix).",
-                board.status
-            ));
-        }
+        require_phoenix(root)?;
         let values = socinfo(root).map_err(|s| {
             format!("Refusing prepare: socinfo status is {s} (never synthesizes unknown values).")
         })?;
@@ -907,7 +912,7 @@ impl PrepareReport {
             mode: "prepare_sensors_root",
             prepared: true,
             confined_synthetic_root: root.synthetic(),
-            board_identity: board.status,
+            board_identity: BOARD_MATCH,
             socinfo_status: SOC_MATCH,
             output_mode: "0700",
             link_mode: if root.synthetic() {

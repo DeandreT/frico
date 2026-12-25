@@ -159,6 +159,160 @@ def snapshot(root: Path) -> list[tuple[Path, int, int]]:
 
 
 class RustDspRuntimeTests(unittest.TestCase):
+    def controller_pair(self, root: Path) -> list[Path]:
+        write(root, DT, b"pico,phoenix\0qcom,sm8250\0")
+        (root / "run").mkdir()
+        tables = []
+        for side in (1, 2):
+            data = "".join(
+                f"[{side}e-3, -0.002, {index / 10000}]\r\n" for index in range(100)
+            )
+            tables.append(
+                write(root, f"mnt/vendor/persist/pvr/TestControllerXX{side}.txt", data)
+            )
+        return tables
+
+    def controller_handoff(
+        self, root: Path, *, success: bool, uid: str | None = None
+    ) -> None:
+        result = self.run_cli(
+            "prepare-controller-tables",
+            "--root",
+            str(root),
+            "--session-uid",
+            uid if uid is not None else str(os.geteuid()),
+            "--format=json",
+            umask=0o777,
+        )
+        self.assertEqual(
+            result.returncode, 0 if success else 2, result.stderr + result.stdout
+        )
+        for token in (str(root), "TestController", "0.002", "e-3", "PRIVATE"):
+            self.assertNotIn(token, result.stdout + result.stderr)
+        if uid == "PRIVATE":
+            self.assertEqual(result.stdout, "")
+            return
+        self.assertEqual(result.stderr, "")
+        report = json.loads(result.stdout)
+        self.assertIs(report["ok"], success)
+        self.assertIs(report["hardware_verified"], False)
+        if success:
+            self.assertEqual(report["tables"], 2)
+            self.assertIs(report["live_tracking_verified"], False)
+
+    @unittest.skipIf(
+        os.geteuid() == 0, "alternate roots require an unprivileged caller"
+    )
+    def test_controller_pair_private_atomic_handoff(self) -> None:
+        for alias in (False, True):
+            with self.subTest(alias=alias), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                inputs = self.controller_pair(root)
+                original = [p.read_bytes() for p in inputs]
+                for table in inputs:
+                    table.chmod(0o400)
+                for extra in (
+                    "OTHER.txt",
+                    "Invalid-SerialXXX.txt",
+                    "OpticalCalibrationData.json",
+                ):
+                    (inputs[0].parent / extra).write_text("PRIVATE")
+                if alias:
+                    (root / "var").mkdir()
+                    (root / "mnt").rename(root / "var/mnt")
+                    (root / "mnt").symlink_to("var/mnt")
+                self.controller_handoff(root, success=True)
+                dest = root / "run/pico4-controllers"
+                self.assertEqual(list((root / "run").iterdir()), [dest])
+                self.assertEqual(dest.stat().st_uid, os.geteuid())
+                self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+                self.assertEqual(
+                    sorted(p.name for p in dest.iterdir()), [p.name for p in inputs]
+                )
+                self.controller_handoff(root, success=False)
+                for source, expected in zip(inputs, original, strict=True):
+                    table = dest / source.name
+                    self.assertTrue(stat.S_ISREG(table.lstat().st_mode))
+                    self.assertEqual(table.stat().st_uid, os.geteuid())
+                    self.assertEqual(stat.S_IMODE(table.stat().st_mode), 0o400)
+                    self.assertFalse(table.samefile(source))
+                    self.assertEqual(table.read_bytes(), expected)
+                    self.assertEqual(source.read_bytes(), expected)
+                    self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o400)
+
+    def test_controller_handoff_refuses_incomplete_or_unsafe_pairs(self) -> None:
+        for case in (
+            "missing",
+            "third",
+            "short",
+            "extra",
+            "nonfinite",
+            "empty",
+            "oversize",
+            "symlink",
+            "parent-link",
+            "hardlink",
+            "fifo",
+            "stale",
+            "output-link",
+            "run-link",
+            "writable-run",
+            "root-uid",
+            "wrong-uid",
+            "invalid-uid",
+            "board",
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                first, second = self.controller_pair(root)
+                dest = root / "run/pico4-controllers"
+                uid = None
+                if case == "missing":
+                    second.unlink()
+                elif case == "third":
+                    second.with_name("TestControllerXX3.txt").write_bytes(
+                        first.read_bytes()
+                    )
+                elif case == "short":
+                    second.write_text("0.01 0 0\n" * 99)
+                elif case == "extra":
+                    second.write_bytes(second.read_bytes() + b"0")
+                elif case == "nonfinite":
+                    second.write_text("NaN 0 0\n" * 100)
+                elif case == "empty":
+                    second.write_bytes(b"")
+                elif case == "oversize":
+                    second.write_bytes(second.read_bytes() + b" " * 32768)
+                elif case in ("symlink", "hardlink", "fifo"):
+                    second.unlink()
+                    if case == "symlink":
+                        second.symlink_to(first.name)
+                    elif case == "hardlink":
+                        second.hardlink_to(first)
+                    else:
+                        os.mkfifo(second)
+                elif case in ("parent-link", "run-link"):
+                    folder = second.parent if case == "parent-link" else dest.parent
+                    folder.rename(folder.with_name("other"))
+                    folder.symlink_to("other")
+                elif case == "stale":
+                    dest.mkdir()
+                elif case == "output-link":
+                    dest.symlink_to("other")
+                elif case == "writable-run":
+                    dest.parent.chmod(0o777)
+                elif case == "root-uid":
+                    uid = "0"
+                elif case == "wrong-uid":
+                    uid = str(os.geteuid() + 1)
+                elif case == "invalid-uid":
+                    uid = "PRIVATE"
+                elif case == "board":
+                    write(root, DT, "unsupported")
+                before = snapshot(root)
+                self.controller_handoff(root, success=False, uid=uid)
+                self.assertEqual(snapshot(root), before)
+
     def run_cli(self, *args: str, umask: int = -1) -> subprocess.CompletedProcess[str]:
         binary = os.environ["DSP_RUNTIME_BIN"]
         runner = os.environ.get("DSP_RUNTIME_RUNNER")
