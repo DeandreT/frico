@@ -4,6 +4,8 @@
 
 mod clean_base;
 pub(crate) use clean_base::verify_clean_base;
+mod gamescope;
+pub(crate) use gamescope::verify_gamescope;
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -44,6 +46,12 @@ pub(crate) enum TreeRequest {
         root_hex: String,
         manifest_sha256: String,
     },
+    GamescopeMaterialized {
+        root_hex: String,
+        manifest_sha256: String,
+        variant: gamescope::Variant,
+        max_file_bytes: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +87,10 @@ pub(crate) enum Refusal {
     CleanBaseManifest,
     CleanBaseChanged,
     CleanBaseLimit,
+    GamescopeRoot,
+    GamescopeManifest,
+    GamescopeChanged,
+    GamescopeLimit,
 }
 
 impl From<TreeError> for Refusal {

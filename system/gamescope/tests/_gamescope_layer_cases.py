@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
@@ -336,7 +336,7 @@ class LayerCases(unittest.TestCase):
                 )
             self.assertFalse((tmp / "esc-out").exists())
 
-    def test_verify_materialized_files_via_bounded_batches(self) -> None:
+    def test_verify_materialized_files_in_one_manifest_bound_transaction(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-batches-") as tmp_str:
             tmp = Path(tmp_str)
             inputs, manifest, output = tmp / "inputs", tmp / "delta.json", tmp / "out"
@@ -345,12 +345,6 @@ class LayerCases(unittest.TestCase):
             )
             built = build_gamescope_layer(inputs, output, delta_manifest_path=manifest)
             manifest_bytes = (output / "manifest.json").read_bytes()
-            entries = json.loads(manifest_bytes)["entries"]
-            expected_paths = {
-                output / "overlay" / rec["path"]
-                for rec in entries
-                if rec["kind"] == "file"
-            }
             _, _, integrity, _ = import_frico_system()
             bridge = integrity.native_boundary
             cli_output = io.StringIO()
@@ -370,22 +364,15 @@ class LayerCases(unittest.TestCase):
             self.assertEqual(
                 report["manifest_sha256"], hashlib.sha256(manifest_bytes).hexdigest()
             )
-            hashes = [call for call in run.call_args_list if "command" not in call.kwargs]
-            tree_calls = [call for call in run.call_args_list if "command" in call.kwargs]
-            self.assertGreaterEqual(len(hashes), 3)
-            self.assertEqual(
-                [call.kwargs["command"] for call in tree_calls], ["tree-digest-python-v1"]
-            )
-            checked = []
-            for call in hashes:
-                payload = json.loads(call.args[0])
-                self.assertEqual(payload["operation"], "hash_files")
-                self.assertLessEqual(len(call.args[0]), 64 * 1024)
-                for check in payload["files"]:
-                    self.assertIs(check["follow_symlinks"], False)
-                    self.assertEqual(check["max_bytes"], MAX_ARCHIVE_FILE_BYTES)
-                    checked.append(Path(os.fsdecode(bytes.fromhex(check["path_hex"]))))
-            self.assertCountEqual(checked, expected_paths)
+            run.assert_called_once()
+            payload = run.call_args.args[0]
+            self.assertLessEqual(len(payload), 64 * 1024)
+            self.assertEqual(json.loads(payload), {
+                "operation": "verify_staged_tree", "policy": "gamescope_materialized",
+                "variant": "layer", "root_hex": os.fsencode(output).hex(),
+                "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                "max_file_bytes": MAX_ARCHIVE_FILE_BYTES,
+            })
 
     def test_verify_materialized_files_refuses_changes_and_absent_engine(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-file-change-") as tmp_str:
@@ -402,56 +389,56 @@ class LayerCases(unittest.TestCase):
 
             for change, reason in (
                 ("contents", "digest/size mismatch"),
-                ("symlink", "cannot hash/read file"),
-                ("fifo", "Refusing non-regular file"),
+                ("mode", "mode mismatch"),
+                ("symlink", "expected regular file, got symlink"),
+                ("escape", "escapes virtual root"),
+                ("fifo", "Refusing special non-regular/non-dir node"),
                 ("oversize", "exceeds size limit"),
             ):
-                def change_after_walk(
+                def change_before_tree_read(
                     payload: bytes,
                     *,
-                    output_limit: int | None = None,
-                    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
                     mutation: str = change,
                 ) -> tuple[int, bytes]:
-                    if command == "tree-digest-python-v1":
-                        return run(payload, output_limit=output_limit, command=command)
                     if mutation == "contents":
                         leaf.write_bytes(b"x" * len(original))
+                    elif mutation == "mode":
+                        leaf.chmod(0o600)
                     elif mutation == "symlink":
                         leaf.unlink()
                         leaf.symlink_to("../libxcb/COPYING")
+                    elif mutation == "escape":
+                        leaf.unlink()
+                        leaf.symlink_to("../../../../../outside")
                     elif mutation == "fifo":
                         leaf.unlink()
                         os.mkfifo(leaf)
                     else:
                         with leaf.open("r+b") as regular:
                             regular.truncate(MAX_ARCHIVE_FILE_BYTES + 1)
-                    return run(payload, output_limit=output_limit)
+                    return run(payload)
 
                 with (
                     self.subTest(change=change),
                     mock.patch.object(
-                        bridge, "_run_request", side_effect=change_after_walk
+                        bridge, "_run_request", side_effect=change_before_tree_read
                     ) as checked,
                 ):
                     result = verify_gamescope_layer(output, delta_manifest_path=manifest)
                     self.assertFalse(result["verified"])
                     self.assertTrue(
                         any(
-                            f"/{rel}:" in error and reason in error
+                            f"/{rel}" in error and reason in error
                             for error in result["errors"]
                         ),
                         result["errors"],
                     )
-                    self.assertEqual(
-                        [call.kwargs.get("command") for call in checked.call_args_list],
-                        [None, "tree-digest-python-v1"],
-                    )
+                    checked.assert_called_once()
                 leaf.unlink()
                 leaf.write_bytes(original)
                 leaf.chmod(0o644)
 
-            # Unlisted and missing files remain Gamescope policy, not Rust read requests.
+            # Rust verifies the path set from the manifest, without reading unlisted files.
             extra = leaf.with_name("unlisted")
             leaf.rename(extra)
             with mock.patch.object(bridge, "_run_request", wraps=run) as checked:
@@ -464,14 +451,35 @@ class LayerCases(unittest.TestCase):
                 "Unexpected extra path in overlay/: /usr/share/licenses/wayland/unlisted",
                 result["errors"],
             )
-            for call in checked.call_args_list:
-                if call.kwargs.get("command") == "tree-digest-python-v1":
-                    continue
-                requests = json.loads(call.args[0])["files"]
-                paths = {item["path_hex"] for item in requests}
-                self.assertNotIn(os.fsencode(leaf).hex(), paths)
-                self.assertNotIn(os.fsencode(extra).hex(), paths)
+            checked.assert_called_once()
+            self.assertEqual(json.loads(checked.call_args.args[0])["policy"], "gamescope_materialized")
             extra.rename(leaf)
+
+            stage_manifest = output / "manifest.json"
+            original_manifest = stage_manifest.read_bytes()
+
+            def swap_manifest(payload: bytes) -> tuple[int, bytes]:
+                stage_manifest.write_bytes(original_manifest + b"\n")
+                return run(payload)
+
+            with mock.patch.object(bridge, "_run_request", swap_manifest):
+                report = verify_gamescope_layer(output, delta_manifest_path=manifest)
+            self.assertFalse(report["verified"])
+            self.assertIn("Gamescope tree could not use the exact manifest bytes", report["errors"])
+            stage_manifest.write_bytes(original_manifest)
+
+            def swap_root(payload: bytes) -> tuple[int, bytes]:
+                saved = output.with_name("saved")
+                output.rename(saved)
+                output.symlink_to(saved, target_is_directory=True)
+                return run(payload)
+
+            with mock.patch.object(bridge, "_run_request", swap_root):
+                report = verify_gamescope_layer(output, delta_manifest_path=manifest)
+            self.assertFalse(report["verified"])
+            self.assertIn("Cannot safely open private Gamescope stage or its tree", report["errors"])
+            output.unlink()
+            output.with_name("saved").rename(output)
 
             cli_output = io.StringIO()
             absent = tmp / "missing" / "frico-rs"

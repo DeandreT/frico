@@ -34,7 +34,11 @@ from frico_system_gamescope import (
     verify_gamescope_layer,
     verify_sandbox_execution,
 )
-from frico_system_gamescope._imports import import_frico_target, import_frico_xr_session
+from frico_system_gamescope._imports import (
+    import_frico_system,
+    import_frico_target,
+    import_frico_xr_session,
+)
 from frico_system_gamescope.builder import (
     _compute_composed_base_tree_sha256,
     _load_pin_catalog,
@@ -607,10 +611,19 @@ class ComposedCases(unittest.TestCase):
                 ],
             ):
                 cli_output = io.StringIO()
-                with redirect_stdout(cli_output):
+                _, _, integrity, _ = import_frico_system()
+                bridge = integrity.native_boundary
+                with (
+                    redirect_stdout(cli_output),
+                    mock.patch.object(bridge, "_run_request", wraps=bridge._run_request) as run,
+                ):
                     rc = cli_main(
                         ["verify-composed-base", str(composed_out), "--format", "json"]
                     )
+                run.assert_called_once()
+                request = json.loads(run.call_args.args[0])
+                self.assertEqual(request["policy"], "gamescope_materialized")
+                self.assertEqual(request["variant"], "composed")
                 v_comp = json.loads(cli_output.getvalue())
                 self.assertEqual(rc, 0, v_comp)
                 self.assertTrue(v_comp["verified"], v_comp["errors"])
@@ -626,6 +639,17 @@ class ComposedCases(unittest.TestCase):
                 )
 
                 changed = composed_out / "base/usr/share/licenses/wayland/COPYING"
+                old_mode = stat.S_IMODE(changed.stat().st_mode)
+                changed.chmod(0o600)
+                try:
+                    wrong_mode = verify_composed_base(composed_out)
+                    self.assertFalse(wrong_mode["verified"])
+                    self.assertTrue(any(
+                        "/usr/share/licenses/wayland/COPYING: mode mismatch" in error
+                        for error in wrong_mode["errors"]
+                    ), wrong_mode["errors"])
+                finally:
+                    changed.chmod(old_mode)
                 original = changed.read_bytes()
                 changed.write_bytes(b"x" * len(original))
                 tampered = verify_composed_base(composed_out)

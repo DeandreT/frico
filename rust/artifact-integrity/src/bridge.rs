@@ -220,6 +220,20 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
         },
+        Request::VerifyStagedTree(TreeRequest::GamescopeMaterialized {
+            root_hex,
+            manifest_sha256,
+            variant,
+            max_file_bytes,
+        }) => match staged_tree_bridge::verify_gamescope(
+            &root_hex,
+            &manifest_sha256,
+            variant,
+            max_file_bytes,
+        ) {
+            Ok(report) => success(report),
+            Err(error) => refusal(FailureBody::StagedTree(&error)),
+        },
         Request::InspectMesaZink(facts) => match facts.decide() {
             Some(decision) => success(decision),
             None => invalid_request(),

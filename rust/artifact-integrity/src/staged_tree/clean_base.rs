@@ -5,16 +5,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{FileType, Stat, fstat, readlinkat_raw};
+use rustix::fs::{FileType, Stat, readlinkat_raw};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    MAX_LINK_BYTES, TreeError, bounded_names, check_directory_path, hash_listed_file, same_stat,
-    valid_virtual_target,
-};
-use crate::confined::{
-    BoundedReadError, file_type, lstat_at, open_dir_at, os_name, python_name_order,
-};
+use super::materialized;
+use super::{MAX_LINK_BYTES, TreeError, hash_listed_file, same_stat, valid_virtual_target};
+use crate::confined::{BoundedReadError, file_type, lstat_at, python_name_order};
 use crate::digest::Sha256Digest;
 use crate::tree_digest::{DigestNode, digest_clean_base};
 
@@ -152,12 +148,6 @@ pub(crate) struct Verdict {
     events: Vec<Event>,
 }
 
-struct Frame {
-    dir: OwnedFd,
-    path: Vec<u8>,
-    names: std::vec::IntoIter<Vec<u8>>,
-}
-
 pub(crate) fn verify(
     root: OwnedFd,
     entries: &[Entry],
@@ -175,40 +165,17 @@ pub(crate) fn verify(
             return Err(TreeError::DuplicateEntry { index });
         }
     }
-    let mut remaining = MAX_ENTRIES;
     let mut diagnostics = MAX_DIAGNOSTIC_BYTES;
-    let root_stat = fstat(&root).map_err(TreeError::Io)?;
-    let mut directories = BTreeMap::from([(Vec::new(), root_stat)]);
-    let mut stack = vec![Frame {
-        names: bounded_names(root.as_fd(), &mut remaining)?.into_iter(),
-        dir: root,
-        path: Vec::new(),
-    }];
     let mut report = Verdict::default();
     let mut seen = vec![false; entries.len()];
-    while let Some(frame) = stack.last_mut() {
-        let Some(name) = frame.names.next() else {
-            if stack.len() == 1 {
-                break;
-            }
-            stack.pop();
-            continue;
-        };
-        let mut path = frame.path.clone();
-        if !path.is_empty() {
-            path.push(b'/');
-        }
-        path.extend_from_slice(&name);
-        let name = os_name(&name);
-        let dir = frame.dir.as_fd();
-        let info = lstat_at(dir, name).map_err(TreeError::Io)?;
+    let directories = materialized::walk(root.as_fd(), MAX_ENTRIES, |dir, name, path, info| {
         report.checked_entries += 1;
-        if let Some(entry) = expected.get(path.as_slice()) {
+        if let Some(entry) = expected.get(path) {
             seen[entry.index] = true;
             let event = inspect(
                 dir,
                 name,
-                &info,
+                info,
                 &entries[entry.index].path,
                 entry,
                 &mut report,
@@ -230,25 +197,12 @@ pub(crate) fn verify(
                 .checked_sub(path.len())
                 .ok_or(TreeError::EntryLimit)?;
             report.events.push(Event::Extra {
-                path_hex: hex::encode(&path),
+                path_hex: hex::encode(path),
             });
         }
-        if file_type(&info) == FileType::Directory {
-            let child = open_dir_at(dir, name).map_err(TreeError::Io)?;
-            same_stat(&info, &fstat(&child).map_err(TreeError::Io)?)?;
-            let names = bounded_names(child.as_fd(), &mut remaining)?.into_iter();
-            directories.insert(path.clone(), info);
-            stack.push(Frame {
-                dir: child,
-                path,
-                names,
-            });
-        }
-    }
-    let root = stack.first().ok_or(TreeError::Changed)?.dir.as_fd();
-    for path in directories.keys() {
-        check_directory_path(root, &directories, path)?;
-    }
+        Ok(())
+    })?;
+    materialized::recheck(root.as_fd(), &directories)?;
     let mut missing = expected
         .iter()
         .filter(|(_, entry)| !seen[entry.index])
@@ -373,8 +327,10 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use rustix::fs::fstat;
     use tempfile::tempdir;
 
+    use super::super::check_directory_path;
     use super::*;
     use crate::confined::open_dir_path;
 

@@ -166,6 +166,25 @@ pub(crate) fn digest_clean_base<'a>(
         "pico4-runtime" => Dialect::Base("pico4-runtime"),
         _ => return None,
     };
+    digest_records(dialect, entries)
+}
+
+pub(crate) fn digest_gamescope<'a>(
+    composed: bool,
+    entries: impl IntoIterator<Item = (&'a str, u16, DigestNode<'a>)>,
+) -> Option<Sha256Digest> {
+    let dialect = if composed {
+        Dialect::Composed
+    } else {
+        Dialect::Gamescope
+    };
+    digest_records(dialect, entries)
+}
+
+fn digest_records<'a>(
+    dialect: Dialect,
+    entries: impl IntoIterator<Item = (&'a str, u16, DigestNode<'a>)>,
+) -> Option<Sha256Digest> {
     let mut hash = HashWriter(Sha256::new());
     dialect.header(&mut hash).ok()?;
     for (path, mode, node) in entries {
