@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 import sys
@@ -59,13 +59,20 @@ def package_digest(path: Path) -> PackageDigest:
     )
     if isinstance(digest, verifier.IntegrityError):
         raise DiagError(f"{path.name}: {digest}") from digest
-    return digest
+    actual_sha, actual_size = digest
+    if (
+        not isinstance(actual_sha, str)
+        or not isinstance(actual_size, int)
+        or isinstance(actual_size, bool)
+    ):
+        raise DiagError(f"{path.name}: unexpected digest payload from verifier")
+    return actual_sha, actual_size
 
 
 @contextmanager
 def package_snapshot(
     path: Path, digest: PackageDigest, directory: Path
-) -> Iterator[PackageSnapshot]:
+) -> Generator[PackageSnapshot, None, None]:
     verifier = _artifact_verifier()
     try:
         with verifier.verified_package_snapshot(

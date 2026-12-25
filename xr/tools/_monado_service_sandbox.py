@@ -61,24 +61,48 @@ def _parse_supervisor_output(stdout_text: str) -> dict[str, Any]:
 def _compile_sandbox_supervisor(out_path: Path) -> None:
     cargo = shutil.which("cargo", path="/usr/bin:/bin")
     if not cargo or not Path(cargo).resolve().is_relative_to("/usr/bin"):
-        raise ServiceDiagError("Installed nightly Cargo required for the sandbox supervisor")
+        raise ServiceDiagError(
+            "Installed nightly Cargo required for the sandbox supervisor"
+        )
     manifest = XR_DIR / "tests/sandbox-exec/Cargo.toml"
     env = os.environ.copy()
-    for key in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "RUSTC", "RUSTC_WRAPPER"):
+    for key in (
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+    ):
         env.pop(key, None)
     env["RUSTUP_AUTO_INSTALL"] = "0"
     env["RUSTFLAGS"] = "-Zthreads=4 -Clink-arg=-fuse-ld=mold"
     env.setdefault("CARGO_BUILD_JOBS", "4")
-    with tempfile.TemporaryDirectory(prefix="sandbox-exec-", dir=out_path.resolve().parent) as work:
+    with tempfile.TemporaryDirectory(
+        prefix="sandbox-exec-", dir=out_path.resolve().parent
+    ) as work:
         build = Path(work)
         command = [
-            cargo, "+nightly", "build", "--offline", "--locked", "--release",
-            "--manifest-path", str(manifest), "--target-dir", str(build),
-            "--bin", "frico-xr-sandbox-exec",
+            cargo,
+            "+nightly",
+            "build",
+            "--offline",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            str(manifest),
+            "--target-dir",
+            str(build),
+            "--bin",
+            "frico-xr-sandbox-exec",
         ]
         with subprocess.Popen(
-            command, cwd=build, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=True,
+            command,
+            cwd=build,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
         ) as process:
             try:
                 _, error = process.communicate(timeout=30)
@@ -88,9 +112,13 @@ def _compile_sandbox_supervisor(out_path: Path) -> None:
                 except ProcessLookupError:
                     pass
                 process.communicate()
-                raise ServiceDiagError("Compiling in-sandbox supervisor timed out after 30s") from exc
+                raise ServiceDiagError(
+                    "Compiling in-sandbox supervisor timed out after 30s"
+                ) from exc
         if process.returncode != 0:
-            raise ServiceDiagError(f"Failed compiling in-sandbox supervisor: {error.strip()}")
+            raise ServiceDiagError(
+                f"Failed compiling in-sandbox supervisor: {error.strip()}"
+            )
         shutil.copyfile(build / "release/frico-xr-sandbox-exec", out_path)
     os.chmod(out_path, 0o755)
 

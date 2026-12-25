@@ -33,7 +33,6 @@ from frico_xr_driver.smoke import (
     compute_service_basalt_delta,
     load_manifest,
     load_service_basalt_delta,
-    main as cli_main,
     parse_ld_list_output,
     stage_verified_sysroot,
     validate_foss_package_policy,
@@ -42,14 +41,19 @@ from frico_xr_driver.smoke import (
     verified_driver_guest_entries,
     verify_package_inputs,
 )
+from frico_xr_driver.smoke import main as cli_main
 
 HAS_OPENVR_HDR = (DEFAULT_OPENVR_INCLUDE_DIR / "openvr_driver.h").is_file()
 HAS_CXX = bool(shutil.which("g++") or shutil.which("clang++"))
 HAS_ZIG = bool(shutil.which("zig"))
-HAS_BWRAP_QEMU = bool(shutil.which("bwrap") and shutil.which("qemu-aarch64") and shutil.which("ldd"))
+HAS_BWRAP_QEMU = bool(
+    shutil.which("bwrap") and shutil.which("qemu-aarch64") and shutil.which("ldd")
+)
 
 
-def _write_tar(path: Path, members: list[tuple[str, bytes | str, str]]) -> tuple[int, str]:
+def _write_tar(
+    path: Path, members: list[tuple[str, bytes | str, str]]
+) -> tuple[int, str]:
     """Create a deterministic uncompressed tar with ('file'|'symlink') entries."""
     with tarfile.open(path, "w") as tf:
         for rel, payload, kind in members:
@@ -102,15 +106,21 @@ class TestDriverMonadoSmoke(unittest.TestCase):
         if vm_path.is_file():
             vm = json.loads(vm_path.read_text(encoding="utf-8"))
             vm_by_name = {p["name"]: p["sha256"] for p in vm["packages"]}
-            vm_by_name.update({p["name"]: p["sha256"] for p in vm["xr_profile"]["packages"]})
+            vm_by_name.update(
+                {p["name"]: p["sha256"] for p in vm["xr_profile"]["packages"]}
+            )
             for reused in ("glibc", "gcc-libs"):
                 self.assertEqual(by_name[reused].sha256, vm_by_name[reused])
 
         for p in manifest.packages:
             if p.name != "pico4-monado":
-                self.assertTrue(p.overpressure_lock_match, f"{p.name} missing lock match")
+                self.assertTrue(
+                    p.overpressure_lock_match, f"{p.name} missing lock match"
+                )
 
-    def test_service_basalt_delta_manifest_composition_and_sibling_alignment(self) -> None:
+    def test_service_basalt_delta_manifest_composition_and_sibling_alignment(
+        self,
+    ) -> None:
         base = load_manifest(DEFAULT_MANIFEST_PATH)
         delta = load_service_basalt_delta(DEFAULT_SERVICE_BASALT_DELTA_PATH)
         self.assertEqual(len(delta.packages), 8)
@@ -142,13 +152,17 @@ class TestDriverMonadoSmoke(unittest.TestCase):
 
         for p in delta.packages:
             if p.name != "pico4-basalt":
-                self.assertTrue(p.overpressure_lock_match, f"{p.name} missing lock match")
+                self.assertTrue(
+                    p.overpressure_lock_match, f"{p.name} missing lock match"
+                )
 
     def test_foss_policy_rejects_proprietary_and_unknown_licenses(self) -> None:
         validate_foss_package_policy("opencv", "Apache-2.0")
         validate_foss_package_policy("pico4-monado", "BSL-1.0")
         validate_foss_package_policy("libpng", "libpng-2.0")
-        validate_foss_package_policy("libbsd", "BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT")
+        validate_foss_package_policy(
+            "libbsd", "BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT"
+        )
 
         for bad_name, bad_lic in (
             ("deckard-steamvr-rel", "MIT"),
@@ -243,7 +257,10 @@ class TestDriverMonadoSmoke(unittest.TestCase):
                         "sha256": sha,
                         "overpressure_lock_match": False,
                         "already_pinned_in": [],
-                        "extract_files": ["usr/lib/libdummy.so.1", "usr/lib/libdummy.so.1.0"],
+                        "extract_files": [
+                            "usr/lib/libdummy.so.1",
+                            "usr/lib/libdummy.so.1.0",
+                        ],
                         "additional_extract_files_over_siblings": [],
                     }
                 ],
@@ -263,7 +280,10 @@ class TestDriverMonadoSmoke(unittest.TestCase):
             entries = verified_driver_guest_entries(manifest, pkg_dir)
             self.assertEqual(len(entries), 2)
             self.assertTrue(all(isinstance(e, CpioEntry) for e in entries))
-            self.assertEqual([e.path for e in entries], ["usr/lib/libdummy.so.1", "usr/lib/libdummy.so.1.0"])
+            self.assertEqual(
+                [e.path for e in entries],
+                ["usr/lib/libdummy.so.1", "usr/lib/libdummy.so.1.0"],
+            )
 
             # 2. stage_verified_sysroot materializes cleanly into fresh dir
             sysroot_ok = tmp / "sysroot-ok"
@@ -294,13 +314,22 @@ class TestDriverMonadoSmoke(unittest.TestCase):
             man_col["packages"][0]["filename"] = col_tar.name
             man_col["packages"][0]["size"] = col_sz
             man_col["packages"][0]["sha256"] = col_sha
-            man_col["packages"][0]["extract_files"] = ["usr/lib", "usr/lib/libdummy.so.1.0"]
+            man_col["packages"][0]["extract_files"] = [
+                "usr/lib",
+                "usr/lib/libdummy.so.1.0",
+            ]
             col_man_path = tmp / "manifest-col.json"
             col_man_path.write_text(json.dumps(man_col), encoding="utf-8")
             col_sysroot = tmp / "sysroot-col"
-            with self.assertRaisesRegex(DriverSmokeError, "collision with parent directory"):
-                stage_verified_sysroot(load_manifest(col_man_path), pkg_dir, col_sysroot)
-            self.assertFalse(col_sysroot.exists(), "Failed staging must not create output tree")
+            with self.assertRaisesRegex(
+                DriverSmokeError, "collision with parent directory"
+            ):
+                stage_verified_sysroot(
+                    load_manifest(col_man_path), pkg_dir, col_sysroot
+                )
+            self.assertFalse(
+                col_sysroot.exists(), "Failed staging must not create output tree"
+            )
 
             # 5. Tampered archive fails before extraction
             pkg_tar.write_bytes(pkg_tar.read_bytes()[:-1] + b"X")
@@ -321,10 +350,12 @@ class TestDriverMonadoSmoke(unittest.TestCase):
             man_obj["packages"][0]["extract_files"] = ["usr/lib/bad.so"]
             man_obj["expected_member_digests"] = {}
             man_path.write_text(json.dumps(man_obj), encoding="utf-8")
-            with self.assertRaises(Exception):
+            with self.assertRaisesRegex(RuntimeError, "Symlink target escapes rootfs"):
                 verified_driver_guest_entries(load_manifest(man_path), pkg_dir)
 
-    @unittest.skipUnless(HAS_OPENVR_HDR and HAS_CXX, "openvr_driver.h and host C++ compiler required")
+    @unittest.skipUnless(
+        HAS_OPENVR_HDR and HAS_CXX, "openvr_driver.h and host C++ compiler required"
+    )
     def test_native_smoke_probe_openvr_and_vit_mock_drivers(self) -> None:
         cxx = shutil.which("g++") or shutil.which("clang++")
         assert cxx is not None
@@ -390,16 +421,34 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
             )
             good_so = tmp / "libgood_driver.so"
             subprocess.run(
-                [cxx, "-std=c++17", "-shared", "-fPIC", "-isystem", str(ovr_inc), str(good_src), "-o", str(good_so)],
+                [
+                    cxx,
+                    "-std=c++17",
+                    "-shared",
+                    "-fPIC",
+                    "-isystem",
+                    str(ovr_inc),
+                    str(good_src),
+                    "-o",
+                    str(good_so),
+                ],
                 check=True,
                 capture_output=True,
             )
-            p_good = subprocess.run([str(probe), str(good_so)], capture_output=True, text=True, timeout=15)
+            p_good = subprocess.run(
+                [str(probe), str(good_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_good.returncode, 0, p_good.stderr + p_good.stdout)
             d_good = json.loads(p_good.stdout)
             self.assertTrue(d_good["ok"])
             self.assertFalse(d_good["init_called"])
-            self.assertFalse(canary.exists(), "Init() must never be called by smoke probe")
+            self.assertFalse(
+                canary.exists(), "Init() must never be called by smoke probe"
+            )
             self.assertIn("mnt_entry_count", d_good["isolation"])
             self.assertEqual(d_good["unsupported_rc"], 105)
 
@@ -412,12 +461,24 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
             )
             optional_so = tmp / "liboptional.so"
             subprocess.run(
-                [cxx, "-std=c++17", "-shared", "-fPIC", "-isystem", str(ovr_inc),
-                 str(optional_src), "-o", str(optional_so)],
+                [
+                    cxx,
+                    "-std=c++17",
+                    "-shared",
+                    "-fPIC",
+                    "-isystem",
+                    str(ovr_inc),
+                    str(optional_src),
+                    "-o",
+                    str(optional_so),
+                ],
                 check=True,
                 capture_output=True,
             )
-            for args, rc, stage in [([], 1, "abi_check"), (["--no-watchdog"], 0, "complete")]:
+            for args, rc, stage in [
+                ([], 1, "abi_check"),
+                (["--no-watchdog"], 0, "complete"),
+            ]:
                 result = subprocess.run(
                     [str(probe), str(optional_so), *args],
                     check=False,
@@ -433,7 +494,11 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
                 self.assertEqual(report["watchdog_rc"], 105)
                 self.assertTrue(report["reported_interface_versions"])
             bad_args = subprocess.run(
-                [str(probe), "--invalid"], check=False, capture_output=True, text=True, timeout=15,
+                [str(probe), "--invalid"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
             )
             self.assertEqual(bad_args.returncode, 2)
             self.assertEqual(bad_args.stdout, "")
@@ -441,10 +506,21 @@ void *HmdDriverFactory(const char *pInterfaceName, int *pReturnCode) {{
 
             # 2. Negative OpenVR mock: missing HmdDriverFactory symbol
             nosym_src = tmp / "nosym.cpp"
-            nosym_src.write_text('extern "C" int dummy_fn() { return 1; }\n', encoding="utf-8")
+            nosym_src.write_text(
+                'extern "C" int dummy_fn() { return 1; }\n', encoding="utf-8"
+            )
             nosym_so = tmp / "libnosym.so"
-            subprocess.run([cxx, "-shared", "-fPIC", str(nosym_src), "-o", str(nosym_so)], check=True)
-            p_nosym = subprocess.run([str(probe), str(nosym_so)], capture_output=True, text=True, timeout=15)
+            subprocess.run(
+                [cxx, "-shared", "-fPIC", str(nosym_src), "-o", str(nosym_so)],
+                check=True,
+            )
+            p_nosym = subprocess.run(
+                [str(probe), str(nosym_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_nosym.returncode, 1)
             self.assertEqual(json.loads(p_nosym.stdout)["stage"], "dlsym")
 
@@ -477,11 +553,27 @@ void *HmdDriverFactory(const char *, int *rc) {
             )
             badabi_so = tmp / "libbadabi.so"
             subprocess.run(
-                [cxx, "-std=c++17", "-shared", "-fPIC", "-isystem", str(ovr_inc), str(badabi_src), "-o", str(badabi_so)],
+                [
+                    cxx,
+                    "-std=c++17",
+                    "-shared",
+                    "-fPIC",
+                    "-isystem",
+                    str(ovr_inc),
+                    str(badabi_src),
+                    "-o",
+                    str(badabi_so),
+                ],
                 check=True,
                 capture_output=True,
             )
-            p_badabi = subprocess.run([str(probe), str(badabi_so)], capture_output=True, text=True, timeout=15)
+            p_badabi = subprocess.run(
+                [str(probe), str(badabi_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_badabi.returncode, 1)
             d_badabi = json.loads(p_badabi.stdout)
             self.assertFalse(d_badabi["ok"])
@@ -490,10 +582,20 @@ void *HmdDriverFactory(const char *, int *rc) {
 
             # 4. Negative OpenVR mock: unresolved DT_NEEDED library fails eager RTLD_NOW dlopen
             dep_src = tmp / "dep.c"
-            dep_src.write_text("int frico_dep_sym(void) { return 42; }\n", encoding="utf-8")
+            dep_src.write_text(
+                "int frico_dep_sym(void) { return 42; }\n", encoding="utf-8"
+            )
             dep_so = tmp / "libfrico_missing_dep.so.99"
             subprocess.run(
-                [cxx, "-shared", "-fPIC", "-Wl,-soname,libfrico_missing_dep.so.99", str(dep_src), "-o", str(dep_so)],
+                [
+                    cxx,
+                    "-shared",
+                    "-fPIC",
+                    "-Wl,-soname,libfrico_missing_dep.so.99",
+                    str(dep_src),
+                    "-o",
+                    str(dep_so),
+                ],
                 check=True,
             )
             need_src = tmp / "needs_dep.cpp"
@@ -503,11 +605,26 @@ void *HmdDriverFactory(const char *, int *rc) {
             )
             need_so = tmp / "libneeds_dep.so"
             subprocess.run(
-                [cxx, "-shared", "-fPIC", "-Wl,--no-as-needed", str(need_src), str(dep_so), "-o", str(need_so)],
+                [
+                    cxx,
+                    "-shared",
+                    "-fPIC",
+                    "-Wl,--no-as-needed",
+                    str(need_src),
+                    str(dep_so),
+                    "-o",
+                    str(need_so),
+                ],
                 check=True,
             )
             dep_so.unlink()
-            p_miss = subprocess.run([str(probe), str(need_so)], capture_output=True, text=True, timeout=15)
+            p_miss = subprocess.run(
+                [str(probe), str(need_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_miss.returncode, 1)
             d_miss = json.loads(p_miss.stdout)
             self.assertEqual(d_miss["stage"], "dlopen")
@@ -540,8 +657,25 @@ __attribute__((visibility("default"))) int vit_tracker_pop_pose() {{ return 0; }
                 encoding="utf-8",
             )
             vit_so = tmp / "libmock_basalt.so"
-            subprocess.run([cxx, "-std=c++17", "-shared", "-fPIC", str(vit_src), "-o", str(vit_so)], check=True)
-            p_vit = subprocess.run([str(probe), "--vit", str(vit_so)], capture_output=True, text=True, timeout=15)
+            subprocess.run(
+                [
+                    cxx,
+                    "-std=c++17",
+                    "-shared",
+                    "-fPIC",
+                    str(vit_src),
+                    "-o",
+                    str(vit_so),
+                ],
+                check=True,
+            )
+            p_vit = subprocess.run(
+                [str(probe), "--vit", str(vit_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_vit.returncode, 0, p_vit.stderr + p_vit.stdout)
             d_vit = json.loads(p_vit.stdout)
             self.assertTrue(d_vit["ok"])
@@ -549,13 +683,24 @@ __attribute__((visibility("default"))) int vit_tracker_pop_pose() {{ return 0; }
             self.assertEqual(d_vit["vit_version"], [2, 0, 1])
             self.assertFalse(d_vit["tracking_api_called"])
             self.assertEqual(len(d_vit["found_vit_exports"]), 9)
-            self.assertFalse(vit_canary.exists(), "vit_tracker_create() must never be called")
+            self.assertFalse(
+                vit_canary.exists(), "vit_tracker_create() must never be called"
+            )
 
-            p_vit_missing = subprocess.run([str(probe), "--vit", str(nosym_so)], capture_output=True, text=True, timeout=15)
+            p_vit_missing = subprocess.run(
+                [str(probe), "--vit", str(nosym_so)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             self.assertEqual(p_vit_missing.returncode, 1)
             self.assertEqual(json.loads(p_vit_missing.stdout)["stage"], "dlsym")
 
-    @unittest.skipUnless(HAS_OPENVR_HDR and HAS_ZIG and HAS_BWRAP_QEMU, "openvr_driver.h, zig, bwrap, qemu-aarch64 required")
+    @unittest.skipUnless(
+        HAS_OPENVR_HDR and HAS_ZIG and HAS_BWRAP_QEMU,
+        "openvr_driver.h, zig, bwrap, qemu-aarch64 required",
+    )
     def test_arm64_cross_compile_and_isolated_bwrap_qemu_execution(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-xrd-arm64-") as tmpdir:
             tmp = Path(tmpdir)
@@ -610,7 +755,17 @@ int main(void) {{
             env["ZIG_LOCAL_CACHE_DIR"] = str(tmp / "build/zig-local")
             env["ZIG_GLOBAL_CACHE_DIR"] = str(tmp / "build/zig-global")
             subprocess.run(
-                ["zig", "cc", "-target", "aarch64-linux-musl", "-static", "-O2", str(iso_src), "-o", str(iso_bin)],
+                [
+                    "zig",
+                    "cc",
+                    "-target",
+                    "aarch64-linux-musl",
+                    "-static",
+                    "-O2",
+                    str(iso_src),
+                    "-o",
+                    str(iso_bin),
+                ],
                 env=env,
                 check=True,
                 capture_output=True,
@@ -619,14 +774,20 @@ int main(void) {{
             cmd = build_isolated_qemu_cmd(sysroot, ["/usr/bin/iso-check"])
             self.assertIn("--unshare-all", cmd)
             self.assertIn("--clearenv", cmd)
-            ro_pairs = [(cmd[i + 1], cmd[i + 2]) for i in range(len(cmd) - 2) if cmd[i] == "--ro-bind"]
+            ro_pairs = [
+                (cmd[i + 1], cmd[i + 2])
+                for i in range(len(cmd) - 2)
+                if cmd[i] == "--ro-bind"
+            ]
             for host_p, sb_p in ro_pairs:
                 self.assertNotEqual(host_p, "/usr")
                 self.assertNotEqual(host_p, "/home")
                 self.assertNotEqual(sb_p, "/home")
                 self.assertNotEqual(sb_p, "/mnt")
 
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            proc = subprocess.run(
+                cmd, check=False, capture_output=True, text=True, timeout=20
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             out = json.loads(proc.stdout)
             self.assertEqual(out["machine"], "aarch64")
@@ -637,7 +798,9 @@ int main(void) {{
             self.assertEqual(out["mnt"], 0)
             self.assertEqual(out["host_secret"], 0)
 
-    def test_validate_smoke_output_strict_host_vs_vm_empty_mnt_and_vit_parser(self) -> None:
+    def test_validate_smoke_output_strict_host_vs_vm_empty_mnt_and_vit_parser(
+        self,
+    ) -> None:
         manifest = load_manifest(DEFAULT_MANIFEST_PATH)
         facts = manifest.expected_smoke_facts
         valid = {
@@ -672,18 +835,51 @@ int main(void) {{
         vm_empty_mnt = json.loads(json.dumps(valid))
         vm_empty_mnt["isolation"]["has_host_mnt"] = True
         vm_empty_mnt["isolation"]["mnt_entry_count"] = 0
-        self.assertTrue(any("/mnt" in e for e in validate_smoke_output(manifest, vm_empty_mnt, allow_empty_mnt=False)))
-        self.assertEqual(validate_smoke_output(manifest, vm_empty_mnt, allow_empty_mnt=True), [])
+        self.assertTrue(
+            any(
+                "/mnt" in e
+                for e in validate_smoke_output(
+                    manifest, vm_empty_mnt, allow_empty_mnt=False
+                )
+            )
+        )
+        self.assertEqual(
+            validate_smoke_output(manifest, vm_empty_mnt, allow_empty_mnt=True), []
+        )
 
         # Non-empty /mnt is ALWAYS rejected, even with allow_empty_mnt=True!
         vm_nonempty_mnt = json.loads(json.dumps(vm_empty_mnt))
         vm_nonempty_mnt["isolation"]["mnt_entry_count"] = 1
-        self.assertTrue(any("/mnt" in e for e in validate_smoke_output(manifest, vm_nonempty_mnt, allow_empty_mnt=True)))
+        self.assertTrue(
+            any(
+                "/mnt" in e
+                for e in validate_smoke_output(
+                    manifest, vm_nonempty_mnt, allow_empty_mnt=True
+                )
+            )
+        )
 
         # Host leaks and init_called rejected
-        self.assertTrue(any("init_called" in e for e in validate_smoke_output(manifest, dict(valid, init_called=True))))
         self.assertTrue(
-            any("non-sysroot" in e for e in validate_smoke_output(manifest, dict(valid, loaded_objects=[*valid["loaded_objects"], "/_emu/lib/libc.so.6"])))
+            any(
+                "init_called" in e
+                for e in validate_smoke_output(manifest, dict(valid, init_called=True))
+            )
+        )
+        self.assertTrue(
+            any(
+                "non-sysroot" in e
+                for e in validate_smoke_output(
+                    manifest,
+                    dict(
+                        valid,
+                        loaded_objects=[
+                            *valid["loaded_objects"],
+                            "/_emu/lib/libc.so.6",
+                        ],
+                    ),
+                )
+            )
         )
 
         # ld.so --list parser + Basalt VIT validator
@@ -709,10 +905,20 @@ int main(void) {{
             "tracking_api_called": False,
             "isolation": valid["isolation"],
             "found_vit_exports": list(bf["required_vit_exports"]),
-            "loaded_objects": ["linux-vdso.so.1", *(f"/usr/lib/{s}" for s in bf["required_resolved_sonames"])],
+            "loaded_objects": [
+                "linux-vdso.so.1",
+                *(f"/usr/lib/{s}" for s in bf["required_resolved_sonames"]),
+            ],
         }
         self.assertEqual(validate_vit_smoke_output(delta, vit_ok), [])
-        self.assertTrue(any("tracking_api_called" in e for e in validate_vit_smoke_output(delta, dict(vit_ok, tracking_api_called=True))))
+        self.assertTrue(
+            any(
+                "tracking_api_called" in e
+                for e in validate_vit_smoke_output(
+                    delta, dict(vit_ok, tracking_api_called=True)
+                )
+            )
+        )
 
     def test_cli_deltas_and_missing_pkg_dir(self) -> None:
         buf = io.StringIO()
@@ -734,7 +940,9 @@ int main(void) {{
 
         err = io.StringIO()
         with redirect_stderr(err):
-            rc_err = cli_main(["verify-inputs", "--pkg-dir", "/nonexistent/frico-pkg-dir"])
+            rc_err = cli_main(
+                ["verify-inputs", "--pkg-dir", "/nonexistent/frico-pkg-dir"]
+            )
         self.assertEqual(rc_err, 2)
         self.assertIn("error:", err.getvalue())
 

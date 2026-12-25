@@ -8,9 +8,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import stat
 import sys
-from pathlib import Path
 from typing import Any
 
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
@@ -59,9 +59,7 @@ def _ext_map(report: dict[str, Any]) -> dict[str, int]:
 def _profile_map(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     entries = report.get("interaction_profile_checks", {}).get("profiles", [])
     return {
-        str(e["profile"]): e
-        for e in entries
-        if isinstance(e, dict) and "profile" in e
+        str(e["profile"]): e for e in entries if isinstance(e, dict) and "profile" in e
     }
 
 
@@ -161,7 +159,9 @@ def compare_reports(ref: dict[str, Any], target: dict[str, Any]) -> dict[str, An
             "runtime_available": ref.get("runtime", {}).get("available"),
             "runtime_name": ref.get("runtime", {}).get("name"),
             "runtime_version": ref.get("runtime", {}).get("version"),
-            "negotiated_api_version": ref.get("runtime", {}).get("negotiated_api_version"),
+            "negotiated_api_version": ref.get("runtime", {}).get(
+                "negotiated_api_version"
+            ),
             "hmd_available": ref.get("hmd", {}).get("available"),
         },
         "target": {
@@ -169,7 +169,9 @@ def compare_reports(ref: dict[str, Any], target: dict[str, Any]) -> dict[str, An
             "runtime_available": target.get("runtime", {}).get("available"),
             "runtime_name": target.get("runtime", {}).get("name"),
             "runtime_version": target.get("runtime", {}).get("version"),
-            "negotiated_api_version": target.get("runtime", {}).get("negotiated_api_version"),
+            "negotiated_api_version": target.get("runtime", {}).get(
+                "negotiated_api_version"
+            ),
             "hmd_available": target.get("hmd", {}).get("available"),
         },
         "tracking_capabilities": tracking_comparison,
@@ -222,7 +224,9 @@ def format_text(diff: dict[str, Any]) -> str:
     lines.append("\nReported Tracking Capability Flags (NOT live tracking):")
     for key, val in diff["tracking_capabilities"].items():
         tag = "MATCH" if val["match"] else "DIFF "
-        lines.append(f"  [{tag}] {key}: ref={val['reference']} | target={val['target']}")
+        lines.append(
+            f"  [{tag}] {key}: ref={val['reference']} | target={val['target']}"
+        )
 
     st = diff["stereo_view_configuration"]
     lines.append("\nStereo View Recommended Sizes (NOT physical panel validation):")
@@ -262,7 +266,9 @@ def format_text(diff: dict[str, Any]) -> str:
     else:
         lines.append("  Curated highlights: identical")
 
-    lines.append("\nInteraction Profile Schema Checks (API schema only, NOT live input):")
+    lines.append(
+        "\nInteraction Profile Schema Checks (API schema only, NOT live input):"
+    )
     for item in diff["interaction_profiles"]:
         tag = "MATCH" if item["match"] else "DIFF "
         lines.append(
@@ -278,7 +284,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Compare two frico-xr-probe JSON reports (known-good reference vs port)."
     )
-    parser.add_argument("reference", type=Path, help="Known-good reference or baseline JSON report")
+    parser.add_argument(
+        "reference", type=Path, help="Known-good reference or baseline JSON report"
+    )
     parser.add_argument("target", type=Path, help="Port/target JSON report to compare")
     parser.add_argument(
         "--format",

@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 import hashlib
 import io
 import os
@@ -14,10 +14,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace
-from typing import Any
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING, Any, BinaryIO
 import unittest
 from unittest.mock import patch
+
+if TYPE_CHECKING:
+    from frico_xr_driver._smoke_manifest import DriverClosureManifest
+
+    from frico_system._file_integrity import FileCheck, FileDigest, IntegrityError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import _monado_verified_inputs as verified_inputs
@@ -83,11 +88,15 @@ class MonadoInputsTest(unittest.TestCase):
         pins = self._client_pins([pkg], **{member: b"verified client payload"})
         extract = client._extract_allowlisted_from_pkg
 
-        def replace_before_extract(*args: Any) -> Any:
+        def replace_before_extract(
+            pkg_path: Path,
+            allow_files: set[str],
+            verified: BinaryIO,
+        ) -> tuple[list[str], dict[str, tuple[str, bytes | str]]]:
             path = self.archives / pkg["filename"]
             path.unlink()
             os.mkfifo(path)
-            return extract(*args)
+            return extract(pkg_path, allow_files, verified)
 
         with (
             patch.object(client, "resolve_diagnostic_pins", return_value=pins),
@@ -109,9 +118,13 @@ class MonadoInputsTest(unittest.TestCase):
         pins = self._client_pins([pkg])
         snapshot = verified_inputs.package_snapshot
 
-        def replace_then_verify(path: Path, *args: Any) -> Any:
+        def replace_then_verify(
+            path: Path,
+            digest: verified_inputs.PackageDigest,
+            directory: Path,
+        ) -> AbstractContextManager[verified_inputs.PackageSnapshot]:
             path.write_bytes(b"unverified content")
-            return snapshot(path, *args)
+            return snapshot(path, digest, directory)
 
         with (
             patch.object(client, "resolve_diagnostic_pins", return_value=pins),
@@ -201,9 +214,13 @@ class MonadoInputsTest(unittest.TestCase):
         target.write_bytes(raw)
         lock.symlink_to(target)
         verifier = verified_inputs._artifact_verifier()
-        check_files = verifier.check_files
+        from frico_system import _file_integrity
 
-        def replace_original(checks: Any) -> Any:
+        check_files = _file_integrity.check_files
+
+        def replace_original(
+            checks: Sequence[FileCheck],
+        ) -> Iterator[FileDigest | IntegrityError]:
             if checks[0].path.name == lock.name:
                 target.write_bytes(b"changed after reading")
             return check_files(checks)
@@ -254,7 +271,7 @@ class MonadoInputsTest(unittest.TestCase):
     @contextmanager
     def _service_fixture(
         self, *, bad_lock: bool = False
-    ) -> Iterator[tuple[Any, dict[str, Any], Path]]:
+    ) -> Generator[tuple[ModuleType, dict[str, Any], Path], None, None]:
         driver_member = "usr/lib/libxcb.so.1"
         client_member = "usr/lib/client.so"
         extra_member = "usr/lib/libxcb-dri3.so.0"
@@ -303,13 +320,17 @@ class MonadoInputsTest(unittest.TestCase):
     def test_service_uses_verified_bytes_for_all_three_layers(self) -> None:
         base, icd = self.root / "base", self.root / "icd"
         with self._service_fixture() as (driver, _, lock):
-            stage = driver.stage_verified_sysroot
+            from frico_xr_driver.smoke import stage_verified_sysroot
 
-            def replace_sources(*args: Any) -> Any:
+            def replace_sources(
+                manifest: DriverClosureManifest,
+                pkg_dir: Path,
+                sysroot_dir: Path,
+            ) -> Mapping[str, object]:
                 for path in self.archives.iterdir():
                     path.write_bytes(b"invalid replacement")
                 lock.unlink()
-                return stage(*args)
+                return stage_verified_sysroot(manifest, pkg_dir, sysroot_dir)
 
             with patch.object(
                 driver, "stage_verified_sysroot", side_effect=replace_sources
