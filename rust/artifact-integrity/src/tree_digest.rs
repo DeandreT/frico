@@ -120,6 +120,60 @@ impl fmt::Write for HashWriter {
     }
 }
 
+pub(crate) enum DigestNode<'a> {
+    Directory,
+    File { size: u64, sha256: Sha256Digest },
+    Symlink(&'a str),
+}
+
+fn write_record(
+    hash: &mut HashWriter,
+    dialect: Dialect,
+    path: &str,
+    mode: u16,
+    node: DigestNode<'_>,
+) -> fmt::Result {
+    match (dialect, node) {
+        (Dialect::Base(_), DigestNode::Directory) => {
+            writeln!(hash, "{path}\tdir\t{mode:04o}\t0\t\t")
+        }
+        (_, DigestNode::Directory) => writeln!(hash, "D {mode:04o} {path}"),
+        (Dialect::Base(_), DigestNode::File { size, sha256 }) => {
+            writeln!(
+                hash,
+                "{path}\tfile\t{mode:04o}\t{size}\t{}\t",
+                sha256.to_hex()
+            )
+        }
+        (_, DigestNode::File { size, sha256 }) => {
+            writeln!(hash, "F {mode:04o} {size} {} {path}", sha256.to_hex())
+        }
+        (Dialect::Base(_), DigestNode::Symlink(target)) => {
+            writeln!(hash, "{path}\tsymlink\t{mode:04o}\t0\t\t{target}")
+        }
+        (_, DigestNode::Symlink(target)) => writeln!(hash, "L 0777 {path} -> {target}"),
+    }
+}
+
+/// Render path-sorted, verified clean-base records without another bridge transaction.
+pub(crate) fn digest_clean_base<'a>(
+    profile: &str,
+    entries: impl IntoIterator<Item = (&'a str, u16, DigestNode<'a>)>,
+) -> Option<Sha256Digest> {
+    let dialect = match profile {
+        "minimal" => Dialect::Base("minimal"),
+        "xr-extended" => Dialect::Base("xr-extended"),
+        "pico4-runtime" => Dialect::Base("pico4-runtime"),
+        _ => return None,
+    };
+    let mut hash = HashWriter(Sha256::new());
+    dialect.header(&mut hash).ok()?;
+    for (path, mode, node) in entries {
+        write_record(&mut hash, dialect, path, mode, node).ok()?;
+    }
+    Some(Sha256Digest::from_bytes(hash.0.finalize().into()))
+}
+
 fn hash_record<R: Read>(
     record: &mut io::Take<R>,
     dialect: Dialect,
@@ -134,31 +188,20 @@ fn hash_record<R: Read>(
     if mode > 0o7777 || path <= *previous {
         return Err(invalid());
     }
-    let outcome = match kind {
-        0 => match dialect {
-            Dialect::Base(_) => writeln!(hash, "{path}\tdir\t{mode:04o}\t0\t\t"),
-            _ => writeln!(hash, "D {mode:04o} {path}"),
+    let link;
+    let node = match kind {
+        0 => DigestNode::Directory,
+        1 => DigestNode::File {
+            size: u64::from_be_bytes(read_array(record)?),
+            sha256: Sha256Digest::from_bytes(read_array(record)?),
         },
-        1 => {
-            let size = u64::from_be_bytes(read_array(record)?);
-            let digest = Sha256Digest::from_bytes(read_array(record)?).to_hex();
-            match dialect {
-                Dialect::Base(_) => {
-                    writeln!(hash, "{path}\tfile\t{mode:04o}\t{size}\t{digest}\t")
-                }
-                _ => writeln!(hash, "F {mode:04o} {size} {digest} {path}"),
-            }
-        }
         2 => {
-            let target = text(record)?;
-            match dialect {
-                Dialect::Base(_) => writeln!(hash, "{path}\tsymlink\t{mode:04o}\t0\t\t{target}"),
-                _ => writeln!(hash, "L 0777 {path} -> {target}"),
-            }
+            link = text(record)?;
+            DigestNode::Symlink(&link)
         }
         _ => return Err(invalid()),
     };
-    outcome.map_err(|_| invalid())?;
+    write_record(hash, dialect, &path, mode, node).map_err(|_| invalid())?;
     *previous = path;
     Ok(())
 }

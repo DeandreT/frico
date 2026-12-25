@@ -6,6 +6,8 @@
 //! consistency; only a caller with independent provenance can use that match as a trust decision.
 //! This layer knows neither target package roles nor policies for DSP/standalone payload identities.
 
+pub(crate) mod clean_base;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -362,18 +364,7 @@ impl Walk<'_> {
         if depth >= MAX_DEPTH {
             return Err(TreeError::DepthLimit);
         }
-        let mut names = Vec::new();
-        for item in Dir::read_from(dir).map_err(TreeError::Io)? {
-            let entry = item.map_err(TreeError::Io)?;
-            let name = entry.file_name().to_bytes();
-            if matches!(name, b"." | b"..") {
-                continue;
-            }
-            self.remaining = self.remaining.checked_sub(1).ok_or(TreeError::EntryLimit)?;
-            names.push(name.to_vec());
-        }
-        names.sort_unstable_by(|a, b| python_name_order(a, b));
-        for name in names {
+        for name in bounded_names(dir, &mut self.remaining)? {
             let mut rel = prefix.to_vec();
             if !rel.is_empty() {
                 rel.push(b'/');
@@ -422,6 +413,21 @@ impl Walk<'_> {
         }
         Ok(())
     }
+}
+
+fn bounded_names(dir: BorrowedFd<'_>, remaining: &mut usize) -> Result<Vec<Vec<u8>>, TreeError> {
+    let mut names = Vec::new();
+    for item in Dir::read_from(dir).map_err(TreeError::Io)? {
+        let entry = item.map_err(TreeError::Io)?;
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        *remaining = remaining.checked_sub(1).ok_or(TreeError::EntryLimit)?;
+        names.push(name.to_vec());
+    }
+    names.sort_unstable_by(|a, b| python_name_order(a, b));
+    Ok(names)
 }
 
 pub(crate) fn same_stat(before: &Stat, after: &Stat) -> Result<(), TreeError> {
@@ -475,7 +481,16 @@ fn verify_file(
     let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
     let parent = check_directory_path(root, dirs, parents.as_bytes())?;
     let dir = parent.as_ref().map_or(root, AsFd::as_fd);
-    let name = os_name(name.as_bytes());
+    hash_listed_file(dir, os_name(name.as_bytes()), index, observed, limit)
+}
+
+fn hash_listed_file(
+    dir: BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+    index: usize,
+    observed: &Stat,
+    limit: u64,
+) -> Result<(Sha256Digest, u64), TreeError> {
     let file = open_regular_at(dir, name).map_err(|error| TreeError::OpenFile { index, error })?;
     same_stat(observed, &fstat(&file).map_err(TreeError::Io)?)?;
     let (sha256, total) = hash_regular_from_start(file.as_fd(), limit)
