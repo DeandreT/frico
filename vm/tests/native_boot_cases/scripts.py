@@ -48,6 +48,30 @@ def _synthetic_static_elf() -> bytes:
 
 
 class NativeBootScriptCases(unittest.TestCase):
+    def test_vendor_default_observes_without_starting_core_services(self) -> None:
+        cmd = build_native_boot_qemu_command(
+            qemu_bin="/usr/bin/qemu-system-aarch64",
+            kernel_path=Path("Image"),
+            initramfs_path=Path("initrd"),
+            ext4_root_path=Path("root.ext4"),
+            vendor_default=True,
+        )
+        self.assertNotIn("systemd.unit=", cmd[cmd.index("-append") + 1])
+        units = _render_ephemeral_systemd_units(
+            ephemeral_overlay=True, request_logind=True, vendor_default=True
+        )
+        self.assertNotIn(NATIVE_BOOT_TARGET, units)
+        self.assertIn("graphical.target", units["frico-native-probe.service"])
+        for unit in units.values():
+            for line in unit.splitlines():
+                if line.startswith(("Wants=", "Requires=")):
+                    self.assertTrue(
+                        all(
+                            name.startswith("frico-native-")
+                            for name in line.split("=")[1].split()
+                        )
+                    )
+
     def test_qemu_command_and_external_bootstrap_scripts_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)

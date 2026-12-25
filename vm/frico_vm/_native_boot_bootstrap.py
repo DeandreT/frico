@@ -46,9 +46,20 @@ def build_native_bootstrap_initramfs(
     has_dsp_runtime_helper: bool = False,
     ephemeral_overlay: bool = False,
     request_logind: bool = False,
+    vendor_default: bool = False,
     gpt_root: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if vendor_default and (
+        not ephemeral_overlay
+        or not request_logind
+        or has_standalone_session
+        or xr_probe_bin is not None
+        or xr_driver_probe_bin is not None
+    ):
+        raise NativeBootError(
+            "Vendor default requires the plain RAM overlay with logind"
+        )
     if type(gpt_root) is not bool:
         raise NativeBootError("GPT root selection must be a bool")
     if gpt_root and (
@@ -157,6 +168,7 @@ def build_native_bootstrap_initramfs(
             expected_digest_paths=expected_digest_paths,
             ld_list_targets=ld_list_targets,
             request_logind=request_logind,
+            vendor_default=vendor_default,
         ).items()
     ):
         entries.append(
@@ -207,6 +219,7 @@ def build_native_bootstrap_initramfs(
         | (int(xr_probe_bin is not None) << 1)
         | (int(xr_driver_probe_bin is not None) << 2)
         | (int(ephemeral_overlay and has_standalone_session) << 3)
+        | (int(vendor_default) << 4)
     )
     entries.extend(
         (
@@ -260,6 +273,7 @@ def build_native_bootstrap_initramfs(
             else "external_ephemeral_initramfs_plus_run_tmpfs"
         ),
         "ephemeral_overlay": ephemeral_overlay,
+        "vendor_default": vendor_default,
         "lower_disk_mount": "/run/frico-native-lower (ext4 ro,noload)"
         if ephemeral_overlay
         else "/ (ext4 ro,noload)",
@@ -294,6 +308,7 @@ def build_native_boot_qemu_command(
     memory_mb: int = 512,
     smp: int = 2,
     probe_mode: str = "normal",
+    vendor_default: bool = False,
 ) -> list[str]:
     """Construct isolated headless QEMU ARM64 argv attaching native ext4 strictly read-only + external initrd."""
     if cpu not in ALLOWED_CPUS:
@@ -334,7 +349,7 @@ def build_native_boot_qemu_command(
             "console=ttyAMA0,115200",
             "panic=-1",
             "rdinit=/init",
-            f"systemd.unit={NATIVE_BOOT_TARGET}",
+            *([] if vendor_default else [f"systemd.unit={NATIVE_BOOT_TARGET}"]),
             "systemd.log_target=console",
             "systemd.log_level=info",
             "systemd.show_status=true",

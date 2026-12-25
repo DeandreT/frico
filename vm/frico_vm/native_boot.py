@@ -656,6 +656,7 @@ def run_native_filesystem_boot_check(
     nonce: str | None = None,
     workdir: Path | None = None,
     ephemeral_overlay: bool = False,
+    vendor_default: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -730,6 +731,7 @@ def run_native_filesystem_boot_check(
             request_logind=_has_systemd_bus_policy(
                 ver.profile_capabilities, "org.freedesktop.login1"
             ),
+            vendor_default=vendor_default,
         )
 
         cmd = build_native_boot_qemu_command(
@@ -741,6 +743,7 @@ def run_native_filesystem_boot_check(
             memory_mb=memory_mb,
             smp=smp,
             probe_mode=probe_mode,
+            vendor_default=vendor_default,
         )
 
         serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
@@ -776,6 +779,7 @@ def run_native_filesystem_boot_check(
         expect_external_xr_probe=xr_probe_bin is not None,
         expect_external_driver_probe=xr_driver_probe_bin is not None,
         ephemeral_overlay=ephemeral_overlay,
+        vendor_default=vendor_default,
     )
 
     standalone_report: dict[str, Any] | None = None

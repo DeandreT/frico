@@ -666,6 +666,27 @@ class NativeBootConsoleCases(unittest.TestCase):
         )
         self.assertEqual(failures, (), f"Unexpected overlay failures: {failures}")
         self.assertEqual(unexp, ())
+        # A successful special-target boot cannot establish default startup.
+        _, vendor_checks, vendor_errors, *_ = evaluate_native_boot_console(
+            ok_console,
+            nonce="frico-natnonce",
+            handshake_sent=True,
+            qemu_exit_code=0,
+            timed_out=False,
+            ext4_sha256_before=ext4_sha,
+            ext4_sha256_after=ext4_sha,
+            ext4_size_before=281018368,
+            ext4_size_after=281018368,
+            profile_capabilities=caps,
+            expected_guest_digests=exp_digests,
+            ld_list_targets=ld_targets,
+            ephemeral_overlay=True,
+            vendor_default=True,
+        )
+        self.assertTrue(vendor_errors)
+        self.assertFalse(vendor_checks["vendor_bootstrap_init"])
+        self.assertFalse(vendor_checks["vendor_graphical"])
+        self.assertFalse(vendor_checks["vendor_udev"])
         for req_check in (
             "ephemeral_overlay_and_lower_ro_ext4",
             "lower_ro_disk_write_blocked",

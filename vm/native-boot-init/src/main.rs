@@ -109,6 +109,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
     let device = options.root_device()?;
     let device_id = wait_for_nvme(device)?;
     mount_root(device, device_id, options.overlay)?;
+    if options.vendor_default {
+        verify_init(Path::new("/sysroot"))?;
+        emit("FRICO_NATIVE_BOOTSTRAP_INIT", "/sbin/init");
+    }
     if !real_dir("/sysroot/run") {
         return Err("invalid_native_run_mountpoint");
     }
@@ -118,14 +122,20 @@ fn boot() -> BootResult<std::convert::Infallible> {
     emit("FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT", "1");
     // BusyBox supplies the established initramfs cleanup and root switch; exec keeps PID 1.
     // No option, payload, or disk data can supply the command line or the target.
-    let _error = Command::new("/usr/bin/busybox")
+    let mut switch = Command::new("/usr/bin/busybox");
+    switch
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .args(["switch_root", "/sysroot"]);
+    if options.vendor_default {
+        switch.arg("/sbin/init");
+    } else {
+        switch
+            .arg(SYSTEMD)
+            .arg(format!("systemd.unit={}", payload::TARGET));
+    }
+    let _error = switch
         .args([
-            "switch_root",
-            "/sysroot",
-            SYSTEMD,
-            &format!("systemd.unit={}", payload::TARGET),
             "systemd.log_target=console",
             "systemd.log_level=info",
             "systemd.show_status=true",
@@ -133,6 +143,18 @@ fn boot() -> BootResult<std::convert::Infallible> {
         ])
         .exec();
     Err("switch_root_exec_failed")
+}
+
+// mount_root has checked /usr and the complete systemd executable path.
+fn verify_init(root: &Path) -> BootResult {
+    if !fs::symlink_metadata(root.join("usr/bin")).is_ok_and(|meta| meta.is_dir())
+        || !fs::read_link(root.join("sbin")).is_ok_and(|p| p == Path::new("usr/bin"))
+        || !fs::read_link(root.join("usr/bin/init"))
+            .is_ok_and(|p| p == Path::new("../lib/systemd/systemd"))
+    {
+        return Err("invalid_native_init");
+    }
+    Ok(())
 }
 
 fn mount(
