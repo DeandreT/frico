@@ -27,10 +27,14 @@ backend is intentional: the compressed bytes must match Python's reference.
 
 `--layout` is the existing arithmetic-only numeric reference. Without it,
 the report uses the synthetic layout. `verify` can optionally read
-`--handoff-evidence` for a separate comparison of submitted RAM ranges; it
-cannot combine that option with `--extract-to`. A range comparison establishes
-neither actual loader behavior nor hardware safety or boot authorization.
-`physical_handoff_verified` remains `false`.
+`--handoff-evidence` for a separate comparison of submitted RAM ranges, and
+optionally pair `--handoff-dtb` with `--handoff-evidence` to cross-check a
+bounded regular final v17 FDT against those ranges and the verified payloads.
+Neither option can combine with `--extract-to`, and `--handoff-dtb` requires
+`--handoff-evidence`. Passing either check establishes consistency of supplied
+files only—not provenance, loader behavior, dynamic reservation placement,
+hardware safety, or boot authorization. `physical_handoff_verified` remains
+`false`.
 
 An output or extraction parent must already be private (`0700`), caller
 owned, absolute, and outside Git worktrees. Destinations are created fresh;

@@ -180,6 +180,55 @@ attributes, loader support, or authorization. Both layout reports keep
 `physical_handoff_verified` false. The evidence filename and raw range
 lists are omitted from the report.
 
+### Optional final DTB consistency check (`--handoff-dtb`)
+
+Add `--handoff-dtb "$final_dtb"` alongside `--handoff-evidence "$ranges_json"`
+on read-only `verify` without `--extract-to`. When `--handoff-dtb` is omitted,
+the JSON-only comparison and report format are unchanged. `--handoff-dtb` is
+refused on `pack`, with `--extract-to`, or without `--handoff-evidence`.
+
+The file must be a readable, non-symlinked, bounded regular v17 FDT (`40` bytes
+to `2 MiB`). The engine parses it with the shared FDT decoder and checks a
+conservative subset rather than guessing loader behavior:
+
+- Exact file byte length and declared FDT `totalsize` must equal the length of
+  `dtb_span`.
+- Root `compatible` (`pico,phoenix` and `qcom,sm8250`), non-overlay structure
+  (no `__fixups__`, `__local_fixups__`, or `fragment@*`), root `#address-cells`
+  and `#size-cells` in `{1, 2}`, and explicitly disabled UFS controller and PHY
+  safeguards are retained.
+- `/chosen` is required with no child nodes and only `linux,initrd-start`,
+  `linux,initrd-end`, and optional `bootargs`. `linux,initrd-start` and
+  `linux,initrd-end` must use matching 4-byte or 8-byte big-endian widths and
+  match `ramdisk_span` and the verified gzip ramdisk length. When `bootargs` is
+  present and non-empty, it must contain only unique approved diagnostic tokens
+  (`rdinit=/init`, `debugfs=off`, and optional `loglevel=0..8`). Other `/chosen`
+  properties (such as `linux,usable-memory-range`, `linux,elfcorehdr`,
+  `stdout-path`, `bootconfig`, or `linux,uefi-*`) are refused.
+- At least one active depth-1 `device_type = "memory"` node must supply
+  populated, non-zero, non-overlapping `reg` banks with no `size == 0`
+  placeholders, `linux,usable-memory`, `hotpluggable`, or address-translation
+  properties. The normalized final RAM banks must equal `ram_banks` and
+  contiguously cover the kernel footprint and 2 MiB base, the 4 KiB ramdisk
+  page span, and the 2 MiB early DTB mapping without crossing gaps.
+- When `/reserved-memory` is present, it must be active with an empty identity
+  `ranges` property matching root cell widths and no remapping or nested
+  children. Active static `reg` children and `/memreserve/` entries must equal
+  `reserved_ranges` after coalescing, retain every active static exclusion from
+  the packaged DTB, and never overlap any boot footprint or mapped padding
+  (including ambiguous payload-owned reservations). Active dynamic children
+  declaring `size` without `reg` are validated and counted separately in
+  `handoff_comparison.final_dtb.dynamic_reservations` without assuming a
+  resolved address.
+
+When `--handoff-dtb` succeeds, `handoff_comparison.kind` is
+`"caller-supplied-final-dtb-consistency"` and `handoff_comparison.final_dtb`
+records bounded counts only with `consistency_only: true` and
+`physical_handoff_verified: false`. Raw paths, DT property contents, and raw
+range lists are omitted. Passing this check establishes internal consistency
+between caller-supplied files only—not authentic device provenance, loader
+behavior, dynamic reservation placement, or boot authorization.
+
 ## Offline tests
 
 Use installed AOSP `unpack_bootimg` and `mkbootimg` for the independent container

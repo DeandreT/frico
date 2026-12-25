@@ -51,6 +51,7 @@ class Parsed(argparse.Namespace):
     kernel_format: KernelFormat = "raw"
     layout: Path | None = None
     handoff_evidence: Path | None = None
+    handoff_dtb: Path | None = None
     cmdline: str = DEFAULT_ARGS
     output: Path | None = None
     boot_image: Path | None = None
@@ -73,6 +74,13 @@ def cli() -> argparse.ArgumentParser:
             "--handoff-evidence",
             type=Path,
             help="compare separately supplied numeric runtime ranges"
+            if mode == "verify"
+            else argparse.SUPPRESS,
+        )
+        command.add_argument(
+            "--handoff-dtb",
+            type=Path,
+            help="cross-check a separately supplied final DTB against --handoff-evidence"
             if mode == "verify"
             else argparse.SUPPRESS,
         )
@@ -153,6 +161,14 @@ def _action(args: Parsed) -> Action:
         raise BootImageError(
             "handoff evidence: requires read-only verify without --extract-to"
         )
+    if args.handoff_dtb is not None and (
+        args.mode != "verify"
+        or args.extract_to is not None
+        or args.handoff_evidence is None
+    ):
+        raise BootImageError(
+            "handoff DTB: requires --handoff-evidence in read-only verify without --extract-to"
+        )
     output = args.output if args.mode == "pack" else args.extract_to
     if output is not None and output.is_absolute() and output.is_relative_to(_ROOT):
         raise BootImageError("output must be outside the repository")
@@ -168,6 +184,9 @@ def _action(args: Parsed) -> Action:
             else None,
             "handoff_evidence": at_path(args.handoff_evidence)
             if args.handoff_evidence is not None
+            else None,
+            "handoff_dtb": at_path(args.handoff_dtb)
+            if args.handoff_dtb is not None
             else None,
         }
         return verify

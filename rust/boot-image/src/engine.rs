@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arm64::{check_init, kernel_header};
 use crate::container::{self, Expected, MAX_BOOT, Sections};
-use crate::fdt::check_dtb;
+use crate::fdt::{check_dtb, check_handoff_dtb};
 use crate::filesystem::{open_directory, read_file, read_member, write_extracted, write_fresh};
 use crate::layout::{
     HandoffReport, Layout, LayoutReport, MAX_EVIDENCE, check_layout, compare_handoff,
@@ -48,6 +48,7 @@ pub enum Action {
         boot_image: PathBuf,
         extract_to: Option<PathBuf>,
         handoff_evidence: Option<PathBuf>,
+        handoff_dtb: Option<PathBuf>,
     },
 }
 
@@ -210,6 +211,21 @@ fn run_inner<Audit>(
         ),
         "handoff evidence requires read-only verify without extraction",
     )?;
+    require(
+        !matches!(
+            &options.action,
+            Action::Verify {
+                handoff_dtb: Some(_),
+                extract_to: Some(_),
+                ..
+            } | Action::Verify {
+                handoff_dtb: Some(_),
+                handoff_evidence: None,
+                ..
+            }
+        ),
+        "handoff DTB: requires --handoff-evidence in read-only verify without extraction",
+    )?;
     boot_args(&options.cmdline, true)?;
     let init_pin = Sha256Digest::parse_strict(&options.init_sha256)
         .map_err(|_| Error("init: expected an explicit lowercase SHA-256 digest"))?;
@@ -251,22 +267,24 @@ fn run_inner<Audit>(
         reference.is_some(),
     )?;
     let verify = |data| container::verify(data, &expected, layout.fields(), &options.cmdline);
-    let (image, extraction, evidence) = match &options.action {
+    let (image, extraction, evidence, handoff_dtb) = match &options.action {
         Action::Pack { output } => {
             let image = container::pack(&expected, layout.fields(), &options.cmdline)?;
             write_fresh(output, &image, |data| {
                 container::verify(data, &expected, layout.fields(), &options.cmdline).map(|_| ())
             })?;
-            (image, None, None)
+            (image, None, None, None)
         }
         Action::Verify {
             boot_image,
             extract_to,
             handoff_evidence,
+            handoff_dtb,
         } => (
             read_file(boot_image, MAX_BOOT)?,
             extract_to.as_ref(),
             handoff_evidence.as_ref(),
+            handoff_dtb.as_ref(),
         ),
     };
     let files = payload_files(verify(&image)?, &bundle.image, options.kernel_format);
@@ -274,8 +292,18 @@ fn run_inner<Audit>(
         .map(|path| {
             let evidence = read_file(path, MAX_EVIDENCE)
                 .map_err(|_| Error("handoff evidence: expected a readable bounded regular file"))?;
-            compare_handoff(&evidence, &kernel, ramdisk.len(), &dtb).map_err(|error| {
-                match error.0 {
+            let final_dtb = handoff_dtb
+                .map(|dtb_path| {
+                    let raw = read_file(dtb_path, MAX_DTB).map_err(|error| match error.0 {
+                        "expected a bounded nonempty regular file"
+                        | "path must use existing non-symlink directories" => error,
+                        _ => Error("handoff DTB: expected a readable bounded regular file"),
+                    })?;
+                    check_handoff_dtb(&raw)
+                })
+                .transpose()?;
+            compare_handoff(&evidence, final_dtb.as_ref(), &kernel, ramdisk.len(), &dtb).map_err(
+                |error| match error.0 {
                     "kernel address must equal a 2 MiB base plus ARM64 text_offset" => {
                         Error("handoff evidence: kernel address must use a 2 MiB base")
                     }
@@ -285,8 +313,8 @@ fn run_inner<Audit>(
                         Error("handoff evidence: invalid or overlapping load ranges")
                     }
                     _ => error,
-                }
-            })
+                },
+            )
         })
         .transpose()?;
     if let Some(path) = extraction {

@@ -48,10 +48,12 @@ enum Command {
         common: Common,
         #[arg(long)]
         boot_image: PathBuf,
-        #[arg(long, conflicts_with = "handoff_evidence")]
+        #[arg(long, conflicts_with_all = ["handoff_evidence", "handoff_dtb"])]
         extract_to: Option<PathBuf>,
         #[arg(long)]
         handoff_evidence: Option<PathBuf>,
+        #[arg(long, requires = "handoff_evidence", conflicts_with = "extract_to")]
+        handoff_dtb: Option<PathBuf>,
     },
     #[command(name = "python-v1", hide = true)]
     PythonV1,
@@ -84,12 +86,14 @@ fn main() -> ExitCode {
             boot_image,
             extract_to,
             handoff_evidence,
+            handoff_dtb,
         } => (
             common,
             Action::Verify {
                 boot_image,
                 extract_to,
                 handoff_evidence,
+                handoff_dtb,
             },
         ),
         Command::PythonV1 => {
