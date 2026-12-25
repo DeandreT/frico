@@ -38,7 +38,7 @@ def _verify(role: str, source: Path) -> bytes:
             raise ValueError(str(exc)) from None
         return b""
     if role in {"dsp-runtime", "standalone-test"}:
-        from frico_target.dsp_helper_asset import (  # ty: ignore[import-not-found]
+        from frico_target.dsp_helper_asset import (
             DspHelperAssetError,
             is_static_aarch64_dsp_elf,
             load_trusted_dsp_runtime_payload,
@@ -53,7 +53,7 @@ def _verify(role: str, source: Path) -> bytes:
         except DspHelperAssetError as exc:
             raise ValueError(str(exc)) from None
     elif role == "standalone-session":
-        from frico_target.standalone_session import (  # ty: ignore[import-not-found]
+        from frico_target.standalone_session import (
             StandaloneAssetError,
             load_trusted_standalone_helper,
         )

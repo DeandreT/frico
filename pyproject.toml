@@ -36,12 +36,11 @@ target-version = "py310"
 src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 
 [tool.ruff.per-file-target-version]
-"board/frico_board/dtb_build.py" = "py310"
-"bringup/firmware/containers.py" = "py310"
-"bringup/firmware/stage.py" = "py310"
-"bringup/image/_bridge.py" = "py312"
-"bringup/image/bootimg.py" = "py312"
-"bringup/init/qemu_fixture.py" = "py310"
+# Single source of truth for per-file Python floors above the py310 default,
+# plus explicit py310 registrations for every installed src/frico module.
+"bringup/image/**/*.py" = "py312"
+"bringup/kernel/**/*.py" = "py312"
+"native/**/*.py" = "py311"
 "src/frico/__init__.py" = "py310"
 "src/frico/__main__.py" = "py310"
 "src/frico/_assessment.py" = "py310"
@@ -63,57 +62,19 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "src/frico/probe.py" = "py310"
 "src/frico/recovery.py" = "py310"
 "src/frico/sanitize.py" = "py310"
-"steamframe/src/frico_steamframe/_systemd_guest_helper.py" = "py311"
-"steamframe/src/frico_steamframe/_systemd_guest_units.py" = "py311"
-"steamframe/src/frico_steamframe/systemd_vm.py" = "py311"
-"steamframe/tests/guest_smoke_real_build.py" = "py311"
-"steamframe/tests/test_systemd_guest_helper.py" = "py311"
-"steamframe/tests/test_systemd_kernel_snapshot.py" = "py311"
-"system/gamescope/src/frico_system_gamescope/_handoff.py" = "py310"
-"system/gamescope/src/frico_system_gamescope/_inputs.py" = "py310"
-"system/gamescope/src/frico_system_gamescope/_verification.py" = "py310"
-"system/gamescope/src/frico_system_gamescope/builder.py" = "py310"
-"system/gamescope/tests/test_gamescope_archive_intake.py" = "py310"
-"system/gamescope/tests/test_gamescope_check_viability_cli.py" = "py310"
-"system/gamescope/tests/test_gamescope_pair_handoff.py" = "py310"
-"system/src/frico_system/native_boundary.py" = "py310"
-"tests/test_offline_engine.py" = "py311"
-"tests/test_probe_identity_intake.py" = "py310"
-"tests/test_probe_mock_adb.py" = "py310"
-"tests/test_python_quality.py" = "py310"
-"tests/dev_entrypoint_cases/__init__.py" = "py311"
-"tests/dev_entrypoint_cases/clean_base.py" = "py311"
-"tests/dev_entrypoint_cases/fetch_guards.py" = "py311"
-"tests/dev_entrypoint_cases/fetch_transfers.py" = "py311"
-"tests/dev_entrypoint_cases/fixtures.py" = "py311"
-"tests/dev_entrypoint_cases/loopback_fixture.py" = "py311"
-"tests/dev_entrypoint_cases/native.py" = "py311"
-"tests/dev_entrypoint_cases/native_boot.py" = "py311"
-"tests/dev_entrypoint_cases/plan_base.py" = "py311"
-"tests/dev_entrypoint_cases/plan_guards.py" = "py311"
-"tests/dev_entrypoint_cases/plan_runtime.py" = "py311"
-"tests/dev_entrypoint_cases/suites.py" = "py311"
-"tests/dev_entrypoint_cases/vm.py" = "py311"
-"tests/dev_entrypoint_cases/vm_guards.py" = "py311"
+"steamframe/**/*.py" = "py311"
+"tests/dev_entrypoint_cases/**/*.py" = "py311"
+"tests/test_compat_and_cli.py" = "py311"
 "tests/test_dev_entrypoints.py" = "py311"
+"tests/test_offline_device_cli.py" = "py311"
+"tests/test_offline_dsp.py" = "py311"
+"tests/test_offline_engine.py" = "py311"
+"tests/test_qemu_user_cpu.py" = "py311"
+"tests/test_vm_openxr_snapshot.py" = "py311"
+"tools/_frico_dev_parts/**/*.py" = "py311"
 "tools/frico_dev.py" = "py311"
-"tools/_frico_dev_parts/__init__.py" = "py311"
-"tools/_frico_dev_parts/clean_base.py" = "py311"
-"tools/_frico_dev_parts/dsp_runtime.py" = "py311"
-"tools/_frico_dev_parts/fetch.py" = "py311"
-"tools/_frico_dev_parts/fixture_verify.py" = "py311"
-"tools/_frico_dev_parts/native.py" = "py311"
-"tools/_frico_dev_parts/plan.py" = "py311"
-"tools/_frico_dev_parts/plan_base.py" = "py311"
-"tools/_frico_dev_parts/plan_runtime.py" = "py311"
-"tools/_frico_dev_parts/plan_state.py" = "py311"
-"tools/_frico_dev_parts/plan_xr.py" = "py311"
-"tools/_frico_dev_parts/policy.py" = "py311"
-"tools/_frico_dev_parts/rust_engine.py" = "py311"
-"tools/_frico_dev_parts/suites.py" = "py311"
-"tools/_frico_dev_parts/vm.py" = "py311"
 "tools/python_quality.py" = "py315"
-"xr/session/frico_xr_session/launch_graph.py" = "py310"
+"xr/tests/run_monado_offline_tests.py" = "py311"
 
 [tool.ruff.lint]
 extend-select = ["ANN", "I", "PYI"]
@@ -131,3 +92,153 @@ dynamic-function-decorator-return = "error"
 missing-type-argument = "error"
 possibly-unresolved-reference = "warn"
 unsound-return = "error"
+
+# Isolated ty import-root groups covering every maintained Python file without
+# shadowing sibling tests/ packages or fixtures.py modules. Floors come solely
+# from [tool.ruff] target-version and [tool.ruff.per-file-target-version].
+[tool.frico.python-quality.groups.board]
+include = ["board/**/*.py"]
+roots = ["board", "board/tests", "src"]
+
+[tool.frico.python-quality.groups.bringup-firmware]
+include = ["bringup/firmware/**/*.py"]
+roots = ["bringup/firmware", "src", "native/src", "target/src", "system/src"]
+
+[tool.frico.python-quality.groups.bringup-image]
+include = ["bringup/image/**/*.py"]
+roots = ["bringup/image", "src", "."]
+
+[tool.frico.python-quality.groups.bringup-init]
+include = ["bringup/init/**/*.py"]
+roots = ["bringup/init"]
+
+[tool.frico.python-quality.groups.bringup-kernel]
+include = ["bringup/kernel/**/*.py"]
+roots = ["bringup/kernel", "board", "system/src", "src"]
+
+[tool.frico.python-quality.groups.cli]
+include = ["src/frico/**/*.py"]
+roots = ["src"]
+
+[tool.frico.python-quality.groups.graphics]
+include = ["graphics/**/*.py"]
+roots = ["graphics/tools", "graphics/tests", "system/src", "src", "tools"]
+
+[tool.frico.python-quality.groups.native]
+include = ["native/**/*.py"]
+roots = [
+    "native/src",
+    "native/tests",
+    "src",
+    "system/src",
+    "target/src",
+    "steamframe/src",
+    "board",
+    "xr/session",
+    "system/base/src",
+    "system/gamescope/src",
+]
+
+[tool.frico.python-quality.groups.root-tests]
+include = ["tests/**/*.py"]
+roots = ["src", "tests", "tools", "."]
+
+[tool.frico.python-quality.groups.rust-interop]
+include = ["rust/tests/*.py"]
+roots = ["src", "rust/tests"]
+
+[tool.frico.python-quality.groups.steamframe]
+include = ["steamframe/**/*.py"]
+roots = ["steamframe/src", "steamframe", "steamframe/tests", "src", "system/src", "vm", "board"]
+
+[tool.frico.python-quality.groups.system]
+include = ["system/src/**/*.py", "system/tests/**/*.py"]
+roots = ["system/src", "system", "system/tests", "src"]
+
+[tool.frico.python-quality.groups.system-audio]
+include = ["system/audio/**/*.py"]
+roots = ["system/audio", "system/src", "system", "target/src", "src"]
+
+[tool.frico.python-quality.groups.system-base]
+include = ["system/base/**/*.py"]
+roots = [
+    "system/base/src",
+    "system/base/tests",
+    "system/src",
+    "steamframe/src",
+    "target/src",
+    "vm",
+    "xr/driver",
+    "src",
+]
+
+[tool.frico.python-quality.groups.system-gamescope]
+include = ["system/gamescope/**/*.py"]
+roots = [
+    "system/gamescope/src",
+    "system/gamescope/tests",
+    "system/src",
+    "system/base/src",
+    "target/src",
+    "xr/driver",
+    "xr/session",
+    "src",
+]
+
+[tool.frico.python-quality.groups.system-network]
+include = ["system/network/**/*.py"]
+roots = ["system/network", "system/src", "board", "native/src", "target/src", "src"]
+
+[tool.frico.python-quality.groups.system-power]
+include = ["system/power/**/*.py"]
+roots = ["system/power", "system/src", "board", "target/src", "src"]
+
+[tool.frico.python-quality.groups.target]
+include = ["target/**/*.py"]
+roots = ["target/src", "target/tests", "system/src", "native/src", "vm", "src"]
+
+[tool.frico.python-quality.groups.tools]
+include = ["tools/**/*.py"]
+roots = ["tools", "src", "system/src", "target/src"]
+
+[tool.frico.python-quality.groups.vm]
+include = ["vm/frico_vm/**/*.py", "vm/tests/**/*.py"]
+roots = [
+    "vm",
+    "vm/tests",
+    "src",
+    "system/src",
+    "system/base/src",
+    "steamframe/src",
+    "target/src",
+    "native/src",
+    "xr/driver",
+    "xr/session",
+    "xr/tools",
+    "system/audio",
+    ".",
+]
+
+[tool.frico.python-quality.groups.vm-guest-tests]
+include = ["vm/guest-*/tests/*.py"]
+roots = ["vm", "vm/tests", "src"]
+
+[tool.frico.python-quality.groups.xr-bridge]
+include = ["xr/bridge/**/*.py"]
+roots = ["xr/bridge", "src", "system/src"]
+
+[tool.frico.python-quality.groups.xr-controllers]
+include = ["xr/controllers/**/*.py"]
+roots = ["xr/controllers", "xr/controllers/tests", "src", "system/src", "xr/tools"]
+
+[tool.frico.python-quality.groups.xr-driver]
+include = ["xr/driver/**/*.py"]
+roots = ["xr/driver", "xr/driver/tests", "system/src", "vm", "target/src", "xr/tools", "src"]
+
+[tool.frico.python-quality.groups.xr-session]
+include = ["xr/session/**/*.py"]
+roots = ["xr/session", "xr/session/tests", "src", "target/src", "system/src", "xr/bridge"]
+
+[tool.frico.python-quality.groups.xr-tools]
+include = ["xr/tools/**/*.py", "xr/tests/**/*.py"]
+roots = ["xr/tools", "xr/tests", "tools", "system/src", "xr/driver", "target/src", "vm", "src"]

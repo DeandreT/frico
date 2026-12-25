@@ -14,25 +14,62 @@ With the pinned interpreter and the three pinned tools already available on
 make python-quality PYTHON=python3.15
 ```
 
-This checks the installed versions and lock, runs Ruff lint and formatting
-checks, then runs `ty check --error-on-warning` once per Python floor. The
-command does not install, sync, fetch dependencies, or apply fixes. A missing
-or mismatched tool fails the check. The regular `make test` and other offline
-commands do not need uv.
+This verifies the installed versions and offline lock, validates the maintained
+file registry, runs Ruff lint and formatting checks, then runs
+`ty check --error-on-warning` per component group and Python floor. The command
+never installs, syncs, fetches dependencies, or applies fixes. A missing tool,
+mismatched version, unregistered `.py` file, or overlapping group fails the
+check. The regular `make test` and other offline commands do not need uv.
 
-The enforced files are the keys of `[tool.ruff.per-file-target-version]` in
-`pyproject.toml`, and each value is that file's Python floor.
+To inspect or check a single component group locally:
 
-The installed CLI package (`src/frico/`) and the overlay bridge
-(`system/src/frico_system/native_boundary.py`) use Python 3.10.
-`tools/frico_dev.py` and its implementation under
-`tools/_frico_dev_parts/` use Python 3.11; `tools/python_quality.py` uses 3.15.
-All enforced files must pass Ruff formatting and annotation lint. ty checks
-each file against its floor's standard library with selected stricter rules
-and treats warnings as failures.
-Add each new installed CLI module to the table by its full `src/frico/` path
-with the `py310` target. For a component with a different layout, add an
-explicit source root before registering its modules.
+```bash
+python3.15 -I -B tools/python_quality.py --list-groups
+python3.15 -I -B tools/python_quality.py --group board
+```
+
+### Floors, groups, and direct Ruff / ty invocations
+
+`pyproject.toml` keeps one source of truth for Python floors:
+
+- `[tool.ruff] target-version = "py310"` sets the default floor for maintained
+  Python across packages, tools, and tests.
+- `[tool.ruff.per-file-target-version]` lists every floor above `py310` using
+  disjoint exact `.py` paths or recursive `<dir>/**/*.py` subtrees (`native` and
+  `steamframe` at `py311`; `bringup/image` and `bringup/kernel` at `py312`;
+  `tools/frico_dev.py`, `tools/_frico_dev_parts/`, `tests/dev_entrypoint_cases/`,
+  selected 3.11 root tests, and `xr/tests/run_monado_offline_tests.py` at
+  `py311`; `tools/python_quality.py` at `py315`), plus an explicit `py310` entry
+  for every installed `src/frico/` module.
+
+`[tool.frico.python-quality.groups.<name>]` assigns every maintained `.py` file
+to exactly one component group with its ordered `ty` import roots (`roots`).
+Running `ty` per group with `-c 'environment.root = [...]'` keeps sibling
+`tests/` packages and `fixtures.py` modules in different components from
+shadowing each other. The checker scans source exports without `.git` and
+includes Python under hidden tool directories. It skips Git metadata, caches,
+virtual environments and build outputs, including Cargo `target/` directories,
+and checks Frico's top-level `target/` Python package.
+
+All maintained Python files must pass Ruff lint (`ANN`, `I`, `PYI`, existing
+`[tool.ruff] src`), Ruff formatting, and `ty check --error-on-warning` against
+their declared floor's standard library. Run Ruff from the repository root so
+it reads the floor and import settings from `pyproject.toml`. When you run ty
+directly, pass the ordered roots and check each floor separately. Use
+`--list-groups` to see a group's roots and floors:
+
+```bash
+ruff check --no-fix --no-cache <files...>
+ruff format --check --no-cache <files...>
+ty check --error-on-warning --python "$(which python3.15)" \
+  --python-version <floor> -c 'environment.root = [<roots...>]' <files...>
+```
+
+Add each new installed CLI module explicitly to
+`[tool.ruff.per-file-target-version]` by its full `src/frico/` path with
+`"py310"`. Files added inside an existing component group join automatically
+with that group's floor and roots; add a new `[tool.frico.python-quality.groups.<name>]`
+table before introducing a new top-level Python tree.
 
 The developer entry point owns CLI dispatch. Its implementation modules
 separate manifest planning and policy, verified transfers, VM and bundle
