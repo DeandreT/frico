@@ -22,6 +22,8 @@ Non-deployment notice:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -306,6 +308,16 @@ def verify_systemd_inputs(
     allow_unpinned_kernel: bool = False,
 ) -> SystemdInputVerificationReport:
     """Verify kernel Image header and all pinned FOSS package SHA-256 digests offline."""
+    return _verify_systemd_inputs(manifest, inputs_dir, kernel_override, allow_unpinned_kernel)
+
+
+def _verify_systemd_inputs(
+    manifest: SystemdManifest,
+    inputs_dir: Path,
+    kernel_override: Path | None,
+    allow_unpinned_kernel: bool,
+    inspect_kernel: Callable[[Path], Any] | None = None,
+) -> SystemdInputVerificationReport:
     vm_manifest, _ = _import_vm_helpers()
 
     errors: list[str] = []
@@ -325,7 +337,8 @@ def verify_systemd_inputs(
         )
     else:
         try:
-            kinfo = vm_manifest.inspect_arm64_kernel_image(kernel_path)
+            inspect = vm_manifest.inspect_arm64_kernel_image if inspect_kernel is None else inspect_kernel
+            kinfo = inspect(kernel_path)
         except vm_manifest.ManifestError as exc:
             errors.append(str(exc))
         else:
@@ -649,9 +662,6 @@ def build_systemd_initramfs(
     extra_entries: tuple[Any, ...] = (),
 ) -> SystemdInitramfsReport:
     """Verify kernel + package inputs offline and assemble a deterministic newc cpio.gz initramfs."""
-    vm_manifest, vm_initramfs = _import_vm_helpers()
-    CpioEntry = vm_initramfs.CpioEntry
-
     verification = verify_systemd_inputs(
         manifest,
         inputs_dir,
@@ -664,6 +674,17 @@ def build_systemd_initramfs(
             + "; ".join(verification.errors)
         )
 
+    return _write_systemd_initramfs(manifest, inputs_dir, output_path, extra_entries)
+
+
+def _write_systemd_initramfs(
+    manifest: SystemdManifest,
+    inputs_dir: Path,
+    output_path: Path,
+    extra_entries: tuple[Any, ...],
+) -> SystemdInitramfsReport:
+    vm_manifest, vm_initramfs = _import_vm_helpers()
+    CpioEntry = vm_initramfs.CpioEntry
     bundle = _build_verified_guest_bundle(
         manifest,
         inputs_dir,
@@ -828,34 +849,52 @@ def run_systemd_boot_probe(
     if resolved_qemu is None:
         raise SystemdVmError(f"QEMU binary {qemu_bin!r} not found in PATH")
 
-    verification = verify_systemd_inputs(
-        manifest,
-        inputs_dir,
-        kernel_override=kernel_override,
-        allow_unpinned_kernel=allow_unpinned_kernel,
-    )
-    if not verification.passed or verification.kernel_path is None:
-        raise SystemdVmError(
-            "Offline input verification failed: " + "; ".join(verification.errors)
-        )
-
-    kernel_path = Path(verification.kernel_path)
     check_kernel_prefix = not allow_unpinned_kernel
 
-    with tempfile.TemporaryDirectory(prefix="frico-sf-systemd-") as tmp_dir:
-        initramfs_path = Path(tmp_dir) / "frico-steamframe-systemd.cpio.gz"
-        build_report = build_systemd_initramfs(
+    with (
+        tempfile.TemporaryDirectory(prefix="frico-sf-systemd-") as tmp_dir,
+        ExitStack() as kernel_files,
+    ):
+        scratch = Path(tmp_dir)
+        vm_manifest, _ = _import_vm_helpers()
+        boot_kernel: Path | None = None
+
+        def inspect_snapshot(source: Path) -> Any:
+            nonlocal boot_kernel
+            pins = None if allow_unpinned_kernel else ((manifest.kernel.size, manifest.kernel.sha256),)
+            snapshot = kernel_files.enter_context(
+                vm_manifest._kernel_snapshot(source, pins, directory=scratch)
+            )
+            boot_kernel = snapshot.path
+            return vm_manifest.inspect_arm64_kernel_image(source, _snapshot=snapshot)
+
+        verification = _verify_systemd_inputs(
             manifest,
             inputs_dir,
-            initramfs_path,
-            kernel_override=kernel_override,
-            allow_unpinned_kernel=allow_unpinned_kernel,
-            extra_entries=extra_entries,
+            kernel_override,
+            allow_unpinned_kernel,
+            inspect_snapshot,
+        )
+        if not verification.passed or boot_kernel is None:
+            raise SystemdVmError(
+                "Offline input verification failed: " + "; ".join(verification.errors)
+            )
+
+        # Recheck package inputs at the build boundary; the kernel stays in the same snapshot.
+        _, package_errors = _verify_systemd_packages(manifest, inputs_dir)
+        if package_errors:
+            raise SystemdVmError(
+                "Input integrity verification failed before initramfs build: "
+                + "; ".join(package_errors)
+            )
+        initramfs_path = scratch / "frico-steamframe-systemd.cpio.gz"
+        build_report = _write_systemd_initramfs(
+            manifest, inputs_dir, initramfs_path, extra_entries,
         )
 
         cmd = build_systemd_qemu_command(
             qemu_bin=resolved_qemu,
-            kernel_path=kernel_path,
+            kernel_path=boot_kernel,
             initramfs_path=initramfs_path,
             cpu=cpu,
             memory_mb=memory_mb,

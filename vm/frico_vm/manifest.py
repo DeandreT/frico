@@ -4,15 +4,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import gzip
 import hashlib
 from itertools import chain
 import json
+import os
 from pathlib import Path
+import stat
 import struct
 import sys
+from tempfile import TemporaryDirectory
 from typing import Any
+
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 
 DEFAULT_MANIFEST_PATH = (
     Path(__file__).resolve().parent.parent / "manifests" / "holo_core_aarch64_preview.json"
@@ -397,6 +403,84 @@ def _paired_kernel_digest(path: Path) -> tuple[int, str]:
     return result
 
 
+class _KernelPinError(ManifestError):
+    """A kernel cannot be admitted under the selected manifest pins."""
+
+
+@dataclass(frozen=True)
+class _KernelSnapshot:
+    source: Path
+    path: Path
+    size: int
+    sha256: str
+
+
+@contextmanager
+def _kernel_snapshot(
+    path: Path,
+    pins: tuple[tuple[int, str], ...] | None,
+    *,
+    directory: Path | None = None,
+) -> Iterator[_KernelSnapshot]:
+    """Keep the exact bytes inspected and booted private, following legacy input aliases."""
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}") from None
+    except OSError as exc:
+        raise ManifestError(f"Failed to read {path}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+
+    with ExitStack() as files:
+        if pins is None:
+            # Explicit opt-out still uses one private copy, with its own reporting digest.
+            try:
+                scratch = Path(files.enter_context(
+                    TemporaryDirectory(prefix="frico-vm-kernel-", dir=directory)
+                ))
+                staged = scratch / path.name
+                digest = hashlib.sha256()
+                size = 0
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as source, staged.open("xb") as output:
+                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+                    while chunk := source.read(1 << 20):
+                        output.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                staged.chmod(0o400)
+            except OSError as exc:
+                raise ManifestError(f"Failed to snapshot kernel {path}: {exc.strerror}") from exc
+            yield _KernelSnapshot(path, staged, size, digest.hexdigest())
+            return
+
+        candidates = [pin for pin in dict.fromkeys(pins) if pin[0] == info.st_size]
+        if not candidates:
+            raise _KernelPinError(
+                f"Kernel size mismatch for {path.name}: got {info.st_size}, expected {pins[0][0]}"
+            )
+        for size, digest in candidates:
+            _validate_sha256_hex(digest, "kernel SHA-256 pin")
+            try:
+                staged = files.enter_context(verified_package_path(
+                    path, size, digest, follow_symlinks=True, directory=directory,
+                ))
+            except PackageSnapshotError as exc:
+                # Equal-sized compressed and raw pins are both legal. Retry only a proven digest mismatch.
+                message = str(exc)
+                if not message.startswith("SHA-256 mismatch for package "):
+                    raise ManifestError(message) from None
+                actual = message.rsplit(", got ", 1)[-1]
+            else:
+                yield _KernelSnapshot(path, staged, size, digest)
+                return
+        raise _KernelPinError(
+            f"Kernel SHA-256 mismatch for {path.name}: got {actual}, expected {pins[0][1]}"
+        )
+
+
 def _parse_arm64_header_bytes(header: bytes, label: str) -> tuple[bool, str, int]:
     if len(header) < ARM64_IMAGE_HEADER_SIZE:
         raise ManifestError(f"Kernel image too small ({len(header)} bytes) for ARM64 Image header: {label}")
@@ -421,13 +505,22 @@ def inspect_arm64_kernel_image(
     *,
     allow_gzip: bool = True,
     _file_digest: Callable[[Path], tuple[int, str]] | None = None,
+    _snapshot: _KernelSnapshot | None = None,
+    _decompressed_output: Callable[[], Path] | None = None,
 ) -> KernelHeaderInfo:
-    """Validate an uncompressed or gzip-compressed ARM64 Linux kernel Image header (read-only)."""
-    if not path.is_file():
-        raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
-    size, digest = (sha256_file if _file_digest is None else _file_digest)(path)
+    """Validate an ARM64 Image header, optionally writing the checked gzip output."""
+    if _snapshot is None:
+        if not path.is_file():
+            raise ManifestError(f"Kernel file does not exist or is not a regular file: {path}")
+        source = path
+        size, digest = (sha256_file if _file_digest is None else _file_digest)(path)
+    else:
+        if _snapshot.source != path:
+            raise ManifestError("Kernel snapshot does not match the selected input")
+        source = _snapshot.path
+        size, digest = _snapshot.size, _snapshot.sha256
     try:
-        with path.open("rb") as handle:
+        with source.open("rb") as handle:
             prefix = handle.read(ARM64_IMAGE_HEADER_SIZE)
     except OSError as exc:
         raise ManifestError(f"Failed to read kernel header from {path}: {exc}") from exc
@@ -437,7 +530,10 @@ def inspect_arm64_kernel_image(
         dec_size = 0
         header_buf = bytearray()
         try:
-            with gzip.open(path, "rb") as gz:
+            with (
+                gzip.open(source, "rb") as gz,
+                (_decompressed_output().open("xb") if _decompressed_output else nullcontext()) as out,
+            ):
                 while True:
                     chunk = gz.read(1 << 20)
                     if not chunk:
@@ -451,6 +547,8 @@ def inspect_arm64_kernel_image(
                         need = ARM64_IMAGE_HEADER_SIZE - len(header_buf)
                         header_buf.extend(chunk[:need])
                     dec_hash.update(chunk)
+                    if out is not None:
+                        out.write(chunk)
         except (OSError, EOFError, gzip.BadGzipFile) as exc:
             raise ManifestError(f"Failed to decompress gzip kernel {path}: {exc}") from exc
         little_endian, page_hint, image_size = _parse_arm64_header_bytes(bytes(header_buf), str(path))
@@ -486,10 +584,15 @@ def verify_kernel_file(
     *,
     allow_unpinned_kernel: bool = False,
     _file_digest: Callable[[Path], tuple[int, str]] | None = None,
+    _snapshot: _KernelSnapshot | None = None,
+    _decompressed_output: Callable[[], Path] | None = None,
 ) -> tuple[KernelHeaderInfo, bool, list[str]]:
     """Validate an ARM64 kernel file against header invariants and (unless overridden) pinned SHA-256."""
     errors: list[str] = []
-    header = inspect_arm64_kernel_image(kernel_path, allow_gzip=True, _file_digest=_file_digest)
+    header = inspect_arm64_kernel_image(
+        kernel_path, allow_gzip=True, _file_digest=_file_digest,
+        _snapshot=_snapshot, _decompressed_output=_decompressed_output,
+    )
 
     # Support matching either the pinned compressed Image.gz OR its pinned decompressed Image
     matches_primary = header.size == kernel_spec.size and header.sha256 == kernel_spec.sha256
