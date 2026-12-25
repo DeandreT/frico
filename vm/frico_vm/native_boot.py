@@ -72,7 +72,6 @@ from ._native_boot_inputs import (
 from ._native_boot_scripts import (
     _render_ephemeral_systemd_units,  # noqa: F401 - Established test helper.
     render_native_guest_probe_script,
-    render_native_standalone_unpriv_script,
 )
 from ._native_boot_services import (
     evaluate_ephemeral_overlay_services,
@@ -129,7 +128,6 @@ __all__ = [
     "parse_dbus_list_names",
     "parse_native_boot_console",
     "render_native_guest_probe_script",
-    "render_native_standalone_unpriv_script",
     "run_native_filesystem_boot_check",
     "verify_native_boot_inputs",
 ]

@@ -12,6 +12,7 @@ const UNIT_DIR: &str = "systemd/system";
 const SCRIPT_DIR: &str = "frico-native-check";
 pub const TARGET: &str = "frico-native-check.target";
 pub const REPORT: &str = "frico-native-check/report";
+pub const STANDALONE_CHECK: &str = "frico-native-check/standalone-unpriv";
 const SERVICES: [&str; 4] = [
     "frico-native-ok.service",
     "frico-native-deliberate-fail.service",
@@ -155,10 +156,12 @@ pub fn stage(options: Options) -> BootResult {
         "stage_report_failed",
     )?;
     if options.unprivileged {
-        copy(
-            &format!("{SCRIPT_DIR}/standalone-unpriv.sh"),
+        // Stage the same verified static ELF for the unprivileged DynamicUser wrapper.
+        copy_from(
+            Path::new("/init"),
+            STANDALONE_CHECK,
             0o755,
-            MAX_TEXT,
+            MAX_INIT,
             "stage_standalone_check_failed",
         )?;
     }
