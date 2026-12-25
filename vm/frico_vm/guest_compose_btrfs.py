@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import fcntl
 import gzip
 import hashlib
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -37,6 +36,7 @@ from .guest_compose import (
     read_at,
     run_bounded,
     target_payload,
+    verified_bootstrap_input,
 )
 from .initramfs import CpioEntry, encode_cpio_newc
 from .manifest import load_manifest
@@ -276,18 +276,14 @@ def _borrow(volume: VerifiedVolume) -> Generator[int, None, None]:
 
 def _kernel_image(path: Path, output: Path) -> None:
     kernel = load_manifest().select_kernel("phoenix-7.2-15")
-    with directory(path.parent) as parent:
-        payload, _ = read_at(parent, path.name, kernel.size)
-    if (
-        len(payload) != kernel.size
-        or hashlib.sha256(payload).hexdigest() != kernel.sha256
-    ):
-        raise ComposeError("kernel_pin")
-    size = kernel.decompressed_size
-    if size is None or kernel.decompressed_sha256 is None:
-        raise ComposeError("kernel_pin")
-    with gzip.GzipFile(fileobj=io.BytesIO(payload)) as stream:
-        raw = stream.read(size + 1)
+    with verified_bootstrap_input(
+        path, kernel.size, kernel.sha256, "kernel_pin", scratch=output.parent,
+    ) as compressed:
+        size = kernel.decompressed_size
+        if size is None or kernel.decompressed_sha256 is None:
+            raise ComposeError("kernel_pin")
+        with gzip.open(compressed, "rb") as stream:
+            raw = stream.read(size + 1)
     if (
         len(raw) != size
         or hashlib.sha256(raw).hexdigest() != kernel.decompressed_sha256
