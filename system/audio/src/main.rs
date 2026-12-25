@@ -4,6 +4,10 @@
 mod abi;
 mod alsa;
 mod context;
+mod ipc_abi;
+mod ipc_client;
+mod ipc_supervisor;
+mod pattern;
 mod spa;
 
 use std::ffi::{CStr, CString, OsString, c_char};
@@ -12,34 +16,181 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use abi::{Library, symbol};
+use ipc_supervisor::Scenario;
+use pattern::{DEFAULT_TARGET_FRAMES, validate_target_frames};
 
 const PIPEWIRE_VERSION: &CStr = c"1.6.8";
 const SPA_ALSA: &CStr = c"/usr/lib/overpressure-spa-alsa/libspa-alsa.so";
 const WIREPLUMBER_CONFIG: &CStr = c"wireplumber.conf";
+const DEFAULT_QEMU_CPU: &str = "cortex-a76";
+const MIN_TIMEOUT_MS: u64 = 100;
+const MAX_TIMEOUT_MS: u64 = 60_000;
 
-struct Options {
-    context: bool,
-    expected_version: CString,
-    provider: CString,
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    SpaAlsa {
+        expected_version: CString,
+        provider: CString,
+    },
+    ContextResolve {
+        expected_version: CString,
+        provider: CString,
+    },
+    IpcProducer {
+        expected_version: CString,
+        timeout_ms: u64,
+        node_name: String,
+        wait_signal: bool,
+    },
+    IpcConsumer {
+        expected_version: CString,
+        target_frames: usize,
+        timeout_ms: u64,
+        node_name: String,
+    },
+    IpcSupervisor {
+        expected_version: CString,
+        scenario: Scenario,
+        qemu_cpu: String,
+        target_frames: usize,
+    },
 }
 
-impl Options {
-    fn parse(args: impl IntoIterator<Item = OsString>) -> Self {
+fn parse_timeout_ms_flag(args: &mut impl Iterator<Item = OsString>) -> Result<u64, &'static str> {
+    let raw = args.next().ok_or("missing_timeout_ms")?;
+    let text = raw.to_str().ok_or("invalid_timeout_ms")?;
+    let value = text.parse::<u64>().map_err(|_| "invalid_timeout_ms")?;
+    if (MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&value) {
+        Ok(value)
+    } else {
+        Err("timeout_ms_out_of_range")
+    }
+}
+
+fn parse_target_frames_flag(
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<usize, &'static str> {
+    let raw = args.next().ok_or("missing_target_frames")?;
+    let text = raw.to_str().ok_or("invalid_target_frames")?;
+    let value = text.parse::<usize>().map_err(|_| "invalid_target_frames")?;
+    validate_target_frames(value)
+}
+
+fn parse_nonempty_flag(
+    args: &mut impl Iterator<Item = OsString>,
+    err: &'static str,
+) -> Result<String, &'static str> {
+    let raw = args.next().ok_or(err)?;
+    let value = raw.into_string().map_err(|_| err)?;
+    if value.is_empty() {
+        Err(err)
+    } else {
+        Ok(value)
+    }
+}
+
+impl Mode {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, &'static str> {
         let mut args = args.into_iter();
         let first = args.next();
-        let context = first.as_ref().is_some_and(|arg| arg == "--context-resolve");
-        let version = if context { args.next() } else { first };
-        Self {
-            context,
-            expected_version: argument(version, PIPEWIRE_VERSION),
-            provider: argument(
-                args.next(),
-                if context {
-                    WIREPLUMBER_CONFIG
-                } else {
-                    SPA_ALSA
-                },
-            ),
+        match first.as_ref().and_then(|v| v.to_str()) {
+            Some("--context-resolve") => Ok(Self::ContextResolve {
+                expected_version: argument(args.next(), PIPEWIRE_VERSION),
+                provider: argument(args.next(), WIREPLUMBER_CONFIG),
+            }),
+            Some("--ipc-producer") => {
+                let mut timeout_ms = 15_000u64;
+                let mut node_name = String::from("frico-ipc-producer");
+                let mut wait_signal = false;
+                while let Some(flag) = args.next() {
+                    match flag.to_str() {
+                        Some("--timeout-ms") => timeout_ms = parse_timeout_ms_flag(&mut args)?,
+                        Some("--node-name") => {
+                            node_name = parse_nonempty_flag(&mut args, "invalid_node_name")?;
+                        }
+                        Some("--wait-signal") => wait_signal = true,
+                        _ => return Err("unknown_ipc_flag"),
+                    }
+                }
+                Ok(Self::IpcProducer {
+                    expected_version: PIPEWIRE_VERSION.to_owned(),
+                    timeout_ms,
+                    node_name,
+                    wait_signal,
+                })
+            }
+            Some("--ipc-consumer") => {
+                let mut target_frames = DEFAULT_TARGET_FRAMES;
+                let mut timeout_ms = 15_000u64;
+                let mut node_name = String::from("frico-ipc-consumer");
+                while let Some(flag) = args.next() {
+                    match flag.to_str() {
+                        Some("--target-frames") => {
+                            target_frames = parse_target_frames_flag(&mut args)?;
+                        }
+                        Some("--timeout-ms") => timeout_ms = parse_timeout_ms_flag(&mut args)?,
+                        Some("--node-name") => {
+                            node_name = parse_nonempty_flag(&mut args, "invalid_node_name")?;
+                        }
+                        _ => return Err("unknown_ipc_flag"),
+                    }
+                }
+                Ok(Self::IpcConsumer {
+                    expected_version: PIPEWIRE_VERSION.to_owned(),
+                    target_frames,
+                    timeout_ms,
+                    node_name,
+                })
+            }
+            Some("--ipc-supervisor") => {
+                let scenario = args
+                    .next()
+                    .and_then(|v| v.to_str().and_then(Scenario::parse))
+                    .ok_or("unknown_ipc_scenario")?;
+                let mut qemu_cpu = String::from(DEFAULT_QEMU_CPU);
+                let mut target_frames = DEFAULT_TARGET_FRAMES;
+                while let Some(flag) = args.next() {
+                    match flag.to_str() {
+                        Some("--cpu") => {
+                            qemu_cpu = parse_nonempty_flag(&mut args, "invalid_cpu")?;
+                        }
+                        Some("--target-frames") => {
+                            target_frames = parse_target_frames_flag(&mut args)?;
+                        }
+                        _ => return Err("unknown_ipc_flag"),
+                    }
+                }
+                Ok(Self::IpcSupervisor {
+                    expected_version: PIPEWIRE_VERSION.to_owned(),
+                    scenario,
+                    qemu_cpu,
+                    target_frames,
+                })
+            }
+            _ => Ok(Self::SpaAlsa {
+                expected_version: argument(first, PIPEWIRE_VERSION),
+                provider: argument(args.next(), SPA_ALSA),
+            }),
+        }
+    }
+
+    fn expected_version(&self) -> &CStr {
+        match self {
+            Self::SpaAlsa {
+                expected_version, ..
+            }
+            | Self::ContextResolve {
+                expected_version, ..
+            }
+            | Self::IpcProducer {
+                expected_version, ..
+            }
+            | Self::IpcConsumer {
+                expected_version, ..
+            }
+            | Self::IpcSupervisor {
+                expected_version, ..
+            } => expected_version.as_c_str(),
         }
     }
 }
@@ -52,12 +203,12 @@ fn argument(value: Option<OsString>, default: &CStr) -> CString {
     )
 }
 
-fn refusal(code: u8, message: Arguments<'_>) -> u8 {
+pub(crate) fn refusal(code: u8, message: Arguments<'_>) -> u8 {
     eprintln!("{message}");
     code
 }
 
-fn run(options: &Options) -> Result<(), u8> {
+fn load_and_verify_pipewire(expected: &CStr) -> Result<Library, u8> {
     let pipewire = Library::open(c"libpipewire-0.3.so.0")
         .ok_or_else(|| refusal(10, format_args!("dlopen libpipewire-0.3.so.0 failed")))?;
     let version = symbol!(
@@ -72,24 +223,49 @@ fn run(options: &Options) -> Result<(), u8> {
         "pipewire_library_version={}",
         actual.unwrap_or(c"").to_string_lossy()
     );
-    if actual != Some(options.expected_version.as_c_str()) {
+    if actual != Some(expected) {
         return Err(refusal(20, format_args!("VERSION_MISMATCH")));
     }
+    Ok(pipewire)
+}
 
-    if options.context {
-        context::resolve(&pipewire, &options.provider)
-    } else {
-        spa::probe_null_endpoints(&options.provider)?;
-        alsa::probe()
+fn run(mode: &Mode) -> Result<(), u8> {
+    let pipewire = load_and_verify_pipewire(mode.expected_version())?;
+    match mode {
+        Mode::ContextResolve { provider, .. } => context::resolve(&pipewire, provider),
+        Mode::SpaAlsa { provider, .. } => {
+            spa::probe_null_endpoints(provider)?;
+            alsa::probe()
+        }
+        Mode::IpcProducer {
+            timeout_ms,
+            node_name,
+            wait_signal,
+            ..
+        } => ipc_client::run_producer(&pipewire, *timeout_ms, node_name, *wait_signal),
+        Mode::IpcConsumer {
+            target_frames,
+            timeout_ms,
+            node_name,
+            ..
+        } => ipc_client::run_consumer(&pipewire, *target_frames, *timeout_ms, node_name),
+        Mode::IpcSupervisor {
+            scenario,
+            qemu_cpu,
+            target_frames,
+            ..
+        } => ipc_supervisor::run_supervisor(*scenario, qemu_cpu, *target_frames),
     }
 }
 
 fn main() -> ExitCode {
-    ExitCode::from(
-        run(&Options::parse(std::env::args_os().skip(1)))
-            .err()
-            .unwrap_or(0),
-    )
+    let mode = match Mode::parse(std::env::args_os().skip(1)) {
+        Ok(mode) => mode,
+        Err(code) => {
+            return ExitCode::from(refusal(2, format_args!("invalid_argument:{code}")));
+        }
+    };
+    ExitCode::from(run(&mode).err().unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -98,27 +274,130 @@ mod tests {
 
     #[test]
     fn default_and_explicit_provider_arguments() {
-        let options = Options::parse([]);
-        assert!(!options.context);
-        assert_eq!(options.expected_version.as_c_str(), PIPEWIRE_VERSION);
-        assert_eq!(options.provider.as_c_str(), SPA_ALSA);
-        let explicit = Options::parse(["1.4.9".into(), "/missing.so".into()]);
-        assert_eq!(explicit.expected_version.as_c_str(), c"1.4.9");
-        assert_eq!(explicit.provider.as_c_str(), c"/missing.so");
+        assert_eq!(
+            Mode::parse([]),
+            Ok(Mode::SpaAlsa {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                provider: SPA_ALSA.to_owned(),
+            })
+        );
+        assert_eq!(
+            Mode::parse(["1.4.9".into(), "/missing.so".into()]),
+            Ok(Mode::SpaAlsa {
+                expected_version: c"1.4.9".to_owned(),
+                provider: c"/missing.so".to_owned(),
+            })
+        );
     }
 
     #[test]
-    fn context_mode_uses_wireplumber_configuration() {
-        let options = Options::parse(["--context-resolve".into()]);
-        assert!(options.context);
-        assert_eq!(options.expected_version.as_c_str(), PIPEWIRE_VERSION);
-        assert_eq!(options.provider.as_c_str(), WIREPLUMBER_CONFIG);
-        let explicit = Options::parse([
-            "--context-resolve".into(),
-            "1.6.8".into(),
-            "test.conf".into(),
-        ]);
-        assert!(explicit.context);
-        assert_eq!(explicit.provider.as_c_str(), c"test.conf");
+    fn context_and_ipc_mode_argument_parsing() {
+        assert_eq!(
+            Mode::parse(["--context-resolve".into()]),
+            Ok(Mode::ContextResolve {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                provider: WIREPLUMBER_CONFIG.to_owned(),
+            })
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-supervisor".into(),
+                "stereo-transfer".into(),
+                "--target-frames".into(),
+                "8192".into(),
+            ]),
+            Ok(Mode::IpcSupervisor {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                scenario: Scenario::StereoTransfer,
+                qemu_cpu: String::from(DEFAULT_QEMU_CPU),
+                target_frames: 8192,
+            })
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-consumer".into(), "--timeout-ms".into(), "9000".into()]),
+            Ok(Mode::IpcConsumer {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                target_frames: DEFAULT_TARGET_FRAMES,
+                timeout_ms: 9000,
+                node_name: String::from("frico-ipc-consumer"),
+            })
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-producer".into(), "--wait-signal".into()]),
+            Ok(Mode::IpcProducer {
+                expected_version: PIPEWIRE_VERSION.to_owned(),
+                timeout_ms: 15_000,
+                node_name: String::from("frico-ipc-producer"),
+                wait_signal: true,
+            })
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-supervisor".into(),
+                "stereo-transfer".into(),
+                "--target-frames".into(),
+                "65536".into(),
+            ])
+            .map(|m| matches!(m, Mode::IpcSupervisor { target_frames: 65_536, .. })),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn ipc_argument_parser_refuses_overflow_out_of_range_and_malformed_flags() {
+        for bad_target in [
+            "0",
+            "-1",
+            "4095",
+            "65537",
+            "262144",
+            "18446744073709551616",
+            "99999999999999999999999999999",
+            "abc",
+        ] {
+            assert!(
+                Mode::parse([
+                    "--ipc-supervisor".into(),
+                    "stereo-transfer".into(),
+                    "--target-frames".into(),
+                    bad_target.into(),
+                ])
+                .is_err(),
+                "supervisor unexpectedly accepted --target-frames {bad_target}"
+            );
+            assert!(
+                Mode::parse([
+                    "--ipc-consumer".into(),
+                    "--target-frames".into(),
+                    bad_target.into(),
+                ])
+                .is_err(),
+                "consumer unexpectedly accepted --target-frames {bad_target}"
+            );
+        }
+        assert_eq!(
+            Mode::parse(["--ipc-consumer".into(), "--target-frames".into()]),
+            Err("missing_target_frames")
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-supervisor".into(), "unknown".into()]),
+            Err("unknown_ipc_scenario")
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-producer".into(), "--timeout-ms".into(), "0".into()]),
+            Err("timeout_ms_out_of_range")
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-producer".into(),
+                "--timeout-ms".into(),
+                "18446744073709551616".into(),
+            ]),
+            Err("invalid_timeout_ms")
+        );
+        assert_eq!(
+            Mode::parse(["--ipc-consumer".into(), "--bogus".into()]),
+            Err("unknown_ipc_flag")
+        );
     }
 }

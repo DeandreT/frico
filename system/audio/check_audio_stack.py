@@ -65,6 +65,13 @@ from _frico_audio_integration import (
     parse_spa_plugin_dir_dropin,
     render_spa_plugin_dir_dropin,
 )
+from _frico_audio_ipc import (
+    IPC_KEEP_EXACT,
+    IPC_KEEP_PREFIXES,
+    IPC_REQUIRED_PACKAGES,
+    build_ipc_sandbox_command,
+)
+from _frico_audio_ipc import verify_pipewire_ipc as _verify_pipewire_ipc
 from _frico_audio_packages import (
     _ARCH_FOSS_LICENSE_SYNONYMS,
     _SANDBOX_KEEP_EXACT,
@@ -102,6 +109,9 @@ from frico_system.vfs import (
 __all__ = [
     "AUDIO_DIR",
     "DEFAULT_QEMU_CPU",
+    "IPC_KEEP_EXACT",
+    "IPC_KEEP_PREFIXES",
+    "IPC_REQUIRED_PACKAGES",
     "MAX_CONFIG_READ_BYTES",
     "MAX_OPTIN_PLUGIN_BYTES",
     "MAX_PKG_COMPRESSED_BYTES",
@@ -142,6 +152,7 @@ __all__ = [
     "_strip_epoch",
     "_verify_pico4_overlay_readonly",
     "build_bwrap_qemu_cmd",
+    "build_ipc_sandbox_command",
     "build_parser",
     "check_package_abi_compat",
     "compile_arm64_probe",
@@ -160,6 +171,7 @@ __all__ = [
     "tempfile",
     "validate_pico4_parsed_configs",
     "verify_audio_sandbox",
+    "verify_pipewire_ipc",
 ]
 
 
@@ -414,6 +426,24 @@ def verify_audio_sandbox(
     )
 
 
+def verify_pipewire_ipc(
+    pkg_dir: Path,
+    work_dir: Path,
+    *,
+    target_frames: int = 4096,
+) -> dict[str, Any]:
+    """Run opt-in isolated ARM64 PipeWire 1:1.6.8 client-to-client stereo IPC verification."""
+    return _verify_pipewire_ipc(
+        pkg_dir,
+        work_dir,
+        target_frames=target_frames,
+        load_resolved_pins=load_resolved_pins,
+        discover_qemu_host_binds=_discover_qemu_host_binds,
+        extract_pinned_members=_safe_extract_into_private_root,
+        compile_arm64_probe=compile_arm64_probe,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="check_audio_stack.py",
@@ -471,6 +501,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run spa-inspect and pw-config checks without building the ARM64 SPA-ALSA probe",
     )
     p_sbx.add_argument("--format", choices=("text", "json"), default="text")
+
+    p_ipc = sub.add_parser(
+        "verify-ipc",
+        help="Run opt-in isolated ARM64 PipeWire 1:1.6.8 daemon + two-client stereo IPC proof",
+    )
+    p_ipc.add_argument(
+        "--pkg-dir",
+        required=True,
+        help="Local directory holding independently pinned FOSS .pkg.tar.zst archives",
+    )
+    p_ipc.add_argument(
+        "--work-dir",
+        required=True,
+        help="Private scratch parent directory outside the repository",
+    )
+    p_ipc.add_argument(
+        "--target-frames",
+        type=int,
+        default=4096,
+        help="Contiguous verified stereo frame window (supported range: 4096..=65536)",
+    )
+    p_ipc.add_argument("--format", choices=("text", "json"), default="text")
 
     p_ins = sub.add_parser(
         "inspect-integration",
@@ -632,6 +684,35 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"  Version mismatch refusal: static_1.4.9={mm['static_1_4_9_refused']}, "
                     f"runtime_1.4.9={mm['runtime_1_4_9_refused']}, runtime_synthetic={mm['runtime_synthetic_refused']}"
+                )
+            return 0
+
+        if args.command == "verify-ipc":
+            res = verify_pipewire_ipc(
+                Path(args.pkg_dir),
+                Path(args.work_dir),
+                target_frames=int(args.target_frames),
+            )
+            if args.format == "json":
+                print(json.dumps(res, indent=2))
+            else:
+                pos = res["positive_transfer"]
+                ctrl = res["negative_controls"]
+                print("PICO 4 ARM64 PipeWire IPC Stereo Verification: PASS")
+                print(
+                    f"  Format: {pos['format']} {pos['rate']}Hz {pos['channels']}ch ({','.join(pos['positions'])}) | "
+                    f"quantum={pos['observed_min_quantum']}..{pos['observed_max_quantum']} "
+                    f"(requested={pos['requested_latency_frames']}, pico4_min_quantum_enforced={pos['pico4_min_quantum_enforced']})"
+                )
+                print(
+                    f"  Verified window: {pos['verified_frames']} contiguous frames from {pos['start_frame']} "
+                    f"(L={pos['left_samples']} sha256={pos['left_sha256'][:12]}..., "
+                    f"R={pos['right_samples']} sha256={pos['right_sha256'][:12]}...)"
+                )
+                print(
+                    f"  Negative controls refused: missing-server={ctrl['missing_server']['refused']}, "
+                    f"channel-swap={ctrl['channel_swap']['refused']}, "
+                    f"missing-channel={ctrl['missing_channel']['refused']}"
                 )
             return 0
 

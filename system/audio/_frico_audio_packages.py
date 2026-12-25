@@ -53,6 +53,7 @@ _ARCH_FOSS_LICENSE_SYNONYMS: dict[str, str] = {
     "GPL-3.0-with-autoconf-exception": "GPL-3.0-or-later WITH Autoconf-exception-3.0",
     "GPL-2.0-or-later WITH Linux-syscall-note": "GPL-2.0-or-later",
     "GPL-2.0-only WITH Linux-syscall-note": "GPL-2.0-only",
+    "BSD-3-Clause WITH PCRE2-exception": "BSD-3-Clause",
 }
 
 

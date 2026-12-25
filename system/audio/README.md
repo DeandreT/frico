@@ -1,12 +1,13 @@
-# PICO 4 ARM64 Audio Stack ABI & Config Diagnostic (`system/audio/`)
+# PICO 4 ARM64 Audio Stack ABI, Config & Isolated IPC Diagnostic (`system/audio/`)
 
-Offline diagnostic and opt-in overlay helper verifying Overpressure's `overpressure-spa-alsa` (`1.6.8-1`, `LGPL-2.1-or-later`) against Steam Frame's `pipewire-audio` / `libpipewire` (`1:1.6.8-1.2`), PICO 4 PipeWire/WirePlumber/ALSA UCM2 configurations, and non-destructive `SPA_PLUGIN_DIR` plugin selection inside an isolated, network-free `bwrap --unshare-all` + `qemu-aarch64` sandbox.
+Offline diagnostic and opt-in overlay helper verifying Overpressure's `overpressure-spa-alsa` (`1.6.8-1`, `LGPL-2.1-or-later`) against Steam Frame's `pipewire-audio` / `libpipewire` (`1:1.6.8-1.2`), PICO 4 PipeWire/WirePlumber/ALSA UCM2 configurations, non-destructive `SPA_PLUGIN_DIR` plugin selection (`verify-sandbox`, `inspect-integration`, `stage-optin`), and an opt-in unprivileged ARM64 PipeWire `1:1.6.8` daemon plus two-client stereo IPC transfer proof (`verify-ipc`) inside an isolated, network-free `bwrap --unshare-all` + `qemu-aarch64` sandbox.
 
 ## Scope and Boundaries
 
-- Software ABI, plugin selection, and config verification only: never opens `/dev/snd`, `/dev/video*`, host user services, host sockets, or hardware firmware, and generates no audio assets.
+- Software ABI, plugin selection, config, and isolated native PipeWire IPC verification only: never opens `/dev/snd`, `/dev/video*`, `/dev/dri`, `/dev/kvm`, host user services, host sockets, or hardware firmware, and generates no audio media files or recordings.
 - Non-destructive offline staging: never modifies supplied base roots or overlays, never overwrites stock `/usr/lib/spa-0.2/alsa/libspa-alsa.so`, never enables services, and never installs Pacman hooks.
-- Pinned inputs: validates package and member SHA-256 digests against existing Frico catalogs (`target/`, `steamframe/`) plus audio delta pins in [audio_abi_pins.json](audio_abi_pins.json).
+- Pinned inputs: validates package and member SHA-256 digests against existing Frico catalogs (`target/`, `steamframe/`) plus audio delta pins in [audio_abi_pins.json](audio_abi_pins.json); `verify-ipc` additionally reuses `glib2` (`2.86.1-1`) and `pcre2` (`10.47-1`) read-only from `system/network/network_pins.json` so unmodified `pipewire.conf` loads its mandatory `libpipewire-module-access.so` without altering stock PipeWire configuration.
+- `verify-ipc` scope (Stage 1): launches unmodified ARM64 `/usr/bin/pipewire` (`1:1.6.8-1.2`) and two separate unprivileged ARM64 client processes in a private mode-`0700` runtime directory containing the native PipeWire socket, with empty `XDG_CONFIG_HOME` and zero emulated sound sink devices, verifies a contiguous `48 kHz F32LE [FL, FR]` deterministic marker window (`4096..=65536` frames, default `4096`) with independent per-channel counts/SHA-256 digests and PICO 4 `default.clock.min-quantum = 1024` clamping, and runs isolated `missing-server`, `channel-swap`, and `missing-channel` negative controls. WirePlumber session management and physical headset hardware remain out of scope here.
 
 ## Staging vs. Opt-In Selection vs. Hardware Prerequisites
 
@@ -33,6 +34,14 @@ Offline diagnostic and opt-in overlay helper verifying Overpressure's `overpress
   `--skip-probe-compile`, only `spa-inspect` and `pw-config` run, so no
   compiler is needed. See the [offline Rust pairing](../../docs/python-tooling.md#offline-rust-pairing-for-developer-suites)
   for the host artifact engine used to verify the opt-in overlay.
+- `verify-ipc` requires the same host `/usr/bin/bwrap`, `/usr/bin/qemu-aarch64`,
+  paired host `frico-rs` engine, and offline nightly Rust + `rust-src` + Zig
+  ARM64 probe toolchain, plus a shared pinned `--pkg-dir` containing the 8
+  audio/base FOSS packages (`glibc`, `gcc-libs`, `systemd-libs`, `libcap`,
+  `libpipewire`, `pipewire`, `pipewire-audio`, `pico4-audio`) and the 2
+  already-pinned runtime packages (`glib2`, `pcre2`) reused read-only from
+  `system/network/network_pins.json`. Optional `--target-frames` accepts
+  `4096..=65536` (default `4096`).
 
 ## CLI and Python API
 
@@ -65,7 +74,15 @@ python3 system/audio/check_audio_stack.py verify-sandbox \
   --pkg-dir /path/to/staged-audio-pkgs \
   --work-dir /path/to/private-scratch
 
-# 6. Run offline unit and regression tests
+# 6. Opt-in isolated ARM64 PipeWire 1:1.6.8 daemon + two-client stereo IPC transfer proof
+#    (--pkg-dir must hold the pinned audio/base packages plus glib2 and pcre2 from network_pins.json)
+python3 system/audio/check_audio_stack.py verify-ipc \
+  --pkg-dir /path/to/pinned-shared-pkgs \
+  --work-dir /path/to/private-scratch \
+  --target-frames 4096 \
+  --format json
+
+# 7. Run offline unit and regression tests
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s system/audio -p 'test_*.py' -v
 ```
 
@@ -73,3 +90,4 @@ Reusable Python helpers in `system/audio/check_audio_stack.py`:
 
 - `inspect_audio_integration_state(base_root, pico4_overlay, *, optin_overlay=None, expected_pico4_manifest_sha256=None, expected_optin_manifest_sha256=None, require_pinned_plugin=True)` — returns `selection_status` (`staged-only`, `selected`, `incompatible`, or `unknown`), `can_use_patched_plugin`, `base_pristine`, and checks/errors.
 - `stage_optin_spa_alsa_overlay(base_root, pico4_overlay, out_dir, *, expected_pico4_manifest_sha256=None, require_pinned_plugin=True)` — builds a `frico_system` `DirectoryLayerSpec(out_dir, verify_manifest=True)`-compatible opt-in overlay without modifying inputs.
+- `verify_pipewire_ipc(pkg_dir, work_dir, *, target_frames=4096)` — runs the isolated ARM64 PipeWire `1:1.6.8` two-client stereo IPC transfer proof and negative controls using the pinned shared package directory and returns a path-free JSON-ready receipt.
