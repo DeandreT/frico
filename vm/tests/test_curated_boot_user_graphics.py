@@ -275,3 +275,20 @@ class TestGraphicsTransport(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertNotIn(sentinel, raw)
                 self.assertEqual(json.loads(raw), expected)
+
+    def test_graphics_only_console_rejects_xr_audio_and_combined_av_markers(
+        self,
+    ) -> None:
+        base = BOOT_START + GRAPHICS + BOOT_PASS
+        graphics._check_graphics_only_console(base)
+        for marker in (
+            b"FRICO_USER_XR ",
+            b"FRICO_USER_AUDIO ",
+            b"FRICO_USER_AV ",
+            b"  FRICO_USER_AV ",
+        ):
+            with (
+                self.subTest(marker=marker),
+                self.assertRaisesRegex(SmokeError, "^graphics_evidence$"),
+            ):
+                graphics._check_graphics_only_console(base + marker + b"payload\n")

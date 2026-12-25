@@ -244,6 +244,46 @@ class TestUserAudioContract(unittest.TestCase):
                 expected_client_sha256=_CLIENT_SHA,
             )
 
+    def test_rejects_combined_mode_and_stray_audio_markers(self) -> None:
+        valid = _render_console(POLICY, _positive_fields())
+        combined_lines = (
+            f"FRICO_USER_GRAPHICS {_NONCE} foss-compose-user-graphics-v1 {_CONTEXT} {'c' * 64}\n",
+            f"FRICO_USER_XR {_NONCE} foss-compose-user-xr-v1 {_CONTEXT} {'d' * 64}\n",
+            (
+                f"FRICO_USER_AV {_NONCE} foss-compose-user-xr-audio-v1 {_CONTEXT} "
+                f"{'c' * 64} {'d' * 64} {_CLIENT_SHA} routed\n"
+            ),
+        )
+        for extra in combined_lines:
+            with (
+                self.subTest(marker=extra.split()[0]),
+                self.assertRaisesRegex(
+                    UserAudioContractError, "^audio_unexpected_evidence$"
+                ),
+            ):
+                parse_user_audio_console_evidence(
+                    valid + extra,
+                    expected_nonce=_NONCE,
+                    expected_context=_CONTEXT,
+                    expected_client_sha256=_CLIENT_SHA,
+                )
+        for stray in (
+            f"{CONSOLE_FOOTER}\n",
+            f" {CONSOLE_HEADER_PREFIX}{_NONCE} {POLICY} {_CONTEXT} {_CLIENT_SHA}\n",
+        ):
+            with (
+                self.subTest(stray=stray.strip()[:24]),
+                self.assertRaisesRegex(
+                    UserAudioContractError, "^audio_header_mismatch$"
+                ),
+            ):
+                parse_user_audio_console_evidence(
+                    valid + stray,
+                    expected_nonce=_NONCE,
+                    expected_context=_CONTEXT,
+                    expected_client_sha256=_CLIENT_SHA,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,8 +6,11 @@ Vulkan, or OpenXR dependency. It proves genuine systemd socket activation of sto
 PipeWire and automatic stereo routing through WirePlumber and `auto_null` inside
 the locked `frico-user` (`1000:1000`) PAM-backed `systemd --user` manager.
 
-It retains all core service checks and all user-service checks unchanged, and is
-mutually exclusive with `curated_boot_user_graphics` and `curated_boot_user_xr`.
+It retains all core service checks and all user-service checks unchanged as a
+standalone 768 MiB audio-only proof. To exercise Gamescope, Monado OpenXR, and
+PipeWire/WirePlumber together in one `frico-user` session, run
+`frico_vm.curated_boot_user_xr --audio-mode {routed,no-wireplumber}` (see
+[Curated integrated OpenXR user session](CURATED_USER_XR.md)).
 
 ## What is staged in RAM
 

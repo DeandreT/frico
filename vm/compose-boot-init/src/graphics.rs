@@ -23,7 +23,16 @@ pub const CGROUP: &str =
 const TOTAL_BYTES: u64 = 384 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 256 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coexist {
+    None,
+    Xr,
+    XrAudio,
+}
+
 mod session;
+#[cfg(test)]
+pub(crate) use session::XR_AUDIO_POST_REPAINT_WAIT;
 pub use session::{run, worker};
 const UNIT_BYTES: &[u8] = b"\
 [Unit]\n\
@@ -54,6 +63,22 @@ RuntimeDirectoryPreserve=yes\n\
 UMask=0077\n\
 LimitCORE=0\n\
 RuntimeMaxSec=220s\n\
+TimeoutStopSec=8s\n\
+KillMode=control-group\n";
+
+const XR_AUDIO_COEXIST_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated headless graphics witness (XR + audio coexistence)\n\
+[Service]\n\
+Type=exec\n\
+ExecStart=/run/frico-gfx/bin/session --graphics-worker --xr-audio-coexist\n\
+NoNewPrivileges=yes\n\
+RuntimeDirectory=frico-graphics\n\
+RuntimeDirectoryMode=0700\n\
+RuntimeDirectoryPreserve=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+RuntimeMaxSec=330s\n\
 TimeoutStopSec=8s\n\
 KillMode=control-group\n";
 
@@ -150,21 +175,24 @@ pub fn admit(user: bool, pin: Option<&str>) -> Check<Option<String>> {
     Ok(Some(pin.to_owned()))
 }
 
-pub fn configure(runtime: &Path, root: &Path, xr_coexist: bool) -> Check {
+fn unit_bytes(coexist: Coexist) -> &'static [u8] {
+    match coexist {
+        Coexist::None => UNIT_BYTES,
+        Coexist::Xr => XR_COEXIST_UNIT_BYTES,
+        Coexist::XrAudio => XR_AUDIO_COEXIST_UNIT_BYTES,
+    }
+}
+
+pub fn configure(runtime: &Path, root: &Path, coexist: Coexist) -> Check {
     const FAIL: &str = "graphics_runtime";
     let unit = runtime.join("systemd/user").join(UNIT);
-    let unit_bytes = if xr_coexist {
-        XR_COEXIST_UNIT_BYTES
-    } else {
-        UNIT_BYTES
-    };
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o444)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(unit)
-        .and_then(|mut file| file.write_all(unit_bytes))
+        .and_then(|mut file| file.write_all(unit_bytes(coexist)))
         .map_err(|_| FAIL)?;
 
     for denied in ["/dev/dri", "/dev/kvm"] {
@@ -204,4 +232,28 @@ pub fn configure(runtime: &Path, root: &Path, xr_coexist: bool) -> Check {
     )
     .map_err(|_| FAIL)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_templates_keep_standalone_and_xr_timings_unchanged() {
+        let standalone = std::str::from_utf8(unit_bytes(Coexist::None)).unwrap();
+        assert!(standalone.contains("ExecStart=/run/frico-gfx/bin/session --graphics-worker\n"));
+        assert!(standalone.contains("RuntimeMaxSec=135s\n"));
+
+        let xr = std::str::from_utf8(unit_bytes(Coexist::Xr)).unwrap();
+        assert!(
+            xr.contains("ExecStart=/run/frico-gfx/bin/session --graphics-worker --xr-coexist\n")
+        );
+        assert!(xr.contains("RuntimeMaxSec=220s\n"));
+
+        let xr_audio = std::str::from_utf8(unit_bytes(Coexist::XrAudio)).unwrap();
+        assert!(xr_audio.contains(
+            "ExecStart=/run/frico-gfx/bin/session --graphics-worker --xr-audio-coexist\n"
+        ));
+        assert!(xr_audio.contains("RuntimeMaxSec=330s\n"));
+    }
 }

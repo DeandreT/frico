@@ -163,6 +163,67 @@ class TestCuratedBootUserAudio(unittest.TestCase):
                 )
             self.assertEqual(ctx_xr.exception.code, "fixture_invalid")
 
+    def test_driver_combined_xr_audio_requires_explicit_opt_in_and_all_three_pins(
+        self,
+    ) -> None:
+        fake_sel = cast("CuratedFixtureSelection", object())
+
+        def pin_fn(_witness: bytes) -> str:
+            return "a" * 64
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            scratch = Path(tmp_str)
+            invalid_cases = (
+                (None, None, None, True),
+                (pin_fn, None, None, True),
+                (pin_fn, pin_fn, None, True),
+                (pin_fn, None, pin_fn, True),
+                (None, pin_fn, pin_fn, True),
+                (None, None, pin_fn, True),
+                (pin_fn, pin_fn, pin_fn, cast("bool", 1)),
+            )
+            for gfx_fn, xr_fn, audio_fn, combined in invalid_cases:
+                with (
+                    self.subTest(
+                        gfx=gfx_fn is not None,
+                        xr=xr_fn is not None,
+                        audio=audio_fn is not None,
+                        combined=combined,
+                    ),
+                    patch(
+                        "frico_vm.curated_boot_driver.verify_guest_source_bundle"
+                    ) as verify_bundle,
+                    self.assertRaises(FixtureError) as ctx,
+                ):
+                    _build_trusted_guest_artifacts(
+                        fake_sel,
+                        scratch=scratch,
+                        user_graphics_manifest=gfx_fn,
+                        user_xr_manifest=xr_fn,
+                        user_audio_client=audio_fn,
+                        user_xr_audio=combined,
+                    )
+                self.assertEqual(ctx.exception.code, "fixture_invalid")
+                verify_bundle.assert_not_called()
+
+            sentinel_err = RuntimeError("admitted_past_mode_gate")
+            with (
+                patch(
+                    "frico_vm.curated_boot_driver.verify_guest_source_bundle",
+                    side_effect=sentinel_err,
+                ) as verify_bundle,
+                self.assertRaisesRegex(RuntimeError, "^admitted_past_mode_gate$"),
+            ):
+                _build_trusted_guest_artifacts(
+                    fake_sel,
+                    scratch=scratch,
+                    user_graphics_manifest=pin_fn,
+                    user_xr_manifest=pin_fn,
+                    user_audio_client=pin_fn,
+                    user_xr_audio=True,
+                )
+            verify_bundle.assert_called_once()
+
     def test_plain_user_audio_qemu_command_keeps_768mib_and_no_hardware(self) -> None:
         with patch(
             "frico_vm.curated_boot_qemu._check_qemu_binary",

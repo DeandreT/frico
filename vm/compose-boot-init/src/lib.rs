@@ -10,6 +10,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 pub mod audio;
+pub mod av;
 #[allow(dead_code)]
 #[path = "../../../rust/artifact-integrity/src/elf.rs"]
 pub(crate) mod elf;

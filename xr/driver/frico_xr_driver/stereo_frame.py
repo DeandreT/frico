@@ -152,6 +152,7 @@ def compile_stereo_frame_client(
     glibc_target: str = DEFAULT_GLIBC_TARGET,
     timeout_seconds: int = 60,
     visible_capture: bool = False,
+    audio_barrier: bool = False,
 ) -> Path:
     """Compile the offline Rust client, using Zig only for the ARM64 glibc link."""
     manifest = src_path.parent.parent / "Cargo.toml"
@@ -163,6 +164,10 @@ def compile_stereo_frame_client(
         or manifest.is_symlink()
     ):
         raise DriverSmokeError(f"Stereo frame client source missing: {src_path}")
+    if visible_capture and audio_barrier:
+        raise DriverSmokeError(
+            "Visible capture and audio barrier are mutually exclusive"
+        )
     if visible_capture and (
         arch != "aarch64"
         or glibc_target != DEFAULT_GLIBC_TARGET
@@ -171,6 +176,12 @@ def compile_stereo_frame_client(
         raise DriverSmokeError(
             "Visible capture requires the shipped ARM64 stereo client"
         )
+    if audio_barrier and (
+        arch != "aarch64"
+        or glibc_target != DEFAULT_GLIBC_TARGET
+        or src_path.resolve() != DEFAULT_STEREO_SRC_PATH.resolve()
+    ):
+        raise DriverSmokeError("Audio barrier requires the shipped ARM64 stereo client")
 
     return _compile_openxr_client(
         output_bin,
@@ -184,6 +195,7 @@ def compile_stereo_frame_client(
         glibc_target=glibc_target,
         timeout_seconds=timeout_seconds,
         visible_capture=visible_capture,
+        audio_barrier=audio_barrier,
     )
 
 
@@ -200,6 +212,7 @@ def _compile_openxr_client(
     glibc_target: str,
     timeout_seconds: int,
     visible_capture: bool = False,
+    audio_barrier: bool = False,
 ) -> Path:
     if arch not in ("aarch64", "host"):
         raise DriverSmokeError(
@@ -207,7 +220,20 @@ def _compile_openxr_client(
         )
     if timeout_seconds <= 0:
         raise DriverSmokeError("OpenXR client build timeout must be positive")
-    cargo = _system_stereo_tool("cargo") if visible_capture else shutil.which("cargo")
+    has_visible_capture = visible_capture or any(
+        "visible-capture" in token for token in features
+    )
+    has_audio_barrier = audio_barrier or any(
+        "audio-barrier" in token for token in features
+    )
+    if has_visible_capture and has_audio_barrier:
+        raise DriverSmokeError(
+            "Visible capture and audio barrier are mutually exclusive"
+        )
+    hermetic = has_visible_capture or has_audio_barrier
+    if hermetic and arch != "aarch64":
+        raise DriverSmokeError("Hermetic stereo client requires arch='aarch64'")
+    cargo = _system_stereo_tool("cargo") if hermetic else shutil.which("cargo")
     if not cargo:
         raise DriverSmokeError("Cached nightly Cargo is required for the OpenXR client")
     hdr_dir = _stage_isolated_headers(
@@ -232,14 +258,14 @@ def _compile_openxr_client(
         cargo_home: Path | None = None
         cargo_registry: Path | None = None
         rustup_home: Path | None = None
-        if visible_capture:
-            # The visible guest has a fixed compiler, source and output path.
+        if hermetic:
+            # Hermetic guest modes use a fixed compiler, source and output path.
             # Private Cargo state can read the installed dependency cache.
             try:
                 account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
             except KeyError as exc:
                 raise DriverSmokeError(
-                    "Cannot locate the installed toolchain for the visible stereo client"
+                    "Cannot locate the installed toolchain for the hermetic stereo client"
                 ) from exc
             cargo_home = build / "cargo"
             cargo_home.mkdir()
@@ -259,6 +285,7 @@ def _compile_openxr_client(
                 "RUSTUP_AUTO_INSTALL": "0",
                 "RUSTC": _system_stereo_tool("rustc"),
                 "RUSTC_WRAPPER": "",
+                "RUSTC_WORKSPACE_WRAPPER": "",
                 "STEREO_FRAME_HEADERS": str(hdr_dir.resolve()),
                 "CARGO_BUILD_JOBS": "4",
             }
@@ -279,7 +306,7 @@ def _compile_openxr_client(
         ]
         artifact = build / "target"
         if arch == "aarch64":
-            zig = _system_stereo_tool("zig") if visible_capture else shutil.which("zig")
+            zig = _system_stereo_tool("zig") if hermetic else shutil.which("zig")
             if not zig or not re.fullmatch(
                 r"aarch64-linux-gnu(?:\.\d+\.\d+(?:\.\d+)?)?", glibc_target
             ):
@@ -306,7 +333,7 @@ def _compile_openxr_client(
                 cargo, manifest, build, env, arch, deadline, timeout_seconds
             )
             cmd.extend(std_args)
-            if visible_capture:
+            if hermetic:
                 assert (
                     cargo_home is not None
                     and cargo_registry is not None
@@ -324,8 +351,10 @@ def _compile_openxr_client(
             artifact /= rust_target
         else:
             env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
-        if visible_capture:
+        if visible_capture and not any("visible-capture" in t for t in features):
             cmd.extend(("--features", "visible-capture"))
+        elif audio_barrier and not any("audio-barrier" in t for t in features):
+            cmd.extend(("--features", "audio-barrier"))
         artifact = artifact / "release" / bin_name
         _run_stereo_build(cmd, env, build, arch, deadline, timeout_seconds)
         if not artifact.is_file() or not 0 < artifact.stat().st_size <= 2 * 1024**2:

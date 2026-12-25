@@ -20,7 +20,50 @@ enum Mode<'a> {
     UserServices,
     Graphics(&'a str),
     UserXr(&'a str, &'a str),
-    UserAudio { client_sha: &'a str, negative: bool },
+    UserAudio {
+        client_sha: &'a str,
+        negative: bool,
+    },
+    UserXrAudio {
+        graphics_manifest: &'a str,
+        xr_manifest: &'a str,
+        audio_client_sha: &'a str,
+        audio_negative: bool,
+    },
+}
+
+fn parse_graphics_worker_args<I>(mut args: I) -> Option<graphics::Coexist>
+where
+    I: Iterator<Item = std::ffi::OsString>,
+{
+    match args.next() {
+        None => Some(graphics::Coexist::None),
+        Some(flag) if flag == "--xr-coexist" && args.next().is_none() => {
+            Some(graphics::Coexist::Xr)
+        }
+        Some(flag) if flag == "--xr-audio-coexist" && args.next().is_none() => {
+            Some(graphics::Coexist::XrAudio)
+        }
+        _ => None,
+    }
+}
+
+fn parse_audio_worker_args<I>(mut args: I) -> Option<(bool, bool)>
+where
+    I: Iterator<Item = std::ffi::OsString>,
+{
+    let first = args.next();
+    let second = args.next();
+    if args.next().is_some() {
+        return None;
+    }
+    match (first.as_deref(), second.as_deref()) {
+        (None, None) => Some((false, false)),
+        (Some(a), None) if a == "--no-wireplumber" => Some((true, false)),
+        (Some(a), None) if a == "--xr-coexist" => Some((false, true)),
+        (Some(a), Some(b)) if a == "--no-wireplumber" && b == "--xr-coexist" => Some((true, true)),
+        _ => None,
+    }
 }
 
 fn context(bytes: &[u8]) -> Check<(&str, &str, Mode<'_>)> {
@@ -49,13 +92,30 @@ fn context(bytes: &[u8]) -> Check<(&str, &str, Mode<'_>)> {
                     Some(xr_record) => {
                         let (xr_mode, xr_manifest) =
                             xr_record.split_once(' ').ok_or("witness_context")?;
-                        if xr_mode != xr::POLICY
-                            || !is_hex(xr_manifest, 64)
-                            || lines.next().is_some()
-                        {
+                        if xr_mode != xr::POLICY || !is_hex(xr_manifest, 64) {
                             return Err("witness_context");
                         }
-                        Mode::UserXr(pin, xr_manifest)
+                        match lines.next() {
+                            None => Mode::UserXr(pin, xr_manifest),
+                            Some(audio_record) => {
+                                let (audio_mode, audio_pin) =
+                                    audio_record.split_once(' ').ok_or("witness_context")?;
+                                if (audio_mode != audio::POLICY
+                                    && audio_mode != audio::NEGATIVE_POLICY)
+                                    || !is_hex(audio_pin, 64)
+                                    || lines.next() != Some(av::POLICY)
+                                    || lines.next().is_some()
+                                {
+                                    return Err("witness_context");
+                                }
+                                Mode::UserXrAudio {
+                                    graphics_manifest: pin,
+                                    xr_manifest,
+                                    audio_client_sha: audio_pin,
+                                    audio_negative: audio_mode == audio::NEGATIVE_POLICY,
+                                }
+                            }
+                        }
                     }
                 }
             } else if mode == audio::POLICY || mode == audio::NEGATIVE_POLICY {
@@ -150,30 +210,26 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     if let Some(role) = args.next() {
         if role == "--graphics-worker" {
-            let xr_coexist = match args.next() {
-                None => false,
-                Some(flag) if flag == "--xr-coexist" && args.next().is_none() => true,
-                _ => return ExitCode::FAILURE,
+            let Some(coexist) = parse_graphics_worker_args(args) else {
+                return ExitCode::FAILURE;
             };
-            return match graphics::worker(xr_coexist) {
+            return match graphics::worker(coexist) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::FAILURE,
             };
         }
         if role == "--audio-worker" {
-            let negative = match args.next() {
-                None => false,
-                Some(flag) if flag == "--no-wireplumber" && args.next().is_none() => true,
-                _ => return ExitCode::FAILURE,
+            let Some((negative, xr_coexist)) = parse_audio_worker_args(args) else {
+                return ExitCode::FAILURE;
             };
-            return match audio::worker(negative) {
+            return match audio::worker(negative, xr_coexist) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::FAILURE,
             };
         }
         return ExitCode::FAILURE;
     }
-    let raw = bounded_read("/run/frico-compose/context", 448);
+    let raw = bounded_read("/run/frico-compose/context", 640);
     let result = raw
         .as_deref()
         .map_err(|_| "witness_context")
@@ -194,6 +250,7 @@ fn main() -> ExitCode {
                         | Mode::Graphics(_)
                         | Mode::UserXr(_, _)
                         | Mode::UserAudio { .. }
+                        | Mode::UserXrAudio { .. }
                 ) {
                     user_services::verify_all()
                 } else {
@@ -208,28 +265,40 @@ fn main() -> ExitCode {
                     Mode::UserServices
                     | Mode::Graphics(_)
                     | Mode::UserXr(_, _)
-                    | Mode::UserAudio { .. } => {
-                        emit(nonce, "services", &services_digest).and_then(|()| {
+                    | Mode::UserAudio { .. }
+                    | Mode::UserXrAudio { .. } => emit(nonce, "services", &services_digest)
+                        .and_then(|()| {
                             emit(
                                 nonce,
                                 "user-services",
                                 &user_services_digest(digest, &services_digest),
                             )
-                        })
-                    }
+                        }),
                 };
                 if emitted.is_err() {
                     return ExitCode::FAILURE;
                 }
                 let extra = match mode {
-                    Mode::Graphics(manifest) => graphics::run(nonce, digest, manifest, None),
+                    Mode::Graphics(manifest) => graphics::run(nonce, digest, manifest, None, None),
                     Mode::UserXr(gfx_manifest, xr_manifest) => {
-                        graphics::run(nonce, digest, gfx_manifest, Some(xr_manifest))
+                        graphics::run(nonce, digest, gfx_manifest, Some(xr_manifest), None)
                     }
                     Mode::UserAudio {
                         client_sha,
                         negative,
                     } => audio::run(nonce, digest, client_sha, negative),
+                    Mode::UserXrAudio {
+                        graphics_manifest,
+                        xr_manifest,
+                        audio_client_sha,
+                        audio_negative,
+                    } => graphics::run(
+                        nonce,
+                        digest,
+                        graphics_manifest,
+                        Some(xr_manifest),
+                        Some((audio_client_sha, audio_negative)),
+                    ),
                     _ => Ok(()),
                 };
                 if let Err(reason) = extra {
@@ -345,5 +414,106 @@ mod tests {
         assert!(context(format!("{with_graphics}{audio_record}").as_bytes()).is_err());
         assert!(context(format!("{with_audio}{xr_record}").as_bytes()).is_err());
         assert!(context(with_audio.replace(&audio_pin, "bad").as_bytes()).is_err());
+
+        // Combined XR+audio context requires exact trailing av::POLICY line.
+        let av_line = format!("{}\n", av::POLICY);
+        let combined_routed = format!("{with_xr}{audio_record}{av_line}");
+        let combined_withheld = format!("{with_xr}{neg_audio_record}{av_line}");
+        assert!(combined_routed.len() <= 640);
+        assert!(combined_withheld.len() <= 640);
+        assert_eq!(
+            context(combined_routed.as_bytes()),
+            Ok((
+                &"a".repeat(32)[..],
+                &"b".repeat(64)[..],
+                Mode::UserXrAudio {
+                    graphics_manifest: &graphics_pin,
+                    xr_manifest: &xr_pin,
+                    audio_client_sha: &audio_pin,
+                    audio_negative: false,
+                }
+            ))
+        );
+        assert_eq!(
+            context(combined_withheld.as_bytes()),
+            Ok((
+                &"a".repeat(32)[..],
+                &"b".repeat(64)[..],
+                Mode::UserXrAudio {
+                    graphics_manifest: &graphics_pin,
+                    xr_manifest: &xr_pin,
+                    audio_client_sha: &audio_pin,
+                    audio_negative: true,
+                }
+            ))
+        );
+
+        // Missing av::POLICY, standalone with av::POLICY, duplicates, and bad hex fail closed.
+        assert!(context(format!("{with_xr}{audio_record}").as_bytes()).is_err());
+        assert!(context(format!("{with_xr}{neg_audio_record}").as_bytes()).is_err());
+        assert!(context(format!("{with_xr}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{with_graphics}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{with_audio}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{with_user}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{with_graphics}{audio_record}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{combined_routed}{av_line}").as_bytes()).is_err());
+        assert!(context(format!("{combined_routed}extra\n").as_bytes()).is_err());
+        assert!(context(combined_routed.replace(&audio_pin, "bad").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn worker_arg_parsers_enforce_exact_allowed_flag_combinations() {
+        let os = |items: &[&str]| {
+            items
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+
+        assert_eq!(
+            parse_graphics_worker_args(os(&[])),
+            Some(graphics::Coexist::None)
+        );
+        assert_eq!(
+            parse_graphics_worker_args(os(&["--xr-coexist"])),
+            Some(graphics::Coexist::Xr)
+        );
+        assert_eq!(
+            parse_graphics_worker_args(os(&["--xr-audio-coexist"])),
+            Some(graphics::Coexist::XrAudio)
+        );
+        assert_eq!(parse_graphics_worker_args(os(&["--unknown"])), None);
+        assert_eq!(
+            parse_graphics_worker_args(os(&["--xr-coexist", "--xr-audio-coexist"])),
+            None
+        );
+
+        assert_eq!(parse_audio_worker_args(os(&[])), Some((false, false)));
+        assert_eq!(
+            parse_audio_worker_args(os(&["--no-wireplumber"])),
+            Some((true, false))
+        );
+        assert_eq!(
+            parse_audio_worker_args(os(&["--xr-coexist"])),
+            Some((false, true))
+        );
+        assert_eq!(
+            parse_audio_worker_args(os(&["--no-wireplumber", "--xr-coexist"])),
+            Some((true, true))
+        );
+        assert_eq!(
+            parse_audio_worker_args(os(&["--xr-coexist", "--no-wireplumber"])),
+            None
+        );
+        assert_eq!(
+            parse_audio_worker_args(os(&["--no-wireplumber", "--no-wireplumber"])),
+            None
+        );
+        assert_eq!(parse_audio_worker_args(os(&["--unknown"])), None);
+        assert_eq!(
+            parse_audio_worker_args(os(&["--no-wireplumber", "--xr-coexist", "--extra"])),
+            None
+        );
     }
 }

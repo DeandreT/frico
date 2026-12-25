@@ -118,6 +118,7 @@ impl Mode {
                     autoconnect: false,
                     connected_file: None,
                     ready_file: None,
+                    combined_hold: false,
                 };
                 while let Some(flag) = args.next() {
                     match flag.to_str() {
@@ -136,8 +137,16 @@ impl Mode {
                         Some("--ready-file") => {
                             options.ready_file = Some(parse_marker_path_flag(&mut args)?);
                         }
+                        Some("--combined-hold") => options.combined_hold = true,
                         _ => return Err("unknown_ipc_flag"),
                     }
+                }
+                if options.combined_hold
+                    && !(options.autoconnect
+                        && options.connected_file.is_some()
+                        && options.ready_file.is_some())
+                {
+                    return Err("combined_hold_requires_held_ipc");
                 }
                 Ok(Self::IpcProducer {
                     expected_version: PIPEWIRE_VERSION.to_owned(),
@@ -154,6 +163,7 @@ impl Mode {
                     ready_file: None,
                     verified_file: None,
                     hold_signal: false,
+                    combined_hold: false,
                 };
                 while let Some(flag) = args.next() {
                     match flag.to_str() {
@@ -178,11 +188,20 @@ impl Mode {
                             options.verified_file = Some(parse_marker_path_flag(&mut args)?);
                         }
                         Some("--hold-signal") => options.hold_signal = true,
+                        Some("--combined-hold") => options.combined_hold = true,
                         _ => return Err("unknown_ipc_flag"),
                     }
                 }
                 if options.hold_signal && !options.autoconnect {
                     return Err("hold_requires_autoconnect");
+                }
+                if options.combined_hold
+                    && !(options.autoconnect
+                        && options.connected_file.is_some()
+                        && options.ready_file.is_some()
+                        && options.verified_file.is_some())
+                {
+                    return Err("combined_hold_requires_held_ipc");
                 }
                 Ok(Self::IpcConsumer {
                     expected_version: PIPEWIRE_VERSION.to_owned(),
@@ -351,7 +370,11 @@ mod tests {
             })
         );
         assert_eq!(
-            Mode::parse(["--ipc-consumer".into(), "--timeout-ms".into(), "9000".into()]),
+            Mode::parse([
+                "--ipc-consumer".into(),
+                "--timeout-ms".into(),
+                "9000".into()
+            ]),
             Ok(Mode::IpcConsumer {
                 expected_version: PIPEWIRE_VERSION.to_owned(),
                 options: ConsumerOptions {
@@ -363,6 +386,7 @@ mod tests {
                     ready_file: None,
                     verified_file: None,
                     hold_signal: false,
+                    combined_hold: false,
                 },
             })
         );
@@ -377,6 +401,7 @@ mod tests {
                     autoconnect: false,
                     connected_file: None,
                     ready_file: None,
+                    combined_hold: false,
                 },
             })
         );
@@ -405,6 +430,7 @@ mod tests {
                     ready_file: Some(PathBuf::from("/run/user/1000/frico-audio/ready")),
                     verified_file: Some(PathBuf::from("/run/user/1000/frico-audio/verified")),
                     hold_signal: true,
+                    combined_hold: false,
                 },
             })
         );
@@ -430,6 +456,7 @@ mod tests {
                         "/run/user/1000/frico-audio/prod-connected",
                     )),
                     ready_file: Some(PathBuf::from("/run/user/1000/frico-audio/prod-ready")),
+                    combined_hold: false,
                 },
             })
         );
@@ -446,7 +473,11 @@ mod tests {
             Err("invalid_marker_path")
         );
         assert_eq!(
-            Mode::parse(["--ipc-producer".into(), "--connected-file".into(), "/".into()]),
+            Mode::parse([
+                "--ipc-producer".into(),
+                "--connected-file".into(),
+                "/".into()
+            ]),
             Err("invalid_marker_path")
         );
         assert_eq!(
@@ -456,7 +487,13 @@ mod tests {
                 "--target-frames".into(),
                 "65536".into(),
             ])
-            .map(|m| matches!(m, Mode::IpcSupervisor { target_frames: 65_536, .. })),
+            .map(|m| matches!(
+                m,
+                Mode::IpcSupervisor {
+                    target_frames: 65_536,
+                    ..
+                }
+            )),
             Ok(true)
         );
     }
@@ -515,6 +552,159 @@ mod tests {
         );
         assert_eq!(
             Mode::parse(["--ipc-consumer".into(), "--bogus".into()]),
+            Err("unknown_ipc_flag")
+        );
+    }
+
+    #[test]
+    fn combined_hold_requires_validated_held_ipc_and_preserves_general_timeout_cap() {
+        // Routed and withheld-WirePlumber held IPC consumer + producer modes accept --combined-hold.
+        for hold_sig in [true, false] {
+            let mut args = vec![
+                OsString::from("--ipc-consumer"),
+                OsString::from("--autoconnect"),
+                OsString::from("--timeout-ms"),
+                OsString::from("50000"),
+                OsString::from("--connected-file"),
+                OsString::from("/run/user/1000/frico-audio/c-connected"),
+                OsString::from("--ready-file"),
+                OsString::from("/run/user/1000/frico-audio/c-ready"),
+                OsString::from("--verified-file"),
+                OsString::from("/run/user/1000/frico-audio/c-verified"),
+                OsString::from("--combined-hold"),
+            ];
+            if hold_sig {
+                args.push(OsString::from("--hold-signal"));
+            }
+            let parsed = Mode::parse(args).unwrap();
+            assert!(matches!(
+                parsed,
+                Mode::IpcConsumer {
+                    options: ConsumerOptions {
+                        timeout_ms: 50_000,
+                        hold_signal,
+                        combined_hold: true,
+                        ..
+                    },
+                    ..
+                } if hold_signal == hold_sig
+            ));
+        }
+
+        for wait_sig in [true, false] {
+            let mut args = vec![
+                OsString::from("--ipc-producer"),
+                OsString::from("--autoconnect"),
+                OsString::from("--timeout-ms"),
+                OsString::from("50000"),
+                OsString::from("--connected-file"),
+                OsString::from("/run/user/1000/frico-audio/p-connected"),
+                OsString::from("--ready-file"),
+                OsString::from("/run/user/1000/frico-audio/p-ready"),
+                OsString::from("--combined-hold"),
+            ];
+            if wait_sig {
+                args.push(OsString::from("--wait-signal"));
+            }
+            let parsed = Mode::parse(args).unwrap();
+            assert!(matches!(
+                parsed,
+                Mode::IpcProducer {
+                    options: ProducerOptions {
+                        timeout_ms: 50_000,
+                        wait_signal,
+                        combined_hold: true,
+                        ..
+                    },
+                    ..
+                } if wait_signal == wait_sig
+            ));
+        }
+
+        // General 60s --timeout-ms ceiling stays strictly enforced even with --combined-hold.
+        assert_eq!(
+            Mode::parse([
+                "--ipc-consumer".into(),
+                "--autoconnect".into(),
+                "--timeout-ms".into(),
+                "60001".into(),
+                "--connected-file".into(),
+                "/run/user/1000/frico-audio/c-connected".into(),
+                "--ready-file".into(),
+                "/run/user/1000/frico-audio/c-ready".into(),
+                "--verified-file".into(),
+                "/run/user/1000/frico-audio/c-verified".into(),
+                "--combined-hold".into(),
+            ]),
+            Err("timeout_ms_out_of_range")
+        );
+        assert_eq!(
+            Mode::parse([
+                "--ipc-producer".into(),
+                "--autoconnect".into(),
+                "--timeout-ms".into(),
+                "60001".into(),
+                "--connected-file".into(),
+                "/run/user/1000/frico-audio/p-connected".into(),
+                "--ready-file".into(),
+                "/run/user/1000/frico-audio/p-ready".into(),
+                "--combined-hold".into(),
+            ]),
+            Err("timeout_ms_out_of_range")
+        );
+
+        // Missing autoconnect or marker files fails closed.
+        for bad in [
+            vec!["--ipc-consumer", "--combined-hold"],
+            vec![
+                "--ipc-consumer",
+                "--autoconnect",
+                "--connected-file",
+                "/run/user/1000/frico-audio/c-connected",
+                "--ready-file",
+                "/run/user/1000/frico-audio/c-ready",
+                "--combined-hold",
+            ],
+            vec![
+                "--ipc-consumer",
+                "--connected-file",
+                "/run/user/1000/frico-audio/c-connected",
+                "--ready-file",
+                "/run/user/1000/frico-audio/c-ready",
+                "--verified-file",
+                "/run/user/1000/frico-audio/c-verified",
+                "--combined-hold",
+            ],
+            vec!["--ipc-producer", "--combined-hold"],
+            vec![
+                "--ipc-producer",
+                "--autoconnect",
+                "--connected-file",
+                "/run/user/1000/frico-audio/p-connected",
+                "--combined-hold",
+            ],
+            vec![
+                "--ipc-producer",
+                "--connected-file",
+                "/run/user/1000/frico-audio/p-connected",
+                "--ready-file",
+                "/run/user/1000/frico-audio/p-ready",
+                "--combined-hold",
+            ],
+        ] {
+            assert_eq!(
+                Mode::parse(bad.into_iter().map(OsString::from)),
+                Err("combined_hold_requires_held_ipc")
+            );
+        }
+
+        // Rejected in supervisor mode.
+        assert_eq!(
+            Mode::parse([
+                "--ipc-supervisor".into(),
+                "stereo-transfer".into(),
+                "--combined-hold".into(),
+            ]),
             Err("unknown_ipc_flag")
         );
     }

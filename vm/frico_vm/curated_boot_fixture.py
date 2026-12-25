@@ -191,7 +191,7 @@ class CuratedBootWitness:
         "5a154fdb20619c372a353ab650aa7a55048a31860590c823a33f55ea01f7242b"
     )
     guest_source_bundle_sha256: str = (
-        "1f25b1f5d59bcb3e60c9df24f53482f916c2f12f522ed9a929a0f5f2cec2946c"
+        "56a1a4da7aa4a28eeb70b4f4990120317587354c2ce52aa0c602de116daa07fa"
     )
     lower_read_only: Literal[True] = True
     writable_layer: Literal["ram_tmpfs"] = "ram_tmpfs"

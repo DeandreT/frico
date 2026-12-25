@@ -73,3 +73,69 @@ the `curated_boot_user_graphics` prerequisites (Python with **Pillow**,
 - **Boundaries:** Software CPU Vulkan (`llvmpipe`), simulated HMD, and null
   compositor only. Does not exercise hardware, physical displays, visible
   headset output, Steam/OpenVR, interactive logins, or seats.
+
+## Opt-in combined AV mode (`--audio-mode`)
+
+Pass `--audio-mode routed` or `--audio-mode no-wireplumber` to combine this
+OpenXR + Gamescope proof with the PipeWire/WirePlumber user-audio proof inside
+one PAM-backed `frico-user` (`1000:1000`) session (`foss-compose-user-xr-audio-v1`).
+Omitting `--audio-mode` leaves the default XR-only mode unchanged.
+
+```bash
+# Combined routed AV proof (Gamescope + Monado OpenXR + PipeWire/WirePlumber auto_null)
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
+  --packages "$FOSS_PACKAGES" \
+  --user-service-packages "$USER_SERVICE_PACKAGES" \
+  --gamescope-packages "$GAMESCOPE_PACKAGES" \
+  --lavapipe-packages "$LAVAPIPE_PACKAGES" \
+  --kernel-gzip "$PHOENIX_KERNEL" \
+  --work-dir "$PRIVATE_WORK_DIR" \
+  --audio-mode routed
+
+# Combined matched control (WirePlumber masked; zero links and zero audio frames)
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_user_xr \
+  --packages "$FOSS_PACKAGES" \
+  --user-service-packages "$USER_SERVICE_PACKAGES" \
+  --gamescope-packages "$GAMESCOPE_PACKAGES" \
+  --lavapipe-packages "$LAVAPIPE_PACKAGES" \
+  --kernel-gzip "$PHOENIX_KERNEL" \
+  --work-dir "$PRIVATE_WORK_DIR" \
+  --audio-mode no-wireplumber
+```
+
+- **Additional prerequisites:** Vendored nightly `rust-src` alongside `/usr/bin/zig`
+  so `system/audio/_frico_audio_probe.py` can compile the offline ARM64
+  `spa-alsa-probe` client, plus hermetic system `/usr/bin/cargo`, `/usr/bin/rustc`,
+  and `/usr/bin/zig` with cached Cargo registry and rustup toolchain under the
+  account's passwd home (compiler-wrapper isolation clears `RUSTC_WRAPPER` and
+  `RUSTC_WORKSPACE_WRAPPER`) for the `audio-barrier` stereo client.
+- **Explicit admission & synchronization:** In combined mode only, the host
+  compiles `stereo-frame` with `audio_barrier=True` and explicit
+  `timeout_seconds=120` for cold ARM64 cross-compilation (XR-only keeps the
+  default compile call without `audio_barrier`), adds the root mode-`0400`
+  `/boot-user-xr-audio` marker (`foss-compose-user-xr-audio-v1\n`) to the XR
+  initramfs fragment, appends the standard mode-pinned user-audio initramfs
+  fragment, and pins all three mode hashes into `compose-boot-init`. Partial or
+  accidental mixes are refused. After submitting the first verified stereo
+  frame, `stereo-frame` signals `submitted` and waits up to **90s** from that
+  first submitted frame for an atomically published root-owned `resume` marker.
+  The guest witness grants held audio probe clients bounded extra time, verifies
+  the active routed audio window (or matched WirePlumber-withheld control) with
+  live processes, publishes `resume` atomically, and keeps the audio stack live
+  through frame two before teardown.
+- **PipeWire socket isolation:** In combined mode, Gamescope looks for its
+  optional PipeWire connection in the read-only graphics runtime. Both audio
+  test clients use the normal user socket, so the consumer still triggers the
+  first activation. The test proves routed user audio during XR; it does not
+  exercise Gamescope capture or streaming.
+- **Evidence & budgets:** Runs at fixed **2816 MiB** TCG guest RAM with no
+  network or peripherals and a **360s** combined host boot ceiling (XR-only
+  stays at `330s`). The host requires ordered `handoff`, `services`,
+  `user-services`, `FRICO_USER_GRAPHICS` (preserving allowlisted
+  `graphics_frame_verdict` failure details), `FRICO_USER_XR`,
+  `FRICO_USER_AUDIO`, a single `FRICO_USER_AV` handshake record bound to all
+  digests and `--audio-mode`, and `pass`, plus unchanged sealed disk and input
+  readbacks. Standalone modes refuse combined evidence.
+- **Scope limits:** Proves software-emulated coexistence in TCG only; it makes
+  no physical hardware, display, ALSA device, headset, or general readiness
+  claims.

@@ -76,6 +76,12 @@ const OUTPUT_FILES: [&str; 13] = [
     "error",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LiveAudioPids {
+    pub pipewire_pid: u32,
+    pub wireplumber_pid: Option<u32>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct UserUnitState {
     load: String,
@@ -396,83 +402,91 @@ fn verify_socket_stopped(path: &str, fail: &'static str) -> Check {
     }
 }
 
-fn verify_pre_activation(negative: bool) -> Check {
-    const FAIL: &str = "audio_pre_activation";
+pub(crate) fn verify_pre_activation(negative: bool, fail: &'static str) -> Check {
     let deadline = Instant::now() + PRE_SOCKET_TIME;
     loop {
-        let sock = show_user_unit("pipewire.socket", FAIL)?;
+        let sock = show_user_unit("pipewire.socket", fail)?;
         if sock.load == "loaded"
             && sock.active == "active"
             && sock.sub == "listening"
-            && verify_user_socket_present(PW_SOCKET_PRIMARY, FAIL).is_ok()
-            && verify_user_socket_present(PW_SOCKET_MANAGER, FAIL).is_ok()
+            && verify_user_socket_present(PW_SOCKET_PRIMARY, fail).is_ok()
+            && verify_user_socket_present(PW_SOCKET_MANAGER, fail).is_ok()
         {
             break;
         }
         if Instant::now() >= deadline {
-            return Err(FAIL);
+            return Err(fail);
         }
         thread::sleep(POLL_FAST);
     }
 
-    let pw = show_user_unit("pipewire.service", FAIL)?;
+    let pw = show_user_unit("pipewire.service", fail)?;
     if pw.load != "loaded"
         || pw.active != "inactive"
         || pw.sub != "dead"
         || pw.main_pid.unwrap_or(0) != 0
     {
-        return Err(FAIL);
+        return Err(fail);
     }
 
-    let wp = show_user_unit("wireplumber.service", FAIL)?;
+    let wp = show_user_unit("wireplumber.service", fail)?;
     let expected_wp_load = if negative { "masked" } else { "loaded" };
     if wp.load != expected_wp_load
         || wp.active != "inactive"
         || wp.sub != "dead"
         || wp.main_pid.unwrap_or(0) != 0
     {
-        return Err(FAIL);
+        return Err(fail);
     }
 
-    if proc_matches_any(&[PIPEWIRE_BIN, WIREPLUMBER_BIN], FAIL)? {
-        return Err(FAIL);
+    if proc_matches_any(&[PIPEWIRE_BIN, WIREPLUMBER_BIN], fail)? {
+        return Err(fail);
     }
     Ok(())
+}
+
+fn map_worker_error(raw: &[u8]) -> &'static str {
+    match raw {
+        b"audio_worker_uid" => "audio_worker_uid",
+        b"audio_worker_signal" => "audio_worker_signal",
+        b"audio_worker_interrupted" => "audio_worker_interrupted",
+        b"audio_worker_ready" => "audio_worker_ready",
+        b"audio_hardware_device" => "audio_hardware_device",
+        b"audio_consumer_spawn" => "audio_consumer_spawn",
+        b"audio_consumer_connect" => "audio_consumer_connect",
+        b"audio_producer_spawn" => "audio_producer_spawn",
+        b"audio_producer_connect" => "audio_producer_connect",
+        b"audio_verify_timeout" => "audio_verify_timeout",
+        b"audio_stream_markers" => "audio_stream_markers",
+        b"audio_producer_signal" => "audio_producer_signal",
+        b"audio_prod_exit" => "audio_prod_exit",
+        b"audio_cons_dropped" => "audio_cons_dropped",
+        b"audio_cons_sample" => "audio_cons_sample",
+        b"audio_cons_silence" => "audio_cons_silence",
+        b"audio_cons_skew" => "audio_cons_skew",
+        b"audio_cons_swap" => "audio_cons_swap",
+        b"audio_cons_dup" => "audio_cons_dup",
+        b"audio_cons_missing_ch" => "audio_cons_missing_ch",
+        b"audio_cons_start" => "audio_cons_start",
+        b"audio_cons_format" => "audio_cons_format",
+        b"audio_cons_stale" => "audio_cons_stale",
+        b"audio_cons_reversed" => "audio_cons_reversed",
+        b"audio_cons_other" => "audio_cons_other",
+        b"audio_negative_client_exit" => "audio_negative_client_exit",
+        b"audio_negative_unexpected_stream" => "audio_negative_unexpected_stream",
+        b"audio_hold_broken" => "audio_hold_broken",
+        b"audio_stop_timeout" => "audio_stop_timeout",
+        b"audio_client_exit" => "audio_client_exit",
+        b"audio_teardown" => "audio_teardown",
+        _ => "audio_worker",
+    }
 }
 
 fn wait_witness_marker(name: &str, expected: &[u8], timeout: Duration) -> Check {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(err_bytes) = bounded_read(&out_path("error"), 64) {
-            return match err_bytes.as_slice() {
-                b"audio_worker_uid" => Err("audio_worker_uid"),
-                b"audio_hardware_device" => Err("audio_hardware_device"),
-                b"audio_consumer_spawn" => Err("audio_consumer_spawn"),
-                b"audio_consumer_connect" => Err("audio_consumer_connect"),
-                b"audio_producer_spawn" => Err("audio_producer_spawn"),
-                b"audio_producer_connect" => Err("audio_producer_connect"),
-                b"audio_verify_timeout" => Err("audio_verify_timeout"),
-                b"audio_stream_markers" => Err("audio_stream_markers"),
-                b"audio_producer_signal" => Err("audio_producer_signal"),
-                b"audio_prod_exit" => Err("audio_prod_exit"),
-                b"audio_cons_dropped" => Err("audio_cons_dropped"),
-                b"audio_cons_sample" => Err("audio_cons_sample"),
-                b"audio_cons_silence" => Err("audio_cons_silence"),
-                b"audio_cons_skew" => Err("audio_cons_skew"),
-                b"audio_cons_swap" => Err("audio_cons_swap"),
-                b"audio_cons_dup" => Err("audio_cons_dup"),
-                b"audio_cons_missing_ch" => Err("audio_cons_missing_ch"),
-                b"audio_cons_start" => Err("audio_cons_start"),
-                b"audio_cons_format" => Err("audio_cons_format"),
-                b"audio_cons_stale" => Err("audio_cons_stale"),
-                b"audio_cons_reversed" => Err("audio_cons_reversed"),
-                b"audio_cons_other" => Err("audio_cons_other"),
-                b"audio_negative_client_exit" => Err("audio_negative_client_exit"),
-                b"audio_negative_unexpected_stream" => Err("audio_negative_unexpected_stream"),
-                b"audio_hold_broken" => Err("audio_hold_broken"),
-                b"audio_client_exit" => Err("audio_client_exit"),
-                _ => Err("audio_worker"),
-            };
+            return Err(map_worker_error(&err_bytes));
         }
         if bounded_read(&out_path(name), 32).is_ok_and(|raw| raw == expected) {
             return Ok(());
@@ -484,7 +498,11 @@ fn wait_witness_marker(name: &str, expected: &[u8], timeout: Duration) -> Check 
     }
 }
 
-fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<GraphEvidence> {
+fn verify_live_graph_and_identities_pinned(
+    client_sha: &str,
+    negative: bool,
+    expected_pids: Option<LiveAudioPids>,
+) -> Check<(GraphEvidence, LiveAudioPids)> {
     let pw = show_user_unit("pipewire.service", "audio_pipewire_identity")?;
     if pw.load != "loaded" || pw.active != "active" || pw.sub != "running" {
         return Err("audio_pipewire_identity");
@@ -493,6 +511,9 @@ fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<G
         .main_pid
         .filter(|&pid| pid > 1)
         .ok_or("audio_pipewire_identity")?;
+    if expected_pids.is_some_and(|e| e.pipewire_pid != pw_pid) {
+        return Err("audio_pipewire_identity");
+    }
     let pw_procs = cgroup_pids(PIPEWIRE_CGROUP, "audio_pipewire_identity")?;
     if !pw_procs.contains(&pw_pid) {
         return Err("audio_pipewire_identity");
@@ -507,16 +528,18 @@ fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<G
     verify_mapped_exec(pw_pid, FALLBACK_MODULE_SO, "audio_fallback_module")?;
 
     let wp = show_user_unit("wireplumber.service", "audio_wireplumber_identity")?;
-    if negative {
+    let wp_pid_opt = if negative {
         if wp.load != "masked"
             || wp.active != "inactive"
             || wp.sub != "dead"
             || wp.main_pid.unwrap_or(0) != 0
             || !cgroup_pids(WIREPLUMBER_CGROUP, "audio_wireplumber_identity")?.is_empty()
             || proc_matches_any(&[WIREPLUMBER_BIN], "audio_wireplumber_identity")?
+            || expected_pids.is_some_and(|e| e.wireplumber_pid.is_some())
         {
             return Err("audio_wireplumber_identity");
         }
+        None
     } else {
         if wp.load != "loaded" || wp.active != "active" || wp.sub != "running" {
             return Err("audio_wireplumber_identity");
@@ -525,6 +548,9 @@ fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<G
             .main_pid
             .filter(|&pid| pid > 1)
             .ok_or("audio_wireplumber_identity")?;
+        if expected_pids.is_some_and(|e| e.wireplumber_pid != Some(wp_pid)) {
+            return Err("audio_wireplumber_identity");
+        }
         let wp_procs = cgroup_pids(WIREPLUMBER_CGROUP, "audio_wireplumber_identity")?;
         if !wp_procs.contains(&wp_pid) {
             return Err("audio_wireplumber_identity");
@@ -536,7 +562,8 @@ fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<G
             WIREPLUMBER_SHA,
             "audio_wireplumber_identity",
         )?;
-    }
+        Some(wp_pid)
+    };
 
     // Verify exact 3 processes in frico-user-audio.service: 1 worker + 2 clients.
     let worker_meta = fs::metadata(WORKER).map_err(|_| "audio_client_identity")?;
@@ -597,7 +624,17 @@ fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<G
             }
         }
     }
-    Ok(graph)
+    Ok((
+        graph,
+        LiveAudioPids {
+            pipewire_pid: pw_pid,
+            wireplumber_pid: wp_pid_opt,
+        },
+    ))
+}
+
+fn verify_live_graph_and_identities(client_sha: &str, negative: bool) -> Check<GraphEvidence> {
+    verify_live_graph_and_identities_pinned(client_sha, negative, None).map(|(graph, _)| graph)
 }
 
 fn verify_bus_zero_failed(user_scope: bool, fail: &'static str) -> Check {
@@ -652,7 +689,7 @@ fn verify_zero_failed_units() -> Check {
     verify_bus_zero_failed(false, FAIL)
 }
 
-fn teardown(negative: bool) -> Check {
+pub(crate) fn teardown_units(negative: bool, check_worker_global: bool) -> Check {
     let mut first_err: Option<&'static str> = None;
     let mut record = |res: Check| {
         if let Err(code) = res
@@ -683,8 +720,9 @@ fn teardown(negative: bool) -> Check {
         return Err(code);
     }
 
-    // Verify all units inactive/dead, sockets stopped/unlinked, zero leftover
-    // processes, and zero failed units on both user and system buses.
+    // Verify all units inactive/dead, sockets stopped/unlinked, and zero leftover
+    // audio processes. When graphics may still be active (shared witness binary),
+    // caller performs the global worker exe check after graphics stops too.
     for (unit, expected_load) in [
         ("pipewire.socket", "loaded"),
         ("pipewire.service", "loaded"),
@@ -710,8 +748,20 @@ fn teardown(negative: bool) -> Check {
     if !absent(PW_SOCKET_PRIMARY) || !absent(PW_SOCKET_MANAGER) {
         return Err("audio_teardown_socket");
     }
+    let check_paths: &[&str] = if check_worker_global {
+        &[PIPEWIRE_BIN, WIREPLUMBER_BIN, WORKER, CLIENT]
+    } else {
+        &[PIPEWIRE_BIN, WIREPLUMBER_BIN, CLIENT]
+    };
+    if proc_matches_any(check_paths, "audio_teardown_proc")? {
+        return Err("audio_teardown_proc");
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_no_leftover_workers_and_zero_failed_units(extra_worker: &str) -> Check {
     if proc_matches_any(
-        &[PIPEWIRE_BIN, WIREPLUMBER_BIN, WORKER, CLIENT],
+        &[PIPEWIRE_BIN, WIREPLUMBER_BIN, WORKER, CLIENT, extra_worker],
         "audio_teardown_proc",
     )? {
         return Err("audio_teardown_proc");
@@ -719,40 +769,106 @@ fn teardown(negative: bool) -> Check {
     verify_zero_failed_units()
 }
 
-/// Run the full post-handoff user-audio proof and emit bounded console evidence.
-pub fn run(nonce: &str, context: &str, client_sha: &str, negative: bool) -> Check {
+fn teardown(negative: bool) -> Check {
+    teardown_units(negative, true)?;
+    verify_zero_failed_units()
+}
+
+pub(crate) fn verify_static_and_pre_activation(
+    client_sha: &str,
+    negative: bool,
+    fail: &'static str,
+) -> Check {
     verify_static_integrity(client_sha, negative)?;
-    verify_pre_activation(negative)?;
+    verify_pre_activation(negative, fail)
+}
 
-    user_systemctl(&["start", UNIT], "audio_unit_start")?;
-    let flow = (|| -> Check<(GraphEvidence, Option<PositiveReceipts>)> {
-        let expected_ready = if negative {
-            &b"withheld\n"[..]
-        } else {
-            &b"verified\n"[..]
-        };
-        wait_witness_marker("ready", expected_ready, READY_TIME)?;
-        let graph = verify_live_graph_and_identities(client_sha, negative)?;
-        // Mode 0644 so UID 1000 worker can observe stop while root owns it.
-        write_output_file("stop", b"stop\n", 0o644, "audio_teardown")?;
-        wait_witness_marker("done", b"stopped\n", DONE_TIME)?;
-        let consumer_raw =
-            bounded_read(&out_path("consumer.out"), RECEIPT_LIMIT).map_err(|_| "audio_receipt")?;
-        let producer_raw =
-            bounded_read(&out_path("producer.out"), RECEIPT_LIMIT).map_err(|_| "audio_receipt")?;
-        let receipts = if negative {
-            verify_negative_receipts(&consumer_raw, &producer_raw)?;
-            None
-        } else {
-            Some(verify_positive_receipts(&consumer_raw, &producer_raw)?)
-        };
-        Ok((graph, receipts))
-    })();
+pub(crate) fn start_worker() -> Check {
+    for stale in OUTPUT_FILES {
+        crate::av::require_absent(Path::new(&out_path(stale)), "audio_worker")?;
+    }
+    user_systemctl(&["start", UNIT], "audio_unit_start").map(|_| ())
+}
 
-    let stopped = teardown(negative);
-    let (graph, receipts) = flow?;
-    stopped?;
+pub(crate) fn poll_ready(negative: bool) -> Check<bool> {
+    if let Ok(err_bytes) = bounded_read(&out_path("error"), 64) {
+        return Err(map_worker_error(&err_bytes));
+    }
+    let expected_ready = if negative {
+        &b"withheld\n"[..]
+    } else {
+        &b"verified\n"[..]
+    };
+    crate::av::check_marker_file(
+        Path::new(&out_path("ready")),
+        (USER_UID, USER_UID),
+        0o600,
+        expected_ready,
+        "audio_worker",
+    )
+}
 
+pub(crate) fn verify_barrier_window(
+    client_sha: &str,
+    negative: bool,
+) -> Check<(GraphEvidence, LiveAudioPids)> {
+    if let Ok(err_bytes) = bounded_read(&out_path("error"), 64) {
+        return Err(map_worker_error(&err_bytes));
+    }
+    if !negative
+        && !crate::av::check_marker_file(
+            Path::new(&out_path("c-verified")),
+            (USER_UID, USER_UID),
+            0o600,
+            b"verified\n",
+            "audio_worker",
+        )?
+    {
+        return Err("audio_worker");
+    }
+    verify_live_graph_and_identities_pinned(client_sha, negative, None)
+}
+
+pub(crate) fn verify_live_pids_and_graph(
+    client_sha: &str,
+    negative: bool,
+    expected: LiveAudioPids,
+) -> Check<GraphEvidence> {
+    if let Ok(err_bytes) = bounded_read(&out_path("error"), 64) {
+        return Err(map_worker_error(&err_bytes));
+    }
+    verify_live_graph_and_identities_pinned(client_sha, negative, Some(expected))
+        .map(|(graph, _)| graph)
+}
+
+pub(crate) fn finish_worker_and_receipts(negative: bool) -> Check<Option<PositiveReceipts>> {
+    // Mode 0644 so UID 1000 worker can observe stop while root owns it.
+    write_output_file("stop", b"stop\n", 0o644, "audio_teardown")?;
+    wait_witness_marker("done", b"stopped\n", DONE_TIME)?;
+    let consumer_raw =
+        bounded_read(&out_path("consumer.out"), RECEIPT_LIMIT).map_err(|_| "audio_receipt")?;
+    let producer_raw =
+        bounded_read(&out_path("producer.out"), RECEIPT_LIMIT).map_err(|_| "audio_receipt")?;
+    if negative {
+        verify_negative_receipts(&consumer_raw, &producer_raw)?;
+        Ok(None)
+    } else {
+        Ok(Some(verify_positive_receipts(
+            &consumer_raw,
+            &producer_raw,
+        )?))
+    }
+}
+
+pub(crate) fn emit_packet(
+    out: &mut impl Write,
+    nonce: &str,
+    context: &str,
+    client_sha: &str,
+    negative: bool,
+    graph: &GraphEvidence,
+    receipts: Option<&PositiveReceipts>,
+) -> Check {
     let policy = if negative { NEGATIVE_POLICY } else { POLICY };
     let mode = if negative { "no-wireplumber" } else { "routed" };
     let default_sink = if graph.default_sink_matches {
@@ -760,7 +876,6 @@ pub fn run(nonce: &str, context: &str, client_sha: &str, negative: bool) -> Chec
     } else {
         "none"
     };
-    let mut out = io::stdout().lock();
     let emit_result = (|| -> io::Result<()> {
         writeln!(
             out,
@@ -827,6 +942,39 @@ pub fn run(nonce: &str, context: &str, client_sha: &str, negative: bool) -> Chec
     emit_result.map_err(|_| "audio_console")
 }
 
+/// Run the full post-handoff user-audio proof and emit bounded console evidence.
+pub fn run(nonce: &str, context: &str, client_sha: &str, negative: bool) -> Check {
+    verify_static_and_pre_activation(client_sha, negative, "audio_pre_activation")?;
+
+    user_systemctl(&["start", UNIT], "audio_unit_start")?;
+    let flow = (|| -> Check<(GraphEvidence, Option<PositiveReceipts>)> {
+        let expected_ready = if negative {
+            &b"withheld\n"[..]
+        } else {
+            &b"verified\n"[..]
+        };
+        wait_witness_marker("ready", expected_ready, READY_TIME)?;
+        let graph = verify_live_graph_and_identities(client_sha, negative)?;
+        let receipts = finish_worker_and_receipts(negative)?;
+        Ok((graph, receipts))
+    })();
+
+    let stopped = teardown(negative);
+    let (graph, receipts) = flow?;
+    stopped?;
+
+    let mut out = io::stdout().lock();
+    emit_packet(
+        &mut out,
+        nonce,
+        context,
+        client_sha,
+        negative,
+        &graph,
+        receipts.as_ref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,5 +1006,45 @@ mod tests {
         assert_eq!(parse_user_unit_state(duplicate), None);
         let unknown = b"LoadState=loaded\nActiveState=active\nSubState=running\nExtra=1\n";
         assert_eq!(parse_user_unit_state(unknown), None);
+    }
+
+    #[test]
+    fn map_worker_error_preserves_every_emitted_worker_code_and_falls_back() {
+        for code in [
+            "audio_worker_uid",
+            "audio_worker_signal",
+            "audio_worker_interrupted",
+            "audio_worker_ready",
+            "audio_hardware_device",
+            "audio_consumer_spawn",
+            "audio_consumer_connect",
+            "audio_producer_spawn",
+            "audio_producer_connect",
+            "audio_verify_timeout",
+            "audio_stream_markers",
+            "audio_producer_signal",
+            "audio_prod_exit",
+            "audio_cons_dropped",
+            "audio_cons_sample",
+            "audio_cons_silence",
+            "audio_cons_skew",
+            "audio_cons_swap",
+            "audio_cons_dup",
+            "audio_cons_missing_ch",
+            "audio_cons_start",
+            "audio_cons_format",
+            "audio_cons_stale",
+            "audio_cons_reversed",
+            "audio_cons_other",
+            "audio_negative_client_exit",
+            "audio_negative_unexpected_stream",
+            "audio_hold_broken",
+            "audio_stop_timeout",
+            "audio_client_exit",
+            "audio_teardown",
+        ] {
+            assert_eq!(map_worker_error(code.as_bytes()), code);
+        }
+        assert_eq!(map_worker_error(b"unexpected_code"), "audio_worker");
     }
 }

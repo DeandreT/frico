@@ -34,12 +34,24 @@ use crate::{Check, bounded_read};
 
 const WORKER_CONNECT_CONSUMER_TIME: Duration = Duration::from_secs(35);
 const WORKER_CONNECT_PRODUCER_TIME: Duration = Duration::from_secs(20);
+const WORKER_CONNECT_CONSUMER_COMBINED: Duration = Duration::from_secs(25);
+const WORKER_CONNECT_PRODUCER_COMBINED: Duration = Duration::from_secs(15);
 const WORKER_VERIFY_TIME: Duration = Duration::from_secs(50);
+pub(crate) const WORKER_READY_TIME_COMBINED: Duration = Duration::from_secs(50);
 const WORKER_NEGATIVE_OBSERVE_TIME: Duration = Duration::from_secs(5);
 const WORKER_HOLD_STOP_TIME: Duration = Duration::from_secs(30);
+pub(crate) const WORKER_HOLD_STOP_TIME_COMBINED: Duration = Duration::from_secs(80);
 const WORKER_TERM_GRACE: Duration = Duration::from_secs(5);
 const CLIENT_TIMEOUT_MS: &str = "60000";
+const COMBINED_CLIENT_TIMEOUT_MS: &str = "50000";
 const CLIENT_ERROR_EXIT: i32 = 31;
+
+fn bounded_phase_timeout(cap: Duration, ready_deadline: Option<Instant>) -> Duration {
+    match ready_deadline {
+        Some(deadline) => cap.min(deadline.saturating_duration_since(Instant::now())),
+        None => cap,
+    }
+}
 
 fn open_log_file(name: &str, fail: &'static str) -> Check<fs::File> {
     let file = OpenOptions::new()
@@ -147,7 +159,7 @@ fn wait_worker_verify(consumer: &Process, producer: &Process, timeout: Duration)
     }
 }
 
-fn worker_inner(negative: bool) -> Check {
+fn worker_inner(negative: bool, xr_coexist: bool) -> Check {
     // SAFETY: geteuid/getegid take no pointers.
     if unsafe { libc::geteuid() != USER_UID || libc::getegid() != USER_UID } {
         return Err("audio_worker_uid");
@@ -160,6 +172,12 @@ fn worker_inner(negative: bool) -> Check {
     let c_verified = out_path("c-verified");
     let p_conn = out_path("p-connected");
     let p_ready = out_path("p-ready");
+    let ready_deadline = xr_coexist.then(|| Instant::now() + WORKER_READY_TIME_COMBINED);
+    let client_timeout = if xr_coexist {
+        COMBINED_CLIENT_TIMEOUT_MS
+    } else {
+        CLIENT_TIMEOUT_MS
+    };
 
     // Start the ordinary unprivileged consumer FIRST so its normal PipeWire
     // connection triggers systemd socket activation of pipewire.service.
@@ -171,7 +189,7 @@ fn worker_inner(negative: bool) -> Check {
         "--target-frames",
         "4096",
         "--timeout-ms",
-        CLIENT_TIMEOUT_MS,
+        client_timeout,
         "--connected-file",
         &c_conn,
         "--ready-file",
@@ -182,16 +200,24 @@ fn worker_inner(negative: bool) -> Check {
     if !negative {
         consumer_args.push("--hold-signal");
     }
+    if xr_coexist {
+        consumer_args.push("--combined-hold");
+    }
     let mut consumer = spawn_probe(
         &consumer_args,
         "consumer.out",
         "consumer.err",
         "audio_consumer_spawn",
     )?;
+    let cons_connect_cap = if xr_coexist {
+        WORKER_CONNECT_CONSUMER_COMBINED
+    } else {
+        WORKER_CONNECT_CONSUMER_TIME
+    };
     wait_worker_marker(
         "c-connected",
         b"connected\n",
-        WORKER_CONNECT_CONSUMER_TIME,
+        bounded_phase_timeout(cons_connect_cap, ready_deadline),
         &[&consumer],
         "audio_consumer_connect",
     )?;
@@ -202,7 +228,7 @@ fn worker_inner(negative: bool) -> Check {
         "--node-name",
         PRODUCER_NODE_NAME,
         "--timeout-ms",
-        CLIENT_TIMEOUT_MS,
+        client_timeout,
         "--connected-file",
         &p_conn,
         "--ready-file",
@@ -211,22 +237,35 @@ fn worker_inner(negative: bool) -> Check {
     if !negative {
         producer_args.push("--wait-signal");
     }
+    if xr_coexist {
+        producer_args.push("--combined-hold");
+    }
     let mut producer = spawn_probe(
         &producer_args,
         "producer.out",
         "producer.err",
         "audio_producer_spawn",
     )?;
+    let prod_connect_cap = if xr_coexist {
+        WORKER_CONNECT_PRODUCER_COMBINED
+    } else {
+        WORKER_CONNECT_PRODUCER_TIME
+    };
     wait_worker_marker(
         "p-connected",
         b"connected\n",
-        WORKER_CONNECT_PRODUCER_TIME,
+        bounded_phase_timeout(prod_connect_cap, ready_deadline),
         &[&consumer, &producer],
         "audio_producer_connect",
     )?;
 
     if negative {
         let deadline = Instant::now() + WORKER_NEGATIVE_OBSERVE_TIME;
+        if let Some(limit) = ready_deadline
+            && deadline > limit
+        {
+            return Err("audio_verify_timeout");
+        }
         while Instant::now() < deadline {
             if check_interrupted().is_err() {
                 return Err("audio_worker_interrupted");
@@ -244,14 +283,14 @@ fn worker_inner(negative: bool) -> Check {
         wait_worker_marker(
             "c-ready",
             b"streaming\n",
-            WORKER_VERIFY_TIME,
+            bounded_phase_timeout(WORKER_VERIFY_TIME, ready_deadline),
             &[&consumer, &producer],
             "audio_stream_markers",
         )?;
         wait_worker_marker(
             "p-ready",
             b"streaming\n",
-            WORKER_VERIFY_TIME,
+            bounded_phase_timeout(WORKER_VERIFY_TIME, ready_deadline),
             &[&consumer, &producer],
             "audio_stream_markers",
         )?;
@@ -262,13 +301,22 @@ fn worker_inner(negative: bool) -> Check {
         if unsafe { libc::kill(producer.pid() as i32, libc::SIGUSR1) } != 0 {
             return Err("audio_producer_signal");
         }
-        wait_worker_verify(&consumer, &producer, WORKER_VERIFY_TIME)?;
+        wait_worker_verify(
+            &consumer,
+            &producer,
+            bounded_phase_timeout(WORKER_VERIFY_TIME, ready_deadline),
+        )?;
         write_output_file("ready", b"verified\n", 0o600, "audio_worker_ready")?;
     }
 
     // Hold both clients live until the witness completes live identity/pw-dump
     // verification and creates the stop marker.
-    let stop_deadline = Instant::now() + WORKER_HOLD_STOP_TIME;
+    let stop_budget = if xr_coexist {
+        WORKER_HOLD_STOP_TIME_COMBINED
+    } else {
+        WORKER_HOLD_STOP_TIME
+    };
+    let stop_deadline = Instant::now() + stop_budget;
     loop {
         if check_interrupted().is_err() {
             return Err("audio_worker_interrupted");
@@ -299,8 +347,8 @@ fn worker_inner(negative: bool) -> Check {
 }
 
 /// Entrypoint executed as UID/GID 1000 inside `frico-user-audio.service`.
-pub fn worker(negative: bool) -> Check {
-    let outcome = worker_inner(negative);
+pub fn worker(negative: bool, xr_coexist: bool) -> Check {
+    let outcome = worker_inner(negative, xr_coexist);
     if let Err(reason) = outcome {
         let _ = write_output_file("error", reason.as_bytes(), 0o600, reason);
     }

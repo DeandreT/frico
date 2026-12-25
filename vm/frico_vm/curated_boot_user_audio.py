@@ -291,7 +291,6 @@ def boot_curated_user_audio(
                     expected_client_sha256=client_sha,
                     negative=negative,
                 )
-                report["audio"] = audio_evidence
                 user_after = collect_user_service_payload(user_service_packages)
                 if (
                     user_after != user_payload
@@ -303,6 +302,7 @@ def boot_curated_user_audio(
                 if _sha256_file(kernel_gzip) != kernel_before:
                     raise UserAudioError("audio_kernel_changed")
                 report["kernel_unchanged"] = True
+                report["audio"] = audio_evidence
                 report["passed"] = True
             elif "error" in boot:
                 report["error"] = boot["error"]

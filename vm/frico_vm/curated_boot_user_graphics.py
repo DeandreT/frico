@@ -51,6 +51,11 @@ FRAME_LIMIT = 48 * 1024
 HOST_RUSTFLAGS = "-Zthreads=4 -Clink-arg=-fuse-ld=mold"
 _ELF_LIMIT = 2 * 1024 * 1024
 _FRAME_VERIFIER_FAILURE_CODE: Final = 1
+_UNEXPECTED_GRAPHICS_MARKERS: Final[tuple[bytes, ...]] = (
+    b"FRICO_USER_XR",
+    b"FRICO_USER_AUDIO",
+    b"FRICO_USER_AV",
+)
 
 _FrameVerdictDetail = Literal[
     "graphics_frame_size",
@@ -327,6 +332,15 @@ def _read_frames(
     }
 
 
+def _check_graphics_only_console(console: bytes) -> None:
+    if any(
+        marker in line
+        for line in console.splitlines()
+        for marker in _UNEXPECTED_GRAPHICS_MARKERS
+    ):
+        raise SmokeError("graphics_evidence")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     _ensure_repo_packages()
     from frico_system.package_projection import ArchiveError
@@ -421,16 +435,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             report["boot"] = boot
             if boot["passed"]:
-                if any(
-                    line.startswith(b"FRICO_USER_XR")
-                    for line in raw_console.splitlines()
-                ):
-                    raise SmokeError("graphics_evidence")
-                report["frames"] = _read_frames(
+                _check_graphics_only_console(raw_console)
+                frames = _read_frames(
                     raw_console, nonce=challenge, manifest=manifest, verifier=verifier
                 )
-                report["graphics_manifest_sha256"] = manifest
                 verify_graphics_readback(args.gamescope_packages)
+                report["frames"] = frames
+                report["graphics_manifest_sha256"] = manifest
                 report["graphics_inputs_unchanged"] = True
                 report["passed"] = True
     except FixtureError as exc:

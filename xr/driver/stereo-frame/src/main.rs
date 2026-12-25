@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(all(feature = "visible-capture", feature = "audio-barrier"))]
+compile_error!("features `visible-capture` and `audio-barrier` are mutually exclusive");
+
 extern crate alloc;
 
 mod abi;
+#[cfg(feature = "audio-barrier")]
+mod audio_barrier;
 mod dispatch;
 mod gpu;
 mod lifecycle;
@@ -22,7 +27,17 @@ use report::Report;
 use session::Session;
 use std::process::ExitCode;
 
+#[cfg(feature = "audio-barrier")]
+fn check_audio_barrier_options(options: &Options) -> Result<(), &'static str> {
+    if options.mode != options::Mode::Render || options.frames != 2 {
+        return Err("audio-barrier requires --mode render --frames 2");
+    }
+    Ok(())
+}
+
 fn run(options: &mut Options, report: &mut Report) -> Result<(), &'static str> {
+    #[cfg(feature = "audio-barrier")]
+    check_audio_barrier_options(options)?;
     let xr_loader = XrLoader::open().ok_or("failed loading libopenxr_loader.so.1")?;
     report.loader_ok = true;
     let vk_loader = VkLoader::open().ok_or("failed loading libvulkan.so.1")?;
@@ -71,5 +86,35 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(all(test, feature = "audio-barrier"))]
+mod audio_barrier_tests {
+    use super::*;
+
+    #[test]
+    fn audio_barrier_rejects_non_two_frame_render_options() {
+        for args in [
+            &["--frames", "1"][..],
+            &["--frames", "3"][..],
+            &["--mode", "negative-missing-graphics-req", "--frames", "2"][..],
+            &["--mode", "negative-lifecycle-order", "--frames", "2"][..],
+        ] {
+            let mut options = Options::parse(args.iter().map(|arg| (*arg).into())).unwrap();
+            let mut report = Report::new(options);
+            let err = run(&mut options, &mut report).unwrap_err();
+            assert_eq!(err, "audio-barrier requires --mode render --frames 2");
+            assert!(!report.loader_ok);
+            assert!(!report.finish(options.mode, options.frames));
+        }
+
+        let valid = Options::parse(
+            ["--mode", "render", "--allow-software-gpu", "--frames", "2"]
+                .into_iter()
+                .map(Into::into),
+        )
+        .unwrap();
+        assert!(check_audio_barrier_options(&valid).is_ok());
     }
 }

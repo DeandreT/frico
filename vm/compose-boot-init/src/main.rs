@@ -256,6 +256,23 @@ TTYPath=/dev/console
 TimeoutStartSec=280s
 ";
 
+const USER_XR_AUDIO_WITNESS_UNIT: &str = "\
+[Unit]
+Description=Frico composed boot user XR + audio witness
+DefaultDependencies=no
+Wants=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service user@1000.service
+After=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service user@1000.service
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+[Service]
+Type=oneshot
+ExecStart=/run/frico-compose/witness
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TimeoutStartSec=340s
+";
+
 fn same_directory(a: &Path, b: &Path) -> Check {
     let a = fs::symlink_metadata(a).map_err(|_| "system_metadata")?;
     let b = fs::symlink_metadata(b).map_err(|_| "system_metadata")?;
@@ -272,7 +289,7 @@ fn write_runtime(relative: &str, data: &[u8], mode: u32) -> Check {
         .map_err(|_| "stage_runtime")
 }
 
-fn stage_units(services: bool, user: bool, xr: bool) -> Check {
+fn stage_units(services: bool, user: bool, xr: bool, combined_audio: bool) -> Check {
     if !services {
         write_runtime(
             "systemd/system/frico-compose-boot.target",
@@ -285,7 +302,9 @@ fn stage_units(services: bool, user: bool, xr: bool) -> Check {
             0o400,
         );
     }
-    let (target, witness) = if xr {
+    let (target, witness) = if combined_audio {
+        (USER_SERVICES_TARGET_UNIT, USER_XR_AUDIO_WITNESS_UNIT)
+    } else if xr {
         (USER_SERVICES_TARGET_UNIT, USER_XR_WITNESS_UNIT)
     } else if user {
         (USER_SERVICES_TARGET_UNIT, USER_SERVICES_WITNESS_UNIT)
@@ -323,6 +342,7 @@ fn boot(nonce: &str) -> Check<Infallible> {
     if user && !services {
         return Err("user_services_input");
     }
+    let combined_audio = av::read_flag(Path::new(av::FLAG), (0, 0))?;
     let graphics_manifest =
         graphics::admit(user, option_env!("FRICO_USER_GRAPHICS_MANIFEST_SHA256"))?;
     let xr_manifest = xr::admit(
@@ -344,8 +364,16 @@ fn boot(nonce: &str) -> Check<Infallible> {
         user,
         graphics_manifest.is_some(),
         xr_manifest.is_some(),
+        combined_audio,
         pins.witness,
         option_env!("FRICO_USER_AUDIO_CLIENT_SHA256"),
+    )?;
+    av::validate_admission(
+        combined_audio,
+        user,
+        graphics_manifest.is_some(),
+        xr_manifest.is_some(),
+        audio_admission.is_some(),
     )?;
     let context = pins.context(nonce);
     let witness = bounded_read("/boot-witness", pins::MAX_EXEC).map_err(|_| "witness_input")?;
@@ -405,23 +433,34 @@ fn boot(nonce: &str) -> Check<Infallible> {
         )
         .map_err(|_| "audio_input")?;
     }
+    if combined_audio {
+        use std::fmt::Write as _;
+        writeln!(context_record, "{}", av::POLICY).map_err(|_| "av_input")?;
+    }
     write_runtime("frico-compose/context", context_record.as_bytes(), 0o400)?;
-    stage_units(services, user, xr_manifest.is_some())?;
+    stage_units(services, user, xr_manifest.is_some(), combined_audio)?;
     mounts::writable_root()?;
     if let Some(payload) = payload.as_deref() {
         user_services::materialize(Path::new(mounts::ROOT), payload)?;
         user_services::stage_account(Path::new(mounts::ROOT))?;
     }
     if graphics_manifest.is_some() {
+        let coexist = if combined_audio {
+            graphics::Coexist::XrAudio
+        } else if xr_manifest.is_some() {
+            graphics::Coexist::Xr
+        } else {
+            graphics::Coexist::None
+        };
         graphics::configure(
             Path::new(mounts::runtime_path()),
             Path::new(mounts::ROOT),
-            xr_manifest.is_some(),
+            coexist,
         )?;
         mounts::graphics()?;
     }
     if xr_manifest.is_some() {
-        xr::configure(Path::new(mounts::runtime_path()))?;
+        xr::configure(Path::new(mounts::runtime_path()), combined_audio)?;
         mounts::xr()?;
     }
     if let Some(ref admitted) = audio_admission {
@@ -429,6 +468,7 @@ fn boot(nonce: &str) -> Check<Infallible> {
             Path::new(mounts::runtime_path()),
             Path::new(mounts::ROOT),
             admitted.negative,
+            combined_audio,
         )?;
         mounts::audio()?;
     }
@@ -469,4 +509,16 @@ fn main() -> ExitCode {
     let Err(reason) = nonce.as_deref().map_err(|&reason| reason).and_then(boot);
     let _ = emit(label, "fail", reason);
     mounts::poweroff()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn witness_units_preserve_standalone_and_bound_combined_under_host_ceiling() {
+        assert!(USER_SERVICES_WITNESS_UNIT.contains("TimeoutStartSec=180s\n"));
+        assert!(USER_XR_WITNESS_UNIT.contains("TimeoutStartSec=280s\n"));
+        assert!(USER_XR_AUDIO_WITNESS_UNIT.contains("TimeoutStartSec=340s\n"));
+    }
 }

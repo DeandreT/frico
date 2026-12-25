@@ -4,9 +4,12 @@ use std::{
     collections::HashSet,
     fs::{self, DirBuilder, Permissions},
     io::{self, Write},
-    os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown},
-        process::CommandExt,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::Command,
@@ -41,8 +44,19 @@ const SHOW_PROPS: &str = "--property=LoadState,ActiveState,SubState,Result,ExecM
 const TOOL_TIME: Duration = Duration::from_secs(10);
 const MONADO_READY_TIME: Duration = Duration::from_secs(25);
 const CLIENT_RUN_TIME: Duration = Duration::from_secs(65);
+const CLIENT_SUBMIT_TIME: Duration = Duration::from_secs(55);
+// Renderer waits 90s from writing `submitted`; keep a 15s safety margin under a
+// single hard deadline covering pre-activation, audio ready, pw-dump/digests,
+// live re-authentication, and atomic `resume` publication.
+const BARRIER_RESUME_BUDGET: Duration = Duration::from_secs(75);
+const BARRIER_PRE_RESUME_RESERVE: Duration = Duration::from_secs(15);
+const BARRIER_AUDIO_READY_CAP: Duration = Duration::from_secs(55);
+const CLIENT_RESUME_TIME: Duration = Duration::from_secs(45);
+// Single overall deadline for Monado start + Phases A/B/C in combined mode.
+const COMBINED_XR_AUDIO_BUDGET: Duration = Duration::from_secs(155);
 const STOP_TIME: Duration = Duration::from_secs(10);
 const POLL_FAST: Duration = Duration::from_millis(15);
+const POLL_BARRIER: Duration = Duration::from_millis(100);
 const STDERR_LIMIT: u64 = 4 * 1024 * 1024;
 const MAPS_LIMIT: u64 = 2 * 1024 * 1024;
 const ENVIRON_LIMIT: u64 = 32 * 1024;
@@ -57,7 +71,22 @@ const XR_SUBDIRS: [&str; 7] = [
     "layers",
 ];
 
-const XR_FILES: [&str; 4] = ["monado.log", "monado.err", "client.json", "client.stderr"];
+const XR_FILES: [&str; 8] = [
+    "monado.log",
+    "monado.err",
+    "client.json",
+    "client.stderr",
+    "submitted",
+    ".submitted.tmp",
+    "resume",
+    ".resume.tmp",
+];
+
+pub(crate) struct CombinedXrAudioOutcome {
+    pub(crate) xr_report: Vec<u8>,
+    pub(crate) audio_graph: crate::audio::routing::GraphEvidence,
+    pub(crate) audio_receipts: Option<crate::audio::PositiveReceipts>,
+}
 
 fn absent(path: &str) -> bool {
     fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -90,7 +119,39 @@ fn verify_xr_mount() -> Check {
     Ok(())
 }
 
-fn verify_runtime_chain() -> Check {
+fn expected_user_unit_entries(audio_negative: Option<bool>) -> &'static [&'static str] {
+    match audio_negative {
+        None => &[
+            "default.target.wants",
+            "frico-user-graphics.service",
+            "frico-user-monado.service",
+            "frico-user-probe.service",
+            "frico-user-xr-client.service",
+        ],
+        Some(false) => &[
+            "default.target.wants",
+            "frico-user-audio.service",
+            "frico-user-graphics.service",
+            "frico-user-monado.service",
+            "frico-user-probe.service",
+            "frico-user-xr-client.service",
+            "pipewire.service.wants",
+            "sockets.target.wants",
+        ],
+        Some(true) => &[
+            "default.target.wants",
+            "frico-user-audio.service",
+            "frico-user-graphics.service",
+            "frico-user-monado.service",
+            "frico-user-probe.service",
+            "frico-user-xr-client.service",
+            "sockets.target.wants",
+            "wireplumber.service",
+        ],
+    }
+}
+
+fn verify_runtime_chain(audio_negative: Option<bool>) -> Check {
     const FAIL: &str = "xr_runtime_chain";
     verify_xr_mount()?;
     if fs::read_link(ACTIVE_RUNTIME_PATH).map_err(|_| FAIL)? != Path::new(OPENXR_MANIFEST_PATH)
@@ -150,20 +211,14 @@ fn verify_runtime_chain() -> Check {
         unit_entries.push(name);
     }
     unit_entries.sort_unstable();
-    let expected = [
-        "default.target.wants",
-        "frico-user-graphics.service",
-        "frico-user-monado.service",
-        "frico-user-probe.service",
-        "frico-user-xr-client.service",
-    ];
+    let expected = expected_user_unit_entries(audio_negative);
     if unit_entries != expected {
         return Err(FAIL);
     }
     Ok(())
 }
 
-fn prepare_xr_dirs() -> Check {
+fn prepare_xr_dirs() -> Check<OwnedFd> {
     const FAIL: &str = "xr_runtime_dir";
     let make = |p: &Path| -> Check {
         DirBuilder::new()
@@ -178,7 +233,16 @@ fn prepare_xr_dirs() -> Check {
     for sub in XR_SUBDIRS {
         make(&root.join(sub))?;
     }
-    Ok(())
+    let dir_fd = crate::av::open_xr_barrier_dir(FAIL)?;
+    for name in [
+        crate::av::SUBMITTED_NAME,
+        crate::av::SUBMITTED_TMP_NAME,
+        crate::av::RESUME_NAME,
+        crate::av::RESUME_TMP_NAME,
+    ] {
+        crate::av::require_absent_in_dir(dir_fd.as_raw_fd(), name, FAIL)?;
+    }
+    Ok(dir_fd)
 }
 
 fn cleanup_xr_dirs() {
@@ -496,16 +560,7 @@ fn run_client_and_verify() -> Check<Vec<u8>> {
     if !seen_base_loader {
         return Err("xr_client_maps");
     }
-    let stderr_bytes = bounded_read(&format!("{XR_DIR}/client.stderr"), STDERR_LIMIT)
-        .map_err(|_| "xr_client_maps")?;
-    let stderr_text = std::str::from_utf8(&stderr_bytes).map_err(|_| "xr_client_maps")?;
-    verify_client_ld_debug(stderr_text, |p| fs::canonicalize(p).ok())?;
-    let json =
-        bounded_read(&format!("{XR_DIR}/client.json"), JSON_LIMIT).map_err(|_| "xr_client_json")?;
-    if json.is_empty() || std::str::from_utf8(&json).is_err() {
-        return Err("xr_client_json");
-    }
-    Ok(json)
+    read_client_outputs()
 }
 
 pub fn verify_no_failed_user_units() -> Check {
@@ -545,10 +600,279 @@ pub fn verify_no_failed_user_units() -> Check {
     Ok(())
 }
 
+fn matching_client_pids(client_meta: &fs::Metadata, fail: &'static str) -> Check<Vec<u32>> {
+    let mut matched = Vec::new();
+    for pid in cgroup_pids(CLIENT_CGROUP, fail)? {
+        let Ok(exe) = fs::metadata(format!("/proc/{pid}/exe")) else {
+            continue;
+        };
+        if (exe.dev(), exe.ino()) == (client_meta.dev(), client_meta.ino()) {
+            matched.push(pid);
+        }
+    }
+    Ok(matched)
+}
+
+fn verify_client_process(pid: u32) -> Check {
+    verify_official_process(pid, CLIENT_CGROUP, "xr_client_identity")?;
+    verify_environ(
+        pid,
+        &[
+            "LP_NUM_THREADS=1",
+            "VK_LOADER_LAYERS_DISABLE=~all~",
+            &format!("LD_LIBRARY_PATH={LVP_DIR}"),
+            &format!("VK_DRIVER_FILES={LVP_ICD}"),
+        ],
+        &["XR_RUNTIME_JSON="],
+        "xr_client_identity",
+    )?;
+    verify_proc_maps(pid, &[INTERPRETER_CANONICAL, LIBC_PATH], "xr_client_maps")
+}
+
+fn verify_client_live_at_barrier(client_meta: &fs::Metadata, expected_pid: u32) -> Check {
+    let show = show_unit(CLIENT_UNIT, "av_barrier_client")?;
+    if show.load != "loaded" || show.active != "activating" || show.sub != "start" {
+        return Err("av_barrier_client_exit");
+    }
+    let all_procs = cgroup_pids(CLIENT_CGROUP, "xr_client_identity")?;
+    if all_procs.as_slice() != [expected_pid] {
+        return Err("av_barrier_client_exit");
+    }
+    let exe =
+        fs::metadata(format!("/proc/{expected_pid}/exe")).map_err(|_| "xr_client_identity")?;
+    if (exe.dev(), exe.ino()) != (client_meta.dev(), client_meta.ino()) {
+        return Err("xr_client_identity");
+    }
+    verify_client_process(expected_pid)
+}
+
+fn read_client_outputs() -> Check<Vec<u8>> {
+    let stderr_bytes = bounded_read(&format!("{XR_DIR}/client.stderr"), STDERR_LIMIT)
+        .map_err(|_| "xr_client_maps")?;
+    let stderr_text = std::str::from_utf8(&stderr_bytes).map_err(|_| "xr_client_maps")?;
+    verify_client_ld_debug(stderr_text, |p| fs::canonicalize(p).ok())?;
+    let json =
+        bounded_read(&format!("{XR_DIR}/client.json"), JSON_LIMIT).map_err(|_| "xr_client_json")?;
+    if json.is_empty() || std::str::from_utf8(&json).is_err() {
+        return Err("xr_client_json");
+    }
+    Ok(json)
+}
+
+fn run_client_with_audio_barrier(
+    barrier_dir: &OwnedFd,
+    overall_deadline: Instant,
+    monado_pid: u32,
+    audio_client_sha: &str,
+    audio_negative: bool,
+    verify_graphics_live: &mut impl FnMut() -> Check,
+) -> Check<(Vec<u8>, crate::audio::routing::GraphEvidence)> {
+    let dir_fd = barrier_dir.as_raw_fd();
+    crate::av::require_absent_in_dir(dir_fd, crate::av::SUBMITTED_NAME, "av_barrier_submitted")?;
+    crate::av::require_absent_in_dir(
+        dir_fd,
+        crate::av::SUBMITTED_TMP_NAME,
+        "av_barrier_submitted",
+    )?;
+    crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_NAME, "av_barrier_bypass")?;
+    crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_TMP_NAME, "av_barrier_bypass")?;
+
+    user_systemctl(&["start", "--no-block", CLIENT_UNIT], "xr_client_start")?;
+    let client_meta = fs::symlink_metadata(CLIENT_BIN).map_err(|_| "xr_client_identity")?;
+
+    // Phase A: authenticate live client process and wait for atomic first-frame submission.
+    let submit_deadline = (Instant::now() + CLIENT_SUBMIT_TIME).min(overall_deadline);
+    let mut confirmed_pid: Option<u32> = None;
+    let barrier_deadline = loop {
+        crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_NAME, "av_barrier_bypass")?;
+        crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_TMP_NAME, "av_barrier_bypass")?;
+        if let Ok(procs) = matching_client_pids(&client_meta, "xr_client_identity") {
+            if procs.len() > 1 {
+                return Err("xr_client_identity");
+            }
+            if let [pid] = procs.as_slice() {
+                if let Some(prev) = confirmed_pid {
+                    if prev != *pid {
+                        return Err("xr_client_identity");
+                    }
+                } else {
+                    match verify_client_process(*pid) {
+                        Ok(()) => confirmed_pid = Some(*pid),
+                        Err("xr_gfx_crossover") => return Err("xr_gfx_crossover"),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        let show = show_unit(CLIENT_UNIT, "xr_client_state")?;
+        if show.load != "loaded" {
+            return Err("xr_client_state");
+        }
+        if show.active == "failed" {
+            return Err("xr_client_failed");
+        }
+        if show.active == "active" && show.sub == "exited" {
+            return Err("av_barrier_bypass");
+        }
+        if crate::av::check_marker_in_dir(
+            dir_fd,
+            crate::av::SUBMITTED_NAME,
+            (USER_UID, USER_UID),
+            0o600,
+            crate::av::SUBMITTED_BYTES,
+            false,
+            "av_barrier_submitted",
+        )? {
+            let barrier_start = Instant::now();
+            let barrier_deadline = (barrier_start + BARRIER_RESUME_BUDGET).min(overall_deadline);
+            let live_dir = crate::av::open_xr_barrier_dir("av_barrier_submitted")?;
+            crate::av::same_dir_fd(dir_fd, live_dir.as_raw_fd(), "av_barrier_submitted")?;
+            crate::av::require_absent_in_dir(
+                live_dir.as_raw_fd(),
+                crate::av::SUBMITTED_TMP_NAME,
+                "av_barrier_submitted",
+            )?;
+            crate::av::require_absent_in_dir(
+                live_dir.as_raw_fd(),
+                crate::av::RESUME_NAME,
+                "av_barrier_bypass",
+            )?;
+            crate::av::require_absent_in_dir(
+                live_dir.as_raw_fd(),
+                crate::av::RESUME_TMP_NAME,
+                "av_barrier_bypass",
+            )?;
+            let pid = confirmed_pid.ok_or("xr_client_identity")?;
+            verify_client_live_at_barrier(&client_meta, pid)?;
+            verify_monado_live(Some(monado_pid), true)?;
+            verify_graphics_live()?;
+            crate::audio::verify_pre_activation(
+                audio_negative,
+                "audio_pre_activation_after_submission",
+            )?;
+            break barrier_deadline;
+        }
+        if Instant::now() >= submit_deadline {
+            return Err("av_barrier_timeout");
+        }
+        thread::sleep(POLL_FAST);
+    };
+    let client_pid = confirmed_pid.ok_or("xr_client_identity")?;
+
+    // Phase B: release the audio window only after first stereo submission is authenticated,
+    // then verify positive 4096-frame transfer (or negative withheld observation) while the
+    // exact same client stays paused at frame 1, all under the single hard barrier_deadline.
+    let audio_deadline = (Instant::now() + BARRIER_AUDIO_READY_CAP).min(
+        barrier_deadline
+            .checked_sub(BARRIER_PRE_RESUME_RESERVE)
+            .unwrap_or(barrier_deadline),
+    );
+    if Instant::now() >= audio_deadline {
+        return Err("av_barrier_timeout");
+    }
+    crate::audio::start_worker()?;
+    loop {
+        crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_NAME, "av_barrier_bypass")?;
+        crate::av::require_absent_in_dir(dir_fd, crate::av::RESUME_TMP_NAME, "av_barrier_bypass")?;
+        let procs = matching_client_pids(&client_meta, "av_barrier_client_exit")?;
+        if procs.as_slice() != [client_pid] {
+            return Err("av_barrier_client_exit");
+        }
+        if crate::audio::poll_ready(audio_negative)? {
+            break;
+        }
+        if Instant::now() >= audio_deadline {
+            return Err("audio_timeout");
+        }
+        thread::sleep(POLL_BARRIER);
+    }
+
+    // Re-authenticate verified barrier directory, exact same waiting client, clean
+    // submitted state, absent resume/temps, live Monado, live Gamescope, and live
+    // PipeWire/WirePlumber graph + verified audio window BEFORE atomic resume publish.
+    if Instant::now() >= barrier_deadline {
+        return Err("av_barrier_timeout");
+    }
+    let live_dir = crate::av::open_xr_barrier_dir("av_barrier_resume")?;
+    crate::av::same_dir_fd(dir_fd, live_dir.as_raw_fd(), "av_barrier_resume")?;
+    verify_client_live_at_barrier(&client_meta, client_pid)?;
+    if !crate::av::check_marker_in_dir(
+        live_dir.as_raw_fd(),
+        crate::av::SUBMITTED_NAME,
+        (USER_UID, USER_UID),
+        0o600,
+        crate::av::SUBMITTED_BYTES,
+        false,
+        "av_barrier_submitted",
+    )? {
+        return Err("av_barrier_submitted");
+    }
+    crate::av::require_absent_in_dir(
+        live_dir.as_raw_fd(),
+        crate::av::SUBMITTED_TMP_NAME,
+        "av_barrier_submitted",
+    )?;
+    crate::av::require_absent_in_dir(
+        live_dir.as_raw_fd(),
+        crate::av::RESUME_NAME,
+        "av_barrier_bypass",
+    )?;
+    crate::av::require_absent_in_dir(
+        live_dir.as_raw_fd(),
+        crate::av::RESUME_TMP_NAME,
+        "av_barrier_bypass",
+    )?;
+    verify_monado_live(Some(monado_pid), true)?;
+    verify_graphics_live()?;
+    let (_mid_graph, audio_pids) =
+        crate::audio::verify_barrier_window(audio_client_sha, audio_negative)?;
+    if Instant::now() >= barrier_deadline {
+        return Err("av_barrier_timeout");
+    }
+
+    // Phase C: atomically publish resume via dirfd/temp/fchmod/RENAME_NOREPLACE and
+    // confirm frame-2 completion with the exact same live daemons and audio graph.
+    crate::av::publish_root_marker_in_dir(
+        live_dir.as_raw_fd(),
+        crate::av::RESUME_TMP_NAME,
+        crate::av::RESUME_NAME,
+        crate::av::RESUME_BYTES,
+        0o644,
+        "av_barrier_resume",
+    )?;
+    let resume_deadline = (Instant::now() + CLIENT_RESUME_TIME).min(overall_deadline);
+    loop {
+        let show = show_unit(CLIENT_UNIT, "xr_client_state")?;
+        if show.load != "loaded" {
+            return Err("xr_client_state");
+        }
+        if show.active == "failed" {
+            return Err("xr_client_failed");
+        }
+        if show.active == "active" && show.sub == "exited" {
+            if show.result != "success" || show.exit_status != Some(0) {
+                return Err("xr_client_failed");
+            }
+            break;
+        }
+        if Instant::now() >= resume_deadline {
+            return Err("xr_client_timeout");
+        }
+        thread::sleep(POLL_FAST);
+    }
+
+    let client_json = read_client_outputs()?;
+    verify_monado_live(Some(monado_pid), true)?;
+    verify_graphics_live()?;
+    let final_graph =
+        crate::audio::verify_live_pids_and_graph(audio_client_sha, audio_negative, audio_pids)?;
+    Ok((client_json, final_graph))
+}
+
 /// Run the integrated Monado + OpenXR stereo-frame proof while Gamescope is live.
 pub fn run(mut verify_graphics_live: impl FnMut() -> Check) -> Check<Vec<u8>> {
-    verify_runtime_chain()?;
-    prepare_xr_dirs()?;
+    verify_runtime_chain(None)?;
+    let _barrier_dir = prepare_xr_dirs()?;
     let flow = (|| {
         user_systemctl(&["start", MONADO_UNIT], "xr_monado_start")?;
         let monado_pid = wait_monado_ready()?;
@@ -572,6 +896,50 @@ pub fn run(mut verify_graphics_live: impl FnMut() -> Check) -> Check<Vec<u8>> {
     Ok(client_json)
 }
 
+/// Run integrated Monado + OpenXR + PipeWire/WirePlumber barrier overlap while Gamescope is live.
+pub(crate) fn run_with_audio(
+    audio_client_sha: &str,
+    audio_negative: bool,
+    mut verify_graphics_live: impl FnMut() -> Check,
+) -> Check<CombinedXrAudioOutcome> {
+    verify_runtime_chain(Some(audio_negative))?;
+    let barrier_dir = prepare_xr_dirs()?;
+    let overall_deadline = Instant::now() + COMBINED_XR_AUDIO_BUDGET;
+    let flow = (|| {
+        user_systemctl(&["start", MONADO_UNIT], "xr_monado_start")?;
+        let monado_pid = wait_monado_ready()?;
+        verify_graphics_live()?;
+        crate::audio::verify_pre_activation(audio_negative, "audio_pre_activation_after_monado")?;
+        let (xr_report, audio_graph) = run_client_with_audio_barrier(
+            &barrier_dir,
+            overall_deadline,
+            monado_pid,
+            audio_client_sha,
+            audio_negative,
+            &mut verify_graphics_live,
+        )?;
+        let audio_receipts = crate::audio::finish_worker_and_receipts(audio_negative)?;
+        Ok(CombinedXrAudioOutcome {
+            xr_report,
+            audio_graph,
+            audio_receipts,
+        })
+    })();
+    drop(barrier_dir);
+    let client_stopped = user_systemctl(&["stop", CLIENT_UNIT], "xr_teardown")
+        .and_then(|_| wait_cgroup_empty(CLIENT_CGROUP, "xr_teardown"));
+    let monado_stopped = user_systemctl(&["stop", MONADO_UNIT], "xr_teardown")
+        .and_then(|_| wait_cgroup_empty(MONADO_CGROUP, "xr_teardown"));
+    let audio_stopped = crate::audio::teardown_units(audio_negative, false);
+    cleanup_xr_dirs();
+    let outcome = flow?;
+    client_stopped?;
+    monado_stopped?;
+    audio_stopped?;
+    verify_graphics_live()?;
+    Ok(outcome)
+}
+
 pub fn emit_packet(
     out: &mut impl Write,
     nonce: &str,
@@ -591,8 +959,8 @@ pub fn emit_packet(
     let mut line = [0u8; 129];
     const HEX: &[u8] = b"0123456789abcdef";
     for row in report_json.chunks(64) {
-        for (pair, value) in line.chunks_exact_mut(2).zip(row) {
-            pair.copy_from_slice(&[HEX[usize::from(value >> 4)], HEX[usize::from(value & 15)]]);
+        for (pair, value) in line.as_chunks_mut::<2>().0.iter_mut().zip(row) {
+            *pair = [HEX[usize::from(value >> 4)], HEX[usize::from(value & 15)]];
         }
         line[row.len() * 2] = b'\n';
         out.write_all(&line[..=row.len() * 2]).map_err(|_| FAIL)?;
@@ -669,5 +1037,75 @@ mod tests {
             &["SIMULATED_ENABLE=1"],
             &["IPC_EXIT_ON_DISCONNECT="],
         ));
+    }
+
+    #[test]
+    fn expected_user_units_distinguish_standalone_routed_and_withheld_modes() {
+        let standalone = expected_user_unit_entries(None);
+        let routed = expected_user_unit_entries(Some(false));
+        let withheld = expected_user_unit_entries(Some(true));
+
+        assert!(!standalone.contains(&"frico-user-audio.service"));
+        assert!(!standalone.contains(&"sockets.target.wants"));
+        assert!(routed.contains(&"frico-user-audio.service"));
+        assert!(routed.contains(&"pipewire.service.wants"));
+        assert!(routed.contains(&"sockets.target.wants"));
+        assert!(!routed.contains(&"wireplumber.service"));
+
+        assert!(withheld.contains(&"frico-user-audio.service"));
+        assert!(withheld.contains(&"sockets.target.wants"));
+        assert!(withheld.contains(&"wireplumber.service"));
+        assert!(!withheld.contains(&"pipewire.service.wants"));
+
+        for entries in [standalone, routed, withheld] {
+            let mut sorted = entries.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(entries, sorted.as_slice());
+        }
+    }
+
+    #[test]
+    fn combined_phase_and_unit_timers_are_mutually_coherent_under_360s_ceiling() {
+        const RENDERER_BARRIER_WAIT_SECS: u64 = 90;
+        const HOST_BOOT_CEILING_SECS: u64 = 360;
+        const AUDIO_UNIT_MAX_SECS: u64 = 155;
+        const CLIENT_UNIT_START_SECS: u64 = 175;
+        const MONADO_UNIT_MAX_SECS: u64 = 190;
+        const GFX_READY_SECS: u64 = 125;
+        let gfx_post_wait = crate::graphics::XR_AUDIO_POST_REPAINT_WAIT.as_secs();
+        const GFX_UNIT_MAX_SECS: u64 = 330;
+        const WITNESS_UNIT_START_SECS: u64 = 340;
+
+        let barrier_resume = BARRIER_RESUME_BUDGET.as_secs();
+        let pre_reserve = BARRIER_PRE_RESUME_RESERVE.as_secs();
+        let audio_ready_cap = BARRIER_AUDIO_READY_CAP.as_secs();
+        let worker_ready = crate::audio::WORKER_READY_TIME_COMBINED.as_secs();
+        let worker_hold = crate::audio::WORKER_HOLD_STOP_TIME_COMBINED.as_secs();
+        let submit = CLIENT_SUBMIT_TIME.as_secs();
+        let resume = CLIENT_RESUME_TIME.as_secs();
+        let overall = COMBINED_XR_AUDIO_BUDGET.as_secs();
+
+        // Phase B finishes with strict margin below renderer's 90s barrier wait.
+        assert!(barrier_resume + 15 <= RENDERER_BARRIER_WAIT_SECS);
+        // Audio worker classifies its own errors before witness audio_deadline fires,
+        // and leaves full pre-resume reserve for live verification + pw-dump + atomic resume.
+        assert!(worker_ready < audio_ready_cap);
+        assert!(audio_ready_cap + pre_reserve <= barrier_resume);
+        // Audio worker hold covers remaining Phase B verification + Phase C + final pw-dump/stop.
+        assert!(worker_hold >= pre_reserve + resume + 15);
+        // Audio unit ceiling covers ready + hold + client terminate grace.
+        assert!(worker_ready + worker_hold + 10 < AUDIO_UNIT_MAX_SECS);
+        // Client unit ceiling covers both overall nested budget and sum of phases.
+        assert!(submit + barrier_resume + resume <= CLIENT_UNIT_START_SECS);
+        assert!(overall < CLIENT_UNIT_START_SECS);
+        // Monado and graphics post-repaint waits cover overall budget + audio finish + teardown.
+        assert!(overall + 20 + STOP_TIME.as_secs() <= MONADO_UNIT_MAX_SECS);
+        assert!(overall + 20 + 15 < gfx_post_wait);
+        assert!(GFX_READY_SECS + gfx_post_wait + 8 < GFX_UNIT_MAX_SECS);
+        // Witness unit ceiling covers prechecks + graphics ready + nested run + teardown under 360s.
+        assert!(5 + GFX_READY_SECS + overall + 20 + 25 < WITNESS_UNIT_START_SECS);
+        const {
+            assert!(WITNESS_UNIT_START_SECS + 20 <= HOST_BOOT_CEILING_SECS);
+        }
     }
 }

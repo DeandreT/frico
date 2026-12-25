@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from typing import Any
 import unittest
+from unittest import mock
 
 from frico_xr_driver.smoke import REPO_ROOT, DriverSmokeError
 from frico_xr_driver.smoke import main as cli_main
@@ -22,6 +23,7 @@ from frico_xr_driver.stereo_frame import (
     DEFAULT_STEREO_SRC_PATH,
     DEFAULT_VULKAN_INCLUDE_DIR,
     EXPECTED_SIMULATED_SYSTEM_NAME,
+    _compile_openxr_client,
     _visible_encoded_rustflags,
     compile_stereo_frame_client,
     evaluate_stereo_frame_outcome,
@@ -529,6 +531,7 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
             self.assertEqual(int.from_bytes(raw[18:20], "little"), 183)  # EM_AARCH64
             self.assertLessEqual(len(raw), 2 * 1024**2)
             self.assertIn(b"/lib/ld-linux-aarch64.so.1\0", raw)
+            self.assertNotIn(b"audio-barrier requires --mode render --frames 2", raw)
 
     def test_visible_encoded_rustflags_remaps_roots_and_refuses_bad_inputs(
         self,
@@ -654,6 +657,285 @@ class TestStereoFrameDiagnostic(unittest.TestCase):
                 b".cargo",
             ):
                 self.assertNotIn(forbidden, raw1)
+
+    def test_audio_barrier_rejects_incompatible_options_and_wires_feature(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-audio-barrier-refusal-") as td:
+            tmp = Path(td)
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    work_dir=tmp,
+                    visible_capture=True,
+                    audio_barrier=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    work_dir=tmp,
+                    arch="host",
+                    audio_barrier=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    work_dir=tmp,
+                    arch="aarch64",
+                    glibc_target="aarch64-linux-gnu.2.38",
+                    audio_barrier=True,
+                )
+            alt_crate = tmp / "alt"
+            (alt_crate / "src").mkdir(parents=True)
+            (alt_crate / "Cargo.toml").write_text(
+                "[package]\nname='x'\n", encoding="utf-8"
+            )
+            alt_main = alt_crate / "src/main.rs"
+            alt_main.write_text("fn main() {}\n", encoding="utf-8")
+            with self.assertRaises(DriverSmokeError):
+                compile_stereo_frame_client(
+                    tmp / "out",
+                    src_path=alt_main,
+                    work_dir=tmp,
+                    arch="aarch64",
+                    audio_barrier=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                _compile_openxr_client(
+                    tmp / "out",
+                    manifest=DEFAULT_STEREO_SRC_PATH.parent.parent / "Cargo.toml",
+                    bin_name="stereo-frame",
+                    features=("--features", "audio-barrier"),
+                    openxr_include_dir=DEFAULT_OPENXR_INCLUDE_DIR,
+                    vulkan_include_dir=DEFAULT_VULKAN_INCLUDE_DIR,
+                    work_dir=tmp,
+                    arch="aarch64",
+                    glibc_target="aarch64-linux-gnu.2.34",
+                    timeout_seconds=60,
+                    visible_capture=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                _compile_openxr_client(
+                    tmp / "out",
+                    manifest=DEFAULT_STEREO_SRC_PATH.parent.parent / "Cargo.toml",
+                    bin_name="stereo-frame",
+                    features=(),
+                    openxr_include_dir=DEFAULT_OPENXR_INCLUDE_DIR,
+                    vulkan_include_dir=DEFAULT_VULKAN_INCLUDE_DIR,
+                    work_dir=tmp,
+                    arch="aarch64",
+                    glibc_target="aarch64-linux-gnu.2.34",
+                    timeout_seconds=60,
+                    visible_capture=True,
+                    audio_barrier=True,
+                )
+            with self.assertRaises(DriverSmokeError):
+                _compile_openxr_client(
+                    tmp / "out",
+                    manifest=DEFAULT_STEREO_SRC_PATH.parent.parent / "Cargo.toml",
+                    bin_name="stereo-frame",
+                    features=(),
+                    openxr_include_dir=DEFAULT_OPENXR_INCLUDE_DIR,
+                    vulkan_include_dir=DEFAULT_VULKAN_INCLUDE_DIR,
+                    work_dir=tmp,
+                    arch="host",
+                    glibc_target="aarch64-linux-gnu.2.34",
+                    timeout_seconds=60,
+                    audio_barrier=True,
+                )
+            with mock.patch(
+                "frico_xr_driver.stereo_frame._compile_openxr_client",
+                return_value=tmp / "stub",
+            ) as mocked:
+                compile_stereo_frame_client(tmp / "default", work_dir=tmp)
+                self.assertEqual(mocked.call_args.kwargs["features"], ())
+                self.assertFalse(mocked.call_args.kwargs["visible_capture"])
+                self.assertFalse(mocked.call_args.kwargs["audio_barrier"])
+
+                compile_stereo_frame_client(
+                    tmp / "visible", work_dir=tmp, visible_capture=True
+                )
+                self.assertEqual(mocked.call_args.kwargs["features"], ())
+                self.assertTrue(mocked.call_args.kwargs["visible_capture"])
+                self.assertFalse(mocked.call_args.kwargs["audio_barrier"])
+
+                compile_stereo_frame_client(
+                    tmp / "barrier", work_dir=tmp, audio_barrier=True
+                )
+                self.assertEqual(mocked.call_args.kwargs["features"], ())
+                self.assertFalse(mocked.call_args.kwargs["visible_capture"])
+                self.assertTrue(mocked.call_args.kwargs["audio_barrier"])
+
+    @unittest.skipUnless(
+        HAS_OXR_VK_HDRS and HAS_SYSTEM_VISIBLE_TOOLS,
+        "Requires /usr/bin nightly Cargo, rustc, Zig, and Khronos headers",
+    )
+    def test_audio_barrier_isolates_compiler_env_from_hostile_caller_flags(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-audio-barrier-env-") as td:
+            tmp = Path(td).resolve()
+            captured: dict[str, Any] = {}
+
+            def fake_std(
+                cargo: str,
+                manifest: Path,
+                build: Path,
+                env: dict[str, str],
+                arch: str,
+                deadline: float,
+                timeout: int,
+            ) -> tuple[list[str], Path]:
+                captured["std_env"] = dict(env)
+                return [], Path("/usr/lib/rustlib/sysroot")
+
+            def fake_build(
+                cmd: list[str],
+                env: dict[str, str],
+                cwd: Path,
+                arch: str,
+                deadline: float,
+                timeout: int,
+            ) -> str:
+                captured["cmd"] = list(cmd)
+                captured["env"] = dict(env)
+                artifact = cwd / "target/aarch64-unknown-linux-gnu/release/stereo-frame"
+                artifact.parent.mkdir(parents=True, exist_ok=True)
+                artifact.write_bytes(b"\x7fELFdummy")
+                return ""
+
+            hostile_env = {
+                "PATH": f"{tmp / 'hostile-bin'}:/usr/bin:/bin",
+                "RUSTC": str(tmp / "hostile-rustc"),
+                "RUSTC_WRAPPER": str(tmp / "hostile-wrapper"),
+                "RUSTC_WORKSPACE_WRAPPER": str(tmp / "hostile-workspace-wrapper"),
+                "RUSTFLAGS": "--cfg=hostile_flag -C link-arg=-Wl,--hostile",
+                "CARGO_ENCODED_RUSTFLAGS": "--cfg=hostile_encoded",
+                "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "--cfg=hostile_target",
+                "CARGO_BUILD_RUSTC": str(tmp / "hostile-build-rustc"),
+                "CARGO_BUILD_RUSTC_WRAPPER": str(tmp / "hostile-build-wrapper"),
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": str(
+                    tmp / "hostile-build-ws-wrapper"
+                ),
+                "CARGO_HOME": str(tmp / "hostile-cargo-home"),
+                "RUSTUP_HOME": str(tmp / "hostile-rustup-home"),
+                "BINDGEN_EXTRA_CLANG_ARGS": "--hostile-bindgen",
+            }
+            with (
+                mock.patch.dict(os.environ, hostile_env, clear=False),
+                mock.patch(
+                    "frico_xr_driver.stereo_frame._stereo_arm64_std",
+                    side_effect=fake_std,
+                ),
+                mock.patch(
+                    "frico_xr_driver.stereo_frame._run_stereo_build",
+                    side_effect=fake_build,
+                ),
+            ):
+                compile_stereo_frame_client(
+                    tmp / "stereo-barrier-stub",
+                    work_dir=tmp,
+                    arch="aarch64",
+                    timeout_seconds=120,
+                    audio_barrier=True,
+                )
+
+            cmd: list[str] = captured["cmd"]
+            env: dict[str, str] = captured["env"]
+            self.assertTrue(Path(cmd[0]).resolve().is_relative_to("/usr/bin"))
+            self.assertIn("audio-barrier", cmd)
+            self.assertNotIn("visible-capture", cmd)
+            self.assertEqual(env["PATH"], "/usr/bin:/bin")
+            self.assertTrue(Path(env["RUSTC"]).resolve().is_relative_to("/usr/bin"))
+            self.assertEqual(env["RUSTC_WRAPPER"], "")
+            self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
+            self.assertNotIn("RUSTFLAGS", env)
+            self.assertNotIn("CARGO_BUILD_RUSTC", env)
+            self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", env)
+            self.assertNotIn("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", env)
+            self.assertNotIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", env)
+            self.assertNotIn("BINDGEN_EXTRA_CLANG_ARGS", env)
+            self.assertNotEqual(env["CARGO_HOME"], hostile_env["CARGO_HOME"])
+            self.assertNotEqual(env["RUSTUP_HOME"], hostile_env["RUSTUP_HOME"])
+            self.assertTrue(Path(env["CARGO_HOME"]).resolve().is_relative_to(tmp))
+            encoded = env["CARGO_ENCODED_RUSTFLAGS"]
+            self.assertTrue(encoded.startswith("-Zthreads=4\x1f--remap-path-prefix="))
+            self.assertNotIn("hostile", encoded)
+
+    @unittest.skipUnless(
+        HAS_OXR_VK_HDRS and HAS_SYSTEM_VISIBLE_TOOLS,
+        "Requires /usr/bin nightly Cargo, rustc, Zig, and Khronos headers",
+    )
+    def test_audio_barrier_arm64_cross_compile_ignores_hostile_wrappers(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="frico-stereo-barrier-arm64-") as td:
+            tmp = Path(td).resolve()
+            sentinel = tmp / "hostile-ran"
+            hostile_bin = tmp / "hostile-bin"
+            hostile_bin.mkdir(mode=0o700)
+            trap_script = f"#!/bin/sh\necho hit > {sentinel}\nexit 99\n"
+            for name in (
+                "wrapper",
+                "ws-wrapper",
+                "cargo",
+                "rustc",
+                "zig",
+            ):
+                script = hostile_bin / name
+                script.write_text(trap_script, encoding="utf-8")
+                script.chmod(0o700)
+            hostile_cargo_home = tmp / "hostile-cargo"
+            hostile_cargo_home.mkdir(mode=0o700)
+            (hostile_cargo_home / "config.toml").write_text(
+                f'[build]\nrustc-wrapper = "{hostile_bin / "wrapper"}"\n'
+                f'rustc-workspace-wrapper = "{hostile_bin / "ws-wrapper"}"\n'
+                'rustflags = ["--cfg=hostile_config"]\n',
+                encoding="utf-8",
+            )
+            hostile_env = {
+                "PATH": f"{hostile_bin}:/usr/bin:/bin",
+                "RUSTC": str(hostile_bin / "rustc"),
+                "RUSTC_WRAPPER": str(hostile_bin / "wrapper"),
+                "RUSTC_WORKSPACE_WRAPPER": str(hostile_bin / "ws-wrapper"),
+                "RUSTFLAGS": "--cfg=hostile_flag -C link-arg=-Wl,--hostile",
+                "CARGO_ENCODED_RUSTFLAGS": "--cfg=hostile_encoded",
+                "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "--cfg=hostile_target",
+                "CARGO_BUILD_RUSTC_WRAPPER": str(hostile_bin / "wrapper"),
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": str(hostile_bin / "ws-wrapper"),
+                "CARGO_HOME": str(hostile_cargo_home),
+                "RUSTUP_HOME": str(tmp / "hostile-rustup"),
+                "BINDGEN_EXTRA_CLANG_ARGS": "--hostile-bindgen-arg",
+            }
+            with mock.patch.dict(os.environ, hostile_env, clear=False):
+                barrier_bin = compile_stereo_frame_client(
+                    tmp / "stereo-audio-barrier",
+                    work_dir=tmp,
+                    arch="aarch64",
+                    timeout_seconds=120,
+                    audio_barrier=True,
+                )
+            self.assertFalse(sentinel.exists())
+            barrier_raw = barrier_bin.read_bytes()
+            self.assertEqual(barrier_raw[:4], b"\x7fELF")
+            self.assertEqual(barrier_raw[4:6], b"\x02\x01")
+            self.assertEqual(int.from_bytes(barrier_raw[18:20], "little"), 183)
+            self.assertLessEqual(len(barrier_raw), 2 * 1024**2)
+            self.assertIn(b"/lib/ld-linux-aarch64.so.1\0", barrier_raw)
+            self.assertIn(
+                b"audio-barrier requires --mode render --frames 2", barrier_raw
+            )
+            self.assertIn(b"frico-xr\0", barrier_raw)
+            self.assertNotIn(b"/run/xr/captured", barrier_raw)
+            for forbidden in (
+                str(tmp).encode(),
+                str(REPO_ROOT.resolve()).encode(),
+                str(Path.home().resolve()).encode(),
+                b"stereo-aarch64-",
+                b".rustup",
+                b".cargo",
+            ):
+                self.assertNotIn(forbidden, barrier_raw)
 
 
 if __name__ == "__main__":

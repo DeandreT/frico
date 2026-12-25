@@ -58,6 +58,11 @@ EXPECTED_CHANNELS: Final[int] = 2
 CONSOLE_HEADER_PREFIX: Final[str] = "FRICO_USER_AUDIO "
 CONSOLE_FOOTER: Final[str] = "FRICO_USER_AUDIO_END"
 _MAX_EVIDENCE_LINES: Final[int] = 64
+_FORBIDDEN_COMBINED_MARKERS: Final[tuple[str, ...]] = (
+    "FRICO_USER_GRAPHICS",
+    "FRICO_USER_XR",
+    "FRICO_USER_AV",
+)
 
 _REQUIRED_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -183,19 +188,23 @@ def _extract_block(
 
     for raw_line in console_text.splitlines():
         line = raw_line.rstrip("\r")
+        if any(marker in line for marker in _FORBIDDEN_COMBINED_MARKERS):
+            raise UserAudioContractError("audio_unexpected_evidence")
         if line == header:
             if fields is not None or found_block is not None:
                 raise UserAudioContractError("audio_duplicate_evidence")
             fields = {}
             continue
         if fields is None:
-            if line.startswith(CONSOLE_HEADER_PREFIX):
+            if "FRICO_USER_AUDIO" in line:
                 raise UserAudioContractError("audio_header_mismatch")
             continue
         if line == CONSOLE_FOOTER:
             found_block = fields
             fields = None
             continue
+        if "FRICO_USER_AUDIO" in line:
+            raise UserAudioContractError("audio_header_mismatch")
         if len(fields) >= _MAX_EVIDENCE_LINES:
             raise UserAudioContractError("audio_evidence_too_large")
         key, sep, value = line.partition("=")

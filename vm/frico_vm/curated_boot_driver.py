@@ -192,6 +192,7 @@ _INITRAMFS_RESERVED = frozenset(
         "boot-services",
         "boot-user-services",
         "boot-user-audio",
+        "boot-user-xr-audio",
         "user-audio",
         "user-service-payload",
         "target-index",
@@ -464,12 +465,16 @@ def _build_trusted_guest_artifacts(
     user_graphics_manifest: Callable[[bytes], str] | None = None,
     user_xr_manifest: Callable[[bytes], str] | None = None,
     user_audio_client: Callable[[bytes], str] | None = None,
+    user_xr_audio: bool = False,
 ) -> _TrustedBootArtifacts:
     """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
-    if user_xr_manifest is not None and user_graphics_manifest is None:
-        raise FixtureError("fixture_invalid")
-    if user_audio_client is not None and (
-        user_graphics_manifest is not None or user_xr_manifest is not None
+    has_gfx = user_graphics_manifest is not None
+    has_xr = user_xr_manifest is not None
+    has_audio = user_audio_client is not None
+    if type(user_xr_audio) is not bool or (
+        not (has_gfx and has_xr and has_audio)
+        if user_xr_audio
+        else (has_xr and not has_gfx) or (has_audio and (has_gfx or has_xr))
     ):
         raise FixtureError("fixture_invalid")
     verify_guest_source_bundle(repo_root)
@@ -902,6 +907,13 @@ def _run_curated_boot(
                     require_services=include_boot_services,
                     require_user_services=user_mode,
                 )
+                if (
+                    evidence_err is None
+                    and initramfs_builder is None
+                    and b"FRICO_USER_" in console
+                ):
+                    evidence_err = "boot_invalid_evidence"
+                    guest_result = "invalid_evidence"
                 report["guest_result"] = guest_result
                 report["clean_shutdown"] = (
                     evidence_err is None and stop is None and rc == 0
