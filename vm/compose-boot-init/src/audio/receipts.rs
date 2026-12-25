@@ -18,7 +18,7 @@ use super::session::{PICO4_MIN_QUANTUM, TARGET_FRAMES};
 use crate::{Check, is_hex};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct PositiveReceipts {
+pub(crate) struct PositiveReceipts {
     pub(super) format: String,
     pub(super) rate: u32,
     pub(super) channels: u32,

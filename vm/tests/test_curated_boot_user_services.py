@@ -267,6 +267,20 @@ class UserServicesDriverStubTests(_StubSealedVolumeMixin):
             self.assertFalse(report["qemu_started"])
             self.assertEqual(started, [])
 
+    def test_user_services_rejects_unexpected_user_mode_markers(self) -> None:
+        for extra in (
+            b"FRICO_USER_GRAPHICS ",
+            b"FRICO_USER_XR ",
+            b"FRICO_USER_AUDIO ",
+            b"FRICO_USER_AV ",
+        ):
+            with self.subTest(extra=extra):
+                report, _, _ = self._boot(
+                    lambda n, c, marker=extra: _good(n, c) + marker + b"x\n"
+                )
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["error"], "boot_invalid_evidence")
+
 
 class UserServicePayloadAndCliTests(unittest.TestCase):
     @classmethod

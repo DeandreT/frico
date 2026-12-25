@@ -18,7 +18,7 @@ use std::{
 mod process;
 use process::{Process, TERM_GRACE, check_interrupted, handle_signals, pause_until};
 
-use super::{CGROUP, FRAME_LIMIT, OUTPUT, POLICY, PREFIX, SESSION, UNIT};
+use super::{CGROUP, Coexist, FRAME_LIMIT, OUTPUT, POLICY, PREFIX, SESSION, UNIT};
 use crate::{
     Check, SYSTEMCTL, bounded_read, digest,
     services::{parse::parse_proc_status_uid_gid, run_bounded},
@@ -33,6 +33,7 @@ const LOG_LIMIT: u64 = 256 * 1024;
 const START_TIME: Duration = Duration::from_secs(85);
 const TOOL_TIME: Duration = Duration::from_secs(12);
 const XR_POST_REPAINT_WAIT: Duration = Duration::from_secs(90);
+pub(crate) const XR_AUDIO_POST_REPAINT_WAIT: Duration = Duration::from_secs(195);
 const USER_RUNTIME: &str = "/run/user/1000";
 const CLIENT: &str = "/run/frico-gfx/bin/client";
 
@@ -191,7 +192,7 @@ fn capture(game: &Process, filename: &str) -> Check {
     })
 }
 
-fn run_worker(xr_coexist: bool) -> Check {
+fn run_worker(coexist: Coexist) -> Check {
     handle_signals().map_err(|_| "graphics_worker")?;
     official_process(std::process::id())?;
     OpenOptions::new()
@@ -205,8 +206,14 @@ fn run_worker(xr_coexist: bool) -> Check {
         .open(path("gamescope.log"))
         .map_err(|_| "graphics_log")?;
     let log_err = log.try_clone().map_err(|_| "graphics_log")?;
+    let mut gamescope = tool("gamescope");
+    if coexist == Coexist::XrAudio {
+        // Keep Gamescope's optional capture client away from the PAM session's
+        // socket. Only the audio probe should activate the stock PipeWire service.
+        gamescope.env("PIPEWIRE_RUNTIME_DIR", PREFIX);
+    }
     let mut game = Process::spawn(
-        tool("gamescope")
+        gamescope
             .args([
                 "--backend",
                 "headless",
@@ -271,13 +278,14 @@ fn run_worker(xr_coexist: bool) -> Check {
         capture(&game, "after.png")?;
         verify_stack(Some(game.pid()))?;
         fs::write(path("ready"), b"frames\n").map_err(|_| "graphics_worker")?;
-        let post_wait = if xr_coexist {
-            XR_POST_REPAINT_WAIT
-        } else {
-            TOOL_TIME
+        let post_wait = match coexist {
+            Coexist::None => TOOL_TIME,
+            Coexist::Xr => XR_POST_REPAINT_WAIT,
+            Coexist::XrAudio => XR_AUDIO_POST_REPAINT_WAIT,
         };
+        let keep_socket = coexist != Coexist::None;
         wait_for(&game, post_wait, "graphics_worker", || {
-            if xr_coexist
+            if keep_socket
                 && !fs::symlink_metadata(format!("{USER_RUNTIME}/gamescope-0"))
                     .is_ok_and(|m| m.file_type().is_socket())
             {
@@ -305,8 +313,8 @@ fn run_worker(xr_coexist: bool) -> Check {
     Ok(())
 }
 
-pub fn worker(xr_coexist: bool) -> Check {
-    let result = run_worker(xr_coexist);
+pub fn worker(coexist: Coexist) -> Check {
+    let result = run_worker(coexist);
     if let Err(reason) = result {
         let _ = fs::write(path("failed"), reason);
     }
@@ -374,7 +382,29 @@ fn verify_graphics_live(expected_worker: u32) -> Check {
     Ok(())
 }
 
-pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>) -> Check {
+enum NestedOutcome {
+    None,
+    Xr(Vec<u8>),
+    XrAudio(Box<crate::xr::CombinedXrAudioOutcome>),
+}
+
+pub fn run(
+    nonce: &str,
+    context: &str,
+    manifest: &str,
+    xr_manifest: Option<&str>,
+    audio: Option<(&str, bool)>,
+) -> Check {
+    if let Some((audio_client_sha, audio_negative)) = audio {
+        if xr_manifest.is_none() {
+            return Err("av_input");
+        }
+        crate::audio::verify_static_and_pre_activation(
+            audio_client_sha,
+            audio_negative,
+            "audio_pre_activation_before_gamescope",
+        )?;
+    }
     systemctl("start")?;
     let flow = (|| {
         wait_marker("ready", b"frames\n", Duration::from_secs(125))?;
@@ -393,10 +423,23 @@ pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>
             bounded_read(&path("before.png"), FRAME_LIMIT).map_err(|_| "graphics_capture")?;
         let after =
             bounded_read(&path("after.png"), FRAME_LIMIT).map_err(|_| "graphics_capture")?;
-        let xr_report = if xr_manifest.is_some() {
-            Some(crate::xr::run(|| verify_graphics_live(worker_pid))?)
-        } else {
-            None
+        let nested = match (xr_manifest, audio) {
+            (Some(_), Some((audio_client_sha, audio_negative))) => {
+                crate::audio::verify_pre_activation(
+                    audio_negative,
+                    "audio_pre_activation_after_gamescope",
+                )?;
+                NestedOutcome::XrAudio(Box::new(crate::xr::run_with_audio(
+                    audio_client_sha,
+                    audio_negative,
+                    || verify_graphics_live(worker_pid),
+                )?))
+            }
+            (Some(_), None) => {
+                NestedOutcome::Xr(crate::xr::run(|| verify_graphics_live(worker_pid))?)
+            }
+            (None, None) => NestedOutcome::None,
+            (None, Some(_)) => return Err("av_input"),
         };
         OpenOptions::new()
             .write(true)
@@ -404,10 +447,10 @@ pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>
             .open(path("stop"))
             .map_err(|_| "graphics_teardown")?;
         wait_marker("done", b"stopped\n", TOOL_TIME)?;
-        Ok((before, after, xr_report))
+        Ok((before, after, nested))
     })();
     let stopped = systemctl("stop");
-    let (before, after, xr_report) = flow?;
+    let (before, after, nested) = flow?;
     stopped?;
     if !pids()?.is_empty() {
         return Err("graphics_teardown");
@@ -423,7 +466,9 @@ pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>
         fs::remove_file(path(name)).map_err(|_| "graphics_teardown")?;
     }
     fs::remove_dir(OUTPUT).map_err(|_| "graphics_teardown")?;
-    if xr_manifest.is_some() {
+    if audio.is_some() {
+        crate::audio::verify_no_leftover_workers_and_zero_failed_units(SESSION)?;
+    } else if xr_manifest.is_some() {
         crate::xr::verify_no_failed_user_units()?;
     }
     let mut out = io::stdout().lock();
@@ -435,8 +480,37 @@ pub fn run(nonce: &str, context: &str, manifest: &str, xr_manifest: Option<&str>
     emit(&mut out, &before)
         .and_then(|()| emit(&mut out, &after))
         .map_err(|_| "graphics_console")?;
-    if let (Some(xr_pin), Some(report)) = (xr_manifest, xr_report.as_deref()) {
-        crate::xr::emit_packet(&mut out, nonce, context, xr_pin, report)?;
+    match (xr_manifest, audio, nested) {
+        (Some(xr_pin), None, NestedOutcome::Xr(report)) => {
+            crate::xr::emit_packet(&mut out, nonce, context, xr_pin, &report)?;
+        }
+        (
+            Some(xr_pin),
+            Some((audio_client_sha, audio_negative)),
+            NestedOutcome::XrAudio(outcome),
+        ) => {
+            crate::xr::emit_packet(&mut out, nonce, context, xr_pin, &outcome.xr_report)?;
+            crate::audio::emit_packet(
+                &mut out,
+                nonce,
+                context,
+                audio_client_sha,
+                audio_negative,
+                &outcome.audio_graph,
+                outcome.audio_receipts.as_ref(),
+            )?;
+            crate::av::emit_av_line(
+                &mut out,
+                nonce,
+                context,
+                manifest,
+                xr_pin,
+                audio_client_sha,
+                audio_negative,
+            )?;
+        }
+        (None, None, NestedOutcome::None) => {}
+        _ => return Err("av_input"),
     }
     Ok(())
 }
@@ -453,8 +527,8 @@ fn emit(out: &mut impl Write, frame: &[u8]) -> io::Result<()> {
     let mut line = [0; 129];
     const HEX: &[u8] = b"0123456789abcdef";
     for row in frame.chunks(64) {
-        for (pair, value) in line.chunks_exact_mut(2).zip(row) {
-            pair.copy_from_slice(&[HEX[usize::from(value >> 4)], HEX[usize::from(value & 15)]]);
+        for (pair, value) in line.as_chunks_mut::<2>().0.iter_mut().zip(row) {
+            *pair = [HEX[usize::from(value >> 4)], HEX[usize::from(value & 15)]];
         }
         line[row.len() * 2] = b'\n';
         out.write_all(&line[..=row.len() * 2])?;

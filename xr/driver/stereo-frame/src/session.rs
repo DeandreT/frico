@@ -465,6 +465,13 @@ impl<'a> Session<'a> {
             if !submitted {
                 return Err("stereo frame render/readback/submission failed");
             }
+            #[cfg(feature = "audio-barrier")]
+            if report.rendered_frames_submitted == 1 {
+                if !first_frame_barrier_ready(options, report) {
+                    return Err("audio barrier requires verified first stereo frame");
+                }
+                crate::audio_barrier::wait_after_first_frame()?;
+            }
             #[cfg(feature = "visible-capture")]
             if capture_acknowledged(report.rendered_frames_submitted)?
                 && report.rendered_frames_submitted >= 2
@@ -599,4 +606,93 @@ fn capture_acknowledged(submitted: u32) -> Result<bool, &'static str> {
     std::fs::rename("/run/xr/count.tmp", "/run/xr/count")
         .map_err(|_| "capture progress was not published")?;
     Ok(std::fs::File::open("/run/xr/captured").is_ok())
+}
+
+#[cfg(feature = "audio-barrier")]
+fn first_frame_barrier_ready(options: &Options, report: &Report) -> bool {
+    options.mode == Mode::Render
+        && options.frames == 2
+        && report.rendered_frames_submitted == 1
+        && lifecycle::frames_ok(&report.frames, 1, 1)
+}
+
+#[cfg(all(test, feature = "audio-barrier"))]
+mod audio_barrier_gate_tests {
+    use super::*;
+
+    fn verified_eye(hash: u64) -> EyeReport {
+        EyeReport {
+            acquire_result: Some(XrCode(XR_SUCCESS)),
+            wait_result: Some(XrCode(XR_SUCCESS)),
+            render_submitted: true,
+            readback_verified: true,
+            pixel_fnv1a: hash,
+            release_result: Some(XrCode(XR_SUCCESS)),
+            ..EyeReport::default()
+        }
+    }
+
+    fn verified_first_frame() -> FrameReport {
+        FrameReport {
+            frame_index: 0,
+            wait_frame_result: XrCode(XR_SUCCESS),
+            should_render: true,
+            predicted_display_time: 100,
+            predicted_display_period: 16_000_000,
+            begin_frame_result: XrCode(XR_SUCCESS),
+            locate_views_result: Some(XrCode(XR_SUCCESS)),
+            located_view_count: 2,
+            views_orientation_valid: true,
+            views_position_valid: true,
+            views_math_valid: true,
+            stereo_view_separation_m: Some(0.063),
+            locate_space_result: Some(XrCode(XR_SUCCESS)),
+            space_orientation_valid: true,
+            space_position_valid: true,
+            space_math_valid: true,
+            left_eye: verified_eye(1),
+            right_eye: verified_eye(2),
+            distinct_eye_renders: true,
+            submitted_layer_count: 1,
+            submitted_projection_views: 2,
+            end_frame_result: Some(XrCode(XR_SUCCESS)),
+        }
+    }
+
+    #[test]
+    fn first_frame_barrier_requires_verified_render_readback_and_submission() {
+        let options = Options {
+            mode: Mode::Render,
+            frames: 2,
+            wait_frames: 16,
+            allow_software: true,
+        };
+        let mut report = Report::new(options);
+        report.rendered_frames_submitted = 1;
+        report.frames.push(verified_first_frame());
+        assert!(first_frame_barrier_ready(&options, &report));
+
+        // Missing readback verification must block the barrier.
+        let mut unverified_readback = Report::new(options);
+        let mut bad_frame = verified_first_frame();
+        bad_frame.right_eye.readback_verified = false;
+        unverified_readback.rendered_frames_submitted = 1;
+        unverified_readback.frames.push(bad_frame);
+        assert!(!first_frame_barrier_ready(&options, &unverified_readback));
+
+        // Failed xrEndFrame submission must block the barrier.
+        let mut failed_submit = Report::new(options);
+        let mut bad_submit = verified_first_frame();
+        bad_submit.end_frame_result = Some(XrCode(XR_ERROR_CALL_ORDER_INVALID));
+        failed_submit.rendered_frames_submitted = 1;
+        failed_submit.frames.push(bad_submit);
+        assert!(!first_frame_barrier_ready(&options, &failed_submit));
+
+        // Non-two-frame requests must never pass the gate.
+        let three_frames = Options {
+            frames: 3,
+            ..options
+        };
+        assert!(!first_frame_barrier_ready(&three_frames, &report));
+    }
 }

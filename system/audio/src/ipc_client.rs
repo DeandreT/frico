@@ -34,6 +34,11 @@ const REQUESTED_LATENCY_PROP: &CStr = c"256/48000";
 // well below half of SEQUENCE_PERIOD (1_048_576) to preserve bijective frame identity.
 const AUTOCONNECT_MAX_PRIMING_FRAMES: usize = 480_000;
 const AUTOCONNECT_MAX_START_FRAME: u32 = 480_000;
+// Bounded combined XR+audio hold extensions (applied at most once after
+// verification / signal / connect; never relaxes general --timeout-ms <= 60s).
+pub(crate) const COMBINED_HOLD_EXTENSION_MS: u64 = 85_000;
+pub(crate) const COMBINED_NEGATIVE_HOLD_MS: u64 = 105_000;
+pub(crate) const COMBINED_PRODUCER_POST_SIGNAL_MS: u64 = 135_000;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static START_EMITTING: AtomicBool = AtomicBool::new(true);
@@ -46,6 +51,7 @@ pub(crate) struct ProducerOptions {
     pub(crate) autoconnect: bool,
     pub(crate) connected_file: Option<PathBuf>,
     pub(crate) ready_file: Option<PathBuf>,
+    pub(crate) combined_hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +64,7 @@ pub(crate) struct ConsumerOptions {
     pub(crate) ready_file: Option<PathBuf>,
     pub(crate) verified_file: Option<PathBuf>,
     pub(crate) hold_signal: bool,
+    pub(crate) combined_hold: bool,
 }
 
 const fn stream_connect_flags(autoconnect: bool) -> u32 {
@@ -69,7 +76,10 @@ const fn stream_connect_flags(autoconnect: bool) -> u32 {
 }
 
 fn write_marker_exclusive(path: &Path, content: &[u8]) -> Result<(), &'static str> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("invalid_marker_path")?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("invalid_marker_path")?;
     if path.file_name().is_none() {
         return Err("invalid_marker_path");
     }
@@ -143,18 +153,35 @@ fn verify_unprivileged_runtime_dir() -> Result<(), &'static str> {
         return Err("missing_runtime_dir");
     }
     let meta = fs::symlink_metadata(Path::new(&dir)).map_err(|_| "missing_runtime_dir")?;
-    if !meta.file_type().is_dir() || meta.uid() != euid || (meta.permissions().mode() & 0o7777) != 0o700
+    if !meta.file_type().is_dir()
+        || meta.uid() != euid
+        || (meta.permissions().mode() & 0o7777) != 0o700
     {
         return Err("invalid_runtime_dir");
     }
     Ok(())
 }
 
+fn extend_deadline_once(
+    deadline: &mut Instant,
+    extended: &mut bool,
+    now: Instant,
+    extension_ms: u64,
+) {
+    if !*extended {
+        *extended = true;
+        let target = now + Duration::from_millis(extension_ms);
+        if target > *deadline {
+            *deadline = target;
+        }
+    }
+}
+
 /// Iterate PipeWire's mainloop control with bounded 50ms slices until `should_stop` returns true.
 unsafe fn run_loop_until(
     pw_loop: *mut PwLoop,
-    deadline: Instant,
-    mut should_stop: impl FnMut() -> bool,
+    deadline: &mut Instant,
+    mut should_stop: impl FnMut(&mut Instant) -> bool,
 ) -> Result<(), &'static str> {
     let loop_ref = unsafe { pw_loop.as_ref() }.ok_or("null_loop")?;
     let ctrl_iface = unsafe { loop_ref.control.as_ref() }.ok_or("null_loop_control")?;
@@ -167,7 +194,10 @@ unsafe fn run_loop_until(
     };
     // SAFETY: enter/iterate/leave belong to the live pw_loop owned by this thread.
     unsafe { enter(data) };
-    while Instant::now() < deadline && !STOP_REQUESTED.load(Ordering::SeqCst) && !should_stop() {
+    while Instant::now() < *deadline
+        && !STOP_REQUESTED.load(Ordering::SeqCst)
+        && !should_stop(deadline)
+    {
         let rem_ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis()
@@ -407,8 +437,8 @@ pub(crate) fn run_producer(lib: &Library, options: &ProducerOptions) -> Result<(
     }
     let api = StreamApi::load(lib)
         .ok_or_else(|| refusal(40, format_args!("missing libpipewire stream symbols")))?;
-    let c_name =
-        CString::new(options.node_name.as_str()).map_err(|_| emit_client_error("producer", "bad_name"))?;
+    let c_name = CString::new(options.node_name.as_str())
+        .map_err(|_| emit_client_error("producer", "bad_name"))?;
 
     let mut argc = 0;
     let mut argv = ptr::null_mut();
@@ -486,7 +516,8 @@ fn run_producer_initialized(
             )
         }
     };
-    let stream = NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
+    let stream =
+        NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
     let Some(stream) = stream else {
         unsafe {
             let _ = (api.core_disconnect)(core.as_ptr());
@@ -537,12 +568,13 @@ fn run_producer_initialized(
     };
     let mut connected_written = false;
     let mut ready_written = false;
+    let mut hold_extended = false;
     let loop_res = if connect_rc < 0 {
         Err("stream_connect_failed")
     } else {
-        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
+        let mut deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
         unsafe {
-            run_loop_until(pw_loop, deadline, || {
+            run_loop_until(pw_loop, &mut deadline, |deadline| {
                 if state.paused_seen && !connected_written {
                     connected_written = true;
                     if let Some(path) = options.connected_file.as_deref()
@@ -557,6 +589,25 @@ fn run_producer_initialized(
                         && let Err(code) = write_marker_exclusive(path, b"streaming\n")
                     {
                         state.error_code = Some(code);
+                    }
+                }
+                if options.combined_hold && !hold_extended {
+                    if options.wait_signal {
+                        if START_EMITTING.load(Ordering::SeqCst) {
+                            extend_deadline_once(
+                                deadline,
+                                &mut hold_extended,
+                                Instant::now(),
+                                COMBINED_PRODUCER_POST_SIGNAL_MS,
+                            );
+                        }
+                    } else if connected_written {
+                        extend_deadline_once(
+                            deadline,
+                            &mut hold_extended,
+                            Instant::now(),
+                            COMBINED_NEGATIVE_HOLD_MS,
+                        );
                     }
                 }
                 state.error_code.is_some()
@@ -683,7 +734,8 @@ fn run_consumer_initialized(
             )
         }
     };
-    let stream = NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
+    let stream =
+        NonNull::new(unsafe { (api.stream_new)(core.as_ptr(), node_name.as_ptr(), props) });
     let Some(stream) = stream else {
         unsafe {
             let _ = (api.core_disconnect)(core.as_ptr());
@@ -749,12 +801,13 @@ fn run_consumer_initialized(
     let mut connected_written = false;
     let mut ready_written = false;
     let mut verified_written = false;
+    let mut hold_extended = false;
     let loop_res = if connect_rc < 0 {
         Err("stream_connect_failed")
     } else {
-        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
+        let mut deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
         unsafe {
-            run_loop_until(pw_loop, deadline, || {
+            run_loop_until(pw_loop, &mut deadline, |deadline| {
                 if state.paused_seen && !connected_written {
                     connected_written = true;
                     if let Some(path) = options.connected_file.as_deref()
@@ -774,6 +827,14 @@ fn run_consumer_initialized(
                 if state.error_code.is_some() {
                     return true;
                 }
+                if options.combined_hold && !options.hold_signal && connected_written {
+                    extend_deadline_once(
+                        deadline,
+                        &mut hold_extended,
+                        Instant::now(),
+                        COMBINED_NEGATIVE_HOLD_MS,
+                    );
+                }
                 match state.verifier.outcome() {
                     VerifierOutcome::Pending => false,
                     VerifierOutcome::Rejected(_) => true,
@@ -785,6 +846,14 @@ fn run_consumer_initialized(
                             {
                                 state.error_code = Some(code);
                                 return true;
+                            }
+                            if options.combined_hold && options.hold_signal {
+                                extend_deadline_once(
+                                    deadline,
+                                    &mut hold_extended,
+                                    Instant::now(),
+                                    COMBINED_HOLD_EXTENSION_MS,
+                                );
                             }
                         }
                         !options.hold_signal
@@ -885,6 +954,49 @@ mod tests {
         assert_eq!(check_hold_release(false, true), Ok(()));
         assert_eq!(check_hold_release(true, true), Ok(()));
         assert_eq!(check_hold_release(true, false), Err("hold_timeout"));
+    }
+
+    #[test]
+    fn combined_hold_deadline_extension_is_bounded_and_single_use() {
+        let base = Instant::now();
+        let mut deadline = base + Duration::from_secs(50);
+        let mut extended = false;
+        let t1 = base + Duration::from_secs(12);
+        extend_deadline_once(&mut deadline, &mut extended, t1, COMBINED_HOLD_EXTENSION_MS);
+        assert!(extended);
+        assert_eq!(
+            deadline,
+            t1 + Duration::from_millis(COMBINED_HOLD_EXTENSION_MS)
+        );
+
+        // Second call must never extend again.
+        let t2 = base + Duration::from_secs(60);
+        extend_deadline_once(
+            &mut deadline,
+            &mut extended,
+            t2,
+            COMBINED_PRODUCER_POST_SIGNAL_MS,
+        );
+        assert_eq!(
+            deadline,
+            t1 + Duration::from_millis(COMBINED_HOLD_EXTENSION_MS)
+        );
+
+        // Never shortens an existing longer deadline.
+        let mut long_deadline = base + Duration::from_secs(120);
+        let mut ext2 = false;
+        extend_deadline_once(
+            &mut long_deadline,
+            &mut ext2,
+            base,
+            COMBINED_HOLD_EXTENSION_MS,
+        );
+        assert!(ext2);
+        assert_eq!(long_deadline, base + Duration::from_secs(120));
+
+        assert_eq!(COMBINED_HOLD_EXTENSION_MS, 85_000);
+        assert_eq!(COMBINED_NEGATIVE_HOLD_MS, 105_000);
+        assert_eq!(COMBINED_PRODUCER_POST_SIGNAL_MS, 135_000);
     }
 
     #[test]

@@ -4,10 +4,10 @@
 //! admission, RAM-only unit/drop-in staging, and stock package pins.
 //!
 //! Runs strictly atop `foss-compose-user-services-v1` (mutually exclusive with
-//! graphics and XR modes) under the locked UID/GID 1000 `systemd --user`
-//! manager. Stages only the two RAM wants symlinks (or WirePlumber mask in
-//! negative mode), one fixed RAM-upper PipeWire fallback-sink drop-in, and one
-//! fixed diagnostic worker unit.
+//! graphics and XR unless explicitly admitted by `/boot-user-xr-audio`) under
+//! the locked UID/GID 1000 `systemd --user` manager. Stages only the two RAM
+//! wants symlinks (or WirePlumber mask in negative mode), one fixed RAM-upper
+//! PipeWire fallback-sink drop-in, and one fixed diagnostic worker unit.
 
 use std::{
     fs::{self, DirBuilder, OpenOptions, Permissions},
@@ -26,8 +26,17 @@ mod receipts;
 pub mod routing;
 mod session;
 mod worker;
+pub(crate) use receipts::PositiveReceipts;
 pub use session::run;
+pub(crate) use session::{
+    emit_packet, finish_worker_and_receipts, poll_ready, start_worker, teardown_units,
+    verify_barrier_window, verify_live_pids_and_graph,
+    verify_no_leftover_workers_and_zero_failed_units, verify_pre_activation,
+    verify_static_and_pre_activation,
+};
 pub use worker::worker;
+#[cfg(test)]
+pub(crate) use worker::{WORKER_HOLD_STOP_TIME_COMBINED, WORKER_READY_TIME_COMBINED};
 
 pub const POLICY: &str = "foss-compose-user-audio-v1";
 pub const NEGATIVE_POLICY: &str = "foss-compose-user-audio-no-wireplumber-v1";
@@ -135,6 +144,38 @@ RuntimeDirectoryPreserve=yes\n\
 UMask=0077\n\
 LimitCORE=0\n\
 RuntimeMaxSec=140s\n\
+TimeoutStopSec=10s\n\
+KillMode=control-group\n";
+
+const XR_COEXIST_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated user audio witness (XR coexistence)\n\
+[Service]\n\
+Type=exec\n\
+ExecStart=/run/frico-audio/worker --audio-worker --xr-coexist\n\
+NoNewPrivileges=yes\n\
+RuntimeDirectory=frico-audio\n\
+RuntimeDirectoryMode=0700\n\
+RuntimeDirectoryPreserve=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+RuntimeMaxSec=155s\n\
+TimeoutStopSec=10s\n\
+KillMode=control-group\n";
+
+const XR_COEXIST_NEGATIVE_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated user audio witness (XR coexistence, WirePlumber withheld)\n\
+[Service]\n\
+Type=exec\n\
+ExecStart=/run/frico-audio/worker --audio-worker --no-wireplumber --xr-coexist\n\
+NoNewPrivileges=yes\n\
+RuntimeDirectory=frico-audio\n\
+RuntimeDirectoryMode=0700\n\
+RuntimeDirectoryPreserve=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+RuntimeMaxSec=155s\n\
 TimeoutStopSec=10s\n\
 KillMode=control-group\n";
 
@@ -278,6 +319,7 @@ struct ModeGates {
     user: bool,
     graphics: bool,
     xr: bool,
+    combined: bool,
 }
 
 fn admit_at(
@@ -295,14 +337,14 @@ fn admit_at(
         crate::user_services::require_absent(payload).map_err(|_| "audio_input")?;
         return Ok(None);
     };
+    let mode_ok = gates.user
+        && if gates.combined {
+            gates.graphics && gates.xr
+        } else {
+            !gates.graphics && !gates.xr
+        };
     let pin = client_pin
-        .filter(|value| {
-            gates.user
-                && !gates.graphics
-                && !gates.xr
-                && is_hex(value, 64)
-                && is_hex(witness_sha, 64)
-        })
+        .filter(|value| mode_ok && is_hex(value, 64) && is_hex(witness_sha, 64))
         .ok_or("audio_input")?;
     let root_meta = payload.symlink_metadata().map_err(|_| "audio_payload")?;
     if !root_meta.is_dir()
@@ -367,6 +409,7 @@ pub fn admit(
     user: bool,
     graphics: bool,
     xr: bool,
+    combined: bool,
     witness_sha: &str,
     client_pin: Option<&str>,
 ) -> Check<Option<Admission>> {
@@ -374,7 +417,12 @@ pub fn admit(
         Path::new(FLAG),
         Path::new(PAYLOAD),
         (0, 0),
-        ModeGates { user, graphics, xr },
+        ModeGates {
+            user,
+            graphics,
+            xr,
+            combined,
+        },
         witness_sha,
         client_pin,
     )
@@ -402,7 +450,13 @@ fn write_readonly_0444(path: &Path, data: &[u8], fail: &'static str) -> Check {
         .map_err(|_| fail)
 }
 
-fn configure_at(runtime: &Path, root: &Path, dev_root: &Path, negative: bool) -> Check {
+fn configure_at(
+    runtime: &Path,
+    root: &Path,
+    dev_root: &Path,
+    negative: bool,
+    xr_coexist: bool,
+) -> Check {
     const FAIL: &str = "audio_runtime";
     verify_no_hardware_devices_in(dev_root, FAIL)?;
 
@@ -423,10 +477,11 @@ fn configure_at(runtime: &Path, root: &Path, dev_root: &Path, negative: bool) ->
         .map_err(|_| FAIL)?;
     }
 
-    let unit_bytes = if negative {
-        NEGATIVE_UNIT_BYTES
-    } else {
-        UNIT_BYTES
+    let unit_bytes = match (negative, xr_coexist) {
+        (false, false) => UNIT_BYTES,
+        (true, false) => NEGATIVE_UNIT_BYTES,
+        (false, true) => XR_COEXIST_UNIT_BYTES,
+        (true, true) => XR_COEXIST_NEGATIVE_UNIT_BYTES,
     };
     write_readonly_0444(&user_units.join(UNIT), unit_bytes, FAIL)?;
 
@@ -441,8 +496,8 @@ fn configure_at(runtime: &Path, root: &Path, dev_root: &Path, negative: bool) ->
     Ok(())
 }
 
-pub fn configure(runtime: &Path, root: &Path, negative: bool) -> Check {
-    configure_at(runtime, root, Path::new("/dev"), negative)
+pub fn configure(runtime: &Path, root: &Path, negative: bool, xr_coexist: bool) -> Check {
+    configure_at(runtime, root, Path::new("/dev"), negative, xr_coexist)
 }
 
 #[cfg(test)]
@@ -522,6 +577,19 @@ mod tests {
             neg.contains("ExecStart=/run/frico-audio/worker --audio-worker --no-wireplumber\n")
         );
         assert!(neg.contains("NoNewPrivileges=yes\n"));
+        assert!(pos.contains("RuntimeMaxSec=140s\n"));
+        assert!(neg.contains("RuntimeMaxSec=140s\n"));
+
+        let c_pos = std::str::from_utf8(XR_COEXIST_UNIT_BYTES).unwrap();
+        let c_neg = std::str::from_utf8(XR_COEXIST_NEGATIVE_UNIT_BYTES).unwrap();
+        assert!(c_pos.contains("ExecStart=/run/frico-audio/worker --audio-worker --xr-coexist\n"));
+        assert!(c_pos.contains("RuntimeMaxSec=155s\n"));
+        assert!(c_neg.contains(
+            "ExecStart=/run/frico-audio/worker --audio-worker --no-wireplumber --xr-coexist\n"
+        ));
+        assert!(c_neg.contains("RuntimeMaxSec=155s\n"));
+        assert!(!c_pos.contains("/run/frico-gfx"));
+        assert!(!c_pos.contains("/run/frico-xr"));
 
         let dropin = std::str::from_utf8(FALLBACK_DROPIN_BYTES).unwrap();
         assert!(dropin.contains("libpipewire-module-fallback-sink"));
@@ -557,6 +625,7 @@ mod tests {
             user: true,
             graphics: false,
             xr: false,
+            combined: false,
         };
         assert_eq!(
             admit_at(
@@ -573,54 +642,93 @@ mod tests {
             }))
         );
 
-        // Mutually exclusive with graphics and XR; requires user services.
+        // Mutually exclusive with graphics and XR unless explicit combined flag is set.
+        for bad_gates in [
+            ModeGates {
+                user: false,
+                graphics: false,
+                xr: false,
+                combined: false,
+            },
+            ModeGates {
+                user: true,
+                graphics: true,
+                xr: false,
+                combined: false,
+            },
+            ModeGates {
+                user: true,
+                graphics: false,
+                xr: true,
+                combined: false,
+            },
+            ModeGates {
+                user: true,
+                graphics: true,
+                xr: true,
+                combined: false,
+            },
+            ModeGates {
+                user: false,
+                graphics: true,
+                xr: true,
+                combined: true,
+            },
+            ModeGates {
+                user: true,
+                graphics: false,
+                xr: true,
+                combined: true,
+            },
+            ModeGates {
+                user: true,
+                graphics: true,
+                xr: false,
+                combined: true,
+            },
+            ModeGates {
+                user: true,
+                graphics: false,
+                xr: false,
+                combined: true,
+            },
+        ] {
+            assert_eq!(
+                admit_at(
+                    &flag,
+                    &payload,
+                    me,
+                    bad_gates,
+                    &worker_sha,
+                    Some(&client_sha)
+                ),
+                Err("audio_input")
+            );
+        }
+
+        // Explicit combined flag admits audio alongside user+graphics+xr.
+        let combined_gates = ModeGates {
+            user: true,
+            graphics: true,
+            xr: true,
+            combined: true,
+        };
         assert_eq!(
             admit_at(
                 &flag,
                 &payload,
                 me,
-                ModeGates {
-                    user: false,
-                    graphics: false,
-                    xr: false
-                },
+                combined_gates,
                 &worker_sha,
                 Some(&client_sha)
             ),
-            Err("audio_input")
-        );
-        assert_eq!(
-            admit_at(
-                &flag,
-                &payload,
-                me,
-                ModeGates {
-                    user: true,
-                    graphics: true,
-                    xr: false
-                },
-                &worker_sha,
-                Some(&client_sha)
-            ),
-            Err("audio_input")
-        );
-        assert_eq!(
-            admit_at(
-                &flag,
-                &payload,
-                me,
-                ModeGates {
-                    user: true,
-                    graphics: false,
-                    xr: true
-                },
-                &worker_sha,
-                Some(&client_sha)
-            ),
-            Err("audio_input")
+            Ok(Some(Admission {
+                client_sha: client_sha.clone(),
+                negative: false
+            }))
         );
 
-        // Negative mode flag accepted cleanly.
+        // Negative mode flag accepted cleanly (both standalone and combined).
         fs::set_permissions(&flag, Permissions::from_mode(0o600)).unwrap();
         fs::write(&flag, format!("{NEGATIVE_POLICY}\n")).unwrap();
         fs::set_permissions(&flag, Permissions::from_mode(0o400)).unwrap();
@@ -630,6 +738,20 @@ mod tests {
                 &payload,
                 me,
                 user_only,
+                &worker_sha,
+                Some(&client_sha)
+            ),
+            Ok(Some(Admission {
+                client_sha: client_sha.clone(),
+                negative: true
+            }))
+        );
+        assert_eq!(
+            admit_at(
+                &flag,
+                &payload,
+                me,
+                combined_gates,
                 &worker_sha,
                 Some(&client_sha)
             ),
@@ -726,7 +848,11 @@ mod tests {
         fs::create_dir_all(root_pos.join("etc/pipewire/pipewire.conf.d")).unwrap();
         fs::create_dir_all(&dev).unwrap();
 
-        assert_eq!(configure_at(&rt_pos, &root_pos, &dev, false), Ok(()));
+        assert_eq!(configure_at(&rt_pos, &root_pos, &dev, false, false), Ok(()));
+        assert_eq!(
+            fs::read(rt_pos.join("systemd/user").join(UNIT)).unwrap(),
+            UNIT_BYTES
+        );
         assert_eq!(
             fs::read_link(rt_pos.join("systemd/user/sockets.target.wants/pipewire.socket"))
                 .unwrap(),
@@ -750,7 +876,7 @@ mod tests {
         );
         // Re-running fails closed because drop-in creation is exclusive.
         assert_eq!(
-            configure_at(&rt_pos, &root_pos, &dev, false),
+            configure_at(&rt_pos, &root_pos, &dev, false, false),
             Err("audio_runtime")
         );
 
@@ -759,12 +885,32 @@ mod tests {
         let root_neg = dir.join("root-neg");
         fs::create_dir_all(rt_neg.join("systemd/user")).unwrap();
         fs::create_dir_all(root_neg.join("etc/pipewire/pipewire.conf.d")).unwrap();
-        assert_eq!(configure_at(&rt_neg, &root_neg, &dev, true), Ok(()));
+        assert_eq!(configure_at(&rt_neg, &root_neg, &dev, true, false), Ok(()));
+        assert_eq!(
+            fs::read(rt_neg.join("systemd/user").join(UNIT)).unwrap(),
+            NEGATIVE_UNIT_BYTES
+        );
         assert_eq!(
             fs::read_link(rt_neg.join("systemd/user/wireplumber.service")).unwrap(),
             Path::new("/dev/null")
         );
         assert!(!rt_neg.join("systemd/user/pipewire.service.wants").exists());
+
+        // Combined XR-coexistence mode stages --xr-coexist units cleanly.
+        for (neg, want_bytes) in [
+            (false, XR_COEXIST_UNIT_BYTES),
+            (true, XR_COEXIST_NEGATIVE_UNIT_BYTES),
+        ] {
+            let rt_b = dir.join(format!("rt-b-{neg}"));
+            let root_b = dir.join(format!("root-b-{neg}"));
+            fs::create_dir_all(rt_b.join("systemd/user")).unwrap();
+            fs::create_dir_all(root_b.join("etc/pipewire/pipewire.conf.d")).unwrap();
+            assert_eq!(configure_at(&rt_b, &root_b, &dev, neg, true), Ok(()));
+            assert_eq!(
+                fs::read(rt_b.join("systemd/user").join(UNIT)).unwrap(),
+                want_bytes
+            );
+        }
 
         // Built-in ALSA global timer/seq without sound cards is permitted.
         let dev_timer = dir.join("dev-timer");
@@ -776,7 +922,7 @@ mod tests {
         fs::create_dir_all(rt_timer.join("systemd/user")).unwrap();
         fs::create_dir_all(root_timer.join("etc/pipewire/pipewire.conf.d")).unwrap();
         assert_eq!(
-            configure_at(&rt_timer, &root_timer, &dev_timer, false),
+            configure_at(&rt_timer, &root_timer, &dev_timer, false, false),
             Ok(())
         );
 
@@ -795,7 +941,7 @@ mod tests {
             }
             fs::write(&bad_path, b"").unwrap();
             assert_eq!(
-                configure_at(&rt_bad, &root_bad, &dev_bad, false),
+                configure_at(&rt_bad, &root_bad, &dev_bad, false, false),
                 Err("audio_runtime")
             );
         }

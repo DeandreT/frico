@@ -102,6 +102,40 @@ Environment=SIMULATED_RIGHT=simple\n\
 Environment=XRT_COMPOSITOR_NULL=1\n\
 Environment=XRT_NO_STDIN=1\n";
 
+const MONADO_COMBINED_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated simulated Monado diagnostic service (AV overlap)\n\
+[Service]\n\
+Type=exec\n\
+ExecStart=/usr/bin/monado-service\n\
+NoNewPrivileges=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+RuntimeMaxSec=190s\n\
+TimeoutStopSec=8s\n\
+KillMode=control-group\n\
+StandardInput=null\n\
+StandardOutput=file:/run/user/1000/frico-xr/monado.log\n\
+StandardError=file:/run/user/1000/frico-xr/monado.err\n\
+Environment=PATH=/usr/bin:/bin\n\
+Environment=HOME=/run/frico-user\n\
+Environment=XDG_RUNTIME_DIR=/run/user/1000\n\
+Environment=XDG_CACHE_HOME=/run/user/1000/frico-xr/monado-cache\n\
+Environment=XDG_CONFIG_HOME=/run/user/1000/frico-xr/monado-config\n\
+Environment=XDG_DATA_HOME=/run/user/1000/frico-xr/monado-data\n\
+Environment=LD_LIBRARY_PATH=/run/frico-xr/lvp\n\
+Environment=VK_DRIVER_FILES=/run/frico-xr/lvp/lvp_icd.aarch64.json\n\
+Environment=VK_ICD_FILENAMES=/run/frico-xr/lvp/lvp_icd.aarch64.json\n\
+Environment=VK_LOADER_LAYERS_DISABLE=~all~\n\
+Environment=DISABLE_GAMESCOPE_WSI=1\n\
+Environment=MESA_SHADER_CACHE_DISABLE=true\n\
+Environment=LP_NUM_THREADS=1\n\
+Environment=SIMULATED_ENABLE=1\n\
+Environment=SIMULATED_LEFT=simple\n\
+Environment=SIMULATED_RIGHT=simple\n\
+Environment=XRT_COMPOSITOR_NULL=1\n\
+Environment=XRT_NO_STDIN=1\n";
+
 const CLIENT_UNIT_BYTES: &[u8] = b"\
 [Unit]\n\
 Description=Frico isolated OpenXR stereo-frame diagnostic client\n\
@@ -134,7 +168,40 @@ Environment=MESA_SHADER_CACHE_DISABLE=true\n\
 Environment=LP_NUM_THREADS=1\n\
 Environment=LD_DEBUG=files\n";
 
+const CLIENT_COMBINED_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated OpenXR stereo-frame diagnostic client (AV barrier)\n\
+[Service]\n\
+Type=oneshot\n\
+RemainAfterExit=yes\n\
+ExecStart=/run/frico-xr/bin/stereo-frame --mode render --allow-software-gpu --frames 2\n\
+NoNewPrivileges=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+TimeoutStartSec=175s\n\
+TimeoutStopSec=8s\n\
+KillMode=control-group\n\
+StandardInput=null\n\
+StandardOutput=file:/run/user/1000/frico-xr/client.json\n\
+StandardError=file:/run/user/1000/frico-xr/client.stderr\n\
+Environment=PATH=/usr/bin:/bin\n\
+Environment=HOME=/run/frico-user\n\
+Environment=XDG_RUNTIME_DIR=/run/user/1000\n\
+Environment=XDG_CACHE_HOME=/run/user/1000/frico-xr/client-cache\n\
+Environment=XDG_CONFIG_HOME=/run/user/1000/frico-xr/client-config\n\
+Environment=XDG_DATA_HOME=/run/user/1000/frico-xr/client-data\n\
+Environment=XR_API_LAYER_PATH=/run/user/1000/frico-xr/layers\n\
+Environment=LD_LIBRARY_PATH=/run/frico-xr/lvp\n\
+Environment=VK_DRIVER_FILES=/run/frico-xr/lvp/lvp_icd.aarch64.json\n\
+Environment=VK_ICD_FILENAMES=/run/frico-xr/lvp/lvp_icd.aarch64.json\n\
+Environment=VK_LOADER_LAYERS_DISABLE=~all~\n\
+Environment=DISABLE_GAMESCOPE_WSI=1\n\
+Environment=MESA_SHADER_CACHE_DISABLE=true\n\
+Environment=LP_NUM_THREADS=1\n\
+Environment=LD_DEBUG=files\n";
+
 mod session;
+pub(crate) use session::{CombinedXrAudioOutcome, run_with_audio};
 pub use session::{emit_packet, run, verify_no_failed_user_units};
 
 fn invalid<T>(_: io::Error) -> Result<T, &'static str> {
@@ -246,13 +313,15 @@ pub fn admit(user: bool, graphics: bool, pin: Option<&str>) -> Check<Option<Stri
     )
 }
 
-pub fn configure(runtime: &Path) -> Check {
+pub fn configure(runtime: &Path, combined_audio: bool) -> Check {
     const FAIL: &str = "xr_runtime";
     let user_units = runtime.join("systemd/user");
-    for (name, body) in [
-        (MONADO_UNIT, MONADO_UNIT_BYTES),
-        (CLIENT_UNIT, CLIENT_UNIT_BYTES),
-    ] {
+    let (monado_bytes, client_bytes) = if combined_audio {
+        (MONADO_COMBINED_UNIT_BYTES, CLIENT_COMBINED_UNIT_BYTES)
+    } else {
+        (MONADO_UNIT_BYTES, CLIENT_UNIT_BYTES)
+    };
+    for (name, body) in [(MONADO_UNIT, monado_bytes), (CLIENT_UNIT, client_bytes)] {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -337,11 +406,24 @@ mod tests {
         assert!(client.contains(
             "ExecStart=/run/frico-xr/bin/stereo-frame --mode render --allow-software-gpu --frames 2\n"
         ));
+        assert!(client.contains("TimeoutStartSec=75s\n"));
         assert!(client.contains("NoNewPrivileges=yes\n"));
         assert!(client.contains("Environment=LP_NUM_THREADS=1\n"));
         assert!(client.contains("Environment=VK_LOADER_LAYERS_DISABLE=~all~\n"));
         assert!(!client.contains("XR_RUNTIME_JSON"));
         assert!(!client.contains("/run/frico-gfx"));
+
+        let monado_c = std::str::from_utf8(MONADO_COMBINED_UNIT_BYTES).unwrap();
+        let client_c = std::str::from_utf8(CLIENT_COMBINED_UNIT_BYTES).unwrap();
+        assert!(monado_c.contains("RuntimeMaxSec=190s\n"));
+        assert!(client_c.contains(
+            "ExecStart=/run/frico-xr/bin/stereo-frame --mode render --allow-software-gpu --frames 2\n"
+        ));
+        assert!(client_c.contains("TimeoutStartSec=175s\n"));
+        assert!(!monado_c.contains("XR_RUNTIME_JSON"));
+        assert!(!client_c.contains("XR_RUNTIME_JSON"));
+        assert!(!monado_c.contains("/run/frico-gfx"));
+        assert!(!client_c.contains("/run/frico-gfx"));
     }
 
     #[test]
