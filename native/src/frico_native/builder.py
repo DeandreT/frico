@@ -40,7 +40,7 @@ from ._bundle_files import (
     _write_json_report,
 )
 from ._bundle_rootfs import _assemble_combined_rootfs
-from ._bundle_verify import _validate_bundle_manifest
+from ._bundle_verify import NativeManifestReceipt, _validate_bundle_manifest
 from ._imports import (
     import_frico_system,
     import_frico_target,
@@ -89,13 +89,12 @@ def _verify_manager_overlay(
     manager_dir: Path,
     *,
     dtb_path: Path,
-    expected_manifest_sha256: str | None = None,
+    expected_manifest_sha256: str,
 ) -> dict[str, Any]:
     return _manager_overlay._verify_manager_overlay(
         manager_dir,
         dtb_path=dtb_path,
         expected_manifest_sha256=expected_manifest_sha256,
-        read_json=_read_json_nofollow,
     )
 
 
@@ -1057,12 +1056,14 @@ def _compare_bundle_to_base(
     kernel_pin_spec: KernelPinSpec,
     verify_integration_pins: bool,
 ) -> dict[str, Any]:
+    receipt = NativeManifestReceipt()
     verification = verify_native_bundle(
         bundle_dir,
         validate_xr=validate_xr,
         kernel_pin_spec=kernel_pin_spec,
         verify_integration_pins=verify_integration_pins,
         _metadata_dir=metadata_dir,
+        _manifest_receipt=receipt,
     )
     if not verification.get("verified"):
         if check_steam_session:
@@ -1074,25 +1075,24 @@ def _compare_bundle_to_base(
             + "; ".join(verification.get("errors", [])[:5])
         )
 
-    bundle_manifest, _ = _read_json_nofollow(
-        bundle_dir / "manifest.json", "bundle manifest.json"
+    bundle_manifest = receipt.bundle
+    if bundle_manifest is None:
+        raise BundleVerifyError("Verified bundle manifest receipt is missing.")
+    target = _bundle_files.read_pinned_manifest(
+        bundle_dir / "target" / "manifest.json", "target/manifest.json",
+        bundle_manifest["target"]["manifest_sha256"],
     )
-    target_manifest, target_man_sha = _read_json_nofollow(
-        bundle_dir / "target" / "manifest.json", "target/manifest.json"
-    )
+    if not target.matched:
+        raise BundleVerifyError("target/ manifest_sha256 does not match bundle manifest.json")
 
-    manager_manifest: dict[str, Any] | None = None
     include_manager = bundle_manifest.get("manager_profile") is not None
-    if include_manager:
-        manager_manifest, _ = _read_json_nofollow(
-            bundle_dir / "manager-profile" / "manifest.json",
-            "manager-profile/manifest.json",
-        )
-
     wifi_manifest: dict[str, Any] | None = None
     include_wifi = bundle_manifest.get("wifi_overlay") is not None
     if include_wifi:
-        wifi_manifest, _ = _read_json_nofollow(
+        if receipt.wifi_raw is None:
+            raise BundleVerifyError("Verified Wi-Fi manifest receipt is missing.")
+        wifi_manifest = _bundle_files._parse_json_object(
+            receipt.wifi_raw,
             bundle_dir / "wifi-overlay" / "manifest.json",
             "wifi-overlay/manifest.json",
         )
@@ -1101,16 +1101,20 @@ def _compare_bundle_to_base(
     audio_man_sha: str | None = None
     include_audio = bundle_manifest.get("audio_overlay") is not None
     if include_audio:
-        audio_manifest, audio_man_sha = _read_json_nofollow(
+        audio = _bundle_files.read_pinned_manifest(
             bundle_dir / "audio-overlay" / "manifest.json",
             "audio-overlay/manifest.json",
+            bundle_manifest["audio_overlay"]["manifest_sha256"],
         )
+        if not audio.matched:
+            raise BundleVerifyError("audio-overlay/ manifest_sha256 does not match bundle manifest.json")
+        audio_manifest, audio_man_sha = audio.document, audio.sha256
 
     include_standalone = bundle_manifest.get("standalone_session") is not None
 
     dtb_path = metadata_dir / "sm8250-pico4-phoenix.dtb"
     overlay_entries = _collect_bundle_overlay_entries(
-        target_manifest, manager_manifest, wifi_manifest, audio_manifest
+        target.document, receipt.manager, wifi_manifest, audio_manifest
     )
     steam_overlays: tuple[tuple[str, Path], ...] | None = None
     if check_steam_session:
@@ -1133,7 +1137,7 @@ def _compare_bundle_to_base(
         include_audio=include_audio,
         target_dir=bundle_dir / "target",
         audio_overlay_dir=(bundle_dir / "audio-overlay" if include_audio else None),
-        expected_target_manifest_sha256=target_man_sha,
+        expected_target_manifest_sha256=target.sha256,
         expected_audio_manifest_sha256=audio_man_sha,
         require_pinned_audio_plugin=verify_integration_pins,
         firmware_stage=firmware_stage,
@@ -1148,6 +1152,7 @@ def verify_native_bundle(
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
     _metadata_dir: Path | None = None,
+    _manifest_receipt: NativeManifestReceipt | None = None,
 ) -> dict[str, Any]:
     """Strictly read-only verification of an existing ``frico_native`` bundle directory."""
     with ExitStack() as snapshots:
@@ -1164,4 +1169,5 @@ def verify_native_bundle(
             verify_manager=_verify_manager_overlay,
             max_json_bytes=MAX_JSON_READ_BYTES,
             metadata_dir=metadata_dir,
+            receipt=_manifest_receipt,
         )

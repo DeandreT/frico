@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,7 @@ from ._bundle_files import (
     WIFI_REPORT,
     BundleVerifyError,
     _check_regular_files,
+    read_pinned_manifest,
 )
 from ._imports import (
     import_frico_steamframe,
@@ -49,8 +51,17 @@ from .safety import (
 
 class _VerifyManager(Protocol):
     def __call__(
-        self, manager_dir: Path, *, dtb_path: Path, expected_manifest_sha256: str | None
+        self, manager_dir: Path, *, dtb_path: Path, expected_manifest_sha256: str
     ) -> dict[str, Any]: ...
+
+
+@dataclass
+class NativeManifestReceipt:
+    """Private compare-base inputs; never part of the public verification report."""
+
+    bundle: dict[str, Any] | None = None
+    manager: dict[str, Any] | None = None
+    wifi_raw: bytes | None = None
 
 
 def _validate_bundle_manifest(
@@ -306,6 +317,7 @@ def verify_native_bundle(
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
+    receipt: NativeManifestReceipt | None = None,
 ) -> dict[str, Any]:
     """Strictly read-only verification of an existing ``frico_native`` bundle directory."""
     _, _, target_verifier = import_frico_target()
@@ -346,6 +358,8 @@ def verify_native_bundle(
         bundle_dir / "manifest.json", "bundle manifest.json"
     )
     result["manifest_sha256"] = manifest_sha
+    manager_manifest: dict[str, Any] | None = None
+    wifi_manifest_raw: bytes | None = None
     try:
         man_board_files, expected_reports = validate_manifest(manifest)
     except BundleVerifyError as exc:
@@ -390,12 +404,15 @@ def verify_native_bundle(
 
     # 2. Verify target/ strictly read-only via frico_target.verify_staged_target
     try:
+        man_target = manifest["target"]
         target_check = target_verifier.verify_staged_target(
-            target_dir, validate_xr=validate_xr
+            target_dir,
+            validate_xr=validate_xr,
+            expected_manifest_sha256=man_target["manifest_sha256"],
+            expected_tree_sha256=man_target["overlay_tree_sha256"],
         )
         if not target_check.get("verified"):
             raise BundleVerifyError("; ".join(target_check["errors"]))
-        man_target = manifest["target"]
         for key in ("manifest_sha256", "overlay_tree_sha256"):
             if target_check.get(key) != man_target[key]:
                 raise BundleVerifyError(
@@ -463,6 +480,7 @@ def verify_native_bundle(
                 raise BundleVerifyError(
                     "Identity profile SHA-256 does not match bundle manifest.json"
                 )
+            manager_manifest = manager_check["manifest"]
             result["manager_profile_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
             detail = str(exc).replace(str(metadata_dir), str(board_dir))
@@ -497,6 +515,7 @@ def verify_native_bundle(
                 raise BundleVerifyError(
                     "Wi-Fi drop-in SHA-256 does not match bundle manifest.json"
                 )
+            wifi_manifest_raw = wifi_check["manifest_raw"]
             result["wifi_overlay_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
             detail = str(exc).replace(str(metadata_dir), str(board_dir))
@@ -575,14 +594,19 @@ def verify_native_bundle(
             ext4_path = bundle_dir / ROOTFS_IMAGE
             ext4_man_path = bundle_dir / ROOTFS_MANIFEST
             _check_regular_files(rootfs_dir, {ext4_path.name, ext4_man_path.name})
-            ext4_man, ext4_man_sha = read_json(ext4_man_path, "ext4 manifest")
+            pinned = read_pinned_manifest(
+                ext4_man_path, "ext4 manifest", man_rootfs["manifest_sha256"],
+                max_bytes=max_json_bytes,
+                allow_large=True,
+            )
             if (
-                ext4_man_sha != man_rootfs["manifest_sha256"]
-                or ext4_man_path.lstat().st_size != man_rootfs["manifest_size_bytes"]
+                not pinned.matched
+                or pinned.size_bytes != man_rootfs["manifest_size_bytes"]
             ):
                 raise BundleVerifyError(
                     "Combined rootfs ext4 manifest digest/size mismatch"
                 )
+            ext4_man = pinned.document
             image_record = ext4_man.get("image")
             if (
                 not isinstance(image_record, dict)
@@ -603,12 +627,16 @@ def verify_native_bundle(
             result["combined_rootfs_identity"] = {
                 "sha256": rootfs_check["image_sha256"],
                 "size_bytes": rootfs_check["image_size_bytes"],
-                "manifest_sha256": ext4_man_sha,
-                "manifest_size_bytes": man_rootfs["manifest_size_bytes"],
+                "manifest_sha256": pinned.sha256,
+                "manifest_size_bytes": pinned.size_bytes,
             }
             result["combined_rootfs_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
             errors.append(f"Combined rootfs verification error: {exc}")
 
     result["verified"] = not errors
+    if not errors and receipt is not None:
+        receipt.bundle = manifest
+        receipt.manager = manager_manifest
+        receipt.wifi_raw = wifi_manifest_raw
     return result

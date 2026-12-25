@@ -538,13 +538,34 @@ def stage_verified_wifi_overlay(
         os.close(root_fd)
 
 
+def _read_wifi_manifest_bytes(path: Path) -> bytes:
+    limit = 1024 * 1024
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise IntegrationError(f"Cannot safely open {path}: {exc}") from exc
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise IntegrationError(f"Refusing non-regular file: {path}")
+        if info.st_size > limit:
+            raise IntegrationError(f"File {path} exceeds size limit ({info.st_size} bytes > {limit} bytes)")
+        try:
+            raw = source.read(limit + 1)
+        except OSError as exc:
+            raise IntegrationError(f"Cannot read {path}: {exc}") from exc
+    if len(raw) > limit:
+        raise IntegrationError(f"File {path} exceeded size limit while reading (> {limit} bytes)")
+    return raw
+
+
 def verify_wifi_overlay(
     wifi_dir: Path,
     *,
     config_path: Path,
     dtb_path: Path,
     target_overlay_dir: Path,
-    expected_manifest_sha256: str | None = None,
+    expected_manifest_sha256: str,
     verify_pins: bool = True,
 ) -> dict[str, Any]:
     """Strictly read-only verification of ``<OUT>/wifi-overlay/`` plus QCA6390/target checks."""
@@ -570,23 +591,20 @@ def verify_wifi_overlay(
         errors.append(f"Missing or invalid wifi-overlay/manifest.json: {manifest_path}")
         return {"verified": False, "manifest_sha256": None, "dropin_sha256": None, "errors": errors}
 
-    actual_man_sha, _ = sys_integrity.sha256_file_bounded(
-        manifest_path, max_bytes=1024 * 1024, follow_symlinks=False
-    )
-    if expected_manifest_sha256 is not None and actual_man_sha != expected_manifest_sha256:
+    from frico_system.native_boundary import check_manifest_pin
+
+    manifest_raw = _read_wifi_manifest_bytes(manifest_path)
+    actual_man_sha, matched = check_manifest_pin(manifest_raw, expected_manifest_sha256)
+    if not matched:
         errors.append(
             f"wifi-overlay/manifest.json SHA-256 mismatch: expected {expected_manifest_sha256}, got {actual_man_sha}"
         )
 
-    fd = os.open(manifest_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            manifest = json.loads(fh.read(1024 * 1024).decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         errors.append(f"Malformed wifi-overlay/manifest.json: {exc}")
         return {"verified": False, "manifest_sha256": actual_man_sha, "dropin_sha256": None, "errors": errors}
-    finally:
-        os.close(fd)
 
     if not isinstance(manifest, dict):
         errors.append("wifi-overlay/manifest.json must be a JSON object")
@@ -697,6 +715,7 @@ def verify_wifi_overlay(
         "manifest_sha256": actual_man_sha,
         "dropin_relpath": expected_rel,
         "dropin_sha256": actual_dropin_sha,
+        "manifest_raw": manifest_raw,
         "errors": errors,
     }
 
