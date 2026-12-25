@@ -1,514 +1,101 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
-"""Render isolated guest probes and transient systemd units."""
+"""Render transient systemd units and bounded Rust probe arguments."""
 
 from __future__ import annotations
 
 from ._native_boot_contract import (
     DSP_HELPER_REL,
-    GUEST_CLEANLINESS_ABSENT_PATHS,
     LOGIND_UNIT,
     NATIVE_BOOT_TARGET,
     NATIVE_KEY_DIGEST_CHECKS,
+    NATIVE_LD_LIST_BASE_TARGETS,
+    NATIVE_LD_LIST_XR_EXTENDED_TARGETS,
     STANDALONE_HELPER_REL,
-    STANDALONE_LIBEXEC_DIR,
     STANDALONE_UNIT_REL,
+    NativeBootError,
 )
-from .runner import MAX_MONADO_STDERR_CHARS
 
+NATIVE_GUEST_PROBE_PATH = "/run/frico-native-check/probe"
 NATIVE_GUEST_REPORT_PATH = "/run/frico-native-check/report"
 NATIVE_GUEST_STANDALONE_CHECK_PATH = "/run/frico-native-check/standalone-unpriv"
 
+_DIGEST_BIT_BY_REL: dict[str, int] = {
+    rel: idx for idx, (rel, _, _) in enumerate(NATIVE_KEY_DIGEST_CHECKS)
+}
+_LD_TARGETS_ORDERED: tuple[str, ...] = (
+    *NATIVE_LD_LIST_BASE_TARGETS,
+    *NATIVE_LD_LIST_XR_EXTENDED_TARGETS,
+)
+_LD_BIT_BY_TARGET: dict[str, int] = {
+    target: idx for idx, target in enumerate(_LD_TARGETS_ORDERED)
+}
 
-def render_native_guest_probe_script(
+
+def build_native_probe_args(
     *,
-    expected_digest_paths: tuple[str, ...],
-    ld_list_targets: tuple[str, ...],
+    expected_digest_paths: tuple[str, ...] = (),
+    ld_list_targets: tuple[str, ...] = (),
     has_xr_probe: bool = False,
     has_driver_probe: bool = False,
     has_standalone_session: bool = False,
     has_dsp_runtime_helper: bool = False,
     ephemeral_overlay: bool = False,
-) -> str:
-    """Render the ephemeral /run/frico-native-check/probe.sh using ONLY native rootfs binaries."""
-    hash_lines: list[str] = []
-    field_by_rel = {rel: fld for rel, fld, _ in NATIVE_KEY_DIGEST_CHECKS}
+) -> list[str]:
+    """Encode verified probe selections into fixed, bounded Rust probe arguments."""
+    digest_mask = 0
     for rel in expected_digest_paths:
-        fld = field_by_rel.get(rel)
-        if not fld:
-            continue
-        hash_lines.append(
-            f'h=$(/usr/bin/sha256sum "/{rel}" 2>/dev/null || true)\n'
-            f'echo "{fld}=${{h%% *}}"'
-        )
-    hash_block = "\n".join(hash_lines)
+        bit = _DIGEST_BIT_BY_REL.get(rel)
+        if bit is None:
+            raise NativeBootError(f"Unknown native probe digest target: {rel!r}")
+        if rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL) and not has_standalone_session:
+            raise NativeBootError(
+                f"Standalone digest target {rel!r} requires has_standalone_session=True"
+            )
+        if rel == DSP_HELPER_REL and not has_dsp_runtime_helper:
+            raise NativeBootError(
+                f"DSP digest target {rel!r} requires has_dsp_runtime_helper=True"
+            )
+        digest_mask |= 1 << bit
 
-    clean_checks = "\n".join(
-        f'if [ -e "{p}" ] || [ -L "{p}" ]; then clean_root_ok=0; dirty_paths="${{dirty_paths}} {p}"; fi'
-        for p in GUEST_CLEANLINESS_ABSENT_PATHS
-    )
-    allowed_libexec_paths: list[str] = []
+    ld_mask = 0
+    last_bit = -1
+    for target in ld_list_targets:
+        bit = _LD_BIT_BY_TARGET.get(target)
+        if bit is None:
+            raise NativeBootError(f"Unknown native probe ld.so target: {target!r}")
+        if bit <= last_bit:
+            raise NativeBootError(
+                f"Out-of-order or duplicate native probe ld.so target: {target!r}"
+            )
+        last_bit = bit
+        ld_mask |= 1 << bit
+
+    args = [
+        "overlay" if ephemeral_overlay else "strict",
+        f"--digests={digest_mask:04x}",
+        f"--ld={ld_mask:03x}",
+    ]
     if has_standalone_session:
-        allowed_libexec_paths.append(f"/{STANDALONE_HELPER_REL}")
+        args.append("--standalone")
     if has_dsp_runtime_helper:
-        allowed_libexec_paths.append(f"/{DSP_HELPER_REL}")
-
-    if allowed_libexec_paths:
-        req_conds = [
-            f'[ ! -d "/{STANDALONE_LIBEXEC_DIR}" ]',
-            f'[ -L "/{STANDALONE_LIBEXEC_DIR}" ]',
-        ]
-        for allowed_p in allowed_libexec_paths:
-            req_conds.extend(
-                [
-                    f'[ ! -f "{allowed_p}" ]',
-                    f'[ -L "{allowed_p}" ]',
-                    f'[ ! -x "{allowed_p}" ]',
-                ]
-            )
-        if has_standalone_session:
-            req_conds.extend(
-                [
-                    f'[ ! -f "/{STANDALONE_UNIT_REL}" ]',
-                    f'[ -L "/{STANDALONE_UNIT_REL}" ]',
-                ]
-            )
-        mismatch_cond = " && ".join(f'[ "$ent" != "{allowed_p}" ]' for allowed_p in allowed_libexec_paths)
-        mode_checks = [
-            (
-                f'if [ "$(/usr/bin/stat -c \'%a\' "/{STANDALONE_LIBEXEC_DIR}" 2>/dev/null || true)" != "755" ]; then '
-                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_LIBEXEC_DIR}(mode)"; fi'
-            )
-        ]
-        for allowed_p in allowed_libexec_paths:
-            mode_checks.append(
-                f'if [ "$(/usr/bin/stat -c \'%a\' "{allowed_p}" 2>/dev/null || true)" != "755" ]; then '
-                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} {allowed_p}(mode)"; fi'
-            )
-        if has_standalone_session:
-            mode_checks.append(
-                f'if [ "$(/usr/bin/stat -c \'%a\' "/{STANDALONE_UNIT_REL}" 2>/dev/null || true)" != "644" ]; then '
-                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_UNIT_REL}(mode)"; fi'
-            )
-        clean_checks += (
-            f'\nif {" || ".join(req_conds)}; then '
-            f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_LIBEXEC_DIR}"; '
-            f'else '
-            f'if [ -x /usr/bin/stat ]; then {"; ".join(mode_checks)}; fi; '
-            f'for ent in "/{STANDALONE_LIBEXEC_DIR}"/* "/{STANDALONE_LIBEXEC_DIR}"/.[!.]* "/{STANDALONE_LIBEXEC_DIR}"/..?*; do '
-            f'[ -e "$ent" ] || [ -L "$ent" ] || continue; '
-            f'if {mismatch_cond}; then clean_root_ok=0; dirty_paths="${{dirty_paths}} $ent"; fi; '
-            f'done; fi'
-        )
-        if not has_standalone_session:
-            clean_checks += (
-                f'\nif [ -e "/{STANDALONE_UNIT_REL}" ] || [ -L "/{STANDALONE_UNIT_REL}" ]; then '
-                f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_UNIT_REL}"; fi'
-            )
-    else:
-        clean_checks += (
-            f'\nif [ -e "/{STANDALONE_LIBEXEC_DIR}" ] || [ -L "/{STANDALONE_LIBEXEC_DIR}" ]; then '
-            f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_LIBEXEC_DIR}"; fi'
-            f'\nif [ -e "/{STANDALONE_UNIT_REL}" ] || [ -L "/{STANDALONE_UNIT_REL}" ]; then '
-            f'clean_root_ok=0; dirty_paths="${{dirty_paths}} /{STANDALONE_UNIT_REL}"; fi'
-        )
-
-    ld_blocks: list[str] = []
-    for idx, target in enumerate(ld_list_targets):
-        ld_blocks.append(
-            f'echo "FRICO_NATIVE_LD_BEGIN {target}"\n'
-            f'LD_WARN=yes LD_BIND_NOW=yes /usr/lib/ld-linux-aarch64.so.1 --list "{target}" '
-            f'2>"/run/frico-native-check/tmp/ld_{idx}.stderr"\n'
-            f'ld_rc=$?\n'
-            f'echo "FRICO_NATIVE_LD_END {target}"\n'
-            f'echo "FRICO_NATIVE_LD_RC_{idx}=$ld_rc"\n'
-            f'echo "FRICO_NATIVE_LD_STDERR_BEGIN {target}"\n'
-            f'/usr/bin/head -c {MAX_MONADO_STDERR_CHARS} "/run/frico-native-check/tmp/ld_{idx}.stderr" 2>/dev/null || true\n'
-            f'echo ""\n'
-            f'echo "FRICO_NATIVE_LD_STDERR_END {target}"\n'
-            f'if [ "$ld_rc" -ne 0 ]; then all_ld_ok=0; fi'
-        )
-    ld_section = "\n".join(ld_blocks)
-
-    ext_xr_block = ""
-    ext_xr_cond = ""
+        args.append("--dsp")
     if has_xr_probe:
-        ext_xr_block = f"""
-xr_probe_sha=$(/usr/bin/sha256sum /run/frico-native-check/bin/frico-xr-probe 2>/dev/null || true)
-echo "FRICO_NATIVE_EXT_XR_PROBE_SHA256=${{xr_probe_sha%% *}}"
-/usr/bin/mkdir -p /run/frico-native-check/empty-xdg
-echo "FRICO_VM_XR_MONADO_SCOPE=client_abi_only_no_service_or_hardware"
-echo "FRICO_VM_XR_MONADO_JSON_BEGIN"
-(
-    unset XR_RUNTIME_JSON
-    XDG_RUNTIME_DIR=/run/frico-native-check/empty-xdg \\
-    /run/frico-native-check/bin/frico-xr-probe --format json 2>/run/frico-native-check/tmp/monado.stderr
-)
-xr_monado_rc=$?
-echo ""
-echo "FRICO_VM_XR_MONADO_JSON_END"
-echo "FRICO_VM_XR_MONADO_RC=$xr_monado_rc"
-echo "FRICO_VM_XR_MONADO_STDERR_BEGIN"
-/usr/bin/head -c {MAX_MONADO_STDERR_CHARS} /run/frico-native-check/tmp/monado.stderr 2>/dev/null || true
-echo ""
-echo "FRICO_VM_XR_MONADO_STDERR_END"
-"""
-        ext_xr_cond = ' && [ "$xr_monado_rc" -eq 1 ]'
-
-    ext_drv_block = ""
-    ext_drv_cond = ""
+        args.append("--ext-xr")
     if has_driver_probe:
-        ext_drv_block = """
-drv_probe_sha=$(/usr/bin/sha256sum /run/frico-native-check/bin/frico-driver-smoke 2>/dev/null || true)
-echo "FRICO_NATIVE_EXT_DRIVER_PROBE_SHA256=${drv_probe_sha%% *}"
-/usr/bin/mkdir -p /run/frico-native-check/empty-home
-echo "FRICO_VM_XR_DRIVER_JSON_BEGIN"
-HOME=/run/frico-native-check/empty-home \\
-XDG_CONFIG_HOME=/run/frico-native-check/empty-home \\
-XDG_DATA_HOME=/run/frico-native-check/empty-home \\
-LC_ALL=C \\
-/run/frico-native-check/bin/frico-driver-smoke /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so 2>/run/frico-native-check/tmp/driver.stderr
-xr_driver_rc=$?
-echo ""
-echo "FRICO_VM_XR_DRIVER_JSON_END"
-echo "FRICO_VM_XR_DRIVER_RC=$xr_driver_rc"
-
-echo "FRICO_VM_XR_VIT_JSON_BEGIN"
-HOME=/run/frico-native-check/empty-home \\
-XDG_CONFIG_HOME=/run/frico-native-check/empty-home \\
-XDG_DATA_HOME=/run/frico-native-check/empty-home \\
-LC_ALL=C \\
-/run/frico-native-check/bin/frico-driver-smoke --vit /usr/lib/libbasalt.so.2.0.1 2>/run/frico-native-check/tmp/vit.stderr
-xr_vit_rc=$?
-echo ""
-echo "FRICO_VM_XR_VIT_JSON_END"
-echo "FRICO_VM_XR_VIT_RC=$xr_vit_rc"
-"""
-        ext_drv_cond = ' && [ "$xr_driver_rc" -eq 0 ] && [ "$xr_vit_rc" -eq 0 ]'
-
-    standalone_block = ""
-    standalone_cond = ""
-    # In --ephemeral-overlay mode, standalone --check executes in its own unprivileged DynamicUser service.
-    if has_standalone_session and not ephemeral_overlay:
-        standalone_block = f"""
-echo "FRICO_NATIVE_STANDALONE_CHECK_JSON_BEGIN"
-LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json 2>/run/frico-native-check/tmp/standalone.stderr
-standalone_check_rc=$?
-echo ""
-echo "FRICO_NATIVE_STANDALONE_CHECK_JSON_END"
-echo "FRICO_NATIVE_STANDALONE_CHECK_RC=$standalone_check_rc"
-echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_BEGIN"
-/usr/bin/head -c {MAX_MONADO_STDERR_CHARS} /run/frico-native-check/tmp/standalone.stderr 2>/dev/null || true
-echo ""
-echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_END"
-"""
-        standalone_cond = ' && [ "$standalone_check_rc" -eq 2 ]'
-
-    overlay_services_block = ""
-    if ephemeral_overlay:
-        root_mount_checks = """
-lower_fstype=""
-lower_source=""
-lower_majmin=""
-lower_opts=""
-lower_block_dev=""
-if [ -r /proc/self/mountinfo ]; then
-    while IFS= read -r mline; do
-        set -- $mline
-        mp="${5:-}"
-        if [ "$mp" = "/run/frico-native-lower" ]; then
-            majmin="${3:-}"
-            vfs_opts="${6:-}"
-            shift 6
-            while [ "$#" -gt 0 ] && [ "$1" != "-" ]; do shift; done
-            if [ "${1:-}" = "-" ]; then
-                lower_majmin="$majmin"
-                lower_fstype="${2:-}"
-                lower_source="${3:-}"
-                lower_opts="${vfs_opts},${4:-}"
-            fi
-        fi
-    done < /proc/self/mountinfo
-fi
-if [ -n "$lower_majmin" ] && [ -e "/sys/dev/block/$lower_majmin" ]; then
-    sys_target=$(/usr/bin/readlink -f "/sys/dev/block/$lower_majmin" 2>/dev/null || true)
-    lower_block_dev="${sys_target##*/}"
-fi
-echo "FRICO_NATIVE_LOWER_FSTYPE=$lower_fstype"
-echo "FRICO_NATIVE_LOWER_SOURCE=$lower_source"
-echo "FRICO_NATIVE_LOWER_DEV_MAJMIN=$lower_majmin"
-echo "FRICO_NATIVE_LOWER_BLOCK_DEV=$lower_block_dev"
-echo "FRICO_NATIVE_LOWER_OPTS=$lower_opts"
-
-(echo "ro-probe" > /run/frico-native-lower/.frico_ro_probe) 2>/dev/null
-lower_write_rc=$?
-echo "FRICO_NATIVE_LOWER_WRITE_RC=$lower_write_rc"
-
-(echo "overlay-rw-probe" > /var/tmp/.frico_overlay_rw_probe) 2>/dev/null
-overlay_write_rc=$?
-/usr/bin/rm -f /var/tmp/.frico_overlay_rw_probe 2>/dev/null || true
-echo "FRICO_NATIVE_OVERLAY_WRITE_RC=$overlay_write_rc"
-"""
-        overlay_services_block = """
-if /usr/bin/getent passwd dbus >/dev/null 2>&1; then
-    echo "FRICO_NATIVE_SYSUSERS_DBUS_PRESENT=1"
-else
-    echo "FRICO_NATIVE_SYSUSERS_DBUS_PRESENT=0"
-fi
-if [ -f /etc/ld.so.cache ]; then
-    ld_cache_sz=$(/usr/bin/stat -c '%s' /etc/ld.so.cache 2>/dev/null || echo 0)
-else
-    ld_cache_sz=0
-fi
-echo "FRICO_NATIVE_LD_SO_CACHE_SIZE=$ld_cache_sz"
-
-# Report random-seed presence & byte count ONLY; NEVER print seed contents.
-if [ -f /var/lib/systemd/random-seed ]; then
-    rseed_sz=$(/usr/bin/stat -c '%s' /var/lib/systemd/random-seed 2>/dev/null || echo 0)
-else
-    rseed_sz=0
-fi
-echo "FRICO_NATIVE_RANDOM_SEED_SIZE=$rseed_sz"
-
-if [ -S /run/dbus/system_bus_socket ]; then
-    echo "FRICO_NATIVE_DBUS_SOCKET_PRESENT=1"
-else
-    echo "FRICO_NATIVE_DBUS_SOCKET_PRESENT=0"
-fi
-
-dbus_names=$(/usr/bin/dbus-send --system --print-reply --dest=org.freedesktop.DBus --reply-timeout=3000 /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>/dev/null)
-dbus_list_rc=$?
-dbus_unique_count=0
-systemd1_listed=0
-login1_listed=0
-echo "FRICO_NATIVE_DBUS_LIST_NAMES_BEGIN"
-while read -r type value; do
-    case "$type:$value" in
-        'method:return '*)
-            echo "method return"
-            ;;
-        'string:"org.freedesktop.DBus"')
-            echo 'string "org.freedesktop.DBus"'
-            ;;
-        'string:"org.freedesktop.systemd1"')
-            echo 'string "org.freedesktop.systemd1"'
-            systemd1_listed=1
-            ;;
-        'string:"org.freedesktop.login1"')
-            echo 'string "org.freedesktop.login1"'
-            login1_listed=1
-            ;;
-        'string:":'*)
-            ((dbus_unique_count += 1))
-            ;;
-    esac
-done <<< "$dbus_names"
-echo "unique connections: $dbus_unique_count"
-echo "FRICO_NATIVE_DBUS_LIST_NAMES_END"
-echo "FRICO_NATIVE_DBUS_LIST_NAMES_RC=$dbus_list_rc"
-
-# Query only owned names, without activating a service or printing reply bodies or errors.
-if [ "$dbus_list_rc" -eq 0 ] && [ "$systemd1_listed" -eq 1 ]; then
-    systemd1_reply=$(/usr/bin/busctl --system --timeout=3s --auto-start=no call \\
-        org.freedesktop.systemd1 /org/freedesktop/systemd1 \\
-        org.freedesktop.DBus.Properties Get ss org.freedesktop.systemd1.Manager Architecture 2>/dev/null)
-    echo "FRICO_NATIVE_SYSTEMD1_QUERY_RC=$?"
-    if [ "$systemd1_reply" = 'v s "arm64"' ]; then
-        echo "FRICO_NATIVE_SYSTEMD1_REPLY_VALID=1"
-    else
-        echo "FRICO_NATIVE_SYSTEMD1_REPLY_VALID=0"
-    fi
-fi
-if [ "$dbus_list_rc" -eq 0 ] && [ "$login1_listed" -eq 1 ]; then
-    login1_reply=$(/usr/bin/busctl --system --timeout=3s --auto-start=no call \\
-        org.freedesktop.login1 /org/freedesktop/login1 \\
-        org.freedesktop.DBus.Properties Get ss org.freedesktop.login1.Manager IdleHint 2>/dev/null)
-    echo "FRICO_NATIVE_LOGIN1_QUERY_RC=$?"
-    case "$login1_reply" in
-        'v b true'|'v b false') echo "FRICO_NATIVE_LOGIN1_REPLY_VALID=1" ;;
-        *) echo "FRICO_NATIVE_LOGIN1_REPLY_VALID=0" ;;
-    esac
-fi
-"""
-        root_pass_cond = '[ "$root_fstype" = "overlay" ] && [ "$lower_fstype" = "ext4" ] && [ "$lower_write_rc" -ne 0 ] && [ "$overlay_write_rc" -eq 0 ] && [ "$dbus_list_rc" -eq 0 ]'
-    else:
-        root_mount_checks = """
-(echo "ro-probe" > /.frico_ro_probe) 2>/dev/null
-root_write_rc=$?
-echo "FRICO_NATIVE_ROOT_WRITE_RC=$root_write_rc"
-"""
-        root_pass_cond = '[ "$root_fstype" = "ext4" ] && [ "$root_write_rc" -ne 0 ]'
-
-    return f"""#!/usr/bin/bash
-# SPDX-License-Identifier: MIT
-# Ephemeral external probe running inside /run tmpfs using ONLY genuine native rootfs binaries.
-set -u
-export PATH=/usr/bin:/bin
-
-echo "FRICO_NATIVE_PROBE_START=1"
-if [ -n "${{INVOCATION_ID:-}}" ]; then
-    echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID=present"
-else
-    echo "FRICO_NATIVE_SYSTEMD_INVOCATION_ID="
-fi
-echo "FRICO_NATIVE_UNAME_S=$(/usr/bin/uname -s)"
-echo "FRICO_NATIVE_UNAME_M=$(/usr/bin/uname -m)"
-echo "FRICO_NATIVE_UNAME_R=$(/usr/bin/uname -r)"
-echo "FRICO_NATIVE_PAGESIZE=$(/usr/bin/getconf PAGESIZE 2>/dev/null || true)"
-echo "FRICO_NATIVE_LONG_BIT=$(/usr/bin/getconf LONG_BIT 2>/dev/null || true)"
-echo "FRICO_NATIVE_GLIBC_CONF=$(/usr/bin/getconf GNU_LIBC_VERSION 2>/dev/null || true)"
-echo "FRICO_NATIVE_PID1_COMM=$(/usr/bin/cat /proc/1/comm 2>/dev/null || true)"
-echo "FRICO_NATIVE_PID1_EXE=$(/usr/bin/readlink /proc/1/exe 2>/dev/null || true)"
-echo "FRICO_NATIVE_SYSTEMCTL_VERSION=$(/usr/bin/systemctl --version 2>/dev/null | /usr/bin/head -n 1 || true)"
-echo "FRICO_NATIVE_DETECT_VIRT=$(/usr/bin/systemd-detect-virt 2>/dev/null || true)"
-echo "FRICO_NATIVE_BASH_VERSION=$(/usr/bin/bash --version 2>/dev/null | /usr/bin/head -n 1 || true)"
-echo "FRICO_NATIVE_COREUTILS_VERSION=$(/usr/bin/uname --version 2>/dev/null | /usr/bin/head -n 1 || true)"
-
-if [ -r /proc/version ]; then
-    read -r proc_os proc_version proc_release _ < /proc/version || proc_release=""
-    if [ "$proc_os $proc_version" = "Linux version" ]; then
-        echo "FRICO_NATIVE_PROC_VERSION=Linux version $proc_release"
-    fi
-fi
-
-os_id=""
-os_codename=""
-if [ -r /usr/lib/os-release ]; then
-    while IFS='=' read -r k v; do
-        v="${{v#\\"}}"; v="${{v%\\"}}"
-        case "$k" in
-            ID) os_id="$v" ;;
-            VERSION_CODENAME) os_codename="$v" ;;
-        esac
-    done < /usr/lib/os-release
-fi
-echo "FRICO_NATIVE_OS_ID=$os_id"
-echo "FRICO_NATIVE_OS_CODENAME=$os_codename"
-echo "FRICO_NATIVE_OS_RELEASE_LINK=$(/usr/bin/readlink /etc/os-release 2>/dev/null || true)"
-echo "FRICO_NATIVE_OPENXR_ACTIVE_LINK=$(/usr/bin/readlink /etc/openxr/1/active_runtime.json 2>/dev/null || true)"
-
-if [ -e /etc/machine-id ]; then
-    echo "FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=1"
-else
-    echo "FRICO_NATIVE_ETC_MACHINE_ID_PRESENT=0"
-fi
-if [ -r /etc/machine-id ]; then
-    IFS= read -r mid_val < /etc/machine-id || mid_val=""
-    echo "FRICO_NATIVE_ETC_MACHINE_ID_LEN=${{#mid_val}}"
-else
-    echo "FRICO_NATIVE_ETC_MACHINE_ID_LEN=0"
-fi
-
-root_fstype=""
-root_source=""
-root_majmin=""
-root_opts=""
-root_block_dev=""
-run_fstype=""
-if [ -r /proc/self/mountinfo ]; then
-    while IFS= read -r mline; do
-        set -- $mline
-        mp="${{5:-}}"
-        if [ "$mp" = "/" ] || [ "$mp" = "/run" ]; then
-            majmin="${{3:-}}"
-            vfs_opts="${{6:-}}"
-            shift 6
-            while [ "$#" -gt 0 ] && [ "$1" != "-" ]; do shift; done
-            if [ "${{1:-}}" = "-" ]; then
-                fst="${{2:-}}"
-                src="${{3:-}}"
-                sopts="${{4:-}}"
-                if [ "$mp" = "/" ]; then
-                    root_majmin="$majmin"
-                    root_fstype="$fst"
-                    root_source="$src"
-                    root_opts="${{vfs_opts}},${{sopts}}"
-                elif [ "$mp" = "/run" ]; then
-                    run_fstype="$fst"
-                fi
-            fi
-        fi
-    done < /proc/self/mountinfo
-fi
-if [ -n "$root_majmin" ] && [ -e "/sys/dev/block/$root_majmin" ]; then
-    sys_target=$(/usr/bin/readlink -f "/sys/dev/block/$root_majmin" 2>/dev/null || true)
-    root_block_dev="${{sys_target##*/}}"
-fi
-echo "FRICO_NATIVE_ROOT_FSTYPE=$root_fstype"
-echo "FRICO_NATIVE_ROOT_SOURCE=$root_source"
-echo "FRICO_NATIVE_ROOT_DEV_MAJMIN=$root_majmin"
-echo "FRICO_NATIVE_ROOT_BLOCK_DEV=$root_block_dev"
-echo "FRICO_NATIVE_ROOT_OPTS=$root_opts"
-echo "FRICO_NATIVE_RUN_FSTYPE=$run_fstype"
-{root_mount_checks}
-clean_root_ok=1
-dirty_paths=""
-{clean_checks}
-echo "FRICO_NATIVE_ROOT_CLEAN=$clean_root_ok"
-echo "FRICO_NATIVE_ROOT_DIRTY_PATHS=${{dirty_paths# }}"
-
-{hash_block}
-
-all_ld_ok=1
-{ld_section}
-echo "FRICO_NATIVE_ALL_LD_OK=$all_ld_ok"
-{overlay_services_block}{standalone_block}{ext_xr_block}{ext_drv_block}
-handshake_ok=0
-echo "FRICO_VM_HANDSHAKE_READY"
-if IFS= read -r -t 10 hs_line; then
-    hs_line="${{hs_line%$'\\r'}}"
-    case "$hs_line" in
-        "FRICO_PING "*)
-            hs_nonce="${{hs_line#FRICO_PING }}"
-            if [ -n "$hs_nonce" ]; then
-                echo "FRICO_VM_HANDSHAKE_PONG=$hs_nonce"
-                handshake_ok=1
-            else
-                echo "FRICO_VM_HANDSHAKE_ERROR=empty_nonce"
-            fi
-            ;;
-        *)
-            echo "FRICO_VM_HANDSHAKE_ERROR=bad_command"
-            ;;
-    esac
-else
-    echo "FRICO_VM_HANDSHAKE_ERROR=timeout"
-fi
-
-probe_mode="${{FRICO_VM_PROBE_MODE:-normal}}"
-if [ -r /proc/cmdline ]; then
-    IFS= read -r kcmdline < /proc/cmdline || kcmdline=""
-    for tok in $kcmdline; do
-        case "$tok" in
-            FRICO_VM_PROBE_MODE=*)
-                probe_mode="${{tok#FRICO_VM_PROBE_MODE=}}"
-                ;;
-        esac
-    done
-fi
-echo "FRICO_VM_PROBE_MODE=$probe_mode"
-
-if [ "$probe_mode" = "force-fail" ]; then
-    echo "FRICO_VM_FORCED_FAILURE=1"
-    echo "FRICO_VM_RESULT=FAIL"
-    echo "FRICO_NATIVE_PROBE_RAN=1"
-    exit 17
-elif {root_pass_cond} && [ "$clean_root_ok" -eq 1 ] && [ "$all_ld_ok" -eq 1 ] && [ "$handshake_ok" -eq 1 ]{standalone_cond}{ext_xr_cond}{ext_drv_cond}; then
-    echo "FRICO_VM_RESULT=PASS"
-    echo "FRICO_NATIVE_PROBE_RAN=1"
-    exit 0
-else
-    echo "FRICO_VM_RESULT=FAIL"
-    echo "FRICO_NATIVE_PROBE_RAN=1"
-    exit 18
-fi
-"""
+        args.append("--ext-driver")
+    return args
 
 
 def _render_ephemeral_systemd_units(
     *,
     ephemeral_overlay: bool = False,
     has_standalone_session: bool = False,
+    has_dsp_runtime_helper: bool = False,
+    has_xr_probe: bool = False,
+    has_driver_probe: bool = False,
+    expected_digest_paths: tuple[str, ...] = (),
+    ld_list_targets: tuple[str, ...] = (),
     request_logind: bool = False,
 ) -> dict[str, str]:
     target_wants = [
@@ -527,6 +114,15 @@ def _render_ephemeral_systemd_units(
         "frico-native-deliberate-fail.service",
         "frico-native-probe.service",
     ]
+    probe_args = build_native_probe_args(
+        expected_digest_paths=expected_digest_paths,
+        ld_list_targets=ld_list_targets,
+        has_xr_probe=has_xr_probe,
+        has_driver_probe=has_driver_probe,
+        has_standalone_session=has_standalone_session,
+        has_dsp_runtime_helper=has_dsp_runtime_helper,
+        ephemeral_overlay=ephemeral_overlay,
+    )
     report_args = ["overlay" if ephemeral_overlay else "strict"]
     if ephemeral_overlay:
         bus_units = ["dbus.socket", "dbus.service"]
@@ -587,7 +183,7 @@ Before=frico-native-report.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/bash /run/frico-native-check/probe.sh
+ExecStart={NATIVE_GUEST_PROBE_PATH} {" ".join(probe_args)}
 StandardInput=tty
 StandardOutput=tty
 StandardError=tty

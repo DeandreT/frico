@@ -16,10 +16,10 @@ from typing import Any
 from ._native_boot_contract import NATIVE_BOOT_TARGET, NativeBootError
 from ._native_boot_init import _build_native_guest_init
 from ._native_boot_scripts import (
+    NATIVE_GUEST_PROBE_PATH,
     NATIVE_GUEST_REPORT_PATH,
     NATIVE_GUEST_STANDALONE_CHECK_PATH,
     _render_ephemeral_systemd_units,
-    render_native_guest_probe_script,
 )
 from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import (
@@ -131,6 +131,11 @@ def build_native_bootstrap_initramfs(
         _render_ephemeral_systemd_units(
             ephemeral_overlay=ephemeral_overlay,
             has_standalone_session=has_standalone_session,
+            has_dsp_runtime_helper=has_dsp_runtime_helper,
+            has_xr_probe=xr_probe_bin is not None,
+            has_driver_probe=xr_driver_probe_bin is not None,
+            expected_digest_paths=expected_digest_paths,
+            ld_list_targets=ld_list_targets,
             request_logind=request_logind,
         ).items()
     ):
@@ -143,23 +148,7 @@ def build_native_bootstrap_initramfs(
         )
         run_artifacts.append(f"/run/systemd/system/{uname}")
 
-    probe_sh = render_native_guest_probe_script(
-        expected_digest_paths=expected_digest_paths,
-        ld_list_targets=ld_list_targets,
-        has_xr_probe=xr_probe_bin is not None,
-        has_driver_probe=xr_driver_probe_bin is not None,
-        has_standalone_session=has_standalone_session,
-        has_dsp_runtime_helper=has_dsp_runtime_helper,
-        ephemeral_overlay=ephemeral_overlay,
-    )
-    entries.append(
-        CpioEntry(
-            path="ephemeral-run/frico-native-check/probe.sh",
-            mode=stat.S_IFREG | 0o755,
-            data=probe_sh.encode("utf-8"),
-        )
-    )
-    run_artifacts.extend(["/run/frico-native-check/probe.sh", NATIVE_GUEST_REPORT_PATH])
+    run_artifacts.extend([NATIVE_GUEST_PROBE_PATH, NATIVE_GUEST_REPORT_PATH])
     if ephemeral_overlay and has_standalone_session:
         run_artifacts.append(NATIVE_GUEST_STANDALONE_CHECK_PATH)
 

@@ -12,14 +12,14 @@ import unittest
 from frico_vm.native_boot import (
     NATIVE_LD_LIST_BASE_TARGETS,
     STANDALONE_HELPER_REL,
-    STANDALONE_LIBEXEC_DIR,
     STANDALONE_UNIT_REL,
+    NativeBootError,
     _import_frico_target_standalone_session,
+    build_native_probe_args,
     evaluate_ephemeral_overlay_services,
     evaluate_native_boot_console,
     evaluate_standalone_check_output,
     parse_dbus_list_names,
-    render_native_guest_probe_script,
 )
 
 from .fixtures import _build_valid_native_console
@@ -234,24 +234,27 @@ class NativeBootConsoleCases(unittest.TestCase):
         self.assertFalse(ch_tf["machine_id_ro_mountpoint_initialized"])
 
     def test_standalone_helper_in_guest_script_and_console_evaluator(self) -> None:
-        # 1. Script unchanged without standalone; invokes hardcoded --check --format json when present
-        base_sh = render_native_guest_probe_script(
+        # 1. Fixed probe arguments encode standalone only when verified and refuse capability mismatch
+        base_args = build_native_probe_args(
             expected_digest_paths=("usr/lib/systemd/systemd",),
             ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
             has_standalone_session=False,
         )
-        self.assertNotIn("FRICO_NATIVE_STANDALONE_CHECK_JSON_BEGIN", base_sh)
-        self.assertNotIn("pico4-monado-standalone --check", base_sh)
-        self.assertIn(f'if [ -e "/{STANDALONE_LIBEXEC_DIR}" ]', base_sh)
+        self.assertEqual(base_args, ["strict", "--digests=0001", "--ld=003"])
+        self.assertNotIn("--standalone", base_args)
+        with self.assertRaises(NativeBootError):
+            build_native_probe_args(
+                expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL),
+                ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
+                has_standalone_session=False,
+            )
 
-        sa_sh = render_native_guest_probe_script(
+        sa_args = build_native_probe_args(
             expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL, STANDALONE_UNIT_REL),
             ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
             has_standalone_session=True,
         )
-        self.assertIn(f"LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json", sa_sh)
-        self.assertIn('[ "$standalone_check_rc" -eq 2 ]', sa_sh)
-        self.assertIn(f'if [ "$ent" != "/{STANDALONE_HELPER_REL}" ]', sa_sh)
+        self.assertEqual(sa_args, ["strict", "--digests=3001", "--ld=003", "--standalone"])
 
         # 2. Valid offline --check JSON under QEMU passes and emits ONLY compact summary fields
         valid_sc_json = json.dumps(

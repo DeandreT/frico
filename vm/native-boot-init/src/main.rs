@@ -9,11 +9,13 @@ use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
 mod payload;
+mod probe;
 mod report;
 mod standalone_check;
 
@@ -33,10 +35,15 @@ fn main() -> ExitCode {
     // SAFETY: geteuid takes no arguments.
     let euid = unsafe { libc::geteuid() };
     if std::process::id() != 1 {
-        return if euid == 0 {
-            report::run()
-        } else {
-            standalone_check::run()
+        if euid != 0 {
+            return standalone_check::run();
+        }
+        let report_path = format!("/run/{}", payload::REPORT);
+        let probe_path = format!("/run/{}", payload::PROBE);
+        return match std::env::current_exe().ok().as_deref() {
+            Some(path) if path == Path::new(&report_path) => report::run(),
+            Some(path) if path == Path::new(&probe_path) => probe::run(),
+            _ => ExitCode::FAILURE,
         };
     }
     if euid != 0 {

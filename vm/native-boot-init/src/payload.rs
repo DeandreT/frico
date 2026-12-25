@@ -11,6 +11,7 @@ use crate::BootResult;
 const UNIT_DIR: &str = "systemd/system";
 const SCRIPT_DIR: &str = "frico-native-check";
 pub const TARGET: &str = "frico-native-check.target";
+pub const PROBE: &str = "frico-native-check/probe";
 pub const REPORT: &str = "frico-native-check/report";
 pub const STANDALONE_CHECK: &str = "frico-native-check/standalone-unpriv";
 const SERVICES: [&str; 4] = [
@@ -141,13 +142,14 @@ pub fn stage(options: Options) -> BootResult {
             .map_err(|_| "stage_wants_link_failed")?;
     }
 
-    copy(
-        &format!("{SCRIPT_DIR}/probe.sh"),
+    // Stage the same verified static ELF under its fixed non-PID-1 entrypoints.
+    copy_from(
+        Path::new("/init"),
+        PROBE,
         0o755,
-        MAX_TEXT,
+        MAX_INIT,
         "stage_probe_failed",
     )?;
-    // Stage the same verified static ELF under its fixed non-PID-1 entrypoint.
     copy_from(
         Path::new("/init"),
         REPORT,

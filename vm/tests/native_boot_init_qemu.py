@@ -72,11 +72,11 @@ def _test(kernel_gz: Path, work: Path, qemu: str) -> None:
         ("no_disk", False, False, "", "no_nvme0n1"),
         ("missing_run_mountpoint", False, True, "run", "mount_run_failed"),
         (
-            "missing_probe",
+            "missing_probe_service",
             False,
             True,
-            "ephemeral-run/frico-native-check/probe.sh",
-            "stage_probe_failed",
+            "ephemeral-run/systemd/system/frico-native-probe.service",
+            "stage_service_failed",
         ),
         (
             "missing_overlay_service",
