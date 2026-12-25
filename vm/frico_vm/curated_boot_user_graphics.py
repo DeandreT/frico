@@ -16,7 +16,7 @@ import shutil
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+from typing import Final, Literal, TypedDict
 
 from ._static_elf import (
     StaticElfRefusal,
@@ -50,6 +50,42 @@ PREFIX = "user-graphics"
 FRAME_LIMIT = 48 * 1024
 HOST_RUSTFLAGS = "-Zthreads=4 -Clink-arg=-fuse-ld=mold"
 _ELF_LIMIT = 2 * 1024 * 1024
+_FRAME_VERIFIER_FAILURE_CODE: Final = 1
+
+_FrameVerdictDetail = Literal[
+    "graphics_frame_size",
+    "graphics_frame_alpha",
+    "graphics_background",
+    "graphics_repaint",
+]
+
+_FRAME_VERDICT_DETAILS: Final[dict[bytes, _FrameVerdictDetail]] = {
+    b"graphics_frame_size\n": "graphics_frame_size",
+    b"graphics_frame_alpha\n": "graphics_frame_alpha",
+    b"graphics_background\n": "graphics_background",
+    b"graphics_repaint\n": "graphics_repaint",
+}
+_MAX_VERDICT_DETAIL_BYTES: Final = max(len(raw) for raw in _FRAME_VERDICT_DETAILS)
+
+
+class _FrameVerdictError(SmokeError):
+    """Fixed `graphics_frame_verdict` refusal with an optional allowlisted detail."""
+
+    def __init__(self, detail: _FrameVerdictDetail | None = None) -> None:
+        super().__init__("graphics_frame_verdict")
+        self.detail: _FrameVerdictDetail | None = detail
+
+
+def _frame_verdict_detail(
+    result: subprocess.CompletedProcess[bytes],
+) -> _FrameVerdictDetail | None:
+    if (
+        result.returncode != _FRAME_VERIFIER_FAILURE_CODE
+        or result.stderr != b""
+        or len(result.stdout) > _MAX_VERDICT_DETAIL_BYTES
+    ):
+        return None
+    return _FRAME_VERDICT_DETAILS.get(result.stdout)
 
 
 class _Frames(TypedDict):
@@ -282,7 +318,7 @@ def _read_frames(
         or len(counts) != 2
         or not all(n.isdigit() for n in counts)
     ):
-        raise SmokeError("graphics_frame_verdict")
+        raise _FrameVerdictError(_frame_verdict_detail(result))
     return {
         "before_sha256": pins[0],
         "after_sha256": pins[1],
@@ -401,6 +437,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["error"] = exc.code
     except SmokeError as exc:
         report["error"] = str(exc)
+        if isinstance(exc, _FrameVerdictError) and exc.detail is not None:
+            report["error_detail"] = exc.detail
     except (
         ArchiveError,
         ComposeError,

@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import hashlib
 import importlib
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import subprocess
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -166,3 +166,112 @@ class TestGraphicsTransport(unittest.TestCase):
                     manifest=MANIFEST,
                     verifier=Path("/fixed/test"),
                 )
+
+    def test_read_frames_verdict_classification_and_privacy(self) -> None:
+        secret = "/private/secret/verifier.log"
+        if Image is not None:
+            pair = frame_packet("blue") + frame_packet("green")
+            decode_ctx = nullcontext()
+        else:
+            raw = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+            digest = hashlib.sha256(raw).hexdigest()
+            head = f"FRICO_USER_GRAPHICS_FRAME {len(raw)} {digest}\n"
+            pair = (head + raw.hex() + "\nFRICO_USER_GRAPHICS_END\n").encode() * 2
+            decode_ctx = patch.object(
+                graphics,
+                "decode_png_rgba",
+                return_value=SimpleNamespace(tobytes=lambda: b""),
+            )
+        console = BOOT_START + GRAPHICS + pair + BOOT_PASS
+        cases: tuple[tuple[str, int, bytes, bytes, str | None], ...] = (
+            ("size", 1, b"graphics_frame_size\n", b"", "graphics_frame_size"),
+            ("alpha", 1, b"graphics_frame_alpha\n", b"", "graphics_frame_alpha"),
+            ("background", 1, b"graphics_background\n", b"", "graphics_background"),
+            ("repaint", 1, b"graphics_repaint\n", b"", "graphics_repaint"),
+            ("empty", 1, b"", b"", None),
+            ("unknown", 1, b"graphics_other\n", b"", None),
+            ("outer_code", 1, b"graphics_frame_verdict\n", b"", None),
+            ("missing_newline", 1, b"graphics_repaint", b"", None),
+            ("crlf", 1, b"graphics_repaint\r\n", b"", None),
+            ("padded", 1, b" graphics_repaint\n", b"", None),
+            ("mixed_secret", 1, f"graphics_repaint\n{secret}\n".encode(), b"", None),
+            ("malformed_bytes", 1, b"\xff\xfe\n", b"", None),
+            ("oversized", 1, b"graphics_repaint\n" + b"x" * 64, b"", None),
+            ("exit_2", 2, b"graphics_repaint\n", b"", None),
+            ("signal_exit", -11, b"graphics_repaint\n", b"", None),
+            ("nonempty_stderr", 1, b"graphics_repaint\n", f"{secret}\n".encode(), None),
+            ("false_success_error_rc0", 0, b"graphics_repaint\n", b"", None),
+            ("false_success_stderr", 0, b"70000 5520\n", f"{secret}\n".encode(), None),
+            ("false_success_counts_rc1", 1, b"70000 5520\n", b"", None),
+            ("false_success_bad_counts", 0, b"70000\n", b"", None),
+        )
+        run_path = Path("/fixed/test")
+        with decode_ctx:
+            for label, rc, out, err, expected in cases:
+                done = subprocess.CompletedProcess([], rc, out, err)
+                with (
+                    self.subTest(case=label),
+                    patch.object(graphics.subprocess, "run", return_value=done),
+                    self.assertRaises(graphics._FrameVerdictError) as ctx,
+                ):
+                    _read_frames(
+                        console, nonce=NONCE, manifest=MANIFEST, verifier=run_path
+                    )
+                self.assertEqual(str(ctx.exception), "graphics_frame_verdict")
+                self.assertEqual(ctx.exception.detail, expected)
+                self.assertNotIn(secret, repr(ctx.exception))
+            ok = subprocess.CompletedProcess([], 0, b"70000 5520\n", b"")
+            with patch.object(graphics.subprocess, "run", return_value=ok):
+                frames = _read_frames(
+                    console, nonce=NONCE, manifest=MANIFEST, verifier=run_path
+                )
+            self.assertEqual(
+                (frames["background_pixels"], frames["repainted_pixels"]), (70000, 5520)
+            )
+
+    def test_main_json_frame_verdict_detail_and_generic_fallbacks(self) -> None:
+        sentinel = "/private/unused-input-path"
+        flags = (
+            "--packages",
+            "--user-service-packages",
+            "--gamescope-packages",
+            "--kernel-gzip",
+            "--work-dir",
+        )
+        options = [item for flag in flags for item in (flag, sentinel)]
+        fake_pil = {"PIL": ModuleType("PIL"), "PIL.Image": ModuleType("PIL.Image")}
+        pillow_ctx = (
+            nullcontext() if Image is not None else patch.dict("sys.modules", fake_pil)
+        )
+        timeout = subprocess.TimeoutExpired(
+            [sentinel], 5, f"graphics_repaint\n{sentinel}\n".encode(), sentinel.encode()
+        )
+        verdict = "graphics_frame_verdict"
+        err = graphics._FrameVerdictError
+        cases: list[tuple[Exception, str, str | None]] = [
+            *[(err(c), verdict, c) for c in graphics._FRAME_VERDICT_DETAILS.values()],
+            (err(None), verdict, None),
+            (SmokeError("graphics_evidence"), "graphics_evidence", None),
+            (graphics.FixtureError("fixture_invalid"), "fixture_invalid", None),
+            (timeout, "graphics_fixture", None),
+        ]
+        with pillow_ctx:
+            for exc, error, detail in cases:
+                captured = StringIO()
+                with (
+                    self.subTest(error=error, detail=detail),
+                    patch.object(graphics, "private_work_dir", side_effect=exc),
+                    redirect_stdout(captured),
+                ):
+                    code = graphics.main(options)
+                raw = captured.getvalue()
+                expected: dict[str, object] = {
+                    "error": error,
+                    "graphics_protocol": POLICY,
+                    "passed": False,
+                }
+                if detail is not None:
+                    expected["error_detail"] = detail
+                self.assertEqual(code, 1)
+                self.assertNotIn(sentinel, raw)
+                self.assertEqual(json.loads(raw), expected)

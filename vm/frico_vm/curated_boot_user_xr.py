@@ -41,6 +41,7 @@ from .curated_boot_user_graphics import (
 from .curated_boot_user_graphics import (
     _build,
     _elf,
+    _FrameVerdictError,
     _graphics_archive,
     _read_frames,
 )
@@ -495,6 +496,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["error"] = exc.code
     except SmokeError as exc:
         report["error"] = str(exc)
+        if isinstance(exc, _FrameVerdictError) and exc.detail is not None:
+            report["error_detail"] = exc.detail
     except (
         ArchiveError,
         ComposeError,
