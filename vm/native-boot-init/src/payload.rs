@@ -11,6 +11,7 @@ use crate::BootResult;
 const UNIT_DIR: &str = "systemd/system";
 const SCRIPT_DIR: &str = "frico-native-check";
 pub const TARGET: &str = "frico-native-check.target";
+pub const REPORT: &str = "frico-native-check/report";
 const SERVICES: [&str; 4] = [
     "frico-native-ok.service",
     "frico-native-deliberate-fail.service",
@@ -19,6 +20,7 @@ const SERVICES: [&str; 4] = [
 ];
 const UNPRIV: &str = "frico-native-standalone-unpriv.service";
 const MAX_TEXT: u64 = 64 * 1024;
+const MAX_INIT: u64 = 2 * 1024 * 1024;
 const MAX_PROBE: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +80,23 @@ pub fn read_bounded(path: &str, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 fn copy(relative: &str, mode: u32, limit: u64, failure: &'static str) -> BootResult {
-    let source = open_regular(Path::new("/ephemeral-run").join(relative)).map_err(|_| failure)?;
+    copy_from(
+        &Path::new("/ephemeral-run").join(relative),
+        relative,
+        mode,
+        limit,
+        failure,
+    )
+}
+
+fn copy_from(
+    source: &Path,
+    relative: &str,
+    mode: u32,
+    limit: u64,
+    failure: &'static str,
+) -> BootResult {
+    let source = open_regular(source).map_err(|_| failure)?;
     let size = source.metadata().map_err(|_| failure)?.len();
     if size == 0 || size > limit {
         return Err(failure);
@@ -128,10 +146,12 @@ pub fn stage(options: Options) -> BootResult {
         MAX_TEXT,
         "stage_probe_failed",
     )?;
-    copy(
-        &format!("{SCRIPT_DIR}/report.sh"),
+    // Stage the same verified static ELF under its fixed non-PID-1 entrypoint.
+    copy_from(
+        Path::new("/init"),
+        REPORT,
         0o755,
-        MAX_TEXT,
+        MAX_INIT,
         "stage_report_failed",
     )?;
     if options.unprivileged {

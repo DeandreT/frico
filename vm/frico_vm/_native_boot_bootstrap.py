@@ -16,9 +16,9 @@ from typing import Any
 from ._native_boot_contract import NATIVE_BOOT_TARGET, NativeBootError
 from ._native_boot_init import _build_native_guest_init
 from ._native_boot_scripts import (
+    NATIVE_GUEST_REPORT_PATH,
     _render_ephemeral_systemd_units,
     render_native_guest_probe_script,
-    render_native_guest_report_script,
     render_native_standalone_unpriv_script,
 )
 from ._package_snapshot import PackageSnapshotError, verified_package_path
@@ -152,10 +152,6 @@ def build_native_bootstrap_initramfs(
         has_dsp_runtime_helper=has_dsp_runtime_helper,
         ephemeral_overlay=ephemeral_overlay,
     )
-    report_sh = render_native_guest_report_script(
-        ephemeral_overlay=ephemeral_overlay,
-        has_standalone_session=has_standalone_session,
-    )
     entries.append(
         CpioEntry(
             path="ephemeral-run/frico-native-check/probe.sh",
@@ -163,16 +159,7 @@ def build_native_bootstrap_initramfs(
             data=probe_sh.encode("utf-8"),
         )
     )
-    entries.append(
-        CpioEntry(
-            path="ephemeral-run/frico-native-check/report.sh",
-            mode=stat.S_IFREG | 0o755,
-            data=report_sh.encode("utf-8"),
-        )
-    )
-    run_artifacts.extend(
-        ["/run/frico-native-check/probe.sh", "/run/frico-native-check/report.sh"]
-    )
+    run_artifacts.extend(["/run/frico-native-check/probe.sh", NATIVE_GUEST_REPORT_PATH])
     if ephemeral_overlay and has_standalone_session:
         unpriv_sh = render_native_standalone_unpriv_script()
         entries.append(

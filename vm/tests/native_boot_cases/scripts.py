@@ -31,7 +31,6 @@ from frico_vm.native_boot import (
     _render_ephemeral_systemd_units,
     build_native_boot_qemu_command,
     render_native_guest_probe_script,
-    render_native_guest_report_script,
     render_native_standalone_unpriv_script,
 )
 
@@ -98,12 +97,16 @@ class NativeBootScriptCases(unittest.TestCase):
         self.assertNotIn("frico-native-standalone-unpriv.service", ro_units)
         self.assertNotIn("dbus.service", ro_units[NATIVE_BOOT_TARGET])
         self.assertNotIn("systemd-logind.service", ro_units[NATIVE_BOOT_TARGET])
-        ro_rep = render_native_guest_report_script(
-            ephemeral_overlay=False, has_standalone_session=True
+        self.assertIn(
+            "\nExecStart=/run/frico-native-check/report strict\n",
+            ro_units["frico-native-report.service"],
         )
-        self.assertNotIn("DBUSBROKER", ro_rep)
 
         legacy_units = _render_ephemeral_systemd_units(ephemeral_overlay=True)
+        self.assertIn(
+            "\nExecStart=/run/frico-native-check/report overlay\n",
+            legacy_units["frico-native-report.service"],
+        )
         self.assertNotIn("systemd-logind.service", legacy_units[NATIVE_BOOT_TARGET])
         ov_units = _render_ephemeral_systemd_units(
             ephemeral_overlay=True, has_standalone_session=True, request_logind=True
@@ -125,7 +128,13 @@ class NativeBootScriptCases(unittest.TestCase):
         self.assertIn(
             "Before=frico-native-probe.service frico-native-report.service", unpriv_unit
         )
-        self._check_overlay_probe_and_report()
+        report = ov_units["frico-native-report.service"]
+        self.assertIn(
+            "\nExecStart=/run/frico-native-check/report overlay --logind --standalone\n",
+            report,
+        )
+        self.assertIn("SuccessAction=poweroff\nFailureAction=poweroff\n", report)
+        self._check_overlay_probe()
 
     def test_bootstrap_packages_static_init_and_fixed_options(self) -> None:
         manifest = replace(load_manifest(), packages=())
@@ -169,6 +178,22 @@ class NativeBootScriptCases(unittest.TestCase):
                     entries = {entry.path: entry for entry in encode.call_args.args[0]}
                     self.assertEqual(entries["init"].data, init)
                     self.assertEqual(entries["init"].mode, stat.S_IFREG | 0o755)
+                    self.assertNotIn(
+                        "ephemeral-run/frico-native-check/report.sh", entries
+                    )
+                    self.assertNotIn("ephemeral-run/frico-native-check/report", entries)
+                    self.assertIn(
+                        "/run/frico-native-check/report",
+                        disclosure["run_tmpfs_artifacts"],
+                    )
+                    report_service = entries[
+                        "ephemeral-run/systemd/system/frico-native-report.service"
+                    ].data
+                    self.assertIn(
+                        b"ExecStart=/run/frico-native-check/report "
+                        + (b"overlay --standalone\n" if overlay else b"strict\n"),
+                        report_service,
+                    )
                     self.assertEqual(
                         entries["native-boot-options-v1"].data,
                         bytes([15 if overlay else 6]),
@@ -253,7 +278,7 @@ class NativeBootScriptCases(unittest.TestCase):
                 build.assert_called_once()
                 start_qemu.assert_not_called()
 
-    def _check_overlay_probe_and_report(self) -> None:
+    def _check_overlay_probe(self) -> None:
         unpriv_sh = render_native_standalone_unpriv_script()
         self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=", unpriv_sh)
         self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE=", unpriv_sh)
@@ -299,20 +324,6 @@ class NativeBootScriptCases(unittest.TestCase):
         self.assertNotIn("cat /var/lib/systemd/random-seed", ov_probe)
         # Inline root standalone check is delegated to DynamicUser service in overlay mode
         self.assertNotIn(f"/{STANDALONE_HELPER_REL} --check --format json", ov_probe)
-
-        ov_rep = render_native_guest_report_script(
-            ephemeral_overlay=True, has_standalone_session=True
-        )
-        for tag in (
-            "SYSUSERS",
-            "LDCONFIG",
-            "RANDOMSEED",
-            "DBUSSOCK",
-            "DBUSBROKER",
-            "LOGIND",
-            "UNPRIVSA",
-        ):
-            self.assertIn(f'"{tag}:', ov_rep)
 
     def test_guest_bus_probe_checks_reply_types_and_redacts_list_names(self) -> None:
         script = render_native_guest_probe_script(
