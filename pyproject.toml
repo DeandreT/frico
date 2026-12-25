@@ -74,6 +74,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "system/gamescope/src/frico_system_gamescope/_verification.py" = "py310"
 "system/gamescope/src/frico_system_gamescope/builder.py" = "py310"
 "system/gamescope/tests/test_gamescope_archive_intake.py" = "py310"
+"system/gamescope/tests/test_gamescope_check_viability_cli.py" = "py310"
 "system/gamescope/tests/test_gamescope_pair_handoff.py" = "py310"
 "system/src/frico_system/native_boundary.py" = "py310"
 "tests/test_offline_engine.py" = "py311"

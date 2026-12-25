@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from ._imports import import_frico_system_base
 from .builder import (
     GamescopeBuildError,
     GamescopeVerifyError,
@@ -33,6 +34,29 @@ def _emit(payload: dict[str, Any], fmt: str, summary_lines: list[str]) -> None:
         return
     for line in summary_lines:
         print(line)
+
+
+def _viability_summary_ok(summary: dict[str, Any]) -> bool:
+    return bool(
+        summary["elf_viable"] == summary["elf_total"]
+        and summary["script_interpreter_present"] == summary["script_total"]
+    )
+
+
+def _viability_passed(report: dict[str, Any]) -> bool:
+    if report["missing_sonames"] or report["missing_interpreters"]:
+        return False
+    if not _viability_summary_ok(report["base_summary"]):
+        return False
+    target_summary = report.get("target_summary")
+    if target_summary is not None and not _viability_summary_ok(target_summary):
+        return False
+    if any(not entry.get("viable") for entry in report.get("elf_details", ())):
+        return False
+    return not any(
+        not entry.get("interpreter_present")
+        for entry in report.get("script_details", ())
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,7 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_vcb.add_argument("output_dir", type=Path, help="Composed output directory containing composed-manifest.json & base/")
     p_vcb.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_viab = sub.add_parser("check-viability", help="Check merged base + Gamescope ELF DT_NEEDED viability")
+    p_viab = sub.add_parser(
+        "check-viability",
+        help="Check merged base + Gamescope (+ optional target) ELF and script viability",
+    )
     p_viab.add_argument("--base-dir", required=True, type=Path)
     p_viab.add_argument("--gamescope-overlay-dir", required=True, type=Path)
     p_viab.add_argument("--target-overlay-dir", type=Path, default=None)
@@ -228,19 +255,35 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["verified"] else 1
 
         if args.command == "check-viability":
-            res = check_composed_viability(
-                args.base_dir,
-                args.gamescope_overlay_dir,
-                target_overlay_dir=args.target_overlay_dir,
-            )
+            base_mod = import_frico_system_base()
+            try:
+                res = check_composed_viability(
+                    args.base_dir,
+                    args.gamescope_overlay_dir,
+                    target_overlay_dir=args.target_overlay_dir,
+                )
+            except base_mod.BaseVerifyError as exc:
+                raise GamescopeVerifyError(str(exc)) from None
             bs = res["base_summary"]
             lines = [
-                f"Composed Base+Gamescope ELFs: {bs['elf_viable']}/{bs['elf_total']} DT_NEEDED-viable; "
-                f"scripts: {bs['script_interpreter_present']}/{bs['script_total']}",
-                f"Missing SONAMEs: {sorted(res['missing_sonames'])}",
+                (
+                    f"Composed Base+Gamescope ELFs: {bs['elf_viable']}/{bs['elf_total']} viable; "
+                    f"scripts: {bs['script_interpreter_present']}/{bs['script_total']}"
+                ),
             ]
+            ts = res.get("target_summary")
+            if ts is not None:
+                lines.append(
+                    f"Target ELFs: {ts['elf_viable']}/{ts['elf_total']} viable; "
+                    f"scripts: {ts['script_interpreter_present']}/{ts['script_total']}"
+                )
+            lines.append(f"Missing SONAMEs: {sorted(res['missing_sonames'])}")
+            lines.append(
+                f"Missing interpreters: {sorted(res['missing_interpreters'])}"
+            )
+            lines.append(f"boot_ready: {res['boot_ready']}")
             _emit(res, args.format, lines)
-            return 0 if not res["missing_sonames"] else 1
+            return 0 if _viability_passed(res) else 1
 
         if args.command == "inspect-session":
             res = inspect_composed_session(
