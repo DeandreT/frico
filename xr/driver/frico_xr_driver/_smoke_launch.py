@@ -56,9 +56,15 @@ def compile_probe(
         raise DriverSmokeError(f"Unsupported compile arch: {arch!r}")
     cargo = shutil.which("cargo")
     if not cargo:
-        raise DriverSmokeError("Installed nightly Cargo is required for the driver smoke probe")
+        raise DriverSmokeError(
+            "Installed nightly Cargo is required for the driver smoke probe"
+        )
     env = os.environ.copy()
-    for inherited in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "OPENVR_SMOKE_GLIBC"):
+    for inherited in (
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "OPENVR_SMOKE_GLIBC",
+    ):
         env.pop(inherited, None)
     env.update(
         OPENVR_SMOKE_SRC=str(smoke_src.resolve()),
@@ -69,15 +75,28 @@ def compile_probe(
         RUSTC_WORKSPACE_WRAPPER="",
         RUSTFLAGS="-Zthreads=2",
     )
-    with tempfile.TemporaryDirectory(prefix="driver-smoke-", dir=work_dir.resolve()) as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="driver-smoke-", dir=work_dir.resolve()
+    ) as temporary:
         build = Path(temporary)
         artifact = build / "target"
         env.update(CARGO_BUILD_BUILD_DIR=str(artifact), TMPDIR=str(build))
         binary = "frico-openvr-lifecycle" if lifecycle else "frico-driver-smoke"
         cmd = [
-            cargo, "+nightly", "build", "--locked", "--offline", "--release", "--jobs", "2",
-            "--manifest-path", str(SMOKE_PROBE_MANIFEST), "--target-dir", str(artifact),
-            "--bin", binary,
+            cargo,
+            "+nightly",
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--jobs",
+            "2",
+            "--manifest-path",
+            str(SMOKE_PROBE_MANIFEST),
+            "--target-dir",
+            str(artifact),
+            "--bin",
+            binary,
         ]
         if lifecycle:
             cmd.extend(["--features", "openvr-lifecycle"])
@@ -87,7 +106,9 @@ def compile_probe(
         else:
             cxx = shutil.which("g++") or shutil.which("clang++")
             if not cxx:
-                raise DriverSmokeError("Native C++ compiler (g++/clang++) not found on PATH")
+                raise DriverSmokeError(
+                    "Native C++ compiler (g++/clang++) not found on PATH"
+                )
             env["OPENVR_SMOKE_CXX"] = cxx
             env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
         _compile_command(cmd, env, build)
@@ -106,20 +127,32 @@ _RUST_ARM64 = "aarch64-unknown-linux-gnu"
 def _compile_command(cmd: list[str], env: dict[str, str], build: Path) -> str:
     try:
         proc = subprocess.run(
-            cmd, check=False, env=env, cwd=build, capture_output=True, text=True, timeout=120,
+            cmd,
+            check=False,
+            env=env,
+            cwd=build,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
     except subprocess.TimeoutExpired as exc:
         raise DriverSmokeError("Driver smoke compilation timed out") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip().replace(str(build), "<build>")
-        raise DriverSmokeError(f"Driver smoke compilation failed (rc={proc.returncode}):\n{detail}")
+        raise DriverSmokeError(
+            f"Driver smoke compilation failed (rc={proc.returncode}):\n{detail}"
+        )
     return proc.stdout
 
 
-def _arm64_build_args(cargo: str, build: Path, env: dict[str, str], glibc_target: str) -> list[str]:
+def _arm64_build_args(
+    cargo: str, build: Path, env: dict[str, str], glibc_target: str
+) -> list[str]:
     zig = shutil.which("zig")
     if not zig:
-        raise DriverSmokeError("zig executable not found on PATH for ARM64 cross-compilation")
+        raise DriverSmokeError(
+            "zig executable not found on PATH for ARM64 cross-compilation"
+        )
     env.update(
         OPENVR_SMOKE_CXX=zig,
         OPENVR_SMOKE_GLIBC=glibc_target,
@@ -137,27 +170,51 @@ def _arm64_build_args(cargo: str, build: Path, env: dict[str, str], glibc_target
     env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"] = str(linker)
     rustc = shutil.which("rustc")
     if not rustc:
-        raise DriverSmokeError("Installed nightly rustc is required for ARM64 driver smoke")
-    sysroot = Path(_compile_command([rustc, "+nightly", "--print", "sysroot"], env, build).strip())
+        raise DriverSmokeError(
+            "Installed nightly rustc is required for ARM64 driver smoke"
+        )
+    sysroot = Path(
+        _compile_command([rustc, "+nightly", "--print", "sysroot"], env, build).strip()
+    )
     rustlib = sysroot / "lib/rustlib"
     args = ["--target", _RUST_ARM64]
     if any((rustlib / _RUST_ARM64 / "lib").glob("libstd-*.rlib")):
         return args
     std_vendor = rustlib / "src/rust/library/vendor"
     if not std_vendor.is_dir():
-        raise DriverSmokeError("ARM64 GNU Rust std or installed nightly rust-src vendor is required")
+        raise DriverSmokeError(
+            "ARM64 GNU Rust std or installed nightly rust-src vendor is required"
+        )
     vendor = build / "vendor"
     config = _compile_command(
-        [cargo, "+nightly", "vendor", "--offline", "--locked", "--versioned-dirs",
-         "--manifest-path", str(SMOKE_PROBE_MANIFEST), str(vendor)],
-        env, build,
+        [
+            cargo,
+            "+nightly",
+            "vendor",
+            "--offline",
+            "--locked",
+            "--versioned-dirs",
+            "--manifest-path",
+            str(SMOKE_PROBE_MANIFEST),
+            str(vendor),
+        ],
+        env,
+        build,
     )
     for dependency in std_vendor.iterdir():
         if dependency.is_dir() and not (vendor / dependency.name).exists():
             (vendor / dependency.name).symlink_to(dependency, target_is_directory=True)
     configuration = build / "vendor.toml"
     configuration.write_text(config, encoding="utf-8")
-    return [*args, "-Z", "build-std=std,panic_abort", "-Z", "build-std-features=", "--config", str(configuration)]
+    return [
+        *args,
+        "-Z",
+        "build-std=std,panic_abort",
+        "-Z",
+        "build-std-features=",
+        "--config",
+        str(configuration),
+    ]
 
 
 def _resolve_qemu_host_libs(qemu_bin: Path) -> tuple[Path, dict[str, Path]]:
