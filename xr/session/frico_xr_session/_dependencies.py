@@ -97,6 +97,8 @@ class SharedObjects:
         owner_vpath: str,
         owner_elf: BinaryInspection,
         error_prefix: str,
+        *,
+        errors: list[dict[str, str]] | None = None,
     ) -> tuple[dict[str, dict[str, Any]], list[str]]:
         deps_report: dict[str, dict[str, Any]] = {}
         bad_statuses: list[str] = []
@@ -128,7 +130,7 @@ class SharedObjects:
                 deps_report[dep] = dep_entry
                 loc = f" at /{dvpath}" if dvpath is not None else ""
                 reason = ddetail or dst
-                self.foss_errors.append(
+                (self.foss_errors if errors is None else errors).append(
                     {
                         "code": f"{error_prefix}_{dst}",
                         "message": f"{owner_label} dependency {dep}{loc}: {reason}",

@@ -864,12 +864,15 @@ def inspect_composed_session(
     except GamescopeSafetyError as exc:
         raise GamescopeVerifyError(str(exc)) from exc
     with td:
-        return xrs.inspect_session_prerequisites(
-            merged,
-            resolved_tgt,
-            verify_target_manifest=verify_target_manifest,
-            redact_paths=redact_paths,
-        )
+        try:
+            return xrs.inspect_session_prerequisites(
+                merged,
+                resolved_tgt,
+                verify_target_manifest=verify_target_manifest,
+                redact_paths=redact_paths,
+            )
+        except xrs.SessionAuditError as exc:
+            raise GamescopeVerifyError(str(exc)) from None
 
 
 def compose_and_verify_ext4(

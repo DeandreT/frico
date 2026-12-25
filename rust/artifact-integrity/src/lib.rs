@@ -20,6 +20,7 @@ mod file_bridge;
 pub mod gpt;
 pub mod loader_preflight;
 mod lockfile;
+mod mesa_zink;
 pub mod overlay;
 pub mod relpath;
 pub mod staged_tree;

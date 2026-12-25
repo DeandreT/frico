@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any, NamedTuple
 
+from . import _mesa_policy
 from ._dependencies import SharedObjects, _is_gallium_soname, _pick_highest_severity
 from ._elf import (
     BinaryInspection,
@@ -57,19 +58,6 @@ DRI_SEARCH_DIRS: tuple[str, ...] = (
 
 
 _GLVND_EGL_FORMAT_VERSION_RE = re.compile(r"^1(?:\.0(?:\.\d+)?)?$")
-
-
-# Direct DT_NEEDED entries found on a Mesa libdril_dri.so stub (no Gallium, DRM, or Vulkan linkage).
-_DRIL_STUB_ONLY_DEPS: frozenset[str] = frozenset(
-    {
-        "libgbm.so.1",
-        "libc.so.6",
-        "libm.so.6",
-        "libstdc++.so.6",
-        "libgcc_s.so.1",
-        "ld-linux-aarch64.so.1",
-    }
-)
 
 
 def _is_supported_glvnd_egl_format_version(raw: object) -> bool:
@@ -553,8 +541,12 @@ def _inspect_zink_backing(
     # guard that rejects copied/hardlinked/hollow DRIL stubs.
     gallium_lib_reports: dict[str, dict[str, Any]] = {}
 
-    def _inspect_gallium_soname(
-        gsoname: str, provider_vpath: str, provider_elf: BinaryInspection
+    def inspect_gallium(
+        gsoname: str,
+        provider_vpath: str,
+        provider_elf: BinaryInspection,
+        *,
+        errors: list[dict[str, str]] | None = None,
     ) -> bool:
         if gsoname in gallium_lib_reports:
             return bool(gallium_lib_reports[gsoname].get("ok"))
@@ -567,7 +559,7 @@ def _inspect_zink_backing(
         )
         if gstatus == "ok_aarch64" and gelf is not None and gvpath is not None:
             gdeps, gdep_bads = shared_objects.check_direct_dt_needed(
-                gsoname, gvpath, gelf, "mesa_gallium_dep"
+                gsoname, gvpath, gelf, "mesa_gallium_dep", errors=errors
             )
             gok = len(gdep_bads) == 0
             gallium_lib_reports[gsoname] = {
@@ -593,136 +585,110 @@ def _inspect_zink_backing(
         gallium_lib_reports[gsoname] = gentry
         return False
 
-    providers_with_gallium: list[str] = []
-    providers_without_gallium: list[str] = []
-    mesa_egl_gallium_blocked = False
-    for pname, pvpath, pelf, prep in active_mesa_providers:
-        g_list = [s for s in (pelf.get("dt_needed") or []) if _is_gallium_soname(s)]
-        if g_list:
-            providers_with_gallium.append(pname)
-            prov_gallium_ok = True
-            for gs in g_list:
-                if not _inspect_gallium_soname(gs, pvpath, pelf):
-                    prov_gallium_ok = False
-            if not prov_gallium_ok:
-                if prep.get("status") == "ok_aarch64":
-                    prep["status"] = "gallium_dep_blocked"
-                if pname.startswith("mesa_egl:"):
-                    mesa_egl_gallium_blocked = True
-        else:
-            providers_without_gallium.append(pname)
+    providers = [
+        [
+            inspect_gallium(soname, vpath, elf)
+            for soname in (elf.get("dt_needed") or [])
+            if _is_gallium_soname(soname)
+        ]
+        for _, vpath, elf, _ in active_mesa_providers
+    ]
+    legacy: _mesa_policy.LegacyFacts | None = None
+    legacy_report: dict[str, Any] | None = None
+    legacy_errors: list[dict[str, str]] = []
+    # Do not probe the legacy directory if any observed provider links Gallium.
+    if providers and not any(providers):
+        lookup = _find_file_in_dirs(root, DRI_SEARCH_DIRS, "zink_dri.so")
+        elf, status, vpath, layer, detail = shared_objects.resolve(
+            lookup, parse_dynamic=True
+        )
+        legacy = {
+            "status": status,
+            "is_libdril": False,
+            "needed": [],
+            "dependency_failure": None,
+            "gallium": [],
+        }
+        legacy_report = {"status": status}
+        if vpath is not None:
+            legacy_report.update(resolved_vpath=f"/{vpath}", layer=layer)
+        if status == "ok_aarch64" and elf is not None and vpath is not None:
+            needed = list(elf.get("dt_needed") or [])
+            sonames = [soname for soname in needed if _is_gallium_soname(soname)]
+            deps, failures = shared_objects.check_direct_dt_needed(
+                "zink_dri.so", vpath, elf, "mesa_zink_dri_dep", errors=legacy_errors
+            )
+            legacy_report.update(
+                machine=elf.get("machine"), gallium_needed=sonames, dependencies=deps
+            )
+            legacy["needed"] = needed
+            legacy["is_libdril"] = Path(vpath).name == "libdril_dri.so"
+            if failures:
+                legacy["dependency_failure"] = f"dep_{_pick_highest_severity(failures)}"
+            for soname in sonames:
+                ok = inspect_gallium(soname, vpath, elf, errors=legacy_errors)
+                legacy["gallium"].append(ok)
+                if not ok:
+                    break
+        elif detail is not None:
+            legacy_report["detail"] = detail
 
-    if mesa_egl_gallium_blocked and egl_vendor_report["status"] == "ok_aarch64":
-        egl_vendor_report["status"] = "gallium_dep_blocked"
-
-    gallium_all_ok = bool(gallium_lib_reports) and all(
-        bool(v.get("ok")) for v in gallium_lib_reports.values()
+    decision = _mesa_policy.decide(
+        providers, all_roles_present=all_roles_present, legacy=legacy
     )
+    for index in decision["blocked"]:
+        provider = active_mesa_providers[index]
+        if provider.report.get("status") == "ok_aarch64":
+            provider.report["status"] = "gallium_dep_blocked"
+        if (
+            provider.label.startswith("mesa_egl:")
+            and egl_vendor_report["status"] == "ok_aarch64"
+        ):
+            egl_vendor_report["status"] = "gallium_dep_blocked"
 
-    zink_backing_report: dict[str, Any] = {
-        "mode": "unverified",
-        "ready": False,
-        "legacy_dri_required": False,
-        "providers_with_direct_gallium": providers_with_gallium,
-        "providers_without_direct_gallium": providers_without_gallium,
-        "legacy_zink_dri": None,
-    }
-
-    if all_roles_present and not providers_without_gallium:
-        if gallium_all_ok:
-            # Verified modern Mesa 26.3 layout: all qualifying EGL, GLX, and GBM providers directly link valid libgallium-*.so
-            zink_backing_report["mode"] = "direct_linked_gallium"
-            zink_backing_report["ready"] = True
-        else:
-            zink_backing_report["mode"] = "direct_linked_gallium_blocked"
-            zink_backing_report["ready"] = False
-        zink_backing_report["legacy_dri_required"] = False
-    elif providers_without_gallium:
-        if providers_with_gallium:
-            zink_backing_report["mode"] = "inconsistent_partial_gallium"
+    linked = [active_mesa_providers[i].label for i in decision["with_gallium"]]
+    unlinked = [active_mesa_providers[i].label for i in decision["without_gallium"]]
+    mode = decision["mode"]
+    if mode == "inconsistent_partial_gallium":
+        foss_errors.append(
+            {
+                "code": "mesa_zink_provider_unbacked",
+                "message": "Inconsistent Mesa Zink provider linkage: direct libgallium-*.so present on "
+                f"{', '.join(linked)} but absent on {', '.join(unlinked)}.",
+            }
+        )
+    if legacy_report is not None:
+        status = decision["legacy_status"]
+        legacy_report["status"] = status
+        if mode == "dril_stub_without_gallium":
+            legacy_report.pop("dependencies", None)
             foss_errors.append(
                 {
-                    "code": "mesa_zink_provider_unbacked",
-                    "message": "Inconsistent Mesa Zink provider linkage: direct libgallium-*.so present on "
-                    f"{', '.join(providers_with_gallium)} but absent on {', '.join(providers_without_gallium)}.",
+                    "code": "mesa_zink_dril_stub_without_gallium",
+                    "message": f"{legacy_report['resolved_vpath']} is a hollow or Mesa libdril_dri.so stub (no Gallium, DRM, or Vulkan linkage) "
+                    "without direct-linked libgallium-*.so on EGL/GLX/GBM providers.",
+                }
+            )
+        elif mode in ("missing", "legacy_dri_invalid"):
+            foss_errors.append(
+                {
+                    "code": "mesa_zink_backend_missing"
+                    if mode == "missing"
+                    else f"mesa_zink_dri_{status}",
+                    "message": "Mesa EGL/GLX/GBM providers do not directly link libgallium-*.so and "
+                    f"legacy dri/zink_dri.so status={status}.",
                 }
             )
         else:
-            # Legacy alternative layout: no provider links libgallium-*.so directly; require real non-stub dri/zink_dri.so
-            zink_backing_report["legacy_dri_required"] = True
-            zlk = _find_file_in_dirs(root, DRI_SEARCH_DIRS, "zink_dri.so")
-            zelf, zstatus, zvpath, zlayer, zdetail = shared_objects.resolve(
-                zlk, parse_dynamic=True
-            )
-            if zstatus == "ok_aarch64" and zelf is not None and zvpath is not None:
-                z_needed = list(zelf.get("dt_needed") or [])
-                z_gallium = [s for s in z_needed if _is_gallium_soname(s)]
-                resolved_base = Path(zvpath).name
-                is_dril_or_hollow_stub = (
-                    resolved_base == "libdril_dri.so" and not z_gallium
-                ) or (not z_gallium and set(z_needed).issubset(_DRIL_STUB_ONLY_DEPS))
-                zentry: dict[str, Any] = {
-                    "status": zstatus,
-                    "resolved_vpath": f"/{zvpath}",
-                    "layer": zlayer,
-                    "machine": zelf.get("machine"),
-                    "gallium_needed": z_gallium,
-                }
-                if is_dril_or_hollow_stub:
-                    zentry["status"] = "dril_stub_without_gallium"
-                    zink_backing_report["mode"] = "dril_stub_without_gallium"
-                    zink_backing_report["legacy_zink_dri"] = zentry
-                    foss_errors.append(
-                        {
-                            "code": "mesa_zink_dril_stub_without_gallium",
-                            "message": f"/{zvpath} is a hollow or Mesa libdril_dri.so stub (no Gallium, DRM, or Vulkan linkage) "
-                            "without direct-linked libgallium-*.so on EGL/GLX/GBM providers.",
-                        }
-                    )
-                else:
-                    zdeps, zdep_bads = shared_objects.check_direct_dt_needed(
-                        "zink_dri.so", zvpath, zelf, "mesa_zink_dri_dep"
-                    )
-                    zentry["dependencies"] = zdeps
-                    zgallium_ok = all(
-                        _inspect_gallium_soname(gs, zvpath, zelf) for gs in z_gallium
-                    )
-                    if zdep_bads or not zgallium_ok:
-                        zentry["status"] = (
-                            f"dep_{_pick_highest_severity(zdep_bads)}"
-                            if zdep_bads
-                            else "gallium_dep_blocked"
-                        )
-                        zink_backing_report["mode"] = "legacy_dri_blocked"
-                    elif all_roles_present:
-                        zink_backing_report["mode"] = "legacy_dri_zink"
-                        zink_backing_report["ready"] = True
-                    else:
-                        zink_backing_report["mode"] = "missing_providers"
-                    zink_backing_report["legacy_zink_dri"] = zentry
-            else:
-                zentry_bad: dict[str, Any] = {"status": zstatus}
-                if zvpath is not None:
-                    zentry_bad["resolved_vpath"] = f"/{zvpath}"
-                    zentry_bad["layer"] = zlayer
-                if zdetail is not None:
-                    zentry_bad["detail"] = zdetail
-                zink_backing_report["mode"] = (
-                    "missing" if zstatus == "missing" else "legacy_dri_invalid"
-                )
-                zink_backing_report["legacy_zink_dri"] = zentry_bad
-                foss_errors.append(
-                    {
-                        "code": "mesa_zink_backend_missing"
-                        if zstatus == "missing"
-                        else f"mesa_zink_dri_{zstatus}",
-                        "message": "Mesa EGL/GLX/GBM providers do not directly link libgallium-*.so and "
-                        f"legacy dri/zink_dri.so status={zstatus}.",
-                    }
-                )
-    else:
-        zink_backing_report["mode"] = "missing_providers"
-    return gallium_lib_reports, zink_backing_report
+            foss_errors.extend(legacy_errors)
+    return gallium_lib_reports, {
+        "mode": mode,
+        "ready": decision["ready"],
+        "legacy_dri_required": legacy_report is not None,
+        "providers_with_direct_gallium": linked,
+        "providers_without_direct_gallium": unlinked,
+        "legacy_zink_dri": legacy_report,
+    }
 
 
 def inspect_mesa(shared_objects: SharedObjects) -> dict[str, Any]:
