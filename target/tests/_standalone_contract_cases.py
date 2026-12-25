@@ -56,8 +56,61 @@ from frico_target.standalone_session import (
 )
 from frico_target.verifier import verify_staged_target
 
+_PREVIOUS_SAME_SIZE = (
+    "7537b67d7257332fd4fb53ef7aa4532532b0c8831f1df963800c3888a7c21c41",
+    607512,
+)
+
 
 class StandaloneContractCases(unittest.TestCase):
+    def test_new_stage_rejects_previous_identity_and_same_size_tampering(self) -> None:
+        from frico_target._imports import import_frico_system
+
+        import_frico_system()
+        from frico_system import _file_integrity  # type: ignore[import-not-found]
+
+        previous = standalone_asset_identity(
+            STANDALONE_HELPER_REL, *_PREVIOUS_SAME_SIZE
+        )
+        self.assertIsNotNone(previous)
+        self.assertNotEqual(previous, STANDALONE_RUST)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            output = root / "stage"
+
+            def refuse() -> None:
+                with self.assertRaisesRegex(StageError, "pinned static AArch64 ELF"):
+                    stage_pico4_target(
+                        root, output, profile="xr-core", include_standalone_session=True
+                    )
+                self.assertFalse(output.exists())
+
+            # Model only the old snapshot receipt. Its digest must be refused
+            # before any bytes are read, even though the file length matches.
+            with mock.patch.object(
+                _file_integrity, "verified_package_snapshot"
+            ) as verify:
+                snapshot = mock.Mock()
+                verify.return_value.__enter__.return_value = (
+                    snapshot,
+                    _PREVIOUS_SAME_SIZE,
+                )
+                refuse()
+                verify.assert_called_once_with(
+                    Path(os.environ[STANDALONE_INPUT_ENV]),
+                    STANDALONE_RUST.sha256,
+                    max_bytes=STANDALONE_RUST.size,
+                    directory=Path(tempfile.gettempdir()),
+                )
+                snapshot.read.assert_not_called()
+
+            # Exercise the real verifier with a one-byte change to the current ELF.
+            altered = root / "altered"
+            trusted = load_trusted_standalone_helper()
+            altered.write_bytes(trusted[:-1] + bytes([trusted[-1] ^ 1]))
+            with mock.patch.dict(os.environ, {STANDALONE_INPUT_ENV: str(altered)}):
+                refuse()
+
     def test_unit_and_helper_pass_static_safety_and_syntax_validation(self) -> None:
         unit_text = render_standalone_user_unit()
         helper_bytes = load_trusted_standalone_helper()
@@ -851,6 +904,7 @@ raise SystemExit(0)
             (STANDALONE_UNIT.sha256, STANDALONE_UNIT.size, "0644"),
         )
         for digest, size, arch in (
+            (*_PREVIOUS_SAME_SIZE, "aarch64"),
             (
                 "22da9094f55ed484dfd0779c9b34e79f8c00829469e3432667dadcfc43c62d1e",
                 72165,

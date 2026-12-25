@@ -34,7 +34,7 @@ class AssetIdentity:
 
 # Independent pins. A manifest or supplied file never selects a new trusted identity.
 STANDALONE_RUST = AssetIdentity(
-    "7537b67d7257332fd4fb53ef7aa4532532b0c8831f1df963800c3888a7c21c41",
+    "b1d826ad2d3768b13753e6b2c92ca5e6a746aadf2dbc369bbb9f9dabd5e3db1e",
     607512,
     "aarch64",
 )
@@ -43,6 +43,11 @@ STANDALONE_UNIT = AssetIdentity(
 )
 # Previously staged Rust helpers; verify existing stages, never select them for new staging.
 _PREVIOUS_RUST_HELPERS = (
+    AssetIdentity(
+        "7537b67d7257332fd4fb53ef7aa4532532b0c8831f1df963800c3888a7c21c41",
+        607512,
+        "aarch64",
+    ),
     AssetIdentity(
         "e1275afef59adb5e0dd9ebce7c9934df5fd4eccdca5fb6d6a1a4bd4216f7e196",
         608880,
