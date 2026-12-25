@@ -7,6 +7,8 @@
 //! This layer knows neither target package roles nor policies for DSP/standalone payload identities.
 
 pub(crate) mod clean_base;
+pub(crate) mod gamescope;
+mod materialized;
 
 use std::collections::BTreeMap;
 use std::fmt;

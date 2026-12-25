@@ -8,8 +8,7 @@ from collections.abc import Callable, Sequence
 import hashlib
 import os
 from pathlib import Path
-import stat
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from ._contracts import (
     _EXPECTED_COMPOSED_SCOPE_BOUNDARIES,
@@ -45,6 +44,9 @@ from .safety import (
     validate_existing_dir,
     validate_symlink_target_confined,
 )
+
+if TYPE_CHECKING:
+    from ._tree_verdict import TreeVerdict
 
 
 class _LoadCatalog(Protocol):
@@ -303,6 +305,24 @@ def _materialized_file_digests(
     return digests
 
 
+def _materialized_tree(
+    output: Path,
+    manifest_sha: str,
+    variant: Literal["layer", "composed"],
+    max_file_bytes: int,
+    indexed: dict[int, tuple[str, dict[str, Any]]],
+    errors: list[str],
+) -> TreeVerdict:
+    _, _, integrity, _ = import_frico_system()
+    from ._tree_verdict import TreeVerdict, verify_materialized_tree
+
+    try:
+        return verify_materialized_tree(output, manifest_sha, variant, max_file_bytes, indexed)
+    except integrity.IntegrityError as exc:
+        errors.append(str(exc))
+        return TreeVerdict(None, {}, {}, [], [], None, None)
+
+
 def verify_gamescope_layer(
     output_dir: Path,
     *,
@@ -348,14 +368,11 @@ def verify_gamescope_layer(
         doc, manifest_raw = read_json_nofollow_strict(
             mpath, "manifest.json", require_mode=0o600
         )
-        ov_mode = stat.S_IMODE(os.lstat(ov_dir).st_mode)
     except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
     manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
 
     errors: list[str] = []
-    if ov_mode != 0o755:
-        errors.append(f"overlay/ directory must have mode 0755 (got {ov_mode:04o})")
     if os.path.lexists(ov_dir / "usr/lib/dri"):
         errors.append("Forbidden path present in overlay/: /usr/lib/dri")
 
@@ -442,7 +459,8 @@ def verify_gamescope_layer(
         errors.append("manifest.json entries must be non-empty")
 
     expected: dict[str, dict[str, Any]] = {}
-    for rec in raw_entries:
+    indexed: dict[int, tuple[str, dict[str, Any]]] = {}
+    for idx, rec in enumerate(raw_entries):
         if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
             errors.append("Malformed entry record in manifest.json")
             continue
@@ -455,23 +473,18 @@ def verify_gamescope_layer(
             errors.append(f"Duplicate manifest entry: /{rel}")
             continue
         expected[rel] = rec
+        indexed[idx] = (rel, rec)
 
-    try:
-        actual_struct = scan_tree_structure(ov_dir)
-    except (GamescopeSafetyError, OSError) as exc:
-        errors.append(str(exc))
-        actual_struct = {}
-
-    actual_paths = set(actual_struct)
-    for extra in sorted(actual_paths - set(expected)):
+    tree = _materialized_tree(out_abs, manifest_sha, "layer", max_file_bytes, indexed, errors)
+    actual_struct = tree.structure
+    if tree.root_mode is not None and tree.root_mode != 0o755:
+        errors.insert(0, f"overlay/ directory must have mode 0755 (got {tree.root_mode:04o})")
+    if tree.scan_issue is not None:
+        errors.append(tree.scan_issue)
+    for extra in tree.extra:
         errors.append(f"Unexpected extra path in overlay/: /{extra}")
-    for miss in sorted(set(expected) - actual_paths):
+    for miss in tree.missing:
         errors.append(f"Missing expected path in overlay/: /{miss}")
-
-    file_digests = _materialized_file_digests(
-        ov_dir, expected, actual_struct, max_file_bytes
-    )
-    rebuilt_entries: list[_LayerEntry] = []
     obs_dirs = 0
     obs_files = 0
     obs_symlinks = 0
@@ -487,77 +500,63 @@ def verify_gamescope_layer(
         if rel not in actual_struct:
             continue
         meta = actual_struct[rel]
+        check = tree.checks[rel]
         kind = rec.get("kind")
         src_pkg = rec.get("source_pkg")
         if kind == "dir":
-            if meta["kind"] != "dir":
+            if check.kind_mismatch:
                 errors.append(f"/{rel}: expected directory, got {meta['kind']}")
                 continue
             if src_pkg != "frico-gamescope-layout":
                 errors.append(f"/{rel}: unexpected dir source_pkg {src_pkg!r}")
             mode = meta["mode"]
-            if mode & 0o6000:
+            if check.unsafe_mode:
                 errors.append(f"/{rel}: SUID/SGID dir mode forbidden ({mode:04o})")
-            if f"{mode:04o}" != rec.get("mode"):
+            if check.mode_mismatch:
                 errors.append(
                     f"/{rel}: dir mode mismatch ({mode:04o} != {rec.get('mode')})"
                 )
             obs_dirs += 1
-            rebuilt_entries.append(_LayerEntry(path=rel, kind="dir", mode=mode))
         elif kind == "symlink":
-            if meta["kind"] != "symlink":
+            if check.kind_mismatch:
                 errors.append(f"/{rel}: expected symlink, got {meta['kind']}")
                 continue
             if allowed_source_pkgs and src_pkg not in allowed_source_pkgs:
                 errors.append(f"/{rel}: unknown source_pkg {src_pkg!r}")
             tgt = meta["linkname"]
-            try:
-                validate_symlink_target_confined(rel, str(tgt))
-            except GamescopeSafetyError as exc:
-                errors.append(str(exc))
-            if tgt != rec.get("linkname"):
+            if check.data_mismatch:
                 errors.append(
                     f"/{rel}: symlink target mismatch ({tgt!r} != {rec.get('linkname')!r})"
                 )
             obs_symlinks += 1
-            rebuilt_entries.append(
-                _LayerEntry(path=rel, kind="symlink", mode=0o777, linkname=tgt)
-            )
         elif kind == "file":
-            if meta["kind"] != "file":
+            if check.kind_mismatch:
                 errors.append(f"/{rel}: expected regular file, got {meta['kind']}")
                 continue
             if allowed_source_pkgs and src_pkg not in allowed_source_pkgs:
                 errors.append(f"/{rel}: unknown source_pkg {src_pkg!r}")
             mode = meta["mode"]
-            if mode & 0o6000:
+            if check.unsafe_mode:
                 errors.append(f"/{rel}: SUID/SGID mode forbidden ({mode:04o})")
-            if f"{mode:04o}" != rec.get("mode"):
+            if check.mode_mismatch:
                 errors.append(
                     f"/{rel}: mode mismatch ({mode:04o} != {rec.get('mode')})"
                 )
-            digest = file_digests[rel]
-            if isinstance(digest, str):
-                errors.append(f"/{rel}: cannot hash/read file ({digest})")
+            if check.read_issue is not None:
+                errors.append(f"/{rel}: cannot hash/read file ({check.read_issue})")
                 continue
-            sha, sz = digest
-            if sz != rec.get("size_bytes") or sha != rec.get("sha256"):
+            if check.data_mismatch:
                 errors.append(f"/{rel}: digest/size mismatch")
             obs_files += 1
-            obs_file_bytes += sz
-            rebuilt_entries.append(
-                _LayerEntry(path=rel, kind="file", mode=mode, size=sz, sha256=sha)
-            )
+            obs_file_bytes += meta["size"]
         else:
             errors.append(f"/{rel}: unknown entry kind {kind!r}")
 
-    computed_tree_sha = None
+    computed_tree_sha = tree.digest
     trusted_shipped_digest_matched = False
-    try:
-        computed_tree_sha = _compute_overlay_tree_sha256(rebuilt_entries)
-    except GamescopeBuildError as exc:
-        errors.append(str(exc))
-    else:
+    if computed_tree_sha is None and tree.root_mode is not None:
+        errors.append("Cannot compute overlay_tree_sha256: Invalid canonical tree metadata encoding")
+    if computed_tree_sha is not None:
         if computed_tree_sha != doc.get("overlay_tree_sha256"):
             errors.append("overlay_tree_sha256 mismatch")
         if delta_manifest_path is None:
@@ -678,13 +677,11 @@ def verify_composed_base(
         doc, manifest_raw = read_json_nofollow_strict(
             mpath, COMPOSED_MANIFEST_NAME, require_mode=0o600
         )
-        base_mode = stat.S_IMODE(os.lstat(base_dir).st_mode)
     except (GamescopeSafetyError, OSError) as exc:
         raise GamescopeVerifyError(str(exc)) from exc
 
+    manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
     errors: list[str] = []
-    if base_mode != 0o755:
-        errors.append(f"base/ directory must have mode 0755 (got {base_mode:04o})")
     if os.path.lexists(base_dir / "usr/lib/dri"):
         errors.append("Forbidden path present in base/: /usr/lib/dri")
 
@@ -748,7 +745,8 @@ def verify_composed_base(
         errors.append("composed-manifest.json entries must be non-empty")
 
     expected: dict[str, dict[str, Any]] = {}
-    for rec in raw_entries:
+    indexed: dict[int, tuple[str, dict[str, Any]]] = {}
+    for idx, rec in enumerate(raw_entries):
         if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
             errors.append("Malformed entry in composed-manifest.json")
             continue
@@ -761,20 +759,21 @@ def verify_composed_base(
             errors.append(f"Duplicate entry /{rel}")
             continue
         expected[rel] = rec
+        indexed[idx] = (rel, rec)
 
-    try:
-        actual_struct = scan_tree_structure(base_dir)
-    except (GamescopeSafetyError, OSError) as exc:
-        errors.append(str(exc))
-        actual_struct = {}
+    tree = _materialized_tree(out_abs, manifest_sha, "composed", max_file_bytes, indexed, errors)
+    actual_struct = tree.structure
+    if tree.root_mode is not None and tree.root_mode != 0o755:
+        errors.insert(0, f"base/ directory must have mode 0755 (got {tree.root_mode:04o})")
+    if tree.scan_issue is not None:
+        errors.append(tree.scan_issue)
 
     if "manifest.json" in actual_struct or COMPOSED_MANIFEST_NAME in actual_struct:
         errors.append("base/ must not contain top-level manifest files")
 
-    actual_paths = set(actual_struct)
-    for extra in sorted(actual_paths - set(expected)):
+    for extra in tree.extra:
         errors.append(f"Unexpected extra path in base/: /{extra}")
-    for miss in sorted(set(expected) - actual_paths):
+    for miss in tree.missing:
         errors.append(f"Missing expected path in base/: /{miss}")
 
     def _is_composed_forbidden(rel_path: str) -> bool:
@@ -782,14 +781,10 @@ def verify_composed_base(
             rel_path.startswith(pref) for pref in COMPOSED_FORBIDDEN_PREFIXES
         )
 
-    for rel in sorted(actual_paths):
+    for rel in sorted(actual_struct):
         if _is_composed_forbidden(rel):
             errors.append(f"Forbidden path present in base/: /{rel}")
 
-    file_digests = _materialized_file_digests(
-        base_dir, expected, actual_struct, max_file_bytes
-    )
-    rebuilt_records: list[dict[str, Any]] = []
     obs_dirs = 0
     obs_files = 0
     obs_symlinks = 0
@@ -809,6 +804,7 @@ def verify_composed_base(
         if rel not in actual_struct:
             continue
         meta = actual_struct[rel]
+        check = tree.checks[rel]
         kind = rec.get("kind")
         if layer_tag == "base":
             obs_base_entries += 1
@@ -819,48 +815,34 @@ def verify_composed_base(
             obs_gs_paths.add(rel)
         else:
             errors.append(f"/{rel}: invalid layer tag {layer_tag!r}")
-        if kind != meta["kind"]:
+        if check.kind_mismatch:
             errors.append(f"/{rel}: kind mismatch ({meta['kind']} != {kind})")
             continue
         mode = meta["mode"]
-        if mode & 0o6000:
+        if check.unsafe_mode:
             errors.append(f"/{rel}: SUID/SGID mode forbidden ({mode:04o})")
-        if kind != "symlink" and f"{mode:04o}" != rec.get("mode"):
+        if check.mode_mismatch:
             errors.append(f"/{rel}: mode mismatch ({mode:04o} != {rec.get('mode')})")
-        r_out: dict[str, Any] = {"path": rel, "kind": kind, "mode": f"{mode:04o}"}
         if kind == "dir":
             obs_dirs += 1
         elif kind == "symlink":
             obs_symlinks += 1
-            try:
-                validate_symlink_target_confined(rel, str(meta["linkname"]))
-            except GamescopeSafetyError as exc:
-                errors.append(str(exc))
-            if meta["linkname"] != rec.get("linkname"):
+            if check.data_mismatch:
                 errors.append(f"/{rel}: symlink target mismatch")
-            r_out["linkname"] = meta["linkname"]
         elif kind == "file":
-            digest = file_digests[rel]
-            if isinstance(digest, str):
-                errors.append(f"/{rel}: cannot hash/read file ({digest})")
+            if check.read_issue is not None:
+                errors.append(f"/{rel}: cannot hash/read file ({check.read_issue})")
                 continue
-            sha, sz = digest
             obs_files += 1
-            obs_bytes += sz
-            if sz != rec.get("size_bytes") or sha != rec.get("sha256"):
+            obs_bytes += meta["size"]
+            if check.data_mismatch:
                 errors.append(f"/{rel}: digest/size mismatch")
-            r_out["size_bytes"] = sz
-            r_out["sha256"] = sha
-        rebuilt_records.append(r_out)
 
-    computed_sha = None
-    try:
-        computed_sha = _compute_composed_base_tree_sha256(rebuilt_records)
-    except GamescopeBuildError as exc:
-        errors.append(str(exc))
-    else:
-        if computed_sha != doc.get("composed_base_tree_sha256"):
-            errors.append("composed_base_tree_sha256 mismatch")
+    computed_sha = tree.digest
+    if computed_sha is None and tree.root_mode is not None:
+        errors.append("Cannot compute composed_base_tree_sha256: Invalid canonical tree metadata encoding")
+    if computed_sha is not None and computed_sha != doc.get("composed_base_tree_sha256"):
+        errors.append("composed_base_tree_sha256 mismatch")
 
     # Verify REQUIRED_OVERLAY_PATHS belong to the gamescope layer (prevent layer-tag forgery)
     for req_rel in REQUIRED_OVERLAY_PATHS:
@@ -947,7 +929,7 @@ def verify_composed_base(
         "verified": len(errors) == 0,
         "trusted_shipped_digest_matched": trusted_digest_ok,
         "artifact_kind": doc.get("artifact_kind"),
-        "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+        "manifest_sha256": manifest_sha,
         "composed_base_tree_sha256": computed_sha,
         "checked_entries": len(expected),
         "elf_checks": elf_checks,
