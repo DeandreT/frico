@@ -72,17 +72,7 @@ impl<'a> Renderer<'a> {
     }
 
     fn create_pass(&mut self) -> Result<(), &'static str> {
-        let attachment = VkAttachmentDescription {
-            format: self.format,
-            samples: VK_SAMPLE_COUNT_1_BIT,
-            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
-            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
-            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
-            finalLayout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            ..Default::default()
-        };
+        let attachment = attachment_description(self.format);
         let color = VkAttachmentReference {
             attachment: 0,
             layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -93,23 +83,15 @@ impl<'a> Renderer<'a> {
             pColorAttachments: &color,
             ..Default::default()
         };
-        let dependency = VkSubpassDependency {
-            srcSubpass: 0,
-            dstSubpass: VK_SUBPASS_EXTERNAL as u32,
-            srcStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            dstStageMask: VK_PIPELINE_STAGE_TRANSFER_BIT,
-            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            dstAccessMask: VK_ACCESS_TRANSFER_READ_BIT,
-            ..Default::default()
-        };
+        let dependencies = subpass_dependencies();
         let info = VkRenderPassCreateInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             attachmentCount: 1,
             pAttachments: &attachment,
             subpassCount: 1,
             pSubpasses: &subpass,
-            dependencyCount: 1,
-            pDependencies: &dependency,
+            dependencyCount: dependencies.len() as u32,
+            pDependencies: dependencies.as_ptr(),
             ..Default::default()
         };
         check(
@@ -317,6 +299,11 @@ impl<'a> Renderer<'a> {
     }
 
     fn record(&self, attachment: &Attachment, pattern: &Pattern, width: u32, height: u32) -> bool {
+        #[cfg(feature = "visible-capture")]
+        let Some((bg_rects, bg_count, center_rect)) = visible_clear_batches(pattern, width, height)
+        else {
+            return false;
+        };
         let vk = self.gpu.fns();
         if call!(vk.reset_fence; self.gpu.device, 1, &self.fence) != VK_SUCCESS
             || call!(vk.reset_command; self.command, 0) != VK_SUCCESS
@@ -331,11 +318,23 @@ impl<'a> Renderer<'a> {
         if call!(vk.begin_command; self.command, &begin) != VK_SUCCESS {
             return false;
         }
+        #[cfg(not(feature = "visible-capture"))]
         let background = VkClearValue {
             color: VkClearColorValue {
                 float32: pattern.background,
             },
         };
+        #[cfg(feature = "visible-capture")]
+        let pass = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            renderPass: self.render_pass,
+            framebuffer: attachment.framebuffer,
+            renderArea: rect(0, 0, width, height),
+            clearValueCount: 0,
+            pClearValues: null(),
+            ..Default::default()
+        };
+        #[cfg(not(feature = "visible-capture"))]
         let pass = VkRenderPassBeginInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             renderPass: self.render_pass,
@@ -346,21 +345,25 @@ impl<'a> Renderer<'a> {
             ..Default::default()
         };
         call!(vk.begin_render_pass; self.command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-        let center = VkClearAttachment {
-            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
-            colorAttachment: 0,
-            clearValue: VkClearValue {
-                color: VkClearColorValue {
-                    float32: pattern.center,
-                },
-            },
-        };
-        let area = VkClearRect {
-            rect: rect(pattern.x, pattern.y, pattern.width, pattern.height),
-            baseArrayLayer: 0,
-            layerCount: 1,
-        };
-        call!(vk.clear_attachments; self.command, 1, &center, 1, &area);
+        #[cfg(feature = "visible-capture")]
+        {
+            if bg_count > 0 {
+                let bg_clear = color_clear(pattern.background);
+                call!(vk.clear_attachments; self.command, 1, &bg_clear, bg_count, bg_rects.as_ptr());
+            }
+            let center = color_clear(pattern.center);
+            call!(vk.clear_attachments; self.command, 1, &center, 1, &center_rect);
+        }
+        #[cfg(not(feature = "visible-capture"))]
+        {
+            let center = color_clear(pattern.center);
+            let area = VkClearRect {
+                rect: rect(pattern.x, pattern.y, pattern.width, pattern.height),
+                baseArrayLayer: 0,
+                layerCount: 1,
+            };
+            call!(vk.clear_attachments; self.command, 1, &center, 1, &area);
+        }
         call!(vk.end_render_pass; self.command);
         let copy = VkBufferImageCopy {
             imageSubresource: VkImageSubresourceLayers {
@@ -440,6 +443,96 @@ impl Drop for Renderer<'_> {
     }
 }
 
+fn attachment_description(format: VkFormat) -> VkAttachmentDescription {
+    VkAttachmentDescription {
+        format,
+        samples: VK_SAMPLE_COUNT_1_BIT,
+        loadOp: if cfg!(feature = "visible-capture") {
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE
+        } else {
+            VK_ATTACHMENT_LOAD_OP_CLEAR
+        },
+        storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+        stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        finalLayout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        ..Default::default()
+    }
+}
+
+fn subpass_dependencies() -> [VkSubpassDependency; 2] {
+    [
+        VkSubpassDependency {
+            srcSubpass: VK_SUBPASS_EXTERNAL as u32,
+            dstSubpass: 0,
+            srcStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            srcAccessMask: 0,
+            dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            ..Default::default()
+        },
+        VkSubpassDependency {
+            srcSubpass: 0,
+            dstSubpass: VK_SUBPASS_EXTERNAL as u32,
+            srcStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dstStageMask: VK_PIPELINE_STAGE_TRANSFER_BIT,
+            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_TRANSFER_READ_BIT,
+            ..Default::default()
+        },
+    ]
+}
+
+fn color_clear(color: [f32; 4]) -> VkClearAttachment {
+    VkClearAttachment {
+        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+        colorAttachment: 0,
+        clearValue: VkClearValue {
+            color: VkClearColorValue { float32: color },
+        },
+    }
+}
+
+#[cfg(any(feature = "visible-capture", test))]
+fn visible_clear_batches(
+    pattern: &Pattern,
+    width: u32,
+    height: u32,
+) -> Option<([VkClearRect; 4], u32, VkClearRect)> {
+    let (regions, len) = pattern.clear_regions(width, height);
+    if len == 0 {
+        return None;
+    }
+    let mut bg_rects = [VkClearRect::default(); 4];
+    let mut bg_count = 0usize;
+    let mut center_rect = None;
+    for region in &regions[..len] {
+        let clear_rect = VkClearRect {
+            rect: rect(
+                region.rect.x,
+                region.rect.y,
+                region.rect.width,
+                region.rect.height,
+            ),
+            baseArrayLayer: 0,
+            layerCount: 1,
+        };
+        if region.color == pattern.background {
+            if bg_count >= bg_rects.len() {
+                return None;
+            }
+            bg_rects[bg_count] = clear_rect;
+            bg_count += 1;
+        } else if region.color == pattern.center && center_rect.is_none() {
+            center_rect = Some(clear_rect);
+        } else {
+            return None;
+        }
+    }
+    Some((bg_rects, bg_count as u32, center_rect?))
+}
+
 fn eye_bytes(swapchain: Swapchain) -> u64 {
     u64::from(swapchain.width) * u64::from(swapchain.height) * 4
 }
@@ -469,5 +562,114 @@ fn check(code: VkResult, message: &'static str) -> Result<(), &'static str> {
         Ok(())
     } else {
         Err(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_pass_load_op_and_dependencies_match_feature_mode() {
+        let attachment = attachment_description(VK_FORMAT_R8G8B8A8_UNORM);
+        let expected_load_op = if cfg!(feature = "visible-capture") {
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE
+        } else {
+            VK_ATTACHMENT_LOAD_OP_CLEAR
+        };
+        assert_eq!(attachment.loadOp, expected_load_op);
+        assert_eq!(attachment.storeOp, VK_ATTACHMENT_STORE_OP_STORE);
+        assert_eq!(attachment.initialLayout, VK_IMAGE_LAYOUT_UNDEFINED);
+        assert_eq!(attachment.finalLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+        let deps = subpass_dependencies();
+        assert_eq!(deps[0].srcSubpass, VK_SUBPASS_EXTERNAL as u32);
+        assert_eq!(deps[0].dstSubpass, 0);
+        assert_eq!(
+            deps[0].srcStageMask,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        );
+        assert_eq!(
+            deps[0].dstStageMask,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        );
+        assert_eq!(deps[0].srcAccessMask, 0);
+        assert_eq!(deps[0].dstAccessMask, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        assert_eq!(deps[1].srcSubpass, 0);
+        assert_eq!(deps[1].dstSubpass, VK_SUBPASS_EXTERNAL as u32);
+        assert_eq!(
+            deps[1].srcStageMask,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        );
+        assert_eq!(deps[1].dstStageMask, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        assert_eq!(deps[1].srcAccessMask, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        assert_eq!(deps[1].dstAccessMask, VK_ACCESS_TRANSFER_READ_BIT);
+    }
+
+    #[test]
+    fn visible_clear_batches_emit_valid_non_overlapping_vk_rects() {
+        for (width, height) in [
+            (1, 1),
+            (1, 5),
+            (5, 1),
+            (2, 3),
+            (3, 2),
+            (4, 4),
+            (15, 16),
+            (16, 15),
+            (896, 1007),
+        ] {
+            for eye in 0..2 {
+                let pattern = Pattern::new(eye, width, height);
+                let (bg_rects, bg_count, center_rect) =
+                    visible_clear_batches(&pattern, width, height)
+                        .expect("valid extent must produce visible clear batches");
+                let total = (width as usize) * (height as usize);
+                let mut image = alloc::vec![0_u8; total * 4];
+                let mut writes = alloc::vec![0_u8; total];
+                let mut paint = |clear_rect: VkClearRect, color: [f32; 4]| {
+                    assert_eq!(clear_rect.baseArrayLayer, 0);
+                    assert_eq!(clear_rect.layerCount, 1);
+                    let r = clear_rect.rect;
+                    assert!(r.offset.x >= 0 && r.offset.y >= 0);
+                    assert!(r.extent.width > 0 && r.extent.height > 0);
+                    let x0 = r.offset.x as u32;
+                    let y0 = r.offset.y as u32;
+                    assert!(x0 + r.extent.width <= width && y0 + r.extent.height <= height);
+                    let bytes = Pattern::channels(color, false);
+                    for y in y0..y0 + r.extent.height {
+                        for x in x0..x0 + r.extent.width {
+                            let idx = y as usize * width as usize + x as usize;
+                            writes[idx] = writes[idx].saturating_add(1);
+                            image[idx * 4..idx * 4 + 4].copy_from_slice(&bytes);
+                        }
+                    }
+                };
+                for &bg_rect in &bg_rects[..bg_count as usize] {
+                    paint(bg_rect, pattern.background);
+                }
+                paint(center_rect, pattern.center);
+                assert!(writes.iter().all(|&count| count == 1));
+                if width > 1 || height > 1 {
+                    let mut report = EyeReport::default();
+                    assert!(pattern.verify(&image, width, height, false, &mut report));
+                    assert_eq!(report.mismatched_pixels, 0);
+                    if (width, height) == (896, 1007) {
+                        assert_eq!(bg_count, 4);
+                        let expected_hash = if eye == 0 {
+                            0x4865df2df1edae25
+                        } else {
+                            0x0a76670a0e0cdb25
+                        };
+                        assert_eq!(report.pixel_fnv1a, expected_hash);
+                    }
+                } else {
+                    assert_eq!(bg_count, 0);
+                }
+            }
+        }
+        assert!(visible_clear_batches(&Pattern::new(0, 0, 0), 0, 0).is_none());
+        assert!(visible_clear_batches(&Pattern::new(0, 0, 16), 0, 16).is_none());
+        assert!(visible_clear_batches(&Pattern::new(0, 16, 0), 16, 0).is_none());
     }
 }

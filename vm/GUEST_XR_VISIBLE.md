@@ -53,3 +53,16 @@ to the guest's shutdown signal. The two opaque backgrounds and two colored
 centers must be in their corresponding 640×240 screenshot regions; successful
 client submission alone cannot pass. The JSON receipt contains bounded counts
 and digests, with no guest logs, screenshot bytes, or filesystem paths.
+
+When compiled with the `visible-capture` feature, the test stereo client renders
+each eye in one render pass using `VK_ATTACHMENT_LOAD_OP_DONT_CARE` and clears a
+complete, non-overlapping partition of the four background strips plus the
+center rectangle through `vkCmdClearAttachments`. This writes every swapchain
+pixel once directly in its final color before synchronized full-image readback,
+layout restoration, and `xrReleaseSwapchainImage`, avoiding any intermediate
+whole-image clear color while keeping the exact pixel patterns, source hashes,
+per-frame OpenXR/Vulkan lifecycle, and host screenshot checks intact. Passing
+this diagnostic proves only software-rendered stereo projection through stock
+Monado, Xwayland, and Gamescope inside an isolated ARM64 QEMU guest; it does not
+validate physical PICO 4 GPU rendering, display scanout, hardware timing, or
+synchronization behavior outside this test client.
