@@ -76,6 +76,13 @@ mode requires `/usr/bin/zig` and vendored nightly `rust-src` so
   witness via `system/audio/src/pattern.rs`. Live `pw-dump` graph verification,
   stock binary digests, cgroup paths, UID/GID `1000:1000`, `NoNewPrivileges=1`,
   and zero capabilities are checked before stopping streams.
+- **Routed start:** The unprivileged worker waits for the exact four active
+  links for the two live client nodes before releasing the pattern once. It
+  checks the same route in a fresh snapshot after the consumer verifies the
+  samples. Both snapshots and the transfer share the existing deadline.
+  These are discrete checks; they do not track every intervening graph change.
+  Refusals distinguish no input, incomplete priming, the priming limit, and
+  silence after locking onto the pattern.
 - **Withheld WirePlumber control:** In `no-wireplumber` mode, `pipewire.service`
   is socket-activated and `auto_null` plus both unprivileged clients are present
   in `pw-dump`, while `wireplumber.service` remains masked with zero WirePlumber

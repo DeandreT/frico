@@ -97,6 +97,23 @@ fn write_marker_exclusive(path: &Path, content: &[u8]) -> Result<(), &'static st
     file.write_all(content).map_err(|_| "marker_write_failed")
 }
 
+fn write_ready_marker(
+    api: &StreamApi,
+    stream: NonNull<c_void>,
+    autoconnect: bool,
+    path: &Path,
+) -> Result<(), &'static str> {
+    if !autoconnect {
+        return write_marker_exclusive(path, b"streaming\n");
+    }
+    // SAFETY: The stream belongs to the caller on this PipeWire main loop.
+    let node_id = unsafe { (api.stream_get_node_id)(stream.as_ptr()) };
+    if node_id == 0 || node_id == PW_ID_ANY {
+        return Err("stream_node_id");
+    }
+    write_marker_exclusive(path, format!("streaming:{node_id}\n").as_bytes())
+}
+
 const fn consumer_window_bounds(autoconnect: bool) -> (usize, u32) {
     if autoconnect {
         (AUTOCONNECT_MAX_PRIMING_FRAMES, AUTOCONNECT_MAX_START_FRAME)
@@ -586,7 +603,8 @@ fn run_producer_initialized(
                 if state.streaming_seen && !ready_written {
                     ready_written = true;
                     if let Some(path) = options.ready_file.as_deref()
-                        && let Err(code) = write_marker_exclusive(path, b"streaming\n")
+                        && let Err(code) =
+                            write_ready_marker(api, stream, options.autoconnect, path)
                     {
                         state.error_code = Some(code);
                     }
@@ -819,7 +837,8 @@ fn run_consumer_initialized(
                 if state.streaming_seen && !ready_written {
                     ready_written = true;
                     if let Some(path) = options.ready_file.as_deref()
-                        && let Err(code) = write_marker_exclusive(path, b"streaming\n")
+                        && let Err(code) =
+                            write_ready_marker(api, stream, options.autoconnect, path)
                     {
                         state.error_code = Some(code);
                     }

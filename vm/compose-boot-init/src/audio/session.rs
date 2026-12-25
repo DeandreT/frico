@@ -49,7 +49,7 @@ const USER_BUS: &str = "unix:path=/run/user/1000/bus";
 const PW_SOCKET_PRIMARY: &str = "/run/user/1000/pipewire-0";
 const PW_SOCKET_MANAGER: &str = "/run/user/1000/pipewire-0-manager";
 
-const TOOL_TIME: Duration = Duration::from_secs(12);
+pub(super) const TOOL_TIME: Duration = Duration::from_secs(12);
 const PRE_SOCKET_TIME: Duration = Duration::from_secs(12);
 const READY_TIME: Duration = Duration::from_secs(105);
 const DONE_TIME: Duration = Duration::from_secs(20);
@@ -458,11 +458,18 @@ fn map_worker_error(raw: &[u8]) -> &'static str {
         b"audio_producer_connect" => "audio_producer_connect",
         b"audio_verify_timeout" => "audio_verify_timeout",
         b"audio_stream_markers" => "audio_stream_markers",
+        b"audio_route_probe" => "audio_route_probe",
+        b"audio_route_timeout" => "audio_route_timeout",
+        b"audio_route_invalid" => "audio_route_invalid",
+        b"audio_route_lost" => "audio_route_lost",
         b"audio_producer_signal" => "audio_producer_signal",
         b"audio_prod_exit" => "audio_prod_exit",
         b"audio_cons_dropped" => "audio_cons_dropped",
         b"audio_cons_sample" => "audio_cons_sample",
-        b"audio_cons_silence" => "audio_cons_silence",
+        b"audio_cons_no_input" => "audio_cons_no_input",
+        b"audio_cons_priming_incomplete" => "audio_cons_priming_incomplete",
+        b"audio_cons_priming_limit" => "audio_cons_priming_limit",
+        b"audio_cons_post_lock_silence" => "audio_cons_post_lock_silence",
         b"audio_cons_skew" => "audio_cons_skew",
         b"audio_cons_swap" => "audio_cons_swap",
         b"audio_cons_dup" => "audio_cons_dup",
@@ -1022,11 +1029,18 @@ mod tests {
             "audio_producer_connect",
             "audio_verify_timeout",
             "audio_stream_markers",
+            "audio_route_probe",
+            "audio_route_timeout",
+            "audio_route_invalid",
+            "audio_route_lost",
             "audio_producer_signal",
             "audio_prod_exit",
             "audio_cons_dropped",
             "audio_cons_sample",
-            "audio_cons_silence",
+            "audio_cons_no_input",
+            "audio_cons_priming_incomplete",
+            "audio_cons_priming_limit",
+            "audio_cons_post_lock_silence",
             "audio_cons_skew",
             "audio_cons_swap",
             "audio_cons_dup",
