@@ -14,6 +14,7 @@
 pub mod arch_tar;
 pub mod bridge;
 pub mod confined;
+pub mod curated_boot;
 pub mod digest;
 pub mod elf;
 mod file_bridge;

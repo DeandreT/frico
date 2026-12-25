@@ -1,0 +1,925 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+"""Trusted offline host driver and fixed CLI for `foss-compose-boot-v1`.
+
+Disjoint from the `#83`/`#106` noexec inspection launcher and `#165` native-boot path.
+Accepts only an unforgeable `CuratedFixtureLease` minted in-process by
+`prepare_curated_fixture`, compiles `compose-boot-witness` and `compose-boot-init`
+offline solely from the Rust-verified `vm/compose-boot-init` source bundle, verifies
+`phoenix-7.2-15` kernel snapshots through Rust, assembles and pins the exact
+`foss-compose-boot-v1` initramfs, launches isolated QEMU ARM64 `virt` with one sealed
+read-only raw NVMe FDset and no NIC, and verifies ordered nonce/context console
+evidence, clean poweroff, and unchanged before/after sealed volume hashes.
+
+No caller-chosen boot profile, init path, witness binary, command line, systemd unit,
+disk image, manifest, or admission switch is permitted.
+
+Ordinary host CLI invocation (from the repository root with paired installed Rust tools):
+
+    # 1. Non-boot fixture staging, Btrfs checksum/owner/readback, and selector check
+    PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver verify \\
+        --packages /abs/path/to/verified-foss-inputs \\
+        --work-dir /abs/path/to/private-0700-work
+
+    # 2. Isolated FOSS-only ARM64 QEMU composed boot proof (systemd PID 1, RO Btrfs, RAM tmpfs)
+    PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot \\
+        --packages /abs/path/to/verified-foss-inputs \\
+        --kernel-gzip /abs/path/to/phoenix-7.2-15-Image.gz \\
+        --work-dir /abs/path/to/private-0700-work
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import tempfile
+from time import monotonic
+from typing import Literal, NoReturn, TypedDict
+
+from .curated_boot_fixture import (
+    CURATED_BOOT_WITNESS,
+    CuratedFixtureLease,
+    CuratedFixtureSelection,
+    FixtureCode,
+    FixtureError,
+    _ensure_repo_packages,
+    _file_pin,
+    prepare_curated_fixture,
+    require_curated_fixture_lease,
+    verify_curated_fixture,
+)
+from .guest_compose import (
+    MAX_OUTPUT,
+    REPO,
+    SHA256,
+    ComposeError,
+    directory,
+    qemu_command,
+    read_at,
+    run_bounded,
+)
+from .guest_compose_btrfs import _kernel_image, private_work_dir
+from .initramfs import CpioEntry, encode_cpio_newc
+
+__all__ = [
+    "FOSS_COMPOSE_BOOT_PROTOCOL",
+    "KERNEL_CMDLINE",
+    "BootErrorCode",
+    "CuratedBootReport",
+    "assemble_curated_boot_initramfs",
+    "boot_curated_fixture",
+    "build_curated_boot_qemu_command",
+    "main",
+    "verify_guest_source_bundle",
+    "write_compose_boot_pins",
+]
+
+FOSS_COMPOSE_BOOT_PROTOCOL: Literal["foss-compose-boot-v1"] = "foss-compose-boot-v1"
+KERNEL_CMDLINE = "console=ttyAMA0,115200 rdinit=/init panic=-1 loglevel=4"
+_QEMU_BIN = Path("/usr/bin/qemu-system-aarch64")
+_CARGO_BIN = Path("/usr/bin/cargo")
+_GUEST_RUSTFLAGS = (
+    "-Clinker=rust-lld -Clinker-flavor=ld.lld "
+    "-Ctarget-feature=+crt-static -Crelocation-model=static"
+)
+_MAX_STATIC_ELF_BYTES = 8 * 1024 * 1024
+_DEFAULT_BOOT_TIMEOUT = 240
+_MAX_BOOT_TIMEOUT = 360
+_ENV = {"LC_ALL": "C", "PATH": "/usr/bin"}
+_NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
+_GUEST_FAIL_RE = re.compile(r"^boot_guest_failed:([a-z0-9_-]{1,48})$")
+
+BootErrorCode = Literal[
+    "fixture_invalid",
+    "fixture_substituted",
+    "fixture_mismatched",
+    "fixture_collision",
+    "fixture_expired",
+    "fixture_inputs",
+    "fixture_tool_failed",
+    "boot_incomplete",
+    "boot_context_mismatch",
+    "boot_invalid_evidence",
+    "boot_unclean_shutdown",
+    "boot_guest_failed",
+    "boot_timeout",
+    "boot_qemu_failed",
+]
+
+_BOOT_MESSAGES: dict[BootErrorCode, str] = {
+    "fixture_invalid": "The curated fixture has an invalid shape, capability or unminted hold.",
+    "fixture_substituted": "A curated fixture input or selected descriptor was replaced or changed.",
+    "fixture_mismatched": "The curated fixture or pinned boot artifact does not match the fixed identity.",
+    "fixture_collision": "The curated target overlaps a base leaf or has a non-directory base ancestor.",
+    "fixture_expired": "The curated fixture hold expired or was already consumed. Stage a fresh fixture.",
+    "fixture_inputs": "The fixed PICO 4 FOSS inputs failed staging or verification.",
+    "fixture_tool_failed": "An installed offline host tool was unavailable, timed out or failed.",
+    "boot_incomplete": "The curated guest did not emit both the handoff and pass evidence lines.",
+    "boot_context_mismatch": "The curated guest reported a context digest that does not match the expected run.",
+    "boot_invalid_evidence": "The curated guest emitted malformed, out-of-order or unexpected boot evidence.",
+    "boot_unclean_shutdown": "The curated guest did not reach clean kernel poweroff after passing.",
+    "boot_guest_failed": "The curated guest reported an explicit failure code during boot verification.",
+    "boot_timeout": "The curated guest exceeded its bounded execution timeout.",
+    "boot_qemu_failed": "QEMU failed to start or exited with a non-zero status.",
+}
+
+_RUST_FIXTURE_CODES: dict[bytes, FixtureCode] = {
+    b"fixture_invalid\n": "fixture_invalid",
+    b"fixture_substituted\n": "fixture_substituted",
+    b"fixture_mismatched\n": "fixture_mismatched",
+    b"fixture_collision\n": "fixture_collision",
+}
+
+_INITRAMFS_RESERVED = frozenset(
+    {
+        "dev",
+        "proc",
+        "sys",
+        "work",
+        "target",
+        "dev/console",
+        "init",
+        "boot-witness",
+        "boot-nonce",
+        "target-index",
+        "foss-root-index",
+    }
+)
+
+
+class _BootReportBase(TypedDict):
+    passed: bool
+    protocol: Literal["foss-compose-boot-v1"]
+    qemu_started: bool
+    clean_shutdown: bool
+    timed_out: bool
+    volume_byte_identical: bool
+    effective_systemd_pid1: bool
+    lower_read_only: Literal[True]
+    writable_layer: Literal["ram_tmpfs"]
+    network_enabled: Literal[False]
+    target_activation_allowed: Literal[False]
+    witness_target_path: Literal["usr/share/pico4/frame-controller-remapping.json"]
+
+
+class CuratedBootReport(_BootReportBase, total=False):
+    error: BootErrorCode
+    error_message: str
+    guest_result: str
+    qemu_exit_code: int | None
+    volume_sha256: str
+    volume_bytes: int
+    subvolid: int
+    foss_root_index_sha256: str
+    target_tree_sha256: str
+    target_index_sha256: str
+    guest_source_bundle_sha256: str
+    nonce: str
+    pins_sha256: str
+    initramfs_sha256: str
+    init_sha256: str
+    witness_sha256: str
+    context_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _TrustedBootArtifacts:
+    """Internal verified artifact bundle produced only from reviewed guest sources."""
+
+    init_elf: Path
+    init_sha256: str
+    witness_elf: Path
+    witness_sha256: str
+    pins_sha256: str
+
+
+_QemuRunner = Callable[
+    [list[str], int, Path, int], tuple[int | None, str | None, bytes]
+]
+
+
+def _empty_boot_report() -> CuratedBootReport:
+    return {
+        "passed": False,
+        "protocol": FOSS_COMPOSE_BOOT_PROTOCOL,
+        "qemu_started": False,
+        "clean_shutdown": False,
+        "timed_out": False,
+        "volume_byte_identical": False,
+        "effective_systemd_pid1": False,
+        "lower_read_only": True,
+        "writable_layer": "ram_tmpfs",
+        "network_enabled": False,
+        "target_activation_allowed": False,
+        "witness_target_path": CURATED_BOOT_WITNESS.witness_target_path,
+    }
+
+
+def _fail_report(report: CuratedBootReport, code: BootErrorCode) -> CuratedBootReport:
+    report["error"] = code
+    report["error_message"] = _BOOT_MESSAGES[code]
+    report["passed"] = False
+    report["effective_systemd_pid1"] = False
+    return report
+
+
+def _run_rust_curated(
+    operation: Literal[
+        "guest-source", "static-elf", "boot-pins", "boot-context", "boot-evidence"
+    ],
+    payload: bytes = b"",
+    *,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    _ensure_repo_packages()
+    from frico._engine import (
+        EngineSpec,
+        EngineUnavailable,
+        _pinned_engine,
+        installed_engines,
+    )
+
+    try:
+        with installed_engines(), _pinned_engine(EngineSpec.FRICO_RS) as fd:
+            return subprocess.run(
+                ["frico-rs", "curated-boot-v1", operation],
+                executable=f"/proc/self/fd/{fd}",
+                cwd=cwd,
+                pass_fds=(fd,),
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=_ENV,
+                timeout=30,
+                check=False,
+            )
+    except (EngineUnavailable, OSError, subprocess.TimeoutExpired):
+        raise FixtureError("fixture_tool_failed") from None
+
+
+def verify_guest_source_bundle(repo_root: Path = REPO) -> None:
+    """Verify the unmodified `vm/compose-boot-init` crate and shared sources via Rust."""
+    result = _run_rust_curated("guest-source", cwd=repo_root)
+    if result.returncode == 0 and result.stdout == b"curated_fixture_verified_v1\n":
+        return
+    if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
+        raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
+    raise FixtureError("fixture_tool_failed")
+
+
+def _load_verified_static_elf(path: Path, expected_sha256: str) -> bytes:
+    if not SHA256.fullmatch(expected_sha256):
+        raise FixtureError("fixture_invalid")
+    try:
+        with directory(path.parent) as parent:
+            raw, _ = read_at(parent, path.name, _MAX_STATIC_ELF_BYTES)
+    except (OSError, ComposeError):
+        raise FixtureError("fixture_substituted") from None
+    result = _run_rust_curated("static-elf", f"{expected_sha256}\n".encode("ascii") + raw)
+    if result.returncode == 0 and result.stdout == b"curated_static_elf_verified_v1\n":
+        return raw
+    if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
+        raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
+    raise FixtureError("fixture_tool_failed")
+
+
+def _write_readonly_file(path: Path, payload: bytes) -> str:
+    fd = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o400,
+    )
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            chunk = os.write(fd, view[written:])
+            if chunk <= 0:
+                raise FixtureError("fixture_tool_failed")
+            written += chunk
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return _file_pin(path, len(payload))
+
+
+def write_compose_boot_pins(
+    selection: CuratedFixtureSelection,
+    *,
+    witness_sha256: str,
+    output: Path,
+) -> tuple[Path, str]:
+    """Format and write the authoritative 205-byte `FRICO_COMPOSE_BOOT_PINS` file via Rust."""
+    if not SHA256.fullmatch(witness_sha256) or not SHA256.fullmatch(
+        selection.volume.sha256
+    ):
+        raise FixtureError("fixture_invalid")
+    req = (
+        f"{selection.volume.length} {selection.volume.sha256} {witness_sha256}\n"
+    ).encode("ascii")
+    result = _run_rust_curated("boot-pins", req)
+    if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
+        raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
+    if result.returncode != 0 or len(result.stdout) != 205:
+        raise FixtureError("fixture_tool_failed")
+    pins_sha = _write_readonly_file(output, result.stdout)
+    return output.absolute(), pins_sha
+
+
+def _build_trusted_guest_artifacts(
+    selection: CuratedFixtureSelection,
+    *,
+    scratch: Path,
+    repo_root: Path = REPO,
+) -> _TrustedBootArtifacts:
+    """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
+    verify_guest_source_bundle(repo_root)
+    manifest = repo_root / "vm/compose-boot-init/Cargo.toml"
+    target_dir = scratch / "guest-build"
+    base_env = {
+        "LC_ALL": "C",
+        "PATH": "/usr/bin",
+        "HOME": str(scratch),
+        "TMPDIR": str(scratch),
+        "CARGO_HOME": os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"),
+        "RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"),
+        "RUSTUP_AUTO_INSTALL": "0",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_BUILD_JOBS": "4",
+        "RUSTFLAGS": _GUEST_RUSTFLAGS,
+    }
+    common_cmd = [
+        str(_CARGO_BIN),
+        "+nightly",
+        "build",
+        "--locked",
+        "--offline",
+        "--release",
+        "--target",
+        "aarch64-unknown-linux-musl",
+        "--manifest-path",
+        str(manifest),
+        "--target-dir",
+        str(target_dir),
+        "--config",
+        'build.rustc-wrapper=""',
+    ]
+    out_dir = target_dir / "aarch64-unknown-linux-musl/release"
+    try:
+        # Step 1: build compose-boot-witness WITHOUT FRICO_COMPOSE_BOOT_PINS set.
+        subprocess.run(
+            [*common_cmd, "--bin", "compose-boot-witness"],
+            cwd=repo_root,
+            env=base_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=True,
+        )
+        with directory(out_dir) as out_fd:
+            witness_raw, _ = read_at(
+                out_fd, "compose-boot-witness", _MAX_STATIC_ELF_BYTES
+            )
+        witness_path = scratch / "compose-boot-witness"
+        witness_sha = _write_readonly_file(witness_path, witness_raw)
+        _load_verified_static_elf(witness_path, witness_sha)
+
+        # Step 2: write exact 205-byte FRICO_COMPOSE_BOOT_PINS for this sealed volume + witness.
+        pins_path, pins_sha = write_compose_boot_pins(
+            selection, witness_sha256=witness_sha, output=scratch / "compose-boot.pins"
+        )
+
+        # Step 3: build compose-boot-init WITH FRICO_COMPOSE_BOOT_PINS set to absolute path.
+        init_env = {**base_env, "FRICO_COMPOSE_BOOT_PINS": str(pins_path)}
+        subprocess.run(
+            [*common_cmd, "--bin", "compose-boot-init"],
+            cwd=repo_root,
+            env=init_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=True,
+        )
+        with directory(out_dir) as out_fd:
+            init_raw, _ = read_at(out_fd, "compose-boot-init", _MAX_STATIC_ELF_BYTES)
+        init_path = scratch / "compose-boot-init"
+        init_sha = _write_readonly_file(init_path, init_raw)
+        _load_verified_static_elf(init_path, init_sha)
+    except FixtureError:
+        raise
+    except (OSError, ComposeError, subprocess.SubprocessError):
+        raise FixtureError("fixture_tool_failed") from None
+    finally:
+        shutil.rmtree(target_dir, ignore_errors=True)
+    return _TrustedBootArtifacts(
+        init_elf=init_path,
+        init_sha256=init_sha,
+        witness_elf=witness_path,
+        witness_sha256=witness_sha,
+        pins_sha256=pins_sha,
+    )
+
+
+def assemble_curated_boot_initramfs(
+    selection: CuratedFixtureSelection,
+    *,
+    init_elf: bytes,
+    witness_elf: bytes,
+    nonce: str,
+    output: Path,
+) -> str:
+    """Build the fixed `foss-compose-boot-v1` gzip-compressed initramfs and return its SHA-256."""
+    if not _NONCE_RE.fullmatch(nonce):
+        raise FixtureError("fixture_invalid")
+    w = CURATED_BOOT_WITNESS
+    if (
+        selection.witness != w
+        or len(selection.foss_root_index) != w.foss_root_index_bytes
+        or hashlib.sha256(selection.foss_root_index).hexdigest()
+        != w.foss_root_index_sha256
+        or hashlib.sha256(selection.target_index).hexdigest() != w.target_index_sha256
+        or hashlib.sha256(selection.target_cpio).hexdigest() != w.target_cpio_sha256
+    ):
+        raise FixtureError("fixture_mismatched")
+    try:
+        selection.target_snapshot.check_cpio_boundary()
+    except ComposeError:
+        raise FixtureError("fixture_invalid") from None
+    for entry in selection.target_snapshot.entries:
+        if entry.path in _INITRAMFS_RESERVED or not entry.path.startswith("target/"):
+            raise FixtureError("fixture_invalid")
+
+    entries: list[CpioEntry] = [
+        CpioEntry(name, stat.S_IFDIR | 0o755)
+        for name in ("dev", "proc", "sys", "work", "target")
+    ]
+    entries.extend(
+        (
+            CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
+            CpioEntry("init", stat.S_IFREG | 0o755, init_elf),
+            # Per vm/compose-boot-init/README.md: only /init executes from initramfs.
+            CpioEntry("boot-witness", stat.S_IFREG | 0o400, witness_elf),
+            CpioEntry("boot-nonce", stat.S_IFREG | 0o400, f"{nonce}\n".encode("ascii")),
+            CpioEntry("target-index", stat.S_IFREG | 0o400, selection.target_index),
+            CpioEntry(
+                "foss-root-index", stat.S_IFREG | 0o400, selection.foss_root_index
+            ),
+        )
+    )
+    entries.extend(selection.target_snapshot.entries)
+    compressed = gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
+    return _write_readonly_file(output, compressed)
+
+
+def _check_qemu_binary(qemu_bin: Path) -> str:
+    try:
+        st = qemu_bin.lstat()
+    except OSError:
+        raise FixtureError("fixture_tool_failed") from None
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or st.st_uid != 0
+        or st.st_mode & 0o6022
+        or not st.st_mode & 0o111
+    ):
+        raise FixtureError("fixture_invalid")
+    return str(qemu_bin)
+
+
+def build_curated_boot_qemu_command(
+    *,
+    kernel_image: Path,
+    initramfs: Path,
+    volume_fd: int,
+    qemu_bin: Path = _QEMU_BIN,
+) -> list[str]:
+    """Build the fixed QEMU ARM64 `virt` argv with one read-only raw NVMe FDset and no NIC."""
+    if type(volume_fd) is not int or volume_fd < 3:
+        raise FixtureError("fixture_invalid")
+    qemu_path = _check_qemu_binary(qemu_bin)
+    raw_command = qemu_command(qemu_path, kernel_image, initramfs, volume_fd)
+    if not isinstance(raw_command, list) or not all(
+        isinstance(arg, str) for arg in raw_command
+    ):
+        raise FixtureError("fixture_invalid")
+    command: list[str] = [str(arg) for arg in raw_command]
+    command[1:1] = ["-accel", "tcg,thread=single"]
+    if (
+        command[command.index("-machine") + 1] != "virt,gic-version=3"
+        or "-nodefaults" not in command
+        or "-no-reboot" not in command
+        or command[command.index("-nic") + 1] != "none"
+        or command[command.index("-append") + 1] != KERNEL_CMDLINE
+        or command.count("-blockdev") != 2
+        or command.count("-add-fd") != 1
+        or command[command.index("-add-fd") + 1] != f"fd={volume_fd},set=1"
+    ):
+        raise FixtureError("fixture_invalid")
+    blockdevs = [
+        json.loads(command[i + 1])
+        for i, arg in enumerate(command)
+        if arg == "-blockdev"
+    ]
+    if (
+        len(blockdevs) != 2
+        or blockdevs[0].get("driver") != "file"
+        or blockdevs[0].get("filename") != "/dev/fdset/1"
+        or blockdevs[0].get("read-only") is not True
+        or blockdevs[1].get("driver") != "raw"
+        or blockdevs[1].get("read-only") is not True
+    ):
+        raise FixtureError("fixture_invalid")
+    return command
+
+
+def _expected_boot_context(
+    *, nonce: str, volume_sha256: str, witness_sha256: str
+) -> str:
+    req = f"{nonce} {volume_sha256} {witness_sha256}\n".encode("ascii")
+    result = _run_rust_curated("boot-context", req)
+    if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
+        raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
+    if result.returncode != 0:
+        raise FixtureError("fixture_tool_failed")
+    digest = result.stdout.decode("ascii", "replace").strip()
+    if not SHA256.fullmatch(digest):
+        raise FixtureError("fixture_tool_failed")
+    return digest
+
+
+def _verify_boot_evidence(
+    *, nonce: str, expected_context: str, console: bytes
+) -> tuple[BootErrorCode | None, str]:
+    if len(console) > MAX_OUTPUT:
+        return "boot_invalid_evidence", "invalid_evidence"
+    payload = f"{nonce} {expected_context}\n".encode("ascii") + console
+    result = _run_rust_curated("boot-evidence", payload)
+    if result.returncode == 0 and result.stdout == b"curated_boot_evidence_pass_v1\n":
+        return None, "pass"
+    token = result.stdout.decode("ascii", "replace").strip()
+    if token == "boot_incomplete":
+        return "boot_incomplete", "incomplete"
+    if token == "boot_context_mismatch":
+        return "boot_context_mismatch", "context_mismatch"
+    if token == "boot_invalid_evidence":
+        return "boot_invalid_evidence", "invalid_evidence"
+    if token == "boot_unclean_shutdown":
+        return "boot_unclean_shutdown", "unclean_shutdown"
+    match = _GUEST_FAIL_RE.fullmatch(token)
+    if match is not None:
+        return "boot_guest_failed", f"fail:{match[1]}"
+    if result.stdout in _RUST_FIXTURE_CODES:
+        return _RUST_FIXTURE_CODES[result.stdout], "invalid_input"
+    return "fixture_tool_failed", "tool_failed"
+
+
+def _default_runner(
+    command: list[str], fd: int, cwd: Path, timeout: int
+) -> tuple[int | None, str | None, bytes]:
+    rc, stop, console = run_bounded(command, fd=fd, cwd=cwd, timeout=timeout)
+    if (
+        (rc is not None and type(rc) is not int)
+        or (stop is not None and not isinstance(stop, str))
+        or not isinstance(console, bytes)
+    ):
+        raise FixtureError("fixture_tool_failed")
+    return rc, stop, console
+
+
+def _unpack_pinned_kernel(kernel_gzip: Path, output: Path) -> None:
+    _ensure_repo_packages()
+    from frico._engine import installed_engines
+
+    with installed_engines():
+        _kernel_image(kernel_gzip, output)
+
+
+def _run_curated_boot(
+    *,
+    lease: object,
+    kernel_gzip: Path,
+    work_dir: Path,
+    artifacts_builder: Callable[[CuratedFixtureSelection, Path], _TrustedBootArtifacts],
+    timeout: int = _DEFAULT_BOOT_TIMEOUT,
+    runner: _QemuRunner = _default_runner,
+    kernel_unpacker: Callable[[Path, Path], None] = _unpack_pinned_kernel,
+    qemu_bin: Path = _QEMU_BIN,
+    initramfs_builder: Callable[
+        [CuratedFixtureSelection, bytes, bytes, str, Path], str
+    ]
+    | None = None,
+) -> CuratedBootReport:
+    """Execute the complete host boot lifecycle over an unforgeable curated fixture hold."""
+    report = _empty_boot_report()
+    try:
+        checked_lease = require_curated_fixture_lease(lease)
+        if type(timeout) is not int or not 1 <= timeout <= _MAX_BOOT_TIMEOUT:
+            raise FixtureError("fixture_invalid")
+        try:
+            private_dir = private_work_dir(work_dir)
+        except (OSError, ComposeError):
+            raise FixtureError("fixture_invalid") from None
+
+        with checked_lease.borrow() as selection:
+            report.update(
+                volume_sha256=selection.volume.sha256,
+                volume_bytes=selection.volume.length,
+                subvolid=selection.volume.subvolid,
+                foss_root_index_sha256=selection.witness.foss_root_index_sha256,
+                target_tree_sha256=selection.witness.target_tree_sha256,
+                target_index_sha256=selection.witness.target_index_sha256,
+                guest_source_bundle_sha256=selection.witness.guest_source_bundle_sha256,
+            )
+            with tempfile.TemporaryDirectory(
+                prefix="curated-boot-", dir=private_dir
+            ) as temporary:
+                scratch = Path(temporary)
+                artifacts = artifacts_builder(selection, scratch)
+                report.update(
+                    init_sha256=artifacts.init_sha256,
+                    witness_sha256=artifacts.witness_sha256,
+                    pins_sha256=artifacts.pins_sha256,
+                )
+                init_bytes = _load_verified_static_elf(
+                    artifacts.init_elf, artifacts.init_sha256
+                )
+                witness_bytes = _load_verified_static_elf(
+                    artifacts.witness_elf, artifacts.witness_sha256
+                )
+
+                kernel_out = scratch / "Image"
+                initramfs_out = scratch / "initramfs.cpio.gz"
+                try:
+                    kernel_unpacker(kernel_gzip, kernel_out)
+                except ComposeError as exc:
+                    if str(exc) == "kernel_pin":
+                        raise FixtureError("fixture_mismatched") from None
+                    raise FixtureError("fixture_substituted") from None
+                except OSError:
+                    raise FixtureError("fixture_substituted") from None
+
+                nonce = secrets.token_hex(16)
+                expected_context = _expected_boot_context(
+                    nonce=nonce,
+                    volume_sha256=selection.volume.sha256,
+                    witness_sha256=artifacts.witness_sha256,
+                )
+                report["nonce"] = nonce
+                report["context_sha256"] = expected_context
+                if initramfs_builder is None:
+                    report["initramfs_sha256"] = assemble_curated_boot_initramfs(
+                        selection,
+                        init_elf=init_bytes,
+                        witness_elf=witness_bytes,
+                        nonce=nonce,
+                        output=initramfs_out,
+                    )
+                else:
+                    report["initramfs_sha256"] = initramfs_builder(
+                        selection, init_bytes, witness_bytes, nonce, initramfs_out
+                    )
+
+                remaining = int(selection.deadline - monotonic())
+                if remaining < 1:
+                    raise FixtureError("fixture_expired")
+                bounded_timeout = min(timeout, remaining)
+
+                dup_fd = os.dup(selection.volume.fd)
+                try:
+                    command = build_curated_boot_qemu_command(
+                        kernel_image=kernel_out,
+                        initramfs=initramfs_out,
+                        volume_fd=dup_fd,
+                        qemu_bin=qemu_bin,
+                    )
+                    rc, stop, console = runner(command, dup_fd, scratch, bounded_timeout)
+                finally:
+                    os.close(dup_fd)
+
+                report["qemu_started"] = True
+                report["qemu_exit_code"] = rc
+                report["timed_out"] = stop == "timeout"
+
+                evidence_err, guest_result = _verify_boot_evidence(
+                    nonce=nonce,
+                    expected_context=expected_context,
+                    console=console,
+                )
+                report["guest_result"] = guest_result
+                report["clean_shutdown"] = (
+                    evidence_err is None and stop is None and rc == 0
+                )
+                if stop == "timeout":
+                    _fail_report(report, "boot_timeout")
+                elif evidence_err is not None:
+                    _fail_report(report, evidence_err)
+                elif stop is not None or rc != 0:
+                    _fail_report(report, "boot_qemu_failed")
+
+        report["volume_byte_identical"] = True
+        if "error" not in report and report["clean_shutdown"]:
+            report["passed"] = True
+            report["effective_systemd_pid1"] = True
+        return report
+    except FixtureError as exc:
+        report["volume_byte_identical"] = False
+        return _fail_report(report, exc.code)
+
+
+def boot_curated_fixture(
+    *,
+    lease: CuratedFixtureLease,
+    kernel_gzip: Path,
+    work_dir: Path,
+    timeout: int = _DEFAULT_BOOT_TIMEOUT,
+) -> CuratedBootReport:
+    """Production `foss-compose-boot-v1` boot driver over an unforgeable curated lease.
+
+    Builds static `compose-boot-witness` and `compose-boot-init` offline solely from the
+    Rust-verified `vm/compose-boot-init` source bundle and never accepts caller-chosen
+    boot profiles, init paths, command lines, units, or admission switches.
+    """
+    return _run_curated_boot(
+        lease=lease,
+        kernel_gzip=kernel_gzip,
+        work_dir=work_dir,
+        artifacts_builder=lambda sel, scratch: _build_trusted_guest_artifacts(
+            sel, scratch=scratch
+        ),
+        timeout=timeout,
+    )
+
+
+class _CliUsageError(ValueError):
+    """Fixed-argument CLI parser error converted into a redacted JSON refusal."""
+
+
+class _FixedArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise _CliUsageError(message)
+
+
+def _build_cli_parser() -> _FixedArgumentParser:
+    parser = _FixedArgumentParser(
+        prog="python3 -m frico_vm.curated_boot_driver",
+        description=(
+            "Isolated FOSS-only curated Btrfs fixture verifier and ARM64 QEMU "
+            "composed-boot driver (foss-compose-boot-v1). Fixed profiles and pins only."
+        ),
+        allow_abbrev=False,
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_verify = sub.add_parser(
+        "verify",
+        help="Stage and verify the fixed FOSS base/target and sealed Btrfs fixture without booting QEMU.",
+        allow_abbrev=False,
+    )
+    p_verify.add_argument(
+        "--packages",
+        type=Path,
+        required=True,
+        help="Directory holding the pinned offline FOSS archives, SHA256SUMS, and dsp-runtime.",
+    )
+    p_verify.add_argument(
+        "--work-dir",
+        type=Path,
+        required=True,
+        help="Private mode-0700 working directory for disposable staging.",
+    )
+
+    p_boot = sub.add_parser(
+        "boot",
+        help="Stage, seal, and run the isolated FOSS-only ARM64 QEMU composed boot proof.",
+        allow_abbrev=False,
+    )
+    p_boot.add_argument(
+        "--packages",
+        type=Path,
+        required=True,
+        help="Directory holding the pinned offline FOSS archives, SHA256SUMS, and dsp-runtime.",
+    )
+    p_boot.add_argument(
+        "--kernel-gzip",
+        type=Path,
+        required=True,
+        help="Pinned phoenix-7.2-15-Image.gz kernel archive.",
+    )
+    p_boot.add_argument(
+        "--work-dir",
+        type=Path,
+        required=True,
+        help="Private mode-0700 working directory for disposable staging.",
+    )
+    p_boot.add_argument(
+        "--timeout",
+        type=int,
+        default=_DEFAULT_BOOT_TIMEOUT,
+        help="Bounded QEMU execution timeout in seconds (1..360, default 240).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Fixed-argument CLI entrypoint for the isolated `foss-compose-boot-v1` path."""
+    parser = _build_cli_parser()
+    try:
+        args = parser.parse_args(argv)
+    except _CliUsageError:
+        err = FixtureError("fixture_invalid")
+        print(
+            json.dumps(
+                {
+                    "passed": False,
+                    "protocol": FOSS_COMPOSE_BOOT_PROTOCOL,
+                    "error": err.code,
+                    "error_message": err.user_message,
+                },
+                indent=2,
+            )
+        )
+        return 2
+
+    if args.command == "verify":
+        try:
+            receipt = verify_curated_fixture(
+                packages=args.packages, work_dir=args.work_dir
+            )
+        except FixtureError as exc:
+            print(
+                json.dumps(
+                    {
+                        "passed": False,
+                        "protocol": FOSS_COMPOSE_BOOT_PROTOCOL,
+                        "guest_booted": False,
+                        "host_mounted": False,
+                        "error": exc.code,
+                        "error_message": exc.user_message,
+                    },
+                    indent=2,
+                )
+            )
+            return 2
+        w = receipt.witness
+        print(
+            json.dumps(
+                {
+                    "passed": True,
+                    "protocol": w.protocol,
+                    "base_profile": w.base_profile,
+                    "target_profile": w.target_profile,
+                    "volume_sha256": receipt.volume_sha256,
+                    "volume_bytes": receipt.volume_bytes,
+                    "subvolid": receipt.subvolid,
+                    "foss_root_index_sha256": w.foss_root_index_sha256,
+                    "target_tree_sha256": w.target_tree_sha256,
+                    "target_index_sha256": w.target_index_sha256,
+                    "target_cpio_sha256": w.target_cpio_sha256,
+                    "target_manifest_sha256": w.target_manifest_sha256,
+                    "guest_source_bundle_sha256": w.guest_source_bundle_sha256,
+                    "witness_target_path": w.witness_target_path,
+                    "witness_target_sha256": w.witness_target_sha256,
+                    "before_and_after_verified": receipt.before_and_after_verified,
+                    "guest_booted": receipt.guest_booted,
+                    "host_mounted": receipt.host_mounted,
+                    "lower_read_only": receipt.lower_read_only,
+                    "writable_layer": receipt.writable_layer,
+                    "network_enabled": w.network_enabled,
+                    "target_activation_allowed": w.target_activation_allowed,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    try:
+        with prepare_curated_fixture(
+            packages=args.packages, work_dir=args.work_dir
+        ) as lease:
+            report = boot_curated_fixture(
+                lease=lease,
+                kernel_gzip=args.kernel_gzip,
+                work_dir=args.work_dir,
+                timeout=args.timeout,
+            )
+    except FixtureError as exc:
+        report = _fail_report(_empty_boot_report(), exc.code)
+    print(json.dumps(report, indent=2))
+    return 0 if report["passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

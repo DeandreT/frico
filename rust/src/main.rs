@@ -15,6 +15,7 @@ use device_tools::common::{FricoError, TextRender};
 use device_tools::steam_loader;
 use device_tools::{backup, device, firmware, hardware, kernel};
 
+mod curated_boot;
 mod elf_session;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -47,6 +48,8 @@ enum Command {
     InspectImageV1,
     #[command(hide = true)]
     ElfSessionV1 { role: elf_session::Role },
+    #[command(hide = true)]
+    CuratedBootV1 { operation: curated_boot::Operation },
     #[command(hide = true)]
     Artifact {
         #[command(subcommand)]
@@ -243,6 +246,7 @@ fn main() -> ExitCode {
             io::stdin().lock(),
             io::stdout().lock(),
         )),
+        Command::CuratedBootV1 { operation } => curated_boot::run(operation),
         Command::Artifact {
             command: ArtifactCommand::PythonV1,
         } => ExitCode::from(artifact_integrity::bridge::serve_stdio()),

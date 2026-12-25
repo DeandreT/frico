@@ -554,6 +554,7 @@ def stage_pico4_target(
     include_standalone_session: bool = False,
     selections_override: list[PackageSelection] | None = None,
     expected_sha256sums_sha256: str | None = None,
+    dsp_runtime_path: Path | None = None,
 ) -> dict[str, Any]:
     """Stage curated, license-cleared PICO 4 adaptation files into a fresh private directory.
 
@@ -614,7 +615,9 @@ def stage_pico4_target(
     if include_dsp_runtime_helper or include_standalone_session:
         # Both pins are required for new standalone stages; DSP still installs on default only.
         try:
-            dsp_helper_bytes, dsp_helper_sha256 = load_trusted_dsp_runtime_payload()
+            dsp_helper_bytes, dsp_helper_sha256 = load_trusted_dsp_runtime_payload(
+                dsp_runtime_path
+            )
         except DspHelperAssetError as exc:
             raise StageError(str(exc)) from exc
     if include_dsp_runtime_helper:
