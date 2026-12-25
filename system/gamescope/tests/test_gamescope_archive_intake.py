@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 from typing import TYPE_CHECKING, Any, BinaryIO
@@ -57,13 +56,13 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
 
     def _refuse_build(self, expected: str, *, inputs: Path | None = None) -> None:
         destination = self.root / "refused-output"
-        with mock.patch.object(_archives, "_decode_archive_tar_stream") as decoder:
+        with mock.patch.object(_archives, "_open_verified_archive") as opener:
             status, _, err = self._cli(
                 "build", "--output", str(destination), inputs=inputs
             )
         self.assertEqual(status, 2, err)
         self.assertIn(expected, err)
-        decoder.assert_not_called()
+        opener.assert_not_called()
         self.assertFalse(destination.exists())
 
     def test_plan_reports_observed_sha_and_size_and_build_rechecks_the_catalog_pin(
@@ -120,25 +119,25 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
 
         path = self.packages["sdl3"]
         original = path.read_bytes()
-        decode = _archives._decode_archive_tar_stream
+        open_archive = _archives._open_verified_archive
 
         def replace_after_intake(
             source: BinaryIO,
-            name: str,
+            pin: builder._ResolvedPin,
             *,
+            max_archive_bytes: int,
             max_uncompressed_bytes: int,
-            stdlib_zstd: _archives._StdlibZstd | None,
             thirdparty_zstd: _archives._ThirdPartyZstd | None,
-        ) -> bytes:
-            if name == path.name:
+        ) -> AbstractContextManager[Any]:
+            if pin.filename == path.name:
                 replacement = self.root / "replacement"
                 replacement.write_bytes(b"x" * len(original))
                 replacement.replace(path)
-            return decode(
+            return open_archive(
                 source,
-                name,
+                pin,
+                max_archive_bytes=max_archive_bytes,
                 max_uncompressed_bytes=max_uncompressed_bytes,
-                stdlib_zstd=stdlib_zstd,
                 thirdparty_zstd=thirdparty_zstd,
             )
 
@@ -149,7 +148,7 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
             ) as engine,
             mock.patch.object(
                 _archives,
-                "_decode_archive_tar_stream",
+                "_open_verified_archive",
                 side_effect=replace_after_intake,
             ),
         ):
@@ -251,13 +250,15 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
             self._refuse_build("Cannot safely open")
 
     def test_zstd_decoders_use_verified_bytes_and_enforce_the_output_cap(self) -> None:
-        zstd = shutil.which("zstd")
+        from frico_system import _archive_codec
+
+        zstd = _archive_codec.find_system_binary("zstd")
         if zstd is None:
-            self.skipTest("local zstd executable unavailable")
+            self.skipTest("local system zstd executable unavailable")
         path = self.packages["sdl3"]
         raw = path.read_bytes()
         compressed = subprocess.run(
-            [zstd, "-q", "-c"], input=raw, capture_output=True, check=True
+            [str(zstd), "-q", "-c"], input=raw, capture_output=True, check=True
         ).stdout
         packed = path.with_suffix(".tar.zst")
         packed.write_bytes(compressed)
@@ -270,14 +271,77 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
                     sha256=hashlib.sha256(compressed).hexdigest(),
                 )
         self.manifest.write_text(json.dumps(doc), encoding="utf-8")
-        for label, stdlib in (("stdio", None), ("stdlib", builder._stdlib_zstd)):
-            if label == "stdlib" and stdlib is None:
-                continue
+
+        stdlib_mod = _archive_codec.load_stdlib_zstd()
+        thirdparty_mod: Any = builder._thirdparty_zstd
+        if thirdparty_mod is None and stdlib_mod is not None:
+            stdlib_zstd = stdlib_mod
+
+            class _CompatFrame:
+                def __init__(self) -> None:
+                    self._inner = stdlib_zstd.ZstdDecompressor(
+                        options={stdlib_zstd.DecompressionParameter.window_log_max: 28}
+                    )
+
+                @property
+                def eof(self) -> bool:
+                    return self._inner.eof
+
+                @property
+                def unused_data(self) -> bytes:
+                    return self._inner.unused_data
+
+                @property
+                def unconsumed_tail(self) -> bytes:
+                    return b""
+
+                def decompress(self, data: bytes, /) -> bytes:
+                    return self._inner.decompress(data, -1)
+
+                def flush(self, length: int = 0, /) -> bytes:
+                    _ = length
+                    return b""
+
+            class _CompatDecoder:
+                def decompressobj(
+                    self, write_size: int = 65_536, read_across_frames: bool = False
+                ) -> _CompatFrame:
+                    if read_across_frames or write_size <= 0:
+                        raise AssertionError("unexpected decompressobj options")
+                    return _CompatFrame()
+
+            class _CompatThirdParty:
+                ZstdError = stdlib_zstd.ZstdError
+
+                def ZstdDecompressor(
+                    self, *, max_window_size: int = 0
+                ) -> _CompatDecoder:
+                    if max_window_size != _archives._ZSTD_WINDOW_BYTES:
+                        raise AssertionError("missing window cap")
+                    return _CompatDecoder()
+
+            thirdparty_mod = _CompatThirdParty()
+
+        backends: list[tuple[str, Any, Any, Any]] = [
+            ("stdio", None, _archive_codec.find_system_binary, None),
+        ]
+        if stdlib_mod is not None:
+            backends.append(
+                ("stdlib", stdlib_mod, _archive_codec.find_system_binary, None)
+            )
+        if thirdparty_mod is not None:
+            backends.append(("thirdparty", None, lambda _name: None, thirdparty_mod))
+
+        for label, stdlib, finder, thirdparty in backends:
             with (
                 self.subTest(codec=label),
-                mock.patch.multiple(
-                    builder, _stdlib_zstd=stdlib, _thirdparty_zstd=None
+                mock.patch.object(
+                    _archive_codec, "load_stdlib_zstd", return_value=stdlib
                 ),
+                mock.patch.object(
+                    _archive_codec, "find_system_binary", side_effect=finder
+                ),
+                mock.patch.object(builder, "_thirdparty_zstd", thirdparty),
             ):
                 output = self.root / label
                 status, _, err = self._cli("build", "--output", str(output))
@@ -288,9 +352,20 @@ class TestGamescopeArchiveIntake(unittest.TestCase):
                 ):
                     self._refuse_build_limit()
 
+        with (
+            mock.patch.object(_archive_codec, "load_stdlib_zstd", return_value=None),
+            mock.patch.object(_archive_codec, "find_system_binary", return_value=None),
+            mock.patch.object(builder, "_thirdparty_zstd", None),
+        ):
+            output = self.root / "no-zstd-backend"
+            status, _, err = self._cli("build", "--output", str(output))
+            self.assertEqual(status, 2, err)
+            self.assertIn("Cannot decompress .zst archive", err)
+            self.assertFalse(output.exists())
+
     def _refuse_build_limit(self) -> None:
         output = self.root / "above-decoder-limit"
         status, _, err = self._cli("build", "--output", str(output))
         self.assertEqual(status, 2, err)
-        self.assertIn("exceeds uncompressed limit", err)
+        self.assertIn("exceeds decoded limit", err)
         self.assertFalse(output.exists())

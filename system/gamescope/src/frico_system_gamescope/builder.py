@@ -412,15 +412,12 @@ def build_gamescope_layer(
         for pin, snapshot in snapshots:
             _archives._extract_selected_entries(
                 pin,
-                _archives._decode_archive_tar_stream(
-                    snapshot,
-                    pin.filename,
-                    max_uncompressed_bytes=MAX_PKG_UNCOMPRESSED_BYTES,
-                    stdlib_zstd=_stdlib_zstd,
-                    thirdparty_zstd=_thirdparty_zstd,
-                ),
+                snapshot,
                 entries_by_path,
+                max_archive_bytes=MAX_ARCHIVE_FILE_BYTES,
+                max_uncompressed_bytes=MAX_PKG_UNCOMPRESSED_BYTES,
                 max_entries=MAX_LAYER_ENTRIES,
+                thirdparty_zstd=_thirdparty_zstd,
             )
 
     if info["is_shipped_default"]:
