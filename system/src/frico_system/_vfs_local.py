@@ -72,7 +72,9 @@ def _walk_dir(
                 child_fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
                 try:
                     if _file_stamp(os.fstat(child_fd)) != _file_stamp(st):
-                        raise IntegrityError(f"Verified overlay directory changed: {child_rel!r}")
+                        raise IntegrityError(
+                            f"Verified overlay directory changed: {child_rel!r}"
+                        )
                     yield from _walk_dir(child_path, child_rel_parts, dir_fd=child_fd)
                 finally:
                     os.close(child_fd)
@@ -112,16 +114,24 @@ def _verified_entries(
                 identity = None
                 if stat.S_ISDIR(st.st_mode):
                     if rel not in remaining_dirs:
-                        raise IntegrityError(f"Verified overlay contains unlisted directory: {rel!r}")
+                        raise IntegrityError(
+                            f"Verified overlay contains unlisted directory: {rel!r}"
+                        )
                     remaining_dirs.remove(rel)
                 elif stat.S_ISREG(st.st_mode):
                     identity = remaining_files.pop(rel, None)
                     if identity is None:
-                        raise IntegrityError(f"Verified overlay contains unlisted file: {rel!r}")
+                        raise IntegrityError(
+                            f"Verified overlay contains unlisted file: {rel!r}"
+                        )
                     if identity.stamp != _file_stamp(st):
-                        raise IntegrityError(f"Verified overlay file changed after verification: {rel!r}")
+                        raise IntegrityError(
+                            f"Verified overlay file changed after verification: {rel!r}"
+                        )
                 else:
-                    raise IntegrityError(f"Verified overlay contains unlisted/disallowed entry: {rel!r}")
+                    raise IntegrityError(
+                        f"Verified overlay contains unlisted/disallowed entry: {rel!r}"
+                    )
                 yield path, rel, st, identity
         finally:
             os.close(fd)
@@ -129,7 +139,9 @@ def _verified_entries(
         raise IntegrityError(f"Cannot walk verified overlay {root_dir}: {exc}") from exc
     missing = remaining_files.keys() | remaining_dirs
     if missing:
-        raise IntegrityError(f"Verified overlay entry missing after verification: {min(missing)!r}")
+        raise IntegrityError(
+            f"Verified overlay entry missing after verification: {min(missing)!r}"
+        )
 
 
 @contextmanager
@@ -156,17 +168,26 @@ def open_content(entry: VfsEntry) -> Generator[int, None, None]:
             leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
             stack.callback(os.close, leaf)
             if _file_stamp(os.fstat(leaf)) != source.stamp:
-                raise VfsError(f"Verified overlay source /{entry.path} changed before copy")
+                raise VfsError(
+                    f"Verified overlay source /{entry.path} changed before copy"
+                )
             fd = os.open(f"/proc/self/fd/{leaf}", os.O_RDONLY)
             stack.callback(os.close, fd)
         except OSError as exc:
-            raise VfsError(f"Cannot open verified overlay source /{entry.path}: {exc}") from exc
+            raise VfsError(
+                f"Cannot open verified overlay source /{entry.path}: {exc}"
+            ) from exc
         yield fd
         try:
             current = os.lstat(parts[-1], dir_fd=parent)
         except OSError as exc:
-            raise VfsError(f"Cannot recheck verified overlay source /{entry.path}: {exc}") from exc
-        if _file_stamp(os.fstat(fd)) != source.stamp or _file_stamp(current) != source.stamp:
+            raise VfsError(
+                f"Cannot recheck verified overlay source /{entry.path}: {exc}"
+            ) from exc
+        if (
+            _file_stamp(os.fstat(fd)) != source.stamp
+            or _file_stamp(current) != source.stamp
+        ):
             raise VfsError(f"Verified overlay source /{entry.path} changed during copy")
 
 
@@ -217,7 +238,8 @@ def ingest_local_directory(
 
     entries = (
         _hashed_entries(root, root_dir)
-        if manifest_info is None else _verified_entries(root_dir, manifest_info)
+        if manifest_info is None
+        else _verified_entries(root_dir, manifest_info)
     )
     for host_item, rel_path, st, report in entries:
         combined = f"{norm_prefix}/{rel_path}" if norm_prefix else rel_path
@@ -294,7 +316,9 @@ def ingest_local_directory(
             verified_source = None
             if isinstance(report, OverlayFileIdentity):
                 digest, actual_size, _, header = report
-                verified_source = VerifiedSource(root_dir.absolute(), rel_path, report.stamp)
+                verified_source = VerifiedSource(
+                    root_dir.absolute(), rel_path, report.stamp
+                )
             else:
                 digest, actual_size = report
                 fd = os.open(host_item, os.O_RDONLY | os.O_NOFOLLOW)

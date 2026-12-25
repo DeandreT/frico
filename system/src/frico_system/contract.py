@@ -37,7 +37,11 @@ UPSTREAM_CONTRACT: dict[str, Any] = {
         "packages_txt_path": "headsets/phoenix/steamos/packages.txt",
         "packages_txt_sha256": "906fe7bbecdb0851657c5a7e871132a368fd7d8a7abc092a19f162c829e25e52",
         "own_license": "Unlicense",
-        "layer_order": ["overpressure-phoenix", "overpressure-sm8250", "overpressure-common"],
+        "layer_order": [
+            "overpressure-phoenix",
+            "overpressure-sm8250",
+            "overpressure-common",
+        ],
     },
     "holo_core_preview": {
         "snapshot": "mash-20251118.3",
@@ -67,7 +71,15 @@ UPSTREAM_CONTRACT: dict[str, Any] = {
             "var/run": "../run",
             "var/lock": "../run/lock",
         },
-        "expected_runtime_mountpoints": ["dev", "proc", "sys", "run", "tmp", "data", "mnt/vendor/persist"],
+        "expected_runtime_mountpoints": [
+            "dev",
+            "proc",
+            "sys",
+            "run",
+            "tmp",
+            "data",
+            "mnt/vendor/persist",
+        ],
         "init_chain": "kernel (devtmpfs on /dev) -> /usr/libexec/overpressure/preinit -> /usr/lib/systemd/systemd",
     },
 }
@@ -237,7 +249,12 @@ def is_allowed_foss_license(license_expr: str) -> bool:
     if expr in ALLOWED_FOSS_LICENSE_TOKENS:
         return True
     lower = expr.lower()
-    if "proprietary" in lower or "valve" in lower or "eula" in lower or lower.startswith("custom"):
+    if (
+        "proprietary" in lower
+        or "valve" in lower
+        or "eula" in lower
+        or lower.startswith("custom")
+    ):
         return False
 
     atoms = [_normalize_license_atom(part) for part in _SPDX_OP_RE.split(expr)]

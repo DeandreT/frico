@@ -95,10 +95,9 @@ def _before_call(
 
 class VerifiedOverlayHandoffTests(unittest.TestCase):
     def setUp(self) -> None:
-        temporary = self.enterContext(
-            tempfile.TemporaryDirectory(prefix="verified-overlay-")
-        )
-        self.root = Path(temporary)
+        temp_dir = tempfile.TemporaryDirectory(prefix="verified-overlay-")
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
 
     @contextmanager
     def _after_verification(

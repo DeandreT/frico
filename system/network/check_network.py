@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 """Offline PICO 4 (QCA6390) SteamOS network compatibility checker and isolated NM runner.

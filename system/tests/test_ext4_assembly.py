@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import tempfile
 import unittest
 
@@ -28,11 +27,15 @@ from tests.fixtures import build_arch_pkg, make_minimal_elf64
 
 
 class TestExt4Assembly(unittest.TestCase):
-    def test_full_rootless_ext4_assembly_verify_determinism_and_no_overwrite(self) -> None:
+    def test_full_rootless_ext4_assembly_verify_determinism_and_no_overwrite(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-ext4-") as td:
             root = Path(td)
             long_target = "../" + "segment/" * 10 + "target.bin"
-            elf_bytes = make_minimal_elf64(e_machine=183, extra=b"FRICO-AARCH64-PAYLOAD")
+            elf_bytes = make_minimal_elf64(
+                e_machine=183, extra=b"FRICO-AARCH64-PAYLOAD"
+            )
 
             pkg_fs, sha_fs = build_arch_pkg(
                 root / "filesystem-1-any.pkg.tar.zst",
@@ -49,9 +52,25 @@ class TestExt4Assembly(unittest.TestCase):
                     {"name": "var/run", "kind": "symlink", "target": "../run"},
                     {"name": "var/lock", "kind": "symlink", "target": "../run/lock"},
                     {"name": "tmp", "kind": "dir", "mode": 0o1777},
-                    {"name": "srv/ftp", "kind": "dir", "mode": 0o555, "uid": 0, "gid": 11},
-                    {"name": "etc/shadow", "kind": "file", "data": b"root:*:0:0:::\n", "mode": 0o600},
-                    {"name": "etc/secret", "kind": "file", "data": b"readonly-root\n", "mode": 0o400},
+                    {
+                        "name": "srv/ftp",
+                        "kind": "dir",
+                        "mode": 0o555,
+                        "uid": 0,
+                        "gid": 11,
+                    },
+                    {
+                        "name": "etc/shadow",
+                        "kind": "file",
+                        "data": b"root:*:0:0:::\n",
+                        "mode": 0o600,
+                    },
+                    {
+                        "name": "etc/secret",
+                        "kind": "file",
+                        "data": b"readonly-root\n",
+                        "mode": 0o400,
+                    },
                 ],
             )
             pkg_pico, sha_pico = build_arch_pkg(
@@ -60,11 +79,35 @@ class TestExt4Assembly(unittest.TestCase):
                 arch="aarch64",
                 licenses=["Unlicense"],
                 entries=[
-                    {"name": "usr/bin/pico4-tool", "kind": "file", "data": elf_bytes, "mode": 0o755},
-                    {"name": "bin/pico4-alias", "kind": "hardlink", "target": "usr/bin/pico4-tool", "mode": 0o644},
-                    {"name": "usr/share/pico4/long-link", "kind": "symlink", "target": long_target},
-                    {"name": "usr/share/pico4/with spaces.txt", "kind": "file", "data": b"pico4-ok\n", "mode": 0o644},
-                    {"name": "usr/share/pico4/empty.dat", "kind": "file", "data": b"", "mode": 0o644},
+                    {
+                        "name": "usr/bin/pico4-tool",
+                        "kind": "file",
+                        "data": elf_bytes,
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "bin/pico4-alias",
+                        "kind": "hardlink",
+                        "target": "usr/bin/pico4-tool",
+                        "mode": 0o644,
+                    },
+                    {
+                        "name": "usr/share/pico4/long-link",
+                        "kind": "symlink",
+                        "target": long_target,
+                    },
+                    {
+                        "name": "usr/share/pico4/with spaces.txt",
+                        "kind": "file",
+                        "data": b"pico4-ok\n",
+                        "mode": 0o644,
+                    },
+                    {
+                        "name": "usr/share/pico4/empty.dat",
+                        "kind": "file",
+                        "data": b"",
+                        "mode": 0o644,
+                    },
                 ],
             )
 
@@ -89,7 +132,9 @@ class TestExt4Assembly(unittest.TestCase):
                     }
                 ],
             }
-            (ov_dir / "manifest.json").write_text(json.dumps(ov_manifest), encoding="utf-8")
+            (ov_dir / "manifest.json").write_text(
+                json.dumps(ov_manifest), encoding="utf-8"
+            )
 
             inject_bin = root / "frico-xr-probe-aarch64"
             inject_bytes = make_minimal_elf64(e_machine=183, extra=b"XR-PROBE-BIN")
@@ -131,11 +176,15 @@ class TestExt4Assembly(unittest.TestCase):
             )
 
             out1 = root / "out1.ext4"
-            man1 = assemble_ext4(cfg, out1, work_dir=root / "work1", verify=True, check_all_bytes=True)
+            man1 = assemble_ext4(
+                cfg, out1, work_dir=root / "work1", verify=True, check_all_bytes=True
+            )
 
             # Check private file mode 0600 on output ext4 and manifest
             self.assertEqual(stat.S_IMODE(out1.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(Path(man1["manifest_path"]).stat().st_mode), 0o600)
+            self.assertEqual(
+                stat.S_IMODE(Path(man1["manifest_path"]).stat().st_mode), 0o600
+            )
             self.assertTrue(man1["verification"]["verified"])
             self.assertTrue(man1["verification"]["e2fsck_clean"])
             self.assertTrue(man1["verification"]["usr_merge_verified"])
@@ -148,15 +197,22 @@ class TestExt4Assembly(unittest.TestCase):
             self.assertIn("/usr/lib/custom/data.txt", entries_by_path)
             self.assertEqual(entries_by_path["/usr/lib/custom/data.txt"]["uid"], 0)
             self.assertEqual(entries_by_path["/usr/lib/custom/data.txt"]["gid"], 0)
-            self.assertIn("/usr/share/frico/overlay/templates/pico4.conf.template", entries_by_path)
+            self.assertIn(
+                "/usr/share/frico/overlay/templates/pico4.conf.template",
+                entries_by_path,
+            )
             self.assertIn("/usr/local/bin/frico-xr-probe", entries_by_path)
             self.assertIn("/usr/share/frico/assembly-info.json", entries_by_path)
 
             # Determinism: second assembly produces byte-identical ext4 image!
             out2 = root / "out2.ext4"
-            man2 = assemble_ext4(cfg, out2, work_dir=root / "work2", verify=True, check_all_bytes=True)
+            man2 = assemble_ext4(
+                cfg, out2, work_dir=root / "work2", verify=True, check_all_bytes=True
+            )
             self.assertEqual(man1["image"]["tree_sha256"], man2["image"]["tree_sha256"])
-            self.assertEqual(man1["image"]["image_sha256"], man2["image"]["image_sha256"])
+            self.assertEqual(
+                man1["image"]["image_sha256"], man2["image"]["image_sha256"]
+            )
 
             # No-overwrite guard: existing output file must be refused
             with self.assertRaises(AssemblyError):
@@ -181,7 +237,12 @@ class TestExt4Assembly(unittest.TestCase):
             tampered.write_bytes(bytes(raw_bytes))
             ver_bad = verify_ext4_image(tampered, manifest=man2, check_all_bytes=True)
             self.assertFalse(ver_bad["verified"])
-            self.assertTrue(any("content mismatch" in e or "SHA-256 mismatch" in e for e in ver_bad["errors"]))
+            self.assertTrue(
+                any(
+                    "content mismatch" in e or "SHA-256 mismatch" in e
+                    for e in ver_bad["errors"]
+                )
+            )
 
     def test_fallback_dir_debugfs_backend(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-fb-") as td:
@@ -191,9 +252,23 @@ class TestExt4Assembly(unittest.TestCase):
                 pkgname="mini",
                 entries=[
                     {"name": "tmp", "kind": "dir", "mode": 0o1777},
-                    {"name": "etc/secret", "kind": "file", "data": b"top-secret\n", "mode": 0o400},
-                    {"name": "usr/bin/app", "kind": "file", "data": make_minimal_elf64(), "mode": 0o755},
-                    {"name": "usr/bin/app2", "kind": "hardlink", "target": "usr/bin/app"},
+                    {
+                        "name": "etc/secret",
+                        "kind": "file",
+                        "data": b"top-secret\n",
+                        "mode": 0o400,
+                    },
+                    {
+                        "name": "usr/bin/app",
+                        "kind": "file",
+                        "data": make_minimal_elf64(),
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "usr/bin/app2",
+                        "kind": "hardlink",
+                        "target": "usr/bin/app",
+                    },
                 ],
             )
             cfg = AssemblyConfig(
@@ -202,7 +277,9 @@ class TestExt4Assembly(unittest.TestCase):
                 packages=[PackageSpec(path=pkg, sha256=sha)],
             )
             out = root / "fb.ext4"
-            man = assemble_ext4(cfg, out, work_dir=root / "work", verify=True, check_all_bytes=True)
+            man = assemble_ext4(
+                cfg, out, work_dir=root / "work", verify=True, check_all_bytes=True
+            )
             self.assertEqual(man["image"]["backend"], "dir-debugfs")
             self.assertTrue(man["verification"]["verified"])
             self.assertTrue(man["verification"]["e2fsck_clean"])
@@ -240,7 +317,12 @@ class TestExt4Assembly(unittest.TestCase):
                 root / "cli-1-aarch64.pkg.tar.zst",
                 pkgname="cli-demo",
                 entries=[
-                    {"name": "usr/bin/demo", "kind": "file", "data": make_minimal_elf64(), "mode": 0o755},
+                    {
+                        "name": "usr/bin/demo",
+                        "kind": "file",
+                        "data": make_minimal_elf64(),
+                        "mode": 0o755,
+                    },
                 ],
             )
             out_img = root / "cli.ext4"
@@ -255,7 +337,9 @@ class TestExt4Assembly(unittest.TestCase):
 
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc_p = cli_main(["plan", "--pkg-pin", f"{pkg}={sha}", "--format", "json"])
+                rc_p = cli_main(
+                    ["plan", "--pkg-pin", f"{pkg}={sha}", "--format", "json"]
+                )
             self.assertEqual(rc_p, 0)
             self.assertTrue(json.loads(buf.getvalue())["all_inputs_ready"])
 
@@ -310,7 +394,11 @@ class TestExt4Assembly(unittest.TestCase):
     def test_load_checked_in_pico4_foss_subset_recipe(self) -> None:
         from frico_system.assembler import load_recipe
 
-        recipe_path = Path(__file__).resolve().parent.parent / "recipes" / "pico4-foss-subset.recipe.json"
+        recipe_path = (
+            Path(__file__).resolve().parent.parent
+            / "recipes"
+            / "pico4-foss-subset.recipe.json"
+        )
         cfg = load_recipe(recipe_path)
         self.assertEqual(cfg.completeness, "partial_subset")
         self.assertEqual(cfg.license_policy, "foss-only")
@@ -340,7 +428,9 @@ class TestExt4Assembly(unittest.TestCase):
             with self.assertRaises(AssemblyError):
                 assemble_ext4(cfg, root / "too-big.ext4", work_dir=root / "w")
 
-    def test_verified_overlay_unlisted_file_fails_closed_while_unverified_is_separate_choice(self) -> None:
+    def test_verified_overlay_unlisted_file_fails_closed_while_unverified_is_separate_choice(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-ov-asm-") as td:
             root = Path(td)
             ov = root / "staged-ov"
@@ -365,12 +455,18 @@ class TestExt4Assembly(unittest.TestCase):
             )
             # Add unlisted file under usr/bin/unlisted-file
             (ov / "usr" / "bin").mkdir(parents=True)
-            (ov / "usr" / "bin" / "unlisted-file").write_text("unlisted\n", encoding="utf-8")
+            (ov / "usr" / "bin" / "unlisted-file").write_text(
+                "unlisted\n", encoding="utf-8"
+            )
 
             # Verified overlay MUST fail closed and write no output image
             out_fail = root / "fail.ext4"
             cfg_ver = AssemblyConfig(
-                overlays=[DirectoryLayerSpec(path=ov, layer_kind="overlay", verify_manifest=True)]
+                overlays=[
+                    DirectoryLayerSpec(
+                        path=ov, layer_kind="overlay", verify_manifest=True
+                    )
+                ]
             )
             with self.assertRaises(AssemblyError):
                 assemble_ext4(cfg_ver, out_fail, work_dir=root / "w1")
@@ -379,11 +475,23 @@ class TestExt4Assembly(unittest.TestCase):
             # Unverified plain directory remains an explicit separate choice
             out_unver = root / "unver.ext4"
             cfg_unver = AssemblyConfig(
-                overlays=[DirectoryLayerSpec(path=ov, layer_kind="overlay", verify_manifest=False)]
+                overlays=[
+                    DirectoryLayerSpec(
+                        path=ov, layer_kind="overlay", verify_manifest=False
+                    )
+                ]
             )
-            man = assemble_ext4(cfg_unver, out_unver, work_dir=root / "w2", verify=True, check_all_bytes=True)
+            man = assemble_ext4(
+                cfg_unver,
+                out_unver,
+                work_dir=root / "w2",
+                verify=True,
+                check_all_bytes=True,
+            )
             self.assertFalse(man["layers_applied"][0]["overlay_manifest_verified"])
-            self.assertEqual(man["layers_applied"][0]["trust_scope"], "operator_trusted_unverified")
+            self.assertEqual(
+                man["layers_applied"][0]["trust_scope"], "operator_trusted_unverified"
+            )
             self.assertEqual(
                 man["trust_and_license_scope"]["proprietary_exclusion_guarantee"],
                 "none_for_operator_trusted_inputs",
@@ -436,7 +544,9 @@ class TestExt4Assembly(unittest.TestCase):
             ver_ov = root / "ver-ov"
             (ver_ov / "templates" / "pacman").mkdir(parents=True)
             tbytes = b"# MIT template\n"
-            (ver_ov / "templates" / "pacman" / "frico.conf.template").write_bytes(tbytes)
+            (ver_ov / "templates" / "pacman" / "frico.conf.template").write_bytes(
+                tbytes
+            )
             (ver_ov / "manifest.json").write_text(
                 json.dumps(
                     {
@@ -459,7 +569,9 @@ class TestExt4Assembly(unittest.TestCase):
             cfg = AssemblyConfig(
                 packages=[PackageSpec(path=pkg, sha256=sha)],
                 overlays=[
-                    DirectoryLayerSpec(path=ov, layer_kind="overlay", verify_manifest=False),
+                    DirectoryLayerSpec(
+                        path=ov, layer_kind="overlay", verify_manifest=False
+                    ),
                     DirectoryLayerSpec(
                         path=ver_ov,
                         layer_kind="overlay",
@@ -469,7 +581,9 @@ class TestExt4Assembly(unittest.TestCase):
                 ],
             )
             out = root / "perm.ext4"
-            man = assemble_ext4(cfg, out, work_dir=root / "w", verify=True, check_all_bytes=True)
+            man = assemble_ext4(
+                cfg, out, work_dir=root / "w", verify=True, check_all_bytes=True
+            )
             by_path = {e["path"]: e for e in man["entries"]}
 
             # Known shared traversal directories remain 0755 (and /tmp 1777)
@@ -488,12 +602,20 @@ class TestExt4Assembly(unittest.TestCase):
             self.assertEqual(by_path["/usr/share/private-app"]["mode"], "0700")
 
             # Verified public Frico template overlay dirs normalize 0700 -> 0755
-            self.assertEqual(by_path["/usr/share/frico/templates-ov/templates"]["mode"], "0755")
-            self.assertEqual(by_path["/usr/share/frico/templates-ov/templates/pacman"]["mode"], "0755")
+            self.assertEqual(
+                by_path["/usr/share/frico/templates-ov/templates"]["mode"], "0755"
+            )
+            self.assertEqual(
+                by_path["/usr/share/frico/templates-ov/templates/pacman"]["mode"],
+                "0755",
+            )
             self.assertTrue(man["verification"]["verified"])
 
-    def test_verify_rejects_empty_or_malformed_manifests_and_check_all_bytes_gaps(self) -> None:
+    def test_verify_rejects_empty_or_malformed_manifests_and_check_all_bytes_gaps(
+        self,
+    ) -> None:
         import contextlib
+
         from frico_system.ext4 import Ext4Error
 
         with tempfile.TemporaryDirectory(prefix="frico-ver-strict-") as td:
@@ -501,7 +623,14 @@ class TestExt4Assembly(unittest.TestCase):
             pkg, sha = build_arch_pkg(
                 root / "demo-1-aarch64.pkg.tar.zst",
                 pkgname="demo",
-                entries=[{"name": "usr/bin/app", "kind": "file", "data": make_minimal_elf64(extra=b"0123456789ABCDEF"), "mode": 0o755}],
+                entries=[
+                    {
+                        "name": "usr/bin/app",
+                        "kind": "file",
+                        "data": make_minimal_elf64(extra=b"0123456789ABCDEF"),
+                        "mode": 0o755,
+                    }
+                ],
             )
             out = root / "img.ext4"
             man = assemble_ext4(
@@ -541,10 +670,12 @@ class TestExt4Assembly(unittest.TestCase):
             ]
             for bm in bad_manifests:
                 with self.assertRaises(Ext4Error):
-                    verify_ext4_image(out, manifest=bm, check_all_bytes=True)  # type: ignore[arg-type]
+                    verify_ext4_image(out, manifest=bm, check_all_bytes=True)
 
             # 5. check_all_bytes=True fails if any regular file exceeds max_single_file_read
-            ver_cap = verify_ext4_image(out, manifest=man, check_all_bytes=True, max_single_file_read=16)
+            ver_cap = verify_ext4_image(
+                out, manifest=man, check_all_bytes=True, max_single_file_read=16
+            )
             self.assertFalse(ver_cap["verified"])
             self.assertTrue(any("max_single_file_read" in e for e in ver_cap["errors"]))
 
@@ -559,13 +690,32 @@ class TestExt4Assembly(unittest.TestCase):
             for cli_argv in (
                 ["verify", str(out), "--check-all-bytes", "--format", "json"],
                 ["verify", str(out), "--manifest", str(null_mf), "--format", "json"],
-                ["verify", str(out), "--manifest", str(empty_mf), "--check-all-bytes", "--format", "json"],
+                [
+                    "verify",
+                    str(out),
+                    "--manifest",
+                    str(empty_mf),
+                    "--check-all-bytes",
+                    "--format",
+                    "json",
+                ],
                 ["verify", str(out), "--manifest", str(bad_json), "--format", "json"],
-                ["plan", "--base-dir", str(root / "no-such-base"), "--inject-file", f"{root / 'no-such-file'}:/usr/bin/x", "--format", "json"],
+                [
+                    "plan",
+                    "--base-dir",
+                    str(root / "no-such-base"),
+                    "--inject-file",
+                    f"{root / 'no-such-file'}:/usr/bin/x",
+                    "--format",
+                    "json",
+                ],
             ):
                 err_buf = io.StringIO()
                 out_buf = io.StringIO()
-                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                with (
+                    contextlib.redirect_stdout(out_buf),
+                    contextlib.redirect_stderr(err_buf),
+                ):
                     rc = cli_main(cli_argv)
                 self.assertNotEqual(rc, 0, f"Expected nonzero exit for {cli_argv}")
 
@@ -576,7 +726,9 @@ class TestExt4Assembly(unittest.TestCase):
             self.assertEqual(rc_bare, 0)
             self.assertTrue(json.loads(out_buf.getvalue())["verified"])
 
-    def test_identical_output_and_manifest_paths_rejected_before_any_write(self) -> None:
+    def test_identical_output_and_manifest_paths_rejected_before_any_write(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-same-") as td:
             root = Path(td)
             pkg, sha = build_arch_pkg(
@@ -650,8 +802,11 @@ class TestExt4Assembly(unittest.TestCase):
             self.assertEqual(list(real_out_dir.iterdir()), [])
             self.assertEqual(list(real_other.iterdir()), [])
 
-    def test_post_build_verify_and_publish_exceptions_roll_back_only_created_image(self) -> None:
+    def test_post_build_verify_and_publish_exceptions_roll_back_only_created_image(
+        self,
+    ) -> None:
         from unittest import mock
+
         from frico_system.ext4 import Ext4Error
 
         with tempfile.TemporaryDirectory(prefix="frico-rb-") as td:
@@ -666,23 +821,27 @@ class TestExt4Assembly(unittest.TestCase):
 
             # 1. Exact repro: verify_ext4_image raises Ext4Error -> failed.ext4 rolled back!
             failed_img = root / "failed.ext4"
-            with mock.patch(
-                "frico_system.assembler.verify_ext4_image",
-                side_effect=Ext4Error("verification tool failed"),
+            with (
+                mock.patch(
+                    "frico_system.assembler.verify_ext4_image",
+                    side_effect=Ext4Error("verification tool failed"),
+                ),
+                self.assertRaises(AssemblyError),
             ):
-                with self.assertRaises(AssemblyError):
-                    assemble_ext4(cfg, failed_img, work_dir=root / "w1", verify=True)
+                assemble_ext4(cfg, failed_img, work_dir=root / "w1", verify=True)
             self.assertFalse(failed_img.exists())
             self.assertFalse(Path(str(failed_img) + ".manifest.json").exists())
 
             # 2. Manifest publication failure rolls back newly created image
             failed_pub = root / "failed-pub.ext4"
-            with mock.patch(
-                "frico_system.assembler._write_json_no_overwrite",
-                side_effect=OSError("simulated manifest write failure"),
+            with (
+                mock.patch(
+                    "frico_system.assembler._write_json_no_overwrite",
+                    side_effect=OSError("simulated manifest write failure"),
+                ),
+                self.assertRaises(OSError),
             ):
-                with self.assertRaises(OSError):
-                    assemble_ext4(cfg, failed_pub, work_dir=root / "w2", verify=True)
+                assemble_ext4(cfg, failed_pub, work_dir=root / "w2", verify=True)
             self.assertFalse(failed_pub.exists())
             self.assertFalse(Path(str(failed_pub) + ".manifest.json").exists())
 

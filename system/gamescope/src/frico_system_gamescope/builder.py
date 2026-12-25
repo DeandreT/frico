@@ -45,7 +45,11 @@ from ._contracts import (
     _LayerEntry,
     _ResolvedPin,
 )
-from ._handoff import source_entries, verify_composed_copy
+from ._handoff import (
+    compose_and_verify_ext4_handoff,
+    source_entries,
+    verify_composed_copy,
+)
 from ._imports import (
     import_frico_system,
     import_frico_system_base,
@@ -882,158 +886,17 @@ def compose_and_verify_ext4(
     check_all_bytes: bool = True,
 ) -> dict[str, Any]:
     """Compose clean base + verified shipped Gamescope overlay + verified ``frico_target`` into rootless ext4."""
-    try:
-        resolved_base = validate_existing_dir(base_dir, "base_dir")
-        resolved_gs_out = validate_existing_dir(gamescope_out_dir, "gamescope_out_dir")
-        resolved_target = validate_existing_dir(target_stage_dir, "target_stage_dir")
-        resolved_work = validate_existing_dir(work_dir, "work_dir")
-    except GamescopeSafetyError as exc:
-        raise GamescopeBuildError(str(exc)) from exc
-
-    # Verify the copies assembly will ingest, rather than verifying the caller's
-    # directories and letting assembly reopen them.
-    with tempfile.TemporaryDirectory(prefix="frico-gs-ext4-") as temp:
-        private = Path(temp)
-        gs_stage = private / "gamescope"
-        target_stage = private / "target"
-        _, target_verifier = import_frico_target()
-        try:
-            copy_stage_for_verification(
-                resolved_gs_out,
-                gs_stage,
-                "overlay",
-                "manifest.json",
-                manifest_limit=MAX_JSON_READ_BYTES,
-            )
-            copy_stage_for_verification(
-                resolved_target,
-                target_stage,
-                "overlay",
-                "manifest.json",
-                manifest_limit=target_verifier.MAX_MANIFEST_BYTES,
-            )
-        except (GamescopeSafetyError, OSError) as exc:
-            raise GamescopeBuildError(
-                f"Cannot capture ext4 overlay inputs: {exc}"
-            ) from exc
-        return _assemble_verified_ext4(
-            resolved_base,
-            gs_stage,
-            target_stage,
-            output_ext4,
-            resolved_work,
-            volume_label=volume_label,
-            verify=verify,
-            check_all_bytes=check_all_bytes,
-        )
-
-
-def _assemble_verified_ext4(
-    base: Path,
-    gamescope: Path,
-    target: Path,
-    output_ext4: Path,
-    work: Path,
-    *,
-    volume_label: str,
-    verify: bool,
-    check_all_bytes: bool,
-) -> dict[str, Any]:
-    gs_ver = verify_gamescope_layer(gamescope, base_dir=base, delta_manifest_path=None)
-    if not gs_ver["verified"] or gs_ver.get("shipped_provenance_checked") is not True:
-        raise GamescopeBuildError(
-            "Gamescope layer failed shipped-provenance verification before ext4 assembly: "
-            + "; ".join(gs_ver["errors"][:10])
-        )
-
-    _, target_verifier = import_frico_target()
-    tgt_ver = target_verifier.verify_staged_target(target)
-    if not tgt_ver.get("verified"):
-        raise GamescopeBuildError(
-            "frico_target stage failed verification: "
-            + "; ".join(tgt_ver.get("errors", [])[:10])
-        )
-
-    try:
-        gs_struct = scan_tree_structure(gamescope / "overlay")
-        tgt_struct = scan_tree_structure(target / "overlay")
-        conflicts_gt = detect_tree_conflicts(gs_struct, tgt_struct)
-        if conflicts_gt:
-            raise GamescopeBuildError(
-                "Gamescope overlay conflicts with target overlay: "
-                + "; ".join(conflicts_gt[:10])
-            )
-    except GamescopeSafetyError as exc:
-        raise GamescopeBuildError(str(exc)) from exc
-
-    sys_assembler, _, _, _ = import_frico_system()
-    cfg = sys_assembler.AssemblyConfig(
-        name="frico-pico4-base-gamescope-target",
-        description="Offline rootless ext4 composition of clean pico4-runtime base + optional Gamescope/Xwayland + frico_target.",
-        completeness="partial_subset",
-        layout="usr-merge",
+    return compose_and_verify_ext4_handoff(
+        base_dir,
+        gamescope_out_dir,
+        target_stage_dir,
+        output_ext4,
+        work_dir,
+        verify_layer=verify_gamescope_layer,
         volume_label=volume_label,
-        source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH,
-        license_policy="foss-only",
-        require_aarch64_elf=True,
-        allow_suid=False,
-        ensure_runtime_dirs=True,
-        embed_manifest=True,
-        base_dir=sys_assembler.DirectoryLayerSpec(
-            path=base,
-            layer_kind="base_dir",
-            preserve_host_ownership=False,
-            verify_manifest=False,
-        ),
-        overlays=[
-            sys_assembler.DirectoryLayerSpec(
-                path=gamescope / "overlay",
-                layer_kind="overlay",
-                preserve_host_ownership=False,
-                allow_override=False,
-            ),
-            sys_assembler.DirectoryLayerSpec(
-                path=target / "overlay",
-                layer_kind="overlay",
-                preserve_host_ownership=False,
-                allow_override=False,
-            ),
-        ],
+        verify=verify,
+        check_all_bytes=check_all_bytes,
     )
-    try:
-        ext4_manifest = sys_assembler.assemble_ext4(
-            cfg,
-            output_ext4,
-            work_dir=work,
-            verify=verify,
-            check_all_bytes=check_all_bytes,
-        )
-    except Exception as exc:
-        raise GamescopeBuildError(f"frico_system ext4 assembly failed: {exc}") from exc
-    overridden = ext4_manifest.get("overridden_paths", [])
-    suids = ext4_manifest.get("suid_paths", [])
-    if overridden:
-        raise GamescopeBuildError(
-            f"Unexpected overridden paths during ext4 composition: {overridden[:10]}"
-        )
-    if suids:
-        raise GamescopeBuildError(
-            f"Unexpected SUID paths in composed ext4: {suids[:10]}"
-        )
-    return {
-        "schema_version": 1,
-        "gamescope_verified": True,
-        "ext4_output_path": str(output_ext4),
-        "ext4_manifest_path": ext4_manifest.get("manifest_path"),
-        "image": ext4_manifest.get("image"),
-        "entry_count": ext4_manifest.get("entry_count"),
-        "overridden_paths": overridden,
-        "suid_paths": suids,
-        "elf_summary": ext4_manifest.get("elf_summary"),
-        "verification": ext4_manifest.get("verification"),
-        "boot_ready": False,
-        "flashable_image": False,
-    }
 
 
 def verify_sandbox_execution(

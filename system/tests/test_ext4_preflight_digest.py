@@ -15,25 +15,37 @@ from frico_system.assembler import AssemblyConfig, DirectoryLayerSpec, assemble_
 
 class Ext4PreflightDigestTests(unittest.TestCase):
     def setUp(self) -> None:
-        temp = self.enterContext(tempfile.TemporaryDirectory(prefix="frico-ext4-digest-"))
-        self.root = Path(temp)
+        temp_dir = tempfile.TemporaryDirectory(prefix="frico-ext4-digest-")
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
         base = self.root / "base"
         base.mkdir()
         for name in ("alpha", "beta"):
             (base / name).write_text(f"fixture {name}\n", encoding="ascii")
         self.path = self.root / "test.ext4"
         self.manifest = assemble_ext4(
-            AssemblyConfig(name="preflight", base_dir=DirectoryLayerSpec(base), embed_manifest=False),
-            self.path, verify=False,
+            AssemblyConfig(
+                name="preflight",
+                base_dir=DirectoryLayerSpec(base),
+                embed_manifest=False,
+            ),
+            self.path,
+            verify=False,
         )
         info = self.manifest["image"]
         self.pin = ext4.Ext4ImagePin(info["image_sha256"], info["image_size_bytes"])
 
     def test_one_measurement_checks_both_pins_and_every_file(self) -> None:
-        with mock.patch.object(_ext4_input, "sha256_file_bounded", wraps=_ext4_input.sha256_file_bounded) as digest:
+        with mock.patch.object(
+            _ext4_input, "sha256_file_bounded", wraps=_ext4_input.sha256_file_bounded
+        ) as digest:
             report = ext4.verify_ext4_image(
-                self.path, manifest=self.manifest, expected_image=self.pin,
-                check_all_bytes=True, require_ext4_magic=True, max_image_bytes=self.pin.size_bytes,
+                self.path,
+                manifest=self.manifest,
+                expected_image=self.pin,
+                check_all_bytes=True,
+                require_ext4_magic=True,
+                max_image_bytes=self.pin.size_bytes,
             )
         digest.assert_called_once()
         self.assertTrue(report["verified"], report["errors"])
@@ -52,10 +64,17 @@ class Ext4PreflightDigestTests(unittest.TestCase):
             with (
                 self.subTest(diagnostic=diagnostic),
                 mock.patch.object(ext4, "discover_e2fs_tools") as tools,
-                mock.patch.object(_ext4_input, "sha256_file_bounded", wraps=_ext4_input.sha256_file_bounded) as digest,
+                mock.patch.object(
+                    _ext4_input,
+                    "sha256_file_bounded",
+                    wraps=_ext4_input.sha256_file_bounded,
+                ) as digest,
             ):
                 report = ext4.verify_ext4_image(
-                    self.path, manifest=manifest, expected_image=expected, check_all_bytes=True,
+                    self.path,
+                    manifest=manifest,
+                    expected_image=expected,
+                    check_all_bytes=True,
                 )
                 self.assertFalse(report["verified"])
                 self.assertTrue(any(diagnostic in error for error in report["errors"]))
@@ -65,12 +84,18 @@ class Ext4PreflightDigestTests(unittest.TestCase):
 
     def test_filesystem_contents_still_checked_after_matching_image_pins(self) -> None:
         manifest = deepcopy(self.manifest)
-        next(entry for entry in manifest["entries"] if entry["path"] == "/alpha")["sha256"] = "0" * 64
-        report = ext4.verify_ext4_image(self.path, manifest=manifest, expected_image=self.pin, check_all_bytes=True)
+        next(entry for entry in manifest["entries"] if entry["path"] == "/alpha")[
+            "sha256"
+        ] = "0" * 64
+        report = ext4.verify_ext4_image(
+            self.path, manifest=manifest, expected_image=self.pin, check_all_bytes=True
+        )
         self.assertFalse(report["verified"])
         self.assertTrue(report["image_sha256_verified"])
         self.assertEqual(report["checked_file_bytes"], 2)
-        self.assertTrue(any("/alpha: content mismatch" in error for error in report["errors"]))
+        self.assertTrue(
+            any("/alpha: content mismatch" in error for error in report["errors"])
+        )
 
     def test_symlink_short_oversized_and_malformed_evidence_refused(self) -> None:
         link = self.root / "linked.ext4"
@@ -83,11 +108,18 @@ class Ext4PreflightDigestTests(unittest.TestCase):
                 (short, self.pin.size_bytes, "outside permitted bounds"),
                 (self.path, self.pin.size_bytes - 1, "outside permitted bounds"),
             ):
-                with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(ext4.Ext4Error, diagnostic):
-                    ext4.verify_ext4_image(path, max_image_bytes=limit, require_ext4_magic=True)
+                with (
+                    self.subTest(diagnostic=diagnostic),
+                    self.assertRaisesRegex(ext4.Ext4Error, diagnostic),
+                ):
+                    ext4.verify_ext4_image(
+                        path, max_image_bytes=limit, require_ext4_magic=True
+                    )
             manifest = {**self.manifest, "entries": []}
             with self.assertRaisesRegex(ext4.Ext4Error, "non-empty list"):
-                ext4.verify_ext4_image(self.path, manifest=manifest, check_all_bytes=True)
+                ext4.verify_ext4_image(
+                    self.path, manifest=manifest, check_all_bytes=True
+                )
             tools.assert_not_called()
 
     def test_path_replacement_after_measurement_is_refused_before_tools(self) -> None:
@@ -95,15 +127,23 @@ class Ext4PreflightDigestTests(unittest.TestCase):
         replacement = self.root / "replacement.ext4"
         replacement.write_bytes(self.path.read_bytes())
 
-        def measure_then_replace(path: Path, *, max_bytes: int | None, follow_symlinks: bool) -> tuple[str, int]:
-            digest = original_digest(path, max_bytes=max_bytes, follow_symlinks=follow_symlinks)
+        def measure_then_replace(
+            path: Path, *, max_bytes: int | None, follow_symlinks: bool
+        ) -> tuple[str, int]:
+            digest = original_digest(
+                path, max_bytes=max_bytes, follow_symlinks=follow_symlinks
+            )
             replacement.replace(self.path)
             return digest
 
         with (
-            mock.patch.object(_ext4_input, "sha256_file_bounded", side_effect=measure_then_replace),
+            mock.patch.object(
+                _ext4_input, "sha256_file_bounded", side_effect=measure_then_replace
+            ),
             mock.patch.object(ext4, "discover_e2fs_tools") as tools,
             self.assertRaisesRegex(ext4.Ext4Error, "Ext4 image changed"),
         ):
-            ext4.verify_ext4_image(self.path, manifest=self.manifest, check_all_bytes=True)
+            ext4.verify_ext4_image(
+                self.path, manifest=self.manifest, check_all_bytes=True
+            )
         tools.assert_not_called()

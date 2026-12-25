@@ -19,8 +19,6 @@ from typing import BinaryIO
 import unittest
 from unittest.mock import patch
 
-from compression import zstd
-
 from frico_system import _arch_index, package_projection
 from frico_system._file_integrity import FileDigest
 from frico_system.package_projection import (
@@ -30,6 +28,7 @@ from frico_system.package_projection import (
     PackagePin,
     extract_exact_package,
 )
+from tests.fixtures import compress_zstd, open_zstd_writer
 
 VALID_PKGINFO = b"pkgname = demo\npkgver = 1.0-1\narch = aarch64\nlicense = MIT\n"
 
@@ -61,7 +60,7 @@ def _tar(
 
 
 def _write_pin(root: Path, filename: str, raw: bytes) -> PackagePin:
-    packed = zstd.compress(raw) if filename.endswith(".zst") else raw
+    packed = compress_zstd(raw) if filename.endswith(".zst") else raw
     path = root / filename
     path.write_bytes(packed)
     return PackagePin(path, filename, len(packed), hashlib.sha256(packed).hexdigest())
@@ -69,7 +68,9 @@ def _write_pin(root: Path, filename: str, raw: bytes) -> PackagePin:
 
 class PackageProjectionTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(TemporaryDirectory(prefix="pkg-proj-")))
+        temp_dir = TemporaryDirectory(prefix="pkg-proj-")
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
 
     def test_exact_order_duplicates_hardlinks_symlinks_and_effective_names(
         self,
@@ -258,7 +259,7 @@ class PackageProjectionTests(unittest.TestCase):
         chunk = bytes(1024 * 1024)
         total = MAX_DECODED_PACKAGE_BYTES + 1024 * 1024
         with (
-            zstd.open(buf, mode="wb") as zf,
+            open_zstd_writer(buf) as zf,
             tarfile.open(fileobj=zf, mode="w|") as tf,
         ):
             info = tarfile.TarInfo("usr/lib/huge.bin")
@@ -283,7 +284,7 @@ class PackageProjectionTests(unittest.TestCase):
         good_raw = _tar((_member("usr/bin/tool", mode=0o755), b"original-payload"))
         bad_raw = _tar((_member("usr/bin/tool", mode=0o755), b"replaced-payload"))
         pin = _write_pin(self.root, "swap.pkg.tar.zst", good_raw)
-        bad_bytes = zstd.compress(bad_raw)
+        bad_bytes = compress_zstd(bad_raw)
 
         # Replacement after verified_package_snapshot opens the anonymous fd cannot affect output.
         original_snapshot = package_projection.verified_package_snapshot
@@ -320,7 +321,7 @@ class PackageProjectionTests(unittest.TestCase):
             extract_exact_package(pin, ("usr/bin/tool",))
 
         # Restore original file, then replace with a leaf symlink -> refused.
-        pin.path.write_bytes(zstd.compress(good_raw))
+        pin.path.write_bytes(compress_zstd(good_raw))
         target = self.root / "symlink-target"
         pin.path.rename(target)
         pin.path.symlink_to(target)

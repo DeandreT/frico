@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 """Offline PICO 4 power, cooling, and battery safety prerequisite assessor.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,9 @@ def _parse_lockfile_pin(spec: str) -> LockfileSpec:
     return LockfileSpec(path=p, sha256=sha, name=p.name)
 
 
-def _parse_overlay_spec(spec: str, *, verify_manifest: bool = False) -> DirectoryLayerSpec:
+def _parse_overlay_spec(
+    spec: str, *, verify_manifest: bool = False
+) -> DirectoryLayerSpec:
     """Parse ``DIR`` or ``DIR:TARGET_PREFIX``."""
     if ":" in spec:
         raw_dir, prefix = spec.split(":", 1)
@@ -72,7 +75,11 @@ def _parse_inject_spec(spec: str) -> InjectFileSpec:
     src = Path(parts[0])
     dest = parts[1]
     mode = int(parts[2], 8) if len(parts) >= 3 and parts[2] else None
-    sha = normalize_sha256(parts[3], context=f"--inject-file {src}") if len(parts) == 4 and parts[3] else None
+    sha = (
+        normalize_sha256(parts[3], context=f"--inject-file {src}")
+        if len(parts) == 4 and parts[3]
+        else None
+    )
     return InjectFileSpec(src=src, dest=dest, mode=mode, sha256=sha)
 
 
@@ -142,7 +149,11 @@ def _build_config_from_args(args: argparse.Namespace) -> AssemblyConfig:
     return cfg
 
 
-def _print_result(data: dict[str, Any], fmt: str, text_renderer: Any) -> None:
+def _print_result(
+    data: dict[str, Any],
+    fmt: str,
+    text_renderer: Callable[[dict[str, Any]], str],
+) -> None:
     if fmt == "json":
         print(json.dumps(data, indent=2))
     else:
@@ -181,13 +192,21 @@ def _render_plan_text(data: dict[str, Any]) -> str:
         lines.append(f"  - lockfile {lf['filename']}: {status}")
     bd = data.get("base_dir")
     if bd is not None:
-        status = f"OK ({bd['trust_scope']})" if bd.get("valid") else f"NOT READY ({bd.get('error')})"
+        status = (
+            f"OK ({bd['trust_scope']})"
+            if bd.get("valid")
+            else f"NOT READY ({bd.get('error')})"
+        )
         lines.append(f"  - base_dir {bd['path']}: {status}")
     for pkg in data["packages"]:
         status = "OK" if pkg["pin_verified"] else f"NOT READY ({pkg['error']})"
         lines.append(f"  - pkg {pkg['filename']} [{pkg['pin_source']}]: {status}")
     for ov in data.get("overlays", []):
-        status = f"OK ({ov['trust_scope']})" if ov.get("valid") else f"NOT READY ({ov.get('error')})"
+        status = (
+            f"OK ({ov['trust_scope']})"
+            if ov.get("valid")
+            else f"NOT READY ({ov.get('error')})"
+        )
         lines.append(f"  - overlay {ov['path']} -> {ov['target_prefix']}: {status}")
     for inj in data.get("inject_files", []):
         status = "OK" if inj.get("valid") else f"NOT READY ({inj.get('error')})"
@@ -236,18 +255,41 @@ def _render_verify_text(data: dict[str, Any]) -> str:
 
 def _add_shared_input_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--recipe", help="Path to declarative offline JSON assembly recipe")
-    p.add_argument("--pkg-dir", help="Local directory holding staged upstream package archives referenced by recipe")
-    p.add_argument("--lockfile-dir", help="Local directory holding staged lockfiles referenced by recipe")
-    p.add_argument("--base-dir", help="Prepared local base rootfs directory to augment (read-only, O_NOFOLLOW)")
+    p.add_argument(
+        "--pkg-dir",
+        help="Local directory holding staged upstream package archives referenced by recipe",
+    )
+    p.add_argument(
+        "--lockfile-dir",
+        help="Local directory holding staged lockfiles referenced by recipe",
+    )
+    p.add_argument(
+        "--base-dir",
+        help="Prepared local base rootfs directory to augment (read-only, O_NOFOLLOW)",
+    )
     p.add_argument(
         "--preserve-base-ownership",
         action="store_true",
         help="Keep host UID/GID from --base-dir instead of normalizing to root (0:0)",
     )
-    p.add_argument("--lockfile", action="append", help="Independent pinned lockfile/SHA256SUMS as PATH=SHA256")
-    p.add_argument("--pkg-pin", action="append", help="Pinned package archive as PATH=SHA256")
-    p.add_argument("--pkg", action="append", help="Package archive whose SHA-256 must appear in a pinned --lockfile")
-    p.add_argument("--overlay-dir", action="append", help="Frico overlay directory as DIR or DIR:TARGET_PREFIX")
+    p.add_argument(
+        "--lockfile",
+        action="append",
+        help="Independent pinned lockfile/SHA256SUMS as PATH=SHA256",
+    )
+    p.add_argument(
+        "--pkg-pin", action="append", help="Pinned package archive as PATH=SHA256"
+    )
+    p.add_argument(
+        "--pkg",
+        action="append",
+        help="Package archive whose SHA-256 must appear in a pinned --lockfile",
+    )
+    p.add_argument(
+        "--overlay-dir",
+        action="append",
+        help="Frico overlay directory as DIR or DIR:TARGET_PREFIX",
+    )
     p.add_argument(
         "--verified-overlay-dir",
         action="append",
@@ -260,19 +302,43 @@ def _add_shared_input_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--layout", choices=("usr-merge", "preserve"), default=None)
     p.add_argument("--label", help="ext4 volume label (<= 16 UTF-8 bytes)")
-    p.add_argument("--size-mib", type=int, help="Explicit ext4 image size in MiB (default: auto-sized)")
-    p.add_argument("--journal-mib", type=int, help="ext4 journal size in MiB (0 to disable journal, >=4 otherwise)")
-    p.add_argument("--max-image-mib", type=int, help="Upper bound on generated ext4 image size in MiB")
+    p.add_argument(
+        "--size-mib",
+        type=int,
+        help="Explicit ext4 image size in MiB (default: auto-sized)",
+    )
+    p.add_argument(
+        "--journal-mib",
+        type=int,
+        help="ext4 journal size in MiB (0 to disable journal, >=4 otherwise)",
+    )
+    p.add_argument(
+        "--max-image-mib",
+        type=int,
+        help="Upper bound on generated ext4 image size in MiB",
+    )
     p.add_argument("--source-date-epoch", type=int, help="Reproducible UNIX timestamp")
-    p.add_argument("--license-policy", choices=("foss-only", "allow-declared"), default=None)
+    p.add_argument(
+        "--license-policy", choices=("foss-only", "allow-declared"), default=None
+    )
     p.add_argument(
         "--require-aarch64-elf",
         action="store_true",
         help="Require at least one verified aarch64 ELF binary and reject non-aarch64 ELFs",
     )
-    p.add_argument("--allow-suid", action="store_true", help="Allow setuid/setgid bits from trusted inputs")
-    p.add_argument("--no-embed-manifest", action="store_true", help="Do not write /usr/share/frico/assembly-info.json")
-    p.add_argument("--backend", choices=("auto", "tarball", "dir-debugfs"), default=None)
+    p.add_argument(
+        "--allow-suid",
+        action="store_true",
+        help="Allow setuid/setgid bits from trusted inputs",
+    )
+    p.add_argument(
+        "--no-embed-manifest",
+        action="store_true",
+        help="Do not write /usr/share/frico/assembly-info.json",
+    )
+    p.add_argument(
+        "--backend", choices=("auto", "tarball", "dir-debugfs"), default=None
+    )
     p.add_argument("--format", choices=("text", "json"), default="text")
 
 
@@ -283,24 +349,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_contract = sub.add_parser("contract", help="Print verified upstream userspace contract and boundaries")
+    p_contract = sub.add_parser(
+        "contract", help="Print verified upstream userspace contract and boundaries"
+    )
     p_contract.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_plan = sub.add_parser("plan", help="Validate pins and local inputs without building an image")
+    p_plan = sub.add_parser(
+        "plan", help="Validate pins and local inputs without building an image"
+    )
     _add_shared_input_args(p_plan)
 
-    p_asm = sub.add_parser("assemble", help="Assemble a private ext4 Linux rootfs file rootlessly offline")
+    p_asm = sub.add_parser(
+        "assemble", help="Assemble a private ext4 Linux rootfs file rootlessly offline"
+    )
     _add_shared_input_args(p_asm)
-    p_asm.add_argument("--output", required=True, help="Non-existent path for output private ext4 file")
-    p_asm.add_argument("--manifest-out", help="Non-existent path for output manifest JSON (default: <output>.manifest.json)")
-    p_asm.add_argument("--work-dir", help="Private scratch parent directory outside the repository")
-    p_asm.add_argument("--no-verify", action="store_true", help="Skip automatic post-assembly read-only verification")
-    p_asm.add_argument("--check-all-bytes", action="store_true", help="Hash every single file via debugfs cat during verification")
+    p_asm.add_argument(
+        "--output", required=True, help="Non-existent path for output private ext4 file"
+    )
+    p_asm.add_argument(
+        "--manifest-out",
+        help="Non-existent path for output manifest JSON (default: <output>.manifest.json)",
+    )
+    p_asm.add_argument(
+        "--work-dir", help="Private scratch parent directory outside the repository"
+    )
+    p_asm.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip automatic post-assembly read-only verification",
+    )
+    p_asm.add_argument(
+        "--check-all-bytes",
+        action="store_true",
+        help="Hash every single file via debugfs cat during verification",
+    )
 
-    p_ver = sub.add_parser("verify", help="Strictly read-only e2fsck/debugfs verification of an ext4 image file")
+    p_ver = sub.add_parser(
+        "verify",
+        help="Strictly read-only e2fsck/debugfs verification of an ext4 image file",
+    )
     p_ver.add_argument("image", help="Path to ordinary ext4 image file")
-    p_ver.add_argument("--manifest", help="Path to assembly manifest JSON to verify entries, permissions, symlinks, and bytes")
-    p_ver.add_argument("--check-all-bytes", action="store_true", help="Hash every single regular file via debugfs cat")
+    p_ver.add_argument(
+        "--manifest",
+        help="Path to assembly manifest JSON to verify entries, permissions, symlinks, and bytes",
+    )
+    p_ver.add_argument(
+        "--check-all-bytes",
+        action="store_true",
+        help="Hash every single regular file via debugfs cat",
+    )
     p_ver.add_argument("--format", choices=("text", "json"), default="text")
 
     return parser
@@ -345,13 +442,17 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     fd = os.open(mpath, flags)
                 except OSError as exc:
-                    raise AssemblyError(f"Cannot safely open manifest {mpath}: {exc}") from exc
+                    raise AssemblyError(
+                        f"Cannot safely open manifest {mpath}: {exc}"
+                    ) from exc
                 try:
                     st = os.fstat(fd)
                     import stat as _stat
 
                     if not _stat.S_ISREG(st.st_mode):
-                        raise AssemblyError(f"Manifest path is not a regular file: {mpath}")
+                        raise AssemblyError(
+                            f"Manifest path is not a regular file: {mpath}"
+                        )
                     if st.st_size > MAX_MANIFEST_BYTES:
                         raise AssemblyError(
                             f"Manifest file exceeds {MAX_MANIFEST_BYTES} bytes: {mpath}"
@@ -361,13 +462,19 @@ def main(argv: list[str] | None = None) -> int:
                 finally:
                     os.close(fd)
                 if len(raw_manifest) > MAX_MANIFEST_BYTES:
-                    raise AssemblyError(f"Manifest file exceeds {MAX_MANIFEST_BYTES} bytes: {mpath}")
+                    raise AssemblyError(
+                        f"Manifest file exceeds {MAX_MANIFEST_BYTES} bytes: {mpath}"
+                    )
                 try:
                     manifest_data = json.loads(raw_manifest.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    raise AssemblyError(f"Malformed JSON in manifest {mpath}: {exc}") from exc
+                    raise AssemblyError(
+                        f"Malformed JSON in manifest {mpath}: {exc}"
+                    ) from exc
                 if manifest_data is None:
-                    raise Ext4Error("Invalid manifest: JSON null is not a Frico manifest object")
+                    raise Ext4Error(
+                        "Invalid manifest: JSON null is not a Frico manifest object"
+                    )
             res = verify_ext4_image(
                 Path(args.image),
                 manifest=manifest_data,

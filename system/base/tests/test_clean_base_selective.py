@@ -19,8 +19,7 @@ import tarfile
 from typing import TYPE_CHECKING, Any, BinaryIO
 from unittest.mock import patch
 
-from _system_base_fixture import SystemBaseFixture
-from compression import zstd
+from _system_base_fixture import SystemBaseFixture, compress_zstd, open_zstd_writer
 from frico_system_base import (
     PROFILE_MINIMAL,
     PROFILE_PICO4_RUNTIME,
@@ -69,7 +68,7 @@ def _tar(
 def _write_zst_pin(
     root: Path, filename: str, raw: bytes
 ) -> package_projection.PackagePin:
-    packed = zstd.compress(raw)
+    packed = compress_zstd(raw)
     path = root / filename
     path.write_bytes(packed)
     return package_projection.PackagePin(
@@ -276,14 +275,18 @@ class TestCleanBaseSelective(SystemBaseFixture):
             with self.subTest(case=label):
                 pin = _write_zst_pin(self.root, f"{label}.pkg.tar.zst", raw)
                 with self.assertRaisesRegex(BaseBuildError, pattern):
-                    _extract_prefix_filtered_entries(pin, **kwargs)  # type: ignore[arg-type]
+                    _extract_prefix_filtered_entries(
+                        pin,
+                        allow_exact=kwargs.get("allow_exact", ()),
+                        allow_prefixes=kwargs.get("allow_prefixes", ()),
+                    )
 
         # Decoded TAR >200 MiB fails closed in prefix mode.
         buf = io.BytesIO()
         chunk = bytes(1024 * 1024)
         total = package_projection.MAX_DECODED_PACKAGE_BYTES + 1024 * 1024
         with (
-            zstd.open(buf, mode="wb") as zf,
+            open_zstd_writer(buf) as zf,
             tarfile.open(fileobj=zf, mode="w|") as tf,
         ):
             info = tarfile.TarInfo("usr/share/demo/huge.bin")
@@ -309,7 +312,7 @@ class TestCleanBaseSelective(SystemBaseFixture):
         inputs = self.fx["inputs"]
         openxr = inputs / "openxr-1.1.53-1-aarch64.pkg.tar.zst"
         original_bytes = openxr.read_bytes()
-        tampered_bytes = zstd.compress(
+        tampered_bytes = compress_zstd(
             _tar((_member("usr/lib/libopenxr_loader.so.1.1.53"), b"tampered"))
         )
 

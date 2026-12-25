@@ -17,9 +17,15 @@ COMPATIBLE_BASE_PROFILE = "pico4-runtime"
 # Maintenance: whenever shipped pico4-runtime or pico4_gamescope_delta.json archive pins
 # or extracted members change, rebuild clean-base / gamescope-layer / compose-base from
 # verified SHA-pinned FOSS archives and update these three constants together.
-TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256 = "8599d5a04e591ff532419e63bbeffc0a1909c4199a5145fd35a62aa38589b0e0"
-TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256 = "f73bdad2df46918e5d3e8242d4f3af7c2e33e6682d11620be2db771f68d52c68"
-TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256 = "fd6b812b74b8478d8722647d3c76f465110ff5efa2c486d88f752f1b391badca"
+TRUSTED_SHIPPED_CLEAN_BASE_TREE_SHA256 = (
+    "8599d5a04e591ff532419e63bbeffc0a1909c4199a5145fd35a62aa38589b0e0"
+)
+TRUSTED_SHIPPED_GAMESCOPE_OVERLAY_TREE_SHA256 = (
+    "f73bdad2df46918e5d3e8242d4f3af7c2e33e6682d11620be2db771f68d52c68"
+)
+TRUSTED_SHIPPED_COMPOSED_BASE_TREE_SHA256 = (
+    "fd6b812b74b8478d8722647d3c76f465110ff5efa2c486d88f752f1b391badca"
+)
 
 # Paths strictly forbidden anywhere in a composed pico4-runtime + Gamescope base/ tree
 # regardless of layer tag (legacy DRIL/swrast, Lavapipe, LLVM, proprietary SteamVR, VM mocks).
@@ -190,16 +196,18 @@ def should_extract_delta_member(pkg_name: str, rel_path: str) -> bool:
         return False
 
     if pkg_name == "overpressure-gamescope":
-        return (
-            rel_path.startswith("usr/bin/gamescope")
-            or rel_path == "usr/lib/libVkLayer_FROG_gamescope_wsi_aarch64.so"
-            or rel_path == "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json"
-            or rel_path.startswith("usr/share/gamescope/")
-            or rel_path.startswith("usr/share/licenses/")
+        return rel_path.startswith(
+            ("usr/bin/gamescope", "usr/share/gamescope/", "usr/share/licenses/")
+        ) or rel_path in (
+            "usr/lib/libVkLayer_FROG_gamescope_wsi_aarch64.so",
+            "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json",
         )
 
     if pkg_name == "xorg-xwayland":
-        return rel_path in ("usr/bin/Xwayland", "usr/share/licenses/xorg-xwayland/COPYING")
+        return rel_path in (
+            "usr/bin/Xwayland",
+            "usr/share/licenses/xorg-xwayland/COPYING",
+        )
 
     if pkg_name == "xorg-server-common":
         return rel_path in (
@@ -209,27 +217,33 @@ def should_extract_delta_member(pkg_name: str, rel_path: str) -> bool:
         )
 
     if pkg_name == "xorg-xkbcomp":
-        return rel_path in ("usr/bin/xkbcomp", "usr/share/licenses/xorg-xkbcomp/COPYING")
+        return rel_path in (
+            "usr/bin/xkbcomp",
+            "usr/share/licenses/xorg-xkbcomp/COPYING",
+        )
 
     if pkg_name == "xkeyboard-config":
-        return rel_path.startswith("usr/share/X11/xkb/") or rel_path.startswith("usr/share/licenses/")
+        return rel_path.startswith(("usr/share/X11/xkb/", "usr/share/licenses/"))
 
     if pkg_name == "libxkbcommon":
         # Omit libxkbregistry.so* (links legacy libxml2.so.2) and xkbcli helpers.
-        return rel_path.startswith("usr/lib/libxkbcommon.so") or rel_path.startswith("usr/share/licenses/")
+        return rel_path.startswith(("usr/lib/libxkbcommon.so", "usr/share/licenses/"))
 
     if pkg_name == "lm_sensors":
         # Runtime libsensors.so.5* (and upstream licenses if present) only:
         # strictly omits sensord/fancontrol/pwmconfig/sensors utilities, systemd units, and /etc configs.
-        return (
-            rel_path in ("usr/lib/libsensors.so.5", "usr/lib/libsensors.so.5.0.0")
-            or rel_path.startswith("usr/share/licenses/")
-        )
+        return rel_path in (
+            "usr/lib/libsensors.so.5",
+            "usr/lib/libsensors.so.5.0.0",
+        ) or rel_path.startswith("usr/share/licenses/")
 
     # All remaining dependency packages contribute only top-level usr/lib/*.so* and upstream licenses.
     p = PurePosixPath(rel_path)
-    if len(p.parts) == 3 and p.parts[0] == "usr" and p.parts[1] == "lib" and ".so" in p.parts[2]:
+    if (
+        len(p.parts) == 3
+        and p.parts[0] == "usr"
+        and p.parts[1] == "lib"
+        and ".so" in p.parts[2]
+    ):
         return True
-    if rel_path.startswith("usr/share/licenses/"):
-        return True
-    return False
+    return rel_path.startswith("usr/share/licenses/")

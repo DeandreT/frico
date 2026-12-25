@@ -26,10 +26,10 @@ from .profiles import PICO4_RUNTIME_EXACT_EXTRACT, PICO4_RUNTIME_PREFIX_EXTRACT
 from .safety import check_clean_entry_policy, normalize_relpath
 
 if TYPE_CHECKING:
-    from frico_steamframe.systemd_vm import SystemdManifest
     from frico_vm.manifest import RuntimeManifest
     from frico_xr_driver.smoke import DriverClosureManifest
 
+    from frico_steamframe.systemd_vm import SystemdManifest
     from frico_system.package_archive import ArchiveMember
     from frico_system.package_projection import PackageEntry, PackagePin
 

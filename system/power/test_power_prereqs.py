@@ -8,6 +8,7 @@ and strictly synthetic non-identifying test fixtures.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 from dataclasses import replace
 import hashlib
@@ -27,205 +28,12 @@ REPO_ROOT = POWER_DIR.parents[1]
 if str(POWER_DIR) not in sys.path:
     sys.path.insert(0, str(POWER_DIR))
 
-import check_power_prereqs as mod  # noqa: E402
-
-
-def _make_complete_kconfig_text() -> str:
-    lines = [
-        "# Linux/arm64 7.2.0 Kernel Configuration",
-        "CONFIG_ARM64=y",
-        "CONFIG_CC_IS_GCC=y",
-        "CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000",
-        "CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y",
-        "CONFIG_SENSORS_PWM_FAN=y",
-    ]
-    for group in mod.REQUIRED_KERNEL_KCONFIGS.values():
-        for sym in group:
-            lines.append(f"{sym}=y")
-    return "\n".join(lines) + "\n"
-
-
-def _make_complete_dts_text(*, drop_prop: str | None = None, drop_pmic_crit: bool = False) -> str:
-    tz_blocks: list[str] = []
-    for z in mod.UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES:
-        tz_blocks.append(
-            f"""
-        {z} {{
-            trips {{
-                trip-point0 {{ temperature = <90000>; type = "passive"; }};
-                cpu-crit {{ temperature = <110000>; type = "critical"; }};
-            }};
-        }};"""
-        )
-    for z in mod.UPSTREAM_STEP_THROTTLE_ZONES:
-        tz_blocks.append(
-            f"""
-        {z} {{
-            trips {{
-                trip-step {{ temperature = <100000>; type = "passive"; }};
-            }};
-            cooling-maps {{
-                map-step {{ trip = <&trip_step>; }};
-            }};
-        }};"""
-        )
-    for z in mod.UPSTREAM_EXPECTED_PMIC_ZONES:
-        crit_line = (
-            ""
-            if (drop_pmic_crit and z == "pm8150-thermal")
-            else '                trip2 { temperature = <145000>; type = "critical"; };'
-        )
-        tz_blocks.append(
-            f"""
-        {z} {{
-            trips {{
-                trip0 {{ temperature = <95000>; type = "passive"; }};
-                trip1 {{ temperature = <115000>; type = "hot"; }};
-{crit_line}
-            }};
-        }};"""
-        )
-
-    batt_props = [
-        'compatible = "pico,phoenix-pm8150b-battery";',
-        "reg = <0x4000>, <0x1000>, <0x1300>, <0x4300>;",
-        "qcom,jeita-hard-thresholds = <0x58cd 0x1c22>;",
-        "qcom,jeita-soft-thresholds = <0x4ccc 0x20b8>;",
-        "qcom,jeita-soft-hys-thresholds = <0x48d4 0x23c0>;",
-        "qcom,jeita-fv-ranges = <0 100 4400000>, <101 200 4400000>, <201 450 4400000>, <451 500 4200000>;",
-        "qcom,jeita-soft-fv-uv = <4400000 4200000>;",
-        "pico,float-voltage-max-uv = <4350000>;",
-        "qcom,chg-term-src = <1>;",
-        "qcom,chg-term-current-ma = <(-200)>;",
-        "qcom,auto-recharge-soc = <98>;",
-    ]
-    if drop_prop:
-        batt_props = [line for line in batt_props if not line.startswith(drop_prop)]
-
-    return f"""/dts-v1/;
-/ {{
-    model = "PICO 4 (phoenix)";
-    compatible = "pico,phoenix", "qcom,sm8250";
-    aliases {{
-        serial1 = "/soc@0/geniqup@9c0000/serial@984000";
-    }};
-    thermal-zones {{
-        {"".join(tz_blocks)}
-    }};
-    soc@0 {{
-        geniqup@9c0000 {{
-            uart1: serial@984000 {{
-                compatible = "qcom,geni-uart";
-                status = "okay";
-            }};
-        }};
-        dsi@ae94000 {{
-            panel@0 {{
-                compatible = "pico,phoenix-ls026b3sa";
-                status = "okay";
-            }};
-        }};
-        spmi@c440000 {{
-            pmic@2 {{
-                battery@4000 {{
-                    {" ".join(batt_props)}
-                }};
-                typec@1500 {{
-                    compatible = "qcom,pm8150b-typec";
-                    status = "okay";
-                    connector {{
-                        compatible = "usb-c-connector";
-                        capabilities {{
-                            caps-0 {{ op-sink-microwatt = <15000000>; }};
-                            caps-1 {{ op-sink-microwatt = <15000000>; }};
-                        }};
-                    }};
-                }};
-            }};
-        }};
-    }};
-}};
-"""
-
-
-def _build_healthy_offline_tree(root: Path, *, now: float = 1700000100.0) -> None:
-    """Create a complete synthetic PICO 4 offline target tree (zero host interaction)."""
-    dt = root / "proc/device-tree"
-    dt.mkdir(parents=True)
-    (dt / "compatible").write_bytes(b"pico,phoenix\x00qcom,sm8250\x00")
-
-    for rel in ("usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard"):
-        p = root / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        os.chmod(p, 0o755)
-    sleep_hook = root / "usr/lib/systemd/system-sleep/pico4-fan"
-    sleep_hook.parent.mkdir(parents=True, exist_ok=True)
-    sleep_hook.write_text("#!/bin/sh\n", encoding="utf-8")
-    os.chmod(sleep_hook, 0o755)
-
-    # 14 CPU/GPU TSENS thermal zones + 3 PMIC zones
-    thermal = root / "sys/class/thermal"
-    thermal.mkdir(parents=True)
-    idx = 0
-    for z in mod.UPSTREAM_EXPECTED_MAINLINE_FAN_ZONES:
-        zd = thermal / f"thermal_zone{idx}"
-        zd.mkdir()
-        (zd / "type").write_text(f"{z}\n", encoding="ascii")
-        (zd / "temp").write_text("58000\n", encoding="ascii")
-        idx += 1
-    for z in mod.UPSTREAM_EXPECTED_PMIC_ZONES:
-        zd = thermal / f"thermal_zone{idx}"
-        zd.mkdir()
-        (zd / "type").write_text(f"{z}\n", encoding="ascii")
-        (zd / "temp").write_text("42000\n", encoding="ascii")
-        idx += 1
-
-    # GD32 UART1 presence (plain synthetic markers, never real device nodes)
-    (root / "sys/class/tty/ttyHS1").mkdir(parents=True)
-    (root / "dev").mkdir(parents=True)
-    (root / "dev/ttyHS1").write_text("", encoding="ascii")
-
-    # Synthetic /proc entries for live pico4-fan and battery-guard
-    (root / "proc/201").mkdir(parents=True)
-    (root / "proc/201/cmdline").write_bytes(b"/usr/bin/python3\x00/usr/bin/pico4-fan\x00run\x00")
-    (root / "proc/202").mkdir(parents=True)
-    (root / "proc/202/cmdline").write_bytes(b"/usr/bin/python3\x00/usr/libexec/pico4/battery-guard\x00")
-
-    # Fresh pico4-fan state.json
-    state_path = root / "run/pico4-fan/state.json"
-    state_path.parent.mkdir(parents=True)
-    state_path.write_text(
-        json.dumps(
-            {
-                "pid": 201,
-                "time": now - 1.0,
-                "profile": "early",
-                "duty": 30,
-                "target": 30,
-                "reason": "table",
-                "boost": False,
-                "hottest": "gpu-top-thermal",
-                "hottest_mean_c": 58.0,
-                "hottest_now_c": 58.0,
-                "rpm": 5120,
-                "error": None,
-                "sleep": False,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # Synthetic PM8150B battery & panel backlight
-    batt = root / "sys/class/power_supply/battery"
-    batt.mkdir(parents=True)
-    (batt / "capacity").write_text("74\n", encoding="ascii")
-    (batt / "status").write_text("Discharging\n", encoding="ascii")
-    (batt / "temp").write_text("315\n", encoding="ascii")
-    (batt / "health").write_text("Good\n", encoding="ascii")
-    bl = root / "sys/class/backlight/pico4-panel"
-    bl.mkdir(parents=True)
-    (bl / "bl_power").write_text("0\n", encoding="ascii")
+from _power_test_fixtures import (
+    _build_healthy_offline_tree,
+    _make_complete_dts_text,
+    _make_complete_kconfig_text,
+)
+import check_power_prereqs as mod
 
 
 class MatrixAndPinTests(unittest.TestCase):
@@ -240,7 +48,9 @@ class MatrixAndPinTests(unittest.TestCase):
         self.assertFalse(pkg_pin["included_in_xr_core_profile"])
         self.assertTrue(pkg_pin["required_by_standalone_session"])
         self.assertEqual(pkg_pin["actual_pkginfo_depends"], ["python", "systemd"])
-        self.assertEqual(pkg_pin["target_catalog_runtime_depends"], ["python", "systemd"])
+        self.assertEqual(
+            pkg_pin["target_catalog_runtime_depends"], ["python", "systemd"]
+        )
         self.assertEqual(
             pkg_pin["standalone_required_power_files"],
             ["usr/bin/pico4-fan", "usr/libexec/pico4/battery-guard"],
@@ -251,10 +61,16 @@ class MatrixAndPinTests(unittest.TestCase):
         self.assertTrue(preflight_meta["checks_live_battery_guard_and_sysfs_telemetry"])
         self.assertFalse(preflight_meta["proves_physical_thermal_or_battery_safety"])
 
-        vm_manifest = json.loads((REPO_ROOT / "vm/manifests/holo_core_aarch64_preview.json").read_text("utf-8"))
+        vm_manifest = json.loads(
+            (REPO_ROOT / "vm/manifests/holo_core_aarch64_preview.json").read_text(
+                "utf-8"
+            )
+        )
         kjson = vm_manifest["primary_sources"]["overpressure_phoenix_kernel_json"]
         self.assertEqual(matrix["upstream_pins"]["kernel"]["commit"], kjson["commit"])
-        self.assertEqual(matrix["upstream_pins"]["kernel"]["config_sha256"], kjson["config_sha256"])
+        self.assertEqual(
+            matrix["upstream_pins"]["kernel"]["config_sha256"], kjson["config_sha256"]
+        )
         self.assertGreaterEqual(len(matrix["kernel_only_protections"]), 4)
         self.assertEqual(len(matrix["mandatory_userspace_protections"]), 2)
         gaps = matrix["known_gaps_and_unsafe_assumptions"]
@@ -262,7 +78,9 @@ class MatrixAndPinTests(unittest.TestCase):
         gaps_blob = "\n".join(gaps)
         self.assertNotIn("zero cooling or battery safety checks", gaps_blob)
         self.assertNotIn("labels pico4-fan and battery-guard as 'Optional'", gaps_blob)
-        self.assertNotIn("omits pico4-power from STANDALONE_REQUIRED_PACKAGES", gaps_blob)
+        self.assertNotIn(
+            "omits pico4-power from STANDALONE_REQUIRED_PACKAGES", gaps_blob
+        )
         self.assertNotIn("upower", gaps_blob)
         self.assertIn("do not prove physical cooling or battery safety", gaps_blob)
         self.assertIn("system-sleep/pico4-fan", gaps_blob)
@@ -277,17 +95,25 @@ class MatrixAndPinTests(unittest.TestCase):
         )
         with (
             mock.patch.dict(mod.CURATED_BY_NAME, {"pico4-power": drifted_pin}),
-            mock.patch.object(mod, "STANDALONE_REQUIRED_PACKAGES", frozenset({"pico4-monado"})),
+            mock.patch.object(
+                mod, "STANDALONE_REQUIRED_PACKAGES", frozenset({"pico4-monado"})
+            ),
         ):
             matrix = mod.build_prerequisite_matrix()
         gaps_blob = "\n".join(matrix["known_gaps_and_unsafe_assumptions"])
         self.assertIn("upower", gaps_blob)
         self.assertIn("omits pico4-power from STANDALONE_REQUIRED_PACKAGES", gaps_blob)
-        self.assertFalse(matrix["upstream_pins"]["pico4_power_package"]["required_by_standalone_session"])
+        self.assertFalse(
+            matrix["upstream_pins"]["pico4_power_package"][
+                "required_by_standalone_session"
+            ]
+        )
 
 
 class KernelArtifactAuditTests(unittest.TestCase):
-    def test_complete_synthetic_config_and_dts_pass_with_documented_caveats(self) -> None:
+    def test_complete_synthetic_config_and_dts_pass_with_documented_caveats(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-pwr-kern-") as tmp:
             td = Path(tmp)
             cfg_p = td / "phoenix.config"
@@ -298,7 +124,9 @@ class KernelArtifactAuditTests(unittest.TestCase):
             res = mod.assess_kernel_artifacts(config_path=cfg_p, dtb_path=dts_p)
             self.assertTrue(res["passed"], res["blocking_reasons"])
             self.assertFalse(res["kernel_protections_sufficient_alone"])
-            self.assertEqual(res["userspace_daemons_still_required"], ["pico4-fan", "battery-guard"])
+            self.assertEqual(
+                res["userspace_daemons_still_required"], ["pico4-fan", "battery-guard"]
+            )
             self.assertFalse(res["real_hardware_safety_verified"])
             warn_blob = "\n".join(res["warnings"])
             self.assertIn("CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000", warn_blob)
@@ -318,7 +146,10 @@ class KernelArtifactAuditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             bad_dts = td / "bad-jeita.dts"
-            bad_dts.write_text(_make_complete_dts_text(drop_prop="pico,float-voltage-max-uv"), encoding="utf-8")
+            bad_dts.write_text(
+                _make_complete_dts_text(drop_prop="pico,float-voltage-max-uv"),
+                encoding="utf-8",
+            )
 
             res = mod.assess_kernel_artifacts(config_path=bad_cfg, dtb_path=bad_dts)
             self.assertFalse(res["passed"])
@@ -330,7 +161,9 @@ class KernelArtifactAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="frico-pwr-crit-") as tmp:
             td = Path(tmp)
             dts_p = td / "no-pmic-crit.dts"
-            dts_p.write_text(_make_complete_dts_text(drop_pmic_crit=True), encoding="utf-8")
+            dts_p.write_text(
+                _make_complete_dts_text(drop_pmic_crit=True), encoding="utf-8"
+            )
             res = mod.assess_kernel_artifacts(dtb_path=dts_p)
             self.assertFalse(res["passed"])
             failed_ids = {c["check"] for c in res["checks"] if not c["ok"]}
@@ -354,7 +187,7 @@ class StagedOverlayTests(unittest.TestCase):
         pkg_tar = root / "pico4-power-test.tar"
         with tarfile.open(pkg_tar, mode="w") as tf:
             dep_lines = "".join(f"depend = {d}\n" for d in pkginfo_depends)
-            pkginfo = f"pkgname = pico4-power\n{dep_lines}".encode("utf-8")
+            pkginfo = f"pkgname = pico4-power\n{dep_lines}".encode()
             ti = tarfile.TarInfo(".PKGINFO")
             ti.size = len(pkginfo)
             tf.addfile(ti, io.BytesIO(pkginfo))
@@ -379,19 +212,32 @@ class StagedOverlayTests(unittest.TestCase):
                 mock.patch.object(mod.shutil, "which", return_value="/usr/bin/bwrap"),
                 mock.patch.object(mod, "_run_in_isolated_bwrap") as run,
             ):
-                with self.assertRaisesRegex(mod.PowerPrereqError, "Digest mismatch extracting usr/bin/pico4-fan"):
-                    mod.run_upstream_dry_run_sandbox(work_dir=root / "work", pkg_path=package)
+                with self.assertRaisesRegex(
+                    mod.PowerPrereqError, "Digest mismatch extracting usr/bin/pico4-fan"
+                ):
+                    mod.run_upstream_dry_run_sandbox(
+                        work_dir=root / "work", pkg_path=package
+                    )
                 run.assert_not_called()
 
     def test_clean_staged_overlay_passes_with_unactivated_services_flag(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-pwr-ov-") as tmp:
             overlay, pkg_tar = self._build_synthetic_pkg_and_overlay(Path(tmp))
-            res = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=pkg_tar, verify_hashes=False)
+            res = mod.assess_staged_overlay(
+                overlay_dir=overlay, pkg_path=pkg_tar, verify_hashes=False
+            )
             self.assertTrue(res["passed"], res["blocking_reasons"])
             self.assertFalse(res["services_activated"])
             self.assertFalse(res["session_launch_ready"])
-            self.assertTrue(any("Pin verification skipped" in w for w in res["warnings"]))
-            self.assertFalse(any("differ from target/src/frico_target/catalog.py" in w for w in res["warnings"]))
+            self.assertTrue(
+                any("Pin verification skipped" in w for w in res["warnings"])
+            )
+            self.assertFalse(
+                any(
+                    "differ from target/src/frico_target/catalog.py" in w
+                    for w in res["warnings"]
+                )
+            )
 
     def test_overlay_warns_when_pkginfo_depends_drift_from_catalog(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-pwr-ov-drift-") as tmp:
@@ -399,11 +245,14 @@ class StagedOverlayTests(unittest.TestCase):
                 Path(tmp),
                 pkginfo_depends=("python", "upower"),
             )
-            res = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=pkg_tar, verify_hashes=False)
+            res = mod.assess_staged_overlay(
+                overlay_dir=overlay, pkg_path=pkg_tar, verify_hashes=False
+            )
             self.assertTrue(res["passed"], res["blocking_reasons"])
             self.assertTrue(
                 any(
-                    "differ from target/src/frico_target/catalog.py" in w and "upower" in w
+                    "differ from target/src/frico_target/catalog.py" in w
+                    and "upower" in w
                     for w in res["warnings"]
                 )
             )
@@ -436,7 +285,9 @@ class StagedOverlayTests(unittest.TestCase):
                 sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
             )
             with mock.patch.dict(mod.CURATED_BY_NAME, {"pico4-power": fixture_pin}):
-                report = mod.assess_staged_overlay(overlay_dir=overlay, pkg_path=archive)
+                report = mod.assess_staged_overlay(
+                    overlay_dir=overlay, pkg_path=archive
+                )
             self.assertEqual(
                 [check["check"] for check in report["checks"] if not check["ok"]],
                 ["package_helper_contents", "overlay_staged_helpers"],
@@ -449,12 +300,24 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="frico-pwr-no-engine-") as tmp:
             root = Path(tmp) / "target"
             _build_healthy_offline_tree(root)
-            with mock.patch.dict(os.environ, FRICO_RS_BIN=str(root / "missing/frico-rs")):
-                with self.assertRaisesRegex(mod.PowerPrereqError, "engine is unavailable"):
-                    mod.assess_offline_target_tree(root, now=1700000100.0)
+            with (
+                mock.patch.dict(
+                    os.environ, FRICO_RS_BIN=str(root / "missing/frico-rs")
+                ),
+                self.assertRaisesRegex(mod.PowerPrereqError, "engine is unavailable"),
+            ):
+                mod.assess_offline_target_tree(root, now=1700000100.0)
 
     def test_refuses_host_root_and_live_host_interface_paths(self) -> None:
-        for bad in (Path("/"), Path("/sys"), Path("/proc"), Path("/dev"), Path("/run"), Path("/etc"), Path("/mnt/vendor")):
+        for bad in (
+            Path("/"),
+            Path("/sys"),
+            Path("/proc"),
+            Path("/dev"),
+            Path("/run"),
+            Path("/etc"),
+            Path("/mnt/vendor"),
+        ):
             with self.assertRaises(mod.PowerPrereqError):
                 mod.assess_offline_target_tree(bad)
 
@@ -467,7 +330,9 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             with self.assertRaises(mod.PowerPrereqError):
                 mod.assess_offline_target_tree(link)
 
-    def test_healthy_synthetic_tree_allows_launch_with_offline_honesty_flags(self) -> None:
+    def test_healthy_synthetic_tree_allows_launch_with_offline_honesty_flags(
+        self,
+    ) -> None:
         now = 1700000100.0
         with tempfile.TemporaryDirectory(prefix="frico-pwr-ok-") as tmp:
             root = Path(tmp) / "target"
@@ -481,19 +346,37 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
 
     def test_fan_faults_block_launch_fail_closed(self) -> None:
         now = 1700000100.0
-        cases: list[tuple[str, object]] = [
+        cases: list[tuple[str, Callable[[Path], object]]] = [
             ("missing_state", lambda r: (r / "run/pico4-fan/state.json").unlink()),
             (
                 "stale_state",
                 lambda r: (r / "run/pico4-fan/state.json").write_text(
-                    json.dumps({"pid": 201, "time": now - 10.0, "duty": 30, "rpm": 5000, "error": None, "sleep": False}),
+                    json.dumps(
+                        {
+                            "pid": 201,
+                            "time": now - 10.0,
+                            "duty": 30,
+                            "rpm": 5000,
+                            "error": None,
+                            "sleep": False,
+                        }
+                    ),
                     encoding="utf-8",
                 ),
             ),
             (
                 "unacked_duty_none",
                 lambda r: (r / "run/pico4-fan/state.json").write_text(
-                    json.dumps({"pid": 201, "time": now - 1.0, "duty": None, "rpm": None, "error": None, "sleep": False}),
+                    json.dumps(
+                        {
+                            "pid": 201,
+                            "time": now - 1.0,
+                            "duty": None,
+                            "rpm": None,
+                            "error": None,
+                            "sleep": False,
+                        }
+                    ),
                     encoding="utf-8",
                 ),
             ),
@@ -501,7 +384,14 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
                 "mcu_f1_error",
                 lambda r: (r / "run/pico4-fan/state.json").write_text(
                     json.dumps(
-                        {"pid": 201, "time": now - 1.0, "duty": 30, "rpm": 0, "error": "no reply to 0x0e (f1)", "sleep": False}
+                        {
+                            "pid": 201,
+                            "time": now - 1.0,
+                            "duty": 30,
+                            "rpm": 0,
+                            "error": "no reply to 0x0e (f1)",
+                            "sleep": False,
+                        }
                     ),
                     encoding="utf-8",
                 ),
@@ -509,14 +399,32 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             (
                 "fan_stalled_zero_rpm",
                 lambda r: (r / "run/pico4-fan/state.json").write_text(
-                    json.dumps({"pid": 201, "time": now - 1.0, "duty": 45, "rpm": 0, "error": None, "sleep": False}),
+                    json.dumps(
+                        {
+                            "pid": 201,
+                            "time": now - 1.0,
+                            "duty": 45,
+                            "rpm": 0,
+                            "error": None,
+                            "sleep": False,
+                        }
+                    ),
                     encoding="utf-8",
                 ),
             ),
             (
                 "fan_asleep",
                 lambda r: (r / "run/pico4-fan/state.json").write_text(
-                    json.dumps({"pid": 201, "time": now - 1.0, "duty": 0, "rpm": None, "error": None, "sleep": True}),
+                    json.dumps(
+                        {
+                            "pid": 201,
+                            "time": now - 1.0,
+                            "duty": 0,
+                            "rpm": None,
+                            "error": None,
+                            "sleep": True,
+                        }
+                    ),
                     encoding="utf-8",
                 ),
             ),
@@ -533,16 +441,23 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             ),
             (
                 "soc_overheat",
-                lambda r: (r / "sys/class/thermal/thermal_zone0/temp").write_text("95500\n", encoding="ascii"),
+                lambda r: (r / "sys/class/thermal/thermal_zone0/temp").write_text(
+                    "95500\n", encoding="ascii"
+                ),
             ),
         ]
         for label, mutate in cases:
-            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="frico-pwr-fan-") as tmp:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory(prefix="frico-pwr-fan-") as tmp,
+            ):
                 root = Path(tmp) / "target"
                 _build_healthy_offline_tree(root, now=now)
-                mutate(root)  # type: ignore[operator]
+                mutate(root)
                 res = mod.assess_offline_target_tree(root, now=now)
-                self.assertFalse(res["launch_allowed"], f"{label} unexpectedly allowed launch")
+                self.assertFalse(
+                    res["launch_allowed"], f"{label} unexpectedly allowed launch"
+                )
 
     def test_invalid_fan_state_timestamps_and_null_state_block(self) -> None:
         now = 1700000100.0
@@ -551,9 +466,13 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             _build_healthy_offline_tree(root, now=now)
             state_path = root / "run/pico4-fan/state.json"
             healthy = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertTrue(mod.assess_offline_target_tree(root, now=now)["launch_allowed"])
+            self.assertTrue(
+                mod.assess_offline_target_tree(root, now=now)["launch_allowed"]
+            )
             bad_states = [None]
-            bad_states.extend({**healthy, "time": t} for t in (float("nan"), float("inf"), now + 6))
+            bad_states.extend(
+                {**healthy, "time": t} for t in (float("nan"), float("inf"), now + 6)
+            )
             for state in bad_states:
                 with self.subTest(state=state):
                     state_path.write_text(json.dumps(state), encoding="utf-8")
@@ -563,10 +482,21 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
 
     def test_battery_and_policy_faults_block_launch_fail_closed(self) -> None:
         now = 1700000100.0
-        cases: list[tuple[str, object]] = [
-            ("missing_battery_temp_gap", lambda r: (r / "sys/class/power_supply/battery/temp").unlink()),
-            ("missing_battery_capacity", lambda r: (r / "sys/class/power_supply/battery/capacity").unlink()),
-            ("invalid_battery_status", lambda r: (r / "sys/class/power_supply/battery/status").write_text("Broken\n")),
+        cases: list[tuple[str, Callable[[Path], object]]] = [
+            (
+                "missing_battery_temp_gap",
+                lambda r: (r / "sys/class/power_supply/battery/temp").unlink(),
+            ),
+            (
+                "missing_battery_capacity",
+                lambda r: (r / "sys/class/power_supply/battery/capacity").unlink(),
+            ),
+            (
+                "invalid_battery_status",
+                lambda r: (r / "sys/class/power_supply/battery/status").write_text(
+                    "Broken\n"
+                ),
+            ),
             (
                 "battery_low_with_screen_off",
                 lambda r: (
@@ -577,14 +507,18 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             (
                 "battery_overtemp_while_charging",
                 lambda r: (
-                    (r / "sys/class/power_supply/battery/status").write_text("Charging\n"),
+                    (r / "sys/class/power_supply/battery/status").write_text(
+                        "Charging\n"
+                    ),
                     (r / "sys/class/power_supply/battery/temp").write_text("591\n"),
                 ),
             ),
             (
                 "battery_empty_while_charging",
                 lambda r: (
-                    (r / "sys/class/power_supply/battery/status").write_text("Charging\n"),
+                    (r / "sys/class/power_supply/battery/status").write_text(
+                        "Charging\n"
+                    ),
                     (r / "sys/class/power_supply/battery/capacity").write_text("0\n"),
                 ),
             ),
@@ -597,25 +531,34 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             ),
             (
                 "qemu_dt_rejected",
-                lambda r: (r / "proc/device-tree/compatible").write_bytes(b"linux,dummy-virt\x00"),
+                lambda r: (r / "proc/device-tree/compatible").write_bytes(
+                    b"linux,dummy-virt\x00"
+                ),
             ),
             (
                 "logind_powerkey_conflict",
                 lambda r: (
-                    (r / "usr/lib/systemd/logind.conf.d").mkdir(parents=True, exist_ok=True),
-                    (r / "usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf").write_text(
-                        "[Login]\nHandlePowerKey=ignore\n", encoding="utf-8"
+                    (r / "usr/lib/systemd/logind.conf.d").mkdir(
+                        parents=True, exist_ok=True
                     ),
+                    (
+                        r / "usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf"
+                    ).write_text("[Login]\nHandlePowerKey=ignore\n", encoding="utf-8"),
                 ),
             ),
         ]
         for label, mutate in cases:
-            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="frico-pwr-bat-") as tmp:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory(prefix="frico-pwr-bat-") as tmp,
+            ):
                 root = Path(tmp) / "target"
                 _build_healthy_offline_tree(root, now=now)
-                mutate(root)  # type: ignore[operator]
+                mutate(root)
                 res = mod.assess_offline_target_tree(root, now=now)
-                self.assertFalse(res["launch_allowed"], f"{label} unexpectedly allowed launch")
+                self.assertFalse(
+                    res["launch_allowed"], f"{label} unexpectedly allowed launch"
+                )
 
     def test_battery_temperature_and_capacity_telemetry_boundaries(self) -> None:
         now = 1700000100.0
@@ -637,11 +580,18 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
                 with self.subTest(temp=raw):
                     (batt / "temp").write_text(raw, encoding="utf-8")
                     res = mod.assess_offline_target_tree(root, now=now)
-                    battery_check = next(c for c in res["checks"] if c["check"] == "battery_protection")
+                    battery_check = next(
+                        c for c in res["checks"] if c["check"] == "battery_protection"
+                    )
                     self.assertEqual(battery_check["ok"], expected_ready, battery_check)
-                    self.assertEqual(res["launch_allowed"], expected_ready, res["blocking_reasons"])
                     self.assertEqual(
-                        any("reached upstream hot notice" in warning for warning in res["warnings"]),
+                        res["launch_allowed"], expected_ready, res["blocking_reasons"]
+                    )
+                    self.assertEqual(
+                        any(
+                            "reached upstream hot notice" in warning
+                            for warning in res["warnings"]
+                        ),
                         raw in ("580\n", "590\n"),
                     )
 
@@ -649,33 +599,48 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             (batt / "capacity").write_text("7_4\n", encoding="ascii")
             res = mod.assess_offline_target_tree(root, now=now)
             self.assertFalse(res["launch_allowed"])
-            self.assertTrue(any("invalid /sys/class/power_supply/battery/capacity" in r for r in res["blocking_reasons"]))
+            self.assertTrue(
+                any(
+                    "invalid /sys/class/power_supply/battery/capacity" in r
+                    for r in res["blocking_reasons"]
+                )
+            )
 
             (batt / "capacity").write_text("4\n", encoding="ascii")
             (batt / "status").write_text("Charging\n", encoding="ascii")
             bl_power = root / "sys/class/backlight/pico4-panel/bl_power"
             bl_power.write_text("1\n", encoding="ascii")
-            self.assertTrue(mod.assess_offline_target_tree(root, now=now)["launch_allowed"])
+            self.assertTrue(
+                mod.assess_offline_target_tree(root, now=now)["launch_allowed"]
+            )
 
             (batt / "status").write_text("Discharging\n", encoding="ascii")
             bl_power.unlink()
             res = mod.assess_offline_target_tree(root, now=now)
             self.assertTrue(res["launch_allowed"], res["blocking_reasons"])
-            self.assertTrue(any("treats screen as on" in warning for warning in res["warnings"]))
+            self.assertTrue(
+                any("treats screen as on" in warning for warning in res["warnings"])
+            )
 
-    def test_fan_state_contract_and_daemon_cmdline_regressions_fail_closed(self) -> None:
+    def test_fan_state_contract_and_daemon_cmdline_regressions_fail_closed(
+        self,
+    ) -> None:
         now = 1700000100.0
 
-        def _edit_state(root: Path, mutator: object) -> None:
+        def _edit_state(
+            root: Path, mutator: Callable[[dict[str, object]], object]
+        ) -> None:
             sp = root / "run/pico4-fan/state.json"
             state = json.loads(sp.read_text(encoding="utf-8"))
-            mutator(state)  # type: ignore[operator]
+            mutator(state)
             sp.write_text(json.dumps(state), encoding="utf-8")
 
-        cases: list[tuple[str, object]] = [
+        cases: list[tuple[str, Callable[[Path], object]]] = [
             (
                 "drop_rpm_at_duty_45",
-                lambda r: _edit_state(r, lambda s: (s.update(duty=45), s.pop("rpm", None))),
+                lambda r: _edit_state(
+                    r, lambda s: (s.update(duty=45), s.pop("rpm", None))
+                ),
             ),
             (
                 "null_rpm_at_duty_45",
@@ -721,7 +686,9 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             ),
             (
                 "battery_guard_grep_spoof",
-                lambda r: (r / "proc/202/cmdline").write_bytes(b"/usr/bin/grep\x00battery-guard\x00"),
+                lambda r: (r / "proc/202/cmdline").write_bytes(
+                    b"/usr/bin/grep\x00battery-guard\x00"
+                ),
             ),
             (
                 "battery_guard_python_c_spoof",
@@ -737,12 +704,17 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             ),
         ]
         for label, mutate in cases:
-            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="frico-pwr-reg-") as tmp:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory(prefix="frico-pwr-reg-") as tmp,
+            ):
                 root = Path(tmp) / "target"
                 _build_healthy_offline_tree(root, now=now)
-                mutate(root)  # type: ignore[operator]
+                mutate(root)
                 res = mod.assess_offline_target_tree(root, now=now)
-                self.assertFalse(res["launch_allowed"], f"{label} unexpectedly allowed launch")
+                self.assertFalse(
+                    res["launch_allowed"], f"{label} unexpectedly allowed launch"
+                )
 
         # Valid upstream invocation forms and idle 0% duty/0 rpm remain accepted.
         with tempfile.TemporaryDirectory(prefix="frico-pwr-valid-argv-") as tmp:
@@ -751,7 +723,9 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             (root / "proc/201/cmdline").write_bytes(
                 b"/usr/bin/python3\x00-B\x00/usr/bin/pico4-fan\x00--thermal\x00/sys/class/thermal\x00run\x00--profile\x00early\x00"
             )
-            (root / "proc/202/cmdline").write_bytes(b"/usr/libexec/pico4/battery-guard\x00")
+            (root / "proc/202/cmdline").write_bytes(
+                b"/usr/libexec/pico4/battery-guard\x00"
+            )
             _edit_state(root, lambda s: s.update(duty=0, rpm=0))
             res = mod.assess_offline_target_tree(root, now=now)
             self.assertTrue(res["launch_allowed"], res["blocking_reasons"])
@@ -765,7 +739,9 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             shutil.rmtree(root / "proc/202")
             (root / "run/pico4-fan/state.json").unlink()
 
-            res = mod.assess_offline_target_tree(root, now=now, check_live_daemons=False)
+            res = mod.assess_offline_target_tree(
+                root, now=now, check_live_daemons=False
+            )
             self.assertFalse(res["launch_allowed"])
             self.assertEqual(res["assessment_mode"], "static-only")
             self.assertFalse(res["live_daemons_checked"])
@@ -776,7 +752,16 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             buf_out = io.StringIO()
             with contextlib.redirect_stdout(buf_out):
                 rc = mod.main(
-                    ["assess-tree", "--root", str(root), "--now", str(now), "--no-live-daemons", "--format", "json"]
+                    [
+                        "assess-tree",
+                        "--root",
+                        str(root),
+                        "--now",
+                        str(now),
+                        "--no-live-daemons",
+                        "--format",
+                        "json",
+                    ]
                 )
             self.assertEqual(rc, 1)
             payload = json.loads(buf_out.getvalue())
@@ -784,10 +769,14 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             self.assertEqual(payload["assessment_mode"], "static-only")
 
             (root / "sys/class/power_supply/battery/temp").unlink()
-            res_bad = mod.assess_offline_target_tree(root, now=now, check_live_daemons=False)
+            res_bad = mod.assess_offline_target_tree(
+                root, now=now, check_live_daemons=False
+            )
             self.assertFalse(res_bad["launch_allowed"])
             self.assertFalse(res_bad["static_prerequisites_ok"])
-            self.assertEqual(res_bad["status"], "static-only-blocked-unmet-prerequisites")
+            self.assertEqual(
+                res_bad["status"], "static-only-blocked-unmet-prerequisites"
+            )
 
     def test_non_blocking_warnings_still_surface_clearly(self) -> None:
         now = 1700000100.0
@@ -796,8 +785,12 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
             _build_healthy_offline_tree(root, now=now)
             (root / "usr/lib/systemd/system-sleep/pico4-fan").unlink()
             (root / "sys/class/backlight/pico4-panel/bl_power").unlink()
-            (root / "sys/class/power_supply/battery/temp").write_text("582\n", encoding="ascii")
-            (root / "sys/class/power_supply/battery/health").write_text("Warm\n", encoding="ascii")
+            (root / "sys/class/power_supply/battery/temp").write_text(
+                "582\n", encoding="ascii"
+            )
+            (root / "sys/class/power_supply/battery/health").write_text(
+                "Warm\n", encoding="ascii"
+            )
             res = mod.assess_offline_target_tree(root, now=now)
             self.assertTrue(res["launch_allowed"], res["blocking_reasons"])
             wtext = "\n".join(res["warnings"])
@@ -808,7 +801,9 @@ class OfflineTargetTreeSafetyGateTests(unittest.TestCase):
 
 
 class IsolatedDryRunSandboxTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("bwrap"), "host bwrap required for namespace isolation test")
+    @unittest.skipUnless(
+        shutil.which("bwrap"), "host bwrap required for namespace isolation test"
+    )
     def test_bwrap_dry_run_harness_isolated_offline_fixture(self) -> None:
         """Exercise run_upstream_dry_run_sandbox with offline faithful synthetic dry-run fixtures."""
         fan_stub = """#!/usr/bin/python3
@@ -878,11 +873,17 @@ time.sleep(5)
             work = td / "work"
             # Substitute fixture pins only inside this test; the production verifier is still exercised.
             fixture_pins = {
-                "usr/bin/pico4-fan": hashlib.sha256(fan_stub.encode("utf-8")).hexdigest(),
-                "usr/libexec/pico4/battery-guard": hashlib.sha256(bg_stub.encode("utf-8")).hexdigest(),
+                "usr/bin/pico4-fan": hashlib.sha256(
+                    fan_stub.encode("utf-8")
+                ).hexdigest(),
+                "usr/libexec/pico4/battery-guard": hashlib.sha256(
+                    bg_stub.encode("utf-8")
+                ).hexdigest(),
             }
             with mock.patch.dict(mod.PICO4_POWER_STAGED_HELPER_SHA256, fixture_pins):
-                res = mod.run_upstream_dry_run_sandbox(work_dir=work, helpers_dir=helpers)
+                res = mod.run_upstream_dry_run_sandbox(
+                    work_dir=work, helpers_dir=helpers
+                )
             self.assertTrue(res["passed"], res)
             self.assertTrue(res["sandbox_isolated"])
             self.assertTrue(res["network_disabled"])
@@ -910,14 +911,20 @@ class CliExitCodeTests(unittest.TestCase):
                 mock.patch.object(mod, "_run_in_isolated_bwrap") as run,
                 mock.patch.object(mod, "_decompress_pkg_tar_bounded") as decompress,
             ):
-                for source in (["--pkg", str(package)], ["--helpers-dir", str(helpers)]):
+                for source in (
+                    ["--pkg", str(package)],
+                    ["--helpers-dir", str(helpers)],
+                ):
                     with self.subTest(source=source):
                         err = io.StringIO()
                         with contextlib.redirect_stderr(err):
                             with self.assertRaises(SystemExit) as exc:
                                 mod.main([*cmd, *source, "--no-verify-hashes"])
                             self.assertEqual(exc.exception.code, 2)
-                            self.assertIn("unrecognized arguments: --no-verify-hashes", err.getvalue())
+                            self.assertIn(
+                                "unrecognized arguments: --no-verify-hashes",
+                                err.getvalue(),
+                            )
                         err = io.StringIO()
                         with contextlib.redirect_stderr(err):
                             self.assertEqual(mod.main([*cmd, *source]), 2)
@@ -929,16 +936,28 @@ class CliExitCodeTests(unittest.TestCase):
     def test_cli_assess_tree_rejects_nonfinite_now(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-pwr-nonfinite-") as tmp:
             for value in ("nan", "inf", "-inf"):
-                with self.subTest(now=value), contextlib.redirect_stderr(io.StringIO()) as err:
-                    self.assertEqual(mod.main(["assess-tree", "--root", tmp, f"--now={value}"]), 2)
-                    self.assertIn("--now must be a finite Unix timestamp", err.getvalue())
+                with (
+                    self.subTest(now=value),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(
+                        mod.main(["assess-tree", "--root", tmp, f"--now={value}"]), 2
+                    )
+                    self.assertIn(
+                        "--now must be a finite Unix timestamp", err.getvalue()
+                    )
 
     def test_cli_matrix_and_host_refusal_exit_codes(self) -> None:
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
             rc_mat = mod.main(["matrix", "--format", "json"])
         self.assertEqual(rc_mat, 0)
-        self.assertIn("pico4-power", json.loads(buf_out.getvalue())["upstream_pins"]["pico4_power_package"]["pkgname"])
+        self.assertIn(
+            "pico4-power",
+            json.loads(buf_out.getvalue())["upstream_pins"]["pico4_power_package"][
+                "pkgname"
+            ],
+        )
 
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
@@ -951,14 +970,34 @@ class CliExitCodeTests(unittest.TestCase):
             _build_healthy_offline_tree(root, now=1700000100.0)
             buf_out = io.StringIO()
             with contextlib.redirect_stdout(buf_out):
-                rc_ok = mod.main(["assess-tree", "--root", str(root), "--now", "1700000100", "--format", "json"])
+                rc_ok = mod.main(
+                    [
+                        "assess-tree",
+                        "--root",
+                        str(root),
+                        "--now",
+                        "1700000100",
+                        "--format",
+                        "json",
+                    ]
+                )
             self.assertEqual(rc_ok, 0)
             self.assertTrue(json.loads(buf_out.getvalue())["launch_allowed"])
 
             (root / "sys/class/power_supply/battery/temp").unlink()
             buf_out = io.StringIO()
             with contextlib.redirect_stdout(buf_out):
-                rc_blk = mod.main(["assess-tree", "--root", str(root), "--now", "1700000100", "--format", "json"])
+                rc_blk = mod.main(
+                    [
+                        "assess-tree",
+                        "--root",
+                        str(root),
+                        "--now",
+                        "1700000100",
+                        "--format",
+                        "json",
+                    ]
+                )
             self.assertEqual(rc_blk, 1)
             self.assertFalse(json.loads(buf_out.getvalue())["launch_allowed"])
 

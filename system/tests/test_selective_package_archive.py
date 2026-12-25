@@ -55,9 +55,9 @@ def _tar(
 
 class SelectivePackageArchiveTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(
-            self.enterContext(TemporaryDirectory(prefix="selective-package-"))
-        )
+        temp_dir = TemporaryDirectory(prefix="selective-package-")
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
 
     @contextmanager
     def _open(

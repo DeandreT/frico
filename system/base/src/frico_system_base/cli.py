@@ -47,10 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
         "profile-inputs",
         help="Emit offline machine-readable delegated manifest refs & delta pins for a profile",
     )
-    p_inputs.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_PICO4_RUNTIME)
+    p_inputs.add_argument(
+        "--profile", choices=SUPPORTED_PROFILES, default=PROFILE_PICO4_RUNTIME
+    )
     p_inputs.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_plan = sub.add_parser("plan", help="Verify pinned FOSS inputs offline without writing output")
+    p_plan = sub.add_parser(
+        "plan", help="Verify pinned FOSS inputs offline without writing output"
+    )
     p_plan.add_argument(
         "--inputs-dir",
         action="append",
@@ -58,10 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Local staged FOSS packages dir (repeatable to combine shared + delta dirs read-only)",
     )
-    p_plan.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL)
+    p_plan.add_argument(
+        "--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL
+    )
     p_plan.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_build = sub.add_parser("build", help="Materialize a fresh private (0700) clean base tree")
+    p_build = sub.add_parser(
+        "build", help="Materialize a fresh private (0700) clean base tree"
+    )
     p_build.add_argument(
         "--inputs-dir",
         action="append",
@@ -69,24 +77,70 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Local staged FOSS packages dir (repeatable to combine shared + delta dirs read-only)",
     )
-    p_build.add_argument("--output", required=True, type=Path, help="New non-existent private output dir outside repo")
-    p_build.add_argument("--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL)
+    p_build.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="New non-existent private output dir outside repo",
+    )
+    p_build.add_argument(
+        "--profile", choices=SUPPORTED_PROFILES, default=PROFILE_MINIMAL
+    )
     p_build.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_verify = sub.add_parser("verify", help="Verify an existing clean base output read-only")
-    p_verify.add_argument("output_dir", type=Path, help="Clean base output directory containing manifest.json & base/")
+    p_verify = sub.add_parser(
+        "verify", help="Verify an existing clean base output read-only"
+    )
+    p_verify.add_argument(
+        "output_dir",
+        type=Path,
+        help="Clean base output directory containing manifest.json & base/",
+    )
     p_verify.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_viab = sub.add_parser("check-viability", help="Audit DT_NEEDED, PT_INTERP, and #! interpreters offline")
-    p_viab.add_argument("--base-dir", required=True, type=Path, help="Path to clean base rootfs directory (e.g. <OUT>/base)")
-    p_viab.add_argument("--target-overlay-dir", type=Path, default=None, help="Optional staged frico_target overlay/ dir")
+    p_viab = sub.add_parser(
+        "check-viability",
+        help="Audit DT_NEEDED, PT_INTERP, and #! interpreters offline",
+    )
+    p_viab.add_argument(
+        "--base-dir",
+        required=True,
+        type=Path,
+        help="Path to clean base rootfs directory (e.g. <OUT>/base)",
+    )
+    p_viab.add_argument(
+        "--target-overlay-dir",
+        type=Path,
+        default=None,
+        help="Optional staged frico_target overlay/ dir",
+    )
     p_viab.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_ext4 = sub.add_parser("assemble-ext4", help="Assemble & verify offline ext4 with verified frico_target overlay")
-    p_ext4.add_argument("--base-dir", required=True, type=Path, help="Path to clean base rootfs directory (<OUT>/base)")
-    p_ext4.add_argument("--target-stage-dir", required=True, type=Path, help="Verified frico_target stage dir")
-    p_ext4.add_argument("--output", required=True, type=Path, help="New non-existent output .ext4 file")
-    p_ext4.add_argument("--work-dir", required=True, type=Path, help="Existing private scratch dir for mke2fs staging")
+    p_ext4 = sub.add_parser(
+        "assemble-ext4",
+        help="Assemble & verify offline ext4 with verified frico_target overlay",
+    )
+    p_ext4.add_argument(
+        "--base-dir",
+        required=True,
+        type=Path,
+        help="Path to clean base rootfs directory (<OUT>/base)",
+    )
+    p_ext4.add_argument(
+        "--target-stage-dir",
+        required=True,
+        type=Path,
+        help="Verified frico_target stage dir",
+    )
+    p_ext4.add_argument(
+        "--output", required=True, type=Path, help="New non-existent output .ext4 file"
+    )
+    p_ext4.add_argument(
+        "--work-dir",
+        required=True,
+        type=Path,
+        help="Existing private scratch dir for mke2fs staging",
+    )
     p_ext4.add_argument("--volume-label", default="frico-clean-base")
     p_ext4.add_argument("--no-check-all-bytes", action="store_true")
     p_ext4.add_argument("--format", choices=("text", "json"), default="text")
@@ -110,21 +164,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "profile-inputs":
             res = describe_profile_inputs(profile=args.profile)
             lines = [
-                f"Profile: {res['profile']} (packages={res['package_count']}, delta={res['delta_package_count']}, "
-                f"total={res['total_compressed_bytes']} B, lavapipe_excluded={res['lavapipe_excluded']})",
+                (
+                    f"Profile: {res['profile']} (packages={res['package_count']}, delta={res['delta_package_count']}, "
+                    f"total={res['total_compressed_bytes']} B, lavapipe_excluded={res['lavapipe_excluded']})"
+                ),
                 f"Delta manifest: {res['delta_manifest_relpath'] or 'none'}",
-                "Reused manifests: " + ", ".join(m["repo_relpath"] for m in res["reused_manifests"]),
+                "Reused manifests: "
+                + ", ".join(m["repo_relpath"] for m in res["reused_manifests"]),
             ]
             _emit(res, args.format, lines)
             return 0
 
         if args.command == "plan":
-            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            in_dirs = (
+                args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            )
             res = plan_clean_base(in_dirs, profile=args.profile)
             lines = [
                 f"Profile: {res['profile']} (ready={res['ready']}, boot_ready={res['boot_ready']})",
-                f"Packages: {res['verified_package_count']}/{res['expected_package_count']} verified "
-                f"({res['total_compressed_bytes']} B compressed)",
+                (
+                    f"Packages: {res['verified_package_count']}/{res['expected_package_count']} verified "
+                    f"({res['total_compressed_bytes']} B compressed)"
+                ),
             ]
             if res["errors"]:
                 lines.extend(f"  ERROR: {e}" for e in res["errors"])
@@ -132,7 +193,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ready"] else 1
 
         if args.command == "build":
-            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            in_dirs = (
+                args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            )
             res = build_clean_base(in_dirs, args.output, profile=args.profile)
             c = res["counts"]
             lines = [

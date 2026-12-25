@@ -17,8 +17,7 @@ NETWORK_DIR = Path(__file__).resolve().parent
 if str(NETWORK_DIR) not in sys.path:
     sys.path.insert(0, str(NETWORK_DIR))
 
-import check_network as cn  # noqa: E402
-
+import check_network as cn
 
 SAMPLE_FIXED_NM_OUTPUT = """\
 # NetworkManager configuration: /etc/NetworkManager/NetworkManager.conf, /usr/lib/NetworkManager/conf.d/{10-steamos-defaults.conf,20-connectivity.conf,20-wlanap-unmanaged.conf,30-wifi-no-power-save.conf}, /etc/NetworkManager/conf.d/{45-frico-pico4-wifi-backend.conf,50-pico4-wifi-address.conf,50-pico4-wifi-autoconnect.conf}
@@ -107,12 +106,16 @@ class OfflineUnitTests(unittest.TestCase):
         self.assertEqual(len(delta), 19)
         self.assertEqual(len(reused), 14)
         self.assertFalse(set(delta) & set(reused))
-        self.assertEqual(set(resolved["kernel_files"]), {"config", "sm8250-pico4-phoenix.dtb"})
+        self.assertEqual(
+            set(resolved["kernel_files"]), {"config", "sm8250-pico4-phoenix.dtb"}
+        )
         for fn, rec in delta.items():
             self.assertRegex(rec["sha256"], re.compile(r"^[0-9a-f]{64}$"), fn)
             self.assertIsInstance(rec["size_bytes"], int)
             self.assertGreater(rec["size_bytes"], 0)
-            self.assertTrue(rec["url"].startswith("https://holo-packages.steamos.cloud/"), fn)
+            self.assertTrue(
+                rec["url"].startswith("https://holo-packages.steamos.cloud/"), fn
+            )
             self.assertTrue(rec["overpressure_lock_match"], fn)
             self.assertTrue(rec["licenses"], fn)
         self.assertEqual(
@@ -145,33 +148,72 @@ class OfflineUnitTests(unittest.TestCase):
         )
 
         as_is = cn.parse_nm_print_config(SAMPLE_AS_IS_NM_OUTPUT)
-        self.assertEqual(as_is.get_effective("device", "wifi.backend"), ("wpa_supplicant", "default"))
+        self.assertEqual(
+            as_is.get_effective("device", "wifi.backend"), ("wpa_supplicant", "default")
+        )
         errs = cn.validate_nm_effective_config(as_is, require_iwd=True)
-        self.assertTrue(any("wifi.backend" in e and "wpa_supplicant" in e for e in errs), errs)
+        self.assertTrue(
+            any("wifi.backend" in e and "wpa_supplicant" in e for e in errs), errs
+        )
 
     def test_nm_validator_rejects_security_privacy_and_device_regressions(self) -> None:
         cases = [
             ("wifi.backend=iwd", "wifi.backend=bogus", "invalid value"),
-            ("wifi.iwd.autoconnect=false", "wifi.iwd.autoconnect=true", "wifi.iwd.autoconnect"),
-            ("wifi.cloned-mac-address=preserve", "wifi.cloned-mac-address=random", "cloned-mac-address"),
+            (
+                "wifi.iwd.autoconnect=false",
+                "wifi.iwd.autoconnect=true",
+                "wifi.iwd.autoconnect",
+            ),
+            (
+                "wifi.cloned-mac-address=preserve",
+                "wifi.cloned-mac-address=random",
+                "cloned-mac-address",
+            ),
             ("# auth-polkit=true", "auth-polkit=false", "auth-polkit"),
             ("ipv6.ip6-privacy=2", "ipv6.ip6-privacy=0", "ipv6.ip6-privacy"),
             ("wifi.powersave=2", "wifi.powersave=3", "wifi.powersave"),
-            ("unmanaged-devices=interface-name:wlanap", "unmanaged-devices=interface-name:wlan0", "unmanaged-devices"),
-            ("wifi.iwd.autoconnect=false", "wifi.iwd.autoconnect=false\nwifi.scan-rand-mac-address=no", "scan-rand-mac-address"),
+            (
+                "unmanaged-devices=interface-name:wlanap",
+                "unmanaged-devices=interface-name:wlan0",
+                "unmanaged-devices",
+            ),
+            (
+                "wifi.iwd.autoconnect=false",
+                "wifi.iwd.autoconnect=false\nwifi.scan-rand-mac-address=no",
+                "scan-rand-mac-address",
+            ),
         ]
         for old, new, expected_sub in cases:
             with self.subTest(expected=expected_sub):
-                parsed = cn.parse_nm_print_config(SAMPLE_FIXED_NM_OUTPUT.replace(old, new, 1))
+                parsed = cn.parse_nm_print_config(
+                    SAMPLE_FIXED_NM_OUTPUT.replace(old, new, 1)
+                )
                 errs = cn.validate_nm_effective_config(parsed)
-                self.assertTrue(any(expected_sub in e for e in errs), f"Expected {expected_sub!r} in {errs}")
+                self.assertTrue(
+                    any(expected_sub in e for e in errs),
+                    f"Expected {expected_sub!r} in {errs}",
+                )
 
     def test_iwd_and_bluez_configs_positive_and_negative(self) -> None:
         self.assertEqual(cn.validate_iwd_config(SAMPLE_PICO4_IWD_CONF), [])
-        self.assertTrue(cn.validate_iwd_config("[DriverQuirks]\nDefaultInterface=ath12k\n"))
-        self.assertTrue(cn.validate_iwd_config("[General]\nUseDefaultInterface=true\n[DriverQuirks]\nDefaultInterface=ath11k_pci\n"))
-        self.assertTrue(cn.validate_iwd_config("[General]\nEnableNetworkConfiguration=true\n[DriverQuirks]\nDefaultInterface=ath11k_pci\n"))
-        self.assertTrue(cn.validate_iwd_config("[DriverQuirks]\nDefaultInterface=ath11k_pci\n[Security]\nPassphrase=do-not-store\n"))
+        self.assertTrue(
+            cn.validate_iwd_config("[DriverQuirks]\nDefaultInterface=ath12k\n")
+        )
+        self.assertTrue(
+            cn.validate_iwd_config(
+                "[General]\nUseDefaultInterface=true\n[DriverQuirks]\nDefaultInterface=ath11k_pci\n"
+            )
+        )
+        self.assertTrue(
+            cn.validate_iwd_config(
+                "[General]\nEnableNetworkConfiguration=true\n[DriverQuirks]\nDefaultInterface=ath11k_pci\n"
+            )
+        )
+        self.assertTrue(
+            cn.validate_iwd_config(
+                "[DriverQuirks]\nDefaultInterface=ath11k_pci\n[Security]\nPassphrase=do-not-store\n"
+            )
+        )
 
         bz_ok = cn.validate_bluez_configs(SAMPLE_BLUEZ_MAIN, SAMPLE_BLUEZ_INPUT)
         self.assertTrue(bz_ok["passed"], bz_ok["errors"])
@@ -210,7 +252,11 @@ class OfflineUnitTests(unittest.TestCase):
         self.assertEqual(misordered["winning_file"], "80-iwd.link")
 
         bad_mac = cn.validate_link_policy(
-            {"10-pico4-wlan.link": SAMPLE_PICO4_LINK.replace("MACAddressPolicy=none", "MACAddressPolicy=persistent")}
+            {
+                "10-pico4-wlan.link": SAMPLE_PICO4_LINK.replace(
+                    "MACAddressPolicy=none", "MACAddressPolicy=persistent"
+                )
+            }
         )
         self.assertFalse(bad_mac["passed"])
 
@@ -239,7 +285,12 @@ class OfflineUnitTests(unittest.TestCase):
 
             bad_cfg = tdp / "bad.config"
             bad_cfg.write_text(
-                "\n".join(l for l in cfg_lines if not l.startswith("CONFIG_POWER_SEQUENCING_QCOM_WCN=")) + "\n",
+                "\n".join(
+                    l
+                    for l in cfg_lines
+                    if not l.startswith("CONFIG_POWER_SEQUENCING_QCOM_WCN=")
+                )
+                + "\n",
                 encoding="utf-8",
             )
             bad_dts = tdp / "bad.dts"
@@ -250,17 +301,25 @@ class OfflineUnitTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            bad_rep = cn.validate_kernel_and_dtb_qca6390(bad_cfg, bad_dts, verify_pins=False)
+            bad_rep = cn.validate_kernel_and_dtb_qca6390(
+                bad_cfg, bad_dts, verify_pins=False
+            )
             self.assertFalse(bad_rep["passed"])
-            self.assertTrue(any("CONFIG_POWER_SEQUENCING_QCOM_WCN" in e for e in bad_rep["errors"]))
+            self.assertTrue(
+                any("CONFIG_POWER_SEQUENCING_QCOM_WCN" in e for e in bad_rep["errors"])
+            )
             self.assertTrue(any("qcom,qca6390-bt" in e for e in bad_rep["errors"]))
 
     def test_sandbox_runner_refuses_daemon_or_disallowed_flags(self) -> None:
         dummy = Path("/nonexistent")
-        for bad_args in ((), ("--no-daemon",), ("--print-config", "--no-daemon"), ("--pid-file=/tmp/x",)):
-            with self.subTest(args=bad_args):
-                with self.assertRaises(cn.NetworkCompatError):
-                    cn.run_isolated_nm_print_config(dummy, dummy, nm_args=bad_args)
+        for bad_args in (
+            (),
+            ("--no-daemon",),
+            ("--print-config", "--no-daemon"),
+            ("--pid-file=/tmp/x",),
+        ):
+            with self.subTest(args=bad_args), self.assertRaises(cn.NetworkCompatError):
+                cn.run_isolated_nm_print_config(dummy, dummy, nm_args=bad_args)
 
     def test_overlay_ingests_cleanly_into_frico_system_vfs(self) -> None:
         _, _, sys_vfs, _, _, _, _, _ = cn._import_sibling_apis()
@@ -289,12 +348,18 @@ class StagedArm64NetworkManagerIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         raw = os.environ.get("FRICO_NETWORK_STAGED_DIR", "").strip()
         if not raw:
-            raise unittest.SkipTest("Set FRICO_NETWORK_STAGED_DIR to run staged ARM64 NetworkManager integration tests")
+            raise unittest.SkipTest(
+                "Set FRICO_NETWORK_STAGED_DIR to run staged ARM64 NetworkManager integration tests"
+            )
         dirs = tuple(Path(p) for p in raw.split(os.pathsep) if p.strip())
         if not dirs or not all(d.is_dir() for d in dirs):
-            raise unittest.SkipTest(f"FRICO_NETWORK_STAGED_DIR contains missing directory: {raw}")
+            raise unittest.SkipTest(
+                f"FRICO_NETWORK_STAGED_DIR contains missing directory: {raw}"
+            )
         if not shutil.which("bwrap") or not shutil.which("qemu-aarch64"):
-            raise unittest.SkipTest("bwrap and qemu-aarch64 are required for ARM64 sandbox integration tests")
+            raise unittest.SkipTest(
+                "bwrap and qemu-aarch64 are required for ARM64 sandbox integration tests"
+            )
         cls.staged_dirs = dirs
 
     def _work_dir(self) -> Path:
@@ -306,7 +371,9 @@ class StagedArm64NetworkManagerIntegrationTests(unittest.TestCase):
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["verified_package_count"], 33)
         self.assertEqual(report["nm_version"]["observed"], "1.52.1-1.1")
-        self.assertTrue(report["baseline_upstream_as_is"]["reproduces_wpa_supplicant_gap"])
+        self.assertTrue(
+            report["baseline_upstream_as_is"]["reproduces_wpa_supplicant_gap"]
+        )
         self.assertEqual(
             report["fixed_with_frico_dropin"]["effective"]["wifi.backend"],
             ["iwd", "active"],
@@ -323,10 +390,22 @@ class StagedArm64NetworkManagerIntegrationTests(unittest.TestCase):
             report["fixed_with_frico_dropin"]["effective"]["ipv6.ip6-privacy"],
             ["2", "active"],
         )
-        self.assertTrue(report["negative_and_precedence_checks"]["override_99_valve_works"])
-        self.assertTrue(report["negative_and_precedence_checks"]["malformed_ini_rejected_by_nm"]["passed"])
-        self.assertTrue(report["negative_and_precedence_checks"]["invalid_backend_caught"])
-        self.assertTrue(report["negative_and_precedence_checks"]["privacy_and_polkit_regressions_caught"])
+        self.assertTrue(
+            report["negative_and_precedence_checks"]["override_99_valve_works"]
+        )
+        self.assertTrue(
+            report["negative_and_precedence_checks"]["malformed_ini_rejected_by_nm"][
+                "passed"
+            ]
+        )
+        self.assertTrue(
+            report["negative_and_precedence_checks"]["invalid_backend_caught"]
+        )
+        self.assertTrue(
+            report["negative_and_precedence_checks"][
+                "privacy_and_polkit_regressions_caught"
+            ]
+        )
         self.assertTrue(report["iwd_main_conf"]["passed"])
         self.assertTrue(report["systemd_link_policy"]["passed"])
         self.assertTrue(report["bluez_configs"]["passed"])
@@ -368,7 +447,9 @@ class StagedArm64NetworkManagerIntegrationTests(unittest.TestCase):
             )
             empty_etc = sandbox_root / "empty_etc"
             (empty_etc / "NetworkManager/conf.d").mkdir(parents=True)
-            (empty_etc / "NetworkManager/NetworkManager.conf").write_text("# empty\n", encoding="utf-8")
+            (empty_etc / "NetworkManager/NetworkManager.conf").write_text(
+                "# empty\n", encoding="utf-8"
+            )
             empty_res = cn.run_isolated_nm_print_config(staged["usr_dir"], empty_etc)
             self.assertEqual(empty_res.returncode, 0, empty_res.stderr)
             empty_parsed = cn.parse_nm_print_config(empty_res.stdout)
@@ -381,15 +462,25 @@ class StagedArm64NetworkManagerIntegrationTests(unittest.TestCase):
                     "--unshare-all",
                     "--die-with-parent",
                     "--clearenv",
-                    "--tmpfs", "/",
-                    "--proc", "/proc",
-                    "--ro-bind", "/usr", "/usr",
-                    "--symlink", "usr/lib", "/lib",
-                    "--symlink", "usr/lib64", "/lib64",
+                    "--tmpfs",
+                    "/",
+                    "--proc",
+                    "/proc",
+                    "--ro-bind",
+                    "/usr",
+                    "/usr",
+                    "--symlink",
+                    "usr/lib",
+                    "/lib",
+                    "--symlink",
+                    "usr/lib64",
+                    "/lib64",
                     "/usr/bin/python3",
                     "-c",
-                    "import os; print(sorted(os.listdir('/proc/net/dev_snmp6') if os.path.isdir('/proc/net/dev_snmp6') else []));"
-                    "print('etc_passwd=', os.path.exists('/etc/passwd'), 'sys=', os.path.exists('/sys'), 'dbus=', os.path.exists('/run/dbus/system_bus_socket'))",
+                    (
+                        "import os; print(sorted(os.listdir('/proc/net/dev_snmp6') if os.path.isdir('/proc/net/dev_snmp6') else []));"
+                        "print('etc_passwd=', os.path.exists('/etc/passwd'), 'sys=', os.path.exists('/sys'), 'dbus=', os.path.exists('/run/dbus/system_bus_socket'))"
+                    ),
                 ],
                 capture_output=True,
                 text=True,

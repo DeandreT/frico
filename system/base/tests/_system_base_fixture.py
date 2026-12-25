@@ -4,17 +4,61 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from compression import zstd
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 import hashlib
 import io
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tarfile
 import tempfile
-from typing import Any
+from typing import IO, Any
 import unittest
+
+if sys.version_info >= (3, 14):
+    try:
+        from compression import zstd as _stdlib_zstd
+    except ImportError:
+        _stdlib_zstd = None
+else:
+    _stdlib_zstd = None
+
+
+def compress_zstd(raw: bytes) -> bytes:
+    """Compress bytes to a zstd frame using stdlib compression.zstd or host zstd."""
+    if _stdlib_zstd is not None:
+        return _stdlib_zstd.compress(raw)
+    proc = subprocess.run(
+        ["zstd", "-q", "-c", "-"],
+        input=raw,
+        capture_output=True,
+        check=True,
+    )
+    return proc.stdout
+
+
+@contextmanager
+def open_zstd_writer(buf: io.BytesIO) -> Generator[IO[bytes], None, None]:
+    """Yield a binary writer whose compressed zstd output is appended to ``buf``."""
+    if _stdlib_zstd is not None:
+        with _stdlib_zstd.open(buf, mode="wb") as zf:
+            yield zf
+        return
+    # The decoded-limit fixture exceeds 200 MiB; keep the raw tar off heap.
+    with tempfile.TemporaryFile() as raw:
+        yield raw
+        raw.seek(0)
+        proc = subprocess.run(
+            ["zstd", "-q", "-c", "-"],
+            stdin=raw,
+            capture_output=True,
+            check=True,
+        )
+    buf.write(proc.stdout)
+
 
 SYSTEMD_DBUS_POLICIES = {
     f"usr/share/dbus-1/system.d/{name}.conf": (
@@ -171,7 +215,7 @@ def _write_pkg_tar_zst(
                 tf.addfile(ti)
             else:
                 raise AssertionError(f"Unsupported kind: {kind}")
-    compressed = zstd.compress(tar_buf.getvalue())
+    compressed = compress_zstd(tar_buf.getvalue())
     dest.write_bytes(compressed)
     return len(compressed), hashlib.sha256(compressed).hexdigest()
 

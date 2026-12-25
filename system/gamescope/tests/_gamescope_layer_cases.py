@@ -355,24 +355,38 @@ class LayerCases(unittest.TestCase):
                 redirect_stdout(cli_output),
             ):
                 rc = cli_main(
-                    ["verify", str(output), "--manifest", str(manifest), "--format", "json"]
+                    [
+                        "verify",
+                        str(output),
+                        "--manifest",
+                        str(manifest),
+                        "--format",
+                        "json",
+                    ]
                 )
             report = json.loads(cli_output.getvalue())
             self.assertEqual(rc, 0, report)
             self.assertTrue(report["verified"], report["errors"])
-            self.assertEqual(report["overlay_tree_sha256"], built["overlay_tree_sha256"])
+            self.assertEqual(
+                report["overlay_tree_sha256"], built["overlay_tree_sha256"]
+            )
             self.assertEqual(
                 report["manifest_sha256"], hashlib.sha256(manifest_bytes).hexdigest()
             )
             run.assert_called_once()
             payload = run.call_args.args[0]
             self.assertLessEqual(len(payload), 64 * 1024)
-            self.assertEqual(json.loads(payload), {
-                "operation": "verify_staged_tree", "policy": "gamescope_materialized",
-                "variant": "layer", "root_hex": os.fsencode(output).hex(),
-                "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
-                "max_file_bytes": MAX_ARCHIVE_FILE_BYTES,
-            })
+            self.assertEqual(
+                json.loads(payload),
+                {
+                    "operation": "verify_staged_tree",
+                    "policy": "gamescope_materialized",
+                    "variant": "layer",
+                    "root_hex": os.fsencode(output).hex(),
+                    "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                    "max_file_bytes": MAX_ARCHIVE_FILE_BYTES,
+                },
+            )
 
     def test_verify_materialized_files_refuses_changes_and_absent_engine(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-gs-file-change-") as tmp_str:
@@ -395,6 +409,7 @@ class LayerCases(unittest.TestCase):
                 ("fifo", "Refusing special non-regular/non-dir node"),
                 ("oversize", "exceeds size limit"),
             ):
+
                 def change_before_tree_read(
                     payload: bytes,
                     *,
@@ -424,7 +439,9 @@ class LayerCases(unittest.TestCase):
                         bridge, "_run_request", side_effect=change_before_tree_read
                     ) as checked,
                 ):
-                    result = verify_gamescope_layer(output, delta_manifest_path=manifest)
+                    result = verify_gamescope_layer(
+                        output, delta_manifest_path=manifest
+                    )
                     self.assertFalse(result["verified"])
                     self.assertTrue(
                         any(
@@ -452,7 +469,10 @@ class LayerCases(unittest.TestCase):
                 result["errors"],
             )
             checked.assert_called_once()
-            self.assertEqual(json.loads(checked.call_args.args[0])["policy"], "gamescope_materialized")
+            self.assertEqual(
+                json.loads(checked.call_args.args[0])["policy"],
+                "gamescope_materialized",
+            )
             extra.rename(leaf)
 
             stage_manifest = output / "manifest.json"
@@ -465,7 +485,10 @@ class LayerCases(unittest.TestCase):
             with mock.patch.object(bridge, "_run_request", swap_manifest):
                 report = verify_gamescope_layer(output, delta_manifest_path=manifest)
             self.assertFalse(report["verified"])
-            self.assertIn("Gamescope tree could not use the exact manifest bytes", report["errors"])
+            self.assertIn(
+                "Gamescope tree could not use the exact manifest bytes",
+                report["errors"],
+            )
             stage_manifest.write_bytes(original_manifest)
 
             def swap_root(payload: bytes) -> tuple[int, bytes]:
@@ -477,7 +500,10 @@ class LayerCases(unittest.TestCase):
             with mock.patch.object(bridge, "_run_request", swap_root):
                 report = verify_gamescope_layer(output, delta_manifest_path=manifest)
             self.assertFalse(report["verified"])
-            self.assertIn("Cannot safely open private Gamescope stage or its tree", report["errors"])
+            self.assertIn(
+                "Cannot safely open private Gamescope stage or its tree",
+                report["errors"],
+            )
             output.unlink()
             output.with_name("saved").rename(output)
 
@@ -488,7 +514,14 @@ class LayerCases(unittest.TestCase):
                 redirect_stdout(cli_output),
             ):
                 rc = cli_main(
-                    ["verify", str(output), "--manifest", str(manifest), "--format", "json"]
+                    [
+                        "verify",
+                        str(output),
+                        "--manifest",
+                        str(manifest),
+                        "--format",
+                        "json",
+                    ]
                 )
             report = json.loads(cli_output.getvalue())
             self.assertEqual(rc, 1)

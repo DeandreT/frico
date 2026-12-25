@@ -41,11 +41,12 @@ def _import_sibling_apis() -> tuple[Any, Any, Any, Any, Any, Any, Any, Any]:
     import frico_board.fdt as board_fdt
     import frico_board.kconfig as board_kconfig
     import frico_native.pins as native_pins
+    import frico_target.catalog as target_catalog
+    import frico_target.safety as target_safety
+
     import frico_system.contract as sys_contract
     import frico_system.integrity as sys_integrity
     import frico_system.vfs as sys_vfs
-    import frico_target.catalog as target_catalog
-    import frico_target.safety as target_safety
 
     return (
         sys_contract,
