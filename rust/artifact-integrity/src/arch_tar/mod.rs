@@ -25,12 +25,27 @@ const METADATA_BUDGET: u64 = 16 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Vfs,
+    Selective,
+}
+
 /// The only wire input is a TAR stream at offset zero; all output is index
 /// metadata. Refusal codes never contain archive-controlled data.
 pub fn serve(input: impl Read, output: impl Write) -> u8 {
+    serve_profile(input, output, Profile::Vfs)
+}
+
+/// Retain effective names and entry types for policy-specific selection.
+pub fn serve_selective(input: impl Read, output: impl Write) -> u8 {
+    serve_profile(input, output, Profile::Selective)
+}
+
+fn serve_profile(input: impl Read, output: impl Write, profile: Profile) -> u8 {
     let mut output = BufWriter::new(output);
     let mut index_bytes = 0;
-    let status = match index(input, &mut output, &mut index_bytes) {
+    let status = match index(input, &mut output, &mut index_bytes, profile) {
         Ok(()) => 0,
         Err(code) => {
             let _ = serde_json::to_writer(&mut output, &Record::Refused { code });
@@ -46,6 +61,8 @@ pub fn serve(input: impl Read, output: impl Write) -> u8 {
 enum Record<'a> {
     Header {
         version: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profile: Option<&'static str>,
     },
     Member {
         path: &'a str,
@@ -62,7 +79,7 @@ enum Record<'a> {
     Complete {
         bytes: u64,
         members: usize,
-        pkginfo: PackageInfo,
+        pkginfo: Option<PackageInfo>,
         install_scripts: usize,
     },
     Refused {
@@ -81,12 +98,25 @@ fn write_record(output: &mut impl Write, record: &Record<'_>, total: &mut usize)
     output.write_all(b"\n").map_err(|_| "index_write")
 }
 
-fn index(input: impl Read, output: &mut impl Write, index_bytes: &mut usize) -> Result<()> {
+fn index(
+    input: impl Read,
+    output: &mut impl Write,
+    index_bytes: &mut usize,
+    profile: Profile,
+) -> Result<()> {
     let mut input = Input {
         reader: input,
         offset: 0,
     };
-    write_record(output, &Record::Header { version: 1 }, index_bytes)?;
+    let selective = profile == Profile::Selective;
+    write_record(
+        output,
+        &Record::Header {
+            version: 1,
+            profile: selective.then_some("selective"),
+        },
+        index_bytes,
+    )?;
     let mut global = Extensions::default();
     let mut local = Extensions::default();
     let mut metadata_left = METADATA_BUDGET;
@@ -101,13 +131,15 @@ fn index(input: impl Read, output: &mut impl Write, index_bytes: &mut usize) -> 
                 return Err("orphan_extension");
             }
             input.finish()?;
-            let pkginfo = info.ok_or("missing_pkginfo")?;
+            if !selective && info.is_none() {
+                return Err("missing_pkginfo");
+            }
             return write_record(
                 output,
                 &Record::Complete {
                     bytes: input.offset,
                     members,
-                    pkginfo,
+                    pkginfo: info,
                     install_scripts: installs,
                 },
                 index_bytes,
@@ -121,7 +153,7 @@ fn index(input: impl Read, output: &mut impl Write, index_bytes: &mut usize) -> 
             continue;
         }
 
-        let member = header.effective(&global, std::mem::take(&mut local))?;
+        let member = header.effective(&global, std::mem::take(&mut local), profile)?;
         let path = normalize(&member.path)?;
         let root_kind = classify(&member.path, &path)?;
         let offset = input.offset;
@@ -129,27 +161,32 @@ fn index(input: impl Read, output: &mut impl Write, index_bytes: &mut usize) -> 
             return Err("nonfile_payload");
         }
         let link = validate_link(&path, member.kind, member.link.as_deref())?;
+        if selective && root_kind.is_metadata() && member.kind != MemberKind::File {
+            return Err("invalid_package_metadata_type");
+        }
         match root_kind {
             RootKind::PkgInfo => {
                 if member.kind != MemberKind::File {
                     return Err("invalid_pkginfo");
                 }
                 let data = input.metadata(member.size, META_LIMIT, &mut metadata_left)?;
-                info = Some(PackageInfo::parse(&data)?);
+                info = Some(PackageInfo::parse(&data, selective)?);
             }
             RootKind::Install => {
                 installs += 1;
                 input.skip(member.size)?;
             }
             RootKind::Metadata => input.skip(member.size)?,
-            RootKind::Root if member.kind == MemberKind::Directory => {}
-            RootKind::Root => return Err("invalid_root_member"),
-            RootKind::Payload => {
+            RootKind::Root if member.kind != MemberKind::Directory => {
+                return Err("invalid_root_member");
+            }
+            RootKind::Root if !selective => {}
+            RootKind::Root | RootKind::Payload => {
                 input.skip(member.size)?;
                 write_record(
                     output,
                     &Record::Member {
-                        path: &path,
+                        path: if selective { &member.path } else { &path },
                         path_chars: member.path.chars().count(),
                         kind: member.kind,
                         mode: member.mode,

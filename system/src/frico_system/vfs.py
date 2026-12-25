@@ -18,9 +18,16 @@ import stat
 import tarfile as _tarfile
 from typing import Any, BinaryIO
 
-from . import _vfs_archives, _vfs_local, _vfs_paths, _vfs_records, _vfs_tar
+from . import (
+    _archive_codec,
+    _vfs_archives,
+    _vfs_local,
+    _vfs_paths,
+    _vfs_records,
+    _vfs_tar,
+)
+from ._archive_codec import ArchiveStream, ReadableStream
 from ._file_integrity import verified_package_snapshot
-from ._vfs_archives import ArchiveStream, ReadableStream
 from ._vfs_records import PackageRecord, ResourceLimits, VfsEntry, VfsError
 from .contract import DEFAULT_SOURCE_DATE_EPOCH, validate_package_license_policy
 from .integrity import (
@@ -39,17 +46,17 @@ _USR_MERGE_CANONICAL_TARGET = _vfs_paths._USR_MERGE_CANONICAL_TARGET
 _USR_MERGE_SYMLINK_MAP = _vfs_paths._USR_MERGE_SYMLINK_MAP
 _SHARED_SYSTEM_DIRS = _vfs_paths._SHARED_SYSTEM_DIRS
 _ELF_MACHINES = _vfs_records._ELF_MACHINES
-_stdlib_zstd = _vfs_archives.load_stdlib_zstd()
-_find_system_binary = _vfs_archives._find_system_binary
+_stdlib_zstd = _archive_codec.load_stdlib_zstd()
+_find_system_binary = _archive_codec.find_system_binary
 _compute_relative_symlink = _vfs_paths._compute_relative_symlink
 normalize_virtual_path = _vfs_paths.normalize_virtual_path
 resolve_virtual_symlink = _vfs_paths.resolve_virtual_symlink
-bz2 = _vfs_archives.bz2
-gzip = _vfs_archives.gzip
-lzma = _vfs_archives.lzma
+bz2 = _archive_codec.bz2
+gzip = _archive_codec.gzip
+lzma = _archive_codec.lzma
 shutil = _shutil
 struct = _vfs_records.struct
-subprocess = _vfs_archives.subprocess
+subprocess = _archive_codec.subprocess
 tarfile = _tarfile
 
 
@@ -83,10 +90,8 @@ def parse_pkginfo(raw: bytes) -> dict[str, Any]:
     return _vfs_archives.parse_pkginfo(raw, MAX_PKGINFO_BYTES)
 
 
-def _open_archive_stream(
-    pkg_path: Path, *, snapshot: BinaryIO | None = None
-) -> ArchiveStream:
-    return _vfs_archives._open_archive_stream(
+def _open_archive_stream(pkg_path: Path, *, snapshot: BinaryIO) -> ArchiveStream:
+    return _archive_codec.open_archive_stream(
         pkg_path,
         stdlib_zstd=_stdlib_zstd,
         find_binary=_find_system_binary,

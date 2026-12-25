@@ -19,7 +19,7 @@ pub(super) struct PackageInfo {
 }
 
 impl PackageInfo {
-    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+    pub(super) fn parse(bytes: &[u8], strict: bool) -> Result<Self> {
         let text = std::str::from_utf8(bytes).map_err(|_| "invalid_pkginfo_utf8")?;
         let mut facts = Self::default();
         let mut fields = [
@@ -29,13 +29,19 @@ impl PackageInfo {
             ("pkgdesc", &mut facts.pkgdesc, false),
         ];
         for line in text.split(is_line_separator).map(strip) {
-            if line.starts_with('#') {
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else {
+                if strict {
+                    return Err("invalid_pkginfo");
+                }
                 continue;
             };
             let (key, value) = (strip(key), strip(value));
+            if strict && (key.is_empty() || key.contains('\0') || value.contains('\0')) {
+                return Err("invalid_pkginfo");
+            }
             if key == "license" {
                 if !value.is_empty() {
                     facts.licenses.push(value.to_owned());
@@ -47,6 +53,10 @@ impl PackageInfo {
                 field.push_str(value);
                 *seen = true;
             }
+        }
+        if strict && (facts.pkgname.is_empty() || facts.pkgver.is_empty() || facts.arch.is_empty())
+        {
+            return Err("invalid_pkginfo");
         }
         Ok(facts)
     }
@@ -95,6 +105,12 @@ pub(super) enum RootKind {
     Install,
     Metadata,
     Payload,
+}
+
+impl RootKind {
+    pub(super) fn is_metadata(&self) -> bool {
+        matches!(self, Self::PkgInfo | Self::Install | Self::Metadata)
+    }
 }
 
 pub(super) fn classify(raw: &str, path: &str) -> Result<RootKind> {

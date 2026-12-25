@@ -42,6 +42,8 @@ enum Command {
     #[command(hide = true)]
     ArchTarIndexV1,
     #[command(hide = true)]
+    ArchTarSelectV1,
+    #[command(hide = true)]
     InspectImageV1,
     #[command(hide = true)]
     ElfSessionV1 { role: elf_session::Role },
@@ -227,6 +229,10 @@ fn main() -> ExitCode {
     let format = cli.format;
     match cli.command {
         Command::ArchTarIndexV1 => ExitCode::from(artifact_integrity::arch_tar::serve(
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )),
+        Command::ArchTarSelectV1 => ExitCode::from(artifact_integrity::arch_tar::serve_selective(
             io::stdin().lock(),
             io::stdout().lock(),
         )),
