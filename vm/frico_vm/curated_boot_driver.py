@@ -21,8 +21,14 @@ Ordinary host CLI invocation (from the repository root with paired installed Rus
         --packages /abs/path/to/verified-foss-inputs \\
         --work-dir /abs/path/to/private-0700-work
 
-    # 2. Isolated FOSS-only ARM64 QEMU composed boot proof (systemd PID 1, RO Btrfs, RAM tmpfs)
+    # 2. Minimal isolated FOSS-only ARM64 QEMU composed boot proof (systemd PID 1, RO Btrfs, RAM tmpfs)
     PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot \\
+        --packages /abs/path/to/verified-foss-inputs \\
+        --kernel-gzip /abs/path/to/phoenix-7.2-15-Image.gz \\
+        --work-dir /abs/path/to/private-0700-work
+
+    # 3. Composed boot plus core services, system D-Bus properties, and target-loader verification
+    PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot-services \\
         --packages /abs/path/to/verified-foss-inputs \\
         --kernel-gzip /abs/path/to/phoenix-7.2-15-Image.gz \\
         --work-dir /abs/path/to/private-0700-work
@@ -74,11 +80,14 @@ from .initramfs import CpioEntry, encode_cpio_newc
 
 __all__ = [
     "FOSS_COMPOSE_BOOT_PROTOCOL",
+    "FOSS_COMPOSE_SERVICES_PROTOCOL",
     "KERNEL_CMDLINE",
     "BootErrorCode",
     "CuratedBootReport",
+    "CuratedServicesChecks",
     "assemble_curated_boot_initramfs",
     "boot_curated_fixture",
+    "boot_curated_services_fixture",
     "build_curated_boot_qemu_command",
     "main",
     "verify_guest_source_bundle",
@@ -86,6 +95,10 @@ __all__ = [
 ]
 
 FOSS_COMPOSE_BOOT_PROTOCOL: Literal["foss-compose-boot-v1"] = "foss-compose-boot-v1"
+FOSS_COMPOSE_SERVICES_PROTOCOL: Literal["foss-compose-services-v1"] = (
+    "foss-compose-services-v1"
+)
+_BOOT_SERVICES_MARKER_BYTES = b"foss-compose-services-v1\n"
 KERNEL_CMDLINE = "console=ttyAMA0,115200 rdinit=/init panic=-1 loglevel=4"
 _QEMU_BIN = Path("/usr/bin/qemu-system-aarch64")
 _CARGO_BIN = Path("/usr/bin/cargo")
@@ -125,7 +138,7 @@ _BOOT_MESSAGES: dict[BootErrorCode, str] = {
     "fixture_expired": "The curated fixture hold expired or was already consumed. Stage a fresh fixture.",
     "fixture_inputs": "The fixed PICO 4 FOSS inputs failed staging or verification.",
     "fixture_tool_failed": "An installed offline host tool was unavailable, timed out or failed.",
-    "boot_incomplete": "The curated guest did not emit both the handoff and pass evidence lines.",
+    "boot_incomplete": "The curated guest did not emit all required boot evidence lines.",
     "boot_context_mismatch": "The curated guest reported a context digest that does not match the expected run.",
     "boot_invalid_evidence": "The curated guest emitted malformed, out-of-order or unexpected boot evidence.",
     "boot_unclean_shutdown": "The curated guest did not reach clean kernel poweroff after passing.",
@@ -152,10 +165,23 @@ _INITRAMFS_RESERVED = frozenset(
         "init",
         "boot-witness",
         "boot-nonce",
+        "boot-services",
         "target-index",
         "foss-root-index",
     }
 )
+
+
+class CuratedServicesChecks(TypedDict):
+    """Explicit boolean outcomes for `foss-compose-services-v1` (no raw bus/process data)."""
+
+    sysusers: bool
+    ldconfig: bool
+    dbus_broker: bool
+    logind: bool
+    systemd1_architecture: bool
+    login1_idle_hint: bool
+    target_loader: bool
 
 
 class _BootReportBase(TypedDict):
@@ -191,6 +217,13 @@ class CuratedBootReport(_BootReportBase, total=False):
     init_sha256: str
     witness_sha256: str
     context_sha256: str
+    services_protocol: Literal["foss-compose-services-v1"]
+    services_digest_sha256: str
+    services_verified: bool
+    core_services_verified: bool
+    system_bus_properties_verified: bool
+    target_loader_verified: bool
+    services_checks: CuratedServicesChecks
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,8 +242,20 @@ _QemuRunner = Callable[
 ]
 
 
-def _empty_boot_report() -> CuratedBootReport:
+def _services_checks(verified: bool) -> CuratedServicesChecks:
     return {
+        "sysusers": verified,
+        "ldconfig": verified,
+        "dbus_broker": verified,
+        "logind": verified,
+        "systemd1_architecture": verified,
+        "login1_idle_hint": verified,
+        "target_loader": verified,
+    }
+
+
+def _empty_boot_report(*, include_boot_services: bool = False) -> CuratedBootReport:
+    report: CuratedBootReport = {
         "passed": False,
         "protocol": FOSS_COMPOSE_BOOT_PROTOCOL,
         "qemu_started": False,
@@ -224,6 +269,14 @@ def _empty_boot_report() -> CuratedBootReport:
         "target_activation_allowed": False,
         "witness_target_path": CURATED_BOOT_WITNESS.witness_target_path,
     }
+    if include_boot_services:
+        report["services_protocol"] = FOSS_COMPOSE_SERVICES_PROTOCOL
+        report["services_verified"] = False
+        report["core_services_verified"] = False
+        report["system_bus_properties_verified"] = False
+        report["target_loader_verified"] = False
+        report["services_checks"] = _services_checks(False)
+    return report
 
 
 def _fail_report(report: CuratedBootReport, code: BootErrorCode) -> CuratedBootReport:
@@ -231,12 +284,24 @@ def _fail_report(report: CuratedBootReport, code: BootErrorCode) -> CuratedBootR
     report["error_message"] = _BOOT_MESSAGES[code]
     report["passed"] = False
     report["effective_systemd_pid1"] = False
+    if "services_verified" in report:
+        report["services_verified"] = False
+        report["core_services_verified"] = False
+        report["system_bus_properties_verified"] = False
+        report["target_loader_verified"] = False
+        report["services_checks"] = _services_checks(False)
     return report
 
 
 def _run_rust_curated(
     operation: Literal[
-        "guest-source", "static-elf", "boot-pins", "boot-context", "boot-evidence"
+        "guest-source",
+        "static-elf",
+        "boot-pins",
+        "boot-context",
+        "boot-evidence",
+        "boot-services-digest",
+        "boot-services-evidence",
     ],
     payload: bytes = b"",
     *,
@@ -440,9 +505,10 @@ def assemble_curated_boot_initramfs(
     witness_elf: bytes,
     nonce: str,
     output: Path,
+    include_boot_services: bool = False,
 ) -> str:
     """Build the fixed `foss-compose-boot-v1` gzip-compressed initramfs and return its SHA-256."""
-    if not _NONCE_RE.fullmatch(nonce):
+    if not _NONCE_RE.fullmatch(nonce) or type(include_boot_services) is not bool:
         raise FixtureError("fixture_invalid")
     w = CURATED_BOOT_WITNESS
     if (
@@ -479,6 +545,12 @@ def assemble_curated_boot_initramfs(
             ),
         )
     )
+    if include_boot_services:
+        entries.append(
+            CpioEntry(
+                "boot-services", stat.S_IFREG | 0o400, _BOOT_SERVICES_MARKER_BYTES
+            )
+        )
     entries.extend(selection.target_snapshot.entries)
     compressed = gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
     return _write_readonly_file(output, compressed)
@@ -560,14 +632,39 @@ def _expected_boot_context(
     return digest
 
 
+def _expected_boot_services_digest(*, context_sha256: str) -> str:
+    if not SHA256.fullmatch(context_sha256):
+        raise FixtureError("fixture_invalid")
+    result = _run_rust_curated(
+        "boot-services-digest", f"{context_sha256}\n".encode("ascii")
+    )
+    if result.returncode == 2 and result.stdout in _RUST_FIXTURE_CODES:
+        raise FixtureError(_RUST_FIXTURE_CODES[result.stdout])
+    if result.returncode != 0:
+        raise FixtureError("fixture_tool_failed")
+    digest = result.stdout.decode("ascii", "replace").strip()
+    if not SHA256.fullmatch(digest):
+        raise FixtureError("fixture_tool_failed")
+    return digest
+
+
 def _verify_boot_evidence(
-    *, nonce: str, expected_context: str, console: bytes
+    *,
+    nonce: str,
+    expected_context: str,
+    console: bytes,
+    require_services: bool = False,
 ) -> tuple[BootErrorCode | None, str]:
     if len(console) > MAX_OUTPUT:
         return "boot_invalid_evidence", "invalid_evidence"
     payload = f"{nonce} {expected_context}\n".encode("ascii") + console
-    result = _run_rust_curated("boot-evidence", payload)
-    if result.returncode == 0 and result.stdout == b"curated_boot_evidence_pass_v1\n":
+    if require_services:
+        result = _run_rust_curated("boot-services-evidence", payload)
+        expected_ok = b"curated_boot_services_evidence_pass_v1\n"
+    else:
+        result = _run_rust_curated("boot-evidence", payload)
+        expected_ok = b"curated_boot_evidence_pass_v1\n"
+    if result.returncode == 0 and result.stdout == expected_ok:
         return None, "pass"
     token = result.stdout.decode("ascii", "replace").strip()
     if token == "boot_incomplete":
@@ -621,9 +718,12 @@ def _run_curated_boot(
         [CuratedFixtureSelection, bytes, bytes, str, Path], str
     ]
     | None = None,
+    include_boot_services: bool = False,
 ) -> CuratedBootReport:
     """Execute the complete host boot lifecycle over an unforgeable curated fixture hold."""
-    report = _empty_boot_report()
+    if type(include_boot_services) is not bool:
+        return _fail_report(_empty_boot_report(), "fixture_invalid")
+    report = _empty_boot_report(include_boot_services=include_boot_services)
     try:
         checked_lease = require_curated_fixture_lease(lease)
         if type(timeout) is not int or not 1 <= timeout <= _MAX_BOOT_TIMEOUT:
@@ -679,6 +779,10 @@ def _run_curated_boot(
                 )
                 report["nonce"] = nonce
                 report["context_sha256"] = expected_context
+                if include_boot_services:
+                    report["services_digest_sha256"] = _expected_boot_services_digest(
+                        context_sha256=expected_context
+                    )
                 if initramfs_builder is None:
                     report["initramfs_sha256"] = assemble_curated_boot_initramfs(
                         selection,
@@ -686,6 +790,7 @@ def _run_curated_boot(
                         witness_elf=witness_bytes,
                         nonce=nonce,
                         output=initramfs_out,
+                        include_boot_services=include_boot_services,
                     )
                 else:
                     report["initramfs_sha256"] = initramfs_builder(
@@ -717,6 +822,7 @@ def _run_curated_boot(
                     nonce=nonce,
                     expected_context=expected_context,
                     console=console,
+                    require_services=include_boot_services,
                 )
                 report["guest_result"] = guest_result
                 report["clean_shutdown"] = (
@@ -733,6 +839,12 @@ def _run_curated_boot(
         if "error" not in report and report["clean_shutdown"]:
             report["passed"] = True
             report["effective_systemd_pid1"] = True
+            if include_boot_services:
+                report["services_verified"] = True
+                report["core_services_verified"] = True
+                report["system_bus_properties_verified"] = True
+                report["target_loader_verified"] = True
+                report["services_checks"] = _services_checks(True)
         return report
     except FixtureError as exc:
         report["volume_byte_identical"] = False
@@ -746,7 +858,7 @@ def boot_curated_fixture(
     work_dir: Path,
     timeout: int = _DEFAULT_BOOT_TIMEOUT,
 ) -> CuratedBootReport:
-    """Production `foss-compose-boot-v1` boot driver over an unforgeable curated lease.
+    """Production `foss-compose-boot-v1` minimal boot driver over an unforgeable curated lease.
 
     Builds static `compose-boot-witness` and `compose-boot-init` offline solely from the
     Rust-verified `vm/compose-boot-init` source bundle and never accepts caller-chosen
@@ -760,6 +872,31 @@ def boot_curated_fixture(
             sel, scratch=scratch
         ),
         timeout=timeout,
+        include_boot_services=False,
+    )
+
+
+def boot_curated_services_fixture(
+    *,
+    lease: CuratedFixtureLease,
+    kernel_gzip: Path,
+    work_dir: Path,
+    timeout: int = _DEFAULT_BOOT_TIMEOUT,
+) -> CuratedBootReport:
+    """Production `foss-compose-services-v1` boot driver over an unforgeable curated lease.
+
+    Stages only the additional root-owned mode-0400 `/boot-services` marker in initramfs
+    and requires the ordered `handoff` -> `services` -> `pass` -> clean poweroff sequence.
+    """
+    return _run_curated_boot(
+        lease=lease,
+        kernel_gzip=kernel_gzip,
+        work_dir=work_dir,
+        artifacts_builder=lambda sel, scratch: _build_trusted_guest_artifacts(
+            sel, scratch=scratch
+        ),
+        timeout=timeout,
+        include_boot_services=True,
     )
 
 
@@ -801,35 +938,48 @@ def _build_cli_parser() -> _FixedArgumentParser:
         help="Private mode-0700 working directory for disposable staging.",
     )
 
-    p_boot = sub.add_parser(
-        "boot",
-        help="Stage, seal, and run the isolated FOSS-only ARM64 QEMU composed boot proof.",
-        allow_abbrev=False,
-    )
-    p_boot.add_argument(
-        "--packages",
-        type=Path,
-        required=True,
-        help="Directory holding the pinned offline FOSS archives, SHA256SUMS, and dsp-runtime.",
-    )
-    p_boot.add_argument(
-        "--kernel-gzip",
-        type=Path,
-        required=True,
-        help="Pinned phoenix-7.2-15-Image.gz kernel archive.",
-    )
-    p_boot.add_argument(
-        "--work-dir",
-        type=Path,
-        required=True,
-        help="Private mode-0700 working directory for disposable staging.",
-    )
-    p_boot.add_argument(
-        "--timeout",
-        type=int,
-        default=_DEFAULT_BOOT_TIMEOUT,
-        help="Bounded QEMU execution timeout in seconds (1..360, default 240).",
-    )
+    for cmd_name, cmd_help in (
+        (
+            "boot",
+            "Stage, seal, and run the minimal isolated FOSS-only ARM64 QEMU composed boot proof.",
+        ),
+        (
+            "boot-services",
+            (
+                "Stage, seal, and run the isolated FOSS-only ARM64 QEMU composed boot plus "
+                "core services, system D-Bus properties, and target-loader verification."
+            ),
+        ),
+    ):
+        p_boot = sub.add_parser(
+            cmd_name,
+            help=cmd_help,
+            allow_abbrev=False,
+        )
+        p_boot.add_argument(
+            "--packages",
+            type=Path,
+            required=True,
+            help="Directory holding the pinned offline FOSS archives, SHA256SUMS, and dsp-runtime.",
+        )
+        p_boot.add_argument(
+            "--kernel-gzip",
+            type=Path,
+            required=True,
+            help="Pinned phoenix-7.2-15-Image.gz kernel archive.",
+        )
+        p_boot.add_argument(
+            "--work-dir",
+            type=Path,
+            required=True,
+            help="Private mode-0700 working directory for disposable staging.",
+        )
+        p_boot.add_argument(
+            "--timeout",
+            type=int,
+            default=_DEFAULT_BOOT_TIMEOUT,
+            help="Bounded QEMU execution timeout in seconds (1..360, default 240).",
+        )
     return parser
 
 
@@ -905,18 +1055,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
+    services_mode = args.command == "boot-services"
     try:
         with prepare_curated_fixture(
             packages=args.packages, work_dir=args.work_dir
         ) as lease:
-            report = boot_curated_fixture(
-                lease=lease,
-                kernel_gzip=args.kernel_gzip,
-                work_dir=args.work_dir,
-                timeout=args.timeout,
-            )
+            if services_mode:
+                report = boot_curated_services_fixture(
+                    lease=lease,
+                    kernel_gzip=args.kernel_gzip,
+                    work_dir=args.work_dir,
+                    timeout=args.timeout,
+                )
+            else:
+                report = boot_curated_fixture(
+                    lease=lease,
+                    kernel_gzip=args.kernel_gzip,
+                    work_dir=args.work_dir,
+                    timeout=args.timeout,
+                )
     except FixtureError as exc:
-        report = _fail_report(_empty_boot_report(), exc.code)
+        report = _fail_report(
+            _empty_boot_report(include_boot_services=services_mode), exc.code
+        )
     print(json.dumps(report, indent=2))
     return 0 if report["passed"] else 2
 

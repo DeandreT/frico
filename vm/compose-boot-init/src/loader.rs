@@ -12,7 +12,11 @@ use std::rc::Rc;
 use crate::elf::{self, DynamicEntry, Header, Segment};
 use crate::mounts::{INSPECT, LOWER};
 use crate::pins::{EXECUTOR_SHA, INTERPRETER, INTERPRETER_SHA, SHUTDOWN_SHA};
-use crate::{Check, EXECUTOR, SHUTDOWN, SYSTEMD, SYSTEMD_SHA, digest};
+use crate::{
+    BUSCTL, BUSCTL_SHA, Check, DBUS_BROKER, DBUS_BROKER_LAUNCH, DBUS_BROKER_LAUNCH_SHA,
+    DBUS_BROKER_SHA, EXECUTOR, JOURNALD, JOURNALD_SHA, LDCONFIG, LDCONFIG_SHA, LOGIND, LOGIND_SHA,
+    SHUTDOWN, SYSTEMCTL, SYSTEMCTL_SHA, SYSTEMD, SYSTEMD_SHA, SYSUSERS, SYSUSERS_SHA, digest,
+};
 
 const MAX_OBJECT: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
@@ -403,6 +407,28 @@ struct BootPins<'a> {
     interpreter: &'a str,
 }
 
+struct ServicePins<'a> {
+    sysusers: &'a str,
+    journald: &'a str,
+    ldconfig: &'a str,
+    dbus_broker_launch: &'a str,
+    dbus_broker: &'a str,
+    logind: &'a str,
+    busctl: &'a str,
+    systemctl: &'a str,
+}
+
+fn verify_static_program(roots: &mut Roots, path: &str, sha: &str) -> Check {
+    let program = roots.pinned(path, sha)?;
+    if program.elf.interpreter.is_some()
+        || !program.elf.needed.is_empty()
+        || program.elf.runpath.is_some()
+    {
+        return Err("boot_interpreter");
+    }
+    Ok(())
+}
+
 fn verify_program(
     roots: &mut Roots,
     program_path: &str,
@@ -464,7 +490,12 @@ fn verify_program(
     Ok(())
 }
 
-fn verify_roots(lower: &Path, inspect: &Path, pins: BootPins<'_>) -> Check {
+fn verify_roots(
+    lower: &Path,
+    inspect: &Path,
+    pins: BootPins<'_>,
+    service_pins: Option<ServicePins<'_>>,
+) -> Check {
     for path in [
         "etc/initrd-release",
         "etc/ld.so.cache",
@@ -493,10 +524,25 @@ fn verify_roots(lower: &Path, inspect: &Path, pins: BootPins<'_>) -> Check {
     for (path, program) in [(SYSTEMD, main), (EXECUTOR, executor), (SHUTDOWN, shutdown)] {
         verify_program(&mut roots, path, program, &interpreter)?;
     }
+    if let Some(svc) = service_pins {
+        verify_static_program(&mut roots, LDCONFIG, svc.ldconfig)?;
+        for (path, sha) in [
+            (SYSUSERS, svc.sysusers),
+            (JOURNALD, svc.journald),
+            (DBUS_BROKER_LAUNCH, svc.dbus_broker_launch),
+            (DBUS_BROKER, svc.dbus_broker),
+            (LOGIND, svc.logind),
+            (BUSCTL, svc.busctl),
+            (SYSTEMCTL, svc.systemctl),
+        ] {
+            let program = roots.pinned(path, sha)?;
+            verify_program(&mut roots, path, program, &interpreter)?;
+        }
+    }
     Ok(())
 }
 
-pub fn verify() -> Check {
+pub fn verify(services: bool) -> Check {
     verify_roots(
         Path::new(LOWER),
         Path::new(INSPECT),
@@ -506,6 +552,16 @@ pub fn verify() -> Check {
             shutdown: SHUTDOWN_SHA,
             interpreter: INTERPRETER_SHA,
         },
+        services.then_some(ServicePins {
+            sysusers: SYSUSERS_SHA,
+            journald: JOURNALD_SHA,
+            ldconfig: LDCONFIG_SHA,
+            dbus_broker_launch: DBUS_BROKER_LAUNCH_SHA,
+            dbus_broker: DBUS_BROKER_SHA,
+            logind: LOGIND_SHA,
+            busctl: BUSCTL_SHA,
+            systemctl: SYSTEMCTL_SHA,
+        }),
     )
 }
 
@@ -754,9 +810,106 @@ mod tests {
                     shutdown: &d_sha,
                     interpreter: &l_sha,
                 },
+                None,
             )
         };
         assert_eq!(check(), Ok(()));
+
+        // Services mode validates all 7 additional upstream subjects (including static-PIE ldconfig)
+        // without widening loader search paths.
+        let sysusers = synthetic_elf(
+            Some(INTERPRETER),
+            None,
+            &["libsystemd-shared-257.7-2.2.so", "libc.so.6"],
+            Some("/usr/lib/systemd"),
+        );
+        let ldconfig = synthetic_elf(None, None, &[], None);
+        let dbus_launch = synthetic_elf(Some(INTERPRETER), None, &["libc.so.6"], None);
+        let dbus_broker = synthetic_elf(Some(INTERPRETER), None, &["libc.so.6"], None);
+        let logind = synthetic_elf(
+            Some(INTERPRETER),
+            None,
+            &["libsystemd-shared-257.7-2.2.so", "libc.so.6"],
+            Some("/usr/lib/systemd"),
+        );
+        let busctl = synthetic_elf(
+            Some(INTERPRETER),
+            None,
+            &["libsystemd-shared-257.7-2.2.so", "libc.so.6"],
+            Some("/usr/lib/systemd"),
+        );
+        let journald = synthetic_elf(
+            Some(INTERPRETER),
+            None,
+            &["libsystemd-shared-257.7-2.2.so", "libc.so.6"],
+            Some("/usr/lib/systemd"),
+        );
+        let systemctl = synthetic_elf(
+            Some(INTERPRETER),
+            None,
+            &["libsystemd-shared-257.7-2.2.so", "libc.so.6"],
+            Some("/usr/lib/systemd"),
+        );
+        for (rel, bytes) in [
+            ("usr/bin/systemd-sysusers", &sysusers),
+            ("usr/lib/systemd/systemd-journald", &journald),
+            ("usr/bin/ldconfig", &ldconfig),
+            ("usr/bin/dbus-broker-launch", &dbus_launch),
+            ("usr/bin/dbus-broker", &dbus_broker),
+            ("usr/lib/systemd/systemd-logind", &logind),
+            ("usr/bin/busctl", &busctl),
+            ("usr/bin/systemctl", &systemctl),
+        ] {
+            pair.write_both(rel, bytes, 0o755);
+        }
+        let (su_sha, jd_sha, ld_sha, dl_sha, db_sha, lo_sha, bc_sha, sc_sha) = (
+            digest(&sysusers),
+            digest(&journald),
+            digest(&ldconfig),
+            digest(&dbus_launch),
+            digest(&dbus_broker),
+            digest(&logind),
+            digest(&busctl),
+            digest(&systemctl),
+        );
+        let check_services = |ld_pin: &str| {
+            verify_roots(
+                &pair.lower,
+                &pair.view,
+                BootPins {
+                    systemd: &s_sha,
+                    executor: &e_sha,
+                    shutdown: &d_sha,
+                    interpreter: &l_sha,
+                },
+                Some(ServicePins {
+                    sysusers: &su_sha,
+                    journald: &jd_sha,
+                    ldconfig: ld_pin,
+                    dbus_broker_launch: &dl_sha,
+                    dbus_broker: &db_sha,
+                    logind: &lo_sha,
+                    busctl: &bc_sha,
+                    systemctl: &sc_sha,
+                }),
+            )
+        };
+        assert_eq!(check_services(&ld_sha), Ok(()));
+        // Wrong ldconfig digest fails closed.
+        assert_eq!(check_services(&"0".repeat(64)), Err("boot_executable_pin"));
+        // Dynamic ldconfig with PT_INTERP refused even if pin updated.
+        let bad_ldconfig = synthetic_elf(Some(INTERPRETER), None, &["libc.so.6"], None);
+        let bad_ld_sha = digest(&bad_ldconfig);
+        pair.write_both("usr/bin/ldconfig", &bad_ldconfig, 0o755);
+        assert_eq!(check_services(&bad_ld_sha), Err("boot_interpreter"));
+        pair.write_both("usr/bin/ldconfig", &ldconfig, 0o755);
+        // Missing dbus-broker fails closed in services mode while minimal mode remains unaffected.
+        for root in [&pair.lower, &pair.view] {
+            fs::remove_file(root.join("usr/bin/dbus-broker")).unwrap();
+        }
+        assert_eq!(check_services(&ld_sha), Err("boot_loader_missing"));
+        assert_eq!(check(), Ok(()));
+        pair.write_both("usr/bin/dbus-broker", &dbus_broker, 0o755);
 
         // Shadow library in /usr/lib conflicts with /usr/lib/systemd.
         pair.write_both("usr/lib/libsystemd-shared-257.7-2.2.so", &shared, 0o755);

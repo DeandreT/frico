@@ -9,16 +9,43 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+pub mod services;
+
 pub type Check<T = ()> = Result<T, &'static str>;
 pub const SYSTEMD: &str = "/usr/lib/systemd/systemd";
 pub const SYSTEMD_SHA: &str = "e1c5a7e5631b928d8910164f98bde1b26c7fe1b93e99a3952ed26d189c8e3fa1";
 pub const EXECUTOR: &str = "/usr/lib/systemd/systemd-executor";
+pub const INTERPRETER_CANONICAL: &str = "/usr/lib/ld-linux-aarch64.so.1";
+pub const INTERPRETER_SHA: &str =
+    "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1";
+pub const SYSUSERS: &str = "/usr/bin/systemd-sysusers";
+pub const SYSUSERS_SHA: &str = "6ed608d81a708c87ec73588708085e49767057eacae9afdda5be6bf8055359d6";
+pub const JOURNALD: &str = "/usr/lib/systemd/systemd-journald";
+pub const JOURNALD_SHA: &str = "fc4b39c81aa26ce6fb0af3395f2eb2d28968355f69d37a5dbea605a067bf2254";
+pub const LDCONFIG: &str = "/usr/bin/ldconfig";
+pub const LDCONFIG_SHA: &str = "166d557329bbd5bc2e308159da62536a9ba6011aa5e2607e8ab9484d4efeb87e";
+pub const DBUS_BROKER_LAUNCH: &str = "/usr/bin/dbus-broker-launch";
+pub const DBUS_BROKER_LAUNCH_SHA: &str =
+    "bfb22f9aab3fea3d6d5a06a74de925903415753a995a7ffe18cd86c3c5e69062";
+pub const DBUS_BROKER: &str = "/usr/bin/dbus-broker";
+pub const DBUS_BROKER_SHA: &str =
+    "d5e3e745f0de0827fa702c4a18f9d315edad0e924a534ad54af360f99e202c91";
+pub const LOGIND: &str = "/usr/lib/systemd/systemd-logind";
+pub const LOGIND_SHA: &str = "33c4b181475a71c8ccf1aa8c2dff687657ab13586c6ea308bc6513a7c4f6fdd5";
+pub const BUSCTL: &str = "/usr/bin/busctl";
+pub const BUSCTL_SHA: &str = "4ba869072d82721e5b57d5ee1f1656f5ef13cb0e9164a3899f4ae8f2f7358260";
+pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
+pub const SYSTEMCTL_SHA: &str = "7c665d7b34af2978a6f0f100425f486a2a8243bc367ab0e7b44d13c23f7c5b8f";
 pub const TARGET_FILE: &str = "usr/share/pico4/frame-controller-remapping.json";
 pub const TARGET_FILE_SHA: &str =
     "5a154fdb20619c372a353ab650aa7a55048a31860590c823a33f55ea01f7242b";
 pub const SHUTDOWN: &str = "/usr/lib/systemd/systemd-shutdown";
 pub const POLICY: &str = "foss-compose-boot-v1";
+pub const SERVICES_POLICY: &str = "foss-compose-services-v1";
+pub const SERVICES_FLAG: &str = "/boot-services";
 pub const BOOT_DIR: &str = "/run/frico-compose";
+pub const SERVICES_CACHE_DIR: &str = "/run/frico-compose/cache";
+pub const SERVICES_CACHE: &str = "/run/frico-compose/cache/ld.so.cache";
 pub const WRITE_PROBE: &str = ".frico-compose-write-check";
 pub const TARGET: &str = "frico-compose-boot.target";
 pub const CMDLINE: &str = "console=ttyAMA0,115200 rdinit=/init panic=-1 loglevel=4";
@@ -134,6 +161,87 @@ pub fn read_nonce() -> Check<String> {
         .filter(|nonce| is_hex(nonce, 32))
         .ok_or("nonce")?;
     Ok(nonce.to_owned())
+}
+
+pub fn read_services_flag(path: &Path, expected_owners: (u32, u32)) -> Check<bool> {
+    let st = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("services_input"),
+    };
+    let expected = format!("{SERVICES_POLICY}\n");
+    if !st.is_file()
+        || (st.uid(), st.gid()) != expected_owners
+        || st.mode() & 0o7777 != 0o400
+        || st.len() != expected.len() as u64
+    {
+        return Err("services_input");
+    }
+    let file = open_regular(path).map_err(|_| "services_input")?;
+    let opened = file.metadata().map_err(|_| "services_input")?;
+    if (
+        opened.dev(),
+        opened.ino(),
+        opened.mode(),
+        opened.uid(),
+        opened.gid(),
+        opened.len(),
+    ) != (st.dev(), st.ino(), st.mode(), st.uid(), st.gid(), st.len())
+    {
+        return Err("services_input");
+    }
+    let mut data = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| "services_input")?;
+    if data != expected.as_bytes() {
+        return Err("services_input");
+    }
+    Ok(true)
+}
+
+pub fn services_digest(context_sha256: &str) -> String {
+    digest(
+        format!(
+            "{SERVICES_POLICY}\n{context_sha256}\nsysusers\nldconfig\ndbus-broker\nlogind\nsystemd1-architecture\nlogin1-idle-hint\ntarget-loader\n"
+        )
+        .as_bytes(),
+    )
+}
+
+pub fn verify_process_exe(
+    pid: u32,
+    expected_path: &str,
+    expected_sha: &str,
+    fail: &'static str,
+) -> Check {
+    let parent = expected_path
+        .strip_prefix('/')
+        .and_then(|rest| rest.rsplit_once('/'))
+        .ok_or(fail)?
+        .0;
+    let executable = format!("/proc/{pid}/exe");
+    let running = fs::metadata(&executable).map_err(|_| fail)?;
+    let expected = fs::symlink_metadata(expected_path).map_err(|_| fail)?;
+    if !only_directories(Path::new("/"), parent)
+        || !expected.is_file()
+        || !running.is_file()
+        || running.len() > 8 * 1024 * 1024
+        || (running.dev(), running.ino()) != (expected.dev(), expected.ino())
+        || fs::read_link(&executable).map_err(|_| fail)? != Path::new(expected_path)
+        || file_digest(expected_path, 8 * 1024 * 1024).map_err(|_| fail)? != expected_sha
+    {
+        return Err(fail);
+    }
+    let running_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&executable)
+        .map_err(|_| fail)?;
+    if digest_reader(running_file, running.len()).map_err(|_| fail)? != expected_sha {
+        return Err(fail);
+    }
+    Ok(())
 }
 
 pub fn inspect_fs(path: &CStr, kind: u64, read_only: bool, noexec: bool) -> Check {

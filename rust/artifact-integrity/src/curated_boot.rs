@@ -23,6 +23,8 @@ use crate::digest::Sha256Digest;
 use crate::elf::{EM_AARCH64, Header, PT_DYNAMIC, PT_INTERP, PT_LOAD, Segment};
 
 pub const FOSS_COMPOSE_BOOT_PROTOCOL: &str = "foss-compose-boot-v1";
+pub const FOSS_COMPOSE_SERVICES_PROTOCOL: &str = "foss-compose-services-v1";
+pub const BOOT_SERVICES_FILE_CONTENT: &[u8] = b"foss-compose-services-v1\n";
 pub const CURATED_PARTITION_NAME: &str = "curated-foss-system";
 pub const CURATED_VOLUME_BYTES: u64 = 1024 * 1024 * 1024;
 pub const CURATED_SUBVOLID: u64 = 5;
@@ -93,7 +95,7 @@ pub const WITNESS_TARGET_MODE: u16 = 0o644;
 /// Reviewed `vm/compose-boot-init` package files plus the two shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "cea7641ae88965122fdd6d17fce61ef1123139bbcd82d592b319f95e49b88981";
+    "9612a211675cf6f71d0e0b87fff26f06541bb09a8c60896d6653689960cd2812";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
@@ -106,6 +108,8 @@ const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/src/main.rs",
     "vm/compose-boot-init/src/mounts.rs",
     "vm/compose-boot-init/src/pins.rs",
+    "vm/compose-boot-init/src/services.rs",
+    "vm/compose-boot-init/src/services/parse.rs",
 ];
 const GUEST_SHARED_FILES: &[&str] = &[
     "rust/artifact-integrity/src/elf.rs",
@@ -577,8 +581,8 @@ pub fn verify_readback(workspace: BorrowedFd<'_>, owner: (u32, u32)) -> Check<()
     Ok(())
 }
 
-/// Verify that `vm/compose-boot-init` contains only the exact 10 reviewed files (no
-/// symlinks, no extra files, no `build.rs`) and that those 10 files plus the two
+/// Verify that `vm/compose-boot-init` contains only the exact 12 reviewed files (no
+/// symlinks, no extra files, no `build.rs`) and that those 12 files plus the two
 /// shared `#[path]` sources match `GUEST_SOURCE_BUNDLE_SHA256`.
 pub fn verify_guest_source_bundle(repo_root: BorrowedFd<'_>, owner: (u32, u32)) -> Check<()> {
     let crate_entries = scan_tree(repo_root, "vm/compose-boot-init", owner, 64)?;
@@ -803,6 +807,24 @@ pub fn boot_context_sha256(
     Ok(Sha256Digest::of(preimage.as_bytes()))
 }
 
+/// Compute the authoritative `foss-compose-services-v1` marker SHA-256 from
+/// the exact 9 LF-terminated ASCII lines bound to the run's `context_sha256`.
+pub fn boot_services_digest_sha256(context_sha256: &Sha256Digest) -> Sha256Digest {
+    let preimage = format!(
+        "{FOSS_COMPOSE_SERVICES_PROTOCOL}\n\
+         {}\n\
+         sysusers\n\
+         ldconfig\n\
+         dbus-broker\n\
+         logind\n\
+         systemd1-architecture\n\
+         login1-idle-hint\n\
+         target-loader\n",
+        context_sha256.to_hex(),
+    );
+    Sha256Digest::of(preimage.as_bytes())
+}
+
 fn is_valid_fail_code(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= 48
@@ -833,20 +855,46 @@ fn is_power_down_line(line: &str) -> bool {
         && after == "reboot: Power down"
 }
 
-/// Strictly verify `foss-compose-boot-v1` QEMU serial console evidence:
+/// Strictly verify minimal `foss-compose-boot-v1` QEMU serial console evidence:
 /// - Exactly one `FRICO_COMPOSE_BOOT <nonce> handoff <context-sha256>`
 /// - Followed strictly later by exactly one `FRICO_COMPOSE_BOOT <nonce> pass <context-sha256>`
-/// - No `fail <code>`, no stray/duplicate/mismatched `FRICO_COMPOSE_BOOT` lines
+/// - No `services` marker (cross-mode confusion refused), no `fail <code>`,
+///   and no stray/duplicate/mismatched `FRICO_COMPOSE_BOOT` lines
 /// - Clean `reboot: Power down` strictly after `pass`.
 pub fn verify_boot_evidence(
     nonce: &str,
     expected_context: &Sha256Digest,
     console: &[u8],
 ) -> Result<(), BootEvidenceError> {
+    verify_evidence_inner(nonce, expected_context, console, false)
+}
+
+/// Strictly verify `foss-compose-services-v1` QEMU serial console evidence:
+/// - Exactly one `FRICO_COMPOSE_BOOT <nonce> handoff <context-sha256>`
+/// - Followed strictly later by exactly one `FRICO_COMPOSE_BOOT <nonce> services <services-digest>`
+/// - Followed strictly later by exactly one `FRICO_COMPOSE_BOOT <nonce> pass <context-sha256>`
+/// - No `fail <code>`, no downgrade without `services`, and no stray/duplicate/mismatched lines
+/// - Clean `reboot: Power down` strictly after `pass`.
+pub fn verify_boot_services_evidence(
+    nonce: &str,
+    expected_context: &Sha256Digest,
+    console: &[u8],
+) -> Result<(), BootEvidenceError> {
+    verify_evidence_inner(nonce, expected_context, console, true)
+}
+
+fn verify_evidence_inner(
+    nonce: &str,
+    expected_context: &Sha256Digest,
+    console: &[u8],
+    require_services: bool,
+) -> Result<(), BootEvidenceError> {
     if !is_valid_boot_nonce(nonce) || console.len() > MAX_CONSOLE_BYTES {
         return Err(BootEvidenceError::InvalidInput);
     }
+    let expected_services = require_services.then(|| boot_services_digest_sha256(expected_context));
     let mut handoff_line: Option<usize> = None;
+    let mut services_line: Option<usize> = None;
     let mut pass_line: Option<usize> = None;
     let mut poweroff_after_pass = false;
 
@@ -883,7 +931,7 @@ pub fn verify_boot_evidence(
                 return Err(BootEvidenceError::GuestFailed(parts[3].to_owned()));
             }
             "handoff" => {
-                if handoff_line.is_some() || pass_line.is_some() {
+                if handoff_line.is_some() || services_line.is_some() || pass_line.is_some() {
                     return Err(BootEvidenceError::InvalidEvidence);
                 }
                 let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
@@ -894,11 +942,37 @@ pub fn verify_boot_evidence(
                 }
                 handoff_line = Some(index);
             }
+            "services" => {
+                let Some(ref expected_svc) = expected_services else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                let Some(h_idx) = handoff_line else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                if services_line.is_some() || pass_line.is_some() || index <= h_idx {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                }
+                let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
+                    return Err(BootEvidenceError::InvalidEvidence);
+                };
+                if !observed.ct_eq(expected_svc) {
+                    return Err(BootEvidenceError::ContextMismatch);
+                }
+                services_line = Some(index);
+            }
             "pass" => {
                 let Some(h_idx) = handoff_line else {
                     return Err(BootEvidenceError::InvalidEvidence);
                 };
-                if pass_line.is_some() || index <= h_idx {
+                let min_prev = if require_services {
+                    let Some(s_idx) = services_line else {
+                        return Err(BootEvidenceError::InvalidEvidence);
+                    };
+                    s_idx
+                } else {
+                    h_idx
+                };
+                if pass_line.is_some() || index <= min_prev {
                     return Err(BootEvidenceError::InvalidEvidence);
                 }
                 let Ok(observed) = Sha256Digest::parse_strict(parts[3]) else {
@@ -913,7 +987,10 @@ pub fn verify_boot_evidence(
         }
     }
 
-    if handoff_line.is_none() || pass_line.is_none() {
+    if handoff_line.is_none()
+        || (require_services && services_line.is_none())
+        || pass_line.is_none()
+    {
         return Err(BootEvidenceError::Incomplete);
     }
     if !poweroff_after_pass {

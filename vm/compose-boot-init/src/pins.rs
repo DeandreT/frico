@@ -10,8 +10,7 @@ pub const TARGET_INDEX: &str = "01ec517b7683bee9d94ac2d75157cc619063b1765eddfa2b
 pub const EXECUTOR_SHA: &str = "de19c0a9d52625a19d054a647b8d0aa3266ba0664f99d4beecfd246e61ffba2e";
 pub const SHUTDOWN_SHA: &str = "fc338bce163ce072871aefaa43df78c79de1db7693e4da873c28e51cc7073b42";
 pub const INTERPRETER: &str = "/lib/ld-linux-aarch64.so.1";
-pub const INTERPRETER_SHA: &str =
-    "a814ebde7a77b799144a08d790de3d9e7defdaf6df3396131d06e89214d0c3e1";
+pub use compose_boot_init::INTERPRETER_SHA;
 pub const MAX_EXEC: u64 = 8 * 1024 * 1024;
 
 const fn matches_at(haystack: &[u8], start: usize, needle: &[u8]) -> bool {

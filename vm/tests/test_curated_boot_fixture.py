@@ -483,6 +483,7 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
         kernel_unpacker: object = None,
         mutate_volume_during_run: bool = False,
         ttl: float = 60.0,
+        include_boot_services: bool = False,
     ) -> tuple[driver.CuratedBootReport, list[str], dict[str, tuple[int, bytes]]]:
         _, volume = self._make_sealed_memfd()
         lease = self._mint_test_lease(volume=volume, ttl=ttl)
@@ -525,6 +526,7 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
                 artifacts_builder=lambda _sel, _scratch: selected_artifacts,
                 runner=fake_runner,
                 kernel_unpacker=kernel_unpacker or self._stub_kernel_unpack,  # type: ignore[arg-type]
+                include_boot_services=include_boot_services,
             )
         return report, captured_cmd, captured_cpio
 
@@ -596,7 +598,267 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
                 b"frico-system-base-v1\nprofile=pico4-runtime\n"
             )
         )
+        self.assertNotIn("boot-services", cpio)
+        self.assertNotIn("services_verified", report)
+        self.assertNotIn("services_checks", report)
         self.assertIn("target/usr/share/pico4/frame-controller-remapping.json", cpio)
+
+    def test_boot_services_initramfs_digest_evidence_and_verified_reporting(
+        self,
+    ) -> None:
+        def expected_svc_digest(ctx: str) -> str:
+            preimage = (
+                f"foss-compose-services-v1\n{ctx}\nsysusers\nldconfig\n"
+                "dbus-broker\nlogind\nsystemd1-architecture\nlogin1-idle-hint\n"
+                "target-loader\n"
+            ).encode("ascii")
+            return hashlib.sha256(preimage).hexdigest()
+
+        report, cmd, cpio = self._run_stub_boot(
+            include_boot_services=True,
+            console_builder=lambda n, c: (
+                f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                f"FRICO_COMPOSE_BOOT {n} services {expected_svc_digest(c)}\n"
+                f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                "[    3.200000] reboot: Power down\n"
+            ).encode("ascii"),
+        )
+        self.assertTrue(report["passed"], report)
+        self.assertTrue(report["effective_systemd_pid1"])
+        self.assertTrue(report["clean_shutdown"])
+        self.assertTrue(report["volume_byte_identical"])
+        self.assertEqual(report["guest_result"], "pass")
+        self.assertEqual(report["services_protocol"], "foss-compose-services-v1")
+        self.assertEqual(
+            report["services_digest_sha256"],
+            expected_svc_digest(report["context_sha256"]),
+        )
+        self.assertTrue(report["services_verified"])
+        self.assertTrue(report["core_services_verified"])
+        self.assertTrue(report["system_bus_properties_verified"])
+        self.assertTrue(report["target_loader_verified"])
+        self.assertEqual(
+            report["services_checks"],
+            {
+                "sysusers": True,
+                "ldconfig": True,
+                "dbus_broker": True,
+                "logind": True,
+                "systemd1_architecture": True,
+                "login1_idle_hint": True,
+                "target_loader": True,
+            },
+        )
+        # Fixed QEMU argv and exact /boot-services initramfs entry only.
+        self.assertEqual(cmd[cmd.index("-append") + 1], driver.KERNEL_CMDLINE)
+        self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
+        self.assertEqual(
+            cpio["boot-services"],
+            (stat.S_IFREG | 0o400, b"foss-compose-services-v1\n"),
+        )
+        self.assertEqual(
+            set(cpio.keys()),
+            {
+                "dev",
+                "proc",
+                "sys",
+                "work",
+                "target",
+                "dev/console",
+                "init",
+                "boot-witness",
+                "boot-nonce",
+                "boot-services",
+                "target-index",
+                "foss-root-index",
+                "target/usr",
+                "target/usr/share",
+                "target/usr/share/pico4",
+                "target/usr/share/pico4/frame-controller-remapping.json",
+            },
+        )
+
+    def test_boot_services_rejects_downgrade_cross_mode_and_tampering(
+        self,
+    ) -> None:
+        def svc(ctx: str) -> str:
+            return driver._expected_boot_services_digest(context_sha256=ctx)
+
+        # Cross-mode confusion: minimal boot rejects a console with a services marker.
+        cross_mode, _, cpio_min = self._run_stub_boot(
+            include_boot_services=False,
+            console_builder=lambda n, c: (
+                f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                "reboot: Power down\n"
+            ).encode("ascii"),
+        )
+        self.assertNotIn("boot-services", cpio_min)
+        self.assertFalse(cross_mode["passed"])
+        self.assertFalse(cross_mode["effective_systemd_pid1"])
+        self.assertEqual(cross_mode["error"], "boot_invalid_evidence")
+        self.assertNotIn("services_verified", cross_mode)
+
+        # Downgrade, bad digest, ordering, duplicate, prefix-polluted, incomplete, fail, unclean shutdown.
+        cases = (
+            (
+                "downgrade_missing_services",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_invalid_evidence",
+            ),
+            (
+                "context_used_as_services_digest",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_context_mismatch",
+            ),
+            (
+                "services_before_handoff",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_invalid_evidence",
+            ),
+            (
+                "services_after_pass",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_invalid_evidence",
+            ),
+            (
+                "duplicate_services",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_invalid_evidence",
+            ),
+            (
+                "prefix_polluted_services_line",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"[  1.0] FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_invalid_evidence",
+            ),
+            (
+                "missing_pass_after_services",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_incomplete",
+            ),
+            (
+                "unclean_shutdown_after_services",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                    f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                ).encode("ascii"),
+                "boot_unclean_shutdown",
+            ),
+            (
+                "guest_fail_token",
+                lambda n, c: (
+                    f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                    f"FRICO_COMPOSE_BOOT {n} fail logind\n"
+                    "reboot: Power down\n"
+                ).encode("ascii"),
+                "boot_guest_failed",
+            ),
+        )
+        for label, builder, expected in cases:
+            with self.subTest(case=label):
+                rep, _, _ = self._run_stub_boot(
+                    include_boot_services=True, console_builder=builder
+                )
+                self.assertFalse(rep["passed"])
+                self.assertFalse(rep["effective_systemd_pid1"])
+                self.assertFalse(rep["services_verified"])
+                self.assertFalse(rep["core_services_verified"])
+                self.assertFalse(rep["system_bus_properties_verified"])
+                self.assertFalse(rep["target_loader_verified"])
+                self.assertFalse(any(rep["services_checks"].values()))
+                self.assertEqual(rep["error"], expected)
+                self.assertTrue(rep["volume_byte_identical"])
+
+        # Volume tampering during a passing boot-services console MUST clear all service flags.
+        tampered, _, _ = self._run_stub_boot(
+            include_boot_services=True,
+            console_builder=lambda n, c: (
+                f"FRICO_COMPOSE_BOOT {n} handoff {c}\n"
+                f"FRICO_COMPOSE_BOOT {n} services {svc(c)}\n"
+                f"FRICO_COMPOSE_BOOT {n} pass {c}\n"
+                "reboot: Power down\n"
+            ).encode("ascii"),
+            mutate_volume_during_run=True,
+        )
+        self.assertFalse(tampered["passed"])
+        self.assertFalse(tampered["volume_byte_identical"])
+        self.assertFalse(tampered["services_verified"])
+        self.assertFalse(tampered["core_services_verified"])
+        self.assertFalse(tampered["system_bus_properties_verified"])
+        self.assertFalse(tampered["target_loader_verified"])
+        self.assertFalse(any(tampered["services_checks"].values()))
+        self.assertEqual(tampered["error"], "fixture_substituted")
+
+        # Reserved /boot-services path cannot be smuggled via target_snapshot.
+        _, volume = self._make_sealed_memfd()
+        lease = self._mint_test_lease(volume=volume)
+        assert lease._selection is not None
+        smuggled_entries = (
+            *lease._selection.target_snapshot.entries,
+            CpioEntry("boot-services", stat.S_IFREG | 0o400, b"foss-compose-services-v1\n"),
+        )
+        smuggled_cpio = encode_cpio_newc(list(smuggled_entries))
+        smuggled_witness = replace(
+            lease._selection.witness,
+            target_cpio_sha256=hashlib.sha256(smuggled_cpio).hexdigest(),
+        )
+        smuggled_sel = replace(
+            lease._selection,
+            target_snapshot=replace(
+                lease._selection.target_snapshot, entries=smuggled_entries
+            ),
+            target_cpio=smuggled_cpio,
+            witness=smuggled_witness,
+        )
+        with (
+            patch.object(driver, "CURATED_BOOT_WITNESS", smuggled_witness),
+            self.assertRaises(fixture.FixtureError) as ctx,
+        ):
+            driver.assemble_curated_boot_initramfs(
+                smuggled_sel,
+                init_elf=self.init_bytes,
+                witness_elf=self.witness_bytes,
+                nonce="a" * 32,
+                output=self.work / "smuggled.cpio.gz",
+                include_boot_services=False,
+            )
+        self.assertEqual(ctx.exception.code, "fixture_invalid")
 
     def test_stub_boot_rejects_bad_evidence_and_timeouts_and_tampered_inputs(
         self,
@@ -763,6 +1025,11 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
             ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--cmdline", "init=/bin/sh"],
             ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--unit", "owner.target"],
             ["boot", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--init", "/tmp/init"],
+            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--image", "owner.img"],
+            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--cmdline", "init=/bin/sh"],
+            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--unit", "owner.target"],
+            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--services", "custom"],
+            ["boot-services", "--packages", str(self.root), "--kernel-gzip", str(self.kernel_gz), "--work-dir", str(self.work), "--profile", "custom"],
             ["exec", "/bin/sh"],
         ):
             buf = io.StringIO()
@@ -800,6 +1067,132 @@ class CuratedBootDriverOfflineStubTests(_StubSealedVolumeMixin):
             fixture.CURATED_BOOT_WITNESS.target_tree_sha256,
         )
         self.assertNotIn("7cb3c029", buf.getvalue())
+
+        # Verify CLI dispatch reaches boot_curated_services_fixture and preserves boot separately.
+        _, volume = self._make_sealed_memfd()
+        lease_svc = self._mint_test_lease(volume=volume)
+        fake_svc_report = driver._empty_boot_report(include_boot_services=True)
+        fake_svc_report.update(
+            passed=True,
+            qemu_started=True,
+            clean_shutdown=True,
+            volume_byte_identical=True,
+            effective_systemd_pid1=True,
+            services_verified=True,
+            core_services_verified=True,
+            system_bus_properties_verified=True,
+            target_loader_verified=True,
+            services_checks=driver._services_checks(True),
+        )
+        buf = io.StringIO()
+        with (
+            patch.object(driver, "prepare_curated_fixture") as prep,
+            patch.object(
+                driver, "boot_curated_services_fixture", return_value=fake_svc_report
+            ) as run_svc,
+            redirect_stdout(buf),
+        ):
+            prep.return_value.__enter__.return_value = lease_svc
+            rc = driver.main(
+                [
+                    "boot-services",
+                    "--packages",
+                    str(self.root),
+                    "--kernel-gzip",
+                    str(self.kernel_gz),
+                    "--work-dir",
+                    str(self.work),
+                    "--timeout",
+                    "180",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        run_svc.assert_called_once()
+        svc_parsed = json.loads(buf.getvalue())
+        self.assertTrue(svc_parsed["passed"])
+        self.assertTrue(svc_parsed["services_verified"])
+        self.assertTrue(svc_parsed["core_services_verified"])
+        self.assertTrue(svc_parsed["system_bus_properties_verified"])
+        self.assertTrue(svc_parsed["target_loader_verified"])
+        self.assertEqual(
+            set(svc_parsed["services_checks"].keys()),
+            {
+                "sysusers",
+                "ldconfig",
+                "dbus_broker",
+                "logind",
+                "systemd1_architecture",
+                "login1_idle_hint",
+                "target_loader",
+            },
+        )
+
+        # CLI failure path in boot-services must keep every service flag False.
+        buf = io.StringIO()
+        with (
+            patch.object(
+                driver,
+                "prepare_curated_fixture",
+                side_effect=fixture.FixtureError("fixture_inputs"),
+            ),
+            redirect_stdout(buf),
+        ):
+            rc = driver.main(
+                [
+                    "boot-services",
+                    "--packages",
+                    str(self.root),
+                    "--kernel-gzip",
+                    str(self.kernel_gz),
+                    "--work-dir",
+                    str(self.work),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        fail_parsed = json.loads(buf.getvalue())
+        self.assertFalse(fail_parsed["passed"])
+        self.assertEqual(fail_parsed["error"], "fixture_inputs")
+        self.assertFalse(fail_parsed["services_verified"])
+        self.assertFalse(fail_parsed["core_services_verified"])
+        self.assertFalse(fail_parsed["system_bus_properties_verified"])
+        self.assertFalse(fail_parsed["target_loader_verified"])
+        self.assertFalse(any(fail_parsed["services_checks"].values()))
+
+        # CLI minimal boot remains distinct from boot-services.
+        fake_min_report = driver._empty_boot_report(include_boot_services=False)
+        fake_min_report.update(
+            passed=True,
+            qemu_started=True,
+            clean_shutdown=True,
+            volume_byte_identical=True,
+            effective_systemd_pid1=True,
+        )
+        buf = io.StringIO()
+        with (
+            patch.object(driver, "prepare_curated_fixture") as prep,
+            patch.object(
+                driver, "boot_curated_fixture", return_value=fake_min_report
+            ) as run_min,
+            redirect_stdout(buf),
+        ):
+            prep.return_value.__enter__.return_value = lease_svc
+            rc = driver.main(
+                [
+                    "boot",
+                    "--packages",
+                    str(self.root),
+                    "--kernel-gzip",
+                    str(self.kernel_gz),
+                    "--work-dir",
+                    str(self.work),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        run_min.assert_called_once()
+        min_parsed = json.loads(buf.getvalue())
+        self.assertTrue(min_parsed["passed"])
+        self.assertNotIn("services_verified", min_parsed)
+        self.assertNotIn("services_checks", min_parsed)
 
     def test_existing_inspection_path_remains_noexec(self) -> None:
         mounts_rs = Path(__file__).resolve().parents[1] / "compose-init/src/mounts.rs"

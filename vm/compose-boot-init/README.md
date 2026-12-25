@@ -139,3 +139,77 @@ record, invalid nonce/context, timeout, nonzero QEMU exit, or missing kernel
 poweroff evidence fails the run. A failing handoff must never be promoted
 by a successful shutdown. Check the exact same sealed descriptor's size,
 seals, and SHA-256 afterward. Treat this as FOSS composed-boot evidence only.
+
+## Opt-in boot-services verification (`foss-compose-services-v1`)
+
+To exercise the core upstream services on the identical curated `pico4-runtime`
++ default PICO target composition without changing minimal boot, add one
+initramfs entry: a root-owned (`0:0`) regular file `/boot-services` with exact
+mode `0400` containing exact ASCII `foss-compose-services-v1` followed by one
+LF. Absence (`ENOENT`) selects minimal boot; any other metadata, error, or
+content fails closed with `services_input`.
+
+Before `switch_root`, PID 1 additionally validates the exact pinned digests and
+native ELF closures (without widening loader search paths) of
+`/usr/bin/systemd-sysusers`, `/usr/lib/systemd/systemd-journald`,
+static-PIE `/usr/bin/ldconfig`,
+`/usr/bin/dbus-broker-launch`, `/usr/bin/dbus-broker`,
+`/usr/lib/systemd/systemd-logind`, `/usr/bin/busctl`, and `/usr/bin/systemctl`.
+It stages only an explicit RAM unit set under `/run/systemd/system`
+(`systemd-journald.socket`, `systemd-journald.service`,
+`systemd-sysusers.service`, `frico-compose-ldconfig.service`, `dbus.socket`,
+`dbus-broker.service` with alias symlink `dbus.service`,
+`systemd-logind.service`, `frico-compose-witness.service`, and
+`frico-compose-boot.target`) with empty generator paths. `ldconfig` runs as
+`/usr/bin/ldconfig -i -X -C /run/frico-compose/cache/ld.so.cache` under
+`ProtectSystem=strict` so `/etc/ld.so.cache` remains absent and live loader
+resolution is unchanged.
+
+After completing all original witness checks (PID 1, mounts, target witness,
+RAM write isolation), the witness verifies:
+
+1. `systemd-sysusers.service` succeeded and created `dbus` (`81:81`) in RAM
+   upper `/etc/passwd` and `/etc/group` while leaving the lower untouched.
+2. `frico-compose-ldconfig.service` succeeded, `/etc/ld.so.cache` is absent,
+   and `/run/frico-compose/cache/ld.so.cache` is a valid glibc binary cache
+   indexing `libc.so.6`, `libmonado.so.25`, and `libhexagonrpc.so.0.5`.
+3. `systemd-journald.service`, `dbus.socket`, `dbus-broker.service`, and
+   `systemd-logind.service` are active with zero failed units,
+   `/run/dbus/system_bus_socket` is a socket, and live `/proc/<pid>/exe`
+   identities match pinned `systemd-journald`, `dbus-broker-launch`, child
+   `dbus-broker` (UID/GID `81`), and `systemd-logind`.
+4. `busctl --system --auto-start=no` confirms `org.freedesktop.DBus`,
+   `org.freedesktop.systemd1` (PID 1), and `org.freedesktop.login1` (live
+   `logind` PID), `org.freedesktop.systemd1.Manager Architecture` returns
+   `v s "arm64"`, and `org.freedesktop.login1.Manager IdleHint` returns `v b`.
+5. `LD_WARN=yes LD_BIND_NOW=yes /usr/lib/ld-linux-aarch64.so.1 --list` succeeds
+   with empty stderr and resolved `/lib`/`/usr/lib` dependencies for pinned
+   `/usr/bin/monado-service`, `/usr/lib/libopenxr_monado.so`,
+   `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so`, and
+   `/usr/bin/hexagonrpcd` without executing any hardware daemon or XR runtime.
+
+Only after every check succeeds does the witness emit one ordered marker
+between `handoff` and `pass`:
+
+```text
+FRICO_COMPOSE_BOOT <nonce> services <services-digest>
+```
+
+where `<services-digest>` is the lowercase SHA-256 of these exact 9
+LF-terminated ASCII lines:
+
+```text
+foss-compose-services-v1
+<existing 64-char context SHA-256>
+sysusers
+ldconfig
+dbus-broker
+logind
+systemd1-architecture
+login1-idle-hint
+target-loader
+```
+
+Minimal boot never emits a `services` marker. Any refusal emits only
+`FRICO_COMPOSE_BOOT <nonce> fail <code>` and powers off cleanly. Raw bus, unit,
+or loader replies are never printed.

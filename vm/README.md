@@ -444,6 +444,41 @@ before invoking the owner command. Use `--positive-only` to run just this
 mount proof without the refusal cases. The test removes its generated data.
 Its user namespace is for populating synthetic metadata; there is no host mount.
 
+## Curated FOSS Btrfs Composed Boot
+
+Fixed-profile, FOSS-only ARM64 composed boot (`foss-compose-boot-v1`) over a freshly staged `pico4-runtime` base volume (1 GiB single-device subvolid `5` Btrfs sealed read-only through `system-volume`) and the separate `default` PICO 4 target overlay beneath a 128 MiB RAM `tmpfs` writable layer. It is disjoint from the `noexec` Btrfs inspection path (`compose-init`) and `native-boot`, refuses caller-supplied profiles, images, manifests, command lines, units, or environment executable overrides, never mounts host filesystems, and never activates target services.
+
+### Prerequisites
+
+- Linux host with unprivileged `bwrap`, `mkfs.btrfs`, `btrfs`, `sfdisk`, `qemu-system-aarch64`, and Python 3.11+ from this checkout.
+- Paired `frico-rs` and `system-volume` release binaries installed inside the Python environment's `bin/` (`sys.prefix/bin`); `FRICO_*_BIN` environment overrides are ignored on this path.
+- Nightly Rust/Cargo with the `aarch64-unknown-linux-musl` target and an offline Cargo crate cache for compiling `vm/compose-boot-init` (`compose-boot-witness` and `compose-boot-init`).
+- A directory (`--packages`) containing the pinned offline `pico4-runtime` + `default` `.pkg.tar.zst` archives, `SHA256SUMS`, and pinned static AArch64 `dsp-runtime` binary; the pinned `phoenix-7.2-15-Image.gz` kernel (`--kernel-gzip`) for boot operations; and a private mode-`0700` working directory (`--work-dir`).
+
+### Invocations
+
+```bash
+# 1. Non-boot staging, Btrfs checksum/owner/readback, and sealed-selector check
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver verify \
+  --packages "$INPUTS" \
+  --work-dir "$WORK"
+
+# 2. Minimal composed boot proof (systemd PID 1, RO Btrfs lower, RAM tmpfs upper)
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot \
+  --packages "$INPUTS" \
+  --kernel-gzip "$PHOENIX_IMAGE_GZ" \
+  --work-dir "$WORK"
+
+# 3. Composed boot plus core services, system D-Bus properties, and target-loader checks
+PYTHONPATH=vm python3 -m frico_vm.curated_boot_driver boot-services \
+  --packages "$INPUTS" \
+  --kernel-gzip "$PHOENIX_IMAGE_GZ" \
+  --work-dir "$WORK"
+```
+
+- `boot` omits `/boot-services` from initramfs and requires ordered `handoff` -> `pass` -> clean poweroff evidence.
+- `boot-services` adds only the root-owned mode-`0400` `/boot-services` (`foss-compose-services-v1\n`) initramfs marker and requires the ordered `handoff` -> `services` -> `pass` -> clean poweroff sequence bound to the run context, recording explicit boolean outcomes for core services (`sysusers`, `ldconfig`, `dbus-broker`, `logind`), system D-Bus properties (`systemd1-architecture`, `login1-idle-hint`), and `target-loader` only after verification succeeds without emitting raw bus or process data.
+
 ## Standalone Modes & Tests
 
 Help and manifest inspection need only the VM package. `verify-inputs` and
