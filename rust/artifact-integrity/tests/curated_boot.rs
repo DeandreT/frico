@@ -319,7 +319,7 @@ fn boot_pins_context_and_evidence_bind_path_independent_target_tree() {
 
     assert_eq!(
         TARGET_TREE_SHA256,
-        "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8"
+        "12dd48d354f98bdedd6e21c71992a7bbaf93528a5db2017a7f0fd14d04f7ffe4"
     );
     let ctx = boot_context_sha256(nonce, &vol, &wit).unwrap();
     let expected_preimage = format!(

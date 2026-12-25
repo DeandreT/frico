@@ -29,8 +29,9 @@ _VERIFY_TIMEOUT = 30
 _Role = Literal["dsp-runtime", "standalone-session", "standalone-test", "pair"]
 _TARGET = "aarch64-unknown-linux-musl"
 _QEMU = Path("/usr/bin/qemu-aarch64")
+_RUSTC_COMMIT = "87e5904f5eb6398af6b22eac2802c78934260c48"
 _RUSTC_PIN = {
-    "commit-hash: 87e5904f5eb6398af6b22eac2802c78934260c48",
+    f"commit-hash: {_RUSTC_COMMIT}",
     "release: 1.99.0-nightly",
     "LLVM version: 22.1.8",
 }
@@ -88,33 +89,54 @@ def fixtures_needed(suite: str, pattern: str | None = None) -> FixtureNeeds:
     return needs
 
 
+def _remap_flags(checkout: Path, registry: Path, sysroot: Path) -> tuple[str, ...]:
+    """Order general prefixes before specific ones so rustc applies the last match."""
+    registry_src = registry / "registry/src"
+    rust_src = sysroot / "lib/rustlib/src/rust"
+    mappings = (
+        (checkout, "/frico"),
+        (checkout.resolve(), "/frico"),
+        (registry_src, "/cargo/registry/src"),
+        (registry_src.resolve(), "/cargo/registry/src"),
+        (sysroot, "/rust"),
+        (sysroot.resolve(), "/rust"),
+        (rust_src, f"/rustc/{_RUSTC_COMMIT}"),
+        (rust_src.resolve(), f"/rustc/{_RUSTC_COMMIT}"),
+    )
+    flags: list[str] = []
+    seen: set[str] = set()
+    for source_root, target_prefix in mappings:
+        raw = str(source_root)
+        if not raw or raw in seen:
+            continue
+        if "\x1f" in raw or "\x00" in raw:
+            raise DevToolError(
+                "Offline ARM64 fixture build path contains unsupported control characters."
+            )
+        seen.add(raw)
+        flags.append(f"--remap-path-prefix={raw}={target_prefix}")
+    return tuple(flags)
+
+
 def _build_environment(
     checkout: Path, work: Path, environment: Mapping[str, str], run_tool: _ToolRunner
 ) -> dict[str, str]:
     # The DSP and standalone offline recipes intentionally use identical flags.
     home = Path(environment.get("HOME") or Path.home())
     registry = Path(environment.get("CARGO_HOME") or home / ".cargo")
-    build_env = {
+    probe_env = {
         **environment,
         "TMPDIR": str(work),
         "RUSTUP_AUTO_INSTALL": "0",
         "CARGO_NET_OFFLINE": "true",
         "CARGO_BUILD_BUILD_DIR": str(work / "build"),
         "CARGO_BUILD_JOBS": "2",
-        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(
-            (
-                "-Zthreads=4",
-                "-Clinker=rust-lld",
-                "-Clinker-flavor=ld.lld",
-                "-Ctarget-feature=+crt-static",
-                f"--remap-path-prefix={checkout}=/frico",
-                f"--remap-path-prefix={registry}/registry/src=/cargo/registry/src",
-            )
-        ),
     }
+    probe_env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    probe_env.pop("RUSTFLAGS", None)
     try:
         compiler = run_tool(
-            ("rustc", "+nightly", "-vV"), cwd=checkout, env=build_env, timeout=15
+            ("rustc", "+nightly", "-vV"), cwd=checkout, env=probe_env, timeout=15
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DevToolError(
@@ -127,7 +149,39 @@ def _build_environment(
             "Offline ARM64 fixtures require nightly 1.99.0-nightly "
             "(87e5904f5, LLVM 22.1.8) to compile missing helpers or the standalone libtest."
         )
-    return build_env
+    try:
+        sysroot_run = run_tool(
+            ("rustc", "+nightly", "--print", "sysroot"),
+            cwd=checkout,
+            env=probe_env,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DevToolError(
+            "Could not query the pinned offline ARM64 fixture compiler sysroot."
+        ) from exc
+    sysroot_lines = sysroot_run.stdout.splitlines()
+    sysroot_text = sysroot_lines[0].strip() if len(sysroot_lines) == 1 else ""
+    if (
+        sysroot_run.returncode != 0
+        or not sysroot_text
+        or not Path(sysroot_text).is_absolute()
+    ):
+        raise DevToolError(
+            "Offline ARM64 fixtures require a valid absolute nightly rustc sysroot."
+        )
+    return {
+        **probe_env,
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(
+            (
+                "-Zthreads=4",
+                "-Clinker=rust-lld",
+                "-Clinker-flavor=ld.lld",
+                "-Ctarget-feature=+crt-static",
+                *_remap_flags(checkout, registry, Path(sysroot_text)),
+            )
+        ),
+    }
 
 
 def _cargo(

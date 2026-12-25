@@ -33,6 +33,7 @@ _DSP = FixtureNeeds.DSP
 _PAIR = _DSP | FixtureNeeds.STANDALONE
 _ALL = _PAIR | FixtureNeeds.STANDALONE_TEST
 _PAYLOAD = b"synthetic loader-approved fixture; never executed"
+_SYSROOT = "/fake/rustup with spaces/toolchains/nightly-x86_64-unknown-linux-gnu"
 _VERSION = """\
 commit-hash: 87e5904f5eb6398af6b22eac2802c78934260c48
 release: 1.99.0-nightly
@@ -43,6 +44,8 @@ LLVM version: 22.1.8
 @dataclass
 class _Tools:
     version: str = _VERSION
+    sysroot: str = _SYSROOT
+    sysroot_exit: int = 0
     build_exit: int = 0
     timeout: bool = False
     artifact_override: Path | None = None
@@ -60,6 +63,10 @@ class _Tools:
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append((tuple(command), cwd, dict(env), timeout))
         if command[0] == "rustc":
+            if "--print" in command and "sysroot" in command:
+                return subprocess.CompletedProcess(
+                    command, self.sysroot_exit, f"{self.sysroot}\n"
+                )
             return subprocess.CompletedProcess(command, 0, self.version)
         if self.timeout:
             raise subprocess.TimeoutExpired(command, timeout)
@@ -220,7 +227,7 @@ class OfflineDspTests(unittest.TestCase):
                 self.assertEqual([call[0] for call in host_calls], ["rustc", "cargo"])
                 self.assertEqual(
                     [call[0][0] for call in fixture_tools.calls],
-                    [] if explicit else ["rustc", "cargo"],
+                    [] if explicit else ["rustc", "rustc", "cargo"],
                 )
                 host_calls.clear()
                 fixture_tools.calls.clear()
@@ -460,9 +467,14 @@ class OfflineDspTests(unittest.TestCase):
                     "-Ctarget-feature=+crt-static",
                     f"--remap-path-prefix={checkout}=/frico",
                     f"--remap-path-prefix={env['CARGO_HOME']}/registry/src=/cargo/registry/src",
+                    f"--remap-path-prefix={_SYSROOT}=/rust",
+                    f"--remap-path-prefix={_SYSROOT}/lib/rustlib/src/rust=/rustc/87e5904f5eb6398af6b22eac2802c78934260c48",
                 )
-                compiler, build, libtest = tools.calls
+                compiler, sysroot_probe, build, libtest = tools.calls
                 self.assertEqual(compiler[0], ("rustc", "+nightly", "-vV"))
+                self.assertEqual(
+                    sysroot_probe[0], ("rustc", "+nightly", "--print", "sysroot")
+                )
                 self.assertEqual(
                     build[0],
                     (
@@ -496,7 +508,7 @@ class OfflineDspTests(unittest.TestCase):
                         'profile.release.panic="abort"',
                     ),
                 )
-                for _, cwd, tool_env, timeout in tools.calls:
+                for cmd, cwd, tool_env, timeout in tools.calls:
                     self.assertEqual(cwd, checkout)
                     self.assertEqual(tool_env["TMPDIR"], str(work))
                     self.assertEqual(tool_env["RUSTUP_AUTO_INSTALL"], "0")
@@ -504,10 +516,14 @@ class OfflineDspTests(unittest.TestCase):
                     self.assertEqual(
                         tool_env["CARGO_BUILD_BUILD_DIR"], str(work / "build")
                     )
-                    self.assertEqual(
-                        tool_env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
-                        list(expected_flags),
-                    )
+                    if cmd[0] == "rustc":
+                        self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", tool_env)
+                        self.assertNotIn("RUSTFLAGS", tool_env)
+                    else:
+                        self.assertEqual(
+                            tool_env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
+                            list(expected_flags),
+                        )
                     self.assertGreater(timeout, 0)
                 self.assertEqual(
                     [call.args[3] for call in verify.call_args_list],
@@ -653,7 +669,8 @@ class OfflineDspTests(unittest.TestCase):
                         if needed == _ALL:
                             self.assertTrue(Path(child[_SESSION_TEST]).is_file())
                             self.assertEqual(
-                                [call[0][2] for call in tools.calls], ["-vV", "test"]
+                                [call[0][2] for call in tools.calls],
+                                ["-vV", "--print", "test"],
                             )
                         else:
                             self.assertNotIn(_SESSION_TEST, child)
@@ -730,9 +747,20 @@ class OfflineDspTests(unittest.TestCase):
 
             for run, message, calls in (
                 (_Tools(version="other"), "nightly 1.99.0-nightly", 1),
-                (_Tools(timeout=True), "timed out", 2),
-                (_Tools(build_exit=101), "aarch64-unknown-linux-musl", 2),
-                (_Tools(), "independent Rust pin mismatch", 2),
+                (_Tools(sysroot_exit=1), "valid absolute nightly rustc sysroot", 2),
+                (
+                    _Tools(sysroot="relative/path"),
+                    "valid absolute nightly rustc sysroot",
+                    2,
+                ),
+                (
+                    _Tools(sysroot="/bad\x1fsysroot"),
+                    "unsupported control characters",
+                    2,
+                ),
+                (_Tools(timeout=True), "timed out", 3),
+                (_Tools(build_exit=101), "aarch64-unknown-linux-musl", 3),
+                (_Tools(), "independent Rust pin mismatch", 3),
             ):
                 with (
                     self.subTest(message=message),

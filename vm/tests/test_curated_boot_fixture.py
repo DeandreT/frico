@@ -214,7 +214,7 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
         )
         self.assertEqual(
             fixture.CURATED_BOOT_WITNESS.target_tree_sha256,
-            "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8",
+            "12dd48d354f98bdedd6e21c71992a7bbaf93528a5db2017a7f0fd14d04f7ffe4",
         )
         repo = Path(__file__).resolve().parents[2]
         for rel in (

@@ -42,7 +42,7 @@ from .manifest import (
 REPO = gfx.REPO
 MIB = gfx.MIB
 BASE_TREE = "8599d5a04e591ff532419e63bbeffc0a1909c4199a5145fd35a62aa38589b0e0"
-TARGET_TREE = "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8"
+TARGET_TREE = "12dd48d354f98bdedd6e21c71992a7bbaf93528a5db2017a7f0fd14d04f7ffe4"
 BASE_EPOCH = 1796973319
 TARGET_FILES = (
     "usr/bin/monado-service",
