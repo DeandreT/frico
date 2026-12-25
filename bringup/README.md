@@ -1,6 +1,7 @@
 # PICO 4 bring-up
 
 The standard consumer PICO 4 (`A8110` / `phoenix`) diagnostics are separate from the [native SteamOS bundle](../native/README.md). There is no verified physical Linux RAM handoff, full OS boot, or stock OS rollback.
+See [temporary boot and return to stock](../docs/pico4-stock-restore.md) for the owner steps and what would allow a physical test.
 
 ## Read-only evidence and private firmware
 
