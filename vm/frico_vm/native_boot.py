@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,6 +61,7 @@ from ._native_boot_contract import (
 from ._native_boot_inputs import (
     _import_frico_native,
     _import_frico_system_ext4,
+    _import_frico_system_native_boundary,
     _read_json_file_bounded,
     _validate_native_ext4_regular_file,  # noqa: F401 - Consumed by the separate guest-XR entrypoint.
     _verify_file_digest,
@@ -211,7 +211,7 @@ def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[st
         fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 raise NativeBootError(f"Bundled ext4 manifest must be a regular file: {path}")
             if info.st_size > MAX_MANIFEST_JSON_BYTES:
                 raise NativeBootError(f"Bundled ext4 manifest exceeds size limit: {path}")
@@ -221,9 +221,22 @@ def _read_bundled_ext4_manifest(path: Path, expected: dict[str, Any]) -> dict[st
             os.close(fd)
     except OSError as exc:
         raise NativeBootError(f"Bundled ext4 manifest not accessible: {path} ({exc})") from exc
-    if len(raw) > MAX_MANIFEST_JSON_BYTES or (
-        len(raw), hashlib.sha256(raw).hexdigest()
-    ) != (expected.get("manifest_size_bytes"), expected.get("manifest_sha256")):
+    expected_size = expected.get("manifest_size_bytes")
+    expected_sha = expected.get("manifest_sha256")
+    if (
+        len(raw) > MAX_MANIFEST_JSON_BYTES
+        or type(expected_size) is not int
+        or len(raw) != expected_size
+        or not isinstance(expected_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)
+    ):
+        raise NativeBootError("Bundled ext4 manifest changed after native bundle verification")
+    boundary = _import_frico_system_native_boundary()
+    try:
+        digest, matched = boundary.check_manifest_pin(raw, expected_sha, allow_large=True)
+    except boundary.ArtifactEngineUnavailable as exc:
+        raise NativeBootError(str(exc)) from None
+    if not matched or digest != expected_sha:
         raise NativeBootError("Bundled ext4 manifest changed after native bundle verification")
     result = json.loads(raw.decode("utf-8"))
     if not isinstance(result, dict):
@@ -396,7 +409,12 @@ def verify_native_boot_inputs(
             errors.append(f"Refusing symlink {label}: {probe_path}")
             continue
         try:
-            psize, psha = validate_aarch64_elf_file(probe_path, label)
+            psize, psha = validate_aarch64_elf_file(
+                probe_path,
+                label,
+                follow_symlinks=False,
+                max_bytes=MAX_EXTRACTED_FILE_BYTES,
+            )
         except ManifestError as exc:
             errors.append(str(exc))
             continue

@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+import errno
 import gzip
 import hashlib
 from itertools import chain
@@ -350,6 +351,41 @@ def sha256_file(path: Path) -> tuple[int, str]:
     return total, digest.hexdigest()
 
 
+def _import_file_integrity() -> tuple[Any, Any, Any, Any]:
+    # As with the other VM sibling imports, support the fixed checkout layout
+    # as well as explicitly supplied adapter packages in a standalone export.
+    system_src = Path(__file__).resolve().parents[2] / "system" / "src"
+    if (
+        (system_src / "frico_system" / "_file_integrity.py").is_file()
+        and str(system_src) not in sys.path
+    ):
+        sys.path.insert(0, str(system_src))
+    from frico_system._file_integrity import (
+        FileCheck,
+        IntegrityError,
+        check_files,
+        file_batches,
+    )
+
+    return FileCheck, IntegrityError, check_files, file_batches
+
+
+def _import_elf_session() -> tuple[Any, Any]:
+    checkout_src = Path(__file__).resolve().parents[2] / "src"
+    if (
+        (checkout_src / "frico" / "_elf_session.py").is_file()
+        and str(checkout_src) not in sys.path
+    ):
+        sys.path.insert(0, str(checkout_src))
+    try:
+        from frico._elf_session import ElfSessionError, inspect_steamframe
+    except ImportError:
+        raise ManifestError(
+            "The paired Rust ELF inspector is unavailable or refused the exchange."
+        ) from None
+    return ElfSessionError, inspect_steamframe
+
+
 def archive_file_digests(
     paths: Iterable[Path], *, follow_symlinks: bool
 ) -> Iterator[tuple[int, str] | ManifestError]:
@@ -359,22 +395,9 @@ def archive_file_digests(
     if first is None:
         return
     ordered = chain((first,), remaining)
-    # As with the other VM sibling imports, support the fixed checkout layout
-    # as well as explicitly supplied adapter packages in a standalone export.
-    system_src = Path(__file__).resolve().parents[2] / "system" / "src"
-    if (
-        (system_src / "frico_system" / "_file_integrity.py").is_file()
-        and str(system_src) not in sys.path
-    ):
-        sys.path.insert(0, str(system_src))
     unavailable = "The offline Rust artifact adapter is unavailable."
     try:
-        from frico_system._file_integrity import (
-            FileCheck,
-            IntegrityError,
-            check_files,
-            file_batches,
-        )
+        file_check_cls, integrity_error_cls, check_files, file_batches = _import_file_integrity()
     except ImportError:
         yield from (ManifestError(unavailable) for _ in ordered)
         return
@@ -382,14 +405,14 @@ def archive_file_digests(
     for batch in file_batches(ordered):
         # Keep the streamed length even when a digest is wrong: some callers
         # report both mismatches and others report only the first.
-        checks = [FileCheck(path, follow_symlinks=follow_symlinks) for path in batch]
+        checks = [file_check_cls(path, follow_symlinks=follow_symlinks) for path in batch]
         try:
             results = list(check_files(checks))
         except ImportError:
             yield from (ManifestError(unavailable) for _ in batch)
             continue
         for result in results:
-            if isinstance(result, IntegrityError):
+            if isinstance(result, integrity_error_cls):
                 yield ManifestError(str(result))
             else:
                 digest, size = result
@@ -646,17 +669,162 @@ def validate_aarch64_elf_bytes(data: bytes, label: str) -> None:
         raise ManifestError(f"{label} ELF machine is {machine}, expected AArch64 ({ELF_MACHINE_AARCH64})")
 
 
-def validate_aarch64_elf_file(path: Path, label: str) -> tuple[int, str]:
-    """Validate an AArch64 ELF file on disk (read-only, never executes) and return (size, sha256)."""
-    if not path.is_file():
-        raise ManifestError(f"{label} does not exist or is not a regular file: {path}")
-    size, digest = sha256_file(path)
+def _file_stamp(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _validate_steamframe_elf_facts(facts: dict[str, object], label: str, path: Path) -> None:
+    if isinstance(error := facts.get("error"), str):
+        if error == "expected little-endian AArch64 ELF64":
+            raise ManifestError(
+                f"{label} ({path}) is not a valid little-endian ELF64 binary "
+                f"(expected AArch64 ({ELF_MACHINE_AARCH64}))"
+            )
+        raise ManifestError(f"{label} ({path}) is not a valid ELF binary: {error}")
+    if not (
+        type(facts.get("elf_type")) is int
+        and type(facts.get("entry_point")) is int
+        and "interp" in facts
+        and (facts["interp"] is None or isinstance(facts["interp"], str))
+        and isinstance(facts.get("has_pt_load"), bool)
+        and isinstance(facts.get("is_pie"), bool)
+        and isinstance(facts.get("has_dynamic_deps"), bool)
+    ):
+        raise ManifestError(
+            "The paired Rust ELF inspector is unavailable or refused the exchange."
+        )
+
+
+def _inspect_aarch64_elf_file(
+    path: Path,
+    label: str,
+    *,
+    follow_symlinks: bool = True,
+    max_bytes: int | None = None,
+    read_bytes: bool = False,
+) -> tuple[int, str, bytes | None]:
+    """Pin one regular inode and validate its ELF64 AArch64 header and SHA-256 via paired Rust."""
+    flags = os.O_PATH | (0 if follow_symlinks else os.O_NOFOLLOW)
     try:
-        with path.open("rb") as handle:
-            hdr = handle.read(64)
-    except OSError as exc:
+        path_fd = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ManifestError(f"{label} does not exist or is not a regular file: {path}") from None
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and not follow_symlinks and exc.errno == errno.ELOOP:
+            raise ManifestError(f"Refusing symlink {label}: {path}") from None
         raise ManifestError(f"Failed to read ELF header from {path}: {exc}") from exc
-    validate_aarch64_elf_bytes(hdr, f"{label} ({path})")
+
+    try:
+        initial = os.fstat(path_fd)
+        if not follow_symlinks and stat.S_ISLNK(initial.st_mode):
+            raise ManifestError(f"Refusing symlink {label}: {path}")
+        if not stat.S_ISREG(initial.st_mode):
+            raise ManifestError(f"{label} does not exist or is not a regular file: {path}")
+        if max_bytes is not None and initial.st_size > max_bytes:
+            raise ManifestError(f"{label} exceeds size limit ({initial.st_size} bytes)")
+
+        def _check_unchanged(read_fd: int | None = None) -> None:
+            try:
+                path_info = path.stat() if follow_symlinks else path.lstat()
+                stable = (
+                    _file_stamp(initial)
+                    == _file_stamp(os.fstat(path_fd))
+                    == _file_stamp(path_info)
+                )
+                if read_fd is not None:
+                    stable = stable and _file_stamp(initial) == _file_stamp(os.fstat(read_fd))
+            except OSError:
+                stable = False
+            if not stable:
+                raise ManifestError(f"{label} changed while being verified: {path}")
+
+        _check_unchanged()
+        proc_fd = Path(f"/proc/{os.getpid()}/fd/{path_fd}")
+        try:
+            read_fd = os.open(proc_fd, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            raise ManifestError(f"Failed to read ELF header from {path}: {exc}") from exc
+
+        with os.fdopen(read_fd, "rb") as handle:
+            _check_unchanged(handle.fileno())
+            elf_session_err, inspect_steamframe = _import_elf_session()
+            try:
+                facts = inspect_steamframe(handle)
+            except elf_session_err as exc:
+                raise ManifestError(str(exc)) from None
+            _validate_steamframe_elf_facts(facts, label, path)
+
+            payload: bytes | None = None
+            if read_bytes:
+                limit = initial.st_size if max_bytes is None else max_bytes
+                try:
+                    handle.seek(0)
+                    data = handle.read(limit + 1)
+                except OSError as exc:
+                    raise ManifestError(f"Failed reading {label} {path}: {exc}") from exc
+                if max_bytes is not None and len(data) > max_bytes:
+                    raise ManifestError(f"{label} exceeds size limit ({len(data)} bytes)")
+                payload = data
+                _check_unchanged(handle.fileno())
+
+            try:
+                file_check_cls, integrity_error_cls, check_files, _ = _import_file_integrity()
+            except ImportError:
+                raise ManifestError("The offline Rust artifact adapter is unavailable.") from None
+            try:
+                result = next(
+                    check_files(
+                        [file_check_cls(proc_fd, max_bytes=max_bytes, follow_symlinks=True)]
+                    )
+                )
+            except ImportError:
+                raise ManifestError("The offline Rust artifact adapter is unavailable.") from None
+            if isinstance(result, integrity_error_cls):
+                raise ManifestError(str(result).replace(str(proc_fd), str(path)))
+            digest, size = result
+            if type(size) is not int or not isinstance(digest, str):
+                raise ManifestError("The offline Rust artifact adapter is unavailable.")
+            _check_unchanged(handle.fileno())
+            if size != initial.st_size or (payload is not None and len(payload) != size):
+                raise ManifestError(f"{label} changed while being verified: {path}")
+            return size, digest, payload
+    finally:
+        os.close(path_fd)
+
+
+def _read_aarch64_elf_file(
+    path: Path,
+    label: str,
+    *,
+    max_bytes: int,
+    follow_symlinks: bool = True,
+) -> tuple[int, str, bytes]:
+    """Validate and read a bounded AArch64 ELF file from one pinned regular inode."""
+    size, digest, payload = _inspect_aarch64_elf_file(
+        path, label, follow_symlinks=follow_symlinks, max_bytes=max_bytes, read_bytes=True
+    )
+    assert payload is not None
+    return size, digest, payload
+
+
+def validate_aarch64_elf_file(
+    path: Path,
+    label: str,
+    *,
+    follow_symlinks: bool = True,
+    max_bytes: int | None = None,
+) -> tuple[int, str]:
+    """Validate an AArch64 ELF file on disk (read-only, never executes) and return (size, sha256)."""
+    size, digest, _ = _inspect_aarch64_elf_file(
+        path, label, follow_symlinks=follow_symlinks, max_bytes=max_bytes, read_bytes=False
+    )
     return size, digest
 
 

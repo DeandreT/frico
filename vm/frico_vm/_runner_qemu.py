@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 import re
-import stat
-
-from .manifest import ManifestError, sha256_file
+import sys
+from types import ModuleType
 
 ALLOWED_CPUS = ("cortex-a76", "cortex-a72", "cortex-a57", "neoverse-n1", "max")
 
@@ -35,6 +35,19 @@ class RunnerError(RuntimeError):
     """Raised on invalid runner parameters, unverified kernel/disk inputs, or missing emulator."""
 
 
+def _import_frico_system_ext4() -> ModuleType:
+    sys_src = Path(__file__).resolve().parents[2] / "system" / "src"
+    if not (sys_src / "frico_system" / "ext4.py").is_file():
+        raise RunnerError(f"Sibling system/ module not found at {sys_src}")
+    src_str = str(sys_src)
+    if src_str not in sys.path:
+        sys.path.insert(0, src_str)
+    try:
+        return importlib.import_module("frico_system.ext4")
+    except Exception as exc:
+        raise RunnerError(f"Failed importing frico_system.ext4: {exc}") from exc
+
+
 def validate_ext4_image_file(ext4_path: Path) -> tuple[int, str]:
     """Validate that ext4_path is a private regular ext4 image (no symlinks, /dev, or arbitrary media)."""
     raw_str = str(ext4_path)
@@ -44,30 +57,16 @@ def validate_ext4_image_file(ext4_path: Path) -> tuple[int, str]:
         raise RunnerError(f"Refusing device path as ext4 image: {ext4_path}")
     if ext4_path.is_symlink():
         raise RunnerError(f"Refusing symlink ext4 image path: {ext4_path}")
+    sys_ext4 = _import_frico_system_ext4()
     try:
-        st = ext4_path.lstat()
-    except OSError as exc:
-        raise RunnerError(f"ext4 image not accessible: {ext4_path} ({exc})") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise RunnerError(f"ext4 image must be an ordinary regular file: {ext4_path}")
-    if st.st_size < 2048 or st.st_size > MAX_EXT4_IMAGE_BYTES:
-        raise RunnerError(
-            f"ext4 image size {st.st_size} outside permitted bounds (2048..{MAX_EXT4_IMAGE_BYTES})"
+        digest, size = sys_ext4.measure_native_ext4_image(
+            ext4_path, max_image_bytes=MAX_EXT4_IMAGE_BYTES
         )
-    try:
-        with ext4_path.open("rb") as fh:
-            fh.seek(EXT4_SUPERBLOCK_MAGIC_OFFSET)
-            magic = fh.read(2)
-    except OSError as exc:
-        raise RunnerError(f"Failed reading ext4 superblock from {ext4_path}: {exc}") from exc
-    if magic != EXT4_SUPERBLOCK_MAGIC:
-        raise RunnerError(
-            f"File is not a valid ext4 filesystem image (missing 0xEF53 superblock magic): {ext4_path}"
-        )
-    try:
-        return sha256_file(ext4_path)
-    except ManifestError as exc:
+    except sys_ext4.Ext4Error as exc:
         raise RunnerError(str(exc)) from exc
+    if type(size) is not int or not isinstance(digest, str):
+        raise RunnerError("Malformed frico_system ext4 measurement evidence")
+    return size, digest
 
 
 def build_qemu_command(
