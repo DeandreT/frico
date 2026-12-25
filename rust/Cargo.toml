@@ -29,7 +29,7 @@ artifact-integrity = { path = "artifact-integrity" }
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
