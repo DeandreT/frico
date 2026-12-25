@@ -694,9 +694,7 @@ def verify_automatic_selection_in_sandbox(
     if dtb_path is not None:
         dtb = _read_regular_file(dtb_path, "DTB file", limit=MAX_DTB_BYTES)
         dtb_sha256 = hashlib.sha256(dtb).hexdigest()
-        dt_id = parse_fdt_devicetree_identity(dtb)
-        compat_tuple = dt_id.root_compatible
-        dtb_model = dt_id.root_model
+        compat_tuple, dtb_model = _steamos_manager_dtb._parse_dtb_root_identity(dtb)
     else:
         assert compatible_list is not None
         cleaned: list[str] = []
