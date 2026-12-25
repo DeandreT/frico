@@ -4,7 +4,7 @@
 //! Never executes arbitrary commands, never enables D-Bus auto-start, and never
 //! prints raw bus, unit, or loader output to the guest console.
 
-mod parse;
+pub(crate) mod parse;
 
 use std::fs;
 use std::io::{self, Read};
@@ -98,10 +98,10 @@ const TARGET_SUBJECTS: [TargetLoaderSubject; 4] = [
     },
 ];
 
-struct CmdOutput {
-    code: i32,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct CmdOutput {
+    pub(crate) code: i32,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 fn set_nonblock(fd: i32) -> io::Result<()> {
@@ -182,7 +182,7 @@ fn collect_child(
     }
 }
 
-fn run_bounded(
+pub(crate) fn run_bounded(
     mut command: Command,
     out_limit: usize,
     err_limit: usize,

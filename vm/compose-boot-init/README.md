@@ -213,3 +213,108 @@ target-loader
 Minimal boot never emits a `services` marker. Any refusal emits only
 `FRICO_COMPOSE_BOOT <nonce> fail <code>` and powers off cleanly. Raw bus, unit,
 or loader replies are never printed.
+
+## Opt-in user-services verification (`foss-compose-user-services-v1`)
+
+This mode extends `foss-compose-services-v1` with one unprivileged user
+manager. It needs both `/boot-services` and a second marker
+`/boot-user-services`: a root-owned (`0:0`) regular file with mode `0400`
+containing exact ASCII `foss-compose-user-services-v1` and one LF. It also
+needs `/user-service-payload`: a root-owned mode-`0400` regular file holding the
+1,781,734-byte concatenation of the 40 regular files fixed by
+`rust/artifact-integrity/src/user_service_inputs_policy.rs` (compiled into this
+crate through `#[path]`). Its SHA-256 is
+`c5393eb2611558e2024617afef836c0be4aa873e53902d08138b8b1339bd0140` and the
+policy spec identity is
+`582f7de2d20f87ac747f84d70f2c3fc09cbdd070cd2124c6fbbdbc9ff4d9f1cb`. The user
+marker without the services marker fails with `user_services_input`. A payload
+in minimal or services mode fails with `user_payload_unexpected`. Bad payload
+metadata fails with `user_payload_input`, and bad bytes fail with
+`user_payload_pin`.
+
+Before `switch_root`, PID 1 verifies the compiled policy and payload. After the
+writable overlay is mounted, it creates the 40 files and 3 compiled symlinks
+exclusively, so they land only in the RAM upper. Any existing lower path fails
+with `user_payload_materialize`. Stock PAM, pambase, systemd and libtirpc/libnsl
+files are used unchanged; no PAM or logind policy is edited. In the runtime
+tmpfs it stages:
+
+- In RAM upper `/etc/passwd` and `/etc/group` (leaving the sealed lower
+  untouched, with no `/etc/shadow` record for `frico-user` and no
+  `/usr/bin/unix_chkpwd` helper): the fixed locked non-shadowed non-login
+  account `frico-user` (`!*`, UID/GID `1000`, home `/run/frico-user`, shell
+  `/usr/bin/false`). Using a locked non-shadowed password field keeps stock
+  Linux-PAM 1.7.1 `pam_unix(systemd-user:account)` unmodified without adding
+  the SUID/SGID `unix_chkpwd` helper or static shadow data.
+- The RAM home `/run/frico-user` (`1000:1000`, `0700`).
+- Symlinks that link the stock `user@.service`, `user-runtime-dir@.service`,
+  `user.slice`, `user-.slice.d/10-defaults.conf`, `sysinit.target` and
+  `basic.target` into `/run/systemd/system` unchanged. The two stock targets
+  satisfy the default dependencies of the stock user units.
+- The fixed user unit `/run/systemd/user/frico-user-probe.service`
+  (`ExecStart=/usr/bin/sleep infinity`), wanted by the user `default.target`.
+
+The boot target also wants `user@1000.service`. The account has no password,
+credentials, seat or interactive login. No privileged helper is staged.
+
+After the services checks pass, the witness verifies, in order:
+
+1. `usr_payload`: every payload entry has exact bytes, mode and root ownership
+   in the merged root and the RAM upper. It is absent from both lowers and from
+   the inspection view. The stock unit links are unchanged, and the linked
+   sealed-base units and `systemd-user-runtime-dir` match their pins.
+2. `usr_account`: the exact locked non-shadowed passwd and group lines exist
+   once in `/` and the RAM upper; the lower passwd and group do not contain
+   them; `frico-user` has no `/etc/shadow` entry; `/usr/bin/unix_chkpwd` and
+   `/home/frico-user` are absent; `/run/frico-user` is a `0700` tmpfs directory
+   owned by `1000:1000`.
+3. `usr_manager`: `user@1000.service` and `user-runtime-dir@1000.service`
+   succeed. The main PID runs the pinned `/usr/lib/systemd/systemd` with argv
+   `--user`, all UIDs and GIDs `1000`, zero ambient capabilities and no
+   capability outside upstream `CAP_WAKE_ALARM`, parent PID 1 and cgroup
+   `/user.slice/user-1000.slice/user@1000.service/init.scope`.
+4. `usr_pam_session`: loginuid is `1000`. logind reports one `manager`-class
+   session for `frico-user`, with PAM service `systemd-user`, led by the
+   manager PID. `/run/user/1000` is a `0700` tmpfs owned by `1000`.
+5. `usr_cgroup_delegation`: the manager cgroup and its `cgroup.procs`,
+   `cgroup.subtree_control` and `cgroup.threads` files are owned by `1000`,
+   with `cpu`, `memory` and `pids` available.
+6. `usr_bus`: `/run/user/1000/bus` is a socket owned by `1000` that differs
+   from the system bus. Queried as UID 1000, the user bus exposes
+   `org.freedesktop.DBus` and `org.freedesktop.systemd1` (never
+   `org.freedesktop.login1`), names the manager PID and UID `1000` as the owner
+   of `org.freedesktop.systemd1`, reports zero failed user units, and has a bus
+   ID distinct from the system bus ID. The user `dbus-broker-launch` (`--scope
+   user`) and its `dbus-broker` child run as `1000` with zero permitted,
+   effective and ambient capabilities in `session.slice/dbus-broker.service`.
+7. `usr_service`: the user manager reports `frico-user-probe.service` as
+   active and running. Its main PID runs pinned `/usr/bin/sleep infinity` as
+   `1000` with zero permitted, effective and ambient capabilities, as a child
+   of the manager, in the probe's `app.slice` cgroup.
+
+Only after every check succeeds does the witness emit, between `services` and
+`pass`:
+
+```text
+FRICO_COMPOSE_BOOT <nonce> user-services <user-services-digest>
+```
+
+`<user-services-digest>` is the lowercase SHA-256 of these exact 12
+LF-terminated ASCII lines:
+
+```text
+foss-compose-user-services-v1
+<existing 64-char context SHA-256>
+<services-digest>
+c5393eb2611558e2024617afef836c0be4aa873e53902d08138b8b1339bd0140
+582f7de2d20f87ac747f84d70f2c3fc09cbdd070cd2124c6fbbdbc9ff4d9f1cb
+user-payload
+user-account
+user-pam-session
+user-manager
+user-cgroup-delegation
+user-bus
+user-service
+```
+
+The minimal and services modes never emit or accept a `user-services` marker.
