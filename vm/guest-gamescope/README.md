@@ -1,20 +1,28 @@
-# Gamescope guest supervisor
+# Gamescope guest binaries
 
-This is the default `/guest-run` for the [offline software frame
-check](../GUEST_GAMESCOPE.md). It runs only inside the guest after the
-existing PID 1 script has established the isolation and ordinary user.
-It clears the renderer environment, verifies installed fixture members,
-checks that the pinned Xwayland and `xlogo` belong to the running
-Gamescope session, and emits the existing bounded screenshot receipt.
+This package provides both locked static ARM64 binaries for the [offline
+software frame check](../GUEST_GAMESCOPE.md):
+
+- `guest-gamescope-init`: PID 1 (`/init`). Mounts guest virtual filesystems,
+  sets the hostname, verifies no GPU, KVM, swap, active network link, or
+  configured IP address is present via Linux `NETLINK_ROUTE`, applies stock
+  `/dev/udmabuf` ownership and mode, isolates `/run/gfx` and `/tmp/.X11-unix`,
+  verifies the unprivileged identity, drops credentials and supplementary
+  groups before supervising `/guest-run`, drains adopted orphans, emits the
+  `FRICO_*` receipts, and powers off the guest.
+- `guest-gamescope`: default `/guest-run` supervisor. Clears the renderer
+  environment, verifies installed fixture members, checks that the pinned
+  Xwayland and `xlogo` belong to the running Gamescope session, and emits the
+  bounded screenshot receipt.
 `xlogo` must descend from Gamescope. Xwayland can also be a direct child
 adopted by the supervisor, provided it retains Gamescope's private process
 group and still passes the executable and unprivileged identity checks.
 Ownership checks use Linux's `/proc/<pid>/task/<tid>/children` lists.
 The host still independently verifies the PNG and shutdown.
 
-The supervisor uses the same waitable process-group machinery as
-[`guest-xr`](../guest-xr/README.md), then reaps orphaned descendants as a
-Linux subreaper. None of the XR entry points or override scripts are changed.
+Both binaries use the same waitable process-group machinery as
+[`guest-xr`](../guest-xr/README.md), and reap orphaned descendants cleanly.
+None of the XR entry points or override scripts are changed.
 
 ## Offline build and synthetic tests
 
@@ -28,7 +36,7 @@ triple=aarch64-unknown-linux-musl
 export RUSTUP_AUTO_INSTALL=0 TMPDIR="$WORK"
 export RUSTFLAGS="-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static"
 cargo +nightly build --offline --locked --manifest-path "$manifest" \
-  --target "$triple" --target-dir "$WORK/arm" --release --bin guest-gamescope
+  --target "$triple" --target-dir "$WORK/arm" --release --bin guest-gamescope --bin guest-gamescope-init
 GUEST_RUN="$WORK/arm/$triple/release/guest-gamescope"
 ```
 

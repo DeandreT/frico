@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import BinaryIO
 
+from ._guest_gamescope_init import GuestGamescopeInitError, build_guest_gamescope_init
 from ._package_snapshot import PackageSnapshotError, verify_held_vm_input
 from .guest_compose import ComposeError, directory, regular_at, stamp
 from .manifest import (
@@ -328,8 +329,12 @@ def assemble(
     if guest_scripts is None:
         if guest_run is None:
             raise SmokeError("missing_guest_run")
+        try:
+            init_bytes = build_guest_gamescope_init(scratch)
+        except GuestGamescopeInitError as exc:
+            raise SmokeError(exc.code) from exc
         guest_scripts = {
-            "init": Path(__file__).with_name("guest_gamescope_init.sh").read_bytes(),
+            "init": init_bytes,
             "guest-run": guest_run,
         }
     else:
