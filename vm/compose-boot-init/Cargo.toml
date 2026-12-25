@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "compose-boot-init"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+sha2 = "=0.11.3"
+
+[profile.release]
+panic = "abort"
+strip = true

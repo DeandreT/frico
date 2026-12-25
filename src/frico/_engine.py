@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 import fcntl
@@ -40,6 +41,19 @@ class EngineSpec(Enum):
     FRICO_RS = ("frico-rs", "FRICO_RS_BIN")
     BOOT_IMAGE = ("boot-image", "FRICO_BOOT_IMAGE_BIN")
     FIRMWARE_IMAGE = ("firmware-image", "FRICO_FIRMWARE_IMAGE_BIN")
+
+
+_INSTALLED_ONLY: ContextVar[bool] = ContextVar("frico_installed_engines", default=False)
+
+
+@contextmanager
+def installed_engines() -> Generator[None, None, None]:
+    """Use only the paired installation, including in transitive staging calls."""
+    token = _INSTALLED_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _INSTALLED_ONLY.reset(token)
 
 
 _BackupFormat = Literal["frico_allowlist_backup_v1", "owner_shared_snapshot_v1"]
@@ -138,15 +152,10 @@ def _directory_request(
 
 
 @contextmanager
-def _pinned_engine(spec: EngineSpec) -> Generator[int, None, None]:
-    if sys.platform != "linux" or not isinstance(spec, EngineSpec):
-        raise EngineUnavailable()
-    name, override = spec.value
-    configured = os.environ.get(override)
-    path = (
-        Path(configured) if configured is not None else Path(sys.prefix) / "bin" / name
-    )
-    if path.anchor != "/" or ".." in path.parts or path.name != name:
+def _open_trusted_executable(
+    path: Path, expected_name: str
+) -> Generator[int, None, None]:
+    if path.anchor != "/" or ".." in path.parts or path.name != expected_name:
         raise EngineUnavailable()
 
     # A trusted sticky directory (e.g. /tmp) cannot replace another owner's child.
@@ -188,6 +197,29 @@ def _pinned_engine(spec: EngineSpec) -> Generator[int, None, None]:
             os.close(directory)
     except OSError:
         raise EngineUnavailable() from None
+
+
+@contextmanager
+def _pinned_engine(spec: EngineSpec) -> Generator[int, None, None]:
+    if sys.platform != "linux" or not isinstance(spec, EngineSpec):
+        raise EngineUnavailable()
+    name, override = spec.value
+    configured = os.environ.get(override) if not _INSTALLED_ONLY.get() else None
+    path = (
+        Path(configured) if configured is not None else Path(sys.prefix) / "bin" / name
+    )
+    with _open_trusted_executable(path, name) as executable:
+        yield executable
+
+
+@contextmanager
+def _pinned_installed_system_volume() -> Generator[int, None, None]:
+    """Open only the paired installed `system-volume` selector without env overrides."""
+    if sys.platform != "linux":
+        raise EngineUnavailable()
+    path = Path(sys.prefix) / "bin" / "system-volume"
+    with _open_trusted_executable(path, "system-volume") as executable:
+        yield executable
 
 
 def require_engine(spec: EngineSpec = EngineSpec.FRICO_RS) -> None:
