@@ -70,6 +70,32 @@ PYTHONPATH=native/src python3 -m frico_native verify-board-layer \
   --expected-manifest-sha256 <HEX64>
 ```
 
+### PICO-only OpenVR driver in the combined ext4
+
+Use the [pinned production plugin](../xr/driver/OPENVR_LIFECYCLE.md) and
+the `base/` from [Gamescope with GTK2 and IBus](../system/gamescope/README.md):
+
+```bash
+PYTHONPATH=native/src python3 -m frico_native build \
+  --inputs-dir /work/inputs --base-dir /work/with-libraries/base \
+  --assemble-rootfs --pico-only-driver /work/pico-only.so --output /work/native
+PYTHONPATH=native/src python3 -m frico_native verify /work/native
+PYTHONPATH=xr/session python3 -m frico_xr_session seed-user-config \
+  --target-stage /work/native/target --base-root /work/with-libraries/base \
+  --steam-client-env --output-dir /work/fresh-seed
+```
+
+`--pico-only-driver` also works with `tools/frico_dev.py native-build`. It
+requires a clean assembly without `--allow-overlay-replace`. Frico checks the
+exact stock and replacement ELF identities, then substitutes only
+`/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` in the image.
+`verify` checks the stock predecessor and final selection against the pins
+and reads back all image files without needing the separate plugin input.
+The target, board-layer export and two-layer comparison still describe the
+stock overlay. Older bundles carry no PICO-only verification claim.
+The separate private seed does not start services. These steps do not install
+Steam, execute SteamVR, or establish physical tracking or game support.
+
 A build reports its suggested next command in the text output and in the JSON
 `system_handoff_interface`. With no base or with a blocked, incomplete,
 conflicting, or review-only base, keep the overlays separate and use
@@ -148,3 +174,7 @@ Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Pyth
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=native/src:native/tests python3 -m unittest discover -s native/tests -v
 ```
+
+Set `FRICO_PICO_DRIVER_FIXTURE` to a private directory containing `archives/`
+(the flat native inputs), `client/base/` (the FOSS Gamescope + GTK2/IBus
+composition), and `pico-only.so` to include the real combined-image test.

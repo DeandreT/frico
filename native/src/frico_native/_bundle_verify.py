@@ -31,6 +31,7 @@ from ._imports import (
     import_system_audio,
     import_system_network,
 )
+from ._pico_driver import check_selection
 from ._staged_reports import ReportPin, staged_report_mismatches
 from .integrations import (
     evaluate_standalone_session_prerequisites,
@@ -617,6 +618,9 @@ def verify_native_bundle(
                 raise BundleVerifyError(
                     "Combined rootfs tree SHA-256 does not match its ext4 manifest"
                 )
+            if not result["target_verified"]:
+                raise BundleVerifyError("Combined rootfs requires a verified target")
+            check_selection(target_dir / "overlay", man_rootfs, ext4_man)
             rootfs_check = sys_ext4.verify_ext4_image(
                 ext4_path,
                 manifest=ext4_man,
@@ -637,6 +641,8 @@ def verify_native_bundle(
                 "manifest_size_bytes": pinned.size_bytes,
             }
             result["combined_rootfs_verified"] = True
+            if "pico_only_driver" in man_rootfs:
+                result["pico_only_driver_verified"] = True
         except Exception as exc:  # noqa: BLE001 - Record failed sibling verification and keep the overall verdict false.
             errors.append(f"Combined rootfs verification error: {exc}")
 

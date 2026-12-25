@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import ModuleType
 from typing import Any
 
+from . import _pico_driver
 from ._bundle_files import ROOTFS_IMAGE, ROOTFS_MANIFEST, BundleBuildError
 
 _INIT_LINK = "../lib/systemd/systemd"
@@ -47,6 +50,7 @@ def _assemble_combined_rootfs(
     include_standalone_session: bool,
     include_wifi: bool,
     audio_manifest: dict[str, Any] | None,
+    pico_only_driver: Path | None,
     allow_overlay_replace: bool,
     max_json_bytes: int,
     sys_assembler: ModuleType,
@@ -109,6 +113,8 @@ def _assemble_combined_rootfs(
         optin_desc_parts.append("NetworkManager iwd backend drop-in")
     if audio_manifest is not None:
         optin_desc_parts.append("scoped SPA_PLUGIN_DIR ALSA override")
+    if pico_only_driver is not None:
+        optin_desc_parts.append("pinned PICO-only OpenVR driver")
     desc_suffix = (
         " and opt-in " + ", ".join(optin_desc_parts) if optin_desc_parts else ""
     )
@@ -140,14 +146,26 @@ def _assemble_combined_rootfs(
         ],
     )
     try:
-        asm_manifest = sys_assembler.assemble_ext4(
-            asm_cfg,
-            ext4_path,
-            manifest_path=ext4_man_path,
-            work_dir=work_abs,
-            verify=True,
-            check_all_bytes=True,
-        )
+        with ExitStack() as stack:
+            if pico_only_driver is not None:
+                scratch = stack.enter_context(
+                    TemporaryDirectory(dir=out_abs, prefix="frico-openvr-")
+                )
+                asm_cfg.inject_files.append(
+                    _pico_driver.stage_injection(
+                        target_out_dir / "overlay",
+                        pico_only_driver,
+                        Path(scratch),
+                    )
+                )
+            asm_manifest = sys_assembler.assemble_ext4(
+                asm_cfg,
+                ext4_path,
+                manifest_path=ext4_man_path,
+                work_dir=work_abs,
+                verify=True,
+                check_all_bytes=True,
+            )
     except Exception as exc:
         raise BundleBuildError(
             f"frico_system combined ext4 assembly failed: {exc}"
@@ -157,7 +175,7 @@ def _assemble_combined_rootfs(
     ext4_man_sha, ext4_man_size = sys_integrity.sha256_file_bounded(
         ext4_man_path, max_bytes=max_json_bytes, follow_symlinks=False
     )
-    return {
+    record: dict[str, Any] = {
         "relative_path": ROOTFS_IMAGE,
         "manifest_relative_path": ROOTFS_MANIFEST,
         "sha256": asm_manifest["image"]["image_sha256"],
@@ -179,3 +197,14 @@ def _assemble_combined_rootfs(
         "boot_ready": False,
         "flashable_image": False,
     }
+    if pico_only_driver is not None:
+        record["pico_only_driver"] = _pico_driver.driver_record()
+        try:
+            _pico_driver.check_selection(
+                target_out_dir / "overlay", record, asm_manifest
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise BundleBuildError(
+                f"PICO-only driver verification failed: {exc}"
+            ) from exc
+    return record

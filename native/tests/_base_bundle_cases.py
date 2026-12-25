@@ -514,6 +514,8 @@ class BundleComparisonCases(unittest.TestCase):
             self.assertTrue(ver["verified"], ver["errors"])
             self.assertTrue(ver["manager_profile_verified"])
             self.assertTrue(ver["combined_rootfs_verified"])
+            self.assertNotIn("pico_only_driver", cr)
+            self.assertNotIn("pico_only_driver_verified", ver)
 
             manifest_path = out / "manifest.json"
             original_manifest = manifest_path.read_bytes()

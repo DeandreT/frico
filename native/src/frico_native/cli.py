@@ -167,6 +167,8 @@ def _render_build_text(res: dict[str, Any]) -> str:
         )
     if res.get("combined_rootfs"):
         cr = res["combined_rootfs"]
+        if "pico_only_driver" in cr:
+            lines.append("  OpenVR driver      : pinned PICO-only (combined ext4 only)")
         lines.append(
             f"  Combined ext4      : {cr['relative_path']} (verified={cr['verified']}, "
             f"e2fsck_clean={cr['e2fsck_clean']}, entries={cr['entry_count']}, "
@@ -295,6 +297,8 @@ def _render_verify_text(res: dict[str, Any]) -> str:
         f"  Audio overlay      : {res['audio_overlay_verified']}",
         f"  Combined rootfs    : {res['combined_rootfs_verified']}",
     ]
+    if res.get("pico_only_driver_verified"):
+        lines.append("  PICO-only OpenVR   : verified in combined ext4")
     if res["errors"]:
         lines.append("  Errors:")
         for err in res["errors"]:
@@ -441,6 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt-in (requires --base-dir): assemble combined private ext4 via frico_system when base is suitable",
     )
     p_build.add_argument(
+        "--pico-only-driver",
+        type=Path,
+        help="Select the exact PICO-only OpenVR plugin in combined ext4 only (requires --assemble-rootfs; excludes --allow-overlay-replace)",
+    )
+    p_build.add_argument(
         "--allow-overlay-replace",
         action="store_true",
         help="Opt-in (requires --assemble-rootfs): permit curated overlay to replace differing base files",
@@ -581,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
                 include_wifi=args.include_wifi,
                 include_audio=args.include_audio,
                 assemble_rootfs=args.assemble_rootfs,
+                pico_only_driver=args.pico_only_driver,
                 allow_overlay_replace=args.allow_overlay_replace,
             )
             _print_result(res, args.format, _render_build_text)
