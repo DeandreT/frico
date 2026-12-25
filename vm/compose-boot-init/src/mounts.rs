@@ -421,6 +421,19 @@ pub fn graphics() -> Check {
     )
 }
 
+pub fn xr() -> Check {
+    let path = "/work/runtime/frico-xr";
+    create(path)?;
+    mount(crate::xr::PAYLOAD, path, "", libc::MS_BIND, "")?;
+    mount(
+        "",
+        path,
+        "",
+        libc::MS_BIND | libc::MS_REMOUNT | TMP_FLAGS | libc::MS_RDONLY,
+        "",
+    )
+}
+
 pub fn writable_root() -> Check {
     mount(
         "tmpfs",

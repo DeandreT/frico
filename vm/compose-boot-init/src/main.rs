@@ -239,6 +239,23 @@ TTYPath=/dev/console
 TimeoutStartSec=180s
 ";
 
+const USER_XR_WITNESS_UNIT: &str = "\
+[Unit]
+Description=Frico composed boot user XR witness
+DefaultDependencies=no
+Wants=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service user@1000.service
+After=systemd-journald.socket systemd-journald.service systemd-sysusers.service frico-compose-ldconfig.service dbus.socket dbus.service systemd-logind.service user@1000.service
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+[Service]
+Type=oneshot
+ExecStart=/run/frico-compose/witness
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TimeoutStartSec=280s
+";
+
 fn same_directory(a: &Path, b: &Path) -> Check {
     let a = fs::symlink_metadata(a).map_err(|_| "system_metadata")?;
     let b = fs::symlink_metadata(b).map_err(|_| "system_metadata")?;
@@ -255,7 +272,7 @@ fn write_runtime(relative: &str, data: &[u8], mode: u32) -> Check {
         .map_err(|_| "stage_runtime")
 }
 
-fn stage_units(services: bool, user: bool) -> Check {
+fn stage_units(services: bool, user: bool, xr: bool) -> Check {
     if !services {
         write_runtime(
             "systemd/system/frico-compose-boot.target",
@@ -268,7 +285,9 @@ fn stage_units(services: bool, user: bool) -> Check {
             0o400,
         );
     }
-    let (target, witness) = if user {
+    let (target, witness) = if xr {
+        (USER_SERVICES_TARGET_UNIT, USER_XR_WITNESS_UNIT)
+    } else if user {
         (USER_SERVICES_TARGET_UNIT, USER_SERVICES_WITNESS_UNIT)
     } else {
         (SERVICES_TARGET_UNIT, SERVICES_WITNESS_UNIT)
@@ -306,6 +325,11 @@ fn boot(nonce: &str) -> Check<Infallible> {
     }
     let graphics_manifest =
         graphics::admit(user, option_env!("FRICO_USER_GRAPHICS_MANIFEST_SHA256"))?;
+    let xr_manifest = xr::admit(
+        user,
+        graphics_manifest.is_some(),
+        option_env!("FRICO_USER_XR_MANIFEST_SHA256"),
+    )?;
     let payload = if user {
         Some(user_services::load_payload(
             Path::new(USER_SERVICES_PAYLOAD),
@@ -360,16 +384,28 @@ fn boot(nonce: &str) -> Check<Infallible> {
         writeln!(context_record, "{} {manifest}", graphics::POLICY)
             .map_err(|_| "graphics_input")?;
     }
+    if let Some(manifest) = &xr_manifest {
+        use std::fmt::Write as _;
+        writeln!(context_record, "{} {manifest}", xr::POLICY).map_err(|_| "xr_input")?;
+    }
     write_runtime("frico-compose/context", context_record.as_bytes(), 0o400)?;
-    stage_units(services, user)?;
+    stage_units(services, user, xr_manifest.is_some())?;
     mounts::writable_root()?;
     if let Some(payload) = payload.as_deref() {
         user_services::materialize(Path::new(mounts::ROOT), payload)?;
         user_services::stage_account(Path::new(mounts::ROOT))?;
     }
     if graphics_manifest.is_some() {
-        graphics::configure(Path::new(mounts::runtime_path()), Path::new(mounts::ROOT))?;
+        graphics::configure(
+            Path::new(mounts::runtime_path()),
+            Path::new(mounts::ROOT),
+            xr_manifest.is_some(),
+        )?;
         mounts::graphics()?;
+    }
+    if xr_manifest.is_some() {
+        xr::configure(Path::new(mounts::runtime_path()))?;
+        mounts::xr()?;
     }
     inspect_fs(c"/sysroot", 0x794c_7630, false, false)?;
     mounts::switch_root()?;

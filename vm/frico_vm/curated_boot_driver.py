@@ -458,8 +458,11 @@ def _build_trusted_guest_artifacts(
     scratch: Path,
     repo_root: Path = REPO,
     user_graphics_manifest: Callable[[bytes], str] | None = None,
+    user_xr_manifest: Callable[[bytes], str] | None = None,
 ) -> _TrustedBootArtifacts:
     """Compile static `compose-boot-witness` then `compose-boot-init` offline from verified source."""
+    if user_xr_manifest is not None and user_graphics_manifest is None:
+        raise FixtureError("fixture_invalid")
     verify_guest_source_bundle(repo_root)
     manifest = repo_root / "vm/compose-boot-init/Cargo.toml"
     target_dir = scratch / "guest-build"
@@ -526,6 +529,11 @@ def _build_trusted_guest_artifacts(
             if not SHA256.fullmatch(graphics_pin):
                 raise FixtureError("fixture_invalid")
             init_env["FRICO_USER_GRAPHICS_MANIFEST_SHA256"] = graphics_pin
+        if user_xr_manifest is not None:
+            xr_pin = user_xr_manifest(witness_raw)
+            if not SHA256.fullmatch(xr_pin):
+                raise FixtureError("fixture_invalid")
+            init_env["FRICO_USER_XR_MANIFEST_SHA256"] = xr_pin
         subprocess.run(
             [*common_cmd, "--bin", "compose-boot-init"],
             cwd=repo_root,
@@ -747,6 +755,7 @@ def _run_curated_boot(
     include_boot_services: bool = False,
     user_service_payload: bytes | None = None,
     user_graphics: bool = False,
+    user_xr: bool = False,
 ) -> CuratedBootReport:
     """Execute the complete host boot lifecycle over an unforgeable curated fixture hold."""
     if type(include_boot_services) is not bool:
@@ -756,9 +765,16 @@ def _run_curated_boot(
         include_boot_services=include_boot_services, include_user_services=user_mode
     )
     try:
-        if type(user_graphics) is not bool or (
-            user_graphics
-            and not (user_mode and include_boot_services and initramfs_builder is not None)
+        if (
+            type(user_graphics) is not bool
+            or type(user_xr) is not bool
+            or (user_xr and not user_graphics)
+            or (
+                user_graphics
+                and not (
+                    user_mode and include_boot_services and initramfs_builder is not None
+                )
+            )
         ):
             raise FixtureError("fixture_invalid")
         checked_lease = require_curated_fixture_lease(lease)
@@ -853,6 +869,7 @@ def _run_curated_boot(
                         volume_fd=dup_fd,
                         qemu_bin=qemu_bin,
                         user_graphics=user_graphics,
+                        user_xr=user_xr,
                     )
                     rc, stop, console = runner(command, dup_fd, scratch, bounded_timeout)
                 finally:

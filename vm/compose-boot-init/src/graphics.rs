@@ -41,6 +41,22 @@ RuntimeMaxSec=135s\n\
 TimeoutStopSec=8s\n\
 KillMode=control-group\n";
 
+const XR_COEXIST_UNIT_BYTES: &[u8] = b"\
+[Unit]\n\
+Description=Frico isolated headless graphics witness (XR coexistence)\n\
+[Service]\n\
+Type=exec\n\
+ExecStart=/run/frico-gfx/bin/session --graphics-worker --xr-coexist\n\
+NoNewPrivileges=yes\n\
+RuntimeDirectory=frico-graphics\n\
+RuntimeDirectoryMode=0700\n\
+RuntimeDirectoryPreserve=yes\n\
+UMask=0077\n\
+LimitCORE=0\n\
+RuntimeMaxSec=220s\n\
+TimeoutStopSec=8s\n\
+KillMode=control-group\n";
+
 fn invalid<T>(_: io::Error) -> Result<T, &'static str> {
     Err("graphics_payload")
 }
@@ -134,16 +150,21 @@ pub fn admit(user: bool, pin: Option<&str>) -> Check<Option<String>> {
     Ok(Some(pin.to_owned()))
 }
 
-pub fn configure(runtime: &Path, root: &Path) -> Check {
+pub fn configure(runtime: &Path, root: &Path, xr_coexist: bool) -> Check {
     const FAIL: &str = "graphics_runtime";
     let unit = runtime.join("systemd/user").join(UNIT);
+    let unit_bytes = if xr_coexist {
+        XR_COEXIST_UNIT_BYTES
+    } else {
+        UNIT_BYTES
+    };
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o444)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(unit)
-        .and_then(|mut file| file.write_all(UNIT_BYTES))
+        .and_then(|mut file| file.write_all(unit_bytes))
         .map_err(|_| FAIL)?;
 
     for denied in ["/dev/dri", "/dev/kvm"] {

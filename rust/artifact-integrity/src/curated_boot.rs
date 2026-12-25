@@ -94,7 +94,7 @@ pub const WITNESS_TARGET_MODE: u16 = 0o644;
 /// Reviewed `vm/compose-boot-init` package files plus the shared `#[path]` sources
 /// compiled into `compose-boot-init`. Updated only on accepted guest package review.
 pub const GUEST_SOURCE_BUNDLE_SHA256: &str =
-    "108a0c5b66ada27331911e205a457d0a59bbed507fbb96d3b0e0b773ac8a19b4";
+    "3f38a5b8866600b104924ac08ab7f57bb28a69adc2595192abae069808b0d18d";
 
 const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/Cargo.lock",
@@ -114,8 +114,11 @@ const GUEST_CRATE_FILES: &[&str] = &[
     "vm/compose-boot-init/src/user_services.rs",
     "vm/compose-boot-init/src/user_services/parse.rs",
     "vm/compose-boot-init/src/user_services/proof.rs",
+    "vm/compose-boot-init/src/xr.rs",
+    "vm/compose-boot-init/src/xr/session.rs",
 ];
 const GUEST_SHARED_FILES: &[&str] = &[
+    "graphics/manifests/holo_core_arm64_lavapipe.json",
     "rust/artifact-integrity/src/elf.rs",
     "rust/artifact-integrity/src/user_service_inputs_policy.rs",
     "vm/compose-init/src/tree.rs",
