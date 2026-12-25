@@ -36,10 +36,14 @@ class GuestFex(unittest.TestCase):
     def test_evidence(self) -> None:
         challenge = bytes(range(16))
         value, status = f.expected(challenge)
+        dynamic = f.dynamic_expected(challenge)
+        self.assertNotEqual(value, dynamic)
         transcript = (
             b"FEX: aarch64 7.2.0-pico4 page=4096 hwcap=102\r\n"
             b"FEX: direct=ENOEXEC loader_removed=ENOENT\r\n"
             + f"FEX: output={value.hex()} exit={status}\r\n".encode()
+            + b"FEX: dynamic=ENOEXEC no_interp=248 no_libc=127\r\n"
+            + f"FEX: dynamic_output={dynamic.hex()} exit=0\r\n".encode()
             + b"[    1.0] reboot: Power down\r\n"
         )
         self.assertEqual(f.evaluate(0, transcript, challenge)["result"], value.hex())
@@ -53,6 +57,11 @@ class GuestFex(unittest.TestCase):
             (b"exit=", b"exit=1"),
             (b"Power down", b"Restarting"),
             (b"output=", b"output=f"),
+            (b"dynamic=ENOEXEC", b"dynamic=OK"),
+            (b"no_interp=248", b"no_interp=127"),
+            (b"no_libc=127", b"no_libc=0"),
+            (b"exit=0", b"exit=1"),
+            (dynamic.hex().encode(), value.hex().encode()),
         ):
             with self.subTest(original=original), self.assertRaises(f.SmokeError):
                 f.evaluate(0, transcript.replace(original, replacement), challenge)
@@ -70,6 +79,22 @@ class GuestFex(unittest.TestCase):
                 self.assertRaisesRegex(f.SmokeError, "signer"),
             ):
                 f.publisher(Path("."))
+            with (
+                patch.object(f, "tool", return_value=status),
+                self.assertRaisesRegex(f.SmokeError, "arch_signer"),
+            ):
+                f.verify_arch(Path("."))
+
+    def test_dynamic_linkage(self) -> None:
+        info = b"(NEEDED) Shared library: [libc.so.6]\n UND div@GLIBC_2.2.5 (2)\n"
+        f.check_imports(info)
+        for bad in (
+            info.replace(b"libc", b"libm"),
+            info.replace(b"div", b"abs"),
+            info * 2,
+        ):
+            with self.assertRaisesRegex(f.SmokeError, "dynamic_import"):
+                f.check_imports(bad)
 
     def test_tampered_input_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

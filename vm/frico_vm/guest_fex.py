@@ -38,6 +38,9 @@ DEB = "fex-emu-armv8.2_2612.1-1~n_arm64.deb"
 IMAGE = "phoenix-7.2-15-Image.gz"
 GLIBC = "glibc-2.42+r33+gde1fe81f4714-1-aarch64.pkg.tar.zst"
 GCC = "gcc-libs-15.2.1+r301+gf24307422d1d-1-aarch64.pkg.tar.zst"
+X86 = "glibc-2.44+r95+ga19add984c22-1-x86_64.pkg.tar.zst"
+ARCH_SIGNER = b"05C7775A9E8B977407FE08E69D4C5AA15426DA0A"
+INTERP = "/lib64/ld-linux-x86-64.so.2"
 PINS: dict[str, tuple[int, str]] = {
     "key.asc": (
         1683,
@@ -61,6 +64,11 @@ PINS: dict[str, tuple[int, str]] = {
         "dd012b1d2c833b0ff5788956f3bf67ec648b103db26ceba8b8a1eabc9c9392dc",
     ),
     GCC: (46381708, "98743a0e313c7d6c010cc0264d424c1a057f32901f13e5fc20e80f792716b511"),
+    X86: (10888667, "be03bd0d30cc6acd155a542bb4f8cf42f095903598ebacf683b0af939df5743e"),
+    X86 + ".sig": (
+        215,
+        "3e4b0a42d7b4e6e37f7fbb0bd73a726a945a546f67b41b31139a7454a78a6d2b",
+    ),
 }
 TOOLS = {
     "FEX": "5893ce10b9c0ef3cb5eed08ad6066fa329df4c70624c248435a7ec6e9edabfac",
@@ -139,6 +147,36 @@ def publisher(src: Path) -> None:
     )
 
 
+def verify_arch(src: Path) -> None:
+    ring = str(src / "arch.gpg")
+    tool(
+        "gpg",
+        "--no-options",
+        "--batch",
+        "--homedir",
+        str(src),
+        "--dearmor",
+        "-o",
+        ring,
+        "/usr/share/pacman/keyrings/archlinux.gpg",
+    )
+    status = tool(
+        "gpgv",
+        "--homedir",
+        str(src),
+        "--keyring",
+        ring,
+        "--status-fd",
+        "1",
+        str(src / (X86 + ".sig")),
+        str(src / X86),
+    )
+    valid = [
+        s.split()[2] for s in status.splitlines() if s.startswith(b"[GNUPG:] VALIDSIG ")
+    ]
+    require(valid == [ARCH_SIGNER], "arch_signer")
+
+
 def member(tar: tarfile.TarFile, name: str) -> bytes:
     entry = tar.getmember(name)
     require(entry.isfile() and 0 < entry.size <= 24 << 20, "member")
@@ -169,6 +207,53 @@ def elf(data: bytes, machine: int, loader: bytes | None = None) -> None:
         if tag == 2:
             require(loader is not None, "dynamic_workload")
     require(paths == ([] if loader is None else [loader + b"\0"]), "elf_loader")
+
+
+def check_imports(info: bytes) -> None:
+    require(
+        re.findall(rb"\(NEEDED\).*?\[(.*?)\]", info) == [b"libc.so.6"]
+        and re.search(rb"\bUND\s+div@GLIBC_2\.2\.5\b", info),
+        "dynamic_import",
+    )
+
+
+def dynamic(src: Path, initrd: Initrd) -> None:
+    with tarfile.open(fileobj=io.BytesIO(decompress_zstd(src / X86)), mode="r:") as tar:
+        for name, digest in (
+            (
+                "ld-linux-x86-64.so.2",
+                "2dcb0d5e2c3809af1b4dc9ed311d67d6d6541ace2519b36434797d2f20c14cb5",
+            ),
+            (
+                "libc.so.6",
+                "79e49ff45c40ad03f95b220a70eb80acf61f04b230711f8a94cec2db0dfe7b13",
+            ),
+        ):
+            data = member(tar, "usr/lib/" + name)
+            require(sha256(data) == digest, "x86_member")
+            initrd.file("rootfs/lib64/" + name, data, 0o755)
+            if name == "libc.so.6":
+                (src / name).write_bytes(data)
+    obj = str(src / "dynamic.o")
+    exe = src / "dynamic"
+    tool("as", "--64", "--defsym", "DYNAMIC=1", "-o", obj, str(SOURCE / "workload.S"))
+    tool(
+        "mold",
+        "-m",
+        "elf_x86_64",
+        "--dynamic-linker",
+        INTERP,
+        "-rpath",
+        "/lib64",
+        "-o",
+        str(exe),
+        obj,
+        str(src / "libc.so.6"),
+    )
+    program = exe.read_bytes()
+    elf(program, 62, INTERP.encode())
+    check_imports(tool("readelf", "-W", "-d", "--dyn-syms", str(exe)))
+    initrd.file("dynamic", program, 0o755)
 
 
 def runtime(src: Path, initrd: Initrd) -> None:
@@ -251,12 +336,17 @@ def expected(challenge: bytes) -> tuple[bytes, int]:
     return struct.pack("<4I", *lanes), 64 + (lanes[0] & 31)
 
 
+def dynamic_expected(challenge: bytes) -> bytes:
+    numerator = int.from_bytes(challenge[:4], "little") & 0x7FFFFFFF
+    return expected((numerator // 37).to_bytes(4, "little") + challenge[4:])[0]
+
+
 def evaluate(code: int, log: bytes, challenge: bytes) -> dict[str, str | int]:
     lines = log.splitlines()
     evidence = [line for line in lines if line.startswith(b"FEX:")]
     require(
         code == 0
-        and len(evidence) == 3
+        and len(evidence) == 5
         and re.fullmatch(rb"\[\s*\d+\.\d+\] reboot: Power down", lines[-1]),
         "shutdown_or_guest",
     )
@@ -271,7 +361,21 @@ def evaluate(code: int, log: bytes, challenge: bytes) -> dict[str, str | int]:
         evidence[2] == f"FEX: output={output.hex()} exit={status}".encode(),
         "calculation",
     )
+    dynamic_output = dynamic_expected(challenge)
+    require(
+        evidence[3] == b"FEX: dynamic=ENOEXEC no_interp=248 no_libc=127",
+        "dynamic_controls",
+    )
+    require(
+        evidence[4] == f"FEX: dynamic_output={dynamic_output.hex()} exit=0".encode(),
+        "dynamic_calculation",
+    )
     return {
+        "dynamic_result": dynamic_output.hex(),
+        "dynamic_exit": 0,
+        "dynamic_direct": "ENOEXEC",
+        "missing_x86_interpreter": 248,
+        "missing_x86_libc": 127,
         "challenge": challenge.hex(),
         "result": output.hex(),
         "exit": status,
@@ -305,6 +409,7 @@ def smoke(inputs: Path, work: Path) -> dict[str, str | int]:
             for name in PINS:
                 snapshot(fd, name, src)
             publisher(src)
+            verify_arch(src)
             init, workload = build(src)
             guest = src / "guest"
             guest.mkdir()
@@ -328,6 +433,7 @@ def smoke(inputs: Path, work: Path) -> dict[str, str | int]:
                 archive.file("workload", workload, 0o755)
                 archive.file("challenge", challenge, 0o400)
                 runtime(src, archive)
+                dynamic(src, archive)
                 archive.put("TRAILER!!!", 0)
             code, log = run_bounded(
                 command(guest), timeout=90, limit=256 << 10, label="guest"

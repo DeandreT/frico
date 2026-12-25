@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Static AArch64 PID 1. The only translated executable is our static workload.
+//! Static AArch64 PID 1 for the two fixed Linux x86-64 workloads.
 use std::ffi::{CStr, c_char, c_int, c_ulong};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -56,6 +56,50 @@ fn child(path: &str) -> Command {
     c
 }
 
+fn dynamic() -> io::Result<()> {
+    let target = "/dynamic";
+    check(
+        matches!(child(target).status(), Err(e) if e.raw_os_error()==Some(8)),
+        "dynamic ENOEXEC",
+    )?;
+    let translate = || -> io::Result<std::process::Output> {
+        child("/usr/bin/FEX")
+            .arg(target)
+            .stdin(Stdio::from(File::open("/challenge")?))
+            .output()
+    };
+    // FEX returns -ENOEXEC (248) before x86 startup; ld.so returns 127
+    // when the interpreter is present but the DT_NEEDED object is absent.
+    for (file, code, reason) in [
+        (
+            "/rootfs/lib64/ld-linux-x86-64.so.2",
+            248,
+            "Invalid or Unsupported elf file",
+        ),
+        ("/rootfs/lib64/libc.so.6", 127, "libc.so.6"),
+    ] {
+        fs::rename(file, "/held")?;
+        let attempt = translate();
+        fs::rename("/held", file)?;
+        let failed = attempt?;
+        check(
+            failed.status.code() == Some(code)
+                && failed.stdout.is_empty()
+                && String::from_utf8_lossy(&failed.stderr).contains(reason),
+            file,
+        )?;
+    }
+    println!("FEX: dynamic=ENOEXEC no_interp=248 no_libc=127");
+    let output = translate()?;
+    check(
+        output.status.success() && output.stdout.len() == 16,
+        "dynamic translation",
+    )?;
+    let result = u128::from_be_bytes(output.stdout.try_into().unwrap());
+    println!("FEX: dynamic_output={result:032x} exit=0");
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
     mount_fs(c"/proc", c"proc")?;
     mount_fs(c"/dev", c"devtmpfs")?;
@@ -102,7 +146,7 @@ fn run() -> io::Result<()> {
         "FEX: output={result:032x} exit={}",
         output.status.code().unwrap()
     );
-    Ok(())
+    dynamic()
 }
 
 fn main() {

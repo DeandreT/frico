@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Linux x86-64, no interpreter or libc. Read four independent little-endian lanes.
+# Linux x86-64, static and dynamic variants. Read four little-endian lanes.
 .global _start
 .text
 _start:
@@ -11,6 +11,16 @@ _start:
     syscall
     cmp $16, %rax
     jne fail
+.ifdef DYNAMIC
+    # SysV stack aligned at _start. Use glibc's quotient as the new first lane.
+    mov (%rsp), %edi
+    and $0x7fffffff, %edi
+    mov $37, %esi
+    call div@PLT
+    mov %eax, (%rsp)
+    mov %rsp, %rsi
+    mov $16, %edx
+.endif
     movdqu (%rsp), %xmm0
     mov (%rsp), %eax
     mov $31, %ecx
@@ -32,9 +42,13 @@ round:
     syscall
     cmp $16, %rax
     jne fail
+.ifdef DYNAMIC
+    xor %edi, %edi
+.else
     mov (%rsp), %edi
     and $31, %edi
     add $64, %edi
+.endif
     jmp exit
 fail:
     mov $111, %edi
