@@ -76,7 +76,7 @@ enum Command {
         #[command(subcommand)]
         command: FirmwareCommand,
     },
-    /// Read-only hardware descriptor and V4L2 capability inspection.
+    /// Read-only hardware descriptor, USB interface, and V4L2 capability inspection.
     Hardware {
         #[command(subcommand)]
         command: HardwareCommand,
@@ -132,6 +132,9 @@ enum HardwareCommand {
     Video(hardware::VideoArgs),
     /// Correlate Phoenix camera, audio and radio registration in an offline root.
     Registration(hardware::registration::Args),
+    /// Passively observe USB transitions on one explicit Linux connector.
+    #[cfg(target_os = "linux")]
+    ObserveUsb(hardware::usb::Args),
 }
 
 #[derive(Debug, Subcommand)]
@@ -303,6 +306,11 @@ fn main() -> ExitCode {
             HardwareCommand::Registration(args) => {
                 emit_result(hardware::registration::inspect(&args), format)
             }
+            #[cfg(target_os = "linux")]
+            HardwareCommand::ObserveUsb(args) => emit_result(
+                hardware::usb::observe(&args, || eprintln!("USB observer: ready.")),
+                format,
+            ),
         },
         Command::Kernel { command } => match command {
             KernelCommand::Check(args) => emit_result(kernel::check(&args), format),

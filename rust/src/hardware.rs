@@ -12,9 +12,12 @@
 //!   buffer allocation, control mutation, or frame streaming.
 //! - [`registration`]: confined camera, audio and radio registration evidence
 //!   from an explicitly supplied offline sysfs snapshot.
+//! - `usb`: bounded, opt-in Linux USB interface observation on one explicit connector.
 
 pub mod registration;
 pub mod sysfs;
+#[cfg(target_os = "linux")]
+pub mod usb;
 pub mod video;
 
 use std::path::PathBuf;

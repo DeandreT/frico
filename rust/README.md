@@ -7,9 +7,10 @@ MIT-licensed native Rust verification and read-only inspection tooling (`device-
 - **No OS installer or unlock tooling:** `frico-rs` does not change a bootloader, bypass Verified Boot, extract firmware, flash partitions, write to a headset, or download packages. [Owner-run private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) is separate.
 - **Validity of trust reference:** `firmware verify` and `firmware verify-manifest` check only that local non-empty regular files match the SHA-256 digest or checksum manifest you supply. Even when your digest reference comes from a trusted source, a SHA-256 match cannot prove cryptographic publisher signatures or hardware compatibility.
 - **Partial backups and snapshots vs. boot/restore readiness:** Both `frico.backup.manifest.v1` (allowlisted shared folders) and `frico.owner_shared_snapshot.v1` (owner shared-storage snapshots) cover user-accessible shared files only. Neither backs up app-private `/data/data`, keys, factory calibration, or stock PICO OS, and verifying a backup, snapshot, or restored copy never implies boot or OS installation readiness or provides stock OS rollback.
-- **Read-only hardware commands:** `hardware inspect` and `hardware video` are read-only, and **may access real, explicitly selected Linux interfaces**:
+- **Read-only hardware commands:** The following commands **may access real, explicitly selected Linux interfaces**:
   - `hardware inspect --root ...` accepts offline fixture trees as well as an explicitly chosen `/` for read-only Linux sysfs/procfs inspection.
   - `hardware video --device ...` probes read-only V4L2 driver capabilities, formats, and frame sizes only (no buffer allocation, control writes, or frame streaming); capability reporting alone does not prove camera/decoder operation on physical hardware.
+  - `hardware observe-usb --port ...` passively observes one explicitly selected host USB connector; see [USB observation](#passive-linux-usb-observation).
   - Automated tests run solely against synthetic temporary fixtures and never access real hardware.
 - **Offline hardware registration:** `hardware registration --root <snapshot>` correlates the Phoenix device tree, Linux driver bindings, and sysfs class ancestry for the four OV7251 slots, IMX471, ALSA playback/capture, and QCA6390 Wi-Fi/Bluetooth. It accepts only a caller-supplied offline tree, refuses `/` and linked or mounted `sys` trees, and opens no `/dev` nodes. See [registration evidence](#registration-evidence).
 - **Static kernel checks only:** `kernel check` inspects static `.config` text and optional `.ko` ELF/`.modinfo` metadata only. It performs **no cryptographic module signature trust verification and never loads kernel modules**.
@@ -154,6 +155,33 @@ Run `frico-rs --format json hardware registration --root "$SNAPSHOT_ROOT"` with 
 - The board's `17cb:1101` PCI device with `ath11k_pci` and its registered wiphy. A network interface counts only when its `device` link points to that PCI device and its `phy80211` link points to that wiphy. Bluetooth checks the pinned UART6 serdev with `hci_uart_qca` and its registered HCI controller.
 
 The [pinned Phoenix DTS](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts) defines the board routes; the [pinned V4L2 core](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/media/v4l2-core/v4l2-device.c#L191-L230) parents registered subdevices to their sensor devices. Evidence states distinguish missing declarations, disabled nodes (including disabled ancestors), declared-only, bound, registered, mismatched, ambiguous, and unavailable observations. Exit `0` means the snapshot produced a report even if evidence is incomplete; exit `2` means the root or board identity was refused. Output contains no input paths, addresses, or interface names. Registration does not establish frame capture, audio playback, link traffic, pairing, or hardware readiness.
+
+### Passive Linux USB observation
+
+`frico-rs --format json hardware observe-usb --port <PORT> --seconds 60`
+requires a privately known Linux USB device port name (format `1-2.3`, no
+`usb:` prefix) with a complete active ADB configuration at startup. The
+window is 1–120 seconds (default 60). Wait for `USB observer: ready.` on
+stderr. This manual command only observes: it never opens USB device nodes,
+calls clients, or performs a transition.
+
+The report retains a bounded sequence from the baseline through the end of
+the window. It separates no observed transition, departure without observed
+reattachment, incomplete or unreadable evidence, and attachments with other,
+ADB (`ff/42/01`), Fastboot (`ff/42/03`), or both standard interfaces. It scopes
+observations to the supplied port and a reciprocal kernel `peer` link if
+verified at startup. Missing, unverified or later-lost peer evidence is
+reported without inferring a second port.
+
+The observer uses [Linux sysfs device paths](https://docs.kernel.org/admin-guide/sysfs-rules.html),
+the [USB ABI](https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-bus-usb),
+and the kernel's [USB port link implementation](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/core/port.c?h=v7.1.1).
+It reports categories only and stores no host paths or raw events. Exit `0`
+means the window completed with a classified result, which can be no return;
+exit `2` means the baseline was refused or evidence is incomplete. An
+attachment too brief for complete descriptor reads can remain incomplete in
+the sequence. These are host observations, not proof of unique identity,
+protocol control, a bootloader versus fastbootd, OS boot, or recovery.
 
 ### Exit Codes
 
