@@ -7,25 +7,28 @@
 # and ARM64 cross-builds need no runtime shader files or compiler.
 
 import argparse
+from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 
-def compile_shader(src: Path, out_spv: Path, glslang: str, spirv_val: str | None) -> list[int]:
+def compile_shader(
+    src: Path, out_spv: Path, glslang: str, spirv_val: str | None
+) -> list[int]:
     subprocess.run(
         [glslang, "-V", "--target-env", "vulkan1.2", "-o", str(out_spv), str(src)],
         check=True,
     )
     if spirv_val:
-        subprocess.run([spirv_val, "--target-env", "vulkan1.2", str(out_spv)], check=True)
+        subprocess.run(
+            [spirv_val, "--target-env", "vulkan1.2", str(out_spv)], check=True
+        )
     raw = out_spv.read_bytes()
     if len(raw) == 0 or (len(raw) % 4) != 0:
         raise RuntimeError(f"Invalid SPIR-V byte length for {src}: {len(raw)}")
-    words = list(struct.unpack(f"<{len(raw) // 4}I", raw))
+    words = [int.from_bytes(raw[i : i + 4], "little") for i in range(0, len(raw), 4)]
     if words[0] != 0x07230203:
         raise RuntimeError(f"Unexpected SPIR-V magic in {src}: {words[0]:#x}")
     return words
@@ -41,7 +44,9 @@ def format_array(name: str, words: list[int]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate C header from Frico GLSL stereo shaders.")
+    parser = argparse.ArgumentParser(
+        description="Generate C header from Frico GLSL stereo shaders."
+    )
     parser.add_argument("--vert", required=True, type=Path)
     parser.add_argument("--frag", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
@@ -57,8 +62,12 @@ def main() -> int:
     tmp_parent = str(args.scratch_dir) if args.scratch_dir else None
     with tempfile.TemporaryDirectory(prefix="frico-spv-", dir=tmp_parent) as td:
         td_path = Path(td)
-        vert_words = compile_shader(args.vert, td_path / "stereo_eye.vert.spv", glslang, spirv_val)
-        frag_words = compile_shader(args.frag, td_path / "stereo_eye.frag.spv", glslang, spirv_val)
+        vert_words = compile_shader(
+            args.vert, td_path / "stereo_eye.vert.spv", glslang, spirv_val
+        )
+        frag_words = compile_shader(
+            args.frag, td_path / "stereo_eye.frag.spv", glslang, spirv_val
+        )
 
     header = "\n".join(
         [

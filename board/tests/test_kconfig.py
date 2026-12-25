@@ -35,7 +35,9 @@ class TestKconfigParsingAndMerge(unittest.TestCase):
         frag = parse_kconfig_text("CONFIG_RUST=y\n", source="only-rust.fragment")
         self.assertEqual(frag.evidence_kind, "kconfig-fragment-request")
 
-    def test_merge_fragments_marks_unresolved_request_and_tracks_overrides(self) -> None:
+    def test_merge_fragments_marks_unresolved_request_and_tracks_overrides(
+        self,
+    ) -> None:
         base_text = """
         # Linux/arm64 7.2.0 Kernel Configuration
         CONFIG_CC_IS_GCC=y

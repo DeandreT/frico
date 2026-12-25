@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _ASSIGN_RE = re.compile(r"^(CONFIG_[A-Za-z0-9_]+)=(.*)$")
 _NOT_SET_RE = re.compile(r"^#\s*(CONFIG_[A-Za-z0-9_]+)\s+is not set\s*$")
@@ -18,28 +18,28 @@ _KERNEL_HEADER_RE = re.compile(
 @dataclass
 class ConfigEntry:
     symbol: str
-    value: Optional[str]  # "y", "m", quoted string, int string, or None when "is not set"
+    value: str | None  # "y", "m", quoted string, int string, or None when "is not set"
     source: str
 
 
 @dataclass
 class ConfigOverride:
     symbol: str
-    previous: Optional[str]
-    current: Optional[str]
+    previous: str | None
+    current: str | None
     source: str
 
 
 @dataclass
 class KernelConfig:
-    entries: Dict[str, ConfigEntry] = field(default_factory=dict)
-    sources: List[str] = field(default_factory=list)
-    overrides: List[ConfigOverride] = field(default_factory=list)
-    arch: Optional[str] = None
-    kernel_version: Optional[str] = None
+    entries: dict[str, ConfigEntry] = field(default_factory=dict)
+    sources: list[str] = field(default_factory=list)
+    overrides: list[ConfigOverride] = field(default_factory=list)
+    arch: str | None = None
+    kernel_version: str | None = None
     evidence_kind: str = "kconfig-fragment-request"
 
-    def get(self, symbol: str) -> Optional[str]:
+    def get(self, symbol: str) -> str | None:
         entry = self.entries.get(symbol)
         return entry.value if entry is not None else None
 
@@ -58,7 +58,7 @@ class KernelConfig:
     def is_explicitly_disabled(self, symbol: str) -> bool:
         return symbol in self.entries and self.entries[symbol].value is None
 
-    def get_int(self, symbol: str) -> Optional[int]:
+    def get_int(self, symbol: str) -> int | None:
         raw = self.get(symbol)
         if raw is None:
             return None
@@ -67,7 +67,7 @@ class KernelConfig:
         except ValueError:
             return None
 
-    def version_tuple(self) -> Optional[Tuple[int, int]]:
+    def version_tuple(self) -> tuple[int, int] | None:
         if not self.kernel_version:
             return None
         match = re.match(r"^(\d+)\.(\d+)", self.kernel_version)
@@ -76,7 +76,7 @@ class KernelConfig:
         return (int(match.group(1)), int(match.group(2)))
 
     def format_kconfig(self) -> str:
-        lines: List[str] = []
+        lines: list[str] = []
         if self.arch and self.kernel_version:
             lines.append(
                 f"# Linux/{self.arch} {self.kernel_version} Kernel Configuration (unresolved textual merge)"
@@ -103,7 +103,11 @@ def _looks_like_resolved_dotconfig(cfg: KernelConfig) -> bool:
             "CONFIG_CLANG_VERSION",
         )
     )
-    has_core_arch = cfg.has_symbol("CONFIG_ARM64") or cfg.arch == "arm64" or cfg.has_symbol("CONFIG_64BIT")
+    has_core_arch = (
+        cfg.has_symbol("CONFIG_ARM64")
+        or cfg.arch == "arm64"
+        or cfg.has_symbol("CONFIG_64BIT")
+    )
     return has_header and has_toolchain and has_core_arch
 
 
@@ -131,16 +135,20 @@ def parse_kconfig_text(text: str, source: str = "<memory>") -> KernelConfig:
             sym, val = assign.group(1), assign.group(2).strip()
             cfg.entries[sym] = ConfigEntry(symbol=sym, value=val, source=source)
     cfg.evidence_kind = (
-        "resolved-dotconfig" if _looks_like_resolved_dotconfig(cfg) else "kconfig-fragment-request"
+        "resolved-dotconfig"
+        if _looks_like_resolved_dotconfig(cfg)
+        else "kconfig-fragment-request"
     )
     return cfg
 
 
 def load_kconfig(path: Path) -> KernelConfig:
-    return parse_kconfig_text(path.read_text(encoding="utf-8", errors="replace"), source=str(path))
+    return parse_kconfig_text(
+        path.read_text(encoding="utf-8", errors="replace"), source=str(path)
+    )
 
 
-def merge_kconfigs(paths: List[Path]) -> KernelConfig:
+def merge_kconfigs(paths: list[Path]) -> KernelConfig:
     """Merge a base Linux .config and ordered Kconfig fragments deterministically.
 
     Note: Offline textual merging does not run Kbuild `olddefconfig` dependency
@@ -176,7 +184,7 @@ def merge_kconfigs(paths: List[Path]) -> KernelConfig:
     return merged
 
 
-def summarize_config_evidence(cfg: Optional[KernelConfig]) -> Dict[str, Any]:
+def summarize_config_evidence(cfg: KernelConfig | None) -> dict[str, Any]:
     if cfg is None:
         return {
             "evidence_kind": "none",

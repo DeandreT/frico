@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import struct
-from typing import Dict, List, Optional, Set, Tuple
 
 FDT_MAGIC = 0xD00DFEED
 FDT_BEGIN_NODE = 0x00000001
@@ -24,7 +23,7 @@ FDT_HEADER_SIZE = 40
 MAX_NODE_DEPTH = 64
 
 # Verified from Linux include/dt-bindings/arm/qcom,ids.h
-KNOWN_DT_MACROS: Dict[str, int] = {
+KNOWN_DT_MACROS: dict[str, int] = {
     "QCOM_ID_SM8150": 339,
     "QCOM_ID_SM8250": 356,
     "QCOM_ID_SM8350": 439,
@@ -49,11 +48,11 @@ class FdtParseError(ValueError):
 class DtNode:
     path: str
     name: str
-    label: Optional[str] = None
+    label: str | None = None
     status: str = "okay"
-    compatibles: List[str] = field(default_factory=list)
-    firmware_names: List[str] = field(default_factory=list)
-    properties: Dict[str, object] = field(default_factory=dict)
+    compatibles: list[str] = field(default_factory=list)
+    firmware_names: list[str] = field(default_factory=list)
+    properties: dict[str, object] = field(default_factory=dict)
 
     @property
     def is_enabled(self) -> bool:
@@ -64,17 +63,17 @@ class DtNode:
 class ReservedRegion:
     name: str
     path: str
-    base: Optional[int]
-    size: Optional[int]
-    dynamic_size: Optional[int] = None
+    base: int | None
+    size: int | None
+    dynamic_size: int | None = None
     no_map: bool = False
     reusable: bool = False
-    compatibles: List[str] = field(default_factory=list)
-    console_size: Optional[int] = None
-    pmsg_size: Optional[int] = None
+    compatibles: list[str] = field(default_factory=list)
+    console_size: int | None = None
+    pmsg_size: int | None = None
 
     @property
-    def end(self) -> Optional[int]:
+    def end(self) -> int | None:
         if self.base is None or self.size is None:
             return None
         return self.base + self.size
@@ -85,49 +84,49 @@ class DeviceTreeDocument:
     source_kind: str  # "dtb" or "dts"
     source_path: str
     is_overlay: bool = False
-    fdt_version: Optional[int] = None
-    total_size: Optional[int] = None
-    includes: List[str] = field(default_factory=list)
-    root_model: Optional[str] = None
-    root_compatibles: List[str] = field(default_factory=list)
-    backup_model: Optional[str] = None
-    backup_compatibles: List[str] = field(default_factory=list)
-    qcom_msm_id: List[Tuple[int, int]] = field(default_factory=list)
-    qcom_board_id: List[Tuple[int, int]] = field(default_factory=list)
-    nodes: List[DtNode] = field(default_factory=list)
-    node_refs: Set[str] = field(default_factory=set)
-    reserved_regions: List[ReservedRegion] = field(default_factory=list)
-    symbols: Dict[str, str] = field(default_factory=dict)
-    fixups: Dict[str, List[str]] = field(default_factory=dict)
-    overlay_root_writes: List[str] = field(default_factory=list)
-    deleted_nodes: List[str] = field(default_factory=list)
-    mem_rsvmap: List[Tuple[int, int]] = field(default_factory=list)
-    aliases: Dict[str, str] = field(default_factory=dict)
+    fdt_version: int | None = None
+    total_size: int | None = None
+    includes: list[str] = field(default_factory=list)
+    root_model: str | None = None
+    root_compatibles: list[str] = field(default_factory=list)
+    backup_model: str | None = None
+    backup_compatibles: list[str] = field(default_factory=list)
+    qcom_msm_id: list[tuple[int, int]] = field(default_factory=list)
+    qcom_board_id: list[tuple[int, int]] = field(default_factory=list)
+    nodes: list[DtNode] = field(default_factory=list)
+    node_refs: set[str] = field(default_factory=set)
+    reserved_regions: list[ReservedRegion] = field(default_factory=list)
+    symbols: dict[str, str] = field(default_factory=dict)
+    fixups: dict[str, list[str]] = field(default_factory=dict)
+    overlay_root_writes: list[str] = field(default_factory=list)
+    deleted_nodes: list[str] = field(default_factory=list)
+    mem_rsvmap: list[tuple[int, int]] = field(default_factory=list)
+    aliases: dict[str, str] = field(default_factory=dict)
 
 
 def _align4(offset: int) -> int:
     return (offset + 3) & ~3
 
 
-def _decode_string_list(raw: bytes) -> List[str]:
+def _decode_string_list(raw: bytes) -> list[str]:
     if not raw:
         return []
     parts = raw.split(b"\x00")
-    out: List[str] = []
+    out: list[str] = []
     for part in parts:
         if part:
             out.append(part.decode("utf-8", errors="replace"))
     return out
 
 
-def _decode_u32_cells(raw: bytes) -> List[int]:
+def _decode_u32_cells(raw: bytes) -> list[int]:
     if not raw or (len(raw) % 4) != 0:
         return []
     count = len(raw) // 4
     return list(struct.unpack(f">{count}I", raw))
 
 
-def _cells_to_int(cells: List[int]) -> Optional[int]:
+def _cells_to_int(cells: list[int]) -> int | None:
     if not cells:
         return None
     val = 0
@@ -136,8 +135,8 @@ def _cells_to_int(cells: List[int]) -> Optional[int]:
     return val
 
 
-def _pairs_from_cells(cells: List[int]) -> List[Tuple[int, int]]:
-    pairs: List[Tuple[int, int]] = []
+def _pairs_from_cells(cells: list[int]) -> list[tuple[int, int]]:
+    pairs: list[tuple[int, int]] = []
     for idx in range(0, len(cells) - 1, 2):
         pairs.append((cells[idx], cells[idx + 1]))
     return pairs
@@ -214,14 +213,18 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
 
     def read_string(nameoff: int) -> str:
         if nameoff >= len(strings_block):
-            raise FdtParseError(f"FDT string offset {nameoff} out of range ({len(strings_block)})")
+            raise FdtParseError(
+                f"FDT string offset {nameoff} out of range ({len(strings_block)})"
+            )
         nul = strings_block.find(b"\x00", nameoff)
         if nul == -1:
-            raise FdtParseError(f"Unterminated FDT property name at string offset {nameoff}")
+            raise FdtParseError(
+                f"Unterminated FDT property name at string offset {nameoff}"
+            )
         return strings_block[nameoff:nul].decode("utf-8", errors="replace")
 
-    node_stack: List[Tuple[str, str, Dict[str, bytes]]] = []
-    parsed_raw_nodes: List[Tuple[str, str, Dict[str, bytes]]] = []
+    node_stack: list[tuple[str, str, dict[str, bytes]]] = []
+    parsed_raw_nodes: list[tuple[str, str, dict[str, bytes]]] = []
     saw_end = False
 
     while pos + 4 <= struct_end:
@@ -267,19 +270,25 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
             pos = _align4(pos + prop_len)
             node_stack[-1][2][prop_name] = prop_val
         else:
-            raise FdtParseError(f"Unknown FDT token 0x{token:08x} at offset 0x{pos - 4:x}")
+            raise FdtParseError(
+                f"Unknown FDT token 0x{token:08x} at offset 0x{pos - 4:x}"
+            )
 
     if not saw_end:
         raise FdtParseError("FDT structure block missing terminating FDT_END token")
     if node_stack:
-        raise FdtParseError(f"Unclosed FDT nodes remaining at FDT_END: {len(node_stack)}")
+        raise FdtParseError(
+            f"Unclosed FDT nodes remaining at FDT_END: {len(node_stack)}"
+        )
 
     # Build lookup by path to inspect parent #address-cells/#size-cells, symbols and overlay targets
-    by_path: Dict[str, Dict[str, bytes]] = {p: props for p, _, props in parsed_raw_nodes}
+    by_path: dict[str, dict[str, bytes]] = {
+        p: props for p, _, props in parsed_raw_nodes
+    }
 
     # Pre-populate symbol reverse map (path -> symbol label) so reserved-memory nodes
     # compiled with `-@` retain their symbolic label (e.g. adsp_mem for memory@8a100000).
-    path_to_label: Dict[str, str] = {}
+    path_to_label: dict[str, str] = {}
     if "/__symbols__" in by_path:
         for sym_name, sym_val in by_path["/__symbols__"].items():
             vals = _decode_string_list(sym_val)
@@ -311,8 +320,12 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
             doc.root_compatibles = _decode_string_list(raw_props.get("compatible", b""))
             b_models = _decode_string_list(raw_props.get("pico4,model", b""))
             doc.backup_model = b_models[0] if b_models else None
-            doc.backup_compatibles = _decode_string_list(raw_props.get("pico4,compatible", b""))
-            doc.qcom_msm_id = _pairs_from_cells(_decode_u32_cells(raw_props.get("qcom,msm-id", b"")))
+            doc.backup_compatibles = _decode_string_list(
+                raw_props.get("pico4,compatible", b"")
+            )
+            doc.qcom_msm_id = _pairs_from_cells(
+                _decode_u32_cells(raw_props.get("qcom,msm-id", b""))
+            )
             doc.qcom_board_id = _pairs_from_cells(
                 _decode_u32_cells(raw_props.get("qcom,board-id", b""))
             )
@@ -349,7 +362,7 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
         compats = _decode_string_list(raw_props.get("compatible", b""))
         fw_names = _decode_string_list(raw_props.get("firmware-name", b""))
 
-        clean_props: Dict[str, object] = {}
+        clean_props: dict[str, object] = {}
         for k, v in raw_props.items():
             if k in ("compatible", "firmware-name", "status", "model", "label"):
                 clean_props[k] = _decode_string_list(v)
@@ -377,11 +390,13 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
         # Reserved-memory child extraction
         if path.startswith("/reserved-memory/") and path.count("/") == 2:
             reg_cells = _decode_u32_cells(raw_props.get("reg", b""))
-            base_val: Optional[int] = None
-            size_val: Optional[int] = None
+            base_val: int | None = None
+            size_val: int | None = None
             if len(reg_cells) >= rsv_addr_cells + rsv_size_cells:
                 base_val = _cells_to_int(reg_cells[:rsv_addr_cells])
-                size_val = _cells_to_int(reg_cells[rsv_addr_cells : rsv_addr_cells + rsv_size_cells])
+                size_val = _cells_to_int(
+                    reg_cells[rsv_addr_cells : rsv_addr_cells + rsv_size_cells]
+                )
             dyn_cells = _decode_u32_cells(raw_props.get("size", b""))
             dyn_size = _cells_to_int(dyn_cells) if dyn_cells else None
             c_cells = _decode_u32_cells(raw_props.get("console-size", b""))
@@ -406,7 +421,7 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
 
 def _strip_dts_comments(text: str) -> str:
     """Strip C-style /* ... */ and // ... comments while preserving string literals."""
-    out: List[str] = []
+    out: list[str] = []
     i = 0
     n = len(text)
     in_str = False
@@ -447,12 +462,12 @@ _STRING_LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _CELL_GROUP_RE = re.compile(r"<([^>]*)>")
 
 
-def _parse_dts_strings(rhs: str) -> List[str]:
+def _parse_dts_strings(rhs: str) -> list[str]:
     return [m.group(1) for m in _STRING_LIT_RE.finditer(rhs)]
 
 
-def _parse_dts_cells(rhs: str) -> List[int]:
-    vals: List[int] = []
+def _parse_dts_cells(rhs: str) -> list[int]:
+    vals: list[int] = []
     for grp in _CELL_GROUP_RE.finditer(rhs):
         for tok in grp.group(1).split():
             tok = tok.strip()
@@ -460,7 +475,7 @@ def _parse_dts_cells(rhs: str) -> List[int]:
                 continue
             if tok in KNOWN_DT_MACROS:
                 vals.append(KNOWN_DT_MACROS[tok])
-            elif tok.startswith("0x") or tok.startswith("0X"):
+            elif tok.startswith(("0x", "0X")):
                 try:
                     vals.append(int(tok, 16))
                 except ValueError:
@@ -474,7 +489,9 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
     """Parse an unpreprocessed Devicetree source (.dts/.dtsi/.dtso) document."""
     doc = DeviceTreeDocument(source_kind="dts", source_path=source_path)
 
-    for inc_match in re.finditer(r'^\s*#include\s+[<"]([^>"]+)[>"]', text, re.MULTILINE):
+    for inc_match in re.finditer(
+        r'^\s*#include\s+[<"]([^>"]+)[>"]', text, re.MULTILINE
+    ):
         doc.includes.append(inc_match.group(1))
 
     stripped = _strip_dts_comments(text)
@@ -499,7 +516,7 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
             idx += 1
         return idx
 
-    def read_until(idx: int, stop_chars: str) -> Tuple[str, int]:
+    def read_until(idx: int, stop_chars: str) -> tuple[str, int]:
         start = idx
         in_str = False
         angle = 0
@@ -529,8 +546,10 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
             idx += 1
         return body[start:idx], idx
 
-    def parse_block(idx: int, current_path: str, current_name: str, current_label: Optional[str]) -> int:
-        raw_props: Dict[str, str] = {}
+    def parse_block(
+        idx: int, current_path: str, current_name: str, current_label: str | None
+    ) -> int:
+        raw_props: dict[str, str] = {}
         while idx < n:
             idx = skip_ws(idx)
             if idx >= n:
@@ -559,7 +578,7 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                     raw_props[stmt_clean] = ""
             elif delim == "{":
                 idx = next_idx + 1
-                child_label: Optional[str] = None
+                child_label: str | None = None
                 child_header = stmt_clean
                 if child_header.startswith("&"):
                     ref_name = child_header[1:].strip()
@@ -572,7 +591,9 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                         child_path = f"&{ref_name}"
                         doc.node_refs.add(ref_name)
                         if doc.is_overlay:
-                            doc.fixups.setdefault(ref_name, []).append("dts-overlay-ref")
+                            doc.fixups.setdefault(ref_name, []).append(
+                                "dts-overlay-ref"
+                            )
                 elif child_header == "/":
                     child_path = "/"
                     child_name = ""
@@ -609,9 +630,13 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                 if bm:
                     doc.backup_model = bm[0]
             if "pico4,compatible" in raw_props:
-                doc.backup_compatibles.extend(_parse_dts_strings(raw_props["pico4,compatible"]))
+                doc.backup_compatibles.extend(
+                    _parse_dts_strings(raw_props["pico4,compatible"])
+                )
             if "qcom,msm-id" in raw_props:
-                doc.qcom_msm_id.extend(_pairs_from_cells(_parse_dts_cells(raw_props["qcom,msm-id"])))
+                doc.qcom_msm_id.extend(
+                    _pairs_from_cells(_parse_dts_cells(raw_props["qcom,msm-id"]))
+                )
             if "qcom,board-id" in raw_props:
                 doc.qcom_board_id.extend(
                     _pairs_from_cells(_parse_dts_cells(raw_props["qcom,board-id"]))
@@ -633,11 +658,19 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                     doc.node_refs.add(k)
             return idx
 
-        status_vals = _parse_dts_strings(raw_props["status"]) if "status" in raw_props else []
+        status_vals = (
+            _parse_dts_strings(raw_props["status"]) if "status" in raw_props else []
+        )
         status = status_vals[0] if status_vals else "okay"
-        compats = _parse_dts_strings(raw_props["compatible"]) if "compatible" in raw_props else []
+        compats = (
+            _parse_dts_strings(raw_props["compatible"])
+            if "compatible" in raw_props
+            else []
+        )
         fw_names = (
-            _parse_dts_strings(raw_props["firmware-name"]) if "firmware-name" in raw_props else []
+            _parse_dts_strings(raw_props["firmware-name"])
+            if "firmware-name" in raw_props
+            else []
         )
 
         node = DtNode(
@@ -654,32 +687,41 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
             doc.node_refs.add(current_name.split("@", 1)[0])
 
         # Capture reserved-memory children and top-level *_mem / *_region overrides
-        is_rsv_child = current_path.startswith("/reserved-memory/") and current_path.count("/") == 2
+        is_rsv_child = (
+            current_path.startswith("/reserved-memory/")
+            and current_path.count("/") == 2
+        )
         is_rsv_override = (
             current_path.startswith("&")
             and (
-                current_name.endswith("_mem")
-                or current_name.endswith("_region")
-                or current_name == "ramoops"
+                current_name.endswith(("_mem", "_region")) or current_name == "ramoops"
             )
             and ("reg" in raw_props or "size" in raw_props)
         )
         if is_rsv_child or is_rsv_override:
             reg_cells = _parse_dts_cells(raw_props["reg"]) if "reg" in raw_props else []
-            base_val: Optional[int] = None
-            size_val: Optional[int] = None
+            base_val: int | None = None
+            size_val: int | None = None
             if len(reg_cells) >= 4:
                 base_val = _cells_to_int(reg_cells[:2])
                 size_val = _cells_to_int(reg_cells[2:4])
             elif len(reg_cells) == 2:
                 base_val = reg_cells[0]
                 size_val = reg_cells[1]
-            dyn_cells = _parse_dts_cells(raw_props["size"]) if "size" in raw_props else []
+            dyn_cells = (
+                _parse_dts_cells(raw_props["size"]) if "size" in raw_props else []
+            )
             dyn_size = _cells_to_int(dyn_cells) if dyn_cells else None
             c_cells = (
-                _parse_dts_cells(raw_props["console-size"]) if "console-size" in raw_props else []
+                _parse_dts_cells(raw_props["console-size"])
+                if "console-size" in raw_props
+                else []
             )
-            p_cells = _parse_dts_cells(raw_props["pmsg-size"]) if "pmsg-size" in raw_props else []
+            p_cells = (
+                _parse_dts_cells(raw_props["pmsg-size"])
+                if "pmsg-size" in raw_props
+                else []
+            )
             doc.reserved_regions.append(
                 ReservedRegion(
                     name=current_label or current_name,

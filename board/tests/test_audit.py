@@ -63,14 +63,20 @@ def _make_full_resolved_pico4_config() -> str:
 
 
 class TestBoardEnablementAudit(unittest.TestCase):
-    @unittest.skipUnless(HAS_DTC, "dtc binary required for compiled DTB/DTBO audit tests")
+    @unittest.skipUnless(
+        HAS_DTC, "dtc binary required for compiled DTB/DTBO audit tests"
+    )
     def test_generic_sm8250_live_symbols_collide_with_abl_overlay(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-board-audit-") as tmpdir:
             tmp = Path(tmpdir)
             generic_dtb = tmp / "generic.dtb"
             overlay_dtbo = tmp / "abl.dtbo"
-            _compile_dtc(FIXTURES / "mainline_sm8250_generic.dts", generic_dtb, symbols=True)
-            _compile_dtc(FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False)
+            _compile_dtc(
+                FIXTURES / "mainline_sm8250_generic.dts", generic_dtb, symbols=True
+            )
+            _compile_dtc(
+                FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False
+            )
 
             valve_like_cfg = parse_kconfig_text(
                 """
@@ -104,40 +110,56 @@ class TestBoardEnablementAudit(unittest.TestCase):
             self.assertIn("ADSP_CARVEOUT_TOO_SMALL", rsv_codes)
             self.assertIn("MISSING_RAMOOPS", rsv_codes)
 
-            venus = next(s for s in report["subsystems"] if s["id"] == "video-codec-venus")
+            venus = next(
+                s for s in report["subsystems"] if s["id"] == "video-codec-venus"
+            )
             self.assertEqual(venus["kconfig"]["status"], "conflict")
             self.assertIn("CONFIG_VIDEO_QCOM_IRIS", venus["kconfig"]["conflicts"])
 
-    @unittest.skipUnless(HAS_DTC, "dtc binary required for compiled DTB/DTBO audit tests")
+    @unittest.skipUnless(
+        HAS_DTC, "dtc binary required for compiled DTB/DTBO audit tests"
+    )
     def test_pico4_model_dtb_aligned_only_with_resolved_dotconfig(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-board-p4-") as tmpdir:
             tmp = Path(tmpdir)
             pico_dtb = tmp / "pico4.dtb"
             overlay_dtbo = tmp / "abl.dtbo"
             _compile_dtc(FIXTURES / "pico4_linux72_model.dts", pico_dtb, symbols=False)
-            _compile_dtc(FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False)
+            _compile_dtc(
+                FIXTURES / "abl_kona_mtp_overlay.dtso", overlay_dtbo, symbols=False
+            )
 
             pico_doc = load_devicetree(pico_dtb)
             ov_doc = load_devicetree(overlay_dtbo)
 
             # 1. Without any .config -> MUST NOT report aligned
             rep_no_cfg = audit_board(pico_doc, config=None, overlay_doc=ov_doc)
-            self.assertEqual(rep_no_cfg["overall_status"], "devicetree-only-config-unverified")
+            self.assertEqual(
+                rep_no_cfg["overall_status"], "devicetree-only-config-unverified"
+            )
 
             # 2. With a single Kbuild-resolved .config -> aligned pending hardware gates
             resolved_cfg_path = tmp / "resolved.config"
-            resolved_cfg_path.write_text(_make_full_resolved_pico4_config(), encoding="utf-8")
+            resolved_cfg_path.write_text(
+                _make_full_resolved_pico4_config(), encoding="utf-8"
+            )
             resolved_cfg = load_kconfig(resolved_cfg_path)
             rep_ok = audit_board(pico_doc, config=resolved_cfg, overlay_doc=ov_doc)
             self.assertEqual(
                 rep_ok["overall_status"],
                 "board-artifacts-aligned-pending-hardware-gates",
             )
-            self.assertEqual(rep_ok["summary_counts"]["critical_or_error_dt_hazards"], 0)
+            self.assertEqual(
+                rep_ok["summary_counts"]["critical_or_error_dt_hazards"], 0
+            )
             self.assertEqual(rep_ok["summary_counts"]["kconfig_missing_symbols"], 0)
             self.assertEqual(rep_ok["summary_counts"]["kconfig_conflicts"], 0)
-            self.assertEqual(rep_ok["summary_counts"]["missing_required_subsystems"], [])
-            self.assertEqual(rep_ok["summary_counts"]["disabled_required_subsystems"], [])
+            self.assertEqual(
+                rep_ok["summary_counts"]["missing_required_subsystems"], []
+            )
+            self.assertEqual(
+                rep_ok["summary_counts"]["disabled_required_subsystems"], []
+            )
             self.assertEqual(rep_ok["dtb_contract_findings"], [])
             self.assertEqual(
                 rep_ok["rust_readiness"]["status"],
@@ -149,14 +171,22 @@ class TestBoardEnablementAudit(unittest.TestCase):
                 load_devicetree(FIXTURES / "pico4_linux72_model.dts"),
                 config=resolved_cfg,
             )
-            self.assertEqual(rep_dts["overall_status"], "dts-source-aligned-compile-dtb-to-verify")
+            self.assertEqual(
+                rep_dts["overall_status"], "dts-source-aligned-compile-dtb-to-verify"
+            )
 
-    @unittest.skipUnless(HAS_DTC, "dtc binary required for disabled/unresolved-overlay audit tests")
+    @unittest.skipUnless(
+        HAS_DTC, "dtc binary required for disabled/unresolved-overlay audit tests"
+    )
     def test_refuses_aligned_on_disabled_required_node_identity_mismatch_and_unresolved_fixups(
         self,
     ) -> None:
-        resolved_cfg = parse_kconfig_text(_make_full_resolved_pico4_config(), source="resolved.config")
-        base_dts_text = (FIXTURES / "pico4_linux72_model.dts").read_text(encoding="utf-8")
+        resolved_cfg = parse_kconfig_text(
+            _make_full_resolved_pico4_config(), source="resolved.config"
+        )
+        base_dts_text = (FIXTURES / "pico4_linux72_model.dts").read_text(
+            encoding="utf-8"
+        )
 
         with tempfile.TemporaryDirectory(prefix="frico-board-neg-") as tmpdir:
             tmp = Path(tmpdir)
@@ -174,12 +204,17 @@ class TestBoardEnablementAudit(unittest.TestCase):
             _compile_dtc(disabled_panel_dts, disabled_dtb, symbols=False)
             rep_dis = audit_board(load_devicetree(disabled_dtb), config=resolved_cfg)
             self.assertEqual(rep_dis["overall_status"], "partial-board-enablement")
-            self.assertIn("display-panel", rep_dis["summary_counts"]["disabled_required_subsystems"])
+            self.assertIn(
+                "display-panel",
+                rep_dis["summary_counts"]["disabled_required_subsystems"],
+            )
 
             # Case B: Identity mismatch (wrong qcom,msm-id) -> must NOT report aligned
             bad_id_dts = tmp / "bad_id.dts"
             bad_id_dts.write_text(
-                base_dts_text.replace("qcom,msm-id = <356 0x20001>;", "qcom,msm-id = <557 0x10000>;"),
+                base_dts_text.replace(
+                    "qcom,msm-id = <356 0x20001>;", "qcom,msm-id = <557 0x10000>;"
+                ),
                 encoding="utf-8",
             )
             bad_id_dtb = tmp / "bad_id.dtb"
@@ -193,7 +228,7 @@ class TestBoardEnablementAudit(unittest.TestCase):
             _compile_dtc(FIXTURES / "pico4_linux72_model.dts", pico_dtb, symbols=False)
             unres_dtso = tmp / "unresolved.dtso"
             unres_dtso.write_text(
-                "/dts-v1/;\n/plugin/;\n&nonexistent_vendor_label { status = \"okay\"; };\n",
+                '/dts-v1/;\n/plugin/;\n&nonexistent_vendor_label { status = "okay"; };\n',
                 encoding="utf-8",
             )
             unres_dtbo = tmp / "unresolved.dtbo"
@@ -234,14 +269,20 @@ class TestBoardEnablementAudit(unittest.TestCase):
         self.assertEqual(rsv["valid_adsp_rpc_heap_regions"], [])
         codes = {f["code"] for f in rsv["findings"]}
         self.assertIn("MISSING_ADSP_RPC_HEAP", codes)
-        msg = next(f["message"] for f in rsv["findings"] if f["code"] == "MISSING_ADSP_RPC_HEAP")
+        msg = next(
+            f["message"]
+            for f in rsv["findings"]
+            if f["code"] == "MISSING_ADSP_RPC_HEAP"
+        )
         self.assertIn("Generic shared-dma-pool", msg)
 
     def test_stock_downstream_kona_detects_vendor_bindings_and_overlap(self) -> None:
         doc = load_devicetree(FIXTURES / "stock_kona_downstream.dts")
         report = audit_board(doc)
         self.assertEqual(report["overall_status"], "downstream-stock-incompatible")
-        hit_compats = {h["compatible"] for h in report["downstream_vendor_bindings_detected"]}
+        hit_compats = {
+            h["compatible"] for h in report["downstream_vendor_bindings_detected"]
+        }
         self.assertIn("qcom,kona-mtp", hit_compats)
         self.assertIn("qcom,kgsl-3d0", hit_compats)
         self.assertIn("qcom,cnss-qca6390", hit_compats)

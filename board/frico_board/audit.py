@@ -3,21 +3,21 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from .catalog import load_board_catalog
 from .fdt import DeviceTreeDocument, ReservedRegion
 from .kconfig import KernelConfig, summarize_config_evidence
 
 
-def _fmt_hex(val: Optional[int]) -> Optional[str]:
+def _fmt_hex(val: int | None) -> str | None:
     return f"0x{val:x}" if val is not None else None
 
 
 def audit_rust_readiness(
     config: KernelConfig,
-    catalog: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Evaluate a Linux .config against Linux 7.2 ARM64 CONFIG_RUST & licensing gates.
 
     Explicitly separates:
@@ -29,10 +29,10 @@ def audit_rust_readiness(
     cat = catalog or load_board_catalog()
     cfg_ev = summarize_config_evidence(config)
     ver_tuple = config.version_tuple()
-    blockers: List[str] = []
-    missing_evidence: List[str] = []
-    warnings: List[str] = []
-    notes: List[str] = []
+    blockers: list[str] = []
+    missing_evidence: list[str] = []
+    warnings: list[str] = []
+    notes: list[str] = []
 
     # 1. Kernel version check (>= 6.1 required for mainline CONFIG_RUST)
     if ver_tuple is not None:
@@ -81,7 +81,9 @@ def audit_rust_readiness(
             "this kernel configuration cannot enable CONFIG_RUST."
         )
     elif not config.is_builtin("CONFIG_HAVE_RUST"):
-        missing_evidence.append("CONFIG_HAVE_RUST=y is not confirmed in the supplied config.")
+        missing_evidence.append(
+            "CONFIG_HAVE_RUST=y is not confirmed in the supplied config."
+        )
 
     if config.is_explicitly_disabled("CONFIG_RUSTC_SUPPORTS_ARM64"):
         blockers.append("CONFIG_RUSTC_SUPPORTS_ARM64 is explicitly disabled.")
@@ -127,14 +129,18 @@ def audit_rust_readiness(
         missing_evidence.append(cfg_ev["note"])
 
     # 7. Linux 7.2 init/Kconfig `config RUST` dependency gates
-    if config.is_builtin("CONFIG_MODVERSIONS") and not config.is_builtin("CONFIG_GENDWARFKSYMS"):
+    if config.is_builtin("CONFIG_MODVERSIONS") and not config.is_builtin(
+        "CONFIG_GENDWARFKSYMS"
+    ):
         blockers.append(
             "Linux 7.2 init/Kconfig gate failed: CONFIG_MODVERSIONS=y requires CONFIG_GENDWARFKSYMS=y "
             "when enabling CONFIG_RUST."
         )
 
     if config.is_builtin("CONFIG_DEBUG_INFO_BTF"):
-        if config.is_builtin("CONFIG_LTO_CLANG_THIN") or config.is_builtin("CONFIG_LTO_CLANG_FULL"):
+        if config.is_builtin("CONFIG_LTO_CLANG_THIN") or config.is_builtin(
+            "CONFIG_LTO_CLANG_FULL"
+        ):
             blockers.append(
                 "Linux 7.2 init/Kconfig gate failed: CONFIG_DEBUG_INFO_BTF=y with LTO is incompatible with CONFIG_RUST "
                 "(depends on !DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && !LTO))."
@@ -150,13 +156,17 @@ def audit_rust_readiness(
                 "(pahole >= 1.29 with --lang_exclude=rust is required for BTF + CONFIG_RUST)."
             )
 
-    if config.is_builtin("CONFIG_RANDSTRUCT") or config.is_builtin("CONFIG_GCC_PLUGIN_RANDSTRUCT"):
+    if config.is_builtin("CONFIG_RANDSTRUCT") or config.is_builtin(
+        "CONFIG_GCC_PLUGIN_RANDSTRUCT"
+    ):
         blockers.append(
             "Linux 7.2 init/Kconfig gate failed: CONFIG_RUST requires !RANDSTRUCT and !GCC_PLUGIN_RANDSTRUCT."
         )
 
     if config.is_builtin("CONFIG_KASAN"):
-        if config.is_builtin("CONFIG_CC_IS_GCC") or config.is_explicitly_disabled("CONFIG_CC_IS_CLANG"):
+        if config.is_builtin("CONFIG_CC_IS_GCC") or config.is_explicitly_disabled(
+            "CONFIG_CC_IS_CLANG"
+        ):
             blockers.append(
                 "Linux 7.2 init/Kconfig gate failed: CONFIG_KASAN with CONFIG_RUST requires CC_IS_CLANG."
             )
@@ -193,7 +203,7 @@ def audit_rust_readiness(
         )
 
     # 9. PICO 4 board drivers vs Linux 7.2 rust/kernel/lib.rs
-    board_drivers: List[Dict[str, Any]] = []
+    board_drivers: list[dict[str, Any]] = []
     for sub in cat["subsystems"]:
         if sub.get("custom_kernel_module_needed"):
             board_drivers.append(
@@ -201,7 +211,9 @@ def audit_rust_readiness(
                     "subsystem_id": sub["id"],
                     "name": sub["name"],
                     "rust_72_status": sub["rust_72_status"],
-                    "missing_rust_abstractions": sub.get("rust_missing_abstractions", []),
+                    "missing_rust_abstractions": sub.get(
+                        "rust_missing_abstractions", []
+                    ),
                 }
             )
 
@@ -227,13 +239,17 @@ def audit_rust_readiness(
         "config_cpu_big_endian": config.get("CONFIG_CPU_BIG_ENDIAN"),
         "config_rustc_version": rustc_ver,
         "config_rustc_supports_arm64": config.get("CONFIG_RUSTC_SUPPORTS_ARM64"),
-        "config_rust_fw_loader_abstractions": config.get("CONFIG_RUST_FW_LOADER_ABSTRACTIONS"),
+        "config_rust_fw_loader_abstractions": config.get(
+            "CONFIG_RUST_FW_LOADER_ABSTRACTIONS"
+        ),
         "config_rust_pwm_abstractions": config.get("CONFIG_RUST_PWM_ABSTRACTIONS"),
         "blockers": blockers,
         "missing_evidence": missing_evidence,
         "warnings": warnings,
         "notes": notes,
-        "linux_72_rust_abstractions_present_count": len(cat["linux_72_rust_kernel_modules_present"]),
+        "linux_72_rust_abstractions_present_count": len(
+            cat["linux_72_rust_kernel_modules_present"]
+        ),
         "linux_72_rust_abstractions_missing_for_pico4": cat[
             "linux_72_rust_subsystems_missing_for_pico4"
         ],
@@ -259,16 +275,16 @@ def audit_rust_readiness(
 
 def audit_abl_dtbo_safety(
     base_doc: DeviceTreeDocument,
-    overlay_doc: Optional[DeviceTreeDocument] = None,
-    catalog: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    overlay_doc: DeviceTreeDocument | None = None,
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Audit Qualcomm ABL DTB selection IDs, board identity, and DTBO overlay symbol collisions."""
     cat = catalog or load_board_catalog()
     hazards = cat["abl_overlay_hazards"]
-    colliding_labels: List[str] = list(hazards["colliding_labels"])
+    colliding_labels: list[str] = list(hazards["colliding_labels"])
     sink_prefix: str = hazards["sink_node_prefix"]
 
-    findings: List[Dict[str, str]] = []
+    findings: list[dict[str, str]] = []
 
     # 1. Check qcom,msm-id and qcom,board-id
     expected_soc = cat["target_board"]["qcom_msm_id"]
@@ -326,7 +342,9 @@ def audit_abl_dtbo_safety(
 
     # 2. Check root compatibles (mainline vs downstream vs mismatched board)
     downstream_roots = [
-        c for c in base_doc.root_compatibles if c in hazards["downstream_root_compatibles"]
+        c
+        for c in base_doc.root_compatibles
+        if c in hazards["downstream_root_compatibles"]
     ]
     has_pico_compat = "pico,phoenix" in base_doc.root_compatibles
     has_sm8250_compat = "qcom,sm8250" in base_doc.root_compatibles
@@ -368,8 +386,8 @@ def audit_abl_dtbo_safety(
 
     # 3. Check __symbols__ collisions on base DTB or dtbo-sink include in DTS
     has_sink_include = any("dtbo-sink" in inc for inc in base_doc.includes)
-    live_collisions: Dict[str, str] = {}
-    sunk_labels: Dict[str, str] = {}
+    live_collisions: dict[str, str] = {}
+    sunk_labels: dict[str, str] = {}
     for lbl in colliding_labels:
         target = base_doc.symbols.get(lbl)
         if target is None:
@@ -415,14 +433,15 @@ def audit_abl_dtbo_safety(
         )
 
     # 4. If an overlay (.dtbo / .dtso) was provided, inspect its fixups & root writes directly
-    overlay_report: Optional[Dict[str, Any]] = None
+    overlay_report: dict[str, Any] | None = None
     if overlay_doc is not None:
         ov_fixups = sorted(overlay_doc.fixups.keys())
         ov_colliding = [lbl for lbl in ov_fixups if lbl in colliding_labels]
         ov_live_hits = {
             lbl: base_doc.symbols[lbl]
             for lbl in ov_fixups
-            if lbl in base_doc.symbols and not base_doc.symbols[lbl].startswith(sink_prefix)
+            if lbl in base_doc.symbols
+            and not base_doc.symbols[lbl].startswith(sink_prefix)
         }
         ov_sunk_hits = {
             lbl: base_doc.symbols[lbl]
@@ -488,7 +507,11 @@ def audit_abl_dtbo_safety(
         }
 
     identity_verified = bool(
-        msm_id_match and board_id_ok and has_pico_compat and has_sm8250_compat and not downstream_roots
+        msm_id_match
+        and board_id_ok
+        and has_pico_compat
+        and has_sm8250_compat
+        and not downstream_roots
     )
 
     return {
@@ -507,14 +530,18 @@ def audit_abl_dtbo_safety(
     }
 
 
-def _is_valid_pico4_adsp_rpc_heap(region: ReservedRegion, min_bytes: int) -> Tuple[bool, Optional[str]]:
+def _is_valid_pico4_adsp_rpc_heap(
+    region: ReservedRegion, min_bytes: int
+) -> tuple[bool, str | None]:
     """Verify a reserved-memory region specifically matches PICO 4's FastRPC ADSP CMA heap."""
     ident = f"{region.name} {region.path}".lower()
-    is_named_adsp_rpc = ("adsp" in ident) and ("rpc" in ident or "adsp-rpc-heap" in ident or "adsp_rpc_heap" in ident)
+    is_named_adsp_rpc = ("adsp" in ident) and (
+        "rpc" in ident or "adsp-rpc-heap" in ident or "adsp_rpc_heap" in ident
+    )
     if not is_named_adsp_rpc:
         return False, None
     eff_size = region.dynamic_size if region.dynamic_size is not None else region.size
-    reasons: List[str] = []
+    reasons: list[str] = []
     if "shared-dma-pool" not in region.compatibles:
         reasons.append("missing compatible 'shared-dma-pool'")
     if not region.reusable:
@@ -524,25 +551,30 @@ def _is_valid_pico4_adsp_rpc_heap(region: ReservedRegion, min_bytes: int) -> Tup
             f"size {_fmt_hex(eff_size) or 'unset'} < required 0x{min_bytes:x} ({min_bytes // (1024 * 1024)} MiB)"
         )
     if reasons:
-        return False, f"Region '{region.name}' fails ADSP-RPC heap contract: {', '.join(reasons)}."
+        return (
+            False,
+            f"Region '{region.name}' fails ADSP-RPC heap contract: {', '.join(reasons)}.",
+        )
     return True, None
 
 
 def audit_reserved_memory(
     doc: DeviceTreeDocument,
-    catalog: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Check reserved-memory regions for address overlaps and PICO 4 carve-out constraints."""
     cat = catalog or load_board_catalog()
     rules = cat["reserved_memory_rules"]
-    findings: List[Dict[str, str]] = []
+    findings: list[dict[str, str]] = []
 
-    static_regions: List[ReservedRegion] = [
-        r for r in doc.reserved_regions if r.base is not None and r.size is not None and r.size > 0
+    static_regions: list[ReservedRegion] = [
+        r
+        for r in doc.reserved_regions
+        if r.base is not None and r.size is not None and r.size > 0
     ]
     static_sorted = sorted(static_regions, key=lambda r: (r.base or 0, r.size or 0))
 
-    overlaps: List[Dict[str, Any]] = []
+    overlaps: list[dict[str, Any]] = []
     for idx in range(len(static_sorted)):
         a = static_sorted[idx]
         assert a.base is not None and a.end is not None
@@ -607,7 +639,9 @@ def audit_reserved_memory(
                 )
 
     ramoops_regions = [
-        r for r in doc.reserved_regions if "ramoops" in r.compatibles or "ramoops" in r.name.lower()
+        r
+        for r in doc.reserved_regions
+        if "ramoops" in r.compatibles or "ramoops" in r.name.lower()
     ]
     if not ramoops_regions:
         findings.append(
@@ -622,7 +656,10 @@ def audit_reserved_memory(
         )
     else:
         for r in ramoops_regions:
-            if r.base != rules["expected_ramoops_base"] or r.size != rules["expected_ramoops_size"]:
+            if (
+                r.base != rules["expected_ramoops_base"]
+                or r.size != rules["expected_ramoops_size"]
+            ):
                 findings.append(
                     {
                         "severity": "info",
@@ -636,9 +673,9 @@ def audit_reserved_memory(
 
     # Specific PICO 4 FastRPC ADSP CMA heap check (generic shared-dma-pool is NOT sufficient)
     min_rpc_bytes = rules["expected_adsp_rpc_heap_bytes"]
-    valid_rpc_heaps: List[ReservedRegion] = []
-    invalid_rpc_reasons: List[str] = []
-    generic_dma_pools: List[str] = []
+    valid_rpc_heaps: list[ReservedRegion] = []
+    invalid_rpc_reasons: list[str] = []
+    generic_dma_pools: list[str] = []
     for r in doc.reserved_regions:
         ok, err_reason = _is_valid_pico4_adsp_rpc_heap(r, min_rpc_bytes)
         if ok:
@@ -710,11 +747,13 @@ def audit_reserved_memory(
     }
 
 
-def _collect_node_signals(doc: DeviceTreeDocument) -> Tuple[Set[str], Set[str], Set[str], List[str]]:
-    enabled_compatibles: Set[str] = set()
-    disabled_compatibles: Set[str] = set()
-    enabled_refs: Set[str] = set()
-    firmware_names: List[str] = []
+def _collect_node_signals(
+    doc: DeviceTreeDocument,
+) -> tuple[set[str], set[str], set[str], list[str]]:
+    enabled_compatibles: set[str] = set()
+    disabled_compatibles: set[str] = set()
+    enabled_refs: set[str] = set()
+    firmware_names: list[str] = []
 
     for node in doc.nodes:
         target_set = enabled_compatibles if node.is_enabled else disabled_compatibles
@@ -739,33 +778,35 @@ def _collect_node_signals(doc: DeviceTreeDocument) -> Tuple[Set[str], Set[str], 
 
 def audit_board(
     doc: DeviceTreeDocument,
-    config: Optional[KernelConfig] = None,
-    overlay_doc: Optional[DeviceTreeDocument] = None,
-    catalog: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    config: KernelConfig | None = None,
+    overlay_doc: DeviceTreeDocument | None = None,
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Run a complete offline PICO 4 board compatibility audit on a DTB/DTS (+ optional .config & .dtbo)."""
     cat = catalog or load_board_catalog()
-    enabled_compats, disabled_compats, enabled_refs, declared_firmware = _collect_node_signals(doc)
+    enabled_compats, disabled_compats, enabled_refs, declared_firmware = (
+        _collect_node_signals(doc)
+    )
 
     # Detect downstream vendor bindings
-    downstream_hits: List[Dict[str, str]] = []
+    downstream_hits: list[dict[str, str]] = []
     for compat, reason in cat["downstream_compatibles"].items():
         if compat in enabled_compats:
             downstream_hits.append({"compatible": compat, "detail": reason})
 
-    known_catalog_compats: Set[str] = set(cat["downstream_compatibles"].keys())
-    subsystem_results: List[Dict[str, Any]] = []
-    required_firmware_all: List[str] = []
-    missing_required_subsystems: List[str] = []
-    disabled_required_subsystems: List[str] = []
+    known_catalog_compats: set[str] = set(cat["downstream_compatibles"].keys())
+    subsystem_results: list[dict[str, Any]] = []
+    required_firmware_all: list[str] = []
+    missing_required_subsystems: list[str] = []
+    disabled_required_subsystems: list[str] = []
     kconfig_missing_total = 0
     kconfig_conflicts_total = 0
 
     includes_sm8250_base = any("sm8250.dtsi" in inc for inc in doc.includes)
 
     for sub in cat["subsystems"]:
-        sub_compats: List[str] = sub.get("dts_compatibles", [])
-        sub_refs: List[str] = sub.get("dts_node_refs", [])
+        sub_compats: list[str] = sub.get("dts_compatibles", [])
+        sub_refs: list[str] = sub.get("dts_node_refs", [])
         known_catalog_compats.update(sub_compats)
 
         matched_enabled = [c for c in sub_compats if c in enabled_compats]
@@ -787,12 +828,12 @@ def audit_board(
             if sub["criticality"] == "required":
                 missing_required_subsystems.append(sub["id"])
 
-        kconfig_report: Optional[Dict[str, Any]] = None
+        kconfig_report: dict[str, Any] | None = None
         if config is not None:
-            present_y: List[str] = []
-            present_m: List[str] = []
-            missing_k: List[str] = []
-            conflicts_k: List[str] = []
+            present_y: list[str] = []
+            present_m: list[str] = []
+            missing_k: list[str] = []
+            conflicts_k: list[str] = []
             for sym in sub["required_kconfigs"]:
                 if config.is_builtin(sym):
                     present_y.append(sym)
@@ -848,21 +889,30 @@ def audit_board(
         )
 
     # Track non-catalog compatibles present in the DTB/DTS for transparency
-    unmapped_compatibles = sorted(c for c in enabled_compats if c not in known_catalog_compats)
+    unmapped_compatibles = sorted(
+        c for c in enabled_compats if c not in known_catalog_compats
+    )
 
     abl_report = audit_abl_dtbo_safety(doc, overlay_doc=overlay_doc, catalog=cat)
     rsv_report = audit_reserved_memory(doc, catalog=cat)
-    rust_report = audit_rust_readiness(config, catalog=cat) if config is not None else None
+    rust_report = (
+        audit_rust_readiness(config, catalog=cat) if config is not None else None
+    )
     cfg_ev = summarize_config_evidence(config)
 
     # Real-compiled-DTB hardware-contract checks (only asserted on compiled .dtb where includes are expanded)
-    dtb_contract_findings: List[Dict[str, str]] = []
+    dtb_contract_findings: list[dict[str, str]] = []
     if doc.source_kind == "dtb":
         panel_nodes = [
-            n for n in doc.nodes if n.is_enabled and "pico,phoenix-ls026b3sa" in n.compatibles
+            n
+            for n in doc.nodes
+            if n.is_enabled and "pico,phoenix-ls026b3sa" in n.compatibles
         ]
         for pn in panel_nodes:
-            if "pico4,on-command" not in pn.properties or "pico4,off-command" not in pn.properties:
+            if (
+                "pico4,on-command" not in pn.properties
+                or "pico4,off-command" not in pn.properties
+            ):
                 dtb_contract_findings.append(
                     {
                         "severity": "warning",
@@ -873,7 +923,11 @@ def audit_board(
                         ),
                     }
                 )
-        ov_nodes = [n for n in doc.nodes if n.is_enabled and "pico,phoenix-ov7251" in n.compatibles]
+        ov_nodes = [
+            n
+            for n in doc.nodes
+            if n.is_enabled and "pico,phoenix-ov7251" in n.compatibles
+        ]
         if 0 < len(ov_nodes) < 4:
             dtb_contract_findings.append(
                 {
@@ -911,7 +965,9 @@ def audit_board(
                     }
                 )
 
-    all_dt_findings = abl_report["findings"] + rsv_report["findings"] + dtb_contract_findings
+    all_dt_findings = (
+        abl_report["findings"] + rsv_report["findings"] + dtb_contract_findings
+    )
     critical_or_error_findings = [
         f for f in all_dt_findings if f["severity"] in ("critical", "error")
     ]
@@ -978,7 +1034,9 @@ def audit_board(
             "declared_firmware_names": declared_firmware,
             "config_sources": config.sources if config is not None else [],
             "config_evidence_kind": cfg_ev["evidence_kind"],
-            "config_kernel_version": config.kernel_version if config is not None else None,
+            "config_kernel_version": config.kernel_version
+            if config is not None
+            else None,
         },
         "downstream_vendor_bindings_detected": downstream_hits,
         "abl_dtbo_safety": abl_report,
@@ -995,8 +1053,12 @@ def audit_board(
             ),
             "missing_required_subsystems": missing_required_subsystems,
             "disabled_required_subsystems": disabled_required_subsystems,
-            "kconfig_missing_symbols": kconfig_missing_total if config is not None else None,
-            "kconfig_conflicts": kconfig_conflicts_total if config is not None else None,
+            "kconfig_missing_symbols": kconfig_missing_total
+            if config is not None
+            else None,
+            "kconfig_conflicts": kconfig_conflicts_total
+            if config is not None
+            else None,
             "critical_or_error_dt_hazards": len(critical_or_error_findings),
             "non_info_dt_findings": len(non_info_dt_findings),
             "downstream_bindings_count": len(downstream_hits),
