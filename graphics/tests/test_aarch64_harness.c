@@ -245,6 +245,18 @@ static int test_classification_and_verdict_gates(const char *fixtures_dir) {
     ASSERT_TRUE(!rep.hardware_ready);
     ASSERT_TRUE(rep.verdict == FRICO_VERDICT_GPU_OFFSCREEN_READY_DISPLAY_UNVERIFIED);
 
+    /* 3b. Phoenix msm_dpu sysfs keeps raw name and MUST NOT promote to live or hardware_ready */
+    rep = make_passed_a650_render_report(&a650);
+    snprintf(path, sizeof(path), "%s/drm_sysfs_pico4_msm_dpu_ok", fixtures_dir);
+    ASSERT_TRUE(frico_gfx_read_drm_sysfs(path, &rep.display_input, err, sizeof(err)));
+    ASSERT_TRUE(strcmp(rep.display_input.driver_name, "msm_dpu") == 0);
+    frico_gfx_evaluate_report(&cfg, &rep);
+    ASSERT_TRUE(rep.gpu_offscreen_ready);
+    ASSERT_TRUE(rep.display.ready && rep.display.driver_is_msm);
+    ASSERT_TRUE(!rep.display.refresh_verified && !rep.display.is_live_source && !rep.display.mode_advertised);
+    ASSERT_TRUE(!rep.live_display_mode_advertised && !rep.hardware_ready && !rep.scanout_verified);
+    ASSERT_TRUE(rep.verdict == FRICO_VERDICT_GPU_OFFSCREEN_READY_DISPLAY_UNVERIFIED);
+
     /* 4. Live DRM UAPI with verified 90Hz + Turnip A650 render -> hardware_ready=true, scanout_verified=false */
     rep = make_passed_a650_render_report(&a650);
     rep.display_input = make_live_drm_pico4_modes(true);
@@ -404,7 +416,19 @@ static int test_display_modes(const char *fixtures_dir) {
     snprintf(path, sizeof(path), "%s/drm_sysfs_pico4_ok", fixtures_dir);
     ASSERT_TRUE(frico_gfx_read_drm_sysfs(path, &list, err, sizeof(err)));
     frico_gfx_select_display_mode(&list, 90u, &sel);
-    ASSERT_TRUE(sel.ready && !sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+    ASSERT_TRUE(sel.ready && sel.driver_is_msm && !sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+
+    snprintf(path, sizeof(path), "%s/drm_sysfs_pico4_msm_dpu_ok", fixtures_dir);
+    ASSERT_TRUE(frico_gfx_read_drm_sysfs(path, &list, err, sizeof(err)));
+    ASSERT_TRUE(strcmp(list.driver_name, "msm_dpu") == 0);
+    frico_gfx_select_display_mode(&list, 90u, &sel);
+    ASSERT_TRUE(sel.ready && sel.driver_is_msm && !sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+
+    /* Non-sysfs live DRM UAPI still requires DRM_IOCTL_VERSION name "msm", never "msm_dpu". */
+    list = make_live_drm_pico4_modes(true);
+    snprintf(list.driver_name, sizeof(list.driver_name), "msm_dpu");
+    frico_gfx_select_display_mode(&list, 90u, &sel);
+    ASSERT_TRUE(!sel.ready && !sel.driver_is_msm && !sel.mode_advertised);
 
     snprintf(path, sizeof(path), "%s/drm_sysfs_unprobed", fixtures_dir);
     ASSERT_TRUE(frico_gfx_read_drm_sysfs(path, &list, err, sizeof(err)));

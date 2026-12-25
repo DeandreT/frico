@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{abi::*, policy::refresh, put, text};
+use crate::{
+    abi::*,
+    policy::{is_drm_msm_driver, refresh},
+    put, text,
+};
 use std::{
-    ffi::c_char,
+    ffi::{OsStr, c_char},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
     os::fd::AsRawFd,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn describe(error: io::Error) -> String {
@@ -108,63 +112,228 @@ fn sysfs_mode(line: &str) -> Option<FricoDisplayMode> {
     Some(mode)
 }
 
+fn split_connector(name: &str) -> Option<(&str, &str)> {
+    let (card, rest) = name.split_once('-')?;
+    let digits = card.strip_prefix("card")?;
+    if card.len() < 64
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !rest.is_empty()
+    {
+        Some((card, rest))
+    } else {
+        None
+    }
+}
+
+fn read_uevent_driver(card: &str, path: &Path) -> Result<Option<String>, String> {
+    let entries = match lines(path, 255) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "cannot read DRM sysfs uevent for '{card}': {}",
+                describe(e)
+            ));
+        }
+    };
+    let mut found: Option<String> = None;
+    for line in entries.take(256) {
+        let Some(value) = trim(&line)
+            .strip_prefix("DRIVER=")
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(prev) = &found {
+            if prev != value {
+                return Err(format!(
+                    "conflicting DRIVER entries in DRM sysfs uevent for '{card}': '{prev}' vs '{value}'"
+                ));
+            }
+        } else {
+            found = Some(value.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+fn read_driver_symlink(card: &str, path: &Path) -> Result<Option<String>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect DRM sysfs driver link for '{card}': {}",
+                describe(e)
+            ));
+        }
+    };
+    if !meta.file_type().is_symlink() {
+        return Err(format!("DRM sysfs '{card}/device/driver' is not a symlink"));
+    }
+    let target = fs::read_link(path).map_err(|e| {
+        format!(
+            "cannot read DRM sysfs driver symlink for '{card}': {}",
+            describe(e)
+        )
+    })?;
+    let name = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("invalid DRM sysfs driver symlink target for '{card}'"))?;
+    Ok(Some(name.to_owned()))
+}
+
+fn read_sysfs_card_driver(
+    root: &Path,
+    connector_path: &Path,
+    connector_name: &str,
+    card: &str,
+) -> Result<Option<String>, String> {
+    let canon_conn = fs::canonicalize(connector_path).map_err(|e| {
+        format!(
+            "cannot resolve DRM sysfs connector '{connector_name}': {}",
+            describe(e)
+        )
+    })?;
+    if canon_conn.file_name() != Some(OsStr::new(connector_name)) {
+        return Err(format!(
+            "DRM sysfs connector '{connector_name}' resolves to a different connector"
+        ));
+    }
+    let card_path = root.join(card);
+    let canon_card = match fs::symlink_metadata(&card_path) {
+        Ok(_) => {
+            let resolved = fs::canonicalize(&card_path)
+                .map_err(|e| format!("cannot resolve DRM sysfs card '{card}': {}", describe(e)))?;
+            if resolved.file_name() != Some(OsStr::new(card)) {
+                return Err(format!(
+                    "DRM sysfs card '{card}' resolves to a different card"
+                ));
+            }
+            Some(resolved)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect DRM sysfs card '{card}': {}",
+                describe(e)
+            ));
+        }
+    };
+    let conn_device = connector_path.join("device");
+    if fs::symlink_metadata(&conn_device).is_ok() {
+        let same_card = fs::canonicalize(&conn_device)
+            .ok()
+            .zip(canon_card.as_ref())
+            .is_some_and(|(target, expected)| &target == expected);
+        if !same_card {
+            return Err(format!(
+                "DRM sysfs connector '{connector_name}' does not belong to '{card}'"
+            ));
+        }
+    }
+    let device = card_path.join("device");
+    match fs::symlink_metadata(&device) {
+        Ok(_) => {
+            if !device.is_dir() {
+                return Err(format!(
+                    "DRM sysfs '{card}/device' is not a readable directory"
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect DRM sysfs '{card}/device': {}",
+                describe(e)
+            ));
+        }
+    }
+    let uevent = read_uevent_driver(card, &device.join("uevent"))?;
+    let symlink = read_driver_symlink(card, &device.join("driver"))?;
+    match (uevent, symlink) {
+        (Some(u), Some(s)) if u != s => Err(format!(
+            "conflicting DRM sysfs driver for '{card}': uevent DRIVER='{u}' vs driver symlink '{s}'"
+        )),
+        (Some(u), _) => Ok(Some(u)),
+        (None, Some(s)) => Ok(Some(s)),
+        (None, None) => Ok(None),
+    }
+}
+
+struct SysfsCandidate {
+    path: PathBuf,
+    name: String,
+    is_dsi: bool,
+    driver: Result<Option<String>, String>,
+}
+
 pub fn sysfs(path: &Path, out: &mut FricoDisplayModeList) -> Result<(), String> {
     *out = FricoDisplayModeList::default();
     put(&mut out.source, "drm_sysfs");
-    let mut entries = fs::read_dir(path)
-        .map_err(|e| {
-            format!(
-                "cannot open DRM sysfs dir '{}': {}",
-                path.display(),
-                describe(e)
-            )
-        })?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("card") && name.contains('-') && entry.path().join("status").exists()
+    let entries = fs::read_dir(path).map_err(|e| {
+        format!(
+            "cannot open DRM sysfs dir '{}': {}",
+            path.display(),
+            describe(e)
+        )
+    })?;
+    let mut candidates = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let raw_name = entry.file_name();
+        let Some(name) = raw_name.to_str() else {
+            continue;
+        };
+        let Some((card, rest)) = split_connector(name) else {
+            continue;
+        };
+        let entry_path = entry.path();
+        if !entry_path.join("status").exists() {
+            continue;
+        }
+        let driver = read_sysfs_card_driver(path, &entry_path, name, card);
+        candidates.push(SysfsCandidate {
+            path: entry_path,
+            name: name.to_owned(),
+            is_dsi: rest.starts_with("DSI-"),
+            driver,
         });
-    let chosen = entries
-        .by_ref()
-        .min_by_key(|e| {
-            (
-                !e.file_name().to_string_lossy().contains("-DSI-"),
-                e.file_name(),
-            )
+    }
+    let chosen = candidates
+        .into_iter()
+        .min_by(|a, b| {
+            fn key(c: &SysfsCandidate) -> (bool, bool, bool, bool, bool, &str) {
+                let is_msm = matches!(
+                    &c.driver,
+                    Ok(Some(d)) if is_drm_msm_driver("drm_sysfs", d)
+                );
+                let is_err = c.driver.is_err();
+                (
+                    !(is_msm && c.is_dsi),
+                    !(is_err && c.is_dsi),
+                    !is_msm,
+                    !c.is_dsi,
+                    !is_err,
+                    c.name.as_str(),
+                )
+            }
+            key(a).cmp(&key(b))
         })
         .ok_or_else(|| format!("no DRM connector entries found under '{}'", path.display()))?;
-    let name = chosen.file_name();
-    let name = name.to_string_lossy();
-    put(&mut out.connector_name, &name);
-    out.connector_type = connector_type(&name);
-    if let Some((card, _)) = name.split_once('-').filter(|(card, _)| card.len() < 64) {
-        let device = path.join(card).join("device");
-        let driver = lines(&device.join("uevent"), 255)
-            .ok()
-            .and_then(|mut lines| {
-                lines.find_map(|line| {
-                    trim(&line)
-                        .strip_prefix("DRIVER=")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                })
-            })
-            .or_else(|| {
-                fs::read_link(device.join("driver"))
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            });
-        if let Some(driver) = driver {
-            put(&mut out.driver_name, &driver);
-        }
+    put(&mut out.connector_name, &chosen.name);
+    out.connector_type = connector_type(&chosen.name);
+    if let Some(driver) = chosen.driver? {
+        put(&mut out.driver_name, &driver);
     }
-    if let Ok(mut lines) = lines(&chosen.path().join("status"), 255) {
+    if let Ok(mut lines) = lines(&chosen.path.join("status"), 255) {
         if let Some(line) = lines.next() {
             put(&mut out.connection_status, trim(&line));
         }
     }
-    if let Ok(lines) = lines(&chosen.path().join("modes"), 255) {
+    if let Ok(lines) = lines(&chosen.path.join("modes"), 255) {
         for (i, mut mode) in lines
             .filter_map(|line| sysfs_mode(trim(&line)))
             .take(out.modes.len())
@@ -426,5 +595,299 @@ pub fn card(path: &Path, out: &mut FricoDisplayModeList) -> Result<(), String> {
             "no readable DRM connectors found on '{}'",
             path.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::select_display;
+    use std::{
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "frico-gfx-display-test-{tag}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_file(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+    }
+
+    fn make_flat_card(
+        root: &Path,
+        card: &str,
+        connector: &str,
+        uevent: Option<&str>,
+        driver_link: Option<&str>,
+        status: &str,
+        modes: &str,
+    ) {
+        let device = root.join(card).join("device");
+        fs::create_dir_all(&device).unwrap();
+        if let Some(body) = uevent {
+            write_file(&device.join("uevent"), body);
+        }
+        if let Some(target) = driver_link {
+            symlink(target, device.join("driver")).unwrap();
+        }
+        let conn = root.join(format!("{card}-{connector}"));
+        write_file(&conn.join("status"), status);
+        write_file(&conn.join("modes"), modes);
+    }
+
+    #[test]
+    fn phoenix_msm_dpu_uevent_and_symlink_preserve_raw_name() {
+        let tmp = TempDir::new("uevent");
+        make_flat_card(
+            tmp.path(),
+            "card0",
+            "DSI-1",
+            Some("DRIVER=msm_dpu\nOF_COMPATIBLE_0=qcom,sm8250-dpu\n"),
+            None,
+            "connected\n",
+            "4320x2160\n4320x2160\n",
+        );
+        let mut list = FricoDisplayModeList::default();
+        sysfs(tmp.path(), &mut list).unwrap();
+        assert_eq!(text(&list.source), "drm_sysfs");
+        assert_eq!(text(&list.driver_name), "msm_dpu");
+        assert_eq!(text(&list.connector_name), "card0-DSI-1");
+        let sel = select_display(Some(&list), 90);
+        assert!(sel.ready && sel.driver_is_msm && sel.connector_is_dsi);
+        assert!(!sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+
+        // Matching uevent + driver symlink succeeds and preserves raw msm_dpu name.
+        symlink(
+            "../../../../bus/platform/drivers/msm_dpu",
+            tmp.path().join("card0/device/driver"),
+        )
+        .unwrap();
+        sysfs(tmp.path(), &mut list).unwrap();
+        assert_eq!(text(&list.driver_name), "msm_dpu");
+        assert!(select_display(Some(&list), 90).ready);
+    }
+
+    #[test]
+    fn phoenix_platform_driver_symlink_layout_works_without_uevent_driver() {
+        let tmp = TempDir::new("phoenix-symlink");
+        let base = tmp.path();
+        let drv = base.join("sys/bus/platform/drivers/msm_dpu");
+        let dpu = base.join(
+            "sys/devices/platform/soc@0/ae00000.display-subsystem/ae01000.display-controller",
+        );
+        let primary = dpu.join("drm/card7");
+        let dsi = primary.join("card7-DSI-2");
+        let drm = base.join("sys/class/drm");
+        fs::create_dir_all(&drv).unwrap();
+        fs::create_dir_all(&dsi).unwrap();
+        fs::create_dir_all(&drm).unwrap();
+        // uevent present without DRIVER= must still resolve via device/driver symlink.
+        write_file(&dpu.join("uevent"), "OF_NAME=display-controller\n");
+        symlink(&drv, dpu.join("driver")).unwrap();
+        symlink(&dpu, primary.join("device")).unwrap();
+        symlink(&primary, dsi.join("device")).unwrap();
+        write_file(&dsi.join("status"), "connected\n");
+        write_file(&dsi.join("modes"), "4320x2160\n");
+        symlink(&primary, drm.join("card7")).unwrap();
+        symlink(&dsi, drm.join("card7-DSI-2")).unwrap();
+
+        let mut list = FricoDisplayModeList::default();
+        sysfs(&drm, &mut list).unwrap();
+        assert_eq!(text(&list.driver_name), "msm_dpu");
+        assert_eq!(text(&list.connector_name), "card7-DSI-2");
+        let sel = select_display(Some(&list), 90);
+        assert!(sel.ready && sel.driver_is_msm && sel.connector_is_dsi);
+        assert!(!sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+    }
+
+    #[test]
+    fn rejects_uevent_vs_symlink_and_duplicate_driver_mismatches() {
+        for (uevent, link) in [
+            (
+                "DRIVER=msm_dpu\n",
+                "../../../../bus/platform/drivers/amdgpu",
+            ),
+            ("DRIVER=msm_dpu\n", "../../../../bus/platform/drivers/msm"),
+            ("DRIVER=msm\n", "../../../../bus/platform/drivers/msm_dpu"),
+        ] {
+            let tmp = TempDir::new("mismatch");
+            make_flat_card(
+                tmp.path(),
+                "card0",
+                "DSI-1",
+                Some(uevent),
+                Some(link),
+                "connected\n",
+                "4320x2160\n",
+            );
+            let mut list = FricoDisplayModeList::default();
+            let err = sysfs(tmp.path(), &mut list).unwrap_err();
+            assert!(err.contains("conflicting DRM sysfs driver"), "{err}");
+        }
+
+        let dup = TempDir::new("dup-driver");
+        make_flat_card(
+            dup.path(),
+            "card0",
+            "DSI-1",
+            Some("DRIVER=msm_dpu\nDRIVER=simpledrm\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        let mut list = FricoDisplayModeList::default();
+        let err = sysfs(dup.path(), &mut list).unwrap_err();
+        assert!(err.contains("conflicting DRIVER entries"), "{err}");
+    }
+
+    #[test]
+    fn multicard_selects_phoenix_and_refuses_unrelated_or_mixed_cards() {
+        // Unrelated card0 + Phoenix card1 selects card1 cleanly without mixing.
+        let multi = TempDir::new("multi-ok");
+        make_flat_card(
+            multi.path(),
+            "card0",
+            "DSI-1",
+            Some("DRIVER=simpledrm\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        make_flat_card(
+            multi.path(),
+            "card1",
+            "DSI-1",
+            Some("DRIVER=msm_dpu\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        let mut list = FricoDisplayModeList::default();
+        sysfs(multi.path(), &mut list).unwrap();
+        assert_eq!(text(&list.connector_name), "card1-DSI-1");
+        assert_eq!(text(&list.driver_name), "msm_dpu");
+        assert!(select_display(Some(&list), 90).ready);
+
+        // card0=msm_dpu without DSI + card1=simpledrm with DSI must never mix cards.
+        let nomix = TempDir::new("no-mix");
+        make_flat_card(
+            nomix.path(),
+            "card0",
+            "HDMI-A-1",
+            Some("DRIVER=msm_dpu\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        make_flat_card(
+            nomix.path(),
+            "card1",
+            "DSI-1",
+            Some("DRIVER=simpledrm\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        sysfs(nomix.path(), &mut list).unwrap();
+        let sel = select_display(Some(&list), 90);
+        assert!(!sel.ready);
+        assert_eq!(text(&list.connector_name), "card0-HDMI-A-1");
+
+        // Connector symlink claiming card0 but pointing device -> ../card1 is refused.
+        let cross = TempDir::new("cross-card");
+        make_flat_card(
+            cross.path(),
+            "card0",
+            "DSI-1",
+            Some("DRIVER=msm_dpu\n"),
+            None,
+            "connected\n",
+            "4320x2160\n",
+        );
+        fs::create_dir_all(cross.path().join("card1/device")).unwrap();
+        write_file(
+            &cross.path().join("card1/device/uevent"),
+            "DRIVER=simpledrm\n",
+        );
+        symlink(
+            cross.path().join("card1"),
+            cross.path().join("card0-DSI-1/device"),
+        )
+        .unwrap();
+        let err = sysfs(cross.path(), &mut list).unwrap_err();
+        assert!(err.contains("does not belong to 'card0'"), "{err}");
+    }
+
+    #[test]
+    fn sysfs_negative_cases_and_modes_file_strictness() {
+        // Missing driver metadata on sysfs fails closed.
+        let nodrv = TempDir::new("no-driver");
+        write_file(&nodrv.path().join("card0-DSI-1/status"), "connected\n");
+        write_file(&nodrv.path().join("card0-DSI-1/modes"), "4320x2160\n");
+        let mut list = FricoDisplayModeList::default();
+        sysfs(nodrv.path(), &mut list).unwrap();
+        let sel = select_display(Some(&list), 90);
+        assert!(!sel.ready && !sel.driver_is_msm);
+        assert!(text(&sel.diagnostic).starts_with("missing_drm_driver"));
+
+        // Unprobed msm_dpu 1024x768 hazard still rejected while preserving driver_is_msm.
+        let unprobed = TempDir::new("unprobed-dpu");
+        make_flat_card(
+            unprobed.path(),
+            "card0",
+            "DSI-1",
+            Some("DRIVER=msm_dpu\n"),
+            None,
+            "unknown\n",
+            "1024x768\n",
+        );
+        sysfs(unprobed.path(), &mut list).unwrap();
+        let sel = select_display(Some(&list), 90);
+        assert!(!sel.ready && sel.driver_is_msm && sel.unprobed_1024x768_hazard);
+
+        // Non-sysfs modes_file with driver=msm_dpu must be rejected (expects DRM_VERSION "msm").
+        let mfile = TempDir::new("modes-file");
+        let path = mfile.path().join("modes.txt");
+        write_file(
+            &path,
+            "driver=msm_dpu\nconnector=card0-DSI-1\nconnector_type=DSI\nstatus=connected\n\
+             size_mm=92x46\nmode name=4320x2160@90 clock_khz=907932 h=4320,4428,4468,4534 \
+             v=2160,2217,2221,2225 preferred=1\n",
+        );
+        modes(&path, &mut list).unwrap();
+        assert_eq!(text(&list.driver_name), "msm_dpu");
+        let sel = select_display(Some(&list), 90);
+        assert!(!sel.ready && !sel.driver_is_msm);
+        assert_eq!(
+            text(&sel.diagnostic),
+            "incompatible_drm_driver:msm_dpu (expected msm)"
+        );
     }
 }

@@ -231,6 +231,10 @@ fn known_refresh(m: &FricoDisplayMode) -> u32 {
     }
 }
 
+pub fn is_drm_msm_driver(source: &str, driver: &str) -> bool {
+    driver == "msm" || (source == "drm_sysfs" && driver == "msm_dpu")
+}
+
 pub fn select_display(list: Option<&FricoDisplayModeList>, target: u32) -> FricoDisplaySelection {
     let hz = if target == 72 { 72 } else { 90 };
     let mut sel = FricoDisplaySelection {
@@ -247,9 +251,10 @@ pub fn select_display(list: Option<&FricoDisplayModeList>, target: u32) -> Frico
     let connector = text(&list.connector_name);
     let status = text(&list.connection_status);
     let vk = source == "vk_khr_display";
+    let sysfs = source == "drm_sysfs";
     sel.evaluated = true;
     sel.is_live_source = vk || source == "drm_uapi_readonly";
-    sel.driver_is_msm = driver == "msm";
+    sel.driver_is_msm = is_drm_msm_driver(&source, &driver);
     sel.connector_is_dsi = list.connector_type == FRICO_DRM_CONNECTOR_TYPE_DSI
         || connector.to_ascii_lowercase().contains("dsi");
     sel.connector_connected = status == "connected";
@@ -279,8 +284,13 @@ pub fn select_display(list: Option<&FricoDisplayModeList>, target: u32) -> Frico
     sel.unprobed_1024x768_hazard = status == "unknown"
         || (fallback && !sel.has_mode_90hz && !sel.has_mode_72hz && resolution_only.is_none());
     let chosen = if hz == 72 { mode_72 } else { mode_90 };
-    let diagnostic = if !vk && !driver.is_empty() && !sel.driver_is_msm {
-        format!("incompatible_drm_driver:{driver} (expected msm)")
+    let diagnostic = if !vk && !sel.driver_is_msm {
+        let expected = if sysfs { "msm or msm_dpu" } else { "msm" };
+        if driver.is_empty() {
+            format!("missing_drm_driver (expected {expected})")
+        } else {
+            format!("incompatible_drm_driver:{driver} (expected {expected})")
+        }
     } else if !vk && !sel.connector_is_dsi {
         let connector = if connector.is_empty() {
             "none"
@@ -606,5 +616,196 @@ fn evaluate_hardware(
                 cfg.target_hz
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bonded_mode_list(source: &str, driver: &str, with_timings: bool) -> FricoDisplayModeList {
+        let mut list = FricoDisplayModeList {
+            populated: true,
+            connector_type: FRICO_DRM_CONNECTOR_TYPE_DSI,
+            mm_width: FRICO_PICO4_BONDED_WIDTH_MM,
+            mm_height: FRICO_PICO4_BONDED_HEIGHT_MM,
+            mode_count: 1,
+            ..Default::default()
+        };
+        put(&mut list.source, source);
+        put(&mut list.driver_name, driver);
+        put(&mut list.connector_name, "card0-DSI-1");
+        put(&mut list.connection_status, "connected");
+        list.modes[0] = FricoDisplayMode {
+            hdisplay: FRICO_PICO4_SURFACE_WIDTH,
+            vdisplay: FRICO_PICO4_SURFACE_HEIGHT,
+            clock_khz: if with_timings {
+                FRICO_PICO4_CLOCK_KHZ
+            } else {
+                0
+            },
+            hsync_start: if with_timings {
+                FRICO_PICO4_HSYNC_START
+            } else {
+                0
+            },
+            hsync_end: if with_timings {
+                FRICO_PICO4_HSYNC_END
+            } else {
+                0
+            },
+            htotal: if with_timings { FRICO_PICO4_HTOTAL } else { 0 },
+            vsync_start: if with_timings {
+                FRICO_PICO4_VSYNC_START_90
+            } else {
+                0
+            },
+            vsync_end: if with_timings {
+                FRICO_PICO4_VSYNC_END_90
+            } else {
+                0
+            },
+            vtotal: if with_timings {
+                FRICO_PICO4_VTOTAL_90
+            } else {
+                0
+            },
+            refresh_mhz: if with_timings {
+                FRICO_PICO4_REFRESH_90_MHZ
+            } else {
+                0
+            },
+            preferred: true,
+            has_full_timings: with_timings,
+            ..Default::default()
+        };
+        put(&mut list.modes[0].name, "4320x2160");
+        list
+    }
+
+    fn passed_a650_report(display_input: FricoDisplayModeList) -> FricoGfxReport {
+        let mut dev = FricoVkDeviceInfo {
+            vendor_id: FRICO_QCOM_VENDOR_ID,
+            device_id: FRICO_ADRENO_650_SM8250_REV2,
+            device_type: FRICO_VK_DEVICE_TYPE_INTEGRATED_GPU,
+            driver_id: FRICO_VK_DRIVER_ID_MESA_TURNIP,
+            path_class: FRICO_PATH_HARDWARE_TURNIP_A650,
+            direct_display_extensions_ready: true,
+            ..Default::default()
+        };
+        dev.ext.khr_surface = true;
+        dev.ext.khr_display = true;
+        dev.ext.ext_acquire_drm_display = true;
+        dev.ext.khr_swapchain = true;
+        dev.ext.ext_display_control = true;
+        dev.ext.ext_image_drm_format_modifier = true;
+        dev.ext.ext_physical_device_drm = true;
+        dev.ext.khr_external_semaphore_fd = true;
+        dev.ext.khr_external_memory_fd = true;
+        let mut report = FricoGfxReport {
+            vulkan_loaded: true,
+            enumerated_device_count: 1,
+            selected_device_index: 0,
+            display_input,
+            ..Default::default()
+        };
+        report.devices[0] = dev;
+        report.render.attempted = true;
+        report.render.passed = true;
+        report.render.native_pico4_geometry = true;
+        report.render.width = FRICO_PICO4_SURFACE_WIDTH;
+        report.render.height = FRICO_PICO4_SURFACE_HEIGHT;
+        report
+    }
+
+    #[test]
+    fn sysfs_accepts_msm_and_msm_dpu_without_promoting_observational_readiness() {
+        for driver in ["msm", "msm_dpu"] {
+            let input = bonded_mode_list("drm_sysfs", driver, false);
+            let sel = select_display(Some(&input), 90);
+            assert!(sel.evaluated && sel.ready && sel.driver_is_msm);
+            assert!(!sel.is_live_source && !sel.refresh_verified && !sel.mode_advertised);
+            assert_eq!(text(&input.driver_name), driver);
+
+            let cfg = FricoGfxConfig {
+                mode: FRICO_RUN_MODE_HARDWARE,
+                target_hz: 90,
+                ..Default::default()
+            };
+            let mut report = passed_a650_report(input);
+            evaluate(&cfg, &mut report);
+            assert!(report.gpu_offscreen_ready);
+            assert!(!report.live_display_mode_advertised);
+            assert!(!report.hardware_ready);
+            assert!(!report.scanout_verified);
+            assert_eq!(
+                report.verdict,
+                FRICO_VERDICT_GPU_OFFSCREEN_READY_DISPLAY_UNVERIFIED
+            );
+            assert_eq!(text(&report.display_input.driver_name), driver);
+        }
+
+        // Even with a synthetic timed mode on drm_sysfs, observational results never promote.
+        let timed_sysfs = bonded_mode_list("drm_sysfs", "msm_dpu", true);
+        let cfg = FricoGfxConfig {
+            mode: FRICO_RUN_MODE_HARDWARE,
+            target_hz: 90,
+            ..Default::default()
+        };
+        let mut report = passed_a650_report(timed_sysfs);
+        evaluate(&cfg, &mut report);
+        assert!(!report.display.is_live_source);
+        assert!(!report.display.mode_advertised);
+        assert!(!report.live_display_mode_advertised);
+        assert!(!report.hardware_ready);
+        assert!(!report.scanout_verified);
+        assert_eq!(
+            report.verdict,
+            FRICO_VERDICT_GPU_OFFSCREEN_READY_DISPLAY_UNVERIFIED
+        );
+    }
+
+    #[test]
+    fn non_sysfs_sources_keep_strict_msm_version_rule() {
+        for source in ["drm_uapi_readonly", "modes_file"] {
+            let ok = select_display(Some(&bonded_mode_list(source, "msm", true)), 90);
+            assert!(ok.ready && ok.driver_is_msm);
+            assert_eq!(ok.is_live_source, source == "drm_uapi_readonly");
+
+            let rejected = select_display(Some(&bonded_mode_list(source, "msm_dpu", true)), 90);
+            assert!(!rejected.ready && !rejected.driver_is_msm);
+            assert!(!rejected.mode_advertised);
+            assert_eq!(
+                text(&rejected.diagnostic),
+                "incompatible_drm_driver:msm_dpu (expected msm)"
+            );
+        }
+    }
+
+    #[test]
+    fn sysfs_rejects_unrelated_and_missing_drivers() {
+        for bad in [
+            "",
+            "msm-mdss",
+            "msm_dsi",
+            "adreno",
+            "simpledrm",
+            "amdgpu",
+            "msm_dpu2",
+        ] {
+            let input = bonded_mode_list("drm_sysfs", bad, false);
+            let sel = select_display(Some(&input), 90);
+            assert!(!sel.ready && !sel.driver_is_msm, "driver '{bad}' must fail");
+            assert!(!sel.is_live_source && !sel.mode_advertised);
+            let diag = text(&sel.diagnostic);
+            if bad.is_empty() {
+                assert_eq!(diag, "missing_drm_driver (expected msm or msm_dpu)");
+            } else {
+                assert_eq!(
+                    diag,
+                    format!("incompatible_drm_driver:{bad} (expected msm or msm_dpu)")
+                );
+            }
+        }
     }
 }
