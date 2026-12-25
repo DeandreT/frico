@@ -43,18 +43,26 @@ To reproduce the pinned ELF, use the already-installed `1.99.0-nightly`
 compiler with commit `87e5904f5eb6398af6b22eac2802c78934260c48` (LLVM
 22.1.8), its `aarch64-unknown-linux-musl` standard library and bundled
 `rust-lld`, and dependencies in `rust/Cargo.lock` already in the local Cargo
-cache. Use Bash from the repository root and a private out-of-tree build
-directory (`DSP_BUILD`). The build consumes no firmware or device inputs.
+cache. Use Bash from the physical repository root and a private out-of-tree
+build directory (`DSP_BUILD`). The recipe remaps the checkout, Cargo registry,
+and compiler sysroot (including `rust-src`, when installed) so the ELF
+reproduces across checkout, cache, and toolchain locations without embedding
+host paths. The build consumes no firmware or device inputs.
 
 ```bash
+CHECKOUT=$(pwd -P)
+CARGO_REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+SYSROOT=$(RUSTUP_AUTO_INSTALL=0 rustc +nightly --print sysroot)
 flags=(-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static
-  "--remap-path-prefix=$PWD=/frico"
-  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo/registry/src")
+  "--remap-path-prefix=$CHECKOUT=/frico"
+  "--remap-path-prefix=$CARGO_REGISTRY=/cargo/registry/src"
+  "--remap-path-prefix=$SYSROOT=/rust"
+  "--remap-path-prefix=$SYSROOT/lib/rustlib/src/rust=/rustc/87e5904f5eb6398af6b22eac2802c78934260c48")
 (
   IFS=$'\037'
-  export CARGO_ENCODED_RUSTFLAGS="${flags[*]}" RUSTUP_AUTO_INSTALL=0
+  export CARGO_ENCODED_RUSTFLAGS="${flags[*]}" CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
   cargo +nightly build --manifest-path rust/Cargo.toml --package device-tools \
-    --offline --locked --bin dsp-runtime --release --target aarch64-unknown-linux-musl \
+    --offline --locked --bin dsp-runtime --release --jobs 2 --target aarch64-unknown-linux-musl \
     --target-dir "$DSP_BUILD" --config 'profile.release.strip="symbols"' \
     --config 'profile.release.opt-level="z"' --config 'profile.release.lto="fat"' \
     --config profile.release.codegen-units=1 --config 'profile.release.panic="abort"'

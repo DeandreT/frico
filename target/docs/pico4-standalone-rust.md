@@ -46,15 +46,21 @@ streaming remain unverified.
 Use the cached locked dependencies, the installed AArch64 musl target and
 the pinned nightly compiler `87e5904f5eb6398af6b22eac2802c78934260c48`
 (`1.99.0-nightly`, LLVM `22.1.8`). Use private physical scratch outside the
-checkout. Run from its physical checkout root:
+checkout. Run from its physical checkout root. The recipe remaps the checkout,
+Cargo registry, and compiler sysroot (including `rust-src`, when installed) so
+the ELF reproduces across checkout, cache, and toolchain locations without
+embedding host paths:
 
 ```bash
 CHECKOUT=$(pwd -P)
 CARGO_REGISTRY=${CARGO_HOME:-"$HOME/.cargo"}/registry/src
+SYSROOT=$(RUSTUP_AUTO_INSTALL=0 rustc +nightly --print sysroot)
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
-printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' \
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' \
   '-Zthreads=4' '-Clinker=rust-lld' '-Clinker-flavor=ld.lld' '-Ctarget-feature=+crt-static' \
-  "--remap-path-prefix=$CHECKOUT=/frico" "--remap-path-prefix=$CARGO_REGISTRY=/cargo/registry/src"
+  "--remap-path-prefix=$CHECKOUT=/frico" "--remap-path-prefix=$CARGO_REGISTRY=/cargo/registry/src" \
+  "--remap-path-prefix=$SYSROOT=/rust" \
+  "--remap-path-prefix=$SYSROOT/lib/rustlib/src/rust=/rustc/87e5904f5eb6398af6b22eac2802c78934260c48"
 export CARGO_ENCODED_RUSTFLAGS
 cargo +nightly build --manifest-path rust/Cargo.toml --package device-tools \
   --bin standalone-session --offline --locked --release --jobs 2 \

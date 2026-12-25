@@ -138,19 +138,19 @@ class CuratedBootWitness:
     )
     foss_root_index_bytes: int = 308791
     target_inventory_sha256: str = (
-        "e7639e04e8f36f2e9317d6f3e72e20b48ea75418892d9a76c4aec3f7426a0b86"
+        "bf6c8979852a9f64ce568d08087dfe06ab5ecaf8c27e2a99ed21aca380b65b2e"
     )
     target_entry_count: int = 191
     target_leaves: int = 137
     target_directories_below_root: int = 53
     target_tree_sha256: str = (
-        "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8"
+        "12dd48d354f98bdedd6e21c71992a7bbaf93528a5db2017a7f0fd14d04f7ffe4"
     )
     target_index_sha256: str = (
-        "cf81db9930f3a95bec4eb4a1f22c685bb2b3119f59e80a64b33d97830ac64846"
+        "2e0820ce7f16cbd6e6b1dca4e0d377385675d7e8a7f3ba78a8fa2945f02e1387"
     )
     target_cpio_sha256: str = (
-        "f7faa4a7f62bc903399db6dfeb099bb2b9724d2ba2995005a4c79e59ae8e7282"
+        "7a3e5c07a8145825dda69645baec1ea405067a5904b8198b3e2dba95c87463fc"
     )
     init_path: Literal["/usr/lib/systemd/systemd"] = "/usr/lib/systemd/systemd"
     init_sha256: str = (
@@ -175,14 +175,14 @@ class CuratedBootWitness:
         "/usr/libexec/frico/pico4-dsp-runtime"
     )
     dsp_helper_sha256: str = (
-        "ede77f3cc399ed53f00f6b3630e065b45698802e4aa70146807c45b8e90861d9"
+        "2cb201d2435ff24d6e0c471cb266d27b08c867cdbf5c58ab5fa21a881f926532"
     )
-    dsp_helper_size_bytes: int = 587864
+    dsp_helper_size_bytes: int = 586072
     target_manifest_path: Literal["/usr/share/frico/pico4-target-manifest.json"] = (
         "/usr/share/frico/pico4-target-manifest.json"
     )
     target_manifest_sha256: str = (
-        "ed6b74c348a65afe83e82fbe596e71418212e42ef3a1ab473a06a02b6f3025cc"
+        "d0e89e02f8de10c6c09e4f05a2b16c28d850d2e10ce1ce94c15e23004aedfe9c"
     )
     witness_target_path: Literal["usr/share/pico4/frame-controller-remapping.json"] = (
         "usr/share/pico4/frame-controller-remapping.json"
@@ -191,7 +191,7 @@ class CuratedBootWitness:
         "5a154fdb20619c372a353ab650aa7a55048a31860590c823a33f55ea01f7242b"
     )
     guest_source_bundle_sha256: str = (
-        "7ffd34624a81d40de584a0813030c0eb01bb9cd968f29a827a4affae48e46f74"
+        "1f25b1f5d59bcb3e60c9df24f53482f916c2f12f522ed9a929a0f5f2cec2946c"
     )
     lower_read_only: Literal[True] = True
     writable_layer: Literal["ram_tmpfs"] = "ram_tmpfs"
