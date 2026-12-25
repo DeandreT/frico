@@ -55,6 +55,7 @@ enum Request {
         max_bytes: u64,
     },
     VerifyStagedTree(TreeRequest),
+    InspectMesaZink(crate::mesa_zink::Facts),
     StagePinnedPackage {
         path_hex: String,
         expected_sha256: String,
@@ -211,6 +212,10 @@ fn run_request(input: &[u8], stream: Option<&mut dyn Write>) -> BridgeOutput {
         ) {
             Ok(report) => success(report),
             Err(error) => refusal(FailureBody::StagedTree(&error)),
+        },
+        Request::InspectMesaZink(facts) => match facts.decide() {
+            Some(decision) => success(decision),
+            None => invalid_request(),
         },
         Request::StagePinnedPackage {
             path_hex,
