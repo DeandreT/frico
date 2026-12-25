@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Offline checks of #24's disk/payload integrity and guest evidence contract."""
 
-from contextlib import nullcontext
 import hashlib
 import io
 import json
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -89,6 +89,17 @@ class GuestXREvidenceTests(unittest.TestCase):
         self.assertTrue(any("exactly two" in error for error in errors))
         self.assertTrue(any("did not shut down" in error for error in errors))
 
+    def test_boot_failed_marker_is_explicitly_rejected(self):
+        stereo = guest_xr._stereo_helpers()
+        bare = b"guest-xr init failed: no_nvme0n1\r\nFRICO_GUEST_XR_BOOT_FAILED\r\n[ 8.2] reboot: Power down\r\n"
+        _, errors = guest_xr.evaluate_console(bare, 0, False, stereo)
+        self.assertTrue(any("FRICO_GUEST_XR_BOOT_FAILED" in error for error in errors))
+
+        spoofed = b"FRICO_GUEST_XR_BOOT_FAILED\r\n" + _console(self.reports)
+        with patch.object(stereo, "evaluate_stereo_frame_outcome", return_value=(True, [], {})):
+            _, errors = guest_xr.evaluate_console(spoofed, 0, False, stereo)
+        self.assertTrue(any("FRICO_GUEST_XR_BOOT_FAILED" in error for error in errors))
+
     def test_qemu_wrapper_bounds_output_and_timeout(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -105,18 +116,29 @@ class GuestXREvidenceTests(unittest.TestCase):
 
 class GuestXRIntegrityTests(unittest.TestCase):
     def test_supervisor_rejects_dynamic_or_truncated_arm64_elf(self) -> None:
-        data = bytearray(120)
+        data = bytearray(128)
         data[:7] = b"\x7fELF\x02\x01\x01"
-        struct.pack_into("<HHIQQQ", data, 16, 2, 183, 1, 0x400000, 64, 0)
+        struct.pack_into("<HHIQQQ", data, 16, 2, 183, 1, 0x400078, 64, 0)
         struct.pack_into("<HHH", data, 52, 64, 56, 1)
-        struct.pack_into("<I", data, 64, 1)
+        # PT_LOAD (type=1), PF_R|PF_X (flags=5), offset=0, vaddr=0x400000, paddr=0x400000, filesz=128, memsz=128, align=4096
+        struct.pack_into("<IIQQQQQQ", data, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 0x1000)
         guest_xr._validate_supervisor_elf(bytes(data))
-        with self.assertRaisesRegex(guest_xr.GuestXRError, "static ARM64"):
+        with self.assertRaisesRegex(guest_xr.GuestXRError, "load segment"):
             guest_xr._validate_supervisor_elf(bytes(data[:-1]))
+        with self.assertRaisesRegex(guest_xr.GuestXRError, "static ARM64"):
+            guest_xr._validate_supervisor_elf(bytes(data[:119]))
+        non_exec = bytearray(data)
+        struct.pack_into("<I", non_exec, 68, 4)  # PF_R without PF_X
+        with self.assertRaisesRegex(guest_xr.GuestXRError, "executable bytes"):
+            guest_xr._validate_supervisor_elf(bytes(non_exec))
+        unaligned = bytearray(data)
+        struct.pack_into("<Q", unaligned, 24, 0x400079)
+        with self.assertRaisesRegex(guest_xr.GuestXRError, "static ARM64"):
+            guest_xr._validate_supervisor_elf(bytes(unaligned))
         for kind in (2, 3):
-            dynamic = data + data[64:]
+            dynamic = bytearray(data) + bytearray(56)
             struct.pack_into("<H", dynamic, 56, 2)
-            struct.pack_into("<I", dynamic, 120, kind)
+            struct.pack_into("<IIQQQQQQ", dynamic, 120, kind, 4, 0, 0, 0, 0, 0, 8)
             with self.subTest(kind=kind), self.assertRaisesRegex(guest_xr.GuestXRError, "dynamic loader"):
                 guest_xr._validate_supervisor_elf(bytes(dynamic))
 
@@ -693,12 +715,16 @@ class GuestXRZinkTests(unittest.TestCase):
     def test_build_bootstrap_stages_zink_probe_digests_and_unit_only_when_enabled(self):
         import gzip
 
-        def parse_cpio_newc(raw: bytes) -> dict[str, bytes]:
+        def parse_cpio_newc(raw: bytes) -> tuple[dict[str, bytes], dict[str, tuple[int, int, int]]]:
             pos = 0
             out: dict[str, bytes] = {}
+            meta: dict[str, tuple[int, int, int]] = {}
             while pos < len(raw):
                 assert raw[pos : pos + 6] == b"070701"
+                mode = int(raw[pos + 14 : pos + 22], 16)
                 filesize = int(raw[pos + 54 : pos + 62], 16)
+                rdev_maj = int(raw[pos + 78 : pos + 86], 16)
+                rdev_min = int(raw[pos + 86 : pos + 94], 16)
                 namesize = int(raw[pos + 94 : pos + 102], 16)
                 pos += 110
                 name = raw[pos : pos + namesize - 1].decode("utf-8")
@@ -708,12 +734,13 @@ class GuestXRZinkTests(unittest.TestCase):
                 if name == "TRAILER!!!":
                     break
                 out[name] = data
-            return out
+                meta[name] = (mode, rdev_maj, rdev_min)
+            return out, meta
+
+        self.assertFalse(hasattr(guest_xr, "INIT"))
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            fake_archive = root / "pkg.tar.zst"
-            fake_archive.write_bytes(b"pkg")
             expected_digests = {p.lstrip("/"): d for p, d in guest_xr.DISK_RUNTIME.items()}
             expected_digests["usr/lib/systemd/systemd"] = "1" * 64
             ver = SimpleNamespace(expected_guest_digests=expected_digests)
@@ -724,17 +751,17 @@ class GuestXRZinkTests(unittest.TestCase):
                     [{"name": "vulkan-swrast", "version": "1:25.2.7-1", "filename": "x", "sha256": "a" * 64}],
                 )
 
-            with (
-                patch.object(guest_xr, "resolve_input_file", return_value=fake_archive),
-                patch.object(guest_xr, "_verify_archive", return_value=nullcontext(fake_archive)),
-                patch.object(guest_xr, "extract_allowlisted_entries", return_value=[]),
-                patch.object(guest_xr, "_lavapipe_payload", side_effect=fake_lavapipe),
-            ):
+            with patch.object(guest_xr, "_lavapipe_payload", side_effect=fake_lavapipe):
                 out_default = root / "default.cpio.gz"
                 _, payload_def, prov_def = guest_xr._build_bootstrap(
                     out_default, root, ver, b"STEREO", b"SUPERVISOR",
                 )
-                def_entries = parse_cpio_newc(gzip.decompress(out_default.read_bytes()))
+                def_entries, def_meta = parse_cpio_newc(gzip.decompress(out_default.read_bytes()))
+                self.assertEqual(def_entries["init"], b"SUPERVISOR")
+                self.assertEqual(def_meta["init"][0], stat.S_IFREG | 0o755)
+                self.assertEqual(def_meta["dev/console"], (stat.S_IFCHR | 0o600, 5, 1))
+                for absent in ("usr/bin/busybox", "usr/lib/libc.so.6", "usr/lib/ld-linux-aarch64.so.1", "bin", "lib"):
+                    self.assertNotIn(absent, def_entries)
                 self.assertEqual(def_entries["payload/bin/guest-xr"], b"SUPERVISOR")
                 self.assertNotIn("payload/check.sh", def_entries)
                 unit = def_entries["units/frico-guest-xr.service"]
@@ -766,7 +793,8 @@ class GuestXRZinkTests(unittest.TestCase):
                     zink_probe=b"ZINKPROBE",
                     extra_disk_digests=guest_xr.DISK_ZINK_PROVIDERS,
                 )
-                zink_entries = parse_cpio_newc(gzip.decompress(out_zink.read_bytes()))
+                zink_entries, _ = parse_cpio_newc(gzip.decompress(out_zink.read_bytes()))
+                self.assertEqual(zink_entries["init"], b"SUPERVISOR")
                 self.assertEqual(prov_zink, prov_def)
                 self.assertEqual(zink_entries["payload/bin/frico-zink-probe"], b"ZINKPROBE")
                 self.assertIn(b"Environment=FRICO_GUEST_XR_CHECK_ZINK=1", zink_entries["units/frico-guest-xr.service"])

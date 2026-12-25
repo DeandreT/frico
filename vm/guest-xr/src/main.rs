@@ -2,6 +2,7 @@
 
 mod cases;
 mod evidence;
+mod init;
 mod process;
 mod workspace;
 
@@ -115,6 +116,9 @@ fn run() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    if std::process::id() == 1 {
+        return init::run_pid1();
+    }
     let result = process::handle_signals().and_then(|()| run());
     if let Some(signal) = process::interrupted_by() {
         return ExitCode::from(128 + signal as u8);

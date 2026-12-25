@@ -32,12 +32,9 @@ from .initramfs import (
     InitramfsError,
     _decompress_package_tar,
     encode_cpio_newc,
-    extract_allowlisted_entries,
 )
 from .manifest import (
-    DEFAULT_MANIFEST_PATH,
     ManifestError,
-    load_manifest,
     resolve_input_file,
     sha256_file,
     validate_aarch64_elf_bytes,
@@ -149,29 +146,6 @@ LAVAPIPE_MEMBERS = {
     "xcb-util-keysyms": (("libxcb-keysyms.so.1.0.0", "libxcb-keysyms.so.1", 67_368),),
 }
 ICD_MEMBER = "usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
-
-INIT = """#!/usr/bin/busybox sh
-set -eu
-BB=/usr/bin/busybox
-trap 'echo FRICO_GUEST_XR_BOOT_FAILED; "$BB" poweroff -f' EXIT
-"$BB" mount -t proc proc /proc
-"$BB" mount -t sysfs sysfs /sys
-"$BB" mount -t devtmpfs devtmpfs /dev
-"$BB" mount -t tmpfs -o mode=0755,nosuid,nodev,size=32m tmpfs /run
-i=0
-while [ ! -b /dev/nvme0n1 ] && [ "$i" -lt 80 ]; do
-    "$BB" usleep 100000
-    i=$((i+1))
-done
-"$BB" mount -t ext4 -o ro,noload /dev/nvme0n1 /sysroot
-test -x /sysroot/usr/lib/systemd/systemd
-"$BB" mkdir -p /run/frico-native-xr /run/systemd/system
-"$BB" mount -t tmpfs -o mode=0755,nosuid,nodev,size=224m tmpfs /run/frico-native-xr
-"$BB" cp -R /payload/. /run/frico-native-xr/
-"$BB" cp /units/* /run/systemd/system/
-"$BB" mount --move /run /sysroot/run
-exec "$BB" switch_root /sysroot /usr/lib/systemd/systemd
-"""
 
 UNITS = {
     XR_TARGET: """[Unit]
@@ -394,22 +368,10 @@ def _build_bootstrap(
     extra_disk_digests: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], list[dict[str, Any]]]:
     entries = [CpioEntry(path, stat.S_IFDIR | 0o755) for path in (
-        "dev", "proc", "sys", "run", "sysroot", "usr", "usr/bin", "usr/lib", "units",
+        "dev", "proc", "sys", "run", "sysroot", "units",
         "payload", "payload/lib", "payload/bin",
     )]
-    entries.extend(CpioEntry(name, stat.S_IFLNK | 0o777, data=f"usr/{name}".encode()) for name in ("bin", "lib"))
-    bootstrap_members = {
-        "busybox": ("usr/bin/busybox",),
-        "glibc": ("usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6"),
-    }
-    packages = {p.name: p for p in load_manifest(DEFAULT_MANIFEST_PATH).packages}
-    for package, allowed in bootstrap_members.items():
-        pin = packages[package]
-        archive = resolve_input_file(inputs, pin.filename, ("holo", "packages", pin.repo))
-        if archive is None:
-            raise GuestXRError(f"Missing pinned bootstrap input: {pin.filename}")
-        with _verify_archive(archive, pin.size, pin.sha256) as admitted:
-            entries.extend(extract_allowlisted_entries(admitted, allowed))
+    entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1))
     payload, provenance = _lavapipe_payload(inputs)
     payload.append(CpioEntry("payload/bin/frico-xr-stereo-frame", stat.S_IFREG | 0o755, data=client))
     payload.append(CpioEntry("payload/bin/guest-xr", stat.S_IFREG | 0o755, data=supervisor))
@@ -419,7 +381,7 @@ def _build_bootstrap(
     hashes = {**_verifier_digests(verification.expected_guest_digests), **(extra_disk_digests or {}), **payload_hashes}
     entries.extend(payload)
     entries.append(_text_entry("payload/SHA256SUMS", "".join(f"{digest}  {path}\n" for path, digest in hashes.items())))
-    entries.append(_text_entry("init", INIT, executable=True))
+    entries.append(CpioEntry("init", stat.S_IFREG | 0o755, data=supervisor))
     units = _units_for_mode(zink_probe is not None)
     entries.extend(_text_entry(f"units/{name}", body) for name, body in units.items())
     archive_data = encode_cpio_newc(entries)
@@ -467,17 +429,27 @@ def _build_client(stereo: Any, scratch: Path) -> bytes:
 
 def _validate_supervisor_elf(data: bytes) -> None:
     validate_aarch64_elf_bytes(data, "guest XR supervisor")
-    if len(data) < 64:
-        raise GuestXRError("Truncated guest XR supervisor ELF header")
+    if len(data) < 64 or len(data) > MAX_SUPERVISOR_BYTES:
+        raise GuestXRError("Invalid size for the static ARM64 guest XR executable")
     elf_type, = struct.unpack_from("<H", data, 16)
-    entries, = struct.unpack_from("<Q", data, 32)
+    entry, entries = struct.unpack_from("<QQ", data, 24)
     entry_size, count = struct.unpack_from("<HH", data, 54)
-    if (elf_type != 2 or entry_size != 56 or not 0 < count <= 32
+    if (elf_type != 2 or entry == 0 or entry % 4 or entry_size != 56 or not 0 < count <= 32
             or entries < 64 or entries + entry_size * count > len(data)):
         raise GuestXRError("Expected a static ARM64 guest XR executable")
-    types = {struct.unpack_from("<I", data, entries + entry_size * index)[0] for index in range(count)}
-    if 1 not in types or types & {2, 3}:  # PT_LOAD, PT_DYNAMIC, PT_INTERP
-        raise GuestXRError("Guest XR supervisor must not require a dynamic loader")
+    executable_entry = False
+    for index in range(count):
+        segment, flags, offset, address, _, filesz, memsz, _ = struct.unpack_from(
+            "<IIQQQQQQ", data, entries + entry_size * index,
+        )
+        if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
+            raise GuestXRError("Guest XR supervisor must not require a dynamic loader")
+        if segment == 1:  # PT_LOAD
+            if offset + filesz > len(data) or filesz > memsz:
+                raise GuestXRError("Invalid static ARM64 guest XR load segment")
+            executable_entry |= bool(flags & 1 and address <= entry and entry + 4 <= address + filesz)
+    if not executable_entry:
+        raise GuestXRError("Guest XR supervisor entry is not backed by executable bytes")
 
 
 def _build_supervisor(scratch: Path) -> bytes:
@@ -503,7 +475,11 @@ def _build_supervisor(scratch: Path) -> bytes:
              "--target", SUPERVISOR_TARGET, "--bin", "guest-xr", "-j", "4"],
             env, build, time.monotonic() + timeout, timeout, label="Guest XR supervisor",
         )
-        with (target_dir / SUPERVISOR_TARGET / "release/guest-xr").open("rb") as stream:
+        artifact = target_dir / SUPERVISOR_TARGET / "release/guest-xr"
+        fd = os.open(artifact, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise GuestXRError("Guest XR supervisor build did not produce a regular file")
             data = stream.read(MAX_SUPERVISOR_BYTES + 1)
     if len(data) > MAX_SUPERVISOR_BYTES:
         raise GuestXRError("Guest XR supervisor exceeds its dedicated byte cap")
@@ -847,11 +823,14 @@ def evaluate_console(
     observations: dict[str, Any] = {}
     if timed_out or exit_code != 0:
         errors.append(f"QEMU did not shut down normally (exit={exit_code}, timed_out={timed_out})")
+    lines = text.splitlines()
+    if "FRICO_GUEST_XR_BOOT_FAILED" in lines:
+        errors.append("Guest XR bootstrap failed (FRICO_GUEST_XR_BOOT_FAILED)")
     markers = ["FRICO_GUEST_XR_DISK_AND_RAM_OK", "FRICO_GUEST_XR_MAPPED_RUNTIME_OK", "FRICO_GUEST_XR_DONE"]
     if check_zink:
         markers.append("FRICO_GUEST_XR_ZINK_MAPPED_RUNTIME_OK")
     for marker in markers:
-        if text.splitlines().count(marker) != 1:
+        if lines.count(marker) != 1:
             errors.append(f"Missing or duplicated guest proof marker: {marker}")
     if (
         re.search(r"^FRICO_GUEST_XR_UNPRIVILEGED [1-9][0-9]* 700$", text, re.MULTILINE) is None
