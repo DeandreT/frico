@@ -71,7 +71,7 @@ from ._native_boot_inputs import (
 )
 from ._native_boot_scripts import (
     _render_ephemeral_systemd_units,  # noqa: F401 - Established test helper.
-    render_native_guest_probe_script,
+    build_native_probe_args,
 )
 from ._native_boot_services import (
     evaluate_ephemeral_overlay_services,
@@ -122,12 +122,12 @@ __all__ = [
     "audit_native_ext4_manifest",
     "build_native_boot_qemu_command",
     "build_native_bootstrap_initramfs",
+    "build_native_probe_args",
     "evaluate_ephemeral_overlay_services",
     "evaluate_native_boot_console",
     "evaluate_standalone_check_output",
     "parse_dbus_list_names",
     "parse_native_boot_console",
-    "render_native_guest_probe_script",
     "run_native_filesystem_boot_check",
     "verify_native_boot_inputs",
 ]

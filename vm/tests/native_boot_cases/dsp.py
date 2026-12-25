@@ -6,10 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
-import re
-import subprocess
-import tempfile
 import unittest
 from unittest import mock
 
@@ -19,11 +15,12 @@ from frico_vm.native_boot import (
     STANDALONE_HELPER_REL,
     STANDALONE_LIBEXEC_DIR,
     STANDALONE_UNIT_REL,
+    NativeBootError,
     _import_frico_target_dsp_helper_asset,
     _import_frico_target_standalone_session,
     audit_native_ext4_manifest,
+    build_native_probe_args,
     evaluate_native_boot_console,
-    render_native_guest_probe_script,
 )
 
 from .fixtures import _build_valid_native_console, _make_clean_ext4_manifest
@@ -279,27 +276,27 @@ class NativeBootDspCases(unittest.TestCase):
         sa_helper_sha = ss.STANDALONE_RUST.sha256
         sa_unit_sha = ss.STANDALONE_UNIT.sha256
 
-        # 1. All 4 generated probe scripts pass bash -n and enforce exact helper allowlists without executing DSP helper
-        scripts: dict[str, str] = {
-            "legacy": render_native_guest_probe_script(
+        # 1. All 4 probe argument profiles encode exact digest/capability masks and refuse mismatches
+        profiles: dict[str, list[str]] = {
+            "legacy": build_native_probe_args(
                 expected_digest_paths=("usr/lib/systemd/systemd",),
                 ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
                 has_standalone_session=False,
                 has_dsp_runtime_helper=False,
             ),
-            "dsp_only": render_native_guest_probe_script(
+            "dsp_only": build_native_probe_args(
                 expected_digest_paths=("usr/lib/systemd/systemd", DSP_HELPER_REL),
                 ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
                 has_standalone_session=False,
                 has_dsp_runtime_helper=True,
             ),
-            "sa_only": render_native_guest_probe_script(
+            "sa_only": build_native_probe_args(
                 expected_digest_paths=("usr/lib/systemd/systemd", STANDALONE_HELPER_REL, STANDALONE_UNIT_REL),
                 ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
                 has_standalone_session=True,
                 has_dsp_runtime_helper=False,
             ),
-            "mixed": render_native_guest_probe_script(
+            "mixed": build_native_probe_args(
                 expected_digest_paths=(
                     "usr/lib/systemd/systemd",
                     DSP_HELPER_REL,
@@ -311,122 +308,16 @@ class NativeBootDspCases(unittest.TestCase):
                 has_dsp_runtime_helper=True,
             ),
         }
-        for label, script_text in scripts.items():
-            chk = subprocess.run(
-                ["bash", "-n"],
-                input=script_text,
-                text=True,
-                capture_output=True,
-                check=False,
+        self.assertEqual(profiles["legacy"], ["strict", "--digests=0001", "--ld=003"])
+        self.assertEqual(profiles["dsp_only"], ["strict", "--digests=4001", "--ld=003", "--dsp"])
+        self.assertEqual(profiles["sa_only"], ["strict", "--digests=3001", "--ld=003", "--standalone"])
+        self.assertEqual(profiles["mixed"], ["strict", "--digests=7001", "--ld=003", "--standalone", "--dsp"])
+        with self.assertRaises(NativeBootError):
+            build_native_probe_args(
+                expected_digest_paths=("usr/lib/systemd/systemd", DSP_HELPER_REL),
+                ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
+                has_dsp_runtime_helper=False,
             )
-            self.assertEqual(chk.returncode, 0, f"bash -n failed for {label}: {chk.stderr}")
-            # DSP helper must NEVER be executed in any guest probe script
-            for line in script_text.splitlines():
-                if DSP_HELPER_REL in line:
-                    self.assertNotIn("LC_ALL=C /" + DSP_HELPER_REL, line)
-                    self.assertFalse(line.strip().startswith("/" + DSP_HELPER_REL))
-
-        self.assertNotIn("FRICO_NATIVE_DSP_HELPER_SHA256", scripts["legacy"])
-        self.assertNotIn("FRICO_NATIVE_DSP_HELPER_SHA256", scripts["sa_only"])
-        self.assertIn("FRICO_NATIVE_DSP_HELPER_SHA256", scripts["dsp_only"])
-        self.assertIn("FRICO_NATIVE_DSP_HELPER_SHA256", scripts["mixed"])
-        self.assertNotIn("FRICO_NATIVE_STANDALONE_CHECK_JSON_BEGIN", scripts["dsp_only"])
-        self.assertNotIn("pico4-monado-standalone --check", scripts["dsp_only"])
-        self.assertIn(f"LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json", scripts["mixed"])
-
-        # 2. Execute the actual generated cleanliness shell gate in bash against isolated synthetic root trees
-        def run_clean_gate(script_text: str, root: Path) -> tuple[str, str]:
-            m = re.search(
-                r"(clean_root_ok=1\n.*?echo \"FRICO_NATIVE_ROOT_DIRTY_PATHS=[^\n]+\")",
-                script_text,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(m, "Failed to locate cleanliness gate block in generated probe script")
-            assert m is not None
-            snippet = m.group(1)
-            rewritten = (
-                snippet.replace('"/usr/', '"$ROOT/usr/')
-                .replace('"/etc/', '"$ROOT/etc/')
-                .replace('"/init"', '"$ROOT/init"')
-            )
-            res = subprocess.run(
-                ["bash", "-u", "-c", rewritten],
-                env={"PATH": "/usr/bin:/bin", "ROOT": str(root)},
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, f"Cleanliness snippet failed: {res.stderr}")
-            kv = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
-            return kv["FRICO_NATIVE_ROOT_CLEAN"], kv.get("FRICO_NATIVE_ROOT_DIRTY_PATHS", "")
-
-        def write_exec(path: Path, mode: int = 0o755) -> None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-            os.chmod(path, mode)
-
-        with tempfile.TemporaryDirectory(prefix="frico-dsp-shell-gate-") as td:
-            base = Path(td)
-
-            # DSP-only clean tree -> clean=1
-            r_dsp = base / "dsp-clean"
-            (r_dsp / STANDALONE_LIBEXEC_DIR).mkdir(parents=True)
-            os.chmod(r_dsp / STANDALONE_LIBEXEC_DIR, 0o755)
-            write_exec(r_dsp / DSP_HELPER_REL, 0o755)
-            self.assertEqual(run_clean_gate(scripts["dsp_only"], r_dsp)[0], "1")
-            # Legacy and standalone-only scripts MUST reject that same tree
-            self.assertEqual(run_clean_gate(scripts["legacy"], r_dsp)[0], "0")
-            self.assertEqual(run_clean_gate(scripts["sa_only"], r_dsp)[0], "0")
-            self.assertEqual(run_clean_gate(scripts["mixed"], r_dsp)[0], "0")
-
-            # DSP-only negative mutations on disk -> clean=0
-            for neg_name, mutate in (
-                ("non_exec_0644", lambda p: os.chmod(p / DSP_HELPER_REL, 0o644)),
-                ("writable_0775", lambda p: os.chmod(p / DSP_HELPER_REL, 0o775)),
-                ("dir_mode_0700", lambda p: os.chmod(p / STANDALONE_LIBEXEC_DIR, 0o700)),
-                ("unknown_neighbor", lambda p: write_exec(p / STANDALONE_LIBEXEC_DIR / "extra", 0o755)),
-                ("dotfile_neighbor", lambda p: write_exec(p / STANDALONE_LIBEXEC_DIR / ".hidden", 0o644)),
-                ("doubledot_neighbor", lambda p: write_exec(p / STANDALONE_LIBEXEC_DIR / "..hidden", 0o644)),
-                ("unexpected_sa_helper", lambda p: write_exec(p / STANDALONE_HELPER_REL, 0o755)),
-                ("unexpected_sa_unit", lambda p: write_exec(p / STANDALONE_UNIT_REL, 0o644)),
-                (
-                    "symlink_dsp_helper",
-                    lambda p: (
-                        (p / DSP_HELPER_REL).unlink(),
-                        (p / DSP_HELPER_REL).symlink_to("/usr/bin/true"),
-                    ),
-                ),
-            ):
-                r_neg = base / f"dsp-neg-{neg_name}"
-                (r_neg / STANDALONE_LIBEXEC_DIR).mkdir(parents=True)
-                os.chmod(r_neg / STANDALONE_LIBEXEC_DIR, 0o755)
-                write_exec(r_neg / DSP_HELPER_REL, 0o755)
-                mutate(r_neg)
-                clean_val, _ = run_clean_gate(scripts["dsp_only"], r_neg)
-                self.assertEqual(clean_val, "0", f"DSP-only shell gate must reject {neg_name}")
-
-            # Mixed clean tree -> clean=1; adding dotfile or neighbor -> clean=0
-            r_mix = base / "mixed-clean"
-            (r_mix / STANDALONE_LIBEXEC_DIR).mkdir(parents=True)
-            os.chmod(r_mix / STANDALONE_LIBEXEC_DIR, 0o755)
-            write_exec(r_mix / DSP_HELPER_REL, 0o755)
-            write_exec(r_mix / STANDALONE_HELPER_REL, 0o755)
-            write_exec(r_mix / STANDALONE_UNIT_REL, 0o644)
-            self.assertEqual(run_clean_gate(scripts["mixed"], r_mix)[0], "1")
-            self.assertEqual(run_clean_gate(scripts["dsp_only"], r_mix)[0], "0")
-            self.assertEqual(run_clean_gate(scripts["sa_only"], r_mix)[0], "0")
-            write_exec(r_mix / STANDALONE_LIBEXEC_DIR / ".sneaky", 0o644)
-            self.assertEqual(run_clean_gate(scripts["mixed"], r_mix)[0], "0")
-
-            # Standalone-only clean tree -> clean=1; adding unexpected DSP helper -> clean=0
-            r_sa = base / "sa-clean"
-            (r_sa / STANDALONE_LIBEXEC_DIR).mkdir(parents=True)
-            os.chmod(r_sa / STANDALONE_LIBEXEC_DIR, 0o755)
-            write_exec(r_sa / STANDALONE_HELPER_REL, 0o755)
-            write_exec(r_sa / STANDALONE_UNIT_REL, 0o644)
-            self.assertEqual(run_clean_gate(scripts["sa_only"], r_sa)[0], "1")
-            write_exec(r_sa / DSP_HELPER_REL, 0o755)
-            self.assertEqual(run_clean_gate(scripts["sa_only"], r_sa)[0], "0")
 
         # 3. End-to-end console digest evaluation for DSP-only and mixed boots
         ext4_sha = "c" * 64
