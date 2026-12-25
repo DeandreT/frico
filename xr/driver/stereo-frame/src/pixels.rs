@@ -2,6 +2,22 @@
 
 use crate::report::EyeReport;
 
+#[cfg(any(feature = "visible-capture", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(any(feature = "visible-capture", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClearRegion {
+    pub rect: PixelRect,
+    pub color: [f32; 4],
+}
+
 pub(crate) struct Pattern {
     pub background: [f32; 4],
     pub center: [f32; 4],
@@ -29,7 +45,56 @@ impl Pattern {
         }
     }
 
-    fn channels(color: [f32; 4], bgra: bool) -> [u8; 4] {
+    #[cfg(any(feature = "visible-capture", test))]
+    pub(crate) fn clear_regions(&self, width: u32, height: u32) -> ([ClearRegion; 5], usize) {
+        let empty = ClearRegion {
+            rect: PixelRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            },
+            color: [0.0; 4],
+        };
+        let mut out = [empty; 5];
+        if width == 0 || height == 0 || self.width == 0 || self.height == 0 {
+            return (out, 0);
+        }
+        let (Some(right), Some(bottom)) = (
+            self.x.checked_add(self.width),
+            self.y.checked_add(self.height),
+        ) else {
+            return (out, 0);
+        };
+        if right > width || bottom > height {
+            return (out, 0);
+        }
+        let mut len = 0;
+        let mut push = |x: u32, y: u32, w: u32, h: u32, color: [f32; 4]| {
+            if w > 0 && h > 0 {
+                out[len] = ClearRegion {
+                    rect: PixelRect {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    },
+                    color,
+                };
+                len += 1;
+            }
+        };
+        // Partition the exterior into up to four non-overlapping background strips,
+        // then emit the center rectangle so every pixel is written once in its final color.
+        push(0, 0, width, self.y, self.background);
+        push(0, bottom, width, height - bottom, self.background);
+        push(0, self.y, self.x, self.height, self.background);
+        push(right, self.y, width - right, self.height, self.background);
+        push(self.x, self.y, self.width, self.height, self.center);
+        (out, len)
+    }
+
+    pub(crate) fn channels(color: [f32; 4], bgra: bool) -> [u8; 4] {
         let mut bytes = color.map(|channel| if channel == 1.0 { 255 } else { 0 });
         if bgra {
             bytes.swap(0, 2);
@@ -162,5 +227,123 @@ mod tests {
         assert!(!Pattern::new(0, 4, 4).verify(&image[..60], 4, 4, false, &mut report));
         assert!(!Pattern::new(0, 4, 4).verify(&image, 4, 4, false, &mut report));
         assert_eq!(report.mismatched_pixels, 16);
+    }
+
+    fn rasterize_regions(
+        width: u32,
+        height: u32,
+        regions: &[ClearRegion],
+        bgra: bool,
+    ) -> (alloc::vec::Vec<u8>, alloc::vec::Vec<u8>) {
+        let total = (width as usize) * (height as usize);
+        let mut image = alloc::vec![0_u8; total * 4];
+        let mut writes = alloc::vec![0_u8; total];
+        for region in regions {
+            let r = region.rect;
+            assert!(r.width > 0 && r.height > 0);
+            assert!(r.x + r.width <= width && r.y + r.height <= height);
+            let bytes = Pattern::channels(region.color, bgra);
+            for y in r.y..r.y + r.height {
+                for x in r.x..r.x + r.width {
+                    let idx = y as usize * width as usize + x as usize;
+                    writes[idx] = writes[idx].saturating_add(1);
+                    image[idx * 4..idx * 4 + 4].copy_from_slice(&bytes);
+                }
+            }
+        }
+        (image, writes)
+    }
+
+    #[test]
+    fn clear_regions_partition_every_pixel_once_for_odd_even_and_real_extents() {
+        let extents = [
+            (1, 1),
+            (1, 5),
+            (5, 1),
+            (2, 2),
+            (3, 3),
+            (4, 4),
+            (5, 7),
+            (7, 5),
+            (15, 16),
+            (16, 15),
+            (17, 19),
+            (64, 48),
+            (896, 1007),
+        ];
+        for (width, height) in extents {
+            for bgra in [false, true] {
+                let mut hashes = [0_u64; 2];
+                for eye in 0..2 {
+                    let pattern = Pattern::new(eye, width, height);
+                    let (regions, len) = pattern.clear_regions(width, height);
+                    assert!(len >= 1 && len <= 5);
+                    let (image, writes) = rasterize_regions(width, height, &regions[..len], bgra);
+                    assert!(
+                        writes.iter().all(|&count| count == 1),
+                        "expected exact once coverage for {width}x{height} eye {eye}"
+                    );
+                    if width > 1 || height > 1 {
+                        let mut report = EyeReport::default();
+                        assert!(pattern.verify(&image, width, height, bgra, &mut report));
+                        assert_eq!(report.mismatched_pixels, 0);
+                        assert_eq!(
+                            report.verified_pixel_count,
+                            u64::from(width) * u64::from(height)
+                        );
+                        hashes[eye] = report.pixel_fnv1a;
+                        if (width, height) == (896, 1007) {
+                            assert_eq!(len, 5);
+                            assert_eq!(report.bg_pixels_verified, 676_928);
+                            assert_eq!(report.center_pixels_verified, 225_344);
+                        }
+                    } else {
+                        assert_eq!(len, 1);
+                        assert_eq!(&image[..4], &Pattern::channels(pattern.center, bgra)[..]);
+                    }
+                }
+                if width > 1 || height > 1 {
+                    assert_ne!(hashes[0], hashes[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clear_regions_rejects_zero_and_out_of_bounds_extents_and_catches_gaps() {
+        for (w, h) in [(0, 0), (0, 16), (16, 0)] {
+            assert_eq!(Pattern::new(0, w, h).clear_regions(w, h).1, 0);
+        }
+        let bad_bounds = Pattern {
+            background: [1., 0., 0., 1.],
+            center: [0., 0., 1., 1.],
+            x: 3,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        assert_eq!(bad_bounds.clear_regions(4, 4).1, 0);
+        let overflow = Pattern {
+            x: u32::MAX,
+            width: 2,
+            ..bad_bounds
+        };
+        assert_eq!(overflow.clear_regions(4, 4).1, 0);
+
+        let pattern = Pattern::new(0, 15, 17);
+        let (regions, len) = pattern.clear_regions(15, 17);
+        assert_eq!(len, 5);
+        for omitted in 0..len {
+            let subset: alloc::vec::Vec<_> = regions[..len]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, region)| (i != omitted).then_some(*region))
+                .collect();
+            let (image, writes) = rasterize_regions(15, 17, &subset, false);
+            assert!(writes.contains(&0));
+            let mut report = EyeReport::default();
+            assert!(!pattern.verify(&image, 15, 17, false, &mut report));
+            assert!(report.mismatched_pixels > 0);
+        }
     }
 }
