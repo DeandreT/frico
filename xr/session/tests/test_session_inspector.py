@@ -23,7 +23,11 @@ from frico_xr_session.inspector import (
 )
 from frico_xr_session.inspector import main as cli_main
 
-from tests import _session_graphics_cases, _session_user_cases
+from tests import (
+    _session_graphics_cases,
+    _session_packaged_cases,
+    _session_user_cases,
+)
 from tests._session_fixtures import (
     _make_synthetic_elf64,
     _populate_complete_two_layer_fixture,
@@ -31,7 +35,9 @@ from tests._session_fixtures import (
 
 
 class TestXrSessionInspector(
-    _session_graphics_cases.GraphicsCases, _session_user_cases.UserConfigCases
+    _session_graphics_cases.GraphicsCases,
+    _session_packaged_cases.PackagedEnvCases,
+    _session_user_cases.UserConfigCases,
 ):
     def test_reference_metadata_and_elf_parser(self) -> None:
         ref = load_session_reference(DEFAULT_EVIDENCE_PATH)
