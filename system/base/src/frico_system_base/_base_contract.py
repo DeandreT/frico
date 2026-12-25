@@ -13,7 +13,6 @@ from .profiles import SUPPORTED_PROFILES
 
 if TYPE_CHECKING:
     from frico_target.catalog import PackageSelection
-    from frico_vm.initramfs import CpioEntry
     from frico_xr_driver.smoke import DriverClosureManifest
 
 
@@ -32,13 +31,13 @@ class VmManifestAPI(Protocol):
     def validate_aarch64_elf_bytes(self, data: bytes, label: str, /) -> None: ...
 
 
-class ArchiveAPI(Protocol):
-    CpioEntry: type[CpioEntry]
-
-    def _decompress_package_tar(self, pkg_path: Path, /) -> bytes: ...
-    def extract_allowlisted_entries(
-        self, pkg_path: Path, allowlist: tuple[str, ...], /
-    ) -> list[CpioEntry]: ...
+class StagedMember(Protocol):
+    @property
+    def path(self) -> str: ...
+    @property
+    def mode(self) -> int: ...
+    @property
+    def data(self) -> bytes: ...
 
 
 class XrClosureAPI(Protocol):
@@ -170,7 +169,8 @@ def _compute_base_tree_sha256(entries: list[_StagedEntry], *, profile: str) -> s
     )
     try:
         return cast(
-            "str", integrity.canonical_tree_sha256("clean-base", records, profile=profile)
+            "str",
+            integrity.canonical_tree_sha256("clean-base", records, profile=profile),
         )
     except integrity.IntegrityError as exc:
         raise BaseBuildError(f"Cannot compute base_tree_sha256: {exc}") from None

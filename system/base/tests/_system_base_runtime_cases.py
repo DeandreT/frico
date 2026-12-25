@@ -172,7 +172,11 @@ class SystemBaseRuntimeCases(SystemBaseFixture):
             delta_dir,
             py_fn,
             {
-                ".PKGINFO": ("file", b"pkgname = python\n", 0o644),
+                ".PKGINFO": (
+                    "file",
+                    b"pkgname = python\npkgver = 3.13.7-1\narch = aarch64\n",
+                    0o644,
+                ),
                 "usr/bin/python3.13": ("file", elf_python, 0o755),
                 "usr/bin/python3": ("symlink", "python3.13", 0o777),
                 "usr/bin/dbus-broker": ("file", elf_dbus_broker, 0o755),
@@ -982,7 +986,7 @@ class SystemBaseRuntimeCases(SystemBaseFixture):
             b'LABEL="net_setup_link_end"\n'
         )
         e2fs_pkg = addon["delta_dir"] / "e2fsprogs-synth.pkg.tar.zst"
-        _write_pkg_tar_zst(
+        e2fs_sz, e2fs_sha = _write_pkg_tar_zst(
             e2fs_pkg,
             {
                 "usr/bin/e2fsck": ("file", elf_exec, 0o755),
@@ -1000,13 +1004,12 @@ class SystemBaseRuntimeCases(SystemBaseFixture):
                 ),
             },
         )
-        from frico_system_base._imports import import_frico_vm
         from frico_system_base.builder import _extract_prefix_filtered_entries
 
-        _, vm_initramfs = import_frico_vm()
+        from frico_system.package_projection import PackagePin
+
         entries = _extract_prefix_filtered_entries(
-            e2fs_pkg,
-            vm_initramfs,
+            PackagePin(e2fs_pkg, e2fs_pkg.name, e2fs_sz, e2fs_sha),
             allow_exact=(
                 "usr/bin/e2fsck",
                 "usr/bin/fsck.ext4",
