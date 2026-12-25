@@ -14,7 +14,7 @@ Offline CLI (`python3 -m frico_native`) that pairs pinned PICO 4 (`A8110` / `pho
 - **Python 3.11+** (standard library only; requires stdlib `tomllib`).
 - **`.pkg.tar.zst` decompression:** Python 3.14+ (`compression.zstd`) or system `zstd`.
 - **Paired host `frico-rs` engine (required for `plan`, `build`, `verify`, and `compare-base`):** Install at `<Python sys.prefix>/bin/frico-rs` or set `FRICO_RS_BIN` to an offline out-of-tree build ([../rust/README.md](../rust/README.md#userspace-workspace--builds); exact basename `frico-rs`, no `PATH` lookup or implicit build).
-- **Optional `--assemble-rootfs`:** system `mke2fs`, `e2fsck`, and `debugfs` (`e2fsprogs`).
+- **Optional `--assemble-rootfs`, `export-board-layer`, and `verify-board-layer`:** system `mke2fs`, `e2fsck`, and `debugfs` (`e2fsprogs`).
 - **Complete default target staging (all `build` runs):** Set `FRICO_DSP_RUNTIME_BIN` to the [offline-built pinned static ARM64 DSP helper](../target/docs/pico4-dsp-runtime.md#offline-build-and-staging). Read-only `verify` and `compare-base` do not need the local ELF.
 - **Opt-in `--include-standalone-session` staging:** Set `FRICO_STANDALONE_SESSION_BIN` to the [offline-built pinned static ARM64 standalone helper](../target/docs/pico4-standalone-rust.md#offline-asset). Read-only `verify` and `compare-base` do not need the local ELF and still recognize released historical helpers by pinned identity.
 - **Pinned local public FOSS inputs (user-supplied offline):**
@@ -59,6 +59,15 @@ PYTHONPATH=native/src python3 -m frico_native verify /path/to/private/pico4-nati
 PYTHONPATH=native/src python3 -m frico_native compare-base \
   --bundle /path/to/private/pico4-native-bundle \
   --base-dir /path/to/offline-arm64-base
+
+# Export and verify a standalone read-only board-layer ext4 volume from a verified bundle
+PYTHONPATH=native/src python3 -m frico_native export-board-layer \
+  --bundle /path/to/private/pico4-native-bundle \
+  --output /path/to/private/pico4-board-layer
+PYTHONPATH=native/src python3 -m frico_native verify-board-layer \
+  /path/to/private/pico4-board-layer \
+  --bundle /path/to/private/pico4-native-bundle \
+  --expected-manifest-sha256 <HEX64>
 ```
 
 A build reports its suggested next command in the text output and in the JSON
@@ -89,6 +98,21 @@ Leaving all opt-in flags off preserves the default bundle layout and `target/ove
 - **`--include-standalone-session`:** Stages `frico_target`'s guarded, **disabled-by-default** unprivileged Monado+Basalt user unit (`/usr/lib/systemd/user/frico-pico4-monado.service`, no `[Install]`, `Restart=no`, `NoNewPrivileges=yes`) and static AArch64 Rust preflight launcher (`/usr/libexec/frico/pico4-monado-standalone`, staged from `FRICO_STANDALONE_SESSION_BIN`; see [../target/docs/pico4-standalone-rust.md](../target/docs/pico4-standalone-rust.md)) after verifying kernel/DTB thermal, PM8150B JEITA, USB-C PD, GD32 fan UART, panel, and `pico4-power` helper prerequisites (`reports/power-prereqs.json`). Staged without `--base-dir`, it remains valid and clearly not launch-ready (`base_prerequisites_verified: false`). With `--base-dir`, requires verified AArch64 Mesa Turnip ICD, OpenXR loader, Basalt sonames, confined executable AArch64 `/usr/bin/systemctl` (used by the Rust launcher on the native board), and confined executable AArch64 `/usr/bin/python3` (following normal in-tree symlinks such as `python3 -> python3.13`) and `/usr/bin/env` (required by the staged `pico4-power` cooling/battery protection scripts `/usr/bin/pico4-fan` (`#!/usr/bin/env python3`) and `/usr/libexec/pico4/battery-guard` (`#!/usr/bin/python3`), even though the Rust launcher itself needs no Python), refuses pre-enabled unit links or unsafe `50-pico4-power-key.conf` overrides, and reports firmware, calibration, DRM panel probe, and live `pico4-fan`/`battery-guard` daemon prerequisites.
 - **`--include-wifi`:** Stages the separate MIT NetworkManager backend drop-in (`etc/NetworkManager/conf.d/45-frico-pico4-wifi-backend.conf` setting `[device] wifi.backend=iwd`) under `wifi-overlay/` while preserving all stock files untouched and enabling zero auto-connect or services (`reports/wifi-check.json`). Verifies QCA6390 kernel/DTB enablement, staged `pico4-base` Wi-Fi/`systemd.link` configs, and (with `--base-dir`) real executable AArch64 `NetworkManager` and `iwd` daemons (never satisfied by CLI clients), effective NetworkManager precedence, `10-pico4-wlan.link` precedence, and BlueZ config compatibility. Live hardware still requires owner-supplied QCA6390 firmware, `/mnt/vendor/persist` MACs, and post-mount driver rebind (`ath11k_pci`/`hci_qca` are built-in `=y`).
 - **`--include-audio` (requires `--base-dir`):** Stages a separate non-destructive `SPA_PLUGIN_DIR` overlay under `audio-overlay/` (`usr/lib/overpressure-spa-0.2/alsa/libspa-alsa.so` plus scoped user-service drop-ins for existing PipeWire/WirePlumber units only) via `system/audio`, leaving stock `/usr/lib/spa-0.2/alsa/libspa-alsa.so` untouched and installing zero services or Pacman hooks (`reports/audio-integration.json`). Refuses incompatible (non-`1:1.6.8`), incomplete, or non-pristine bases. Live headset audio still requires ADSP firmware (`adsp.mdt`), device-owned ACDB/SAMI calibration blobs, and `hexagonrpcd`/`pico4-audiocal` runtime provisioning.
+
+## Standalone Read-Only Board Layer (`export-board-layer` / `verify-board-layer`)
+
+`export-board-layer` verifies a native bundle against current production pins, rejects historical, legacy, or missing DSP/standalone helpers and cross-overlay collisions, and writes a fresh private (`0700`) directory containing three path-free `0600` files:
+
+```text
+<BOARD_LAYER_OUT>/                     (0700, fresh path outside repository)
+├── board-layer.ext4                   (0600; journal-free deterministic ext4 with files under /overlay/)
+├── board-layer.index                  (0600; canonical LF-terminated inventory under /overlay/)
+└── board-layer.manifest.json          (0600; path-free deterministic metadata; not authentication)
+```
+
+`board-layer.ext4` contains only an empty `/lost+found` (`0700`, `0:0`) and `/overlay` (`0755`, `0:0`) holding the bundle's curated `target/overlay/` plus whichever verified opt-in overlays (`manager-profile`, `wifi-overlay`, `audio-overlay`) the bundle includes. It excludes the base OS, kernel, DTB, firmware, runtime mountpoints, usr-merge aliases, extended attributes, hardlinks, and service activation links.
+
+`verify-board-layer` checks the export read-only against `--bundle` (and optional `--expected-manifest-sha256` / `--expected-image-sha256` pins): it verifies the bundle independently, recomputes `board-layer.index` and the VFS tree identity from the bundle's overlays, validates `board-layer.manifest.json`, and runs `e2fsck -fn` plus exhaustive `debugfs` byte, directory, ownership, link-count, and extended-attribute audits on `board-layer.ext4`.
 
 ## Output Layout
 

@@ -16,8 +16,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NoReturn
+from typing import Literal, NoReturn
 
+from ._board_layer import open_verified_board_layer
 from ._session_binding import SessionBinding
 from ._system_observation import SystemObservation
 from .guest_compose import SHA256, ComposeError, directory, read_at
@@ -27,6 +28,7 @@ from .guest_compose_btrfs import (
     TargetSnapshot,
     VerifiedVolume,
     compose_verified_volume,
+    compose_verified_volume_with_board_layer,
     empty_report,
     private_work_dir,
 )
@@ -125,12 +127,59 @@ def _select_volume(
             _terminate_process_group(proc)
 
 
+def _validate_compose_mode(
+    *,
+    target_stage: Path | None,
+    target_manifest_sha256: str | None,
+    board_layer: Path | None,
+    board_bundle: Path | None,
+    board_manifest_sha256: str | None,
+    session_binding_pins: Path | None,
+    session_binding_sha256: str | None,
+    system_observation_profile: Path | None,
+    system_observation_sha256: str | None,
+) -> Literal["target", "board"]:
+    has_any_target = target_stage is not None or target_manifest_sha256 is not None
+    has_all_target = target_stage is not None and target_manifest_sha256 is not None
+    has_any_board = (
+        board_layer is not None
+        or board_bundle is not None
+        or board_manifest_sha256 is not None
+    )
+    has_all_board = (
+        board_layer is not None
+        and board_bundle is not None
+        and board_manifest_sha256 is not None
+    )
+    if has_any_target and has_any_board:
+        raise ComposeError("invalid_arguments")
+    if not has_any_target and not has_any_board:
+        raise ComposeError("invalid_arguments")
+    if has_any_target:
+        if not has_all_target:
+            raise ComposeError("invalid_arguments")
+        return "target"
+    if not has_all_board:
+        raise ComposeError("invalid_arguments")
+    if (
+        session_binding_pins is not None
+        or session_binding_sha256 is not None
+        or system_observation_profile is not None
+        or system_observation_sha256 is not None
+    ):
+        raise ComposeError("board_incompatible_options")
+    return "board"
+
+
 def compose_with_selector(
     selection: Selector,
     bootstrap: Bootstrap,
     *,
-    target_stage: Path,
-    target_manifest_sha256: str,
+    target_stage: Path | None = None,
+    target_manifest_sha256: str | None = None,
+    board_layer: Path | None = None,
+    board_bundle: Path | None = None,
+    board_manifest_sha256: str | None = None,
     work_dir: Path,
     selector_timeout: int = 120,
     guest_timeout: int = 35,
@@ -140,13 +189,64 @@ def compose_with_selector(
     system_observation_profile: Path | None = None,
     system_observation_sha256: str | None = None,
 ) -> BtrfsReport:
-    """Launch a pinned selector and compose only a verified target after a successful exit."""
+    """Launch a pinned selector and compose a verified target or board-layer ext4."""
     result = empty_report()
     phase = "selector"
     try:
+        mode = _validate_compose_mode(
+            target_stage=target_stage,
+            target_manifest_sha256=target_manifest_sha256,
+            board_layer=board_layer,
+            board_bundle=board_bundle,
+            board_manifest_sha256=board_manifest_sha256,
+            session_binding_pins=session_binding_pins,
+            session_binding_sha256=session_binding_sha256,
+            system_observation_profile=system_observation_profile,
+            system_observation_sha256=system_observation_sha256,
+        )
+        if mode == "board":
+            result["compose_mode"] = "btrfs-board"
+            result["board_byte_identical"] = False
+            result["board_layer_executed"] = False
         if not 1 <= selector_timeout <= 180 or not 1 <= guest_timeout <= 80:
             raise ComposeError("invalid_timeout")
         work_dir = private_work_dir(work_dir)
+        if mode == "board":
+            assert board_layer is not None
+            assert board_bundle is not None
+            assert board_manifest_sha256 is not None
+            phase = "board_layer"
+            with (
+                tempfile.TemporaryDirectory(
+                    prefix="btrfs-board-", dir=work_dir
+                ) as board_tmp,
+                open_verified_board_layer(
+                    board_layer,
+                    bundle=board_bundle,
+                    expected_manifest_sha256=board_manifest_sha256,
+                    scratch=Path(board_tmp),
+                ) as verified_board,
+            ):
+                phase = "selector"
+                with tempfile.TemporaryDirectory(
+                    prefix="btrfs-selector-", dir=work_dir
+                ) as temporary:
+                    executable = _copy_pinned_selector(selection, Path(temporary))
+                    with _select_volume(
+                        executable, selection, timeout=selector_timeout
+                    ) as volume:
+                        phase = "guest"
+                        return compose_verified_volume_with_board_layer(
+                            volume,
+                            bootstrap,
+                            verified_board,
+                            work_dir,
+                            timeout=guest_timeout,
+                            metadata_fixture=metadata_fixture,
+                        )
+
+        assert target_stage is not None
+        assert target_manifest_sha256 is not None
         if (session_binding_pins is None) != (session_binding_sha256 is None):
             raise ComposeError("session_pins")
         binding = None
@@ -276,14 +376,26 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="independent compose-init SHA-256",
     )
-    parser.add_argument(
-        "--target-stage", type=Path, required=True, help="verified frico_target stage"
-    )
+    parser.add_argument("--target-stage", type=Path, help="verified frico_target stage")
     parser.add_argument(
         "--target-manifest-sha256",
         type=_pin,
-        required=True,
         help="independent target manifest SHA-256",
+    )
+    parser.add_argument(
+        "--board-layer",
+        type=Path,
+        help="verified frico_native board-layer export directory",
+    )
+    parser.add_argument(
+        "--board-bundle",
+        type=Path,
+        help="verified native bundle corresponding to --board-layer",
+    )
+    parser.add_argument(
+        "--board-manifest-sha256",
+        type=_pin,
+        help="independent SHA-256 of board-layer.manifest.json",
     )
     parser.add_argument(
         "--work-dir",
@@ -334,9 +446,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
-    except ComposeError:
+        _validate_compose_mode(
+            target_stage=args.target_stage,
+            target_manifest_sha256=args.target_manifest_sha256,
+            board_layer=args.board_layer,
+            board_bundle=args.board_bundle,
+            board_manifest_sha256=args.board_manifest_sha256,
+            session_binding_pins=args.session_binding_pins,
+            session_binding_sha256=args.session_binding_sha256,
+            system_observation_profile=args.system_observation_profile,
+            system_observation_sha256=args.system_observation_sha256,
+        )
+    except ComposeError as exc:
         report = empty_report()
-        report["error"] = "invalid_arguments"
+        report["error"] = str(exc)
     else:
         pins = SelectionPins(
             args.image_sha256,
@@ -356,6 +479,9 @@ def main(argv: list[str] | None = None) -> int:
             Bootstrap(args.kernel, args.init, args.init_sha256),
             target_stage=args.target_stage,
             target_manifest_sha256=args.target_manifest_sha256,
+            board_layer=args.board_layer,
+            board_bundle=args.board_bundle,
+            board_manifest_sha256=args.board_manifest_sha256,
             work_dir=args.work_dir,
             selector_timeout=args.selector_timeout,
             guest_timeout=args.guest_timeout,

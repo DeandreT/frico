@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Static initramfs PID 1. This program never runs another executable.
 
+mod board;
+mod board_index;
+mod board_prereqs;
+mod board_toml;
 mod ext4;
 mod fixture;
 mod mounts;
@@ -8,10 +12,12 @@ mod session_binding;
 mod system_observation;
 mod tree;
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use mounts::{LOWER, MERGED, Mode, Mounts, Options};
 use tree::{Counts, Index};
@@ -25,6 +31,33 @@ pub(crate) fn bounded_read(path: &str, limit: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("too large"));
     }
     Ok(data)
+}
+
+pub(crate) fn bounded_read_nofollow(path: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut data = Vec::new();
+    file.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(io::Error::other("too large"));
+    }
+    Ok(data)
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let hex = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in &digest {
+        out.push(hex[usize::from(b >> 4)] as char);
+        out.push(hex[usize::from(b & 15)] as char);
+    }
+    out
 }
 
 fn is_hex(value: &str, length: usize) -> bool {
@@ -61,6 +94,7 @@ pub(crate) fn refuse_write(tree: &str) -> Check<()> {
 }
 
 fn inspect(mounts: &mut Mounts, options: Options<'_>) -> Check<Counts> {
+    board::reject_board_control_files()?;
     let raw_index = bounded_read("/target-index", 2 * 1024 * 1024).map_err(|_| "target_index")?;
     let index = Index::parse(&raw_index)?;
     let lower = Path::new(LOWER);
@@ -140,6 +174,25 @@ fn main() {
                     Err(code) => println!("FRICO_COMPOSE {nonce} fail {code}"),
                 }
                 println!("FRICO_COMPOSE {nonce} shutdown");
+            }
+            Mode::BtrfsBoard(options) => {
+                let mut result = board::inspect(&mut mounts, options);
+                if mounts.close().is_err() {
+                    result = Err("unmount");
+                }
+                let nonce = options.nonce;
+                match result {
+                    Ok(report) => println!(
+                        "FRICO_COMPOSE_BTRFS_BOARD {nonce} pass {} {} {} {} {}",
+                        options.subvolid,
+                        report.counts.leaves,
+                        report.counts.shared,
+                        u8::from(options.metadata_fixture),
+                        report.receipt_sha256
+                    ),
+                    Err(code) => println!("FRICO_COMPOSE_BTRFS_BOARD {nonce} fail {code}"),
+                }
+                println!("FRICO_COMPOSE_BTRFS_BOARD {nonce} shutdown");
             }
         }
         let _ = io::stdout().flush();
