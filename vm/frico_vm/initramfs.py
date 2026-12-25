@@ -10,11 +10,14 @@ import io
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
-from typing import Any
+import time
+from typing import Any, BinaryIO
 
 from ._boot_probe_init import (
     BOOT_PROBE_OPTIONS_NAME,
@@ -37,6 +40,8 @@ from .manifest import (
 
 MAX_DECOMPRESSED_TAR_BYTES = 200 * 1024 * 1024
 MAX_EXTRACTED_FILE_BYTES = 32 * 1024 * 1024
+_ZSTD_CLI_TIMEOUT_SECONDS: float = 15.0
+_ZSTD_CLI_MAX_STDERR_BYTES = 4096
 
 
 class InitramfsError(RuntimeError):
@@ -80,18 +85,18 @@ class InitramfsBuildReport:
         }
 
 
-
 def _normalize_tar_path(raw_name: str) -> str:
     name = raw_name
     while name.startswith("./"):
         name = name[2:]
-    if name.endswith("/"):
-        name = name[:-1]
+    name = name.removesuffix("/")
     if not name or "\x00" in name or name.startswith("/") or "\\" in name:
         raise InitramfsError(f"Unsafe tar member path: {raw_name!r}")
     parts = name.split("/")
     if any(part in ("", ".", "..") for part in parts):
-        raise InitramfsError(f"Path traversal or invalid segment in tar member: {raw_name!r}")
+        raise InitramfsError(
+            f"Path traversal or invalid segment in tar member: {raw_name!r}"
+        )
     return name
 
 
@@ -99,7 +104,9 @@ def _validate_symlink_target(member_path: str, target: str) -> str:
     if not target or "\x00" in target or "\\" in target:
         raise InitramfsError(f"Unsafe symlink target for {member_path!r}: {target!r}")
     if target.startswith("/"):
-        raise InitramfsError(f"Absolute symlink target not permitted in {member_path!r}: {target!r}")
+        raise InitramfsError(
+            f"Absolute symlink target not permitted in {member_path!r}: {target!r}"
+        )
     base_parts = member_path.split("/")[:-1]
     resolved: list[str] = list(base_parts)
     for part in target.split("/"):
@@ -116,57 +123,151 @@ def _validate_symlink_target(member_path: str, target: str) -> str:
     return target
 
 
+def _open_regular_archive_readonly(pkg_path: Path, name: str) -> BinaryIO:
+    """Open an already-allowed archive path read-only and verify it resolves to a regular file."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(os.fspath(pkg_path), flags)
+    except OSError as exc:
+        raise InitramfsError(f"Failed reading {name}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise InitramfsError(f"Archive {name} is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _decompress_zstd_via_stdlib(pkg_path: Path, name: str) -> bytes | None:
+    """Decompress a .zst archive via Python 3.14+ stdlib compression.zstd when available."""
+    if sys.version_info < (3, 14):
+        return None
+    try:
+        from compression import zstd as py_zstd
+    except ImportError:
+        return None
+    try:
+        with (
+            _open_regular_archive_readonly(pkg_path, name) as archive_fh,
+            py_zstd.open(archive_fh, mode="rb") as zf,
+        ):
+            data = zf.read(MAX_DECOMPRESSED_TAR_BYTES + 1)
+    except (py_zstd.ZstdError, OSError, EOFError) as exc:
+        raise InitramfsError(f"Failed decompressing {name}: {exc}") from exc
+    if not isinstance(data, bytes):
+        raise InitramfsError(f"Unexpected non-bytes zstd output for {name}")
+    if len(data) > MAX_DECOMPRESSED_TAR_BYTES:
+        raise InitramfsError(
+            f"Decompressed archive {name} exceeds limit ({MAX_DECOMPRESSED_TAR_BYTES} bytes)"
+        )
+    return data
+
+
+def _decompress_zstd_via_cli(pkg_path: Path, name: str) -> bytes:
+    """Decompress a .zst regular archive via host zstd over stdin with a bounded deadline."""
+    zstd_bin = shutil.which("zstd")
+    if not zstd_bin:
+        raise InitramfsError(
+            "zstd executable not found and Python compression.zstd unavailable"
+        )
+    cmd = [zstd_bin, "-dc"]
+    out = bytearray()
+    err = bytearray()
+    with _open_regular_archive_readonly(pkg_path, name) as archive_fh:
+        deadline = time.monotonic() + _ZSTD_CLI_TIMEOUT_SECONDS
+        try:
+            proc_cm = subprocess.Popen(
+                cmd,
+                stdin=archive_fh,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise InitramfsError(f"Failed to start zstd for {name}: {exc}") from exc
+        with proc_cm as proc:
+            assert proc.stdout is not None and proc.stderr is not None
+            stdout_fd = proc.stdout.fileno()
+            stderr_fd = proc.stderr.fileno()
+            os.set_blocking(stdout_fd, False)
+            os.set_blocking(stderr_fd, False)
+            try:
+                with selectors.DefaultSelector() as sel:
+                    sel.register(stdout_fd, selectors.EVENT_READ, data="stdout")
+                    sel.register(stderr_fd, selectors.EVENT_READ, data="stderr")
+                    while sel.get_map():
+                        remaining_time = deadline - time.monotonic()
+                        if remaining_time <= 0:
+                            raise subprocess.TimeoutExpired(
+                                cmd, _ZSTD_CLI_TIMEOUT_SECONDS
+                            )
+                        events = sel.select(timeout=remaining_time)
+                        if not events:
+                            if deadline - time.monotonic() <= 0:
+                                raise subprocess.TimeoutExpired(
+                                    cmd, _ZSTD_CLI_TIMEOUT_SECONDS
+                                )
+                            continue
+                        for key, _ in events:
+                            stream_fd = key.fd
+                            if key.data == "stdout":
+                                read_limit = min(
+                                    1 << 20,
+                                    (MAX_DECOMPRESSED_TAR_BYTES + 1) - len(out),
+                                )
+                                try:
+                                    chunk = os.read(stream_fd, read_limit)
+                                except BlockingIOError:
+                                    continue
+                                if not chunk:
+                                    sel.unregister(stream_fd)
+                                    continue
+                                out.extend(chunk)
+                                if len(out) > MAX_DECOMPRESSED_TAR_BYTES:
+                                    proc.kill()
+                                    raise InitramfsError(
+                                        f"Decompressed archive {name} exceeds byte cap ({MAX_DECOMPRESSED_TAR_BYTES})"
+                                    )
+                            else:
+                                try:
+                                    chunk = os.read(stream_fd, 65536)
+                                except BlockingIOError:
+                                    continue
+                                if not chunk:
+                                    sel.unregister(stream_fd)
+                                    continue
+                                if len(err) < _ZSTD_CLI_MAX_STDERR_BYTES:
+                                    err.extend(
+                                        chunk[: _ZSTD_CLI_MAX_STDERR_BYTES - len(err)]
+                                    )
+                rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                proc.wait()
+                raise InitramfsError(
+                    f"zstd decompression timed out for {name}"
+                ) from exc
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    if rc != 0:
+        raise InitramfsError(
+            f"zstd decompression failed for {name} (rc={rc}): "
+            f"{err.decode('utf-8', errors='replace').strip()}"
+        )
+    return bytes(out)
+
+
 def _decompress_package_tar(pkg_path: Path) -> bytes:
     """Decompress a .pkg.tar.zst (or .tar/.tar.gz/.tar.xz in tests) with a strict byte cap."""
     name = pkg_path.name
     if name.endswith(".zst"):
-        try:
-            from compression import zstd as py_zstd  # type: ignore[import-not-found]
-        except ImportError:
-            py_zstd = None
-        if py_zstd is not None:
-            try:
-                with py_zstd.open(pkg_path, mode="rb") as zf:
-                    data = zf.read(MAX_DECOMPRESSED_TAR_BYTES + 1)
-            except OSError as exc:
-                raise InitramfsError(f"Failed decompressing {name}: {exc}") from exc
-            if len(data) > MAX_DECOMPRESSED_TAR_BYTES:
-                raise InitramfsError(
-                    f"Decompressed archive {name} exceeds limit ({MAX_DECOMPRESSED_TAR_BYTES} bytes)"
-                )
-            return data
-        zstd_bin = shutil.which("zstd")
-        if not zstd_bin:
-            raise InitramfsError("zstd executable not found and Python compression.zstd unavailable")
-        proc = subprocess.Popen(
-            [zstd_bin, "-dc", str(pkg_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdout is not None and proc.stderr is not None
-        out = bytearray()
-        try:
-            while True:
-                chunk = proc.stdout.read(1 << 20)
-                if not chunk:
-                    break
-                out.extend(chunk)
-                if len(out) > MAX_DECOMPRESSED_TAR_BYTES:
-                    proc.kill()
-                    raise InitramfsError(
-                        f"Decompressed archive {name} exceeds byte cap ({MAX_DECOMPRESSED_TAR_BYTES})"
-                    )
-            stderr_data = proc.stderr.read(4096)
-            rc = proc.wait(timeout=15)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-        if rc != 0:
-            raise InitramfsError(
-                f"zstd decompression failed for {name} (rc={rc}): {stderr_data.decode('utf-8', errors='replace').strip()}"
-            )
-        return bytes(out)
+        stdlib_data = _decompress_zstd_via_stdlib(pkg_path, name)
+        if stdlib_data is not None:
+            return stdlib_data
+        return _decompress_zstd_via_cli(pkg_path, name)
 
     if name.endswith(".tar"):
         try:
@@ -235,12 +336,18 @@ def extract_allowlisted_entries(
                         )
                     stream = tf.extractfile(member)
                     if stream is None:
-                        raise InitramfsError(f"Could not read regular file {norm} from {pkg_path.name}")
+                        raise InitramfsError(
+                            f"Could not read regular file {norm} from {pkg_path.name}"
+                        )
                     data = stream.read(MAX_EXTRACTED_FILE_BYTES + 1)
                     if len(data) > MAX_EXTRACTED_FILE_BYTES:
-                        raise InitramfsError(f"Member {norm} stream exceeded size limit")
+                        raise InitramfsError(
+                            f"Member {norm} stream exceeded size limit"
+                        )
                     mode = 0o755 if (member.mode & 0o111) else 0o644
-                    entries.append(CpioEntry(path=norm, mode=stat.S_IFREG | mode, data=data))
+                    entries.append(
+                        CpioEntry(path=norm, mode=stat.S_IFREG | mode, data=data)
+                    )
                 elif member.islnk():
                     target_norm = _normalize_tar_path(member.linkname)
                     target_member = members_by_norm.get(target_norm)
@@ -250,12 +357,18 @@ def extract_allowlisted_entries(
                         )
                     stream = tf.extractfile(target_member)
                     if stream is None:
-                        raise InitramfsError(f"Could not read hardlink target {target_norm}")
+                        raise InitramfsError(
+                            f"Could not read hardlink target {target_norm}"
+                        )
                     data = stream.read(MAX_EXTRACTED_FILE_BYTES + 1)
                     if len(data) > MAX_EXTRACTED_FILE_BYTES:
-                        raise InitramfsError(f"Hardlink target {target_norm} exceeded size limit")
+                        raise InitramfsError(
+                            f"Hardlink target {target_norm} exceeded size limit"
+                        )
                     mode = 0o755 if (target_member.mode & 0o111) else 0o644
-                    entries.append(CpioEntry(path=norm, mode=stat.S_IFREG | mode, data=data))
+                    entries.append(
+                        CpioEntry(path=norm, mode=stat.S_IFREG | mode, data=data)
+                    )
                 else:
                     raise InitramfsError(
                         f"Unsupported tar member type {member.type!r} for allowlisted {norm!r} in {pkg_path.name}"
@@ -336,7 +449,9 @@ def _write_fresh_gzip_file(output_path: Path, payload: bytes) -> None:
         created = True
         with os.fdopen(fd, "wb") as raw_out:
             fd = None
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
+            with gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0
+            ) as gz:
                 gz.write(payload)
     except OSError as exc:
         if fd is not None:
@@ -349,7 +464,9 @@ def _write_fresh_gzip_file(output_path: Path, payload: bytes) -> None:
                 output_path.unlink()
             except OSError:
                 pass
-        raise InitramfsError(f"Failed to write fresh initramfs {output_path}: {exc}") from exc
+        raise InitramfsError(
+            f"Failed to write fresh initramfs {output_path}: {exc}"
+        ) from exc
 
 
 def collect_verified_holo_entries(
@@ -359,20 +476,26 @@ def collect_verified_holo_entries(
     enable_xr: bool = False,
 ) -> tuple[list[CpioEntry], dict[str, str]]:
     """Extract and verify allowlisted Holo Core package entries (shared by initramfs & ext4)."""
-    expected_digests: dict[str, MemberDigestSpec] = dict(manifest.expected_member_digests)
+    expected_digests: dict[str, MemberDigestSpec] = dict(
+        manifest.expected_member_digests
+    )
     extra_base_extract: dict[str, tuple[str, ...]] = {}
     packages_with_allowlists: list[tuple[PackageSpec, tuple[str, ...]]] = []
 
     if enable_xr:
         if manifest.xr_profile is None:
-            raise InitramfsError("Manifest does not define an optional 'xr_profile' section")
+            raise InitramfsError(
+                "Manifest does not define an optional 'xr_profile' section"
+            )
         expected_digests.update(manifest.xr_profile.expected_member_digests)
         extra_base_extract = manifest.xr_profile.extra_extract_from_base
 
     for pkg in manifest.packages:
         allowlist = pkg.extract_files
         if pkg.name in extra_base_extract:
-            extra_files = tuple(f for f in extra_base_extract[pkg.name] if f not in allowlist)
+            extra_files = tuple(
+                f for f in extra_base_extract[pkg.name] if f not in allowlist
+            )
             allowlist = allowlist + extra_files
         packages_with_allowlists.append((pkg, allowlist))
 
@@ -386,11 +509,15 @@ def collect_verified_holo_entries(
     verified_members: dict[str, str] = {}
 
     for pkg, allowlist in packages_with_allowlists:
-        pkg_path = resolve_input_file(inputs_dir, pkg.filename, ("holo", "packages", pkg.repo))
+        pkg_path = resolve_input_file(
+            inputs_dir, pkg.filename, ("holo", "packages", pkg.repo)
+        )
         if pkg_path is None:
             raise InitramfsError(f"Package {pkg.filename} missing under {inputs_dir}")
         try:
-            with verified_package_path(pkg_path, pkg.size, pkg.sha256, follow_symlinks=True) as archive:
+            with verified_package_path(
+                pkg_path, pkg.size, pkg.sha256, follow_symlinks=True
+            ) as archive:
                 pkg_entries = extract_allowlisted_entries(archive, allowlist)
         except PackageSnapshotError as exc:
             raise InitramfsError(str(exc)) from exc
@@ -401,7 +528,9 @@ def collect_verified_holo_entries(
             digest_spec = expected_digests.get(entry.path)
             if digest_spec is not None:
                 if not stat.S_ISREG(entry.mode):
-                    raise InitramfsError(f"Expected regular file for verified member {entry.path}")
+                    raise InitramfsError(
+                        f"Expected regular file for verified member {entry.path}"
+                    )
                 actual_sha = hashlib.sha256(entry.data).hexdigest()
                 if actual_sha != digest_spec.sha256:
                     raise InitramfsError(
@@ -465,7 +594,9 @@ def build_initramfs(
 
     if enable_xr:
         if manifest.xr_profile is None:
-            raise InitramfsError("Manifest does not define an optional 'xr_profile' section")
+            raise InitramfsError(
+                "Manifest does not define an optional 'xr_profile' section"
+            )
         if xr_probe_bin is None or xr_mock_runtime is None:
             raise InitramfsError(
                 "--enable-xr requires both --xr-probe-bin and --xr-mock-runtime paths"
@@ -497,7 +628,11 @@ def build_initramfs(
         assert xr_probe_bin is not None and xr_mock_runtime is not None
         for guest_path, host_path, label in (
             ("usr/bin/frico-xr-probe", xr_probe_bin, "Frico ARM64 OpenXR probe CLI"),
-            ("usr/lib/libfrico_mock_openxr_runtime.so", xr_mock_runtime, "Frico mock OpenXR runtime"),
+            (
+                "usr/lib/libfrico_mock_openxr_runtime.so",
+                xr_mock_runtime,
+                "Frico mock OpenXR runtime",
+            ),
         ):
             if guest_path in seen_paths:
                 raise InitramfsError(f"Duplicate initramfs path: {guest_path}")
@@ -508,7 +643,9 @@ def build_initramfs(
             except ManifestError as exc:
                 raise InitramfsError(str(exc)) from exc
             seen_paths.add(guest_path)
-            extracted.append(CpioEntry(path=guest_path, mode=stat.S_IFREG | 0o755, data=data))
+            extracted.append(
+                CpioEntry(path=guest_path, mode=stat.S_IFREG | 0o755, data=data)
+            )
             caller_xr_fixtures[guest_path] = fsha
 
         seen_paths.add("etc/openxr/frico_mock_runtime.json")
@@ -520,7 +657,17 @@ def build_initramfs(
             )
         )
 
-    dirs: set[str] = {"usr", "usr/bin", "usr/lib", "etc", "dev", "proc", "sys", "tmp", "run"}
+    dirs: set[str] = {
+        "usr",
+        "usr/bin",
+        "usr/lib",
+        "etc",
+        "dev",
+        "proc",
+        "sys",
+        "tmp",
+        "run",
+    }
     for entry in extracted:
         parts = entry.path.split("/")
         for depth in range(1, len(parts)):
@@ -536,9 +683,20 @@ def build_initramfs(
             CpioEntry(path="sbin", mode=stat.S_IFLNK | 0o777, data=b"usr/bin"),
             CpioEntry(path="lib", mode=stat.S_IFLNK | 0o777, data=b"usr/lib"),
             CpioEntry(path="lib64", mode=stat.S_IFLNK | 0o777, data=b"usr/lib"),
-            CpioEntry(path="etc/os-release", mode=stat.S_IFLNK | 0o777, data=b"../usr/lib/os-release"),
-            CpioEntry(path="dev/console", mode=stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
-            CpioEntry(path="dev/null", mode=stat.S_IFCHR | 0o666, rdev_major=1, rdev_minor=3),
+            CpioEntry(
+                path="etc/os-release",
+                mode=stat.S_IFLNK | 0o777,
+                data=b"../usr/lib/os-release",
+            ),
+            CpioEntry(
+                path="dev/console",
+                mode=stat.S_IFCHR | 0o600,
+                rdev_major=5,
+                rdev_minor=1,
+            ),
+            CpioEntry(
+                path="dev/null", mode=stat.S_IFCHR | 0o666, rdev_major=1, rdev_minor=3
+            ),
         ]
     )
 
@@ -546,7 +704,9 @@ def build_initramfs(
 
     if init_script is not None:
         all_entries.append(
-            CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=init_script.encode("utf-8"))
+            CpioEntry(
+                path="init", mode=stat.S_IFREG | 0o755, data=init_script.encode("utf-8")
+            )
         )
     else:
         mock_profile: str | None = None
@@ -565,7 +725,9 @@ def build_initramfs(
                 f"Failed to create output parent directory {output_path.parent}: {exc}"
             ) from exc
         if not output_path.parent.is_dir():
-            raise InitramfsError(f"Output parent path is not a directory: {output_path.parent}")
+            raise InitramfsError(
+                f"Output parent path is not a directory: {output_path.parent}"
+            )
         try:
             options_bytes = encode_boot_probe_options(
                 expect_ext4_root=False,

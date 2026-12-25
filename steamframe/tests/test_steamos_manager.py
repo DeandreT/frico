@@ -39,7 +39,6 @@ from frico_steamframe.steamos_manager import (
     verify_automatic_selection_in_sandbox,
     verify_profile_with_manager_binary,
 )
-
 from tests.fixtures import build_elf64_bytes
 from tests.test_rootfs_and_overlay import _populate_valid_base_rootfs, _write
 
@@ -123,42 +122,71 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
         self.assertFalse(STEAMOS_MANAGER_TARGET["shipped_pico4_profile_exists"])
 
     def test_schema_validator_matches_shipped_26_4_1_2_rules(self) -> None:
-        ok_frame = validate_device_config_toml("steam-frame.toml", SHIPPED_STEAM_FRAME_TOML)
+        ok_frame = validate_device_config_toml(
+            "steam-frame.toml", SHIPPED_STEAM_FRAME_TOML
+        )
         self.assertTrue(ok_frame["valid_schema"], ok_frame["schema_errors"])
         self.assertFalse(ok_frame["identity_only"])
         self.assertIn("gpu_performance", ok_frame["tuning_sections"])
 
         bad_cases = [
             ("empty_file", ""),
-            ("missing_device", '[[device]]\ndt.compatible = "pico,phoenix"\nvariant = "phoenix"\n'),
-            ("missing_variant", '[[device]]\ndt.compatible = "pico,phoenix"\ndevice = "pico_4"\n'),
-            ("missing_dt_compat", '[[device]]\ndt.present = ["a"]\ndevice = "pico_4"\nvariant = "phoenix"\n'),
-            ("bad_oui", '[[device]]\ndt.compatible = "pico,phoenix"\ndevice = "pico_4"\nvariant = "phoenix"\noui = "not-an-oui"\n'),
-            ("dmi_missing_vendor", '[[device]]\ndmi.board_name = "Jupiter"\ndevice = "x"\nvariant = "y"\n'),
-            ("dt_matches_nonstring", '[[device]]\ndt.compatible = "pico,phoenix"\ndt.matches = { m = 123 }\ndevice = "pico_4"\nvariant = "phoenix"\n'),
+            (
+                "missing_device",
+                '[[device]]\ndt.compatible = "pico,phoenix"\nvariant = "phoenix"\n',
+            ),
+            (
+                "missing_variant",
+                '[[device]]\ndt.compatible = "pico,phoenix"\ndevice = "pico_4"\n',
+            ),
+            (
+                "missing_dt_compat",
+                '[[device]]\ndt.present = ["a"]\ndevice = "pico_4"\nvariant = "phoenix"\n',
+            ),
+            (
+                "bad_oui",
+                '[[device]]\ndt.compatible = "pico,phoenix"\ndevice = "pico_4"\nvariant = "phoenix"\noui = "not-an-oui"\n',
+            ),
+            (
+                "dmi_missing_vendor",
+                '[[device]]\ndmi.board_name = "Jupiter"\ndevice = "x"\nvariant = "y"\n',
+            ),
+            (
+                "dt_matches_nonstring",
+                '[[device]]\ndt.compatible = "pico,phoenix"\ndt.matches = { m = 123 }\ndevice = "pico_4"\nvariant = "phoenix"\n',
+            ),
             ("no_matcher", '[[device]]\ndevice = "pico_4"\nvariant = "phoenix"\n'),
-            ("escaping_present", '[[device]]\ndt.compatible = "pico,phoenix"\ndt.present = ["../escape"]\ndevice = "pico_4"\nvariant = "phoenix"\n'),
+            (
+                "escaping_present",
+                '[[device]]\ndt.compatible = "pico,phoenix"\ndt.present = ["../escape"]\ndevice = "pico_4"\nvariant = "phoenix"\n',
+            ),
         ]
         for label, toml_text in bad_cases:
             with self.subTest(case=label):
                 res = validate_device_config_toml(f"{label}.toml", toml_text)
-                self.assertFalse(res["valid_schema"], f"Expected {label} to fail validation")
+                self.assertFalse(
+                    res["valid_schema"], f"Expected {label} to fail validation"
+                )
                 self.assertTrue(res["schema_errors"])
 
     def test_dtb_matching_with_real_compiled_board_fixtures(self) -> None:
         pico_dts = BOARD_FIXTURES / "pico4_linux72_model.dts"
         generic_dts = BOARD_FIXTURES / "mainline_sm8250_generic.dts"
         kona_dts = BOARD_FIXTURES / "stock_kona_downstream.dts"
-        self.assertTrue(pico_dts.is_file(), f"Expected read-only board fixture: {pico_dts}")
+        self.assertTrue(
+            pico_dts.is_file(), f"Expected read-only board fixture: {pico_dts}"
+        )
 
         pico_prof = validate_device_config_toml(
             f"/{PICO4_PROFILE_RELPATH}", render_pico4_identity_profile()
         )
         frame_prof = validate_device_config_toml(
-            "/usr/share/steamos-manager/devices/steam-frame.toml", SHIPPED_STEAM_FRAME_TOML
+            "/usr/share/steamos-manager/devices/steam-frame.toml",
+            SHIPPED_STEAM_FRAME_TOML,
         )
         generic_prof = validate_device_config_toml(
-            "/usr/share/steamos-manager/devices/generic-sm8250.toml", GENERIC_SM8250_TOML
+            "/usr/share/steamos-manager/devices/generic-sm8250.toml",
+            GENERIC_SM8250_TOML,
         )
 
         with tempfile.TemporaryDirectory() as td:
@@ -176,73 +204,109 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
             _compile_dts_to_dtb(kona_dts, kona_dtb)
 
             frame_dts.write_text(
-                '/dts-v1/;\n/ {\n'
+                "/dts-v1/;\n/ {\n"
                 '  model = "Steam Frame Synthetic Test Fixture";\n'
                 '  compatible = "qcom,sm8650";\n'
                 '  board-info { board_revision = "evt"; };\n'
-                '};\n',
+                "};\n",
                 encoding="utf-8",
             )
             _compile_dts_to_dtb(frame_dts, frame_dtb)
 
             # PICO 4 tree if ABL overwrote root compatible to kona-mtp without early-boot restore
             abl_overwritten_dts.write_text(
-                '/dts-v1/;\n/ {\n'
+                "/dts-v1/;\n/ {\n"
                 '  model = "ABL Kona MTP Overlay Fixture";\n'
                 '  compatible = "qcom,kona-mtp", "qcom,kona";\n'
                 '  pico4,compatible = "pico,phoenix", "qcom,sm8250";\n'
-                '};\n',
+                "};\n",
                 encoding="utf-8",
             )
             _compile_dts_to_dtb(abl_overwritten_dts, abl_overwritten_dtb)
 
             # 1. PICO 4 Linux 7.2 DTB matches ONLY pico-phoenix.toml (not steam-frame.toml)
-            rep_pico = evaluate_profiles_against_dtb(pico_dtb, profiles=[pico_prof, frame_prof])
-            self.assertEqual(rep_pico["root_compatible"], ["pico,phoenix", "qcom,sm8250"])
+            rep_pico = evaluate_profiles_against_dtb(
+                pico_dtb, profiles=[pico_prof, frame_prof]
+            )
+            self.assertEqual(
+                rep_pico["root_compatible"], ["pico,phoenix", "qcom,sm8250"]
+            )
             self.assertTrue(rep_pico["matched"])
             self.assertFalse(rep_pico["ambiguous_shadowing"])
             self.assertEqual(rep_pico["device_model"], ["pico_4", "phoenix"])
 
             # 2. Ambiguous shadowing detected if generic qcom,sm8250 profile coexists
-            rep_shadow = evaluate_profiles_against_dtb(pico_dtb, profiles=[pico_prof, generic_prof])
+            rep_shadow = evaluate_profiles_against_dtb(
+                pico_dtb, profiles=[pico_prof, generic_prof]
+            )
             self.assertFalse(rep_shadow["matched"])
             self.assertTrue(rep_shadow["ambiguous_shadowing"])
             self.assertEqual(len(rep_shadow["matched_profiles"]), 2)
 
             # 3. Generic SM8250 DTB excluded
-            rep_gen = evaluate_profiles_against_dtb(generic_dtb, profiles=[pico_prof, frame_prof])
-            self.assertEqual(rep_gen["root_compatible"], ["qcom,sm8250-mtp", "qcom,sm8250"])
+            rep_gen = evaluate_profiles_against_dtb(
+                generic_dtb, profiles=[pico_prof, frame_prof]
+            )
+            self.assertEqual(
+                rep_gen["root_compatible"], ["qcom,sm8250-mtp", "qcom,sm8250"]
+            )
             self.assertFalse(rep_gen["matched"])
             self.assertEqual(rep_gen["device_model"], ["unknown", "unknown"])
 
             # 4. Stock downstream kona-mtp DTB excluded
-            rep_kona = evaluate_profiles_against_dtb(kona_dtb, profiles=[pico_prof, frame_prof])
-            self.assertEqual(rep_kona["root_compatible"], ["qcom,kona-mtp", "qcom,kona"])
+            rep_kona = evaluate_profiles_against_dtb(
+                kona_dtb, profiles=[pico_prof, frame_prof]
+            )
+            self.assertEqual(
+                rep_kona["root_compatible"], ["qcom,kona-mtp", "qcom,kona"]
+            )
             self.assertFalse(rep_kona["matched"])
             self.assertEqual(rep_kona["device_model"], ["unknown", "unknown"])
 
             # 5. ABL-overwritten kona-mtp root compatible (before early-boot restore) excluded
-            rep_abl = evaluate_profiles_against_dtb(abl_overwritten_dtb, profiles=[pico_prof])
+            rep_abl = evaluate_profiles_against_dtb(
+                abl_overwritten_dtb, profiles=[pico_prof]
+            )
             self.assertFalse(rep_abl["matched"])
             self.assertEqual(rep_abl["device_model"], ["unknown", "unknown"])
 
             # 6. Steam Frame SM8650 DTB matches steam-frame.toml, NOT pico-phoenix.toml
-            rep_frame_only_pico = evaluate_profiles_against_dtb(frame_dtb, profiles=[pico_prof])
+            rep_frame_only_pico = evaluate_profiles_against_dtb(
+                frame_dtb, profiles=[pico_prof]
+            )
             self.assertFalse(rep_frame_only_pico["matched"])
-            rep_frame_both = evaluate_profiles_against_dtb(frame_dtb, profiles=[pico_prof, frame_prof])
+            rep_frame_both = evaluate_profiles_against_dtb(
+                frame_dtb, profiles=[pico_prof, frame_prof]
+            )
             self.assertTrue(rep_frame_both["matched"])
             self.assertEqual(rep_frame_both["device_model"], ["steam_frame", "Deckard"])
 
             # 7. CLI verify-steamos-manager-dtb returns 0 on PICO 4 DTB, 2 on generic SM8250 DTB
             out_ok = io.StringIO()
             with contextlib.redirect_stdout(out_ok):
-                rc_ok = cli_main(["verify-steamos-manager-dtb", "--dtb", str(pico_dtb), "--format", "json"])
+                rc_ok = cli_main(
+                    [
+                        "verify-steamos-manager-dtb",
+                        "--dtb",
+                        str(pico_dtb),
+                        "--format",
+                        "json",
+                    ]
+                )
             self.assertEqual(rc_ok, 0)
             self.assertTrue(json.loads(out_ok.getvalue())["matched"])
 
             out_miss = io.StringIO()
             with contextlib.redirect_stdout(out_miss):
-                rc_miss = cli_main(["verify-steamos-manager-dtb", "--dtb", str(generic_dtb), "--format", "json"])
+                rc_miss = cli_main(
+                    [
+                        "verify-steamos-manager-dtb",
+                        "--dtb",
+                        str(generic_dtb),
+                        "--format",
+                        "json",
+                    ]
+                )
             self.assertEqual(rc_miss, 2)
             self.assertFalse(json.loads(out_miss.getvalue())["matched"])
 
@@ -289,7 +353,15 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
             cli_out = root / "cli-sm-stage"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = cli_main(["stage-steamos-manager-profile", "--out", str(cli_out), "--format", "json"])
+                rc = cli_main(
+                    [
+                        "stage-steamos-manager-profile",
+                        "--out",
+                        str(cli_out),
+                        "--format",
+                        "json",
+                    ]
+                )
             self.assertEqual(rc, 0)
             self.assertTrue((cli_out / PICO4_PROFILE_RELPATH).is_file())
 
@@ -299,65 +371,131 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
         self.assertTrue(stat.S_ISREG(entry.mode))
         self.assertIn(b'dt.compatible = "pico,phoenix"', entry.data)
 
-    def test_rootfs_audit_catches_shadowing_etc_misplacement_bad_oui_and_tuning_warnings(self) -> None:
+    def test_rootfs_audit_catches_shadowing_etc_misplacement_bad_oui_and_tuning_warnings(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             # 1. Generic qcom,sm8250 shadowing alongside pico-phoenix.toml MUST be flagged as a gap
             r_shadow = Path(td) / "shadow"
-            _populate_valid_base_rootfs(r_shadow, os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n')
-            _write(r_shadow, "usr/share/steamos-manager/devices/generic-sm8250.toml", GENERIC_SM8250_TOML)
+            _populate_valid_base_rootfs(
+                r_shadow,
+                os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n',
+            )
+            _write(
+                r_shadow,
+                "usr/share/steamos-manager/devices/generic-sm8250.toml",
+                GENERIC_SM8250_TOML,
+            )
             rep_shadow = audit_rootfs(r_shadow)
-            self.assertTrue(any("unguarded ambiguous compatible 'qcom,sm8250'" in g for g in rep_shadow.compatibility_gaps))
+            self.assertTrue(
+                any(
+                    "unguarded ambiguous compatible 'qcom,sm8250'" in g
+                    for g in rep_shadow.compatibility_gaps
+                )
+            )
 
             # 2. Ambiguous kona-mtp matcher flagged as gap
             r_kona = Path(td) / "kona"
-            _populate_valid_base_rootfs(r_kona, os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n')
-            _write(r_kona, "usr/share/steamos-manager/devices/kona.toml", AMBIGUOUS_KONA_MTP_TOML)
+            _populate_valid_base_rootfs(
+                r_kona,
+                os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n',
+            )
+            _write(
+                r_kona,
+                "usr/share/steamos-manager/devices/kona.toml",
+                AMBIGUOUS_KONA_MTP_TOML,
+            )
             rep_kona = audit_rootfs(r_kona)
-            self.assertTrue(any("unguarded ambiguous compatible 'qcom,kona-mtp'" in g for g in rep_kona.compatibility_gaps))
+            self.assertTrue(
+                any(
+                    "unguarded ambiguous compatible 'qcom,kona-mtp'" in g
+                    for g in rep_kona.compatibility_gaps
+                )
+            )
 
             # 3. Profile misplaced under /etc/steamos-manager/devices/ is NOT active and emits warning + gap
             r_etc = Path(td) / "etc-only"
-            _populate_valid_base_rootfs(r_etc, os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n')
+            _populate_valid_base_rootfs(
+                r_etc,
+                os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n',
+            )
             (r_etc / "usr/share/steamos-manager/devices/pico-phoenix.toml").unlink()
-            _write(r_etc, "etc/steamos-manager/devices/pico-phoenix.toml", render_pico4_identity_profile())
+            _write(
+                r_etc,
+                "etc/steamos-manager/devices/pico-phoenix.toml",
+                render_pico4_identity_profile(),
+            )
             rep_etc = audit_rootfs(r_etc)
-            self.assertTrue(any("Missing schema-valid active steamos-manager" in g for g in rep_etc.compatibility_gaps))
-            self.assertTrue(any("ignores /etc/steamos-manager/devices" in w for w in rep_etc.warnings))
+            self.assertTrue(
+                any(
+                    "Missing schema-valid active steamos-manager" in g
+                    for g in rep_etc.compatibility_gaps
+                )
+            )
+            self.assertTrue(
+                any(
+                    "ignores /etc/steamos-manager/devices" in w
+                    for w in rep_etc.warnings
+                )
+            )
 
             # 4. Bad OUI fails schema check cleanly
             r_oui = Path(td) / "bad-oui"
-            _populate_valid_base_rootfs(r_oui, os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n')
+            _populate_valid_base_rootfs(
+                r_oui,
+                os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n',
+            )
             _write(
                 r_oui,
                 "usr/share/steamos-manager/devices/pico-phoenix.toml",
                 '[[device]]\ndt.compatible = "pico,phoenix"\ndevice = "pico_4"\nvariant = "phoenix"\noui = "bad"\n',
             )
             rep_oui = audit_rootfs(r_oui)
-            self.assertTrue(any("oui must be 3 hyphen-separated hex octets" in g for g in rep_oui.compatibility_gaps))
+            self.assertTrue(
+                any(
+                    "oui must be 3 hyphen-separated hex octets" in g
+                    for g in rep_oui.compatibility_gaps
+                )
+            )
 
             # 5. Unverified tuning sections on a pico,phoenix profile emit an explicit warning
             r_tune = Path(td) / "tuned"
-            _populate_valid_base_rootfs(r_tune, os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n')
+            _populate_valid_base_rootfs(
+                r_tune,
+                os_release='ID=steamos\nVERSION_ID="0.5"\nVARIANT_ID=steamframe\n',
+            )
             _write(
                 r_tune,
                 "usr/share/steamos-manager/devices/pico-phoenix.toml",
-                render_pico4_identity_profile() + '\n[gpu_performance]\ndriver = "devfreq"\n',
+                render_pico4_identity_profile()
+                + '\n[gpu_performance]\ndriver = "devfreq"\n',
             )
             rep_tune = audit_rootfs(r_tune)
             self.assertEqual(rep_tune.compatibility_gaps, [])
-            self.assertTrue(any("hardware tuning section(s) (gpu_performance)" in w for w in rep_tune.warnings))
+            self.assertTrue(
+                any(
+                    "hardware tuning section(s) (gpu_performance)" in w
+                    for w in rep_tune.warnings
+                )
+            )
 
     def test_malformed_fdt_rejected_cleanly(self) -> None:
         with self.assertRaises(SteamosManagerError):
             parse_fdt_devicetree_identity(b"not a dtb")
 
-    def test_verifier_signature_forbids_arbitrary_binary_or_native_override(self) -> None:
+    def test_verifier_signature_forbids_arbitrary_binary_or_native_override(
+        self,
+    ) -> None:
         sig = inspect.signature(verify_profile_with_manager_binary)
-        self.assertEqual(set(sig.parameters.keys()), {"profile_path", "sysroot_dir", "timeout_sec"})
+        self.assertEqual(
+            set(sig.parameters.keys()), {"profile_path", "sysroot_dir", "timeout_sec"}
+        )
         self.assertNotIn("manager_bin", sig.parameters)
         self.assertNotIn("qemu_bin", sig.parameters)
 
-    def test_verifier_fails_closed_when_sandbox_tools_missing_or_binary_unpinned(self) -> None:
+    def test_verifier_fails_closed_when_sandbox_tools_missing_or_binary_unpinned(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             profile = root / "pico-phoenix.toml"
@@ -366,14 +504,22 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
             sysroot = root / "sysroot"
             (sysroot / "usr" / "lib").mkdir(parents=True)
             (sysroot / "usr" / "bin").mkdir(parents=True)
-            (sysroot / PINNED_STEAMOS_MANAGER_BIN_RELPATH).write_bytes(b"\x7fELFtampered")
+            (sysroot / PINNED_STEAMOS_MANAGER_BIN_RELPATH).write_bytes(
+                b"\x7fELFtampered"
+            )
             (sysroot / PINNED_STEAMOSCTL_BIN_RELPATH).write_bytes(b"\x7fELFtampered")
 
             # Missing bwrap MUST fail closed with zero fallback
-            with mock.patch("frico_steamframe.steamos_manager.shutil.which", return_value=None):
-                with self.assertRaisesRegex(SteamosManagerError, "refusing unisolated fallback"):
+            with mock.patch(
+                "frico_steamframe.steamos_manager.shutil.which", return_value=None
+            ):
+                with self.assertRaisesRegex(
+                    SteamosManagerError, "refusing unisolated fallback"
+                ):
                     verify_profile_with_manager_binary(profile, sysroot_dir=sysroot)
-                with self.assertRaisesRegex(SteamosManagerError, "refusing unisolated fallback"):
+                with self.assertRaisesRegex(
+                    SteamosManagerError, "refusing unisolated fallback"
+                ):
                     verify_automatic_selection_in_sandbox(
                         sysroot_dir=sysroot, compatible_list=["pico,phoenix"]
                     )
@@ -382,9 +528,14 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
             def _only_bwrap(name: str) -> str | None:
                 return "/usr/bin/bwrap" if name == "bwrap" else None
 
-            with mock.patch("frico_steamframe.steamos_manager.shutil.which", side_effect=_only_bwrap):
-                with self.assertRaisesRegex(SteamosManagerError, "qemu-aarch64"):
-                    verify_profile_with_manager_binary(profile, sysroot_dir=sysroot)
+            with (
+                mock.patch(
+                    "frico_steamframe.steamos_manager.shutil.which",
+                    side_effect=_only_bwrap,
+                ),
+                self.assertRaisesRegex(SteamosManagerError, "qemu-aarch64"),
+            ):
+                verify_profile_with_manager_binary(profile, sysroot_dir=sysroot)
 
             # Unpinned/tampered binary inside sysroot MUST be rejected before bwrap runs
             with mock.patch(
@@ -402,7 +553,9 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(SteamosManagerError, "Refusing"):
                     verify_profile_with_manager_binary(profile, sysroot_dir=Path("/"))
                 with self.assertRaisesRegex(SteamosManagerError, "Refusing"):
-                    verify_profile_with_manager_binary(profile, sysroot_dir=Path("/usr"))
+                    verify_profile_with_manager_binary(
+                        profile, sysroot_dir=Path("/usr")
+                    )
 
                 # Symlink escape inside sysroot MUST be rejected
                 esc_sysroot = root / "esc_sysroot"
@@ -411,7 +564,9 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(SteamosManagerError, "missing real usr/"):
                     verify_profile_with_manager_binary(profile, sysroot_dir=esc_sysroot)
 
-    def test_bwrap_command_enforces_minimal_host_allowlist_and_unshare_all(self) -> None:
+    def test_bwrap_command_enforces_minimal_host_allowlist_and_unshare_all(
+        self,
+    ) -> None:
         sh_path = shutil.which("sh")
         if sh_path is None:
             self.skipTest("sh not found in PATH")
@@ -424,7 +579,12 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
             bwrap_bin=Path("/usr/bin/bwrap"),
             host_bins={"sh": sh_real},
             extra_bwrap_args=[],
-            inner_argv=[f"/host-emu/lib/{interp.name}", "--library-path", "/host-emu/lib", "/host-emu/bin/sh"],
+            inner_argv=[
+                f"/host-emu/lib/{interp.name}",
+                "--library-path",
+                "/host-emu/lib",
+                "/host-emu/bin/sh",
+            ],
         )
         self.assertIn("--unshare-all", cmd)
         self.assertIn("--die-with-parent", cmd)
@@ -442,7 +602,7 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
         self.assertGreater(len(ro_targets), 1)
         for target in ro_targets:
             self.assertTrue(
-                target.startswith("/host-emu/bin/") or target.startswith("/host-emu/lib/"),
+                target.startswith(("/host-emu/bin/", "/host-emu/lib/")),
                 f"Unexpected host bind target: {target}",
             )
 
@@ -481,32 +641,61 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
                 probe,
             ],
         )
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
         if proc.returncode != 0 and "bwrap:" in proc.stderr:
-            self.skipTest(f"Unprivileged bwrap --unshare-all unavailable in this environment: {proc.stderr.strip()}")
+            self.skipTest(
+                f"Unprivileged bwrap --unshare-all unavailable in this environment: {proc.stderr.strip()}"
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        for inv in ("home=no", "usr=no", "sys_class=no", "etc_os=no", "dev_dri=no", "net=lo,"):
+        for inv in (
+            "home=no",
+            "usr=no",
+            "sys_class=no",
+            "etc_os=no",
+            "dev_dri=no",
+            "net=lo,",
+        ):
             self.assertIn(inv, proc.stdout)
 
     def test_auto_selection_argument_validation_and_device_model_parser(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             sysroot = root / "sysroot"
-            (sysroot / "usr" / "share" / "steamos-manager" / "devices").mkdir(parents=True)
-            (sysroot / "usr" / "share" / "steamos-manager" / "devices" / "steam-frame.toml").write_text(
-                SHIPPED_STEAM_FRAME_TOML, encoding="utf-8"
+            (sysroot / "usr" / "share" / "steamos-manager" / "devices").mkdir(
+                parents=True
             )
+            (
+                sysroot
+                / "usr"
+                / "share"
+                / "steamos-manager"
+                / "devices"
+                / "steam-frame.toml"
+            ).write_text(SHIPPED_STEAM_FRAME_TOML, encoding="utf-8")
 
             # Must specify exactly one of dtb_path or compatible_list
             with self.assertRaisesRegex(SteamosManagerError, "exactly one"):
                 verify_automatic_selection_in_sandbox(sysroot_dir=sysroot)
             with self.assertRaisesRegex(SteamosManagerError, "exactly one"):
                 verify_automatic_selection_in_sandbox(
-                    sysroot_dir=sysroot, dtb_path=root / "x.dtb", compatible_list=["pico,phoenix"]
+                    sysroot_dir=sysroot,
+                    dtb_path=root / "x.dtb",
+                    compatible_list=["pico,phoenix"],
                 )
             with self.assertRaisesRegex(SteamosManagerError, "empty"):
-                verify_automatic_selection_in_sandbox(sysroot_dir=sysroot, compatible_list=[])
-            with self.assertRaisesRegex(SteamosManagerError, "Invalid Devicetree compatible"):
+                verify_automatic_selection_in_sandbox(
+                    sysroot_dir=sysroot, compatible_list=[]
+                )
+            with self.assertRaisesRegex(
+                SteamosManagerError, "Invalid Devicetree compatible"
+            ):
                 verify_automatic_selection_in_sandbox(
                     sysroot_dir=sysroot, compatible_list=["pico,phoenix\x00evil"]
                 )
@@ -520,23 +709,43 @@ class SteamosManagerIntegrationTests(unittest.TestCase):
                         "frico_steamframe.steamos_manager._require_host_sandbox_tool",
                         return_value=sh_real,
                     ),
-                    mock.patch("frico_steamframe.steamos_manager._verify_pinned_guest_binary"),
+                    mock.patch(
+                        "frico_steamframe.steamos_manager._verify_pinned_guest_binary"
+                    ),
                 ):
-                    for bad_name in ("../escape.toml", "sub/a.toml", "not-toml.txt", "/abs.toml"):
-                        with self.assertRaisesRegex(SteamosManagerError, "Unsafe extra_profiles"):
+                    for bad_name in (
+                        "../escape.toml",
+                        "sub/a.toml",
+                        "not-toml.txt",
+                        "/abs.toml",
+                    ):
+                        with self.assertRaisesRegex(
+                            SteamosManagerError, "Unsafe extra_profiles"
+                        ):
                             verify_automatic_selection_in_sandbox(
                                 sysroot_dir=sysroot,
                                 compatible_list=["pico,phoenix"],
-                                extra_profiles={bad_name: render_pico4_identity_profile()},
+                                extra_profiles={
+                                    bad_name: render_pico4_identity_profile()
+                                },
                             )
 
                     # Missing DeviceModel output fails closed (never mistaken for negative control)
-                    fake_proc = subprocess.CompletedProcess(args=["bwrap"], returncode=0, stdout="", stderr="")
-                    with mock.patch("frico_steamframe.steamos_manager.subprocess.run", return_value=fake_proc):
-                        with self.assertRaisesRegex(SteamosManagerError, "did not return Manager2.DeviceModel"):
-                            verify_automatic_selection_in_sandbox(
-                                sysroot_dir=sysroot, compatible_list=["pico,phoenix"]
-                            )
+                    fake_proc = subprocess.CompletedProcess(
+                        args=["bwrap"], returncode=0, stdout="", stderr=""
+                    )
+                    with (
+                        mock.patch(
+                            "frico_steamframe.steamos_manager.subprocess.run",
+                            return_value=fake_proc,
+                        ),
+                        self.assertRaisesRegex(
+                            SteamosManagerError, "did not return Manager2.DeviceModel"
+                        ),
+                    ):
+                        verify_automatic_selection_in_sandbox(
+                            sysroot_dir=sysroot, compatible_list=["pico,phoenix"]
+                        )
 
         m_pos = DEVICE_MODEL_RE.search('Manager2.DeviceModel: ("pico_4", "phoenix")\n')
         self.assertIsNotNone(m_pos)
@@ -562,26 +771,42 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
         self.manager = self.sysroot / PINNED_STEAMOS_MANAGER_BIN_RELPATH
         self.ctl = self.sysroot / PINNED_STEAMOSCTL_BIN_RELPATH
         self.expected = {
-            self.manager: build_elf64_bytes(machine=EM_AARCH64, needed_libs=["libc.so.6"]),
+            self.manager: build_elf64_bytes(
+                machine=EM_AARCH64, needed_libs=["libc.so.6"]
+            ),
             self.ctl: build_elf64_bytes(machine=EM_AARCH64, needed_libs=["libm.so.6"]),
         }
         for binary, data in self.expected.items():
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_bytes(data)
-        self.enterContext(mock.patch.multiple(
-            manager,
-            PINNED_STEAMOS_MANAGER_BIN_SIZE=len(self.expected[self.manager]),
-            PINNED_STEAMOS_MANAGER_BIN_SHA256=hashlib.sha256(self.expected[self.manager]).hexdigest(),
-            PINNED_STEAMOSCTL_BIN_SIZE=len(self.expected[self.ctl]),
-            PINNED_STEAMOSCTL_BIN_SHA256=hashlib.sha256(self.expected[self.ctl]).hexdigest(),
-        ))
+        self.enterContext(
+            mock.patch.multiple(
+                manager,
+                PINNED_STEAMOS_MANAGER_BIN_SIZE=len(self.expected[self.manager]),
+                PINNED_STEAMOS_MANAGER_BIN_SHA256=hashlib.sha256(
+                    self.expected[self.manager]
+                ).hexdigest(),
+                PINNED_STEAMOSCTL_BIN_SIZE=len(self.expected[self.ctl]),
+                PINNED_STEAMOSCTL_BIN_SHA256=hashlib.sha256(
+                    self.expected[self.ctl]
+                ).hexdigest(),
+            )
+        )
         tool = self.root / "mock-tool"
         tool.touch()
-        self.enterContext(mock.patch.object(manager, "_require_host_sandbox_tool", return_value=tool))
-        self.enterContext(mock.patch.object(manager, "_resolve_host_elf_closure", return_value=(tool, [])))
+        self.enterContext(
+            mock.patch.object(manager, "_require_host_sandbox_tool", return_value=tool)
+        )
+        self.enterContext(
+            mock.patch.object(
+                manager, "_resolve_host_elf_closure", return_value=(tool, [])
+            )
+        )
 
     def _verify_profile(self) -> dict[str, object]:
-        return verify_profile_with_manager_binary(self.profile, sysroot_dir=self.sysroot)
+        return verify_profile_with_manager_binary(
+            self.profile, sysroot_dir=self.sysroot
+        )
 
     def _verify_auto(self) -> dict[str, object]:
         return verify_automatic_selection_in_sandbox(
@@ -607,19 +832,24 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
             inspected[source.name] = path
             return inspect_elf(path, display_path, follow_symlinks=follow_symlinks)
 
-        def launch(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        def launch(
+            cmd: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
             self.assertNotIn("pass_fds", kwargs)
             self.assertIn("--unshare-all", cmd)
             self.assertIn("--clearenv", cmd)
             binds = {
                 cmd[i + 2]: Path(cmd[i + 1])
-                for i, arg in enumerate(cmd[:-2]) if arg == "--ro-bind"
+                for i, arg in enumerate(cmd[:-2])
+                if arg == "--ro-bind"
             }
             argv = cmd[cmd.index("--") + 1 :]
             if automatic:
                 script = binds["/tmp/run-auto-select.sh"].read_text(encoding="utf-8")
                 self.assertIn("-L /guest /frico-pinned/steamos-manager -r", script)
-                self.assertIn("-L /guest /frico-pinned/steamosctl get-all-properties", script)
+                self.assertIn(
+                    "-L /guest /frico-pinned/steamosctl get-all-properties", script
+                )
             else:
                 self.assertIn("/frico-pinned/steamos-manager", argv)
                 self.assertNotIn("/frico-pinned/steamosctl", binds)
@@ -632,14 +862,17 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
                 self.assertEqual(bound.read_bytes(), self.expected[source])
                 self.assertNotEqual(source.read_bytes(), self.expected[source])
             return subprocess.CompletedProcess(
-                cmd, 0,
+                cmd,
+                0,
                 stdout='Manager2.DeviceModel: ("pico_4", "phoenix")\n',
                 stderr="Error connecting to DBus",
             )
 
         with (
             mock.patch.object(manager, "analyze_elf", side_effect=inspect_snapshot),
-            mock.patch.object(manager.subprocess, "run", side_effect=launch) as launched,
+            mock.patch.object(
+                manager.subprocess, "run", side_effect=launch
+            ) as launched,
         ):
             report = self._verify_auto() if automatic else self._verify_profile()
         launched.assert_called_once()
@@ -652,23 +885,33 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
     def test_profile_launch_uses_exact_private_elf_after_path_replacement(self) -> None:
         self._assert_private_launch(automatic=False)
 
-    def test_automatic_launch_uses_exact_private_elfs_after_both_replacements(self) -> None:
+    def test_automatic_launch_uses_exact_private_elfs_after_both_replacements(
+        self,
+    ) -> None:
         self._assert_private_launch(automatic=True)
 
     def test_binary_refusals_precede_launch(self) -> None:
         with mock.patch.object(manager.subprocess, "run") as launch:
             self.ctl.write_bytes(b"x" * len(self.expected[self.ctl]))
-            with self.assertRaisesRegex(SteamosManagerError, "SHA-256 mismatch.*steamosctl"):
+            with self.assertRaisesRegex(
+                SteamosManagerError, "SHA-256 mismatch.*steamosctl"
+            ):
                 self._verify_auto()
             self.ctl.unlink()
             target = self.root / "outside-ctl"
             target.write_bytes(self.expected[self.ctl])
             self.ctl.symlink_to(target)
-            with self.assertRaisesRegex(SteamosManagerError, "Cannot access steamosctl"):
+            with self.assertRaisesRegex(
+                SteamosManagerError, "Cannot access steamosctl"
+            ):
                 self._verify_auto()
             self.manager.parent.rename(self.sysroot / "lib-moved")
-            self.manager.parent.symlink_to(self.sysroot / "lib-moved", target_is_directory=True)
-            with self.assertRaisesRegex(SteamosManagerError, "without following symlinks"):
+            self.manager.parent.symlink_to(
+                self.sysroot / "lib-moved", target_is_directory=True
+            )
+            with self.assertRaisesRegex(
+                SteamosManagerError, "without following symlinks"
+            ):
                 self._verify_profile()
         launch.assert_not_called()
 
@@ -677,13 +920,19 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
         with mock.patch.object(manager.subprocess, "run") as launch:
             self.manager.write_bytes(invalid)
             with (
-                mock.patch.object(manager, "PINNED_STEAMOS_MANAGER_BIN_SHA256", hashlib.sha256(invalid).hexdigest()),
+                mock.patch.object(
+                    manager,
+                    "PINNED_STEAMOS_MANAGER_BIN_SHA256",
+                    hashlib.sha256(invalid).hexdigest(),
+                ),
                 self.assertRaisesRegex(SteamosManagerError, "failed ELF check"),
             ):
                 self._verify_profile()
             self.manager.write_bytes(self.expected[self.manager])
             with (
-                mock.patch.dict(os.environ, FRICO_RS_BIN=str(self.root / "missing" / "frico-rs")),
+                mock.patch.dict(
+                    os.environ, FRICO_RS_BIN=str(self.root / "missing" / "frico-rs")
+                ),
                 self.assertRaisesRegex(SteamosManagerError, "engine is unavailable"),
             ):
                 self._verify_profile()
@@ -691,8 +940,12 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
 
             old_reply = b'{"protocol":"frico.artifact.bridge.v0","result":[]}'
             with (
-                mock.patch.object(native_boundary, "_run_request", return_value=(0, old_reply)),
-                self.assertRaisesRegex(SteamosManagerError, "engine is unavailable or incompatible"),
+                mock.patch.object(
+                    native_boundary, "_run_request", return_value=(0, old_reply)
+                ),
+                self.assertRaisesRegex(
+                    SteamosManagerError, "engine is unavailable or incompatible"
+                ),
             ):
                 self._verify_auto()
         launch.assert_not_called()
@@ -700,7 +953,10 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
     def test_auto_selection_uses_one_bounded_dtb_read(self) -> None:
         dts = self.root / "fixture.dts"
         dtb = self.root / "fixture.dtb"
-        dts.write_text('/dts-v1/; / { compatible = "pico,phoenix"; model = "Fixture"; };', encoding="utf-8")
+        dts.write_text(
+            '/dts-v1/; / { compatible = "pico,phoenix"; model = "Fixture"; };',
+            encoding="utf-8",
+        )
         _compile_dts_to_dtb(dts, dtb)
         original = dtb.read_bytes()
         read_regular = manager._read_regular_file
@@ -714,12 +970,20 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
             return data
 
         with (
-            mock.patch.object(manager, "_read_regular_file", side_effect=read_then_replace) as read,
-            mock.patch.object(manager.subprocess, "run", return_value=subprocess.CompletedProcess(
-                ["mock-bwrap"], 0, 'Manager2.DeviceModel: ("pico_4", "phoenix")', ""
-            )) as launch,
+            mock.patch.object(
+                manager, "_read_regular_file", side_effect=read_then_replace
+            ) as read,
+            mock.patch.object(
+                manager.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["mock-bwrap"], 0, 'Manager2.DeviceModel: ("pico_4", "phoenix")', ""
+                ),
+            ) as launch,
         ):
-            report = verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+            report = verify_automatic_selection_in_sandbox(
+                sysroot_dir=self.sysroot, dtb_path=dtb
+            )
         launch.assert_called_once()
         self.assertEqual(
             [call for call in read.call_args_list if call.args[0] == dtb],
@@ -733,18 +997,26 @@ class SteamOSManagerSnapshotTests(unittest.TestCase):
         alias.symlink_to(dtb)
         with mock.patch.object(manager.subprocess, "run") as launch:
             with self.assertRaisesRegex(SteamosManagerError, "Cannot access DTB"):
-                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=alias)
+                verify_automatic_selection_in_sandbox(
+                    sysroot_dir=self.sysroot, dtb_path=alias
+                )
             dtb.unlink()
             os.mkfifo(dtb)
-            with self.assertRaisesRegex(SteamosManagerError, "regular non-symlink file"):
-                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+            with self.assertRaisesRegex(
+                SteamosManagerError, "regular non-symlink file"
+            ):
+                verify_automatic_selection_in_sandbox(
+                    sysroot_dir=self.sysroot, dtb_path=dtb
+                )
             dtb.unlink()
             dtb.write_bytes(original)
             with (
                 mock.patch.object(manager, "MAX_DTB_BYTES", 1),
                 self.assertRaisesRegex(SteamosManagerError, "DTB file exceeds"),
             ):
-                verify_automatic_selection_in_sandbox(sysroot_dir=self.sysroot, dtb_path=dtb)
+                verify_automatic_selection_in_sandbox(
+                    sysroot_dir=self.sysroot, dtb_path=dtb
+                )
         launch.assert_not_called()
 
 

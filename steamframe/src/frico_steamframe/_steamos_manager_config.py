@@ -6,10 +6,13 @@ from __future__ import annotations
 import re
 from typing import Any, Protocol, cast
 
+tomllib: _TomlLoader | None
 try:
-    import tomllib  # Python 3.11+ stdlib
+    import tomllib as _tomllib  # Python 3.11+ stdlib
 except ModuleNotFoundError:  # pragma: no cover
-    tomllib = None  # type: ignore[assignment]
+    tomllib = None
+else:
+    tomllib = _tomllib
 
 from .catalog import PICO4_BOARD_COMPATIBLE, PICO4_SOC_COMPATIBLE
 

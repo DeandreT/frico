@@ -37,11 +37,6 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING, Any
 
-try:
-    import tomllib  # Python 3.11+ stdlib
-except ModuleNotFoundError:  # pragma: no cover
-    tomllib = None  # type: ignore[assignment]
-
 from .catalog import PICO4_BOARD_COMPATIBLE, REMAINING_HARD_BLOCKERS
 from .elf_audit import EM_AARCH64, ELFParseError, analyze_elf, arm64_audit_batch
 from .overlay import (
@@ -59,6 +54,7 @@ if TYPE_CHECKING:
     from frico_vm.initramfs import CpioEntry
 
 # Preserve the original module access paths for these definitions.
+tomllib = _steamos_manager_config.tomllib
 _UNSET = _steamos_manager_config._UNSET
 AMBIGUOUS_PICO4_COMPATIBLES = _steamos_manager_config.AMBIGUOUS_PICO4_COMPATIBLES
 OUI_PATTERN = _steamos_manager_config.OUI_PATTERN
@@ -156,13 +152,13 @@ def build_pico4_steamos_manager_cpio_entry() -> CpioEntry:
     compose the verified identity-only PICO 4 profile directly without modifying host paths.
     """
     try:
-        from frico_vm import initramfs as vm_initramfs  # type: ignore[import-not-found]
+        from frico_vm import initramfs as vm_initramfs
     except ImportError:
         vm_str = str(SIBLING_VM_DIR)
         if SIBLING_VM_DIR.is_dir() and vm_str not in sys.path:
             sys.path.insert(0, vm_str)
         try:
-            from frico_vm import initramfs as vm_initramfs  # type: ignore[import-not-found]
+            from frico_vm import initramfs as vm_initramfs
         except ImportError as exc:
             raise SteamosManagerError(
                 f"Unable to import CpioEntry from sibling vm/ ({SIBLING_VM_DIR}): {exc}"
@@ -277,11 +273,15 @@ def _sandbox_sysroot(sysroot_dir: Path) -> Path:
     try:
         root = sysroot_dir.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise SteamosManagerError(f"Cannot resolve FOSS sysroot: {sysroot_dir}") from exc
+        raise SteamosManagerError(
+            f"Cannot resolve FOSS sysroot: {sysroot_dir}"
+        ) from exc
     _reject_host_system_path(root)
     usr = root / "usr"
     if usr.is_symlink() or not usr.is_dir():
-        raise SteamosManagerError(f"Verified FOSS sysroot missing real usr/ directory: {usr}")
+        raise SteamosManagerError(
+            f"Verified FOSS sysroot missing real usr/ directory: {usr}"
+        )
     return root
 
 
@@ -323,7 +323,9 @@ def _verify_pinned_guest_binary(
     try:
         from frico_system.integrity import IntegrityError, verify_file_sha256
     except ImportError:
-        raise SteamosManagerError("The offline Rust artifact adapter is unavailable.") from None
+        raise SteamosManagerError(
+            "The offline Rust artifact adapter is unavailable."
+        ) from None
     try:
         with snapshot.open("xb") as output:
             output.write(raw)
@@ -333,16 +335,22 @@ def _verify_pinned_guest_binary(
         )
     except IntegrityError as exc:
         detail = str(exc).replace(str(snapshot), f"/{relpath}")
-        raise SteamosManagerError(f"Pinned {label} integrity mismatch: {detail}") from None
+        raise SteamosManagerError(
+            f"Pinned {label} integrity mismatch: {detail}"
+        ) from None
     except OSError:
-        raise SteamosManagerError(f"Cannot create private snapshot for {label}") from None
+        raise SteamosManagerError(
+            f"Cannot create private snapshot for {label}"
+        ) from None
     if size != expected_size:
         raise SteamosManagerError(f"Pinned {label} snapshot size mismatch")
     try:
         elf = analyze_elf(snapshot, display_path=f"/{relpath}", follow_symlinks=False)
     except ELFParseError as exc:
         detail = str(exc).replace(str(snapshot), f"/{relpath}")
-        raise SteamosManagerError(f"Pinned {label} failed ELF check: {detail}") from None
+        raise SteamosManagerError(
+            f"Pinned {label} failed ELF check: {detail}"
+        ) from None
     if elf.machine_id != EM_AARCH64:
         raise SteamosManagerError(
             f"Pinned {label} is not AArch64 ELF (machine={elf.machine_name}); native execution forbidden"
@@ -519,7 +527,7 @@ def verify_profile_with_manager_binary(
     *,
     sysroot_dir: Path,
     timeout_sec: float = 15.0,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Validate a TOML profile using the pinned ``steamos-manager 26.4.1-2`` inside ``bwrap --unshare-all``.
 
     Fail-closed confinement:
@@ -604,7 +612,9 @@ def verify_profile_with_manager_binary(
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             detail = str(exc).replace(td, "<private snapshot>")
-            raise SteamosManagerError(f"Sandboxed steamos-manager invocation failed: {detail}") from None
+            raise SteamosManagerError(
+                f"Sandboxed steamos-manager invocation failed: {detail}"
+            ) from None
 
     stdout = proc.stdout.strip().replace(td, "<private snapshot>")
     stderr = proc.stderr.strip().replace(td, "<private snapshot>")
@@ -660,7 +670,7 @@ def verify_automatic_selection_in_sandbox(
     compatible_list: Sequence[str] | None = None,
     extra_profiles: Mapping[str, str] | None = None,
     timeout_sec: float = 20.0,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Exercise actual automatic ``DeviceConfig::load()`` selection inside ``bwrap --unshare-all``.
 
     Runs the pinned shipped ``steamos-manager 26.4.1-2`` binary WITHOUT ``--device-config``
@@ -937,7 +947,9 @@ exit 0
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             detail = str(exc).replace(td, "<private snapshot>")
-            raise SteamosManagerError(f"Sandboxed automatic selection run failed: {detail}") from None
+            raise SteamosManagerError(
+                f"Sandboxed automatic selection run failed: {detail}"
+            ) from None
 
     stdout = proc.stdout.replace(td, "<private snapshot>")
     stderr = proc.stderr.strip().replace(td, "<private snapshot>")

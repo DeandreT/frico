@@ -9,7 +9,6 @@ import unittest
 
 from frico_steamframe.kernel_audit import KernelAuditError, audit_kernel_config
 
-
 STOCK_PICO4_419_CONFIG = """\
 #
 # Automatically generated file; DO NOT EDIT.
@@ -102,7 +101,9 @@ class TestKernelAudit(unittest.TestCase):
         self.assertIn("v257", by_id["kernel_version_baseline"].detail)
         self.assertIn("5.10", by_id["kernel_version_baseline"].detail)
 
-    def test_candidate_mainline_sm8250_config_meets_userspace_prereqs_but_not_boot_ready(self) -> None:
+    def test_candidate_mainline_sm8250_config_meets_userspace_prereqs_but_not_boot_ready(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "sm8250_mainline.config"
             p.write_text(CANDIDATE_MAINLINE_618_SM8250_CONFIG, encoding="utf-8")
@@ -127,7 +128,9 @@ class TestKernelAudit(unittest.TestCase):
             rep1 = audit_kernel_config(p1)
             rep2 = audit_kernel_config(p2)
 
-        self.assertEqual({c.id: c for c in rep1.checks}["arm64_4k_pages"].status, "fail")
+        self.assertEqual(
+            {c.id: c for c in rep1.checks}["arm64_4k_pages"].status, "fail"
+        )
         self.assertEqual({c.id: c for c in rep2.checks}["arch_arm64_le"].status, "fail")
 
     def test_non_config_and_directory_raise_cleanly_without_traceback(self) -> None:

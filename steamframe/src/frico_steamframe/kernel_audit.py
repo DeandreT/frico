@@ -10,7 +10,7 @@ README requirements:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 import os
 from pathlib import Path
 import re
@@ -49,7 +49,9 @@ class KernelAuditReport:
     warnings: int
     checks: list[KernelCheckResult]
     boot_ready: bool = False
-    remaining_hard_blockers: list[str] = field(default_factory=lambda: list(REMAINING_HARD_BLOCKERS))
+    remaining_hard_blockers: list[str] = field(
+        default_factory=lambda: list(REMAINING_HARD_BLOCKERS)
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -79,12 +81,16 @@ def _read_bounded_config(path: Path) -> str:
         try:
             raw = fh.read(MAX_CONFIG_BYTES + 1)
         except OSError as exc:
-            raise KernelAuditError(f"I/O error reading kernel config {path}: {exc}") from exc
+            raise KernelAuditError(
+                f"I/O error reading kernel config {path}: {exc}"
+            ) from exc
 
     if len(raw) == 0:
         raise KernelAuditError(f"Kernel config is empty: {path}")
     if len(raw) > MAX_CONFIG_BYTES:
-        raise KernelAuditError(f"Kernel config exceeds safety cap ({MAX_CONFIG_BYTES} bytes): {path}")
+        raise KernelAuditError(
+            f"Kernel config exceeds safety cap ({MAX_CONFIG_BYTES} bytes): {path}"
+        )
     return raw.decode("utf-8", errors="replace")
 
 
@@ -94,7 +100,9 @@ def parse_kernel_config(text: str) -> tuple[str | None, str | None, dict[str, st
     version: str | None = None
     symbols: dict[str, str] = {}
 
-    header_re = re.compile(r"^#\s*Linux/([A-Za-z0-9_+-]+)\s+(\d+\.\d+(?:\.\d+)?[^\s]*)\s+Kernel Configuration")
+    header_re = re.compile(
+        r"^#\s*Linux/([A-Za-z0-9_+-]+)\s+(\d+\.\d+(?:\.\d+)?[^\s]*)\s+Kernel Configuration"
+    )
     set_re = re.compile(r"^(CONFIG_[A-Za-z0-9_]+)=(.+)$")
     unset_re = re.compile(r"^#\s*(CONFIG_[A-Za-z0-9_]+)\s+is not set$")
 
@@ -105,9 +113,12 @@ def parse_kernel_config(text: str) -> tuple[str | None, str | None, dict[str, st
         if arch is None:
             m_hdr = header_re.match(line)
             if m_hdr:
-                arch = m_hdr.group(1)
-                version = m_hdr.group(2)
-                continue
+                matched_arch = m_hdr.group(1)
+                matched_version = m_hdr.group(2)
+                if isinstance(matched_arch, str) and isinstance(matched_version, str):
+                    arch = matched_arch
+                    version = matched_version
+                    continue
         m_set = set_re.match(line)
         if m_set:
             symbols[m_set.group(1)] = m_set.group(2).strip()
@@ -132,9 +143,7 @@ def _enabled(symbols: dict[str, str], key: str, *, allow_module: bool = True) ->
     val = symbols.get(key)
     if val == "y":
         return True
-    if allow_module and val == "m":
-        return True
-    return False
+    return bool(allow_module and val == "m")
 
 
 def audit_kernel_config(path: Path) -> KernelAuditReport:
@@ -142,7 +151,9 @@ def audit_kernel_config(path: Path) -> KernelAuditReport:
     text = _read_bounded_config(path)
     arch, version, syms = parse_kernel_config(text)
     if not syms:
-        raise KernelAuditError(f"No CONFIG_* entries found in {path}; not a Linux kernel .config.")
+        raise KernelAuditError(
+            f"No CONFIG_* entries found in {path}; not a Linux kernel .config."
+        )
 
     checks: list[KernelCheckResult] = []
 
@@ -260,7 +271,13 @@ def audit_kernel_config(path: Path) -> KernelAuditReport:
             )
         )
     else:
-        obs = "16K" if p16k else "64K" if p64k else f"CONFIG_ARM64_4K_PAGES={syms.get('CONFIG_ARM64_4K_PAGES', 'unset')}"
+        obs = (
+            "16K"
+            if p16k
+            else "64K"
+            if p64k
+            else f"CONFIG_ARM64_4K_PAGES={syms.get('CONFIG_ARM64_4K_PAGES', 'unset')}"
+        )
         checks.append(
             KernelCheckResult(
                 id="arm64_4k_pages",
@@ -282,22 +299,28 @@ def audit_kernel_config(path: Path) -> KernelAuditReport:
         "CONFIG_OVERLAY_FS",
         "CONFIG_SECCOMP",
     ]
-    missing_ns = [k for k in ns_syms if not _enabled(syms, k, allow_module=(k == "CONFIG_OVERLAY_FS"))]
+    missing_ns = [
+        k
+        for k in ns_syms
+        if not _enabled(syms, k, allow_module=(k == "CONFIG_OVERLAY_FS"))
+    ]
     checks.append(
         KernelCheckResult(
             id="containers_cgroups_namespaces",
             subsystem="runtime",
             severity="hard_blocker",
             status="pass" if not missing_ns else "fail",
-            observed="all enabled" if not missing_ns else "missing: " + ", ".join(missing_ns),
+            observed="all enabled"
+            if not missing_ns
+            else "missing: " + ", ".join(missing_ns),
             detail="Required by systemd, Steam Linux Runtime 4.0 (pressure-vessel), and non-root Lepton containers.",
         )
     )
 
     # 5. Lepton Android container binderfs
-    binder_ok = _enabled(syms, "CONFIG_ANDROID_BINDER_IPC", allow_module=False) and _enabled(
-        syms, "CONFIG_ANDROID_BINDERFS", allow_module=False
-    )
+    binder_ok = _enabled(
+        syms, "CONFIG_ANDROID_BINDER_IPC", allow_module=False
+    ) and _enabled(syms, "CONFIG_ANDROID_BINDERFS", allow_module=False)
     checks.append(
         KernelCheckResult(
             id="lepton_binderfs",
@@ -333,19 +356,23 @@ def audit_kernel_config(path: Path) -> KernelAuditReport:
                 subsystem="graphics",
                 severity="hard_blocker",
                 status="warn" if has_kgsl else "pass",
-                observed=f"DRM={syms.get('CONFIG_DRM','n')}, DRM_MSM={syms.get('CONFIG_DRM_MSM','n')}, DSI={syms.get('CONFIG_DRM_MSM_DSI','n')}, KGSL={has_kgsl}",
+                observed=f"DRM={syms.get('CONFIG_DRM', 'n')}, DRM_MSM={syms.get('CONFIG_DRM_MSM', 'n')}, DSI={syms.get('CONFIG_DRM_MSM_DSI', 'n')}, KGSL={has_kgsl}",
                 detail=detail,
             )
         )
     else:
-        extra = " Downstream Android KGSL detected; Mesa Turnip + SteamVR DRM direct mode require mainline DRM msm." if has_kgsl else ""
+        extra = (
+            " Downstream Android KGSL detected; Mesa Turnip + SteamVR DRM direct mode require mainline DRM msm."
+            if has_kgsl
+            else ""
+        )
         checks.append(
             KernelCheckResult(
                 id="graphics_drm_msm_turnip",
                 subsystem="graphics",
                 severity="hard_blocker",
                 status="fail",
-                observed=f"DRM={syms.get('CONFIG_DRM','n')}, DRM_MSM={syms.get('CONFIG_DRM_MSM','n')}, DSI={syms.get('CONFIG_DRM_MSM_DSI','n')}, SYNC_FILE={syms.get('CONFIG_SYNC_FILE','n')}, KGSL={has_kgsl}",
+                observed=f"DRM={syms.get('CONFIG_DRM', 'n')}, DRM_MSM={syms.get('CONFIG_DRM_MSM', 'n')}, DSI={syms.get('CONFIG_DRM_MSM_DSI', 'n')}, SYNC_FILE={syms.get('CONFIG_SYNC_FILE', 'n')}, KGSL={has_kgsl}",
                 detail=f"Missing mainline DRM msm / DSI / SYNC_FILE needed by Mesa Turnip on Adreno 650.{extra}",
             )
         )
@@ -359,7 +386,9 @@ def audit_kernel_config(path: Path) -> KernelAuditReport:
             subsystem="soc",
             severity="required",
             status="pass" if not missing_qcom else "fail",
-            observed="all enabled" if not missing_qcom else "missing: " + ", ".join(missing_qcom),
+            observed="all enabled"
+            if not missing_qcom
+            else "missing: " + ", ".join(missing_qcom),
             detail="Mainline Qualcomm SM8250 platform + PAS remoteproc (ADSP/CDSP/SLPI) support.",
         )
     )
