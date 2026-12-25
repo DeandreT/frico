@@ -14,7 +14,13 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_vm import ext4_root as ext4_root_mod
+from frico_vm._boot_probe_init import (
+    BOOT_PROBE_OPTIONS_NAME,
+    encode_boot_probe_options,
+)
 from frico_vm.cli import main as cli_main
 from frico_vm.ext4_root import Ext4RootError, OverlayMountSpec, build_ext4_rootfs
 from frico_vm.manifest import (
@@ -350,23 +356,66 @@ class Ext4RootTests(unittest.TestCase):
             manifest = load_manifest(mpath)
             out_img = root / "out" / "rootfs.ext4"
             out_img.parent.mkdir()
-            rep = build_ext4_rootfs(
-                manifest,
-                inputs,
-                out_img,
-                work_dir=root / "work",
-                overlays=(OverlayMountSpec(path=ov_dir),),
+            static_init = bytearray(128)
+            static_init[0:4] = ELF_MAGIC
+            static_init[4] = ELF_CLASS_64
+            static_init[5] = ELF_DATA_LSB
+            static_init[6] = 1
+            struct.pack_into(
+                "<HHIQQQIHHHHHH",
+                static_init,
+                16,
+                2,
+                ELF_MACHINE_AARCH64,
+                1,
+                0x400000,
+                64,
+                0,
+                0,
+                64,
+                56,
+                1,
+                0,
+                0,
+                0,
             )
+            struct.pack_into(
+                "<IIQQQQQQ", static_init, 64, 1, 5, 0, 0x400000, 0x400000, 128, 128, 4096
+            )
+            init_bytes = bytes(static_init)
+            with patch.object(
+                ext4_root_mod, "_build_boot_probe_init", return_value=init_bytes
+            ) as build_init:
+                rep = build_ext4_rootfs(
+                    manifest,
+                    inputs,
+                    out_img,
+                    work_dir=root / "work",
+                    overlays=(OverlayMountSpec(path=ov_dir),),
+                )
+            self.assertEqual(build_init.call_count, 1)
             self.assertTrue(rep.e2fsck_verified)
             self.assertEqual(rep.overlay_count, 1)
             self.assertEqual(rep.frico_system_packages, ("pico4-base-2026.12.4-1",))
             sys_manifest = json.loads(Path(rep.system_manifest_path).read_text(encoding="utf-8"))
-            entry_paths = {e["path"].lstrip("/") for e in sys_manifest["entries"]}
+            entry_by_path = {e["path"].lstrip("/"): e for e in sys_manifest["entries"]}
+            entry_paths = set(entry_by_path)
             self.assertIn("usr/bin/bash", entry_paths)
             self.assertIn("usr/lib/systemd/zram-generator.conf.d/50-pico4.conf", entry_paths)
             self.assertIn("usr/lib/systemd/system/frico-future.service", entry_paths)
             self.assertIn("usr/share/frico/assembly-info.json", entry_paths)
             self.assertIn("init", entry_paths)
+            self.assertIn(BOOT_PROBE_OPTIONS_NAME, entry_paths)
+            self.assertEqual(
+                entry_by_path["init"]["sha256"],
+                hashlib.sha256(init_bytes).hexdigest(),
+            )
+            self.assertEqual(
+                entry_by_path[BOOT_PROBE_OPTIONS_NAME]["sha256"],
+                hashlib.sha256(
+                    encode_boot_probe_options(expect_ext4_root=True, enable_xr=False)
+                ).hexdigest(),
+            )
 
             # Verify valid ext4 image magic & private 0600 permissions
             self.assertEqual(os.stat(out_img).st_mode & 0o777, 0o600)
@@ -375,13 +424,16 @@ class Ext4RootTests(unittest.TestCase):
             self.assertEqual(img_sha, rep.sha256)
 
             second_img = out_img.with_name("rootfs-second.ext4")
-            second = build_ext4_rootfs(
-                manifest,
-                inputs,
-                second_img,
-                work_dir=root / "work-second",
-                overlays=(OverlayMountSpec(path=ov_dir),),
-            )
+            with patch.object(
+                ext4_root_mod, "_build_boot_probe_init", return_value=init_bytes
+            ):
+                second = build_ext4_rootfs(
+                    manifest,
+                    inputs,
+                    second_img,
+                    work_dir=root / "work-second",
+                    overlays=(OverlayMountSpec(path=ov_dir),),
+                )
             self.assertTrue(second.e2fsck_verified)
             self.assertEqual(validate_ext4_image_file(second_img), image_info)
             self.assertEqual(second.sha256, img_sha)

@@ -16,6 +16,12 @@ import subprocess
 import tarfile
 from typing import Any
 
+from ._boot_probe_init import (
+    BOOT_PROBE_OPTIONS_NAME,
+    BootProbeInitError,
+    _build_boot_probe_init,
+    encode_boot_probe_options,
+)
 from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .manifest import (
     ManifestError,
@@ -73,295 +79,6 @@ class InitramfsBuildReport:
             "caller_xr_fixtures": dict(self.caller_xr_fixtures),
         }
 
-
-GUEST_INIT_SCRIPT = r"""#!/usr/bin/bash
-# SPDX-License-Identifier: MIT
-# Frico minimal isolated ARM64 guest verification init (Holo Core aarch64 userspace).
-set -u
-export PATH=/usr/bin:/bin
-BB=/usr/bin/busybox
-
-"$BB" mount -t proc proc /proc 2>/dev/null || true
-"$BB" mount -t sysfs sysfs /sys 2>/dev/null || true
-"$BB" mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-
-echo "FRICO_VM_BOOT_START=1"
-echo "FRICO_VM_UNAME_S=$("$BB" uname -s)"
-echo "FRICO_VM_UNAME_M=$("$BB" uname -m)"
-echo "FRICO_VM_UNAME_R=$("$BB" uname -r)"
-
-if [ -r /proc/version ]; then
-    IFS= read -r proc_ver < /proc/version || proc_ver=""
-    echo "FRICO_VM_PROC_VERSION=$proc_ver"
-fi
-
-if [ -r /proc/cpuinfo ]; then
-    cpu_arch=""
-    cpu_feat=""
-    while IFS= read -r line; do
-        case "$line" in
-            "CPU architecture"*)
-                [ -z "$cpu_arch" ] && cpu_arch="${line#*: }"
-                ;;
-            Features*)
-                [ -z "$cpu_feat" ] && cpu_feat="${line#*: }"
-                ;;
-        esac
-    done < /proc/cpuinfo
-    echo "FRICO_VM_CPU_ARCH=$cpu_arch"
-    echo "FRICO_VM_CPU_FEATURES=$cpu_feat"
-fi
-
-echo "FRICO_VM_PAGESIZE=$(/usr/bin/getconf PAGESIZE)"
-echo "FRICO_VM_LONG_BIT=$(/usr/bin/getconf LONG_BIT)"
-echo "FRICO_VM_GLIBC_CONF=$(/usr/bin/getconf GNU_LIBC_VERSION)"
-echo "FRICO_VM_BASH_VERSION=$BASH_VERSION"
-echo "FRICO_VM_MACHTYPE=$MACHTYPE"
-
-if [ -r /etc/os-release ]; then
-    os_id=""
-    while IFS= read -r line; do
-        case "$line" in
-            ID=*)
-                os_id="${line#ID=}"
-                ;;
-        esac
-    done < /etc/os-release
-    echo "FRICO_VM_OS_RELEASE_ID=$os_id"
-fi
-
-bash_banner=$(/usr/bin/bash --version | "$BB" head -n 1)
-echo "FRICO_VM_BASH_BANNER=$bash_banner"
-
-ldso_banner=$(/usr/lib/ld-linux-aarch64.so.1 --version | "$BB" head -n 1)
-echo "FRICO_VM_LDSO_BANNER=$ldso_banner"
-
-libc_banner=$(/usr/lib/libc.so.6 | "$BB" head -n 1)
-echo "FRICO_VM_LIBC_BANNER=$libc_banner"
-
-bb_banner=$("$BB" --help | "$BB" head -n 1)
-echo "FRICO_VM_BUSYBOX_BANNER=$bb_banner"
-
-bash_sha=$("$BB" sha256sum /usr/bin/bash)
-libc_sha=$("$BB" sha256sum /usr/lib/libc.so.6)
-ldso_sha=$("$BB" sha256sum /usr/lib/ld-linux-aarch64.so.1)
-bb_sha=$("$BB" sha256sum /usr/bin/busybox)
-echo "FRICO_VM_BASH_SHA256=${bash_sha%% *}"
-echo "FRICO_VM_LIBC_SHA256=${libc_sha%% *}"
-echo "FRICO_VM_LDSO_SHA256=${ldso_sha%% *}"
-echo "FRICO_VM_BUSYBOX_SHA256=${bb_sha%% *}"
-
-echo "FRICO_VM_LDD_BASH_BEGIN"
-/usr/lib/ld-linux-aarch64.so.1 --list /usr/bin/bash
-echo "FRICO_VM_LDD_BASH_END"
-
-# Bounded bidirectional serial handshake with host runner
-handshake_ok=0
-echo "FRICO_VM_HANDSHAKE_READY"
-if IFS= read -r -t 10 hs_line; then
-    hs_line="${hs_line%$'\r'}"
-    case "$hs_line" in
-        "FRICO_PING "*)
-            hs_nonce="${hs_line#FRICO_PING }"
-            if [ -n "$hs_nonce" ]; then
-                echo "FRICO_VM_HANDSHAKE_PONG=$hs_nonce"
-                handshake_ok=1
-            else
-                echo "FRICO_VM_HANDSHAKE_ERROR=empty_nonce"
-            fi
-            ;;
-        *)
-            echo "FRICO_VM_HANDSHAKE_ERROR=bad_command"
-            ;;
-    esac
-else
-    echo "FRICO_VM_HANDSHAKE_ERROR=timeout"
-fi
-
-# Controlled in-guest failure checks using Holo Core bash
-/usr/bin/bash -c 'exit 42'
-rc_exit=$?
-echo "FRICO_VM_FAIL_EXIT_RC=$rc_exit"
-
-/usr/bin/bash /nonexistent-frico-probe-target 2>/dev/null
-rc_missing=$?
-echo "FRICO_VM_FAIL_MISSING_RC=$rc_missing"
-
-probe_mode="${FRICO_VM_PROBE_MODE:-normal}"
-echo "FRICO_VM_PROBE_MODE=$probe_mode"
-
-if [ "$probe_mode" = "force-fail" ]; then
-    echo "FRICO_VM_FORCED_FAILURE=1"
-    echo "FRICO_VM_RESULT=FAIL"
-elif [ "$handshake_ok" -eq 1 ] && [ "$rc_exit" -eq 42 ] && [ "$rc_missing" -eq 127 ]; then
-    echo "FRICO_VM_RESULT=PASS"
-else
-    echo "FRICO_VM_RESULT=FAIL"
-fi
-
-echo "FRICO_VM_SHUTDOWN_REQUEST=1"
-"$BB" poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger 2>/dev/null || true
-"$BB" sleep 5
-"""
-
-
-GUEST_XR_BLOCK_TEMPLATE = r"""
-# Optional Holo Core libopenxr_loader + Frico ARM64 OpenXR capability probe integration
-echo "FRICO_VM_XR_ENABLED=1"
-xr_loader_sha=$("$BB" sha256sum /usr/lib/libopenxr_loader.so.1)
-xr_jsoncpp_sha=$("$BB" sha256sum /usr/lib/libjsoncpp.so.26)
-xr_stdcxx_sha=$("$BB" sha256sum /usr/lib/libstdc++.so.6)
-xr_gccs_sha=$("$BB" sha256sum /usr/lib/libgcc_s.so.1)
-xr_libm_sha=$("$BB" sha256sum /usr/lib/libm.so.6)
-xr_libdl_sha=$("$BB" sha256sum /usr/lib/libdl.so.2)
-xr_probe_sha=$("$BB" sha256sum /usr/bin/frico-xr-probe)
-xr_mock_sha=$("$BB" sha256sum /usr/lib/libfrico_mock_openxr_runtime.so)
-echo "FRICO_VM_XR_LOADER_SHA256=${xr_loader_sha%% *}"
-echo "FRICO_VM_XR_JSONCPP_SHA256=${xr_jsoncpp_sha%% *}"
-echo "FRICO_VM_XR_LIBSTDCXX_SHA256=${xr_stdcxx_sha%% *}"
-echo "FRICO_VM_XR_LIBGCC_SHA256=${xr_gccs_sha%% *}"
-echo "FRICO_VM_XR_LIBM_SHA256=${xr_libm_sha%% *}"
-echo "FRICO_VM_XR_LIBDL_SHA256=${xr_libdl_sha%% *}"
-echo "FRICO_VM_XR_PROBE_SHA256=${xr_probe_sha%% *}"
-echo "FRICO_VM_XR_MOCK_SHA256=${xr_mock_sha%% *}"
-
-echo "FRICO_VM_XR_LDD_LOADER_BEGIN"
-/usr/lib/ld-linux-aarch64.so.1 --list /usr/lib/libopenxr_loader.so.1
-echo "FRICO_VM_XR_LDD_LOADER_END"
-
-echo "FRICO_VM_XR_LDD_PROBE_BEGIN"
-/usr/lib/ld-linux-aarch64.so.1 --list /usr/bin/frico-xr-probe
-echo "FRICO_VM_XR_LDD_PROBE_END"
-
-"$BB" mkdir -p /tmp/xr_empty
-
-echo "FRICO_VM_XR_POS_JSON_BEGIN"
-HOME=/tmp/xr_empty \
-XDG_CONFIG_HOME=/tmp/xr_empty \
-XDG_CONFIG_DIRS=/tmp/xr_empty \
-XDG_DATA_HOME=/tmp/xr_empty \
-XDG_DATA_DIRS=/tmp/xr_empty \
-XR_API_LAYER_PATH=/tmp/xr_empty \
-XR_RUNTIME_JSON=/etc/openxr/frico_mock_runtime.json \
-FRICO_MOCK_PROFILE=__MOCK_PROFILE__ \
-/usr/bin/frico-xr-probe --format json 2>/dev/null
-xr_pos_rc=$?
-echo ""
-echo "FRICO_VM_XR_POS_JSON_END"
-echo "FRICO_VM_XR_POS_RC=$xr_pos_rc"
-
-echo "FRICO_VM_XR_NEG_JSON_BEGIN"
-HOME=/tmp/xr_empty \
-XDG_CONFIG_HOME=/tmp/xr_empty \
-XDG_CONFIG_DIRS=/tmp/xr_empty \
-XDG_DATA_HOME=/tmp/xr_empty \
-XDG_DATA_DIRS=/tmp/xr_empty \
-XR_API_LAYER_PATH=/tmp/xr_empty \
-XR_RUNTIME_JSON=/etc/openxr/does_not_exist_runtime.json \
-/usr/bin/frico-xr-probe --format json 2>/dev/null
-xr_neg_rc=$?
-echo ""
-echo "FRICO_VM_XR_NEG_JSON_END"
-echo "FRICO_VM_XR_NEG_RC=$xr_neg_rc"
-"""
-
-
-GUEST_EXT4_ROOT_BLOCK = r"""
-# Direct read-only ext4 rootfs verification (no initramfs)
-"$BB" mount -t tmpfs tmpfs /tmp 2>/dev/null || true
-"$BB" mount -t tmpfs tmpfs /run 2>/dev/null || true
-
-echo "FRICO_VM_EXT4_ROOT_MODE=1"
-root_fstype=""
-root_source=""
-root_majmin=""
-root_opts=""
-root_block_dev=""
-if [ -r /proc/self/mountinfo ]; then
-    while IFS= read -r mline; do
-        set -- $mline
-        if [ "${5:-}" = "/" ]; then
-            root_majmin="${3:-}"
-            vfs_opts="${6:-}"
-            shift 6
-            while [ "$#" -gt 0 ] && [ "$1" != "-" ]; do shift; done
-            if [ "${1:-}" = "-" ]; then
-                root_fstype="${2:-}"
-                root_source="${3:-}"
-                super_opts="${4:-}"
-                root_opts="${vfs_opts},${super_opts}"
-            fi
-            break
-        fi
-    done < /proc/self/mountinfo
-fi
-if [ -n "$root_majmin" ] && [ -e "/sys/dev/block/$root_majmin" ]; then
-    sys_target=$("$BB" readlink -f "/sys/dev/block/$root_majmin" 2>/dev/null || true)
-    root_block_dev="${sys_target##*/}"
-fi
-echo "FRICO_VM_ROOT_FSTYPE=$root_fstype"
-echo "FRICO_VM_ROOT_SOURCE=$root_source"
-echo "FRICO_VM_ROOT_DEV_MAJMIN=$root_majmin"
-echo "FRICO_VM_ROOT_BLOCK_DEV=$root_block_dev"
-echo "FRICO_VM_ROOT_OPTS=$root_opts"
-
-(echo "ro-probe" > /.frico_ro_probe) 2>/dev/null
-root_write_rc=$?
-echo "FRICO_VM_ROOT_WRITE_RC=$root_write_rc"
-
-if [ -r /usr/share/frico/assembly-info.json ]; then
-    echo "FRICO_VM_ASSEMBLY_INFO_PRESENT=1"
-else
-    echo "FRICO_VM_ASSEMBLY_INFO_PRESENT=0"
-fi
-
-p4_zram=$("$BB" sha256sum /usr/lib/systemd/zram-generator.conf.d/50-pico4.conf 2>/dev/null || true)
-p4_sysctl=$("$BB" sha256sum /etc/sysctl.d/50-pico4-memory.conf 2>/dev/null || true)
-p4_preset=$("$BB" sha256sum /usr/lib/systemd/system-preset/50-pico4-base.preset 2>/dev/null || true)
-echo "FRICO_VM_PICO4_ZRAM_SHA256=${p4_zram%% *}"
-echo "FRICO_VM_PICO4_SYSCTL_SHA256=${p4_sysctl%% *}"
-echo "FRICO_VM_PICO4_PRESET_SHA256=${p4_preset%% *}"
-"""
-
-
-def render_guest_init_script(
-    *,
-    enable_xr: bool = False,
-    expect_ext4_root: bool = False,
-    mock_profile: str = "steam_frame_ref",
-) -> str:
-    """Render the MIT-licensed guest PID 1 init script (baseline, optional XR, optional ext4 root)."""
-    script = GUEST_INIT_SCRIPT
-    extra_conds: list[str] = []
-
-    if expect_ext4_root:
-        boot_anchor = 'echo "FRICO_VM_BOOT_START=1"'
-        assert boot_anchor in script
-        script = script.replace(
-            boot_anchor,
-            boot_anchor + "\n" + GUEST_EXT4_ROOT_BLOCK.lstrip("\n"),
-            1,
-        )
-        extra_conds.append('[ "$root_fstype" = "ext4" ] && [ "$root_write_rc" -ne 0 ]')
-
-    if enable_xr:
-        xr_block = GUEST_XR_BLOCK_TEMPLATE.replace("__MOCK_PROFILE__", mock_profile)
-        anchor = 'probe_mode="${FRICO_VM_PROBE_MODE:-normal}"'
-        assert anchor in script
-        script = script.replace(anchor, xr_block.lstrip("\n") + "\n" + anchor, 1)
-        extra_conds.append('[ "$xr_pos_rc" -eq 0 ] && [ "$xr_neg_rc" -eq 1 ]')
-
-    if extra_conds:
-        old_cond = 'elif [ "$handshake_ok" -eq 1 ] && [ "$rc_exit" -eq 42 ] && [ "$rc_missing" -eq 127 ]; then'
-        new_cond = (
-            'elif [ "$handshake_ok" -eq 1 ] && [ "$rc_exit" -eq 42 ] && [ "$rc_missing" -eq 127 ] && '
-            + " && ".join(extra_conds)
-            + "; then"
-        )
-        assert old_cond in script
-        script = script.replace(old_cond, new_cond, 1)
-
-    return script
 
 
 def _normalize_tar_path(raw_name: str) -> str:
@@ -832,18 +549,46 @@ def build_initramfs(
     all_entries.extend(sorted(extracted, key=lambda e: e.path))
 
     if init_script is not None:
-        effective_init = init_script
+        all_entries.append(
+            CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=init_script.encode("utf-8"))
+        )
     else:
-        mock_profile = "steam_frame_ref"
-        if enable_xr and manifest.xr_profile is not None:
-            mock_profile = str(
-                manifest.xr_profile.expected_guest_xr_facts.get("mock_profile", "steam_frame_ref")
+        mock_profile: str | None = None
+        if enable_xr:
+            mock_profile = "steam_frame_ref"
+            if manifest.xr_profile is not None:
+                mock_profile = str(
+                    manifest.xr_profile.expected_guest_xr_facts.get(
+                        "mock_profile", "steam_frame_ref"
+                    )
+                )
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise InitramfsError(
+                f"Failed to create output parent directory {output_path.parent}: {exc}"
+            ) from exc
+        if not output_path.parent.is_dir():
+            raise InitramfsError(f"Output parent path is not a directory: {output_path.parent}")
+        try:
+            options_bytes = encode_boot_probe_options(
+                expect_ext4_root=False,
+                enable_xr=enable_xr,
+                mock_profile=mock_profile,
             )
-        effective_init = render_guest_init_script(enable_xr=enable_xr, mock_profile=mock_profile)
-
-    all_entries.append(
-        CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=effective_init.encode("utf-8"))
-    )
+            init_bytes = _build_boot_probe_init(output_path.parent)
+        except BootProbeInitError as exc:
+            raise InitramfsError(str(exc)) from exc
+        all_entries.extend(
+            (
+                CpioEntry(
+                    path=BOOT_PROBE_OPTIONS_NAME,
+                    mode=stat.S_IFREG | 0o400,
+                    data=options_bytes,
+                ),
+                CpioEntry(path="init", mode=stat.S_IFREG | 0o755, data=init_bytes),
+            )
+        )
 
     cpio_bytes = encode_cpio_newc(all_entries)
     _write_fresh_gzip_file(output_path, cpio_bytes)

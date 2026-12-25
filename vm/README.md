@@ -401,6 +401,7 @@ Input validation fails closed if the adapters or engine cannot be used.
 
 - **Baseline initramfs:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS"`
 - **Standalone direct `ext4`:** `PYTHONPATH=vm python3 -m frico_vm run --inputs-dir "$INPUTS" --root-mode ext4 [--enable-xr ...] [--overlay-dir DIR[:PREFIX]] [--verified-overlay-dir DIR[:PREFIX]] [--init-path /init] [--systemd-unit UNIT]`
+- **Ordinary guest `/init`:** Baseline initramfs and standalone `/init` `ext4` builds stage the locked static `aarch64-unknown-linux-musl` executable from `vm/boot-probe-init` (compiled offline with cached nightly Cargo and `rust-lld`) alongside a read-only `0400` `/frico-boot-probe-options-v1` mode file.
 - **`build-initramfs --output`:** Fresh-only (`O_CREAT | O_EXCL | O_NOFOLLOW`; refuses overwriting existing files or symlinks).
 - **`boot-probe`:** Enforces pinned kernel SHA-256 by default (validates ARM64 `Image` headers under `--allow-unpinned-kernel`) and records prebuilt initramfs provenance as `caller_provided`.
 - **Offline unit tests:** `PYTHONPATH=vm python3 -m unittest discover -s vm/tests -v`
