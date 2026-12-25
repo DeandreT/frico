@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import hashlib
 import importlib
 from io import BytesIO, StringIO
@@ -453,3 +453,48 @@ class TestUserXrTransport(unittest.TestCase):
         self.assertEqual(summary["rendered_frames_submitted"], 2)
         self.assertIn(b"FRICO_USER_XR ", console)
         self.assertEqual(graphics.POLICY, GRAPHICS_POLICY)
+
+    def test_main_json_frame_verdict_detail_and_generic_fallbacks(self) -> None:
+        sentinel = "/private/unused-xr-path"
+        flags = (
+            "--packages",
+            "--user-service-packages",
+            "--gamescope-packages",
+            "--lavapipe-packages",
+            "--kernel-gzip",
+            "--work-dir",
+        )
+        options = [item for flag in flags for item in (flag, sentinel)]
+        fake_pil = {"PIL": ModuleType("PIL"), "PIL.Image": ModuleType("PIL.Image")}
+        pillow_ctx = (
+            nullcontext() if Image is not None else patch.dict("sys.modules", fake_pil)
+        )
+        timeout = subprocess.TimeoutExpired(
+            [sentinel], 5, f"graphics_repaint\n{sentinel}\n".encode(), sentinel.encode()
+        )
+        verdict = "graphics_frame_verdict"
+        err = graphics._FrameVerdictError
+        cases: list[tuple[Exception, str, str | None]] = [
+            *[(err(c), verdict, c) for c in graphics._FRAME_VERDICT_DETAILS.values()],
+            (err(None), verdict, None),
+            (SmokeError("xr_evidence"), "xr_evidence", None),
+            (FixtureError("fixture_invalid"), "fixture_invalid", None),
+            (timeout, "xr_fixture", None),
+        ]
+        with pillow_ctx:
+            for exc, error, detail in cases:
+                captured = StringIO()
+                with (
+                    self.subTest(error=error, detail=detail),
+                    patch.object(xr, "private_work_dir", side_effect=exc),
+                    redirect_stdout(captured),
+                ):
+                    code = xr.main(options)
+                raw = captured.getvalue()
+                report = json.loads(raw)
+                self.assertEqual(code, 1)
+                self.assertNotIn(sentinel, raw)
+                self.assertEqual(report["passed"], False)
+                self.assertEqual(report["error"], error)
+                self.assertEqual(report.get("error_detail"), detail)
+                self.assertEqual("error_detail" in report, detail is not None)
