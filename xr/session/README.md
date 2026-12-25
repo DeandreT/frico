@@ -26,6 +26,24 @@ MIT-licensed offline, read-only prerequisite verifier and safe user-config seede
 | `/usr/share/glvnd/egl_vendor.d/50_mesa.json`, `/usr/lib/libEGL_mesa.so.0`, `/usr/lib/libGLX_mesa.so.0`, `/usr/lib/gbm/dri_gbm.so`, `/usr/lib/libgallium-*.so` + GLVND dispatchers (`libEGL.so.1`, `libGLESv2.so.2`, `libOpenGL.so.0`, `libGL.so.1`, `libGLdispatch.so.0`, `libGLX.so.0`, `libwayland-egl.so.1`, `libxcb-glx.so.0`, `libgbm.so.1`) | ARM64 base (`deckard-mesa-linux-aarch64`, `libglvnd`, `wayland`, `libxcb`, `lm_sensors`) | `gamescope`, `Xwayland`, OpenGL/EGL/GLX clients under `MESA_LOADER_DRIVER_OVERRIDE=zink` | Modern Mesa 26.3 direct-links `libgallium-*.so` (requiring e.g. `libsensors.so.5`) from `libEGL_mesa.so.0`, `libGLX_mesa.so.0`, and split `/usr/lib/gbm/dri_gbm.so` loaded by stub `libgbm.so.1` (no legacy `usr/lib/dri/zink_dri.so` or `libdril_dri.so` needed). Direct-linked Gallium built-in `libgbm.so.1` is also accepted; unsupported pre-split non-Gallium GBM layouts remain conservatively unverified/blocked. |
 | `/opt/steamvr/bin/linuxarm64/{vrserver,vrcompositor}` | Owner-supplied restricted Valve SteamVR ARM64 runtime | `systemd --user` (`steamvr.service`) | Restricted owner prerequisite (never bundled or downloaded by Frico). |
 
+## Steam client environment (opt-in)
+
+Add `--steam-client-env` to `seed-user-config` or to `inspect --seed-user-config-dir DIR`
+to include `home/steamos/.config/systemd/user/steam.service.d/60-pico4-env.conf`
+in the fresh private seed. Steam runs as a sibling of Gamescope and SteamVR,
+so their service environments do not reach the client. Frico selects five
+assignments from the [pinned PICO session source](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-session/steam.service.d-50-pico4.conf):
+Zink for OpenGL, Vulkan for the web helper (`STEAM_EXTRA_ARGS=-cef-use-vulkan`),
+Steam's volume handler, and `0xf0` (cores 4–7) for game and desktop launchers.
+It omits the Proton mapping hook and never starts or enables Steam.
+
+Use this option only when replacing earlier values for those five variables
+is intended. `STEAM_EXTRA_ARGS` replaces the entire earlier argument string.
+Frico never merges existing options or writes to a live home. A same-name
+user drop-in can shadow a vendor file; later assignments, `EnvironmentFile=`
+or `UnsetEnvironment=` can change the result. The seed report identifies the
+file only. `inspect` does not evaluate the effective Steam client environment.
+
 ## SteamVR User Environment
 
 Frico does not auto-activate `steamvr.service`. `frico_xr_session seed-user-config` writes an inert, environment-only user drop-in at `~/.config/systemd/user/steamvr.service.d/60-pico4-env.conf`:
@@ -72,7 +90,7 @@ Reference metadata lives in [`data/gamescope_openvr_evidence.json`](data/gamesco
 Reuses [`xr/bridge/validate_steamvr_contract.py`](../bridge/validate_steamvr_contract.py) and [`target/src/frico_target/verifier.py`](../../target/src/frico_target/verifier.py) read-only:
 
 - `inspect_session_prerequisites(base_root, target_stage, *, verify_target_manifest=True, user_config_dir=None, user_home_rel="home/steamos", redact_paths=True) -> dict`
-- `seed_user_config(target_stage, output_dir, *, user_home_rel="home/steamos", base_root=None, redact_paths=True) -> dict`
+- `seed_user_config(target_stage, output_dir, *, user_home_rel="home/steamos", base_root=None, verify_target_manifest=True, redact_paths=True, steam_client_env=False) -> dict`
 - `load_session_reference() -> dict`
 
 ```bash

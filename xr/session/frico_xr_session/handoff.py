@@ -82,6 +82,29 @@ _UNSAFE_STATUSES: frozenset[str] = frozenset(
 _EXPECTED_MONADO_OPENXR_VPATH = "usr/share/openxr/1/openxr_monado.json"
 
 
+STEAM_USER_ENV_DROPIN_REL = ".config/systemd/user/steam.service.d/60-pico4-env.conf"
+
+
+def render_inert_steam_env_dropin() -> bytes:
+    """Select only the five PICO client assignments from pico4-session 2026.12.7-1."""
+    # Steam is a sibling of Gamescope and SteamVR. Its launcher reads these
+    # masks itself; CPUAffinity= would also constrain the client process.
+    settings = {
+        "STEAM_LAUNCH_WRAPPER_AFFINITY_LIST": "0xf0",
+        "STEAM_DESKTOP_APP_AFFINITY_LIST": "0xf0",
+        "STEAM_ENABLE_VOLUME_HANDLER": "1",
+        "MESA_LOADER_DRIVER_OVERRIDE": "zink",
+        "STEAM_EXTRA_ARGS": "-cef-use-vulkan",
+    }
+    text = "[Service]\n" + "".join(
+        f"Environment={key}={value}\n" for key, value in settings.items()
+    )
+    parsed = parse_systemd_env_dropin(text, require_inert_env_only=True)
+    if not parsed["inert_env_only"] or parsed["env"] != settings:
+        raise ValueError("generated Steam client environment failed validation")
+    return text.encode("ascii")
+
+
 def render_inert_steamvr_env_dropin() -> bytes:
     """Render the explicit inert environment-only user drop-in selecting Basalt 6DoF + PICO 4 pacing."""
     lines = [

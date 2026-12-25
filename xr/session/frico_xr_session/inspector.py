@@ -539,6 +539,7 @@ def seed_user_config(
     base_root: Path | None = None,
     verify_target_manifest: bool = True,
     redact_paths: bool = True,
+    steam_client_env: bool = False,
 ) -> dict[str, Any]:
     """Generate a private owner-provisioning SteamVR user-config seed via upstream config API.
 
@@ -549,6 +550,8 @@ def seed_user_config(
     ``base_root``, ``target_stage``, ``$HOME``, and the repo. Never writes into base or actual
     home, never reuses or chmods any pre-existing path, and rejects non-default ``user_home_rel``
     values that would conflict with upstream ``/home/steamos`` paths in ``openvrpaths.vrpath``.
+    ``steam_client_env`` adds fixed steam.service assignments to this fresh seed.
+    Existing client options and unit overrides are neither read nor merged.
     """
     if user_home_rel != DEFAULT_USER_HOME_REL:
         raise SessionAuditError(
@@ -640,6 +643,10 @@ def seed_user_config(
     home_parts = contract._validate_rel_parts(DEFAULT_USER_HOME_REL, "user_home_rel")
     gen_dropin = render_inert_steamvr_env_dropin()
     dropin_parts = home_parts + tuple(STEAMVR_USER_ENV_DROPIN_REL.split("/"))
+    dropins = [(dropin_parts, gen_dropin)]
+    if steam_client_env:
+        client_parts = home_parts + tuple(handoff.STEAM_USER_ENV_DROPIN_REL.split("/"))
+        dropins.append((client_parts, handoff.render_inert_steam_env_dropin()))
     try:
         os.mkdir(out_res, 0o700)
     except FileExistsError as exc:
@@ -674,7 +681,7 @@ def seed_user_config(
                     + (".local", "share", "Steam", "config", "steamvr.vrsettings"),
                     gen_vrset,
                 ),
-                (dropin_parts, gen_dropin),
+                *dropins,
             ):
                 opened: list[int] = []
                 try:
@@ -719,7 +726,7 @@ def seed_user_config(
         shutil.rmtree(out_res, ignore_errors=True)
         raise
 
-    result = {
+    result: dict[str, Any] = {
         "seeded": True,
         "output_dir": str(out_res),
         "output_mode": "0700",
@@ -750,6 +757,13 @@ def seed_user_config(
             "auto_activation_staged": False,
         },
     }
+    if steam_client_env:
+        result["files"]["steam_env_dropin"] = (
+            f"{DEFAULT_USER_HOME_REL}/{handoff.STEAM_USER_ENV_DROPIN_REL}"
+        )
+        result["scope_boundaries"].update(
+            steam_client_env_merged=False, steam_client_effective_env_verified=False
+        )
     if redact_paths:
         pairs = _build_redaction_pairs(
             base_root=base_root, target_stage=target_stage, seed_dir=out_res
@@ -776,12 +790,21 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
         return "\n".join(lines)
 
     if cmd == "seed-user-config":
+        client = payload["files"].get("steam_env_dropin")
         return "\n".join(
             [
                 f"User Config Seed : OK ({payload['output_dir']}, mode {payload['output_mode']})",
                 f"  - {payload['files']['openvrpaths']}",
                 f"  - {payload['files']['steamvr_vrsettings']}",
                 f"  - {payload['files']['steamvr_env_dropin']} (inert Environment= only)",
+                *(
+                    [
+                        f"  - {client} (inert Environment= only)",
+                        "Steam client settings replace earlier assignments including STEAM_EXTRA_ARGS; effective overrides unchecked.",
+                    ]
+                    if client
+                    else []
+                ),
                 f"  - {payload['directories']['steam_logs']}/",
                 f"  - {payload['symlinks']['steam']['path']} -> {payload['symlinks']['steam']['target']}",
                 f"  - {payload['symlinks']['root']['path']} -> {payload['symlinks']['root']['target']}",
@@ -827,6 +850,8 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
             f"zink={payload['nested_compositor_and_graphics']['opengl_egl_zink']['zink_backing']['mode']}"
         ),
     ]
+    if "steam_env_dropin" in payload.get("user_config_seed", {}).get("files", {}):
+        lines.append(_render_text("seed-user-config", payload["user_config_seed"]))
     if payload["foss_errors"]:
         lines.append("\nFOSS Prerequisite Errors:")
         for e in payload["foss_errors"]:
@@ -896,6 +921,12 @@ def build_parser() -> argparse.ArgumentParser:
         "seed-user-config",
         help="Write validated SteamVR user-config seed into a brand-new private directory outside base/home/repo.",
     )
+    for seed_parser in (p_seed, p_ins):
+        seed_parser.add_argument(
+            "--steam-client-env",
+            action="store_true",
+            help="Include a private steam.service environment in a fresh seed. Replaces earlier values including STEAM_EXTRA_ARGS; no merge or effective override check.",
+        )
     p_seed.add_argument("--target-stage", type=Path, required=True)
     p_seed.add_argument("--output-dir", type=Path, required=True)
     p_seed.add_argument("--base-root", type=Path, default=None)
@@ -925,6 +956,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "seed-user-config":
             payload = seed_user_config(
+                steam_client_env=args.steam_client_env,
                 target_stage=args.target_stage,
                 output_dir=args.output_dir,
                 user_home_rel=args.user_home_rel,
@@ -939,6 +971,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "inspect":
+            if args.steam_client_env and args.seed_user_config_dir is None:
+                raise SessionAuditError(
+                    "--steam-client-env requires --seed-user-config-dir"
+                )
             payload = inspect_session_prerequisites(
                 base_root=args.base_root,
                 target_stage=args.target_stage,
@@ -949,6 +985,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.seed_user_config_dir is not None:
                 payload["user_config_seed"] = seed_user_config(
+                    steam_client_env=args.steam_client_env,
                     target_stage=args.target_stage,
                     output_dir=args.seed_user_config_dir,
                     user_home_rel=args.user_home_rel,
