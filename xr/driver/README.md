@@ -73,6 +73,14 @@ PYTHONPATH=xr/driver python3 -m frico_xr_driver check-stereo-frame \
   - `stereo_negative_no_service`: genuine loader + `libopenxr_monado.so` without running `monado-service` returns `XR_ERROR_RUNTIME_FAILURE`.
 - **`preserved_headless_session_control`:** confirms the existing `XR_MND_headless` path remains intact and distinct from Vulkan swapchain rendering.
 
+## Opt-in OpenVR Driver Lifecycle (`frico_xr_driver.openvr_lifecycle`)
+
+See [`OPENVR_LIFECYCLE.md`](OPENVR_LIFECYCLE.md) for the separate opt-in ARM64
+OpenVR lifecycle diagnostic, stock `-41` registration-only verification,
+full-mode refusal for stock `-41`, and the deterministic offline cross-build
+recipe for the pinned repaired simulation driver. It never runs as part of
+`run` (whose never-`Init()` contract is unchanged) or default offline tests.
+
 ## Python Integration API
 
 - `verified_driver_guest_entries(manifest, pkg_dir)` — validates archive digests, verifies ELF64 AArch64 members, and returns `CpioEntry` objects for initramfs/VM composition.
