@@ -243,6 +243,7 @@ pub fn verify_fixture(lower: &Path, merged: &Path) -> Check<()> {
 }
 
 fn reject_btrfs_only_files() -> Check<()> {
+    crate::board::reject_board_control_files()?;
     for path in ["/session-binding", "/system-observation"] {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from .base_compare import BaseCompareError, compare_base_rootfs
+from .board_layer import export_board_layer, verify_board_layer
 from .builder import (
     BundleBuildError,
     BundleVerifyError,
@@ -33,7 +34,9 @@ __all__ = [
     "build_native_bundle",
     "compare_base_rootfs",
     "compare_bundle_to_base",
+    "export_board_layer",
     "plan_native_bundle",
+    "verify_board_layer",
     "verify_kernel_inputs",
     "verify_native_bundle",
 ]

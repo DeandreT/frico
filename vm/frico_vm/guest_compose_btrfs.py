@@ -19,6 +19,19 @@ import tempfile
 from typing import TypedDict
 
 from . import _system_observation as observation_wire
+from ._board_layer import (
+    BOARD_GUEST_FAILURES,
+    MAX_BOARD_IMAGE_BYTES,
+    VerifiedBoardLayer,
+    board_qemu_command,
+    encode_board_compose_options,
+    encode_board_layer_context,
+    fingerprint_board_fd,
+    parse_board_evidence,
+    parse_board_index_summary,
+    run_bounded_fds,
+    validate_board_ext4_fd,
+)
 from ._session_binding import MARKER, POLICY, BindingRequest, SessionBinding
 from .ext4_root import _import_frico_target
 from .guest_compose import (
@@ -215,6 +228,17 @@ class BtrfsReport(_ReportBase, total=False):
     runtime_verified: bool
     system_observation: observation_wire.ObservationReport
     lower_and_merge_writes_refused: bool
+    compose_mode: str
+    board_manifest_sha256: str
+    board_image_sha256: str
+    board_image_bytes: int
+    board_index_sha256: str
+    board_features: list[str]
+    board_audio_units: list[str]
+    board_byte_identical: bool
+    board_layer_executed: bool
+    board_leaves_checked: int
+    board_receipt_sha256: str
 
 
 def _stamp(fd: int) -> tuple[int, int, int, int, int]:
@@ -296,6 +320,18 @@ def _kernel_image(path: Path, output: Path) -> None:
     output.write_bytes(raw)
 
 
+def _load_trusted_init(bootstrap: Bootstrap) -> bytes:
+    """Read and validate only the existing pinned static ARM64 compose-init ELF."""
+    with directory(bootstrap.init.parent) as parent:
+        init, _ = read_at(parent, bootstrap.init.name, MAX_INIT_BYTES)
+    if hashlib.sha256(init).hexdigest() != bootstrap.init_sha256:
+        raise ComposeError("init_pin")
+    _, _, verifier = _import_frico_target()
+    if not verifier.is_static_aarch64_dsp_elf(init):
+        raise ComposeError("init_not_static_aarch64")
+    return init
+
+
 def _initramfs(
     bootstrap: Bootstrap,
     target: TargetSnapshot,
@@ -307,13 +343,7 @@ def _initramfs(
     binding: BindingRequest | None = None,
     observation: observation_wire.ObservationRequest | None = None,
 ) -> None:
-    with directory(bootstrap.init.parent) as parent:
-        init, _ = read_at(parent, bootstrap.init.name, MAX_INIT_BYTES)
-    if hashlib.sha256(init).hexdigest() != bootstrap.init_sha256:
-        raise ComposeError("init_pin")
-    _, _, verifier = _import_frico_target()
-    if not verifier.is_static_aarch64_dsp_elf(init):
-        raise ComposeError("init_not_static_aarch64")
+    init = _load_trusted_init(bootstrap)
     entries = [
         CpioEntry(name, stat.S_IFDIR | 0o755)
         for name in ("dev", "proc", "sys", "work", "target")
@@ -345,6 +375,35 @@ def _initramfs(
             )
         )
     entries.extend(target.entries)
+    output.write_bytes(
+        gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
+    )
+
+
+def _board_initramfs(
+    bootstrap: Bootstrap,
+    board_layer: VerifiedBoardLayer,
+    nonce: str,
+    subvolid: int,
+    metadata_fixture: bool,
+    context: bytes,
+    output: Path,
+) -> None:
+    """Build the btrfs-board initramfs carrying only control files and trusted /init."""
+    init = _load_trusted_init(bootstrap)
+    options = encode_board_compose_options(nonce, subvolid, metadata_fixture)
+    entries = [
+        CpioEntry(name, stat.S_IFDIR | 0o755) for name in ("dev", "proc", "sys", "work")
+    ]
+    entries.extend(
+        (
+            CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
+            CpioEntry("init", stat.S_IFREG | 0o755, init),
+            CpioEntry("compose-options", stat.S_IFREG | 0o400, options),
+            CpioEntry("board-layer-context", stat.S_IFREG | 0o400, context),
+            CpioEntry("board-index", stat.S_IFREG | 0o400, board_layer.index_bytes),
+        )
+    )
     output.write_bytes(
         gzip.compress(encode_cpio_newc(entries), compresslevel=3, mtime=0)
     )
@@ -606,5 +665,203 @@ def compose_verified_volume(
         "error" not in report
         and report["clean_shutdown"]
         and report["system_byte_identical"]
+    )
+    return report
+
+
+@contextmanager
+def _borrow_fd(fd: int) -> Generator[int, None, None]:
+    dup_fd = os.dup(fd)
+    try:
+        yield dup_fd
+    finally:
+        os.close(dup_fd)
+
+
+def compose_verified_volume_with_board_layer(
+    volume: VerifiedVolume,
+    bootstrap: Bootstrap,
+    board_layer: VerifiedBoardLayer,
+    work_dir: Path,
+    *,
+    timeout: int = 35,
+    metadata_fixture: bool = False,
+) -> BtrfsReport:
+    """Compose a sealed Btrfs volume with a sealed read-only board-layer ext4."""
+    report = empty_report()
+    report["compose_mode"] = "btrfs-board"
+    report["board_byte_identical"] = False
+    report["board_layer_executed"] = False
+    phase = "handoff"
+    try:
+        if type(volume.length) is not int or not 0 < volume.length <= MAX_VOLUME_BYTES:
+            raise ComposeError("volume_length")
+        if not isinstance(volume.sha256, str) or not SHA256.fullmatch(volume.sha256):
+            raise ComposeError("volume_digest")
+        if not valid_subvolid(volume.subvolid):
+            raise ComposeError("subvolid")
+        if (
+            not SHA256.fullmatch(bootstrap.init_sha256)
+            or type(timeout) is not int
+            or not 1 <= timeout <= 80
+            or type(metadata_fixture) is not bool
+        ):
+            raise ComposeError("bootstrap_options")
+        if (
+            type(board_layer.image_bytes) is not int
+            or not 4096 <= board_layer.image_bytes <= MAX_BOARD_IMAGE_BYTES
+            or board_layer.image_bytes % 4096 != 0
+        ):
+            raise ComposeError("board_image_size")
+        if (
+            not isinstance(board_layer.image_sha256, str)
+            or not SHA256.fullmatch(board_layer.image_sha256)
+            or not isinstance(board_layer.index_sha256, str)
+            or not SHA256.fullmatch(board_layer.index_sha256)
+            or not isinstance(board_layer.manifest_sha256, str)
+            or not SHA256.fullmatch(board_layer.manifest_sha256)
+        ):
+            raise ComposeError("board_manifest_pin")
+        if (
+            not isinstance(board_layer.index_bytes, bytes)
+            or hashlib.sha256(board_layer.index_bytes).hexdigest()
+            != board_layer.index_sha256
+            or parse_board_index_summary(board_layer.index_bytes)
+            != board_layer.index_summary
+        ):
+            raise ComposeError("board_index_mismatch")
+
+        with _borrow(volume) as vol_fd, _borrow_fd(board_layer.image_fd) as board_fd:
+            before_vol = _fingerprint(vol_fd, volume)
+            before_board = fingerprint_board_fd(
+                board_fd,
+                expected_size=board_layer.image_bytes,
+                expected_sha256=board_layer.image_sha256,
+            )
+            report.update(
+                volume_length=volume.length,
+                volume_sha256=volume.sha256,
+                subvolid=volume.subvolid,
+                board_manifest_sha256=board_layer.manifest_sha256,
+                board_image_bytes=board_layer.image_bytes,
+                board_image_sha256=board_layer.image_sha256,
+                board_index_sha256=board_layer.index_sha256,
+                board_features=list(board_layer.index_summary.features),
+                board_audio_units=list(board_layer.index_summary.audio_units),
+            )
+            try:
+                phase = "board_ext4"
+                validate_board_ext4_fd(
+                    board_fd,
+                    board_layer.image_bytes,
+                    expected_uuid=board_layer.filesystem_uuid,
+                    expected_label=board_layer.volume_label,
+                )
+                phase = "scratch"
+                work_dir = private_work_dir(work_dir)
+                with tempfile.TemporaryDirectory(
+                    prefix="compose-btrfs-board-", dir=work_dir
+                ) as temporary:
+                    phase = "bootstrap"
+                    scratch = Path(temporary)
+                    image, initrd = scratch / "Image", scratch / "initramfs.cpio.gz"
+                    nonce = secrets.token_hex(16)
+                    context = encode_board_layer_context(
+                        nonce=nonce,
+                        subvolid=volume.subvolid,
+                        volume_sha256=volume.sha256,
+                        board_image_bytes=board_layer.image_bytes,
+                        board_image_sha256=board_layer.image_sha256,
+                        board_index_sha256=board_layer.index_sha256,
+                    )
+                    _kernel_image(bootstrap.kernel_gzip, image)
+                    _board_initramfs(
+                        bootstrap,
+                        board_layer,
+                        nonce,
+                        volume.subvolid,
+                        metadata_fixture,
+                        context,
+                        initrd,
+                    )
+                    phase = "qemu"
+                    command = board_qemu_command(
+                        "/usr/bin/qemu-system-aarch64",
+                        image,
+                        initrd,
+                        vol_fd,
+                        board_fd,
+                    )
+                    rc, stop, console = run_bounded_fds(
+                        command,
+                        fds=(vol_fd, board_fd),
+                        cwd=scratch,
+                        timeout=timeout,
+                    )
+                    evidence = parse_board_evidence(
+                        console,
+                        nonce=nonce,
+                        subvolid=volume.subvolid,
+                        volume_sha256=volume.sha256,
+                        board_layer=board_layer,
+                        metadata_fixture=metadata_fixture,
+                        allowed_failures=GUEST_FAILURES | BOARD_GUEST_FAILURES,
+                    )
+                    clean = evidence.shutdown and stop is None and rc == 0
+                    report.update(
+                        qemu_started=True,
+                        qemu_exit_code=rc,
+                        timed_out=stop == "timeout",
+                        guest_result=evidence.result,
+                        clean_shutdown=clean,
+                    )
+                    if clean and evidence.result == "pass":
+                        assert evidence.receipt_sha256 is not None
+                        report.update(
+                            board_leaves_checked=board_layer.index_summary.leaves,
+                            system_directories_checked=evidence.shared,
+                            synthetic_metadata_checked=metadata_fixture,
+                            lower_and_merge_writes_refused=True,
+                            board_receipt_sha256=evidence.receipt_sha256,
+                        )
+                    else:
+                        report["error"] = f"qemu_{stop or 'guest_failed'}"
+            finally:
+                vol_err: ComposeError | None = None
+                board_err: ComposeError | None = None
+                try:
+                    if _fingerprint(vol_fd, volume) != before_vol:
+                        vol_err = ComposeError("volume_changed")
+                    else:
+                        report["system_byte_identical"] = True
+                except ComposeError:
+                    vol_err = ComposeError("volume_changed")
+                try:
+                    if (
+                        fingerprint_board_fd(
+                            board_fd,
+                            expected_size=board_layer.image_bytes,
+                            expected_sha256=board_layer.image_sha256,
+                        )
+                        != before_board
+                    ):
+                        board_err = ComposeError("board_changed")
+                    else:
+                        report["board_byte_identical"] = True
+                except ComposeError:
+                    board_err = ComposeError("board_changed")
+                if vol_err is not None:
+                    raise vol_err
+                if board_err is not None:
+                    raise board_err
+    except ComposeError as exc:
+        report["error"] = str(exc)
+    except (OSError, ValueError, RuntimeError, ImportError, EOFError):
+        report["error"] = f"{phase}_failed"
+    report["passed"] = (
+        "error" not in report
+        and report["clean_shutdown"]
+        and report["system_byte_identical"]
+        and report.get("board_byte_identical", False)
     )
     return report

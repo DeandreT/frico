@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from .base_compare import BaseCompareError
+from .board_layer import export_board_layer, verify_board_layer
 from .builder import (
     BundleBuildError,
     BundleVerifyError,
@@ -301,6 +302,33 @@ def _render_verify_text(res: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_board_layer_text(res: dict[str, Any], *, action: str) -> str:
+    counts = res["entry_counts"]
+    features = ", ".join(res["features"]) if res["features"] else "none"
+    audio_units = ", ".join(res["audio_units"]) if res["audio_units"] else "none"
+    return "\n".join(
+        [
+            f"Frico Native PICO 4 Read-Only Board Layer ({action})",
+            f"  Schema             : {res['schema']}",
+            f"  Manifest SHA256    : {res['manifest_sha256']}",
+            f"  Image              : {res['image_filename']} ({res['image_size_bytes']} B, sha256={res['image_sha256']})",
+            f"  Index              : {res['index_filename']} ({res['index_size_bytes']} B, sha256={res['index_sha256']})",
+            f"  Ext4 identity      : label={res['volume_label']} uuid={res['filesystem_uuid']} overlay_root={res['overlay_root']}",
+            f"  Tree SHA256        : {res['tree_sha256']}",
+            f"  Features           : {features} (audio_units={audio_units})",
+            (
+                f"  Entries            : {counts['total']} total "
+                f"({counts['directories']} dirs, {counts['files']} files, {counts['symlinks']} symlinks)"
+            ),
+            (
+                f"  Boundaries         : boot_ready={res['boot_ready']}, "
+                f"flashable_image={res['flashable_image']}, "
+                f"services_activated={res['services_activated']}"
+            ),
+        ]
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="frico_native",
@@ -459,6 +487,60 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ver.add_argument("--format", choices=("text", "json"), default="text")
 
+    p_exp = sub.add_parser(
+        "export-board-layer",
+        help="Export a deterministic read-only ext4 board layer from a verified native bundle",
+    )
+    p_exp.add_argument(
+        "--bundle",
+        type=Path,
+        required=True,
+        help="Existing verified frico_native bundle directory",
+    )
+    p_exp.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Non-existent private output dir outside the repo",
+    )
+    p_exp.add_argument(
+        "--workdir",
+        "--work-dir",
+        dest="work_dir",
+        type=Path,
+        help="Private scratch parent dir outside the repo (cleaned up immediately)",
+    )
+    p_exp.add_argument("--format", choices=("text", "json"), default="text")
+
+    p_vbl = sub.add_parser(
+        "verify-board-layer",
+        help="Verify an exported read-only board layer against its verified native bundle",
+    )
+    p_vbl.add_argument(
+        "export_dir",
+        type=Path,
+        help="Existing private board-layer export directory",
+    )
+    p_vbl.add_argument(
+        "--bundle",
+        type=Path,
+        required=True,
+        help="Verified frico_native bundle directory that produced the export",
+    )
+    p_vbl.add_argument(
+        "--expected-manifest-sha256",
+        type=str,
+        default=None,
+        help="Optional SHA-256 pin for board-layer.manifest.json",
+    )
+    p_vbl.add_argument(
+        "--expected-image-sha256",
+        type=str,
+        default=None,
+        help="Optional SHA-256 pin for board-layer.ext4",
+    )
+    p_vbl.add_argument("--format", choices=("text", "json"), default="text")
+
     return parser
 
 
@@ -528,6 +610,33 @@ def main(argv: list[str] | None = None) -> int:
             res = verify_native_bundle(args.bundle_dir)
             _print_result(res, args.format, _render_verify_text)
             return 0 if res["verified"] else 2
+
+        if args.command == "export-board-layer":
+            res = export_board_layer(
+                args.bundle,
+                args.output,
+                work_dir=args.work_dir,
+            )
+            _print_result(
+                res,
+                args.format,
+                lambda payload: _render_board_layer_text(payload, action="Exported"),
+            )
+            return 0
+
+        if args.command == "verify-board-layer":
+            res = verify_board_layer(
+                args.export_dir,
+                bundle=args.bundle,
+                expected_manifest_sha256=args.expected_manifest_sha256,
+                expected_image_sha256=args.expected_image_sha256,
+            )
+            _print_result(
+                res,
+                args.format,
+                lambda payload: _render_board_layer_text(payload, action="Verified"),
+            )
+            return 0
 
         parser.error(f"Unknown command: {args.command}")
         return 2

@@ -242,7 +242,9 @@ are refused. The fixture uses ID 5; there is no default for any other volume.
 The lower-only overlay retains the ext4 route's system-first precedence,
 conflict/unsafe-lower refusals, target metadata checks, and guest-only
 unmount/poweroff. Neither layer executes. The observations for activation,
-physical boot, DRM, and Steam remain false.
+physical boot, DRM, and Steam remain false. To compose a verified PICO 4
+board-layer ext4 volume alongside the Btrfs system instead of `--target-stage`,
+see [board-layer.md](board-layer.md).
 
 #### Opt-in system observation
 
