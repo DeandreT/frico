@@ -54,7 +54,7 @@ DRIVER_GUEST_REL = "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
 MODE_REGISTRATION_ONLY: Literal["registration-only"] = "registration-only"
 MODE_FULL: Literal["full"] = "full"
 LifecycleMode = Literal["registration-only", "full"]
-DriverVariant = Literal["stock", "repaired"]
+DriverVariant = Literal["stock", "repaired", "pico-only", "controller-fixture"]
 
 GUEST_BIN = "/usr/bin/frico-openvr-lifecycle"
 GUEST_ENV = {
@@ -90,12 +90,26 @@ class RunResult(TypedDict):
 
 
 def _driver_pin(variant: DriverVariant) -> tuple[int, str, str]:
+    if variant == "pico-only":
+        return (
+            1_671_032,
+            "41dac80eacef7ad94ab0af02e8f03cca438de3fa304f42ef124ccde0d51bed98",
+            "6ae2c947bb28056ace106b9ff46355d706d292f3",
+        )
+    if variant == "controller-fixture":
+        return (
+            1_678_584,
+            "680da4004d83ffb94a0ae449e45bc7ccc436f67181bd5e05804d2eb3cdbe2b0b",
+            "031601161240df1259a192d40fcf48feb456b600",
+        )
     if variant == "stock":
         return (
             STOCK_41_DRIVER_BYTES,
             STOCK_41_DRIVER_SHA256,
             STOCK_41_DRIVER_BUILD_ID,
         )
+    if variant != "repaired":
+        raise DriverSmokeError("Unsupported driver variant")
     return (
         REPAIRED_SIMULATED_DRIVER_BYTES,
         REPAIRED_SIMULATED_DRIVER_SHA256,
@@ -210,8 +224,25 @@ def _execute(argv: list[str]) -> tuple[int, str, str]:
 def _run_case(sysroot: Path, case: str, variant: DriverVariant) -> RunResult:
     if case == "simulated" and variant == "stock":
         raise DriverSmokeError(_STOCK_41_REFUSAL)
-    if case not in ("missing-settings", "registration", "simulated"):
+    allowed = {
+        "stock": ("missing-settings", "registration"),
+        "repaired": ("missing-settings", "registration", "simulated"),
+        "pico-only": ("missing-settings", "no-hardware"),
+        "controller-fixture": (
+            "missing-settings",
+            "hmd-only",
+            "left-only",
+            "right-only",
+            "simulated",
+        ),
+    }
+    if case not in allowed[variant]:
         raise DriverSmokeError(f"Unsupported lifecycle case: {case!r}")
+    guest_env = GUEST_ENV.copy()
+    if case in ("hmd-only", "left-only"):
+        del guest_env["SIMULATED_RIGHT"]
+    if case in ("hmd-only", "right-only"):
+        del guest_env["SIMULATED_LEFT"]
     # Authenticate the exact staged driver bytes before every guest invocation so
     # no direct helper call can pass an unauthenticated shared object to QEMU.
     _verify_pinned_driver_file(
@@ -224,7 +255,7 @@ def _run_case(sysroot: Path, case: str, variant: DriverVariant) -> RunResult:
             sysroot,
             [GUEST_BIN, case, variant],
             resolve_qemu_host_libs=_resolve_qemu_host_libs,
-            guest_env=GUEST_ENV,
+            guest_env=guest_env,
         )
         code, stdout, stderr = _execute(argv)
     except (DriverSmokeError, OSError) as exc:
@@ -344,6 +375,28 @@ def _evaluate_results(
     return full_passed, full_passed
 
 
+def _prepare_guest(stage: Path, pkg_dir: Path, sdk: bytes) -> tuple[Path, int]:
+    """Compile one lifecycle host beside the intact verified stock closure."""
+    include = stage / "sdk"
+    include.mkdir()
+    (include / "openvr_driver.h").write_bytes(sdk)
+    sysroot = stage / "sysroot"
+    staged = stage_verified_sysroot(
+        load_manifest(DEFAULT_MANIFEST_PATH), pkg_dir, sysroot
+    )
+    _verify_pinned_driver_file(
+        sysroot / DRIVER_GUEST_REL, "stock", label="Staged stock driver"
+    )
+    compile_probe(
+        sysroot / GUEST_BIN.removeprefix("/"),
+        openvr_include_dir=include,
+        work_dir=stage,
+        import_vm_helpers=_import_vm_helpers,
+        lifecycle=True,
+    )
+    return sysroot, int(staged["verified_elf_members_count"])
+
+
 def run_openvr_lifecycle(
     *,
     mode: LifecycleMode,
@@ -412,18 +465,7 @@ def run_openvr_lifecycle(
     variant: DriverVariant = "repaired" if repaired_bytes is not None else "stock"
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="openvr-lifecycle-", dir=work) as temporary:
-        stage = Path(temporary)
-        include = stage / "sdk"
-        include.mkdir()
-        (include / "openvr_driver.h").write_bytes(sdk)
-        sysroot = stage / "sysroot"
-        staged = stage_verified_sysroot(manifest, pkg_dir, sysroot)
-        staged_stock = staged["verified_members"][driver_rel]
-        if (
-            staged_stock["sha256"] != STOCK_41_DRIVER_SHA256
-            or staged_stock["size"] != STOCK_41_DRIVER_BYTES
-        ):
-            raise DriverSmokeError("Staged stock driver digest mismatch")
+        sysroot, total_stock_elfs = _prepare_guest(Path(temporary), pkg_dir, sdk)
         if repaired_bytes is not None:
             target_so = sysroot / driver_rel
             target_so.write_bytes(repaired_bytes)
@@ -431,13 +473,6 @@ def run_openvr_lifecycle(
         # Re-verify actual bytes on disk inside sysroot before compiling or launching.
         _verify_pinned_driver_file(
             sysroot / driver_rel, variant, label="Staged guest driver_monado.so"
-        )
-        compile_probe(
-            sysroot / GUEST_BIN.removeprefix("/"),
-            openvr_include_dir=include,
-            work_dir=stage,
-            import_vm_helpers=_import_vm_helpers,
-            lifecycle=True,
         )
         selected_cases = (
             ("missing-settings", "registration")
@@ -447,7 +482,6 @@ def run_openvr_lifecycle(
         results = [_run_case(sysroot, case, variant) for case in selected_cases]
 
     passed, repaired_activation_verified = _evaluate_results(mode, variant, results)
-    total_stock_elfs = int(staged["verified_elf_members_count"])
     if variant == "stock":
         payload: dict[str, object] = {
             "passed": passed,

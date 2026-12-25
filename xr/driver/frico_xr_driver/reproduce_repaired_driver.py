@@ -2,9 +2,8 @@
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 """Bounded offline recipe to reproduce the pinned repaired ARM64 driver_monado.so.
 
-Reconstructs only the exact fixed diagnostic variant (Monado v25.1.0 +
-overpressure/packages 2026.12.6 phoenix/pico4-monado + single-call
-u_device_populate_function_pointers repair in simulated_hmd_create) from
+Reconstructs the original diagnostic, physical-only plugin, or its
+optional-controller fixture from Monado v25.1.0 + Overpressure 2026.12.6 and
 caller-supplied already-downloaded pinned FOSS archives. Performs no network
 access, never executes PKGBUILD, and refuses to write --output unless the
 resulting ELF matches the exact hardcoded size, SHA-256, and GNU Build ID.
@@ -23,6 +22,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from typing import Literal
 
 from frico_xr_driver._smoke_manifest import (
     DEFAULT_MANIFEST_PATH,
@@ -30,10 +30,8 @@ from frico_xr_driver._smoke_manifest import (
     load_manifest,
 )
 from frico_xr_driver.openvr_lifecycle import (
-    REPAIRED_SIMULATED_DRIVER_BUILD_ID,
-    REPAIRED_SIMULATED_DRIVER_BYTES,
-    REPAIRED_SIMULATED_DRIVER_SHA256,
     SDK_SHA256,
+    _driver_pin,
     _verify_pinned_driver_file,
 )
 from frico_xr_driver.smoke import _validate_work_dir, verify_package_inputs
@@ -559,6 +557,35 @@ def _disabled_driver_cmake_flags(cmakelists_path: Path) -> list[str]:
     return flags
 
 
+BuildVariant = Literal["repaired", "pico-only", "controller-fixture"]
+
+
+def _repair_controller_cleanup(path: Path) -> None:
+    """Apply to the exact post-Overpressure Monado source (BSL-1.0)."""
+    src = path.read_bytes()
+    if hashlib.sha256(src).hexdigest() != (
+        "2480e72544fb420bf19c28eced9bee2b333d62c5e073d3a137c9c84c30728d7a"
+    ):
+        raise DriverSmokeError("Unexpected patched ovrd_driver.cpp SHA-256")
+    # Init conditionally allocates each wrapper. Deactivate joins pose threads;
+    # Cleanup owns the wrappers, while xrt_system_devices owns their devices.
+    old = b"\tm_left->m_xdev = NULL;\n\tm_right->m_xdev = NULL;"
+    new = b"\tdelete m_left;\n\tm_left = nullptr;\n\tdelete m_right;\n\tm_right = nullptr;"
+    if src.count(old) != 1:
+        raise DriverSmokeError("Unexpected Monado controller teardown")
+    src = src.replace(old, new)
+    # The pose loops read the stop flag on another thread. Reclaim each
+    # heap-allocated thread only after Deactivate has joined it.
+    src = src.replace(
+        b"bool m_poseUpdating = true;", b"std::atomic<bool> m_poseUpdating{true};"
+    )
+    src = src.replace(
+        b"m_poseUpdateThread->join();",
+        b"m_poseUpdateThread->join(); delete m_poseUpdateThread; m_poseUpdateThread = nullptr;",
+    )
+    path.write_bytes(src)
+
+
 def reproduce_repaired_driver(
     *,
     pkg_dir: Path,
@@ -567,8 +594,11 @@ def reproduce_repaired_driver(
     work_dir: Path,
     output: Path,
     jobs: int = 4,
+    variant: BuildVariant = "repaired",
 ) -> dict[str, object]:
     """Deterministically build and pin-verify the repaired ARM64 driver_monado.so."""
+    if variant not in ("repaired", "pico-only", "controller-fixture"):
+        raise DriverSmokeError("Unsupported build variant")
     if not (MIN_JOBS <= jobs <= MAX_JOBS):
         raise DriverSmokeError(f"--jobs must be between {MIN_JOBS} and {MAX_JOBS}")
     tools = _check_host_prerequisites()
@@ -682,9 +712,14 @@ def reproduce_repaired_driver(
             shutil.copyfile(overpressure_dir / filename, pico4_dst / filename)
             (pico4_dst / filename).chmod(0o644)
 
-        _apply_simulated_hmd_repair(
-            monado_dir / "src/xrt/drivers/simulated/simulated_hmd.c"
-        )
+        if variant != "repaired":
+            _repair_controller_cleanup(
+                monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp"
+            )
+        if variant != "pico-only":
+            _apply_simulated_hmd_repair(
+                monado_dir / "src/xrt/drivers/simulated/simulated_hmd.c"
+            )
         _stabilize_bindings_generator(
             monado_dir / "src/xrt/auxiliary/bindings/bindings.py"
         )
@@ -715,7 +750,9 @@ def reproduce_repaired_driver(
             f"-DUDEV_ROOT_DIR={sysroot_dir}/usr",
             f"-DLIBUSB1_ROOT_DIR={sysroot_dir}/usr",
             "-DXRT_BUILD_DRIVER_PICO4=ON",
-            "-DXRT_BUILD_DRIVER_SIMULATED=ON",
+            "-DXRT_BUILD_DRIVER_SIMULATED=OFF"
+            if variant == "pico-only"
+            else "-DXRT_BUILD_DRIVER_SIMULATED=ON",
             *off_flags,
             "-DXRT_FEATURE_STEAMVR_PLUGIN=ON",
             "-DXRT_HAVE_OPENCV=ON",
@@ -779,18 +816,20 @@ def reproduce_repaired_driver(
 
         # Fail cleanly without creating --output unless the exact hardcoded pin matches.
         verified_bytes = _verify_pinned_driver_file(
-            candidate, "repaired", label="Reproduced ARM64 driver_monado.so"
+            candidate, variant, label="Reproduced ARM64 driver_monado.so"
         )
         with resolved_output.open("xb") as out_stream:
             out_stream.write(verified_bytes)
         resolved_output.chmod(0o755)
 
+    size, sha, build_id = _driver_pin(variant)
     return {
         "passed": True,
+        "variant": variant,
         "output": str(resolved_output),
-        "bytes": REPAIRED_SIMULATED_DRIVER_BYTES,
-        "sha256": REPAIRED_SIMULATED_DRIVER_SHA256,
-        "elf_build_id": REPAIRED_SIMULATED_DRIVER_BUILD_ID,
+        "bytes": size,
+        "sha256": sha,
+        "elf_build_id": build_id,
         "monado_commit": MONADO_COMMIT,
         "overpressure_commit": OVERPRESSURE_COMMIT,
         "verified_closure_packages": len(manifest.packages),
@@ -806,6 +845,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument(
+        "--variant",
+        choices=("repaired", "pico-only", "controller-fixture"),
+        default="repaired",
+    )
     args = parser.parse_args(argv)
     try:
         report = reproduce_repaired_driver(
@@ -815,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
             work_dir=args.work_dir,
             output=args.output,
             jobs=args.jobs,
+            variant=args.variant,
         )
         print(json.dumps(report))
         return 0

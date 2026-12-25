@@ -54,6 +54,10 @@ unsafe extern "C" {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Case {
     Simulated,
+    HmdOnly,
+    LeftOnly,
+    RightOnly,
+    NoHardware,
     Registration,
     MissingSettings,
 }
@@ -62,8 +66,22 @@ impl Case {
     fn name(self) -> &'static str {
         match self {
             Self::Simulated => "simulated",
+            Self::HmdOnly => "hmd-only",
+            Self::LeftOnly => "left-only",
+            Self::RightOnly => "right-only",
+            Self::NoHardware => "no-hardware",
             Self::Registration => "registration",
             Self::MissingSettings => "missing-settings",
+        }
+    }
+
+    fn devices(self) -> [bool; 3] {
+        match self {
+            Self::NoHardware | Self::MissingSettings => [false; 3],
+            Self::HmdOnly => [true, false, false],
+            Self::LeftOnly => [true, true, false],
+            Self::RightOnly => [true, false, true],
+            Self::Simulated | Self::Registration => [true; 3],
         }
     }
 }
@@ -72,6 +90,8 @@ impl Case {
 enum DriverVariant {
     Stock,
     Repaired,
+    PicoOnly,
+    ControllerFixture,
 }
 
 impl DriverVariant {
@@ -79,6 +99,8 @@ impl DriverVariant {
         match self {
             Self::Stock => "stock",
             Self::Repaired => "repaired",
+            Self::PicoOnly => "pico-only",
+            Self::ControllerFixture => "controller-fixture",
         }
     }
 
@@ -86,6 +108,14 @@ impl DriverVariant {
         match self {
             Self::Stock => (STOCK_41_BYTES, STOCK_41_SHA256),
             Self::Repaired => (REPAIRED_BYTES, REPAIRED_SHA256),
+            Self::PicoOnly => (
+                1_671_032,
+                "41dac80eacef7ad94ab0af02e8f03cca438de3fa304f42ef124ccde0d51bed98",
+            ),
+            Self::ControllerFixture => (
+                1_678_584,
+                "680da4004d83ffb94a0ae449e45bc7ccc436f67181bd5e05804d2eb3cdbe2b0b",
+            ),
         }
     }
 }
@@ -103,7 +133,16 @@ fn validate_case_variant(case: Case, variant: DriverVariant) -> Result<(), Strin
                 .into(),
         );
     }
-    Ok(())
+    match (case, variant) {
+        (Case::MissingSettings, _)
+        | (Case::NoHardware, DriverVariant::PicoOnly)
+        | (Case::Registration, DriverVariant::Stock | DriverVariant::Repaired)
+        | (Case::Simulated, DriverVariant::Repaired | DriverVariant::ControllerFixture)
+        | (Case::HmdOnly | Case::LeftOnly | Case::RightOnly, DriverVariant::ControllerFixture) => {
+            Ok(())
+        }
+        _ => Err("case incompatible with pinned driver".into()),
+    }
 }
 
 fn verify_driver_digest(
@@ -247,13 +286,21 @@ impl Runner {
             }
             return result;
         }
+        if self.case == Case::NoHardware {
+            // VRInitError_Init_HmdNotFound. Never activate a fallback device.
+            if init == 108 && devices == [0; 3] && state.error.is_none() {
+                result.safe_to_unload = true;
+            } else {
+                result.error = Some("PICO-only driver failed to reject missing hardware");
+            }
+            return result;
+        }
         if init != 0 {
             result.error = Some("real driver Init failed");
             return result;
         }
-        if devices.contains(&0) {
-            // The pinned provider's Cleanup dereferences both controller objects.
-            result.error = Some("expected simulated HMD and both WMR controllers before Cleanup");
+        if devices.map(|p| p != 0) != self.case.devices() {
+            result.error = Some("unexpected HMD or controller registration set");
             return result;
         }
         drop(state);
@@ -263,7 +310,7 @@ impl Runner {
         } else {
             self.probe_activation(devices, &mut result);
         }
-        // SAFETY: successful Init, both controllers present, and no active driver threads.
+        // SAFETY: successful Init, exact device set for this pin, no active driver threads.
         unsafe { frico_lifecycle_cleanup(self.provider) };
         result.cleanup_returned = true;
         result.safe_to_unload = true;
@@ -298,6 +345,9 @@ impl Runner {
 
     fn probe_activation(&self, devices: [usize; 3], result: &mut Outcome) {
         for (index, device) in devices.into_iter().enumerate() {
+            if device == 0 {
+                continue;
+            }
             self.events.lock().unwrap().active[index] = true;
             // SAFETY: Init registered this pointer, and the provider still owns it.
             let error = unsafe { frico_lifecycle_activate(device as *mut c_void, index as u32) };
@@ -324,18 +374,18 @@ impl Runner {
         }
         let state = self.events.lock().unwrap();
         result.error = result.error.or(state.error).or_else(|| {
-            (state.activated != [true; 3]
+            let expected = self.case.devices();
+            (state.activated != expected
                 || state.poses[0] < 3
-                || state.poses[1] == 0
-                || state.poses[2] == 0
+                || state.poses.map(|n| n > 0) != expected
                 || !state.moved
                 || state.polls != result.frames
                 || result.frames < 2
                 || !state.eye_transform
-                || state.properties.contains(&0)
-                || !state.input_requested
-                || state.input_component_count() == 0
-                || state.deactivated != [true; 3])
+                || state.properties.map(|n| n > 0) != expected
+                || (self.case != Case::HmdOnly
+                    && (!state.input_requested || state.input_component_count() == 0))
+                || state.deactivated != expected)
                 .then_some("missing valid pose, frame, activation, or teardown evidence")
         });
     }
@@ -358,8 +408,7 @@ impl Runner {
                 if state.error.is_some()
                     || (frames >= 2
                         && state.poses[0] >= 3
-                        && state.poses[1] >= 1
-                        && state.poses[2] >= 1
+                        && state.poses.map(|n| n > 0) == self.case.devices()
                         && state.moved)
                 {
                     break;
@@ -377,12 +426,18 @@ extern "C" fn run_context(runner: *const c_void, context: *mut c_void) {
     assert!(runner.outcome.set(runner.run(context)).is_ok());
 }
 
-fn check_sandbox() -> Result<(), String> {
+fn check_sandbox(case: Case) -> Result<(), String> {
+    // Set SIMULATED_ENABLE even for the PICO-only negative control: a
+    // simulation-capable build would select the simulated builder.
+    let hands = case.devices();
+    let selected = |i: usize| {
+        (hands[i] || matches!(case, Case::MissingSettings | Case::NoHardware)).then(|| "wmr".into())
+    };
     if !cfg!(target_arch = "aarch64")
         || env::var("FRICO_OPENVR_LIFECYCLE").as_deref() != Ok("1")
         || env::var("SIMULATED_ENABLE").as_deref() != Ok("1")
-        || env::var("SIMULATED_LEFT").as_deref() != Ok("wmr")
-        || env::var("SIMULATED_RIGHT").as_deref() != Ok("wmr")
+        || env::var_os("SIMULATED_LEFT") != selected(1)
+        || env::var_os("SIMULATED_RIGHT") != selected(2)
     {
         return Err("use the opt-in isolated ARM64 lifecycle launcher".into());
     }
@@ -403,7 +458,7 @@ fn check_sandbox() -> Result<(), String> {
 }
 
 fn probe(case: Case, variant: DriverVariant) -> Result<Value, String> {
-    check_sandbox()?;
+    check_sandbox(case)?;
     // SAFETY: pure read-only comparison of compiled OpenVR SDK version constants.
     if !unsafe { frico_lifecycle_abi_ok() } {
         return Err("compiled OpenVR header ABI versions do not match pinned 1.16.8".into());
@@ -453,7 +508,7 @@ fn probe(case: Case, variant: DriverVariant) -> Result<Value, String> {
         "executed_driver_variant": verified.variant.name(),
         "executed_driver_sha256": verified.sha256,
         "executed_driver_bytes": verified.bytes,
-        "activation_verified": case == Case::Simulated && verified.variant == DriverVariant::Repaired && error.is_none(),
+        "activation_verified": state.activated[0] && error.is_none(),
         "error": error,
         "init_result": outcome.init,
         "devices": DEVICES.iter().zip(state.devices)
@@ -482,6 +537,14 @@ fn main() -> ExitCode {
         [c, v] => {
             let case = if c == "simulated" {
                 Case::Simulated
+            } else if c == "hmd-only" {
+                Case::HmdOnly
+            } else if c == "left-only" {
+                Case::LeftOnly
+            } else if c == "right-only" {
+                Case::RightOnly
+            } else if c == "no-hardware" {
+                Case::NoHardware
             } else if c == "registration" {
                 Case::Registration
             } else if c == "missing-settings" {
@@ -493,6 +556,10 @@ fn main() -> ExitCode {
                 DriverVariant::Stock
             } else if v == "repaired" {
                 DriverVariant::Repaired
+            } else if v == "pico-only" {
+                DriverVariant::PicoOnly
+            } else if v == "controller-fixture" {
+                DriverVariant::ControllerFixture
             } else {
                 return ExitCode::from(2);
             };
@@ -529,6 +596,22 @@ mod tests {
     fn compiled_sdk_matches_pinned_interface_versions() {
         // SAFETY: pure read-only comparison of compiled OpenVR SDK version constants.
         assert!(unsafe { frico_lifecycle_abi_ok() });
+    }
+
+    #[test]
+    fn optional_controller_cases_require_their_own_fixture() {
+        for case in [Case::HmdOnly, Case::LeftOnly, Case::RightOnly] {
+            for variant in [
+                DriverVariant::Stock,
+                DriverVariant::Repaired,
+                DriverVariant::PicoOnly,
+            ] {
+                assert!(validate_case_variant(case, variant).is_err());
+            }
+            assert!(validate_case_variant(case, DriverVariant::ControllerFixture).is_ok());
+        }
+        assert!(validate_case_variant(Case::Simulated, DriverVariant::PicoOnly).is_err());
+        assert!(validate_case_variant(Case::NoHardware, DriverVariant::ControllerFixture).is_err());
     }
 
     #[test]
