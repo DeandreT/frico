@@ -307,6 +307,62 @@ still exits `2` even if an observation is present; composition exit `0` never
 means that observation established a native client. Neither input layer
 executes. This opt-in is independent of the synthetic policy below.
 
+##### Packaged Steam Frame session configuration (`steam-frame-packaged-session-v1`)
+
+To recognize the published MIT Valve Steam Frame session configuration
+(`deckard-steamvr-session` `1.6.1-8`, `aarch64`) separately from installed
+client, selection, or runtime readiness, pass the same paired
+`--system-observation-profile` and `--system-observation-sha256` flags using
+an exact single-line ASCII opt-in file:
+
+```text
+steam-frame-packaged-session-v1
+```
+
+(32 bytes including the trailing LF) with a static ARM64 `compose-init` built
+with `--features system-observation`. The host binds the exact policy, nonce,
+subvolume, volume SHA-256, target manifest SHA-256, target index SHA-256, and
+profile SHA-256 into the guest request and rejects cross-policy, partial,
+duplicate, reordered, or internally conflicting receipts.
+
+PID 1 checks the seven compiled-in public pins (exact path, mode, size, and
+SHA-256) on the confined read-only system lower without following symlinks,
+accepting hardlinks or special files, crossing mounts or nested Btrfs
+subvolumes, executing any file, or interpreting shell/desktop syntax:
+
+- `/etc/sddm.conf.d/steamos.conf` (`0644`, 105 B)
+- `/usr/share/wayland-sessions/gamescope-wayland.desktop` (`0644`, 205 B)
+- `/usr/bin/start-gamescope-session` (`0755`, 1607 B)
+- `/usr/lib/systemd/user/gamescope-session.target` (`0644`, 446 B)
+- `/usr/lib/systemd/user/gamescope-session.service` (`0644`, 1079 B)
+- `/usr/lib/steamos/gamescope-session` (`0755`, 4074 B)
+- `/usr/lib/steamos/gamescope-onready` (`0755`, 676 B)
+
+Provenance and limits: those seven public digests come from the official Valve
+HTTPS `deckard-arch-hotfixes-release-0.3` repository metadata (`CSIZE` and
+`SHA256SUM`) and internal `.MTREE`; no detached PGP signature is published on
+that channel. Matching these files confirms only the packaged session
+configuration on the read-only system lower—not real SDDM/systemd runtime
+resolution, an installed Steam client or SteamVR runtime, or physical
+readiness.
+
+`system_observation` emits only fixed redacted tokens and reports packaged
+file match (`packaged_files` plus all seven roles) independently from:
+
+- `sddm_vendor_configs`: competing `*.conf` entries under `/usr/lib/sddm/sddm.conf.d`
+- `sddm_etc_configs`: `/etc/sddm.conf` or additional `*.conf` entries under `/etc/sddm.conf.d`
+- `desktop_duplicates`: duplicate `gamescope-wayland.desktop` in `/usr/share/xsessions`, `/usr/local/share/wayland-sessions`, or `/usr/local/share/xsessions`
+- `systemd_unit_overrides`: masks (`-> /dev/null` or zero-byte unit files), higher-precedence unit overrides, or unit-specific `.d/*.conf` drop-ins across persistent system user-unit directories for `gamescope-session.target`, `gamescope-session.service`, `steamvr.service`, and `steam.service` (ignoring unrelated `.wants` siblings, normal vendor `steamvr.service`/`steam.service`, and private home directories)
+- `systemd_broad_dropins`: prefix (`gamescope-.target.d`, `gamescope-.service.d`) and type-wide (`target.d`, `service.d`) `.conf` drop-ins across those system user-unit directories
+
+Because observation runs on the verified `noexec` system lower before target
+conflict checks, packaged file matches and configuration conflicts are
+preserved even when composition fails on a target-tree collision.
+`tests.guest_packaged_session_wired` verifies clean, vendor-default,
+override/mask/broad-drop-in, altered/missing/mode/symlink, and target-failure
+cases offline on synthetic Btrfs lowers without mounting on the host or
+redistributing package files.
+
 #### Synthetic effective-session binding
 
 For the opt-in `synthetic-steam-session-v1` policy, use a `compose-init`

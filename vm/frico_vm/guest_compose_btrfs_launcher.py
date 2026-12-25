@@ -304,10 +304,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--session-binding-pins", type=Path, help="opt in with the five synthetic main digests")
     parser.add_argument("--session-binding-sha256", type=_pin, help="independent SHA-256 of the synthetic pins file")
     parser.add_argument(
-        "--system-observation-profile", type=Path, help="opt in with a private system-only selection profile"
+        "--system-observation-profile",
+        type=Path,
+        help="opt in with a pinned system observation profile (steam-frame-system-observation-v1 or steam-frame-packaged-session-v1)",
     )
     parser.add_argument(
-        "--system-observation-sha256", type=_pin, help="independent SHA-256 of the system observation profile"
+        "--system-observation-sha256",
+        type=_pin,
+        help="independent SHA-256 of the system observation profile file",
     )
     return parser
 
