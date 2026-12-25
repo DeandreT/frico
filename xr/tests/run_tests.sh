@@ -589,10 +589,11 @@ from pathlib import Path
 import sys
 from frico_xr_driver.stereo_frame import _compile_headless_client
 
-work, headers, output, arch = sys.argv[1:]
+work, headers, output, arch, *timeout = sys.argv[1:]
+build_limits = {"timeout_seconds": int(timeout[0])} if timeout else {}
 _compile_headless_client(Path(output), work_dir=Path(work), openxr_include_dir=Path(headers),
-                         arch=arch, glibc_target="aarch64-linux-gnu.2.31")
-' "${TMPD}" "${OPENXR_INCLUDE_DIR}" "$1" "$2"
+                         arch=arch, glibc_target="aarch64-linux-gnu.2.31", **build_limits)
+' "${TMPD}" "${OPENXR_INCLUDE_DIR}" "$@"
 }
 build_headless "${TMPD}/frico-xr-headless-session-check" host
 echo "PASS: sandbox supervisor and headless session check compile cleanly on host"
@@ -602,7 +603,8 @@ if command -v zig >/dev/null 2>&1; then
     export ZIG_LOCAL_CACHE_DIR="${TMPD}/zig-local"
     export ZIG_GLOBAL_CACHE_DIR="${TMPD}/zig-global"
 
-    build_headless "${TMPD}/frico-xr-headless-session-check-aarch64" aarch64
+    # A cold ARM64 cross-build also compiles the Rust standard library.
+    build_headless "${TMPD}/frico-xr-headless-session-check-aarch64" aarch64 180
     file "${TMPD}/frico-xr-headless-session-check-aarch64" | grep -q "ARM aarch64"
     echo "PASS: frico-xr-headless-session-check-aarch64 cross-compiled cleanly"
 
