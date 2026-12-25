@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
-"""Render isolated guest probe, report and transient unit scripts."""
+"""Render isolated guest probes and transient systemd units."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from ._native_boot_contract import (
     STANDALONE_UNIT_REL,
 )
 from .runner import MAX_MONADO_STDERR_CHARS
+
+NATIVE_GUEST_REPORT_PATH = "/run/frico-native-check/report"
 
 
 def render_native_standalone_unpriv_script() -> str:
@@ -565,58 +567,6 @@ fi
 """
 
 
-def render_native_guest_report_script(
-    *,
-    ephemeral_overlay: bool = False,
-    has_standalone_session: bool = False,
-) -> str:
-    """Render ephemeral /run/frico-native-check/report.sh to query genuine PID 1 states before poweroff."""
-    pairs = [
-        '"OK:frico-native-ok.service"',
-        '"FAIL:frico-native-deliberate-fail.service"',
-        '"PROBE:frico-native-probe.service"',
-    ]
-    if ephemeral_overlay:
-        pairs.extend(
-            [
-                '"SYSUSERS:systemd-sysusers.service"',
-                '"LDCONFIG:ldconfig.service"',
-                '"RANDOMSEED:systemd-random-seed.service"',
-                '"DBUSSOCK:dbus.socket"',
-                '"DBUSBROKER:dbus-broker.service"',
-                '"LOGIND:systemd-logind.service"',
-            ]
-        )
-        if has_standalone_session:
-            pairs.append('"UNPRIVSA:frico-native-standalone-unpriv.service"')
-    pair_list = " ".join(pairs)
-    failed_units_status = 'echo "FRICO_NATIVE_FAILED_UNITS_RC=$failed_units_rc"' if ephemeral_overlay else ""
-    return f"""#!/usr/bin/bash
-# SPDX-License-Identifier: MIT
-# Ephemeral report script querying genuine systemd PID 1 unit states before clean poweroff.
-set -u
-export PATH=/usr/bin:/bin
-
-for pair in {pair_list}; do
-    tag="${{pair%%:*}}"
-    unit="${{pair#*:}}"
-    echo "FRICO_NATIVE_${{tag}}_ACTIVE_STATE=$(/usr/bin/systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${{tag}}_SUB_STATE=$(/usr/bin/systemctl show -p SubState --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${{tag}}_RESULT=$(/usr/bin/systemctl show -p Result --value "$unit" 2>/dev/null || true)"
-    echo "FRICO_NATIVE_${{tag}}_EXIT_STATUS=$(/usr/bin/systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null || true)"
-done
-
-echo "FRICO_NATIVE_FAILED_UNITS_BEGIN"
-/usr/bin/systemctl list-units --failed --no-legend --no-pager --plain --full 2>/dev/null
-failed_units_rc=$?
-echo "FRICO_NATIVE_FAILED_UNITS_END"
-{failed_units_status}
-echo "FRICO_NATIVE_REPORT_COMPLETE=1"
-echo "FRICO_NATIVE_SHUTDOWN_REQUEST=1"
-exit 0
-"""
-
-
 def _render_ephemeral_systemd_units(
     *,
     ephemeral_overlay: bool = False,
@@ -639,10 +589,12 @@ def _render_ephemeral_systemd_units(
         "frico-native-deliberate-fail.service",
         "frico-native-probe.service",
     ]
+    report_args = ["overlay" if ephemeral_overlay else "strict"]
     if ephemeral_overlay:
         bus_units = ["dbus.socket", "dbus.service"]
         if request_logind:
             bus_units.append(LOGIND_UNIT)
+            report_args.append("--logind")
         target_wants = bus_units + target_wants
         probe_after.extend(bus_units)
         report_deps = bus_units + report_deps
@@ -650,6 +602,7 @@ def _render_ephemeral_systemd_units(
             target_wants.append("frico-native-standalone-unpriv.service")
             probe_after.append("frico-native-standalone-unpriv.service")
             report_deps.append("frico-native-standalone-unpriv.service")
+            report_args.append("--standalone")
 
     units = {
         NATIVE_BOOT_TARGET: f"""# SPDX-License-Identifier: MIT
@@ -712,7 +665,7 @@ FailureAction=poweroff
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bash /run/frico-native-check/report.sh
+ExecStart={NATIVE_GUEST_REPORT_PATH} {" ".join(report_args)}
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console

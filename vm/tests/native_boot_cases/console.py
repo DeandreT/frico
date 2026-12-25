@@ -46,6 +46,8 @@ class EvaluationOverrides(TypedDict, total=False):
     ext4_sha256_after: str
     expect_external_xr_probe: bool
     expect_external_driver_probe: bool
+    incomplete_report: bool
+    timed_out: bool
 
 
 class NativeBootConsoleCases(unittest.TestCase):
@@ -154,6 +156,8 @@ class NativeBootConsoleCases(unittest.TestCase):
             ({"root_write_rc": "0"}, {}, "ro_root_write_blocked"),
             ({"digest_overrides": {"usr/lib/systemd/systemd": "0" * 64}}, {}, "native_file_digests_match_manifest"),
             ({"fail_exit": "0"}, {}, "native_systemd_deliberate_fail_service"),
+            ({}, {"incomplete_report": True}, "clean_systemd_poweroff"),
+            ({}, {"timed_out": True}, "qemu_clean_exit"),
             (
                 {"failed_units": ["systemd-journald.service loaded failed failed Journal Service"]},
                 {},
@@ -182,12 +186,17 @@ class NativeBootConsoleCases(unittest.TestCase):
         ]
         for c_ov, ev_ov, expected_fail in negatives:
             cn, edn, epn, ltn = _build_valid_native_console(**c_ov)
+            if ev_ov.get("incomplete_report"):
+                cn = cn.replace(
+                    "FRICO_NATIVE_REPORT_COMPLETE=1",
+                    "FRICO_NATIVE_REPORT_ERROR=FAILED_UNITS:timeout\nFRICO_NATIVE_REPORT_COMPLETE=0",
+                )
             _, ch_n, fl_n, _, _, _, _, _ = evaluate_native_boot_console(
                 cn,
                 nonce="frico-natnonce",
                 handshake_sent=True,
                 qemu_exit_code=0,
-                timed_out=False,
+                timed_out=ev_ov.get("timed_out", False),
                 ext4_sha256_before=ext4_sha,
                 ext4_sha256_after=ev_ov.get("ext4_sha256_after", ext4_sha),
                 ext4_size_before=155189248,

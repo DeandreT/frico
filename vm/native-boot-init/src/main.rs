@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod payload;
+mod report;
 
 type BootResult<T = ()> = Result<T, &'static str>;
 
@@ -26,9 +27,11 @@ const TMPFS_FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV;
 
 fn main() -> ExitCode {
     // SAFETY: geteuid takes no arguments.
-    if !cfg!(target_arch = "aarch64") || std::process::id() != 1 || unsafe { libc::geteuid() } != 0
-    {
+    if !cfg!(target_arch = "aarch64") || unsafe { libc::geteuid() } != 0 {
         return ExitCode::FAILURE;
+    }
+    if std::process::id() != 1 {
+        return report::run();
     }
     if let Err(reason) = check_guest() {
         stop(reason, false);
