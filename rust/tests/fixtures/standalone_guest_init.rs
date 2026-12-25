@@ -4,7 +4,7 @@
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, chown};
+use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{self, Command, Output, Stdio};
@@ -85,6 +85,9 @@ fn ready() {
             "\"proves_runtime_rendering_or_tracking\": false",
             "\"proves_physical_thermal_or_battery_safety\": false",
             "Caller read/write access verified for DPU primary card0 (226:0) and render renderD128 (226:128)",
+            "5c00000.remoteproc (remoteproc0) reports state='running' and recovery='enabled', and FastRPC SDSP channel matches /dev/fastrpc-sdsp (10:122)",
+            "spidev0.0 (153:0), ttyHS1 (240:1), 4 CAMSS video nodes, media0 (241:0), and 4 bound OV7251 tracking sensors verified",
+            "bound GD32 UART1 /dev/ttyHS1 (240:1) without opening serial node",
         ],
         &[],
         true,
@@ -148,11 +151,18 @@ fn verify() {
         "/dev/video1",
         "/dev/video2",
         "/dev/video3",
+        "/dev/video32",
+        "/dev/video33",
+        "/dev/video34",
+        "/dev/video35",
         "/dev/media0",
         "/fixture-wrong-render",
+        "/fixture-wrong-spi",
+        "/fixture-tty-fifo",
     ] {
         chown(path, Some(UID), Some(UID)).unwrap();
     }
+    // Deliberately keep /dev/fastrpc-sdsp root-only (0600) to prove ordinary users need no RW access.
     ready();
     assert_case(
         &call(&[
@@ -196,6 +206,11 @@ fn verify() {
         b"1024x768\n",
         "card0-DSI-1 does not advertise 4320x2160",
     );
+    replace_text(
+        "/sys/class/remoteproc/remoteproc0/recovery",
+        b"disabled\n",
+        "SLPI remoteproc recovery is 'disabled'",
+    );
 
     let primary = "/dev/dri/card0";
     fs::rename(primary, "/fixture-original-card").unwrap();
@@ -209,6 +224,40 @@ fn verify() {
     fs::rename("/fixture-wrong-render", render).unwrap();
     blocked("/dev/dri/renderD128: device number does not match");
     fs::rename("/fixture-original-render", render).unwrap();
+
+    // Real kernel FIFO at /dev/ttyHS1 must be refused immediately without data-opening it.
+    let tty = "/dev/ttyHS1";
+    fs::rename(tty, "/fixture-original-tty").unwrap();
+    fs::rename("/fixture-tty-fifo", tty).unwrap();
+    blocked("/dev/ttyHS1 is not a character device");
+    fs::rename("/fixture-original-tty", tty).unwrap();
+
+    // Wrong spidev minor must be refused.
+    let spi = "/dev/spidev0.0";
+    fs::rename(spi, "/fixture-original-spi").unwrap();
+    fs::rename("/fixture-wrong-spi", spi).unwrap();
+    blocked("/dev/spidev0.0: device number does not match");
+    fs::rename("/fixture-original-spi", spi).unwrap();
+
+    // Wrong FastRPC SDSP minor must be refused.
+    let fastrpc = "/dev/fastrpc-sdsp";
+    fs::rename(fastrpc, "/fixture-original-fastrpc").unwrap();
+    fs::rename("/fixture-wrong-fastrpc", fastrpc).unwrap();
+    blocked("/dev/fastrpc-sdsp: device number does not match");
+    fs::rename("/fixture-original-fastrpc", fastrpc).unwrap();
+
+    // Removing one CAMSS video node must fail even though 4 Venus video32..35 nodes exist.
+    let camss_v3 = "/dev/video3";
+    fs::rename(camss_v3, "/fixture-original-video3").unwrap();
+    blocked("need >=4 readable/writable CAMSS /dev/video* tracking camera nodes (found 3)");
+    fs::rename("/fixture-original-video3", camss_v3).unwrap();
+
+    // Unbinding one OV7251 sensor must fail basalt_6dof_hardware.
+    let cam3_drv = "/sys/devices/platform/camera-3/driver";
+    let cam3_target = fs::read_link(cam3_drv).unwrap();
+    fs::remove_file(cam3_drv).unwrap();
+    blocked("camera-3 binding");
+    symlink(&cam3_target, cam3_drv).unwrap();
 
     assert_case(
         &call(&["--sandbox-root", "/"]),

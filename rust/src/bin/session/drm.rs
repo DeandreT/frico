@@ -2,105 +2,25 @@
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //! Passive DRM node and driver binding correlation for the pinned Phoenix topology.
 
-use rustix::fs::{Access, FileType, major, minor};
-
+#[cfg(test)]
+use super::kernel::{DevNumber, dev_record};
+use super::kernel::{
+    Node, PLATFORM, RW, bus_device, char_dev_number, child, decimal, directory, driver,
+    kernel_node, of_node, record, same_directory, same_identity,
+};
 use super::root::{Entry, Links, Root};
 
 const CLASS: &str = "/sys/class/drm";
-const PLATFORM: &str = "/sys/bus/platform";
 const MIPI_DSI: &str = "/sys/bus/mipi-dsi";
 const DRM_MAJOR: u32 = 226;
 const DRM_ENTRIES: usize = 64;
 const REQUIRED_MODE: &str = "4320x2160";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DevNumber {
-    major: u32,
-    minor: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Node {
-    number: DevNumber,
-    inode: (u64, u64),
-    mode: u32,
-    owner: (u32, u32),
-    changed: (i128, i128),
-}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Evidence {
     primary: (String, Node),
     render: (String, Node),
     connector: String,
-}
-
-fn directory(root: &Root, path: &str, links: Links) -> Result<Entry, String> {
-    let entry = root.lookup(path, links).map_err(|error| error.1)?;
-    if entry.kind() != FileType::Directory {
-        return Err(format!("{path} is not a directory"));
-    }
-    Ok(entry)
-}
-
-fn same_directory(root: &Root, link: &str, expected: &Entry) -> Result<(), String> {
-    let actual = directory(root, link, Links::Resolve)?;
-    if !same_identity(&actual, expected) {
-        return Err(format!("{link} does not resolve to {}", expected.canonical));
-    }
-    Ok(())
-}
-
-fn same_identity(a: &Entry, b: &Entry) -> bool {
-    a.canonical == b.canonical && (a.stat.st_dev, a.stat.st_ino) == (b.stat.st_dev, b.stat.st_ino)
-}
-
-fn bus_device(root: &Root, bus: &str, name: &str) -> Result<Entry, String> {
-    let device = directory(root, &format!("{bus}/devices/{name}"), Links::Resolve)?;
-    if !device.canonical.starts_with("/sys/devices/")
-        || device.canonical.rsplit('/').next() != Some(name)
-    {
-        return Err(format!("{name}: unexpected kernel device path"));
-    }
-    Ok(device)
-}
-
-fn driver(root: &Root, device: &Entry, bus: &str, name: &str) -> Result<(), String> {
-    let expected = directory(root, &format!("{bus}/drivers/{name}"), Links::Reject)?;
-    same_directory(root, &format!("{}/driver", device.canonical), &expected)
-        .map_err(|err| format!("{} binding: {err}", device.canonical))
-}
-
-fn child(device: &Entry, parent: &Entry) -> Result<(), String> {
-    if device.canonical.rsplit_once('/').map(|(path, _)| path) != Some(parent.canonical.as_str()) {
-        return Err(format!(
-            "{} is not a child of {}",
-            device.canonical, parent.canonical
-        ));
-    }
-    Ok(())
-}
-
-fn of_node(root: &Root, device: &Entry, expected_compatible: &str) -> Result<Entry, String> {
-    let node = directory(
-        root,
-        &format!("{}/of_node", device.canonical),
-        Links::Resolve,
-    )?;
-    if !node.canonical.starts_with("/sys/firmware/devicetree/base/") {
-        return Err(format!("{} has no in-tree OF node", device.canonical));
-    }
-    let compatible = record(root, &format!("{}/compatible", node.canonical), 512)?;
-    if !compatible
-        .strip_suffix('\0')
-        .is_some_and(|values| values.split('\0').any(|value| value == expected_compatible))
-    {
-        return Err(format!(
-            "{} does not advertise OF compatible {expected_compatible}",
-            device.canonical
-        ));
-    }
-    Ok(node)
 }
 
 fn gpu_binding(root: &Root, gpu: &Entry) -> Result<(), String> {
@@ -138,62 +58,6 @@ fn panel_binding(root: &Root, mdss: &Entry) -> Result<(), String> {
     child(&peripheral, &secondary)
 }
 
-fn kernel_node(root: &Root, path: &str) -> Result<Node, String> {
-    let entry = root.lookup(path, Links::Reject).map_err(|error| error.1)?;
-    let number = (entry.kind() == FileType::CharacterDevice).then(|| DevNumber {
-        major: major(entry.stat.st_rdev),
-        minor: minor(entry.stat.st_rdev),
-    });
-    #[cfg(test)]
-    let number = number.or_else(|| {
-        if entry.kind() != FileType::RegularFile {
-            return None;
-        }
-        let [major, minor] = root.drm_fixture_number(path)?;
-        Some(DevNumber { major, minor })
-    });
-    let number = number.ok_or_else(|| format!("{path} is not a character device"))?;
-    if !entry.accessible(Access::READ_OK | Access::WRITE_OK) {
-        return Err(format!("{path} is not readable and writable by the caller"));
-    }
-    // The caller re-observes this complete metadata stamp after the sysfs checks.
-    let stat = entry.stat;
-    Ok(Node {
-        number,
-        inode: (stat.st_dev, stat.st_ino),
-        mode: stat.st_mode,
-        owner: (stat.st_uid, stat.st_gid),
-        changed: (stat.st_ctime.into(), stat.st_ctime_nsec.into()),
-    })
-}
-
-fn decimal(raw: &str) -> Option<u32> {
-    if raw.is_empty()
-        || !raw.bytes().all(|byte| byte.is_ascii_digit())
-        || (raw.len() > 1 && raw.starts_with('0'))
-    {
-        return None;
-    }
-    raw.parse().ok()
-}
-
-fn dev_record(raw: &str) -> Option<DevNumber> {
-    let (major, minor) = raw.strip_suffix('\n').unwrap_or(raw).split_once(':')?;
-    Some(DevNumber {
-        major: decimal(major)?,
-        minor: decimal(minor)?,
-    })
-}
-
-fn record(root: &Root, path: &str, limit: usize) -> Result<String, String> {
-    let bytes = root
-        .lookup(path, Links::Reject)
-        .map_err(|error| error.1)?
-        .read(limit, false)
-        .map_err(|error| format!("{path}: {error}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{path}: invalid UTF-8"))
-}
-
 fn one<'a>(names: &[&'a str], label: &str) -> Result<&'a str, String> {
     match names {
         [name] => Ok(*name),
@@ -215,23 +79,14 @@ fn endpoint(
     let class = format!("{CLASS}/{name}");
     let dir = directory(root, &class, Links::Resolve)?;
     same_directory(root, &format!("{class}/device"), dpu)?;
-    let sys_dev = format!("{}/dev", dir.canonical);
-    let number = dev_record(&record(root, &sys_dev, 32)?)
-        .ok_or_else(|| format!("{sys_dev}: invalid device number"))?;
-    if number.major != DRM_MAJOR {
-        return Err(format!(
-            "{sys_dev}: expected DRM character major {DRM_MAJOR}"
-        ));
-    }
-    same_directory(
-        root,
-        &format!("/sys/dev/char/{}:{}", number.major, number.minor),
-        &dir,
-    )?;
+    let number = char_dev_number(root, &dir, Some(DRM_MAJOR), "DRM")?;
     let path = format!("/dev/dri/{name}");
     let device = observe_node(&path)?;
     if device.number != number {
-        return Err(format!("{path}: device number does not match {sys_dev}"));
+        return Err(format!(
+            "{path}: device number does not match {}/dev",
+            dir.canonical
+        ));
     }
     Ok((dir, device))
 }
@@ -319,7 +174,7 @@ fn correlate(
 }
 
 pub(super) fn inspect(root: &Root) -> Result<String, String> {
-    let evidence = correlate(root, |path| kernel_node(root, path))?;
+    let evidence = correlate(root, |path| kernel_node(root, path, Some(RW)))?;
     Ok(format!(
         "Caller read/write access verified for DPU primary {} ({}:{}) and render {} ({}:{}); connected {} advertises {REQUIRED_MODE}. Phoenix Adreno and bonded DSI panel bindings observed; GPU initialization, active mode, refresh rate, rendering, and scanout are unverified.",
         evidence.primary.0,
@@ -461,7 +316,7 @@ mod tests {
         fixture(temp.path());
         let root = Root::open(temp.path()).unwrap();
         let path = "/dev/dri/card7";
-        let inspect = || correlate(&root, |path| kernel_node(&root, path));
+        let inspect = || correlate(&root, |path| kernel_node(&root, path, Some(RW)));
         assert!(inspect().unwrap_err().contains("not a character device"));
         fs::remove_file(under(temp.path(), path)).unwrap();
         rustix::fs::mkfifoat(

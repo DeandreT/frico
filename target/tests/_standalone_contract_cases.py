@@ -871,6 +871,11 @@ raise SystemExit(0)
                 560880,
                 "aarch64",
             ),
+            (
+                "f3225e3d60c887feaa8a7636733df3d812b7c95241fef1fe178734bc06b82e20",
+                573952,
+                "aarch64",
+            ),
         ):
             with self.subTest(historical_digest=digest):
                 identity = standalone_asset_identity(

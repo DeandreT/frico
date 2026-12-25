@@ -397,7 +397,8 @@ def _positive_details(case: str, temp: str) -> dict[str, str]:
             "AArch64 libvulkan_freedreno.so, and pico4-power helpers present (file/ELF checks only; does not prove runtime rendering)."
         ),
         "slpi_sensor_dsp": (
-            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; "
+            "SLPI firmware present, 5c00000.remoteproc (remoteproc0) reports state='running' and recovery='enabled', "
+            "and FastRPC SDSP channel matches /dev/fastrpc-sdsp (10:122) (prerequisite check only; "
             "operator-run hexagonrpcd readiness and live QRTR IMU streaming are unverified, and upstream Monado "
             "can still fall back to simulated_prober on runtime probe failure)."
         ),
@@ -408,13 +409,14 @@ def _positive_details(case: str, temp: str) -> dict[str, str]:
             "Phoenix Adreno and bonded DSI panel bindings observed; GPU initialization, active mode, refresh rate, rendering, and scanout are unverified."
         ),
         "basalt_6dof_hardware": (
-            "Basalt 4-camera calibration (/usr/share/qcom/pico4/calibration), spidev0.0, ttyHS1, 4 video nodes, and "
-            "1 media node(s) accessible (prerequisite check only; does not prove 6DoF tracking)."
+            "Basalt 4-camera calibration (/usr/share/qcom/pico4/calibration), spidev0.0 (153:0), ttyHS1 (240:1), "
+            "4 CAMSS video nodes, media0 (241:0), and 4 bound OV7251 tracking sensors verified "
+            "(prerequisite check only; does not prove 6DoF tracking)."
         ),
         "thermal_zones": "All 14 CPU/GPU TSENS zones readable below 95.1 C (hottest cpu0-thermal=58.0 C).",
         "cooling_fan_protection": (
             "Observed active pico4-fan.service (pid=201), fresh state.json (duty=30%, rpm=5120, error=null, sleep=false), "
-            "and ttyHS1 presence without opening serial node (observation only; does not prove physical airflow/cooling)."
+            "and bound GD32 UART1 /dev/ttyHS1 (240:1) without opening serial node (observation only; does not prove physical airflow/cooling)."
         ),
         "battery_protection": (
             f"Observed active pico4-battery-guard.service (pid=202) and battery telemetry (capacity=74%, status=Discharging, temp={temp} C) "

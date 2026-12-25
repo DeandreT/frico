@@ -6,13 +6,12 @@ use rustix::fs::{Access, FileType};
 use serde_json::{Map, Value};
 
 use super::board::{outcome, val};
-use super::root::{Entry, Links, Root, normalize, numbered, quote};
+use super::root::{Entry, Links, Root, normalize, quote};
 use super::{BASALT, CALIBRATION, Check, Environment, FAN, GUARD, OPENXR, TURNIP, VIO, WRAPPER};
-use super::{drm, firmware};
+use super::{devices, drm, firmware};
 
 const ACTIVE: &str = "/etc/openxr/1/active_runtime.json";
 const MONADO: &str = "/usr/bin/monado-service";
-const RW: Access = Access::READ_OK.union(Access::WRITE_OK);
 const RX: Access = Access::READ_OK.union(Access::EXEC_OK);
 
 fn json(entry: &Entry, limit: usize, label: &str) -> Result<Value, String> {
@@ -220,19 +219,6 @@ pub(super) fn runtime(root: &Root) -> Check {
 }
 
 pub(super) fn slpi(root: &Root) -> Check {
-    let class = "/sys/class/remoteproc";
-    let state = root
-        .names(class)
-        .unwrap_or_default()
-        .into_iter()
-        .find_map(|name| {
-            let dir = format!("{class}/{name}");
-            (root.text(&format!("{dir}/name"), 128, true)?.trim() == "slpi").then(|| {
-                root.text(&format!("{dir}/state"), 128, true)
-                    .filter(|text| !text.is_empty())
-                    .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned())
-            })
-        });
     let mut errors = Vec::new();
     if !root
         .lookup("/usr/lib/firmware/slpi.mdt", Links::Resolve)
@@ -242,27 +228,20 @@ pub(super) fn slpi(root: &Root) -> Check {
     {
         errors.push("missing owner-supplied /usr/lib/firmware/slpi.mdt".to_owned());
     }
-    if state.as_deref() != Some("running") {
-        errors.push(format!(
-            "SLPI remoteproc state is {} (expected 'running')",
-            state.as_deref().map_or("None".to_owned(), quote)
-        ));
-    }
+    let evidence = devices::slpi(root, &mut errors);
     Check::new(
         "slpi_sensor_dsp",
         outcome(errors, || {
-            "SLPI firmware present and remoteproc slpi reports 'running' (prerequisite check only; operator-run hexagonrpcd readiness and live QRTR IMU streaming are unverified, and upstream Monado can still fall back to simulated_prober on runtime probe failure).".to_owned()
+            let ev = evidence
+                .as_ref()
+                .expect("slpi evidence present when errors empty");
+            format!(
+                "SLPI firmware present, 5c00000.remoteproc ({}) reports state='running' and recovery='enabled', and FastRPC SDSP channel matches /dev/fastrpc-sdsp ({}:{}) (prerequisite check only; operator-run hexagonrpcd readiness and live QRTR IMU streaming are unverified, and upstream Monado can still fall back to simulated_prober on runtime probe failure).",
+                ev.rproc_name, ev.fastrpc.major, ev.fastrpc.minor
+            )
         }),
-        "Outside this unprivileged session, supply SLPI firmware and start SLPI remoteproc + hexagonrpcd (sensorspd) before launching.",
+        "Outside this unprivileged session, supply SLPI firmware, enable SLPI recovery, start SLPI remoteproc with FastRPC SDSP, and run hexagonrpcd (sensorspd) before launching.",
     )
-}
-
-fn device_count(root: &Root, dir: &str, prefix: &str) -> usize {
-    root.names(dir)
-        .unwrap_or_default()
-        .iter()
-        .filter(|name| numbered(name, prefix) && root.accessible(&format!("{dir}/{name}"), RW))
-        .count()
 }
 
 pub(super) fn gpu(root: &Root) -> Check {
@@ -309,35 +288,37 @@ pub(super) fn tracking(root: &Root, env: &Environment) -> (Check, Option<String>
     } else {
         errors.push(format!("invalid PICO4_CALIBRATION_DIR {}", quote(raw)));
     }
-    for (path, desc) in [
-        ("/dev/spidev0.0", "nRF52832 station / camera sync"),
-        ("/dev/ttyHS1", "GD32 IPD/backlight MCU"),
-    ] {
-        if !root.accessible(path, RW) {
-            errors.push(format!("missing or inaccessible {path} ({desc})"));
-        }
-    }
-    let videos = device_count(root, "/dev", "video");
-    let media = device_count(root, "/dev", "media");
-    if videos < 4 {
-        errors.push(format!(
-            "need >=4 readable/writable /dev/video* tracking camera nodes (found {videos})"
-        ));
-    }
-    if media == 0 {
-        errors.push("need >=1 readable/writable /dev/media* CAMSS graph node (found 0)".to_owned());
-    }
+    let spi = devices::station_spi(root)
+        .map_err(|err| errors.push(err))
+        .ok();
+    let uart = devices::uart(root, true)
+        .map_err(|err| errors.push(err))
+        .ok();
+    let camss = devices::camss(root, &mut errors);
     let result = outcome(errors, || {
+        let spi = spi.expect("spi evidence present when errors empty");
+        let uart = uart.expect("uart evidence present when errors empty");
+        let camss = camss
+            .as_ref()
+            .expect("camss evidence present when errors empty");
         format!(
-            "Basalt 4-camera calibration ({}), spidev0.0, ttyHS1, {videos} video nodes, and {media} media node(s) accessible (prerequisite check only; does not prove 6DoF tracking).",
-            calib.as_deref().unwrap_or_default()
+            "Basalt 4-camera calibration ({}), spidev0.0 ({}:{}), ttyHS1 ({}:{}), {} CAMSS video nodes, {} ({}:{}), and 4 bound OV7251 tracking sensors verified (prerequisite check only; does not prove 6DoF tracking).",
+            calib.as_deref().unwrap_or_default(),
+            spi.major,
+            spi.minor,
+            uart.major,
+            uart.minor,
+            camss.video_count,
+            camss.media_name,
+            camss.media_number.major,
+            camss.media_number.minor,
         )
     });
     (
         Check::new(
             "basalt_6dof_hardware",
             result,
-            "Outside this session, mount/link read-only factory /mnt/vendor/persist/pvr calibration and grant ordinary-user device access to spidev0.0, ttyHS1, video*, and media*.",
+            "Outside this session, mount/link read-only factory /mnt/vendor/persist/pvr calibration, ensure CAMSS, all 4 OV7251 sensors, spidev0.0, and ttyHS1 are bound, and grant ordinary-user device access to spidev0.0, ttyHS1, CAMSS video*, and media*.",
         ),
         calib,
     )

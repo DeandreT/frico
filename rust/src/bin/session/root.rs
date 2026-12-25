@@ -76,7 +76,7 @@ pub(super) fn normalize(path: &str) -> Option<String> {
 pub(super) struct Root {
     fd: OwnedFd,
     #[cfg(test)]
-    drm_fixture: std::collections::BTreeMap<String, [u32; 2]>,
+    char_fixture: std::collections::BTreeMap<String, [u32; 2]>,
 }
 
 #[derive(Debug)]
@@ -92,22 +92,22 @@ impl Root {
         Ok(Self {
             fd: open_dir_path(path)?,
             #[cfg(test)]
-            drm_fixture: Default::default(),
+            char_fixture: Default::default(),
         })
     }
 
     #[cfg(test)]
-    pub(super) fn with_drm_fixture(
+    pub(super) fn with_char_fixture(
         mut self,
         fixture: std::collections::BTreeMap<String, [u32; 2]>,
     ) -> Self {
-        self.drm_fixture = fixture;
+        self.char_fixture = fixture;
         self
     }
 
     #[cfg(test)]
-    pub(super) fn drm_fixture_number(&self, path: &str) -> Option<[u32; 2]> {
-        self.drm_fixture.get(path).copied()
+    pub(super) fn char_fixture_number(&self, path: &str) -> Option<[u32; 2]> {
+        self.char_fixture.get(path).copied()
     }
 
     pub(super) fn lookup(&self, path: &str, links: Links) -> Result<Entry, LookupError> {
@@ -337,10 +337,4 @@ pub(super) fn strict_int(text: &str) -> Option<i64> {
         return None;
     }
     s.parse().ok()
-}
-
-pub(super) fn numbered(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix)
-        .and_then(|s| s.as_bytes().first())
-        .is_some_and(u8::is_ascii_digit)
 }

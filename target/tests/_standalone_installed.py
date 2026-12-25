@@ -145,9 +145,30 @@ def assert_installed_lifecycle(test: TestCase, directory: Path) -> None:
                 for check in report["checks"]
                 if not check["ok"]
             }
-            test.assertEqual(set(failed), {"gpu_and_panel"}, failed)
+            test.assertEqual(
+                set(failed),
+                {
+                    "gpu_and_panel",
+                    "basalt_6dof_hardware",
+                    "cooling_fan_protection",
+                    "slpi_sensor_dsp",
+                },
+                failed,
+            )
             test.assertIn(
                 "/dev/dri/card0 is not a character device", failed["gpu_and_panel"]
+            )
+            test.assertIn(
+                "/dev/spidev0.0 is not a character device",
+                failed["basalt_6dof_hardware"],
+            )
+            test.assertIn(
+                "/dev/ttyHS1 is not a character device",
+                failed["cooling_fan_protection"],
+            )
+            test.assertIn(
+                "/dev/fastrpc-sdsp is not a character device",
+                failed["slpi_sensor_dsp"],
             )
             test.assertEqual(report["forwarded_args"], forwarded)
             test.assertEqual(

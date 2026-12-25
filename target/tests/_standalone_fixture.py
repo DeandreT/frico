@@ -65,6 +65,17 @@ _MAINLINE_FAN_ZONES = (
 )
 
 DRM_NODES = {"/dev/dri/card0": (226, 0), "/dev/dri/renderD128": (226, 128)}
+CHAR_NODES = {
+    **DRM_NODES,
+    "/dev/ttyHS1": (240, 1),
+    "/dev/spidev0.0": (153, 0),
+    "/dev/video0": (81, 0),
+    "/dev/video1": (81, 1),
+    "/dev/video2": (81, 2),
+    "/dev/video3": (81, 3),
+    "/dev/media0": (241, 0),
+    "/dev/fastrpc-sdsp": (10, 122),
+}
 
 
 class _Check(TypedDict):
@@ -170,7 +181,7 @@ class StandaloneFixture:
         now: float | None = None,
         forwarded: list[str] | None = None,
         blocked_services: bool = False,
-        drm_nodes: dict[str, tuple[int, int]] | None = None,
+        char_nodes: dict[str, tuple[int, int]] | None = None,
     ) -> PreflightReport:
         return cast(
             "PreflightReport",
@@ -178,7 +189,7 @@ class StandaloneFixture:
                 root,
                 {
                     "kind": "inspect",
-                    "drm_nodes": DRM_NODES if drm_nodes is None else drm_nodes,
+                    "char_nodes": CHAR_NODES if char_nodes is None else char_nodes,
                     "forwarded": forwarded or [],
                     "blocked_services": blocked_services,
                 },
@@ -281,6 +292,142 @@ def _build_drm_fixture(root: Path) -> None:
     link(drm_class / connector.name, connector)
 
 
+def _build_device_fixtures(root: Path) -> None:
+    def link(name: Path, target: Path) -> None:
+        name.parent.mkdir(parents=True, exist_ok=True)
+        name.symlink_to(os.path.relpath(target, name.parent))
+
+    def bind_bus(device: Path, bus: str, driver_name: str) -> None:
+        device.mkdir(parents=True, exist_ok=True)
+        bus_dir = root / "sys/bus" / bus
+        driver_dir = bus_dir / "drivers" / driver_name
+        driver_dir.mkdir(parents=True, exist_ok=True)
+        link(bus_dir / "devices" / device.name, device)
+        link(device / "subsystem", bus_dir)
+        link(device / "driver", driver_dir)
+
+    dt_base = root / "sys/firmware/devicetree/base"
+    aliases = dt_base / "aliases"
+    aliases.mkdir(parents=True, exist_ok=True)
+    soc = root / "sys/devices/platform/soc@0"
+    of_soc = dt_base / "soc@0"
+
+    # GD32 UART1 (serial1 -> 984000.serial, Linux 7.2 serial-base hierarchy, 240:1)
+    uart_of = of_soc / "geniqup@9c0000/serial@984000"
+    uart_of.mkdir(parents=True, exist_ok=True)
+    (uart_of / "compatible").write_bytes(b"qcom,geni-uart\0")
+    (aliases / "serial1").write_bytes(b"/soc@0/geniqup@9c0000/serial@984000\0")
+    uart_dev = soc / "9c0000.geniqup/984000.serial"
+    bind_bus(uart_dev, "platform", "qcom_geni_serial")
+    link(uart_dev / "of_node", uart_of)
+    serial_base = root / "sys/bus/serial-base"
+    serial_base.mkdir(parents=True, exist_ok=True)
+    uart_port = uart_dev / "984000.serial:0/984000.serial:0.0"
+    uart_port.mkdir(parents=True, exist_ok=True)
+    link(uart_port / "subsystem", serial_base)
+    tty_dir = uart_port / "tty/ttyHS1"
+    tty_dir.mkdir(parents=True, exist_ok=True)
+    (tty_dir / "dev").write_text("240:1\n", encoding="ascii")
+    link(tty_dir / "device", uart_port)
+    link(root / "sys/class/tty/ttyHS1", tty_dir)
+    link(root / "sys/dev/char/240:1", tty_dir)
+
+    # nRF52832 station SPI (spi0 & spi19 coexisting aliases -> 894000.spi -> spi0.0 -> spidev0.0, 153:0)
+    spi_of = of_soc / "geniqup@8c0000/spi@894000"
+    station_of = spi_of / "station@0"
+    station_of.mkdir(parents=True, exist_ok=True)
+    (spi_of / "compatible").write_bytes(b"qcom,geni-spi\0")
+    (spi_of / "status").write_bytes(b"okay\0")
+    (station_of / "compatible").write_bytes(b"linux,spidev\0")
+    (station_of / "reg").write_bytes((0).to_bytes(4, "big"))
+    (aliases / "spi0").write_bytes(b"/soc@0/geniqup@8c0000/spi@894000\0")
+    (aliases / "spi19").write_bytes(b"/soc@0/geniqup@8c0000/spi@894000\0")
+    spi_ctrl = soc / "8c0000.geniqup/894000.spi"
+    bind_bus(spi_ctrl, "platform", "geni_spi")
+    link(spi_ctrl / "of_node", spi_of)
+    spi_dev = spi_ctrl / "spi_master/spi0/spi0.0"
+    bind_bus(spi_dev, "spi", "spidev")
+    link(spi_dev / "of_node", station_of)
+    spidev_dir = spi_dev / "spidev/spidev0.0"
+    spidev_dir.mkdir(parents=True, exist_ok=True)
+    (spidev_dir / "dev").write_text("153:0\n", encoding="ascii")
+    link(spidev_dir / "device", spi_dev)
+    link(root / "sys/class/spidev/spidev0.0", spidev_dir)
+    link(root / "sys/dev/char/153:0", spidev_dir)
+
+    # CAMSS + 4x video nodes + media0 graph node + 4x bound OV7251 sensors with v4l-subdev0..3
+    camss_of = of_soc / "camss@ac6a000"
+    camss_of.mkdir(parents=True, exist_ok=True)
+    (camss_of / "compatible").write_bytes(b"qcom,sm8250-camss\0")
+    (camss_of / "status").write_bytes(b"okay\0")
+    camss_dev = soc / "ac6a000.camss"
+    bind_bus(camss_dev, "platform", "qcom-camss")
+    link(camss_dev / "of_node", camss_of)
+    for idx in range(4):
+        vname = f"video{idx}"
+        vdir = camss_dev / "video4linux" / vname
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "dev").write_text(f"81:{idx}\n", encoding="ascii")
+        link(vdir / "device", camss_dev)
+        link(root / "sys/class/video4linux" / vname, vdir)
+        link(root / f"sys/dev/char/81:{idx}", vdir)
+
+    media_dir = camss_dev / "media0"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    (media_dir / "dev").write_text("241:0\n", encoding="ascii")
+    link(root / "sys/bus/media/devices/media0", media_dir)
+    link(root / "sys/dev/char/241:0", media_dir)
+
+    for slot in range(4):
+        cam_of = dt_base / f"camera-{slot}"
+        cam_of.mkdir(parents=True, exist_ok=True)
+        (cam_of / "compatible").write_bytes(b"pico,phoenix-ov7251\0")
+        (cam_of / "pico,camera-slot").write_bytes(slot.to_bytes(4, "big"))
+        cam_dev = root / f"sys/devices/platform/camera-{slot}"
+        bind_bus(cam_dev, "platform", "pico4-ov7251")
+        link(cam_dev / "of_node", cam_of)
+        subdev = f"v4l-subdev{slot}"
+        sdir = cam_dev / "video4linux" / subdev
+        sdir.mkdir(parents=True, exist_ok=True)
+        minor = 10 + slot
+        (sdir / "dev").write_text(f"81:{minor}\n", encoding="ascii")
+        link(sdir / "device", cam_dev)
+        link(root / "sys/class/video4linux" / subdev, sdir)
+        link(root / f"sys/dev/char/81:{minor}", sdir)
+
+    # SLPI remoteproc (5c00000.remoteproc -> remoteproc0) + FastRPC SDSP rpmsg + virtual misc fastrpc-sdsp (10:122)
+    slpi_of = of_soc / "remoteproc@5c00000"
+    fastrpc_of = slpi_of / "glink-edge/fastrpc"
+    fastrpc_of.mkdir(parents=True, exist_ok=True)
+    (slpi_of / "compatible").write_bytes(b"qcom,sm8250-slpi-pas\0")
+    (slpi_of / "status").write_bytes(b"okay\0")
+    (fastrpc_of / "compatible").write_bytes(b"qcom,fastrpc\0")
+    (fastrpc_of / "label").write_bytes(b"sdsp\0")
+    (fastrpc_of / "qcom,non-secure-domain").write_bytes(b"")
+    slpi_dev = soc / "5c00000.remoteproc"
+    bind_bus(slpi_dev, "platform", "qcom_q6v5_pas")
+    link(slpi_dev / "of_node", slpi_of)
+    slpi_rp = slpi_dev / "remoteproc/remoteproc0"
+    slpi_rp.mkdir(parents=True, exist_ok=True)
+    (slpi_rp / "name").write_text("slpi\n", encoding="utf-8")
+    (slpi_rp / "state").write_text("running\n", encoding="utf-8")
+    (slpi_rp / "recovery").write_text("enabled\n", encoding="utf-8")
+    link(slpi_rp / "device", slpi_dev)
+    link(root / "sys/class/remoteproc/remoteproc0", slpi_rp)
+    slpi_rpmsg = (
+        slpi_rp
+        / "5c00000.remoteproc:glink-edge"
+        / "5c00000.remoteproc:glink-edge.fastrpcglink-apps-dsp.-1.-1"
+    )
+    bind_bus(slpi_rpmsg, "rpmsg", "qcom,fastrpc")
+    link(slpi_rpmsg / "of_node", fastrpc_of)
+    fastrpc_misc = root / "sys/devices/virtual/misc/fastrpc-sdsp"
+    fastrpc_misc.mkdir(parents=True, exist_ok=True)
+    (fastrpc_misc / "dev").write_text("10:122\n", encoding="ascii")
+    link(root / "sys/class/misc/fastrpc-sdsp", fastrpc_misc)
+    link(root / "sys/dev/char/10:122", fastrpc_misc)
+
+
 def _build_complete_pico4_sandbox(
     sandbox: Path, *, now: float | None = None, installed_elf: bytes | None = None
 ) -> tuple[Path, dict[str, str]]:
@@ -360,16 +507,11 @@ def _build_complete_pico4_sandbox(
     active_link.parent.mkdir(parents=True, exist_ok=True)
     active_link.symlink_to("/usr/share/openxr/1/openxr_monado.json")
 
-    # 4. Live SLPI remoteproc + connected bonded DSI panel advertising 4320x2160
-    slpi_rp = sandbox / "sys/class/remoteproc/remoteproc0"
-    slpi_rp.mkdir(parents=True)
-    (slpi_rp / "name").write_text("slpi\n", encoding="utf-8")
-    (slpi_rp / "state").write_text("running\n", encoding="utf-8")
-
+    # 4. Correlated DRM, UART1, SPI, CAMSS/OV7251, and SLPI/FastRPC sysfs + DT trees
     _build_drm_fixture(sandbox)
+    _build_device_fixtures(sandbox)
 
-    # 5. User-accessible device nodes + GD32 UART1 sysfs marker
-    (sandbox / "sys/class/tty/ttyHS1").mkdir(parents=True)
+    # 5. Synthetic device placeholders (kernel char metadata injected via libtest or guest CPIO)
     for dev_rel in (
         "dev/dri/card0",
         "dev/dri/renderD128",
@@ -380,6 +522,7 @@ def _build_complete_pico4_sandbox(
         "dev/video2",
         "dev/video3",
         "dev/media0",
+        "dev/fastrpc-sdsp",
     ):
         dp = sandbox / dev_rel
         dp.parent.mkdir(parents=True, exist_ok=True)

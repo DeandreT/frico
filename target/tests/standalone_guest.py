@@ -18,7 +18,7 @@ import sys
 import tempfile
 from typing import BinaryIO
 
-from _standalone_fixture import DRM_NODES, _build_complete_pico4_sandbox
+from _standalone_fixture import CHAR_NODES, _build_complete_pico4_sandbox
 from frico_target.standalone_session import _static_aarch64_exec
 
 REPO = Path(__file__).resolve().parents[2]
@@ -106,6 +106,30 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
     (other / "modes").write_bytes(b"4320x2160\n")
     (root / "proc/self").symlink_to("/kernel-proc/self")
 
+    # Stage realistic Venus codec nodes alongside CAMSS to prove they never satisfy tracking.
+    venus_dev = root / "sys/devices/platform/soc@0/aa00000.video-codec"
+    venus_dev.mkdir(parents=True, exist_ok=True)
+    venus_drv = root / "sys/bus/platform/drivers/qcom-venus"
+    venus_drv.mkdir(parents=True, exist_ok=True)
+    (root / "sys/bus/platform/devices/aa00000.video-codec").symlink_to(
+        os.path.relpath(venus_dev, root / "sys/bus/platform/devices")
+    )
+    (venus_dev / "driver").symlink_to(os.path.relpath(venus_drv, venus_dev))
+    guest_char_nodes = dict(CHAR_NODES)
+    for idx in range(32, 36):
+        vname = f"video{idx}"
+        vdir = venus_dev / "video4linux" / vname
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "dev").write_text(f"81:{idx}\n", encoding="ascii")
+        (vdir / "device").symlink_to(os.path.relpath(venus_dev, vdir))
+        (root / "sys/class/video4linux" / vname).symlink_to(
+            os.path.relpath(vdir, root / "sys/class/video4linux")
+        )
+        (root / f"sys/dev/char/81:{idx}").symlink_to(
+            os.path.relpath(vdir, root / "sys/dev/char")
+        )
+        guest_char_nodes[f"/dev/{vname}"] = (81, idx)
+
     stub = _fixture_binary("standalone_session_stub.rs", directory / "stub")
     for name in ("usr/bin/systemctl", "usr/libexec/pico4/monado-service"):
         path = root / name
@@ -126,9 +150,7 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
             mode = 0o700 if name == "run/user/1000" else 0o755
             entries.append(CpioEntry(name, stat.S_IFDIR | mode))
         elif path.is_file():
-            if name == "dev/ttyHS1":
-                entries.append(CpioEntry(name, stat.S_IFIFO | 0o660))
-            elif "/" + name not in DRM_NODES:
+            if "/" + name not in guest_char_nodes:
                 mode = 0o755 if path.stat().st_mode & stat.S_IXUSR else 0o644
                 if name.startswith("dev/"):
                     mode = 0o660
@@ -136,10 +158,14 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
         else:
             raise ValueError(f"Unsafe host fixture entry: {name}")
     # These headers are unpacked by the guest kernel. No host device node is created.
-    entries.extend(
-        CpioEntry(path[1:], stat.S_IFCHR | 0o660, rdev_major=major, rdev_minor=minor)
-        for path, (major, minor) in DRM_NODES.items()
-    )
+    for dev_path, (major, minor) in guest_char_nodes.items():
+        # Leave /dev/fastrpc-sdsp root-only (0600) to prove ordinary users need no RW access.
+        mode = 0o600 if dev_path == "/dev/fastrpc-sdsp" else 0o660
+        entries.append(
+            CpioEntry(
+                dev_path[1:], stat.S_IFCHR | mode, rdev_major=major, rdev_minor=minor
+            )
+        )
     entries.extend(
         [
             CpioEntry(
@@ -148,6 +174,19 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
                 rdev_major=226,
                 rdev_minor=129,
             ),
+            CpioEntry(
+                "fixture-wrong-spi",
+                stat.S_IFCHR | 0o660,
+                rdev_major=153,
+                rdev_minor=9,
+            ),
+            CpioEntry(
+                "fixture-wrong-fastrpc",
+                stat.S_IFCHR | 0o600,
+                rdev_major=10,
+                rdev_minor=123,
+            ),
+            CpioEntry("fixture-tty-fifo", stat.S_IFIFO | 0o660),
             CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1),
             CpioEntry("dev/null", stat.S_IFCHR | 0o666, rdev_major=1, rdev_minor=3),
         ]
