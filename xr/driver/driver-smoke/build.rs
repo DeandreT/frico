@@ -16,8 +16,7 @@ fn main() {
         PathBuf::from,
     );
     let include = env::var_os("OPENVR_SMOKE_INCLUDE").map(PathBuf::from);
-    let object =
-        PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory")).join("openvr.o");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     println!("cargo:rerun-if-changed={}", source.display());
     println!(
         "cargo:rerun-if-changed={}",
@@ -27,6 +26,23 @@ fn main() {
             .join("openvr/openvr_driver.h")
             .display()
     );
+    let object = out.join("openvr.o");
+    compile(&source, include.as_deref(), &object);
+    println!("cargo:rustc-link-arg={}", object.display());
+
+    if env::var_os("CARGO_FEATURE_OPENVR_LIFECYCLE").is_some() {
+        let source = std::path::Path::new("../src/frico_openvr_lifecycle.cpp");
+        let object = out.join("openvr-lifecycle.o");
+        println!("cargo:rerun-if-changed={}", source.display());
+        compile(source, include.as_deref(), &object);
+        println!(
+            "cargo:rustc-link-arg-bin=frico-openvr-lifecycle={}",
+            object.display()
+        );
+    }
+}
+
+fn compile(source: &std::path::Path, include: Option<&std::path::Path>, object: &std::path::Path) {
     let mut compiler =
         Command::new(env::var_os("OPENVR_SMOKE_CXX").unwrap_or_else(|| "c++".into()));
     if let Some(target) = env::var_os("OPENVR_SMOKE_GLIBC") {
@@ -47,14 +63,13 @@ fn main() {
     }
     let status = compiler
         .arg("-c")
-        .arg(&source)
+        .arg(source)
         .arg("-o")
-        .arg(&object)
+        .arg(object)
         .status()
         .expect("run the OpenVR ABI boundary compiler");
     assert!(
         status.success(),
         "OpenVR ABI boundary compilation failed: {status}"
     );
-    println!("cargo:rustc-link-arg={}", object.display());
 }

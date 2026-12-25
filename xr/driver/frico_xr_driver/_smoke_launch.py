@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import os
 from pathlib import Path
 import re
@@ -33,6 +33,7 @@ def compile_probe(
     arch: str = "aarch64",
     glibc_target: str = DEFAULT_GLIBC_TARGET,
     import_vm_helpers: Callable[[], tuple[VmManifestApi, VmArchiveApi]],
+    lifecycle: bool = False,
 ) -> Path:
     """Build the locked Rust probe with the supplied OpenVR virtual-call boundary."""
     if not smoke_src.is_file():
@@ -72,11 +73,14 @@ def compile_probe(
         build = Path(temporary)
         artifact = build / "target"
         env.update(CARGO_BUILD_BUILD_DIR=str(artifact), TMPDIR=str(build))
+        binary = "frico-openvr-lifecycle" if lifecycle else "frico-driver-smoke"
         cmd = [
             cargo, "+nightly", "build", "--locked", "--offline", "--release", "--jobs", "2",
             "--manifest-path", str(SMOKE_PROBE_MANIFEST), "--target-dir", str(artifact),
-            "--bin", "frico-driver-smoke",
+            "--bin", binary,
         ]
+        if lifecycle:
+            cmd.extend(["--features", "openvr-lifecycle"])
         if arch == "aarch64":
             cmd.extend(_arm64_build_args(cargo, build, env, glibc_target))
             artifact /= _RUST_ARM64
@@ -87,7 +91,7 @@ def compile_probe(
             env["OPENVR_SMOKE_CXX"] = cxx
             env["RUSTFLAGS"] += " -Clink-arg=-fuse-ld=mold"
         _compile_command(cmd, env, build)
-        shutil.copyfile(artifact / "release/frico-driver-smoke", output_bin)
+        shutil.copyfile(artifact / "release" / binary, output_bin)
         output_bin.chmod(0o755)
 
     if arch == "aarch64":
@@ -200,6 +204,7 @@ def build_isolated_qemu_command(
     qemu_bin: str = "qemu-aarch64",
     qemu_cpu: str = DEFAULT_QEMU_CPU,
     resolve_qemu_host_libs: Callable[[Path], tuple[Path, dict[str, Path]]],
+    guest_env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Construct an airtight ``bwrap --unshare-all --clearenv`` + ``qemu-aarch64`` command.
 
@@ -261,6 +266,11 @@ def build_isolated_qemu_command(
     ]
     for soname, host_p in sorted(emu_libs.items()):
         cmd.extend(["--ro-bind", str(host_p), f"/_emu/lib/{soname}"])
+
+    if guest_env is not None:
+        cmd.append("--new-session")
+        for name, value in guest_env.items():
+            cmd.extend(["--setenv", name, value])
 
     cmd.extend(
         [

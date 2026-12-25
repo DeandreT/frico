@@ -1,0 +1,188 @@
+# Opt-in ARM64 OpenVR Driver Lifecycle Diagnostic (`frico_xr_driver.openvr_lifecycle`)
+
+This separate opt-in diagnostic exercises the ARM64 Monado SteamVR plugin
+(`driver_monado.so`) inside the same 31-archive unprivileged
+`bwrap --unshare-all --clearenv` + `qemu-aarch64` isolation used by
+`frico_xr_driver run`, without Valve's SteamVR runtime, `monado-service`, a
+compositor, host sysfs/devices, or host user configuration.
+
+It never runs as part of `frico_xr_driver run` (whose never-`Init()` smoke
+contract is unchanged) or default offline test suites, and makes no claim about
+physical PICO 4 hardware, display output, or SteamVR runtime compatibility.
+
+## Pinned Inputs & Trust Anchors
+
+All inputs are validated by hardcoded fixed byte sizes, SHA-256 digests, and
+ELF metadata before staging or guest launch. There is no arbitrary driver
+override argument, caller-supplied digest flag, or environment override.
+
+- **31-archive ARM64 runtime closure:** verified by
+  `xr/driver/manifests/pico4_driver_monado_closure.json` via the shared trusted
+  verifier (`pico4-monado-25.1.0-41` stock `driver_monado.so`: `1,958,544` B,
+  SHA-256 `7087f20389855e2d1f7cefde119acef7c74ea3f0389f3a9c61a9076248029906`,
+  ELF Build ID `a03a939d251374efaa83c4d38a0db0bde83af851`).
+- **Valve OpenVR 1.16.8 `openvr_driver.h` (BSD-3-Clause):** unmodified file from
+  pinned Monado `v25.1.0` commit `3b450e37b624f5edea366492ee2d267d673a35aa`
+  ([`src/external/openvr_includes/openvr_driver.h`](https://gitlab.freedesktop.org/monado/monado/-/blob/3b450e37b624f5edea366492ee2d267d673a35aa/src/external/openvr_includes/openvr_driver.h),
+  [Valve BSD-3-Clause `LICENSE`](https://gitlab.freedesktop.org/monado/monado/-/blob/3b450e37b624f5edea366492ee2d267d673a35aa/src/external/openvr_includes/LICENSE)):
+  `176,606` B, SHA-256 `3356bc35d1ee535b0df51a77d43323c8a9ecf978541f39e2cbee98e025cffae4`.
+  This header provides `IVRDriverInput_003` matching the plugin ABI (the newer
+  system SDK advertises `IVRDriverInput_005`).
+- **Pinned repaired ARM64 `driver_monado.so` (for `--mode full` only):**
+  `1,678,472` B, SHA-256
+  `dd9b4f8c990561749892d0797c8fa91b35a9053f12c2c9f0bc383b53a167be64`,
+  ELF Build ID `fbefe6ddb38fb007feb3071ef2ea10bdf3f8f4e7`.
+
+The closed ARM64 Rust guest binary (`frico-openvr-lifecycle`) independently
+computes SHA-256 (`sha2`) of the staged
+`/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` inside the sandbox
+before calling `dlopen()`, refusing any unauthenticated bytes or stock `-41`
+activation.
+
+## Modes
+
+### 1. Stock Registration-Only Verification (`--mode registration-only`, default)
+
+Verifies the unchanged stock `pico4-monado-25.1.0-41` plugin without invoking
+`Activate()` or triggering the known upstream `SIGSEGV`:
+
+- `missing-settings`: withholds `IVRSettings_003` and requires `Init` error
+  `105` (`VRInitError_Init_InterfaceNotFound`), zero registrations, and clean
+  `dlclose`.
+- `registration`: sets `SIMULATED_ENABLE=1 SIMULATED_LEFT=wmr SIMULATED_RIGHT=wmr`
+  (both controllers are required because the driver's `Cleanup()` dereferences
+  both), requires `Init` `0`, registration of `Simulated HMD` and both WinMR
+  simulated controllers, three changing finite valid normalized synchronous
+  `GetPose()` samples, three `RunFrame()` event-queue polls, `Cleanup()`, and
+  `dlclose`.
+- Explicitly reports `stock_activation_verified: false` and
+  `activation_verified: false`. `--repaired-simulated-driver` is rejected in
+  this mode so stock registration remains strictly stock.
+
+```bash
+PYTHONPATH=xr/driver python3 -m frico_xr_driver.openvr_lifecycle \
+  --mode registration-only \
+  --pkg-dir /path/to/pinned-31-archives \
+  --work-dir /path/to/empty-private-work \
+  --openvr-header /path/to/pinned/openvr_driver.h
+```
+
+### 2. Full Activation Lifecycle (`--mode full`)
+
+- **Stock `-41` refusal:** Running `--mode full` without
+  `--repaired-simulated-driver` refuses **before staging or guest launch**
+  (exit `1`, `passed: false`, `refused_before_guest: true`, `cases: []`) because
+  `overpressure/packages` `monado-steamvr-battery.patch` invokes
+  `xrt_device_get_battery_status()` after the first HMD pose callback while
+  Monado `v25.1.0`'s `simulated_hmd_create()` leaves `get_battery_status` unset
+  (`NULL`).
+- **Pinned repaired driver proof:** Pass the exact reproduced ARM64 driver via
+  `--repaired-simulated-driver`. Runs `missing-settings`, `registration`, and
+  `simulated` (requiring `Activate` on all three devices, `IVRDriverInput_003`
+  component creation and updates, `SetDisplayEyeToHead`, changing valid finite
+  normalized HMD pose callbacks, controller pose callbacks, `RunFrame`,
+  `Deactivate` with zero post-deactivation callbacks, `Cleanup`, and `dlclose`).
+  Reports the 50 unchanged stock closure runtime ELFs separately from the single
+  substituted driver and always reports `stock_driver_passed_full: false` and
+  `stock_activation_verified: false`. Never passes on a partial result.
+
+```bash
+PYTHONPATH=xr/driver python3 -m frico_xr_driver.openvr_lifecycle \
+  --mode full \
+  --pkg-dir /path/to/pinned-31-archives \
+  --work-dir /path/to/empty-private-work \
+  --openvr-header /path/to/pinned/openvr_driver.h \
+  --repaired-simulated-driver /path/to/repaired/driver_monado.so
+```
+
+Each isolated guest case uses a 20-second deadline and a 64 KiB cap per stream.
+
+## Reproducing the Pinned Repaired Driver Offline (`reproduce_repaired_driver`)
+
+The repository ships no prebuilt driver binary. Users reproduce the exact
+pin-matched ARM64 `driver_monado.so` offline from pinned public FOSS archives
+using `frico_xr_driver.reproduce_repaired_driver`.
+
+### 1. Upstream Public FOSS Archives, Licenses & Verified SHA-256s
+
+Download these exact upstream archives before running the offline helper (use
+the exact GitLab URL for Monado so gzip/tarball bytes match the pinned digest;
+GitHub mirrors recompress archives with different SHA-256s):
+
+1. **Monado `v25.1.0`** (`BSL-1.0`, commit `3b450e37b624f5edea366492ee2d267d673a35aa`):
+   - URL: `https://gitlab.freedesktop.org/monado/monado/-/archive/3b450e37b624f5edea366492ee2d267d673a35aa/monado-3b450e37b624f5edea366492ee2d267d673a35aa.tar.gz`
+   - Size: `5,263,875` B
+   - SHA-256: `c168bf08bb924537ffd36b781fc9832b6495a3c483ba0d5bcfe142bbc33f0227`
+   - Contains unmodified `src/external/openvr_includes/openvr_driver.h`
+     (`BSD-3-Clause`, `176,606` B, SHA-256 `3356bc35...`) and
+     `src/xrt/drivers/simulated/simulated_hmd.c` (`BSL-1.0`, SHA-256
+     `28bc12994a8de38bbf72f94016d741cb4f56f5d34943b9bcfdb83f6929935c82`).
+2. **`overpressure/packages` tag `2026.12.6`** (upstream terms, commit
+   `a78867170d00cbc4cfc6854eb6968813da10eaf3`):
+   - URL: `https://github.com/overpressure/packages/archive/a78867170d00cbc4cfc6854eb6968813da10eaf3.tar.gz`
+   - Size: `824,343` B
+   - SHA-256: `b792cdf6f58c948084d61edc398b81ed0a2d8f0b9a38f24e4cb064dfe35dacfb`
+   - `phoenix/pico4-monado/PKGBUILD`: SHA-256
+     `dfbce411bab0eb38a4abc49a9546fc17a1d76e90d9ac450d38c26baef0c99392` (parsed
+     strictly as data to verify all 105 local files; never executed).
+3. **31 verified ARM64 closure `.pkg.tar.zst` archives** pinned in
+   `xr/driver/manifests/pico4_driver_monado_closure.json` (verified by the
+   shared trusted verifier before unpacking the 30 non-`pico4-monado` packages).
+
+### 2. Host Toolchain Prerequisites
+
+Exact host toolchain versions that reproduce the pinned `dd9b4f8c...` digest:
+
+- `zig` `0.17.1` (Clang `22.1.8` / `lld`, bundled AArch64 UAPI headers under
+  `/usr/lib/zig/libc/include/{aarch64-linux-any,any-linux-any}`)
+- GCC `16` C++ headers (`gcc 16.2.1`, `/usr/include/c++/16` and
+  `/usr/include/c++/16/x86_64-pc-linux-gnu`)
+- `eigen` `5.0.1` (`/usr/share/eigen3/cmake`)
+- `cmake` `4.5.2`, `ninja` `1.13.2`, `pkgconf` `3.0.11`, `llvm` `23.1.7`
+  (`llvm-ar`, `llvm-ranlib`, `llvm-strip`), `patch`, and `tar` with `zstd`.
+- **Simple build and tool paths:** `--work-dir` and the resolved host tool
+  paths on `PATH` must be simple absolute paths containing only
+  `[A-Za-z0-9._/+-]` (no spaces or shell/CMake metacharacters), because they
+  are interpolated into the generated bash compiler wrappers and CMake
+  toolchain file. Unsupported paths are rejected before creating any files.
+
+### 3. Minimal Repair & Runnable Offline Command
+
+The helper verifies all archive pins, applies the 17 `phoenix/pico4-monado`
+patches and copies the 46 `pico4_*` driver files, applies the single-call
+upstream repair in `src/xrt/drivers/simulated/simulated_hmd.c` (replacing the
+four manual default assignments with
+`u_device_populate_function_pointers(&hmd->base, simulated_hmd_get_tracked_pose, simulated_hmd_destroy);`),
+and deterministically sorts Monado's build-time `parent_profiles` set iteration
+in `src/xrt/auxiliary/bindings/bindings.py` (`sorted(parent_profiles, key=attrgetter("name"))`,
+eliminating heap-address ordering variance in generated `b_ovrd_generated_bindings.c`).
+It then cross-builds strictly the `driver_monado` target deterministically
+(`LC_ALL=C`, `TZ=UTC`, `SOURCE_DATE_EPOCH=1767225600`, `ZERO_AR_DATE=1`,
+`PYTHONHASHSEED=0`, `-ffile-prefix-map`/`-fmacro-prefix-map`, `-O2 -g0 -fno-ident`,
+`llvm-ar qcD`, `-Wl,--as-needed,-z,relro,-z,now,--build-id=sha1,--hash-style=gnu`,
+`llvm-strip --strip-unneeded`), and refuses to write `--output` unless the
+final ELF matches `1,678,472` B, SHA-256 `dd9b4f8c...`, and ELF Build ID
+`fbefe6dd...`:
+
+```bash
+# 1. Extract the unmodified Valve OpenVR 1.16.8 header from the pinned Monado tarball
+tar -xzf /path/to/monado-3b450e37b624f5edea366492ee2d267d673a35aa.tar.gz \
+  -O monado-3b450e37b624f5edea366492ee2d267d673a35aa/src/external/openvr_includes/openvr_driver.h \
+  > /path/to/private/openvr_driver.h
+
+# 2. Reproduce the exact pin-matched ARM64 driver_monado.so offline
+PYTHONPATH=xr/driver:system/src:src python3 -m frico_xr_driver.reproduce_repaired_driver \
+  --pkg-dir /path/to/pinned-31-archives \
+  --monado-tarball /path/to/monado-3b450e37b624f5edea366492ee2d267d673a35aa.tar.gz \
+  --overpressure-tarball /path/to/overpressure-packages-a78867170d00cbc4cfc6854eb6968813da10eaf3.tar.gz \
+  --work-dir /path/to/empty-private-build-work \
+  --output /path/to/private/driver_monado.repaired.so
+
+# 3. Run the isolated ARM64 full activation lifecycle proof against the reproduced ELF
+PYTHONPATH=xr/driver:system/src:src python3 -m frico_xr_driver.openvr_lifecycle \
+  --mode full \
+  --pkg-dir /path/to/pinned-31-archives \
+  --work-dir /path/to/empty-private-lifecycle-work \
+  --openvr-header /path/to/private/openvr_driver.h \
+  --repaired-simulated-driver /path/to/private/driver_monado.repaired.so
+```
