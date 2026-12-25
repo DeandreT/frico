@@ -123,7 +123,9 @@ class AssemblyConfig:
     directories: list[DirSpec] = field(default_factory=list)
 
 
-def _resolve_input_path(raw: str, *, base_search_dir: Path | None, recipe_dir: Path) -> Path:
+def _resolve_input_path(
+    raw: str, *, base_search_dir: Path | None, recipe_dir: Path
+) -> Path:
     p = Path(raw)
     if p.is_absolute():
         return p
@@ -134,7 +136,7 @@ def _resolve_input_path(raw: str, *, base_search_dir: Path | None, recipe_dir: P
     return recipe_dir / p
 
 
-def _parse_octal_mode(raw: Any) -> int | None:
+def _parse_octal_mode(raw: object) -> int | None:
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -157,7 +159,7 @@ def _require_list_field(data: dict[str, Any], key: str) -> list[Any]:
     return val
 
 
-def _require_int_field(raw: Any, label: str) -> int:
+def _require_int_field(raw: object, label: str) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         raise AssemblyError(f"Recipe field '{label}' must be an integer, got {raw!r}")
     return raw
@@ -175,7 +177,9 @@ def load_recipe(
     if not recipe_path.is_file():
         raise AssemblyError(f"Recipe file not found: {recipe_path}")
     if recipe_path.stat().st_size > MAX_RECIPE_BYTES:
-        raise AssemblyError(f"Recipe file exceeds {MAX_RECIPE_BYTES} bytes: {recipe_path}")
+        raise AssemblyError(
+            f"Recipe file exceeds {MAX_RECIPE_BYTES} bytes: {recipe_path}"
+        )
 
     try:
         data = json.loads(recipe_path.read_text(encoding="utf-8"))
@@ -187,7 +191,9 @@ def load_recipe(
 
     schema = data.get("schema_version")
     if type(schema) is not int or schema != 1:
-        raise AssemblyError(f"Unsupported recipe schema_version={schema!r} (expected integer 1)")
+        raise AssemblyError(
+            f"Unsupported recipe schema_version={schema!r} (expected integer 1)"
+        )
 
     recipe_dir = recipe_path.parent
     raw_limits = data.get("limits", {})
@@ -223,7 +229,9 @@ def load_recipe(
         raw_path = str(item.get("filename") or item.get("path") or "")
         if not raw_path:
             raise AssemblyError("Lockfile entry missing 'filename' or 'path'")
-        sha = normalize_sha256(str(item.get("sha256", "")), context=f"lockfile {raw_path}")
+        sha = normalize_sha256(
+            str(item.get("sha256", "")), context=f"lockfile {raw_path}"
+        )
         resolved = _resolve_input_path(
             raw_path, base_search_dir=lockfile_dir or pkg_dir, recipe_dir=recipe_dir
         )
@@ -240,20 +248,30 @@ def load_recipe(
         bd = data["base_dir"]
         if isinstance(bd, str) and bd:
             base_dir_spec = DirectoryLayerSpec(
-                path=_resolve_input_path(bd, base_search_dir=pkg_dir, recipe_dir=recipe_dir),
+                path=_resolve_input_path(
+                    bd, base_search_dir=pkg_dir, recipe_dir=recipe_dir
+                ),
                 layer_kind="base_dir",
             )
         elif isinstance(bd, dict) and isinstance(bd.get("path"), str) and bd["path"]:
             base_dir_spec = DirectoryLayerSpec(
-                path=_resolve_input_path(bd["path"], base_search_dir=pkg_dir, recipe_dir=recipe_dir),
+                path=_resolve_input_path(
+                    bd["path"], base_search_dir=pkg_dir, recipe_dir=recipe_dir
+                ),
                 layer_kind="base_dir",
                 target_prefix=str(bd.get("target_prefix", "")),
                 preserve_host_ownership=bool(bd.get("preserve_host_ownership", False)),
-                default_uid=_require_int_field(bd.get("default_uid", 0), "base_dir.default_uid"),
-                default_gid=_require_int_field(bd.get("default_gid", 0), "base_dir.default_gid"),
+                default_uid=_require_int_field(
+                    bd.get("default_uid", 0), "base_dir.default_uid"
+                ),
+                default_gid=_require_int_field(
+                    bd.get("default_gid", 0), "base_dir.default_gid"
+                ),
             )
         else:
-            raise AssemblyError("Recipe 'base_dir' must be a non-empty string path or object with 'path'")
+            raise AssemblyError(
+                "Recipe 'base_dir' must be a non-empty string path or object with 'path'"
+            )
 
     packages: list[PackageSpec] = []
     for item in _require_list_field(data, "packages"):
@@ -262,9 +280,15 @@ def load_recipe(
         raw_pkg = str(item.get("filename") or item.get("path") or "")
         if not raw_pkg:
             raise AssemblyError("Package entry missing 'filename' or 'path'")
-        resolved = _resolve_input_path(raw_pkg, base_search_dir=pkg_dir, recipe_dir=recipe_dir)
+        resolved = _resolve_input_path(
+            raw_pkg, base_search_dir=pkg_dir, recipe_dir=recipe_dir
+        )
         sha_raw = item.get("sha256")
-        sha_val = normalize_sha256(str(sha_raw), context=f"package {raw_pkg}") if sha_raw else None
+        sha_val = (
+            normalize_sha256(str(sha_raw), context=f"package {raw_pkg}")
+            if sha_raw
+            else None
+        )
         packages.append(
             PackageSpec(
                 path=resolved,
@@ -277,20 +301,36 @@ def load_recipe(
 
     overlays: list[DirectoryLayerSpec] = []
     for item in _require_list_field(data, "overlays"):
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"]:
-            raise AssemblyError("Each recipe overlay entry must be an object with non-empty string 'path'")
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or not item["path"]
+        ):
+            raise AssemblyError(
+                "Each recipe overlay entry must be an object with non-empty string 'path'"
+            )
         man_sha = item.get("manifest_sha256")
         overlays.append(
             DirectoryLayerSpec(
-                path=_resolve_input_path(item["path"], base_search_dir=pkg_dir, recipe_dir=recipe_dir),
+                path=_resolve_input_path(
+                    item["path"], base_search_dir=pkg_dir, recipe_dir=recipe_dir
+                ),
                 layer_kind="overlay",
                 target_prefix=str(item.get("target_prefix", "")),
-                preserve_host_ownership=bool(item.get("preserve_host_ownership", False)),
-                default_uid=_require_int_field(item.get("default_uid", 0), "overlay.default_uid"),
-                default_gid=_require_int_field(item.get("default_gid", 0), "overlay.default_gid"),
+                preserve_host_ownership=bool(
+                    item.get("preserve_host_ownership", False)
+                ),
+                default_uid=_require_int_field(
+                    item.get("default_uid", 0), "overlay.default_uid"
+                ),
+                default_gid=_require_int_field(
+                    item.get("default_gid", 0), "overlay.default_gid"
+                ),
                 verify_manifest=bool(item.get("verify_manifest", False)),
                 manifest_sha256=(
-                    normalize_sha256(str(man_sha), context=f"overlay {item['path']} manifest_sha256")
+                    normalize_sha256(
+                        str(man_sha), context=f"overlay {item['path']} manifest_sha256"
+                    )
                     if man_sha
                     else None
                 ),
@@ -306,16 +346,22 @@ def load_recipe(
             or not isinstance(item.get("dest"), str)
             or not item["dest"]
         ):
-            raise AssemblyError("Each recipe inject_files entry requires non-empty strings 'src' and 'dest'")
+            raise AssemblyError(
+                "Each recipe inject_files entry requires non-empty strings 'src' and 'dest'"
+            )
         sha_raw = item.get("sha256")
         inject_files.append(
             InjectFileSpec(
-                src=_resolve_input_path(item["src"], base_search_dir=pkg_dir, recipe_dir=recipe_dir),
+                src=_resolve_input_path(
+                    item["src"], base_search_dir=pkg_dir, recipe_dir=recipe_dir
+                ),
                 dest=item["dest"],
                 mode=_parse_octal_mode(item.get("mode")),
                 uid=_require_int_field(item.get("uid", 0), "inject_files.uid"),
                 gid=_require_int_field(item.get("gid", 0), "inject_files.gid"),
-                sha256=normalize_sha256(str(sha_raw), context=f"inject {item['src']}") if sha_raw else None,
+                sha256=normalize_sha256(str(sha_raw), context=f"inject {item['src']}")
+                if sha_raw
+                else None,
             )
         )
 
@@ -328,7 +374,9 @@ def load_recipe(
             or not isinstance(item.get("target"), str)
             or not item["target"]
         ):
-            raise AssemblyError("Each recipe symlink entry requires non-empty strings 'path' and 'target'")
+            raise AssemblyError(
+                "Each recipe symlink entry requires non-empty strings 'path' and 'target'"
+            )
         symlinks.append(
             SymlinkSpec(
                 path=item["path"],
@@ -340,8 +388,14 @@ def load_recipe(
 
     directories: list[DirSpec] = []
     for item in _require_list_field(data, "directories"):
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"]:
-            raise AssemblyError("Each recipe directory entry requires non-empty string 'path'")
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or not item["path"]
+        ):
+            raise AssemblyError(
+                "Each recipe directory entry requires non-empty string 'path'"
+            )
         directories.append(
             DirSpec(
                 path=item["path"],
@@ -362,7 +416,8 @@ def load_recipe(
         layout=str(data.get("layout", "usr-merge")),
         volume_label=str(data.get("volume_label", "frico-pico4-root")),
         source_date_epoch=_require_int_field(
-            data.get("source_date_epoch", DEFAULT_SOURCE_DATE_EPOCH), "source_date_epoch"
+            data.get("source_date_epoch", DEFAULT_SOURCE_DATE_EPOCH),
+            "source_date_epoch",
         ),
         size_mib=(
             _require_int_field(data["size_mib"], "size_mib")
@@ -477,7 +532,9 @@ def _build_trust_and_license_scope(config: AssemblyConfig) -> dict[str, Any]:
     ):
         operator_trusted_kinds.append("base_dir")
     verified_overlays = sum(
-        1 for ov in config.overlays if ov.verify_manifest or ov.manifest_sha256 is not None
+        1
+        for ov in config.overlays
+        if ov.verify_manifest or ov.manifest_sha256 is not None
     )
     unverified_overlays = len(config.overlays) - verified_overlays
     if unverified_overlays > 0:
@@ -531,12 +588,16 @@ def _check_directory_layer(spec: DirectoryLayerSpec) -> dict[str, Any]:
     """Validate a base_dir or overlay directory layer without mutating anything."""
     wants_manifest = bool(spec.verify_manifest or spec.manifest_sha256 is not None)
     trust_scope = (
-        "manifest_verified_integrity_only" if wants_manifest else "operator_trusted_unverified"
+        "manifest_verified_integrity_only"
+        if wants_manifest
+        else "operator_trusted_unverified"
     )
     rec: dict[str, Any] = {
         "path": str(spec.path),
         "layer_kind": spec.layer_kind,
-        "target_prefix": "/" + spec.target_prefix.strip("/") if spec.target_prefix.strip("/") else "/",
+        "target_prefix": "/" + spec.target_prefix.strip("/")
+        if spec.target_prefix.strip("/")
+        else "/",
         "verify_manifest": wants_manifest,
         "present": False,
         "valid": False,
@@ -586,7 +647,9 @@ def _check_directory_layer(spec: DirectoryLayerSpec) -> dict[str, Any]:
     return rec
 
 
-def _check_inject_file(spec: InjectFileSpec, *, limits: ResourceLimits) -> dict[str, Any]:
+def _check_inject_file(
+    spec: InjectFileSpec, *, limits: ResourceLimits
+) -> dict[str, Any]:
     """Validate an explicit injected file input and its optional SHA-256 pin."""
     rec: dict[str, Any] = {
         "src": str(spec.src),
@@ -634,7 +697,9 @@ def _check_inject_file(spec: InjectFileSpec, *, limits: ResourceLimits) -> dict[
 
 def plan_assembly(config: AssemblyConfig) -> dict[str, Any]:
     """Dry-run validation of ALL input types, pins, and verified overlays without building an image."""
-    if not (config.base_dir or config.packages or config.overlays or config.inject_files):
+    if not (
+        config.base_dir or config.packages or config.overlays or config.inject_files
+    ):
         raise AssemblyError(
             "Assembly has no inputs (provide --recipe, --base-dir, --pkg-pin, --overlay-dir, or --inject-file)"
         )
@@ -835,14 +900,18 @@ def assemble_ext4(
     tools: E2fsTools | None = None,
 ) -> dict[str, Any]:
     """Assemble a verified, private, rootless ext4 rootfs image file from offline inputs."""
-    if not (config.base_dir or config.packages or config.overlays or config.inject_files):
+    if not (
+        config.base_dir or config.packages or config.overlays or config.inject_files
+    ):
         raise AssemblyError(
             "Assembly has no inputs (provide --recipe, --base-dir, --pkg-pin, --overlay-dir, or --inject-file)"
         )
 
     try:
         validate_output_file_target(output_path)
-        actual_manifest_path = manifest_path or Path(str(output_path) + ".manifest.json")
+        actual_manifest_path = manifest_path or Path(
+            str(output_path) + ".manifest.json"
+        )
         if _paths_refer_to_same_target(output_path, actual_manifest_path):
             raise AssemblyError(
                 f"Output image path and manifest path must be distinct: {output_path}"
@@ -856,7 +925,9 @@ def assemble_ext4(
 
     if work_dir is not None:
         work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        scratch_root = Path(tempfile.mkdtemp(prefix="frico-sys-work-", dir=str(work_dir)))
+        scratch_root = Path(
+            tempfile.mkdtemp(prefix="frico-sys-work-", dir=str(work_dir))
+        )
     else:
         scratch_root = Path(tempfile.mkdtemp(prefix="frico-sys-work-"))
     os.chmod(scratch_root, 0o700)
@@ -890,7 +961,9 @@ def assemble_ext4(
 
         # Layer 1..N: Independently pinned Arch/Holo/Overpressure FOSS packages
         for pkg, pin_sha, pin_src in resolved_pkgs:
-            vfs.add_arch_package(pkg.path, pin_sha, pin_source=pin_src, allow_override=True)
+            vfs.add_arch_package(
+                pkg.path, pin_sha, pin_source=pin_src, allow_override=True
+            )
 
         # Layer N+1..M: Frico overlay directories
         for ov in config.overlays:
@@ -1018,9 +1091,15 @@ def assemble_ext4(
             "allowed_arches": sorted(config.allowed_arches),
             "trust_and_license_scope": trust_scope,
             "upstream_contract_ref": {
-                "overpressure_packages_tag": UPSTREAM_CONTRACT["overpressure_packages"]["tag"],
-                "overpressure_packages_commit": UPSTREAM_CONTRACT["overpressure_packages"]["commit"],
-                "holo_core_snapshot": UPSTREAM_CONTRACT["holo_core_preview"]["snapshot"],
+                "overpressure_packages_tag": UPSTREAM_CONTRACT["overpressure_packages"][
+                    "tag"
+                ],
+                "overpressure_packages_commit": UPSTREAM_CONTRACT[
+                    "overpressure_packages"
+                ]["commit"],
+                "holo_core_snapshot": UPSTREAM_CONTRACT["holo_core_preview"][
+                    "snapshot"
+                ],
             },
             "image": image_info,
             "lockfiles": lockfile_records,

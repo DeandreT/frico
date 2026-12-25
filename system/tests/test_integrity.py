@@ -9,7 +9,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from frico_system.assembler import AssemblyConfig, AssemblyError, LockfileSpec, PackageSpec, plan_assembly
+from frico_system.assembler import (
+    AssemblyConfig,
+    AssemblyError,
+    LockfileSpec,
+    PackageSpec,
+    plan_assembly,
+)
 from frico_system.integrity import (
     IntegrityError,
     load_pinned_lockfile,
@@ -46,9 +52,11 @@ class TestIntegrityPins(unittest.TestCase):
     def test_pinned_lockfile_verification_and_tamper_rejection(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-int-") as td:
             root = Path(td)
-            pkg_path, pkg_sha = build_arch_pkg(root / "demo-1.0-1-aarch64.pkg.tar.zst", pkgname="demo")
+            pkg_path, pkg_sha = build_arch_pkg(
+                root / "demo-1.0-1-aarch64.pkg.tar.zst", pkgname="demo"
+            )
             lock = root / "SHA256SUMS"
-            lock_bytes = f"{pkg_sha}  {pkg_path.name}\n".encode("utf-8")
+            lock_bytes = f"{pkg_sha}  {pkg_path.name}\n".encode()
             lock.write_bytes(lock_bytes)
             lock_sha = hashlib.sha256(lock_bytes).hexdigest()
 
@@ -63,7 +71,9 @@ class TestIntegrityPins(unittest.TestCase):
     def test_missing_pin_and_disagreeing_pins_rejected_in_plan(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-int-") as td:
             root = Path(td)
-            pkg_path, pkg_sha = build_arch_pkg(root / "demo-1.0-1-aarch64.pkg.tar.zst", pkgname="demo")
+            pkg_path, pkg_sha = build_arch_pkg(
+                root / "demo-1.0-1-aarch64.pkg.tar.zst", pkgname="demo"
+            )
 
             # Missing both inline pin and lockfile pin -> rejected
             cfg_no_pin = AssemblyConfig(packages=[PackageSpec(path=pkg_path)])
@@ -72,11 +82,13 @@ class TestIntegrityPins(unittest.TestCase):
 
             # Lockfile pin disagrees with inline pin -> rejected
             lock = root / "packages.lock"
-            lock_bytes = f"{'a' * 64}  {pkg_path.name}\n".encode("utf-8")
+            lock_bytes = f"{'a' * 64}  {pkg_path.name}\n".encode()
             lock.write_bytes(lock_bytes)
             lock_sha = hashlib.sha256(lock_bytes).hexdigest()
             cfg_conflict = AssemblyConfig(
-                lockfiles=[LockfileSpec(path=lock, sha256=lock_sha, name="packages.lock")],
+                lockfiles=[
+                    LockfileSpec(path=lock, sha256=lock_sha, name="packages.lock")
+                ],
                 packages=[PackageSpec(path=pkg_path, sha256=pkg_sha)],
             )
             with self.assertRaises(IntegrityError):
@@ -84,11 +96,13 @@ class TestIntegrityPins(unittest.TestCase):
 
             # Valid lockfile-only pin resolves cleanly
             lock_good = root / "packages.good.lock"
-            lock_good_bytes = f"{pkg_sha}  {pkg_path.name}\n".encode("utf-8")
+            lock_good_bytes = f"{pkg_sha}  {pkg_path.name}\n".encode()
             lock_good.write_bytes(lock_good_bytes)
             lock_good_sha = hashlib.sha256(lock_good_bytes).hexdigest()
             cfg_ok = AssemblyConfig(
-                lockfiles=[LockfileSpec(path=lock_good, sha256=lock_good_sha, name="good")],
+                lockfiles=[
+                    LockfileSpec(path=lock_good, sha256=lock_good_sha, name="good")
+                ],
                 packages=[PackageSpec(path=pkg_path)],
             )
             plan = plan_assembly(cfg_ok)
@@ -128,14 +142,20 @@ class TestIntegrityPins(unittest.TestCase):
             # Escape path in manifest -> rejected
             bad_manifest = {
                 "staged_files": [
-                    {"relative_path": "../escape.txt", "size_bytes": 1, "sha256": "0" * 64}
+                    {
+                        "relative_path": "../escape.txt",
+                        "size_bytes": 1,
+                        "sha256": "0" * 64,
+                    }
                 ]
             }
             (ov / "manifest.json").write_bytes(json.dumps(bad_manifest).encode("utf-8"))
             with self.assertRaises(IntegrityError):
                 verify_overlay_manifest(ov)
 
-    def test_verified_overlay_fails_closed_on_unlisted_bad_paths_empty_and_duplicates(self) -> None:
+    def test_verified_overlay_fails_closed_on_unlisted_bad_paths_empty_and_duplicates(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-ov-") as td:
             root = Path(td)
 
@@ -161,19 +181,25 @@ class TestIntegrityPins(unittest.TestCase):
             # Clean overlay passes (allows own manifest.json and implied dirs)
             clean = make_clean_overlay("clean")
             res = verify_overlay_manifest(clean)
-            self.assertEqual(res["verified_files"], ["templates/pacman/sample.template"])
+            self.assertEqual(
+                res["verified_files"], ["templates/pacman/sample.template"]
+            )
             self.assertEqual(res["implied_dirs"], ["templates", "templates/pacman"])
 
             # 1. Unlisted file under new subtree (exact reported repro: usr/bin/unlisted-file)
             ov_unlisted_sub = make_clean_overlay("unlisted-sub")
             (ov_unlisted_sub / "usr" / "bin").mkdir(parents=True)
-            (ov_unlisted_sub / "usr" / "bin" / "unlisted-file").write_text("sneaky\n", encoding="utf-8")
+            (ov_unlisted_sub / "usr" / "bin" / "unlisted-file").write_text(
+                "sneaky\n", encoding="utf-8"
+            )
             with self.assertRaises(IntegrityError):
                 verify_overlay_manifest(ov_unlisted_sub)
 
             # 2. Unlisted file inside an implied directory
             ov_unlisted_in = make_clean_overlay("unlisted-in")
-            (ov_unlisted_in / "templates" / "extra.txt").write_text("extra\n", encoding="utf-8")
+            (ov_unlisted_in / "templates" / "extra.txt").write_text(
+                "extra\n", encoding="utf-8"
+            )
             with self.assertRaises(IntegrityError):
                 verify_overlay_manifest(ov_unlisted_in)
 
@@ -191,7 +217,9 @@ class TestIntegrityPins(unittest.TestCase):
 
             # 5. Empty staged_files list
             ov_empty = make_clean_overlay("empty-list")
-            (ov_empty / "manifest.json").write_text(json.dumps({"staged_files": []}), encoding="utf-8")
+            (ov_empty / "manifest.json").write_text(
+                json.dumps({"staged_files": []}), encoding="utf-8"
+            )
             with self.assertRaises(IntegrityError):
                 verify_overlay_manifest(ov_empty)
 
@@ -204,7 +232,14 @@ class TestIntegrityPins(unittest.TestCase):
                 verify_overlay_manifest(ov_dup)
 
             # 7. Bad paths including '.', './...', 'a//b', '/abs', 'manifest.json'
-            for bad_rel in (".", "./templates/pacman/sample.template", "templates//sample.template", "/etc/passwd", "templates/", "manifest.json"):
+            for bad_rel in (
+                ".",
+                "./templates/pacman/sample.template",
+                "templates//sample.template",
+                "/etc/passwd",
+                "templates/",
+                "manifest.json",
+            ):
                 ov_bad = make_clean_overlay(f"bad-{abs(hash(bad_rel))}")
                 bm = {
                     "staged_files": [
@@ -212,7 +247,9 @@ class TestIntegrityPins(unittest.TestCase):
                     ]
                 }
                 (ov_bad / "manifest.json").write_text(json.dumps(bm), encoding="utf-8")
-                with self.assertRaises(IntegrityError, msg=f"Should reject bad path {bad_rel!r}"):
+                with self.assertRaises(
+                    IntegrityError, msg=f"Should reject bad path {bad_rel!r}"
+                ):
                     verify_overlay_manifest(ov_bad)
 
     def test_plan_assembly_validates_all_input_types_and_missing_sources(self) -> None:
@@ -227,8 +264,14 @@ class TestIntegrityPins(unittest.TestCase):
 
             # Exact reported repro: nonexistent base_dir + missing inject_file -> all_inputs_ready=False
             cfg_missing = AssemblyConfig(
-                base_dir=DirectoryLayerSpec(path=root / "does-not-exist", layer_kind="base_dir"),
-                inject_files=[InjectFileSpec(src=root / "missing.bin", dest="/usr/local/bin/missing")],
+                base_dir=DirectoryLayerSpec(
+                    path=root / "does-not-exist", layer_kind="base_dir"
+                ),
+                inject_files=[
+                    InjectFileSpec(
+                        src=root / "missing.bin", dest="/usr/local/bin/missing"
+                    )
+                ],
             )
             plan = plan_assembly(cfg_missing)
             self.assertFalse(plan["all_inputs_ready"])
@@ -246,7 +289,9 @@ class TestIntegrityPins(unittest.TestCase):
             real_f.write_bytes(b"actual-bytes")
             cfg_bad_hash = AssemblyConfig(
                 inject_files=[
-                    InjectFileSpec(src=real_f, dest="/usr/local/bin/real", sha256="f" * 64)
+                    InjectFileSpec(
+                        src=real_f, dest="/usr/local/bin/real", sha256="f" * 64
+                    )
                 ]
             )
             plan_bad_hash = plan_assembly(cfg_bad_hash)
@@ -275,7 +320,11 @@ class TestIntegrityPins(unittest.TestCase):
             )
             (ov / "unlisted.txt").write_text("bad\n", encoding="utf-8")
             cfg_ov_bad = AssemblyConfig(
-                overlays=[DirectoryLayerSpec(path=ov, layer_kind="overlay", verify_manifest=True)]
+                overlays=[
+                    DirectoryLayerSpec(
+                        path=ov, layer_kind="overlay", verify_manifest=True
+                    )
+                ]
             )
             plan_ov_bad = plan_assembly(cfg_ov_bad)
             self.assertFalse(plan_ov_bad["all_inputs_ready"])
@@ -284,8 +333,14 @@ class TestIntegrityPins(unittest.TestCase):
 
             # Missing lockfile -> plan marks all_inputs_ready=False cleanly
             cfg_missing_lock = AssemblyConfig(
-                lockfiles=[LockfileSpec(path=root / "missing.lock", sha256="a" * 64, name="missing.lock")],
-                packages=[PackageSpec(path=root / "demo.pkg.tar.zst", lockfile="missing.lock")],
+                lockfiles=[
+                    LockfileSpec(
+                        path=root / "missing.lock", sha256="a" * 64, name="missing.lock"
+                    )
+                ],
+                packages=[
+                    PackageSpec(path=root / "demo.pkg.tar.zst", lockfile="missing.lock")
+                ],
             )
             plan_lock = plan_assembly(cfg_missing_lock)
             self.assertFalse(plan_lock["all_inputs_ready"])

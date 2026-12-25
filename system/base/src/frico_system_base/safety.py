@@ -4,13 +4,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import os
 from pathlib import Path, PurePosixPath
 import stat
-from typing import Any, Iterable
+from typing import TYPE_CHECKING
 
 from ._imports import repo_root
-from .profiles import EMPTY_FILE_SHA256, FORBIDDEN_EXACT_PATHS, FORBIDDEN_PATH_SUBSTRINGS
+from .profiles import (
+    EMPTY_FILE_SHA256,
+    FORBIDDEN_EXACT_PATHS,
+    FORBIDDEN_PATH_SUBSTRINGS,
+)
+
+if TYPE_CHECKING:
+    from ._base_contract import VfsAPI
 
 _FORBIDDEN_EXACT_DIRS: frozenset[Path] = frozenset(
     {
@@ -70,7 +78,9 @@ def _basic_path_checks(raw_path: Path, label: str) -> Path:
     return Path(os.path.abspath(raw))
 
 
-def _check_no_symlink_components(abs_path: Path, label: str, *, require_existing: bool) -> None:
+def _check_no_symlink_components(
+    abs_path: Path, label: str, *, require_existing: bool
+) -> None:
     cur = Path(abs_path.anchor)
     parts = abs_path.parts[1:]
     for idx, part in enumerate(parts):
@@ -95,16 +105,24 @@ def _assert_not_host_home_or_repo(
         raise BaseSafetyError(f"Refusing broad system directory as {label}: {abs_path}")
     for prefix in _FORBIDDEN_SUBTREE_PREFIXES:
         if abs_path == prefix or abs_path.is_relative_to(prefix):
-            raise BaseSafetyError(f"Refusing live host/system/home path as {label}: {abs_path}")
+            raise BaseSafetyError(
+                f"Refusing live host/system/home path as {label}: {abs_path}"
+            )
     try:
         home_real = Path.home().resolve()
         if abs_path == home_real or abs_path.is_relative_to(home_real):
-            raise BaseSafetyError(f"Refusing user home directory path as {label}: {abs_path}")
+            raise BaseSafetyError(
+                f"Refusing user home directory path as {label}: {abs_path}"
+            )
     except RuntimeError:
         pass
     if not allow_inside_repo:
         rroot = repo_root().resolve()
-        if abs_path == rroot or abs_path.is_relative_to(rroot) or rroot.is_relative_to(abs_path):
+        if (
+            abs_path == rroot
+            or abs_path.is_relative_to(rroot)
+            or rroot.is_relative_to(abs_path)
+        ):
             raise BaseSafetyError(
                 f"Refusing path inside or containing Frico repository ({rroot}) as {label}: {abs_path}"
             )
@@ -145,14 +163,18 @@ def create_private_fresh_dir(
         assert_non_overlapping(abs_path, label, other, other_label)
 
     if os.path.lexists(abs_path):
-        raise BaseSafetyError(f"{label} already exists (refusing overwrite): {abs_path}")
+        raise BaseSafetyError(
+            f"{label} already exists (refusing overwrite): {abs_path}"
+        )
 
     parent_parts = abs_path.parent.parts
     leaf = abs_path.name
     if not leaf or leaf in (".", ".."):
         raise BaseSafetyError(f"Invalid {label} leaf name: {leaf!r}")
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         cur_fd = os.open("/", dir_flags)
     except OSError as exc:
@@ -173,9 +195,13 @@ def create_private_fresh_dir(
         try:
             os.mkdir(leaf, 0o700, dir_fd=cur_fd)
         except FileExistsError as exc:
-            raise BaseSafetyError(f"{label} already exists (refusing overwrite): {abs_path}") from exc
+            raise BaseSafetyError(
+                f"{label} already exists (refusing overwrite): {abs_path}"
+            ) from exc
         except OSError as exc:
-            raise BaseSafetyError(f"Cannot create private {label} directory {abs_path}: {exc}") from exc
+            raise BaseSafetyError(
+                f"Cannot create private {label} directory {abs_path}: {exc}"
+            ) from exc
 
         root_fd = os.open(leaf, dir_flags, dir_fd=cur_fd)
         try:
@@ -198,13 +224,21 @@ def open_or_mkdir_confined_dir(
     mode: int = 0o755,
 ) -> tuple[int, list[int]]:
     """Descend/create relative directory segments under ``root_fd`` using O_NOFOLLOW."""
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     cur_fd = root_fd
     opened: list[int] = []
     acc: list[str] = []
     try:
         for part in rel_parts:
-            if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
+            if (
+                not part
+                or part in (".", "..")
+                or "/" in part
+                or "\\" in part
+                or "\x00" in part
+            ):
                 raise BaseSafetyError(f"Unsafe relative directory segment: {part!r}")
             acc.append(part)
             try:
@@ -238,7 +272,13 @@ def write_confined_new_file(
     mtime: int | None = None,
 ) -> None:
     """Create a brand-new regular file inside ``parent_fd`` using O_CREAT | O_EXCL | O_NOFOLLOW."""
-    if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\x00" in filename:
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or filename in (".", "..")
+        or "\x00" in filename
+    ):
         raise BaseSafetyError(f"Unsafe filename: {filename!r}")
     if mode & 0o6000:
         raise BaseSafetyError(f"Refusing SUID/SGID mode {mode:04o} on {filename!r}")
@@ -280,7 +320,7 @@ def check_clean_entry_policy(
     mode: int,
     linkname: str | None,
     *,
-    sys_vfs: Any,
+    sys_vfs: VfsAPI,
     forbidden_target_paths: frozenset[str] = frozenset(),
     allow_empty_machine_id: bool = False,
     size_bytes: int | None = None,
@@ -300,7 +340,9 @@ def check_clean_entry_policy(
         ):
             pass
         else:
-            raise BaseSafetyError(f"Refusing forbidden test/host/policy path in clean base: /{norm}")
+            raise BaseSafetyError(
+                f"Refusing forbidden test/host/policy path in clean base: /{norm}"
+            )
     low = norm.lower()
     for token in FORBIDDEN_PATH_SUBSTRINGS:
         if token.lower() in low:
@@ -308,7 +350,9 @@ def check_clean_entry_policy(
                 f"Refusing forbidden smoke/mock/Lavapipe artifact ({token}) in clean base: /{norm}"
             )
     if norm.startswith("home/"):
-        raise BaseSafetyError(f"Refusing populated user-home path in clean base: /{norm}")
+        raise BaseSafetyError(
+            f"Refusing populated user-home path in clean base: /{norm}"
+        )
     if norm in forbidden_target_paths:
         raise BaseSafetyError(
             f"Refusing PICO target/ overlay path inside clean base (must come from target/): /{norm}"
@@ -322,7 +366,9 @@ def check_clean_entry_policy(
                 raise BaseSafetyError(
                     f"Refusing symlink pointing at forbidden artifact ({token}): /{norm} -> {linkname!r}"
                 )
-        if norm.endswith("/default.target") and ("smoke" in low_tgt or "poweroff" in low_tgt):
+        if norm.endswith("/default.target") and (
+            "smoke" in low_tgt or "poweroff" in low_tgt
+        ):
             raise BaseSafetyError(
                 f"Refusing non-deployment default.target symlink: /{norm} -> {linkname!r}"
             )
@@ -337,7 +383,9 @@ def check_clean_entry_policy(
 def assert_private_dir_mode(path: Path, label: str) -> list[str]:
     """Return errors if ``path`` is not a non-symlink mode-0700 private directory."""
     if os.path.islink(path) or not path.is_dir():
-        raise BaseSafetyError(f"{label} is missing, not a directory, or a symlink: {path}")
+        raise BaseSafetyError(
+            f"{label} is missing, not a directory, or a symlink: {path}"
+        )
     st = os.lstat(path)
     mode = stat.S_IMODE(st.st_mode)
     if mode & 0o077:

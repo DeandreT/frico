@@ -61,7 +61,10 @@ def write_canonical_tar(
                     assert e.content_path is not None and e.sha256 is not None
                     ti.type = tarfile.REGTYPE
                     ti.size = e.size
-                    with open_content(e) as src_fd, os.fdopen(src_fd, "rb", closefd=False) as src_fh:
+                    with (
+                        open_content(e) as src_fd,
+                        os.fdopen(src_fd, "rb", closefd=False) as src_fh,
+                    ):
                         verifier = verify_stream(src_fh, e.size, e.path)
                         tf.addfile(ti, verifier)
                         if verifier.bytes_read != e.size:

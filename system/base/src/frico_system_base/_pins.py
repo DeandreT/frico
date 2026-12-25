@@ -46,9 +46,10 @@ from .profiles import (
 from .safety import BaseSafetyError, validate_existing_dir
 
 if TYPE_CHECKING:
-    from frico_steamframe.systemd_vm import SystemdManifest
     from frico_vm.manifest import RuntimeManifest
     from frico_xr_driver.smoke import DriverClosureManifest
+
+    from frico_steamframe.systemd_vm import SystemdManifest
 
 
 class _PackagePin(TypedDict):

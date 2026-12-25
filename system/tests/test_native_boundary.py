@@ -564,5 +564,9 @@ class TestStaticElfBoundary(unittest.TestCase):
 
         # Even unknown roles or non-bytes fail closed before invocation.
         for bad_role, bad_data in (("unknown", valid), ("exec_2m", bytearray(valid))):
-            with self.assertRaises(native_boundary.ArtifactEngineUnavailable):
-                native_boundary.verify_static_aarch64_elf(bad_role, bad_data)  # type: ignore[arg-type]
+            self.assertRaises(
+                native_boundary.ArtifactEngineUnavailable,
+                native_boundary.verify_static_aarch64_elf,
+                bad_role,
+                bad_data,
+            )

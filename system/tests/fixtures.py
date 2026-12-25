@@ -3,22 +3,65 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 import gzip
 import hashlib
 import io
 import lzma
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tarfile
-from typing import Any
+import tempfile
+from typing import IO, Any
 
-try:
-    from compression import zstd as _stdlib_zstd
-except ImportError:  # pragma: no cover
-    _stdlib_zstd = None  # type: ignore[assignment]
+if sys.version_info >= (3, 14):
+    try:
+        from compression import zstd as _stdlib_zstd
+    except ImportError:
+        _stdlib_zstd = None
+else:
+    _stdlib_zstd = None
 
 
-def make_minimal_elf64(*, e_machine: int = 183, e_type: int = 3, extra: bytes = b"") -> bytes:
+def compress_zstd(raw: bytes) -> bytes:
+    """Compress bytes to a zstd frame using stdlib compression.zstd or host zstd."""
+    if _stdlib_zstd is not None:
+        return _stdlib_zstd.compress(raw)
+    proc = subprocess.run(
+        ["zstd", "-q", "-c", "-"],
+        input=raw,
+        capture_output=True,
+        check=True,
+    )
+    return proc.stdout
+
+
+@contextmanager
+def open_zstd_writer(buf: io.BytesIO) -> Generator[IO[bytes], None, None]:
+    """Yield a binary writer whose compressed zstd output is appended to ``buf``."""
+    if _stdlib_zstd is not None:
+        with _stdlib_zstd.open(buf, mode="wb") as zf:
+            yield zf
+        return
+    # The decoded-limit fixture exceeds 200 MiB; keep the raw tar off heap.
+    with tempfile.TemporaryFile() as raw:
+        yield raw
+        raw.seek(0)
+        proc = subprocess.run(
+            ["zstd", "-q", "-c", "-"],
+            stdin=raw,
+            capture_output=True,
+            check=True,
+        )
+    buf.write(proc.stdout)
+
+
+def make_minimal_elf64(
+    *, e_machine: int = 183, e_type: int = 3, extra: bytes = b""
+) -> bytes:
     """Construct a valid 64-byte ELF64 little-endian header (default EM_AARCH64=183)."""
     ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
     rest = struct.pack(
@@ -56,7 +99,10 @@ def build_arch_pkg(
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT) as tf:
         if include_pkginfo:
-            lic_lines = [f"license = {lic}" for lic in (licenses if licenses is not None else ["MIT"])]
+            lic_lines = [
+                f"license = {lic}"
+                for lic in (licenses if licenses is not None else ["MIT"])
+            ]
             pkginfo = "\n".join(
                 [
                     f"pkgname = {pkgname}",
@@ -125,13 +171,7 @@ def build_arch_pkg(
     raw_tar = tar_buf.getvalue()
     name = dest_path.name.lower()
     if name.endswith(".zst"):
-        if _stdlib_zstd is not None:
-            compressed = _stdlib_zstd.compress(raw_tar)
-        else:  # pragma: no cover
-            import subprocess
-
-            res = subprocess.run(["zstd", "-c"], input=raw_tar, capture_output=True, check=True)
-            compressed = res.stdout
+        compressed = compress_zstd(raw_tar)
     elif name.endswith(".xz"):
         compressed = lzma.compress(raw_tar)
     elif name.endswith(".gz"):

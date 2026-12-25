@@ -13,7 +13,7 @@ from .profiles import SUPPORTED_PROFILES
 
 if TYPE_CHECKING:
     from frico_target.catalog import PackageSelection
-    from frico_xr_driver.smoke import DriverClosureManifest
+    from frico_xr_driver.smoke import DriverClosureManifest as _DriverClosureManifest
 
 
 class _TargetCatalogAPI(Protocol):
@@ -41,7 +41,8 @@ class StagedMember(Protocol):
 
 
 class XrClosureAPI(Protocol):
-    DriverClosureManifest: type[DriverClosureManifest]
+    @property
+    def DriverClosureManifest(self) -> type[_DriverClosureManifest]: ...
 
 
 MAX_JSON_READ_BYTES = 16 * 1024 * 1024

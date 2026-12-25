@@ -33,7 +33,10 @@ class TreeDigestTests(unittest.TestCase):
             TreeDigestEntry("proc", "dir", 0o555),
         ]
         legacy = (
-            ("minimal", "fb409cc1a2e27a2c6493e47c95463754d12ae9df2a97b56dbfd7874581bb4ce5"),
+            (
+                "minimal",
+                "fb409cc1a2e27a2c6493e47c95463754d12ae9df2a97b56dbfd7874581bb4ce5",
+            ),
             (
                 "xr-extended",
                 "ccbfe764cea3b9999b03994df12f954a56751fbdb05bbf71904b2598903ec1ec",
@@ -96,7 +99,9 @@ class TreeDigestTests(unittest.TestCase):
             return original(payload, output_limit=output_limit)
 
         with (
-            mock.patch.object(native_boundary, "_run_request", side_effect=legacy_request),
+            mock.patch.object(
+                native_boundary, "_run_request", side_effect=legacy_request
+            ),
             self.assertRaisesRegex(IntegrityError, expected),
         ):
             canonical_tree_sha256("gamescope-overlay", rows)

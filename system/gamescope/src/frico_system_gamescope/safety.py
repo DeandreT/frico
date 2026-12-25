@@ -79,7 +79,9 @@ def _basic_path_checks(raw_path: Path, label: str) -> Path:
     return Path(os.path.abspath(raw))
 
 
-def _check_no_symlink_components(abs_path: Path, label: str, *, require_existing: bool) -> None:
+def _check_no_symlink_components(
+    abs_path: Path, label: str, *, require_existing: bool
+) -> None:
     cur = Path(abs_path.anchor)
     parts = abs_path.parts[1:]
     for idx, part in enumerate(parts):
@@ -88,10 +90,14 @@ def _check_no_symlink_components(abs_path: Path, label: str, *, require_existing
             if require_existing:
                 raise GamescopeSafetyError(f"{label} does not exist: {abs_path}")
             if idx != len(parts) - 1:
-                raise GamescopeSafetyError(f"{label} parent directory does not exist: {cur}")
+                raise GamescopeSafetyError(
+                    f"{label} parent directory does not exist: {cur}"
+                )
             break
         if os.path.islink(cur):
-            raise GamescopeSafetyError(f"Refusing symlink component in {label} path: {cur}")
+            raise GamescopeSafetyError(
+                f"Refusing symlink component in {label} path: {cur}"
+            )
 
 
 def _live_home_candidates() -> list[Path]:
@@ -124,14 +130,28 @@ def _assert_not_host_home_or_repo(
         raise GamescopeSafetyError(f"Refusing broad system directory as {label}")
     for prefix in _FORBIDDEN_SUBTREE_PREFIXES:
         if abs_path == prefix or abs_path.is_relative_to(prefix):
-            raise GamescopeSafetyError(f"Refusing live host/system/home path as {label}")
+            raise GamescopeSafetyError(
+                f"Refusing live host/system/home path as {label}"
+            )
     for live_home in _live_home_candidates():
-        if abs_path == live_home or abs_path.is_relative_to(live_home) or live_home.is_relative_to(abs_path):
-            raise GamescopeSafetyError(f"Refusing path overlapping live user $HOME as {label}")
+        if (
+            abs_path == live_home
+            or abs_path.is_relative_to(live_home)
+            or live_home.is_relative_to(abs_path)
+        ):
+            raise GamescopeSafetyError(
+                f"Refusing path overlapping live user $HOME as {label}"
+            )
     if not allow_inside_repo:
         rroot = repo_root().resolve()
-        if abs_path == rroot or abs_path.is_relative_to(rroot) or rroot.is_relative_to(abs_path):
-            raise GamescopeSafetyError(f"Refusing path overlapping repository tree as {label}")
+        if (
+            abs_path == rroot
+            or abs_path.is_relative_to(rroot)
+            or rroot.is_relative_to(abs_path)
+        ):
+            raise GamescopeSafetyError(
+                f"Refusing path overlapping repository tree as {label}"
+            )
 
 
 def assert_non_overlapping(a: Path, a_label: str, b: Path, b_label: str) -> None:
@@ -171,14 +191,18 @@ def create_private_fresh_dir(
         assert_non_overlapping(abs_path, label, other, other_label)
 
     if os.path.lexists(abs_path):
-        raise GamescopeSafetyError(f"{label} already exists (refusing overwrite or reuse)")
+        raise GamescopeSafetyError(
+            f"{label} already exists (refusing overwrite or reuse)"
+        )
 
     parent_parts = abs_path.parent.parts
     leaf = abs_path.name
     if not leaf or leaf in (".", ".."):
         raise GamescopeSafetyError(f"Invalid {label} leaf name")
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     cur_fd = os.open("/", dir_flags)
     open_fds = [cur_fd]
     try:
@@ -195,9 +219,13 @@ def create_private_fresh_dir(
         try:
             os.mkdir(leaf, 0o700, dir_fd=cur_fd)
         except FileExistsError as exc:
-            raise GamescopeSafetyError(f"{label} already exists (refusing overwrite or reuse)") from exc
+            raise GamescopeSafetyError(
+                f"{label} already exists (refusing overwrite or reuse)"
+            ) from exc
         except OSError as exc:
-            raise GamescopeSafetyError(f"Cannot create private {label} directory: {exc}") from exc
+            raise GamescopeSafetyError(
+                f"Cannot create private {label} directory: {exc}"
+            ) from exc
 
         root_fd = os.open(leaf, dir_flags, dir_fd=cur_fd)
         os.fchmod(root_fd, 0o700)
@@ -219,7 +247,9 @@ def assert_private_dir_mode(path: Path, label: str = "output") -> None:
         raise GamescopeSafetyError(f"{label} is not a real directory")
     mode = stat.S_IMODE(st.st_mode)
     if mode != 0o700:
-        raise GamescopeSafetyError(f"{label} must be private mode 0700 (got {mode:04o})")
+        raise GamescopeSafetyError(
+            f"{label} must be private mode 0700 (got {mode:04o})"
+        )
 
 
 def read_regular_file_bounded_nofollow(
@@ -242,7 +272,9 @@ def read_regular_file_bounded_nofollow(
         if not stat.S_ISREG(st.st_mode):
             raise GamescopeSafetyError(f"{label} is not a regular file")
         if st.st_size > max_bytes:
-            raise GamescopeSafetyError(f"{label} exceeds bounded size limit ({st.st_size} > {max_bytes})")
+            raise GamescopeSafetyError(
+                f"{label} exceeds bounded size limit ({st.st_size} > {max_bytes})"
+            )
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -251,7 +283,9 @@ def read_regular_file_bounded_nofollow(
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise GamescopeSafetyError(f"{label} grew past bounded size limit ({max_bytes} bytes)")
+                raise GamescopeSafetyError(
+                    f"{label} grew past bounded size limit ({max_bytes} bytes)"
+                )
             chunks.append(chunk)
         return b"".join(chunks)
     except GamescopeSafetyError:
@@ -322,7 +356,9 @@ def normalize_relpath(raw: str) -> str:
 def validate_symlink_target_confined(link_relpath: str, target: str) -> str:
     """Verify symlink target stays strictly within the virtual root without escaping."""
     if not target or "\x00" in target or "\\" in target:
-        raise GamescopeSafetyError(f"Unsafe symlink target {target!r} for /{link_relpath}")
+        raise GamescopeSafetyError(
+            f"Unsafe symlink target {target!r} for /{link_relpath}"
+        )
     if target.startswith("/"):
         parts: list[str] = []
     else:
@@ -355,7 +391,9 @@ def open_or_mkdir_confined_dir(
     so process ``umask`` (e.g., ``077``) never corrupts internal directory modes while
     pre-existing directories are never chmodded.
     """
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     cur_fd = root_fd
     opened: list[int] = []
     try:
@@ -390,7 +428,9 @@ def write_all_fd(fd: int, data: bytes, label: str) -> None:
     while written < len(view):
         n = os.write(fd, view[written:])
         if n <= 0:
-            raise GamescopeSafetyError(f"Short write while writing {label} ({written}/{len(view)} bytes)")
+            raise GamescopeSafetyError(
+                f"Short write while writing {label} ({written}/{len(view)} bytes)"
+            )
         written += n
 
 
@@ -422,7 +462,9 @@ def create_confined_symlink(dir_fd: int, name: str, target: str) -> None:
     try:
         os.symlink(target, name, dir_fd=dir_fd)
     except FileExistsError as exc:
-        raise GamescopeSafetyError(f"Refusing to clobber existing symlink/file {name!r}") from exc
+        raise GamescopeSafetyError(
+            f"Refusing to clobber existing symlink/file {name!r}"
+        ) from exc
 
 
 def _open_source_dir(

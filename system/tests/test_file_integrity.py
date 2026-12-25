@@ -71,7 +71,10 @@ class FileIntegrityTests(unittest.TestCase):
 
     def test_package_consumes_verified_snapshot_across_codecs(self) -> None:
         open_archive = vfs._open_archive_stream
-        cases = [(ext, vfs._stdlib_zstd) for ext in (".tar", ".tar.gz", ".tar.xz", ".tar.zst")]
+        cases = [
+            (ext, vfs._stdlib_zstd)
+            for ext in (".tar", ".tar.gz", ".tar.xz", ".tar.zst")
+        ]
         if vfs._stdlib_zstd is not None and vfs._find_system_binary("zstd") is not None:
             cases.append((".tar.zst", None))
         for index, (extension, stdlib_zstd) in enumerate(cases):
@@ -89,6 +92,7 @@ class FileIntegrityTests(unittest.TestCase):
                     self.root / f"blobs-{index}",
                     limits=ResourceLimits(max_compressed_pkg_bytes=original_size),
                 )
+
                 def replace_then_open(
                     path: Path, *, snapshot: BinaryIO, substitute: Path = replacement
                 ) -> vfs.ArchiveStream:
@@ -97,13 +101,23 @@ class FileIntegrityTests(unittest.TestCase):
 
                 with (
                     patch.object(vfs, "_stdlib_zstd", stdlib_zstd),
-                    patch.object(vfs, "_open_archive_stream", side_effect=replace_then_open) as opener,
-                    patch.object(native_boundary, "_run_request", wraps=native_boundary._run_request) as run,
+                    patch.object(
+                        vfs, "_open_archive_stream", side_effect=replace_then_open
+                    ) as opener,
+                    patch.object(
+                        native_boundary,
+                        "_run_request",
+                        wraps=native_boundary._run_request,
+                    ) as run,
                 ):
-                    record = root.add_arch_package(pkg, f" {pin.upper()} ", pin_source="lockfile:test")
+                    record = root.add_arch_package(
+                        pkg, f" {pin.upper()} ", pin_source="lockfile:test"
+                    )
                 self.assertEqual(record.filename, pkg.name)
                 self.assertEqual(record.pkgname, "original")
-                self.assertEqual((record.sha256, record.compressed_bytes), (pin, original_size))
+                self.assertEqual(
+                    (record.sha256, record.compressed_bytes), (pin, original_size)
+                )
                 self.assertEqual(record.pin_source, "lockfile:test")
                 content = root.entries["usr/share/payload"].content_path
                 assert content is not None
@@ -112,9 +126,10 @@ class FileIntegrityTests(unittest.TestCase):
                 self.assertTrue(opener.call_args.kwargs["snapshot"].closed)
                 run.assert_called_once()
                 self.assertTrue(run.call_args.kwargs["stdout_sink"].closed)
-                self.assertEqual(set(json.loads(run.call_args.args[0])), {
-                    "operation", "path_hex", "expected_sha256", "max_bytes"
-                })
+                self.assertEqual(
+                    set(json.loads(run.call_args.args[0])),
+                    {"operation", "path_hex", "expected_sha256", "max_bytes"},
+                )
 
     def test_package_refusal_discards_snapshot_before_open_or_publish(self) -> None:
         pkg = self.root / "fixture.tar"
@@ -135,7 +150,9 @@ class FileIntegrityTests(unittest.TestCase):
             with (
                 self.subTest(source=source.name, error=error),
                 patch.object(vfs, "_open_archive_stream") as opener,
-                patch.object(native_boundary, "_run_request", wraps=native_boundary._run_request) as run,
+                patch.object(
+                    native_boundary, "_run_request", wraps=native_boundary._run_request
+                ) as run,
                 self.assertRaisesRegex(AssemblyError, error),
             ):
                 assemble_ext4(
@@ -162,14 +179,22 @@ class FileIntegrityTests(unittest.TestCase):
         with (
             patch.object(native_boundary, "_run_request", return_value=(0, b"")) as run,
             patch.object(vfs, "_open_archive_stream") as opener,
-            self.assertRaisesRegex(IntegrityError, "engine is unavailable or incompatible"),
+            self.assertRaisesRegex(
+                IntegrityError, "engine is unavailable or incompatible"
+            ),
         ):
             root.add_arch_package(pkg, pin)
         opener.assert_not_called()
         self.assertTrue(run.call_args.kwargs["stdout_sink"].closed)
         with (
-            patch.object(vfs, "_open_archive_stream", wraps=vfs._open_archive_stream) as opener,
-            patch.object(_file_integrity, "_receive_package", wraps=_file_integrity._receive_package) as receive,
+            patch.object(
+                vfs, "_open_archive_stream", wraps=vfs._open_archive_stream
+            ) as opener,
+            patch.object(
+                _file_integrity,
+                "_receive_package",
+                wraps=_file_integrity._receive_package,
+            ) as receive,
             self.assertRaisesRegex(VfsError, "Failed to read archive broken.tar"),
         ):
             root.add_arch_package(pkg, pin)

@@ -107,7 +107,9 @@ class SystemBaseBuildCases(SystemBaseFixture):
         self.assertIn(
             "Forbidden special file node in base/: /usr/bin/bash", result["errors"]
         )
-        self.assertIn("Kind mismatch at /bin: expected symlink, got dir", result["errors"])
+        self.assertIn(
+            "Kind mismatch at /bin: expected symlink, got dir", result["errors"]
+        )
         self.assertTrue(
             any(
                 "Failed hashing /usr/lib/os-release:" in error
@@ -169,7 +171,9 @@ class SystemBaseBuildCases(SystemBaseFixture):
             )
         )
 
-    def test_plan_reports_ordered_archive_refusals_without_following_links(self) -> None:
+    def test_plan_reports_ordered_archive_refusals_without_following_links(
+        self,
+    ) -> None:
         inputs = self.fx["inputs"]
         bash = inputs / "bash-5.3.3-3-aarch64.pkg.tar.zst"
         bash.rename(inputs / "bash-data")
@@ -190,8 +194,12 @@ class SystemBaseBuildCases(SystemBaseFixture):
         self.assertFalse(plan["ready"])
         errors = plan["errors"]
         self.assertEqual(len(errors), 4)
-        self.assertEqual(errors[0], f"Package archive must be a regular non-symlink file: {bash}")
-        self.assertTrue(errors[1].startswith(f"Missing pinned package archive {fs.name!r}"))
+        self.assertEqual(
+            errors[0], f"Package archive must be a regular non-symlink file: {bash}"
+        )
+        self.assertTrue(
+            errors[1].startswith(f"Missing pinned package archive {fs.name!r}")
+        )
         self.assertTrue(errors[2].startswith(f"Size mismatch for {glibc.name}:"))
         self.assertTrue(errors[3].startswith(f"SHA-256 mismatch for {systemd.name}:"))
 

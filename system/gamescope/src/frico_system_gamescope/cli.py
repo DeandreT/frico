@@ -73,10 +73,17 @@ def build_parser() -> argparse.ArgumentParser:
         "layer-inputs",
         help="Emit offline machine-readable delegated sibling refs & delta pins for root workflows",
     )
-    p_in.add_argument("--manifest", type=Path, default=None, help="Optional custom delta manifest JSON")
+    p_in.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional custom delta manifest JSON",
+    )
     p_in.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_plan = sub.add_parser("plan", help="Verify staged FOSS archives offline without writing output")
+    p_plan = sub.add_parser(
+        "plan", help="Verify staged FOSS archives offline without writing output"
+    )
     p_plan.add_argument(
         "--inputs-dir",
         action="append",
@@ -84,21 +91,49 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Read-only staged FOSS package directory (repeatable for shared + base + gamescope delta)",
     )
-    p_plan.add_argument("--base-dir", type=Path, default=None, help="Optional clean base rootfs directory")
+    p_plan.add_argument(
+        "--base-dir",
+        type=Path,
+        default=None,
+        help="Optional clean base rootfs directory",
+    )
     p_plan.add_argument("--manifest", type=Path, default=None)
     p_plan.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_build = sub.add_parser("build", help="Stage optional Gamescope+Xwayland overlay into a fresh 0700 dir")
+    p_build = sub.add_parser(
+        "build", help="Stage optional Gamescope+Xwayland overlay into a fresh 0700 dir"
+    )
     p_build.add_argument("--inputs-dir", action="append", required=True, type=Path)
-    p_build.add_argument("--output", required=True, type=Path, help="Brand-new non-existent private output dir")
-    p_build.add_argument("--base-dir", type=Path, default=None, help="Optional clean base dir for zero-clobber check")
+    p_build.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="Brand-new non-existent private output dir",
+    )
+    p_build.add_argument(
+        "--base-dir",
+        type=Path,
+        default=None,
+        help="Optional clean base dir for zero-clobber check",
+    )
     p_build.add_argument("--target-overlay-dir", type=Path, default=None)
     p_build.add_argument("--manifest", type=Path, default=None)
     p_build.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_ver = sub.add_parser("verify", help="Verify materialized Gamescope+Xwayland layer read-only")
-    p_ver.add_argument("output_dir", type=Path, help="Output directory containing manifest.json & overlay/")
-    p_ver.add_argument("--base-dir", type=Path, default=None, help="Optional clean base dir for conflict check")
+    p_ver = sub.add_parser(
+        "verify", help="Verify materialized Gamescope+Xwayland layer read-only"
+    )
+    p_ver.add_argument(
+        "output_dir",
+        type=Path,
+        help="Output directory containing manifest.json & overlay/",
+    )
+    p_ver.add_argument(
+        "--base-dir",
+        type=Path,
+        default=None,
+        help="Optional clean base dir for conflict check",
+    )
     p_ver.add_argument(
         "--manifest",
         type=Path,
@@ -111,13 +146,34 @@ def build_parser() -> argparse.ArgumentParser:
         "compose-base",
         help="Compose verified shipped pico4-runtime clean-base + Gamescope layer into a fresh private base/ for native-build --base-dir",
     )
-    p_cb.add_argument("--base-out-dir", required=True, type=Path, help="Verified shipped pico4-runtime clean-base output dir")
-    p_cb.add_argument("--gamescope-out-dir", required=True, type=Path, help="Verified shipped Gamescope layer output dir")
-    p_cb.add_argument("--output", required=True, type=Path, help="Brand-new non-existent private output dir")
+    p_cb.add_argument(
+        "--base-out-dir",
+        required=True,
+        type=Path,
+        help="Verified shipped pico4-runtime clean-base output dir",
+    )
+    p_cb.add_argument(
+        "--gamescope-out-dir",
+        required=True,
+        type=Path,
+        help="Verified shipped Gamescope layer output dir",
+    )
+    p_cb.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="Brand-new non-existent private output dir",
+    )
     p_cb.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_vcb = sub.add_parser("verify-composed-base", help="Verify a compose-base output directory read-only")
-    p_vcb.add_argument("output_dir", type=Path, help="Composed output directory containing composed-manifest.json & base/")
+    p_vcb = sub.add_parser(
+        "verify-composed-base", help="Verify a compose-base output directory read-only"
+    )
+    p_vcb.add_argument(
+        "output_dir",
+        type=Path,
+        help="Composed output directory containing composed-manifest.json & base/",
+    )
     p_vcb.add_argument("--format", choices=("text", "json"), default="text")
 
     p_viab = sub.add_parser(
@@ -129,13 +185,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_viab.add_argument("--target-overlay-dir", type=Path, default=None)
     p_viab.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_sess = sub.add_parser("inspect-session", help="Run offline xr/session audit on combined base + Gamescope + target")
+    p_sess = sub.add_parser(
+        "inspect-session",
+        help="Run offline xr/session audit on combined base + Gamescope + target",
+    )
     p_sess.add_argument("--base-dir", required=True, type=Path)
     p_sess.add_argument("--gamescope-overlay-dir", required=True, type=Path)
     p_sess.add_argument("--target-stage-dir", required=True, type=Path)
     p_sess.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_ext4 = sub.add_parser("compose-ext4", help="Compose clean base + Gamescope + target into rootless ext4")
+    p_ext4 = sub.add_parser(
+        "compose-ext4",
+        help="Compose clean base + Gamescope + target into rootless ext4",
+    )
     p_ext4.add_argument("--base-dir", required=True, type=Path)
     p_ext4.add_argument("--gamescope-out-dir", required=True, type=Path)
     p_ext4.add_argument("--target-stage-dir", required=True, type=Path)
@@ -149,10 +211,30 @@ def build_parser() -> argparse.ArgumentParser:
         "verify-sandbox",
         help="Verify gamescope --version/--help (OpenVR), Xwayland -version, and ld.so on VERIFIED inputs in closed bwrap+qemu-aarch64",
     )
-    p_sbx.add_argument("--composed-base-dir", type=Path, default=None, help="Verified compose-base output dir")
-    p_sbx.add_argument("--base-out-dir", type=Path, default=None, help="Verified shipped pico4-runtime clean-base output dir")
-    p_sbx.add_argument("--gamescope-out-dir", type=Path, default=None, help="Verified shipped Gamescope output dir")
-    p_sbx.add_argument("--target-stage-dir", type=Path, default=None, help="Optional verified frico_target stage dir")
+    p_sbx.add_argument(
+        "--composed-base-dir",
+        type=Path,
+        default=None,
+        help="Verified compose-base output dir",
+    )
+    p_sbx.add_argument(
+        "--base-out-dir",
+        type=Path,
+        default=None,
+        help="Verified shipped pico4-runtime clean-base output dir",
+    )
+    p_sbx.add_argument(
+        "--gamescope-out-dir",
+        type=Path,
+        default=None,
+        help="Verified shipped Gamescope output dir",
+    )
+    p_sbx.add_argument(
+        "--target-stage-dir",
+        type=Path,
+        default=None,
+        help="Optional verified frico_target stage dir",
+    )
     p_sbx.add_argument("--timeout", type=int, default=30)
     p_sbx.add_argument("--format", choices=("text", "json"), default="text")
     return parser
@@ -166,22 +248,31 @@ def main(argv: list[str] | None = None) -> int:
             res = describe_layer_inputs(delta_manifest_path=args.manifest)
             lines = [
                 f"Layer: {res['layer_name']} (compatible base: {res['compatible_base_profile']})",
-                f"Packages: {res['package_count']} total ({res['delta_package_count']} new delta = "
-                f"{res['delta_compressed_bytes']} B, {res['reused_package_count']} reused from sibling manifests)",
+                (
+                    f"Packages: {res['package_count']} total ({res['delta_package_count']} new delta = "
+                    f"{res['delta_compressed_bytes']} B, {res['reused_package_count']} reused from sibling manifests)"
+                ),
                 f"Delta manifest: {res['delta_manifest_relpath']}",
-                "Reused manifests: " + ", ".join(m["repo_relpath"] for m in res["reused_manifests"]),
+                "Reused manifests: "
+                + ", ".join(m["repo_relpath"] for m in res["reused_manifests"]),
             ]
             _emit(res, args.format, lines)
             return 0
 
         if args.command == "plan":
-            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
-            res = plan_gamescope_layer(in_dirs, base_dir=args.base_dir, delta_manifest_path=args.manifest)
+            in_dirs = (
+                args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            )
+            res = plan_gamescope_layer(
+                in_dirs, base_dir=args.base_dir, delta_manifest_path=args.manifest
+            )
             public = {k: v for k, v in res.items() if not k.startswith("_")}
             lines = [
                 f"Layer: {public['layer_name']} (ready={public['ready']}, boot_ready={public['boot_ready']})",
-                f"Packages: {public['verified_package_count']}/{public['expected_package_count']} verified "
-                f"(missing={public['missing_package_count']}, mismatched={public['mismatched_package_count']})",
+                (
+                    f"Packages: {public['verified_package_count']}/{public['expected_package_count']} verified "
+                    f"(missing={public['missing_package_count']}, mismatched={public['mismatched_package_count']})"
+                ),
             ]
             if public["errors"]:
                 lines.extend(f"  ERROR: {e}" for e in public["errors"])
@@ -189,7 +280,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if public["ready"] else 1
 
         if args.command == "build":
-            in_dirs = args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            in_dirs = (
+                args.inputs_dir[0] if len(args.inputs_dir) == 1 else args.inputs_dir
+            )
             res = build_gamescope_layer(
                 in_dirs,
                 args.output,
@@ -200,11 +293,15 @@ def main(argv: list[str] | None = None) -> int:
             c = res["counts"]
             lines = [
                 f"Built optional Gamescope+Xwayland overlay at {res['overlay_dir']}",
-                f"Entries: {c['total_entries']} ({c['regular_files']} files, {c['symlinks']} symlinks, "
-                f"{c['directories']} dirs, {c['regular_file_bytes']} B)",
+                (
+                    f"Entries: {c['total_entries']} ({c['regular_files']} files, {c['symlinks']} symlinks, "
+                    f"{c['directories']} dirs, {c['regular_file_bytes']} B)"
+                ),
                 f"overlay_tree_sha256: {res['overlay_tree_sha256']}",
-                f"manifest: {res['manifest_path']} (base_non_clobber_checked={res['base_non_clobber_checked']}, "
-                f"boot_ready={res['boot_ready']})",
+                (
+                    f"manifest: {res['manifest_path']} (base_non_clobber_checked={res['base_non_clobber_checked']}, "
+                    f"boot_ready={res['boot_ready']})"
+                ),
             ]
             _emit(res, args.format, lines)
             return 0
@@ -216,9 +313,11 @@ def main(argv: list[str] | None = None) -> int:
                 delta_manifest_path=args.manifest,
             )
             lines = [
-                f"Verified: {res['verified']} (entries={res['checked_entries']}, "
-                f"shipped_provenance={res['shipped_provenance_checked']}, "
-                f"base_clobbers={res['base_clobber_count']}, boot_ready={res['boot_ready']})",
+                (
+                    f"Verified: {res['verified']} (entries={res['checked_entries']}, "
+                    f"shipped_provenance={res['shipped_provenance_checked']}, "
+                    f"base_clobbers={res['base_clobber_count']}, boot_ready={res['boot_ready']})"
+                ),
                 f"overlay_tree_sha256: {res['overlay_tree_sha256']}",
             ]
             if res["errors"]:
@@ -235,8 +334,10 @@ def main(argv: list[str] | None = None) -> int:
             c = res["counts"]
             lines = [
                 f"Composed pico4-runtime + Gamescope base at {res['base_dir']}",
-                f"Entries: {c['total_entries']} ({c['regular_files']} files, {c['symlinks']} symlinks, "
-                f"{c['directories']} dirs, overridden={c['overridden_paths']})",
+                (
+                    f"Entries: {c['total_entries']} ({c['regular_files']} files, {c['symlinks']} symlinks, "
+                    f"{c['directories']} dirs, overridden={c['overridden_paths']})"
+                ),
                 f"composed_base_tree_sha256: {res['composed_base_tree_sha256']}",
                 f"manifest: {res['manifest_path']} (boot_ready={res['boot_ready']})",
             ]
@@ -278,9 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"scripts: {ts['script_interpreter_present']}/{ts['script_total']}"
                 )
             lines.append(f"Missing SONAMEs: {sorted(res['missing_sonames'])}")
-            lines.append(
-                f"Missing interpreters: {sorted(res['missing_interpreters'])}"
-            )
+            lines.append(f"Missing interpreters: {sorted(res['missing_interpreters'])}")
             lines.append(f"boot_ready: {res['boot_ready']}")
             _emit(res, args.format, lines)
             return 0 if _viability_passed(res) else 1
@@ -296,8 +395,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"Overall Status      : {res['overall_status']}",
                 f"FOSS Integration    : {res['foss_integration_status']}",
                 f"Owner SteamVR (/opt): {res['owner_steamvr_status']}",
-                f"Gamescope (--openvr): {res['nested_compositor_and_graphics']['gamescope']['status']} "
-                f"(openvr_supported={res['nested_compositor_and_graphics']['gamescope']['openvr_backend_supported']})",
+                (
+                    f"Gamescope (--openvr): {res['nested_compositor_and_graphics']['gamescope']['status']} "
+                    f"(openvr_supported={res['nested_compositor_and_graphics']['gamescope']['openvr_backend_supported']})"
+                ),
             ]
             _emit(res, args.format, lines)
             return 0 if res["overall_status"] != "blocked" else 1
@@ -330,16 +431,20 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=args.timeout,
             )
             lines = [
-                f"Verified: {res['verified']} (inputs_verified={res['inputs_verified_before_exec']}, "
-                f"compositor_started={res['compositor_started']}, steamvr_started={res['steamvr_started']})",
+                (
+                    f"Verified: {res['verified']} (inputs_verified={res['inputs_verified_before_exec']}, "
+                    f"compositor_started={res['compositor_started']}, steamvr_started={res['steamvr_started']})"
+                ),
                 f"Isolation: {res['isolation']}",
                 f"gamescope --version: {' '.join(res['gamescope_version_line'])}",
                 f"Xwayland -version  : {' '.join(res['xwayland_version_lines'][:2])}",
                 f"xkbcomp -version   : {' '.join(res['xkbcomp_version_line'])}",
                 f"ld.so --list clean : {res['ld_list_clean']}",
-                f"dlopen(RTLD_NOW)   : all_loaded={res['rtld_now_all_loaded']} "
-                f"({sum(1 for v in res['rtld_now_checks'].values() if v['ok'])}/{len(res['rtld_now_checks'])}, "
-                f"legacy_dri_stubs_absent={res['legacy_dri_stubs_absent']})",
+                (
+                    f"dlopen(RTLD_NOW)   : all_loaded={res['rtld_now_all_loaded']} "
+                    f"({sum(1 for v in res['rtld_now_checks'].values() if v['ok'])}/{len(res['rtld_now_checks'])}, "
+                    f"legacy_dri_stubs_absent={res['legacy_dri_stubs_absent']})"
+                ),
             ]
             if res["xr_session_audit"] is not None:
                 sa = res["xr_session_audit"]
@@ -352,7 +457,12 @@ def main(argv: list[str] | None = None) -> int:
             _emit(res, args.format, lines)
             return 0 if res["verified"] else 1
 
-    except (GamescopeBuildError, GamescopeVerifyError, GamescopeSafetyError, OSError) as exc:
+    except (
+        GamescopeBuildError,
+        GamescopeVerifyError,
+        GamescopeSafetyError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 1

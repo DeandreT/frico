@@ -20,16 +20,50 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 pkgname="legacy",
                 entries=[
                     {"name": "bin", "kind": "dir", "mode": 0o755},
-                    {"name": "bin/tool", "kind": "file", "data": make_minimal_elf64(), "mode": 0o755},
-                    {"name": "sbin/helper", "kind": "hardlink", "target": "bin/tool", "mode": 0o644},
-                    {"name": "lib64/libdemo.so", "kind": "file", "data": b"so", "mode": 0o755},
-                    {"name": "usr/sbin/daemon", "kind": "file", "data": b"d", "mode": 0o755},
-                    {"name": "usr/lib64/libx.so", "kind": "file", "data": b"x", "mode": 0o755},
-                    {"name": "var/run/marker", "kind": "file", "data": b"r", "mode": 0o644},
+                    {
+                        "name": "bin/tool",
+                        "kind": "file",
+                        "data": make_minimal_elf64(),
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "sbin/helper",
+                        "kind": "hardlink",
+                        "target": "bin/tool",
+                        "mode": 0o644,
+                    },
+                    {
+                        "name": "lib64/libdemo.so",
+                        "kind": "file",
+                        "data": b"so",
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "usr/sbin/daemon",
+                        "kind": "file",
+                        "data": b"d",
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "usr/lib64/libx.so",
+                        "kind": "file",
+                        "data": b"x",
+                        "mode": 0o755,
+                    },
+                    {
+                        "name": "var/run/marker",
+                        "kind": "file",
+                        "data": b"r",
+                        "mode": 0o644,
+                    },
                     # Relative symlink from lib/foo -> ../etc/cfg must adjust to ../../etc/cfg at usr/lib/foo
                     {"name": "lib/foo.conf", "kind": "symlink", "target": "../etc/cfg"},
                     # Relative symlink from bin/bar -> ../lib/libdemo.so remains ../lib/libdemo.so at usr/bin/bar
-                    {"name": "bin/bar", "kind": "symlink", "target": "../lib/libdemo.so"},
+                    {
+                        "name": "bin/bar",
+                        "kind": "symlink",
+                        "target": "../lib/libdemo.so",
+                    },
                 ],
             )
 
@@ -72,7 +106,13 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 licenses=["0BSD"],
                 entries=[
                     {"name": "tmp", "kind": "dir", "mode": 0o1777},
-                    {"name": "srv/ftp", "kind": "dir", "mode": 0o555, "uid": 0, "gid": 11},
+                    {
+                        "name": "srv/ftp",
+                        "kind": "dir",
+                        "mode": 0o555,
+                        "uid": 0,
+                        "gid": 11,
+                    },
                 ],
             )
             p2, s2 = build_arch_pkg(
@@ -82,7 +122,13 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 licenses=["MIT"],
                 entries=[
                     {"name": "tmp", "kind": "dir", "mode": 0o755},
-                    {"name": "srv/ftp", "kind": "dir", "mode": 0o755, "uid": 0, "gid": 0},
+                    {
+                        "name": "srv/ftp",
+                        "kind": "dir",
+                        "mode": 0o755,
+                        "uid": 0,
+                        "gid": 0,
+                    },
                 ],
             )
             vfs = VirtualRootFS(root / "blobs")
@@ -114,7 +160,13 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 root / "sym-1-any.pkg.tar.gz",
                 pkgname="sym",
                 arch="any",
-                entries=[{"name": "usr/bin/bad", "kind": "symlink", "target": "../../../etc/passwd"}],
+                entries=[
+                    {
+                        "name": "usr/bin/bad",
+                        "kind": "symlink",
+                        "target": "../../../etc/passwd",
+                    }
+                ],
             )
             vfs2 = VirtualRootFS(root / "b2")
             with self.assertRaises(VfsError):
@@ -146,7 +198,14 @@ class TestVfsAndUsrMerge(unittest.TestCase):
             p_suid, s_suid = build_arch_pkg(
                 root / "suid-1-aarch64.pkg.tar.gz",
                 pkgname="suid",
-                entries=[{"name": "usr/bin/sudo", "kind": "file", "data": b"x", "mode": 0o4755}],
+                entries=[
+                    {
+                        "name": "usr/bin/sudo",
+                        "kind": "file",
+                        "data": b"x",
+                        "mode": 0o4755,
+                    }
+                ],
             )
             vfs5 = VirtualRootFS(root / "b5", allow_suid=False)
             with self.assertRaises(VfsError):
@@ -171,7 +230,13 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 root / "bomb-1-any.pkg.tar.zst",
                 pkgname="bomb",
                 arch="any",
-                entries=[{"name": "usr/share/big", "kind": "file", "data": b"\x00" * (2 * 1024 * 1024)}],
+                entries=[
+                    {
+                        "name": "usr/share/big",
+                        "kind": "file",
+                        "data": b"\x00" * (2 * 1024 * 1024),
+                    }
+                ],
             )
             self.assertLess(p_bomb.stat().st_size, 4096)
 
@@ -243,7 +308,9 @@ class TestVfsAndUsrMerge(unittest.TestCase):
             self.assertFalse(canary.exists())
             self.assertTrue(rec.has_install_script)
             self.assertEqual(vfs4.skipped_install_scripts, [p_inst.name])
-            self.assertEqual(vfs4.unexecuted_alpm_hooks, ["/usr/share/libalpm/hooks/99-test.hook"])
+            self.assertEqual(
+                vfs4.unexecuted_alpm_hooks, ["/usr/share/libalpm/hooks/99-test.hook"]
+            )
             self.assertNotIn(".PKGINFO", vfs4.entries)
             self.assertNotIn(".INSTALL", vfs4.entries)
 
@@ -254,9 +321,18 @@ class TestVfsAndUsrMerge(unittest.TestCase):
                 root / "plain-1-any.pkg.tar.xz",
                 pkgname="plain",
                 arch="any",
-                entries=[{"name": "bin/sh", "kind": "file", "data": b"#!/bin/sh\n", "mode": 0o755}],
+                entries=[
+                    {
+                        "name": "bin/sh",
+                        "kind": "file",
+                        "data": b"#!/bin/sh\n",
+                        "mode": 0o755,
+                    }
+                ],
             )
-            vfs = VirtualRootFS(root / "blobs", layout="preserve", ensure_runtime_dirs=False)
+            vfs = VirtualRootFS(
+                root / "blobs", layout="preserve", ensure_runtime_dirs=False
+            )
             vfs.add_arch_package(p, s)
             vfs.finalize()
             self.assertEqual(vfs.entries["bin/sh"].kind, "file")
