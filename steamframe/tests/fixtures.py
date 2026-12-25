@@ -6,7 +6,10 @@ from __future__ import annotations
 import bz2
 import io
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import sys
 import tarfile
 import uuid
 import zlib
@@ -31,7 +34,11 @@ from frico_steamframe.elf_audit import (
     SHT_GNU_VERNEED,
     SHT_STRTAB,
 )
-from frico_steamframe.image_audit import ESP_TYPE_GUID, LINUX_FS_TYPE_GUID, LINUX_ROOT_ARM64_GUID
+from frico_steamframe.image_audit import (
+    ESP_TYPE_GUID,
+    LINUX_FS_TYPE_GUID,
+    LINUX_ROOT_ARM64_GUID,
+)
 
 
 def build_elf64_bytes(
@@ -84,20 +91,28 @@ def build_elf64_bytes(
     # Build SHT_GNU_verneed bytes
     vn_buf = bytearray()
     if glibc_versions:
-        vn_buf.extend(struct.pack(f"{endian}HHIII", 1, len(glibc_versions), libc_name_off, 16, 0))
+        vn_buf.extend(
+            struct.pack(f"{endian}HHIII", 1, len(glibc_versions), libc_name_off, 16, 0)
+        )
         for idx, ver in enumerate(glibc_versions):
             vna_next = 16 if idx + 1 < len(glibc_versions) else 0
-            vn_buf.extend(struct.pack(f"{endian}IHHII", 0, 0, idx + 2, str_offsets[ver], vna_next))
+            vn_buf.extend(
+                struct.pack(f"{endian}IHHII", 0, 0, idx + 2, str_offsets[ver], vna_next)
+            )
 
     # Build PT_NOTE (NT_GNU_PROPERTY_TYPE_0) bytes if requested
     note_buf = bytearray()
     if aarch64_feature_mask:
         # Property item: pr_type(4), pr_datasz(4), mask(4), pad(4) -> 16 bytes (8-byte aligned)
-        prop = struct.pack(f"{endian}III", GNU_PROPERTY_AARCH64_FEATURE_1_AND, 4, aarch64_feature_mask)
+        prop = struct.pack(
+            f"{endian}III", GNU_PROPERTY_AARCH64_FEATURE_1_AND, 4, aarch64_feature_mask
+        )
         prop += b"\x00" * ((8 - (len(prop) % 8)) % 8)
         name = b"GNU\x00"
         # Header (12 B) + name (4 B) = 16 B, already 8-byte aligned per ELF64 GNU property ABI
-        note_buf.extend(struct.pack(f"{endian}III", len(name), len(prop), NT_GNU_PROPERTY_TYPE_0))
+        note_buf.extend(
+            struct.pack(f"{endian}III", len(name), len(prop), NT_GNU_PROPERTY_TYPE_0)
+        )
         note_buf.extend(name)
         note_buf.extend(prop)
 
@@ -129,9 +144,13 @@ def build_elf64_bytes(
 
     # Program headers: optional PT_LOAD, optional PT_INTERP, optional PT_DYNAMIC, optional PT_NOTE
     if include_pt_load:
-        phdrs.append((PT_LOAD, 5, load_offset, load_vaddr, load_vaddr, 0x20, 0x20, load_align))
+        phdrs.append(
+            (PT_LOAD, 5, load_offset, load_vaddr, load_vaddr, 0x20, 0x20, load_align)
+        )
     if interp_sz:
-        phdrs.append((PT_INTERP, 4, interp_off, interp_off, interp_off, interp_sz, interp_sz, 1))
+        phdrs.append(
+            (PT_INTERP, 4, interp_off, interp_off, interp_off, interp_sz, interp_sz, 1)
+        )
     if dt_flags_1 or needed_libs:
         phdrs.append((PT_DYNAMIC, 6, dyn_off, dyn_off, dyn_off, dyn_sz, dyn_sz, 8))
     if note_sz:
@@ -148,7 +167,9 @@ def build_elf64_bytes(
         ]
         if vn_sz:
             shdrs.append((0, SHT_GNU_VERNEED, 2, vn_off, vn_off, vn_sz, 1, 1, 8, 0))
-        shoff, _ = append_blob(b"".join(struct.pack(f"{endian}IIQQQQIIQQ", *s) for s in shdrs), 8)
+        shoff, _ = append_blob(
+            b"".join(struct.pack(f"{endian}IIQQQQIIQQ", *s) for s in shdrs), 8
+        )
 
     # Ensure file covers load_offset + 0x20
     if include_pt_load and len(body) < load_offset + 0x20:
@@ -207,7 +228,9 @@ def build_gpt_image_bytes(
     for idx, (name, type_guid, first_lba, last_lba) in enumerate(partitions):
         e_off = idx * entry_size
         entries_bytes[e_off : e_off + 16] = _uuid_to_gpt_bytes(type_guid)
-        entries_bytes[e_off + 16 : e_off + 32] = uuid.uuid5(uuid.NAMESPACE_DNS, f"frico-{idx}-{name}").bytes_le
+        entries_bytes[e_off + 16 : e_off + 32] = uuid.uuid5(
+            uuid.NAMESPACE_DNS, f"frico-{idx}-{name}"
+        ).bytes_le
         struct.pack_into("<QQQ", entries_bytes, e_off + 32, first_lba, last_lba, 0)
         encoded_name = name.encode("utf-16-le")[:72]
         entries_bytes[e_off + 56 : e_off + 56 + len(encoded_name)] = encoded_name
@@ -268,7 +291,9 @@ def build_gpt_image_bytes(
     return bytes(lba0) + bytes(lba1) + bytes(entries_bytes)
 
 
-def write_steamframe_gpt_fixture(path: Path, *, compress_bz2: bool = False, sector_size: int = 512) -> Path:
+def write_steamframe_gpt_fixture(
+    path: Path, *, compress_bz2: bool = False, sector_size: int = 512
+) -> Path:
     parts = [
         ("esp", ESP_TYPE_GUID, 2048, 133119),
         ("efi-A", ESP_TYPE_GUID, 133120, 198655),
@@ -307,7 +332,9 @@ def format_pacman_desc(
     return "\n\n".join(blocks) + "\n"
 
 
-def write_pacman_db_tar_xz(path: Path, pkg_descs: list[tuple[str, str]], *, bad_member_name: str | None = None) -> Path:
+def write_pacman_db_tar_xz(
+    path: Path, pkg_descs: list[tuple[str, str]], *, bad_member_name: str | None = None
+) -> Path:
     """Create a real Pacman sync DB (.db.tar.xz) from (dir_name, desc_text) tuples."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:xz") as tf:
@@ -325,10 +352,31 @@ def write_pacman_db_tar_xz(path: Path, pkg_descs: list[tuple[str, str]], *, bad_
     return path
 
 
-def write_pacman_db_tar_zst(path: Path, pkg_descs: list[tuple[str, str]]) -> Path:
-    """Create a real Zstandard-compressed Pacman sync DB (.db.tar.zst) using Python 3.14 stdlib."""
-    from compression import zstd  # type: ignore[import-not-found]
+def compress_zstd_bytes(data: bytes) -> bytes:
+    """Compress raw bytes into a real Zstandard frame via 3.14+ stdlib or host zstd."""
+    if sys.version_info >= (3, 14):
+        from compression import zstd
 
+        return zstd.compress(data)
+    zstd_bin = shutil.which("zstd")
+    if zstd_bin is None:
+        raise RuntimeError(
+            "Creating real Zstandard fixtures on Python < 3.14 requires the host 'zstd' CLI."
+        )
+    proc = subprocess.run(
+        [zstd_bin, "-q", "--no-progress", "-c"],
+        input=data,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Host 'zstd' failed to compress fixture: {detail}")
+    return proc.stdout
+
+
+def write_pacman_db_tar_zst(path: Path, pkg_descs: list[tuple[str, str]]) -> Path:
+    """Create a real Zstandard-compressed Pacman sync DB (.db.tar.zst)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:") as tf:
         for dirname, desc_text in pkg_descs:
@@ -336,7 +384,7 @@ def write_pacman_db_tar_zst(path: Path, pkg_descs: list[tuple[str, str]]) -> Pat
             ti = tarfile.TarInfo(name=f"{dirname}/desc")
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
-    path.write_bytes(zstd.compress(buf.getvalue()))
+    path.write_bytes(compress_zstd_bytes(buf.getvalue()))
     return path
 
 

@@ -9,7 +9,7 @@ so multi-gigabyte user-supplied images can be audited without full extraction.
 from __future__ import annotations
 
 import bz2
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 import os
 from pathlib import Path
 import stat
@@ -64,12 +64,16 @@ class ImageAuditReport:
     disk_guid: str
     partition_count: int
     partitions: list[GPTPartition]
-    layout_classification: str  # "steamos_recovery_or_ab", "android_ab_ufs", "generic_gpt"
+    layout_classification: (
+        str  # "steamos_recovery_or_ab", "android_ab_ufs", "generic_gpt"
+    )
     direct_flash_supported_on_pico4: bool
     compatibility_gaps: list[str]
     warnings: list[str]
     boot_ready: bool = False
-    remaining_hard_blockers: list[str] = field(default_factory=lambda: list(REMAINING_HARD_BLOCKERS))
+    remaining_hard_blockers: list[str] = field(
+        default_factory=lambda: list(REMAINING_HARD_BLOCKERS)
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,7 +86,9 @@ def _format_guid(raw: bytes) -> str:
     return f"{d1:08x}-{d2:04x}-{d3:04x}-{d4}-{d5}"
 
 
-def _read_bounded_prefix(path: Path, max_bytes: int = MAX_GPT_SCAN_BYTES) -> tuple[bytes, bool]:
+def _read_bounded_prefix(
+    path: Path, max_bytes: int = MAX_GPT_SCAN_BYTES
+) -> tuple[bytes, bool]:
     """Read up to max_bytes of raw image data from a regular file, transparently streaming bz2."""
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -109,7 +115,9 @@ def _read_bounded_prefix(path: Path, max_bytes: int = MAX_GPT_SCAN_BYTES) -> tup
             magic = fh.read(3)
             fh.seek(0)
         except OSError as exc:
-            raise ImageAuditError(f"Failed reading image header from {path}: {exc}") from exc
+            raise ImageAuditError(
+                f"Failed reading image header from {path}: {exc}"
+            ) from exc
 
         is_bz2 = magic == BZIP2_MAGIC or path.name.lower().endswith(".bz2")
         if is_bz2:
@@ -125,12 +133,16 @@ def _read_bounded_prefix(path: Path, max_bytes: int = MAX_GPT_SCAN_BYTES) -> tup
                         remaining -= len(chunk)
                 return b"".join(chunks), True
             except (OSError, EOFError) as exc:
-                raise ImageAuditError(f"Failed streaming bzip2 header from {path}: {exc}") from exc
+                raise ImageAuditError(
+                    f"Failed streaming bzip2 header from {path}: {exc}"
+                ) from exc
 
         try:
             return fh.read(max_bytes), False
         except OSError as exc:
-            raise ImageAuditError(f"Failed reading image bytes from {path}: {exc}") from exc
+            raise ImageAuditError(
+                f"Failed reading image bytes from {path}: {exc}"
+            ) from exc
 
 
 def _check_protective_mbr(buf: bytes) -> bool:
@@ -146,25 +158,50 @@ def _check_protective_mbr(buf: bytes) -> bool:
 
 def _classify_layout(parts: list[GPTPartition]) -> str:
     names = {p.name.lower() for p in parts}
-    steamos_markers = {"efi", "esp", "efi-a", "efi-b", "rootfs", "rootfs-a", "rootfs-b", "var-a", "var-b", "home", "steamos"}
-    android_markers = {"boot_a", "boot_b", "dtbo_a", "dtbo_b", "super", "vbmeta_a", "vbmeta_b", "userdata"}
+    steamos_markers = {
+        "efi",
+        "esp",
+        "efi-a",
+        "efi-b",
+        "rootfs",
+        "rootfs-a",
+        "rootfs-b",
+        "var-a",
+        "var-b",
+        "home",
+        "steamos",
+    }
+    android_markers = {
+        "boot_a",
+        "boot_b",
+        "dtbo_a",
+        "dtbo_b",
+        "super",
+        "vbmeta_a",
+        "vbmeta_b",
+        "userdata",
+    }
 
-    if len(names & steamos_markers) >= 2 or any("rootfs" in n or "steamos" in n for n in names):
+    if len(names & steamos_markers) >= 2 or any(
+        "rootfs" in n or "steamos" in n for n in names
+    ):
         return "steamos_recovery_or_ab"
     if len(names & android_markers) >= 2 or ("boot_a" in names and "boot_b" in names):
         return "android_ab_ufs"
     return "generic_gpt"
 
 
-def audit_recovery_image(path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES) -> ImageAuditReport:
+def audit_recovery_image(
+    path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES
+) -> ImageAuditReport:
     """Validate GPT structure and PICO 4 boot/partition compatibility of a local image."""
     buf, is_bz2 = _read_bounded_prefix(path, max_bytes=max_scan_bytes)
     if len(buf) < 1024:
         raise ImageAuditError(f"Image prefix too small for GPT ({len(buf)} bytes).")
 
-    if len(buf) >= 512 + 92 and buf[512 : 520] == GPT_SIGNATURE:
+    if len(buf) >= 512 + 92 and buf[512:520] == GPT_SIGNATURE:
         sector_size = 512
-    elif len(buf) >= 4096 + 92 and buf[4096 : 4104] == GPT_SIGNATURE:
+    elif len(buf) >= 4096 + 92 and buf[4096:4104] == GPT_SIGNATURE:
         sector_size = 4096
     else:
         raise ImageAuditError(
@@ -191,7 +228,9 @@ def audit_recovery_image(path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES
     ) = struct.unpack_from("<8sIIIIQQQQ16sQIII", buf, hdr_off)
 
     if hdr_size < 92 or hdr_size > sector_size or hdr_off + hdr_size > len(buf):
-        raise ImageAuditError(f"Invalid GPT header size: {hdr_size} (sector_size={sector_size}).")
+        raise ImageAuditError(
+            f"Invalid GPT header size: {hdr_size} (sector_size={sector_size})."
+        )
 
     hdr_bytes = bytearray(buf[hdr_off : hdr_off + hdr_size])
     hdr_bytes[16:20] = b"\x00\x00\x00\x00"
@@ -199,9 +238,16 @@ def audit_recovery_image(path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES
     hdr_crc_ok = calc_hdr_crc == hdr_crc32
 
     if num_part_entries == 0 or num_part_entries > MAX_GPT_ENTRIES:
-        raise ImageAuditError(f"GPT num_partition_entries out of safe bounds: {num_part_entries}.")
-    if size_of_part_entry < MIN_GPT_ENTRY_SIZE or size_of_part_entry > MAX_GPT_ENTRY_SIZE:
-        raise ImageAuditError(f"GPT size_of_partition_entry out of safe bounds: {size_of_part_entry}.")
+        raise ImageAuditError(
+            f"GPT num_partition_entries out of safe bounds: {num_part_entries}."
+        )
+    if (
+        size_of_part_entry < MIN_GPT_ENTRY_SIZE
+        or size_of_part_entry > MAX_GPT_ENTRY_SIZE
+    ):
+        raise ImageAuditError(
+            f"GPT size_of_partition_entry out of safe bounds: {size_of_part_entry}."
+        )
 
     entries_off = part_entry_lba * sector_size
     entries_total = num_part_entries * size_of_part_entry
@@ -227,7 +273,11 @@ def audit_recovery_image(path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES
         first_lba, last_lba, attrs = struct.unpack_from("<QQQ", entry, 32)
         name_raw = entry[56:128]
         name = name_raw.decode("utf-16-le", errors="replace").split("\x00", 1)[0]
-        size_bytes = max(0, (last_lba - first_lba + 1) * sector_size) if last_lba >= first_lba else 0
+        size_bytes = (
+            max(0, (last_lba - first_lba + 1) * sector_size)
+            if last_lba >= first_lba
+            else 0
+        )
         partitions.append(
             GPTPartition(
                 index=idx + 1,
@@ -246,7 +296,9 @@ def audit_recovery_image(path: Path, *, max_scan_bytes: int = MAX_GPT_SCAN_BYTES
     warnings: list[str] = []
 
     if not protective_mbr_ok:
-        warnings.append("Protective MBR (0xEE partition / 0x55AA signature) missing or non-standard.")
+        warnings.append(
+            "Protective MBR (0xEE partition / 0x55AA signature) missing or non-standard."
+        )
     if not hdr_crc_ok:
         gaps.append(
             f"GPT header CRC32 mismatch (header=0x{hdr_crc32:08x}, computed=0x{calc_hdr_crc:08x}): "

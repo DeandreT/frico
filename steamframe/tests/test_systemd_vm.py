@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from compression import zstd
 import contextlib
 import dataclasses
 import gzip
@@ -34,7 +33,11 @@ from frico_steamframe.systemd_vm import (
     verified_systemd_guest_entries,
     verify_systemd_inputs,
 )
-from tests.fixtures import build_elf64_bytes, synthetic_static_aarch64_smoke_elf
+from tests.fixtures import (
+    build_elf64_bytes,
+    compress_zstd_bytes,
+    synthetic_static_aarch64_smoke_elf,
+)
 
 
 def _make_fake_arm64_kernel_image(size: int = 4096) -> bytes:
@@ -54,7 +57,7 @@ def _make_zst_pkg(dest: Path, files: dict[str, tuple[bytes, int]]) -> tuple[int,
             ti.size = len(data)
             ti.mode = mode
             tf.addfile(ti, io.BytesIO(data))
-    compressed = zstd.compress(tar_buf.getvalue())
+    compressed = compress_zstd_bytes(tar_buf.getvalue())
     dest.write_bytes(compressed)
     return len(compressed), hashlib.sha256(compressed).hexdigest()
 
@@ -173,31 +176,55 @@ class SystemdVmTests(unittest.TestCase):
         self.assertFalse(manifest.scope_boundaries["pico4_hardware_booted"])
         self.assertFalse(manifest.scope_boundaries["steamvr_executed"])
         self.assertFalse(manifest.scope_boundaries["proprietary_or_eula_artifacts"])
-        self.assertEqual(manifest.kernel.provenance, "fallback_generic_virt_kernel_reused_from_vm")
+        self.assertEqual(
+            manifest.kernel.provenance, "fallback_generic_virt_kernel_reused_from_vm"
+        )
 
-    def test_manifest_rejects_malformed_licenses_arch_missing_keys_and_missing_digests(self) -> None:
+    def test_manifest_rejects_malformed_licenses_arch_missing_keys_and_missing_digests(
+        self,
+    ) -> None:
         base = load_systemd_manifest().to_dict()
-        for extra_key in ("boot_ready", "is_shipped_default_manifest", "integrity_vs_trust_note"):
+        for extra_key in (
+            "boot_ready",
+            "is_shipped_default_manifest",
+            "integrity_vs_trust_note",
+        ):
             base.pop(extra_key, None)
 
         cases: list[tuple[str, Any]] = [
             ("null_license", lambda d: d["packages"][0].__setitem__("license", [None])),
-            ("various_license", lambda d: d["packages"][0].__setitem__("license", ["Various"])),
+            (
+                "various_license",
+                lambda d: d["packages"][0].__setitem__("license", ["Various"]),
+            ),
             (
                 "compound_various_license",
-                lambda d: d["packages"][0].__setitem__("license", ["BSD-3-Clause OR Various"]),
+                lambda d: d["packages"][0].__setitem__(
+                    "license", ["BSD-3-Clause OR Various"]
+                ),
             ),
             (
                 "custom_eula_license",
-                lambda d: d["packages"][0].__setitem__("license", ["custom:Valve-EULA"]),
+                lambda d: d["packages"][0].__setitem__(
+                    "license", ["custom:Valve-EULA"]
+                ),
             ),
-            ("kernel_various_license", lambda d: d["kernel"].__setitem__("license", "Various")),
-            ("disallowed_steam_pkg", lambda d: d["packages"][0].__setitem__("name", "steam-jupiter-stable")),
+            (
+                "kernel_various_license",
+                lambda d: d["kernel"].__setitem__("license", "Various"),
+            ),
+            (
+                "disallowed_steam_pkg",
+                lambda d: d["packages"][0].__setitem__("name", "steam-jupiter-stable"),
+            ),
             ("x86_64_arch", lambda d: d["packages"][0].__setitem__("arch", "x86_64")),
             ("missing_pkg_filename", lambda d: d["packages"][0].pop("filename")),
             ("missing_kernel_filename", lambda d: d["kernel"].pop("filename")),
             ("bool_size", lambda d: d["packages"][0].__setitem__("size", True)),
-            ("empty_member_digests", lambda d: d.__setitem__("expected_member_digests", {})),
+            (
+                "empty_member_digests",
+                lambda d: d.__setitem__("expected_member_digests", {}),
+            ),
             ("missing_member_digests", lambda d: d.pop("expected_member_digests")),
             (
                 "missing_critical_libc_digest",
@@ -205,9 +232,9 @@ class SystemdVmTests(unittest.TestCase):
             ),
             (
                 "critical_elf_check_disabled",
-                lambda d: d["expected_member_digests"]["usr/lib/systemd/systemd"].__setitem__(
-                    "require_aarch64_elf", False
-                ),
+                lambda d: d["expected_member_digests"][
+                    "usr/lib/systemd/systemd"
+                ].__setitem__("require_aarch64_elf", False),
             ),
         ]
 
@@ -305,7 +332,9 @@ class SystemdVmTests(unittest.TestCase):
             stripped_paths = {e.path for e in stripped}
             self.assertNotIn("etc/machine-id", stripped_paths)
             self.assertNotIn("etc/systemd/system/default.target", stripped_paths)
-            self.assertNotIn("etc/systemd/system/frico-steamframe-smoke.target", stripped_paths)
+            self.assertNotIn(
+                "etc/systemd/system/frico-steamframe-smoke.target", stripped_paths
+            )
             self.assertNotIn(FRICO_SMOKE_HELPER_RELPATH, stripped_paths)
             self.assertIn("etc/os-release", stripped_paths)
             self.assertIn("usr/lib/systemd/systemd", stripped_paths)
@@ -315,11 +344,15 @@ class SystemdVmTests(unittest.TestCase):
                 patch.object(
                     _systemd_guest_helper,
                     "_build_steamframe_smoke_helper",
-                    side_effect=AssertionError("missing kernel must fail before helper build"),
+                    side_effect=AssertionError(
+                        "missing kernel must fail before helper build"
+                    ),
                 ),
                 self.assertRaises(SystemdVmError) as ctx,
             ):
-                build_systemd_initramfs(manifest, inputs_dir, root / "no-kernel.cpio.gz")
+                build_systemd_initramfs(
+                    manifest, inputs_dir, root / "no-kernel.cpio.gz"
+                )
             self.assertIn("Missing kernel input", str(ctx.exception))
 
             # Tampered package hash is rejected before building smoke helper
@@ -329,24 +362,32 @@ class SystemdVmTests(unittest.TestCase):
                 patch.object(
                     _systemd_guest_helper,
                     "_build_steamframe_smoke_helper",
-                    side_effect=AssertionError("bad package must fail before helper build"),
+                    side_effect=AssertionError(
+                        "bad package must fail before helper build"
+                    ),
                 ),
                 self.assertRaises(SystemdVmError) as bad_ctx,
             ):
                 verified_systemd_guest_entries(manifest, inputs_dir)
             self.assertIn("mismatch", str(bad_ctx.exception))
 
-    def test_offline_verify_and_deterministic_initramfs_build_with_zst_fixture(self) -> None:
+    def test_offline_verify_and_deterministic_initramfs_build_with_zst_fixture(
+        self,
+    ) -> None:
         smoke_elf = synthetic_static_aarch64_smoke_elf()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            manifest_path, inputs_dir = _make_valid_fixture_manifest(root, include_kernel_file=True)
+            manifest_path, inputs_dir = _make_valid_fixture_manifest(
+                root, include_kernel_file=True
+            )
             manifest = load_systemd_manifest(manifest_path)
 
             with patch.object(
                 _systemd_guest_helper,
                 "_build_steamframe_smoke_helper",
-                side_effect=AssertionError("verify_systemd_inputs must not build smoke helper"),
+                side_effect=AssertionError(
+                    "verify_systemd_inputs must not build smoke helper"
+                ),
             ):
                 ver = verify_systemd_inputs(manifest, inputs_dir)
             self.assertTrue(ver.passed, ver.errors)
@@ -364,7 +405,9 @@ class SystemdVmTests(unittest.TestCase):
                 rep2 = build_systemd_initramfs(manifest, inputs_dir, out2)
             self.assertEqual(rep1.sha256, rep2.sha256)
             self.assertFalse(rep1.to_dict()["suitable_for_device_deployment"])
-            self.assertIn("etc/systemd/system/frico-steamframe-ok.service", rep1.frico_unit_files)
+            self.assertIn(
+                "etc/systemd/system/frico-steamframe-ok.service", rep1.frico_unit_files
+            )
             self.assertIn(
                 "etc/systemd/system/frico-steamframe-deliberate-fail.service",
                 rep1.frico_unit_files,
@@ -408,17 +451,23 @@ class SystemdVmTests(unittest.TestCase):
             self.assertFalse(bad_ver.passed)
             self.assertEqual(len(bad_ver.errors), 2)
             self.assertTrue(
-                bad_ver.errors[0].startswith(f"Package size mismatch for {pkg_path.name}:")
+                bad_ver.errors[0].startswith(
+                    f"Package size mismatch for {pkg_path.name}:"
+                )
             )
             self.assertTrue(
-                bad_ver.errors[1].startswith(f"Package SHA-256 mismatch for {pkg_path.name}:")
+                bad_ver.errors[1].startswith(
+                    f"Package SHA-256 mismatch for {pkg_path.name}:"
+                )
             )
 
     def test_wrong_arch_elf_member_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest_path, inputs_dir = _make_valid_fixture_manifest(
-                root, include_kernel_file=True, systemd_elf_machine=62  # EM_X86_64
+                root,
+                include_kernel_file=True,
+                systemd_elf_machine=62,  # EM_X86_64
             )
             manifest = load_systemd_manifest(manifest_path)
             with self.assertRaises(SystemdVmError) as ctx:
@@ -447,7 +496,9 @@ class SystemdVmTests(unittest.TestCase):
                 cpu="invalid-cpu",
             )
 
-    def test_console_evaluator_positive_pico_kernel_mode_and_negative_cases(self) -> None:
+    def test_console_evaluator_positive_pico_kernel_mode_and_negative_cases(
+        self,
+    ) -> None:
         manifest = load_systemd_manifest()
         digests = manifest.expected_member_digests
         passing_console = "\n".join(
@@ -510,12 +561,19 @@ class SystemdVmTests(unittest.TestCase):
         self.assertTrue(all(checks_pico.values()))
 
         # Empty expected_member_digests can NEVER pass guest_member_digests_match vacuously
-        empty_digest_manifest = dataclasses.replace(manifest, expected_member_digests={})
+        empty_digest_manifest = dataclasses.replace(
+            manifest, expected_member_digests={}
+        )
         checks_empty_dig, failures_empty_dig = evaluate_systemd_console(
             empty_digest_manifest, parsed, qemu_exit_code=0, timed_out=False
         )
         self.assertFalse(checks_empty_dig["guest_member_digests_match"])
-        self.assertTrue(any("missing required expected_member_digests pin" in x for x in failures_empty_dig))
+        self.assertTrue(
+            any(
+                "missing required expected_member_digests pin" in x
+                for x in failures_empty_dig
+            )
+        )
 
         # Negative: deliberate failure service falsely succeeded
         false_ok = passing_console.replace(
@@ -526,7 +584,10 @@ class SystemdVmTests(unittest.TestCase):
         )
         self.assertFalse(checks_bad_fail["deliberate_fail_service_verified_failed"])
         self.assertTrue(
-            any("deliberate_fail_service_verified_failed" in x for x in failures_bad_fail)
+            any(
+                "deliberate_fail_service_verified_failed" in x
+                for x in failures_bad_fail
+            )
         )
 
         # Negative: PID 1 not systemd & timeout
@@ -534,7 +595,10 @@ class SystemdVmTests(unittest.TestCase):
             "FRICO_SF_PID1_COMM=systemd", "FRICO_SF_PID1_COMM=bash"
         )
         checks_bad_pid1, _ = evaluate_systemd_console(
-            manifest, parse_systemd_console(not_systemd), qemu_exit_code=124, timed_out=True
+            manifest,
+            parse_systemd_console(not_systemd),
+            qemu_exit_code=124,
+            timed_out=True,
         )
         self.assertFalse(checks_bad_pid1["pid1_comm_systemd"])
         self.assertFalse(checks_bad_pid1["not_timed_out"])
@@ -546,14 +610,18 @@ class SystemdVmTests(unittest.TestCase):
             patch.object(
                 _systemd_guest_helper,
                 "_build_steamframe_smoke_helper",
-                side_effect=AssertionError("manifest/verify CLI must not build smoke helper"),
+                side_effect=AssertionError(
+                    "manifest/verify CLI must not build smoke helper"
+                ),
             ),
             contextlib.redirect_stdout(buf),
         ):
             rc = cli_main(["systemd-manifest", "--format", "json"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
-        self.assertEqual(payload["name"], "steamframe-systemd-257.7-2.2-foss-pico4-lock")
+        self.assertEqual(
+            payload["name"], "steamframe-systemd-257.7-2.2-foss-pico4-lock"
+        )
         self.assertTrue(payload["is_shipped_default_manifest"])
         self.assertIn("shipped default manifest", payload["integrity_vs_trust_note"])
         self.assertFalse(payload["boot_ready"])
@@ -564,12 +632,20 @@ class SystemdVmTests(unittest.TestCase):
                 patch.object(
                     _systemd_guest_helper,
                     "_build_steamframe_smoke_helper",
-                    side_effect=AssertionError("verify CLI must not build smoke helper"),
+                    side_effect=AssertionError(
+                        "verify CLI must not build smoke helper"
+                    ),
                 ),
                 contextlib.redirect_stdout(buf2),
             ):
                 rc2 = cli_main(
-                    ["verify-systemd-inputs", "--inputs-dir", empty_dir, "--format", "json"]
+                    [
+                        "verify-systemd-inputs",
+                        "--inputs-dir",
+                        empty_dir,
+                        "--format",
+                        "json",
+                    ]
                 )
             self.assertEqual(rc2, 2)
             vpayload = json.loads(buf2.getvalue())
@@ -608,9 +684,7 @@ class SystemdVmTests(unittest.TestCase):
             b"ExecStart=/usr/libexec/frico/frico-steamframe-smoke report\n",
             by_path["etc/systemd/system/frico-steamframe-report.service"].data,
         )
-        self.assertEqual(
-            by_path[FRICO_SMOKE_HELPER_RELPATH].mode, stat.S_IFREG | 0o755
-        )
+        self.assertEqual(by_path[FRICO_SMOKE_HELPER_RELPATH].mode, stat.S_IFREG | 0o755)
         self.assertEqual(by_path[FRICO_SMOKE_HELPER_RELPATH].data, smoke_elf)
 
 

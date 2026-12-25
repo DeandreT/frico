@@ -25,12 +25,16 @@ import json
 import os
 from pathlib import Path
 import stat
+import types
 from typing import Any
 
+tomllib: types.ModuleType | None
 try:
-    import tomllib  # Python 3.11+
+    import tomllib as _tomllib  # Python 3.11+
 except ImportError:  # pragma: no cover - Python 3.10 fallback
-    tomllib = None  # type: ignore[assignment]
+    tomllib = None
+else:
+    tomllib = _tomllib
 
 from . import _rootfs_paths, _rootfs_zram
 from .catalog import (

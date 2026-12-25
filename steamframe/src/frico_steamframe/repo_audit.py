@@ -13,7 +13,7 @@ marked redistributable) and version-specific upstream systemd kernel floors.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 import gzip
 import io
 import lzma
@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tarfile
 from typing import Any
 import zlib
@@ -102,7 +103,9 @@ class RepoAuditReport:
         "Frico does not redistribute upstream binaries."
     )
     boot_ready: bool = False
-    remaining_hard_blockers: list[str] = field(default_factory=lambda: list(REMAINING_HARD_BLOCKERS))
+    remaining_hard_blockers: list[str] = field(
+        default_factory=lambda: list(REMAINING_HARD_BLOCKERS)
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -168,7 +171,9 @@ def classify_package(sections: dict[str, list[str]]) -> PackageFinding:
     arch_ok = arch in ("aarch64", "any")
 
     # 1. SM8650 kernel & U-Boot/EFI boot chain (board-specific -> conservatively non-redistributable)
-    if name in SM8650_KERNEL_BOOT_EXACT or any(name.startswith(p) for p in SM8650_KERNEL_BOOT_PREFIXES):
+    if name in SM8650_KERNEL_BOOT_EXACT or any(
+        name.startswith(p) for p in SM8650_KERNEL_BOOT_PREFIXES
+    ):
         return PackageFinding(
             name=name,
             version=version,
@@ -214,7 +219,9 @@ def classify_package(sections: dict[str, list[str]]) -> PackageFinding:
             version=version,
             arch=arch,
             licenses=licenses,
-            license_status=LICENSE_STATUS_PROPRIETARY if lic_status != LICENSE_STATUS_PROPRIETARY else lic_status,
+            license_status=LICENSE_STATUS_PROPRIETARY
+            if lic_status != LICENSE_STATUS_PROPRIETARY
+            else lic_status,
             disposition=DISPOSITION_PROPRIETARY_OWNER_ONLY,
             redistributable_by_frico=False,
             arch_compatible=arch_ok,
@@ -236,7 +243,11 @@ def classify_package(sections: dict[str, list[str]]) -> PackageFinding:
             extra = " (requires PICO 4 HMD/SLAM/OpenVR driver bridge beneath SteamVR + nested gamescope)"
         elif "qualcomm" in name or "kgsl" in name:
             extra = " (downstream KGSL/vendor graphics driver conflicts with mainline SM8250 DRM msm + Mesa Turnip)"
-        lic_note = "" if unambiguous_foss else f" License metadata ({lic_status}) requires manual review."
+        lic_note = (
+            ""
+            if unambiguous_foss
+            else f" License metadata ({lic_status}) requires manual review."
+        )
         return PackageFinding(
             name=name,
             version=version,
@@ -299,8 +310,13 @@ def classify_package(sections: dict[str, list[str]]) -> PackageFinding:
 def _decompress_bounded_db(raw: bytes, max_decompressed_bytes: int) -> bytes:
     """Decompress a Pacman sync DB (.tar / .gz / .xz / .zst) within a hard output cap."""
     if raw.startswith(ZSTD_MAGIC):
+        if sys.version_info < (3, 14):
+            raise RepoAuditError(
+                "Zstandard-compressed Pacman DB requires Python 3.14+ stdlib compression.zstd "
+                "or decompressing to .tar/.tar.xz first."
+            )
         try:
-            from compression import zstd  # type: ignore[import-not-found]
+            from compression import zstd
         except ImportError as exc:
             raise RepoAuditError(
                 "Zstandard-compressed Pacman DB requires Python 3.14+ stdlib compression.zstd "
@@ -342,11 +358,15 @@ def _decompress_bounded_db(raw: bytes, max_decompressed_bytes: int) -> bytes:
         return out
 
     if len(raw) > max_decompressed_bytes:
-        raise RepoAuditError(f"Pacman DB exceeds safety cap ({max_decompressed_bytes} bytes).")
+        raise RepoAuditError(
+            f"Pacman DB exceeds safety cap ({max_decompressed_bytes} bytes)."
+        )
     return raw
 
 
-def _read_regular_file_bounded(path: Path, max_bytes: int, *, follow_symlinks: bool = True) -> bytes:
+def _read_regular_file_bounded(
+    path: Path, max_bytes: int, *, follow_symlinks: bool = True
+) -> bytes:
     flags = os.O_RDONLY | (0 if follow_symlinks else getattr(os, "O_NOFOLLOW", 0))
     try:
         fd = os.open(path, flags)
@@ -400,20 +420,28 @@ def _load_desc_entries_from_db(
                     break
                 count += 1
                 if count > max_members:
-                    raise RepoAuditError(f"Archive exceeds maximum member count ({max_members}).")
+                    raise RepoAuditError(
+                        f"Archive exceeds maximum member count ({max_members})."
+                    )
                 norm = member.name.replace("\\", "/")
-                if norm.startswith("/") or "/../" in f"/{norm}/" or norm.startswith("../"):
-                    raise RepoAuditError(f"Rejected unsafe archive member path: {member.name!r}")
+                if norm.startswith(("/", "../")) or "/../" in f"/{norm}/":
+                    raise RepoAuditError(
+                        f"Rejected unsafe archive member path: {member.name!r}"
+                    )
                 if not member.isfile() or not norm.endswith("/desc"):
                     continue
                 if member.size > MAX_DESC_BYTES:
-                    raise RepoAuditError(f"Oversized desc member {member.name!r} ({member.size} bytes).")
+                    raise RepoAuditError(
+                        f"Oversized desc member {member.name!r} ({member.size} bytes)."
+                    )
                 extracted = tf.extractfile(member)
                 if extracted is None:
                     continue
                 raw_desc = extracted.read(MAX_DESC_BYTES + 1)
                 if len(raw_desc) > MAX_DESC_BYTES:
-                    raise RepoAuditError(f"Decompressed desc member {member.name!r} exceeded safety cap.")
+                    raise RepoAuditError(
+                        f"Decompressed desc member {member.name!r} exceeded safety cap."
+                    )
                 total_desc_bytes += len(raw_desc)
                 if total_desc_bytes > MAX_TOTAL_DESC_BYTES:
                     raise RepoAuditError("Total desc payload exceeded safety cap.")
@@ -450,16 +478,22 @@ def _load_desc_entries_from_local_dir(
             continue
         count += 1
         if count > max_members:
-            raise RepoAuditError(f"Local Pacman DB exceeds maximum package count ({max_members}).")
+            raise RepoAuditError(
+                f"Local Pacman DB exceeds maximum package count ({max_members})."
+            )
         desc_path = Path(child.path) / "desc"
         if desc_path.is_symlink():
-            raise RepoAuditError(f"Rejected symlink desc file in local DB: {desc_path.name}")
+            raise RepoAuditError(
+                f"Rejected symlink desc file in local DB: {desc_path.name}"
+            )
         if not desc_path.exists():
             continue
         resolved = desc_path.resolve(strict=False)
         if resolved != boundary and boundary not in resolved.parents:
             raise RepoAuditError(f"Rejected out-of-root local DB path: {desc_path}")
-        raw_desc = _read_regular_file_bounded(desc_path, MAX_DESC_BYTES, follow_symlinks=False)
+        raw_desc = _read_regular_file_bounded(
+            desc_path, MAX_DESC_BYTES, follow_symlinks=False
+        )
         parsed = parse_pacman_desc(raw_desc.decode("utf-8", errors="replace"))
         if parsed.get("NAME"):
             entries.append(parsed)
@@ -474,22 +508,28 @@ def _evaluate_systemd_kernel_note(systemd_ver: str) -> tuple[str | None, str | N
     major = mm[0]
     if major >= 260:
         return (
-            f"systemd {systemd_ver} requires Linux kernel >= 5.10 minimum baseline (>= 5.14 recommended, "
-            "per systemd v262.1 README); documented ByteDance GPL 4.19.81 baseline cannot boot it.",
+            (
+                f"systemd {systemd_ver} requires Linux kernel >= 5.10 minimum baseline (>= 5.14 recommended, "
+                "per systemd v262.1 README); documented ByteDance GPL 4.19.81 baseline cannot boot it."
+            ),
             None,
         )
     if major >= 258:
         return (
-            f"systemd {systemd_ver} requires Linux kernel >= 5.4 minimum baseline (>= 5.7 recommended, "
-            "per systemd v258 README); documented ByteDance GPL 4.19.81 baseline cannot boot it.",
+            (
+                f"systemd {systemd_ver} requires Linux kernel >= 5.4 minimum baseline (>= 5.7 recommended, "
+                "per systemd v258 README); documented ByteDance GPL 4.19.81 baseline cannot boot it."
+            ),
             None,
         )
     if major >= 250:
         return (
             None,
-            f"systemd {systemd_ver} has minimum baseline Linux 3.15 and recommended baseline Linux 5.4 "
-            "(per systemd v257 README); documented 4.19.81 baseline is below recommended 5.4 and still "
-            "lacks binderfs (5.0+) and mainline DRM msm.",
+            (
+                f"systemd {systemd_ver} has minimum baseline Linux 3.15 and recommended baseline Linux 5.4 "
+                "(per systemd v257 README); documented 4.19.81 baseline is below recommended 5.4 and still "
+                "lacks binderfs (5.0+) and mainline DRM msm."
+            ),
         )
     return None, None
 
@@ -551,7 +591,9 @@ def audit_pacman_repo(
         finding = classify_package(entry)
         findings.append(finding)
         counts[finding.disposition] = counts.get(finding.disposition, 0) + 1
-        lic_counts[finding.license_status] = lic_counts.get(finding.license_status, 0) + 1
+        lic_counts[finding.license_status] = (
+            lic_counts.get(finding.license_status, 0) + 1
+        )
         if name == "systemd":
             systemd_ver = finding.version
         elif name == "glibc":
@@ -588,7 +630,10 @@ def audit_pacman_repo(
             f"{counts[DISPOSITION_PROPRIETARY_OWNER_ONLY]} proprietary/SSA package(s) detected: "
             "non-redistributable by Frico (owner-supplied personal use only; public HTTP != redistribution)."
         )
-    if lic_counts[LICENSE_STATUS_AMBIGUOUS] > 0 or lic_counts[LICENSE_STATUS_MISSING] > 0:
+    if (
+        lic_counts[LICENSE_STATUS_AMBIGUOUS] > 0
+        or lic_counts[LICENSE_STATUS_MISSING] > 0
+    ):
         warnings.append(
             f"{lic_counts[LICENSE_STATUS_AMBIGUOUS]} ambiguous-license (e.g. 'custom'/'Various') and "
             f"{lic_counts[LICENSE_STATUS_MISSING]} missing-license package(s) treated conservatively as "

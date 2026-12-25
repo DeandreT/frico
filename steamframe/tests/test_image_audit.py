@@ -9,8 +9,8 @@ import tempfile
 import unittest
 
 from frico_steamframe.image_audit import (
-    ImageAuditError,
     LINUX_FS_TYPE_GUID,
+    ImageAuditError,
     audit_recovery_image,
 )
 from tests.fixtures import build_gpt_image_bytes, write_steamframe_gpt_fixture
@@ -19,8 +19,12 @@ from tests.fixtures import build_gpt_image_bytes, write_steamframe_gpt_fixture
 class TestImageAudit(unittest.TestCase):
     def test_valid_steamframe_raw_and_bz2_streaming_images(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            raw_path = write_steamframe_gpt_fixture(Path(td) / "steamframe-repair.img", compress_bz2=False)
-            bz2_path = write_steamframe_gpt_fixture(Path(td) / "steamframe-repair.img.bz2", compress_bz2=True)
+            raw_path = write_steamframe_gpt_fixture(
+                Path(td) / "steamframe-repair.img", compress_bz2=False
+            )
+            bz2_path = write_steamframe_gpt_fixture(
+                Path(td) / "steamframe-repair.img.bz2", compress_bz2=True
+            )
 
             rep_raw = audit_recovery_image(raw_path)
             rep_bz2 = audit_recovery_image(bz2_path)
@@ -69,11 +73,17 @@ class TestImageAudit(unittest.TestCase):
 
         self.assertFalse(r1.gpt_header_crc32_valid)
         self.assertTrue(r1.gpt_entries_crc32_valid)
-        self.assertTrue(any("GPT header CRC32 mismatch" in g for g in r1.compatibility_gaps))
+        self.assertTrue(
+            any("GPT header CRC32 mismatch" in g for g in r1.compatibility_gaps)
+        )
 
         self.assertTrue(r2.gpt_header_crc32_valid)
         self.assertFalse(r2.gpt_entries_crc32_valid)
-        self.assertTrue(any("GPT partition array CRC32 mismatch" in g for g in r2.compatibility_gaps))
+        self.assertTrue(
+            any(
+                "GPT partition array CRC32 mismatch" in g for g in r2.compatibility_gaps
+            )
+        )
 
     def test_bounded_bz2_streaming_stops_at_cap_and_rejects_non_gpt(self) -> None:
         # 2 MiB of zeros compresses to ~100 bytes in bz2; enforce a small cap (64 KiB) to prove bounded read

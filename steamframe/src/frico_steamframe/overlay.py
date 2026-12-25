@@ -9,7 +9,7 @@ ancestor or ``..`` traversal and writing files via ``dir_fd`` with ``O_NOFOLLOW`
 
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
@@ -138,7 +138,9 @@ def _create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
     Returns ``(root_dir_fd, canonical_out_path)``. Caller must close ``root_dir_fd``.
     """
     if ".." in out_dir.parts:
-        raise OverlayStageError(f"Refusing output path containing '..' components: {out_dir}")
+        raise OverlayStageError(
+            f"Refusing output path containing '..' components: {out_dir}"
+        )
 
     abs_path = out_dir if out_dir.is_absolute() else (Path.cwd() / out_dir)
     if ".." in abs_path.parts:
@@ -159,7 +161,9 @@ def _create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
             missing_start = idx
             break
         except OSError as exc:
-            raise OverlayStageError(f"Cannot inspect output path component {cur}: {exc}") from exc
+            raise OverlayStageError(
+                f"Cannot inspect output path component {cur}: {exc}"
+            ) from exc
         if stat.S_ISLNK(st.st_mode):
             raise OverlayStageError(f"Refusing symlink component in output path: {cur}")
         if not stat.S_ISDIR(st.st_mode):
@@ -175,7 +179,9 @@ def _create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
     try:
         cur_fd = os.open(parts[0], dir_flags)
     except OSError as exc:
-        raise OverlayStageError(f"Cannot open filesystem root {parts[0]}: {exc}") from exc
+        raise OverlayStageError(
+            f"Cannot open filesystem root {parts[0]}: {exc}"
+        ) from exc
 
     try:
         for idx in range(1, len(parts)):
@@ -184,11 +190,15 @@ def _create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
                 try:
                     os.mkdir(part, 0o700, dir_fd=cur_fd)
                 except OSError as exc:
-                    raise OverlayStageError(f"Cannot create fresh output directory component {part!r}: {exc}") from exc
+                    raise OverlayStageError(
+                        f"Cannot create fresh output directory component {part!r}: {exc}"
+                    ) from exc
             try:
                 next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
             except OSError as exc:
-                raise OverlayStageError(f"Refusing unsafe/symlinked output component {part!r}: {exc}") from exc
+                raise OverlayStageError(
+                    f"Refusing unsafe/symlinked output component {part!r}: {exc}"
+                ) from exc
             os.close(cur_fd)
             cur_fd = next_fd
     except Exception:
@@ -198,7 +208,9 @@ def _create_confined_fresh_root(out_dir: Path) -> tuple[int, Path]:
     return cur_fd, abs_path
 
 
-def _write_confined_new_file(root_fd: int, rel_path: str, data: bytes, mode: int) -> None:
+def _write_confined_new_file(
+    root_fd: int, rel_path: str, data: bytes, mode: int
+) -> None:
     """Create intermediate 0700 dirs and write a new file via dir_fd + O_EXCL | O_NOFOLLOW."""
     rel = Path(rel_path)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts:
@@ -215,11 +227,15 @@ def _write_confined_new_file(root_fd: int, rel_path: str, data: bytes, mode: int
             except FileExistsError:
                 pass
             except OSError as exc:
-                raise OverlayStageError(f"Cannot create output subdir {part!r}: {exc}") from exc
+                raise OverlayStageError(
+                    f"Cannot create output subdir {part!r}: {exc}"
+                ) from exc
             try:
                 next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
             except OSError as exc:
-                raise OverlayStageError(f"Refusing symlink/non-dir subdir {part!r}: {exc}") from exc
+                raise OverlayStageError(
+                    f"Refusing symlink/non-dir subdir {part!r}: {exc}"
+                ) from exc
             open_fds.append(next_fd)
             cur_fd = next_fd
 

@@ -20,7 +20,6 @@ from frico_steamframe.elf_audit import (
     ELFParseError,
     analyze_elf,
 )
-
 from tests.fixtures import build_elf64_bytes
 
 
@@ -31,8 +30,14 @@ class TestElfAudit(unittest.TestCase):
             little_endian=True,
             interp="/usr/lib/ld-linux-aarch64.so.1",
             needed_libs=["libc.so.6", "libvulkan.so.1", "libdrm.so.2"],
-            glibc_versions=["GLIBC_ABI_DT_RELR", "GLIBC_2.17", "GLIBC_2.38", "GLIBC_2.44"],
-            aarch64_feature_mask=GNU_PROPERTY_AARCH64_FEATURE_1_BTI | GNU_PROPERTY_AARCH64_FEATURE_1_PAC,
+            glibc_versions=[
+                "GLIBC_ABI_DT_RELR",
+                "GLIBC_2.17",
+                "GLIBC_2.38",
+                "GLIBC_2.44",
+            ],
+            aarch64_feature_mask=GNU_PROPERTY_AARCH64_FEATURE_1_BTI
+            | GNU_PROPERTY_AARCH64_FEATURE_1_PAC,
             load_align=0x10000,  # 64 KiB max-page-size alignment is valid on 4 KiB kernels
         )
         with tempfile.TemporaryDirectory() as td:
@@ -44,7 +49,9 @@ class TestElfAudit(unittest.TestCase):
         self.assertEqual(res.endian, "little")
         self.assertEqual(res.machine_name, "aarch64")
         self.assertEqual(res.interp, "/usr/lib/ld-linux-aarch64.so.1")
-        self.assertEqual(res.needed_libs, ["libc.so.6", "libdrm.so.2", "libvulkan.so.1"])
+        self.assertEqual(
+            res.needed_libs, ["libc.so.6", "libdrm.so.2", "libvulkan.so.1"]
+        )
         self.assertEqual(res.max_glibc_version, "2.44")
         self.assertEqual(res.aarch64_features, ["BTI", "PAC"])
         self.assertTrue(res.page_4k_compatible)
@@ -123,7 +130,13 @@ class TestElfAudit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p_rel = Path(td) / "obj.o"
             p_rel.write_bytes(
-                build_elf64_bytes(machine=EM_AARCH64, interp=None, elf_type=ET_REL, entry_point=0, include_pt_load=False)
+                build_elf64_bytes(
+                    machine=EM_AARCH64,
+                    interp=None,
+                    elf_type=ET_REL,
+                    entry_point=0,
+                    include_pt_load=False,
+                )
             )
             r_rel = analyze_elf(p_rel)
             self.assertEqual(r_rel.elf_type, ET_REL)
@@ -149,7 +162,9 @@ class TestElfAudit(unittest.TestCase):
             self.assertFalse(r_sp.has_dynamic_deps)
 
             p_exec = Path(td) / "static_exec"
-            p_exec.write_bytes(build_elf64_bytes(machine=EM_AARCH64, interp=None, elf_type=ET_EXEC))
+            p_exec.write_bytes(
+                build_elf64_bytes(machine=EM_AARCH64, interp=None, elf_type=ET_EXEC)
+            )
             r_ex = analyze_elf(p_exec)
             self.assertEqual(r_ex.elf_type, ET_EXEC)
             self.assertEqual(r_ex.elf_type_name, "ET_EXEC")

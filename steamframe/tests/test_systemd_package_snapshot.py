@@ -21,11 +21,14 @@ from typing import BinaryIO
 import unittest
 from unittest.mock import patch
 
-from compression import zstd
-from frico_steamframe import _systemd_guest_helper, systemd_vm
 from test_systemd_vm import _make_fake_arm64_kernel_image, _make_valid_fixture_manifest
 
-from tests.fixtures import build_elf64_bytes, synthetic_static_aarch64_smoke_elf
+from frico_steamframe import _systemd_guest_helper, systemd_vm
+from tests.fixtures import (
+    build_elf64_bytes,
+    compress_zstd_bytes,
+    synthetic_static_aarch64_smoke_elf,
+)
 
 
 def _tar_member(
@@ -55,7 +58,7 @@ def _build_tar(
 
 
 def _write_pinned_zst(dest: Path, raw_tar: bytes) -> tuple[int, str]:
-    compressed = zstd.compress(raw_tar)
+    compressed = compress_zstd_bytes(raw_tar)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(compressed)
     return len(compressed), hashlib.sha256(compressed).hexdigest()
@@ -291,7 +294,10 @@ class SystemdPackageSnapshotTests(unittest.TestCase):
                         inputs_dir: Path,
                         kernel_override: Path | None,
                         allow_unpinned_kernel: bool,
-                        inspect_kernel: Callable[[Path], object] | None = None,
+                        inspect_kernel: Callable[
+                            [Path], _systemd_guest_helper._KernelHeaderInfoLike
+                        ]
+                        | None = None,
                         *,
                         mutate: Callable[[], None] = mutate_pkg,
                     ) -> systemd_vm.SystemdInputVerificationReport:
@@ -897,7 +903,10 @@ class SystemdPackageSnapshotTests(unittest.TestCase):
         build_and_expect_failure("truncated-tar", valid_tar[:512], base_allow)
         build_and_expect_failure("trailing-garbage", valid_tar[:-1] + b"X", base_allow)
         build_and_expect_failure(
-            "truncated-zst", zstd.compress(valid_tar)[:-4], base_allow, compress=False
+            "truncated-zst",
+            compress_zstd_bytes(valid_tar)[:-4],
+            base_allow,
+            compress=False,
         )
         build_and_expect_failure(
             "unselected-traversal",
