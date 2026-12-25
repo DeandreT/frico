@@ -100,9 +100,13 @@ def _compute_overlay_tree_sha256(entries: list[_LayerEntry]) -> str:
         for ent in entries
     )
     try:
-        return cast("str", integrity.canonical_tree_sha256("gamescope-overlay", records))
+        return cast(
+            "str", integrity.canonical_tree_sha256("gamescope-overlay", records)
+        )
     except integrity.IntegrityError as exc:
-        raise GamescopeBuildError(f"Cannot compute overlay_tree_sha256: {exc}") from None
+        raise GamescopeBuildError(
+            f"Cannot compute overlay_tree_sha256: {exc}"
+        ) from None
 
 
 def _compute_composed_base_tree_sha256(entries: list[dict[str, Any]]) -> str:
@@ -376,7 +380,9 @@ def _materialized_tree(
     from ._tree_verdict import TreeVerdict, verify_materialized_tree
 
     try:
-        return verify_materialized_tree(output, manifest_sha, variant, max_file_bytes, indexed)
+        return verify_materialized_tree(
+            output, manifest_sha, variant, max_file_bytes, indexed
+        )
     except integrity.IntegrityError as exc:
         errors.append(str(exc))
         return TreeVerdict(None, {}, {}, [], [], None, None)
@@ -534,10 +540,14 @@ def verify_gamescope_layer(
         expected[rel] = rec
         indexed[idx] = (rel, rec)
 
-    tree = _materialized_tree(out_abs, manifest_sha, "layer", max_file_bytes, indexed, errors)
+    tree = _materialized_tree(
+        out_abs, manifest_sha, "layer", max_file_bytes, indexed, errors
+    )
     actual_struct = tree.structure
     if tree.root_mode is not None and tree.root_mode != 0o755:
-        errors.insert(0, f"overlay/ directory must have mode 0755 (got {tree.root_mode:04o})")
+        errors.insert(
+            0, f"overlay/ directory must have mode 0755 (got {tree.root_mode:04o})"
+        )
     if tree.scan_issue is not None:
         errors.append(tree.scan_issue)
     for extra in tree.extra:
@@ -614,7 +624,9 @@ def verify_gamescope_layer(
     computed_tree_sha = tree.digest
     trusted_shipped_digest_matched = False
     if computed_tree_sha is None and tree.root_mode is not None:
-        errors.append("Cannot compute overlay_tree_sha256: Invalid canonical tree metadata encoding")
+        errors.append(
+            "Cannot compute overlay_tree_sha256: Invalid canonical tree metadata encoding"
+        )
     if computed_tree_sha is not None:
         if computed_tree_sha != doc.get("overlay_tree_sha256"):
             errors.append("overlay_tree_sha256 mismatch")
@@ -820,10 +832,14 @@ def verify_composed_base(
         expected[rel] = rec
         indexed[idx] = (rel, rec)
 
-    tree = _materialized_tree(out_abs, manifest_sha, "composed", max_file_bytes, indexed, errors)
+    tree = _materialized_tree(
+        out_abs, manifest_sha, "composed", max_file_bytes, indexed, errors
+    )
     actual_struct = tree.structure
     if tree.root_mode is not None and tree.root_mode != 0o755:
-        errors.insert(0, f"base/ directory must have mode 0755 (got {tree.root_mode:04o})")
+        errors.insert(
+            0, f"base/ directory must have mode 0755 (got {tree.root_mode:04o})"
+        )
     if tree.scan_issue is not None:
         errors.append(tree.scan_issue)
 
@@ -899,8 +915,12 @@ def verify_composed_base(
 
     computed_sha = tree.digest
     if computed_sha is None and tree.root_mode is not None:
-        errors.append("Cannot compute composed_base_tree_sha256: Invalid canonical tree metadata encoding")
-    if computed_sha is not None and computed_sha != doc.get("composed_base_tree_sha256"):
+        errors.append(
+            "Cannot compute composed_base_tree_sha256: Invalid canonical tree metadata encoding"
+        )
+    if computed_sha is not None and computed_sha != doc.get(
+        "composed_base_tree_sha256"
+    ):
         errors.append("composed_base_tree_sha256 mismatch")
 
     # Verify REQUIRED_OVERLAY_PATHS belong to the gamescope layer (prevent layer-tag forgery)

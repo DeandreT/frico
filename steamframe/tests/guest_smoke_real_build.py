@@ -9,10 +9,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from typing import TYPE_CHECKING
 import unittest
 
 from frico_steamframe import _systemd_guest_helper, systemd_vm
-from test_systemd_vm import _make_valid_fixture_manifest
+
+if TYPE_CHECKING or __package__:
+    from .test_systemd_vm import _make_valid_fixture_manifest
+else:
+    from test_systemd_vm import _make_valid_fixture_manifest
 
 
 class GuestSmokeRealBuildTests(unittest.TestCase):

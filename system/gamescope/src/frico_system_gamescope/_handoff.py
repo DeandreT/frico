@@ -32,7 +32,7 @@ def source_entries(root: Path, verdict: dict[str, Any]) -> dict[str, dict[str, A
     if not _is_hex64(expected):
         raise GamescopeBuildError(f"Verified source manifest changed: {root}")
     import_frico_system()
-    from frico_system import native_boundary  # type: ignore[import-not-found]
+    from frico_system import native_boundary
 
     try:
         _, matched = native_boundary.check_manifest_pin(raw, expected, allow_large=True)
