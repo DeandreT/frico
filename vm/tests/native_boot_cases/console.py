@@ -684,6 +684,24 @@ class NativeBootConsoleCases(unittest.TestCase):
             ("unpriv_xdg_bad_mode", build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE": "755"}), "unprivileged_standalone_service_ran"),
             ("unpriv_xdg_symlink", build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK": "1"}), "unprivileged_standalone_service_ran"),
             (
+                "unpriv_wrapper_refusal_exit_19",
+                build_overlay_console(
+                    overrides={
+                        "FRICO_NATIVE_UNPRIVSA_ACTIVE_STATE": "failed",
+                        "FRICO_NATIVE_UNPRIVSA_SUB_STATE": "failed",
+                        "FRICO_NATIVE_UNPRIVSA_RESULT": "exit-code",
+                        "FRICO_NATIVE_UNPRIVSA_EXIT_STATUS": "19",
+                        "FRICO_NATIVE_STANDALONE_CHECK_RC": "124",
+                    }
+                ),
+                "unprivileged_standalone_service_ran",
+            ),
+            (
+                "unpriv_wrapper_timeout_rc",
+                build_overlay_console(overrides={"FRICO_NATIVE_STANDALONE_CHECK_RC": "124"}),
+                "standalone_helper_check_blocked",
+            ),
+            (
                 "standalone_ordinary_user_false",
                 build_overlay_console(
                     sc_json=unpriv_sc_json.replace(

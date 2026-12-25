@@ -17,69 +17,7 @@ from ._native_boot_contract import (
 from .runner import MAX_MONADO_STDERR_CHARS
 
 NATIVE_GUEST_REPORT_PATH = "/run/frico-native-check/report"
-
-
-def render_native_standalone_unpriv_script() -> str:
-    """Render ephemeral /run/frico-native-check/standalone-unpriv.sh for DynamicUser standalone --check."""
-    return f"""#!/usr/bin/bash
-# SPDX-License-Identifier: MIT
-# Temporary unprivileged standalone preflight runner (DynamicUser=yes; no launch, no fake users).
-set -u
-export PATH=/usr/bin:/bin
-
-cur_euid=$(/usr/bin/id -u 2>/dev/null || echo 0)
-if [ "$cur_euid" != "0" ] && [ -n "$cur_euid" ]; then
-    echo "FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=1"
-else
-    echo "FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=0"
-fi
-
-# Resolve a genuine non-symlink mode-0700 private XDG_RUNTIME_DIR owned by this dynamic user.
-xdg_dir=""
-if [ -n "${{RUNTIME_DIRECTORY:-}}" ] && [ -d "$RUNTIME_DIRECTORY" ] && [ ! -L "$RUNTIME_DIRECTORY" ]; then
-    xdg_dir="$RUNTIME_DIRECTORY"
-elif [ -n "${{RUNTIME_DIRECTORY:-}}" ] && [ -L "$RUNTIME_DIRECTORY" ]; then
-    cand=$(/usr/bin/readlink -f "$RUNTIME_DIRECTORY" 2>/dev/null || true)
-    if [ -n "$cand" ] && [ -d "$cand" ] && [ ! -L "$cand" ] && [ -r "$cand" ] && [ -w "$cand" ] && [ -x "$cand" ]; then
-        xdg_dir="$cand"
-    fi
-fi
-if [ -z "$xdg_dir" ]; then
-    xdg_dir=$(/usr/bin/mktemp -d /tmp/frico-standalone-xdg.XXXXXX 2>/dev/null || true)
-    if [ -n "$xdg_dir" ]; then
-        /usr/bin/chmod 0700 "$xdg_dir" 2>/dev/null || true
-    fi
-fi
-
-xdg_mode=""
-xdg_is_link=1
-if [ -n "$xdg_dir" ]; then
-    xdg_mode=$(/usr/bin/stat -c '%a' "$xdg_dir" 2>/dev/null || true)
-    if [ -d "$xdg_dir" ] && [ ! -L "$xdg_dir" ]; then
-        xdg_is_link=0
-    fi
-fi
-echo "FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE=$xdg_mode"
-echo "FRICO_NATIVE_STANDALONE_UNPRIV_XDG_IS_SYMLINK=$xdg_is_link"
-
-check_json=$(XDG_RUNTIME_DIR="$xdg_dir" LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json 2>/tmp/frico-standalone-check.stderr)
-rc=$?
-echo "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_BEGIN"
-while IFS= read -r line; do
-    printf 'FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE=%s\\n' "$line"
-done <<< "$check_json"
-echo "FRICO_NATIVE_STANDALONE_CHECK_FRAMED_JSON_END"
-echo "FRICO_NATIVE_STANDALONE_CHECK_RC=$rc"
-echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_BEGIN"
-/usr/bin/head -c {MAX_MONADO_STDERR_CHARS} /tmp/frico-standalone-check.stderr 2>/dev/null || true
-echo ""
-echo "FRICO_NATIVE_STANDALONE_CHECK_STDERR_END"
-
-if [ "$rc" -eq 2 ]; then
-    exit 0
-fi
-exit 19
-"""
+NATIVE_GUEST_STANDALONE_CHECK_PATH = "/run/frico-native-check/standalone-unpriv"
 
 
 def render_native_guest_probe_script(
@@ -672,7 +610,7 @@ TTYPath=/dev/console
 """,
     }
     if ephemeral_overlay and has_standalone_session:
-        units["frico-native-standalone-unpriv.service"] = """# SPDX-License-Identifier: MIT
+        units["frico-native-standalone-unpriv.service"] = f"""# SPDX-License-Identifier: MIT
 [Unit]
 Description=Frico Ephemeral Unprivileged Standalone Preflight Check (DynamicUser, No Launch)
 After=basic.target dbus.socket dbus.service frico-native-ok.service frico-native-deliberate-fail.service
@@ -684,7 +622,7 @@ RemainAfterExit=yes
 DynamicUser=yes
 RuntimeDirectory=frico-standalone-xdg
 RuntimeDirectoryMode=0700
-ExecStart=/usr/bin/bash /run/frico-native-check/standalone-unpriv.sh
+ExecStart={NATIVE_GUEST_STANDALONE_CHECK_PATH} check
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console

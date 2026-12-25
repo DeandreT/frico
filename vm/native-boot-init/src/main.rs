@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod payload;
 mod report;
+mod standalone_check;
 
 type BootResult<T = ()> = Result<T, &'static str>;
 
@@ -26,12 +27,20 @@ const OVERLAY_TMPFS: &CStr = c"mode=0755,size=128m";
 const TMPFS_FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV;
 
 fn main() -> ExitCode {
-    // SAFETY: geteuid takes no arguments.
-    if !cfg!(target_arch = "aarch64") || unsafe { libc::geteuid() } != 0 {
+    if !cfg!(target_arch = "aarch64") {
         return ExitCode::FAILURE;
     }
+    // SAFETY: geteuid takes no arguments.
+    let euid = unsafe { libc::geteuid() };
     if std::process::id() != 1 {
-        return report::run();
+        return if euid == 0 {
+            report::run()
+        } else {
+            standalone_check::run()
+        };
+    }
+    if euid != 0 {
+        return ExitCode::FAILURE;
     }
     if let Err(reason) = check_guest() {
         stop(reason, false);

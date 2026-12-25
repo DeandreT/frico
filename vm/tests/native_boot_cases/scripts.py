@@ -31,7 +31,6 @@ from frico_vm.native_boot import (
     _render_ephemeral_systemd_units,
     build_native_boot_qemu_command,
     render_native_guest_probe_script,
-    render_native_standalone_unpriv_script,
 )
 
 
@@ -126,6 +125,10 @@ class NativeBootScriptCases(unittest.TestCase):
         self.assertIn("RuntimeDirectory=frico-standalone-xdg", unpriv_unit)
         self.assertIn("RuntimeDirectoryMode=0700", unpriv_unit)
         self.assertIn(
+            "\nExecStart=/run/frico-native-check/standalone-unpriv check\n",
+            unpriv_unit,
+        )
+        self.assertIn(
             "Before=frico-native-probe.service frico-native-report.service", unpriv_unit
         )
         report = ov_units["frico-native-report.service"]
@@ -202,11 +205,25 @@ class NativeBootScriptCases(unittest.TestCase):
                         entries["native-boot-options-v1"].mode, stat.S_IFREG | 0o400
                     )
                     self.assertEqual("ephemeral-state" in entries, overlay)
-                    check = "frico-native-check/standalone-unpriv.sh"
-                    self.assertEqual(f"ephemeral-run/{check}" in entries, overlay)
-                    self.assertEqual(
-                        f"/run/{check}" in disclosure["run_tmpfs_artifacts"], overlay
+                    self.assertNotIn(
+                        "ephemeral-run/frico-native-check/standalone-unpriv.sh", entries
                     )
+                    self.assertNotIn(
+                        "ephemeral-run/frico-native-check/standalone-unpriv", entries
+                    )
+                    self.assertEqual(
+                        "/run/frico-native-check/standalone-unpriv"
+                        in disclosure["run_tmpfs_artifacts"],
+                        overlay,
+                    )
+                    if overlay:
+                        unpriv_service = entries[
+                            "ephemeral-run/systemd/system/frico-native-standalone-unpriv.service"
+                        ].data
+                        self.assertIn(
+                            b"\nExecStart=/run/frico-native-check/standalone-unpriv check\n",
+                            unpriv_service,
+                        )
                     self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_native_cli_provisions_init_only_after_live_preflight(self) -> None:
@@ -279,19 +296,6 @@ class NativeBootScriptCases(unittest.TestCase):
                 start_qemu.assert_not_called()
 
     def _check_overlay_probe(self) -> None:
-        unpriv_sh = render_native_standalone_unpriv_script()
-        self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_EUID_NONZERO=", unpriv_sh)
-        self.assertIn("FRICO_NATIVE_STANDALONE_UNPRIV_XDG_MODE=", unpriv_sh)
-        self.assertIn(
-            f'XDG_RUNTIME_DIR="$xdg_dir" LC_ALL=C /{STANDALONE_HELPER_REL} --check --format json',
-            unpriv_sh,
-        )
-        self.assertIn(
-            "printf 'FRICO_NATIVE_STANDALONE_CHECK_JSON_LINE=%s\\n' \"$line\"",
-            unpriv_sh,
-        )
-        self.assertNotIn("systemctl start", unpriv_sh)
-
         ov_probe = render_native_guest_probe_script(
             expected_digest_paths=("usr/lib/systemd/systemd",),
             ld_list_targets=NATIVE_LD_LIST_BASE_TARGETS,
