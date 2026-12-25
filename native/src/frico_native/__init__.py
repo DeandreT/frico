@@ -19,22 +19,22 @@ from .pins import KERNEL_PIN, KERNEL_RELEASE_FILES, KernelFilePin, KernelPinSpec
 from .safety import PathSafetyError
 
 __all__ = [
-    "__version__",
     "KERNEL_PIN",
     "KERNEL_RELEASE_FILES",
-    "KernelFilePin",
-    "KernelPinSpec",
     "BaseCompareError",
     "BundleBuildError",
     "BundleVerifyError",
     "IntegrationError",
+    "KernelFilePin",
+    "KernelPinSpec",
     "KernelVerifyError",
     "PathSafetyError",
-    "plan_native_bundle",
+    "__version__",
     "build_native_bundle",
-    "compare_bundle_to_base",
-    "verify_native_bundle",
-    "verify_kernel_inputs",
     "compare_base_rootfs",
+    "compare_bundle_to_base",
+    "plan_native_bundle",
+    "verify_kernel_inputs",
+    "verify_native_bundle",
 ]
 __version__ = "0.1.0"

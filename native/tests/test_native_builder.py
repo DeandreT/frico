@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from copy import deepcopy
 import io
 import json
@@ -15,20 +15,19 @@ import stat
 import tempfile
 import unittest
 
-from frico_native import (
-    KERNEL_PIN,
-    BundleBuildError,
-    build_native_bundle,
-    plan_native_bundle,
-    verify_native_bundle,
-)
-from frico_native._imports import import_frico_target, repo_root
-from frico_native.cli import main as cli_main
 from fixtures import (
     build_synthetic_kernel_dir,
     build_synthetic_target_pkg_dir,
     make_synthetic_arm64_image_gz,
 )
+from frico_native import (
+    KERNEL_PIN,
+    BundleBuildError,
+    build_native_bundle,
+    verify_native_bundle,
+)
+from frico_native._imports import import_frico_target, repo_root
+from frico_native.cli import main as cli_main
 
 
 def _require_dtc() -> None:
@@ -96,7 +95,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
             self.assertFalse(kfiles["config"]["pin_verified"])
             self.assertFalse(kfiles["Image.gz"]["present"])
 
-    def test_end_to_end_build_and_verify_with_image_aliases_and_opt_in_manager_profile(self) -> None:
+    def test_end_to_end_build_and_verify_with_image_aliases_and_opt_in_manager_profile(
+        self,
+    ) -> None:
         _require_dtc()
         _, _, target_verifier = import_frico_target()
         with tempfile.TemporaryDirectory(prefix="frico-nat-e2e-") as td:
@@ -126,7 +127,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
 
             self.assertEqual(stat.S_IMODE(out1.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE((out1 / "board").stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE((out1 / "manifest.json").stat().st_mode), 0o600)
+            self.assertEqual(
+                stat.S_IMODE((out1 / "manifest.json").stat().st_mode), 0o600
+            )
             self.assertTrue((out1 / "board" / "Image.gz").is_file())
             self.assertFalse(man1["boot_ready"])
             self.assertFalse(man1["flashable_image"])
@@ -135,7 +138,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
                 "verified-offline-board-bundle-not-hardware-boot-ready",
             )
             # Recorded input alias provenance
-            img_rec = next(f for f in man1["board"]["files"] if f["canonical_name"] == "Image.gz")
+            img_rec = next(
+                f for f in man1["board"]["files"] if f["canonical_name"] == "Image.gz"
+            )
             self.assertEqual(img_rec["input_filename"], "phoenix-7.2-15-Image.gz")
 
             drv = man1["board"]["driver_module_analysis"]
@@ -184,7 +189,12 @@ class TestNativeBundleBuilder(unittest.TestCase):
             self.assertTrue(man2["manager_profile"]["separate_from_target_overlay"])
             self.assertTrue(man2["manager_profile"]["identity_only"])
             self.assertFalse(man2["manager_profile"]["auto_tuning"])
-            mgr_file = out2 / "manager-profile" / "overlay" / "usr/share/steamos-manager/devices/pico-phoenix.toml"
+            mgr_file = (
+                out2
+                / "manager-profile"
+                / "overlay"
+                / "usr/share/steamos-manager/devices/pico-phoenix.toml"
+            )
             self.assertTrue(mgr_file.is_file())
             self.assertEqual(stat.S_IMODE(mgr_file.stat().st_mode), 0o644)
             manager_dir = out2 / "manager-profile"
@@ -192,17 +202,26 @@ class TestNativeBundleBuilder(unittest.TestCase):
             for directory in mgr_file.parents:
                 if directory == manager_dir:
                     break
-                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755, directory)
+                self.assertEqual(
+                    stat.S_IMODE(directory.stat().st_mode), 0o755, directory
+                )
 
             # target/ overlay tree digest is byte-for-byte identical and independently verified!
             self.assertEqual(
                 man1["target"]["overlay_tree_sha256"],
                 man2["target"]["overlay_tree_sha256"],
             )
-            tgt_only_ver = target_verifier.verify_staged_target(out2 / "target", validate_xr=True)
+            tgt_only_ver = target_verifier.verify_staged_target(
+                out2 / "target", validate_xr=True
+            )
             self.assertTrue(tgt_only_ver["verified"], tgt_only_ver["errors"])
             self.assertFalse(
-                (out2 / "target" / "overlay" / "usr/share/steamos-manager/devices/pico-phoenix.toml").exists()
+                (
+                    out2
+                    / "target"
+                    / "overlay"
+                    / "usr/share/steamos-manager/devices/pico-phoenix.toml"
+                ).exists()
             )
 
             ver2 = verify_native_bundle(out2, kernel_pin_spec=kpin)
@@ -210,7 +229,10 @@ class TestNativeBundleBuilder(unittest.TestCase):
             self.assertTrue(ver2["manager_profile_verified"])
 
             # Tampering with manager-profile fails read-only verify
-            mgr_file.write_text('[[device]]\ndt.compatible = "qcom,sm8650"\ndevice = "x"\nvariant = "y"\n', encoding="utf-8")
+            mgr_file.write_text(
+                '[[device]]\ndt.compatible = "qcom,sm8650"\ndevice = "x"\nvariant = "y"\n',
+                encoding="utf-8",
+            )
             ver2_bad = verify_native_bundle(out2, kernel_pin_spec=kpin)
             self.assertFalse(ver2_bad["verified"])
             self.assertFalse(ver2_bad["manager_profile_verified"])
@@ -221,7 +243,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
             self.assertFalse(ver1_bad["verified"])
             self.assertTrue(any("extra.ko" in e for e in ver1_bad["errors"]))
 
-    def test_verify_rejects_malformed_metadata_and_unexpected_optional_artifacts(self) -> None:
+    def test_verify_rejects_malformed_metadata_and_unexpected_optional_artifacts(
+        self,
+    ) -> None:
         _require_dtc()
         with tempfile.TemporaryDirectory(prefix="frico-nat-verify-") as td:
             root = Path(td)
@@ -229,9 +253,14 @@ class TestNativeBundleBuilder(unittest.TestCase):
             kpin = build_synthetic_kernel_dir(kdir)
             selections, sums_path, sums_sha = build_synthetic_target_pkg_dir(pdir)
             build_native_bundle(
-                kernel_dir=kdir, pkg_dir=pdir, out_dir=out, sha256sums_path=sums_path,
-                work_dir=root / "work", kernel_pin_spec=kpin,
-                target_selections_override=selections, expected_sha256sums_sha256=sums_sha,
+                kernel_dir=kdir,
+                pkg_dir=pdir,
+                out_dir=out,
+                sha256sums_path=sums_path,
+                work_dir=root / "work",
+                kernel_pin_spec=kpin,
+                target_selections_override=selections,
+                expected_sha256sums_sha256=sums_sha,
             )
             path = out / "manifest.json"
             original = path.read_bytes()
@@ -244,16 +273,23 @@ class TestNativeBundleBuilder(unittest.TestCase):
                 ("flashable_image", {"flashable_image": 0}),
                 ("verdict_status", {"verdict_status": "Ready to flash"}),
                 ("reports", {"reports": {}}),
-                ("board.files", {"board": {"files": [None, *manifest["board"]["files"][1:]]}}),
+                (
+                    "board.files",
+                    {"board": {"files": [None, *manifest["board"]["files"][1:]]}},
+                ),
                 ("combined_rootfs", {"combined_rootfs": []}),
             )
             for error, changes in cases:
                 with self.subTest(changes=changes):
-                    path.write_text(json.dumps({**manifest, **changes}), encoding="utf-8")
+                    path.write_text(
+                        json.dumps({**manifest, **changes}), encoding="utf-8"
+                    )
                     result = verify_native_bundle(out, kernel_pin_spec=kpin)
                     self.assertFalse(result["verified"])
                     self.assertIn(error, result["errors"][0])
-                    self.assertEqual(result["verdict_status"], manifest["verdict_status"])
+                    self.assertEqual(
+                        result["verdict_status"], manifest["verdict_status"]
+                    )
 
             modified = deepcopy(manifest)
             modified["reports"]["board_audit"]["relative_path"] = "../outside.json"
@@ -264,13 +300,19 @@ class TestNativeBundleBuilder(unittest.TestCase):
             path.write_bytes(original)
 
             (out / "rootfs").mkdir()
-            (out / "manager-profile").symlink_to(root / "missing", target_is_directory=True)
+            (out / "manager-profile").symlink_to(
+                root / "missing", target_is_directory=True
+            )
             reports = out / "reports"
             reports.rename(root / "outside-reports")
             reports.symlink_to(root / "outside-reports", target_is_directory=True)
             result = verify_native_bundle(out, kernel_pin_spec=kpin)
             self.assertFalse(result["verified"])
-            for error in ("Unexpected rootfs/", "Unexpected manager-profile/", "reports/ verification error"):
+            for error in (
+                "Unexpected rootfs/",
+                "Unexpected manager-profile/",
+                "reports/ verification error",
+            ):
                 self.assertTrue(any(error in line for line in result["errors"]), result)
 
     def test_negative_mismatched_pins_and_duplicate_corrupt_image_alias(self) -> None:
@@ -338,7 +380,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
                     expected_sha256sums_sha256=sums_sha,
                 )
 
-    def test_negative_required_pico4_driver_as_module_without_module_tree_fails(self) -> None:
+    def test_negative_required_pico4_driver_as_module_without_module_tree_fails(
+        self,
+    ) -> None:
         _require_dtc()
         with tempfile.TemporaryDirectory(prefix="frico-nat-mod-fail-") as td:
             root = Path(td)
@@ -364,7 +408,9 @@ class TestNativeBundleBuilder(unittest.TestCase):
 
     def test_negative_non_pico4_dtb_rejected(self) -> None:
         _require_dtc()
-        generic_dts = repo_root() / "board" / "tests" / "fixtures" / "mainline_sm8250_generic.dts"
+        generic_dts = (
+            repo_root() / "board" / "tests" / "fixtures" / "mainline_sm8250_generic.dts"
+        )
         with tempfile.TemporaryDirectory(prefix="frico-nat-bad-dtb-") as td:
             root = Path(td)
             kdir = root / "kernel"

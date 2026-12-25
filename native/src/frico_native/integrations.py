@@ -75,7 +75,9 @@ def _read_confined_rel_text(
     """Read a UTF-8 file under ``root_dir`` without escaping or following untrusted symlinks."""
     _, _, _, sys_vfs = import_frico_system()
     norm = sys_vfs.normalize_virtual_path(rel_path)
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
 
     seen: set[str] = set()
@@ -95,7 +97,10 @@ def _read_confined_rel_text(
                 except FileNotFoundError:
                     return None, None
                 except OSError as exc:
-                    return None, f"/{cur_rel}: unsafe or non-directory component {comp!r}: {exc}"
+                    return (
+                        None,
+                        f"/{cur_rel}: unsafe or non-directory component {comp!r}: {exc}",
+                    )
                 open_fds.append(nxt)
                 dir_fd = nxt
 
@@ -109,18 +114,24 @@ def _read_confined_rel_text(
 
             if stat.S_ISLNK(st.st_mode):
                 if not allow_confined_symlink:
-                    return None, f"/{cur_rel}: unexpected symlink (expected regular file)"
+                    return (
+                        None,
+                        f"/{cur_rel}: unexpected symlink (expected regular file)",
+                    )
                 target = os.readlink(leaf, dir_fd=dir_fd)
                 try:
                     cur_rel = sys_vfs.resolve_virtual_symlink(cur_rel, target)
-                except Exception as exc:
+                except (sys_vfs.VfsError, ValueError) as exc:
                     return None, f"/{cur_rel}: escaping symlink -> {target!r}: {exc}"
                 continue
 
             if not stat.S_ISREG(st.st_mode):
                 return None, f"/{cur_rel}: not a regular file"
             if st.st_size > max_bytes:
-                return None, f"/{cur_rel}: exceeds size limit ({st.st_size} > {max_bytes} B)"
+                return (
+                    None,
+                    f"/{cur_rel}: exceeds size limit ({st.st_size} > {max_bytes} B)",
+                )
 
             fd = os.open(leaf, file_flags, dir_fd=dir_fd)
             try:
@@ -147,7 +158,9 @@ def _confined_target_exists_regular(root_dir: Path, rel_path: str) -> tuple[bool
     """Verify ``rel_path`` resolves inside ``root_dir`` to a regular file (allowing confined symlinks)."""
     _, _, _, sys_vfs = import_frico_system()
     norm = sys_vfs.normalize_virtual_path(rel_path)
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
 
     seen: set[str] = set()
     cur_rel = norm
@@ -179,12 +192,15 @@ def _confined_target_exists_regular(root_dir: Path, rel_path: str) -> tuple[bool
                 return False, str(exc)
 
             if stat.S_ISREG(st.st_mode):
-                return True, f"regular file (/{cur_rel}, mode {stat.S_IMODE(st.st_mode):04o})"
+                return (
+                    True,
+                    f"regular file (/{cur_rel}, mode {stat.S_IMODE(st.st_mode):04o})",
+                )
             if stat.S_ISLNK(st.st_mode):
                 target = os.readlink(leaf, dir_fd=dir_fd)
                 try:
                     cur_rel = sys_vfs.resolve_virtual_symlink(cur_rel, target)
-                except Exception as exc:
+                except (sys_vfs.VfsError, ValueError) as exc:
                     return False, f"escaping symlink -> {target!r}: {exc}"
                 continue
             return False, "not a regular file"
@@ -217,7 +233,9 @@ def audit_standalone_session_kernel(
             verify_pinned_hashes=verify_pins,
         )
     except Exception as exc:
-        raise IntegrationError(f"Power/thermal kernel prerequisite check failed: {exc}") from exc
+        raise IntegrationError(
+            f"Power/thermal kernel prerequisite check failed: {exc}"
+        ) from exc
 
 
 def evaluate_standalone_session_prerequisites(
@@ -238,7 +256,9 @@ def evaluate_standalone_session_prerequisites(
             verify_hashes=verify_pins,
         )
     except Exception as exc:
-        raise IntegrationError(f"Staged pico4-power overlay assessment failed: {exc}") from exc
+        raise IntegrationError(
+            f"Staged pico4-power overlay assessment failed: {exc}"
+        ) from exc
 
     overlay_root = target_dir / "overlay"
     condition_paths: dict[str, dict[str, Any]] = {}
@@ -268,7 +288,10 @@ def evaluate_standalone_session_prerequisites(
         "session_launch_ready": False,
         "real_hardware_safety_verified": False,
         "slam_backend": "basalt",
-        "required_live_operator_daemons": ["pico4-fan.service", "pico4-battery-guard.service"],
+        "required_live_operator_daemons": [
+            "pico4-fan.service",
+            "pico4-battery-guard.service",
+        ],
         "kernel_power_audit": kernel_audit,
         "staged_power_overlay_audit": overlay_audit,
         "target_condition_paths": condition_paths,
@@ -300,7 +323,9 @@ def audit_wifi_dropin_and_kernel(
 
     dropin_audit = net_mod.audit_checked_in_dropin()
     if not dropin_audit.get("passed"):
-        errors.extend(dropin_audit.get("errors", ["Checked-in Wi-Fi drop-in failed audit"]))
+        errors.extend(
+            dropin_audit.get("errors", ["Checked-in Wi-Fi drop-in failed audit"])
+        )
     elif verify_pins:
         expected_sha = _expected_pinned_wifi_dropin_sha256()
         if dropin_audit.get("sha256") != expected_sha:
@@ -313,7 +338,7 @@ def audit_wifi_dropin_and_kernel(
         kernel_dtb = net_mod.validate_kernel_and_dtb_qca6390(
             config_path, dtb_path, verify_pins=verify_pins
         )
-    except Exception as exc:
+    except (net_mod.NetworkCompatError, OSError, ValueError) as exc:
         kernel_dtb = {"passed": False, "errors": [str(exc)]}
         errors.append(f"QCA6390 kernel/DTB validation failed: {exc}")
     else:
@@ -321,6 +346,10 @@ def audit_wifi_dropin_and_kernel(
             errors.extend(kernel_dtb.get("errors", ["QCA6390 kernel/DTB check failed"]))
 
     return dropin_audit, kernel_dtb, errors
+
+
+def _preserve_option_case(optionstr: str) -> str:
+    return optionstr
 
 
 def audit_wifi_target_and_kernel(
@@ -353,7 +382,10 @@ def audit_wifi_target_and_kernel(
             errors.append(msg)
             target_configs["/" + rel] = {"present": False, "error": msg}
             continue
-        target_configs["/" + rel] = {"present": True, "size_bytes": len(txt.encode("utf-8"))}
+        target_configs["/" + rel] = {
+            "present": True,
+            "size_bytes": len(txt.encode("utf-8")),
+        }
         if rel == "etc/iwd/main.conf":
             iwd_text = txt
         elif rel == "usr/lib/systemd/network/10-pico4-wlan.link":
@@ -362,13 +394,17 @@ def audit_wifi_target_and_kernel(
             s_errs = target_safety.scan_file_content_safety(rel, txt.encode("utf-8"))
             errors.extend(s_errs)
             cp = configparser.ConfigParser(interpolation=None)
-            cp.optionxform = str
+            cp.optionxform = _preserve_option_case
             try:
                 cp.read_string(txt)
             except configparser.Error as exc:
                 errors.append(f"Malformed /{rel}: {exc}")
             else:
-                val = cp.get("device", "wifi.iwd.autoconnect", fallback="").strip().lower()
+                val = (
+                    cp.get("device", "wifi.iwd.autoconnect", fallback="")
+                    .strip()
+                    .lower()
+                )
                 if val not in ("false", "0", "no"):
                     errors.append(
                         f"/{rel}: expected [device] wifi.iwd.autoconnect=false, got {val!r}"
@@ -377,13 +413,15 @@ def audit_wifi_target_and_kernel(
             s_errs = target_safety.scan_file_content_safety(rel, txt.encode("utf-8"))
             errors.extend(s_errs)
             cp = configparser.ConfigParser(interpolation=None)
-            cp.optionxform = str
+            cp.optionxform = _preserve_option_case
             try:
                 cp.read_string(txt)
             except configparser.Error as exc:
                 errors.append(f"Malformed /{rel}: {exc}")
             else:
-                val = cp.get("connection", "wifi.cloned-mac-address", fallback="").strip()
+                val = cp.get(
+                    "connection", "wifi.cloned-mac-address", fallback=""
+                ).strip()
                 if val != "preserve":
                     errors.append(
                         f"/{rel}: expected [connection] wifi.cloned-mac-address=preserve, got {val!r}"
@@ -452,7 +490,9 @@ def stage_verified_wifi_overlay(
 
     dropin_sha = hashlib.sha256(raw).hexdigest()
     if dropin_sha != dropin_audit.get("sha256"):
-        raise IntegrationError("TOCTOU SHA-256 mismatch reading checked-in Wi-Fi drop-in")
+        raise IntegrationError(
+            "TOCTOU SHA-256 mismatch reading checked-in Wi-Fi drop-in"
+        )
 
     rel_path: str = net_mod.DROPIN_REL_PATH
     try:
@@ -460,7 +500,9 @@ def stage_verified_wifi_overlay(
     except PathSafetyError as exc:
         raise IntegrationError(str(exc)) from exc
 
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         os.mkdir("overlay", 0o755, dir_fd=root_fd)
         overlay_fd = os.open("overlay", dir_flags, dir_fd=root_fd)
@@ -549,13 +591,17 @@ def _read_wifi_manifest_bytes(path: Path) -> bytes:
         if not stat.S_ISREG(info.st_mode):
             raise IntegrationError(f"Refusing non-regular file: {path}")
         if info.st_size > limit:
-            raise IntegrationError(f"File {path} exceeds size limit ({info.st_size} bytes > {limit} bytes)")
+            raise IntegrationError(
+                f"File {path} exceeds size limit ({info.st_size} bytes > {limit} bytes)"
+            )
         try:
             raw = source.read(limit + 1)
         except OSError as exc:
             raise IntegrationError(f"Cannot read {path}: {exc}") from exc
     if len(raw) > limit:
-        raise IntegrationError(f"File {path} exceeded size limit while reading (> {limit} bytes)")
+        raise IntegrationError(
+            f"File {path} exceeded size limit while reading (> {limit} bytes)"
+        )
     return raw
 
 
@@ -583,13 +629,25 @@ def verify_wifi_overlay(
 
     overlay_dir = wifi_dir / "overlay"
     if os.path.islink(overlay_dir) or not overlay_dir.is_dir():
-        errors.append(f"Missing or invalid wifi-overlay/overlay/ directory: {overlay_dir}")
-        return {"verified": False, "manifest_sha256": None, "dropin_sha256": None, "errors": errors}
+        errors.append(
+            f"Missing or invalid wifi-overlay/overlay/ directory: {overlay_dir}"
+        )
+        return {
+            "verified": False,
+            "manifest_sha256": None,
+            "dropin_sha256": None,
+            "errors": errors,
+        }
 
     manifest_path = wifi_dir / "manifest.json"
     if os.path.islink(manifest_path) or not manifest_path.is_file():
         errors.append(f"Missing or invalid wifi-overlay/manifest.json: {manifest_path}")
-        return {"verified": False, "manifest_sha256": None, "dropin_sha256": None, "errors": errors}
+        return {
+            "verified": False,
+            "manifest_sha256": None,
+            "dropin_sha256": None,
+            "errors": errors,
+        }
 
     from frico_system.native_boundary import check_manifest_pin
 
@@ -604,11 +662,21 @@ def verify_wifi_overlay(
         manifest = json.loads(manifest_raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         errors.append(f"Malformed wifi-overlay/manifest.json: {exc}")
-        return {"verified": False, "manifest_sha256": actual_man_sha, "dropin_sha256": None, "errors": errors}
+        return {
+            "verified": False,
+            "manifest_sha256": actual_man_sha,
+            "dropin_sha256": None,
+            "errors": errors,
+        }
 
     if not isinstance(manifest, dict):
         errors.append("wifi-overlay/manifest.json must be a JSON object")
-        return {"verified": False, "manifest_sha256": actual_man_sha, "dropin_sha256": None, "errors": errors}
+        return {
+            "verified": False,
+            "manifest_sha256": actual_man_sha,
+            "dropin_sha256": None,
+            "errors": errors,
+        }
 
     for key, exp in (
         ("schema_version", 1),
@@ -629,9 +697,20 @@ def verify_wifi_overlay(
 
     staged = manifest.get("staged_files")
     expected_rel: str = net_mod.DROPIN_REL_PATH
-    if not isinstance(staged, list) or len(staged) != 1 or not isinstance(staged[0], dict):
-        errors.append("wifi-overlay/manifest.json must list exactly 1 staged drop-in file")
-        return {"verified": False, "manifest_sha256": actual_man_sha, "dropin_sha256": None, "errors": errors}
+    if (
+        not isinstance(staged, list)
+        or len(staged) != 1
+        or not isinstance(staged[0], dict)
+    ):
+        errors.append(
+            "wifi-overlay/manifest.json must list exactly 1 staged drop-in file"
+        )
+        return {
+            "verified": False,
+            "manifest_sha256": actual_man_sha,
+            "dropin_sha256": None,
+            "errors": errors,
+        }
 
     entry = staged[0]
     if entry.get("relative_path") != expected_rel:
@@ -656,12 +735,16 @@ def verify_wifi_overlay(
             if stat.S_ISDIR(st.st_mode):
                 dmode = stat.S_IMODE(st.st_mode)
                 if dmode != 0o755:
-                    errors.append(f"wifi-overlay/overlay/{rel} dir mode mismatch: expected 0755, got {dmode:04o}")
+                    errors.append(
+                        f"wifi-overlay/overlay/{rel} dir mode mismatch: expected 0755, got {dmode:04o}"
+                    )
                 _walk(child, parts)
             elif stat.S_ISREG(st.st_mode):
                 observed_files.append(rel)
             else:
-                errors.append(f"Disallowed non-regular/symlink entry in wifi-overlay/overlay/: /{rel}")
+                errors.append(
+                    f"Disallowed non-regular/symlink entry in wifi-overlay/overlay/: /{rel}"
+                )
 
     _walk(overlay_dir, [])
     if observed_files != [expected_rel]:
@@ -673,7 +756,9 @@ def verify_wifi_overlay(
         st = os.lstat(dropin_path)
         actual_mode = f"{stat.S_IMODE(st.st_mode):04o}"
         if actual_mode != "0644":
-            errors.append(f"wifi-overlay drop-in mode mismatch: expected 0644, got {actual_mode}")
+            errors.append(
+                f"wifi-overlay drop-in mode mismatch: expected 0644, got {actual_mode}"
+            )
         actual_dropin_sha, actual_size = sys_integrity.sha256_file_bounded(
             dropin_path, max_bytes=64 * 1024, follow_symlinks=False
         )
@@ -693,13 +778,17 @@ def verify_wifi_overlay(
                 )
         if not errors:
             raw = read_admitted_bytes(
-                dropin_path, (actual_dropin_sha, actual_size), max_bytes=64 * 1024,
+                dropin_path,
+                (actual_dropin_sha, actual_size),
+                max_bytes=64 * 1024,
                 label="wifi-overlay drop-in",
             )
             with parser_snapshot(dropin_path.name, raw, mode=0o644) as snapshot:
                 staged_audit = net_mod.audit_checked_in_dropin(snapshot)
             if not staged_audit.get("passed"):
-                errors.extend(staged_audit.get("errors", ["Staged Wi-Fi drop-in failed audit"]))
+                errors.extend(
+                    staged_audit.get("errors", ["Staged Wi-Fi drop-in failed audit"])
+                )
 
     # Re-verify QCA6390 kernel/DTB + target pico4-base Wi-Fi pairing
     tk_audit = audit_wifi_target_and_kernel(
@@ -742,7 +831,9 @@ def stage_and_verify_audio_overlay(
         expected_pico4_manifest_sha256=expected_target_manifest_sha256,
         require_pinned_plugin=require_pinned_plugin,
     )
-    missing_cfgs = list((pre_state.get("overlay_checks") or {}).get("pico4_configs_missing", []))
+    missing_cfgs = list(
+        (pre_state.get("overlay_checks") or {}).get("pico4_configs_missing", [])
+    )
     if missing_cfgs:
         raise IntegrationError(
             "Refusing --include-audio: verified PICO 4 overlay is missing required audio configs: "
@@ -753,7 +844,10 @@ def stage_and_verify_audio_overlay(
         or not pre_state.get("can_use_patched_plugin")
         or not pre_state.get("base_pristine")
     ):
-        detail = "; ".join(pre_state.get("errors", [])) or f"status={pre_state.get('selection_status')!r}"
+        detail = (
+            "; ".join(pre_state.get("errors", []))
+            or f"status={pre_state.get('selection_status')!r}"
+        )
         raise IntegrationError(f"Refusing --include-audio on base {base_dir}: {detail}")
 
     try:
@@ -765,7 +859,9 @@ def stage_and_verify_audio_overlay(
             require_pinned_plugin=require_pinned_plugin,
         )
     except Exception as exc:
-        raise IntegrationError(f"Failed to stage opt-in SPA-ALSA audio overlay: {exc}") from exc
+        raise IntegrationError(
+            f"Failed to stage opt-in SPA-ALSA audio overlay: {exc}"
+        ) from exc
 
     post_state = audio_mod.inspect_audio_integration_state(
         base_dir,
@@ -782,7 +878,9 @@ def stage_and_verify_audio_overlay(
             + "; ".join(post_state.get("errors", []))
         )
 
-    fd = os.open(audio_dir / "manifest.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(
+        audio_dir / "manifest.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         with os.fdopen(fd, "rb", closefd=False) as fh:
             audio_manifest = json.loads(fh.read(1024 * 1024).decode("utf-8"))
@@ -834,14 +932,21 @@ def verify_audio_overlay(
         mv = sys_integrity.verify_overlay_manifest(
             audio_dir, expected_manifest_sha256=expected_manifest_sha256
         )
-    except Exception as exc:
+    except (sys_integrity.IntegrityError, OSError, ValueError) as exc:
         errors.append(f"audio-overlay manifest verification failed: {exc}")
-        return {"verified": False, "manifest_sha256": None, "plugin_sha256": None, "errors": errors}
+        return {
+            "verified": False,
+            "manifest_sha256": None,
+            "plugin_sha256": None,
+            "errors": errors,
+        }
 
     actual_man_sha = mv["manifest_sha256"]
     listed = set(mv["verified_files"])
 
-    fd = os.open(audio_dir / "manifest.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(
+        audio_dir / "manifest.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         with os.fdopen(fd, "rb", closefd=False) as fh:
             manifest = json.loads(fh.read(1024 * 1024).decode("utf-8"))
@@ -866,13 +971,20 @@ def verify_audio_overlay(
     }
     required_files = {
         audio_mod.OPTIN_SPA_ALSA_REL,
-        *(audio_mod.OPTIN_UNIT_DROPIN_RELS[u] for u in audio_mod.OPTIN_REQUIRED_BASE_UNITS),
+        *(
+            audio_mod.OPTIN_UNIT_DROPIN_RELS[u]
+            for u in audio_mod.OPTIN_REQUIRED_BASE_UNITS
+        ),
     }
     unexpected = sorted(listed - allowed_files)
     if unexpected:
-        errors.append(f"audio-overlay contains out-of-scope or destructive files: {unexpected}")
+        errors.append(
+            f"audio-overlay contains out-of-scope or destructive files: {unexpected}"
+        )
     if audio_mod.STOCK_SPA_ALSA_REL in listed:
-        errors.append(f"audio-overlay must never replace stock /{audio_mod.STOCK_SPA_ALSA_REL}")
+        errors.append(
+            f"audio-overlay must never replace stock /{audio_mod.STOCK_SPA_ALSA_REL}"
+        )
     missing_req = sorted(required_files - listed)
     if missing_req:
         errors.append(f"audio-overlay missing required files: {missing_req}")
@@ -882,7 +994,9 @@ def verify_audio_overlay(
         dpath = audio_dir / drel
         dmode = stat.S_IMODE(os.lstat(dpath).st_mode)
         if dmode != 0o755:
-            errors.append(f"audio-overlay/{drel} dir mode mismatch: expected 0755, got {dmode:04o}")
+            errors.append(
+                f"audio-overlay/{drel} dir mode mismatch: expected 0755, got {dmode:04o}"
+            )
 
     plugin_sha: str | None = None
     plugin_path = audio_dir / audio_mod.OPTIN_SPA_ALSA_REL
@@ -898,7 +1012,9 @@ def verify_audio_overlay(
                 plugin_path, max_bytes=MAX_AUDIO_PLUGIN_BYTES, follow_symlinks=False
             )
             raw = read_admitted_bytes(
-                plugin_path, identity, max_bytes=MAX_AUDIO_PLUGIN_BYTES,
+                plugin_path,
+                identity,
+                max_bytes=MAX_AUDIO_PLUGIN_BYTES,
                 label="audio-overlay plugin",
             )
             plugin_sha = identity[0]
@@ -906,7 +1022,8 @@ def verify_audio_overlay(
             # Rust already verified the overlay. Compare the actual parser bytes
             # to the bundle's plugin pin without hashing the source path again.
             raw = read_materialized_bytes(
-                plugin_path, max_bytes=MAX_AUDIO_PLUGIN_BYTES,
+                plugin_path,
+                max_bytes=MAX_AUDIO_PLUGIN_BYTES,
                 label="audio-overlay plugin",
             )
             plugin_sha = hashlib.sha256(raw).hexdigest()
@@ -917,7 +1034,9 @@ def verify_audio_overlay(
 
         target_plugin = target_dir / "overlay" / audio_mod.PATCHED_SPA_ALSA_STAGED_REL
         if os.path.islink(target_plugin) or not target_plugin.is_file():
-            errors.append(f"target/overlay missing /{audio_mod.PATCHED_SPA_ALSA_STAGED_REL}")
+            errors.append(
+                f"target/overlay missing /{audio_mod.PATCHED_SPA_ALSA_STAGED_REL}"
+            )
         else:
             t_sha, _ = sys_integrity.sha256_file_bounded(
                 target_plugin, max_bytes=MAX_AUDIO_PLUGIN_BYTES, follow_symlinks=False
@@ -929,7 +1048,9 @@ def verify_audio_overlay(
 
         if require_pinned_plugin:
             pins = audio_mod.load_resolved_pins()
-            pinned_sha = pins["expected_member_digests"][audio_mod.PATCHED_SPA_ALSA_STAGED_REL]["sha256"]
+            pinned_sha = pins["expected_member_digests"][
+                audio_mod.PATCHED_SPA_ALSA_STAGED_REL
+            ]["sha256"]
             if plugin_sha != pinned_sha:
                 errors.append(
                     f"audio-overlay plugin SHA-256 ({plugin_sha}) != pinned overpressure-spa-alsa ({pinned_sha})"
@@ -937,8 +1058,15 @@ def verify_audio_overlay(
 
         if not errors:
             elf_info = sys_vfs.parse_elf_header(raw[:64])
-            if elf_info is None or elf_info.get("arch") != "aarch64" or elf_info.get("bits") != 64 or elf_info.get("endian") != "little":
-                errors.append(f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} is not a valid AArch64 ELF64 binary")
+            if (
+                elf_info is None
+                or elf_info.get("arch") != "aarch64"
+                or elf_info.get("bits") != 64
+                or elf_info.get("endian") != "little"
+            ):
+                errors.append(
+                    f"audio-overlay/{audio_mod.OPTIN_SPA_ALSA_REL} is not a valid AArch64 ELF64 binary"
+                )
             else:
                 with parser_snapshot(plugin_path.name, raw) as snapshot:
                     analysis = sf_elf.analyze_elf(

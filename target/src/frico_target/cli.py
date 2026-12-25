@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import sys
@@ -24,7 +25,11 @@ from .stager import StageError, plan_target_staging, stage_pico4_target
 from .verifier import VerifyError, verify_staged_target
 
 
-def _print_result(payload: dict[str, Any], fmt: str, text_renderer: Any) -> None:
+def _print_result(
+    payload: dict[str, Any],
+    fmt: str,
+    text_renderer: Callable[[dict[str, Any]], str],
+) -> None:
     if fmt == "json":
         print(json.dumps(payload, indent=2))
     else:
@@ -40,7 +45,9 @@ def _render_plan_text(res: dict[str, Any]) -> str:
         f"  Packages     : {len(res['selected_packages'])} curated FOSS packages",
     ]
     if res["pkg_dir"] is not None:
-        lines.append(f"  Local pkg_dir: {res['pkg_dir']} (ready={res['all_inputs_ready']})")
+        lines.append(
+            f"  Local pkg_dir: {res['pkg_dir']} (ready={res['all_inputs_ready']})"
+        )
     lines.append("")
     for pkg in res["selected_packages"]:
         status = ""
@@ -138,11 +145,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_plan = sub.add_parser("plan", help="Show curated package pins and optionally check local pkg_dir")
-    p_plan.add_argument("--pkg-dir", type=Path, help="Local directory of pinned .pkg.tar.zst archives")
-    p_plan.add_argument("--sha256sums", type=Path, help="Local overpressure/packages 2026.12.6 SHA256SUMS file")
+    p_plan = sub.add_parser(
+        "plan", help="Show curated package pins and optionally check local pkg_dir"
+    )
+    p_plan.add_argument(
+        "--pkg-dir", type=Path, help="Local directory of pinned .pkg.tar.zst archives"
+    )
+    p_plan.add_argument(
+        "--sha256sums",
+        type=Path,
+        help="Local overpressure/packages 2026.12.6 SHA256SUMS file",
+    )
     p_plan.add_argument("--profile", choices=tuple(sorted(PROFILES)), default="default")
-    p_plan.add_argument("--packages", help="Comma-separated curated package names overriding --profile")
+    p_plan.add_argument(
+        "--packages", help="Comma-separated curated package names overriding --profile"
+    )
     p_plan.add_argument(
         "--include-standalone-session",
         action="store_true",
@@ -155,28 +172,73 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stage curated PICO 4 overlay into a fresh private directory",
         epilog="Complete default stages require FRICO_DSP_RUNTIME_BIN to point to the pinned offline-built static helper.",
     )
-    p_stage.add_argument("--pkg-dir", type=Path, required=True, help="Local directory of pinned .pkg.tar.zst archives")
-    p_stage.add_argument("--output", type=Path, required=True, help="Non-existent private output directory path")
-    p_stage.add_argument("--sha256sums", type=Path, help="Optional verified SHA256SUMS file for cross-checking")
-    p_stage.add_argument("--profile", choices=tuple(sorted(PROFILES)), default="default")
-    p_stage.add_argument("--packages", help="Comma-separated curated package names overriding --profile")
-    p_stage.add_argument("--work-dir", type=Path, help="Private scratch parent directory (cleaned up immediately)")
+    p_stage.add_argument(
+        "--pkg-dir",
+        type=Path,
+        required=True,
+        help="Local directory of pinned .pkg.tar.zst archives",
+    )
+    p_stage.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Non-existent private output directory path",
+    )
+    p_stage.add_argument(
+        "--sha256sums",
+        type=Path,
+        help="Optional verified SHA256SUMS file for cross-checking",
+    )
+    p_stage.add_argument(
+        "--profile", choices=tuple(sorted(PROFILES)), default="default"
+    )
+    p_stage.add_argument(
+        "--packages", help="Comma-separated curated package names overriding --profile"
+    )
+    p_stage.add_argument(
+        "--work-dir",
+        type=Path,
+        help="Private scratch parent directory (cleaned up immediately)",
+    )
     p_stage.add_argument(
         "--include-standalone-session",
         action="store_true",
         help="Explicit opt-in: stage MIT unprivileged standalone Monado (Basalt) helper and disabled-by-default systemd user unit",
     )
-    p_stage.add_argument("--no-validate-xr", action="store_true", help="Skip xr/ SteamVR JSON contract validation")
+    p_stage.add_argument(
+        "--no-validate-xr",
+        action="store_true",
+        help="Skip xr/ SteamVR JSON contract validation",
+    )
     p_stage.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_ver = sub.add_parser("verify", help="Read-only verification of a staged target directory")
-    p_ver.add_argument("stage_dir", type=Path, help="Path to staged target directory containing overlay/ and manifest.json")
-    p_ver.add_argument("--expected-manifest-sha256", help="Optional independent SHA-256 pin for manifest.json")
-    p_ver.add_argument("--expected-tree-sha256", help="Optional independent SHA-256 pin for overlay_tree_sha256")
-    p_ver.add_argument("--no-validate-xr", action="store_true", help="Skip xr/ SteamVR JSON contract validation")
+    p_ver = sub.add_parser(
+        "verify", help="Read-only verification of a staged target directory"
+    )
+    p_ver.add_argument(
+        "stage_dir",
+        type=Path,
+        help="Path to staged target directory containing overlay/ and manifest.json",
+    )
+    p_ver.add_argument(
+        "--expected-manifest-sha256",
+        help="Optional independent SHA-256 pin for manifest.json",
+    )
+    p_ver.add_argument(
+        "--expected-tree-sha256",
+        help="Optional independent SHA-256 pin for overlay_tree_sha256",
+    )
+    p_ver.add_argument(
+        "--no-validate-xr",
+        action="store_true",
+        help="Skip xr/ SteamVR JSON contract validation",
+    )
     p_ver.add_argument("--format", choices=("text", "json"), default="text")
 
-    p_pre = sub.add_parser("prerequisites", help="Print firmware paths, persist inputs, conflicts, and omissions")
+    p_pre = sub.add_parser(
+        "prerequisites",
+        help="Print firmware paths, persist inputs, conflicts, and omissions",
+    )
     p_pre.add_argument("--format", choices=("text", "json"), default="text")
 
     return parser

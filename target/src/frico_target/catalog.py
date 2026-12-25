@@ -153,9 +153,7 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
             "usr/share/steamvr-monado/driver.vrdrivermanifest",
         ),
-        allow_prefixes=(
-            "usr/share/steamvr-monado/resources/",
-        ),
+        allow_prefixes=("usr/share/steamvr-monado/resources/",),
         required_paths=(
             "etc/openxr/1/active_runtime.json",
             "usr/bin/monado-service",
@@ -255,8 +253,10 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
         ),
         runtime_depends=("vulkan-icd-loader", "glibc"),
         conflicts=(
-            "Do not pair with Valve Steam Frame implicit OpenXR foveation layer "
-            "(XrApiLayer_VALVE_fdm_injection.json); standard PICO 4 lacks eye tracking.",
+            (
+                "Do not pair with Valve Steam Frame implicit OpenXR foveation layer "
+                "(XrApiLayer_VALVE_fdm_injection.json); standard PICO 4 lacks eye tracking."
+            ),
         ),
         omitted_rationale={},
     ),
@@ -360,8 +360,10 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
         ),
         runtime_depends=("python", "wireplumber"),
         conflicts=(
-            "/etc/udev/rules.d/60-persistent-v4l.rules intentionally masks systemd's "
-            "/usr/lib/udev/rules.d/60-persistent-v4l.rules to stop v4l_id from probing tracking cameras.",
+            (
+                "/etc/udev/rules.d/60-persistent-v4l.rules intentionally masks systemd's "
+                "/usr/lib/udev/rules.d/60-persistent-v4l.rules to stop v4l_id from probing tracking cameras."
+            ),
         ),
         omitted_rationale={
             "/usr/lib/udev/rules.d/70-pico4-xr.rules": "Omitted: grants hardware device permissions (GROUP=video, MODE=0660, chmod g+w).",
@@ -425,18 +427,16 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "clock after suspend (avoids RT watchdog kill); staged non-destructively at "
             "/usr/lib/overpressure-spa-alsa/libspa-alsa.so without ALPM hooks."
         ),
-        allow_exact=(
-            "usr/lib/overpressure-spa-alsa/libspa-alsa.so",
-        ),
-        required_paths=(
-            "usr/lib/overpressure-spa-alsa/libspa-alsa.so",
-        ),
+        allow_exact=("usr/lib/overpressure-spa-alsa/libspa-alsa.so",),
+        required_paths=("usr/lib/overpressure-spa-alsa/libspa-alsa.so",),
         source_tarball="overpressure-spa-alsa-1.6.8-1.src.tar.gz",
         source_tarball_sha256="c9c7e793da8340f4a58bad70dfc632d96559bdf80c33b3cff22c8a63fc5c3c30",
         runtime_depends=("alsa-lib", "glibc", "systemd-libs", "pipewire-audio=1:1.6.8"),
         conflicts=(
-            "ABI-locked to pipewire-audio=1:1.6.8 (Steam Frame 0.3.x hotfix stream); "
-            "staged separately so incompatible PipeWire versions in Holo Core are not overwritten.",
+            (
+                "ABI-locked to pipewire-audio=1:1.6.8 (Steam Frame 0.3.x hotfix stream); "
+                "staged separately so incompatible PipeWire versions in Holo Core are not overwritten."
+            ),
         ),
         omitted_rationale={
             "/usr/share/libalpm/hooks/overpressure-spa-alsa.hook": "Omitted: privileged pacman post-transaction hook that overwrites /usr/lib/spa-0.2/alsa/libspa-alsa.so.",
@@ -474,7 +474,16 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "usr/lib/systemd/zram-generator.conf.d/50-pico4.conf",
             "usr/local/bin/vrdevice_path",
         ),
-        runtime_depends=("bash", "python", "networkmanager", "iwd", "v4l-utils", "grep", "sed", "iproute2"),
+        runtime_depends=(
+            "bash",
+            "python",
+            "networkmanager",
+            "iwd",
+            "v4l-utils",
+            "grep",
+            "sed",
+            "iproute2",
+        ),
         conflicts=(
             "/etc/iwd/main.conf overrides base rootfs /etc/iwd/main.conf if present (merge manually if base adds [General] keys).",
             "/usr/lib/systemd/zram-generator.conf.d/50-pico4.conf overrides holo-zram-swap's half-RAM lzo-rle default.",
@@ -516,8 +525,10 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
         ),
         runtime_depends=("python", "systemd"),
         conflicts=(
-            "Do not enable /usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf unless "
-            "pico4-powerkey is explicitly started by the operator.",
+            (
+                "Do not enable /usr/lib/systemd/logind.conf.d/50-pico4-power-key.conf unless "
+                "pico4-powerkey is explicitly started by the operator."
+            ),
         ),
         omitted_rationale={
             "/usr/lib/systemd/system-preset/50-pico4-power.preset": "Omitted: automatic startup of privileged power/fan services.",
@@ -574,12 +585,8 @@ CURATED_PACKAGES: tuple[PackageSelection, ...] = (
             "mounts /mnt/vendor/persist with ro,noload,nodev,nosuid,noexec only when manually invoked "
             "after the operator independently identifies the unique internal /dev/block/by-name/persist partition)."
         ),
-        allow_exact=(
-            "usr/libexec/sm8250/persist",
-        ),
-        required_paths=(
-            "usr/libexec/sm8250/persist",
-        ),
+        allow_exact=("usr/libexec/sm8250/persist",),
+        required_paths=("usr/libexec/sm8250/persist",),
         runtime_depends=("bash", "util-linux"),
         conflicts=(),
         omitted_rationale={
@@ -737,7 +744,9 @@ def evaluate_adreno650_firmware_paths(
     def _fmt_bad(rel: str, status: str, detail: str | None) -> str:
         return f"invalid /{rel}: {status}" + (f" ({detail})" if detail else "")
 
-    def _probe_unlatched(q_rel: str, f_rel: str) -> tuple[bool, str | None, str, str | None, str | None, str | None, str]:
+    def _probe_unlatched(
+        q_rel: str, f_rel: str
+    ) -> tuple[bool, str | None, str, str | None, str | None, str | None, str]:
         q_st, q_res, q_det = probe_file(q_rel)
         if q_st == "present":
             present_paths.append("/" + q_rel)
@@ -749,13 +758,23 @@ def evaluate_adreno650_firmware_paths(
         f_st, f_res, f_det = probe_file(f_rel)
         if f_st == "present":
             present_paths.append("/" + f_rel)
-            return True, "legacy_flat", "present", f_res, f_det, "/" + f_rel, "/" + f_rel
+            return (
+                True,
+                "legacy_flat",
+                "present",
+                f_res,
+                f_det,
+                "/" + f_rel,
+                "/" + f_rel,
+            )
         if f_st != "missing":
             missing_paths.append("/" + f_rel)
             errors.append(_fmt_bad(f_rel, f_st, f_det))
             return False, None, f_st, None, f_det, None, "/" + f_rel
         missing_paths.append("/" + q_rel)
-        errors.append(f"missing owner-supplied /{q_rel} (or co-located legacy fallback /{f_rel})")
+        errors.append(
+            f"missing owner-supplied /{q_rel} (or co-located legacy fallback /{f_rel})"
+        )
         return False, None, "missing", None, q_det, None, "/" + q_rel
 
     # 1. Zap shader: strict DT firmware-name path (no flat fallback; unsplit .mdt permitted).
@@ -774,39 +793,65 @@ def evaluate_adreno650_firmware_paths(
                     "but PICO 4 DT firmware-name bypasses flat fallback)"
                 )
             else:
-                errors.append(f"missing owner-supplied /{zap_rel} (DT zap-shader firmware-name)")
+                errors.append(
+                    f"missing owner-supplied /{zap_rel} (DT zap-shader firmware-name)"
+                )
         else:
             errors.append(_fmt_bad(zap_rel, zap_status, zap_detail))
 
     # 2. SQE (ADRENO_FW_SQE = 0): loaded first, latching adreno_gpu->fwloc.
-    sqe_ok, latched_loc, sqe_status, sqe_resolved, sqe_detail, sqe_matched, sqe_expected = (
-        _probe_unlatched(sqe_q, sqe_f)
-    )
+    (
+        sqe_ok,
+        latched_loc,
+        sqe_status,
+        sqe_resolved,
+        sqe_detail,
+        sqe_matched,
+        sqe_expected,
+    ) = _probe_unlatched(sqe_q, sqe_f)
 
     # 3. GMU (ADRENO_FW_GMU = 1): must resolve under the fwloc latched by SQE.
     if latched_loc is None:
         gmu_ok, _, gmu_status, gmu_resolved, gmu_detail, gmu_matched, gmu_expected = (
             _probe_unlatched(gmu_q, gmu_f)
         )
-        ucode_location_mode = "missing" if (sqe_status == "missing" and gmu_status == "missing") else "incomplete"
+        ucode_location_mode = (
+            "missing"
+            if (sqe_status == "missing" and gmu_status == "missing")
+            else "incomplete"
+        )
     else:
         gmu_q_st, gmu_q_res, gmu_q_det = probe_file(gmu_q)
         gmu_ok = False
         gmu_resolved = None
         gmu_matched = None
-        if latched_loc == "legacy_flat" and gmu_q_st in ("escaping_symlink", "symlink_loop"):
+        if latched_loc == "legacy_flat" and gmu_q_st in (
+            "escaping_symlink",
+            "symlink_loop",
+        ):
             gmu_status, gmu_detail, gmu_expected = gmu_q_st, gmu_q_det, "/" + gmu_q
             missing_paths.append(gmu_expected)
             ucode_location_mode = "incomplete"
             errors.append(_fmt_bad(gmu_q, gmu_q_st, gmu_q_det))
         else:
             req_rel, alt_rel, fwloc_tag = (
-                (gmu_q, gmu_f, "qcom") if latched_loc == "qcom" else (gmu_f, gmu_q, "legacy")
+                (gmu_q, gmu_f, "qcom")
+                if latched_loc == "qcom"
+                else (gmu_f, gmu_q, "legacy")
             )
             gmu_expected = "/" + req_rel
-            req_st, req_res, req_det = (gmu_q_st, gmu_q_res, gmu_q_det) if latched_loc == "qcom" else probe_file(gmu_f)
+            req_st, req_res, req_det = (
+                (gmu_q_st, gmu_q_res, gmu_q_det)
+                if latched_loc == "qcom"
+                else probe_file(gmu_f)
+            )
             if req_st == "present":
-                gmu_ok, gmu_status, gmu_resolved, gmu_detail = True, "present", req_res, req_det
+                gmu_ok, gmu_status, gmu_resolved, gmu_detail = (
+                    True,
+                    "present",
+                    req_res,
+                    req_det,
+                )
                 gmu_matched = gmu_expected
                 present_paths.append(gmu_matched)
                 ucode_location_mode = latched_loc
@@ -824,7 +869,9 @@ def evaluate_adreno650_firmware_paths(
                 else:
                     gmu_status, gmu_detail = "missing", req_det
                     ucode_location_mode = "incomplete"
-                    errors.append(f"missing owner-supplied /{req_rel} (required alongside {sqe_matched})")
+                    errors.append(
+                        f"missing owner-supplied /{req_rel} (required alongside {sqe_matched})"
+                    )
             else:
                 gmu_status, gmu_detail = req_st, req_det
                 missing_paths.append(gmu_expected)
@@ -1034,56 +1081,74 @@ PERSIST_PREREQUISITES: tuple[dict[str, str], ...] = (
 
 # Conditions, conflicts, and owner inputs required for a native Linux/XR session on real hardware.
 NATIVE_SESSION_CONDITIONS: tuple[str, ...] = (
-    "Kernel & DTB: ARM64 Linux kernel with SM8250 + PICO 4 board drivers and sm8250-pico4-phoenix.dtb "
-    "(board/ verified against overpressure/linux phoenix/7.2), CONFIG_VIDEO_QCOM_VENUS=y with "
-    "CONFIG_VIDEO_QCOM_IRIS disabled (for optional Venus hardware decode), "
-    "and kernel cmdline msm.dpu_use_planar_cac=0 so Steam Frame planar CAC does not exhaust SM8250 DPU SSPPs.",
-    "Base ARM64 Rootfs: Complete ARM64 Holo Core / Steam Frame OS base tree providing glibc, systemd, Mesa Turnip/Zink "
-    "(with Vulkan ICD freedreno_icd.aarch64.json), PipeWire/WirePlumber, NetworkManager + iwd, BlueZ, OpenXR loader, "
-    "OpenCV + Qt6 (required by OpenCV highgui linked into Monado/Basalt), onetbb, fmt, lz4, Python 3, v4l-utils "
-    "(v4l2-ctl), grep, sed, and iproute2 (ip) for pico4-base helpers (vrdevice_path and wlan-address; staged in "
-    "system/base pico4-runtime, still needed from alternative bases), and gamescope.",
-    "Operator-Provisioned Device Access, Persist & Services: Frico deliberately stages ZERO udev permission grants, "
-    "ZERO automatic /dev/block/by-name/* aliases, ZERO polkit rules, ZERO PAM/autologin configs, and ZERO auto-enabled "
-    "privileged systemd services. Before launching a native unprivileged XR session on an owner-authorized headset, the "
-    "operator must independently identify the correct unique internal /dev/block/by-name/persist partition for manual "
-    "read-only /mnt/vendor/persist mounting (ro,noload,nodev,nosuid,noexec), explicitly configure non-root access to "
-    "/dev/dri/card*, /dev/dma_heap/*, /dev/video*, /dev/media*, /dev/spidev0.0, /dev/ttyHS1, and backlight sysfs, "
-    "and manage remoteproc SLPI/ADSP, hexagonrpcd, pico4-fan, possible ath11k_pci / hci_qca post-mount rebinds, and "
-    "(for optional Venus hardware decode) possible post-mount qcom-venus reprobe of aa00000.video-codec if early probe "
-    "failed before owner-supplied venus.mdt and segments were available.",
-    "DSP Bring-Up & Manual Helper: Newly staged complete default overlays (including native default bundles, "
-    "with or without --include-standalone-session) stage /usr/libexec/frico/pico4-dsp-runtime (0755, MIT, inert, "
-    "no systemd units; omitted from xr-core). Operators use it to check static/conditional/operating prerequisites "
-    "and prepare a fresh private <root>/run/ sensors-root (socinfo + confined sensor symlinks) before manually "
-    "starting SLPI hexagonrpcd, exporting P4AC v2 audio-calibration.bin via pico4-audiocal, starting ADSP audiopd, "
-    "and then binding LPASS VA macro (3370000.codec -> va_macro) and pico4-q6-calibration "
-    "(17300000.remoteproc:glink-edge:apr:service@8:calibration, built from q6calibration-pico4.c) "
-    "(see target/docs/pico4-dsp-runtime.md).",
-    "DRM Panel Probe: On mainline drm/msm, the dual-DSI panel connector remains unprobed until 'detect' is written to "
-    "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode.",
-    "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "
-    "exclusive ownership of DRM display, SLPI IMU, OV7251 tracking cameras, /dev/ttyHS1, and /dev/spidev0.0.",
-    "FOSS 6DoF vs Proprietary SteamVR: Standalone OpenXR runs fully FOSS with pico4-monado and pico4-basalt. "
-    "Valve SteamVR/gamescope sessions require owner-supplied ARM64 /opt/steamvr, private user-config seeding via "
-    "'frico_xr_session seed-user-config' (no live $HOME writes or auto-activated services), active "
-    "~/.config/openvr/openvrpaths.vrpath, effective steamvr.vrsettings at openvrpaths config[0] "
-    "(forcedDriver='monado', enableLinuxVulkanAsync=true, activateMultipleDrivers=false, Frame drivers disabled), "
-    "Steam logs dir, relative ~/.steam/{steam,root} -> ../.local/share/Steam links, and multi-layout "
-    "/opt/steamvr/resources/input/default_pico_controller_remapping.json ('layouts' array) merged with "
-    "/usr/share/pico4/frame-controller-remapping.json ('frame_controller'). "
-    "The inert Environment=-only ~/.config/systemd/user/steamvr.service.d/60-pico4-env.conf sets Basalt "
-    "(PICO4_SLAM=1, PICO4_SLAM_BACKEND=basalt, PICO4_SLAM_VIO_CONFIG=/usr/share/pico4-basalt/pico4-vio.json, "
-    "VIT_SYSTEM_LIBRARY_PATH=/usr/lib/libbasalt.so) and pacing (XRT_COMPOSITOR_SCALE_PERCENTAGE=100, "
-    "PICO4_FRAMES_AHEAD=1, PICO4_VSYNC_LEAD_US=5000, PICO4_LAZY_DEPTH_CLEAR=1, SDL_VIDEO_ALLOW_SCREENSAVER=1). "
-    "In pico4_slam.c, PICO4_SLAM defaults to true and PICO4_SLAM_VIO_CONFIG defaults to "
-    "/usr/share/pico4-basalt/pico4-vio.json. PICO4_SLAM_BACKEND defaults to omitted 'stock' (pico4-slamd), so "
-    "PICO4_SLAM_BACKEND=basalt and canonical VIT_SYSTEM_LIBRARY_PATH are mandatory, and path overrides must resolve "
-    "canonically to verified targets. See xr/session/README.md.",
-    "PipeWire SPA-ALSA Suspend Fix: /usr/lib/overpressure-spa-alsa/libspa-alsa.so is ABI-locked to pipewire-audio=1:1.6.8; "
-    "only activate it over /usr/lib/spa-0.2/alsa/libspa-alsa.so when the base rootfs ships exact matching PipeWire 1.6.8.",
-    "Hardware Boot & Rollback Gate: Frico does not unlock bootloaders, flash devices, or bypass Verified Boot; "
-    "physical deployment remains gated on a verified owner-authorized boot and rollback mechanism.",
+    (
+        "Kernel & DTB: ARM64 Linux kernel with SM8250 + PICO 4 board drivers and sm8250-pico4-phoenix.dtb "
+        "(board/ verified against overpressure/linux phoenix/7.2), CONFIG_VIDEO_QCOM_VENUS=y with "
+        "CONFIG_VIDEO_QCOM_IRIS disabled (for optional Venus hardware decode), "
+        "and kernel cmdline msm.dpu_use_planar_cac=0 so Steam Frame planar CAC does not exhaust SM8250 DPU SSPPs."
+    ),
+    (
+        "Base ARM64 Rootfs: Complete ARM64 Holo Core / Steam Frame OS base tree providing glibc, systemd, Mesa Turnip/Zink "
+        "(with Vulkan ICD freedreno_icd.aarch64.json), PipeWire/WirePlumber, NetworkManager + iwd, BlueZ, OpenXR loader, "
+        "OpenCV + Qt6 (required by OpenCV highgui linked into Monado/Basalt), onetbb, fmt, lz4, Python 3, v4l-utils "
+        "(v4l2-ctl), grep, sed, and iproute2 (ip) for pico4-base helpers (vrdevice_path and wlan-address; staged in "
+        "system/base pico4-runtime, still needed from alternative bases), and gamescope."
+    ),
+    (
+        "Operator-Provisioned Device Access, Persist & Services: Frico deliberately stages ZERO udev permission grants, "
+        "ZERO automatic /dev/block/by-name/* aliases, ZERO polkit rules, ZERO PAM/autologin configs, and ZERO auto-enabled "
+        "privileged systemd services. Before launching a native unprivileged XR session on an owner-authorized headset, the "
+        "operator must independently identify the correct unique internal /dev/block/by-name/persist partition for manual "
+        "read-only /mnt/vendor/persist mounting (ro,noload,nodev,nosuid,noexec), explicitly configure non-root access to "
+        "/dev/dri/card*, /dev/dma_heap/*, /dev/video*, /dev/media*, /dev/spidev0.0, /dev/ttyHS1, and backlight sysfs, "
+        "and manage remoteproc SLPI/ADSP, hexagonrpcd, pico4-fan, possible ath11k_pci / hci_qca post-mount rebinds, and "
+        "(for optional Venus hardware decode) possible post-mount qcom-venus reprobe of aa00000.video-codec if early probe "
+        "failed before owner-supplied venus.mdt and segments were available."
+    ),
+    (
+        "DSP Bring-Up & Manual Helper: Newly staged complete default overlays (including native default bundles, "
+        "with or without --include-standalone-session) stage /usr/libexec/frico/pico4-dsp-runtime (0755, MIT, inert, "
+        "no systemd units; omitted from xr-core). Operators use it to check static/conditional/operating prerequisites "
+        "and prepare a fresh private <root>/run/ sensors-root (socinfo + confined sensor symlinks) before manually "
+        "starting SLPI hexagonrpcd, exporting P4AC v2 audio-calibration.bin via pico4-audiocal, starting ADSP audiopd, "
+        "and then binding LPASS VA macro (3370000.codec -> va_macro) and pico4-q6-calibration "
+        "(17300000.remoteproc:glink-edge:apr:service@8:calibration, built from q6calibration-pico4.c) "
+        "(see target/docs/pico4-dsp-runtime.md)."
+    ),
+    (
+        "DRM Panel Probe: On mainline drm/msm, the dual-DSI panel connector remains unprobed until 'detect' is written to "
+        "/sys/class/drm/card*-DSI-*/status or a DRM master probes it; otherwise direct-mode XR compositors see no panel mode."
+    ),
+    (
+        "Mutual Exclusion: Never run standalone monado-service and SteamVR driver_monado simultaneously; both require "
+        "exclusive ownership of DRM display, SLPI IMU, OV7251 tracking cameras, /dev/ttyHS1, and /dev/spidev0.0."
+    ),
+    (
+        "FOSS 6DoF vs Proprietary SteamVR: Standalone OpenXR runs fully FOSS with pico4-monado and pico4-basalt. "
+        "Valve SteamVR/gamescope sessions require owner-supplied ARM64 /opt/steamvr, private user-config seeding via "
+        "'frico_xr_session seed-user-config' (no live $HOME writes or auto-activated services), active "
+        "~/.config/openvr/openvrpaths.vrpath, effective steamvr.vrsettings at openvrpaths config[0] "
+        "(forcedDriver='monado', enableLinuxVulkanAsync=true, activateMultipleDrivers=false, Frame drivers disabled), "
+        "Steam logs dir, relative ~/.steam/{steam,root} -> ../.local/share/Steam links, and multi-layout "
+        "/opt/steamvr/resources/input/default_pico_controller_remapping.json ('layouts' array) merged with "
+        "/usr/share/pico4/frame-controller-remapping.json ('frame_controller'). "
+        "The inert Environment=-only ~/.config/systemd/user/steamvr.service.d/60-pico4-env.conf sets Basalt "
+        "(PICO4_SLAM=1, PICO4_SLAM_BACKEND=basalt, PICO4_SLAM_VIO_CONFIG=/usr/share/pico4-basalt/pico4-vio.json, "
+        "VIT_SYSTEM_LIBRARY_PATH=/usr/lib/libbasalt.so) and pacing (XRT_COMPOSITOR_SCALE_PERCENTAGE=100, "
+        "PICO4_FRAMES_AHEAD=1, PICO4_VSYNC_LEAD_US=5000, PICO4_LAZY_DEPTH_CLEAR=1, SDL_VIDEO_ALLOW_SCREENSAVER=1). "
+        "In pico4_slam.c, PICO4_SLAM defaults to true and PICO4_SLAM_VIO_CONFIG defaults to "
+        "/usr/share/pico4-basalt/pico4-vio.json. PICO4_SLAM_BACKEND defaults to omitted 'stock' (pico4-slamd), so "
+        "PICO4_SLAM_BACKEND=basalt and canonical VIT_SYSTEM_LIBRARY_PATH are mandatory, and path overrides must resolve "
+        "canonically to verified targets. See xr/session/README.md."
+    ),
+    (
+        "PipeWire SPA-ALSA Suspend Fix: /usr/lib/overpressure-spa-alsa/libspa-alsa.so is ABI-locked to pipewire-audio=1:1.6.8; "
+        "only activate it over /usr/lib/spa-0.2/alsa/libspa-alsa.so when the base rootfs ships exact matching PipeWire 1.6.8."
+    ),
+    (
+        "Hardware Boot & Rollback Gate: Frico does not unlock bootloaders, flash devices, or bypass Verified Boot; "
+        "physical deployment remains gated on a verified owner-authorized boot and rollback mechanism."
+    ),
 )
 
 
@@ -1121,7 +1186,9 @@ def resolve_package_selection(
         return selected
 
     if profile not in PROFILES:
-        raise ValueError(f"Unknown profile {profile!r}; choose from: {', '.join(sorted(PROFILES))}")
+        raise ValueError(
+            f"Unknown profile {profile!r}; choose from: {', '.join(sorted(PROFILES))}"
+        )
     names = list(PROFILES[profile])
     if include_standalone_session and "pico4-power" not in names:
         names.append("pico4-power")

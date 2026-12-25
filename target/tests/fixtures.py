@@ -10,19 +10,19 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tarfile
 from typing import Any
 
-try:
-    from compression import zstd as _stdlib_zstd  # Python 3.14+
-except ImportError:  # pragma: no cover
-    _stdlib_zstd = None  # type: ignore[assignment]
 
-
-def make_minimal_elf64(*, e_type: int = 3, e_machine: int = 183, extra: bytes = b"FRICO-TEST") -> bytes:
+def make_minimal_elf64(
+    *, e_type: int = 3, e_machine: int = 183, extra: bytes = b"FRICO-TEST"
+) -> bytes:
     """Return a minimal valid 64-bit little-endian ELF header (default ET_DYN=3, EM_AARCH64=183)."""
     ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
-    header = ident + struct.pack("<HHIQQQIHHHHHH", e_type, e_machine, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+    header = ident + struct.pack(
+        "<HHIQQQIHHHHHH", e_type, e_machine, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0
+    )
     return header + extra
 
 
@@ -101,10 +101,14 @@ def build_arch_pkg(
 
     raw_tar = buf.getvalue()
     if dest.name.endswith(".zst"):
-        if _stdlib_zstd is not None:
-            compressed = _stdlib_zstd.compress(raw_tar)
+        if sys.version_info >= (3, 14):
+            from compression import zstd
+
+            compressed = zstd.compress(raw_tar)
         else:
-            proc = subprocess.run(["zstd", "-q", "-c"], input=raw_tar, check=True, capture_output=True)
+            proc = subprocess.run(
+                ["zstd", "-q", "-c"], input=raw_tar, check=True, capture_output=True
+            )
             compressed = proc.stdout
     elif dest.name.endswith(".gz"):
         import gzip
@@ -155,13 +159,38 @@ def valid_steamvr_contract_blobs() -> dict[str, bytes]:
         "controller_type": "pico_controller",
         "device_class": "TrackedDeviceClass_Controller",
         "input_source": {
-            "/input/trigger": {"type": "trigger", "value": True, "click": True, "touch": True},
+            "/input/trigger": {
+                "type": "trigger",
+                "value": True,
+                "click": True,
+                "touch": True,
+            },
             "/input/grip": {"type": "trigger", "value": True, "click": True},
             "/input/joystick": {"type": "joystick", "click": True, "touch": True},
-            "/input/a": {"type": "button", "side": "right", "click": True, "touch": True},
-            "/input/b": {"type": "button", "side": "right", "click": True, "touch": True},
-            "/input/x": {"type": "button", "side": "left", "click": True, "touch": True},
-            "/input/y": {"type": "button", "side": "left", "click": True, "touch": True},
+            "/input/a": {
+                "type": "button",
+                "side": "right",
+                "click": True,
+                "touch": True,
+            },
+            "/input/b": {
+                "type": "button",
+                "side": "right",
+                "click": True,
+                "touch": True,
+            },
+            "/input/x": {
+                "type": "button",
+                "side": "left",
+                "click": True,
+                "touch": True,
+            },
+            "/input/y": {
+                "type": "button",
+                "side": "left",
+                "click": True,
+                "touch": True,
+            },
             "/input/menu": {"type": "button", "click": True},
             "/input/pico": {"type": "button", "click": True},
             "/input/system": {"type": "button", "click": True},
@@ -208,16 +237,32 @@ def valid_steamvr_contract_blobs() -> dict[str, bytes]:
     remapping = {
         "from_controller_type": "frame_controller",
         "autoremappings": [
-            {"from": "/user/hand/right/input/grip", "to": "/user/hand/right/input/grip"},
-            {"from": "/user/hand/right/input/trigger", "to": "/user/hand/right/input/trigger"},
-            {"from": "/user/hand/right/input/thumbstick", "to": "/user/hand/right/input/joystick"},
-            {"from": "/user/hand/left/input/dpad_down", "to": "/user/hand/left/input/x"},
+            {
+                "from": "/user/hand/right/input/grip",
+                "to": "/user/hand/right/input/grip",
+            },
+            {
+                "from": "/user/hand/right/input/trigger",
+                "to": "/user/hand/right/input/trigger",
+            },
+            {
+                "from": "/user/hand/right/input/thumbstick",
+                "to": "/user/hand/right/input/joystick",
+            },
+            {
+                "from": "/user/hand/left/input/dpad_down",
+                "to": "/user/hand/left/input/x",
+            },
             {"from": "/user/hand/right/input/a", "to": "/user/hand/right/input/a"},
         ],
     }
     return {
-        "driver_manifest": (json.dumps(driver_manifest, indent=2) + "\n").encode("utf-8"),
-        "openxr_manifest": (json.dumps(openxr_manifest, indent=2) + "\n").encode("utf-8"),
+        "driver_manifest": (json.dumps(driver_manifest, indent=2) + "\n").encode(
+            "utf-8"
+        ),
+        "openxr_manifest": (json.dumps(openxr_manifest, indent=2) + "\n").encode(
+            "utf-8"
+        ),
         "openvrpaths": (json.dumps(openvrpaths, indent=2) + "\n").encode("utf-8"),
         "vrsettings": (json.dumps(vrsettings, indent=2) + "\n").encode("utf-8"),
         "profile": (json.dumps(profile, indent=2) + "\n").encode("utf-8"),

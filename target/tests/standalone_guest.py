@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import gzip
 import hashlib
@@ -30,7 +30,7 @@ finally:
 
 
 @contextmanager
-def _regular_input(path: Path) -> Iterator[BinaryIO]:
+def _regular_input(path: Path) -> Generator[BinaryIO, None, None]:
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f"Expected a regular supplied file: {path}")
     fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -43,13 +43,20 @@ def _regular_input(path: Path) -> Iterator[BinaryIO]:
         os.close(fd)
 
 
+def _sha256_stream(stream: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    while block := stream.read(1024 * 1024):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def _decode_kernel(source: Path, output: Path) -> None:
     manifest = REPO / "vm/manifests/holo_core_aarch64_preview.json"
     pin = json.loads(manifest.read_bytes())["alternate_kernels"]["phoenix-7.2-15"]
     with _regular_input(source) as stream:
         if (
             os.fstat(stream.fileno()).st_size != pin["size"]
-            or hashlib.file_digest(stream, "sha256").hexdigest() != pin["sha256"]
+            or _sha256_stream(stream) != pin["sha256"]
         ):
             raise ValueError("Supplied compressed kernel does not match the manifest")
         stream.seek(0)

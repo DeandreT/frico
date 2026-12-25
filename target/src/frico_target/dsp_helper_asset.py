@@ -82,8 +82,8 @@ def is_static_aarch64_dsp_elf(raw: bytes) -> bool:
     """Require ELF64 LE AArch64 EXEC with an executable load and no dynamic loader."""
     if len(raw) < 64 or raw[:7] != b"\x7fELF\x02\x01\x01":
         return False
-    kind, machine, version, entry, phoff, _, _, ehsize, phentsize, phnum = struct.unpack_from(
-        "<HHIQQQIHHH", raw, 16
+    kind, machine, version, entry, phoff, _, _, ehsize, phentsize, phnum = (
+        struct.unpack_from("<HHIQQQIHHH", raw, 16)
     )
     if (kind, machine, version, ehsize, phentsize) != (2, 183, 1, 64, 56):
         return False
@@ -91,7 +91,9 @@ def is_static_aarch64_dsp_elf(raw: bytes) -> bool:
         return False
     executable_entry = False
     for offset in range(phoff, phoff + phnum * phentsize, phentsize):
-        segment, flags, start, address, _, size, memsize, _ = struct.unpack_from("<IIQQQQQQ", raw, offset)
+        segment, flags, start, address, _, size, memsize, _ = struct.unpack_from(
+            "<IIQQQQQQ", raw, offset
+        )
         if segment in (2, 3):  # PT_DYNAMIC, PT_INTERP
             return False
         if segment == 1:  # PT_LOAD

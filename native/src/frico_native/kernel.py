@@ -18,7 +18,7 @@ from pathlib import Path
 import stat
 import struct
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._bundle_files import BundleVerifyError
 from ._imports import import_frico_board, import_frico_steamframe, import_frico_system
@@ -30,6 +30,9 @@ from .pins import (
     KernelFilePin,
     KernelPinSpec,
 )
+
+if TYPE_CHECKING:
+    from frico_board.kconfig import KernelConfig
 
 
 class KernelVerifyError(ValueError):
@@ -45,7 +48,9 @@ def resolve_kernel_input_files(
     Returns mapping ``canonical_name -> (KernelFilePin, chosen_path, all_present_alias_paths)``.
     """
     if os.path.islink(kernel_dir) or not kernel_dir.is_dir():
-        raise KernelVerifyError(f"Kernel directory is missing, not a directory, or a symlink: {kernel_dir}")
+        raise KernelVerifyError(
+            f"Kernel directory is missing, not a directory, or a symlink: {kernel_dir}"
+        )
 
     resolved: dict[str, tuple[KernelFilePin, Path, list[Path]]] = {}
     for fpin in pin_spec.files:
@@ -89,7 +94,9 @@ def inspect_gzip_arm64_image(
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise KernelVerifyError(f"Kernel Image.gz is not a regular file: {image_gz_path}")
+            raise KernelVerifyError(
+                f"Kernel Image.gz is not a regular file: {image_gz_path}"
+            )
         with os.fdopen(fd, "rb", closefd=False) as raw_fh:
             try:
                 with gzip.GzipFile(fileobj=raw_fh, mode="rb") as gz:
@@ -114,20 +121,29 @@ def inspect_gzip_arm64_image(
                                 nul = window.find(b"\x00", idx)
                                 if nul != -1:
                                     raw_banner = window[idx:nul]
-                                    banner = raw_banner.decode("ascii", errors="replace").strip()
+                                    banner = raw_banner.decode(
+                                        "ascii", errors="replace"
+                                    ).strip()
                                 else:
                                     # Hold up to 384 bytes from banner start so next chunk finishes it
                                     tail = window[idx : idx + 384]
                                     continue
                             tail = window[-64:]
             except (OSError, EOFError, gzip.BadGzipFile) as exc:
-                raise KernelVerifyError(f"Failed to decompress gzip kernel image {image_gz_path}: {exc}") from exc
+                raise KernelVerifyError(
+                    f"Failed to decompress gzip kernel image {image_gz_path}: {exc}"
+                ) from exc
     finally:
         os.close(fd)
 
     if banner is None and banner_marker in tail:
         idx = tail.find(banner_marker)
-        banner = tail[idx : idx + 256].split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
+        banner = (
+            tail[idx : idx + 256]
+            .split(b"\x00", 1)[0]
+            .decode("ascii", errors="replace")
+            .strip()
+        )
 
     if len(header_buf) < hdr_size:
         raise KernelVerifyError(
@@ -158,14 +174,23 @@ def inspect_gzip_arm64_image(
     phys_placement = (img_flags >> 3) & 0x1
 
     if endian != "little-endian":
-        raise KernelVerifyError(f"ARM64 Image endianness mismatch: expected little-endian, got {endian}")
+        raise KernelVerifyError(
+            f"ARM64 Image endianness mismatch: expected little-endian, got {endian}"
+        )
     if page_size != "4K":
-        raise KernelVerifyError(f"ARM64 Image page size mismatch: expected 4K, got {page_size}")
+        raise KernelVerifyError(
+            f"ARM64 Image page size mismatch: expected 4K, got {page_size}"
+        )
     if image_size <= 0:
-        raise KernelVerifyError(f"ARM64 Image reports non-positive image_size: {image_size}")
+        raise KernelVerifyError(
+            f"ARM64 Image reports non-positive image_size: {image_size}"
+        )
 
     decomp_sha = hasher.hexdigest()
-    if pin_spec.decompressed_image_size is not None and total_out != pin_spec.decompressed_image_size:
+    if (
+        pin_spec.decompressed_image_size is not None
+        and total_out != pin_spec.decompressed_image_size
+    ):
         raise KernelVerifyError(
             f"Decompressed Image size mismatch: expected {pin_spec.decompressed_image_size}, got {total_out}"
         )
@@ -200,7 +225,7 @@ def inspect_gzip_arm64_image(
 
 
 def analyze_kernel_drivers_and_modules(
-    kcfg: Any,
+    kcfg: KernelConfig,
     board_audit_res: dict[str, Any],
     pin_spec: KernelPinSpec = KERNEL_PIN,
 ) -> dict[str, Any]:
@@ -254,7 +279,13 @@ def analyze_kernel_drivers_and_modules(
     community_drivers: list[dict[str, Any]] = []
     for sym, desc in COMMUNITY_PICO4_DRIVER_SYMBOLS:
         val = kcfg.get(sym)
-        state = "builtin" if val == "y" else "module" if val == "m" else "disabled_or_missing"
+        state = (
+            "builtin"
+            if val == "y"
+            else "module"
+            if val == "m"
+            else "disabled_or_missing"
+        )
         community_drivers.append(
             {"symbol": sym, "description": desc, "value": val, "state": state}
         )
@@ -284,7 +315,9 @@ def analyze_kernel_drivers_and_modules(
         sym for sym in all_module_symbols if sym not in required_symbol_set
     ]
 
-    unsatisfied_required_modules = sorted(set(required_module) | set(core_runtime_modules))
+    unsatisfied_required_modules = sorted(
+        set(required_module) | set(core_runtime_modules)
+    )
     all_required_pico4_builtin = (
         len(required_module) == 0
         and len(required_missing) == 0
@@ -375,12 +408,18 @@ def plan_kernel_inputs(
             file_statuses.append(rec)
             continue
 
-        present = [kernel_dir / name for name in fpin.accepted_input_names if os.path.lexists(kernel_dir / name)]
+        present = [
+            kernel_dir / name
+            for name in fpin.accepted_input_names
+            if os.path.lexists(kernel_dir / name)
+        ]
         if not present:
             rec["present"] = False
             rec["matched_input_name"] = None
             rec["pin_verified"] = False
-            rec["error"] = f"Not found in {kernel_dir} (accepted: {', '.join(fpin.accepted_input_names)})"
+            rec["error"] = (
+                f"Not found in {kernel_dir} (accepted: {', '.join(fpin.accepted_input_names)})"
+            )
             all_ready = False
             file_statuses.append(rec)
             continue
@@ -403,7 +442,12 @@ def plan_kernel_inputs(
                     raise KernelVerifyError(
                         f"Size mismatch for {cand.name}: expected {fpin.expected_size}, got {actual_size}"
                     )
-            except Exception as exc:
+            except (
+                KernelVerifyError,
+                sys_integrity.IntegrityError,
+                OSError,
+                ValueError,
+            ) as exc:
                 verified_all = False
                 err_msg = str(exc)
                 break
@@ -480,7 +524,9 @@ def _verify_kernel_inputs(
         pin, path, _ = resolved[name]
         try:
             return read_admitted_bytes(
-                path, admitted[name], max_bytes=min(pin.max_bytes, cap) if cap is not None else pin.max_bytes,
+                path,
+                admitted[name],
+                max_bytes=min(pin.max_bytes, cap) if cap is not None else pin.max_bytes,
                 label=f"kernel release file {name}",
             )
         except (BundleVerifyError, OSError) as exc:
@@ -508,14 +554,18 @@ def _verify_kernel_inputs(
     except Exception as exc:
         raise KernelVerifyError(f"FDT parse failed for {dtb_path.name}: {exc}") from exc
     if dt_doc.source_kind != "dtb":
-        raise KernelVerifyError(f"Expected compiled FDT binary (.dtb), got {dt_doc.source_kind!r}")
+        raise KernelVerifyError(
+            f"Expected compiled FDT binary (.dtb), got {dt_doc.source_kind!r}"
+        )
 
     try:
         kcfg = board_kconfig_mod.parse_kconfig_text(
             config_data.decode("utf-8", errors="replace"), source=str(config_path)
         )
     except Exception as exc:
-        raise KernelVerifyError(f"Kconfig parse failed for {config_path.name}: {exc}") from exc
+        raise KernelVerifyError(
+            f"Kconfig parse failed for {config_path.name}: {exc}"
+        ) from exc
 
     board_res = board_audit_mod.audit_board(dt_doc, config=kcfg)
     dtb_snapshot = metadata_dir / "sm8250-pico4-phoenix.dtb"
@@ -525,14 +575,18 @@ def _verify_kernel_inputs(
         write_snapshot(config_snapshot, config_data)
         sf_kernel_res = sf_kernel_mod.audit_kernel_config(config_snapshot).to_dict()
     except (OSError, ValueError) as exc:
-        raise KernelVerifyError(str(exc).replace(str(metadata_dir), str(kernel_dir))) from None
+        raise KernelVerifyError(
+            str(exc).replace(str(metadata_dir), str(kernel_dir))
+        ) from None
     sf_kernel_res["source"] = str(config_path)
 
     try:
         manager_dtb_match = sf_manager_mod.evaluate_profiles_against_dtb(dtb_snapshot)
     except (OSError, ValueError, sf_manager_mod.SteamosManagerError) as exc:
         detail = str(exc).replace(str(dtb_snapshot), str(dtb_path))
-        raise KernelVerifyError(f"Offline steamos-manager DTB match failed: {detail}") from None
+        raise KernelVerifyError(
+            f"Offline steamos-manager DTB match failed: {detail}"
+        ) from None
 
     manager_dtb_match["dtb_path"] = str(dtb_path)
     manager_dtb_match["offline_match_scope"] = (
@@ -543,17 +597,26 @@ def _verify_kernel_inputs(
     manager_dtb_match["manager_binary_executed"] = False
     manager_dtb_match["manager_service_running"] = False
 
-    driver_module_report = analyze_kernel_drivers_and_modules(kcfg, board_res, pin_spec=pin_spec)
+    driver_module_report = analyze_kernel_drivers_and_modules(
+        kcfg, board_res, pin_spec=pin_spec
+    )
 
     # Fail closed on board, Steam Frame kernel, DTB identity, or missing required module errors.
     audit_failures: list[str] = []
-    if board_res.get("overall_status") != "board-artifacts-aligned-pending-hardware-gates":
+    if (
+        board_res.get("overall_status")
+        != "board-artifacts-aligned-pending-hardware-gates"
+    ):
         audit_failures.append(
             f"frico_board audit status is {board_res.get('overall_status')!r}, expected "
             "'board-artifacts-aligned-pending-hardware-gates'"
         )
     if not sf_kernel_res.get("userspace_prereqs_met"):
-        failed_ids = [c["id"] for c in sf_kernel_res.get("checks", []) if c.get("status") == "fail"]
+        failed_ids = [
+            c["id"]
+            for c in sf_kernel_res.get("checks", [])
+            if c.get("status") == "fail"
+        ]
         audit_failures.append(
             f"frico_steamframe kernel prerequisites failed ({sf_kernel_res.get('hard_failures')}): "
             + ", ".join(failed_ids)
@@ -584,7 +647,9 @@ def _verify_kernel_inputs(
         )
 
     if audit_failures:
-        raise KernelVerifyError("Kernel/DTB/config verification failed: " + "; ".join(audit_failures))
+        raise KernelVerifyError(
+            "Kernel/DTB/config verification failed: " + "; ".join(audit_failures)
+        )
 
     return {
         "pin": pin_spec.to_dict(),
