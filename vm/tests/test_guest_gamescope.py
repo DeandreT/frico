@@ -226,8 +226,16 @@ class ConfinementTests(unittest.TestCase):
                 initrd.file(name, b"")
             return set()
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(
-            smoke, "extract_package", side_effect=runtime_members
+        self.assertFalse(
+            Path(smoke.__file__).with_name("guest_gamescope_init.sh").exists()
+        )
+        fake_init = bytes(guest_run_image())
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(smoke, "extract_package", side_effect=runtime_members),
+            patch.object(
+                smoke, "build_guest_gamescope_init", return_value=fake_init
+            ) as build_init,
         ):
             root = Path(folder)
             variants = (
@@ -236,6 +244,7 @@ class ConfinementTests(unittest.TestCase):
                  b"caller-run"),
             )
             for name, args, expected in variants:
+                build_init.reset_mock()
                 scratch = root / name
                 (scratch / "pinned").mkdir(parents=True)
                 (scratch / "pinned" / kernel.filename).write_bytes(gzip.compress(raw))
@@ -244,9 +253,10 @@ class ConfinementTests(unittest.TestCase):
                 self.assertIn(b"guest-run\0", archive)
                 self.assertIn(expected, archive)
                 if name == "default":
-                    init = Path(smoke.__file__).with_name("guest_gamescope_init.sh").read_bytes()
-                    self.assertIn(init, archive)
+                    build_init.assert_called_once_with(scratch)
+                    self.assertIn(fake_init, archive)
                 else:
+                    build_init.assert_not_called()
                     self.assertIn(b"caller-init", archive)
             with self.assertRaisesRegex(smoke.SmokeError, "^missing_guest_run$"):
                 smoke.assemble(root, pins, [], kernel)
