@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 import math
 import os
@@ -100,13 +101,7 @@ def check_manifest_pin(
     raise ArtifactEngineUnavailable()
 
 
-def _run_request(
-    payload: bytes,
-    *,
-    output_limit: int | None = None,
-    stdout_sink: BinaryIO | None = None,
-    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
-) -> tuple[int, bytes]:
+def _select_checkout_engine() -> None:
     # Standalone `PYTHONPATH=system/src` commands use the checkout's sibling
     # package even when invoked from another directory.
     system_dir = Path(__file__).resolve().parent.parent.parent
@@ -121,6 +116,16 @@ def _run_request(
             source_root,
             *(entry for entry in sys.path if entry != source_root),
         ]
+
+
+def _run_request(
+    payload: bytes,
+    *,
+    output_limit: int | None = None,
+    stdout_sink: BinaryIO | None = None,
+    command: Literal["python-v1", "tree-digest-python-v1"] = "python-v1",
+) -> tuple[int, bytes]:
+    _select_checkout_engine()
     from frico._engine import EngineUnavailable, run_engine
 
     try:
@@ -134,6 +139,33 @@ def _run_request(
     except EngineUnavailable:
         raise ArtifactEngineUnavailable() from None
     return completed.returncode, completed.stdout
+
+
+def verify_held_vm_input(
+    role: Literal["source", "guest_run"], size: int, pin: str, chunks: Iterator[bytes]
+) -> bool:
+    """Return false only for a valid digest refusal from the paired engine."""
+    _select_checkout_engine()
+    from frico._engine import EngineUnavailable
+    from frico._engine import verify_held_vm_input as request
+
+    try:
+        completed = request(role, size, pin, chunks, timeout=_TIMEOUT_SECONDS)
+    except EngineUnavailable:
+        raise ArtifactEngineUnavailable() from None
+    success, receipt = _response(
+        completed.returncode, completed.stdout, output_limit=4096
+    )
+    if not success and receipt == {"code": "DIGEST_MISMATCH"}:
+        return False
+    if (
+        success
+        and isinstance(receipt, dict)
+        and type(receipt.get("bytes")) is int
+        and receipt == {"bytes": size, "sha256": pin}
+    ):
+        return True
+    raise ArtifactEngineUnavailable()
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:

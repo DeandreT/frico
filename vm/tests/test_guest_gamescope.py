@@ -2,12 +2,16 @@
 # Copyright (c) 2026 Deandre Thomas and Frico contributors
 
 import base64
+from contextlib import contextmanager, redirect_stdout
 import gzip
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import random
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from frico_vm import guest_gamescope as smoke
+from frico_vm import guest_xr_visible as visible
 
 try:
     from PIL import Image
@@ -168,16 +173,21 @@ class CaptureTests(unittest.TestCase):
                     smoke.evaluate_guest(code, output)
 
 
+def guest_run_image():
+    image = bytearray(120)
+    image[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HHIQQQIHHHHHH", image, 16, 2, 183, 1,
+                     0x400000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    struct.pack_into("<IIQQQQQQ", image, 64, 1, 5, 0,
+                     0x400000, 0x400000, 120, 120, 4096)
+    return image
+
+
 class ConfinementTests(unittest.TestCase):
     def test_guest_run_requires_matching_static_arm64_input(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "guest-gamescope"
-            image = bytearray(120)
-            image[:7] = b"\x7fELF\x02\x01\x01"
-            struct.pack_into("<HHIQQQIHHHHHH", image, 16, 2, 183, 1,
-                             0x400000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
-            struct.pack_into("<IIQQQQQQ", image, 64, 1, 5, 0,
-                             0x400000, 0x400000, 120, 120, 4096)
+            image = guest_run_image()
             path.write_bytes(image)
             pin = hashlib.sha256(image).hexdigest()
             self.assertEqual(smoke.read_guest_run(path, pin), bytes(image))
@@ -187,6 +197,10 @@ class ConfinementTests(unittest.TestCase):
             alias.symlink_to(path)
             with self.assertRaises(smoke.ComposeError):
                 smoke.read_guest_run(alias, pin)
+            path.chmod(0o662)
+            with self.assertRaisesRegex(smoke.SmokeError, "^invalid_guest_run$"):
+                smoke.read_guest_run(path, pin)
+            path.chmod(0o600)
             for kind in (2, 3):
                 struct.pack_into("<I", image, 64, kind)
                 path.write_bytes(image)
@@ -266,6 +280,140 @@ class ConfinementTests(unittest.TestCase):
                     smoke.verified_copy(fd, "real", 8, "0" * 64, root / "bad")
                 with self.assertRaises(smoke.ComposeError):
                     smoke.verified_copy(fd, "link", 8, digest, root / "symlink")
+                for name, size, reason in (
+                    ("missing", 8, "missing_input"),
+                    ("real", 7, "input_size"),
+                    ("real", smoke.MAX_INPUT_BYTES + 1, "invalid_input_pin"),
+                    ("../real", 8, "invalid_input_pin"),
+                ):
+                    with self.assertRaisesRegex(smoke.SmokeError, f"^{reason}$"):
+                        smoke.verified_copy(fd, name, size, digest, root / "rejected")
+                with self.assertRaises(FileExistsError):
+                    smoke.verified_copy(fd, "real", 8, digest, root / "copy")
+            self.assertEqual({p.name for p in root.iterdir()}, {"real", "link", "copy"})
+
+    def test_visible_xr_stages_the_held_inode_after_path_replacement(self):
+        payload = bytes(range(256)) * 300
+        regular_at = smoke.regular_at
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "output"
+            output.mkdir()
+            (root / "package").write_bytes(payload)
+            (root / "replacement").write_bytes(b"x" * len(payload))
+
+            @contextmanager
+            def replace_after_open(*args, **kwargs):
+                with regular_at(*args, **kwargs) as source:
+                    (root / "replacement").replace(root / "package")
+                    yield source
+
+            pin = {"filename": "package", "size": len(payload), "sha256": smoke.sha256(payload)}
+            with patch.object(smoke, "regular_at", replace_after_open):
+                visible.copy_pins(root, [pin], output)
+            self.assertEqual((output / "package").read_bytes(), payload)
+            with self.assertRaisesRegex(smoke.SmokeError, "^input_changed$"):
+                visible.require_pins_unchanged(root, [pin])
+
+    def test_copy_rejects_short_stream_and_changed_fd_stamp_before_publishing(self):
+        verify = smoke.verify_held_vm_input
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, dest = root / "source", root / "dest"
+            payload = b"pinned package"
+            digest = smoke.sha256(payload)
+
+            def alter_before_read(role, size, pin, chunks):
+                if short:
+                    source.write_bytes(payload[:-1])
+                else:
+                    source.chmod(0o400)
+                self.assertFalse(dest.exists())
+                return verify(role, size, pin, chunks)
+
+            with smoke.directory(root) as fd:
+                for short in (True, False):
+                    source.write_bytes(payload)
+                    with patch.object(smoke, "verify_held_vm_input", alter_before_read):
+                        with self.assertRaisesRegex(smoke.SmokeError, "^input_changed$"):
+                            smoke.verified_copy(fd, "source", len(payload), digest, dest)
+                    self.assertEqual(set(root.iterdir()), {source})
+
+    @unittest.skipIf(Image is None, "Pillow is required by the Gamescope CLI")
+    def test_cli_stages_authenticated_sources_before_assembly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inputs, work = root / "inputs", root / "work"
+            inputs.mkdir()
+            work.mkdir(mode=0o700)
+            payloads = {name: name.encode() for name in (*smoke.VERSIONS, "busybox", "kernel")}
+            for name, data in payloads.items():
+                (inputs / name).write_bytes(data)
+
+            def pin(name):
+                data = payloads[name]
+                return {"filename": name, "size": len(data), "sha256": smoke.sha256(data)}
+
+            pins = root / "pins.json"
+            pins.write_text(json.dumps({
+                "schema_version": 1, "expected_members": {},
+                "bootstrap": {"package": "busybox", "kernel_profile": "test"},
+                "packages": [{"name": name, "version": ver, **pin(name)}
+                             for name, ver in smoke.VERSIONS.items()],
+            }))
+            manifest = SimpleNamespace(
+                select_kernel=lambda _: SimpleNamespace(**pin("kernel")),
+                packages=[SimpleNamespace(name="busybox", **pin("busybox"))],
+                expected_member_digests={"usr/bin/busybox": SimpleNamespace(sha256="0" * 64)},
+            )
+            runner = root / "guest-gamescope"
+            image = guest_run_image()
+            runner.write_bytes(image)
+
+            def inspect_staging(scratch, *_args, guest_run):
+                self.assertEqual(guest_run, image)
+                self.assertEqual({p.name: p.read_bytes() for p in (scratch / "pinned").iterdir()},
+                                 payloads)
+                raise smoke.SmokeError("staging_fixture_complete")
+
+            output = io.StringIO()
+            with (patch.object(smoke, "PINS", pins),
+                  patch.object(smoke, "load_manifest", return_value=manifest),
+                  patch.object(smoke, "trusted_tool"),
+                  patch.object(smoke, "assemble", inspect_staging),
+                  patch.object(smoke, "run_bounded") as boot, redirect_stdout(output)):
+                self.assertEqual(smoke.main([
+                    "--inputs-dir", str(inputs), "--work-dir", str(work),
+                    "--guest-run", str(runner), "--guest-run-sha256", smoke.sha256(image),
+                ]), 1)
+            boot.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["reason"], "staging_fixture_complete")
+            self.assertEqual(list(work.iterdir()), [])
+
+    @unittest.skipIf(Image is None, "Pillow is required by the Gamescope CLI")
+    def test_cli_verifies_guest_run_and_reports_unpaired_engine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runner = root / "guest-gamescope"
+            image = guest_run_image()
+            runner.write_bytes(image)
+            argv = (
+                sys.executable, "-B", "-m", "frico_vm.guest_gamescope",
+                "--inputs-dir", str(root / "missing"), "--work-dir", str(root / "work"),
+                "--guest-run", str(runner), "--guest-run-sha256", smoke.sha256(image),
+            )
+            # A bad pin must fail before the deliberately missing input/work dirs.
+            env = {**os.environ, "PYTHONPATH": str(Path(smoke.__file__).resolve().parents[1])}
+            for arguments, env, reason in (
+                ((*argv[:-1], "0" * 64), env, "guest_run_digest"),
+                (argv, {**env, "FRICO_RS_BIN": str(root / "frico-rs")}, "input_or_fixture_error"),
+            ):
+                with self.subTest(reason=reason):
+                    result = subprocess.run(arguments, env=env, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "schema_version": 1, "passed": False, "reason": reason,
+                    })
 
     def test_initramfs_rejects_symlink_ancestor_and_escaping_link(self):
         writer = smoke.Initrd(io.BytesIO())

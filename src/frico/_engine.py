@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -202,6 +202,8 @@ def _exchange(
     deadline: float,
     output_limit: int,
     stdout_sink: BinaryIO | None,
+    *,
+    input_chunks: Iterator[bytes] | None = None,
 ) -> EngineResult:
     reader, writer = process.stdout, process.stdin
     if reader is None or writer is None:
@@ -244,12 +246,20 @@ def _exchange(
                             if written != len(chunk):
                                 raise EngineUnavailable()
                     else:
+                        if not remaining and input_chunks is not None:
+                            remaining = memoryview(next(input_chunks, b""))
+                            if not remaining:
+                                selector.unregister(writer)
+                                writer.close()
+                                continue
                         try:
                             sent = os.write(writer.fileno(), remaining[:65536])
                         except BrokenPipeError:
+                            if input_chunks is not None:
+                                raise EngineUnavailable() from None
                             sent = len(remaining)
                         remaining = remaining[sent:]
-                        if not remaining:
+                        if not remaining and input_chunks is None:
                             selector.unregister(writer)
                             writer.close()
                 except BlockingIOError:
@@ -269,6 +279,7 @@ def _run_pinned(
     directory_fds: tuple[int, ...] = (),
     *,
     stdout_sink: BinaryIO | None = None,
+    input_chunks: Iterator[bytes] | None = None,
 ) -> EngineResult:
     try:
         with subprocess.Popen(
@@ -281,12 +292,66 @@ def _run_pinned(
             pass_fds=(executable, *directory_fds),
         ) as process:
             try:
-                return _exchange(process, payload, deadline, output_limit, stdout_sink)
+                return _exchange(
+                    process,
+                    payload,
+                    deadline,
+                    output_limit,
+                    stdout_sink,
+                    input_chunks=input_chunks,
+                )
             except BaseException:
                 process.kill()
                 raise
     except (OSError, ValueError, subprocess.TimeoutExpired):
         raise EngineUnavailable() from None
+
+
+def verify_held_vm_input(
+    role: Literal["source", "guest_run"],
+    size: int,
+    pin: str,
+    chunks: Iterator[bytes],
+    *,
+    timeout: float,
+) -> EngineResult:
+    """Send only a fixed VM artifact frame through the pinned engine's stdin."""
+    if role == "source":
+        tag, minimum, maximum = b"\x01", 1, 2 * 1024**3
+    elif role == "guest_run":
+        tag, minimum, maximum = b"\x02", 64, 512 * 1024
+    else:
+        raise EngineUnavailable()
+    if (
+        type(size) is not int
+        or not minimum <= size <= maximum
+        or re.fullmatch("[0-9a-f]{64}", pin) is None
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise EngineUnavailable()
+    header = b"FRICOVM1" + tag + size.to_bytes(8, "big") + bytes.fromhex(pin)
+
+    def bounded_chunks() -> Iterator[bytes]:
+        remaining = size
+        for chunk in chunks:
+            if not 0 < len(chunk) <= min(65536, remaining):
+                raise EngineUnavailable()
+            remaining -= len(chunk)
+            yield chunk
+        if remaining:
+            raise EngineUnavailable()
+
+    deadline = monotonic() + timeout
+    with _pinned_engine(EngineSpec.FRICO_RS) as executable:
+        return _run_pinned(
+            executable,
+            ("frico-rs", "artifact", "held-vm-input-v1"),
+            header,
+            deadline,
+            4096,
+            input_chunks=bounded_chunks(),
+        )
 
 
 def run_engine(
