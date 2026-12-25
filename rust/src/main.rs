@@ -12,8 +12,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use device_tools::common::{FricoError, TextRender};
-use device_tools::steam_loader;
 use device_tools::{backup, device, firmware, hardware, kernel};
+use device_tools::{steam_loader, steam_packaged_session};
 
 mod curated_boot;
 mod elf_session;
@@ -69,6 +69,8 @@ enum Command {
     },
     /// Static preflight of loader prerequisites in an explicit synthetic Steam session tree.
     SteamLoaderPreflight(steam_loader::Args),
+    /// Check pinned MIT deckard-steamvr-session files, required helpers, and conflicts in an isolated OS root.
+    SteamPackagedSession(steam_packaged_session::Args),
     /// Offline cryptographic SHA-256 verification of local firmware and artifact files.
     Firmware {
         #[command(subcommand)]
@@ -286,6 +288,9 @@ fn main() -> ExitCode {
             }
         },
         Command::SteamLoaderPreflight(args) => emit_result(steam_loader::inspect(&args), format),
+        Command::SteamPackagedSession(args) => {
+            emit_result(steam_packaged_session::inspect(&args), format)
+        }
         Command::Firmware { command } => match command {
             FirmwareCommand::Verify(args) => emit_result(firmware::verify(&args), format),
             FirmwareCommand::VerifyManifest(args) => {

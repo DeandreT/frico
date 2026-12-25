@@ -14,6 +14,7 @@
 //! signature is published on that channel. Matching these files never proves an
 //! installed client, effective runtime resolution, or physical readiness.
 
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
@@ -111,6 +112,30 @@ const PINNED_MEMBERS: [MemberPin<'static>; 7] = [
     },
 ];
 
+// Three directly referenced support files from MIT deckard-steamvr-session 1.6.1-8 (aarch64):
+// mandatory EnvironmentFile=/usr/share/deckard/mesavars.sh, cleanup sourced by wrapper, and
+// env-list sourced by cleanup and onready. Checked only in the additive host variant.
+const REQUIRED_SUPPORT_MEMBERS: [MemberPin<'static>; 3] = [
+    MemberPin {
+        path: "/usr/share/deckard/mesavars.sh",
+        mode: 0o755,
+        size: 787,
+        sha256: "4c642e067d933154c401b931665b5c64c8f4a1be1bed5975ea14424b65e18938",
+    },
+    MemberPin {
+        path: "/usr/lib/steamos/gamescope-cleanup",
+        mode: 0o755,
+        size: 385,
+        sha256: "0e2850063f046ec268e01aec13a98bb8bbecc96ef65c9bcbf9937512518cd6a8",
+    },
+    MemberPin {
+        path: "/usr/lib/steamos/gamescope-env-list",
+        mode: 0o755,
+        size: 1104,
+        sha256: "09ab8bda06edb8590127a9e2a1e0971a1721a8e3c69a75dc7d279a3e625d781b",
+    },
+];
+
 /// Redacted fixed-token observation for `steam-frame-packaged-session-v1`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PackagedSessionObservation {
@@ -153,6 +178,33 @@ impl PackagedSessionObservation {
     }
 }
 
+/// Additive host observation combining the 7-member `steam-frame-packaged-session-v1`
+/// check and the 3 directly referenced support helpers over one confined root descriptor.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostPackagedSessionObservation {
+    packaged: PackagedSessionObservation,
+    required_helpers: Status,
+    helpers: [Status; 3],
+}
+
+impl HostPackagedSessionObservation {
+    #[must_use]
+    pub fn packaged(&self) -> &PackagedSessionObservation {
+        &self.packaged
+    }
+
+    #[must_use]
+    pub fn helper_fields(&self) -> [&'static str; 4] {
+        let [mesavars_env, gamescope_cleanup, gamescope_env_list] = self.helpers;
+        [
+            self.required_helpers,
+            mesavars_env,
+            gamescope_cleanup,
+            gamescope_env_list,
+        ]
+    }
+}
+
 /// Inspect a confined read-only system tree against the compiled-in MIT
 /// `deckard-steamvr-session` `1.6.1-8` configuration pins and independent
 /// system-wide competing configuration / override markers.
@@ -160,16 +212,21 @@ pub fn inspect_packaged_session(path: &Path) -> Check<PackagedSessionObservation
     inspect_with_pins(path, &PINNED_MEMBERS)
 }
 
-fn inspect_with_pins(path: &Path, pins: &[MemberPin<'_>; 7]) -> Check<PackagedSessionObservation> {
-    let root = Root::open(path)?;
-    let members = std::array::from_fn(|index| check_member(&root, &pins[index]));
-    let packaged_files = summarize_members(&members);
-    let sddm_vendor_configs = status(check_sddm_vendor(&root));
-    let sddm_etc_configs = status(check_sddm_etc(&root));
-    let desktop_duplicates = status(check_desktop_duplicates(&root));
-    let systemd_unit_overrides = status(check_systemd_unit_overrides(&root));
-    let systemd_broad_dropins = status(check_systemd_broad_dropins(&root));
-    Ok(PackagedSessionObservation {
+/// Host variant checking both the 7 packaged session pins and the 3 directly
+/// referenced support helpers against an already-validated confined root descriptor.
+pub fn inspect_packaged_session_host(root_fd: OwnedFd) -> Check<HostPackagedSessionObservation> {
+    inspect_host_fd_with_pins(root_fd, &PINNED_MEMBERS, &REQUIRED_SUPPORT_MEMBERS)
+}
+
+fn inspect_core(root: &Root, pins: &[MemberPin<'_>; 7]) -> PackagedSessionObservation {
+    let members = std::array::from_fn(|index| check_member(root, &pins[index]));
+    let packaged_files = summarize_statuses(&members);
+    let sddm_vendor_configs = status(check_sddm_vendor(root));
+    let sddm_etc_configs = status(check_sddm_etc(root));
+    let desktop_duplicates = status(check_desktop_duplicates(root));
+    let systemd_unit_overrides = status(check_systemd_unit_overrides(root));
+    let systemd_broad_dropins = status(check_systemd_broad_dropins(root));
+    PackagedSessionObservation {
         packaged_files,
         members,
         sddm_vendor_configs,
@@ -177,10 +234,31 @@ fn inspect_with_pins(path: &Path, pins: &[MemberPin<'_>; 7]) -> Check<PackagedSe
         desktop_duplicates,
         systemd_unit_overrides,
         systemd_broad_dropins,
+    }
+}
+
+fn inspect_with_pins(path: &Path, pins: &[MemberPin<'_>; 7]) -> Check<PackagedSessionObservation> {
+    let root = Root::open(path)?;
+    Ok(inspect_core(&root, pins))
+}
+
+fn inspect_host_fd_with_pins(
+    root_fd: OwnedFd,
+    pins: &[MemberPin<'_>; 7],
+    helper_pins: &[MemberPin<'_>; 3],
+) -> Check<HostPackagedSessionObservation> {
+    let root = Root::from_fd(root_fd)?;
+    let packaged = inspect_core(&root, pins);
+    let helpers = std::array::from_fn(|index| check_member(&root, &helper_pins[index]));
+    let required_helpers = summarize_statuses(&helpers);
+    Ok(HostPackagedSessionObservation {
+        packaged,
+        required_helpers,
+        helpers,
     })
 }
 
-fn summarize_members(members: &[Status; 7]) -> Status {
+fn summarize_statuses(members: &[Status]) -> Status {
     let matched = members.iter().filter(|&&state| state == "matched").count();
     let missing = members.iter().filter(|&&state| state == "missing").count();
     if matched == members.len() {
@@ -673,5 +751,169 @@ mod tests {
         assert_eq!(observed.packaged_files, "partial");
         assert_eq!(observed.members[0], "unsafe_path");
         assert_eq!(observed.sddm_etc_configs, "unsafe_path");
+    }
+
+    fn stage_synthetic_helpers(root: &Path) -> ([String; 3], [u64; 3]) {
+        let bodies: [&[u8]; 3] = [
+            b"SYNTHETIC_MESAVARS=1\n",
+            b"#!/bin/sh\n# synthetic cleanup\n",
+            b"SYNTHETIC_ENV_LIST=1\n",
+        ];
+        let mut digests = std::array::from_fn(|_| String::new());
+        let mut sizes = [0u64; 3];
+        for (idx, pin) in REQUIRED_SUPPORT_MEMBERS.iter().enumerate() {
+            write_file(root, pin.path, bodies[idx], pin.mode);
+            digests[idx] = Sha256Digest::of(bodies[idx]).to_hex();
+            sizes[idx] = bodies[idx].len() as u64;
+        }
+        (digests, sizes)
+    }
+
+    fn make_helper_pins<'a>(digests: &'a [String; 3], sizes: &[u64; 3]) -> [MemberPin<'a>; 3] {
+        std::array::from_fn(|idx| MemberPin {
+            path: REQUIRED_SUPPORT_MEMBERS[idx].path,
+            mode: REQUIRED_SUPPORT_MEMBERS[idx].mode,
+            size: sizes[idx],
+            sha256: digests[idx].as_str(),
+        })
+    }
+
+    #[test]
+    fn host_variant_validates_three_support_helpers_independently_of_seven_members() {
+        for pin in REQUIRED_SUPPORT_MEMBERS {
+            assert!(pin.path.starts_with('/'));
+            assert!(pin.size > 0 && pin.size <= MAX_MEMBER);
+            assert!(Sha256Digest::parse_strict(pin.sha256).is_ok());
+            assert_eq!(pin.mode, 0o755);
+        }
+
+        let empty = tempfile::tempdir().unwrap();
+        let empty_fd = crate::confined::open_dir_path(empty.path()).unwrap();
+        let absent = inspect_packaged_session_host(empty_fd).unwrap();
+        assert_eq!(
+            absent.packaged().receipt_fields(),
+            inspect_packaged_session(empty.path())
+                .unwrap()
+                .receipt_fields()
+        );
+        assert_eq!(
+            absent.helper_fields(),
+            ["absent", "missing", "missing", "missing"]
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let (digests, sizes) = stage_synthetic(temp.path());
+        let pins = make_pins(&digests, &sizes);
+        let (h_digests, h_sizes) = stage_synthetic_helpers(temp.path());
+        let h_pins = make_helper_pins(&h_digests, &h_sizes);
+
+        let all_ok = inspect_host_fd_with_pins(
+            crate::confined::open_dir_path(temp.path()).unwrap(),
+            &pins,
+            &h_pins,
+        )
+        .unwrap();
+        assert_eq!(all_ok.packaged().packaged_files, "matched");
+        assert_eq!(
+            all_ok.helper_fields(),
+            ["matched", "matched", "matched", "matched"]
+        );
+
+        // Tamper helper 0 (wrong bytes), wrong mode on helper 1, symlink on helper 2.
+        write_file(
+            temp.path(),
+            REQUIRED_SUPPORT_MEMBERS[0].path,
+            b"TAMPERED_MESAVARS=1\n",
+            0o755,
+        );
+        fs::set_permissions(
+            temp.path()
+                .join(REQUIRED_SUPPORT_MEMBERS[1].path.trim_start_matches('/')),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let env_list = temp
+            .path()
+            .join(REQUIRED_SUPPORT_MEMBERS[2].path.trim_start_matches('/'));
+        fs::remove_file(&env_list).unwrap();
+        symlink("gamescope-cleanup", &env_list).unwrap();
+
+        let degraded = inspect_host_fd_with_pins(
+            crate::confined::open_dir_path(temp.path()).unwrap(),
+            &pins,
+            &h_pins,
+        )
+        .unwrap();
+        // Existing 7-member receipt stays matched and unaffected.
+        assert_eq!(degraded.packaged().packaged_files, "matched");
+        assert_eq!(
+            degraded.helper_fields(),
+            ["mismatch", "pin_mismatch", "mode_mismatch", "unsafe_path"]
+        );
+
+        // Missing helper 0 while helpers 1 & 2 match -> partial.
+        fs::remove_file(
+            temp.path()
+                .join(REQUIRED_SUPPORT_MEMBERS[0].path.trim_start_matches('/')),
+        )
+        .unwrap();
+        fs::set_permissions(
+            temp.path()
+                .join(REQUIRED_SUPPORT_MEMBERS[1].path.trim_start_matches('/')),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::remove_file(&env_list).unwrap();
+        write_file(
+            temp.path(),
+            REQUIRED_SUPPORT_MEMBERS[2].path,
+            b"SYNTHETIC_ENV_LIST=1\n",
+            0o755,
+        );
+        let partial = inspect_host_fd_with_pins(
+            crate::confined::open_dir_path(temp.path()).unwrap(),
+            &pins,
+            &h_pins,
+        )
+        .unwrap();
+        assert_eq!(partial.packaged().packaged_files, "matched");
+        assert_eq!(
+            partial.helper_fields(),
+            ["partial", "missing", "matched", "matched"]
+        );
+    }
+
+    #[test]
+    fn host_variant_reads_only_pinned_fd_when_original_path_is_detached_or_replaced() {
+        let outer = tempfile::tempdir().unwrap();
+        let original = outer.path().join("root");
+        fs::create_dir(&original).unwrap();
+        let (digests, sizes) = stage_synthetic(&original);
+        let pins = make_pins(&digests, &sizes);
+        let (h_digests, h_sizes) = stage_synthetic_helpers(&original);
+        let h_pins = make_helper_pins(&h_digests, &h_sizes);
+
+        // Pin the open directory descriptor, then move the directory away and put a
+        // conflicting/tampered directory at the original path.
+        let pinned_fd = crate::confined::open_dir_path(&original).unwrap();
+        let detached = outer.path().join("moved-aside");
+        fs::rename(&original, &detached).unwrap();
+        fs::create_dir(&original).unwrap();
+        write_file(&original, "/etc/sddm.conf", b"[Autologin]\n", 0o644);
+        write_file(&original, PINNED_MEMBERS[0].path, b"REPLACED\n", 0o644);
+
+        let observed = inspect_host_fd_with_pins(pinned_fd, &pins, &h_pins).unwrap();
+        assert_eq!(observed.packaged().packaged_files, "matched");
+        assert_eq!(observed.packaged().sddm_etc_configs, "none");
+        assert_eq!(
+            observed.helper_fields(),
+            ["matched", "matched", "matched", "matched"]
+        );
+
+        // Non-directory descriptors are refused cleanly by Root::from_fd.
+        let regular_path = outer.path().join("regular");
+        fs::write(&regular_path, b"inert").unwrap();
+        let file_fd: OwnedFd = fs::File::open(&regular_path).unwrap().into();
+        assert_eq!(inspect_packaged_session_host(file_fd), Err("unsafe_path"));
     }
 }

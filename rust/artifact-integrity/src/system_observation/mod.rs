@@ -12,7 +12,10 @@ use std::path::Path;
 use crate::elf::{EM_AARCH64, Header, PT_LOAD, Segment};
 
 use files::Root;
-pub use packaged::{PACKAGED_POLICY, PackagedSessionObservation, inspect_packaged_session};
+pub use packaged::{
+    HostPackagedSessionObservation, PACKAGED_POLICY, PackagedSessionObservation,
+    inspect_packaged_session, inspect_packaged_session_host,
+};
 pub use profile::{POLICY, Profile};
 
 type Status = &'static str;

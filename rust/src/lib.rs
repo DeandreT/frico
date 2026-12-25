@@ -13,4 +13,5 @@ pub mod image_inspect;
 pub mod kernel;
 mod power;
 pub mod steam_loader;
+pub mod steam_packaged_session;
 pub mod steamos_dtb;

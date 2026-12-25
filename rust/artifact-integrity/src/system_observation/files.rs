@@ -46,10 +46,16 @@ fn identity(meta: &Metadata) -> (u64, u64, u64, u32, u64, i64, i64, i64, i64) {
 }
 
 impl Root {
+    pub(super) fn from_fd(fd: OwnedFd) -> Check<Self> {
+        let st = fs::fstat(&fd).map_err(lookup_error)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+            return Err("unsafe_path");
+        }
+        Ok(Self(fd, st.st_dev))
+    }
+
     pub(super) fn open(root: &Path) -> Check<Self> {
-        let fd = open_dir_path(root).map_err(lookup_error)?;
-        let dev = fs::fstat(&fd).map_err(lookup_error)?.st_dev;
-        Ok(Self(fd, dev))
+        Self::from_fd(open_dir_path(root).map_err(lookup_error)?)
     }
 
     fn lookup(&self, path: &str, flags: OFlags) -> Check<OwnedFd> {
