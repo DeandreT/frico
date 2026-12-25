@@ -21,7 +21,7 @@ See [docs/pico4-adaptation-layer.md](docs/pico4-adaptation-layer.md) for the cur
 
 ## CLI Usage (Python 3.10+, Standard Library Only)
 
-Run from the repository root:
+Run from the repository root with paired host `frico-rs` at `<Python sys.prefix>/bin/frico-rs` or `FRICO_RS_BIN` ([../rust/README.md](../rust/README.md#userspace-workspace--builds)):
 
 ```bash
 # Inspect pinned packages and check a local directory of downloaded .pkg.tar.zst archives
@@ -29,14 +29,15 @@ PYTHONPATH=target/src python3 -m frico_target plan \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS
 
-# Stage the curated PICO 4 overlay (set FRICO_DSP_RUNTIME_BIN as documented below)
+# Stage the curated PICO 4 overlay (requires FRICO_DSP_RUNTIME_BIN for --profile default)
 PYTHONPATH=target/src python3 -m frico_target stage \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS \
   --output /path/to/pico4-stage
 
 # Optional opt-in: also stage the unprivileged standalone Monado (Basalt) launcher and
-# disabled-by-default systemd user unit (works with --profile default or --profile xr-core)
+# disabled-by-default systemd user unit (requires FRICO_STANDALONE_SESSION_BIN; also
+# requires FRICO_DSP_RUNTIME_BIN with --profile default, omitted with --profile xr-core)
 PYTHONPATH=target/src python3 -m frico_target stage \
   --pkg-dir /path/to/packages \
   --sha256sums /path/to/packages/SHA256SUMS \
@@ -55,9 +56,13 @@ PYTHONPATH=target/src python3 -m frico_target prerequisites
 - `--profile default`: Curated 12-package adaptation layer across graphics, XR, session configs, audio, network (`ath11k`), power/thermal, and SM8250 support, plus the inert, manual-only MIT helper `/usr/libexec/frico/pico4-dsp-runtime` (`0755`, zero services or auto-startup; see [docs/pico4-dsp-runtime.md](docs/pico4-dsp-runtime.md)). Omits the standalone user session unless `--include-standalone-session` is passed.
 - `--profile xr-core`: 6-package graphics and XR subset (`pico4-monado`, `pico4-basalt`, `pico4-swapchain-usage`, `pico4-graphics-tests`, `pico4-session`, `pico4-xr`). Lacks the DSP stack, so `/usr/libexec/frico/pico4-dsp-runtime` is omitted. When combined with `--include-standalone-session`, `pico4-power` is included automatically so `/usr/bin/pico4-fan` and `/usr/libexec/pico4/battery-guard` are staged.
 - `--packages pkg1,pkg2,...`: Explicit subset of curated package names.
-- `--include-standalone-session`: Adds `/usr/libexec/frico/pico4-monado-standalone` (`0755`, MIT) and a disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service` (`0644`, MIT, no `[Install]`). Requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `pico4-fan` and `battery-guard`). Before `exec`, preflight validates read-only hardware, OpenXR, Turnip ICD, cooling (`pico4-fan.service`, `/run/pico4-fan/state.json`, 14 TSENS zones, `ttyHS1` presence without opening the serial node), and battery (`pico4-battery-guard.service`, PM8150B `capacity`/`status`/`temp`) prerequisites. Passing preflight verifies static/observed prerequisites only—not live Vulkan rendering, panel scanout, refresh rate, tracking convergence, physical thermal/battery safety, or absence of Monado `v25.1.0`'s compiled-in `simulated_prober` fallback.
+- `--include-standalone-session`: Adds the static AArch64 Rust helper `/usr/libexec/frico/pico4-monado-standalone` (`0755`, MIT; see [docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md)) and a disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service` (`0644`, MIT, no `[Install]`). Requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `pico4-fan` and `battery-guard`). Before `exec`, preflight validates read-only hardware, OpenXR, Turnip ICD, cooling (`pico4-fan.service`, `/run/pico4-fan/state.json`, 14 TSENS zones, `ttyHS1` presence without opening the serial node), and battery (`pico4-battery-guard.service`, PM8150B `capacity`/`status`/`temp`) prerequisites. Passing preflight verifies static/observed prerequisites only—not live Vulkan rendering, panel scanout, refresh rate, tracking convergence, physical thermal/battery safety, or absence of Monado `v25.1.0`'s compiled-in `simulated_prober` fallback.
 
-For complete `default` staging, set `FRICO_DSP_RUNTIME_BIN` to the [offline-built pinned static ARM64 helper](docs/pico4-dsp-runtime.md#offline-build-and-staging). Planning, verification, and staging other profiles do not need the build artifact.
+Pinned static ARM64 helpers required for new stages:
+
+- **`--profile default`:** `FRICO_DSP_RUNTIME_BIN` ([docs/pico4-dsp-runtime.md](docs/pico4-dsp-runtime.md#offline-build-and-staging)).
+- **`--include-standalone-session` (`default` or `xr-core`):** `FRICO_STANDALONE_SESSION_BIN` ([docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md#offline-asset)); `--profile xr-core` needs only this helper.
+- **`plan`, read-only `verify`, and `--profile xr-core` without `--include-standalone-session`:** neither ARM64 helper is required (only paired host `frico-rs` for `plan` and `verify`).
 
 ### Verification Scope
 
@@ -80,8 +85,15 @@ PYTHONPATH=system/src python3 -m frico_system assemble \
 
 ## Tests
 
+Run via the maintained developer runner (provisions host `frico-rs` and pinned ARM64 fixtures offline in temporary scratch; see [../docs/python-tooling.md](../docs/python-tooling.md#offline-aarch64-fixtures)):
+
 ```bash
-# Requires FRICO_DSP_RUNTIME_BIN as above. On AArch64 omit DSP_RUNTIME_RUNNER.
+make test EXTRA_ARGS='--suite target'
+```
+
+Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Python sys.prefix>/bin/frico-rs`), `FRICO_DSP_RUNTIME_BIN`, `FRICO_STANDALONE_SESSION_BIN`, and `STANDALONE_SESSION_TEST_BIN` ([docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md#offline-tests)). On AArch64 omit `DSP_RUNTIME_RUNNER`:
+
+```bash
 PYTHONPATH=target/src DSP_RUNTIME_BIN="$FRICO_DSP_RUNTIME_BIN" \
   DSP_RUNTIME_RUNNER=/usr/bin/qemu-aarch64 python3 -m unittest discover -s target/tests -v
 ```
