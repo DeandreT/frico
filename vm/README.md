@@ -455,6 +455,8 @@ Fixed-profile, FOSS-only ARM64 composed boot (`foss-compose-boot-v1`) over a fre
 - Nightly Rust/Cargo with the `aarch64-unknown-linux-musl` target and an offline Cargo crate cache for compiling `vm/compose-boot-init` (`compose-boot-witness` and `compose-boot-init`).
 - A directory (`--packages`) containing the pinned offline `pico4-runtime` + `default` `.pkg.tar.zst` archives, `SHA256SUMS`, and pinned static AArch64 `dsp-runtime` binary; the pinned `phoenix-7.2-15-Image.gz` kernel (`--kernel-gzip`) for boot operations; a directory (`--user-service-packages`) containing the five pinned FOSS user-service archives (`systemd`, `pam`, `pambase`, `libnsl`, `libtirpc`) for `boot-user-services` only; and a private mode-`0700` working directory (`--work-dir`).
 
+See [Preparing curated boot inputs](CURATED_INPUTS.md) for sources and local staging.
+
 ### Invocations
 
 ```bash
