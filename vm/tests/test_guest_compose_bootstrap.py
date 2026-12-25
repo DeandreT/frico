@@ -2,8 +2,8 @@
 """Exercise ext4 bootstrap admission and static Rust PID 1 staging offline."""
 
 from argparse import Namespace
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 import gzip
 from hashlib import sha256
 import json
@@ -13,9 +13,8 @@ import shutil
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
-from typing import Self
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from frico_vm import guest_compose as compose
 from test_guest_compose import raw_header, synthetic_static_aarch64_elf
@@ -142,7 +141,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(result["system_byte_identical"])
         self.assertEqual(list(self.root.glob("frico-compose-*")), [])
         self.assertEqual(tool.call_count, 2 if result["qemu_started"] else 1)
-        return result
+        assert isinstance(result, dict)
+        return dict[str, object](result)
 
     def assert_refused(self, reason: str) -> None:
         report = self.run_bootstrap()
@@ -217,7 +217,7 @@ class BootstrapTests(unittest.TestCase):
             *,
             follow_symlinks: bool,
             directory: Path,
-        ) -> Iterator[Path]:
+        ) -> Generator[Path, None, None]:
             with verify(
                 candidate,
                 size,
@@ -290,14 +290,11 @@ class BootstrapTests(unittest.TestCase):
         ):
             compose._build_compose_init(scratch)
 
-        class FakeProc:
+        class FakeProc(AbstractContextManager["FakeProc"]):
             def __init__(self, *, returncode: int = 0, timeout: bool = False) -> None:
                 self.returncode = returncode
                 self._timeout = timeout
                 self.pid = 999999
-
-            def __enter__(self) -> Self:
-                return self
 
             def __exit__(self, *exc: object) -> None:
                 return None
@@ -337,9 +334,12 @@ class BootstrapTests(unittest.TestCase):
         def write_artifact(
             payload: bytes | None, *, symlink_target: str | None = None
         ) -> Callable[..., object]:
-            def popen(command: list[str], **kwargs: object) -> object:
+            def popen(
+                command: Sequence[str],
+                **_options: object,
+            ) -> object:
                 if not command or command[0] != "/usr/bin/cargo":
-                    return real_popen(command, **kwargs)
+                    return DEFAULT
                 target_dir = Path(command[command.index("--target-dir") + 1])
                 out = target_dir / compose.COMPOSE_INIT_TRIPLE / "release/compose-init"
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -372,7 +372,9 @@ class BootstrapTests(unittest.TestCase):
             with (
                 self.subTest(case=label),
                 patch.object(compose.shutil, "which", return_value="/usr/bin/cargo"),
-                patch.object(compose.subprocess, "Popen", side_effect=factory),
+                patch.object(
+                    compose.subprocess, "Popen", wraps=real_popen, side_effect=factory
+                ),
                 self.assertRaisesRegex(compose.ComposeError, expected),
             ):
                 compose._build_compose_init(scratch)

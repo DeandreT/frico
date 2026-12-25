@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise exact kernel admission with a synthetic QEMU command."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import gzip
 from hashlib import sha256
@@ -85,10 +86,35 @@ class KernelSnapshotTests(unittest.TestCase):
         self.kernel.symlink_to(original.name)
         build_command = runner.build_qemu_command
 
-        def replace_before_command(**kwargs: object) -> list[str]:
+        def replace_before_command(
+            *,
+            qemu_bin: str,
+            kernel_path: Path,
+            initramfs_path: Path | None,
+            ext4_root_path: Path | None,
+            cpu: str,
+            memory_mb: int,
+            smp: int,
+            probe_mode: str,
+            init_path: str,
+            systemd_unit: str | None,
+            steamframe_systemd: bool,
+        ) -> list[str]:
             original.unlink()
             original.write_bytes(b"not the admitted kernel")
-            return build_command(**kwargs)
+            return build_command(
+                qemu_bin=qemu_bin,
+                kernel_path=kernel_path,
+                initramfs_path=initramfs_path,
+                ext4_root_path=ext4_root_path,
+                cpu=cpu,
+                memory_mb=memory_mb,
+                smp=smp,
+                probe_mode=probe_mode,
+                init_path=init_path,
+                systemd_unit=systemd_unit,
+                steamframe_systemd=steamframe_systemd,
+            )
 
         with patch.object(runner, "build_qemu_command", replace_before_command):
             self.assert_boot_bytes(self.raw, pinned=True)
@@ -101,11 +127,22 @@ class KernelSnapshotTests(unittest.TestCase):
         inspect = vm_manifest.inspect_arm64_kernel_image
 
         def replace_before_inspection(
-            path: Path, **kwargs: object
+            path: Path,
+            *,
+            allow_gzip: bool = True,
+            _file_digest: Callable[[Path], tuple[int, str]] | None = None,
+            _snapshot: vm_manifest._KernelSnapshot | None = None,
+            _decompressed_output: Callable[[], Path] | None = None,
         ) -> vm_manifest.KernelHeaderInfo:
             path.unlink()
             path.write_bytes(b"not the verified gzip")
-            return inspect(path, **kwargs)
+            return inspect(
+                path,
+                allow_gzip=allow_gzip,
+                _file_digest=_file_digest,
+                _snapshot=_snapshot,
+                _decompressed_output=_decompressed_output,
+            )
 
         with (
             patch.object(

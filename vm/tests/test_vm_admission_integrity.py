@@ -78,7 +78,9 @@ def _make_elf(
 def _make_ext4_bytes(size: int = 4096, *, valid_magic: bool = True) -> bytes:
     buf = bytearray(size)
     if valid_magic and size >= EXT4_SUPERBLOCK_MAGIC_OFFSET + 2:
-        buf[EXT4_SUPERBLOCK_MAGIC_OFFSET : EXT4_SUPERBLOCK_MAGIC_OFFSET + 2] = EXT4_SUPERBLOCK_MAGIC
+        buf[EXT4_SUPERBLOCK_MAGIC_OFFSET : EXT4_SUPERBLOCK_MAGIC_OFFSET + 2] = (
+            EXT4_SUPERBLOCK_MAGIC
+        )
     return bytes(buf)
 
 
@@ -124,14 +126,17 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         # sibling loaders register system/src and src before test-only spy imports.
         _import_frico_system_ext4()
         vm_manifest._import_elf_session()
-        self._tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="frico-vm-admit-"))
-        self.root = Path(self._tmp)
+        temporary = tempfile.TemporaryDirectory(prefix="frico-vm-admit-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
         self.root.chmod(0o700)
         self.missing_engine = str(self.root / "absent" / "frico-rs")
         self.outdated_fail = str(_make_outdated_engine(self.root, exit_zero=False))
         self.outdated_zero = str(_make_outdated_engine(self.root, exit_zero=True))
 
-    def test_verify_steamframe_joint_inputs_uses_paired_rust_digests_and_order(self) -> None:
+    def test_verify_steamframe_joint_inputs_uses_paired_rust_digests_and_order(
+        self,
+    ) -> None:
         inputs = self.root / "joint-inputs"
         inputs.mkdir(mode=0o700)
 
@@ -176,7 +181,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         manifest = replace(
             base,
             kernel=kern_spec,
-            alternate_kernels={"phoenix-7.2-15": replace(kern_spec, id="phoenix-7.2-15")},
+            alternate_kernels={
+                "phoenix-7.2-15": replace(kern_spec, id="phoenix-7.2-15")
+            },
             packages=(busy_spec, glibc_spec),
             xr_profile=replace(base.xr_profile, packages=(xr_spec,)),
         )
@@ -249,21 +256,37 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         driver_probe.write_bytes(_make_elf(tail=b"driver"))
 
         fake_drv = SimpleNamespace(
-            verify_package_inputs=lambda _m, _d: {"passed": True, "errors": [], "verified": []}
+            verify_package_inputs=lambda _m, _d: {
+                "passed": True,
+                "errors": [],
+                "verified": [],
+            }
         )
 
         with (
-            mock.patch.object(ext4_root, "_import_frico_steamframe", return_value=fake_sf_mod),
             mock.patch.object(
-                ext4_root, "_import_frico_target", return_value=(fake_target, None, None)
-            ),
-            mock.patch.object(ext4_root, "_import_frico_xr_monado_diag", return_value=fake_xr_diag),
-            mock.patch.object(ext4_root, "_import_frico_xr_driver_smoke", return_value=fake_drv),
-            mock.patch.object(
-                ext4_root, "_load_composed_driver_manifest", return_value=(None, None, None)
+                ext4_root, "_import_frico_steamframe", return_value=fake_sf_mod
             ),
             mock.patch.object(
-                vm_manifest, "sha256_file", side_effect=AssertionError("pure-Python hash used")
+                ext4_root,
+                "_import_frico_target",
+                return_value=(fake_target, None, None),
+            ),
+            mock.patch.object(
+                ext4_root, "_import_frico_xr_monado_diag", return_value=fake_xr_diag
+            ),
+            mock.patch.object(
+                ext4_root, "_import_frico_xr_driver_smoke", return_value=fake_drv
+            ),
+            mock.patch.object(
+                ext4_root,
+                "_load_composed_driver_manifest",
+                return_value=(None, None, None),
+            ),
+            mock.patch.object(
+                vm_manifest,
+                "sha256_file",
+                side_effect=AssertionError("pure-Python hash used"),
             ),
         ):
             ok_rep = ext4_root.verify_steamframe_joint_inputs(
@@ -297,12 +320,23 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             )
             self.assertFalse(bad_rep.passed)
             self.assertEqual(len(bad_rep.errors), 6)
-            self.assertIn("Steam Frame package size mismatch for sf-01.pkg.tar.zst", bad_rep.errors[0])
-            self.assertIn("Steam Frame package SHA-256 mismatch for sf-01.pkg.tar.zst", bad_rep.errors[1])
+            self.assertIn(
+                "Steam Frame package size mismatch for sf-01.pkg.tar.zst",
+                bad_rep.errors[0],
+            )
+            self.assertIn(
+                "Steam Frame package SHA-256 mismatch for sf-01.pkg.tar.zst",
+                bad_rep.errors[1],
+            )
             self.assertIn("Target SHA256SUMS digest mismatch", bad_rep.errors[2])
-            self.assertIn("Target package SHA-256 mismatch for target-03.pkg.tar.zst", bad_rep.errors[3])
+            self.assertIn(
+                "Target package SHA-256 mismatch for target-03.pkg.tar.zst",
+                bad_rep.errors[3],
+            )
             self.assertIn("Vulkan ICD loader package size mismatch", bad_rep.errors[4])
-            self.assertIn("Vulkan ICD loader package SHA-256 mismatch", bad_rep.errors[5])
+            self.assertIn(
+                "Vulkan ICD loader package SHA-256 mismatch", bad_rep.errors[5]
+            )
 
             # Restore inputs and verify missing + outdated engine fail closed
             (inputs / "sf-01.pkg.tar.zst").write_bytes(b"sf-pkg-1")
@@ -324,7 +358,10 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
                     )
                     self.assertFalse(refused.passed)
                     self.assertTrue(
-                        any("engine" in err.lower() or "inspector" in err.lower() for err in refused.errors),
+                        any(
+                            "engine" in err.lower() or "inspector" in err.lower()
+                            for err in refused.errors
+                        ),
                         refused.errors,
                     )
 
@@ -337,7 +374,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(payload).hexdigest()
 
         with mock.patch.object(
-            vm_manifest, "sha256_file", side_effect=AssertionError("pure-Python hash used")
+            vm_manifest,
+            "sha256_file",
+            side_effect=AssertionError("pure-Python hash used"),
         ):
             self.assertEqual(
                 _verify_file_digest(real_pkg, len(payload), digest),
@@ -347,16 +386,22 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
                 _verify_file_digest(link_pkg, len(payload), digest),
                 (True, "ok", len(payload), digest),
             )
-            ok_sz, msg_sz, actual_sz, actual_sha = _verify_file_digest(real_pkg, len(payload) + 1, digest)
+            ok_sz, msg_sz, actual_sz, actual_sha = _verify_file_digest(
+                real_pkg, len(payload) + 1, digest
+            )
             self.assertFalse(ok_sz)
             self.assertIn("size mismatch", msg_sz)
             self.assertEqual((actual_sz, actual_sha), (len(payload), digest))
 
-            ok_sha, msg_sha, _, _ = _verify_file_digest(real_pkg, len(payload), "0" * 64)
+            ok_sha, msg_sha, _, _ = _verify_file_digest(
+                real_pkg, len(payload), "0" * 64
+            )
             self.assertFalse(ok_sha)
             self.assertIn("SHA-256 mismatch", msg_sha)
 
-            ok_dir, msg_dir, sz_dir, sha_dir = _verify_file_digest(self.root, 0, "0" * 64)
+            ok_dir, msg_dir, sz_dir, sha_dir = _verify_file_digest(
+                self.root, 0, "0" * 64
+            )
             self.assertFalse(ok_dir)
             self.assertEqual((sz_dir, sha_dir), (0, ""))
             self.assertTrue(msg_dir)
@@ -366,12 +411,16 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
                     self.subTest(engine=engine),
                     mock.patch.dict(os.environ, {"FRICO_RS_BIN": engine}),
                 ):
-                    ok_eng, msg_eng, sz_eng, sha_eng = _verify_file_digest(real_pkg, len(payload), digest)
+                    ok_eng, msg_eng, sz_eng, sha_eng = _verify_file_digest(
+                        real_pkg, len(payload), digest
+                    )
                     self.assertFalse(ok_eng)
                     self.assertEqual((sz_eng, sha_eng), (0, ""))
                     self.assertIn("engine", msg_eng.lower())
 
-    def test_read_bundled_ext4_manifest_uses_check_manifest_pin_bounds_and_refusals(self) -> None:
+    def test_read_bundled_ext4_manifest_uses_check_manifest_pin_bounds_and_refusals(
+        self,
+    ) -> None:
         from frico_system import native_boundary
 
         small = self.root / "small.manifest.json"
@@ -382,11 +431,15 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             "manifest_sha256": hashlib.sha256(small_bytes).hexdigest(),
         }
         with mock.patch.object(
-            native_boundary, "check_manifest_pin", wraps=native_boundary.check_manifest_pin
+            native_boundary,
+            "check_manifest_pin",
+            wraps=native_boundary.check_manifest_pin,
         ) as pin_spy:
             parsed = _read_bundled_ext4_manifest(small, small_expected)
         self.assertEqual(parsed, {"entries": [], "image": {}})
-        pin_spy.assert_called_once_with(small_bytes, small_expected["manifest_sha256"], allow_large=True)
+        pin_spy.assert_called_once_with(
+            small_bytes, small_expected["manifest_sha256"], allow_large=True
+        )
 
         # > 8 MiB and <= 16 MiB must pass via allow_large=True (matching frico_native's 16 MiB cap)
         large = self.root / "large.manifest.json"
@@ -396,7 +449,10 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             "manifest_size_bytes": len(large_bytes),
             "manifest_sha256": hashlib.sha256(large_bytes).hexdigest(),
         }
-        self.assertEqual(_read_bundled_ext4_manifest(large, large_expected), {"entries": [], "image": {}})
+        self.assertEqual(
+            _read_bundled_ext4_manifest(large, large_expected),
+            {"entries": [], "image": {}},
+        )
 
         # Symlink refused
         sym = self.root / "sym.manifest.json"
@@ -407,21 +463,36 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         # Same-size mutation and growth both refused
         flipped = self.root / "flipped.manifest.json"
         flipped.write_bytes(b'{"entries":[ ],"image":{}}')
-        with self.assertRaisesRegex(NativeBootError, "changed after native bundle verification"):
+        with self.assertRaisesRegex(
+            NativeBootError, "changed after native bundle verification"
+        ):
             _read_bundled_ext4_manifest(
                 flipped,
-                {"manifest_size_bytes": len(flipped.read_bytes()), "manifest_sha256": small_expected["manifest_sha256"]},
+                {
+                    "manifest_size_bytes": len(flipped.read_bytes()),
+                    "manifest_sha256": small_expected["manifest_sha256"],
+                },
             )
-        with self.assertRaisesRegex(NativeBootError, "changed after native bundle verification"):
+        with self.assertRaisesRegex(
+            NativeBootError, "changed after native bundle verification"
+        ):
             _read_bundled_ext4_manifest(flipped, small_expected)
 
         # Non-canonical or bool pin rejected without crashing
         for bad_expected in (
-            {"manifest_size_bytes": True, "manifest_sha256": small_expected["manifest_sha256"]},
-            {"manifest_size_bytes": len(small_bytes), "manifest_sha256": small_expected["manifest_sha256"].upper()},
+            {
+                "manifest_size_bytes": True,
+                "manifest_sha256": small_expected["manifest_sha256"],
+            },
+            {
+                "manifest_size_bytes": len(small_bytes),
+                "manifest_sha256": small_expected["manifest_sha256"].upper(),
+            },
             {"manifest_size_bytes": len(small_bytes), "manifest_sha256": None},
         ):
-            with self.assertRaisesRegex(NativeBootError, "changed after native bundle verification"):
+            with self.assertRaisesRegex(
+                NativeBootError, "changed after native bundle verification"
+            ):
                 _read_bundled_ext4_manifest(small, bad_expected)
 
         # > 32 MiB caller limit rejected via sparse file without allocating 32 MiB
@@ -451,7 +522,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             ):
                 _read_bundled_ext4_manifest(small, small_expected)
 
-    def test_ext4_validators_pin_inode_refuse_late_change_oversize_symlink_and_bad_engine(self) -> None:
+    def test_ext4_validators_pin_inode_refuse_late_change_oversize_symlink_and_bad_engine(
+        self,
+    ) -> None:
         from frico_system import _ext4_input
 
         valid_bytes = _make_ext4_bytes(4096, valid_magic=True)
@@ -460,11 +533,17 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         img.write_bytes(valid_bytes)
 
         with mock.patch.object(
-            vm_manifest, "sha256_file", side_effect=AssertionError("pure-Python hash used")
+            vm_manifest,
+            "sha256_file",
+            side_effect=AssertionError("pure-Python hash used"),
         ):
-            self.assertEqual(_validate_native_ext4_regular_file(img), (4096, expected_sha))
+            self.assertEqual(
+                _validate_native_ext4_regular_file(img), (4096, expected_sha)
+            )
             self.assertEqual(validate_ext4_image_file(img), (4096, expected_sha))
-            self.assertEqual(guest_xr._unchanged_disk(img, (4096, expected_sha)), expected_sha)
+            self.assertEqual(
+                guest_xr._unchanged_disk(img, (4096, expected_sha)), expected_sha
+            )
 
         # Path safety, device, symlink, non-regular, short, bad magic, and caller-specific oversize caps
         sym = self.root / "disk-link.ext4"
@@ -493,7 +572,10 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             (bad_magic, "missing 0xEF53"),
             (over_native, "outside permitted bounds"),
         ):
-            with self.subTest(fn="native", path=bad_path), self.assertRaisesRegex(NativeBootError, pattern):
+            with (
+                self.subTest(fn="native", path=bad_path),
+                self.assertRaisesRegex(NativeBootError, pattern),
+            ):
                 _validate_native_ext4_regular_file(bad_path)
 
         for bad_path, pattern in (
@@ -505,7 +587,10 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             (bad_magic, "missing 0xEF53"),
             (over_runner, "outside permitted bounds"),
         ):
-            with self.subTest(fn="runner", path=bad_path), self.assertRaisesRegex(RunnerError, pattern):
+            with (
+                self.subTest(fn="runner", path=bad_path),
+                self.assertRaisesRegex(RunnerError, pattern),
+            ):
                 validate_ext4_image_file(bad_path)
 
         # Late replacement (os.replace) AND in-place mutation between open/magic and Rust hash must fail
@@ -520,7 +605,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return real_hash(path, max_bytes=max_bytes, follow_symlinks=follow_symlinks)
 
         with (
-            mock.patch.object(_ext4_input, "sha256_file_bounded", side_effect=swap_before_hash),
+            mock.patch.object(
+                _ext4_input, "sha256_file_bounded", side_effect=swap_before_hash
+            ),
             self.assertRaisesRegex(RunnerError, "changed while being verified"),
         ):
             validate_ext4_image_file(img)
@@ -534,7 +621,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return real_hash(path, max_bytes=max_bytes, follow_symlinks=follow_symlinks)
 
         with (
-            mock.patch.object(_ext4_input, "sha256_file_bounded", side_effect=mutate_in_place),
+            mock.patch.object(
+                _ext4_input, "sha256_file_bounded", side_effect=mutate_in_place
+            ),
             self.assertRaisesRegex(NativeBootError, "changed while being verified"),
         ):
             _validate_native_ext4_regular_file(img)
@@ -591,7 +680,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         stub_mut.chmod(0o700)
 
         with mock.patch.object(
-            vm_manifest, "sha256_file", side_effect=AssertionError("pure-Python hash used")
+            vm_manifest,
+            "sha256_file",
+            side_effect=AssertionError("pure-Python hash used"),
         ):
             rep_ok = runner.run_qemu_boot_probe(
                 manifest,
@@ -614,7 +705,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         self.assertNotEqual(rep_mut.ext4_sha256_before, rep_mut.ext4_sha256_after)
         self.assertFalse(rep_mut.checks["ext4_image_unchanged"])
 
-    def test_validate_aarch64_elf_file_paired_rust_single_open_caps_symlinks_and_errors(self) -> None:
+    def test_validate_aarch64_elf_file_paired_rust_single_open_caps_symlinks_and_errors(
+        self,
+    ) -> None:
         from frico import _elf_session
 
         good_bytes = _make_elf(tail=b"arm64-probe")
@@ -625,11 +718,18 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         good_link.symlink_to(good.name)
 
         with mock.patch.object(
-            vm_manifest, "sha256_file", side_effect=AssertionError("pure-Python hash used")
+            vm_manifest,
+            "sha256_file",
+            side_effect=AssertionError("pure-Python hash used"),
         ):
-            self.assertEqual(validate_aarch64_elf_file(good, "probe"), (len(good_bytes), good_sha))
+            self.assertEqual(
+                validate_aarch64_elf_file(good, "probe"), (len(good_bytes), good_sha)
+            )
             # Default preserves legacy follow_symlinks=True; explicit follow_symlinks=False refuses symlink
-            self.assertEqual(validate_aarch64_elf_file(good_link, "probe"), (len(good_bytes), good_sha))
+            self.assertEqual(
+                validate_aarch64_elf_file(good_link, "probe"),
+                (len(good_bytes), good_sha),
+            )
             with self.assertRaisesRegex(ManifestError, "Refusing symlink"):
                 validate_aarch64_elf_file(good_link, "probe", follow_symlinks=False)
             self.assertEqual(
@@ -644,12 +744,19 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             ("x86.elf", _make_elf(machine=62), "expected AArch64"),
             ("elf32.elf", _make_elf(elf_class=1), "expected AArch64"),
             ("be.elf", _make_elf(endian=2), "expected AArch64"),
-            ("bad-phdr.elf", _make_elf(phoff=64, phentsize=56, phnum=4), "out of bounds"),
+            (
+                "bad-phdr.elf",
+                _make_elf(phoff=64, phentsize=56, phnum=4),
+                "out of bounds",
+            ),
         ]
         for name, data, pattern in cases:
             path = self.root / name
             path.write_bytes(data)
-            with self.subTest(case=name), self.assertRaisesRegex(ManifestError, pattern):
+            with (
+                self.subTest(case=name),
+                self.assertRaisesRegex(ManifestError, pattern),
+            ):
                 validate_aarch64_elf_file(path, "fixture")
 
         for non_reg in (self.root / "missing.elf", self.root, Path("/dev/null")):
@@ -670,7 +777,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return facts
 
         with (
-            mock.patch.object(_elf_session, "inspect_steamframe", side_effect=swap_after_inspect),
+            mock.patch.object(
+                _elf_session, "inspect_steamframe", side_effect=swap_after_inspect
+            ),
             self.assertRaisesRegex(ManifestError, "changed while being verified"),
         ):
             validate_aarch64_elf_file(good, "probe")
@@ -685,7 +794,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return facts
 
         with (
-            mock.patch.object(_elf_session, "inspect_steamframe", side_effect=pwrite_after_inspect),
+            mock.patch.object(
+                _elf_session, "inspect_steamframe", side_effect=pwrite_after_inspect
+            ),
             self.assertRaisesRegex(ManifestError, "changed while being verified"),
         ):
             _read_aarch64_elf_file(good, "probe", max_bytes=1024)
@@ -728,11 +839,16 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
         payload = json.loads(out_buf.getvalue())
         self.assertFalse(payload["passed"])
         self.assertTrue(
-            any("inspector" in err.lower() or "engine" in err.lower() for err in payload["errors"]),
+            any(
+                "inspector" in err.lower() or "engine" in err.lower()
+                for err in payload["errors"]
+            ),
             payload["errors"],
         )
 
-    def test_initramfs_build_reads_xr_elf_from_pinned_fd_without_unchecked_reopen(self) -> None:
+    def test_initramfs_build_reads_xr_elf_from_pinned_fd_without_unchecked_reopen(
+        self,
+    ) -> None:
         """initramfs XR staging must not reopen host_path after validate_aarch64_elf_file."""
         from test_initramfs import InitramfsTests, _parse_cpio_newc
 
@@ -757,7 +873,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return orig_read_bytes(path_obj)
 
         out_cpio = self.root / "xr-pinned.cpio.gz"
-        with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=guard_read_bytes):
+        with mock.patch.object(
+            Path, "read_bytes", autospec=True, side_effect=guard_read_bytes
+        ):
             rep = initramfs.build_initramfs(
                 manifest,
                 inputs,
@@ -769,7 +887,9 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             )
         parsed = _parse_cpio_newc(gzip.decompress(out_cpio.read_bytes()))
         self.assertEqual(parsed["usr/bin/frico-xr-probe"][1], probe_bytes)
-        self.assertEqual(parsed["usr/lib/libfrico_mock_openxr_runtime.so"][1], mock_bytes)
+        self.assertEqual(
+            parsed["usr/lib/libfrico_mock_openxr_runtime.so"][1], mock_bytes
+        )
         self.assertEqual(
             rep.caller_xr_fixtures["usr/bin/frico-xr-probe"],
             hashlib.sha256(probe_bytes).hexdigest(),
@@ -791,8 +911,12 @@ class VmAdmissionIntegrityTests(unittest.TestCase):
             return facts
 
         with (
-            mock.patch.object(_elf_session, "inspect_steamframe", side_effect=swap_on_build_read),
-            self.assertRaisesRegex(initramfs.InitramfsError, "changed while being verified"),
+            mock.patch.object(
+                _elf_session, "inspect_steamframe", side_effect=swap_on_build_read
+            ),
+            self.assertRaisesRegex(
+                initramfs.InitramfsError, "changed while being verified"
+            ),
         ):
             initramfs.build_initramfs(
                 manifest,

@@ -226,17 +226,43 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-display") + 1], "none")
         self.assertEqual(cmd[cmd.index("-monitor") + 1], "none")
         joined = " ".join(cmd)
-        for forbidden in ("-drive", "-fsdev", "-virtfs", "-netdev", "-usb", "virtio-9p", "virtio-net", "vfio"):
+        for forbidden in (
+            "-drive",
+            "-fsdev",
+            "-virtfs",
+            "-netdev",
+            "-usb",
+            "virtio-9p",
+            "virtio-net",
+            "vfio",
+        ):
             self.assertNotIn(forbidden, joined)
 
         with self.assertRaises(RunnerError):
-            build_qemu_command(qemu_bin="q", kernel_path=Path("/tmp/k"), initramfs_path=Path("/tmp/i"), cpu="host")
+            build_qemu_command(
+                qemu_bin="q",
+                kernel_path=Path("/tmp/k"),
+                initramfs_path=Path("/tmp/i"),
+                cpu="host",
+            )
         with self.assertRaises(RunnerError):
-            build_qemu_command(qemu_bin="q", kernel_path=Path("/tmp/k"), initramfs_path=Path("/tmp/i"), memory_mb=4096)
+            build_qemu_command(
+                qemu_bin="q",
+                kernel_path=Path("/tmp/k"),
+                initramfs_path=Path("/tmp/i"),
+                memory_mb=4096,
+            )
         with self.assertRaises(RunnerError):
-            build_qemu_command(qemu_bin="q", kernel_path=Path("/tmp/k"), initramfs_path=Path("/tmp/i"), probe_mode="evil")
+            build_qemu_command(
+                qemu_bin="q",
+                kernel_path=Path("/tmp/k"),
+                initramfs_path=Path("/tmp/i"),
+                probe_mode="evil",
+            )
 
-    def test_boot_probe_enforces_pinned_kernel_and_image_header_and_provenance(self) -> None:
+    def test_boot_probe_enforces_pinned_kernel_and_image_header_and_provenance(
+        self,
+    ) -> None:
         manifest = load_manifest(DEFAULT_MANIFEST_PATH)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -281,14 +307,21 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(rep.overall_passed, rep.failures)
             self.assertFalse(rep.kernel_pinned)
             self.assertEqual(rep.initramfs_provenance, "caller_provided")
-            self.assertEqual(rep.kernel_sha256, hashlib.sha256(unpinned_kern.read_bytes()).hexdigest())
-            self.assertEqual(rep.initramfs_sha256, hashlib.sha256(initrd.read_bytes()).hexdigest())
+            self.assertEqual(
+                rep.kernel_sha256,
+                hashlib.sha256(unpinned_kern.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                rep.initramfs_sha256, hashlib.sha256(initrd.read_bytes()).hexdigest()
+            )
 
             # 4. Gzipped ARM64 Image with explicit --allow-unpinned-kernel auto-decompresses into temp dir
             gz_kern = root / "unpinned-Image.gz"
-            with gz_kern.open("wb") as f:
-                with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz:
-                    gz.write(_make_arm64_image(size=512))
+            with (
+                gz_kern.open("wb") as f,
+                gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz,
+            ):
+                gz.write(_make_arm64_image(size=512))
             rep_gz = run_qemu_boot_probe(
                 manifest,
                 kernel_path=gz_kern,
@@ -422,7 +455,10 @@ class RunnerTests(unittest.TestCase):
                 self.assertIsNotNone(ok.xr_positive_report)
                 self.assertIsNotNone(ok.xr_negative_report)
                 assert ok.xr_positive_report is not None
-                self.assertEqual(ok.xr_positive_report["runtime"]["name"], "Frico Mock SteamFrame Ref")
+                self.assertEqual(
+                    ok.xr_positive_report["runtime"]["name"],
+                    "Frico Mock SteamFrame Ref",
+                )
 
                 failure_cases = [
                     ("xr_missing_pos_json", "xr_probe_positive_json"),

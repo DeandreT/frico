@@ -32,7 +32,9 @@ def main() -> None:
     report = evaluate_guest(0, expected[:start] + serial + expected[end:])
     if report["pattern"] != "xlogo":
         raise SystemExit("synthetic host capture proof failed")
-    print("Synthetic capture passed the unchanged host evaluator with byte-identical serial.")
+    print(
+        "Synthetic capture passed the unchanged host evaluator with byte-identical serial."
+    )
 
 
 if __name__ == "__main__":

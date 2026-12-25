@@ -126,7 +126,9 @@ def stage_system(
         _write(root, path, data, mode)
 
     # Always include normal vendor units, unrelated .wants siblings, and a private home decoy.
-    _write(root, "usr/lib/systemd/user/steamvr.service", b"[Unit]\nDescription=vendor\n")
+    _write(
+        root, "usr/lib/systemd/user/steamvr.service", b"[Unit]\nDescription=vendor\n"
+    )
     _write(root, "usr/lib/systemd/user/steam.service", b"[Unit]\nDescription=vendor\n")
     _write(
         root,
@@ -188,7 +190,9 @@ def stage_system(
         mask = root / "etc/systemd/user/gamescope-session.service"
         mask.parent.mkdir(parents=True, exist_ok=True)
         mask.symlink_to("/dev/null")
-        _write(root, "etc/systemd/user/gamescope-.service.d/10-prefix.conf", b"[Service]\n")
+        _write(
+            root, "etc/systemd/user/gamescope-.service.d/10-prefix.conf", b"[Service]\n"
+        )
         _write(root, "etc/systemd/user/service.d/20-type.conf", b"[Service]\n")
         expected.update(
             sddm_vendor_configs="present",
@@ -299,7 +303,10 @@ def qualify(
         expected_error="qemu_guest_failed" if collision else None,
     )
 
-    assert report["system_observation"] == expected, (case, report["system_observation"])
+    assert report["system_observation"] == expected, (
+        case,
+        report["system_observation"],
+    )
     assert report["passed"] is (not collision)
     assert report["guest_result"] == ("leaf_overlap" if collision else "pass")
     assert (

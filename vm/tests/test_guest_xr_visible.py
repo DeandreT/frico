@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
 from contextlib import redirect_stdout
+from functools import partial
 import hashlib
+from importlib import import_module
 import io
 import json
 from pathlib import Path
@@ -13,21 +16,24 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 from frico_vm import guest_xr_visible as visible
 from frico_vm.guest_xr_visible_evidence import SmokeError, capture, qualify
 
 try:
-    from PIL import Image, ImageDraw
+    Image = import_module("PIL.Image")
+    ImageDraw = import_module("PIL.ImageDraw")
 except ImportError:
     Image = None
+    ImageDraw = None
 
 
 def png(kind: str) -> bytes:
     assert Image is not None
     image = Image.new("RGBA", (640, 240), (32, 32, 32, 255))
     if kind != "neutral":
+        assert ImageDraw is not None
         draw = ImageDraw.Draw(image)
         colors = [("red", "blue"), ("lime", "yellow")]
         if kind == "swapped":
@@ -298,12 +304,19 @@ class VisibleOfflineTests(unittest.TestCase):
 
             real_popen = visible.subprocess.Popen
 
-            def fake_valid_cargo(cmd: list[str], **kw: object) -> object:
+            def cargo_or_popen(
+                cmd: Sequence[str],
+                *,
+                rc: int = 0,
+                artifact: bytes | None = valid_elf,
+                link: bool = False,
+                **options: object,
+            ) -> object:
                 if cmd and cmd[0] == "/usr/bin/cargo":
-                    env = kw["env"]
-                    assert isinstance(env, dict)
-                    return FakeProc(cmd, env=env, artifact=valid_elf)
-                return real_popen(cmd, **kw)
+                    env = options["env"]
+                    assert isinstance(cmd, list) and isinstance(env, dict)
+                    return FakeProc(cmd, env=env, rc=rc, artifact=artifact, link=link)
+                return DEFAULT
 
             with (
                 patch.object(
@@ -315,7 +328,8 @@ class VisibleOfflineTests(unittest.TestCase):
                 patch.object(
                     visible.subprocess,
                     "Popen",
-                    side_effect=fake_valid_cargo,
+                    wraps=real_popen,
+                    side_effect=cargo_or_popen,
                 ),
             ):
                 built = visible.supervisor_bytes(scratch)
@@ -351,23 +365,6 @@ class VisibleOfflineTests(unittest.TestCase):
                     "supervisor_not_static_aarch64",
                 ),
             ):
-
-                def make_proc(
-                    c: list[str],
-                    *,
-                    _rc: int = rc_val,
-                    _art: bytes | None = art_val,
-                    _link: bool = link_val,
-                    **extra: object,
-                ) -> object:
-                    if c and c[0] == "/usr/bin/cargo":
-                        proc_env = extra["env"]
-                        assert isinstance(proc_env, dict)
-                        return FakeProc(
-                            c, env=proc_env, rc=_rc, artifact=_art, link=_link
-                        )
-                    return real_popen(c, **extra)
-
                 with (
                     self.subTest(label=label),
                     patch.object(
@@ -376,7 +373,14 @@ class VisibleOfflineTests(unittest.TestCase):
                         side_effect=lambda name: f"/usr/bin/{name}",
                     ),
                     patch.object(visible.pwd, "getpwuid", return_value=pw),
-                    patch.object(visible.subprocess, "Popen", side_effect=make_proc),
+                    patch.object(
+                        visible.subprocess,
+                        "Popen",
+                        wraps=real_popen,
+                        side_effect=partial(
+                            cargo_or_popen, rc=rc_val, artifact=art_val, link=link_val
+                        ),
+                    ),
                     self.assertRaisesRegex(SmokeError, f"^{expected_reason}$"),
                 ):
                     visible.supervisor_bytes(scratch)

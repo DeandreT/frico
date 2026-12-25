@@ -33,7 +33,9 @@ from frico_vm.manifest import (
 )
 
 
-def make_arm64_image(*, little_endian: bool = True, page_code: int = 1, size: int = 256) -> bytes:
+def make_arm64_image(
+    *, little_endian: bool = True, page_code: int = 1, size: int = 256
+) -> bytes:
     buf = bytearray(max(size, 64))
     flags = (0 if little_endian else 1) | ((page_code & 0x3) << 1)
     struct.pack_into("<Q", buf, 16, len(buf))
@@ -67,7 +69,9 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(manifest.scope_boundaries["steamvr_executed"])
         self.assertFalse(manifest.scope_boundaries["proprietary_or_eula_artifacts"])
 
-        self.assertEqual(manifest.select_kernel("default").id, "debian-trixie-arm64-linux")
+        self.assertEqual(
+            manifest.select_kernel("default").id, "debian-trixie-arm64-linux"
+        )
         phoenix = manifest.select_kernel("phoenix-7.2-15")
         self.assertEqual(phoenix.compressed, "gzip")
         self.assertEqual(phoenix.expected_uname_r_prefix, "7.2.0-pico4")
@@ -75,14 +79,21 @@ class ManifestTests(unittest.TestCase):
             manifest.select_kernel("nonexistent-kernel")
 
         pkg_names = {p.name for p in manifest.packages}
-        self.assertTrue({"glibc", "bash", "readline", "ncurses", "busybox", "filesystem"}.issubset(pkg_names))
+        self.assertTrue(
+            {"glibc", "bash", "readline", "ncurses", "busybox", "filesystem"}.issubset(
+                pkg_names
+            )
+        )
         self.assertIn("usr/bin/bash", manifest.expected_member_digests)
 
         self.assertIsNotNone(manifest.xr_profile)
         assert manifest.xr_profile is not None
         xr_names = {p.name for p in manifest.xr_profile.packages}
         self.assertEqual(xr_names, {"openxr", "jsoncpp", "gcc-libs"})
-        self.assertIn("usr/lib/libopenxr_loader.so.1.1.53", manifest.xr_profile.expected_member_digests)
+        self.assertIn(
+            "usr/lib/libopenxr_loader.so.1.1.53",
+            manifest.xr_profile.expected_member_digests,
+        )
 
     def test_kernel_header_inspection_raw_and_gzip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,18 +108,24 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(info.size, 512)
 
             gz_path = root / "Image.gz"
-            with gz_path.open("wb") as f:
-                with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz:
-                    gz.write(raw_bytes)
+            with (
+                gz_path.open("wb") as f,
+                gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz,
+            ):
+                gz.write(raw_bytes)
             gz_info = inspect_arm64_kernel_image(gz_path)
             self.assertEqual(gz_info.compressed, "gzip")
             self.assertEqual(gz_info.decompressed_size, 512)
-            self.assertEqual(gz_info.decompressed_sha256, hashlib.sha256(raw_bytes).hexdigest())
+            self.assertEqual(
+                gz_info.decompressed_sha256, hashlib.sha256(raw_bytes).hexdigest()
+            )
 
             bad_gz = root / "bad.gz"
-            with bad_gz.open("wb") as f:
-                with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz:
-                    gz.write(b"not-an-arm64-image" * 8)
+            with (
+                bad_gz.open("wb") as f,
+                gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as gz,
+            ):
+                gz.write(b"not-an-arm64-image" * 8)
             with self.assertRaises(ManifestError):
                 inspect_arm64_kernel_image(bad_gz)
 
@@ -135,7 +152,14 @@ class ManifestTests(unittest.TestCase):
             json.dumps([]),
             json.dumps({"schema_version": 1}),
             json.dumps({"schema_version": True, "name": "x"}),
-            json.dumps({"schema_version": 1, "name": "x", "kernel": "not-a-dict", "packages": []}),
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "name": "x",
+                    "kernel": "not-a-dict",
+                    "packages": [],
+                }
+            ),
             json.dumps(
                 {
                     "schema_version": 1,
@@ -189,7 +213,9 @@ class ManifestTests(unittest.TestCase):
             for idx, payload in enumerate(bad_payloads):
                 mpath = Path(tmp) / f"bad-{idx}.json"
                 mpath.write_text(payload, encoding="utf-8")
-                with self.assertRaises(ManifestError, msg=f"case {idx} should raise ManifestError"):
+                with self.assertRaises(
+                    ManifestError, msg=f"case {idx} should raise ManifestError"
+                ):
                     load_manifest(mpath)
                 err_buf = io.StringIO()
                 with redirect_stderr(err_buf):
@@ -288,11 +314,15 @@ class ManifestTests(unittest.TestCase):
             pkg_path.write_bytes(pkg_bytes)
             alt_kern = root / "alt-Image"
             alt_kern.write_bytes(make_arm64_image(size=1024))
-            _, pinned, errs = verify_kernel_file(manifest.kernel, alt_kern, allow_unpinned_kernel=False)
+            _, pinned, errs = verify_kernel_file(
+                manifest.kernel, alt_kern, allow_unpinned_kernel=False
+            )
             self.assertFalse(pinned)
             self.assertTrue(errs)
 
-            _, pinned_ov, errs_ov = verify_kernel_file(manifest.kernel, alt_kern, allow_unpinned_kernel=True)
+            _, pinned_ov, errs_ov = verify_kernel_file(
+                manifest.kernel, alt_kern, allow_unpinned_kernel=True
+            )
             self.assertFalse(pinned_ov)
             self.assertEqual(errs_ov, [])
 
@@ -302,7 +332,11 @@ class ManifestTests(unittest.TestCase):
             bad_mock = root / "mock-x86"
             bad_mock.write_bytes(make_elf_header(machine=62))
             xr_bad = verify_inputs(
-                manifest, inputs, enable_xr=True, xr_probe_bin=good_probe, xr_mock_runtime=bad_mock
+                manifest,
+                inputs,
+                enable_xr=True,
+                xr_probe_bin=good_probe,
+                xr_mock_runtime=bad_mock,
             )
             self.assertFalse(xr_bad.passed)
             self.assertTrue(any("expected AArch64" in e for e in xr_bad.errors))
@@ -310,11 +344,17 @@ class ManifestTests(unittest.TestCase):
             good_mock = root / "mock-arm64"
             good_mock.write_bytes(make_elf_header(machine=ELF_MACHINE_AARCH64))
             xr_ok = verify_inputs(
-                manifest, inputs, enable_xr=True, xr_probe_bin=good_probe, xr_mock_runtime=good_mock
+                manifest,
+                inputs,
+                enable_xr=True,
+                xr_probe_bin=good_probe,
+                xr_mock_runtime=good_mock,
             )
             self.assertTrue(xr_ok.passed, xr_ok.errors)
 
-    def test_paired_pins_preserve_order_across_batches_and_check_decoded_bytes(self) -> None:
+    def test_paired_pins_preserve_order_across_batches_and_check_decoded_bytes(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             original = load_manifest()
@@ -353,7 +393,9 @@ class ManifestTests(unittest.TestCase):
                 [str(root / pkg.filename) for pkg in packages],
             )
 
-            decoded_mismatch = replace(manifest, kernel=replace(kernel, decompressed_sha256="0" * 64))
+            decoded_mismatch = replace(
+                manifest, kernel=replace(kernel, decompressed_sha256="0" * 64)
+            )
             refused = verify_inputs(decoded_mismatch, root)
             self.assertEqual(len(refused.errors), 1)
             self.assertIn("Decompressed kernel SHA-256 mismatch", refused.errors[0])
@@ -363,10 +405,24 @@ class ManifestTests(unittest.TestCase):
             (root / packages[129].filename).write_bytes(b"other")
             errors = verify_inputs(manifest, root).errors
             self.assertEqual(len(errors), 4)
-            self.assertTrue(errors[0].startswith(f"Package size mismatch for {packages[0].filename}:"))
-            self.assertTrue(errors[1].startswith(f"Package SHA-256 mismatch for {packages[0].filename}:"))
-            self.assertTrue(errors[2].startswith(f"Missing package {packages[1].filename!r}"))
-            self.assertTrue(errors[3].startswith(f"Package SHA-256 mismatch for {packages[129].filename}:"))
+            self.assertTrue(
+                errors[0].startswith(
+                    f"Package size mismatch for {packages[0].filename}:"
+                )
+            )
+            self.assertTrue(
+                errors[1].startswith(
+                    f"Package SHA-256 mismatch for {packages[0].filename}:"
+                )
+            )
+            self.assertTrue(
+                errors[2].startswith(f"Missing package {packages[1].filename!r}")
+            )
+            self.assertTrue(
+                errors[3].startswith(
+                    f"Package SHA-256 mismatch for {packages[129].filename}:"
+                )
+            )
 
     def test_file_checks_refuse_missing_and_invalid_pairing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -390,7 +446,10 @@ class ManifestTests(unittest.TestCase):
             manifest = replace(original, kernel=kernel, packages=(package,))
             engine = root / "frico-rs"
             for present in (False, True):
-                with self.subTest(present=present), patch.dict(os.environ, FRICO_RS_BIN=str(engine)):
+                with (
+                    self.subTest(present=present),
+                    patch.dict(os.environ, FRICO_RS_BIN=str(engine)),
+                ):
                     if present:
                         engine.write_bytes(b"invalid executable")
                         engine.chmod(0o700)
@@ -400,7 +459,10 @@ class ManifestTests(unittest.TestCase):
                     self.assertEqual(report.verified_inputs, ())
                     self.assertEqual(
                         report.errors,
-                        ("The offline Rust artifact engine is unavailable or incompatible.",) * 2,
+                        (
+                            "The offline Rust artifact engine is unavailable or incompatible.",
+                        )
+                        * 2,
                     )
 
 
