@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -19,13 +21,12 @@ import sys
 import tempfile
 import time
 import zlib
-from contextlib import contextmanager
 
+from ._package_snapshot import PackageSnapshotError, verified_package_path
 from .initramfs import CpioEntry, encode_cpio_newc, extract_allowlisted_entries
 from .manifest import load_manifest, resolve_input_file, sha256_file
 from .native_boot import _import_frico_native, build_native_boot_qemu_command
 from .runner import _decompress_gzip_kernel, _terminate_process_group
-
 
 MIB = 1024 * 1024
 MAX_DISK = 1024 * MIB
@@ -258,18 +259,37 @@ def checked_bundle(bundle: Path, expected_manifest_sha256: str):
     return entries, index, len(target["staged_files"]), dir_count
 
 
+@contextmanager
+def verified_bootstrap_input(
+    path: Path, size: int, digest: str, failure: str, *, scratch: Path,
+) -> Iterator[Path]:
+    """Open a confined source and yield only the private Rust-verified bytes."""
+    # The Rust snapshot API takes a path; never give it the caller's ancestors.
+    with directory(path.parent) as parent:
+        data, _ = read_at(parent, path.name, size)
+    if len(data) != size or not isinstance(digest, str) or not SHA256.fullmatch(digest):
+        raise ComposeError(failure)
+    with tempfile.TemporaryDirectory(prefix="bootstrap-", dir=scratch) as temporary:
+        candidate = Path(temporary) / path.name
+        candidate.write_bytes(data)
+        try:
+            with verified_package_path(
+                candidate, size, digest, follow_symlinks=False, directory=scratch,
+            ) as admitted:
+                yield admitted
+        except PackageSnapshotError:
+            raise ComposeError(failure) from None
+
+
 def prepare_bootstrap(bundle: Path, bundle_sha256: str, inputs: Path, scratch: Path, nonce: str, metadata: bool):
     target, index, leaf_count, dir_count = checked_bundle(bundle, bundle_sha256)
     manifest = load_manifest()
     kernel = manifest.select_kernel("phoenix-7.2-15")
-    with directory(bundle / "board") as parent:
-        kernel_gz, _ = read_at(parent, "Image.gz", kernel.size)
-    if len(kernel_gz) != kernel.size or hashlib.sha256(kernel_gz).hexdigest() != kernel.sha256:
-        raise ComposeError("kernel_pin")
-    compressed = scratch / "Image.gz"
-    compressed.write_bytes(kernel_gz)
     image = scratch / "Image"
-    _decompress_gzip_kernel(compressed, image)
+    with verified_bootstrap_input(
+        bundle / "board/Image.gz", kernel.size, kernel.sha256, "kernel_pin", scratch=scratch,
+    ) as compressed:
+        _decompress_gzip_kernel(compressed, image)
     if sha256_file(image) != (kernel.decompressed_size, kernel.decompressed_sha256):
         raise ComposeError("kernel_pin")
     pins = {package.name: vars(package) for package in manifest.packages}
@@ -293,13 +313,10 @@ def prepare_bootstrap(bundle: Path, bundle_sha256: str, inputs: Path, scratch: P
         archive = resolve_input_file(inputs, pin["filename"], ("holo", "packages", pin["repo"]))
         if archive is None:
             raise ComposeError(f"missing_bootstrap_{name}")
-        with directory(archive.parent) as parent:
-            data, _ = read_at(parent, archive.name, pin["size"])
-        if len(data) != pin["size"] or hashlib.sha256(data).hexdigest() != pin["sha256"]:
-            raise ComposeError(f"bootstrap_pin_{name}")
-        staged = scratch / archive.name
-        staged.write_bytes(data)
-        entries.extend(extract_allowlisted_entries(staged, allowed))
+        with verified_bootstrap_input(
+            archive, pin["size"], pin["sha256"], f"bootstrap_pin_{name}", scratch=scratch,
+        ) as staged:
+            entries.extend(extract_allowlisted_entries(staged, allowed))
     script = Path(__file__).with_name("guest_compose_guest.sh").read_bytes()
     entries.extend((
         CpioEntry("init", stat.S_IFREG | 0o755, script),
