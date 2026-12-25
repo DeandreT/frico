@@ -31,16 +31,27 @@ class DspHelperIdentity:
 # Offline build recipe: target/docs/pico4-dsp-runtime.md. Verification never
 # trusts an identity supplied by the staged manifest or by the caller.
 DSP_RUNTIME_ELF = DspHelperIdentity(
-    "0718905731338c88bdd8f3313231f9eeb74098f59a53804012691eb204c7b6b3",
-    586088,
+    "ede77f3cc399ed53f00f6b3630e065b45698802e4aa70146807c45b8e90861d9",
+    587864,
     "aarch64",
+)
+# Previously staged Rust DSP ELF; verify existing stages, never select for new staging.
+_PREVIOUS_RUST_HELPERS = (
+    DspHelperIdentity(
+        "0718905731338c88bdd8f3313231f9eeb74098f59a53804012691eb204c7b6b3",
+        586088,
+        "aarch64",
+    ),
 )
 DSP_RUNTIME_LEGACY = DspHelperIdentity(
     "00016eca8143cd92b9650ed6dc987948243462e7db429fbd17c2def1d3ae853a",
     38245,
     None,
 )
-MAX_DSP_RUNTIME_HELPER_BYTES = DSP_RUNTIME_ELF.size
+MAX_DSP_RUNTIME_HELPER_BYTES = max(
+    identity.size
+    for identity in (DSP_RUNTIME_ELF, *_PREVIOUS_RUST_HELPERS, DSP_RUNTIME_LEGACY)
+)
 
 
 class DspHelperAssetError(RuntimeError):
@@ -48,8 +59,8 @@ class DspHelperAssetError(RuntimeError):
 
 
 def dsp_helper_identity(sha256: object) -> DspHelperIdentity | None:
-    """Resolve an independently pinned identity, including the read-only legacy role."""
-    for identity in (DSP_RUNTIME_ELF, DSP_RUNTIME_LEGACY):
+    """Resolve an independently pinned identity, including read-only historical roles."""
+    for identity in (DSP_RUNTIME_ELF, *_PREVIOUS_RUST_HELPERS, DSP_RUNTIME_LEGACY):
         if sha256 == identity.sha256:
             return identity
     return None

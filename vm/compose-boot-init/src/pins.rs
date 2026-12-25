@@ -5,8 +5,8 @@ use crate::{Check, POLICY, digest, is_hex};
 pub const LENGTH: u64 = 1024 * 1024 * 1024;
 pub const SUBVOL: u64 = 5;
 pub const ROOT_INDEX: &str = "8599d5a04e591ff532419e63bbeffc0a1909c4199a5145fd35a62aa38589b0e0";
-pub const TARGET_TREE: &str = "89075495e212a8ce19737f9cdd70812994b098c497992e525e6321f4267296c7";
-pub const TARGET_INDEX: &str = "01ec517b7683bee9d94ac2d75157cc619063b1765eddfa2b47eec3162000ed6a";
+pub const TARGET_TREE: &str = "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8";
+pub const TARGET_INDEX: &str = "cf81db9930f3a95bec4eb4a1f22c685bb2b3119f59e80a64b33d97830ac64846";
 pub const EXECUTOR_SHA: &str = "de19c0a9d52625a19d054a647b8d0aa3266ba0664f99d4beecfd246e61ffba2e";
 pub const SHUTDOWN_SHA: &str = "fc338bce163ce072871aefaa43df78c79de1db7693e4da873c28e51cc7073b42";
 pub const INTERPRETER: &str = "/lib/ld-linux-aarch64.so.1";
@@ -98,7 +98,7 @@ mod tests {
         let nonce = "a".repeat(32);
         let expected_context = digest(
             format!(
-                "foss-compose-boot-v1\n{nonce}\n1073741824\n5\n{}\n{ROOT_INDEX}\n89075495e212a8ce19737f9cdd70812994b098c497992e525e6321f4267296c7\n{TARGET_INDEX}\n{}\n",
+                "foss-compose-boot-v1\n{nonce}\n1073741824\n5\n{}\n{ROOT_INDEX}\naa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8\n{TARGET_INDEX}\n{}\n",
                 pins.volume, pins.witness
             )
             .as_bytes(),

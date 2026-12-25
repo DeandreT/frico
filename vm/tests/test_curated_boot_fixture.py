@@ -320,7 +320,7 @@ class CuratedFixtureLeaseTests(_StubSealedVolumeMixin):
         self.assertFalse(hasattr(fixture.CURATED_BOOT_WITNESS, "target_context_manifest_pin_sha256"))
         self.assertEqual(
             fixture.CURATED_BOOT_WITNESS.target_tree_sha256,
-            "89075495e212a8ce19737f9cdd70812994b098c497992e525e6321f4267296c7",
+            "aa6cb2f533ec53ddc663ff2ccefefe5febefb81d1b0fb975b0f59da015a044d8",
         )
         repo = Path(__file__).resolve().parents[2]
         for rel in (

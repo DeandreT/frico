@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
@@ -22,6 +23,16 @@ DT = "proc/device-tree/compatible"
 SOC = "sys/kernel/debug/qcom_socinfo"
 RPROC = "sys/class/remoteproc"
 PLATFORM = "sys/bus/platform"
+VA_MACRO_DEV = "3370000.codec"
+VA_MACRO_SYS = f"sys/devices/platform/soc@0/{VA_MACRO_DEV}"
+Q6_CAL_DEV = "17300000.remoteproc:glink-edge:apr:service@8:calibration"
+Q6_CAL_SYS = (
+    "sys/devices/platform/soc@0/17300000.remoteproc/"
+    "17300000.remoteproc:glink-edge/"
+    "17300000.remoteproc:glink-edge.apr.-1.-1/"
+    "17300000.remoteproc:glink-edge:apr:service@8/"
+    f"{Q6_CAL_DEV}"
+)
 EXPORT = "run/pico4/audio-calibration.bin"
 HONESTY_FLAGS = ("hardware_verified", "dsp_boot_performed", "sysfs_writes_performed", "services_activated", "live_imu_or_audio_verified")
 
@@ -100,11 +111,15 @@ def fixture(root: Path, *, var_mnt: bool = False) -> None:
             write(root, f"{sysfs}/{field}", value + "\n")
         link(root, f"{RPROC}/remoteproc{number}", f"../../devices/platform/soc@0/{subsystem}/remoteproc{number}")
         write(root, f"dev/fastrpc-{node}", b"")
-    for driver, device in (("va_macro", "3370000.codec"), ("q6calibration-pico4", "qcom:calibration")):
-        (root / f"{PLATFORM}/drivers" / driver).mkdir(parents=True)
-        link(root, f"sys/devices/platform/soc@0/{device}/driver", f"../../../../bus/platform/drivers/{driver}")
-        link(root, f"{PLATFORM}/devices/{device}", f"../../../devices/platform/soc@0/{device}")
-    (root / "proc/asound/PICO4").mkdir(parents=True)
+    for driver, device, sys_dev, up in (
+        ("va_macro", VA_MACRO_DEV, VA_MACRO_SYS, "../../../../"),
+        ("pico4-q6-calibration", Q6_CAL_DEV, Q6_CAL_SYS, "../../../../../../../../"),
+    ):
+        (root / f"{PLATFORM}/drivers" / driver).mkdir(parents=True, exist_ok=True)
+        link(root, f"{sys_dev}/driver", f"{up}bus/platform/drivers/{driver}")
+        link(root, f"{PLATFORM}/devices/{device}", f"../../../{sys_dev.removeprefix('sys/')}")
+    write(root, "proc/asound/card0/id", "PICO4\n")
+    link(root, "proc/asound/PICO4", "card0")
 
 
 def statuses(report: dict[str, Any], section: str, category: str) -> dict[str, dict[str, Any]]:
@@ -304,9 +319,9 @@ class RustDspRuntimeTests(unittest.TestCase):
             self.assertTrue(report["adsp_audio"]["calibration_export_ready"])
             self.assertTrue(report["operating_state_signals_active"])
             (root / EXPORT).unlink()
-            (root / "proc/asound/PICO4").rmdir()
+            (root / "proc/asound/PICO4").unlink()
             (root / "mnt/vendor/persist/picoconfig/audiotype").unlink()
-            for dev in ("3370000.codec", "qcom:calibration"):
+            for dev in (VA_MACRO_DEV, Q6_CAL_DEV):
                 (root / f"{PLATFORM}/devices/{dev}/driver").unlink()
             report = self.check(root, "adsp")
             self.assertFalse(report["operating_state_signals_active"])
@@ -368,6 +383,159 @@ class RustDspRuntimeTests(unittest.TestCase):
             write(root, real_dt, b"qcom,sm8250-mtp\0qcom,sm8250\0")
             report = self.check(root, "adsp", code=2)
             self.assertFalse(report["adsp_audio"]["operating_state_active"])
+
+    def test_audio_platform_driver_and_alsa_card_identity_refusals(self) -> None:
+        def remove_any(path: Path) -> None:
+            if path.is_symlink() or path.is_file() or path.exists():
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+
+        def expect_adsp_fail(root: Path, item_id: str, expected_status: str) -> dict[str, Any]:
+            report = self.check(root, "adsp")
+            self.assertTrue(report["static_requirements_met"])
+            self.assertFalse(report["operating_state_signals_active"])
+            self.assertFalse(report["adsp_audio"]["operating_state_active"])
+            item = statuses(report, "adsp_audio", "operating_state")[item_id]
+            self.assertIs(item["ok"], False)
+            self.assertEqual(item["status"], expected_status)
+            return report
+
+        with tempfile.TemporaryDirectory(prefix="frico-dsp-audio-id-") as temp:
+            base = Path(temp) / "base"
+            fixture(base)
+
+            # Positive: card0 and non-zero card1 with matching PICO4 id and exact driver bindings.
+            report = self.check(base, "adsp")
+            self.assertTrue(report["operating_state_signals_active"])
+            self.assertTrue(report["adsp_audio"]["operating_state_active"])
+            operating = statuses(report, "adsp_audio", "operating_state")
+            self.assertEqual(operating["lpass_va_macro_binding"]["logical_path"], f"/{PLATFORM}/devices/{VA_MACRO_DEV}")
+            self.assertEqual(operating["q6calibration_binding"]["logical_path"], f"/{PLATFORM}/devices/{Q6_CAL_DEV}")
+            self.assertEqual(operating["alsa_pico4_card"]["logical_path"], "/proc/asound/PICO4")
+
+            root_card1 = Path(temp) / "card1"
+            shutil.copytree(base, root_card1, symlinks=True)
+            (root_card1 / "proc/asound/PICO4").unlink()
+            write(root_card1, "proc/asound/card1/id", "PICO4\n")
+            link(root_card1, "proc/asound/PICO4", "card1")
+            self.assertTrue(self.check(root_card1, "adsp")["adsp_audio"]["operating_state_active"])
+
+            # Unrelated calibration device (qcom:calibration) cannot satisfy exact Phoenix calibration device.
+            root_unrel = Path(temp) / "unrelated-cal"
+            shutil.copytree(base, root_unrel, symlinks=True)
+            (root_unrel / f"{PLATFORM}/devices/{Q6_CAL_DEV}").unlink()
+            link(root_unrel, "sys/devices/platform/soc@0/qcom:calibration/driver", "../../../../bus/platform/drivers/pico4-q6-calibration")
+            link(root_unrel, f"{PLATFORM}/devices/qcom:calibration", "../../../devices/platform/soc@0/qcom:calibration")
+            expect_adsp_fail(root_unrel, "q6calibration_binding", "device_absent")
+
+            # Wrong drivers, unproved aliases (including q6calibration-pico4 & lpass-va-macro), and alias symlinks.
+            for label, item_id, sys_dev, up, bad_driver, alias_to in (
+                ("cal-c-file-alias", "q6calibration_binding", Q6_CAL_SYS, "../../../../../../../../", "q6calibration-pico4", None),
+                ("cal-symlink-alias", "q6calibration_binding", Q6_CAL_SYS, "../../../../../../../../", "q6calibration-pico4", "pico4-q6-calibration"),
+                ("va-wrong-alias", "lpass_va_macro_binding", VA_MACRO_SYS, "../../../../", "lpass-va-macro", None),
+                ("va-symlink-alias", "lpass_va_macro_binding", VA_MACRO_SYS, "../../../../", "lpass-va-macro", "va_macro"),
+            ):
+                root = Path(temp) / label
+                shutil.copytree(base, root, symlinks=True)
+                drv_dir = root / f"{PLATFORM}/drivers/{bad_driver}"
+                if alias_to is None:
+                    drv_dir.mkdir(parents=True, exist_ok=True)
+                else:
+                    drv_dir.symlink_to(alias_to)
+                link_path = root / f"{sys_dev}/driver"
+                link_path.unlink()
+                link_path.symlink_to(f"{up}bus/platform/drivers/{bad_driver}")
+                expect_adsp_fail(root, item_id, "wrong_driver")
+
+            # Driver directory redirected to another driver, or device symlink hijacked to unrelated device.
+            root_redir = Path(temp) / "driver-redir"
+            shutil.copytree(base, root_redir, symlinks=True)
+            (root_redir / f"{PLATFORM}/drivers/dummy").mkdir(parents=True)
+            (root_redir / f"{PLATFORM}/drivers/pico4-q6-calibration").rmdir()
+            (root_redir / f"{PLATFORM}/drivers/pico4-q6-calibration").symlink_to("dummy")
+            expect_adsp_fail(root_redir, "q6calibration_binding", "wrong_driver")
+
+            root_hijack = Path(temp) / "device-hijack"
+            shutil.copytree(base, root_hijack, symlinks=True)
+            link(root_hijack, "sys/devices/platform/soc@0/unrelated.codec/driver", "../../../../bus/platform/drivers/va_macro")
+            (root_hijack / f"{PLATFORM}/devices/{VA_MACRO_DEV}").unlink()
+            link(root_hijack, f"{PLATFORM}/devices/{VA_MACRO_DEV}", "../../../devices/platform/soc@0/unrelated.codec")
+            expect_adsp_fail(root_hijack, "lpass_va_macro_binding", "wrong_device_target")
+
+            # Fake files, fake directories, dangling driver links, and escapes on platform bindings.
+            for label, item_id, sys_dev, mode, expected in (
+                ("va-driver-file", "lpass_va_macro_binding", VA_MACRO_SYS, "file", "wrong_kind"),
+                ("va-driver-dir", "lpass_va_macro_binding", VA_MACRO_SYS, "dir", "wrong_kind"),
+                ("va-driver-dangling", "lpass_va_macro_binding", VA_MACRO_SYS, "dangling", "unbound_reprobe_required"),
+                ("va-driver-escape", "lpass_va_macro_binding", VA_MACRO_SYS, "escape", "blocked"),
+                ("cal-driver-escape", "q6calibration_binding", Q6_CAL_SYS, "escape", "blocked"),
+            ):
+                root = Path(temp) / label
+                shutil.copytree(base, root, symlinks=True)
+                target = root / f"{sys_dev}/driver"
+                target.unlink()
+                if mode == "file":
+                    target.write_text("va_macro\n", encoding="utf-8")
+                elif mode == "dir":
+                    target.mkdir()
+                elif mode == "dangling":
+                    target.symlink_to("../../../../bus/platform/drivers/missing_driver")
+                else:
+                    target.symlink_to("../" * 14 + "outside")
+                expect_adsp_fail(root, item_id, expected)
+
+            # Fake regular file at platform driver directory or device entry.
+            root_drv_file = Path(temp) / "driver-regfile"
+            shutil.copytree(base, root_drv_file, symlinks=True)
+            (root_drv_file / f"{PLATFORM}/drivers/va_macro").rmdir()
+            write(root_drv_file, f"{PLATFORM}/drivers/va_macro", "fake\n")
+            expect_adsp_fail(root_drv_file, "lpass_va_macro_binding", "wrong_kind")
+
+            # ALSA card refusals: bare dir (empty or with id), wrong target, wrong/missing/symlinked id, file, escape.
+            alsa_cases = [
+                ("alsa-regfile", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/PICO4", "PICO4\n")), "wrong_kind"),
+                ("alsa-bare-empty-dir", lambda r: (remove_any(r / "proc/asound/PICO4"), (r / "proc/asound/PICO4").mkdir()), "wrong_card_target"),
+                ("alsa-bare-dir-with-id", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/PICO4/id", "PICO4\n")), "wrong_card_target"),
+                ("alsa-wrong-dir-target", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/fake/id", "PICO4\n"), link(r, "proc/asound/PICO4", "fake")), "wrong_card_target"),
+                ("alsa-out-of-asound-target", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "tmp/card0/id", "PICO4\n"), link(r, "proc/asound/PICO4", "/tmp/card0")), "wrong_card_target"),
+                ("alsa-leading-zero-card", lambda r: (remove_any(r / "proc/asound/PICO4"), write(r, "proc/asound/card00/id", "PICO4\n"), link(r, "proc/asound/PICO4", "card00")), "wrong_card_target"),
+                ("alsa-dangling", lambda r: (remove_any(r / "proc/asound/PICO4"), link(r, "proc/asound/PICO4", "card9")), "dangling_symlink"),
+                ("alsa-card-regfile", lambda r: (remove_any(r / "proc/asound/card0"), write(r, "proc/asound/card0", "PICO4\n")), "wrong_kind"),
+                ("alsa-missing-id", lambda r: (r / "proc/asound/card0/id").unlink(), "missing_card_id"),
+                ("alsa-wrong-id", lambda r: write(r, "proc/asound/card0/id", "SENTINEL_OTHER_CARD\n"), "wrong_card_id"),
+                ("alsa-padded-id", lambda r: write(r, "proc/asound/card0/id", " PICO4\n"), "wrong_card_id"),
+                ("alsa-empty-id", lambda r: write(r, "proc/asound/card0/id", b""), "empty_file"),
+                ("alsa-oversized-id", lambda r: write(r, "proc/asound/card0/id", b"P" * 65), "oversized"),
+                ("alsa-symlink-id", lambda r: ((r / "proc/asound/card0/id").unlink(), write(r, "tmp/fake_id", "PICO4\n"), link(r, "proc/asound/card0/id", "/tmp/fake_id")), "wrong_kind"),
+                ("alsa-escape-card", lambda r: (remove_any(r / "proc/asound/PICO4"), link(r, "proc/asound/PICO4", "../" * 10 + "outside")), "blocked"),
+                ("alsa-escape-id", lambda r: ((r / "proc/asound/card0/id").unlink(), link(r, "proc/asound/card0/id", "../" * 10 + "outside")), "blocked"),
+            ]
+            for label, mutate, expected in alsa_cases:
+                root = Path(temp) / label
+                shutil.copytree(base, root, symlinks=True)
+                mutate(root)
+                bad_report = expect_adsp_fail(root, "alsa_pico4_card", expected)
+                self.assertNotIn("SENTINEL_OTHER_CARD", json.dumps(bad_report))
+
+            # FIFO placeholders must never block and must fail closed as wrong_kind.
+            fifo_cases = [
+                ("fifo-alsa-link", "alsa_pico4_card", "proc/asound/PICO4"),
+                ("fifo-alsa-card", "alsa_pico4_card", "proc/asound/card0"),
+                ("fifo-alsa-id", "alsa_pico4_card", "proc/asound/card0/id"),
+                ("fifo-va-driver", "lpass_va_macro_binding", f"{VA_MACRO_SYS}/driver"),
+                ("fifo-va-drvdir", "lpass_va_macro_binding", f"{PLATFORM}/drivers/va_macro"),
+                ("fifo-cal-driver", "q6calibration_binding", f"{Q6_CAL_SYS}/driver"),
+                ("fifo-fastrpc-adsp", "adsp_fastrpc_node", "dev/fastrpc-adsp"),
+            ]
+            for label, item_id, rel in fifo_cases:
+                root = Path(temp) / label
+                shutil.copytree(base, root, symlinks=True)
+                target = root / rel
+                remove_any(target)
+                os.mkfifo(target)
+                expect_adsp_fail(root, item_id, "wrong_kind")
 
 
 if __name__ == "__main__":

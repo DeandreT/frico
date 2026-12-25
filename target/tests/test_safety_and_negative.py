@@ -785,15 +785,28 @@ stage_pico4_target(Path({str(pkg_dir)!r}), Path({str(out_dir)!r}), selections_ov
         from unittest import mock
 
         from frico_target.dsp_helper_asset import (
+            DSP_RUNTIME_ELF,
             DSP_RUNTIME_HELPER_REL,
             DSP_RUNTIME_INPUT_ENV,
+            DSP_RUNTIME_LEGACY,
+            MAX_DSP_RUNTIME_HELPER_BYTES,
             DspHelperAssetError,
+            dsp_helper_identity,
             is_static_aarch64_dsp_elf,
             load_trusted_dsp_runtime_payload,
         )
         import frico_target.stager as stager_mod
         from frico_target.stager import compute_overlay_tree_sha256, plan_target_staging
         from test_staging_and_system_handoff import _synthetic_curated_catalog
+
+        historical_rust_sha = "0718905731338c88bdd8f3313231f9eeb74098f59a53804012691eb204c7b6b3"
+        self.assertNotEqual(DSP_RUNTIME_ELF.sha256, historical_rust_sha)
+        historical_id = dsp_helper_identity(historical_rust_sha)
+        self.assertIsNotNone(historical_id)
+        assert historical_id is not None
+        self.assertEqual((historical_id.size, historical_id.elf_arch), (586088, "aarch64"))
+        self.assertEqual(dsp_helper_identity(DSP_RUNTIME_LEGACY.sha256), DSP_RUNTIME_LEGACY)
+        self.assertGreaterEqual(MAX_DSP_RUNTIME_HELPER_BYTES, historical_id.size)
 
         trusted_bytes, trusted_sha = load_trusted_dsp_runtime_payload()
         self.assertTrue(is_static_aarch64_dsp_elf(trusted_bytes))
