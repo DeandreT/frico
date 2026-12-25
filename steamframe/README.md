@@ -96,7 +96,7 @@ and matching prebuilt Linux `frico-rs`. Use the Python environment's
 - `build_systemd_initramfs(..., extra_entries=...)` validates the ARM64 kernel header and SHA-256, adds only `/dev/console` and `/dev/null` plus optional `extra_entries`, and writes via `O_CREAT | O_EXCL | O_NOFOLLOW`.
 - `evaluate_systemd_console(manifest, parsed, *, qemu_exit_code, timed_out, check_kernel_prefix=True)` supports callers booting a separately verified kernel by setting `check_kernel_prefix=False` while keeping all userspace, PID 1, member digest, service, and clean poweroff checks enabled.
 - Integrity vs. trust: SHA-256 checks verify local files against the loaded manifest. Upstream provenance and `packages.lock` alignment apply only to the shipped manifest ([manifests/steamframe_systemd_257_foss.json](manifests/steamframe_systemd_257_foss.json)), not custom manifests.
-- Non-deployment test artifacts: the smoke units (`frico-steamframe-smoke.target` with `SuccessAction=poweroff` and a deliberate `exit 42` failure unit) and synthetic `etc/machine-id` are QEMU verification fixtures only. Pass `include_smoke_units=False` and `include_test_machine_id=False` when building custom rootfs layouts.
+- Non-deployment test artifacts: the smoke units (`frico-steamframe-smoke.target` with `SuccessAction=poweroff`, a deliberate `exit 42` failure unit, and the locked static ARM64 Rust helper `/usr/libexec/frico/frico-steamframe-smoke` built offline from `steamframe/guest-smoke/`) and synthetic `etc/machine-id` are QEMU verification fixtures only. Pass `include_smoke_units=False` and `include_test_machine_id=False` when building custom rootfs layouts (no smoke helper or Cargo build runs when `include_smoke_units=False`).
 
 ## Offline Tests
 

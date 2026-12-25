@@ -338,3 +338,41 @@ def write_pacman_db_tar_zst(path: Path, pkg_descs: list[tuple[str, str]]) -> Pat
             tf.addfile(ti, io.BytesIO(data))
     path.write_bytes(zstd.compress(buf.getvalue()))
     return path
+
+
+def synthetic_static_aarch64_smoke_elf() -> bytes:
+    """Create a minimal valid static AArch64 ET_EXEC ELF64 fixture for fast unit tests."""
+    data = bytearray(128)
+    data[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        data,
+        16,
+        2,  # ET_EXEC
+        EM_AARCH64,
+        1,
+        0x400078,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    struct.pack_into(
+        "<IIQQQQQQ",
+        data,
+        64,
+        PT_LOAD,
+        5,  # PF_R | PF_X
+        0,
+        0x400000,
+        0,
+        len(data),
+        len(data),
+        4096,
+    )
+    return bytes(data)

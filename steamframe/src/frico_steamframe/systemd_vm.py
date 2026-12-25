@@ -39,7 +39,12 @@ import tempfile
 import time
 from typing import Any, Protocol, cast
 
-from . import _systemd_console, _systemd_guest_units, _systemd_manifest
+from . import (
+    _systemd_console,
+    _systemd_guest_helper,
+    _systemd_guest_units,
+    _systemd_manifest,
+)
 
 # Preserve the original module access paths for these definitions.
 ANSI_ESCAPE_RE = _systemd_console.ANSI_ESCAPE_RE
@@ -48,12 +53,10 @@ ParsedSystemdConsole = _systemd_console.ParsedSystemdConsole
 evaluate_systemd_console = _systemd_console.evaluate_systemd_console
 parse_systemd_console = _systemd_console.parse_systemd_console
 BASE_GUEST_DIRS = _systemd_guest_units.BASE_GUEST_DIRS
-FRICO_FAIL_SCRIPT = _systemd_guest_units.FRICO_FAIL_SCRIPT
 FRICO_FAIL_SERVICE = _systemd_guest_units.FRICO_FAIL_SERVICE
-FRICO_OK_SCRIPT = _systemd_guest_units.FRICO_OK_SCRIPT
 FRICO_OK_SERVICE = _systemd_guest_units.FRICO_OK_SERVICE
-FRICO_REPORT_SCRIPT = _systemd_guest_units.FRICO_REPORT_SCRIPT
 FRICO_REPORT_SERVICE = _systemd_guest_units.FRICO_REPORT_SERVICE
+FRICO_SMOKE_HELPER_RELPATH = _systemd_guest_units.FRICO_SMOKE_HELPER_RELPATH
 FRICO_SMOKE_TARGET = _systemd_guest_units.FRICO_SMOKE_TARGET
 MINIMAL_NSSWITCH_CONF = _systemd_guest_units.MINIMAL_NSSWITCH_CONF
 ALLOWED_PACKAGE_ARCHES = _systemd_manifest.ALLOWED_PACKAGE_ARCHES
@@ -449,12 +452,12 @@ def _verify_systemd_inputs(
     )
 
 
-# Original MIT-licensed Frico systemd verification units and scripts.
+# Original MIT-licensed Frico systemd verification units and static guest helper.
 # NON-DEPLOYMENT VERIFICATION ARTIFACTS: auto-poweroff isolated QEMU test target only.
 
 
-def build_frico_systemd_unit_entries() -> list[Any]:
-    """Return modular CpioEntry objects for the non-deployment Frico smoke target, services, and scripts.
+def build_frico_systemd_unit_entries(*, scratch: Path | None = None) -> list[Any]:
+    """Return modular CpioEntry objects for the non-deployment Frico smoke target, services, and static helper.
 
     NON-DEPLOYMENT ARTIFACTS: these units link ``default.target`` to an auto-poweroff
     verification target and include a deliberate failure service (``exit 42``). Do not
@@ -462,6 +465,8 @@ def build_frico_systemd_unit_entries() -> list[Any]:
     """
     _, vm_initramfs = _import_vm_helpers()
     CpioEntry = vm_initramfs.CpioEntry
+    helper_bytes = _systemd_guest_helper._build_steamframe_smoke_helper(scratch)
+    _systemd_guest_helper._validate_smoke_elf(helper_bytes)
     return [
         CpioEntry(
             path="etc/systemd/system/frico-steamframe-smoke.target",
@@ -489,19 +494,9 @@ def build_frico_systemd_unit_entries() -> list[Any]:
             data=FRICO_REPORT_SERVICE.encode("utf-8"),
         ),
         CpioEntry(
-            path="usr/libexec/frico/frico-steamframe-ok.sh",
+            path=FRICO_SMOKE_HELPER_RELPATH,
             mode=stat.S_IFREG | 0o755,
-            data=FRICO_OK_SCRIPT.encode("utf-8"),
-        ),
-        CpioEntry(
-            path="usr/libexec/frico/frico-steamframe-fail.sh",
-            mode=stat.S_IFREG | 0o755,
-            data=FRICO_FAIL_SCRIPT.encode("utf-8"),
-        ),
-        CpioEntry(
-            path="usr/libexec/frico/frico-steamframe-report.sh",
-            mode=stat.S_IFREG | 0o755,
-            data=FRICO_REPORT_SCRIPT.encode("utf-8"),
+            data=helper_bytes,
         ),
     ]
 
@@ -666,6 +661,7 @@ def _build_verified_guest_bundle(
     *,
     include_smoke_units: bool = True,
     include_test_machine_id: bool = True,
+    smoke_scratch: Path | None = None,
 ) -> _VerifiedGuestBundle:
     """Verify packages at extraction and build devtmpfs-ready guest CpioEntry items (no kernel, no char devices)."""
     _, vm_initramfs = _import_vm_helpers()
@@ -674,7 +670,11 @@ def _build_verified_guest_bundle(
     extracted, verified_members = collect_systemd_userspace_entries(
         manifest, inputs_dir
     )
-    unit_entries = build_frico_systemd_unit_entries() if include_smoke_units else []
+    unit_entries = (
+        build_frico_systemd_unit_entries(scratch=smoke_scratch)
+        if include_smoke_units
+        else []
+    )
 
     base_settings: list[Any] = [
         CpioEntry(path="bin", mode=stat.S_IFLNK | 0o777, data=b"usr/bin"),
@@ -780,11 +780,19 @@ def _write_systemd_initramfs(
 ) -> SystemdInitramfsReport:
     vm_manifest, vm_initramfs = _import_vm_helpers()
     CpioEntry = vm_initramfs.CpioEntry
+    candidate_scratch = output_path.parent
+    smoke_scratch = (
+        candidate_scratch
+        if candidate_scratch.is_dir()
+        and not _systemd_guest_helper._is_inside_repo(candidate_scratch)
+        else None
+    )
     bundle = _build_verified_guest_bundle(
         manifest,
         inputs_dir,
         include_smoke_units=True,
         include_test_machine_id=True,
+        smoke_scratch=smoke_scratch,
     )
 
     initramfs_dev_nodes = [
