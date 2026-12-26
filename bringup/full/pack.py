@@ -142,10 +142,13 @@ def pack(
             "esp.mount",
             "efi.mount",
             "steamos-offload.target",
+            # Stock udev requests this on every UDC add, including coldplug.
+            # The initramfs ACM function already owns the controller.
+            "usb-gadget.target",
         ):
             name = f"private/etc/systemd/system/{unit}"
             if name in paths:
-                raise ValueError(f"conflicting mount unit {unit}")
+                raise ValueError(f"conflicting system unit {unit}")
             archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
     archive += [
         CpioEntry("init", stat.S_IFREG | 0o755, binary),
