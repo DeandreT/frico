@@ -107,8 +107,33 @@ enum Coverage {
     Conflicting,
 }
 
+/// Stock A8110 header values are loader metadata. They overlap for the actual
+/// Image and must never enter the ARM64 physical range arithmetic.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct Header {
+    page_size: u64,
+    pub kernel_addr: u64,
+    pub ramdisk_addr: u64,
+    pub tags_addr: u64,
+    pub dtb_addr: u64,
+}
+
 #[derive(Serialize)]
-pub struct LayoutReport {
+#[serde(untagged)]
+pub(crate) enum LayoutReport {
+    Model(Model),
+    Phoenix {
+        kind: &'static str,
+        fields: Header,
+        dtb_ram_banks: usize,
+        dtb_static_reservations: usize,
+        dtb_dynamic_reservations: usize,
+        physical_handoff_verified: bool,
+    },
+}
+
+#[derive(Serialize)]
+pub(crate) struct Model {
     kind: LayoutKind,
     fields: Layout,
     load_intervals_end_exclusive: BTreeMap<&'static str, Span>,
@@ -292,7 +317,7 @@ pub(crate) fn check_layout(
         !reference || (overlaps.is_empty() && outside.is_empty()),
         "layout: DTB memory contradicts the reference (reserved overlap or outside DT RAM)",
     )?;
-    Ok(LayoutReport {
+    Ok(LayoutReport::Model(Model {
         kind: if reference {
             LayoutKind::CallerNumericReference
         } else {
@@ -308,12 +333,41 @@ pub(crate) fn check_layout(
         dtb_reservation_overlaps: overlaps,
         dtb_dynamic_reservations: dtb.dynamic_reservations,
         physical_handoff_verified: false,
-    })
+    }))
 }
 
 impl LayoutReport {
-    pub(crate) fn fields(&self) -> &Layout {
-        &self.fields
+    pub(crate) fn phoenix(dtb: &Dtb) -> Self {
+        Self::Phoenix {
+            kind: "phoenix-stock-header",
+            fields: Header {
+                page_size: PAGE64,
+                kernel_addr: 0x8000,
+                ramdisk_addr: 0x01000000,
+                tags_addr: 0x100,
+                dtb_addr: 0x01f00000,
+            },
+            dtb_ram_banks: dtb.ram.len(),
+            dtb_static_reservations: dtb.reserved.len(),
+            dtb_dynamic_reservations: dtb.dynamic_reservations,
+            physical_handoff_verified: false,
+        }
+    }
+
+    pub(crate) fn header(&self) -> Header {
+        match self {
+            Self::Phoenix { fields, .. } => *fields,
+            Self::Model(model) => {
+                let l = &model.fields;
+                Header {
+                    page_size: l.page_size,
+                    kernel_addr: l.kernel_addr,
+                    ramdisk_addr: l.ramdisk_addr,
+                    tags_addr: l.tags_addr,
+                    dtb_addr: l.dtb_addr,
+                }
+            }
+        }
     }
 }
 

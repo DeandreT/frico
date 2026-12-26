@@ -25,6 +25,8 @@ struct Request {
     init_sha256: String,
     kernel_format: KernelFormat,
     layout: Option<Vec<u8>>,
+    #[serde(default)]
+    phoenix_stock_header: bool,
     cmdline: String,
     action: Operation,
 }
@@ -81,6 +83,7 @@ fn request(data: &[u8]) -> Result<Report> {
         init_sha256: request.init_sha256,
         kernel_format: request.kernel_format,
         layout: request.layout.map(local_path).transpose()?,
+        phoenix_stock_header: request.phoenix_stock_header,
         cmdline: request.cmdline,
         action,
     })

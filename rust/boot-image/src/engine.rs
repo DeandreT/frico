@@ -61,6 +61,7 @@ pub struct Options<Audit = PathBuf> {
     pub init_sha256: String,
     pub kernel_format: KernelFormat,
     pub layout: Option<PathBuf>,
+    pub phoenix_stock_header: bool,
     pub cmdline: String,
     pub action: Action,
 }
@@ -258,27 +259,35 @@ fn run_inner<Audit>(
         ramdisk: &ramdisk,
         cpio: &cpio,
     };
-    let reference = options
-        .layout
-        .as_ref()
-        .map(|path| read_file(path, PAGE))
-        .transpose()?;
-    let layout = Layout::read(reference.as_deref(), kernel.text_offset)?;
-    let layout = check_layout(
-        layout,
-        &kernel,
-        stored.len(),
-        ramdisk.len(),
-        &dtb,
-        bundle.dtb.len(),
-        reference.is_some(),
-    )?;
-    let verify = |data| container::verify(data, &expected, layout.fields(), &options.cmdline);
+    let layout = if options.phoenix_stock_header {
+        require(
+            options.layout.is_none(),
+            "layout: Phoenix stock header conflicts with numeric layout",
+        )?;
+        LayoutReport::phoenix(&dtb)
+    } else {
+        let reference = options
+            .layout
+            .as_ref()
+            .map(|path| read_file(path, PAGE))
+            .transpose()?;
+        check_layout(
+            Layout::read(reference.as_deref(), kernel.text_offset)?,
+            &kernel,
+            stored.len(),
+            ramdisk.len(),
+            &dtb,
+            bundle.dtb.len(),
+            reference.is_some(),
+        )?
+    };
+    let header = layout.header();
+    let verify = |data| container::verify(data, &expected, &header, &options.cmdline);
     let (image, extraction, evidence, handoff_dtb) = match &options.action {
         Action::Pack { output } => {
-            let image = container::pack(&expected, layout.fields(), &options.cmdline)?;
+            let image = container::pack(&expected, &header, &options.cmdline)?;
             write_fresh(output, &image, |data| {
-                container::verify(data, &expected, layout.fields(), &options.cmdline).map(|_| ())
+                container::verify(data, &expected, &header, &options.cmdline).map(|_| ())
             })?;
             (image, None, None, None)
         }

@@ -4,7 +4,7 @@
 use sha1::{Digest, Sha1};
 
 use crate::binary::{le32, le64};
-use crate::layout::Layout;
+use crate::layout::Header;
 use crate::payload::{boot_args, check_gzip};
 use crate::{Error, MAX_DTB, MAX_IMAGE, MAX_RAMDISK, MIB, PAGE, Result, require};
 
@@ -40,7 +40,7 @@ fn padded_field(bytes: &[u8], expected: &[u8]) -> bool {
     bytes.strip_prefix(expected).is_some_and(zero)
 }
 
-pub(crate) fn pack(expected: &Expected<'_>, layout: &Layout, args: &str) -> Result<Vec<u8>> {
+pub(crate) fn pack(expected: &Expected<'_>, layout: &Header, args: &str) -> Result<Vec<u8>> {
     boot_args(args, true)?;
     let sections = [expected.kernel, expected.ramdisk, expected.dtb];
     let size = PAGE
@@ -115,7 +115,7 @@ fn section<'a>(image: &'a [u8], offset: &mut usize, size: usize, limit: usize) -
 pub(crate) fn verify<'a>(
     image: &'a [u8],
     expected: &Expected<'_>,
-    layout: &Layout,
+    layout: &Header,
     args: &str,
 ) -> Result<Sections<'a>> {
     require(

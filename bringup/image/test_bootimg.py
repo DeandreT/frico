@@ -364,6 +364,36 @@ class WrapperTests(unittest.TestCase):
             )
             self.assertEqual(_run(f.verify("gzip"), f.fake_audit), report)
 
+    def test_phoenix_header_is_independent_of_runtime_placement(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            f = Fixture(Path(folder))
+            kernel = bytearray(_kernel())
+            struct.pack_into("<QQ", kernel, 8, 0, 98_435_072)
+            f.replace_kernel(bytes(kernel))
+            flag = "--phoenix-stock-header"
+            with self.assertRaises(SystemExit) as conflict:
+                _invoke([*f.pack(), flag, *f.layout()], f.fake_audit)
+            self.assertEqual(conflict.exception.code, 2)
+            report = _run([*f.pack(), flag], f.fake_audit)
+            data = bytearray(f.image.read_bytes())
+            for offset, fmt, value in (
+                (12, "<I", 0x8000),
+                (20, "<I", 0x01000000),
+                (32, "<I", 0x100),
+                (1652, "<Q", 0x01F00000),
+            ):
+                self.assertEqual(struct.unpack_from(fmt, data, offset)[0], value)
+            layout = report["layout"]
+            assert isinstance(layout, dict)
+            self.assertEqual(layout["kind"], "phoenix-stock-header")
+            self.assertIs(layout["physical_handoff_verified"], False)
+            self.assertNotIn("load_intervals_end_exclusive", layout)
+            self.assertEqual(_run([*f.verify(), flag], f.fake_audit), report)
+            self._refused(_invoke(f.verify(), f.fake_audit))
+            data[32] ^= 1
+            f.image.write_bytes(data)
+            self._refused(_invoke([*f.verify(), flag], f.fake_audit))
+
     def test_layout_dtb_memory_and_reservations(self) -> None:
         detail = "layout: invalid or conflicting diagnostic layout"
         conflict = "layout: DTB memory contradicts the reference (reserved overlap or outside DT RAM)"

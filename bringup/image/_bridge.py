@@ -99,7 +99,7 @@ class VerifyRequest(TypedDict):
 Action = PackRequest | VerifyRequest
 
 
-class Request(TypedDict):
+class _RequestCore(TypedDict):
     protocol: Literal["frico.boot-image.bridge.v1"]
     kernel_bundle: list[int]
     receipt: AuditReceipt
@@ -109,6 +109,19 @@ class Request(TypedDict):
     layout: list[int] | None
     cmdline: str
     action: Action
+
+
+class Request(_RequestCore, total=False):
+    phoenix_stock_header: Literal[True]
+
+
+class PhoenixHeaderReport(TypedDict):
+    kind: Literal["phoenix-stock-header"]
+    fields: dict[str, int]
+    dtb_ram_banks: int
+    dtb_static_reservations: int
+    dtb_dynamic_reservations: int
+    physical_handoff_verified: Literal[False]
 
 
 class LayoutReport(TypedDict):
@@ -162,7 +175,7 @@ class _ReportCore(TypedDict):
     kernel_format: KernelFormat
     kernel_arm64_image_size: int
     kernel_efi_image_size: int | None
-    layout: LayoutReport
+    layout: LayoutReport | PhoenixHeaderReport
     kernel_bundle_sha256: dict[str, str]
     init_sha256: str
     payload_sha256: dict[str, str]
@@ -247,6 +260,28 @@ def _region_names(value: object, *, kernel_base: bool = False) -> bool:
 
 def _layout(value: object, request: Request) -> bool:
     result = _object(value)
+    if request.get("phoenix_stock_header"):
+        if result is None or result.keys() != PhoenixHeaderReport.__required_keys__:
+            return False
+        fields = _object(result["fields"])
+        return (
+            request["layout"] is None
+            and result["kind"] == "phoenix-stock-header"
+            and fields is not None
+            and fields
+            == {
+                "page_size": 4096,
+                "kernel_addr": 0x8000,
+                "ramdisk_addr": 0x01000000,
+                "tags_addr": 0x100,
+                "dtb_addr": 0x01F00000,
+            }
+            and all(_uint(item) for item in fields.values())
+            and _uint(result["dtb_ram_banks"])
+            and _uint(result["dtb_static_reservations"])
+            and _uint(result["dtb_dynamic_reservations"])
+            and result["physical_handoff_verified"] is False
+        )
     if result is None or result.keys() != LayoutReport.__required_keys__:
         return False
     fields = _object(result["fields"])
