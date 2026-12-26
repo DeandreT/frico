@@ -47,9 +47,12 @@ def _build_native_guest_init(
     stock_user: bool = False,
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
+    android_user: bool = False,
 ) -> bytes:
     feature = (
-        "wifi-authorization"
+        "android-user"
+        if android_user
+        else "wifi-authorization"
         if wifi_authorization
         else "stock-wifi"
         if stock_wifi

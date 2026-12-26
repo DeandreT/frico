@@ -18,7 +18,10 @@ import subprocess
 import tempfile
 import time
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ._native_android import AndroidCapture
 
 from ._native_boot_assets import (
     _import_frico_target_dsp_helper_asset,
@@ -668,6 +671,7 @@ def run_native_filesystem_boot_check(
     stock_user: bool = False,
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
+    android: AndroidCapture | None = None,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -678,6 +682,20 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
+    if android is not None:
+        from ._native_android import AndroidCapture
+
+        if (
+            type(android) is not AndroidCapture
+            or android != AndroidCapture()
+            or not stock_user
+            or stock_wifi
+            or nonce is not None
+            or (cpu, memory_mb, smp, timeout_sec) != ("cortex-a76", 768, 2, 120)
+        ):
+            raise NativeBootError(
+                "Android requires fresh evidence and the fixed stock user profile"
+            )
     if type(wifi_authorization) is not bool or (wifi_authorization and not stock_wifi):
         raise NativeBootError("Wi-Fi authorization requires the stock Wi-Fi proof")
     if type(stock_wifi) is not bool or (stock_wifi and not stock_user):
@@ -745,7 +763,11 @@ def run_native_filesystem_boot_check(
 
         require_production_image(ext4_size_before, ext4_sha_before)
 
-    resolved_qemu = qemu_bin or shutil.which("qemu-system-aarch64")
+    resolved_qemu = (
+        "/usr/bin/qemu-system-aarch64"
+        if android is not None
+        else qemu_bin or shutil.which("qemu-system-aarch64")
+    )
     if not resolved_qemu:
         raise NativeBootError("qemu-system-aarch64 not found in PATH")
 
@@ -800,7 +822,7 @@ def run_native_filesystem_boot_check(
         initramfs_path = tmp_root / "ephemeral-bootstrap.cpio.gz"
         has_standalone = bool(ver.profile_capabilities.get("has_standalone_session"))
         has_dsp_helper = bool(ver.profile_capabilities.get("has_dsp_runtime_helper"))
-        _, _, _, disclosure = build_native_bootstrap_initramfs(
+        _, rd_pin, rd_size, disclosure = build_native_bootstrap_initramfs(
             eff_manifest,
             inputs_dir,
             initramfs_path,
@@ -819,21 +841,37 @@ def run_native_filesystem_boot_check(
             stock_user=stock_user,
             stock_wifi=stock_wifi,
             wifi_authorization=wifi_authorization,
+            android_user=android is not None,
         )
 
-        cmd = build_native_boot_qemu_command(
-            qemu_bin=resolved_qemu,
-            kernel_path=boot_kernel,
-            initramfs_path=initramfs_path,
-            ext4_root_path=boot_disk,
-            cpu=cpu,
-            memory_mb=memory_mb,
-            smp=smp,
-            probe_mode=probe_mode,
-            vendor_default=vendor_default,
-        )
+        serial: _NativeSerialRun | None = None
+        if android is not None:
+            from ._native_android import run_android
 
-        serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
+            cmd = run_android(
+                android,
+                boot_kernel,
+                initramfs_path,
+                rd_size,
+                rd_pin,
+                boot_disk,
+                ext4_size_before,
+                ext4_sha_before,
+                run_nonce,
+            )
+        else:
+            cmd = build_native_boot_qemu_command(
+                qemu_bin=resolved_qemu,
+                kernel_path=boot_kernel,
+                initramfs_path=initramfs_path,
+                ext4_root_path=boot_disk,
+                cpu=cpu,
+                memory_mb=memory_mb,
+                smp=smp,
+                probe_mode=probe_mode,
+                vendor_default=vendor_default,
+            )
+            serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
         if pinned_boot and _measure_native_ext4(boot_disk) != (
             ext4_size_before,
             ext4_sha_before,
@@ -842,6 +880,16 @@ def run_native_filesystem_boot_check(
 
     # Post-boot byte-identity check on the unmodified native ext4 disk
     ext4_size_after, ext4_sha_after = _measure_native_ext4(ext4_path)
+    if android is not None:
+        from ._native_android import validate
+
+        serial = validate(android)
+        disclosure.update(
+            mechanism="android_v2_xip_stock_user",
+            image_sha256=android.image_sha256,
+            layout=android.layout,
+        )
+    assert serial is not None
 
     (
         parsed,
