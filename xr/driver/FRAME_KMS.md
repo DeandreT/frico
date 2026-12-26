@@ -76,3 +76,79 @@ check. `FRAME-QUIT` indicates the client acknowledged the server's request
 to leave. A successful launcher alone does not prove ongoing presentation.
 Check compositor lifetime and actual frame delivery independently. A last
 log message is insufficient to identify a crash cause.
+
+## Vulkan direct display on virtio
+
+This separate engineering test uses Mesa's `VK_KHR_display` backend. It
+targets one QEMU `virtio_gpu` card and a 1280×720 virtual output matching
+the simulated HMD. Keep the patched ICD and its build tree private and
+out of board images. It is a software test of Vulkan WSI and KMS; it
+does not qualify a physical panel, GPU, pacing or zero-copy presentation.
+
+Upstream Lavapipe initializes software WSI without a display FD. Mesa's
+display backend imports DMA-BUFs, whereas Lavapipe's linear images are
+CPU-mapped. `tests/frame_direct.patch` opens the guest's virtio card,
+checks card identity and dumb buffer support, and connects Lavapipe to
+Mesa's display, present ID and present wait implementations. The display
+path copies each completed BGRA8 image into a mapped XRGB8888 KMS buffer,
+respecting both pitches. Mesa still acquires master, creates framebuffers,
+sets the mode and queues page flips. Its event thread processes completions
+even when the producer pauses between frames.
+
+### Prepare a fresh private input directory
+
+Follow the inputs above with these changes:
+
+- Keep the simulated plugin pin. Copy only its runtime providers,
+  driver manifest and resources, OpenVR settings, remapping and environment
+  drop-in. No board plugin, camera services or implicit PICO layer are needed.
+- In `extra` omit `libvulkan_lvp.so`. Use the Holo LLVM 21.1 runtime
+  with its dependencies. The existing `lvp.json` must point at
+  `/usr/lib/libvulkan_lvp.so`. The compositor trial also needs guest Xvfb.
+- Supply a private ARM64 Frame sysroot `$SYS` with `usr/include`,
+  `usr/lib/{gcc,pkgconfig}`, the link libraries, startup objects and
+  `usr/share/pkgconfig`. Preserve symlinks inside the sysroot. Use simple
+  absolute paths without quotes or colons. The build needs host Clang,
+  LLD, LLVM tools, GNU ar, tar, patch, Meson, Ninja, pkg-config, Python
+  with Mako, PyYAML and packaging, Bison and Flex.
+- Stage the public [Mesa 26.3.3 source](https://archive.mesa3d.org/mesa-26.3.3.tar.xz)
+  and [Debian ARM64 LLVM headers](https://deb.debian.org/debian/pool/main/l/llvm-toolchain-21/llvm-21-dev_21.1.8-16_arm64.deb)
+  separately. The offline script checks both digests and the LLVM runtime,
+  extracts headers only from the Debian package and builds the ICD and probe.
+
+```bash
+umask 077
+tests=xr/driver/tests
+bash "$tests/frame_direct_build.sh" "$I" "$SYS" "$MESA_TAR" "$LLVM_DEB"
+python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/direct.log" --direct direct-only
+python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/compositor.log" --direct direct-compositor
+```
+
+### Read the two results separately
+
+`direct-only` runs before X or SteamVR. UID 1000 opens the connected
+virtual connector and resolves it with `vkGetDrmDisplayEXT`. A second,
+non-master open must fail `vkAcquireDrmDisplayEXT` with
+`VK_ERROR_INITIALIZATION_FAILED`. The master must succeed. The probe
+checks the native extent, mode, plane, surface support and formats. It
+transfers three tiled patterns through Vulkan, presents them and waits
+for each ID with `vkWaitForPresentKHR`. It reads the active CRTC and
+framebuffer from DRM. The host compares every RGB byte in each QMP
+screendump to an independently generated pattern. `DIRECT released`
+and successful guest shutdown are required.
+
+`direct-compositor` first performs the same check, then uses Xvfb for
+the control desktop so Xorg does not own DRM master. The unmodified
+SteamVR launcher gets the same ICD and an idle virtual connector.
+Check `DIRECT-WSI` lines from the launcher by PID against `vrserver`'s
+compositor log. Enumeration means Mesa returned a connected display;
+`first present` marks entry to the copy path, before the flip. Neither
+proves that the compositor connected or that a compositor frame appeared.
+Compare Monado's `Window Bounds` with the Vulkan output's native size.
+The simulated driver asks for 1280×720. Leaving the virtual connector at
+1280×800 can give a null WSI selection even when display enumeration works.
+Check `Selected display mode`, `Direct mode surface`, `HMD swapchain` and
+`Direct mode: enabled` to distinguish selection from later failures.
+Require independent connection and scanout evidence for those claims.
+The three earlier captures belong exclusively to the standalone probe.
+Keep launcher errors, child signals and IPC status separate.

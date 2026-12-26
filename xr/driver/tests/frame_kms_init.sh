@@ -46,6 +46,16 @@ cp -a /board/* ./
 chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000 /dev/dri/card0 /dev/dri/renderD128
 if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
 chroot . /usr/bin/chmod 700 /run/user/1000
+if [ -x /direct ]; then
+    cp /direct run/direct
+    chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000 \
+        VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 \
+        /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
+        /usr/bin/timeout -k 2 75 /run/direct
+    if [ -f /direct-only ]; then exit 0; fi
+    rm -f run/scanout
+    touch run/direct-compositor
+fi
 chroot . /usr/bin/dbus-uuidgen >etc/machine-id
 mkdir -p run/dbus
 chroot . /usr/bin/dbus-daemon --system --fork --nopidfile
@@ -69,6 +79,9 @@ touch "$XAUTHORITY"
 xauth add :0 . "$(mcookie)"
 chown 1000:1000 "$XAUTHORITY"
 chmod 600 "$XAUTHORITY"
+if [[ -f /run/direct-compositor ]]; then
+    exec /usr/bin/Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 1280x800x24
+fi
 exec /usr/lib/Xorg :0 -config /etc/X11/frico.conf -auth "$XAUTHORITY" -nolisten tcp -noreset -novtswitch -sharevts vt7 -logfile /run/xorg.log
 ' >run/xout 2>&1 &
 xp=$!

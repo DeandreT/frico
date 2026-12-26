@@ -1,0 +1,177 @@
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -100,2 +100,7 @@
+ static const struct vk_instance_extension_table lvp_instance_extensions_supported = {
++   .KHR_display = true,
++   .KHR_get_display_properties2 = true,
++   .EXT_acquire_drm_display = true,
++   .EXT_acquire_xlib_display = true,
++   .EXT_direct_mode_display = true,
+    .KHR_device_group_creation                = true,
+@@ -223,2 +228,4 @@
+    .KHR_swapchain                         = true,
++   .KHR_present_id                        = true,
++   .KHR_present_wait                      = true,
+    .KHR_swapchain_maintenance1            = true,
+@@ -891,2 +898,4 @@
+       .swapchainMaintenance1 = true,
++      .presentId = true,
++      .presentWait = true,
+ #endif
+--- a/src/gallium/frontends/lavapipe/lvp_private.h
++++ b/src/gallium/frontends/lavapipe/lvp_private.h
+@@ -174,2 +174,3 @@
+    struct wsi_device wsi_device;
++   int virtio_fd;
+ };
+--- a/src/gallium/frontends/lavapipe/lvp_wsi.c
++++ b/src/gallium/frontends/lavapipe/lvp_wsi.c
+@@ -24,2 +24,27 @@
+ #include "lvp_wsi.h"
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <xf86drm.h>
++
++static bool
++virtio_card(int fd)
++{
++   drmVersionPtr version = drmGetVersion(fd);
++   uint64_t dumb = 0;
++   bool ok = version && !strcmp(version->name, "virtio_gpu") &&
++             !drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &dumb) && dumb;
++   if (version)
++      drmFreeVersion(version);
++   return ok;
++}
++
++static bool
++virtio_matches(VkPhysicalDevice dev, int fd)
++{
++   VK_FROM_HANDLE(lvp_physical_device, pdev, dev);
++   struct stat a, b;
++   return !fstat(pdev->virtio_fd, &a) && !fstat(fd, &b) &&
++          S_ISCHR(b.st_mode) && a.st_rdev == b.st_rdev;
++}
+
+@@ -39,2 +64,8 @@
+
++   int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
++   if (fd >= 0 && !virtio_card(fd)) {
++      close(fd);
++      fd = -1;
++   }
++   physical_device->virtio_fd = fd;
+    result = wsi_device_init(&physical_device->wsi_device,
+@@ -43,7 +74,11 @@
+                             &physical_device->vk.instance->alloc,
+-                            -1, &lvp_instance->drirc.options,
++                            fd, &lvp_instance->drirc.options,
+                             &(struct wsi_device_options){.sw_device = true});
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      if (fd >= 0)
++         close(fd);
+       return result;
++   }
+
++   physical_device->wsi_device.can_present_on_device = virtio_matches;
+    physical_device->wsi_device.wants_linear = true;
+@@ -60,2 +95,4 @@
+                      &physical_device->vk.instance->alloc);
++   if (physical_device->virtio_fd >= 0)
++      close(physical_device->virtio_fd);
+ }
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -57,2 +57,3 @@
+ #include <unistd.h>
++#include <sys/mman.h>
+ #include <errno.h>
+@@ -205,2 +206,3 @@
+    struct wsi_interface         base;
++   bool sw;
+
+@@ -493,2 +495,6 @@
+    struct wsi_image                base;
++   VkExtent2D extent;
++   void *scanout;
++   uint64_t scanout_size;
++   uint32_t pitch;
+    struct wsi_display_swapchain    *chain;
+@@ -792,2 +798,4 @@
+    properties->displayName = metadata->display_name;
++   if (connector->wsi->sw)
++      fprintf(stderr, "DIRECT-WSI enumerated connector=%u pid=%d\n", connector->id, getpid());
+
+@@ -1572,2 +1580,5 @@
+
++   if (mode->connector->wsi->sw && drm_format != DRM_FORMAT_XRGB8888)
++      return false;
++
+    if (!wsi_display_setup_crtc(mode->connector))
+@@ -1801,3 +1812,17 @@
+    uint64_t drm_modifier[4] = {};
+-   for (unsigned int i = 0; i < image->base.num_planes; i++) {
++   if (chain->base.wsi->sw) {
++      uint64_t offset;
++      const VkExtent2D e = create_info->imageExtent;
++      image->extent = e;
++      if (drm_format != DRM_FORMAT_XRGB8888 || !image->base.cpu_map ||
++          drmModeCreateDumbBuffer(wsi->fd, e.width, e.height, 32, 0,
++                                  image->buffer, &image->pitch, &image->scanout_size) ||
++          drmModeMapDumbBuffer(wsi->fd, image->buffer[0], &offset))
++         goto fail_handle;
++      image->scanout = mmap(NULL, image->scanout_size, PROT_READ | PROT_WRITE,
++                            MAP_SHARED, wsi->fd, offset);
++      if (image->scanout == MAP_FAILED)
++         goto fail_handle;
++      drm_modifier[0] = DRM_FORMAT_MOD_INVALID;
++   } else for (unsigned int i = 0; i < image->base.num_planes; i++) {
+       int ret = drmPrimeFDToHandle(wsi->fd, image->base.dma_buf_fd,
+@@ -1827,3 +1852,3 @@
+                                         image->buffer,
+-                                        image->base.row_pitches,
++                                        image->scanout ? (uint32_t[4]){image->pitch} : image->base.row_pitches,
+                                         image->base.offsets,
+@@ -1839,2 +1864,4 @@
+ fail_fb:
++   if (image->scanout)
++      munmap(image->scanout, image->scanout_size);
+ fail_handle:
+@@ -1859,2 +1886,4 @@
+    drmModeRmFB(wsi->fd, image->fb_id);
++   if (image->scanout)
++      munmap(image->scanout, image->scanout_size);
+    for (unsigned int i = 0; i < image->base.num_planes; i++)
+@@ -3323,2 +3352,13 @@
+
++   /* wsi_common_queue_present already waited for the software fence. */
++   if (image->scanout) {
++      VkExtent2D e = image->extent;
++      if (!chain->flip_sequence)
++         fprintf(stderr, "DIRECT-WSI first present %ux%u pid=%d\n", e.width, e.height, getpid());
++      for (uint32_t y = 0; y < e.height; y++)
++         memcpy((char *)image->scanout + y * image->pitch,
++                (char *)image->base.cpu_map + y * image->base.row_pitches[0],
++                e.width * 4);
++   }
++
+    mtx_lock(&wsi->wait_mutex);
+@@ -3327,3 +3367,4 @@
+     * or presentation time. */
+-   if (present_id || chain->base.present_timing.active)
++   /* A sparse CPU producer may not acquire again to dispatch the last flip. */
++   if (image->scanout || present_id || chain->base.present_timing.active)
+       wsi_display_start_wait_thread(wsi);
+@@ -3484,4 +3525,5 @@
+
++   struct wsi_cpu_image_params cpu = { .base.image_type = WSI_IMAGE_TYPE_CPU };
+    result = wsi_swapchain_init(wsi_device, &chain->base, device,
+-                               create_info, &image_params.base,
++                               create_info, wsi_device->sw ? &cpu.base : &image_params.base,
+                                allocator);
+@@ -3708,2 +3750,3 @@
+    wsi->fd = display_fd;
++   wsi->sw = wsi_device->sw;
+    if (wsi->fd != -1 && !local_drmIsMaster(wsi->fd))

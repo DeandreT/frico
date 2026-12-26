@@ -35,6 +35,7 @@ if [[ -f /run/scanout ]]; then
     xsetroot -solid black
 fi
 for icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /run/lvp.json; do
+    if [[ -f /run/direct-compositor && $icd != /run/lvp.json ]]; then continue; fi
     status=0
     VK_DRIVER_FILES="$icd" timeout 35 vulkaninfo >caps 2>&1 || status=$?
     echo "FRAME-VULKAN $icd status=$status"
@@ -66,6 +67,9 @@ logs=.local/share/Steam/logs
 tool=vrstartup
 if [[ -f /run/server-only ]]; then tool=vrserver; fi
 echo "FRAME-TOOL $tool"
+if [[ -f /run/direct-compositor ]]; then
+    export VK_DRIVER_FILES=/run/lvp.json VK_LOADER_DEBUG=error,warn,driver
+fi
 SIMULATED_ENABLE=1 SIMULATED_LEFT=wmr SIMULATED_RIGHT=wmr \
     timeout -k 5 110 "$selector" "bin/linuxarm64/$tool" >startup.log 2>&1 &
 launcher=$!
@@ -96,6 +100,13 @@ fi
 launch=0
 wait "$launcher" || launch=$?
 echo "FRAME-STARTUP $launch"
+if [[ -f /run/direct-compositor ]]; then
+    grep -Ei 'DIRECT-WSI|Invalid device|assert|abort|fatal|terminate called|exception|LLVM ERROR|malloc|corrupt' startup.log | tail -20 || :
+    grep -Ei 'vulkan|libvulkan_lvp|loader|display|failed' startup.log | tail -25 || :
+    grep -Ei 'vulkan|direct|display|wsi|connect|failed|error|edid|resolution|mode|1280' "$logs/vrcompositor.txt" | tail -48 || :
+    grep -Ei 'window bounds|display frequency' "$logs/vrserver.txt" | head -6 || :
+    tail -10 "$logs/vrcompositor.txt" || :
+fi
 sleep 4
 gone=0
 if ! pgrep -x 'vrserver|vrcompositor|vrstartup' >/dev/null; then

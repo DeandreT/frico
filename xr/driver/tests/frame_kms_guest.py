@@ -45,7 +45,9 @@ def modules(kernel: Path, dest: Path) -> None:
         (dest / f"{index:03d}.ko").write_bytes(data)
 
 
-def initramfs(inputs: Path, temp: Path, server: bool) -> Path:
+def initramfs(
+    inputs: Path, temp: Path, server: bool, direct: str | None = None
+) -> Path:
     tree = temp / "tree"
     tree.mkdir()
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
@@ -74,6 +76,10 @@ def initramfs(inputs: Path, temp: Path, server: bool) -> Path:
     (tree / "frico-virt-initrd").touch()
     if server:
         (tree / "server-only").touch()
+    if direct:
+        shutil.copyfile(inputs / "direct", tree / "direct")
+        (tree / "direct").chmod(0o755)
+        (tree / direct).touch()
     archive = temp / "initrd"
     paths = b"".join(os.fsencode(p.relative_to(tree)) + b"\0" for p in tree.rglob("*"))
     with archive.open("xb") as out:
@@ -105,26 +111,37 @@ def scanout(temp: Path, color: str) -> None:
                     reply = json.loads(stream.readline())
                 if "return" not in reply:
                     raise ValueError("QMP capture failed")
+    height = 720 if color.startswith("tiles") else 800
     with image.open("rb") as stream:
         if (
             stream.readline() != b"P6\n"
-            or stream.readline().split() != [b"1280", b"800"]
+            or stream.readline().split() != [b"1280", str(height).encode()]
             or stream.readline() != b"255\n"
         ):
             raise ValueError("Unexpected scanout dimensions or format")
         data = stream.read()
     image.unlink()
-    rgb = {"red": b"\xff\0\0", "blue": b"\0\0\xff"}[color]
-    if data != rgb * (1280 * 800):
-        raise ValueError(f"Expected a solid {color} scanout")
-    print(f"Virtual-1: 1280x800 {color} confirmed", flush=True)
+    if color.startswith("tiles"):
+        phase = int(color[-1])
+        palette = (b"\0\0\xff", b"\0\xff\0", b"\xff\0\0")
+        expected = b"".join(
+            b"".join(palette[(x + y + phase) % 3] * 80 for x in range(16)) * 45
+            for y in range(16)
+        )
+    else:
+        expected = {"red": b"\xff\0\0", "blue": b"\0\0\xff"}[color] * (1280 * 800)
+    if data != expected:
+        raise ValueError(f"Unexpected {color} scanout")
+    print(f"Virtual-1: 1280x{height} {color} confirmed", flush=True)
 
 
-def boot(inputs: Path, temp: Path, server: bool, log: Path) -> None:
+def boot(
+    inputs: Path, temp: Path, server: bool, log: Path, direct: str | None = None
+) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
-    archive = initramfs(inputs, temp, server)
+    archive = initramfs(inputs, temp, server, direct)
     cmd = [
         "qemu-system-aarch64",
         "-machine",
@@ -149,7 +166,7 @@ def boot(inputs: Path, temp: Path, server: bool, log: Path) -> None:
         "-nic",
         "none",
         "-device",
-        "virtio-gpu-pci,xres=1280,yres=800",
+        f"virtio-gpu-pci,xres=1280,yres={720 if direct else 800}",
         "-kernel",
         str(inputs / "kernel/boot" / f"vmlinuz-{RELEASE}"),
         "-initrd",
@@ -164,6 +181,8 @@ def boot(inputs: Path, temp: Path, server: bool, log: Path) -> None:
         "unix:qmp,server=on,wait=off",
     ]
     colors = [] if server else ["red", "blue"]
+    if direct:
+        colors = ["tiles0", "tiles1", "tiles2"]
     with (
         log.open("xb") as out,
         subprocess.Popen(
@@ -188,6 +207,13 @@ def boot(inputs: Path, temp: Path, server: bool, log: Path) -> None:
                 child.terminate()
     lines = log.read_bytes().splitlines()
     expected = b"FRAME-SERVER-CONTROL-PASS" if server else b"FRAME-LAUNCH-RETURNED"
+    if direct and b"DIRECT released" not in lines:
+        raise SystemExit("Incomplete Vulkan display test")
+    if direct == "direct-only":
+        if b"FRAME finish 0" not in lines:
+            raise SystemExit("Guest shutdown failed")
+        print("Direct display passed")
+        return
     if expected not in lines or b"FRAME finish 0" not in lines:
         raise SystemExit("Guest check failed; inspect private serial log")
     print(
@@ -201,8 +227,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("log", type=Path)
-    parser.add_argument("--server-only", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--server-only", action="store_true")
+    modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=args.log.resolve().parent) as work:
-        boot(args.inputs.resolve(), Path(work), args.server_only, args.log)
+        boot(args.inputs.resolve(), Path(work), args.server_only, args.log, args.direct)
