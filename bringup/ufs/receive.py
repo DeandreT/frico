@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # ty: ignore[imp
 LIMITS = {"boot": 128, "recovery": 128, "dtbo": 32, "vbmeta": 8}
 CHUNK = 1024 * 1024
 MAGIC = b"FRICO_UFS_V1\n"
+WINDOW = 64 * 1024
 
 
 def _private(path: Path) -> None:
@@ -74,7 +75,9 @@ def _geometry(data: bytes) -> dict[str, list[int]]:
     return sizes
 
 
-def receive(fd: int, directory: Path, timeout: float = 300) -> str:
+def receive(
+    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
+) -> str:
     """Run once, after status succeeds. The caller retains descriptor ownership."""
     _private(directory)
     keyfile = directory / "owner.pem"
@@ -83,17 +86,32 @@ def receive(fd: int, directory: Path, timeout: float = 300) -> str:
     if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
         raise ValueError("unexpected recipient")
     deadline = time.monotonic() + timeout
+    credit = WINDOW
 
     def take(size: int) -> bytes:
+        nonlocal credit
         data = bytearray()
         while len(data) < size:
             left = deadline - time.monotonic()
+            count = size - len(data)
+            if paced:
+                # Grant credit only when more bytes are actually required.
+                if credit == 0:
+                    if left <= 0 or not select.select([], [fd], [], left)[1]:
+                        raise TimeoutError("UFS acknowledgment timed out")
+                    if os.write(fd, b"\x06") != 1:
+                        raise OSError("short UFS acknowledgment")
+                    credit = WINDOW
+                    left = deadline - time.monotonic()
+                count = min(count, credit)
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 raise TimeoutError("UFS transfer timed out")
-            part = os.read(fd, size - len(data))
+            part = os.read(fd, count)
             if not part:
                 raise EOFError("short UFS transfer")
             data.extend(part)
+            if paced:
+                credit -= len(part)
         return bytes(data)
 
     original = termios.tcgetattr(fd) if os.isatty(fd) else None
@@ -104,7 +122,8 @@ def receive(fd: int, directory: Path, timeout: float = 300) -> str:
             if original is not None:
                 tty.setraw(fd, termios.TCSANOW)
             os.set_blocking(fd, False)
-            if os.write(fd, MAGIC) != len(MAGIC):
+            request = b"FRICO_UFS_V2\n" if paced else MAGIC
+            if os.write(fd, request) != len(request):
                 raise OSError("short UFS request")
             reply = take(len(MAGIC))
             if reply == b"FRICO_UFS_NO\n":

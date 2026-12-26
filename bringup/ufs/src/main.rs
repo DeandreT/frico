@@ -10,6 +10,56 @@ mod inventory;
 use inventory::{Partition, ROLES, geometry, invalid, inventory, open_checked};
 const CHUNK: usize = 1024 * 1024;
 
+// V2 limits outstanding bytes across all record boundaries, including headers.
+const WINDOW: usize = 64 * 1024;
+
+struct Link {
+    out: io::StdoutLock<'static>,
+    credit: Option<usize>,
+}
+
+impl Link {
+    fn new() -> Self {
+        Self {
+            out: io::stdout().lock(),
+            credit: (std::env::args().nth(1).as_deref() == Some("--paced")).then_some(WINDOW),
+        }
+    }
+}
+
+impl Write for Link {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let Some(left) = &mut self.credit else {
+            return self.out.write(data);
+        };
+        if *left == 0 {
+            self.out.flush()?;
+            let mut poll = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll receives one live descriptor entry for this call.
+            if unsafe { libc::poll(&mut poll, 1, 15_000) } != 1 {
+                return Err(invalid());
+            }
+            let mut ack = [0];
+            io::stdin().read_exact(&mut ack)?;
+            if ack != [0x06] {
+                return Err(invalid());
+            }
+            *left = WINDOW;
+        }
+        let n = self.out.write(&data[..data.len().min(*left)])?;
+        *left -= n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn select(rows: &[Partition]) -> io::Result<Vec<&Partition>> {
     let mut out: Vec<&Partition> = Vec::new();
     for (role, limit) in ROLES.into_iter().zip([128, 128, 32, 8]) {
@@ -102,7 +152,7 @@ fn main() -> io::Result<()> {
         .map_err(|_| invalid())?;
     let sys = Path::new("/sys");
     let rows = inventory(sys)?;
-    export(io::stdout().lock(), &key, &rows, open_partition, || {
+    export(Link::new(), &key, &rows, open_partition, || {
         if inventory(sys)? != rows {
             return Err(invalid());
         }
