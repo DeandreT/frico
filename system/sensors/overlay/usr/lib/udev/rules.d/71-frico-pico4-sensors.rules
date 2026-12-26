@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# The PICO driver owns the CAMSS graph. Do not open any nodes from udev.
+SUBSYSTEM=="video4linux", KERNELS=="ac6a000.camss", GROUP="video", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="media", KERNELS=="ac6a000.camss", GROUP="video", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"
