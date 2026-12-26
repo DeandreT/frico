@@ -59,7 +59,7 @@ def _query(
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind == b"STATUS" else 12)
-                if kind.startswith(b"PAIR_"):
+                if kind.startswith(b"PAIR_") or kind == b"TURNIP":
                     retry = deadline  # Never replay a radio operation.
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
                 continue
@@ -169,6 +169,52 @@ def login(fd: int, timeout: float = 30) -> dict[str, object]:
     )
 
 
+def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
+    """Optional clean steamos query. No presentation or display acquisition."""
+    names = [
+        "VK_KHR_surface",
+        "VK_KHR_display",
+        "VK_EXT_direct_mode_display",
+        "VK_EXT_acquire_drm_display",
+        "VK_KHR_swapchain",
+        "VK_EXT_display_control",
+        "VK_EXT_image_drm_format_modifier",
+        "VK_EXT_physical_device_drm",
+        "VK_KHR_external_semaphore_fd",
+        "VK_KHR_external_memory_fd",
+        "vk_display",
+        "native_72",
+        "native_90",
+    ]
+    try:
+        stage, bits = _query(fd, timeout, False, b"TURNIP").split(" ")
+        if stage not in [
+            "manifest",
+            "imports",
+            "negotiation",
+            "loader",
+            "extensions",
+            "instance",
+            "empty",
+            "enumeration",
+            "other",
+            "a650",
+            "unknown",
+        ] or not re.fullmatch(r"[01?]{13}", bits):
+            raise ValueError("unexpected graphics result")
+    except (TimeoutError, ValueError):
+        stage, bits = "unknown", "?" * len(names)
+    flags = [{"1": True, "0": False, "?": None}[b] for b in bits]
+    direct = None
+    if stage == "a650" and None not in flags[:10]:
+        direct = all(flags[:10])
+    return {
+        "turnip": stage,
+        "direct_extensions_advertised": direct,
+        **dict(zip(names, flags, strict=True)),
+    }
+
+
 def audio(fd: int, timeout: float = 30) -> dict[str, object]:
     return _summary(
         _query(fd, timeout, False, b"AUDIO"),
@@ -195,6 +241,7 @@ if __name__ == "__main__":
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
+    parser.add_argument("--turnip", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
     if args.pair_missing and args.reboot:
@@ -207,6 +254,8 @@ if __name__ == "__main__":
             print(json.dumps(login(fd)), flush=True)
         if args.services:
             print(json.dumps(services(fd)), flush=True)
+        if args.turnip:
+            print(json.dumps(turnip(fd)), flush=True)
         if args.audio:
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:

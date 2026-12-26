@@ -2,6 +2,7 @@
 //! Reuse the root loader's serial function after systemd execs.
 mod login;
 mod probes;
+mod turnip;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -133,6 +134,7 @@ fn station(op: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     mut tty: File,
     observe: impl Fn() -> io::Result<String>,
@@ -141,6 +143,7 @@ fn serve(
     login: fn() -> String,
     export: fn(&mut File) -> io::Result<()>,
     controller: fn(&str) -> String,
+    graphics: fn() -> String,
 ) -> io::Result<()> {
     raw(&tty)?;
     let mut pending = None;
@@ -169,6 +172,10 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_TURNIP" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TURNIP_V1 {id} {}", graphics())?;
+                    }
                     "FRICO_OS_HANDS" | "FRICO_OS_PAIR_LEFT" | "FRICO_OS_PAIR_RIGHT" => {
                         pending = None;
                         let (kind, hand) = match op {
@@ -222,6 +229,7 @@ fn main() -> io::Result<()> {
         login::snapshot,
         export_ufs,
         station,
+        turnip::snapshot,
     )?;
     if !Command::new("/usr/bin/systemctl")
         .args(["--no-block", "reboot"])

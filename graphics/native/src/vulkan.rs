@@ -106,15 +106,18 @@ fn collect<T: Default>(
     Ok(items)
 }
 
-fn instance_extensions(entry: &Entry) -> FricoVkExtensionFlags {
+mod turnip;
+pub use turnip::turnip_status;
+
+fn instance_extensions(entry: &Entry) -> Option<FricoVkExtensionFlags> {
     let mut ext = FricoVkExtensionFlags::default();
     let mut count = 0;
     let call = entry.fp_v1_0().enumerate_instance_extension_properties;
     if unsafe { call(std::ptr::null(), &mut count, std::ptr::null_mut()) } != vk::Result::SUCCESS {
-        return ext;
+        return None;
     }
     let result = collect(count, |n, p| unsafe { call(std::ptr::null(), n, p) });
-    for item in result.unwrap_or_default() {
+    for item in result.ok()? {
         match &*text(&item.extension_name) {
             "VK_KHR_surface" => ext.khr_surface = true,
             "VK_KHR_display" => ext.khr_display = true,
@@ -123,7 +126,7 @@ fn instance_extensions(entry: &Entry) -> FricoVkExtensionFlags {
             _ => (),
         }
     }
-    ext
+    Some(ext)
 }
 
 fn device_extensions(
@@ -410,7 +413,7 @@ pub fn run(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> bool {
 
 fn run_inner(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> Result<(), String> {
     let loader = Loader::open()?;
-    let flags = instance_extensions(&loader.entry);
+    let flags = instance_extensions(&loader.entry).unwrap_or_default();
     let with_display = cfg.probe_vk_display
         && matches!(cfg.mode, FRICO_RUN_MODE_HARDWARE | FRICO_RUN_MODE_GPU_ONLY)
         && flags.khr_surface

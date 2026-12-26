@@ -42,7 +42,16 @@ def exercise_pty() -> None:
     assert audio["speaker_default"] is True and audio["mic_default"] is False
     services = client.services(0, 3)
     assert services["msm_render"] is True and services["bonded_panel"] is None
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    result = client.turnip(0, 3)
+    assert result["direct_extensions_advertised"] is True
+    assert result["native_90"] is True and result["native_72"] is False
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
     assert client.hands(0) == {"left": "unknown", "right": "away"}
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch("builtins.input", side_effect=["no", "pair left"]):
         assert client.pair_missing(0, "right") == "away"
         assert client.pair_missing(0, "left") == "cancelled"
@@ -61,6 +70,22 @@ def exercise_pty() -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_turnip_stages(self) -> None:
+        for text, expected, mode in (
+            ("a650 1101111111100", False, False),
+            ("a650 11111111110??", True, None),
+            ("a650 1111?????????", None, None),
+            ("enumeration 1111?????????", None, None),
+            ("manifest ?????????????", None, None),
+            ("junk", None, None),
+        ):
+            with patch.object(client, "_query", return_value=text):
+                report = client.turnip(0)
+            self.assertIs(report["direct_extensions_advertised"], expected)
+            self.assertIs(report["native_72"], mode)
+        with patch.object(client, "_query", side_effect=TimeoutError):
+            self.assertEqual(client.turnip(0)["turnip"], "unknown")
+
     def test_login_ignores_stale_reply_and_returns_only_fixed_fields(self) -> None:
         host, guest = socket.socketpair()
         with (

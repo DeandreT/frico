@@ -26,6 +26,73 @@ Pass `--overlay "$WORK/status-overlay"` alongside the other overlays to
 `bringup/full/pack.py`. The unit starts with `sysinit.target` so it can report
 while the OS is still starting. It skips machines without the loader's port.
 
+## Optional Turnip check on the combined operator image
+
+For a new image with the controller helper below, build the static binaries
+as above, then stage **one** status layer in a fresh directory:
+
+```sh
+bin="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release"
+bash graphics/native/build.sh arm64 "$WORK/gfx"
+sh bringup/root-status/stage.sh "$bin/frico-root-status" "$WORK/combined-status" \
+  "$bin/pico-station" "$WORK/gfx/frico-gfx-check-aarch64"
+```
+
+Use `--overlay "$WORK/combined-status"` in place of the previous status
+layer. Keep the PICO providers, [panel overlay](../graphics/README.md),
+controller rules and any separately authorized UFS overlay. Use this
+combination only on a trusted direct link: it includes pairing capability.
+Use the matching `client.py`. Leave the port exclusive during root or UFS
+transfers. After the initial status, take both login observations before
+starting user tools. On the same open descriptor:
+
+```python
+print(client.login(fd))
+# Observe again after allowing the session to settle.
+print(client.login(fd))
+print(client.services(fd))  # msm_render, cached bonded_panel and unit state
+print(client.turnip(fd))
+```
+
+Alternatively, after login observations use `python3 bringup/root-status/client.py
+"$ACM" --services --turnip`. `FRICO_OS_TURNIP <id>` accepts no options and
+clears any reboot challenge. The reply is `FRICO_TURNIP_V1 <id> <stage>
+<13 flags>`. Only fixed labels and `1`, `0`, `?` cross the link. The helper
+runs for up to eight seconds as `steamos` with its supplementary groups,
+system ICD discovery, no user home settings and no inherited Vulkan overrides.
+It samples the installed stack independently of any running compositor.
+It creates no Vulkan device, acquires no display and performs no modeset.
+
+- `manifest` means the installed ARM64 Freedreno manifest is missing,
+  unreadable or does not match the expected layout. `imports` means the
+  library or a dependency failed immediate loading. `negotiation` means
+  the ICD interface or entry points failed. `loader`, `extensions` and
+  `instance` locate failures in the Vulkan loader, instance extension list
+  or instance creation, including layer problems.
+- `empty` means successful enumeration returned no GPU. `enumeration`
+  means the call failed, which also happens without a GPU. Check `msm_render`,
+  firmware and access. `other` means devices were found but none matched
+  the [graphics policy](../../graphics/README.md) for integrated Qualcomm
+  Adreno 650 with Mesa Turnip. `unknown` includes absent helper, timeout,
+  crash or malformed reply. Status and a fresh reboot request remain separate.
+- For `a650`, inspect each named extension. `direct_extensions_advertised`
+  requires the graphics direct-display set **and** `VK_EXT_direct_mode_display`.
+  A false value identifies incomplete support; null means incomplete evidence.
+  The first four flags are instance-wide. The six device flags refer only
+  to the matched GPU. Never infer device support from instance flags alone.
+- `vk_display=false` means a successful Vulkan query saw no displays.
+  `native_72` and `native_90` check 4320×2160 at the corresponding refresh
+  across visible displays. Both false means mode queries succeeded without
+  a matching mode. Null means unavailable evidence. Compare `bonded_panel`
+  separately: cached DSI geometry does not establish refresh, Vulkan access,
+  panel ownership, compositor connection or scanout.
+
+For offline verification, run `bash bringup/root-status/test-turnip.sh
+"$FRAME_ROOT" "$PICO" "$PROVIDERS" "$WORK/combined-status"` on the matching
+private extracted Valve tree and trusted layers. The x86-64 bwrap fixture
+uses QEMU user mode, no GPU, the image's original loader and display-info
+sonames, and temporary masks for broken inputs. Keep private material local.
+
 ## Optional PICO controller first use
 
 For a temporary root with a **trusted, directly attached operator**, add
