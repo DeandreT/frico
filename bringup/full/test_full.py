@@ -10,10 +10,18 @@ import termios
 import unittest
 
 from feed import feed
-from pack import entries
+from pack import entries, home_mount
 
 
 class FullRootTests(unittest.TestCase):
+    def test_home_mount_replaces_stock_disk_without_masking(self) -> None:
+        unit = home_mount()
+        self.assertEqual(unit.path, "private/etc/systemd/system/home.mount")
+        self.assertEqual(unit.mode, 0o100644)
+        self.assertIn(b"What=tmpfs\nWhere=/home\nType=tmpfs\n", unit.data)
+        self.assertNotIn(b"/dev/", unit.data)
+        self.assertNotIn(b"fsck", unit.data)
+
     def test_compressed_home_overlay(self) -> None:
         memory = Path(__file__).resolve().parents[1] / "memory"
         archive = {item.path: item for item in entries(None, [memory / "overlay"])}

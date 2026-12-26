@@ -39,7 +39,10 @@ These merge with the firmware tree; conflicting entries fail. Directories use
 0755, files 0644 or 0755, and symlinks retain their targets. The merged tree
 overrides the board's `/overlay`, which overrides the read-only OS. A tmpfs
 upper provides writable `/etc` and `/var`. Frame uses a fresh tmpfs `/home`
-and stock home creation. Frame partition mounts and offload are disabled.
+and stock home creation. The packer replaces the stock `home.mount` with
+a tmpfs unit matching the mount PID 1 made. Keep this unit loadable: masking
+it can prevent systemd from starting the graphical target. The replacement
+has no Frame partition or filesystem-check dependencies. Offload is disabled.
 The Frame profile masks `usb-gadget.target` so udev cannot start a second
 gadget on the controller already bound to the initramfs ACM function.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
@@ -90,3 +93,11 @@ Require `FRICO_ROOT_SYSTEMD_OK` and guest poweroff. QEMU supplies its own DT
 and an emulated read-only USB disk carrying the gzip stream. This exercises
 PID 1 and the root switch. Physical ACM, remote processors, graphics, Steam
 provisioning and the graphical session require separate checks.
+
+For a Frame default-target check, use `systemd.wants=frico-test.service`
+instead of `systemd.unit=frico-test.service` and add a guest-only drop-in
+with `[Unit]` and `After=graphical.target`. Verify `graphical.target` is
+active, `home.mount` is loaded, and `steamos` can write under `/home/steamos`.
+With the memory overlay, check that `/home` resolves to Btrfs and
+`frico-compressed-home.service` succeeded. Inspect failed units separately:
+an active target can still have failed dependencies on missing hardware.
