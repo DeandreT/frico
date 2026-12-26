@@ -18,7 +18,10 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == title-reuse ]]; then
+    if [[ ${1:-} == gamepad ]]; then
+        export PROTON_USE_XALIA=0
+        cp /run/gamepad.exe .
+    elif [[ ${1:-} == title-reuse ]]; then
         export PROTON_USE_XALIA=0
         cp /run/openttd.py .
         mkdir fb
@@ -94,7 +97,7 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
+if [[ ${3:-} == gamepad || ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
         if [[ -f /run/host/usr/lib/$dep && $3 != pref-read && $3 != title-reuse ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
@@ -113,6 +116,25 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
     except OSError as error:
         print("Software driver unavailable:", error)
 PY
+fi
+if [[ ${3:-} == gamepad ]]; then
+    [[ ! -v WINEDLLOVERRIDES && ! -v SDL_GAMECONTROLLERCONFIG ]]
+    export WINEPREFIX="$HOME/compat/pfx"
+    ls -l /dev/input/
+    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/gamepad.exe" 2>bootstrap.log)
+    [[ ${target%$'\r'} == 'Z:\home\steamos\gamepad.exe' ]]
+    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+    echo BOOTSTRAP-DRAINED
+    export WINEDEBUG="$WINEDEBUG,+process,+steam,+winebus,+plugplay"
+    rc=0
+    timeout -k 5 300 "$p/proton" waitforexitandrun "${target%$'\r'}" >gamepad.log 2>&1 || rc=$?
+    echo "WRAPPER-EXIT $rc"
+    timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
+    echo GAMEPAD-DRAINED
+    grep -Ei 'PlugPlay|timeout|err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|winebus:.*(device|bus init|SDL)' bootstrap.log gamepad.log || :
+    cat "$WINEPREFIX/drive_c/pad.log"
+    [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]
+    exit 0
 fi
 if [[ ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     export WINEPREFIX="$HOME/compat/pfx"
