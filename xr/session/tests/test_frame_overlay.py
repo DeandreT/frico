@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from frico_xr_session.frame_overlay import ENV, LOGIN, REMAP_DEST_PATH, build
+from frico_xr_session.frame_overlay import ENV, LOGIN, LOGS, REMAP_DEST_PATH, build
 from frico_xr_session.handoff import render_inert_steamvr_env_dropin
 from frico_xr_session.inspector import SessionAuditError
 
@@ -35,6 +35,13 @@ class FrameOverlayTests(unittest.TestCase):
         original = self.doc["layouts"][:-1]
         self.source.write_text(json.dumps({**self.doc, "layouts": original}))
         build(self.base, self.pico, self.out)
+        self.assertEqual(
+            (
+                self.out
+                / "usr/lib/systemd/user/steamvr-logs.service.d/60-pico4-seed.conf"
+            ).read_bytes(),
+            b"[Unit]\nAfter=gamescope-session.service\n",
+        )
         self.assertEqual(json.loads(self.source.read_bytes())["layouts"], original)
         self.assertEqual(
             json.loads((self.out / REMAP_DEST_PATH).read_bytes()), self.doc
@@ -70,6 +77,14 @@ class FrameOverlayTests(unittest.TestCase):
             else:
                 self.assertEqual(settings.read_bytes(), b"user settings")
                 self.assertEqual(registry.read_bytes(), b"user registry")
+
+    def test_existing_log_order_refused(self) -> None:
+        hook = self.pico / LOGS
+        hook.parent.mkdir(parents=True)
+        hook.write_text("[Unit]\nBefore=gamescope-session.service\n")
+        with self.assertRaisesRegex(SessionAuditError, "Conflicting session hook"):
+            build(self.base, self.pico, self.out)
+        self.assertFalse(self.out.exists())
 
     def test_matching_layout_is_not_duplicated(self) -> None:
         build(self.base, self.pico, self.out)

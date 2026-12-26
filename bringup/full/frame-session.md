@@ -37,3 +37,6 @@ failed service. The system's kernel-thread tuning and virtual camera module
 jobs are wanted by `multi-user.target`; neither is a required dependency
 of SDDM. Keep their failures visible. A failed sensor startup can prevent
 headset detection later even though SDDM starts.
+
+For an offline test with real virtual DRM scanout, see the
+[optional ARM64 seat fixture](virtual-seat.md).

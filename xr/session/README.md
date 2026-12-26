@@ -21,7 +21,9 @@ Provide a writable `/home/steamos` for the ordinary `steamos` account. SDDM
 starts `gamescope-session.target` through the packaged Wayland session.
 Gamescope refuses manual service starts. Its user-unit pre-start hook copies
 missing PICO OpenVR paths and settings before the deferred OpenVR backend
-starts. SteamVR follows Gamescope and its first-init helper preserves the
+starts. The SteamVR journal forwarder waits for Gamescope so it can resolve
+the log directory on first login. Its stock ordering still places it before
+SteamVR. SteamVR follows Gamescope and its first-init helper preserves the
 existing registry. Existing user files take precedence; this hook does not
 migrate an already configured Deckard home.
 
