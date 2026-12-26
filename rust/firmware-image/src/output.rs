@@ -27,7 +27,7 @@ use crate::{Error, Result, check, input};
 
 const DIR_MODE: Mode = Mode::RWXU;
 const FILE_MODE: Mode = Mode::RUSR.union(Mode::WUSR);
-const MANIFEST: &str = "firmware-manifest.json";
+pub(crate) const MANIFEST: &str = "firmware-manifest.json";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Inode {
@@ -69,7 +69,7 @@ fn split(path: &str) -> (&str, &OsStr) {
     (prefix, OsStr::new(leaf))
 }
 
-fn private(stat: Stat, device: u64, directory: bool) -> Result<()> {
+pub(crate) fn private(stat: Stat, device: u64, directory: bool) -> Result<()> {
     let (kind, mask) = if directory {
         (FileType::Directory, 0o700)
     } else {
@@ -120,20 +120,25 @@ fn fresh(parent: &OwnedFd, name: &OsStr) -> Result<()> {
     }
 }
 
+pub(crate) fn stage_parent(path: &Path) -> Result<(OwnedFd, &OsStr)> {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+    check(
+        !source_root.is_some_and(|root| path.starts_with(root)),
+        "Firmware output must be outside the source workspace",
+    )?;
+    let (parent, destination) = input::parent(path, true)?;
+    input::check_mount(parent.as_raw_fd())?;
+    let stat = fstat(&parent)?;
+    check(
+        stat.st_uid == geteuid().as_raw() && stat.st_mode & 0o022 == 0,
+        "Firmware output parent must be owned by the caller and not writable by others",
+    )?;
+    Ok((parent, destination))
+}
+
 impl<'a> Transaction<'a> {
     fn start(path: &'a Path) -> Result<Self> {
-        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
-        check(
-            !source_root.is_some_and(|root| path.starts_with(root)),
-            "Firmware output must be outside the source workspace",
-        )?;
-        let (parent, destination) = input::parent(path, true)?;
-        input::check_mount(parent.as_raw_fd())?;
-        let stat = fstat(&parent)?;
-        check(
-            stat.st_uid == geteuid().as_raw() && stat.st_mode & 0o022 == 0,
-            "Firmware output parent must be owned by the caller and not writable by others",
-        )?;
+        let (parent, destination) = stage_parent(path)?;
         fresh(&parent, destination)?;
         let mut random = [0; 16];
         check(

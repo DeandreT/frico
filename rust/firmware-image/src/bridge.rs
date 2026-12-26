@@ -33,10 +33,23 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Command {
-    Inventory { input: Input },
-    Stage { input: Input, output_hex: String },
-    MdtLayout { length: usize },
-    MdtSegments { length: usize },
+    Inventory {
+        input: Input,
+    },
+    Stage {
+        input: Input,
+        output_hex: String,
+    },
+    Compare {
+        input: Input,
+        firmware_stage_hex: String,
+    },
+    MdtLayout {
+        length: usize,
+    },
+    MdtSegments {
+        length: usize,
+    },
 }
 
 #[derive(Deserialize)]
@@ -146,6 +159,10 @@ fn handle(bytes: &[u8]) -> Result<Value, Refusal> {
     let (command, evidence) = frame(bytes)?;
     match command {
         Command::Inventory { input } => stage(input, Mode::Inventory, evidence),
+        Command::Compare {
+            input,
+            firmware_stage_hex,
+        } => stage(input, Mode::Compare(&path(&firmware_stage_hex)?), evidence),
         Command::Stage { input, output_hex } => {
             stage(input, Mode::Stage(&path(&output_hex)?), evidence)
         }

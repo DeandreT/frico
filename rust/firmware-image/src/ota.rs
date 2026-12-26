@@ -422,6 +422,13 @@ mod tests {
         let mut stage: serde_json::Value = serde_json::from_slice(&stage).expect("report");
         assert_eq!(stage["mode"], "stage");
         assert_eq!(stage["files_by_subsystem"]["bluetooth-qca6390"], 2);
+        let fresh = select(true);
+        let compare = || crate::emit(&fresh, crate::Mode::Compare(&destination), variant);
+        let mut matched: serde_json::Value =
+            serde_json::from_slice(&compare().expect("verified component comparison")).unwrap();
+        assert_eq!(matched["mode"], "compare");
+        matched["mode"] = "stage".into();
+        assert_eq!(matched, stage);
         assert_eq!(
             stage.as_object_mut().unwrap().remove("verification"),
             Some(proof)
@@ -435,6 +442,8 @@ mod tests {
             std::fs::read(destination.join("usr/lib/firmware/qca/htbtfw20.tlv")).unwrap(),
             b"bt"
         );
+        std::fs::write(destination.join("usr/lib/firmware/qca/htbtfw20.tlv"), b"xx").unwrap();
+        assert!(compare().is_err());
     }
 
     #[test]
