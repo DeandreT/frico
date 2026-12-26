@@ -7,7 +7,27 @@ from pathlib import Path
 import re
 import select
 import termios
+import time
 import tty
+
+
+def send(fd: int, data: bytes) -> None:
+    # A closed ttyGS can leave the host ACM device present but backpressured.
+    view = memoryview(data)
+    while view:
+        deadline = time.monotonic() + 30
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([], [fd], [], left)[1]:
+                raise TimeoutError("Phoenix stopped accepting root bytes")
+            try:
+                written = os.write(fd, view)
+                break
+            except BlockingIOError:
+                continue
+        if not written:
+            raise OSError("short USB write")
+        view = view[written:]
 
 
 def receive(fd: int, expected: bytes, timeout: float) -> None:
@@ -25,21 +45,19 @@ def feed(fd: int, stream: Path, pin: str) -> None:
     if not re.fullmatch("[0-9a-f]{64}", pin):
         raise ValueError("expected root SHA-256")
     original = termios.tcgetattr(fd)
+    blocking = os.get_blocking(fd)
     try:
         tty.setraw(fd)
-        os.write(fd, b"?")
+        os.set_blocking(fd, False)
+        send(fd, b"?")
         receive(fd, f"FRICO_ROOT_V1 {pin}\n".encode(), 10)
         with stream.open("rb") as source:
             while data := source.read(256 * 1024):
-                view = memoryview(data)
-                while view:
-                    written = os.write(fd, view)
-                    if not written:
-                        raise OSError("short USB write")
-                    view = view[written:]
-        termios.tcdrain(fd)
+                send(fd, data)
+        # The receiver confirms consumption. A local drain can stall indefinitely.
         receive(fd, b"FRICO_ROOT_VERIFIED\n", 120)
     finally:
+        os.set_blocking(fd, blocking)
         termios.tcsetattr(fd, termios.TCSANOW, original)
 
 

@@ -8,12 +8,29 @@ import select
 import tempfile
 import termios
 import unittest
+from unittest.mock import patch
 
-from feed import feed
+from feed import feed, send
 from pack import entries, home_mount
 
 
 class FullRootTests(unittest.TestCase):
+    def test_backpressure_and_partial_writes(self) -> None:
+        with (
+            patch("feed.select.select", return_value=([], [42], [])),
+            patch("feed.os.write", side_effect=[BlockingIOError(), 2, 1]) as write,
+        ):
+            send(42, b"abc")
+            self.assertEqual(
+                [bytes(call.args[1]) for call in write.call_args_list],
+                [b"abc", b"abc", b"c"],
+            )
+        with (
+            patch("feed.select.select", return_value=([], [], [])),
+            self.assertRaisesRegex(TimeoutError, "stopped accepting"),
+        ):
+            send(42, b"?")
+
     def test_home_mount_replaces_stock_disk_without_masking(self) -> None:
         unit = home_mount()
         self.assertEqual(unit.path, "private/etc/systemd/system/home.mount")

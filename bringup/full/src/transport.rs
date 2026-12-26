@@ -25,6 +25,10 @@ pub fn open(pin: &str) -> io::Result<File> {
         compatible(b"pico,phoenix") && compatible(b"qcom,sm8250"),
         "wrong board",
     )?;
+    acm(start, pin)
+}
+
+pub fn acm(start: Instant, pin: &str) -> io::Result<File> {
     let mut tty = gadget(start)?;
     let mut hello = [0; 1];
     tty.read_exact(&mut hello)?;

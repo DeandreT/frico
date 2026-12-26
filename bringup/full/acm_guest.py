@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: MIT
+"""Assemble a diskless ARM64 ACM fixture from existing offline inputs."""
+
+import argparse
+import gzip
+import hashlib
+import lzma
+from pathlib import Path
+import random
+import stat
+import subprocess
+import tempfile
+
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+
+HERE = Path(__file__).resolve().parent
+VERSION = "6.12.117+deb13-arm64"
+
+
+def archive(kernel: Path, runtime: Path, release: Path) -> bytes:
+    files: dict[str, bytes] = {}
+    modules = kernel / "usr/lib/modules" / VERSION
+    paths = {p.name: p for p in modules.rglob("*.ko.xz")}
+    load = []
+    for name in (
+        "usb-common",
+        "usbcore",
+        "udc-core",
+        "configfs",
+        "libcomposite",
+        "u_serial",
+        "usb_f_acm",
+        "cdc-acm",
+        "usbmon",
+        "dummy_hcd",
+        "lz4_compress",
+        "lz4hc_compress",
+        "zram",
+    ):
+        files[name + ".ko"] = lzma.decompress(paths[name + ".ko.xz"].read_bytes())
+        load.append(f"/busybox insmod /{name}.ko")
+    files["busybox"] = (kernel / "usr/bin/busybox").read_bytes()
+    files["init"] = (
+        "\n".join(
+            [
+                "#!/busybox sh",
+                "set -eu",
+                "/busybox mount -t devtmpfs devtmpfs /dev",
+                "/busybox mount -t sysfs sysfs /sys",
+                "/busybox mount -t proc proc /proc",
+                "/busybox mount -t debugfs debugfs /sys/kernel/debug",
+                *load,
+                "export LD_LIBRARY_PATH=/lib",
+                "if /usr/bin/python3.12 -B -S -u /sender.py; then echo ACM_PASS; else echo ACM_FAIL; fi",
+                "/busybox poweroff -f",
+                "",
+            ]
+        )
+    ).encode()
+    files["usr/bin/python3.12"] = (runtime / "usr/bin/python3.12").read_bytes()
+    lib = runtime / "usr/lib"
+    for name in (
+        "ld-linux-aarch64.so.1",
+        "libpython3.12.so.1.0",
+        "libc.so.6",
+        "libm.so.6",
+        "libz.so.1",
+    ):
+        files["lib/" + name] = (lib / name).read_bytes()
+    std = lib / "python3.12"
+    for directory in ("", "encodings", "collections", "re", "json", "urllib"):
+        for path in (std / directory).glob("*.py"):
+            files[str(path.relative_to(runtime))] = path.read_bytes()
+    for name in (
+        "termios",
+        "select",
+        "fcntl",
+        "_sha2",
+        "_sha3",
+        "_md5",
+        "_sha1",
+        "_blake2",
+        "_random",
+        "math",
+        "_bisect",
+        "binascii",
+        "_struct",
+        "_json",
+        "_opcode",
+    ):
+        (path,) = (std / "lib-dynload").glob(name + ".*.so")
+        files[str(path.relative_to(runtime))] = path.read_bytes()
+    files["receiver"] = (release / "examples/acm").read_bytes()
+    files["frico-root-status"] = (release / "frico-root-status").read_bytes()
+    files["feed.py"] = (HERE / "feed.py").read_bytes()
+    files["client.py"] = (HERE.parent / "root-status/client.py").read_bytes()
+    files["sender.py"] = (HERE / "acm/sender.py").read_bytes()
+    data = random.Random(413).randbytes(2 << 20)
+    files["pin"] = hashlib.sha256(data).hexdigest().encode()
+    files["good.gz"] = gzip.compress(data, mtime=0)
+    files["broken.gz"] = b"!!" + files["good.gz"][2:]
+    files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
+    dirs = {"sys", "proc", "dev"}
+    for name in files:
+        dirs.update(str(p) for p in Path(name).parents if str(p) != ".")
+    entries = [CpioEntry(d, stat.S_IFDIR | 0o755) for d in sorted(dirs)]
+    entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
+    for name, content in files.items():
+        entries.append(CpioEntry(name, stat.S_IFREG | 0o755, content))
+    return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
+
+
+def main() -> None:
+    cli = argparse.ArgumentParser(description=__doc__)
+    for option in ("kernel", "runtime", "release", "work"):
+        cli.add_argument("--" + option, type=Path, required=True)
+    args = cli.parse_args()
+    with tempfile.TemporaryDirectory(dir=args.work) as tmp:
+        init = Path(tmp) / "init.gz"
+        init.write_bytes(archive(args.kernel, args.runtime, args.release))
+        for mode, evidence in (
+            ("broken", b"invalid gzip header"),
+            ("nonblocking", b"ACM verified zram readback"),
+            ("good", b"ACM verified zram readback"),
+            ("bad", b"root digest"),
+            ("idle", b"UnexpectedEof"),
+        ):
+            result = subprocess.run(
+                [
+                    "qemu-system-aarch64",
+                    "-no-user-config",
+                    "-nodefaults",
+                    "-machine",
+                    "virt,gic-version=3",
+                    "-cpu",
+                    "max",
+                    "-accel",
+                    "tcg,thread=multi",
+                    "-smp",
+                    "2",
+                    "-m",
+                    "768",
+                    "-nic",
+                    "none",
+                    "-display",
+                    "none",
+                    "-serial",
+                    "stdio",
+                    "-no-reboot",
+                    "-kernel",
+                    args.kernel / "boot" / ("vmlinuz-" + VERSION),
+                    "-initrd",
+                    init,
+                    "-append",
+                    f"console=ttyAMA0 rdinit=/init loglevel=4 panic=-1 acm.case={mode}",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+                check=True,
+            )
+            print(mode, result.stdout.decode(errors="replace"), flush=True)
+            if (
+                b"ACM_PASS" not in result.stdout.splitlines()
+                or evidence not in result.stdout
+            ):
+                raise RuntimeError(f"guest failed: {mode}")
+
+
+if __name__ == "__main__":
+    main()
