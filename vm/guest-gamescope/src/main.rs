@@ -2,6 +2,27 @@
 
 mod evidence;
 mod ownership;
+// Reuse the pinned Xwayland SHM lifetime adapter only for the changing
+// D3D11 fixture. Supply its two checks from this supervisor's environment.
+#[cfg(feature = "wine-d3d11")]
+#[path = "../../guest-xr-visible/src/renew.rs"]
+mod renew;
+#[cfg(feature = "wine-d3d11")]
+mod isolation {
+    pub fn verify_unprivileged_self(uid: u32, gid: u32) -> bool {
+        // SAFETY: both credential getters have no pointer arguments.
+        let group_matches = unsafe { libc::getgid() == gid && libc::getegid() == gid };
+        group_matches && super::unprivileged(std::path::Path::new("/proc/self/status"), uid)
+    }
+}
+#[cfg(feature = "wine-d3d11")]
+mod wire {
+    pub fn is_valid_display(display: &str) -> bool {
+        display
+            .strip_prefix(':')
+            .is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+}
 #[cfg(all(feature = "fex-present", not(feature = "wine-desktop")))]
 #[path = "../../guest-fex-present/session.rs"]
 mod session;
@@ -341,6 +362,8 @@ fn run(out: &mut impl Write) -> Check<()> {
     writeln!(out, "FRICO_STOCK_MEMBERS=yes").map_err(|_| "stock_member_hash")?;
 
     let mut game = command(GAMESCOPE);
+    #[cfg(feature = "wine-d3d11")]
+    game.env("WLR_XWAYLAND", "/guest-run");
     game.args([
         "--backend",
         "headless",
@@ -368,6 +391,19 @@ fn run(out: &mut impl Write) -> Check<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "wine-d3d11")]
+    {
+        let args: Vec<_> = std::env::args().collect();
+        if args
+            .first()
+            .is_some_and(|s| Path::new(s).ends_with("Xwayland"))
+        {
+            return renew::exec_xwayland(&args);
+        }
+        if args == ["/guest-run", "shm-lifetime"] {
+            return renew::worker();
+        }
+    }
     #[cfg(feature = "fex-present")]
     if std::env::args().nth(1).as_deref() == Some("--xcb") {
         return session::launch();

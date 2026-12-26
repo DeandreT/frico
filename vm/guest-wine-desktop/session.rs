@@ -6,7 +6,9 @@ const FEX: &str = "/usr/bin/FEX";
 const READY: &str = "/run/gfx/painted";
 
 fn translated(display: &str) -> Command {
-    let mut cmd = command(if cfg!(feature = "wine-d3d9") {
+    let mut cmd = command(if cfg!(feature = "wine-d3d11") {
+        "/usr/bin/frico-wine-d3d11"
+    } else if cfg!(feature = "wine-d3d9") {
         "/usr/bin/frico-wine-d3d9"
     } else {
         "/usr/bin/frico-wine"
@@ -15,6 +17,8 @@ fn translated(display: &str) -> Command {
     // Keep the guest deadlines while DXVK waits for actual GPU completion.
     #[cfg(feature = "wine-d3d9")]
     cmd.env("DXVK_CONFIG", "d3d9.reproducibleCommandStream = True");
+    #[cfg(feature = "wine-d3d11")]
+    cmd.env("DXVK_CONFIG", "d3d11.reproducibleCommandStream = True");
     cmd.current_dir("/")
         .env("DISPLAY", display)
         .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
@@ -95,14 +99,19 @@ impl Live {
                 return Err(path);
             }
         }
-        #[cfg(feature = "wine-d3d9")]
+        #[cfg(any(feature = "wine-d3d9", feature = "wine-d3d11"))]
         {
             let mapped = |path: &str| {
                 maps.split(|b| *b == b'\n')
                     .any(|l| l.rsplit(|b| *b == b' ').next() == Some(path.as_bytes()))
             };
             for path in [
+                #[cfg(not(feature = "wine-d3d11"))]
                 "/usr/lib/frico/dxvk/d3d9.dll",
+                #[cfg(feature = "wine-d3d11")]
+                "/usr/lib/frico/dxvk/d3d11.dll",
+                #[cfg(feature = "wine-d3d11")]
+                "/usr/lib/frico/dxvk/dxgi.dll",
                 "/usr/lib/wine/x86_64-unix/winevulkan.so",
                 "/rootfs/usr/lib/libvulkan.so.1",
                 "/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so",
@@ -115,7 +124,11 @@ impl Live {
             }
             // DXVK loads winevulkan directly, with vulkan-1 as a fallback.
             if !mapped("/usr/lib/wine/x86_64-windows/winevulkan.dll")
-                && !mapped("/run/gfx/home/.frico-wine-d3d9/drive_c/windows/system32/winevulkan.dll")
+                && !mapped(if cfg!(feature = "wine-d3d11") {
+                    "/run/gfx/home/.frico-wine-d3d11/drive_c/windows/system32/winevulkan.dll"
+                } else {
+                    "/run/gfx/home/.frico-wine-d3d9/drive_c/windows/system32/winevulkan.dll"
+                })
             {
                 return Err("winevulkan.dll");
             }
@@ -135,8 +148,8 @@ impl Live {
             pause_until(end);
         }
         log.drain().map_err(|_| "wine_log")?;
-        #[cfg(feature = "wine-d3d9")]
-        if log.contains("VK_ERROR_DEVICE_LOST") || log.contains("DxvkSubmissionQueue: Timeout") {
+        #[cfg(any(feature = "wine-d3d9", feature = "wine-d3d11"))]
+        if device_lost(|s| log.contains(s)) {
             return Err("dxvk_device_lost");
         }
         if log.contains("Wine cannot find the FreeType font library")
@@ -146,6 +159,35 @@ impl Live {
         }
         writeln!(out, "FRICO_WINE_EXIT=0,drained").map_err(|_| "receipt")
     }
+}
+
+#[cfg(any(feature = "wine-d3d9", feature = "wine-d3d11"))]
+fn device_lost(contains: impl Fn(&str) -> bool) -> bool {
+    [
+        "VK_ERROR_DEVICE_LOST",
+        "DxvkSubmissionQueue: Timeout",
+        "DXGI_ERROR_DEVICE_REMOVED",
+        "DXGI_ERROR_DEVICE_HUNG",
+        "DXGI_ERROR_DEVICE_RESET",
+    ]
+    .into_iter()
+    .any(contains)
+}
+
+#[cfg(all(test, feature = "wine-d3d11"))]
+#[test]
+fn reject_device_loss_even_after_present() {
+    for error in [
+        "VK_ERROR_DEVICE_LOST",
+        "DXGI_ERROR_DEVICE_REMOVED",
+        "DXGI_ERROR_DEVICE_RESET",
+        "DXGI_ERROR_DEVICE_HUNG",
+        "DxvkSubmissionQueue: Timeout",
+    ] {
+        let log = format!("D3D11: presented\n{error}");
+        assert!(device_lost(|s| log.contains(s)));
+    }
+    assert!(!device_lost(|s| "D3D11: presented".contains(s)));
 }
 
 pub fn ready(game: &Process, log: &mut Log, socket: &Path, out: &mut impl Write) -> Check<Live> {
@@ -161,11 +203,14 @@ pub fn ready(game: &Process, log: &mut Log, socket: &Path, out: &mut impl Write)
         pause_until(end);
     }
     running(game, log, "desktop_exited")?;
-    #[cfg(feature = "wine-d3d9")]
+    #[cfg(any(feature = "wine-d3d9", feature = "wine-d3d11"))]
     if !log.contains("Presenter: Actual swapchain properties:")
-        || !log.contains("D3D9: presented")
-        || log.contains("VK_ERROR_DEVICE_LOST")
-        || log.contains("DxvkSubmissionQueue: Timeout")
+        || !log.contains(if cfg!(feature = "wine-d3d11") {
+            "D3D11: presented"
+        } else {
+            "D3D9: presented"
+        })
+        || device_lost(|s| log.contains(s))
     {
         return Err("dxvk_swapchain");
     }
@@ -197,9 +242,15 @@ pub fn ready(game: &Process, log: &mut Log, socket: &Path, out: &mut impl Write)
         xwayland_args,
     };
     live.inspect(game)?;
-    #[cfg(feature = "wine-d3d9")]
+    #[cfg(feature = "wine-d3d11")]
+    writeln!(
+        out,
+        "FRICO_WINE_D3D11=DXGI,DXVK,WineVulkan,FEX,X11,Lavapipe"
+    )
+    .map_err(|_| "receipt")?;
+    #[cfg(all(feature = "wine-d3d9", not(feature = "wine-d3d11")))]
     writeln!(out, "FRICO_WINE_D3D9=DXVK,WineVulkan,FEX,X11,Lavapipe").map_err(|_| "receipt")?;
-    #[cfg(not(feature = "wine-d3d9"))]
+    #[cfg(not(any(feature = "wine-d3d9", feature = "wine-d3d11")))]
     writeln!(out, "FRICO_WINE_DESKTOP=FEX,X11,FreeType,Fontconfig").map_err(|_| "receipt")?;
     Ok(live)
 }

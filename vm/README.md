@@ -14,6 +14,7 @@ Offline workflows:
 7. **[Guarded Wine Vulkan fixture](guest-fex-wine-vulkan/README.md):** Explicitly select a source-built FEX host thunk for a fixed offscreen AMD64 PE and two omission controls. Guest execution requires a separate flag.
 8. **[Wine desktop layer](guest-wine-desktop/README.md):** Add x86-64 X11 and font support to an ARM64 Gamescope image, or exercise the launcher with a Windows window and independently checked text and tiles.
 9. **[Direct3D 9 layer](guest-wine-d3d9/README.md):** Add x64 DXVK to the Wine desktop and check depth-tested geometry in an independent Gamescope screenshot.
+10. **[Direct3D 11 and DXGI layer](guest-wine-d3d11/README.md):** Run x64 applications with paired DXVK DLLs and check Shader Model 5 output through a Windows flip swapchain.
 
 ## Scope & Isolation
 

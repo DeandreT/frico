@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+: "${HOME:?missing user home}" "${DISPLAY:?missing Xwayland display}"
+export WINEPREFIX="${FRICO_D3D11_PREFIX:-$HOME/.frico-wine-d3d11}"
+case "$WINEPREFIX" in /*) ;; *) exit 2 ;; esac
+box=/usr/bin/busybox
+system="$WINEPREFIX/drive_c/windows/system32"
+dxvk=/usr/lib/frico/dxvk
+if [ "$#" -eq 0 ]; then
+    echo 'usage: frico-wine-d3d11 PROGRAM [ARG ...] | --wait' >&2
+    exit 2
+fi
+for dll in dxgi.dll d3d11.dll; do
+    [ -r "$dxvk/$dll" ] || { echo "frico-wine-d3d11: missing $dll" >&2; exit 1; }
+done
+if [ ! -e "$WINEPREFIX" ] && [ "$1" != --wait ]; then
+    "$box" mkdir -m 700 "$WINEPREFIX"
+    /usr/bin/frico-wine wineboot.exe --init
+    /usr/bin/frico-wine --wait
+    for dll in dxgi.dll d3d11.dll; do
+        if [ -f "$system/$dll" ]; then
+            "$box" mv "$system/$dll" "$system/$dll.wine"
+        fi
+        "$box" ln -s "$dxvk/$dll" "$system/$dll"
+    done
+fi
+for dll in dxgi.dll d3d11.dll; do
+    if [ "$("$box" readlink "$system/$dll")" != "$dxvk/$dll" ]; then
+        echo 'frico-wine-d3d11: expected a dedicated DXVK prefix' >&2
+        exit 1
+    fi
+done
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}dxgi,d3d11=n"
+exec /usr/bin/frico-wine "$@"

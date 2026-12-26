@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import secrets
@@ -21,7 +22,7 @@ DLL = "usr/lib/frico/dxvk/d3d9.dll"
 MARKER = b"FRICO_WINE_D3D9=DXVK,WineVulkan,FEX,X11,Lavapipe"
 
 
-def stage(inputs: Path, src: Path, archive: g.Initrd) -> None:
+def verify_release(inputs: Path, src: Path) -> None:
     with directory(inputs) as fd:
         g.verified_copy(
             fd,
@@ -37,18 +38,27 @@ def stage(inputs: Path, src: Path, archive: g.Initrd) -> None:
             "a5cb1a6ded7d2d7e92d550ba28edd21be2d1d4044662b399887351023e30ce64",
             src / NOTICE,
         )
+
+
+def read_dll(tar: tarfile.TarFile, name: str, digest: str) -> bytes:
+    member = tar.getmember("dxvk-3.2.1/x64/" + name)
+    require(member.isfile() and member.size < 16 << 20, "dxvk_member")
+    stream = tar.extractfile(member)
+    if stream is None:
+        raise g.SmokeError("dxvk_dll")
+    dll = stream.read()
+    require(g.sha256(dll) == digest, "dxvk_digest")
+    return dll
+
+
+def stage(inputs: Path, src: Path, archive: g.Initrd) -> None:
+    verify_release(inputs, src)
     with tarfile.open(src / RELEASE, "r:gz") as tar:
-        member = tar.getmember("dxvk-3.2.1/x64/d3d9.dll")
-        require(member.isfile() and member.size < 16 << 20, "dxvk_member")
-        stream = tar.extractfile(member)
-        if stream is None:
-            raise g.SmokeError("dxvk_dll")
-        dll = stream.read()
-    require(
-        g.sha256(dll)
-        == "4dfa75535232d7197e20d03a04e4929883d0c8090338cd3d6a9d611d9bedb3db",
-        "dxvk_digest",
-    )
+        dll = read_dll(
+            tar,
+            "d3d9.dll",
+            "4dfa75535232d7197e20d03a04e4929883d0c8090338cd3d6a9d611d9bedb3db",
+        )
     archive.file(DLL, dll)
     archive.file("usr/share/licenses/dxvk/LICENSE", (src / NOTICE).read_bytes())
     archive.file(
@@ -106,8 +116,12 @@ def export_layer(inputs: Path, work: Path) -> dict[str, str]:
     )
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def cli(
+    description: str | None,
+    export: Callable[[Path, Path], dict[str, str]],
+    run: Callable[[Path, Path, Path, Path], dict[str, str]],
+) -> None:
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -120,9 +134,13 @@ if __name__ == "__main__":
     if args.layer_only:
         if args.wine:
             parser.error("--wine only applies to --gamescope")
-        result = export_layer(args.inputs, args.work)
+        result = export(args.inputs, args.work)
     else:
         if not args.wine:
             parser.error("--gamescope requires --wine")
-        result = smoke(args.gamescope, args.wine, args.inputs, args.work)
+        result = run(args.gamescope, args.wine, args.inputs, args.work)
     print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    cli(__doc__, export_layer, smoke)
