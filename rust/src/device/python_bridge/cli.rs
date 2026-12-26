@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AssessmentReport, FricoError, legacy_summary, project_assessment};
+use super::{AssessmentReport, FricoError, project_assessment};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,7 +70,7 @@ fn render_text(report: &AssessmentReport) -> String {
             "Native Boot Ready: {}",
             python_bool(report.native_boot_ready)
         ),
-        format!("Summary          : {}", legacy_summary(report)),
+        format!("Summary          : {}", report.summary),
     ];
     report.append_recovery_text(&mut lines, "Recovery Evidence ");
     report.append_gate_text(&mut lines);

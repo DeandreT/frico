@@ -1,19 +1,19 @@
 # PICO 4 bring-up
 
 The standard consumer PICO 4 (`A8110` / `phoenix`) diagnostics are separate from the [native SteamOS bundle](../native/README.md). There is no verified physical Linux RAM handoff, full OS boot, or stock OS rollback.
-See [temporary boot and return to stock](../docs/pico4-stock-restore.md) for the owner steps and what would allow a physical test.
+The [boot and recovery guide](../docs/pico4-stock-restore.md) explains what a Fastboot query can establish, how to distinguish transfer from startup, and what changes if you write a partition.
 
 ## Read-only evidence and private firmware
 
 - Use the [offline recovery assessors](../docs/pico4-recovery-evidence.md) on a sanitized probe. Coherent boot properties can record that a PICO 4 candidate was observed already unlocked; the OEM eligibility flag is separate. An already-unlocked observation calls for no additional unlock, and does not establish an authorized Linux handoff.
-- Compare only owner-selected recovery files to independent references. Partial coverage is useful but does not establish a stock reinstall, and neither matching files nor a complete checklist demonstrate rollback. Shared-file backups have [separate limits](../docs/pico4-backup.md).
-- [Private firmware staging](firmware/README.md) selects parts from an already-held, authorized full stock PICO OS 5.13.8 ZIP for `phoenix_ovs`. Supply an independently recorded whole-ZIP SHA-256 or explicitly select `--expected-component-set b10102` or `--expected-component-set b10113`. Component mode checks the archive length and the exact SHA-256 and size of the modem image, Bluetooth image, and reconstructed raw vendor image only. It does not verify the whole ZIP or authenticate the publisher. Start with inventory mode and keep the ZIP and any extracted output private and outside the checkout. Per-unit calibration and runtime audio exports are separate inputs; the RAM-only diagnostic needs none of these files.
+- Compare available recovery files with the roles you might change. File matches measure coverage; they cannot predict whether a restore tool will work. Shared-file backups have [separate limits](../docs/pico4-backup.md).
+- [Private firmware staging](firmware/README.md) selects parts from a lawfully obtained full stock PICO OS 5.13.8 ZIP for `phoenix_ovs`. Supply an independently recorded whole-ZIP SHA-256 or explicitly select `--expected-component-set b10102` or `--expected-component-set b10113`. Component mode checks the archive length and the exact SHA-256 and size of the modem image, Bluetooth image, and reconstructed raw vendor image only. It does not verify the whole ZIP or authenticate the publisher. Start with inventory mode and keep the ZIP and any extracted output private and outside the checkout. Per-unit calibration and runtime audio exports are separate inputs; the RAM-only diagnostic needs none of these files.
 
 ## RAM-only diagnostic
 
-The component guides describe the [no-block kernel and DTB](kernel/README.md), [static Rust init](init/README.md), and [Android v2 image builder and verifier](image/README.md). The diagnostic image combines an audited kernel and DTB with a minimal initramfs. It contains no storage-backed root or SteamOS userspace. Host verification and diskless QEMU fixtures cover artifact structure and selected stop behavior; the physical image cannot use simulated telemetry.
+The component guides describe the [no-block kernel and DTB](kernel/README.md), [static Rust init](init/README.md), and [Android v2 image builder and verifier](image/README.md). The diagnostic image combines an audited kernel and DTB with a minimal initramfs. It contains no storage-backed root or SteamOS userspace. Host verification and diskless QEMU fixtures cover artifact structure and selected init behavior. Synthetic values are useful for testing branches; label their source so they cannot be mistaken for measurements.
 
-The diagnostic kernel leaves the PM8150B battery driver disabled because it programs charging at probe. It also disables the Type-C/PD path and VBUS booster. Init requires real pack temperature and remaining capacity before enabling USB ACM/NCM. With no qualified passive source for those values, the current profile is designed to stop before USB and request poweroff. Physical handoff, poweroff, and USB behavior remain unverified.
+The [kernel](kernel/README.md) and [init](init/README.md) guides describe the selected profile's storage, charging, USB and shutdown behavior. The physical reporter can bind ACM/NCM without battery readings and runs until shutdown or a fault. Look for the [PID 1 record on the matching ACM port](init/README.md#recognizing-startup-on-the-host). A USB interface may come from the loader or the payload. Missing USB output alone cannot establish where execution stopped.
 
 ## Offline checks
 

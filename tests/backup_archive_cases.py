@@ -772,10 +772,10 @@ class BackupArchiveTests(unittest.TestCase):
                 self.assertNotIn(secret, out + err)
                 self.assertEqual(json.loads(out)["status"], "SAFETY_STOP")
 
-    def test_assessment_keeps_install_blocked_even_with_verified_shared_backup(
+    def test_shared_backup_changes_coverage_without_granting_installation(
         self,
     ) -> None:
-        # 1. Without verified backup: pre_install_backup_and_recovery is BLOCKED.
+        # Recovery coverage starts unknown.
         report = _sample_probe_report(
             flash_locked="0",
             vbmeta_state="unlocked",
@@ -785,16 +785,14 @@ class BackupArchiveTests(unittest.TestCase):
         assessed_no_backup = assess_probe_report(report)
         by_id = {g["gate_id"]: g for g in assessed_no_backup["gates"]}
         gate = by_id["pre_install_backup_and_recovery"]
-        self.assertEqual(gate["status"], "BLOCKED")
+        self.assertEqual(gate["status"], "UNKNOWN")
         self.assertFalse(gate["evidence"]["shared_file_backup_verified"])
         self.assertFalse(gate["evidence"]["verifying_files_implies_install_readiness"])
         self.assertFalse(gate["evidence"]["device_installation_allowed"])
         self.assertFalse(assessed_no_backup["native_boot_ready"])
-        self.assertEqual(
-            assessed_no_backup["overall_status"], "BLOCKED_ON_PREREQUISITES"
-        )
+        self.assertEqual(assessed_no_backup["overall_status"], "PROCEED_WITH_CAUTIONS")
 
-        # 2. Even WITH a real offline-verified backup via CLI, installation MUST remain blocked!
+        # A verified shared backup changes coverage, not boot readiness.
         with tempfile.TemporaryDirectory(prefix="frico-assess-backup-") as td:
             root = Path(td)
             os.chmod(root, 0o700)
@@ -828,7 +826,7 @@ class BackupArchiveTests(unittest.TestCase):
             gate2 = {g["gate_id"]: g for g in assessed_with_backup["gates"]}[
                 "pre_install_backup_and_recovery"
             ]
-            self.assertEqual(gate2["status"], "BLOCKED")
+            self.assertEqual(gate2["status"], "WARN")
             self.assertTrue(gate2["evidence"]["shared_file_backup_verified"])
             self.assertFalse(gate2["evidence"]["full_os_backup_available"])
             self.assertFalse(gate2["evidence"]["app_saves_and_settings_backed_up"])
@@ -839,7 +837,7 @@ class BackupArchiveTests(unittest.TestCase):
             self.assertFalse(gate2["evidence"]["device_installation_allowed"])
             self.assertFalse(assessed_with_backup["native_boot_ready"])
             self.assertEqual(
-                assessed_with_backup["overall_status"], "BLOCKED_ON_PREREQUISITES"
+                assessed_with_backup["overall_status"], "PROCEED_WITH_CAUTIONS"
             )
 
             # Forged non-boolean `verified: "true"` must never be accepted.
@@ -850,7 +848,7 @@ class BackupArchiveTests(unittest.TestCase):
                 "pre_install_backup_and_recovery"
             ]
             self.assertFalse(gate_f["evidence"]["shared_file_backup_verified"])
-            self.assertEqual(gate_f["status"], "BLOCKED")
+            self.assertEqual(gate_f["status"], "UNKNOWN")
 
         # Matrix also documents the backup/recovery boundary explicitly.
         rc_m, out_m, _ = _run_cli(["matrix", "--format", "json"])
@@ -860,6 +858,6 @@ class BackupArchiveTests(unittest.TestCase):
             e for e in entries if e["subsystem"] == "Owner Data Backup & Stock Recovery"
         ]
         self.assertEqual(len(backup_rows), 1)
-        self.assertEqual(backup_rows[0]["readiness"], "HARD_BLOCKER")
+        self.assertEqual(backup_rows[0]["readiness"], "PARTIAL_BACKUP_ONLY")
         for folder in ALLOWED_SHARED_FOLDERS:
             self.assertIn(folder, backup_rows[0]["pico4_confirmed_fact"])

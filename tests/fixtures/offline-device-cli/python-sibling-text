@@ -5,33 +5,33 @@ Observed Boot    : unknown
 OEM Unlock Flag  : 0
 RAM Boot Ready   : False
 Native Boot Ready: False
-Summary          : 6 hard blocker(s), 3 warning(s), 0 unknown(s). Native Steam Frame OS boot is NOT ready.
+Summary          : 2 blocked, 4 warnings, 3 unknowns. This snapshot cannot verify boot or decide installation. Target or architecture unconfirmed; PICO 4 conclusions may not apply.
 
 Gates:
   [BLOCKED] Target Identity (Standard PICO 4)
             Independent identity re-evaluation failed (pico_other_variant): Detected sibling PICO 4 Ultra variant, not standard PICO 4.
-            Next: Stop port activity for this report; verify a fresh sanitized probe from a standard PICO 4.
+            Next: Check the model and architecture before applying PICO 4 conclusions to this device.
   [WARN   ] CPU Architecture (AArch64 Base Only)
             Observed AArch64 base architecture, which alone does not verify ARMv8/ARMv9 ISA extensions, page size, or Steam Frame OS userspace compatibility.
             Next: Verify CPU ISA features and userspace minimum architecture/page-size requirements offline.
   [BLOCKED] Bootloader & Verified Boot Gate
             The report does not confirm a standard PICO 4 candidate; its boot state is not assessed.
             Next: Use a sanitized report with consistent standard PICO 4 and ARM64 identity evidence.
-  [BLOCKED] Kernel Baseline & New-Module Rust Readiness
-            Observed kernel 4.19.81 predates modern SM8250 DRM/board support and Linux >= 6.1 CONFIG_RUST.
+  [WARN   ] Kernel Baseline & New-Module Rust Readiness
+            Observed kernel 4.19.81 predates Linux 6.1 Rust support. A boot experiment can supply a different kernel.
             Next: Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.
   [WARN   ] Memory Headroom vs. Steam Frame (16 GB)
             Observed 7727 MiB RAM (~7.5 GiB), half of Steam Frame's 16 GB RAM class.
             Next: Plan for 8 GB memory limits and evaluate zstd zram configuration on hardware.
-  [BLOCKED] Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)
+  [UNKNOWN] Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)
             Physical PICO 4 display hardware, panel revisions, and live Adreno 650/Turnip scanout are unverified by offline probes.
-            Next: Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.
-  [BLOCKED] 6DoF Tracking, Controllers & Vendor Firmware
-            Physical tracking cameras, IMU, controllers, and owner-supplied vendor firmware are unverified offline; Frico never redistributes proprietary blobs.
-            Next: Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.
+            Next: Test panel output and GPU rendering separately. A blank display alone cannot identify a boot failure.
+  [UNKNOWN] 6DoF Tracking, Controllers & Vendor Firmware
+            This probe does not test tracking cameras, the IMU, controllers or firmware loading.
+            Next: Check firmware compatibility and licensing, then measure tracking and controller behavior independently.
   [WARN   ] Steam Frame OS Artifacts & Licensing Compliance
-            Official SteamOS recovery artifacts contain proprietary Valve components and cannot be bundled by MIT-licensed Frico.
-            Next: Obtain upstream OS artifacts lawfully on your own host and inspect them read-only offline.
-  [BLOCKED] Pre-Install Owner Backup & Stock OS Recovery Prerequisites
-            No verified partial shared-file backup was recorded. No local recovery manifest was checked. Device installation remains blocked.
-            Next: Use --recovery-manifest to check owner-selected stock archive, layout, or partition references.
+            Frico's MIT license grants no redistribution rights to proprietary Valve components.
+            Next: Use upstream artifacts under their own licenses and keep restricted material private.
+  [UNKNOWN] Backup Coverage & Stock Recovery Risk
+            No verified partial shared-file backup was recorded. No local recovery manifest was checked. Private saves and stock restore remain unverified.
+            Next: Consider what you could lose. Writing recovery can replace the rescue environment; factory reset erases user data.

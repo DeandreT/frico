@@ -305,7 +305,7 @@ class RecoveryManifestTests(unittest.TestCase):
             ["recovery"],
         )
 
-    def test_scoped_cli_sanitizes_outputs_and_keeps_assessment_gates_closed(
+    def test_scoped_cli_reports_coverage_without_claiming_restore(
         self,
     ) -> None:
         probe = self.root / "probe.json"
@@ -358,7 +358,9 @@ class RecoveryManifestTests(unittest.TestCase):
                 for gate in assessment["gates"]
                 if gate["gate_id"] == "pre_install_backup_and_recovery"
             )
-            self.assertEqual(gate["status"], "BLOCKED")
+            self.assertEqual(gate["status"], "WARN")
+            self.assertEqual(gate["evidence"]["unsatisfied_prerequisites"], [])
+            self.assertEqual(assessment["blocked_gates"], ["bootloader_authorization"])
             self.assertFalse(gate["evidence"]["stock_os_recovery_path_verified"])
             self.assertFalse(gate["evidence"]["full_os_backup_available"])
         (self.root / str(entry["path"])).write_bytes(bytes(int(entry["size"])))

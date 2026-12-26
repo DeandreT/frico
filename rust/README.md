@@ -185,7 +185,7 @@ protocol control, a bootloader versus fastbootd, OS boot, or recovery.
 
 ### Exit Codes
 
-- `0`: Verification passed, or compatible offline device assessment completed cleanly (`native_boot_ready: false` and `device_installation_allowed: false` still block OS installation).
+- `0`: Verification passed, or a compatible target produced an offline assessment. [Assessment results](../docs/pico4-recovery-evidence.md#reading-an-assessment) describe evidence and risk. The v1 readiness flags stay false because the command cannot test boot or decide whether to install.
 - `2`: Safety stop, invalid CLI options, refused path/permissions, unverified/mismatched artifact or backup, or incompatible target.
 
 The installed `frico matrix` and `frico assess` use the paired Rust executable.

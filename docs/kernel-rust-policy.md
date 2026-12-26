@@ -18,7 +18,7 @@ Frico ships no custom kernel module code. Any future Frico-authored Rust kernel 
 2. Rust-enabled target kernel and toolchain gate: a real little-endian ARM64 Linux kernel tree (`>= 6.1`) resolves `CONFIG_RUST=y` with a compatible LLVM, `rustc`, `rust-src`, and `bindgen` toolchain. Use `frico_board build-kernel` with `--rust-toolchain-dir` and `--bindgen` to check `rustavailable` and resolved Rust readiness before compilation. See the [board toolchain example](../board/README.md#usage) for selecting an LLVM prefix and running `rust-check` on the resolved config. Preserve upstream signing and BTF settings, per:
    - [Linux Kernel Rust Quick Start](https://docs.kernel.org/rust/quick-start.html)
    - [Linux Kernel Rust Architecture Support](https://docs.kernel.org/rust/arch-support.html) (`arm64` Little Endian is Maintained)
-3. Authorized boot, recovery, and signing path: an owner-authorized unlocked boot and rollback path exists on physical PICO 4 hardware, and any loadable module respects kernel module signature enforcement (`CONFIG_MODULE_SIG` / `CONFIG_MODULE_SIG_FORCE`) without bootloader or security bypasses.
+3. Signing: respect the target kernel's module signature enforcement (`CONFIG_MODULE_SIG` / `CONFIG_MODULE_SIG_FORCE`). Module development can proceed while physical boot and recovery are still under investigation.
 
 ## 3. Licensing Boundaries
 

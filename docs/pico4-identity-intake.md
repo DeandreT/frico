@@ -23,5 +23,5 @@ target before USB backup inventory. Neither policy adds command or descriptor
 authority to the bridge.
 
 A8110/Phoenix can identify a standard PICO 4 candidate. These identifiers
-alone do not distinguish PICO 4 Pro or Enterprise editions; physical edition
-confirmation is still required.
+alone do not distinguish PICO 4 Pro or Enterprise editions. Check the physical
+model when an experiment depends on the edition.

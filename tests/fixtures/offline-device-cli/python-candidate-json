@@ -1,11 +1,6 @@
 {
   "already_unlocked": true,
-  "blocked_gates": [
-    "kernel_and_rust_support",
-    "display_and_gpu",
-    "tracking_controllers_firmware",
-    "pre_install_backup_and_recovery"
-  ],
+  "blocked_gates": [],
   "device_installation_allowed": false,
   "gates": [
     {
@@ -56,9 +51,9 @@
         "sys.oem_unlock_allowed": "0"
       },
       "gate_id": "bootloader_authorization",
-      "next_action": "Review local recovery references and independently establish a non-mutating Linux boot path before considering on-device diagnostics.",
+      "next_action": "Check the Fastboot mode with a read-only query. A temporary boot request can test acceptance; check for a separate signal from the payload.",
       "status": "WARN",
-      "summary": "The probe reports an already-unlocked bootloader. This observation does not verify a non-mutating way to boot Linux or authorize a device change.",
+      "summary": "Android reported an unlocked bootloader. Fastboot command support and Linux startup are unknown.",
       "title": "Bootloader & Verified Boot Gate"
     },
     {
@@ -75,8 +70,8 @@
       },
       "gate_id": "kernel_and_rust_support",
       "next_action": "Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.",
-      "status": "BLOCKED",
-      "summary": "Observed kernel 4.19.81 predates modern SM8250 DRM/board support and Linux >= 6.1 CONFIG_RUST.",
+      "status": "WARN",
+      "summary": "Observed kernel 4.19.81 predates Linux 6.1 Rust support. A boot experiment can supply a different kernel.",
       "title": "Kernel Baseline & New-Module Rust Readiness"
     },
     {
@@ -101,8 +96,8 @@
         "frico_hardware_verified": false
       },
       "gate_id": "display_and_gpu",
-      "next_action": "Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.",
-      "status": "BLOCKED",
+      "next_action": "Test panel output and GPU rendering separately. A blank display alone cannot identify a boot failure.",
+      "status": "UNKNOWN",
       "summary": "Physical PICO 4 display hardware, panel revisions, and live Adreno 650/Turnip scanout are unverified by offline probes.",
       "title": "Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)"
     },
@@ -112,9 +107,9 @@
         "vendor_blobs_redistributable": false
       },
       "gate_id": "tracking_controllers_firmware",
-      "next_action": "Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.",
-      "status": "BLOCKED",
-      "summary": "Physical tracking cameras, IMU, controllers, and owner-supplied vendor firmware are unverified offline; Frico never redistributes proprietary blobs.",
+      "next_action": "Check firmware compatibility and licensing, then measure tracking and controller behavior independently.",
+      "status": "UNKNOWN",
+      "summary": "This probe does not test tracking cameras, the IMU, controllers or firmware loading.",
       "title": "6DoF Tracking, Controllers & Vendor Firmware"
     },
     {
@@ -123,9 +118,9 @@
         "proprietary_redistribution_allowed": false
       },
       "gate_id": "os_artifact_licensing",
-      "next_action": "Obtain upstream OS artifacts lawfully on your own host and inspect them read-only offline.",
+      "next_action": "Use upstream artifacts under their own licenses and keep restricted material private.",
       "status": "WARN",
-      "summary": "Official SteamOS recovery artifacts contain proprietary Valve components and cannot be bundled by MIT-licensed Frico.",
+      "summary": "Frico's MIT license grants no redistribution rights to proprietary Valve components.",
       "title": "Steam Frame OS Artifacts & Licensing Compliance"
     },
     {
@@ -136,30 +131,30 @@
         "shared_file_backup_scope": "partial_owner_shared_files_only",
         "shared_file_backup_verified": false,
         "stock_os_recovery_path_verified": false,
-        "unsatisfied_prerequisites": [
-          "No offline-verified private host backup of allowlisted shared media/documents/downloads recorded.",
-          "App installs, app-private saves (Android/data, /data/data), device settings, accounts, keys, and calibration are NOT covered by partial shared-file backup.",
-          "An independent stock restore method and full OS backup coverage are unverified."
-        ],
+        "unsatisfied_prerequisites": [],
         "verifying_files_implies_install_readiness": false
       },
       "gate_id": "pre_install_backup_and_recovery",
-      "next_action": "Supply independently recorded evidence for the missing requested roles.",
-      "status": "BLOCKED",
-      "summary": "No verified partial shared-file backup was recorded. Requested partition evidence is partial. Device installation remains blocked.",
-      "title": "Pre-Install Owner Backup & Stock OS Recovery Prerequisites"
+      "next_action": "Review missing roles against the proposed writes. Replacing recovery can remove your fallback.",
+      "status": "WARN",
+      "summary": "No verified partial shared-file backup was recorded. Requested partition evidence is partial. Private saves and stock restore remain unverified.",
+      "title": "Backup Coverage & Stock Recovery Risk"
     }
   ],
   "native_boot_ready": false,
   "next_gating_actions": [
+    "Verify CPU ISA features and userspace minimum architecture/page-size requirements offline.",
+    "Check the Fastboot mode with a read-only query. A temporary boot request can test acceptance; check for a separate signal from the payload.",
     "Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.",
-    "Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.",
-    "Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.",
-    "Supply independently recorded evidence for the missing requested roles."
+    "Plan for 8 GB memory limits and evaluate zstd zram configuration on hardware.",
+    "Test panel output and GPU rendering separately. A blank display alone cannot identify a boot failure.",
+    "Check firmware compatibility and licensing, then measure tracking and controller behavior independently.",
+    "Use upstream artifacts under their own licenses and keep restricted material private.",
+    "Review missing roles against the proposed writes. Replacing recovery can remove your fallback."
   ],
   "observed_boot_state": "unlocked",
   "oem_unlock_allowed": "0",
-  "overall_status": "BLOCKED_ON_PREREQUISITES",
+  "overall_status": "PROCEED_WITH_CAUTIONS",
   "ram_boot_ready": false,
   "recovery_evidence": {
     "gpt_layout_reference_matched": true,
@@ -181,12 +176,17 @@
     "stock_provenance_verified": false
   },
   "schema_version": "frico.assessment.v1",
-  "summary": "4 hard blocker(s), 4 warning(s), 0 unknown(s). Native Steam Frame OS boot is NOT ready.",
-  "unknown_gates": [],
+  "summary": "0 blocked, 6 warnings, 2 unknowns. This snapshot cannot verify boot or decide installation. You choose whether to try a temporary boot or risk persistent writes.",
+  "unknown_gates": [
+    "display_and_gpu",
+    "tracking_controllers_firmware"
+  ],
   "warning_gates": [
     "cpu_architecture",
     "bootloader_authorization",
+    "kernel_and_rust_support",
     "memory_headroom",
-    "os_artifact_licensing"
+    "os_artifact_licensing",
+    "pre_install_backup_and_recovery"
   ]
 }

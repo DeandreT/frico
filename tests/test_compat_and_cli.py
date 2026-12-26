@@ -199,17 +199,17 @@ class CompatAndCliTests(unittest.TestCase):
         # AArch64 alone cannot prove ARMv8/ARMv9 ISA/feature compatibility -> WARN.
         self.assertEqual(by_id["cpu_architecture"]["status"], "WARN")
         self.assertEqual(by_id["bootloader_authorization"]["status"], "BLOCKED")
-        self.assertEqual(by_id["kernel_and_rust_support"]["status"], "BLOCKED")
+        self.assertEqual(by_id["kernel_and_rust_support"]["status"], "WARN")
         self.assertEqual(by_id["memory_headroom"]["status"], "WARN")
-        self.assertEqual(by_id["display_and_gpu"]["status"], "BLOCKED")
-        self.assertEqual(by_id["tracking_controllers_firmware"]["status"], "BLOCKED")
+        self.assertEqual(by_id["display_and_gpu"]["status"], "UNKNOWN")
+        self.assertEqual(by_id["tracking_controllers_firmware"]["status"], "UNKNOWN")
         # Do not assign a license to hypothetical future kernel modules.
         self.assertNotIn(
             "future_rust_kernel_module_license",
             by_id["os_artifact_licensing"]["evidence"],
         )
 
-    def test_assess_unlocked_modern_kernel_still_gates_boot_rust_panel_and_tracking(
+    def test_assess_unlocked_modern_kernel_separates_unknowns_from_blockers(
         self,
     ) -> None:
         assessment = assess_probe_report(
@@ -232,7 +232,29 @@ class CompatAndCliTests(unittest.TestCase):
             "min_rust_kernel", by_id["kernel_and_rust_support"]["evidence"]
         )
         self.assertFalse(assessment["native_boot_ready"])
-        self.assertEqual(assessment["overall_status"], "BLOCKED_ON_PREREQUISITES")
+        self.assertEqual(assessment["overall_status"], "PROCEED_WITH_CAUTIONS")
+        self.assertEqual(assessment["blocked_gates"], [])
+
+    def test_incomplete_lock_state_is_unknown_without_authorizing_a_boot(self) -> None:
+        for flash, state, verified in (
+            ("", "", ""),
+            ("1", "", ""),
+            ("0", "", ""),
+            ("", "unlocked", ""),
+            ("", "", "orange"),
+            ("0", "unlocked", ""),
+        ):
+            with self.subTest(flash=flash, state=state, verified=verified):
+                report = assess_probe_report(
+                    _sample_probe_report(
+                        flash_locked=flash, vbmeta_state=state, vboot_state=verified
+                    )
+                )
+                self.assertIn("bootloader_authorization", report["unknown_gates"])
+                self.assertEqual(report["observed_boot_state"], "unknown")
+                self.assertFalse(report["already_unlocked"])
+                self.assertFalse(report["ram_boot_ready"])
+                self.assertFalse(report["device_installation_allowed"])
 
     def test_unlocked_stock_candidate_is_independent_of_oem_flag_and_rechecks_identity(
         self,
@@ -297,20 +319,15 @@ class CompatAndCliTests(unittest.TestCase):
         by_id_forged = {g["gate_id"]: g for g in assessed_forged["gates"]}
         self.assertEqual(by_id_forged["target_identity"]["status"], "BLOCKED")
 
-        # Defect (3): conflicting or partial boot evidence must fail closed (BLOCKED, never WARN).
+        # Conflicting or invalid properties prevent a reliable conclusion.
         boot_fail_closed_cases = [
             ("1", "unlocked", "green"),  # exact reported conflict case
             ("0", "locked", "green"),
             ("0", "unlocked", "green"),  # green contradicts unlocked
             ("0", "unlocked", "yellow"),
             ("0", "unlocked", "red"),
-            ("0", "", ""),  # partial unlock signal alone
-            ("", "unlocked", ""),  # partial unlock signal alone
-            ("", "", "orange"),  # partial unlock signal alone
-            ("0", "unlocked", ""),  # missing verifiedbootstate corroboration
             ("maybe", "unlocked", "orange"),  # unrecognized value
             ("0", "UNLOCKED", "orange"),  # not the exact serialized property
-            ("", "", ""),  # absent lock properties
         ]
         for flash_locked, vbmeta_state, vboot_state in boot_fail_closed_cases:
             with self.subTest(

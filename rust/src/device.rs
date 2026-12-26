@@ -278,10 +278,6 @@ impl TextRender for AssessmentReport {
             "Native Boot Ready     : {}",
             self.native_boot_ready
         ));
-        lines.push(format!(
-            "Device Install Allowed: {}",
-            self.device_installation_allowed
-        ));
         lines.push(format!("Summary               : {}", self.summary));
         self.append_recovery_text(&mut lines, "Recovery Evidence     ");
         self.append_gate_text(&mut lines);
@@ -448,7 +444,7 @@ fn evaluate_probe(
         .collect();
     let next_gating_actions: Vec<&'static str> = gates
         .iter()
-        .filter(|g| matches!(g.status, GateStatus::Blocked | GateStatus::Unknown))
+        .filter(|g| g.status != GateStatus::Pass)
         .map(|g| g.next_action)
         .collect();
 
@@ -458,24 +454,17 @@ fn evaluate_probe(
         OverallStatus::BlockedOnPrerequisites
     };
 
-    let summary = if !target_compatible {
-        format!(
-            "Target identity or ARM64 architecture gate blocked ({} blocker(s)). \
-             Native Steam Frame OS boot and device installation are disallowed.",
-            blocked_gates.len()
-        )
-    } else if !blocked_gates.is_empty() {
-        format!(
-            "{} hard blocker(s), {} warning(s), {} unknown(s). \
-             Native Steam Frame OS boot and device installation are NOT ready.",
-            blocked_gates.len(),
-            warning_gates.len(),
-            unknown_gates.len()
-        )
+    let scope = if target_compatible {
+        "You choose whether to try a temporary boot or risk persistent writes."
     } else {
-        "No hard blockers recorded in probe snapshot; physical board bring-up still required."
-            .to_string()
+        "Target or architecture unconfirmed; PICO 4 conclusions may not apply."
     };
+    let summary = format!(
+        "{} blocked, {} warnings, {} unknowns. This snapshot cannot verify boot or decide installation. {scope}",
+        blocked_gates.len(),
+        warning_gates.len(),
+        unknown_gates.len()
+    );
 
     Ok(AssessmentReport {
         schema_version: ASSESSMENT_SCHEMA_VERSION,

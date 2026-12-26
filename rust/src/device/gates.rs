@@ -125,7 +125,7 @@ pub(super) fn evaluate_target_identity_gate(parsed: &ParsedProbe) -> GateResult 
                 canonical_platform_matched: platform_matched,
                 re_evaluated_reason: observed.reason,
             }),
-            next_action: "Stop port activity for this report; verify a fresh sanitized probe from a standard PICO 4.",
+            next_action: "Check the model and architecture before applying PICO 4 conclusions to this device.",
         }
     }
 }
@@ -221,36 +221,38 @@ pub(super) fn evaluate_bootloader_gate(
             "The report contains conflicting locked and unlocked boot properties.",
             "Resolve the conflicting boot properties before drawing a conclusion.",
         )
-    } else if has_locked {
-        if (flash_locked, vbmeta_state) == ("1", "locked")
-            && matches!(vboot_state, "green" | "yellow")
-        {
-            observed = ObservedBootState::Locked;
-        }
+    } else if (flash_locked, vbmeta_state) == ("1", "locked")
+        && matches!(vboot_state, "green" | "yellow")
+    {
+        observed = ObservedBootState::Locked;
         (
             GateStatus::Blocked,
             "locked_or_verified_boot",
             "The report contains locked bootloader or active Verified Boot indicators.",
-            "Use host-side kernel and userspace checks.",
+            "A locked loader may reject a custom image. Check the interface and record any refusal without bypassing verification.",
         )
     } else if flash_locked == "0" && vbmeta_state == "unlocked" && vboot_state == "orange" {
         observed = ObservedBootState::Unlocked;
         (
             GateStatus::Warn,
             "consistent_unlocked_not_sufficient",
-            "The probe reports an already-unlocked bootloader. This observation does not verify a non-mutating way to boot Linux or authorize a device change.",
-            "Review local recovery references and independently establish a non-mutating Linux boot path before considering on-device diagnostics.",
+            "Android reported an unlocked bootloader. Fastboot command support and Linux startup are unknown.",
+            "Check the Fastboot mode with a read-only query. A temporary boot request can test acceptance; check for a separate signal from the payload.",
         )
-    } else if has_unlocked {
+    } else if has_locked || has_unlocked {
         (
-            GateStatus::Blocked,
-            "partial_unlock_signal",
-            "The reported unlock indicators are incomplete.",
+            GateStatus::Unknown,
+            if has_locked {
+                "partial_lock_signal"
+            } else {
+                "partial_unlock_signal"
+            },
+            "The reported boot state is incomplete.",
             "Check all three boot properties in the sanitized probe report.",
         )
     } else {
         (
-            GateStatus::Blocked,
+            GateStatus::Unknown,
             "absent_lock_state",
             "The report has no bootloader lock properties.",
             "Check whether the sanitized probe report contains the three boot properties.",
@@ -298,9 +300,9 @@ pub(super) fn evaluate_kernel_gate(kernel_release: Option<&str>) -> GateResult {
         Some(ver) if (ver[0], ver[1]) < MIN_RUST_KERNEL => GateResult {
             gate_id: "kernel_and_rust_support",
             title: "Kernel Baseline & New-Module Rust Readiness",
-            status: GateStatus::Blocked,
+            status: GateStatus::Warn,
             summary: format!(
-                "Observed kernel {}.{}.{} predates modern SM8250 DRM/board support and Linux >= 6.1 CONFIG_RUST.",
+                "Observed kernel {}.{}.{} predates Linux 6.1 Rust support. A boot experiment can supply a different kernel.",
                 ver[0], ver[1], ver[2]
             ),
             evidence: GateEvidence::KernelAndRust(KernelAndRustEvidence {
@@ -405,7 +407,7 @@ pub(super) fn evaluate_display_gpu_gate(parsed: &ParsedProbe) -> GateResult {
     GateResult {
         gate_id: "display_and_gpu",
         title: "Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)",
-        status: GateStatus::Blocked,
+        status: GateStatus::Unknown,
         summary: "Physical PICO 4 display hardware, panel revisions, and live Adreno 650/Turnip scanout are unverified by offline probes."
             .to_string(),
         evidence: GateEvidence::DisplayAndGpu(DisplayAndGpuEvidence {
@@ -420,7 +422,7 @@ pub(super) fn evaluate_display_gpu_gate(parsed: &ParsedProbe) -> GateResult {
                 .is_some_and(|m| !m.trim().is_empty()),
             frico_hardware_verified: false,
         }),
-        next_action: "Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.",
+        next_action: "Test panel output and GPU rendering separately. A blank display alone cannot identify a boot failure.",
     }
 }
 
@@ -428,14 +430,15 @@ pub(super) fn evaluate_tracking_firmware_gate() -> GateResult {
     GateResult {
         gate_id: "tracking_controllers_firmware",
         title: "6DoF Tracking, Controllers & Vendor Firmware",
-        status: GateStatus::Blocked,
-        summary: "Physical tracking cameras, IMU, controllers, and owner-supplied vendor firmware are unverified offline; Frico never redistributes proprietary blobs."
-            .to_string(),
+        status: GateStatus::Unknown,
+        summary:
+            "This probe does not test tracking cameras, the IMU, controllers or firmware loading."
+                .to_string(),
         evidence: GateEvidence::TrackingAndFirmware(TrackingAndFirmwareEvidence {
             frico_hardware_verified: false,
             vendor_blobs_redistributable: false,
         }),
-        next_action: "Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.",
+        next_action: "Check firmware compatibility and licensing, then measure tracking and controller behavior independently.",
     }
 }
 
@@ -444,13 +447,14 @@ pub(super) fn evaluate_licensing_gate() -> GateResult {
         gate_id: "os_artifact_licensing",
         title: "Steam Frame OS Artifacts & Licensing Compliance",
         status: GateStatus::Warn,
-        summary: "Official SteamOS recovery artifacts contain proprietary Valve components and cannot be bundled by MIT-licensed Frico."
-            .to_string(),
+        summary:
+            "Frico's MIT license grants no redistribution rights to proprietary Valve components."
+                .to_string(),
         evidence: GateEvidence::OsArtifactLicensing(OsArtifactLicensingEvidence {
             frico_license: "MIT",
             proprietary_redistribution_allowed: false,
         }),
-        next_action: "Obtain upstream OS artifacts lawfully on your own host and inspect them read-only offline.",
+        next_action: "Use upstream artifacts under their own licenses and keep restricted material private.",
     }
 }
 
@@ -547,39 +551,29 @@ pub(super) fn evaluate_backup_gate(
                 is_python_v1 || is_verified_rust_allowlist_backup(map)
             });
 
-    let mut unsatisfied = Vec::with_capacity(3);
-    if !shared_backup_verified {
-        unsatisfied.push(
-            "No offline-verified private host backup of allowlisted shared media/documents/downloads recorded.",
-        );
-    }
-    unsatisfied.push(
-        "App installs, app-private saves (Android/data, /data/data), device settings, accounts, keys, and calibration are NOT covered by partial shared-file backup.",
-    );
-    unsatisfied
-        .push("An independent stock restore method and full OS backup coverage are unverified.");
-
     let shared_summary = if shared_backup_verified {
         "Partial owner shared-file backup verification was recorded."
+    } else if backup_verification.is_some() {
+        "The supplied report did not establish a verified shared-file backup."
     } else {
         "No verified partial shared-file backup was recorded."
     };
     let (recovery_summary, next_action) = match recovery_evidence {
         None => (
             "No local recovery manifest was checked.",
-            "Use --recovery-manifest to check owner-selected stock archive, layout, or partition references.",
+            "Consider what you could lose. Writing recovery can replace the rescue environment; factory reset erases user data.",
         ),
         Some(RecoveryEvidence::Scoped(evidence)) if evidence.scope_complete => (
             "All requested partition roles matched their recorded file sizes and digests.",
-            "Establish stock provenance and a usable restore method independently.",
+            "Compare the requested roles and slots with the proposed writes. A match does not test restoration.",
         ),
         Some(RecoveryEvidence::Scoped(_)) => (
             "Requested partition evidence is partial.",
-            "Supply independently recorded evidence for the missing requested roles.",
+            "Review missing roles against the proposed writes. Replacing recovery can remove your fallback.",
         ),
         Some(RecoveryEvidence::Checklist(evidence)) if evidence.checklist_complete => (
             "All recovery checklist roles matched their recorded file sizes and digests.",
-            "Independently establish stock provenance, complete backup coverage, and a usable restore method.",
+            "Check whether the files fit this build and whether the restore tool would still work after the proposed change.",
         ),
         Some(RecoveryEvidence::Checklist(_)) => (
             "All listed recovery files matched, but the recovery checklist is partial.",
@@ -589,10 +583,16 @@ pub(super) fn evaluate_backup_gate(
 
     GateResult {
         gate_id: "pre_install_backup_and_recovery",
-        title: "Pre-Install Owner Backup & Stock OS Recovery Prerequisites",
-        status: GateStatus::Blocked,
+        title: "Backup Coverage & Stock Recovery Risk",
+        status: if shared_backup_verified
+            || recovery_evidence.is_some_and(|r| r.matched_file_count() > 0)
+        {
+            GateStatus::Warn
+        } else {
+            GateStatus::Unknown
+        },
         summary: format!(
-            "{shared_summary} {recovery_summary} Device installation remains blocked."
+            "{shared_summary} {recovery_summary} Private saves and stock restore remain unverified."
         ),
         evidence: GateEvidence::BackupAndRecovery(BackupAndRecoveryEvidence {
             backup_report_provided: backup_verification.is_some(),
@@ -603,7 +603,8 @@ pub(super) fn evaluate_backup_gate(
             stock_os_recovery_path_verified: false,
             verifying_files_implies_install_readiness: false,
             device_installation_allowed: false,
-            unsatisfied_prerequisites: unsatisfied,
+            // Retain the v1 key. The assessor sets no mandatory backup scope.
+            unsatisfied_prerequisites: Vec::new(),
         }),
         next_action,
     }

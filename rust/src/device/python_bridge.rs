@@ -276,21 +276,11 @@ fn assess_saved(
     Ok((probe, report))
 }
 
-fn legacy_summary(report: &AssessmentReport) -> String {
-    format!(
-        "{} hard blocker(s), {} warning(s), {} unknown(s). Native Steam Frame OS boot is NOT ready.",
-        report.blocked_gates.len(),
-        report.warning_gates.len(),
-        report.unknown_gates.len(),
-    )
-}
-
 fn project_assessment(probe: &Value, report: &AssessmentReport) -> Result<Value, FricoError> {
     let mut output = serde_json::to_value(report).map_err(|_| projection_error())?;
     let root = output.as_object_mut().ok_or_else(projection_error)?;
     root.remove("target_compatible");
     root.remove("privacy_guarantees");
-    root.insert("summary".to_owned(), json!(legacy_summary(report)));
     let emitted = root
         .get_mut("gates")
         .and_then(Value::as_array_mut)
@@ -367,7 +357,10 @@ fn project_assessment(probe: &Value, report: &AssessmentReport) -> Result<Value,
                 if let Some(version) = record.parsed_version {
                     evidence["parsed_version"] = json!(version);
                 }
-                if gate.status == GateStatus::Blocked {
+                if record
+                    .parsed_version
+                    .is_some_and(|v| (v[0], v[1]) < super::MIN_RUST_KERNEL)
+                {
                     evidence["min_rust_kernel"] = json!(record.min_rust_kernel);
                 }
             }

@@ -339,7 +339,9 @@ class _CliRunner:
             )
         _assert_no_install_claim(payload, context)
         gate = _require_gate(payload, "pre_install_backup_and_recovery", context)
-        _assert(gate.get("status") == "BLOCKED", gate_msg)
+        _assert(
+            gate.get("status") == ("WARN" if expected_verified else "UNKNOWN"), gate_msg
+        )
         evidence = _require_dict(gate.get("evidence"), f"{context} gate evidence")
         _assert(
             evidence.get("shared_file_backup_verified") is expected_verified,
@@ -538,8 +540,8 @@ def _check_recovery_assess(
                     report, "pre_install_backup_and_recovery", "recovery assess"
                 )
                 _assert(
-                    gate["status"] == "BLOCKED",
-                    "matching references opened the recovery gate",
+                    gate["status"] == ("WARN" if entries else "UNKNOWN"),
+                    "wrong assessment of recovery coverage",
                 )
         else:
             _assert(rc == py_rc == 2, "invalid recovery reference did not fail")
@@ -965,7 +967,7 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
             "device assess +backup",
             expected_verified=True,
             expected_status=py_assess_with_bkp["overall_status"],
-            gate_msg="backup gate must stay BLOCKED",
+            gate_msg="backup coverage status mismatch",
             verified_msg="Rust device assess did not recognize verified Python frico.backup.v1 report",
         )
 
@@ -1017,7 +1019,7 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
             rs_bkp_v1_json,
             "device assess +Rust allowlist",
             expected_verified=True,
-            gate_msg="Rust allowlist gate must stay BLOCKED",
+            gate_msg="Rust allowlist coverage status mismatch",
             verified_msg="Rust device assess must accept verified Rust allowlist backup report",
         )
 
@@ -1038,7 +1040,7 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
             rs_bkp_bad_json,
             "device assess +failed Rust report",
             expected_verified=False,
-            gate_msg="failed Rust backup gate must stay BLOCKED",
+            gate_msg="failed Rust backup coverage status mismatch",
             verified_msg="Rust device assess must reject failed Rust backup report",
         )
 
@@ -1077,7 +1079,7 @@ def run_interop_suite(bin_path: Path, qemu_wrapper: list[str]) -> list[str]:
             rs_snap_json,
             "device assess +Rust snapshot",
             expected_verified=False,
-            gate_msg="snapshot gate must stay BLOCKED",
+            gate_msg="snapshot coverage status mismatch",
             verified_msg="Rust device assess must reject Rust shared-snapshot report",
         )
 

@@ -1,11 +1,11 @@
 Frico Offline Compatibility Gate Assessment
 ===========================================
-Overall Status   : BLOCKED_ON_PREREQUISITES
+Overall Status   : PROCEED_WITH_CAUTIONS
 Observed Boot    : unlocked
 OEM Unlock Flag  : 0
 RAM Boot Ready   : False
 Native Boot Ready: False
-Summary          : 4 hard blocker(s), 4 warning(s), 0 unknown(s). Native Steam Frame OS boot is NOT ready.
+Summary          : 0 blocked, 6 warnings, 2 unknowns. This snapshot cannot verify boot or decide installation. You choose whether to try a temporary boot or risk persistent writes.
 Recovery Evidence : 1 listed file(s) matched
   Requested roles: boot_a, dtbo_a
   Matched roles: none
@@ -20,23 +20,23 @@ Gates:
             Observed AArch64 base architecture, which alone does not verify ARMv8/ARMv9 ISA extensions, page size, or Steam Frame OS userspace compatibility.
             Next: Verify CPU ISA features and userspace minimum architecture/page-size requirements offline.
   [WARN   ] Bootloader & Verified Boot Gate
-            The probe reports an already-unlocked bootloader. This observation does not verify a non-mutating way to boot Linux or authorize a device change.
-            Next: Review local recovery references and independently establish a non-mutating Linux boot path before considering on-device diagnostics.
-  [BLOCKED] Kernel Baseline & New-Module Rust Readiness
-            Observed kernel 4.19.81 predates modern SM8250 DRM/board support and Linux >= 6.1 CONFIG_RUST.
+            Android reported an unlocked bootloader. Fastboot command support and Linux startup are unknown.
+            Next: Check the Fastboot mode with a read-only query. A temporary boot request can test acceptance; check for a separate signal from the payload.
+  [WARN   ] Kernel Baseline & New-Module Rust Readiness
+            Observed kernel 4.19.81 predates Linux 6.1 Rust support. A boot experiment can supply a different kernel.
             Next: Target a modern SM8250 ARM64 kernel (>= 6.1) and verify CONFIG_RUST=y for any newly written Frico kernel modules.
   [WARN   ] Memory Headroom vs. Steam Frame (16 GB)
             Observed 7727 MiB RAM (~7.5 GiB), half of Steam Frame's 16 GB RAM class.
             Next: Plan for 8 GB memory limits and evaluate zstd zram configuration on hardware.
-  [BLOCKED] Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)
+  [UNKNOWN] Display & GPU Stack (Adreno 6xx + Dual 2160x2160 LCD)
             Physical PICO 4 display hardware, panel revisions, and live Adreno 650/Turnip scanout are unverified by offline probes.
-            Next: Verify physical panel/GPU behavior only after an authorized boot and rollback path exists.
-  [BLOCKED] 6DoF Tracking, Controllers & Vendor Firmware
-            Physical tracking cameras, IMU, controllers, and owner-supplied vendor firmware are unverified offline; Frico never redistributes proprietary blobs.
-            Next: Keep proprietary firmware out of Frico; verify tracking and controllers only on owner-authorized hardware.
+            Next: Test panel output and GPU rendering separately. A blank display alone cannot identify a boot failure.
+  [UNKNOWN] 6DoF Tracking, Controllers & Vendor Firmware
+            This probe does not test tracking cameras, the IMU, controllers or firmware loading.
+            Next: Check firmware compatibility and licensing, then measure tracking and controller behavior independently.
   [WARN   ] Steam Frame OS Artifacts & Licensing Compliance
-            Official SteamOS recovery artifacts contain proprietary Valve components and cannot be bundled by MIT-licensed Frico.
-            Next: Obtain upstream OS artifacts lawfully on your own host and inspect them read-only offline.
-  [BLOCKED] Pre-Install Owner Backup & Stock OS Recovery Prerequisites
-            No verified partial shared-file backup was recorded. Requested partition evidence is partial. Device installation remains blocked.
-            Next: Supply independently recorded evidence for the missing requested roles.
+            Frico's MIT license grants no redistribution rights to proprietary Valve components.
+            Next: Use upstream artifacts under their own licenses and keep restricted material private.
+  [WARN   ] Backup Coverage & Stock Recovery Risk
+            No verified partial shared-file backup was recorded. Requested partition evidence is partial. Private saves and stock restore remain unverified.
+            Next: Review missing roles against the proposed writes. Replacing recovery can remove your fallback.
