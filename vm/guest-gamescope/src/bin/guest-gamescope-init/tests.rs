@@ -304,7 +304,10 @@ fn happy_path_receipts_mounts_dirs_and_identity() {
                 target: scratch.path().join("run"),
                 fstype: "tmpfs".into(),
                 flags: TMPFS_FLAGS,
+                #[cfg(not(feature = "wine-desktop"))]
                 data: Some("mode=0755,size=32m".into()),
+                #[cfg(feature = "wine-desktop")]
+                data: Some("mode=0755,size=768m".into()),
             },
             RecordedMount {
                 source: "tmpfs".into(),

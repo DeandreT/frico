@@ -76,7 +76,11 @@ impl InitConfig {
     pub fn live() -> Self {
         Self {
             root: PathBuf::from("/"),
-            child_timeout: DEFAULT_CHILD_TIMEOUT,
+            child_timeout: if cfg!(feature = "wine-desktop") {
+                Duration::from_secs(540)
+            } else {
+                DEFAULT_CHILD_TIMEOUT
+            },
             child_grace: DEFAULT_CHILD_GRACE,
             reap_grace: DEFAULT_REAP_GRACE,
         }
@@ -472,7 +476,12 @@ fn prepare_guest(
         &root.join("run"),
         "tmpfs",
         TMPFS_FLAGS,
-        Some("mode=0755,size=32m"),
+        // Wine populates the per-user prefix under /run/gfx/home on first use.
+        Some(if cfg!(feature = "wine-desktop") {
+            "mode=0755,size=768m"
+        } else {
+            "mode=0755,size=32m"
+        }),
     )
     .map_err(|_| "runtime_tmpfs")?;
     ops.mount(
