@@ -7,6 +7,7 @@ from pathlib import Path
 import select
 import struct
 import subprocess
+import sys
 import time
 
 EVENT = struct.Struct("qqHHi")
@@ -41,7 +42,11 @@ def register(fd: int) -> int:
         or (node / "name").read_bytes().strip() != NAME
     ):
         raise SystemExit("Missing guest joystick classification")
-    print("LINUX-GAMEPAD", device, node)
+    info = device.stat()
+    print("LINUX-GAMEPAD", device, node, "ID_INPUT_JOYSTICK=1")
+    print("EVENT", info.st_uid, info.st_gid, oct(info.st_mode), info.st_rdev)
+    os.environ["FRICO_EVENT"] = str(device)
+    os.environ["FRICO_RDEV"] = str(info.st_rdev)
     return os.open(device, os.O_RDONLY)
 
 
@@ -59,22 +64,34 @@ def send(fd: int, reader: int, pressed: int, x: int) -> None:
 
 def main() -> None:
     home = Path("/home/steamos")
+    installed = sys.argv[1:] in (["seed"], ["readback"])
+    reuse = sys.argv[1:] == ["readback"]
     if (
         Path.cwd() != home
         or os.getuid() != 1000
         or not Path("/run/frico-proton-guest").is_file()
-        or os.listdir("/sys/class/net") != ["lo"]
-        or (home / "compat").exists()
+        or (not installed and os.listdir("/sys/class/net") != ["lo"])
+        or (home / "compat").exists() != reuse
     ):
-        raise SystemExit("Expected fresh offline guest")
-    fd = os.open("/dev/uinput", os.O_WRONLY)
+        raise SystemExit("Unexpected guest or prefix")
+    if installed:
+        subprocess.run(["bash", "/run/no-network"], check=True)
+        fd = 3  # Opened by the VM observer before dropping privileges.
+        os.set_inheritable(fd, False)
+    else:
+        fd = os.open("/dev/uinput", os.O_WRONLY)
     reader = register(fd)
     changes = [(1, 32767), (0, -32768), (0, 0)]
     for state in changes:
         send(fd, reader, *state)
     print("NATIVE-PASS")
     drive = home / "compat/pfx/drive_c"
-    with subprocess.Popen(["/run/check", "gamepad"]) as check:
+    if reuse:
+        for name in ("idle", "pressed", "released", "centered", "pad.log"):
+            (drive / name).rename(drive / f"seed-{name}")
+    mode = "gamepad-reuse" if reuse else "gamepad"
+    session = ["dbus-run-session", "--"] if installed else []
+    with subprocess.Popen([*session, "/run/check", mode]) as check:
         for marker, state in zip(("idle", "pressed", "released"), changes, strict=True):
             while not (drive / marker).is_file():
                 if check.poll() is not None:

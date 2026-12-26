@@ -6,8 +6,16 @@ ulimit -c 0
 cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
-    [[ $(ls /sys/class/net) == lo && ! -e .local/share/Steam ]]
-    if [[ ${1:-} == pref-read || ${1:-} == title-reuse ]]; then
+    [[ ! -e .local/share/Steam ]]
+    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse ) && -f /run/no-network ]]; then
+        bash /run/no-network
+    else
+        [[ $(ls /sys/class/net) == lo ]]
+    fi
+    if [[ ${1:-} == gamepad-reuse ]]; then
+        [[ -d compat/pfx && ! -L compat && ! -L compat/pfx && -f compat/pfx/user.reg ]]
+        [[ $(sha256sum </run/gamepad.exe) == "$(sha256sum <gamepad.exe)" ]]
+    elif [[ ${1:-} == pref-read || ${1:-} == title-reuse ]]; then
         [[ -d compat/pfx && ! -L compat && ! -L compat/pfx && -f compat/pfx/user.reg ]]
         [[ $(</run/challenge) == "$(<compat/pfx/drive_c/frico-preference.txt)" ]]
         [[ $(sha256sum </run/preference.exe) == "$(sha256sum <preference.exe)" ]]
@@ -18,9 +26,9 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == gamepad ]]; then
+    if [[ ${1:-} == gamepad || ${1:-} == gamepad-reuse ]]; then
         export PROTON_USE_XALIA=0
-        cp /run/gamepad.exe .
+        if [[ $1 == gamepad ]]; then cp /run/gamepad.exe .; fi
     elif [[ ${1:-} == title-reuse ]]; then
         export PROTON_USE_XALIA=0
         cp /run/openttd.py .
@@ -97,9 +105,9 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == gamepad || ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
+if [[ ${3:-} == gamepad || ${3:-} == gamepad-reuse || ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
-        if [[ -f /run/host/usr/lib/$dep && $3 != pref-read && $3 != title-reuse ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
+        if [[ -f /run/host/usr/lib/$dep && $3 != pref-read && $3 != title-reuse && $3 != gamepad-reuse ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
     export LD_LIBRARY_PATH="$HOME/sw${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
@@ -117,21 +125,35 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
         print("Software driver unavailable:", error)
 PY
 fi
-if [[ ${3:-} == gamepad ]]; then
+if [[ ${3:-} == gamepad || ${3:-} == gamepad-reuse ]]; then
     [[ ! -v WINEDLLOVERRIDES && ! -v SDL_GAMECONTROLLERCONFIG ]]
     export WINEPREFIX="$HOME/compat/pfx"
-    ls -l /dev/input/
-    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/gamepad.exe" 2>bootstrap.log)
-    [[ ${target%$'\r'} == 'Z:\home\steamos\gamepad.exe' ]]
-    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
-    echo BOOTSTRAP-DRAINED
+    [[ $FRICO_EVENT =~ ^/dev/input/event[0-9]+$ && -c $FRICO_EVENT ]]
+    python3 - <<'PY'
+import os
+fd = os.open(os.environ["FRICO_EVENT"], os.O_RDONLY | os.O_NONBLOCK)
+if os.fstat(fd).st_rdev != int(os.environ["FRICO_RDEV"]):
+    raise SystemExit("Wrong event device")
+os.close(fd)
+print("RUNTIME-EVENT", os.environ["FRICO_EVENT"], os.environ["FRICO_RDEV"])
+PY
+    target='Z:\home\steamos\gamepad.exe'
+    logs=()
+    if [[ $3 == gamepad ]]; then
+        path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/gamepad.exe" 2>bootstrap.log)
+        [[ ${path%$'\r'} == "$target" ]]
+        timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+        echo BOOTSTRAP-DRAINED
+        logs+=(bootstrap.log)
+    fi
+    stat -c 'PREFIX %i %u %n' "$WINEPREFIX"
     export WINEDEBUG="$WINEDEBUG,+process,+steam,+winebus,+plugplay"
     rc=0
-    timeout -k 5 300 "$p/proton" waitforexitandrun "${target%$'\r'}" >gamepad.log 2>&1 || rc=$?
+    timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >"$3.log" 2>&1 || rc=$?
     echo "WRAPPER-EXIT $rc"
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
     echo GAMEPAD-DRAINED
-    grep -Ei 'PlugPlay|timeout|err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|winebus:.*(device|bus init|SDL)' bootstrap.log gamepad.log || :
+    grep -HiE 'err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|IoSetDeviceInterfaceState.*IG_.*enable 1' "${logs[@]}" "$3.log" || :
     cat "$WINEPREFIX/drive_c/pad.log"
     [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]
     exit 0
