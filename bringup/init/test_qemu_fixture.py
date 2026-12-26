@@ -11,6 +11,24 @@ import qemu_fixture as fixture
 
 
 class FixtureTests(unittest.TestCase):
+    def test_return_needs_complete_exchange_and_guest_reset(self) -> None:
+        console = b"FRICO_DIAG IMAGE=" + fixture.RETURN_FIXTURE + b"\n"
+        passed = console + fixture.RETURN_PASS + b"\n"
+        reboot = b'{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-reset"}}\n'
+        fixture.check_result(passed, reboot, fixture.RETURN_FIXTURE, "", False)
+        for output, events in (
+            (console, reboot),
+            (passed + fixture.RETURN_PASS, reboot),
+            (passed.replace(fixture.RETURN_FIXTURE, fixture.USB_FIXTURE), reboot),
+            (passed, reboot.replace(b"guest-reset", b"guest-shutdown")),
+            (passed, reboot + reboot),
+            (passed, b'{"event":"GUEST_PANICKED"}\n' + reboot),
+        ):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_result(output, events, fixture.RETURN_FIXTURE, "", False)
+        with self.assertRaises(fixture.FixtureError):
+            fixture.check_result(passed, reboot, fixture.USB_FIXTURE, "deadline", False)
+
     def test_archive_is_deterministic_and_has_only_fixture_paths(self) -> None:
         image = fixture.archive(b"sample-elf", "missing-battery")
         self.assertEqual(image, fixture.archive(b"sample-elf", "missing-battery"))

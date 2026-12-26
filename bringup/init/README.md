@@ -75,3 +75,21 @@ PYTHONDONTWRITEBYTECODE=1 python3 bringup/init/qemu_fixture.py run-usb \
   --kernel "$VIRT_USB_ARM64_IMAGE" --fixture "$USB_FIXTURE_ELF" \
   --work-dir "$PRIVATE_WORK_DIR"
 ```
+
+### Guest-local ACM normal reboot request
+
+Build the separate `acm-return` example explicitly. It runs on `linux,dummy-virt` with a single dummy controller. It links the physical reporter, input parser and shutdown function, while retaining a distinct fixture marker. The ordinary USB fixture remains output-only.
+
+```bash
+RUSTFLAGS="-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static" \
+  cargo +nightly build --manifest-path bringup/init/Cargo.toml --offline --locked \
+  --target-dir "$PRIVATE_WORK_DIR/cargo" --target aarch64-unknown-linux-musl \
+  --release --example acm-return --jobs 2
+python3 -B bringup/init/qemu_fixture.py run-return \
+  --kernel "$VIRT_USB_ARM64_IMAGE" --work-dir "$PRIVATE_WORK_DIR" \
+  --fixture "$PRIVATE_WORK_DIR/cargo/aarch64-unknown-linux-musl/release/examples/acm-return"
+```
+
+For a modular Debian 13 arm64 guest, use its unpacked kernel and add `--debian-modules /path/to/lib/modules/<release>/kernel` from the same trusted package. The runner includes only the listed `.ko.xz` USB dependencies and loads them inside the diskless guest. Debian can include IP and block support; QEMU supplies no disks, network devices or USB passthrough. Both NCM interfaces must stay down.
+
+One raw guest `ttyACM0` descriptor receives the exact production beacon, sends a CRLF near miss, then splits the valid request before its final LF. Further beacons must arrive without echo after each incomplete or invalid input. The test requires the reporter’s SIGINT request, an empty ConfigFS binding, disappearance of both host interfaces and a QMP guest reset. The production beacon identifies the wire format here; the fixture never selects a Phoenix board or verifies a headset reboot or stock return.

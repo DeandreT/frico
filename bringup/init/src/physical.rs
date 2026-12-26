@@ -171,13 +171,17 @@ pub fn run(marker: &'static str) -> ! {
             }
         }
     };
-    let signal = SIGNAL.load(Ordering::Relaxed);
+    let signal = requested_signal();
     TERMINAL.set(if signal == 0 { reason } else { Stop::Requested });
     std::thread::sleep(Duration::from_millis(25));
     shutdown(signal)
 }
 
-fn shutdown(signal: i32) -> ! {
+pub(crate) fn requested_signal() -> i32 {
+    SIGNAL.load(Ordering::Relaxed)
+}
+
+pub(crate) fn shutdown(signal: i32) -> ! {
     // SAFETY: only the guarded physical PID 1 calls reboot. Ctrl-Alt-Del
     // delivers SIGINT; faults, termination and power failure request poweroff.
     unsafe {

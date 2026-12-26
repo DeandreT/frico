@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import gzip
 import json
+import lzma
 import os
 from pathlib import Path
 import selectors
@@ -23,6 +24,28 @@ from typing import BinaryIO, Final, Literal, Protocol
 FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"
 PRODUCTION: Final = b"FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1"
 USB_FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_USB_LOOPBACK_V1"
+RETURN_FIXTURE: Final = b"FRICO_ARM64_ACM_RETURN_V1"
+RETURN_PASS: Final = (
+    b"FRICO_ACM_RETURN beacon=exact invalid=ignored echo=none request=fragmented "
+    b"signal=SIGINT detach=confirmed"
+)
+USB_MODULES: Final = (
+    "fs/configfs/configfs",
+    "drivers/usb/common/usb-common",
+    "drivers/usb/core/usbcore",
+    "drivers/usb/gadget/udc/udc-core",
+    "drivers/usb/gadget/libcomposite",
+    "drivers/usb/gadget/function/u_serial",
+    "drivers/usb/gadget/function/u_ether",
+    "drivers/usb/gadget/function/usb_f_acm",
+    "drivers/usb/gadget/function/usb_f_ncm",
+    "drivers/usb/class/cdc-acm",
+    "drivers/net/mii",
+    "drivers/net/usb/usbnet",
+    "drivers/net/usb/cdc_ether",
+    "drivers/net/usb/cdc_ncm",
+    "drivers/usb/gadget/udc/dummy_hcd",
+)
 USB_PASS: Final = (
     b"FRICO_USB_LOOPBACK ACM=received NCM_HOST=present NCM_GADGET=present "
     b"NCM_ADMIN=down IP=disabled DETACH=confirmed"
@@ -97,7 +120,8 @@ class _RunArgs(_UsbRunArgs, Protocol):
 
 @dataclass
 class _Parsed(argparse.Namespace):
-    command: Literal["pack", "pack-usb", "run", "run-usb"] = "run"
+    command: Literal["pack", "pack-usb", "run", "run-usb", "run-return"] = "run"
+    debian_modules: Path | None = None
     fixture: Path = Path()
     pack_case: str = ""
     case: list[str] | None = None
@@ -152,13 +176,13 @@ def fixture_elf(path: Path, marker: bytes = FIXTURE) -> bytes:
                     break
                 if dynamic_tag == 1:
                     raise FixtureError("fixture has a dynamic dependency")
-    other_markers = {FIXTURE, USB_FIXTURE, PRODUCTION} - {marker}
+    other_markers = {FIXTURE, USB_FIXTURE, RETURN_FIXTURE, PRODUCTION} - {marker}
     if not load or marker not in elf or any(other in elf for other in other_markers):
         raise FixtureError("input is not the fixture executable")
     return elf
 
 
-def archive(elf: bytes, case: str | None) -> bytes:
+def archive(elf: bytes, case: str | None, *, modules: Path | None = None) -> bytes:
     output = bytearray()
 
     def add(
@@ -205,6 +229,16 @@ def archive(elf: bytes, case: str | None) -> bytes:
             (case + "\n").encode("ascii"),
             inode=6,
         )
+    if modules is not None:
+        for index, name in enumerate(USB_MODULES):
+            with (
+                input_file(modules / f"{name}.ko.xz") as stream,
+                lzma.LZMAFile(stream) as compressed,
+            ):
+                module = compressed.read(MAX_ELF + 1)
+            if len(module) > MAX_ELF or not module.startswith(b"\x7fELF"):
+                raise FixtureError(f"invalid guest module: {name}")
+            add(f"usb-{index}.ko", stat.S_IFREG | 0o400, module, inode=7 + index)
     add("TRAILER!!!", 0)
     return gzip.compress(output, mtime=0)
 
@@ -296,6 +330,13 @@ def check_result(
             shutdowns.append(event.get("data"))
         if event.get("event") in ("GUEST_PANICKED", "RESET"):
             raise FixtureError("guest panicked or reset")
+    if image == RETURN_FIXTURE:
+        records = [line for line in console.splitlines() if line.startswith(b"FRICO_")]
+        if records != [b"FRICO_DIAG IMAGE=" + RETURN_FIXTURE, RETURN_PASS]:
+            raise FixtureError("missing or unexpected ACM return evidence")
+        if shutdowns != [{"guest": True, "reason": "guest-reset"}]:
+            raise FixtureError("QMP did not confirm guest-requested reboot")
+        return
     if shutdowns != [{"guest": True, "reason": "guest-shutdown"}]:
         raise FixtureError("QMP did not confirm guest-requested power-off")
 
@@ -365,6 +406,9 @@ def boot(
     control, remote = socket.socketpair(socket.AF_UNIX)
     with control, remote:
         command = qemu_command(qemu, kernel, initrd, remote.fileno())
+        if image == RETURN_FIXTURE:
+            # A kernel panic must never produce the expected reboot event.
+            command[-1] = command[-1].replace("panic=1", "panic=0")
         with subprocess.Popen(
             command,
             pass_fds=(remote.fileno(),),
@@ -442,6 +486,20 @@ def usb_runner(args: _UsbRunArgs) -> None:
     )
 
 
+def return_runner(args: _Parsed) -> None:
+    check_inputs(args)
+    elf = fixture_elf(args.fixture, RETURN_FIXTURE)
+    with tempfile.TemporaryDirectory(
+        prefix="frico-return-", dir=args.work_dir
+    ) as folder:
+        initrd = Path(folder) / "return.cpio.gz"
+        initrd.write_bytes(archive(elf, None, modules=args.debian_modules))
+        boot(args.qemu, args.kernel, initrd, RETURN_FIXTURE, "", False, args.timeout)
+    print(
+        "PASS virtual ACM: exact beacon, CRLF ignored, no echo, fragmented LF request, detach, guest reboot"
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -461,7 +519,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     usb = commands.add_parser(
         "run-usb", help="qualify guest-local USB with a dedicated dummy_hcd kernel"
     )
-    for command in (launch, usb):
+    exchange = commands.add_parser(
+        "run-return", help="exercise the guest ACM reboot request"
+    )
+    exchange.add_argument(
+        "--debian-modules",
+        type=Path,
+        help="matching Debian arm64 modules/<release>/kernel directory",
+    )
+    for command in (launch, usb, exchange):
         command.add_argument("--kernel", type=Path, required=True)
         command.add_argument("--fixture", type=Path, required=True)
         command.add_argument("--work-dir", type=Path, required=True)
@@ -479,11 +545,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             pack(fixture_elf(args.fixture, USB_FIXTURE), None, args.output)
         elif args.command == "run-usb":
             usb_runner(args)
+        elif args.command == "run-return":
+            return_runner(args)
         else:
             runner(args)
     except FixtureError as error:
         parser.exit(1, f"FAIL: {error}\n")
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, EOFError, ValueError, lzma.LZMAError, subprocess.SubprocessError):
         parser.exit(1, "FAIL: fixture I/O or QEMU protocol error\n")
 
 

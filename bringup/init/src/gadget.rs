@@ -6,7 +6,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -158,6 +158,51 @@ impl Drop for Binding {
     }
 }
 
+// MS_RDONLY on the initial mount can make the shared devtmpfs superblock
+// read-only on Linux 6.12. Then ttyGS0 exists in sysfs but has no device
+// node. Apply restrictions to the detached mount before exposing it at /dev.
+fn mount_devices() -> io::Result<()> {
+    fn checked(result: libc::c_long) -> io::Result<i32> {
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result as i32)
+        }
+    }
+    // SAFETY: Linux mount API with fixed NUL-terminated paths. Each successful
+    // descriptor-returning call creates one owned fd, live through move_mount.
+    unsafe {
+        let context = OwnedFd::from_raw_fd(checked(libc::syscall(
+            libc::SYS_fsopen,
+            c"devtmpfs".as_ptr(),
+            libc::FSOPEN_CLOEXEC,
+        ))?);
+        checked(libc::syscall(
+            libc::SYS_fsconfig,
+            context.as_raw_fd(),
+            libc::FSCONFIG_CMD_CREATE,
+            0usize,
+            0usize,
+            0,
+        ))?;
+        let mount = OwnedFd::from_raw_fd(checked(libc::syscall(
+            libc::SYS_fsmount,
+            context.as_raw_fd(),
+            libc::FSMOUNT_CLOEXEC,
+            libc::MOUNT_ATTR_RDONLY | libc::MOUNT_ATTR_NOSUID | libc::MOUNT_ATTR_NOEXEC,
+        ))?);
+        checked(libc::syscall(
+            libc::SYS_move_mount,
+            mount.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_FDCWD,
+            c"/dev".as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH,
+        ))?;
+    }
+    Ok(())
+}
+
 fn configure(
     sys: &File,
     controller: &str,
@@ -166,7 +211,7 @@ fn configure(
     if !allowed_gadget_window() {
         return Ok(None);
     }
-    mount_virtual(c"devtmpfs", c"/dev", libc::MS_RDONLY)?;
+    mount_devices()?;
     mount_virtual(c"configfs", c"/sys/kernel/config", libc::MS_NODEV)?;
     let config = Path::new(CONFIG);
     fs::create_dir(config)?;
