@@ -7,14 +7,24 @@ cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
     [[ $(ls /sys/class/net) == lo && ! -e compat && ! -e .local/share/Steam ]]
-    cp /run/{x64.exe,openvr_api.dll,check} .
-    echo "ab29257e8e75f8364047ff0a948c44c24f545547d50f4f29688b18fc990b91da  openvr_api.dll" | sha256sum -c -
-    mkdir -p .config/openvr
-    echo '{"jsonid":"vrpathreg","version":1,"runtime":["/opt/steamvr"]}' >.config/openvr/openvrpaths.vrpath
+    cp /run/check .
+    fb=()
+    if [[ ${1:-} == openttd ]]; then
+        export PROTON_USE_XALIA=0
+        cp /run/openttd.py .
+        mkdir fb
+        fb=(-fbdir "$HOME/fb")
+    else
+        cp /run/{x64.exe,openvr_api.dll} .
+        echo "ab29257e8e75f8364047ff0a948c44c24f545547d50f4f29688b18fc990b91da  openvr_api.dll" | sha256sum -c -
+        mkdir -p .config/openvr
+        echo '{"jsonid":"vrpathreg","version":1,"runtime":["/opt/steamvr"]}' >.config/openvr/openvrpaths.vrpath
+        export PRESSURE_VESSEL_FILESYSTEMS_RO=/opt/steamvr
+    fi
     export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth" LIBGL_ALWAYS_SOFTWARE=true
     touch "$XAUTHORITY"
     xauth add :0 . "$(mcookie)"
-    coproc X { exec Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 1280x800x24 -displayfd 4 4>&1 >/dev/null 2>xlog; }
+    coproc X { exec Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 1280x800x24 "${fb[@]}" -displayfd 4 4>&1 >/dev/null 2>xlog; }
     server=$X_PID
     read -rt 30 number <&"${X[0]}" || { cat xlog; exit 1; }
     [[ $number == 0 ]]
@@ -22,7 +32,6 @@ if [[ ${1:-} != inner ]]; then
     openbox --sm-disable >wm.log 2>&1 &
     wm=$!
     trap 'kill "$wm" "$server" 2>/dev/null || :' EXIT
-    export PRESSURE_VESSEL_FILESYSTEMS_RO=/opt/steamvr
     export STEAM_COMPAT_DATA_PATH="$HOME/compat"
     export STEAM_COMPAT_CLIENT_INSTALL_PATH="$HOME/.local/share/Steam"
     export STEAM_COMPAT_INSTALL_PATH="$HOME"
@@ -32,14 +41,14 @@ if [[ ${1:-} != inner ]]; then
     cd SteamLinuxRuntime_4-arm64
     pressure-vessel/bin/pv-verify
     kill -0 "$wm" || { cat "$HOME/wm.log"; exit 1; }
-    ./_v2-entry-point --verb=waitforexitandrun -- /usr/bin/bash "$HOME/check" inner "$(readlink /proc/self/ns/mnt)"
+    ./_v2-entry-point --verb=waitforexitandrun -- /usr/bin/bash "$HOME/check" inner "$(readlink /proc/self/ns/mnt)" "${1:-}"
+    echo RUNTIME-EXIT=0
     kill -0 "$wm"
     exit 0
 fi
 . /usr/lib/os-release
 [[ $ID:$VERSION_ID:$EUID == steamrt:4:1000 && $VARIANT_ID == com.valvesoftware.steamruntime.platform-arm64-steamrt4 ]]
 [[ $BUILD_ID == 4.0.20261110.268882 && $(readlink /proc/self/ns/mnt) != "$2" ]]
-[[ -r /opt/steamvr/bin/linuxarm64/vrclient.so ]]
 echo "ARM64 $VARIANT_ID $BUILD_ID uid=$EUID"
 python3 - <<'PY'
 import ctypes
@@ -54,6 +63,51 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
+if [[ ${3:-} == openttd ]]; then
+    for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
+        if [[ -f /run/host/usr/lib/$dep ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
+    done
+    export LD_LIBRARY_PATH="$HOME/sw${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
+    sed "s|/usr/lib/libvulkan_lvp.so|$HOME/sw/libvulkan_lvp.so|" \
+        sw/lvp_icd.aarch64.json >lvp.json
+    export VK_DRIVER_FILES="$HOME/lvp.json" VK_ICD_FILENAMES="$HOME/lvp.json"
+    python3 - <<'PY'
+import ctypes
+import os
+for name in ("swrast_dri.so", "libvulkan_lvp.so"):
+    try:
+        ctypes.CDLL(os.path.expanduser("~/sw/" + name))
+        print("Loaded", name)
+    except OSError as error:
+        print("Software driver unavailable:", error)
+PY
+    sha256sum -c - <<'EOF'
+90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7  title/openttd.exe
+9389bcb0807058c80bd95121e978f05d9ef86b4b1bc3ac2da8da8bb02456043c  title/baseset/opengfx-8.0.tar
+970cffbc340c93401427555fefe7d9265491d53bfb7543ca0168e14413589ef4  title/baseset/opntitle.dat
+EOF
+    cd title
+    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$PWD/openttd.exe" 2>../bootstrap.log)
+    [[ ${target%$'\r'} == 'Z:\home\steamos\title\openttd.exe' ]]
+    export WINEPREFIX="$HOME/compat/pfx"
+    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+    echo BOOTSTRAP-DRAINED
+    export WINEDEBUG=-all,err+all,+timestamp,+loaddll,+explorer,+x11drv,+module
+    rc=0
+    python3 -u ../openttd.py "$p" "${target%$'\r'}" || rc=$?
+    if [[ $rc != 0 ]]; then
+        echo "Title observer failed: $rc"
+        cp ../fb/Xvfb_screen0 ../title.xwd
+        tail -12 ../title.log
+        grep -iE 'winex11|winewayland|load_graphics_driver|desktop message loop|exception|libGL error|failed to load' ../title.log | tail -35 || :
+    fi
+    grep -Ei 'err:|warn:|openttd.exe|fex.dll|fatal|exception' ../title.log | tail -16 || :
+    timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
+    echo TITLE-DRAINED
+    exit "$rc"
+fi
+[[ -r /opt/steamvr/bin/linuxarm64/vrclient.so ]]
 control=0
 env -u STEAM_COMPAT_DATA_PATH "$p/proton" runinprefix 'Z:\home\steamos\x64.exe' >control.log 2>&1 || control=$?
 [[ $control == 1 && ! -e compat/pfx ]]
