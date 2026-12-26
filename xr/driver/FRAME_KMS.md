@@ -16,7 +16,8 @@ owner image or fetch dependencies.
 
 - `rootfs-A`: clean, uncompressed Frame Btrfs image with `/opt/steamvr`,
   `select_steamvr.sh`, Xorg modesetting, xauth, xsetroot, xdpyinfo, xrandr,
-  modetest and vulkaninfo. `busybox`: its static ARM64 `/usr/bin/busybox`.
+  modetest and vulkaninfo. The server-only session also uses `pipewire`,
+  `pipewire-pulse` and `pactl`. `busybox`: its static ARM64 `/usr/bin/busybox`.
 - `kernel`: extract `data.tar.xz` from Debian's
   [6.12.117 ARM64 package](https://deb.debian.org/debian/pool/main/l/linux-signed-arm64/linux-image-6.12.117+deb13-arm64_6.12.117-1_arm64.deb)
   (SHA-256 `73805585385c78e048e63fdfba66da36bab724c2cdebd96a3055a8a4f1ae287a`).
@@ -67,6 +68,39 @@ can leave the server waiting for a client. `--ongoing` checks two pose
 windows separated by four seconds on one connection. Require both windows,
 correct hand roles and grip centers, changing HMD transforms, normal server
 shutdown and no compositor. The guest returns failure on an early quit.
+
+### Server audio and shutdown
+
+The manual guest starts D-Bus without a systemd user manager. Start the
+image's PipeWire and Pulse compatibility services in that guest and wait
+for `pactl info` before launching the server. The session script does this
+for `--server-only` and keeps both processes alive through server exit.
+`FRAME-AUDIO-READY` checks the endpoint. The server log must independently
+confirm a ready Pulse context and completed audio cleanup. No physical
+audio endpoint is needed.
+
+Check `FRAME-OBSERVER` (probe), `FRAME-SHUTDOWN` (stop client) and
+`FRAME-STARTUP` (server wait status) separately. The explicit test also
+requires the server to attribute quit to `vrstartup`. For the passive
+restart control in a [packed guest](FEX_OPENVR.md#checking-a-packed-persistent-root),
+create `/run/passive-stop` in the guest's temporary `/run` before starting
+the session. Expect `FRAME-PASSIVE-STOP` and no stop client. Both paths
+require graceful server exit. On failure, inspect the private `startup.log`
+diagnostics: a Pulse mainloop assertion during teardown can follow successful
+pose thread shutdown and driver deactivation.
+
+On stock Frame, the non-root user manager enables `pipewire-pulse.socket`
+under `sockets.target`, listening on `%t/pulse/native`. The socket belongs
+to the user session and remains enabled across a SteamVR-only stop. The
+[board audio overlay](../../bringup/audio/README.md) adds a SteamVR want
+for PipeWire and configures ALSA. Frame orders PipeWire and WirePlumber
+after SteamVR, and the Pulse service starts after them. The socket can
+therefore accept a connection before the service handles it. On a joint
+shutdown the services can stop before SteamVR. Unit ordering alone cannot
+confirm a live Pulse context throughout logout. Keep the manual readiness
+check confined to this guest.
+
+### Display launch
 
 The display run uses `bin/linuxarm64/vrstartup`. Inspect the compositor
 connection separately from OpenVR client initialization. `FRAME-REAP` reports

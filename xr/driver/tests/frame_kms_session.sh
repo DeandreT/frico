@@ -65,7 +65,23 @@ done < /usr/lib/systemd/user/steamvr.service.d/60-pico4-env.conf
 selector=/usr/share/deckard/select_steamvr.sh
 logs=.local/share/Steam/logs
 tool=vrstartup
-if [[ -f /run/server-only ]]; then tool=vrserver; fi
+if [[ -f /run/server-only ]]; then
+    tool=vrserver
+    # The minimal guest has no user service manager for socket activation.
+    # Keep the Pulse endpoint alive until the server has restored audio.
+    pipewire >pipewire.log 2>&1 &
+    pw=$!
+    pipewire-pulse >pulse.log 2>&1 &
+    pulse=$!
+    trap 'kill "$pulse" "$pw" 2>/dev/null || :; wait "$pulse" "$pw" || :' EXIT
+    timeout 10 bash -ec '
+        until pactl info >/dev/null 2>&1; do
+            kill -0 "$1" "$2"
+            sleep .1
+        done
+    ' audio "$pw" "$pulse"
+    echo FRAME-AUDIO-READY
+fi
 echo "FRAME-TOOL $tool"
 if [[ -f /run/direct-compositor ]]; then
     export VK_DRIVER_FILES=/run/lvp.json VK_LOADER_DEBUG=error,warn,driver
@@ -92,7 +108,9 @@ if pgrep -x vrserver >/dev/null; then
 fi
 echo "FRAME-OBSERVER $result"
 if [[ $result == 11 ]]; then sleep 2; fi
-if pgrep -x vrserver >/dev/null; then
+if [[ $tool == vrserver && -f /run/passive-stop ]]; then
+    echo FRAME-PASSIVE-STOP
+elif pgrep -x vrserver >/dev/null; then
     shutdown=0
     timeout -k 4 40 "$selector" bin/linuxarm64/vrstartup -shutdown >shutdown.log 2>&1 || shutdown=$?
     echo "FRAME-SHUTDOWN $shutdown"
@@ -100,6 +118,10 @@ fi
 launch=0
 wait "$launcher" || launch=$?
 echo "FRAME-STARTUP $launch"
+if [[ $tool == vrserver ]]; then
+    grep -Ei 'assertion|abort|fatal|terminate called|corrupt' startup.log | tail -10 || :
+    grep -E 'Pulse context ready|Uninitializing Pulse Audio|Finished cleaning up audio defaults|has initiated a quit all|Shutting down server after' "$logs/vrserver.txt" || :
+fi
 if [[ -f /run/direct-compositor ]]; then
     grep -Ei 'DIRECT-WSI|Invalid device|assert|abort|fatal|terminate called|exception|LLVM ERROR|malloc|corrupt' startup.log | tail -20 || :
     grep -Ei 'vulkan|libvulkan_lvp|loader|display|failed' startup.log | tail -25 || :
@@ -124,6 +146,12 @@ if (( result )); then exit "$result"; fi
 grep -q 'Graceful exit' "$logs/vrserver.txt" || exit 13
 if [[ $tool == vrserver ]]; then
     [[ ! -s $logs/vrcompositor.txt ]] || exit 14
+    grep -q 'AUDIO: Pulse context ready' "$logs/vrserver.txt" || exit 15
+    grep -q 'Finished cleaning up audio defaults' "$logs/vrserver.txt" || exit 16
+    if [[ ! -f /run/passive-stop ]]; then
+        [[ ${shutdown:-1} == 0 ]] || exit 17
+        grep -q 'vrstartup has initiated a quit all' "$logs/vrserver.txt" || exit 18
+    fi
     echo FRAME-SERVER-CONTROL-PASS
 else
     # A zero launcher status still requires separate compositor evidence.
