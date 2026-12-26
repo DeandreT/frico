@@ -10,7 +10,13 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == d3d12 ]]; then
+    if [[ ${1:-} == swap12 ]]; then
+        export PROTON_USE_XALIA=0
+        cp /run/{swap12.exe,d3d12.py} .
+        mkdir fb
+        screen=320x240x24
+        fb=(-fbdir "$HOME/fb" -nocursor)
+    elif [[ ${1:-} == d3d12 ]]; then
         export PROTON_USE_XALIA=0
         cp /run/{readback.exe,d3d12.py} .
     elif [[ ${1:-} == openttd || ${1:-} == d3d11 ]]; then
@@ -72,7 +78,7 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == openttd || ${3:-} == d3d11 || ${3:-} == d3d12 ]]; then
+if [[ ${3:-} == openttd || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
         if [[ -f /run/host/usr/lib/$dep ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
@@ -92,12 +98,23 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
         print("Software driver unavailable:", error)
 PY
 fi
-if [[ ${3:-} == d3d12 ]]; then
-    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/readback.exe" 2>bootstrap.log)
-    [[ ${target%$'\r'} == 'Z:\home\steamos\readback.exe' ]]
+if [[ ${3:-} == d3d12 || ${3:-} == swap12 ]]; then
+    exe=readback.exe
+    if [[ $3 == swap12 ]]; then exe=swap12.exe; fi
+    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/$exe" 2>bootstrap.log)
+    [[ ${target%$'\r'} == 'Z:\home\steamos\'"$exe" ]]
     export WINEPREFIX="$HOME/compat/pfx"
     timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
     echo BOOTSTRAP-DRAINED
+    if [[ $3 == swap12 ]]; then
+        # Observe DLL resolution only; no device or presentation in this control.
+        [[ ! -v WINEDLLOVERRIDES ]]
+        FRICO_LOAD_ONLY=1 timeout -k 5 180 "$p/proton" runinprefix "${target%$'\r'}" >plain.log 2>&1
+        echo PLAIN-LOAD
+        grep -Ei 'Loaded .*\\(d3d12(core)?|dxgi)\.dll' plain.log
+        timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+        echo PLAIN-DRAINED
+    fi
     rc=0
     # Carry setup_prefix's native preferences into the separate runinprefix.
     WINEDLLOVERRIDES='dxgi,d3d12,d3d12core=n' VKD3D_DEBUG=info \
