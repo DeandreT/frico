@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Prepare the PICO 4 sensor registry and start the SLPI
+BindsTo=frico-pico4-persist.service
+Wants=sys-kernel-debug.mount
+After=frico-pico4-persist.service sys-kernel-debug.mount systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=frico-slpi
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/libexec/frico/pico4-dsp-runtime prepare-sensors-root --root / --output /run/frico-slpi/root
+ExecStart=/usr/libexec/frico/pico4-slpi
+TimeoutStartSec=45

@@ -1,0 +1,38 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# The remoteproc index depends on probe order. Never start ADSP or CDSP here.
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+
+fail() { echo "pico4-slpi: $1" >&2; exit 1; }
+
+shopt -s nullglob
+for ((attempt=0; attempt<100; attempt++)); do
+    candidates=(/sys/bus/platform/devices/5c00000.remoteproc/remoteproc/remoteproc[0-9]*)
+    ((${#candidates[@]})) && break
+    sleep 0.1
+done
+((${#candidates[@]} == 1)) || fail 'expected one Phoenix SLPI remoteproc'
+rp=${candidates[0]}
+[[ $(<"$rp/name") == slpi ]] || fail 'unexpected remoteproc name'
+
+recovery=$rp/recovery
+if [[ ! -e $recovery ]]; then
+    recovery=/sys/kernel/debug/remoteproc/${rp##*/}/recovery
+fi
+[[ $(<"$recovery") == enabled ]] || fail 'SLPI crash recovery unavailable'
+
+case $(<"$rp/state") in
+    running) exit 0 ;;
+    offline)
+        [[ -s /usr/lib/firmware/slpi.mdt ]] || fail 'missing SLPI firmware'
+        printf 'start\n' > "$rp/state"
+        ;;
+    *) fail 'SLPI is neither offline nor running' ;;
+esac
+
+for ((attempt=0; attempt<300; attempt++)); do
+    [[ $(<"$rp/state") == running ]] && exit 0
+    sleep 0.1
+done
+fail 'SLPI did not reach running state'
