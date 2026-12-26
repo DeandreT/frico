@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow PICO 4 speaker volume in the SAMI processing chain
+BindsTo=pipewire.service
+After=pipewire.service wireplumber.service
+ConditionUser=steamos
+
+[Service]
+ExecStart=/usr/libexec/pico4/samivolume
+Restart=always
+RestartSec=2
