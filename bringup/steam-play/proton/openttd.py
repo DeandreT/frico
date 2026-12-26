@@ -20,6 +20,7 @@ def main() -> None:
     ):
         raise SystemExit("Expected private guest")
     tool = Path(sys.argv[1])
+    reuse = sys.argv[3:] == ["title-reuse"]
     x = c.CDLL("libX11.so.6")
     x.XOpenDisplay.restype = c.c_void_p
     display = c.c_void_p(x.XOpenDisplay(None))
@@ -74,10 +75,9 @@ def main() -> None:
         proc = subprocess.Popen(
             [
                 str(tool / "proton"),
-                "runinprefix",
+                "waitforexitandrun" if reuse else "runinprefix",
                 sys.argv[2],
-                "-v",
-                "win32",
+                *([] if reuse else ["-v", "win32"]),
                 "-m",
                 "null",
                 "-s",
