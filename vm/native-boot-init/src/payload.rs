@@ -204,6 +204,14 @@ pub fn stage(options: Options) -> BootResult {
     }
 
     // Stage the same verified static ELF under its fixed non-PID-1 entrypoints.
+    #[cfg(feature = "wifi-authorization")]
+    copy_from(
+        Path::new("/wifi-authorization"),
+        "wifi-authorization",
+        0o755,
+        4 << 20,
+        "stage_authorization_failed",
+    )?;
     copy_from(
         Path::new("/init"),
         PROBE,

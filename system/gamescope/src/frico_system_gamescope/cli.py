@@ -262,6 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
     users.add_argument("--inputs-dir", required=True, type=Path)
     users.add_argument("--output", required=True, type=Path)
     users.add_argument("--format", choices=("text", "json"), default="text")
+    wifi = sub.add_parser(
+        "compose-wifi-authorization",
+        help="Add stock polkit and NetworkManager actions to the exact user-service base, offline",
+    )
+    wifi.add_argument("--base-dir", required=True, type=Path)
+    wifi.add_argument("--inputs-dir", required=True, type=Path)
+    wifi.add_argument("--output", required=True, type=Path)
+    wifi.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -269,15 +277,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.command == "compose-user-services":
-            from .user_services import compose_user_services
+        if args.command in ("compose-user-services", "compose-wifi-authorization"):
+            from .user_services import compose_user_services, compose_wifi_authorization
 
-            result = compose_user_services(args.base_dir, args.inputs_dir, args.output)
+            wifi = args.command == "compose-wifi-authorization"
+            compose = compose_wifi_authorization if wifi else compose_user_services
+            result = compose(args.base_dir, args.inputs_dir, args.output)
+            label = "Stock Wi-Fi authorization" if wifi else "Stock user services"
             _emit(
                 result,
                 args.format,
                 [
-                    f"Stock user services: {result['base_dir']}",
+                    f"{label}: {result['base_dir']}",
                     f"Tree SHA-256: {result['tree_sha256']}",
                     "Offline files only; no user created or service activated.",
                 ],

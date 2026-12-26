@@ -1,0 +1,17 @@
+[package]
+name = "wifi-authorization"
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT"
+
+[dependencies]
+zbus = "=5.19.0"
+libc = "=0.2.191"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

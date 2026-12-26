@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use crate::probe::exec::{Capture, run_command};
 use compose_boot_init::{BUSCTL, Check, SYSTEMCTL, file_digest, verify_process_exe};
 
+#[cfg(feature = "wifi-authorization")]
+mod authorization;
 mod isolation;
 
 struct Daemon {
@@ -210,13 +212,13 @@ fn backend() -> Check {
         if line.starts_with('[') {
             device = line == "[device]";
         }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "wifi.backend" {
-                if !device || found || value.trim() != "iwd" {
-                    return Err("wifi_backend");
-                }
-                found = true;
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "wifi.backend"
+        {
+            if !device || found || value.trim() != "iwd" {
+                return Err("wifi_backend");
             }
+            found = true;
         }
     }
     found.then_some(()).ok_or("wifi_backend")
@@ -356,6 +358,8 @@ fn observe(
     writeln!(out, "wifi diagnostic iwd: adapters=0 devices=0").map_err(|_| "wifi_output")?;
     let nm_read = access(STARTUP, false, out)?;
     let iwd_read = access(OBJECTS, true, out)?;
+    #[cfg(feature = "wifi-authorization")]
+    authorization::verify(&nm, out)?;
     backend()?;
     writeln!(out, "wifi diagnostic after: effective wifi.backend=iwd")
         .map_err(|_| "wifi_output")?;

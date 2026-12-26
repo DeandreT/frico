@@ -14,7 +14,7 @@ use artifact_integrity::curated_boot::{
     verify_readback, verify_staged,
 };
 use artifact_integrity::digest::Sha256Digest;
-use artifact_integrity::user_service_inputs::{collect_verified_payload, policy};
+use artifact_integrity::user_service_inputs::{collect_verified_payload, policy, wifi_policy};
 use clap::ValueEnum;
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::process::{getegid, geteuid};
@@ -33,6 +33,7 @@ pub(crate) enum Operation {
     BootServicesEvidence,
     UserServicePayload,
     UserServiceComposition,
+    WifiAuthorizationComposition,
     BootUserServicesDigest,
     BootUserServicesEvidence,
 }
@@ -246,6 +247,34 @@ fn run_user_service_payload() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_wifi_authorization_composition() -> ExitCode {
+    let Ok((dir, _)) = open_cwd(false) else {
+        return ExitCode::from(2);
+    };
+    let Ok((layout, payload)) = wifi_policy::collect(dir.as_fd()) else {
+        return ExitCode::from(2);
+    };
+    let mut out = io::stdout().lock();
+    if out
+        .write_all(&layout)
+        .and_then(|()| {
+            writeln!(
+                out,
+                "\ncurated_wifi_authorization_v1 {} {} {}",
+                payload.as_bytes().len(),
+                payload.payload_sha256().to_hex(),
+                payload.spec_identity_sha256().to_hex()
+            )
+        })
+        .and_then(|()| out.write_all(payload.as_bytes()))
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn run_boot_user_services_digest() -> ExitCode {
     let Ok(line) = read_bounded_line(128) else {
         println!("{}", AdmissionError::Invalid);
@@ -364,6 +393,7 @@ fn check(operation: Operation) -> Result<(), AdmissionError> {
         | Operation::BootServicesEvidence
         | Operation::UserServicePayload
         | Operation::UserServiceComposition
+        | Operation::WifiAuthorizationComposition
         | Operation::BootUserServicesDigest
         | Operation::BootUserServicesEvidence => Err(AdmissionError::Invalid),
     }
@@ -379,6 +409,7 @@ pub(crate) fn run(operation: Operation) -> ExitCode {
         Operation::BootServicesEvidence => run_boot_evidence(Evidence::Services),
         Operation::UserServicePayload => run_user_service_payload(),
         Operation::UserServiceComposition => run_user_service_composition(),
+        Operation::WifiAuthorizationComposition => run_wifi_authorization_composition(),
         Operation::BootUserServicesDigest => run_boot_user_services_digest(),
         Operation::BootUserServicesEvidence => run_boot_evidence(Evidence::UserServices),
         _ => match check(operation) {
