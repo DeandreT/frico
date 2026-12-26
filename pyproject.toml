@@ -146,7 +146,7 @@ roots = ["src"]
 
 [tool.frico.python-quality.groups.bringup-ufs]
 include = ["bringup/ufs/**/*.py"]
-roots = ["bringup/ufs"]
+roots = ["bringup/ufs", "bringup/full", "bringup/root-status"]
 
 [tool.frico.python-quality.groups.graphics]
 include = ["graphics/**/*.py"]

@@ -48,7 +48,10 @@ fn feed_then_query_and_request_return_on_one_pty() {
         || {
             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
         },
-        |tty| tty.write_all(b"\x00\xff\n\r"),
+        |tty, paced| {
+            assert!(!paced);
+            tty.write_all(b"\x00\xff\n\r")
+        },
         |op| match op {
             "status" => "unknown away".into(),
             "left" => "paired".into(),

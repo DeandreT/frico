@@ -37,6 +37,28 @@ Keep the headset directly connected to the trusted host. Recheck status before
 requesting reboot. If interrupted, let the sender finish or time out (285 s)
 before reusing the port. A partial transfer cannot be resumed.
 
+### Opt-in paced transport
+
+Keep the default call for existing V1 images. A sustained V1 stream can
+lose bytes on Linux CDC ACM, even inside one 1 MiB record. The receiver
+rejects damaged records. Buffering ahead on the host cannot bound what
+the gadget sends when the host stops reading.
+
+For a **new** temporary build with the updated status service, install
+the freshly built exporter a second time as
+`$CAPTURE/overlay/usr/lib/frico/ufs-export-v2` and use
+`receive.receive(fd, Path(capture), paced=True)`. The separate V2 request
+requires both new binaries. There is no automatic fallback. An older
+status service can ignore the request until the host deadline.
+
+V2 keeps the V1 encrypted reply format. Every 64 KiB of wire data,
+including headers, the exporter waits up to 15 seconds for a one-byte
+acknowledgment (`06` hex) before sending more. The host sends it only
+when it needs more bytes. This controls flow; only the verified final
+record and local readback authorize publication. The 285-second helper
+alarm and 300-second default host timeout still cover the whole stream.
+After a failure, wait for the helper to exit and check status again.
+
 The recipient public key is fixed in the overlay. The guest wraps a fresh
 AES-256 key with RSA-3072 OAEP/SHA-256 and encrypts ordered records with
 AES-GCM using the record counter as nonce. A peer cannot specify a key,
@@ -78,3 +100,23 @@ digest separately **at capture time**. The exporter remains read-only.
 Run `cargo +nightly nextest run --locked --offline` here with the host Python
 dependency available. The fixtures exercise internal versus external storage,
 missing and conflicting roles, short reads and the encrypted host round trip.
+
+For the diskless [Linux ACM guest](../full/ACM.md), use its full-root
+builds and environment plus an isolated ARM64 Python 3.12 runtime with
+`cryptography` 42.0.5, `cffi`, `pycparser`, OpenSSL 3, libffi and libgcc.
+From the checkout root:
+
+```bash
+cargo +nightly build --manifest-path bringup/ufs/Cargo.toml "${build[@]}" --example ufs_acm
+python3 -B bringup/full/acm_guest.py --ufs --work "$WORK" \
+  --kernel "$KERNEL" --runtime "$RUNTIME" \
+  --release "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release"
+```
+
+The guest generates a disposable recipient and synthetic binary inputs
+in RAM. A separate example supplies inventory and regular files to the
+production exporter. The real status service and Python receiver share
+one ACM connection through inventory, a withheld acknowledgment, a
+failed inventory recheck and repeated paced captures. The guest checks
+every restored byte, including after a mid-record pause. It exercises
+neither physical storage eligibility nor physical USB throughput.

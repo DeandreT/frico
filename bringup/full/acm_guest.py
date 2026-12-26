@@ -17,7 +17,47 @@ HERE = Path(__file__).resolve().parent
 VERSION = "6.12.117+deb13-arm64"
 
 
-def archive(kernel: Path, runtime: Path, release: Path, installer: bool) -> bytes:
+def export_files(files: dict[str, bytes], runtime: Path, release: Path) -> None:
+    """Add only the offline receipt dependencies and synthetic export helper."""
+    lib = runtime / "usr/lib"
+    std = lib / "python3.12"
+    for name in ("libcrypto.so.3", "libssl.so.3", "libgcc_s.so.1", "libffi.so.8"):
+        files["lib/" + name] = (lib / name).read_bytes()
+    for directory in ("email", "importlib", "logging"):
+        for path in (std / directory).glob("*.py"):
+            files[str(path.relative_to(runtime))] = path.read_bytes()
+    for name in (
+        "_datetime",
+        "_socket",
+        "array",
+        "_hashlib",
+        "_heapq",
+        "_contextvars",
+        "_posixsubprocess",
+        "zlib",
+        "_csv",
+        "_pickle",
+        "unicodedata",
+    ):
+        (path,) = (std / "lib-dynload").glob(name + ".*.so")
+        files[str(path.relative_to(runtime))] = path.read_bytes()
+    packages = std / "site-packages"
+    for name in ("cryptography", "cffi", "pycparser"):
+        for path in (packages / name).rglob("*.py"):
+            files[str(path.relative_to(packages))] = path.read_bytes()
+    for pattern in ("cryptography/hazmat/bindings/_rust*.so", "_cffi_backend*.so"):
+        (path,) = packages.glob(pattern)
+        files[str(path.relative_to(packages))] = path.read_bytes()
+    files["usr/lib/frico/ufs-export"] = (release / "examples/ufs_acm").read_bytes()
+    files["usr/lib/frico/ufs-export-v2"] = files["usr/lib/frico/ufs-export"]
+    files["acm/sender.py"] = files["sender.py"]
+    files["sender.py"] = (HERE.parent / "ufs/acm_capture.py").read_bytes()
+    files["receive.py"] = (HERE.parent / "ufs/receive.py").read_bytes()
+
+
+def archive(
+    kernel: Path, runtime: Path, release: Path, installer: bool, ufs: bool = False
+) -> bytes:
     files: dict[str, bytes] = {}
     modules = kernel / "usr/lib/modules" / VERSION
     paths = {p.name: p for p in modules.rglob("*.ko.xz")}
@@ -51,6 +91,7 @@ def archive(kernel: Path, runtime: Path, release: Path, installer: bool) -> byte
                 "/busybox mount -t debugfs debugfs /sys/kernel/debug",
                 *load,
                 "export LD_LIBRARY_PATH=/lib",
+                *(["export CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1"] if ufs else []),
                 "if /usr/bin/python3.12 -B -S -u /sender.py; then echo ACM_PASS; else echo ACM_FAIL; fi",
                 "/busybox poweroff -f",
                 "",
@@ -108,6 +149,8 @@ def archive(kernel: Path, runtime: Path, release: Path, installer: bool) -> byte
         files["good.gz"] = gzip.compress(data, mtime=0)
         files["broken.gz"] = b"!!" + files["good.gz"][2:]
         files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
+        if ufs:
+            export_files(files, runtime, release)
     dirs = {"sys", "proc", "dev"}
     for name in files:
         dirs.update(str(p) for p in Path(name).parents if str(p) != ".")
@@ -120,14 +163,16 @@ def archive(kernel: Path, runtime: Path, release: Path, installer: bool) -> byte
 
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--installer", action="store_true")
+    mode_group = cli.add_mutually_exclusive_group()
+    mode_group.add_argument("--installer", action="store_true")
+    mode_group.add_argument("--ufs", action="store_true")
     for option in ("kernel", "runtime", "release", "work"):
         cli.add_argument("--" + option, type=Path, required=True)
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         init = Path(tmp) / "init.gz"
         init.write_bytes(
-            archive(args.kernel, args.runtime, args.release, args.installer)
+            archive(args.kernel, args.runtime, args.release, args.installer, args.ufs)
         )
         cases = (
             (
@@ -144,6 +189,8 @@ def main() -> None:
                 ("idle", b"UnexpectedEof"),
             )
         )
+        if args.ufs:
+            cases = (("ufs", b"ACM export and status verified"),)
         for mode, evidence in cases:
             result = subprocess.run(
                 [

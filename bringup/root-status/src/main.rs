@@ -83,15 +83,20 @@ fn state() -> io::Result<String> {
     Ok(String::from_utf8_lossy(value).into_owned())
 }
 
-fn export_ufs(tty: &mut File) -> io::Result<()> {
+fn export_ufs(tty: &mut File, paced: bool) -> io::Result<()> {
     use std::process::Stdio;
-    // Keep this loop the sole reader. Only the fixed optional helper writes
-    // the encrypted reply; never pass peer-controlled arguments or stderr.
-    let result = Command::new("/usr/lib/frico/ufs-export")
-        .stdin(Stdio::null())
-        .stdout(tty.try_clone()?)
-        .stderr(Stdio::null())
-        .status();
+    // Only the synchronous V2 helper reads window acknowledgments.
+    let mut cmd = if paced {
+        Command::new("/usr/lib/frico/ufs-export-v2")
+    } else {
+        Command::new("/usr/lib/frico/ufs-export")
+    };
+    if paced {
+        cmd.arg("--paced").stdin(tty.try_clone()?);
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let result = cmd.stdout(tty.try_clone()?).stderr(Stdio::null()).status();
     if !result.is_ok_and(|s| s.success()) {
         tty.write_all(b"FRICO_UFS_NO\n")?;
     }
@@ -142,7 +147,7 @@ fn serve(
     audio: fn() -> String,
     services: fn() -> String,
     login: fn() -> String,
-    export: fn(&mut File) -> io::Result<()>,
+    export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
     startup: fn() -> String,
@@ -164,9 +169,9 @@ fn serve(
                 }
                 continue;
             }
-            if line == b"FRICO_UFS_V1" {
+            if line == b"FRICO_UFS_V1" || line == b"FRICO_UFS_V2" {
                 pending = None;
-                export(&mut tty)?;
+                export(&mut tty, line == b"FRICO_UFS_V2")?;
             } else if let Some((op, id)) = std::str::from_utf8(&line)
                 .ok()
                 .and_then(|s| s.split_once(' '))
