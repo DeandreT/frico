@@ -1,0 +1,1 @@
+console=ttyAMA0,115200 panic=-1 rdinit=/init rootfstype=tmpfs systemd.unit=ram-proof.target systemd.log_target=console systemd.log_level=warning systemd.show_status=false systemd.crash_reboot=no loglevel=4
