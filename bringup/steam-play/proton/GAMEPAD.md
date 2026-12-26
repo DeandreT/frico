@@ -88,3 +88,34 @@ interface alone cannot pass. Exit 20 means the first state never matched;
 inspect `drive_c/pad.log` for API selection and actual values. Preserve
 the failure code and check passive drain and ordinary shutdown even when
 the application cannot see the controller.
+
+### Distinguish guest timing from controller loss
+
+Keep the clean, detached `seed` disk immutable for the comparison.
+Use a separate writable copy for each `readback`, one guest at a time.
+Never attach duplicate state UUIDs together. Keep the same guest archive,
+pad, prefix, x64 executable, four vCPUs, memory and tracing. Do not
+bootstrap again. Change only these QEMU options:
+
+* Keep `-accel tcg,thread=multi` for the original wall-clock control.
+* Use `-accel tcg,thread=single` to measure the scheduling change.
+* With that same single-thread setting, add `-icount shift=0,sleep=off`
+  to measure instruction-based guest time. This is a diagnostic clock,
+  not an estimate of device speed.
+
+Forward each output line immediately to the timestamped guest console.
+On the host, record monotonic time as each line arrives. Subtract
+`CLOCK-START` from `WRAPPER-EXIT` on each clock separately. Use an
+independent host deadline. The log excerpt printed after drain has Wine's
+own timestamps; its console arrival time cannot measure service latency.
+
+In the full application log, match `process_send_start_message` to
+`service_start returning` on the same thread. Check the shared process
+address for `winebus`, `wineusb` and `winebth`. Wine's
+[service manager](https://github.com/ValveSoftware/wine/blob/e60892cc2398b0a83c332a2078c7b85e47bdb42b/programs/services/services.c#L1171-L1209)
+can drop a timed-out service's reference while the driver host still
+processes the command. A [stopped service](https://github.com/ValveSoftware/wine/blob/e60892cc2398b0a83c332a2078c7b85e47bdb42b/programs/services/rpc.c#L915-L924)
+can trigger shutdown of the shared host. Check for a stop and driver
+unload **before** the client loads, and for any subsequent reload.
+Report service errors separately from the actual Windows transitions.
+Preserve a failed wall-clock result even if another clock passes.
