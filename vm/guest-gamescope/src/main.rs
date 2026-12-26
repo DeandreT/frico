@@ -2,8 +2,11 @@
 
 mod evidence;
 mod ownership;
-#[cfg(feature = "fex-present")]
+#[cfg(all(feature = "fex-present", not(feature = "wine-desktop")))]
 #[path = "../../guest-fex-present/session.rs"]
+mod session;
+#[cfg(feature = "wine-desktop")]
+#[path = "../../guest-wine-desktop/session.rs"]
 mod session;
 // Share the proven waitid/owned process-group handling without coupling the
 // Gamescope entry point or its package to any XR case or service configuration.
@@ -119,7 +122,7 @@ fn running(game: &Process, log: &mut Log, failure: &'static str) -> Check<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "fex-present"))]
+#[cfg(any(test, not(feature = "fex-present")))]
 fn ready_pair(leader: u32) -> Check<Option<(Task, Task)>> {
     let mut client = None;
     let mut xwayland = None;
@@ -136,7 +139,7 @@ fn ready_pair(leader: u32) -> Check<Option<(Task, Task)>> {
     Ok(client.zip(xwayland))
 }
 
-#[cfg(not(feature = "fex-present"))]
+#[cfg(any(test, not(feature = "fex-present")))]
 fn await_ready(
     game: &Process,
     log: &mut Log,

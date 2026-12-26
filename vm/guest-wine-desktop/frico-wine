@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Run inside the ARM64 Gamescope session. Keep its X11 display and authority.
+set -eu
+: "${HOME:?missing user home}" "${DISPLAY:?start inside Xwayland}"
+case "$DISPLAY" in
+    :*) ;;
+    *) echo "frico-wine: expected a local Xwayland display" >&2; exit 2 ;;
+esac
+case "${DISPLAY#:}" in
+    ''|*[!0-9]*) echo "frico-wine: invalid display number" >&2; exit 2 ;;
+esac
+export FEX_ROOTFS=/rootfs
+export FEX_THUNKHOSTLIBS=/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks
+export FEX_APP_CONFIG_LOCATION="$FEX_THUNKHOSTLIBS/"
+export FONTCONFIG_FILE=/etc/fonts/wine-desktop.conf
+export WINEPREFIX="${WINEPREFIX:-$HOME/.frico-wine}"
+if [ "${1:-}" = --wait ]; then
+    exec /usr/bin/FEX /usr/bin/wineserver -w
+fi
+if [ "$#" -eq 0 ]; then
+    echo "usage: frico-wine PROGRAM [ARG ...] | --wait" >&2
+    exit 2
+fi
+exec /usr/bin/FEX /usr/bin/wine "$@"
