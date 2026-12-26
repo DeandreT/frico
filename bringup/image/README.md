@@ -195,8 +195,18 @@ conservative subset rather than guessing loader behavior:
   `dtb_span`.
 - Root `compatible` (`pico,phoenix` and `qcom,sm8250`), non-overlay structure
   (no `__fixups__`, `__local_fixups__`, or `fragment@*`), root `#address-cells`
-  and `#size-cells` in `{1, 2}`, and explicitly disabled UFS controller and PHY
+  and `#size-cells` both `2`, and explicitly disabled UFS controller and PHY
   safeguards are retained.
+- Only this comparison requires both the packaged and final trees to retain
+  the shutdown declarations from the pinned
+  [SM8250 include](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250.dtsi)
+  and [Phoenix board](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts).
+  `/psci` must declare `arm,psci-1.0` with method `smc`. The SoC `simple-bus`
+  must retain its cell widths, identity mapping and `qcom,pshold` restart
+  child with the original single four-byte resource. Both nodes and their
+  ancestors must have absent, `ok` or `okay` status. Competing PSCI or
+  PS_HOLD declarations are rejected even when disabled. This checks tree
+  contents only; it cannot confirm driver registration or physical power-off.
 - `/chosen` is required with no child nodes and only `linux,initrd-start`,
   `linux,initrd-end`, and optional `bootargs`. `linux,initrd-start` and
   `linux,initrd-end` must use matching 4-byte or 8-byte big-endian widths and

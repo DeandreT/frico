@@ -27,12 +27,12 @@ from frico import _engine
 
 _DTB = base_tests._DTB
 Fixture = base_tests.Fixture
-_dtb = base_tests._dtb
 _invoke = base_tests._invoke
 _run = base_tests._run
 
 _CONFLICT = "handoff DTB: final DTB contradicts the supplied handoff evidence or verified payloads"
 _POLICY = "handoff DTB: invalid or disallowed final diagnostic device tree"
+_SHUTDOWN = "handoff DTB: required Phoenix shutdown declarations are missing or changed"
 _STRUCTURE = "handoff DTB: expected one complete v17 FDT with bounded blocks"
 _FLAGS_ERR = (
     "handoff DTB: requires --handoff-evidence in read-only verify without --extract-to"
@@ -69,8 +69,15 @@ def _handoff_dtb(
     include_phy: bool = True,
     root_extra: tuple[tuple[bytes, bytes], ...] = (),
     overlay_node: bytes | None = None,
+    method: bytes = b"smc\0",
+    psci_status: bytes = b"okay\0",
+    bus_status: bytes = b"ok\0",
+    hold_status: bytes = b"okay\0",
+    hold_reg: bytes | None = struct.pack(">QQ", 0xC264000, 4),
+    translation: bytes = struct.pack(">QQQ", 0, 0, 1 << 36),
+    competing: bytes | None = None,
 ) -> bytes:
-    """Build a synthetic, nonbootable final v17 FDT for consistency tests."""
+    """Build a synthetic, nonbootable packaged or final v17 FDT."""
     strings = bytearray()
     body = bytearray()
 
@@ -169,7 +176,28 @@ def _handoff_dtb(
             prop(b"reusable", b"")
             emit(cells(2))
         emit(cells(2))
+    if competing is not None:
+        node(b"another")
+        prop(b"compatible", competing)
+        prop(b"status", b"disabled\0")
+        emit(cells(2))
+    node(b"psci")
+    prop(b"compatible", b"arm,psci-1.0\0")
+    prop(b"method", method)
+    prop(b"status", psci_status)
+    emit(cells(2))
     node(b"soc@0")
+    prop(b"compatible", b"simple-bus\0")
+    prop(b"#address-cells", cells(2))
+    prop(b"#size-cells", cells(2))
+    prop(b"ranges", translation)
+    prop(b"status", bus_status)
+    if hold_reg is not None:
+        node(b"restart@c264000")
+        prop(b"compatible", b"qcom,pshold\0")
+        prop(b"reg", hold_reg)
+        prop(b"status", hold_status)
+        emit(cells(2))
     node(b"ufshc@1d84000")
     prop(b"compatible", b"qcom,sm8250-ufshc\0jedec,ufs-2.0\0")
     prop(b"status", ufs_status + b"\0")
@@ -225,12 +253,97 @@ class HandoffDtbWrapperTests(unittest.TestCase):
     def _exact_refusal(self, result: tuple[int, str, str], detail: str) -> None:
         self.assertEqual(result, (1, "", f"frico bootimg: {detail}\n"))
 
+    def test_shutdown_declarations_only_gate_final_tree_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            f = Fixture(root)
+            packaged = _handoff_dtb(bootargs=None)
+            f.replace(_DTB, packaged)
+            _run(f.pack(), f.fake_audit)
+            start = 1 << 32
+            rd = start + 0x01000000
+            span = (rd, rd + struct.unpack_from("<I", f.image.read_bytes(), 16)[0])
+            banks = ((start, 0x02400000),)
+            dt = start + 0x02000000
+            evidence = root / "ranges.json"
+            final = root / "final.dtb"
+            args = [*f.verify(), "--handoff-evidence", str(evidence)]
+
+            def compare(tree: bytes) -> tuple[int, str, str]:
+                final.write_bytes(tree)
+                evidence.write_text(
+                    json.dumps(
+                        {
+                            "kernel_addr": start + 0x80000,
+                            "ramdisk_span": span,
+                            "dtb_span": [dt, dt + len(tree)],
+                            "ram_banks": [[start, start + banks[0][1]]],
+                            "reserved_ranges": [],
+                        }
+                    ),
+                    encoding="ascii",
+                )
+                return _invoke([*args, "--handoff-dtb", str(final)], f.fake_audit)
+
+            good = _handoff_dtb(initrd=span, banks=banks)
+            self.assertEqual(compare(good)[0], 0)
+            hvc = good.replace(b"smc\0", b"hvc\0")
+            self.assertNotEqual(good, hvc)
+            self.assertEqual(len(good), len(hvc))
+            for changed in (
+                hvc,
+                good.replace(b"method\0", b"absent\0"),
+                good.replace(b"psci\0", b"lost\0"),
+                good.replace(b"arm,psci-1.0", b"arm,psci-0.2"),
+                good.replace(b"qcom,pshold", b"qcom,absent"),
+                good.replace(b"simple-bus", b"other-bus!"),
+                good.replace(b"restart@", b"renamed@"),
+                _handoff_dtb(initrd=span, banks=banks, method=b"smc\0hvc\0"),
+                _handoff_dtb(initrd=span, banks=banks, psci_status=b"disabled\0"),
+                _handoff_dtb(initrd=span, banks=banks, bus_status=b"disabled\0"),
+                _handoff_dtb(initrd=span, banks=banks, hold_status=b"disabled\0"),
+                _handoff_dtb(initrd=span, banks=banks, hold_reg=None),
+                _handoff_dtb(initrd=span, banks=banks, hold_reg=bytes(16)),
+                _handoff_dtb(
+                    initrd=span, banks=banks, hold_reg=struct.pack(">QQ", 0xC264000, 8)
+                ),
+                _handoff_dtb(
+                    initrd=span,
+                    banks=banks,
+                    hold_reg=struct.pack(">QQ", 0xC264000, 4) * 2,
+                ),
+                _handoff_dtb(
+                    initrd=span, banks=banks, hold_reg=struct.pack(">QQ", 4, 4)
+                ),
+                _handoff_dtb(initrd=span, banks=banks, translation=bytes(24)),
+                _handoff_dtb(
+                    initrd=span,
+                    banks=banks,
+                    translation=struct.pack(">QQQ", 0, 4, 1 << 36),
+                ),
+                _handoff_dtb(initrd=span, banks=banks, competing=b"arm,psci\0"),
+                _handoff_dtb(initrd=span, banks=banks, competing=b"arm,psci-0.2\0"),
+                _handoff_dtb(
+                    initrd=span, banks=banks, competing=b"other\0qcom,pshold\0"
+                ),
+            ):
+                self._exact_refusal(compare(changed), _SHUTDOWN)
+
+            # An identical wrong conduit in both trees cannot establish the pin.
+            f.image.unlink()
+            f.replace(_DTB, packaged.replace(b"smc\0", b"hvc\0"))
+            _run(f.pack(), f.fake_audit)
+            self._exact_refusal(compare(good), _SHUTDOWN)
+            self._exact_refusal(compare(hvc), _SHUTDOWN)
+            _run(f.verify(), f.fake_audit)
+            _run(args, f.fake_audit)
+
     def test_handoff_dtb_consistency_controls_and_refusals(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
             base = 1 << 32
             pkg_rsv = (base + 0x00800000, 0x1000)
-            f.replace(_DTB, _dtb(reserved_regs=(pkg_rsv,)))
+            f.replace(_DTB, _handoff_dtb(bootargs=None, reserved_regs=(pkg_rsv,)))
             _run(f.pack(), f.fake_audit)
             before_image = f.image.read_bytes()
             rd_len = struct.unpack_from("<I", before_image, 16)[0]
@@ -791,6 +904,7 @@ class HandoffDtbWrapperTests(unittest.TestCase):
     def test_efi_kernel_footprint_cross_checked_against_final_dtb(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
+            f.replace(_DTB, _handoff_dtb(bootargs=None))
             f.replace_kernel(base_tests._kernel(efi=True))
             _run(f.pack(), f.fake_audit)
             rd_len = struct.unpack_from("<I", f.image.read_bytes(), 16)[0]
@@ -900,6 +1014,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         assert dtc is not None
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
+            f.replace(_DTB, _handoff_dtb(bootargs=None))
             _run(f.pack(), f.fake_audit)
             rd_len = struct.unpack_from("<I", f.image.read_bytes(), 16)[0]
             base = 0x100000000
@@ -954,7 +1069,19 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         }};
     }};
 
+    psci {{
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    }};
     soc@0 {{
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges = <0 0 0 0 0x10 0>;
+        restart@c264000 {{
+            compatible = "qcom,pshold";
+            reg = <0 0xc264000 0 4>;
+        }};
         ufshc@1d84000 {{
             compatible = "qcom,sm8250-ufshc", "jedec,ufs-2.0";
             status = "disabled";

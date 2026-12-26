@@ -254,7 +254,72 @@ fn handoff_chosen(props: &Properties<'_>) -> Result<(Span, bool)> {
     Ok((Span(start, end), chosen_bootargs_present))
 }
 
-pub(crate) fn check_dtb(data: &[u8]) -> Result<Dtb> {
+pub(crate) const SHUTDOWN_ERROR: &str =
+    "handoff DTB: required Phoenix shutdown declarations are missing or changed";
+
+// overpressure/linux dc26a086d974: sm8250.dtsi and sm8250-pico4-phoenix.dts.
+// Check both trees against the same pinned declarations: equality alone would
+// accept the same substitution in both. This says nothing about driver probe.
+fn check_shutdown(tree: &ParsedFdt<'_>) -> Result<()> {
+    let required = |path: &[&str]| {
+        tree.node(path)
+            .map(|node| &node.properties)
+            .ok_or(Error(SHUTDOWN_ERROR))
+    };
+    let root = &tree.root().properties;
+    let psci = required(&["psci"])?;
+    let bus = required(&["soc@0"])?;
+    let hold = required(&["soc@0", "restart@c264000"])?;
+    for props in [root, psci, bus, hold] {
+        require(
+            matches!(prop(props, "status", b"okay\0"), b"okay\0" | b"ok\0"),
+            SHUTDOWN_ERROR,
+        )?;
+    }
+    for props in [root, bus] {
+        require(
+            prop(props, "#address-cells", b"") == 2u32.to_be_bytes()
+                && prop(props, "#size-cells", b"") == 2u32.to_be_bytes(),
+            SHUTDOWN_ERROR,
+        )?;
+    }
+    // One identity-mapped bus range and exactly one four-byte MMIO resource.
+    let ranges = prop(bus, "ranges", b"");
+    let reg = prop(hold, "reg", b"");
+    require(
+        prop(psci, "compatible", b"") == b"arm,psci-1.0\0"
+            && prop(psci, "method", b"") == b"smc\0"
+            && prop(bus, "compatible", b"") == b"simple-bus\0"
+            && ranges.len() == 24
+            && ranges[..16] == [0; 16]
+            && cells(&ranges[16..]) == 1 << 36
+            && prop(hold, "compatible", b"") == b"qcom,pshold\0"
+            && reg.len() == 16
+            && cells(&reg[..8]) == 0x0c26_4000
+            && cells(&reg[8..]) == 4,
+        SHUTDOWN_ERROR,
+    )?;
+
+    // PSCI looks up the first match before checking availability. Include
+    // disabled nodes and every compatible in a fallback list in this count.
+    const MATCHES: &[&[u8]] = &[
+        b"arm,psci",
+        b"arm,psci-0.2",
+        b"arm,psci-1.0",
+        b"qcom,pshold",
+    ];
+    let mut matches = 0;
+    for node in &tree.nodes {
+        for value in prop(&node.properties, "compatible", b"").split(|&b| b == 0) {
+            if MATCHES.iter().any(|id| value.eq_ignore_ascii_case(id)) {
+                matches += 1;
+            }
+        }
+    }
+    require(matches == 2, SHUTDOWN_ERROR)
+}
+
+pub(crate) fn check_dtb(data: &[u8], compare_final: bool) -> Result<Dtb> {
     let parsed = fdt::parse(data, fdt_limits()).map_err(map_fdt_error)?;
 
     let mut reserved = Vec::with_capacity(parsed.reservations.len());
@@ -342,6 +407,9 @@ pub(crate) fn check_dtb(data: &[u8]) -> Result<Dtb> {
         host_disabled && phy_disabled,
         "DTB: missing disabled UFS controller or PHY",
     )?;
+    if compare_final {
+        check_shutdown(&parsed)?;
+    }
     Ok(Dtb {
         ram,
         reserved,
@@ -579,6 +647,7 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
         "handoff DTB: invalid, unpopulated, or unsupported memory layout",
     )?;
 
+    check_shutdown(&parsed)?;
     Ok(HandoffDtb {
         byte_len: data.len(),
         initrd,
