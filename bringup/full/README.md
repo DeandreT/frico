@@ -40,6 +40,8 @@ These merge with the firmware tree; conflicting entries fail. Directories use
 overrides the board's `/overlay`, which overrides the read-only OS. A tmpfs
 upper provides writable `/etc` and `/var`. Frame uses a fresh tmpfs `/home`
 and stock home creation. Frame partition mounts and offload are disabled.
+The Frame profile masks `usb-gadget.target` so udev cannot start a second
+gadget on the controller already bound to the initramfs ACM function.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
 applications and swap. All volatile changes disappear on shutdown.
 
