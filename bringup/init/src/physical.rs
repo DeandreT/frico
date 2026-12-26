@@ -5,8 +5,6 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use diag_init::early::{
     ROOT_COMPATIBLE, Sampler, Terminal, boot_environment, boottime, mount_sys, open_sys, read_sys,
@@ -14,7 +12,7 @@ use diag_init::early::{
 };
 use diag_init::policy::{
     ATTR_MAX, Charge, DT_MAX, Declaration, SAMPLE_PERIOD, Stop, attribute, compatible_tokens,
-    dt_node_enabled, gadget_window, is_phoenix,
+    dt_node_enabled, is_phoenix,
 };
 use diag_init::sensors::{Sensors, numbered};
 
@@ -22,7 +20,6 @@ use crate::gadget;
 
 static TERMINAL: Terminal = Terminal::new();
 static OBSERVER_STOP: OnceLock<Stop> = OnceLock::new();
-static LAST_PASS_MS: AtomicU64 = AtomicU64::new(0);
 const DT_NODE_LIMIT: usize = 8192;
 const DT_ENTRY_LIMIT: usize = 65_536;
 const DT_BASE: &str = "firmware/devicetree/base";
@@ -31,14 +28,7 @@ pub fn run(marker: &'static str) -> ! {
     if !boot_environment() {
         refuse_environment();
     }
-    supervise(sample, marker, &TERMINAL, &OBSERVER_STOP);
-}
-
-fn sample(sampler: &Sampler) -> Result<(), Stop> {
-    let result = sample_loop(sampler);
-    LAST_PASS_MS.store(0, Ordering::Release);
-    TERMINAL.wake_reporter();
-    result
+    supervise(sample_loop, marker, &TERMINAL, &OBSERVER_STOP);
 }
 
 fn sample_loop(sampler: &Sampler) -> Result<(), Stop> {
@@ -56,7 +46,6 @@ fn sample_loop(sampler: &Sampler) -> Result<(), Stop> {
         sensors.temperatures(&sys)?;
         let charge = battery(&sys)?;
         sampler.heartbeat(started)?;
-        LAST_PASS_MS.store(started.as_millis() as u64, Ordering::Release);
         if first {
             first = false;
             let diagnostics_root = sys.try_clone().map_err(|_| Stop::Gadget)?;
@@ -261,12 +250,5 @@ pub fn summary(sys: &File, charge: Charge) -> String {
 }
 
 pub fn allowed_gadget_window() -> bool {
-    let last = LAST_PASS_MS.load(Ordering::Acquire);
-    boottime().is_ok_and(|now| {
-        gadget_window(
-            now,
-            (last != 0).then_some(Duration::from_millis(last)),
-            TERMINAL.stopping(),
-        )
-    })
+    TERMINAL.allowed(&OBSERVER_STOP, boottime)
 }

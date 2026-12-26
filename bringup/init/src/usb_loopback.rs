@@ -8,7 +8,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use diag_init::early::{
@@ -17,10 +17,9 @@ use diag_init::early::{
 };
 use diag_init::policy::{
     ATTR_MAX, Charge, DT_MAX, PMIC, SAMPLE_PERIOD, Stop, TSENS, Temperatures, attribute,
-    compatible_tokens, gadget_window,
+    compatible_tokens,
 };
 
-static LAST_PASS_MS: AtomicU64 = AtomicU64::new(0);
 static PERMISSION_REVOKED: AtomicBool = AtomicBool::new(false);
 static TERMINAL: Terminal = Terminal::new();
 static OBSERVER_STOP: OnceLock<Stop> = OnceLock::new();
@@ -63,7 +62,6 @@ fn sample(sampler: &Sampler) -> Result<(), Stop> {
         temps.finish()?;
         let charge = Charge::check(Some(b"52"), Some(b"Discharging"), Some(b"330"))?;
         sampler.heartbeat(started)?;
-        LAST_PASS_MS.store(started.as_millis() as u64, Ordering::Release);
         if first {
             first = false;
             start_workers(&sys, charge)?;
@@ -142,16 +140,7 @@ fn no_ip_or_block() -> Result<(), Stop> {
 }
 
 pub fn allowed_gadget_window() -> bool {
-    let last = LAST_PASS_MS.load(Ordering::Acquire);
-    boottime().is_ok_and(|now| {
-        gadget_window(
-            now,
-            (last != 0).then_some(Duration::from_millis(last)),
-            TERMINAL.stopping()
-                || OBSERVER_STOP.get().is_some()
-                || PERMISSION_REVOKED.load(Ordering::Acquire),
-        )
-    })
+    TERMINAL.allowed(&OBSERVER_STOP, boottime) && !PERMISSION_REVOKED.load(Ordering::Acquire)
 }
 
 pub fn summary(_sys: &File, _charge: Charge) -> String {
