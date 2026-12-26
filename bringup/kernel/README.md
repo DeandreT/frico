@@ -101,7 +101,12 @@ not need a real bundle, source download or kernel build for those tests.
   `debugfs=on`, which can override the kernel's default and expose SPMI debug
   controls. Init does not mount debugfs.
 - Both SM8250 TSENS providers and the PM8150, PM8150B and PM8150L die sensors
-  retain the upstream critical thermal trips. The GENI fan MCU UART registers
+  retain the upstream critical thermal trips. Each PMIC alarm must reference
+  its own enabled ADC5 die channel 6 as `thermal`, with 1:1 prescaling.
+  Without that input the [alarm driver](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/thermal/qcom/qcom-spmi-temp-alarm.c#L249-L306)
+  can report a stage estimate, including 37 °C at startup. The audit checks
+  the declarations; it cannot confirm a live ADC conversion.
+- The GENI fan MCU UART registers
   without a console or fan commands. PSCI and the existing Phoenix PS_HOLD
   poweroff callback are present. Its probe does not drive PS_HOLD; the kernel
   invokes the callback on explicit shutdown. Physical poweroff is untested.

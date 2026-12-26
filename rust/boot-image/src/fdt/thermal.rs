@@ -91,6 +91,50 @@ fn check_trips(tree: &ParsedFdt<'_>, zone: &Node<'_>, ceiling: u32) -> Result<()
     require(critical, THERMAL_ERROR)
 }
 
+// Without a usable named IIO input the alarm can report a stage estimate.
+fn check_adc(
+    tree: &ParsedFdt<'_>,
+    refs: &BTreeMap<u32, Option<usize>>,
+    alarm: &Node<'_>,
+) -> Result<()> {
+    let pmic = &tree.nodes[alarm.parent.ok_or(INVALID)?];
+    let &index = pmic.children.get("adc@3100").ok_or(INVALID)?;
+    let adc = &tree.nodes[index];
+    let props = &alarm.properties;
+    let (handle, channel) = prop(props, "io-channels", b"")
+        .split_first_chunk::<4>()
+        .ok_or(INVALID)?;
+    require(
+        cell(prop(props, "reg", b""))? == 0x2400
+            && prop(props, "io-channel-names", b"") == b"thermal\0"
+            && refs.get(&u32::from_be_bytes(*handle)) == Some(&Some(index))
+            && cell(channel)? == 6
+            && enabled(adc)
+            && prop(&adc.properties, "compatible", b"") == b"qcom,spmi-adc5\0"
+            && cell(prop(&adc.properties, "reg", b""))? == 0x3100
+            && cell(prop(&adc.properties, "#io-channel-cells", b""))? == 1,
+        THERMAL_ERROR,
+    )?;
+    // ADC5 reads the first reg cell even on a differently named sibling.
+    let mut claims = adc.children.values().map(|&i| &tree.nodes[i]).filter(|n| {
+        prop(&n.properties, "reg", b"").starts_with(&6u32.to_be_bytes())
+            && matches!(
+                prop(&n.properties, "status", b"okay\0")
+                    .split(|&b| b == 0)
+                    .next(),
+                Some(b"ok" | b"okay")
+            )
+    });
+    let die = claims.next().ok_or(INVALID)?;
+    require(
+        claims.next().is_none()
+            && enabled(die)
+            && cell(prop(&die.properties, "reg", b""))? == 6
+            && prop(&die.properties, "qcom,pre-scaling", b"") == [0, 0, 0, 1, 0, 0, 0, 1],
+        THERMAL_ERROR,
+    )
+}
+
 fn sensor_map(
     tree: &ParsedFdt<'_>,
     refs: &BTreeMap<u32, Option<usize>>,
@@ -113,6 +157,9 @@ fn sensor_map(
                 && (count == 0 || cell(prop(props, "#qcom,sensors", b""))? == count),
             THERMAL_ERROR,
         )?;
+        if count == 0 {
+            check_adc(tree, refs, &tree.nodes[index])?;
+        }
         for (name, source, id) in ZONES {
             if source == provider {
                 required.insert((handle, id), name);
