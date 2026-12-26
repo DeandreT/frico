@@ -81,6 +81,17 @@ if [[ -f /run/server-only ]]; then
         done
     ' audio "$pw" "$pulse"
     echo FRAME-AUDIO-READY
+    if [[ -f /run/steamrt ]]; then
+        # Container setup can exceed vrserver's idle timeout. Wait for
+        # the negative control in that container before starting vrserver.
+        [[ ! -e local-fex && ! -e control-ready && ! -e server-pid ]]
+        timeout -k 5 395 /run/probe &
+        probe=$!
+        until [[ -f control-ready ]]; do
+            kill -0 "$probe" || exit 19
+            sleep .5
+        done
+    fi
 fi
 echo "FRAME-TOOL $tool"
 if [[ -f /run/direct-compositor ]]; then
@@ -89,9 +100,12 @@ fi
 SIMULATED_ENABLE=1 SIMULATED_LEFT=wmr SIMULATED_RIGHT=wmr \
     timeout -k 5 110 "$selector" "bin/linuxarm64/$tool" >startup.log 2>&1 &
 launcher=$!
+server_running() {
+    pgrep -x vrserver >/dev/null || pgrep -fx /opt/steamvr/bin/linuxarm64/vrserver >/dev/null
+}
 for _ in {1..60}; do
     # Direct vrserver can wait for its first client before loading drivers.
-    if [[ $tool == vrserver ]] && pgrep -x vrserver >/dev/null; then
+    if [[ $tool == vrserver ]] && server_running; then
         sleep 2
         break
     fi
@@ -102,15 +116,27 @@ for _ in {1..60}; do
     sleep .5
 done
 result=1
-if pgrep -x vrserver >/dev/null; then
+if server_running; then
     result=0
-    timeout -k 2 30 /run/probe --ongoing || result=$?
+    if [[ -f /run/steamrt ]]; then
+        for exe in /proc/[0-9]*/exe; do
+            if [[ $exe -ef /opt/steamvr/bin/linuxarm64/vrserver ]]; then
+                pid=${exe%/exe}
+                echo "${pid##*/}" >server-pid
+                break
+            fi
+        done
+        wait "$probe" || result=$?
+        grep -F 'fex-openvr' "$logs/vrserver.txt" | tail -6 || :
+    else
+        timeout -k 2 30 /run/probe --ongoing || result=$?
+    fi
 fi
 echo "FRAME-OBSERVER $result"
 if [[ $result == 11 ]]; then sleep 2; fi
 if [[ $tool == vrserver && -f /run/passive-stop ]]; then
     echo FRAME-PASSIVE-STOP
-elif pgrep -x vrserver >/dev/null; then
+elif server_running; then
     shutdown=0
     timeout -k 4 40 "$selector" bin/linuxarm64/vrstartup -shutdown >shutdown.log 2>&1 || shutdown=$?
     echo "FRAME-SHUTDOWN $shutdown"
@@ -131,7 +157,7 @@ if [[ -f /run/direct-compositor ]]; then
 fi
 sleep 4
 gone=0
-if ! pgrep -x 'vrserver|vrcompositor|vrstartup' >/dev/null; then
+if ! server_running && ! pgrep -x 'vrcompositor|vrstartup' >/dev/null; then
     echo FRAME-VR-GONE
     gone=1
 fi

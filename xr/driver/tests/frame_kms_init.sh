@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # SPDX-License-Identifier: MIT
-# PID 1 for the disposable QEMU guest only. No block device is writable.
+# PID 1 for the disposable QEMU guest only. The recovery stays read-only.
 [ "$$" = 1 ] && [ -f /frico-virt-initrd ] || exit 1
 export PATH=/bin
 busybox mount -t proc proc /proc || exit 1
@@ -34,7 +34,12 @@ ln -sf /proc/self/fd/1 dev/stdout
 ln -sf /proc/self/fd/2 dev/stderr
 mkdir -p dev/shm dev/pts run/user/1000 tmp/.X11-unix home/steamos
 mount -t tmpfs tmpfs dev/shm
-mount -t tmpfs tmpfs home/steamos
+if [ -f /steamrt ]; then
+    mount -t ext4 -o nosuid,nodev /dev/vda home/steamos
+    touch run/steamrt
+else
+    mount -t tmpfs tmpfs home/steamos
+fi
 mount -t devpts devpts dev/pts
 chmod 1777 tmp tmp/.X11-unix dev/shm
 cp /session /reap /probe /lvp.json run/
@@ -90,6 +95,19 @@ for n in $(seq 1 25); do
     kill -0 "$xp" 2>/dev/null || break
     sleep 1
 done
-chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos USER=steamos LOGNAME=steamos LANG=C.UTF-8 \
+cat >run/start-session <<'EOF'
+#!/bin/bash
+set -e
+if [[ $$ == 1 ]]; then
+    trap 'rc=$?; sync; echo "FRAME finish $rc"; /usr/bin/busybox poweroff -f' EXIT
+fi
+/usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos USER=steamos LOGNAME=steamos LANG=C.UTF-8 \
     XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
     /usr/bin/dbus-run-session -- /run/reap
+EOF
+chmod 755 run/start-session
+# Pressure-vessel creates a user namespace, which Linux disallows in a chroot.
+if [ -f /steamrt ]; then
+    exec busybox switch_root /guest /run/start-session
+fi
+chroot . /run/start-session

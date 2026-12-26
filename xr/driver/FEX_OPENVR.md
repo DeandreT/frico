@@ -170,6 +170,75 @@ and server exit, `FRAME-SERVER-CONTROL-PASS` and `FRAME finish 0`.
 This exercises tracking and stereo geometry only. It never requests a
 compositor or submits textures and does not qualify a display or hardware.
 
+## Inside the x86 Steam Linux Runtime 4 container
+
+Use the same Linux observer with Valve's standalone
+[experimental emulator descriptor](../../bringup/steam-play/STEAMRT4.md#run-an-x86-64-probe-with-local-fex).
+This is a developer launch. It does not exercise Steam's managed tool
+selection. The guest runs no Steam client, game or VR compositor.
+
+```mermaid
+flowchart LR
+    subgraph ARM64 guest
+        S[Native vrserver] --> D[Simulated devices]
+        S --> P[PipeWire Pulse]
+        subgraph SteamRT 4 mount namespace
+            A[x86-64 observer under FEX] --> L[Valve Linux loader]
+            L --> C[Valve Linux vrclient]
+        end
+        C -->|OpenVR IPC| S
+    end
+```
+
+Start with **fresh** [server-only inputs](FRAME_KMS.md#inputs), including
+`reap`, the simulated provider, its resources and the software graphics
+libraries. Omit the swapchain layer and `$I/probe`. Compile `$WORK/app`
+and verify the two FEX tools as above. Stop before `stage_fex_openvr.sh`:
+the container supplies the x86 userspace. Save the `emulator_v0` JSON
+from the linked recipe verbatim as `$WORK/emulator.json`.
+
+On a UID 1000 build account, in private storage with absolute paths:
+
+```bash
+set -eu
+umask 077
+test "$(id -u)" = 1000
+install -d -m755 "$I/board/run" "$I/board/usr/bin"
+install -m755 "$TOOLS/FEX" "$TOOLS/FEXServer" "$I/board/usr/bin/"
+install -m755 "$WORK/app" "$I/board/run/fex-openvr"
+install -m644 "$WORK/emulator.json" "$I/board/run/emulator.json"
+(
+    cd "$WORK"
+    archive=SteamLinuxRuntime_4.tar.xz
+    curl -fSLO "https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/$archive"
+    echo "44ac1a893aab6d8b602e08f36e857c1aaae268a7842731683b09db83dc627f24  $archive" | sha256sum -c -
+    mkdir home
+    tar -xJf "$archive" -C home
+    test ! -e "$I/home.ext4"
+    mkfs.ext4 -q -d home "$I/home.ext4" 4G
+)
+python3 -IB xr/driver/tests/frame_kms_guest.py "$I" "$WORK/steamrt.log" --steamrt-openvr
+```
+
+Use only an empty guest home populated with the verified runtime. QEMU
+uses a temporary snapshot of `home.ext4` on virtio block. The recovery
+stays read-only. The guest switches root so Linux can create the user
+namespace normally. Inside pressure-vessel the probe checks the runtime
+identity, Bash digest, UID and mount namespace. The outer FEX server uses
+Frame's `fex-mesa` provider; inside the container `FEX_ROOTFS` is empty.
+
+Wait for `APP init=121` and `CONTROL_EXIT=3` before starting the native
+server. Container startup can exceed the server's idle timeout. The
+session and probe use the disposable home to signal readiness and the
+server PID. The second launch uses the same executable and container.
+Check `LIVE` and `MAP` for the translated process, loader and client,
+and compare the inner namespace with `OUTER`. The server must map the
+simulated driver in the outer namespace. Require the application checks
+above, `INNER_EXIT=0`, `RUNTIME_EXIT=0`, Pulse cleanup, graceful server
+exit and `FRAME-SERVER-CONTROL-PASS`. A mixed-provider glibc warning can
+occur during setup. This probe does not exercise GL rendering or submit
+frames. Retire the temporary inputs and guest log after review.
+
 ## Checking a packed persistent root
 
 Use separate fresh desktop-only and supplemented pairs. Verify each
