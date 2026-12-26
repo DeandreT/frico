@@ -38,6 +38,34 @@ from tests._session_fixtures import (
 
 
 class UserConfigCases(unittest.TestCase):
+    def test_active_openvr_runtime_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, stage = Path(tmp) / "base", Path(tmp) / "stage"
+            _populate_complete_two_layer_fixture(base, stage)
+            path = base / "home/steamos/.config/openvr/openvrpaths.vrpath"
+            registry = json.loads(path.read_text())
+            registry["external_drivers"].insert(0, "/other/driver")
+            for paths, status in (
+                (["/opt/steamvr", "/other/runtime"], "ok"),
+                (["/other/runtime", "/opt/steamvr"], "invalid"),
+                (None, "missing"),
+            ):
+                with self.subTest(paths=paths):
+                    if paths is None:
+                        path.unlink()
+                    else:
+                        registry["runtime"] = paths
+                        path.write_text(json.dumps(registry))
+                    report = inspect_session_prerequisites(base, stage)
+                    active = report["active_user_config"]
+                    self.assertEqual(active["openvrpaths"]["status"], status)
+                    self.assertEqual(
+                        report["overall_status"],
+                        "prerequisites-ready-for-owner-bringup"
+                        if status == "ok"
+                        else "blocked",
+                    )
+
     def test_safe_opt_in_seed_user_config_and_path_guards(self) -> None:
         with tempfile.TemporaryDirectory(prefix="frico-xrs-seed-") as tmpdir:
             tmp = Path(tmpdir)

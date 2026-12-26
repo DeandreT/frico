@@ -25,6 +25,7 @@ MIT-licensed offline, read-only prerequisite verifier and safe user-config seede
 | `/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json` + `/usr/lib/libvulkan_freedreno.so` | ARM64 base (`deckard-mesa-linux-aarch64` Turnip) | `vrcompositor`, `gamescope`, `Xwayland` (Zink) | Adreno 650 Turnip Vulkan ICD for direct-mode display WSI and Zink OpenGL. |
 | `/usr/share/glvnd/egl_vendor.d/50_mesa.json`, `/usr/lib/libEGL_mesa.so.0`, `/usr/lib/libGLX_mesa.so.0`, `/usr/lib/gbm/dri_gbm.so`, `/usr/lib/libgallium-*.so` + GLVND dispatchers (`libEGL.so.1`, `libGLESv2.so.2`, `libOpenGL.so.0`, `libGL.so.1`, `libGLdispatch.so.0`, `libGLX.so.0`, `libwayland-egl.so.1`, `libxcb-glx.so.0`, `libgbm.so.1`) | ARM64 base (`deckard-mesa-linux-aarch64`, `libglvnd`, `wayland`, `libxcb`, `lm_sensors`) | `gamescope`, `Xwayland`, OpenGL/EGL/GLX clients under `MESA_LOADER_DRIVER_OVERRIDE=zink` | Modern Mesa 26.3 direct-links `libgallium-*.so` (requiring e.g. `libsensors.so.5`) from `libEGL_mesa.so.0`, `libGLX_mesa.so.0`, and split `/usr/lib/gbm/dri_gbm.so` loaded by stub `libgbm.so.1` (no legacy `usr/lib/dri/zink_dri.so` or `libdril_dri.so` needed). Direct-linked Gallium built-in `libgbm.so.1` is also accepted; unsupported pre-split non-Gallium GBM layouts remain conservatively unverified/blocked. |
 | `/opt/steamvr/bin/linuxarm64/{vrserver,vrcompositor}` | Owner-supplied restricted Valve SteamVR ARM64 runtime | `systemd --user` (`steamvr.service`) | Restricted owner prerequisite (never bundled or downloaded by Frico). |
+| `/opt/steamvr/bin/linuxarm64/vrclient.so` | Owner-supplied SteamVR runtime | `gamescope --backend openvr` | AArch64 `ET_DYN` library with a `VRClientCoreFactory` export and resolvable direct `DT_NEEDED` dependencies. No execute bit required. |
 
 ## Steam client environment (opt-in)
 
@@ -111,6 +112,10 @@ Environment=SDL_VIDEO_ALLOW_SCREENSAVER=1
 - Offline inspection does not execute staged services, evaluate the full systemd dependency graph or prove that a unit will launch. It does not touch live `$HOME` or prove live SteamVR, Basalt tracking, Vulkan scanout, or hardware operation.
 
 ## Verified Public FOSS ARM64 Gamescope Support
+
+For default OpenVR discovery, the staged template and active registry must select `/opt/steamvr` at `runtime[0]`. [OpenVR reads the first entry](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/src/vrcore/vrpathregistry_public.cpp#L317-L323). Safe trailing paths are allowed. The Monado driver may appear anywhere in `external_drivers`. The check does not establish which registry or runtime an environment override would select.
+
+The [OpenVR client loader](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/src/openvr_api_public.cpp#L111-L170) opens `vrclient.so` by path. Owner readiness therefore checks that library separately from Gamescope's static dependencies. The inspector checks the export name without loading the library, invoking the factory, negotiating `IVRClientCore_003` or connecting to SteamVR. An absent owner runtime still permits `foss-ready-pending-owner-steamvr`.
 
 Reference metadata lives in [`data/gamescope_openvr_evidence.json`](data/gamescope_openvr_evidence.json). Both published ARM64 FOSS packages (`overpressure-gamescope-3.16.28-1`, `BSD-2-Clause`, and Valve's `deckard-arch-hotfixes` `gamescope-3.16.28-1`, `MIT`) bundle open-source OpenVR client glue with zero proprietary `DT_NEEDED` libraries and expose `--backend openvr` (`openvr => use OpenVR backend (outputs as a VR overlay)`), `--xwayland-count`, and `--vr-overlay-*`. `overpressure-gamescope` additionally carries PICO 4 ReparentNotify crash and non-Steam Xwayland click fixes.
 

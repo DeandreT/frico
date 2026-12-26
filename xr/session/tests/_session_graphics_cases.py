@@ -29,6 +29,85 @@ from tests._session_fixtures import (
 
 
 class GraphicsCases(unittest.TestCase):
+    def test_owner_openvr_client(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, stage = Path(tmp) / "base", Path(tmp) / "stage"
+            _populate_complete_two_layer_fixture(base, stage)
+            client = base / "opt/steamvr/bin/linuxarm64/vrclient.so"
+            original = client.read_bytes()
+            client.unlink()
+            for status, image in (
+                ("missing", None),
+                ("wrong_elf_arch", _make_synthetic_elf64(e_machine=62)),
+                ("wrong_elf_type", _make_synthetic_elf64(e_type=2)),
+                (
+                    "missing_factory_export",
+                    _make_synthetic_elf64(extra_strings=[b"VRClientCoreFactory"]),
+                ),
+            ):
+                with self.subTest(status=status):
+                    if image is not None:
+                        client.write_bytes(image)
+                    report = inspect_session_prerequisites(base, stage)
+                    self.assertEqual(report["overall_status"], "blocked")
+                    self.assertEqual(report["owner_steamvr_status"], "incompatible")
+                    self.assertEqual(report["foss_integration_status"], "ready")
+                    self.assertEqual(
+                        report["owner_steamvr_runtime"]["vrclient.so"]["status"], status
+                    )
+
+            client.unlink()
+            client.symlink_to("../../../../../outside.so")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(report["overall_status"], "blocked")
+            self.assertEqual(
+                report["owner_steamvr_runtime"]["vrclient.so"]["status"],
+                "escaping_symlink",
+            )
+            client.unlink()
+            client.with_suffix(".so.1").write_bytes(original)
+            client.symlink_to("vrclient.so.1")
+            report = inspect_session_prerequisites(base, stage)
+            self.assertEqual(
+                report["overall_status"], "prerequisites-ready-for-owner-bringup"
+            )
+
+    def test_owner_openvr_client_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, stage = Path(tmp) / "base", Path(tmp) / "stage"
+            _populate_complete_two_layer_fixture(base, stage)
+            client = base / "opt/steamvr/bin/linuxarm64/vrclient.so"
+            dep = client.parent / "private/libclient-test.so"
+            dep.parent.mkdir()
+            client.write_bytes(
+                _make_synthetic_elf64(
+                    dt_needed=[dep.name],
+                    dt_rpath="$ORIGIN/private",
+                    exported_symbols=["VRClientCoreFactory"],
+                )
+            )
+            for machine, status in (
+                (None, "missing"),
+                (62, "wrong_elf_arch"),
+                (183, "ok_aarch64"),
+            ):
+                with self.subTest(machine=machine):
+                    if machine is not None:
+                        dep.write_bytes(_make_synthetic_elf64(e_machine=machine))
+                    report = inspect_session_prerequisites(base, stage)
+                    runtime = report["owner_steamvr_runtime"]
+                    self.assertEqual(runtime["vrclient.so"]["mode"], "0o644")
+                    self.assertEqual(
+                        runtime["dependencies"]["vrclient.so"][dep.name]["status"],
+                        status,
+                    )
+                    self.assertEqual(
+                        report["overall_status"],
+                        "prerequisites-ready-for-owner-bringup"
+                        if machine == 183
+                        else "blocked",
+                    )
+
     def test_negative_execute_bits_truncated_elf_and_owner_steamvr_dependencies(
         self,
     ) -> None:
