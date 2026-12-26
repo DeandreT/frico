@@ -61,10 +61,10 @@ def sample(
     i = np.floor(u - 0.5).astype(np.int32)
     j = np.floor(v - 0.5).astype(np.int32)
     assert (
-        i.min() >= 0
-        and j.min() >= 0
-        and i.max() + 1 < image.shape[1]
-        and j.max() + 1 < image.shape[0]
+        np.min(i) >= 0
+        and np.min(j) >= 0
+        and np.max(i) + 1 < image.shape[1]
+        and np.max(j) + 1 < image.shape[0]
     )
     dx = (u - 0.5 - i)[..., None]
     dy = (v - 0.5 - j)[..., None]

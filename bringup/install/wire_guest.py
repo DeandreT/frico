@@ -180,6 +180,7 @@ def exchange(
         if master >= 0:
             os.close(master)
         os.close(slave)
+    assert isinstance(host.returncode, int)
     return sent, reply, host.returncode, out, err
 
 

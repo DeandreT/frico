@@ -877,11 +877,16 @@ def run_native_filesystem_boot_check(
                                 ext4_size_before,
                                 ext4_sha_before,
                             ):
-                                error.add_note(f"{label} USB disk changed")
+                                note = f"{label} USB disk changed"
+                            else:
+                                continue
                         except (OSError, NativeBootError) as check_error:
-                            error.add_note(
-                                f"{label} USB disk check failed: {check_error}"
-                            )
+                            note = f"{label} USB disk check failed: {check_error}"
+                        add_note = getattr(error, "add_note", None)
+                        if callable(add_note):
+                            add_note(note)
+                        else:  # Python 3.10: preserve the original collector exception.
+                            vars(error).setdefault("__notes__", []).append(note)
                 raise
         else:
             cmd = build_native_boot_qemu_command(
