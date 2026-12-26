@@ -45,11 +45,13 @@ def _query(
     fd: int, timeout: float, request_reboot: bool, kind: bytes = b"STATUS"
 ) -> str:
     token = secrets.token_hex(8).encode("ascii")
+    trial = kind == b"STATUS_BOOTLOADER"
+    prefix = b"FRICO_OS_BOOTLOADER_V1 " if trial else b"FRICO_OS_V1 "
     response = re.compile(
-        rb"FRICO_OS_V1 " + token + rb" pid1=systemd state="
+        prefix + token + rb" pid1=systemd state="
         rb"(initializing|starting|running|degraded|maintenance|stopping|offline)"
     )
-    if kind != b"STATUS":
+    if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
     deadline = time.monotonic() + timeout
     retry = 0
@@ -59,7 +61,7 @@ def _query(
             if now >= retry:
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
-                retry = now + (1 if kind == b"STATUS" else 12)
+                retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
                 if kind.startswith(b"PAIR_") or kind in (b"TURNIP", b"STEAMVR"):
                     retry = deadline  # Never replay a radio operation.
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
@@ -73,9 +75,12 @@ def _query(
                     line.clear()
                     if match:
                         if request_reboot:
-                            _send(
-                                fd, b"FRICO_OS_REBOOT_NORMAL " + token + b"\n", deadline
+                            command = (
+                                b"FRICO_OS_REBOOT_BOOTLOADER "
+                                if trial
+                                else b"FRICO_OS_REBOOT_NORMAL "
                             )
+                            _send(fd, command + token + b"\n", deadline)
                         return str(match.group(1), "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
@@ -132,6 +137,11 @@ def status(fd: int, timeout: float = 120) -> str:
 def reboot(fd: int, timeout: float = 10) -> str:
     """Return the observed state before sending the normal reboot request."""
     return _query(fd, timeout, True)
+
+
+def reboot_bootloader(fd: int, timeout: float = 10) -> str:
+    """Request a trial return only after a matching opt-in status reply."""
+    return _query(fd, timeout, True, b"STATUS_BOOTLOADER")
 
 
 _FIELDS = ("ActiveState", "SubState", "Result")
@@ -267,7 +277,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("acm")
     parser.add_argument("--timeout", type=float, default=120)
-    parser.add_argument("--reboot", action="store_true")
+    reboot_mode = parser.add_mutually_exclusive_group()
+    reboot_mode.add_argument("--reboot", action="store_true")
+    reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
@@ -276,7 +288,7 @@ if __name__ == "__main__":
     parser.add_argument("--turnip", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
-    if args.pair_missing and args.reboot:
+    if args.pair_missing and (args.reboot or args.reboot_bootloader):
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
@@ -303,5 +315,8 @@ if __name__ == "__main__":
         if args.reboot:
             reboot(fd)
             print("Normal reboot requested; verify the next boot separately.")
+        if args.reboot_bootloader:
+            reboot_bootloader(fd)
+            print("Bootloader reboot requested; verify the next boot separately.")
     finally:
         os.close(fd)

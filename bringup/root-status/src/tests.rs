@@ -3,7 +3,24 @@ use super::*;
 use std::os::fd::FromRawFd;
 
 #[test]
+fn exact_registered_mode() {
+    assert!(has_bootloader(b"recovery bootloader\n\0"));
+    assert!(has_bootloader(b"bootloader recovery\n"));
+    assert!(!has_bootloader(b"recovery bootloader-extra\n"));
+    assert!(!has_bootloader(b""));
+}
+
+#[test]
 fn feed_then_query_and_request_return_on_one_pty() {
+    session(false);
+}
+
+#[test]
+fn trial_requires_fresh_matching_status_on_one_pty() {
+    session(true);
+}
+
+fn session(trial: bool) {
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: openpty initializes both descriptors, transferred once on success.
     let (host, mut guest) = unsafe {
@@ -21,7 +38,7 @@ fn feed_then_query_and_request_return_on_one_pty() {
     };
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
-        .args(["-B", "test_client.py", "pty"])
+        .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
         .stdin(host)
         .spawn()
         .unwrap();
@@ -36,6 +53,7 @@ fn feed_then_query_and_request_return_on_one_pty() {
     let queries = std::cell::Cell::new(0);
     let result = serve(
         guest.try_clone().unwrap(),
+        trial,
         || {
             queries.set(queries.get() + 1);
             Ok("degraded".into())
@@ -49,8 +67,11 @@ fn feed_then_query_and_request_return_on_one_pty() {
             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
         },
         |tty, paced| {
-            assert!(!paced);
-            tty.write_all(b"\x00\xff\n\r")
+            tty.write_all(if paced {
+                b"FRICO_UFS_NO\n"
+            } else {
+                b"\x00\xff\n\r"
+            })
         },
         |op| match op {
             "status" => "unknown away".into(),
@@ -61,7 +82,14 @@ fn feed_then_query_and_request_return_on_one_pty() {
         || "boot-tail 1?11??1".into(),
     );
     assert!(client.wait().unwrap().success());
-    result.unwrap();
+    assert_eq!(
+        result.unwrap(),
+        if trial {
+            Reboot::Bootloader
+        } else {
+            Reboot::Normal
+        }
+    );
     assert!(queries.get() >= 3);
 }
 

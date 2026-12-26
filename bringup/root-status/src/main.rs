@@ -12,9 +12,8 @@ use std::process::Command;
 
 const PORT: &str = "/sys/kernel/config/usb_gadget/frico-root/functions/acm.root/port_num";
 
-fn endpoint() -> io::Result<String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+fn endpoint(args: &[String]) -> io::Result<String> {
+    match args {
         [] => {
             let port = fs::read_to_string(PORT)?
                 .trim()
@@ -33,6 +32,20 @@ fn endpoint() -> io::Result<String> {
         }
         _ => Err(io::Error::other("unexpected arguments")),
     }
+}
+
+fn has_bootloader(modes: &[u8]) -> bool {
+    modes
+        .strip_suffix(b"\0")
+        .unwrap_or(modes)
+        .split(u8::is_ascii_whitespace)
+        .any(|mode| mode == b"bootloader")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reboot {
+    Normal,
+    Bootloader,
 }
 
 fn raw(tty: &File) -> io::Result<()> {
@@ -143,6 +156,7 @@ fn station(op: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn serve(
     mut tty: File,
+    allow_bootloader: bool,
     observe: impl Fn() -> io::Result<String>,
     audio: fn() -> String,
     services: fn() -> String,
@@ -151,7 +165,7 @@ fn serve(
     controller: fn(&str) -> String,
     graphics: fn() -> String,
     startup: fn() -> String,
-) -> io::Result<()> {
+) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
     let mut line = Vec::with_capacity(64);
@@ -211,10 +225,28 @@ fn serve(
                     "FRICO_OS_STATUS" => {
                         let value = observe()?;
                         writeln!(tty, "FRICO_OS_V1 {id} pid1=systemd state={value}")?;
-                        pending = Some(id.to_owned());
+                        pending = Some((id.to_owned(), Reboot::Normal));
                     }
-                    "FRICO_OS_REBOOT_NORMAL" if pending.take().as_deref() == Some(id) => {
-                        return Ok(());
+                    "FRICO_OS_STATUS_BOOTLOADER" if allow_bootloader => {
+                        let value = observe()?;
+                        writeln!(
+                            tty,
+                            "FRICO_OS_BOOTLOADER_V1 {id} pid1=systemd state={value}"
+                        )?;
+                        pending = Some((id.to_owned(), Reboot::Bootloader));
+                    }
+                    "FRICO_OS_REBOOT_NORMAL" | "FRICO_OS_REBOOT_BOOTLOADER" => {
+                        let requested = if op == "FRICO_OS_REBOOT_NORMAL" {
+                            Reboot::Normal
+                        } else {
+                            Reboot::Bootloader
+                        };
+                        if let Some((challenge, mode)) = pending.take()
+                            && challenge == id
+                            && mode == requested
+                        {
+                            return Ok(mode);
+                        }
                     }
                     _ => pending = None,
                 }
@@ -227,13 +259,25 @@ fn serve(
 }
 
 fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (trial, port) = match args.as_slice() {
+        [flag, rest @ ..] if flag == "--allow-bootloader" => (true, rest),
+        rest => (false, rest),
+    };
+    let path = endpoint(port)?;
+    // The only alternate endpoint is the existing QEMU-only PL011 fixture.
+    let allow_bootloader = trial
+        && (!port.is_empty()
+            || fs::read("/sys/class/reboot-mode/qcom-pon/reboot_modes")
+                .is_ok_and(|m| has_bootloader(&m)));
     let tty = File::options()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(endpoint()?)?;
-    serve(
+        .open(path)?;
+    let mode = serve(
         tty,
+        allow_bootloader,
         state,
         probes::audio,
         probes::services,
@@ -243,11 +287,12 @@ fn main() -> io::Result<()> {
         turnip::snapshot,
         steamvr::snapshot,
     )?;
-    if !Command::new("/usr/bin/systemctl")
-        .args(["--no-block", "reboot"])
-        .status()?
-        .success()
-    {
+    let mut cmd = Command::new("/usr/bin/systemctl");
+    cmd.arg("--no-block");
+    if mode == Reboot::Bootloader {
+        cmd.arg("--reboot-argument=bootloader");
+    }
+    if !cmd.arg("reboot").status()?.success() {
         return Err(io::Error::other("systemd refused reboot"));
     }
     Ok(())

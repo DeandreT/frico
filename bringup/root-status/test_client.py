@@ -12,7 +12,7 @@ from unittest.mock import patch
 import client
 
 
-def exercise_pty() -> None:
+def exercise_pty(trial: bool) -> None:
     signal.alarm(12)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "full"))
     from feed import feed
@@ -73,10 +73,66 @@ def exercise_pty() -> None:
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     assert client.status(0, 3) == "degraded"
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\r\n")
-    assert client.reboot(0, 3) == "degraded"
+    if trial:
+        exercise_trial(0)
+    else:
+        try:
+            client.reboot_bootloader(0, 0.1)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("default service accepted trial request")
+        assert client.reboot(0, 3) == "degraded"
+    assert termios.tcgetattr(0) == original
+
+
+def exercise_trial(fd: int) -> None:
+    def arm(token: str) -> None:
+        with patch.object(client.secrets, "token_hex", return_value=token):
+            assert client._query(fd, 3, False, b"STATUS_BOOTLOADER") == "degraded"
+
+    a, b = "a" * 16, "b" * 16
+    request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    arm(a)
+    os.write(fd, b"FRICO_OS_REBOOT_BOOTLOADER bbbbbbbbbbbbbbbb\n" + request)
+    arm(a)
+    arm(b)
+    os.write(fd, request)
+    arm(a)
+    os.write(fd, b"FRICO_OS_REBOOT_NORMAL aaaaaaaaaaaaaaaa\n")
+    for version, reply in ((b"1", b"\x00\xff\n\r"), (b"2", b"FRICO_UFS_NO\n")):
+        arm(a)
+        os.write(fd, b"FRICO_UFS_V" + version + b"\n")
+        received = bytearray()
+        while len(received) < len(reply):
+            part = os.read(fd, len(reply) - len(received))
+            assert part
+            received.extend(part)
+        assert received == reply
+        os.write(fd, request)
+    assert client.reboot_bootloader(fd, 3) == "degraded"
 
 
 class ClientTests(unittest.TestCase):
+    def test_trial_requires_matching_opt_in_reply(self) -> None:
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            guest.sendall(
+                b"FRICO_OS_V1 aaaaaaaaaaaaaaaa pid1=systemd state=running\n"
+                b"FRICO_OS_BOOTLOADER_V1 bbbbbbbbbbbbbbbb pid1=systemd state=running\n"
+                b"FRICO_OS_BOOTLOADER_V1 aaaaaaaaaaaaaaaa pid1=other state=running\n"
+            )
+            with self.assertRaises(TimeoutError):
+                client.reboot_bootloader(host.fileno(), 0.05)
+            self.assertEqual(
+                guest.recv(512), b"\nFRICO_OS_STATUS_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+            )
+            self.assertTrue(os.get_blocking(host.fileno()))
+
     def test_steamvr(self) -> None:
         for data in ("unavailable ???????", "boot-tail ???????"):
             with patch.object(client, "_query", return_value=data):
@@ -150,7 +206,7 @@ class ClientTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["pty"]:
-        exercise_pty()
+    if sys.argv[1:] in (["pty"], ["trial"]):
+        exercise_pty(sys.argv[1] == "trial")
     else:
         unittest.main()
