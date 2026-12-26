@@ -12,8 +12,12 @@ compositor.
 The stock virtual camera forwarder uses a fixed output number and restarts
 even after errors. Its user unit starts only when `v4l2loopback` is loaded
 and video99 exists as a virtual device with a device node. The module load
-job remains enabled. A Frame module built for another kernel cannot provide
-this output on Phoenix. PICO tracking cameras are separate.
+job stays enabled. Its start condition checks for a registered provider,
+one known to the running kernel's module index, or a loopback module file
+under that release. An old Frame kernel's module alone does not qualify.
+If a provider exists, Valve's original `modprobe` runs and reports failures,
+including a missing index for a file on disk. PICO tracking and OpenVR
+room view use separate camera paths.
 
 The stock GPU capture daemon handles SIGINT by stopping capture and
 shutting down its server. Phoenix uses this handler instead of the

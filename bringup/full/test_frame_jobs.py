@@ -2,6 +2,8 @@
 """Check the Frame-only unit policy in the actual initramfs input tree."""
 
 from pathlib import Path
+import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -36,6 +38,51 @@ class FrameJobTests(unittest.TestCase):
         )
         self.assertNotIn(directory, {e.path for e in frame_jobs({directory})})
         with self.assertRaisesRegex(ValueError, "GPU trace stop"):
+            frame_jobs({name})
+
+    def test_loopback_provider_for_running_release(self) -> None:
+        directory = "private/etc/systemd/system/steamvr-v4l2loopback.service.d"
+        name = directory + "/70-phoenix-provider.conf"
+        tree = {e.path: e for e in frame_jobs(set())}
+        self.assertEqual(tree[directory].mode, 0o40755)
+        self.assertEqual(tree[name].mode, 0o100644)
+        section, condition = tree[name].data.decode().splitlines()
+        self.assertEqual(section, "[Service]")
+        self.assertTrue(condition.startswith("ExecCondition="))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            registered = base / "registered"
+            current = base / "current/updates/dkms"
+            current.mkdir(parents=True)
+            (base / "old").mkdir()
+            (base / "old/v4l2loopback.ko").touch()
+            (current / "v4l2loopback.ko.old").touch()
+            # Only synthetic paths and lookup results; never call modprobe.
+            args = shlex.split(condition.split("=", 1)[1])
+            command = (
+                args[-1]
+                .replace("/sys/module/v4l2loopback", str(registered))
+                .replace("/usr/lib/modules/%v", str(base / "current"))
+            )
+
+            def check(indexed: bool = False) -> int:
+                lookup = "/usr/bin/true" if indexed else "/usr/bin/false"
+                script = command.replace("/usr/bin/modinfo", lookup)
+                return subprocess.run(
+                    [*args[:-1], script], check=False, capture_output=True
+                ).returncode
+
+            self.assertEqual(check(), 1)
+            self.assertEqual(check(indexed=True), 0)
+            registered.mkdir()
+            self.assertEqual(check(), 0)
+            registered.rmdir()
+            for suffix in ("", ".xz", ".gz", ".zst"):
+                module = current / ("v4l2loopback.ko" + suffix)
+                module.touch()
+                self.assertEqual(check(), 0)
+                module.unlink()
+        with self.assertRaisesRegex(ValueError, "loopback provider"):
             frame_jobs({name})
 
     def test_camera_only_with_virtual_output(self) -> None:
