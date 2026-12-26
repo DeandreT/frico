@@ -164,6 +164,32 @@ one. `start-pre` alone says nothing about forward progress. Check the
 OpenXR link, `vrstartup`, `vrserver`, service main timestamps and logs
 before diagnosing a failure. Remove private fixture outputs after review.
 
+### Synchronize an instrumented guest
+
+For an offline timing comparison, replace `echo SEAT_OBSERVE` and the
+fixed `sleep 45` in the private observer with a single call to
+`source /usr/libexec/seat-login-gate` at the original echo location.
+Install [the gate](seat-login-gate.sh) there in the guest overlay.
+The observer waits for the host before inspecting the user manager.
+The two login samples can still show startup in progress.
+
+From `bringup/full`, pass the QEMU argument list above (starting with
+`qemu-system-aarch64`, without the shell timeout or redirection) and a
+private binary output stream to [seat_serial.py](seat_serial.py):
+
+```python
+import runpy
+import seat_serial
+
+seat_serial.run(argv, output, runpy.run_path("../root-status/client.py"))
+```
+
+Use the client matching the guest. The runner reserves `ttyAMA0` for
+the acknowledgment, masks its serial getty in this boot only, and drains
+the console while the second PTY handles status, login and reboot.
+It bounds QEMU at 1,800 host seconds. A completed serial exchange verifies
+transport only. Evaluate the service and visual evidence separately.
+
 ## Isolate a native Steam exit
 
 Keep the shipped client, offline loopback and normal login. Run the

@@ -174,3 +174,34 @@ ordinary `XGetImage`, without an MIT-SHM capture buffer. Require consecutive
 matches over time with unchanged main and helper PIDs, stable shared-memory
 usage and no restart. Score recovery after a crash separately from a
 successful first launch.
+
+## Separate compositor readiness, client exit and logout
+
+Track each Gamescope start by PID and monotonic start time. Compare both
+X servers with bounded `xdpyinfo` queries from the existing session.
+Record the unit state, pending jobs, cgroup CPU time and wait states.
+An X server can answer before Gamescope launches `gamescope-onready`.
+Compare execution of that script, `xhost`, `xrdb` and `systemd-notify`
+with the unit's active timestamp. A missing event before tracing began
+is inconclusive. Keep the shipped notification path intact.
+
+For the headless guest, compare the same two regions on full Gamescope
+composition (`gamescopectl screenshot` type `3`) as well as the window
+and pixmap. Use a private FIFO and decode in guest memory. Keep only
+the region scores. Require at least 90 guest seconds of consecutive
+matching samples with unchanged client and primary helper.
+
+Compare `systemctl --user stop steam.service` with a separate native
+`-shutdown` request on matched snapshots. For the latter, disable client
+restart in the disposable guest, verify the live executable against
+`$HOME/.local/share/Steam/steamrtarm64/steam`, and invoke that binary
+from the Steam directory as the session user with its runtime library
+path. Bound the sender and client drainage independently. Record any
+service-stop fallback. Keep allocation tracing active through drainage.
+
+Only in the isolated guest, after verifying the QEMU machine, checkpoint
+mount identity and inactive client, stop SDDM to prevent immediate
+autologin. Count remaining objects before logout, just after display
+manager exit, and after the last session, user manager and runtime
+directory disappear. A zero block count at that last boundary establishes
+guest lifecycle reclamation. It cannot establish client cleanup on exit.
