@@ -17,6 +17,45 @@ passes, using the allowlisted environment and forwarding arguments after
 board, clock, or system-service override. Its reports do not certify
 rendering, tracking, scanout or physical thermal/battery safety.
 
+## While the opt-in unit runs
+
+After preflight, the launcher checks its own unified cgroup membership.
+Under `frico-pico4-monado.service` it stays in the foreground and supervises
+the fixed wrapper, which execs Monado. A direct invocation outside that unit
+retains the original `exec` behavior and has **launch checks only**. Unknown
+membership blocks launch. Neither reporting mode starts a monitor.
+
+The supervisor reads battery capacity, status and temperature, checks both
+system services and their main processes, and checks the fan daemon's
+bounded state file every five seconds. It uses one reader with one request
+outstanding. Each service query has a two-second limit. A stalled reader
+gets five seconds in total; the supervisor then stops the child without
+waiting on the reader or starting another. It never opens the fan UART.
+
+- A reported 0% or temperature above 59.0 °C ends the session on that
+  observation, even while charging or if another reading is missing.
+  The driver caches temperature for about 30 seconds. Re-reading the
+  cache cannot confirm a second measurement. The 58 °C warning and
+  screen-off low-charge policy stay with the system guard.
+- Twenty-five seconds of awake time without a complete healthy observation
+  ends the session. This allows for the stock two-second service restart,
+  ten-second RPM refresh and polling delay. Normal charging transitions
+  and fan boost are valid. The fan's once-per-second publication must
+  change and be within five seconds of wall time. Sleep, stale state,
+  daemon errors and absent positive RPM at duty ≥30% cannot renew the
+  deadline. Suspend pauses the monotonic clock; after wake the daemon
+  must publish fresh awake state. The battery service has no heartbeat;
+  its process and readable properties cannot prove forward progress.
+
+The supervisor returns the child's exit code (128 plus signal on signal
+death). On protection failure it sends TERM only to its unreaped foreground
+child, escalates to KILL after three seconds if needed, and allows up to
+eight seconds total for cleanup before returning 2. Ordinary unit stop
+uses systemd's existing control-group termination and ten-second timeout.
+The unit never restarts automatically. A separate XR client may continue
+running after losing Monado. This guard cannot guarantee airflow, timely
+kernel I/O or physical safety, and never controls system services or power.
+
 The display check requires the default combined Phoenix DRM device. It
 matches the primary and render character nodes to that DPU's sysfs
 device numbers, checks access as the caller, and reads the primary's

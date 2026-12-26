@@ -42,7 +42,7 @@ fn main() -> ExitCode {
     let code = match program.as_deref().and_then(|name| name.to_str()) {
         Some("/usr/bin/systemctl") => systemctl(&args),
         Some("/usr/libexec/pico4/monado-service")
-            if args == ["--fixture", "forwarded"]
+            if (args == ["--fixture", "forwarded"] || args == ["--fixture", "guarded"])
                 && env_is("PICO4_SLAM_BACKEND", "basalt")
                 && env_is("SIMULATED_ENABLE", "false")
                 && env_is(
@@ -53,6 +53,14 @@ fn main() -> ExitCode {
                 && var_os("HOME").is_none()
                 && var_os("LD_PRELOAD").is_none() =>
         {
+            if args[1] == "guarded" {
+                let path = std::path::Path::new("/run/user/1000/stub.pid");
+                let tmp = path.with_extension("tmp");
+                std::fs::write(&tmp, std::process::id().to_string()).unwrap();
+                std::fs::rename(tmp, path).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                return ExitCode::from(99);
+            }
             println!("Synthetic wrapper observed fixed argv and sanitized environment.");
             73
         }
