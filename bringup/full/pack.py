@@ -83,6 +83,16 @@ def entries(firmware: Path | None, overlays: list[Path]) -> list[CpioEntry]:
     return list(seen.values())
 
 
+def home_mount() -> CpioEntry:
+    # PID 1 already mounted /home. Keep the unit loadable for services with
+    # RequiresMountsFor=/home, without inheriting Frame's disk or fsck jobs.
+    return CpioEntry(
+        "private/etc/systemd/system/home.mount",
+        stat.S_IFREG | 0o644,
+        b"[Mount]\nWhat=tmpfs\nWhere=/home\nType=tmpfs\nOptions=nodev,mode=0755,size=3G\n",
+    )
+
+
 def pack(
     bundle: Path,
     layer: Path,
@@ -136,12 +146,19 @@ def pack(
         ):
             if directory not in paths:
                 archive.append(CpioEntry(directory, stat.S_IFDIR | 0o755))
+        home = home_mount()
+        if home.path in paths:
+            raise ValueError("conflicting system unit home.mount")
+        archive.append(home)
         for unit in (
             "etc.mount",
-            "home.mount",
             "esp.mount",
             "efi.mount",
             "steamos-offload.target",
+            # Journald and other services can pull these in independently of
+            # the target. Their bind sources populate /home before compression.
+            "var-log.mount",
+            "var-tmp.mount",
             # Stock udev requests this on every UDC add, including coldplug.
             # The initramfs ACM function already owns the controller.
             "usb-gadget.target",

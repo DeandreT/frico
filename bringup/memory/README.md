@@ -7,8 +7,9 @@ zram, LZ4 and Btrfs Zstd support. Use only with the temporary RAM root.
 
 `local-fs.target` pulls in the service before tmpfiles and SteamOS home
 creation. It mounts a new single-profile Btrfs filesystem directly over the
-empty `/home` tmpfs supplied by init. The stock partition-backed `home.mount`
-stays masked. No existing disk is formatted. If setup fails, the original
+empty `/home` tmpfs supplied by init. The Frame profile supplies a volatile
+`home.mount` in place of the stock disk-backed unit. No existing disk is
+formatted. If setup fails, the original
 tmpfs remains available with its smaller capacity.
 
 SteamOS still creates the user's home, extracts the client, manages its
