@@ -1,0 +1,39 @@
+# Frame startup on Phoenix
+
+The Btrfs packer keeps Valve's login and user targets. It masks the Frame
+controller programmer (`steamvr-program-ble.service`) **before the first
+boot**. Even its pre-start step can change SPI bindings. Phoenix uses the
+PICO controller station and must never program it with Frame firmware.
+The Frame FPGA loader and its resume trigger also target unrelated hardware.
+The Frame boot artwork generator needs Frame calibration and an EFI partition;
+Phoenix uses an Android boot image. None of those jobs supplies the user
+compositor.
+
+The stock virtual camera forwarder uses a fixed output number and restarts
+even after errors. Its user unit starts only when `v4l2loopback` is loaded
+and video99 exists as a virtual device with a device node. The module load
+job remains enabled. A Frame module built for another kernel cannot provide
+this output on Phoenix. PICO tracking cameras are separate.
+
+## Where to look when the desktop does not start
+
+1. Check `loginctl show-seat seat0 -p CanGraphical` and the boot journal
+   for `systemd-logind` and `sddm`. The system can reach `graphical.target`
+   with SDDM running while SDDM waits for a graphical seat. The Phoenix
+   kernel under QEMU has neither MSM hardware nor a virtio GPU driver.
+2. On a graphical seat, Frame's `/etc/sddm.conf.d/steamos.conf` selects
+   `steamos` and `gamescope-wayland.desktop` over the vendor defaults.
+   Check SDDM's PAM session, `user@1000.service` and `/run/user/1000/bus`
+   before running any diagnostic that starts a login session itself.
+3. The desktop entry starts `start-gamescope-session gamescope-session.target`.
+   The PICO session overlay seeds OpenVR paths and settings before Gamescope.
+   Gamescope uses deferred OpenVR, but still needs a Vulkan device. Its
+   `gamescope-onready` helper publishes the display environment and notifies
+   the user manager. Inspect the user journal for `gamescope-session.service`
+   first, then `steamvr.service`, then `steam.service`.
+
+Use monotonic journal timestamps to distinguish a pending start from a
+failed service. The system's kernel-thread tuning and virtual camera module
+jobs are wanted by `multi-user.target`; neither is a required dependency
+of SDDM. Keep their failures visible. A failed sensor startup can prevent
+headset detection later even though SDDM starts.
