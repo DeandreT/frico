@@ -139,6 +139,7 @@ fn stop_code(error: Error) -> &'static str {
         | "handoff DTB: boot footprint overlaps final DTB static reservation"
         | "handoff DTB: evidence reserved_ranges contradict final DTB static exclusions"
         | "handoff DTB: final DTB omits a packaged DT static reservation" => "HANDOFF_DTB_CONFLICT",
+        crate::fdt::SHUTDOWN_ERROR => "HANDOFF_DTB_SHUTDOWN",
         _ if message.starts_with("handoff DTB:") => "HANDOFF_DTB_POLICY",
         _ if message.starts_with("handoff evidence") => "HANDOFF_RANGES",
         _ if message.starts_with("kernel audit") || message.starts_with("kernel bundle") => {

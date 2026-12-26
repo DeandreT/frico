@@ -239,7 +239,14 @@ fn run_inner<Audit>(
         "Image.gz does not expand to the audited Image",
     )?;
     let kernel = kernel_header(&bundle.image)?;
-    let dtb = check_dtb(&bundle.dtb)?;
+    let compare_final = matches!(
+        &options.action,
+        Action::Verify {
+            handoff_dtb: Some(_),
+            ..
+        }
+    );
+    let dtb = check_dtb(&bundle.dtb, compare_final)?;
     let (cpio, ramdisk) = ramdisk(&init)?;
     let stored = match options.kernel_format {
         KernelFormat::Raw => &bundle.image,

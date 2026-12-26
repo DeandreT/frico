@@ -223,7 +223,22 @@ impl TreeSpec {
             }
             fdt.end_node();
         }
+        fdt.begin(b"psci");
+        fdt.prop(b"compatible", b"arm,psci-1.0\0");
+        fdt.prop(b"method", b"smc\0");
+        fdt.end_node();
         fdt.begin(b"soc@0");
+        fdt.prop(b"compatible", b"simple-bus\0");
+        fdt.prop(b"#address-cells", &2u32.to_be_bytes());
+        fdt.prop(b"#size-cells", &2u32.to_be_bytes());
+        fdt.prop(
+            b"ranges",
+            &[0, 0, 1u64 << 36].map(u64::to_be_bytes).concat(),
+        );
+        fdt.begin(b"restart@c264000");
+        fdt.prop(b"compatible", b"qcom,pshold\0");
+        fdt.prop(b"reg", &tuples_2x2(&[(0x0c26_4000, 4)]));
+        fdt.end_node();
         fdt.begin(b"ufshc@1d84000");
         fdt.prop(b"compatible", b"qcom,sm8250-ufshc\0jedec,ufs-2.0\0");
         fdt.prop(b"status", &self.ufs_host_status);
