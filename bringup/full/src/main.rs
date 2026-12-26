@@ -186,6 +186,19 @@ fn boot() -> io::Result<()> {
             fs::create_dir("/run/frico-home")?;
             mount("/ram/home", "/run/frico-home", "", libc::MS_BIND, "")?;
             mount("/run/frico-home", "/sysroot/home", "", libc::MS_BIND, "")?;
+            // The root switch hides these mounts from systemd-shutdown.
+            // OverlayFS and the home binds now hold their own references.
+            // Drop the staging mounts so unmounting the overlay releases
+            // Btrfs, then detaching the loop can close the ext4 volume.
+            for path in [c"/system", c"/ram"] {
+                // SAFETY: both paths are static, NUL-terminated mountpoints.
+                if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH) } != 0 {
+                    return Err(io::Error::other(format!(
+                        "detach {path:?}: {}",
+                        io::Error::last_os_error()
+                    )));
+                }
+            }
         } else {
             mount(
                 "tmpfs",

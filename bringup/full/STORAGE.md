@@ -49,6 +49,9 @@ PID 1 binds that directory at `/run/frico-home` and then at `/home`.
 Moving `/run` into the new root keeps the bind source available to the
 replacement `home.mount` unit. Services can require this unit without
 pulling in the stock partition and filesystem-check jobs.
+Once OverlayFS and the home binds hold the filesystems, PID 1 detaches
+the staging mounts before switching roots. Leaving them hidden under the
+new root would keep the loop and writable state mounted through shutdown.
 `work` belongs to OverlayFS. Trust the state volume: a UUID identifies the
 pair and fs-verity covers the Valve file only. Writable files can override
 system binaries. Keep copies with identical UUIDs detached from the guest.
@@ -159,7 +162,45 @@ The test service requires `home.mount`, checks systemd as PID 1 and looks
 for the board driver. It replaces a file as UID 1000, records state under
 `/var/lib` and syncs before poweroff. A new guest process checks ownership
 and contents on the same disk. Only the first boot should report building
-the verity tree. The read-only loop device still backs the live root during
-shutdown. Systemd can report it busy while detaching devices; check for the
-final filesystem sync and poweroff. This targeted service does not start
-the graphical session.
+the verity tree. This targeted service powers off early. It does not exercise
+normal graphical startup or the full shutdown sequence.
+
+### Ordinary startup and shutdown regression
+
+Use a new pair and disk for this check. Allow room for normal home creation:
+for example use `--state-gib 16`, `16392M` for the disk and `+16G` for
+the partition. Keep the 1 MiB offset. Include the normal session overlays
+and [serial responder](../root-status/README.md) without trial return.
+Keep all test additions in a guest-only copy. Use the secondary serial
+port as described in the responder's guest check.
+
+Reuse `usr/lib/frico/check-storage` from `storage-fixture` in the guest.
+Run it with `bash -eu` in a guest-only service wanted by `graphical.target`
+after `home.mount`. Omit the fixture's forced poweroff actions. Keep
+`frico.fixture=seed` and `frico.fixture=readback` on successive cold starts,
+omit `systemd.unit=` and use `-m 7680`. Require the matching storage marker,
+the measured root and `Reached target Graphical Interface` on both starts.
+Query login before and after startup, before probing user services. Reaching
+the target alone does not establish a graphical seat. Request an ordinary
+serial reboot with `-no-reboot` so each QEMU process exits.
+
+The root loop can still be busy before the shutdown pivot. Require final
+loop release after the old root unmounts. After **each** exit, before
+starting another guest, check a fresh copy of the detached partition.
+For the 16 GiB fixture above, from the private guest directory:
+
+```sh
+set -eu
+export LC_ALL=C
+part="$phase.ext4"
+dd if=guest.raw of="$part" bs=1M skip=1 count=16384 conv=excl,sparse
+test "$(stat -c %s "$part")" = 17179869184
+dumpe2fs -h "$part" > "$phase.header"
+e2fsck -fn "$part"
+grep -Eq '^Filesystem state: +clean$' "$phase.header"
+if grep -qw needs_recovery "$phase.header"; then exit 1; fi
+```
+
+Do not repair the copy or count journal replay on the next start as a
+clean shutdown. `e2fsck -fn` can skip journal recovery and exit zero even
+when the superblock still advertises `needs_recovery`.
