@@ -28,7 +28,8 @@ _INPUT = "FRICO_DSP_RUNTIME_BIN"
 _DSP_VARS = (_INPUT, "DSP_RUNTIME_BIN", "DSP_RUNTIME_RUNNER")
 _SESSION_INPUT = "FRICO_STANDALONE_SESSION_BIN"
 _SESSION_TEST = "STANDALONE_SESSION_TEST_BIN"
-_FIXTURE_VARS = (*_DSP_VARS, _SESSION_INPUT, _SESSION_TEST)
+_IDENTITY = "FRICO_XR_IDENTITY_BIN"
+_FIXTURE_VARS = (*_DSP_VARS, _SESSION_INPUT, _IDENTITY, _SESSION_TEST)
 _DSP = FixtureNeeds.DSP
 _PAIR = _DSP | FixtureNeeds.STANDALONE
 _ALL = _PAIR | FixtureNeeds.STANDALONE_TEST
@@ -62,6 +63,8 @@ class _Tools:
         timeout: int,
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append((tuple(command), cwd, dict(env), timeout))
+        if command[0] == "make":
+            return subprocess.CompletedProcess(command, self.build_exit, "")
         if command[0] == "rustc":
             if "--print" in command and "sysroot" in command:
                 return subprocess.CompletedProcess(
@@ -103,7 +106,9 @@ class _Tools:
 def _verified_fixture(
     checkout: Path, work: Path, pairing: str, role: str, source: Path
 ) -> bytes:
-    return _PAYLOAD if role in {"dsp-runtime", "standalone-session"} else b""
+    return (
+        _PAYLOAD if role in {"dsp-runtime", "standalone-session", "identity"} else b""
+    )
 
 
 class OfflineDspTests(unittest.TestCase):
@@ -267,7 +272,7 @@ class OfflineDspTests(unittest.TestCase):
                 "target/tests": (("target/src",), _FIXTURE_VARS),
                 "native/tests": (
                     ("native/src", "native/tests"),
-                    (*_DSP_VARS, _SESSION_INPUT),
+                    (*_DSP_VARS, _SESSION_INPUT, _IDENTITY),
                 ),
                 "bringup/firmware": (("bringup/firmware",), _DSP_VARS),
                 "board/tests": (("board",), ()),
@@ -470,7 +475,18 @@ class OfflineDspTests(unittest.TestCase):
                     f"--remap-path-prefix={_SYSROOT}=/rust",
                     f"--remap-path-prefix={_SYSROOT}/lib/rustlib/src/rust=/rustc/87e5904f5eb6398af6b22eac2802c78934260c48",
                 )
-                compiler, sysroot_probe, build, libtest = tools.calls
+                compiler, sysroot_probe, build, identity, libtest = tools.calls
+                self.assertEqual(
+                    identity[0],
+                    (
+                        "make",
+                        "-C",
+                        "xr",
+                        "standalone-identity",
+                        f"OUT_DIR={work / 'identity'}",
+                    ),
+                )
+                self.assertEqual(Path(child[_IDENTITY]).read_bytes(), _PAYLOAD)
                 self.assertEqual(compiler[0], ("rustc", "+nightly", "-vV"))
                 self.assertEqual(
                     sysroot_probe[0], ("rustc", "+nightly", "--print", "sysroot")
@@ -527,7 +543,13 @@ class OfflineDspTests(unittest.TestCase):
                     self.assertGreater(timeout, 0)
                 self.assertEqual(
                     [call.args[3] for call in verify.call_args_list],
-                    ["pair", "dsp-runtime", "standalone-session", "standalone-test"],
+                    [
+                        "pair",
+                        "dsp-runtime",
+                        "standalone-session",
+                        "identity",
+                        "standalone-test",
+                    ],
                 )
                 for binary, call in zip(
                     ("dsp-runtime", "standalone-session"),
@@ -657,6 +679,7 @@ class OfflineDspTests(unittest.TestCase):
                         "TMPDIR": scratch,
                         _INPUT: "dsp-explicit",
                         _SESSION_INPUT: "session-explicit",
+                        _IDENTITY: "identity-explicit",
                         _SESSION_TEST: "/untrusted/test",
                     }
                     with dsp_runtime.offline_dsp_env(

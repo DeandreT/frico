@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from ._native_boot_contract import (
     DSP_HELPER_REL,
+    IDENTITY_REL,
     STANDALONE_HELPER_REL,
     STANDALONE_LIBEXEC_DIR,
     STANDALONE_UNIT_REL,
@@ -185,7 +186,12 @@ def verify_native_guest_assets(
             rel
             for rel in libexec_entries
             if rel
-            not in (STANDALONE_LIBEXEC_DIR, STANDALONE_HELPER_REL, DSP_HELPER_REL)
+            not in (
+                STANDALONE_LIBEXEC_DIR,
+                STANDALONE_HELPER_REL,
+                DSP_HELPER_REL,
+                IDENTITY_REL,
+            )
         ]
         for bad_rel in unknown_libexec:
             errors.append(
@@ -223,7 +229,7 @@ def verify_native_guest_assets(
                         )
                         dir_ok = False
 
-        if has_helper != has_unit:
+        if has_helper != has_unit or (IDENTITY_REL in by_path and not has_helper):
             errors.append(
                 "Native ext4 contains unpaired standalone session file (both "
                 f"/{STANDALONE_HELPER_REL} and /{STANDALONE_UNIT_REL} must be present together)"
@@ -232,9 +238,22 @@ def verify_native_guest_assets(
             standalone_ok = dir_ok
             helper_kind: StandaloneKind = "legacy-python"
             asset = _import_frico_target_standalone_session()
+            current = (
+                by_path[STANDALONE_HELPER_REL].get("sha256")
+                == asset.STANDALONE_RUST.sha256
+            )
+            if current != (
+                by_path[STANDALONE_UNIT_REL].get("sha256")
+                == asset.STANDALONE_UNIT.sha256
+            ) or current != (IDENTITY_REL in by_path):
+                errors.append(
+                    "Native ext4 mismatched standalone supervisor, unit and identity client"
+                )
+                standalone_ok = False
             for rel_s, exp_mode in (
                 (STANDALONE_HELPER_REL, 0o755),
                 (STANDALONE_UNIT_REL, 0o644),
+                *(((IDENTITY_REL, 0o755),) if IDENTITY_REL in by_path else ()),
             ):
                 record = by_path[rel_s]
                 identity = asset.standalone_asset_identity(

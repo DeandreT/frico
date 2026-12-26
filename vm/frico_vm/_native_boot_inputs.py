@@ -19,6 +19,7 @@ from ._native_boot_contract import (
     DSP_HELPER_REL,
     FORBIDDEN_NATIVE_EXACT_PATHS,
     FORBIDDEN_NATIVE_SUBSTRINGS,
+    IDENTITY_REL,
     LOGIND_UNIT,
     MAX_MANIFEST_JSON_BYTES,
     MAX_NATIVE_EXT4_BYTES,
@@ -406,7 +407,7 @@ def audit_native_ext4_manifest(
         if rel == DSP_HELPER_REL and not has_verified_dsp_helper:
             continue
         if (
-            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL)
+            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL, IDENTITY_REL)
             and not has_verified_standalone
         ):
             continue

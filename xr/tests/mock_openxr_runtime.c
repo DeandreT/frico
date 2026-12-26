@@ -32,7 +32,15 @@
 
 #include "mock_openxr_profiles.h"
 
+#ifdef FRICO_TEST_IPC
+extern int identity_test_connect(void);
+extern void identity_test_close(int fd);
+#endif
+
 typedef struct MockInstanceState {
+#ifdef FRICO_TEST_IPC
+    int ipc_fd;
+#endif
     const MockProfile *profile;
     XrVersion requested_api_version;
     bool ext_hand_tracking;
@@ -181,6 +189,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrCreateInstance(
         }
     }
 
+#ifdef FRICO_TEST_IPC
+    if (createInfo->enabledExtensionCount != 0) abort();
+    state->ipc_fd = identity_test_connect();
+#endif
     *instance = (XrInstance)state;
     return XR_SUCCESS;
 }
@@ -189,6 +201,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrDestroyInstance(XrInstance instance
     if (instance == XR_NULL_HANDLE) {
         return XR_ERROR_HANDLE_INVALID;
     }
+#ifdef FRICO_TEST_IPC
+    identity_test_close(((MockInstanceState *)instance)->ipc_fd);
+#endif
     free((MockInstanceState *)instance);
     return XR_SUCCESS;
 }
@@ -610,6 +625,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrCreateSession(
     const XrSessionCreateInfo *createInfo,
     XrSession *session
 ) {
+#ifdef FRICO_TEST_IPC
+    abort();
+#endif
     if (instance == XR_NULL_HANDLE) {
         return XR_ERROR_HANDLE_INVALID;
     }

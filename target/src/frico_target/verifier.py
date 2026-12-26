@@ -54,10 +54,13 @@ from .safety import (
     check_path_safety,
 )
 from .standalone_session import (
+    IDENTITY_REL,
     STANDALONE_HELPER_REL,
     STANDALONE_REQUIRED_PACKAGES,
     STANDALONE_REQUIRED_POWER_FILES,
+    STANDALONE_RUST,
     STANDALONE_SESSION_PATHS,
+    STANDALONE_UNIT,
     STANDALONE_UNIT_REL,
     standalone_asset_identity,
 )
@@ -552,9 +555,21 @@ def _validate_manifest_schema(
                 errors.append(
                     f"manifest.json: standalone session power helper /{req_pwr} must be a 0755 regular file from 'pico4-power'"
                 )
+        current = (
+            expected_by_path.get(STANDALONE_HELPER_REL, {}).get("sha256")
+            == STANDALONE_RUST.sha256
+        )
+        if current != (
+            expected_by_path.get(STANDALONE_UNIT_REL, {}).get("sha256")
+            == STANDALONE_UNIT.sha256
+        ) or current != (IDENTITY_REL in expected_by_path):
+            errors.append(
+                "manifest.json: mismatched standalone supervisor, unit and identity client"
+            )
         for req_rel, req_mode in (
             (STANDALONE_HELPER_REL, "0755"),
             (STANDALONE_UNIT_REL, "0644"),
+            *(((IDENTITY_REL, "0755"),) if current else ()),
         ):
             item = expected_by_path.get(req_rel)
             if item is None:

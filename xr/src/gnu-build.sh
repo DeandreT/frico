@@ -9,7 +9,12 @@ target=$4
 shift 4
 # Cargo otherwise gives global host flags precedence over the GNU target flags.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-build=( "$@" build --offline --target-dir "$out_dir" --release --target "$target" --bin frico-xr-probe --features gnu-cli )
+build=( "$@" build --offline --target-dir "$out_dir" --release --target "$target" )
+if [[ ${FRICO_BUILD_IDENTITY:-} == 1 ]]; then
+    build+=(--bin pico4-xr-identity --features gnu-cli,identity)
+else
+    build+=(--bin frico-xr-probe --features gnu-cli)
+fi
 
 # The distributed alloc may use unwinding even when this executable aborts
 # on panic. Build core and alloc with the same strategy as the executable.
@@ -30,6 +35,9 @@ fi
 # private and confirm the probe's registry dependency graph did not change.
 mkdir -p "$out_dir"
 work=$(mktemp -d "$out_dir/gnu-source.XXXXXXXX")
+if [[ ${FRICO_BUILD_IDENTITY:-} == 1 ]]; then
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS+=" --remap-path-prefix=$work=/frico/xr"
+fi
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/src"
 cp "$source_dir/"{Cargo.toml,Cargo.lock} "$work/src/"

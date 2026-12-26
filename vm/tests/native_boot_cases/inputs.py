@@ -163,7 +163,7 @@ class NativeBootInputCases(unittest.TestCase):
         ss = _import_frico_target_standalone_session()
         # Exact historical #99 registration; no Python code is needed to audit it.
         helper_sha = "d7d3af50dca78013107510b6f73f3c6b33a7f6b7bc358e92c585ec992f381121"
-        unit_sha = ss.STANDALONE_UNIT.sha256
+        unit_sha = "94cc6b2065dd5c0bc87d4f061b9afd00476b8f5be6afe497b626b03653947a98"
 
         valid_pair: list[dict[str, object]] = [
             {"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"},
@@ -178,7 +178,7 @@ class NativeBootInputCases(unittest.TestCase):
                 "path": "/" + STANDALONE_UNIT_REL,
                 "kind": "file",
                 "mode": "0644",
-                "size": ss.STANDALONE_UNIT.size,
+                "size": 1319,
                 "sha256": unit_sha,
             },
         ]
@@ -229,7 +229,17 @@ class NativeBootInputCases(unittest.TestCase):
                 "sha256": ss.STANDALONE_RUST.sha256,
                 "size": ss.STANDALONE_RUST.size,
             },
-            valid_pair[2],
+            {
+                **valid_pair[2],
+                "size": ss.STANDALONE_UNIT.size,
+                "sha256": ss.STANDALONE_UNIT.sha256,
+            },
+            {
+                **valid_pair[1],
+                "path": "/" + ss.IDENTITY_REL,
+                "size": ss.IDENTITY_CLIENT.size,
+                "sha256": ss.IDENTITY_CLIENT.sha256,
+            },
         ]
         rust_manifest = _make_clean_ext4_manifest(
             with_mount_bin=True,
@@ -241,6 +251,7 @@ class NativeBootInputCases(unittest.TestCase):
         )
         self.assertEqual(errors_rust, [])
         self.assertTrue(caps_rust["has_standalone_session"])
+        self.assertEqual(digests_rust[ss.IDENTITY_REL], ss.IDENTITY_CLIENT.sha256)
         self.assertEqual(digests_rust[STANDALONE_HELPER_REL], ss.STANDALONE_RUST.sha256)
         self.assertNotIn(
             "missing_python3_for_standalone_helper", {gap["gap"] for gap in gaps_rust}
@@ -266,6 +277,15 @@ class NativeBootInputCases(unittest.TestCase):
 
         # 2. Unauthorized, unpaired, tampered, wrong-mode, or pre-enabled standalone entries fail closed
         bad_cases: list[tuple[str, list[dict[str, object]]]] = [
+            ("missing identity client", rust_pair[:-1]),
+            (
+                "historical unit with current supervisor",
+                [*rust_pair[:2], valid_pair[2], rust_pair[3]],
+            ),
+            (
+                "tampered client",
+                [*rust_pair[:-1], {**rust_pair[-1], "sha256": "0" * 64}],
+            ),
             (
                 "bare_libexec_dir",
                 [{"path": "/" + STANDALONE_LIBEXEC_DIR, "kind": "dir", "mode": "0755"}],

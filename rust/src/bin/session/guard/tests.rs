@@ -122,6 +122,100 @@ fn sleeper() -> Child {
     Command::new("/bin/sleep").arg("20").spawn().unwrap()
 }
 
+#[test]
+fn readiness_requires_live_service_identity_and_power() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("notify");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut child = sleeper();
+    let pid = Pid::from_child(&child);
+    let listener = thread::spawn(move || {
+        let mut buf = [0; 16];
+        let n = socket.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+        kill_process(pid, Signal::TERM).unwrap();
+    });
+    let startup = Startup {
+        checker: Command::new("/bin/true"),
+        notify: Some(path.into_os_string()),
+        deadline: Instant::now() + Duration::from_secs(4),
+    };
+    assert_eq!(
+        supervise(
+            &mut child,
+            || Sample::Protected(wall()),
+            READ_LIMIT,
+            Some(startup)
+        ),
+        Ok(143)
+    );
+    listener.join().unwrap();
+    assert_reaped(&child);
+}
+
+#[test]
+fn pending_identity_never_masks_failure_or_notifies() {
+    for (case, reason) in [
+        ("rejected", "PICO 4 identity unavailable or rejected"),
+        ("missing", "cannot launch identity client"),
+        ("timeout", "Monado identity timed out"),
+        ("exited", "Monado exited before readiness"),
+        ("danger", "battery empty or above 59 C"),
+        ("notify", "missing readiness socket"),
+    ] {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("notify");
+        let socket = UnixDatagram::bind(&path).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut child = if case == "exited" {
+            Command::new("/bin/true").spawn().unwrap()
+        } else {
+            sleeper()
+        };
+        let mut checker = Command::new("/bin/sleep");
+        checker.arg("20");
+        let checker = match case {
+            "rejected" => Command::new("/bin/false"),
+            "missing" => Command::new(tmp.path().join("missing")),
+            "notify" => Command::new("/bin/true"),
+            _ => checker,
+        };
+        let startup = Startup {
+            checker,
+            notify: (case != "notify").then(|| path.into_os_string()),
+            deadline: Instant::now()
+                + Duration::from_millis(if case == "timeout" { 350 } else { 3000 }),
+        };
+        let mut checker = None;
+        let result = watch(
+            &mut child,
+            move || {
+                if case == "danger" {
+                    Sample::Dangerous
+                } else {
+                    Sample::Protected(wall())
+                }
+            },
+            READ_LIMIT,
+            Some(startup),
+            &mut checker,
+        );
+        assert!(stop(&mut child, checker.as_mut()));
+        assert_eq!(result, Err(reason), "{case}");
+        assert_reaped(&child);
+        if let Some(client) = checker {
+            assert_reaped(&client);
+        }
+        assert_eq!(
+            socket.recv(&mut [0; 16]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
 fn assert_reaped(child: &Child) {
     use rustix::process::{WaitOptions, waitpid};
     assert!(matches!(
@@ -137,7 +231,7 @@ fn foreground_exit_is_reaped_and_propagated() {
         .spawn()
         .unwrap();
     assert_eq!(
-        supervise(&mut child, || Sample::Unavailable, READ_LIMIT),
+        supervise(&mut child, || Sample::Unavailable, READ_LIMIT, None),
         Ok(73)
     );
     assert_reaped(&child);
@@ -154,7 +248,7 @@ fn dangerous_sample_escalates_only_for_resistant_child() {
     child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
     let mut unrelated = sleeper();
     let start = Instant::now();
-    let result = supervise(&mut child, || Sample::Dangerous, READ_LIMIT);
+    let result = supervise(&mut child, || Sample::Dangerous, READ_LIMIT, None);
     let survived = unrelated.try_wait().unwrap().is_none();
     let _ = unrelated.kill();
     unrelated.wait().unwrap();
@@ -178,6 +272,7 @@ fn blocked_reader_is_never_replaced_or_joined() {
             Sample::Unavailable
         },
         Duration::from_millis(300),
+        None,
     );
     release.send(()).unwrap();
     assert_eq!(calls.into_iter().count(), 1);

@@ -41,6 +41,7 @@ FORBIDDEN_NATIVE_EXACT_PATHS: frozenset[str] = frozenset(
 
 STANDALONE_LIBEXEC_DIR = "usr/libexec/frico"
 STANDALONE_HELPER_REL = "usr/libexec/frico/pico4-monado-standalone"
+IDENTITY_REL = "usr/libexec/frico/pico4-xr-identity"
 STANDALONE_UNIT_REL = "usr/lib/systemd/user/frico-pico4-monado.service"
 DSP_HELPER_REL = "usr/libexec/frico/pico4-dsp-runtime"
 
@@ -100,6 +101,7 @@ NATIVE_KEY_DIGEST_CHECKS: tuple[tuple[str, str, bool], ...] = (
     (STANDALONE_HELPER_REL, "FRICO_NATIVE_STANDALONE_HELPER_SHA256", False),
     (STANDALONE_UNIT_REL, "FRICO_NATIVE_STANDALONE_UNIT_SHA256", False),
     (DSP_HELPER_REL, "FRICO_NATIVE_DSP_HELPER_SHA256", False),
+    (IDENTITY_REL, "FRICO_NATIVE_XR_IDENTITY_SHA256", False),
 )
 
 

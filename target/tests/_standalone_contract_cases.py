@@ -42,6 +42,9 @@ from frico_target.dsp_helper_asset import (
 from frico_target.safety import check_path_safety, scan_file_content_safety
 from frico_target.stager import StageError, stage_pico4_target
 from frico_target.standalone_session import (
+    IDENTITY_CLIENT,
+    IDENTITY_ENV,
+    IDENTITY_REL,
     STANDALONE_HELPER_REL,
     STANDALONE_INPUT_ENV,
     STANDALONE_RUST,
@@ -114,6 +117,10 @@ class StandaloneContractCases(unittest.TestCase):
 
     def test_unit_and_helper_pass_static_safety_and_syntax_validation(self) -> None:
         unit_text = render_standalone_user_unit()
+        self.assertIn(
+            "\nType=notify\nNotifyAccess=main\nTimeoutStartSec=90\n", unit_text
+        )
+        self.assertIn("\nTimeoutStopSec=10\n", unit_text)
         helper_bytes = load_trusted_standalone_helper()
 
         self.assertEqual(validate_standalone_unit_content(unit_text), [])
@@ -781,9 +788,10 @@ raise SystemExit(0)
             self.assertFalse(man_def["include_standalone_session"])
             self.assertFalse((out_def / "overlay" / STANDALONE_HELPER_REL).exists())
             self.assertFalse((out_def / "overlay" / STANDALONE_UNIT_REL).exists())
+            self.assertFalse((out_def / "overlay" / IDENTITY_REL).exists())
 
             # New opt-in stages require both independent inputs; absence must leave no stage.
-            for name in (STANDALONE_INPUT_ENV, DSP_RUNTIME_INPUT_ENV):
+            for name in (STANDALONE_INPUT_ENV, DSP_RUNTIME_INPUT_ENV, IDENTITY_ENV):
                 with self.subTest(missing_pin=name), mock.patch.dict(os.environ):
                     os.environ.pop(name, None)
                     absent = root / "unavailable-pin"
@@ -823,6 +831,11 @@ raise SystemExit(0)
             self.assertTrue(man_opt["include_standalone_session"])
             self.assertTrue((out_opt / "overlay" / STANDALONE_HELPER_REL).is_file())
             self.assertTrue((out_opt / "overlay" / STANDALONE_UNIT_REL).is_file())
+            client = out_opt / "overlay" / IDENTITY_REL
+            self.assertEqual(stat.S_IMODE(client.stat().st_mode), 0o755)
+            self.assertEqual(
+                hashlib.sha256(client.read_bytes()).hexdigest(), IDENTITY_CLIENT.sha256
+            )
             self.assertTrue((out_opt / "overlay/usr/bin/pico4-fan").is_file())
             self.assertTrue(
                 (out_opt / "overlay/usr/libexec/pico4/battery-guard").is_file()

@@ -541,9 +541,10 @@ def _enforce_current_production_helpers(
     _verify_helper_elf(dsp_raw, path=dsp_rel, helper="DSP")
 
     ss_helper_rel = standalone_session.STANDALONE_HELPER_REL
+    client_rel = standalone_session.IDENTITY_REL
     ss_unit_rel = standalone_session.STANDALONE_UNIT_REL
     if not include_standalone:
-        if ss_helper_rel in target_entries or ss_unit_rel in target_entries:
+        if standalone_session.STANDALONE_SESSION_PATHS.intersection(target_entries):
             raise BundleVerifyError(
                 "Bundle target/overlay contains standalone session files without standalone_session declared"
             )
@@ -577,6 +578,28 @@ def _enforce_current_production_helpers(
             f"Bundle target/overlay/{ss_helper_rel} failed static AArch64 standalone ELF pin verification"
         )
     _verify_helper_elf(ss_raw, path=ss_helper_rel, helper="standalone")
+
+    client = target_entries.get(client_rel)
+    pin = standalone_session.IDENTITY_CLIENT
+    if (
+        client is None
+        or client.kind != "file"
+        or client.mode != 0o755
+        or client.size != pin.size
+        or client.digest_or_target != pin.sha256
+    ):
+        raise BundleVerifyError("Expected current standalone identity client pin")
+    raw_client = _read_confined_file_by_rel(
+        target_dir / "overlay",
+        client_rel,
+        max_bytes=pin.size,
+        label=f"target/overlay/{client_rel}",
+    )
+    if (
+        len(raw_client) != pin.size
+        or hashlib.sha256(raw_client).hexdigest() != pin.sha256
+    ):
+        raise BundleVerifyError("Standalone identity client digest/size mismatch")
 
     unit_entry = target_entries.get(ss_unit_rel)
     if (

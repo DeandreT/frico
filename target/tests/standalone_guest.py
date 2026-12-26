@@ -138,7 +138,11 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
         guest_char_nodes[f"/dev/{vname}"] = (81, idx)
 
     stub = _fixture_binary("standalone_session_stub.rs", directory / "stub")
-    for name in ("usr/bin/systemctl", "usr/libexec/pico4/monado-service"):
+    for name in (
+        "usr/bin/systemctl",
+        "usr/libexec/pico4/monado-service",
+        "usr/libexec/frico/pico4-xr-identity",
+    ):
         path = root / name
         path.write_bytes(stub)
         path.chmod(0o755)

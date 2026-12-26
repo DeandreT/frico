@@ -124,11 +124,12 @@ The staged overlay expects an existing ARM64 Holo Core / Steam Frame OS rootfs p
 
 ## 5. Opt-In Unprivileged Standalone Open Monado (Basalt) Session
 
-Passing `--include-standalone-session` to `frico_target stage` (or `include_standalone_session=True` to `stage_pico4_target`) adds two MIT-licensed files while leaving the default stage unchanged. It requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `/usr/bin/pico4-fan` and `/usr/libexec/pico4/battery-guard`); when combined with `--profile xr-core`, `pico4-power` is included automatically. `/usr/libexec/frico/pico4-monado-standalone` is a static AArch64 Rust executable staged from `FRICO_STANDALONE_SESSION_BIN` (see [pico4-standalone-rust.md](pico4-standalone-rust.md#offline-asset)).
+Passing `--include-standalone-session` to `frico_target stage` (or `include_standalone_session=True` to `stage_pico4_target`) adds three MIT-licensed files while leaving the default stage unchanged. It requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `/usr/bin/pico4-fan` and `/usr/libexec/pico4/battery-guard`); when combined with `--profile xr-core`, `pico4-power` is included automatically. See the [offline assets](pico4-standalone-rust.md#offline-asset).
 
 | Staged Path | Mode | Role |
 |---|---|---|
 | `/usr/libexec/frico/pico4-monado-standalone` | `0755` | Unprivileged preflight and launcher. Direct launches use `exec`; the user unit supervises the foreground wrapper. |
+| `/usr/libexec/frico/pico4-xr-identity` | `0755` | Checks PICO 4 identity and reported orientation and position tracking capabilities on the foreground service's OpenXR connection before readiness. |
 | `/usr/lib/systemd/user/frico-pico4-monado.service` | `0644` | Disabled-by-default unprivileged systemd user unit (`NoNewPrivileges=yes`, `Restart=no`, `ConditionArchitecture=arm64`, `Conflicts=steamvr.service gamescope-session.service`, no `[Install]`). |
 
 ### Standalone Preflight Gates & Boundaries

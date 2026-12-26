@@ -22,6 +22,7 @@ const MANAGER_DEVICES_DIR: &str = "usr/share/steamos-manager/devices";
 const MANAGER_PROFILE: &str = "usr/share/steamos-manager/devices/pico-phoenix.toml";
 const STANDALONE_UNIT: &str = "usr/lib/systemd/user/frico-pico4-monado.service";
 const STANDALONE_HELPER: &str = "usr/libexec/frico/pico4-monado-standalone";
+const IDENTITY_CLIENT: &str = "usr/libexec/frico/pico4-xr-identity";
 const WIFI_DROPIN: &str = "etc/NetworkManager/conf.d/45-frico-pico4-wifi-backend.conf";
 const UDEV_RULES_DIR: &str = "etc/udev/rules.d";
 const CAMERA_GUARD: &str = "etc/udev/rules.d/60-persistent-v4l.rules";
@@ -573,12 +574,15 @@ impl<'a> BoardIndex<'a> {
         }
 
         if f.standalone {
-            if !self.has_regular_file(STANDALONE_UNIT) || !self.has_regular_file(STANDALONE_HELPER)
+            if !self.has_regular_file(STANDALONE_UNIT)
+                || !self.has_regular_file(STANDALONE_HELPER)
+                || !self.has_regular_file(IDENTITY_CLIENT)
             {
                 return Err("board_index");
             }
         } else if self.by_path.contains_key(STANDALONE_UNIT)
             || self.by_path.contains_key(STANDALONE_HELPER)
+            || self.by_path.contains_key(IDENTITY_CLIENT)
         {
             return Err("board_index");
         }
@@ -763,6 +767,7 @@ mod tests {
             format!("file\t0755\t0:0\t64\t{sha}\tusr/lib/overpressure-spa-0.2/alsa/libspa-alsa.so"),
             format!("file\t0644\t0:0\t1\t{sha}\tusr/lib/systemd/user/frico-pico4-monado.service"),
             format!("file\t0755\t0:0\t64\t{sha}\tusr/libexec/frico/pico4-monado-standalone"),
+            format!("file\t0755\t0:0\t64\t{sha}\tusr/libexec/frico/pico4-xr-identity"),
             format!(
                 "file\t0644\t0:0\t1\t{sha}\tusr/share/steamos-manager/devices/pico-phoenix.toml"
             ),
@@ -916,6 +921,7 @@ mod tests {
                 leaves.push(format!(
                     "file\t0755\t0:0\t64\t{sha}\tusr/libexec/frico/pico4-monado-standalone"
                 ));
+                leaves.push(format!("file\t0755\t0:0\t64\t{sha}\t{IDENTITY_CLIENT}"));
             }
             if features.wifi {
                 dirs.extend(["etc", "etc/NetworkManager", "etc/NetworkManager/conf.d"]);

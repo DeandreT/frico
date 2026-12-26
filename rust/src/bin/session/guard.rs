@@ -2,7 +2,12 @@
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //! Supervise only the manually started user unit's foreground wrapper.
 
+use std::ffi::OsStr;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
 use std::process::{Child, Command, ExitCode};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -20,6 +25,27 @@ const READ_LIMIT: Duration = Duration::from_secs(5);
 // and the next full observation. A reply at the deadline is too late.
 const LOSS: Duration = Duration::from_secs(25);
 const TICK: Duration = Duration::from_millis(200);
+const STARTUP: Duration = Duration::from_secs(60);
+
+struct Startup {
+    checker: Command,
+    notify: Option<std::ffi::OsString>,
+    deadline: Instant,
+}
+
+fn notify_ready(name: &OsStr) -> std::io::Result<()> {
+    let addr = if let Some(bytes) = name.as_bytes().strip_prefix(b"@") {
+        SocketAddr::from_abstract_name(bytes)?
+    } else if name.as_bytes().starts_with(b"/") {
+        SocketAddr::from_pathname(name)?
+    } else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    socket.send_to_addr(b"READY=1", &addr)?;
+    Ok(())
+}
 
 pub(super) fn in_unit(root: &Root) -> Option<bool> {
     let groups = root.text("/proc/self/cgroup", 4096, false)?;
@@ -39,6 +65,19 @@ fn wall() -> f64 {
 }
 
 pub(super) fn launch(root: Root, mut command: Command) -> ExitCode {
+    let mut checker = Command::new("/usr/libexec/frico/pico4-xr-identity");
+    checker
+        .env_clear()
+        .envs(command.get_envs().filter_map(|(k, v)| {
+            matches!(
+                k.to_str(),
+                Some("XDG_RUNTIME_DIR" | "XR_RUNTIME_JSON" | "VK_DRIVER_FILES")
+            )
+            .then_some((k, v?))
+        }))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -46,6 +85,8 @@ pub(super) fn launch(root: Root, mut command: Command) -> ExitCode {
             return ExitCode::from(126);
         }
     };
+    let deadline = Instant::now() + STARTUP;
+    checker.env("FRICO_SERVICE_PID", child.id().to_string());
     match supervise(
         &mut child,
         move || {
@@ -59,6 +100,11 @@ pub(super) fn launch(root: Root, mut command: Command) -> ExitCode {
             }
         },
         READ_LIMIT,
+        Some(Startup {
+            checker,
+            deadline,
+            notify: std::env::var_os("NOTIFY_SOCKET"),
+        }),
     ) {
         Ok(code) => ExitCode::from(code),
         Err(reason) => {
@@ -97,10 +143,12 @@ fn supervise(
     child: &mut Child,
     sample: impl Fn() -> Sample + Send + 'static,
     limit: Duration,
+    startup: Option<Startup>,
 ) -> Result<u8, &'static str> {
-    let result = watch(child, sample, limit);
-    if result.is_err() && !stop(child) {
-        return Err("could not confirm foreground child cleanup");
+    let mut checker = None;
+    let result = watch(child, sample, limit, startup, &mut checker);
+    if result.is_err() && !stop(child, checker.as_mut()) {
+        return Err("could not confirm child cleanup");
     }
     result
 }
@@ -109,6 +157,8 @@ fn watch(
     child: &mut Child,
     sample: impl Fn() -> Sample + Send + 'static,
     limit: Duration,
+    mut startup: Option<Startup>,
+    checker: &mut Option<Child>,
 ) -> Result<u8, &'static str> {
     // A sysfs read can block in the kernel. Never join a stuck reader or
     // replace it with another. The installed process exits after cleanup.
@@ -131,6 +181,9 @@ fn watch(
     let mut pending = false;
     loop {
         if let Some(status) = child.try_wait().map_err(|_| "cannot observe child")? {
+            if startup.is_some() {
+                return Err("Monado exited before readiness");
+            }
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
@@ -147,7 +200,48 @@ fn watch(
                 .map_err(|_| "protection reader unavailable")?;
             pending = true;
         }
-        let deadline = if pending { next + limit } else { next }.min(health.last_good + LOSS);
+        let mut deadline = if pending { next + limit } else { next }.min(health.last_good + LOSS);
+        if let Some(start) = &mut startup {
+            if now >= start.deadline {
+                return Err("Monado identity timed out");
+            }
+            deadline = deadline.min(start.deadline);
+            // Start protection first. Never wait synchronously for IPC or OpenXR.
+            if checker.is_none() {
+                *checker = Some(
+                    start
+                        .checker
+                        .spawn()
+                        .map_err(|_| "cannot launch identity client")?,
+                );
+            }
+            if let Some(status) = checker
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .map_err(|_| "cannot observe identity client")?
+            {
+                if !status.success() {
+                    return Err("PICO 4 identity unavailable or rejected");
+                }
+                if health.stamp.is_some() && !pending {
+                    if child
+                        .try_wait()
+                        .map_err(|_| "cannot observe child")?
+                        .is_some()
+                    {
+                        return Err("Monado exited before readiness");
+                    }
+                    if Instant::now() >= start.deadline {
+                        return Err("Monado identity timed out");
+                    }
+                    notify_ready(start.notify.as_deref().ok_or("missing readiness socket")?)
+                        .map_err(|_| "cannot notify readiness")?;
+                    startup = None;
+                    *checker = None;
+                }
+            }
+        }
         match replies.recv_timeout(TICK.min(deadline.saturating_duration_since(now))) {
             Err(RecvTimeoutError::Disconnected) => return Err("protection reader exited"),
             _ if health.expired(Instant::now()) => {
@@ -164,28 +258,39 @@ fn watch(
     }
 }
 
-fn stop(child: &mut Child) -> bool {
+fn stop(child: &mut Child, checker: Option<&mut Child>) -> bool {
     // Only this thread waits on the child. Its PID cannot be recycled until
     // reaped. Leave margin inside the user unit's 10 s stop timeout.
     let start = Instant::now();
+    let mut children = [Some(child), checker];
     let mut sent = false;
     let mut killed = false;
     while start.elapsed() < Duration::from_secs(8) {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Err(_) => return false,
-            Ok(None) => {}
+        let escalate = !killed && start.elapsed() >= Duration::from_secs(3);
+        for slot in &mut children {
+            let Some(child) = slot else { continue };
+            match child.try_wait() {
+                Ok(Some(_)) => *slot = None,
+                Ok(None) if !sent => {
+                    let _ = kill_process(Pid::from_child(child), Signal::TERM);
+                }
+                Ok(None) if escalate => {
+                    let _ = child.kill();
+                }
+                _ => {}
+            }
         }
-        if !sent {
-            let _ = kill_process(Pid::from_child(child), Signal::TERM);
-            sent = true;
-        } else if !killed && start.elapsed() >= Duration::from_secs(3) {
-            let _ = child.kill();
-            killed = true;
+        if children.iter().all(Option::is_none) {
+            return true;
         }
-        thread::sleep(TICK);
+        sent = true;
+        killed |= escalate;
+        thread::sleep(TICK.min(Duration::from_secs(8).saturating_sub(start.elapsed())));
     }
-    matches!(child.try_wait(), Ok(Some(_)))
+    children
+        .into_iter()
+        .flatten()
+        .all(|c| matches!(c.try_wait(), Ok(Some(_))))
 }
 
 #[cfg(test)]

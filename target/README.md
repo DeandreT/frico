@@ -36,7 +36,7 @@ PYTHONPATH=target/src python3 -m frico_target stage \
   --output /path/to/pico4-stage
 
 # Optional opt-in: also stage the unprivileged standalone Monado (Basalt) launcher and
-# disabled-by-default systemd user unit. Set both FRICO_STANDALONE_SESSION_BIN
+# disabled-by-default systemd user unit. Set FRICO_STANDALONE_SESSION_BIN, FRICO_XR_IDENTITY_BIN
 # and FRICO_DSP_RUNTIME_BIN for every standalone stage.
 PYTHONPATH=target/src python3 -m frico_target stage \
   --pkg-dir /path/to/packages \
@@ -58,10 +58,10 @@ PYTHONPATH=target/src python3 -m frico_target prerequisites
 - `--packages pkg1,pkg2,...`: Explicit subset of curated package names.
 - `--include-standalone-session`: Adds the static AArch64 Rust helper `/usr/libexec/frico/pico4-monado-standalone` (`0755`, MIT; see [docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md)) and a disabled-by-default `/usr/lib/systemd/user/frico-pico4-monado.service` (`0644`, MIT, no `[Install]`). Requires `pico4-monado`, `pico4-basalt`, `pico4-session`, and `pico4-power` (with executable `pico4-fan` and `battery-guard`). Before `exec`, preflight validates read-only hardware, OpenXR, Turnip ICD, cooling (`pico4-fan.service`, `/run/pico4-fan/state.json`, 14 TSENS zones, `ttyHS1` presence without opening the serial node), and battery (`pico4-battery-guard.service`, PM8150B `capacity`/`status`/`temp`) prerequisites. Passing preflight verifies static/observed prerequisites only—not live Vulkan rendering, panel scanout, refresh rate, tracking convergence, physical thermal/battery safety, or absence of Monado `v25.1.0`'s compiled-in `simulated_prober` fallback.
 
-Pinned static ARM64 helpers required for new stages:
+Pinned ARM64 helpers required for new stages:
 
 - **`--profile default`:** `FRICO_DSP_RUNTIME_BIN` ([docs/pico4-dsp-runtime.md](docs/pico4-dsp-runtime.md#offline-build-and-staging)).
-- **`--include-standalone-session` (all profiles and custom selections):** Set both `FRICO_STANDALONE_SESSION_BIN` ([build instructions](docs/pico4-standalone-rust.md#offline-asset)) and `FRICO_DSP_RUNTIME_BIN`. Only `default` installs the DSP helper.
+- **`--include-standalone-session` (all profiles and custom selections):** Set `FRICO_STANDALONE_SESSION_BIN`, `FRICO_XR_IDENTITY_BIN` ([build instructions](docs/pico4-standalone-rust.md#offline-asset)) and `FRICO_DSP_RUNTIME_BIN`. Only `default` installs the DSP helper. The manual unit waits for the supervised Monado process to report `Monado: PICO 4` with both orientation and position tracking capabilities. These flags do not prove live poses or their provenance.
 - **`plan`, read-only `verify`, and `--profile xr-core` without `--include-standalone-session`:** neither ARM64 helper is required (only paired host `frico-rs` for `plan` and `verify`).
 
 ### Verification Scope
@@ -91,7 +91,7 @@ Run via the maintained developer runner (provisions host `frico-rs` and pinned A
 make test EXTRA_ARGS='--suite target'
 ```
 
-Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Python sys.prefix>/bin/frico-rs`), `FRICO_DSP_RUNTIME_BIN`, `FRICO_STANDALONE_SESSION_BIN`, and `STANDALONE_SESSION_TEST_BIN` ([docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md#offline-tests)). On AArch64 omit `DSP_RUNTIME_RUNNER`:
+Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Python sys.prefix>/bin/frico-rs`), `FRICO_DSP_RUNTIME_BIN`, `FRICO_STANDALONE_SESSION_BIN`, `FRICO_XR_IDENTITY_BIN`, and `STANDALONE_SESSION_TEST_BIN` ([docs/pico4-standalone-rust.md](docs/pico4-standalone-rust.md#offline-tests)). On AArch64 omit `DSP_RUNTIME_RUNNER`:
 
 ```bash
 PYTHONPATH=target/src DSP_RUNTIME_BIN="$FRICO_DSP_RUNTIME_BIN" \

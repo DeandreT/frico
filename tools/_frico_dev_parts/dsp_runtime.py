@@ -26,7 +26,10 @@ from .rust_engine import FRICO_RS_BIN_ENV, _run_tool, _ToolRunner
 _TARGET_SRC = Path("target/src/frico_target")
 _VERIFIER = Path("tools/_frico_dev_parts/fixture_verify.py")
 _VERIFY_TIMEOUT = 30
-_Role = Literal["dsp-runtime", "standalone-session", "standalone-test", "pair"]
+_Role = Literal[
+    "dsp-runtime", "standalone-session", "standalone-test", "identity", "pair"
+]
+_IDENTITY = "FRICO_XR_IDENTITY_BIN"
 _TARGET = "aarch64-unknown-linux-musl"
 _QEMU = Path("/usr/bin/qemu-aarch64")
 _RUSTC_COMMIT = "87e5904f5eb6398af6b22eac2802c78934260c48"
@@ -74,7 +77,7 @@ FIXTURE_ENV_VARS = {
         "DSP_RUNTIME_BIN",
         "DSP_RUNTIME_RUNNER",
     ),
-    FixtureNeeds.STANDALONE: ("FRICO_STANDALONE_SESSION_BIN",),
+    FixtureNeeds.STANDALONE: ("FRICO_STANDALONE_SESSION_BIN", _IDENTITY),
     FixtureNeeds.STANDALONE_TEST: (_TEST_BINARY,),
 }
 
@@ -314,7 +317,7 @@ def _verify_fixture(
     if role != "pair":
         module = (
             "standalone_session.py"
-            if role == "standalone-session"
+            if role in {"standalone-session", "identity"}
             else "dsp_helper_asset.py"
         )
         _resolve_fixed_repo_file(checkout, _TARGET_SRC / module, "fixture asset")
@@ -346,7 +349,7 @@ def _verify_fixture(
             payload = reply.read(_OUTPUT_LIMIT + 1)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         raise DevToolError(f"{refusal}: verifier failed or timed out.") from None
-    expects_payload = role in {"dsp-runtime", "standalone-session"}
+    expects_payload = role in {"dsp-runtime", "standalone-session", "identity"}
     if (
         status == 0
         and len(payload) <= _OUTPUT_LIMIT
@@ -448,9 +451,12 @@ def offline_dsp_env(
             )
         if bins and not explicit:
             _verify_fixture(checkout, work, pairing, "pair", checkout)
+        build_identity = (
+            bool(needed & FixtureNeeds.STANDALONE) and _IDENTITY not in child_env
+        )
         build_env = (
             _build_environment(checkout, work, child_env, run_tool)
-            if bins or needed & FixtureNeeds.STANDALONE_TEST
+            if bins or build_identity or needed & FixtureNeeds.STANDALONE_TEST
             else {}
         )
         if bins:
@@ -484,6 +490,37 @@ def offline_dsp_env(
             child_env[asset.variable] = str(executable)
             if asset.binary == "dsp-runtime":
                 child_env["DSP_RUNTIME_BIN"] = str(executable)
+        if needed & FixtureNeeds.STANDALONE:
+            if build_identity:
+                output = work / "identity"
+                try:
+                    result = run_tool(
+                        (
+                            "make",
+                            "-C",
+                            "xr",
+                            "standalone-identity",
+                            f"OUT_DIR={output}",
+                        ),
+                        cwd=checkout,
+                        env={**build_env, "ZIG_GLOBAL_CACHE_DIR": str(work / "zig")},
+                        timeout=300,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise DevToolError("Offline identity client build failed.") from exc
+                if result.returncode:
+                    raise DevToolError("Offline identity client build failed.")
+                source = output / "pico4-xr-identity"
+            else:
+                if not child_env[_IDENTITY]:
+                    raise DevToolError(f"{_IDENTITY} is empty.")
+                source = checkout / child_env[_IDENTITY]
+            executable = work / "pico4-xr-identity"
+            executable.write_bytes(
+                _verify_fixture(checkout, work, pairing, "identity", source)
+            )
+            executable.chmod(0o755)
+            child_env[_IDENTITY] = str(executable)
         if needed & FixtureNeeds.STANDALONE_TEST:
             child_env[_TEST_BINARY] = str(
                 _standalone_libtest(

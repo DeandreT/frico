@@ -69,7 +69,7 @@ export FRICO_RS_BIN="$FRICO_RUST_TARGET/release/frico-rs"
 Before Step C's `make native-build`, also build and export the pinned static ARM64 helpers (read-only `native-verify` and `native-boot` do not need them):
 
 - **`FRICO_DSP_RUNTIME_BIN`** (required for all `make native-build` runs and `make vm-boot EXTRA_ARGS="--steamframe"`): follow [target/docs/pico4-dsp-runtime.md](target/docs/pico4-dsp-runtime.md#offline-build-and-staging).
-- **`FRICO_STANDALONE_SESSION_BIN`** (required only with `--include-standalone-session`): follow [target/docs/pico4-standalone-rust.md](target/docs/pico4-standalone-rust.md#offline-asset).
+- **`FRICO_STANDALONE_SESSION_BIN` and `FRICO_XR_IDENTITY_BIN`** (required only with `--include-standalone-session`): follow [target/docs/pico4-standalone-rust.md](target/docs/pico4-standalone-rust.md#offline-asset).
 
 **Step A — Build and verify a fresh clean base:**
 

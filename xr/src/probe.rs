@@ -409,6 +409,50 @@ fn probe_instance(
     (runtime, system_name)
 }
 
+/// Standalone startup only. No extensions, bindings, sessions or graphics calls.
+/// Inspect the runtime's own IPC connection before destroying the instance.
+#[cfg(feature = "identity")]
+pub fn standalone_identity(peer: impl FnOnce() -> bool) -> bool {
+    let mut report = report_defaults(true);
+    let opts = FricoXrProbeOptions {
+        loader_library_path: c"/usr/lib/libopenxr_loader.so.1".as_ptr(),
+        ..Default::default()
+    };
+    let loader = unsafe { Loader::open(&opts, &mut report) };
+    let Some(create) = xr_proc!(
+        loader,
+        ptr::null_mut(),
+        "xrCreateInstance",
+        PFN_xrCreateInstance
+    ) else {
+        return false;
+    };
+    let (result, handle, _) = create_instance(create, FRICO_XR_API_AUTO, &[], ptr::null());
+    if result != XR_SUCCESS || handle.is_null() {
+        return false;
+    }
+    report.runtime_available = true;
+    let instance = Instance {
+        loader: &loader,
+        handle,
+        destroy: xr_proc!(loader, handle, "xrDestroyInstance", PFN_xrDestroyInstance),
+    };
+    let runtime = instance_properties(&instance, &mut report);
+    let system = queries::get_system(&loader, handle, &mut report)
+        .and_then(|id| queries::system_properties(&loader, handle, id, [false; 3], &mut report));
+    instance.destroy.is_some()
+        && report.instance_properties_result == XR_SUCCESS
+        && report.get_system_result == XR_SUCCESS
+        && report.system_properties_result == XR_SUCCESS
+        // A PICO 4 can keep its name after falling back to orientation only.
+        && report.has_system_properties
+        && report.orientation_tracking == FRICO_XR_TRISTATE_TRUE
+        && report.position_tracking == FRICO_XR_TRISTATE_TRUE
+        && identity(&report, runtime.as_deref(), system.as_deref())
+            == FRICO_XR_PICO4_IDENTITY_MATCHED_MONADO
+        && peer()
+}
+
 fn instance_properties(instance: &Instance<'_>, report: &mut FricoXrReport) -> Option<Vec<u8>> {
     let query = xr_proc!(
         instance.loader,

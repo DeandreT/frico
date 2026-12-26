@@ -40,6 +40,11 @@ fn main() -> ExitCode {
     let program = argv.next();
     let args: Vec<_> = argv.collect();
     let code = match program.as_deref().and_then(|name| name.to_str()) {
+        // Keep identity pending while the fixture injects the battery fault.
+        Some("/usr/libexec/frico/pico4-xr-identity") => {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            99
+        }
         Some("/usr/bin/systemctl") => systemctl(&args),
         Some("/usr/libexec/pico4/monado-service")
             if (args == ["--fixture", "forwarded"] || args == ["--fixture", "guarded"])

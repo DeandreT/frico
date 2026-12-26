@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from ._native_boot_contract import (
     DSP_HELPER_REL,
+    IDENTITY_REL,
     LOGIND_UNIT,
     NATIVE_BOOT_TARGET,
     NATIVE_KEY_DIGEST_CHECKS,
@@ -49,7 +50,7 @@ def build_native_probe_args(
         if bit is None:
             raise NativeBootError(f"Unknown native probe digest target: {rel!r}")
         if (
-            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL)
+            rel in (STANDALONE_HELPER_REL, STANDALONE_UNIT_REL, IDENTITY_REL)
             and not has_standalone_session
         ):
             raise NativeBootError(
