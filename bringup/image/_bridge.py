@@ -56,6 +56,7 @@ _MESSAGES: Final = {
     "HANDOFF_DTB_STRUCTURE": "handoff DTB: expected one complete v17 FDT with bounded blocks",
     "HANDOFF_DTB_POLICY": "handoff DTB: invalid or disallowed final diagnostic device tree",
     "HANDOFF_DTB_SHUTDOWN": "handoff DTB: required Phoenix shutdown declarations are missing or changed",
+    "HANDOFF_DTB_THERMAL": "handoff DTB: required Phoenix thermal declarations are missing or changed",
     "HANDOFF_DTB_CONFLICT": "handoff DTB: final DTB contradicts the supplied handoff evidence or verified payloads",
     "AUDIT_RECEIPT": "kernel bundle audit did not verify the bundle",
     "BOOT_ARGS": "boot args must use unique rdinit=/init, debugfs=off, and optional loglevel=0..8",

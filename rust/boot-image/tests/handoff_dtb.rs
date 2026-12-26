@@ -75,6 +75,61 @@ impl FdtBuilder {
         pad4(&mut self.body);
     }
 
+    fn thermal_providers(&mut self) {
+        for (unit, handle, count) in [("c263000", 1u32, 16u32), ("c265000", 2, 9)] {
+            self.begin(format!("thermal-sensor@{unit}").as_bytes());
+            self.prop(b"compatible", b"qcom,sm8250-tsens\0qcom,tsens-v2\0");
+            self.prop(b"phandle", &handle.to_be_bytes());
+            self.prop(b"#qcom,sensors", &count.to_be_bytes());
+            self.prop(b"#thermal-sensor-cells", &1u32.to_be_bytes());
+            self.end_node();
+        }
+        self.begin(b"spmi@c440000");
+        for i in 0..3u32 {
+            self.begin(format!("pmic@{}", i * 2).as_bytes());
+            self.begin(b"temp-alarm@2400");
+            self.prop(b"compatible", b"qcom,spmi-temp-alarm\0");
+            self.prop(b"phandle", &(3 + i).to_be_bytes());
+            self.prop(b"#thermal-sensor-cells", &0u32.to_be_bytes());
+            self.end_node();
+            self.end_node();
+        }
+        self.end_node();
+    }
+
+    fn thermal_zones(&mut self) {
+        self.begin(b"thermal-zones");
+        let mut zone = |name: &str, spec: &[u32], limit: u32| {
+            self.begin(format!("{name}-thermal").as_bytes());
+            self.prop(
+                b"thermal-sensors",
+                &spec
+                    .iter()
+                    .flat_map(|n| n.to_be_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            self.begin(b"trips");
+            self.begin(b"trip-point0");
+            self.prop(b"type", b"critical\0");
+            self.prop(b"temperature", &limit.to_be_bytes());
+            self.prop(b"hysteresis", &1000u32.to_be_bytes());
+            self.end_node();
+            self.end_node();
+            self.end_node();
+        };
+        for i in 0..4 {
+            zone(&format!("cpu{i}"), &[1, i + 1], 110_000);
+            zone(&format!("cpu{}-top", i + 4), &[1, i + 7], 110_000);
+            zone(&format!("cpu{}-bottom", i + 4), &[1, i + 11], 110_000);
+        }
+        zone("gpu-top", &[1, 15], 110_000);
+        zone("gpu-bottom", &[2, 8], 110_000);
+        zone("pm8150", &[3], 145_000);
+        zone("pm8150b", &[4], 145_000);
+        zone("pm8150l", &[5], 145_000);
+        self.end_node();
+    }
+
     fn finish(mut self) -> Vec<u8> {
         self.body.extend_from_slice(&9u32.to_be_bytes());
         let mut rsv = Vec::with_capacity((self.reservations.len() + 1) * 16);
@@ -247,7 +302,13 @@ impl TreeSpec {
         fdt.prop(b"compatible", b"qcom,sm8250-qmp-ufs-phy\0");
         fdt.prop(b"status", &self.ufs_phy_status);
         fdt.end_node();
+        if self.include_chosen {
+            fdt.thermal_providers();
+        }
         fdt.end_node();
+        if self.include_chosen {
+            fdt.thermal_zones();
+        }
         fdt.end_node();
         fdt.finish()
     }

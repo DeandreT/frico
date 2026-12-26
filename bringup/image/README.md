@@ -214,6 +214,18 @@ conservative subset rather than guessing loader behavior:
   ancestors must have absent, `ok` or `okay` status. Competing PSCI or
   PS_HOLD declarations are rejected even when disabled. This checks tree
   contents only; it cannot confirm driver registration or physical power-off.
+- The final tree must retain the packaged audit's 14 CPU/GPU TSENS and three
+  PMIC die sensor mappings. Phandles may change consistently. The verifier
+  checks enabled provider paths and ancestors, compatible lists, sensor cell
+  widths and TSENS counts. Each required sensor must have exactly one
+  enabled zone with the expected name and a single sensor reference.
+  [Linux uses the first active match](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/thermal/thermal_of.c#L96-L173);
+  verification rejects competing enabled claims in any order. Disabled
+  extras and zones for other sensors remain allowed. Direct trips
+  must supply type, temperature and hysteresis, including exactly one enabled
+  critical trip above zero and at most 110 °C (TSENS) or 145 °C (PMIC).
+  These declarations cannot establish live readings, ADC operation, cooling
+  or hardware protection. The check does not change PID 1's safety limits.
 - `/chosen` is required with no child nodes and only `linux,initrd-start`,
   `linux,initrd-end`, and optional `bootargs`. `linux,initrd-start` and
   `linux,initrd-end` must use matching 4-byte or 8-byte big-endian widths and

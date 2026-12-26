@@ -9,6 +9,9 @@ use crate::layout::Span;
 use crate::payload::boot_args;
 use crate::{Error, MAX_DTB, PHYS_LIMIT, Result, require};
 
+mod thermal;
+pub(crate) use thermal::THERMAL_ERROR;
+
 type Properties<'a> = BTreeMap<&'a str, &'a [u8]>;
 
 #[derive(Debug)]
@@ -650,6 +653,7 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
     )?;
 
     check_shutdown(&parsed)?;
+    thermal::check(&parsed)?;
     Ok(HandoffDtb {
         byte_len: data.len(),
         initrd,
