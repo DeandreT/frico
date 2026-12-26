@@ -204,6 +204,44 @@ can send `FRICO_OS_REBOOT_NORMAL <id>` with the latest ID to request
 There is no shell, automatic return timer or confirmation of the next OS.
 Observe the next boot separately. A timeout or disconnect is inconclusive.
 
+### Bootloader return for a future full-root trial
+
+**A normal reboot can select the trial again** if it occupies the ordinary
+boot partition. Existing images and the default service support only normal
+reboot. Never substitute `--reboot` for a failed trial return.
+
+For a new trial only, build and stage the updated responder as above. Add
+`etc/systemd/system/frico-root-status.service.d/trial.conf` inside that
+new overlay before packing the full root:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/lib/frico/root-status --allow-bootloader
+```
+
+The [pinned full Phoenix release](../../native/src/frico_native/pins.py)
+has `POWER_RESET_QCOM_PON`, `REBOOT_MODE` and `INPUT_PM8941_PWRKEY` built
+in. Its enabled PM8150 `pon@800` maps `mode-bootloader` to `2`. On the
+ordinary ACM endpoint the responder also requires the exact `bootloader`
+token in `/sys/class/reboot-mode/qcom-pon/reboot_modes` at startup.
+The [diagnostic trial](../kernel/README.md) uses a separate PID 1.
+
+After confirming systemd status, call `client.reboot_bootloader(fd)` on
+the same exclusively held descriptor. The standalone client option is
+`--reboot-bootloader`. The client sends `FRICO_OS_STATUS_BOOTLOADER <id>`
+and requires `FRICO_OS_BOOTLOADER_V1 <id> pid1=systemd state=<state>`
+before sending `FRICO_OS_REBOOT_BOOTLOADER <id>`. A normal challenge
+cannot authorize this command or vice versa. A new status replaces the
+previous challenge. A wrong request or either UFS export clears it.
+Unsupported services time out without a normal reboot fallback.
+
+The service runs `systemctl --no-block --reboot-argument=bootloader reboot`.
+The client returns the observed pre-request state. Confirm the actual
+bootloader separately: Linux cannot guarantee PMIC persistence or how
+the bootloader will handle the restart. This request does not restore
+the boot partition.
+
 ## Observe graphical login first
 
 On images with login support, call `client.login(fd)` before probing user
@@ -361,3 +399,13 @@ ConditionPathExists=
 ExecStart=
 ExecStart=/usr/lib/frico/root-status --guest-tty /dev/ttyAMA1
 ```
+
+For the trial control, insert `--allow-bootloader` before `--guest-tty`
+and use `client.reboot_bootloader(fd)`. Only the QEMU endpoint omits the
+Qualcomm registration check. Use real systemd as PID 1, `panic=0`, QEMU
+`-no-reboot` and QMP. Require shutdown target activation, filesystem
+unmounts, `Rebooting with argument 'bootloader'.`, then the kernel line
+`reboot: Restarting system with command 'bootloader'` and a QMP `SHUTDOWN`
+with `guest=true`, `reason=guest-reset`. The ordinary control must reject
+the trial challenge and log `reboot: Restarting system` without an argument
+after a fresh normal request.
