@@ -120,3 +120,85 @@ It can print a missing directory and exit **zero** before launching anything.
 Only a Steam-provisioned launch can establish the actual tool choice for
 a particular library. The shell check covers neither translation nor
 game graphics, controller support or a signed-in launch.
+
+## Run an x86-64 probe with local FEX
+
+Valve documents **experimental** non-transparent emulation in
+`docs/steam-runtime-emulator.json.5.md` and `pressure-vessel/wrap.1.md`
+in the [matching source release](https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/sources/steam-runtime-tools_0.20261110.0.tar.xz).
+The `emulator_v0` interface accepts an ELF interpreter directly. The
+optional `main_argv` defaults to the container command and `server_argv`
+can be omitted when managing the server separately. This lets us check
+the public x86 runtime without a managed FEX depot or `binfmt_misc`.
+
+Use a separate offline disposable guest as above, with no running FEX
+instance. Stage only the [pinned FEX and FEXServer](../../vm/GUEST_FEX.md)
+ARMv8.2 binaries in its temporary `/usr/bin`. Keep Frame's `FEXBash`
+unchanged. The x86 root for setup is Frame's `/usr/share/guestos/fex-mesa`;
+it contains the loaders, libc, Bash and graphics provider manifest.
+The minimal glibc-only translation fixture lacks this layout.
+
+Stage `SteamLinuxRuntime_4.tar.xz` from the same release in an empty
+private directory under the disposable home. Run this in a fresh Bash
+process as `steamos`. Keep the descriptor in its own directory because
+pressure-vessel shares the descriptor's parent with the container.
+
+```bash
+set -eu
+test "$(id -u)" = 1000
+echo '44ac1a893aab6d8b602e08f36e857c1aaae268a7842731683b09db83dc627f24  SteamLinuxRuntime_4.tar.xz' | sha256sum -c -
+tar -xJf SteamLinuxRuntime_4.tar.xz
+mkdir -m 700 local-fex
+export STEAM_COMPAT_EMULATOR="$PWD/local-fex/emulator.json"
+cat >"$STEAM_COMPAT_EMULATOR" <<'JSON'
+{"emulator_v0":{
+ "argv":"/usr/bin/FEX",
+ "environment":{"FEX_ROOTFS":"/usr/share/guestos/fex-mesa"},
+ "container_environment":{"FEX_ROOTFS":""},
+ "emulated_architectures":["x86_64-linux-gnu","i386-linux-gnu"],
+ "required_architectures":["aarch64-linux-gnu"],
+ "required_libraries":["libc.so.6","libstdc++.so.6","libm.so.6","libgcc_s.so.1"]
+}}
+JSON
+cd SteamLinuxRuntime_4
+pressure-vessel-arm64/bin/pv-verify
+file steamrt4_platform_*/files/bin/bash
+expected=$(sha256sum steamrt4_platform_*/files/bin/bash)
+root=/usr/share/guestos/fex-mesa
+export STEAM_COMPAT_MACHINE_ARCHITECTURE=aarch64-linux-gnu
+export STEAM_COMPAT_GRAPHICS_PROVIDER="$root/graphics_provider.json"
+FEX_ROOTFS="$root" FEXServer --foreground --persistent 420 &
+server=$!
+trap 'kill "$server" 2>/dev/null || :; wait "$server" || :' EXIT
+FEX_ROOTFS="$root" FEX /usr/bin/bash -c 'echo PROVIDER="$HOSTTYPE"'
+kill -0 "$server"
+status=0
+timeout 350 ./_v2-entry-point --verb=waitforexitandrun -- /usr/bin/bash -ec '
+  . /usr/lib/os-release
+  printf "PROBE %s uid=%s %s %s\n" "$HOSTTYPE" "$EUID" "$VARIANT_ID" "$BUILD_ID"
+  test "$HOSTTYPE:$EUID:$ID:$VERSION_ID" = x86_64:1000:steamrt:4
+  test "$VARIANT_ID" = com.valvesoftware.steamruntime.platform-amd64_i386-steamrt4
+  actual=$(sha256sum /usr/bin/bash)
+  test "${actual%% *}" = "$2"
+  ns=$(readlink /proc/self/ns/mnt)
+  test -n "$ns" && test "$ns" != "$1" || exit 39
+  test -r /run/host/usr/lib/os-release
+  echo PROBE_PASS
+  exit 37
+' probe "$(readlink /proc/self/ns/mnt)" "${expected%% *}" || status=$?
+echo RUNTIME_EXIT=$status
+test "$status" = 37
+```
+
+`PROVIDER=x86_64` checks the outer root only. Require `PROBE_PASS` and
+`RUNTIME_EXIT=37` from the version 2 launch. The explicit server lifetime
+keeps the guest socket available across container setup. If helpers fail
+with `Couldn't connect to FEXServer socket` and exit 255, check that the
+same user's server is still running. Set its root before starting it;
+inside the container, the empty `FEX_ROOTFS` lets FEX use the runtime.
+
+Pressure-vessel can warn about mixing provider and runtime glibc across
+architectures. This shell probe does not qualify those libraries for
+graphics, 32-bit execution, or any specific game. Discard the private
+guest after the check. Leave the normal Steam session and tool mappings
+unchanged.
