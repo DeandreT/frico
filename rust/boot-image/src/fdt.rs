@@ -22,6 +22,13 @@ pub(crate) struct Dtb {
 }
 
 #[derive(Debug)]
+pub(crate) struct DynamicReservation {
+    pub(crate) size: u64,
+    pub(crate) alignment: u64,
+    pub(crate) windows: Vec<Span>,
+}
+
+#[derive(Debug)]
 pub(crate) struct HandoffDtb {
     pub(crate) byte_len: usize,
     pub(crate) initrd: Span,
@@ -29,7 +36,8 @@ pub(crate) struct HandoffDtb {
     pub(crate) reserved: Vec<Span>,
     pub(crate) memreserve_entries: usize,
     pub(crate) static_reserved_memory_entries: usize,
-    pub(crate) dynamic_reservations: usize,
+    pub(crate) early_static: Vec<Span>,
+    pub(crate) dynamic_reservations: Vec<DynamicReservation>,
     pub(crate) chosen_bootargs_present: bool,
 }
 
@@ -514,6 +522,31 @@ fn check_usb(tree: &ParsedFdt<'_>, refs: &BTreeMap<u32, Option<usize>>) -> Resul
     )
 }
 
+// Keep prior ordinary first tuples disjoint in FDT order. Each inserted
+// interval can be removed only once, including for nested declarations.
+fn credit_static(
+    ordinary: &mut BTreeMap<u64, u64>,
+    Span(mut lo, mut hi): Span,
+    no_map: bool,
+) -> bool {
+    while let Some((&start, &end)) = ordinary.range(..hi).next_back() {
+        if end <= lo {
+            break;
+        }
+        if no_map {
+            // early_init_dt_reserve_memory returns -EBUSY for the entire span.
+            return false;
+        }
+        ordinary.remove(&start);
+        lo = lo.min(start);
+        hi = hi.max(end);
+    }
+    if !no_map {
+        ordinary.insert(lo, hi);
+    }
+    true
+}
+
 pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
     let parsed = fdt::parse(data, fdt_limits()).map_err(map_handoff_fdt_error)?;
 
@@ -594,7 +627,9 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
 
     let mut ram = Vec::new();
     let mut static_reserved_memory_entries = 0usize;
-    let mut dynamic_reservations = 0usize;
+    let mut early_static = Vec::new();
+    let mut ordinary = BTreeMap::new();
+    let mut dynamic_reservations = Vec::new();
     let (mut host_disabled, mut phy_disabled) = (false, false);
     let mut chosen_info: Option<(Span, bool)> = None;
 
@@ -695,6 +730,15 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
                     Error("handoff DTB: unsupported reserved-memory structure or address mapping")
                 })?;
                 static_reserved_memory_entries += reserved.len() - before;
+                // Phoenix __reserved_mem_reserve_reg uses only tuple zero.
+                // Keep every tuple in the original evidence and overlap checks.
+                if credit_static(
+                    &mut ordinary,
+                    reserved[before],
+                    props.contains_key("no-map"),
+                ) {
+                    early_static.push(reserved[before]);
+                }
             } else {
                 let size = prop(props, "size", b"");
                 require(
@@ -711,14 +755,22 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
                         "handoff DTB: unsupported reserved-memory structure or address mapping",
                     )?;
                 }
+                let mut windows = Vec::new();
                 if let Some(&ranges) = props.get("alloc-ranges") {
-                    memory(ranges, ab, sb, false, &mut Vec::new()).map_err(|_| {
+                    memory(ranges, ab, sb, false, &mut windows).map_err(|_| {
                         Error(
                             "handoff DTB: unsupported reserved-memory structure or address mapping",
                         )
                     })?;
+                } else {
+                    windows.push(Span(0, PHYS_LIMIT));
                 }
-                dynamic_reservations += 1;
+                dynamic_reservations.push(DynamicReservation {
+                    size: cells(size),
+                    // ARM64 SMP_CACHE_BYTES. CMA can further restrict alignment.
+                    alignment: props.get("alignment").map_or(64, |raw| cells(raw)),
+                    windows,
+                });
             }
         }
     }
@@ -752,6 +804,7 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
         reserved,
         memreserve_entries,
         static_reserved_memory_entries,
+        early_static,
         dynamic_reservations,
         chosen_bootargs_present,
     })
