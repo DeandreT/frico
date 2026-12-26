@@ -12,6 +12,7 @@ import re
 import stat
 from typing import Any, BinaryIO, Literal, cast
 
+from ._base_inventory import MAX_SYMLINK_HOPS, _BaseEntry
 from ._imports import _ensure_sys_path, _load_sibling_module, import_frico_target
 from .safety import PathSafetyError, validate_existing_input_dir
 
@@ -298,10 +299,94 @@ def _scan_stage(
     return files, counts, acdb_tags, manifest, expected_segments
 
 
+def _check_lookup(
+    files: dict[str, int],
+    board: str,
+    release: str,
+    base: dict[str, _BaseEntry],
+    overlay: dict[str, tuple[str, str | None]],
+    aliases: dict[str, str],
+) -> None:
+    """Model the default post-mount search using only virtual inventory names."""
+    root = "usr/lib/firmware/"
+    earlier = (f"updates/{release}/", "updates/", f"{release}/")
+    # Overlay manifests can omit parent directories. Existing aliases can also
+    # become live only after the staged destinations are added.
+    parents = {
+        path[:i] for path in (*overlay, *files) for i, c in enumerate(path) if c == "/"
+    }
+
+    def competes(candidate: str, intended: str | None = None) -> bool:
+        pending = candidate.split("/")[::-1]
+        resolved: list[str] = []
+        hops = 0
+        while pending:
+            part = pending.pop()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if resolved:
+                    resolved.pop()
+                continue
+            path = "/".join([*resolved, part])
+            if path in aliases:
+                resolved = aliases[path].split("/")
+                continue
+            if path in overlay:
+                kind, target = overlay[path]
+            elif path in base:
+                kind, target = base[path].kind, base[path].linkname
+            elif path in files:
+                return not pending and path != intended
+            elif path in parents:
+                kind, target = "dir", None
+            else:
+                return False
+            if kind == "symlink":
+                hops += 1
+                if hops > MAX_SYMLINK_HOPS or not target:
+                    raise FirmwareStageError("Cannot resolve firmware search aliases.")
+                # Expand in order: an intermediate link can change what '..' means.
+                if target.startswith("/"):
+                    resolved.clear()
+                pending.extend(reversed(target.split("/")))
+            elif kind == "dir":
+                resolved.append(part)
+            else:
+                return not pending
+        return False
+
+    for path in files:
+        if not path.startswith(root) or path.endswith(".jsn"):
+            continue
+        if any(competes(root + prefix + path[len(root) :], path) for prefix in earlier):
+            raise FirmwareStageError(
+                "Higher-priority firmware candidate in base or overlay."
+            )
+
+    wifi = board[len(root) :].rsplit("/", 1)[0]
+    for name in ("firmware-2.bin", "board-2.bin"):
+        if any(competes(f"{root}{prefix}{wifi}/{name}") for prefix in (*earlier, "")):
+            raise FirmwareStageError(
+                "Potential ath11k API 2 firmware selection ambiguity."
+            )
+
+
 def check_firmware_stage(
-    stage: Path, *, conflicts: Callable[[str, bool], bool]
+    stage: Path,
+    *,
+    base: dict[str, _BaseEntry],
+    overlay: dict[str, tuple[str, str | None]],
+    aliases: dict[str, str],
+    release: str,
 ) -> dict[str, Any]:
     """Check the known private stage in place, without borrowing required payloads from the base."""
+
+    def conflicts(path: str, directory: bool) -> bool:
+        return (path in base and (not directory or base[path].kind != "dir")) or (
+            path in overlay and (not directory or overlay[path][0] != "dir")
+        )
+
     try:
         # Only the explicitly selected stage uses the descriptor helpers and paired MDT engine.
         confined = _load_sibling_module(
@@ -448,6 +533,9 @@ def check_firmware_stage(
             raise FirmwareStageError(
                 "Firmware stage file counts do not match its subsystem inventory."
             )
+        _check_lookup(
+            files, network["wifi-qca6390"][2], release, base, overlay, aliases
+        )
         return stage_result(bluetooth=bluetooth)
     except FirmwareStageError as exc:
         return stage_result(str(exc))
