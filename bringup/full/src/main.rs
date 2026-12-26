@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
+mod storage;
 mod transport;
 
 use flate2::read::GzDecoder;
@@ -125,16 +126,23 @@ fn boot() -> io::Result<()> {
         length > 0 && length.is_multiple_of(4096) && length <= 6 << 30,
         "root size",
     )?;
-    eprintln!("phoenix-root: receiving {kind} {length}");
-    let mut input = transport::open(pin)?;
-    let root = ram_disk(length, |disk| {
-        copy_root(GzDecoder::new(&mut input), disk, length, pin)
-    })?;
-    if std::os::unix::fs::FileTypeExt::is_char_device(&input.metadata()?.file_type()) {
-        input.write_all(b"FRICO_ROOT_VERIFIED\n")?;
-    }
-    drop(input);
-    eprintln!("phoenix-root: verified {pin}");
+    let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    let root = if persistent {
+        require(kind == "btrfs", "persistent root format")?;
+        storage::open(&fs::read_to_string("/state.spec")?, length)?
+    } else {
+        eprintln!("phoenix-root: receiving {kind} {length}");
+        let mut input = transport::open(pin)?;
+        let root = ram_disk(length, |disk| {
+            copy_root(GzDecoder::new(&mut input), disk, length, pin)
+        })?;
+        if std::os::unix::fs::FileTypeExt::is_char_device(&input.metadata()?.file_type()) {
+            input.write_all(b"FRICO_ROOT_VERIFIED\n")?;
+        }
+        eprintln!("phoenix-root: verified {pin}");
+        mount("tmpfs", "/ram", "tmpfs", 0, "mode=0755,size=3G")?;
+        root
+    };
     let flags = libc::MS_RDONLY | libc::MS_NODEV;
     mount(&root, "/system", kind, flags, &opts)?;
     let mut layer = File::open("/board.ext4")?;
@@ -142,9 +150,8 @@ fn boot() -> io::Result<()> {
         io::copy(&mut layer, disk).map(|_| ())
     })?;
     mount(&board, "/board", "ext4", flags, "noload")?;
-    mount("tmpfs", "/ram", "tmpfs", 0, "mode=0755,size=3G")?;
     for dir in ["/ram/upper", "/ram/work"] {
-        fs::create_dir(dir)?;
+        storage::directory(dir)?;
     }
     mount(
         "overlay",
@@ -153,22 +160,30 @@ fn boot() -> io::Result<()> {
         0,
         "lowerdir=/private:/board/overlay:/system,upperdir=/ram/upper,workdir=/ram/work,index=off,metacopy=off",
     )?;
-    // Keep the writable layer disposable, including /etc and /var.
+    // The upper layer includes /etc and /var.
     fs::create_dir_all("/sysroot/var")?;
     if kind == "btrfs" {
-        // The recovery root has an empty home placeholder. A fresh /home lets
-        // steamos-create-homedir create and own UID 1000's normal session tree.
+        // Let steamos-create-homedir populate the normal session tree.
         require(
             fs::symlink_metadata("/sysroot/home")?.is_dir(),
             "home mountpoint",
         )?;
-        mount(
-            "tmpfs",
-            "/sysroot/home",
-            "tmpfs",
-            libc::MS_NODEV,
-            "mode=0755,size=3G",
-        )?;
+        if persistent {
+            storage::directory("/ram/home")?;
+            // /run follows the root switch. Keep the source named in
+            // home.mount reachable without exposing the overlay backing tree.
+            fs::create_dir("/run/frico-home")?;
+            mount("/ram/home", "/run/frico-home", "", libc::MS_BIND, "")?;
+            mount("/run/frico-home", "/sysroot/home", "", libc::MS_BIND, "")?;
+        } else {
+            mount(
+                "tmpfs",
+                "/sysroot/home",
+                "tmpfs",
+                libc::MS_NODEV,
+                "mode=0755,size=3G",
+            )?;
+        }
     }
     for dir in ["dev", "proc", "sys", "run"] {
         let dest = format!("/sysroot/{dir}");

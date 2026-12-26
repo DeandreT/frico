@@ -1,4 +1,7 @@
-# Temporary Phoenix system root
+# Phoenix system root
+
+The default profile below streams a temporary root. For local startup and
+persistent `/home` and `/var`, see [storage-backed Frame](STORAGE.md).
 
 This route uses the full Phoenix kernel and a separate Android v2 boot image.
 The shutdown diagnostic remains independent. Use a private working directory
