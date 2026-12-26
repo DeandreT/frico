@@ -13,16 +13,16 @@ use diag_init::early::{
     refuse_environment, supervise,
 };
 use diag_init::policy::{
-    ATTR_MAX, BATTERY_COMPATIBLE, Charge, DT_MAX, Declaration, SAMPLE_PERIOD, Stop, Temperatures,
-    attribute, compatible_tokens, dt_node_enabled, gadget_window, is_phoenix,
+    ATTR_MAX, Charge, DT_MAX, Declaration, SAMPLE_PERIOD, Stop, attribute, compatible_tokens,
+    dt_node_enabled, gadget_window, is_phoenix,
 };
+use diag_init::sensors::{Sensors, numbered};
 
 use crate::gadget;
 
 static TERMINAL: Terminal = Terminal::new();
 static OBSERVER_STOP: OnceLock<Stop> = OnceLock::new();
 static LAST_PASS_MS: AtomicU64 = AtomicU64::new(0);
-const THERMAL_LIMIT: usize = 256;
 const DT_NODE_LIMIT: usize = 8192;
 const DT_ENTRY_LIMIT: usize = 65_536;
 const DT_BASE: &str = "firmware/devicetree/base";
@@ -48,12 +48,12 @@ fn sample_loop(sampler: &Sampler) -> Result<(), Stop> {
         return Err(Stop::IncompatibleBoard);
     }
     no_block_devices()?;
-    battery_driver(&sys)?;
+    let sensors = Sensors::discover(&sys)?;
     let mut first = true;
     loop {
         let started = boottime().map_err(|_| Stop::Clock)?;
         no_block_devices()?;
-        temperatures(&sys)?;
+        sensors.temperatures(&sys)?;
         let charge = battery(&sys)?;
         sampler.heartbeat(started)?;
         LAST_PASS_MS.store(started.as_millis() as u64, Ordering::Release);
@@ -83,50 +83,6 @@ fn no_block_devices() -> Result<(), Stop> {
     }
 }
 
-fn temperatures(sys: &File) -> Result<(), Stop> {
-    let mut temperatures = Temperatures::default();
-    let entries = fs::read_dir("/sys/class/thermal").map_err(|_| Stop::MissingThermal)?;
-    for (index, entry) in entries.enumerate() {
-        if index >= THERMAL_LIMIT {
-            return Err(Stop::ThermalScan);
-        }
-        let entry = entry.map_err(|_| Stop::ThermalScan)?;
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| numbered(name, "thermal_zone"))
-        {
-            continue;
-        }
-        let path = Path::new("class/thermal").join(entry.file_name());
-        let name = read_sys(sys, path.join("type"), ATTR_MAX).map_err(|_| Stop::ThermalScan)?;
-        let name = attribute(&name).ok_or(Stop::ThermalScan)?;
-        temperatures.add(name, || read_sys(sys, path.join("temp"), ATTR_MAX).ok())?;
-    }
-    temperatures.finish()
-}
-
-fn battery_driver(sys: &File) -> Result<(), Stop> {
-    for path in [
-        "class/power_supply/battery/device/of_node/compatible",
-        "class/power_supply/battery/of_node/compatible",
-    ] {
-        match read_sys(sys, path, DT_MAX) {
-            Ok(raw) => {
-                if compatible_tokens(&raw)
-                    .is_some_and(|mut tokens| tokens.any(|token| token == BATTERY_COMPATIBLE))
-                {
-                    return Ok(());
-                }
-                return Err(Stop::InvalidBattery);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(Stop::InvalidBattery),
-        }
-    }
-    Err(Stop::MissingBattery)
-}
-
 fn battery(sys: &File) -> Result<Charge, Stop> {
     let base = Path::new("class/power_supply/battery");
     let read = |name| {
@@ -140,12 +96,6 @@ fn battery(sys: &File) -> Result<Charge, Stop> {
         Some(&read("status")?),
         Some(&read("temp")?),
     )
-}
-
-fn numbered(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix).is_some_and(|digits| {
-        !digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|byte| byte.is_ascii_digit())
-    })
 }
 
 #[derive(Default)]

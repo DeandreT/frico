@@ -5,15 +5,14 @@
 
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 use crate::policy::{HARD_DEADLINE, OUTPUT_BUDGET, Stop, clock_stop, sample_is_fresh};
+pub use crate::sysfs::{open_sys, read_small, read_sys};
 
 pub const ROOT_COMPATIBLE: &str = "firmware/devicetree/base/compatible";
 const SUPERVISOR_PERIOD: Duration = Duration::from_millis(5);
@@ -78,58 +77,6 @@ pub fn mount_virtual(kind: &CStr, target: &CStr, flags: libc::c_ulong) -> io::Re
 pub fn mount_sys() -> Result<File, Stop> {
     mount_virtual(c"sysfs", c"/sys", libc::MS_RDONLY | libc::MS_NODEV).map_err(|_| Stop::Mount)?;
     File::open("/sys").map_err(|_| Stop::Mount)
-}
-
-#[repr(C)]
-struct OpenHow {
-    flags: u64,
-    mode: u64,
-    resolve: u64,
-}
-
-/// Follow ordinary relative sysfs links within the mounted tree; never resolve magic
-/// links or descend into a different mount (such as writable configfs).
-pub fn open_sys(root: &File, path: &Path, directory: bool) -> io::Result<File> {
-    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
-    let how = OpenHow {
-        flags: (flags | if directory { libc::O_DIRECTORY } else { 0 }) as u64,
-        mode: 0,
-        // RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH from linux/openat2.h.
-        resolve: 0x01 | 0x02 | 0x08,
-    };
-    // SAFETY: valid root descriptor, path, and Linux UAPI open_how layout.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            &raw const how,
-            std::mem::size_of::<OpenHow>(),
-        )
-    };
-    if fd < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        // SAFETY: a successful syscall returned an owned descriptor.
-        Ok(unsafe { File::from_raw_fd(fd as libc::c_int) })
-    }
-}
-
-pub fn read_small(file: File, max: usize) -> io::Result<Vec<u8>> {
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut data = Vec::new();
-    file.take((max + 1) as u64).read_to_end(&mut data)?;
-    if data.len() > max {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(data)
-}
-
-pub fn read_sys(root: &File, path: impl AsRef<Path>, max: usize) -> io::Result<Vec<u8>> {
-    read_small(open_sys(root, path.as_ref(), false)?, max)
 }
 
 pub fn console() -> io::Result<File> {
