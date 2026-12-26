@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# Guest-only storage exercise; leave the packaged repair and client untouched.
+set -euo pipefail
+trap 'echo "storage check failed at line $LINENO"' ERR
+grep -zFxq linux,dummy-virt /sys/firmware/devicetree/base/compatible
+grep ' /home ' /proc/self/mountinfo
+[[ $(stat -f -c %T /home) == btrfs ]]
+disk=$(awk '$2 == "/home" && $3 == "btrfs" {print $1}' /proc/self/mounts)
+[[ $disk =~ ^/dev/zram[0-9]+$ ]]
+stats=/sys/block/${disk##*/}/mm_stat
+cat "$stats"
+grep MemAvailable /proc/meminfo
+/usr/lib/steamos/steamos-create-homedir 1000
+[[ $(stat -c %u:%g /home/steamos) == 1000:1000 ]]
+if /usr/libexec/frico/compressed-home; then
+    exit 1
+fi
+
+sample() {
+    while :; do
+        awk '/^MemAvailable:/ {print $2}' /proc/meminfo
+        sleep 1
+    done
+}
+sample >/run/home-memory &
+monitor=$!
+setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/bash -eu <<'USER'
+dir=/home/steamos/.local/share/Steam
+mkdir -p "$dir"
+tar xf /usr/lib/steam/steam.tar.zst -C "$dir"
+test -x "$dir/steamrtarm64/steam"
+test ! -e "$dir/.install-complete"
+cd "$dir"
+echo first > .frico-test
+echo second > .frico-replacement
+mv -f .frico-replacement .frico-test
+test "$(cat .frico-test)" = second
+rm .frico-test
+USER
+sync -f /home
+kill "$monitor"
+awk 'NR == 1 || $1 < min {min=$1} END {print "minimum available KiB:", min}' /run/home-memory
+cat "$stats"
+df -B1 /home
+grep MemAvailable /proc/meminfo
+echo FRICO_COMPRESSED_HOME_OK

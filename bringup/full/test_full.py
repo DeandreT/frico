@@ -14,6 +14,20 @@ from pack import entries
 
 
 class FullRootTests(unittest.TestCase):
+    def test_compressed_home_overlay(self) -> None:
+        memory = Path(__file__).resolve().parents[1] / "memory"
+        archive = {item.path: item for item in entries(None, [memory / "overlay"])}
+        units = "private/usr/lib/systemd/system"
+        unit = "frico-compressed-home.service"
+        link = archive[f"{units}/local-fs.target.wants/{unit}"]
+        self.assertEqual((link.mode, link.data), (0o120777, f"../{unit}".encode()))
+        service = archive[f"{units}/{unit}"].data
+        self.assertIn(b"steamos-create-homedir.service", service)
+        helper = "/usr/libexec/frico/compressed-home"
+        self.assertIn(f"ExecStart={helper}\n".encode(), service)
+        self.assertEqual(archive["private" + helper].mode, 0o100755)
+        self.assertFalse(any("frico-test" in path for path in archive))
+
     def test_usb_transfer(self) -> None:
         pin = "b" * 64
         data = bytes(range(256)) * 1024

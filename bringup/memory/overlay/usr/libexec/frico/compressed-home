@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+# Only cover the full Phoenix init's empty, disposable home.
+[[ $(findmnt -n -M /home -o FSTYPE) == tmpfs ]]
+shopt -s nullglob dotglob
+entries=(/home/*)
+(( ${#entries[@]} == 0 ))
+
+# Leave the distribution's swap, root and board devices alone.
+control=/sys/class/zram-control
+read -r id < "$control/hot_add"
+[[ $id =~ ^[0-9]+$ ]]
+sys=/sys/block/zram$id
+disk=/dev/zram$id
+cleanup() {
+    echo 1 > "$sys/reset"
+    echo "$id" > "$control/hot_remove"
+}
+trap cleanup EXIT
+[[ -b $disk && ! -L $disk && $(cat "$sys/disksize") == 0 ]]
+[[ $(stat -c '%Hr:%Lr' "$disk") == "$(cat "$sys/dev")" ]]
+echo lz4 > "$sys/comp_algorithm"
+echo 6G > "$sys/disksize"
+mkfs.btrfs -q -K -d single -m single "$disk"
+mount -t btrfs -o nodev,nosuid,compress-force=zstd:1,discard=sync "$disk" /home
+trap - EXIT
