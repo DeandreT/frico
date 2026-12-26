@@ -96,6 +96,12 @@ stock overlay. Older bundles carry no PICO-only verification claim.
 The separate private seed does not start services. These steps do not install
 Steam, execute SteamVR, or establish physical tracking or game support.
 
+The bundle manifest's statement about staging no privileged system units,
+presets, PAM, SSH or autologin configuration applies to the **board overlay**
+only. The base supplied through `--base-dir` can include
+[stock PAM and systemd user-manager files](../system/gamescope/README.md#optional-stock-user-manager-files).
+That optional extension creates no account and enables no login or service.
+
 A build reports its suggested next command in the text output and in the JSON
 `system_handoff_interface`. With no base or with a blocked, incomplete,
 conflicting, or review-only base, keep the overlays separate and use

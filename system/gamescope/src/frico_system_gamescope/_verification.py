@@ -277,6 +277,15 @@ def _hash_tree_as_composed_base(
     root_dir: Path, max_file_bytes: int = MAX_ARCHIVE_FILE_BYTES
 ) -> str:
     """Compute the deterministic composed-base tree SHA-256 directly from a materialized rootfs."""
+    return _compute_composed_base_tree_sha256(
+        _composed_base_records(root_dir, max_file_bytes)
+    )
+
+
+def _composed_base_records(
+    root_dir: Path, max_file_bytes: int = MAX_ARCHIVE_FILE_BYTES
+) -> list[dict[str, Any]]:
+    """Capture the exact records used for the canonical composed-base digest."""
     raw_root = str(root_dir)
     if (
         not raw_root
@@ -331,7 +340,7 @@ def _hash_tree_as_composed_base(
         raise GamescopeBuildError(
             f"Merged tree changed during verification: {root_dir}"
         )
-    return _compute_composed_base_tree_sha256(records)
+    return records
 
 
 def _materialized_file_digests(
