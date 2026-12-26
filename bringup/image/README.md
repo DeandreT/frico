@@ -124,6 +124,30 @@ If written to `boot`, the trial persists and could run again. Preserve the
 whole matching stock boot image and an independent way to reach the menu.
 This file supplies neither recovery DTBO nor OEM verification metadata.
 
+### Private Fastboot receipts
+
+For one ordinary, unsparsed `flash boot` operation, have the operator capture
+the client's merged stdout and stderr as bytes in order. Before deciding how
+to recover, pass those bytes and the **client's** exit status (`None` if lost)
+to the offline parser. On timeout use the partial output and `timed_out=True`.
+Keep the JSON in the private operator record and discard the raw output.
+
+```python
+from dataclasses import asdict
+import json
+from fastboot_receipt import parse
+
+receipt = parse(output, client_status, timed_out=timed_out)
+private_record.write(json.dumps(asdict(receipt)) + "\n")
+private_record.flush()
+```
+
+Compare `stage` with `last_ack`: a write refusal after a download ACK differs
+from a refused download. `info` and `remote_reason` retain recognized messages
+only. `accepted` requires both ordered ACKs, completion and exit zero. It
+confirms neither installed bytes nor startup. Preserve Fastboot on uncertain
+results; never replay automatically. See the [stock guide](../../docs/pico4-stock-restore.md).
+
 ### Smaller transfer and recovery comparison
 
 For a smaller alternative, keep the raw image and use a fresh output path.
