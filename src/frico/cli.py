@@ -277,7 +277,7 @@ def _format_backup_text(result: dict[str, Any]) -> str:
     )
     lines.append(
         f"Install readiness      : implies_install_readiness={result['implies_install_readiness']} "
-        "(verifying backed-up files alone never unlocks device installation)"
+        "(file integrity does not establish stock recovery)"
     )
     if result.get("warnings"):
         lines.append("Warnings               :")
@@ -339,7 +339,7 @@ def _format_snapshot_text(result: dict[str, Any]) -> str:
     lines.append(
         f"Install readiness      : implies_install_readiness={result['implies_install_readiness']}, "
         f"eligible_for_frico_assess_backup_gate={cov['eligible_for_frico_assess_backup_gate']} "
-        "(verifying or exporting a snapshot never permits OS installation)"
+        "(snapshot coverage excludes stock partitions)"
     )
     if result.get("warnings"):
         lines.append("Warnings               :")
@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _PrivateArgumentParser(
         prog="frico",
         description=(
-            "Frico: MIT-licensed host tooling for owner-authorized Steam Frame OS "
+            "Frico: MIT-licensed host tooling for Steam Frame OS "
             "compatibility analysis and read-only standard PICO 4 readiness probing."
         ),
     )
@@ -411,7 +411,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional path to a sanitized `frico backup verify --format json` report "
-            "(verifying shared files alone never unlocks device installation)."
+            "(shared files do not establish stock recovery)."
         ),
     )
     p_assess.add_argument(

@@ -29,9 +29,9 @@ raise `EngineUnavailable` with a fixed diagnostic on transport failure.
 
 The assessment accepts `A8110` / `PICOA8110` / `Phoenix_ovs` as candidate signals alongside its existing vendor, platform, architecture, and sibling checks. Those names alone do not establish consumer edition, DDR type, or the authenticity of a build such as PICO OS 5.13.8. A factory reset provides no evidence of a stock reinstall or rollback.
 
-## Build a manifest from independent records
+## Build a manifest
 
-Use already-held, owner-selected reference files. Record each file's exact byte length and SHA-256 from a trusted, independent record of the intended bytes. A digest made only from the current copy has no independent baseline. Keep the manifest and all listed files in a private directory that you own (`0700` directories, `0600` files are suitable). All files must have a single hard link. Use neutral names without serials or other personal information; paths are relative to the manifest's directory.
+Use local reference files. Record the length and SHA-256 you expect for each role. An independent reference helps detect a wrong input. A digest made only from the current copy has no independent baseline. Keep the manifest and all listed files in a private directory that you own (`0700` directories, `0600` files are suitable). All files must have a single hard link. Use neutral names without serials or other personal information; paths are relative to the manifest's directory.
 
 ### Fixed checklist (v1)
 
@@ -84,6 +84,12 @@ With either assessor, select `frico.recovery.manifest.v2` and declare the exact 
 
 In v1, `checklist_complete` requires matching `stock_archive`, `gpt_layout`, and every partition checklist role; `abl` by itself does not fill either `abl_a` or `abl_b`. A listed file that is missing, unsafe, wrongly sized, or mismatched, or an invalid manifest, exits with status 2 and a static error. Recovery reports do not include filenames, paths, digest values, or payload contents.
 
-A match is evidence about bytes under a supplied role. The recovery manifest verifier does not inspect ZIP contents, identify an OTA as full or incremental, authenticate the publisher, prove slot/source provenance or complete partition capture, or verify that these files can restore the device. The `stock_archive` role still requires the exact size and a trusted, independently recorded SHA-256 of the whole archive. Component mode in [private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) does not satisfy that role. The checklist is not an exhaustive partition map or a backup of app saves, settings, or calibration. Record build/region compatibility, backup coverage, and restore capability independently.
+A match is evidence about bytes under a supplied role. The recovery manifest verifier does not inspect ZIP contents, identify an OTA as full or incremental, authenticate the publisher, prove slot/source provenance or complete partition capture, or verify that these files can restore the device. For `stock_archive`, supply the size and SHA-256 of the whole archive. Component hashes from [private firmware staging](../bringup/README.md#read-only-evidence-and-private-firmware) cover only selected parts. The checklist cannot establish coverage of every partition, app save, setting or calibration file.
 
-An already-unlocked observation does not require seeking another unlock. The next evidence for on-device diagnostics is an independently established non-mutating Linux boot path. `ram_boot_ready` remains false here. Native installation also needs independent backup and restore evidence; neither an unlocked probe nor a matching recovery manifest grants authorization or changes `device_installation_allowed`.
+## Reading an assessment
+
+`frico assess` and `frico-rs device assess` evaluate the saved snapshot. `BLOCKED` identifies a specific problem, such as a conflicting boot state, a locked loader for a custom image or an incompatible target. Missing or partial lock signals yield `UNKNOWN`. A coherent unlocked triple yields `WARN`: it does not establish Fastboot command support. The installed Android kernel version does not constrain a different kernel supplied by a boot image.
+
+Backup coverage is `UNKNOWN` without a recognized verified shared backup or matched reference files. With either, `WARN` highlights residual risk, even for a complete requested scope. Missing roles remain visible. The v1 `unsatisfied_prerequisites` list is empty because the tool prescribes no backup scope.
+
+`BLOCKED_ON_PREREQUISITES` summarizes the blocked checks. `PROCEED_WITH_CAUTIONS` means none of those checks reported a blocker. Neither decides which experiment to run. The legacy `ram_boot_ready`, `native_boot_ready` and `device_installation_allowed` flags stay false: this offline command cannot demonstrate a boot or grant permission. See [boot experiments and recovery choices](pico4-stock-restore.md) for ways to investigate unknowns and assess the consequences of a write.

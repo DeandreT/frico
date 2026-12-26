@@ -18,9 +18,9 @@
     {
       "subsystem": "Boot & Recovery",
       "steam_frame_reference": "Official Valve SteamOS installation/repair workflow for Steam Frame hardware (Deckard 0.x recovery images are separate from SteamOS 3 branding)",
-      "pico4_confirmed_fact": "Public PICO developer docs cover app/SDK setup rather than consumer bootloader unlock or OS rollback",
-      "unknowns_and_gaps": "Frico has not verified physical hardware, live lock state, or any vendor-supported consumer boot/rollback path; security bypasses are forbidden",
-      "readiness": "HARD_BLOCKER"
+      "pico4_confirmed_fact": "On PICO OS 5.13.8, START returned to Android from the stock menu. A Fastboot USB interface appeared on one visit (#7).",
+      "unknowns_and_gaps": "Enumeration alone cannot identify the Fastboot mode, demonstrate temporary boot or predict recovery after a hang.",
+      "readiness": "TEMPORARY_BOOT_UNVERIFIED"
     },
     {
       "subsystem": "Kernel & Rust Modules",
@@ -75,8 +75,8 @@
       "subsystem": "Owner Data Backup & Stock Recovery",
       "steam_frame_reference": "Official Valve SteamOS recovery and re-image path for Steam Frame hardware",
       "pico4_confirmed_fact": "Frico supports only a partial, verified private host backup of conservative fixed shared folders (DCIM, Pictures, Movies, Recordings, Documents, Download, download, Music — not full OS, app saves, settings, keys, or calibration, and PICO docs do not guarantee a fixed PICO-specific screenshots/recordings folder layout)",
-      "unknowns_and_gaps": "No verified official full stock PICO OS rollback/recovery image or complete app-data backup is satisfied; verifying backed-up shared files alone never unlocks or implies device install readiness",
-      "readiness": "HARD_BLOCKER"
+      "unknowns_and_gaps": "Stock restore and private saves remain unverified. Replacing recovery can remove a fallback; factory reset wipes user data.",
+      "readiness": "PARTIAL_BACKUP_ONLY"
     }
   ]
 }

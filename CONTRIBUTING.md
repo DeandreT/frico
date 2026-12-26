@@ -23,7 +23,7 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
   ```
   Run `python3 tools/frico_dev.py test --list` (or `--suite NAME`) to inspect or filter individual suites. Opt-in live ARM64 QEMU boots and staged `bwrap`/`qemu-aarch64` sandbox checks remain separate and are documented in each component's README.
 - **Optional online staging:** `make fetch-inputs` explicitly downloads pinned public FOSS archives over HTTPS into a new private directory outside the repository (use `--dry-run` to inspect plans offline).
-- **Optional owner-authorized device probing:** Read-only local USB probing (`frico probe --usb`; see [docs/first-device-procedure.md](docs/first-device-procedure.md)) requires explicit owner invocation and is never run by default tests.
+- **Hardware experiments:** Keep default tests offline. Run physical tests separately, manually or through automation, on a device you control. Coordinate access to a shared connection. Describe which operations queried the device, rebooted it or changed persistent state. Report the observed outcome, including refusals and unknowns. See [first probe](docs/first-device-procedure.md) and [boot and recovery choices](docs/pico4-stock-restore.md).
 
 ### First-party source size
 

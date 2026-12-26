@@ -151,7 +151,7 @@ fn scoped_recovery_manifest_matches_exact_requested_roles() {
     assert!(evidence.get("checklist_complete").is_none());
     assert_eq!(
         gate_status(&assessment, "pre_install_backup_and_recovery"),
-        GateStatus::Blocked
+        GateStatus::Warn
     );
     assert!(!assessment.device_installation_allowed);
     assert!(!assessment.privacy_guarantees.authorization_granted);
@@ -197,13 +197,13 @@ fn valid_locked_stock_pico4_and_a8110_probes_assess_honestly() {
     );
     assert_eq!(
         gate_status(&report, "kernel_and_rust_support"),
-        GateStatus::Blocked
+        GateStatus::Warn
     );
     assert_eq!(gate_status(&report, "memory_headroom"), GateStatus::Warn);
-    assert_eq!(gate_status(&report, "display_and_gpu"), GateStatus::Blocked);
+    assert_eq!(gate_status(&report, "display_and_gpu"), GateStatus::Unknown);
     assert_eq!(
         gate_status(&report, "tracking_controllers_firmware"),
-        GateStatus::Blocked
+        GateStatus::Unknown
     );
     assert_eq!(
         gate_status(&report, "os_artifact_licensing"),
@@ -211,7 +211,7 @@ fn valid_locked_stock_pico4_and_a8110_probes_assess_honestly() {
     );
     assert_eq!(
         gate_status(&report, "pre_install_backup_and_recovery"),
-        GateStatus::Blocked
+        GateStatus::Unknown
     );
 
     // Stock A8110 / PICOA8110 / Phoenix_ovs + qcom,kona-mtp passes but flags edition ambiguity.
@@ -235,7 +235,7 @@ fn valid_locked_stock_pico4_and_a8110_probes_assess_honestly() {
 }
 
 #[test]
-fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
+fn unlocked_modern_kernel_reports_uncertainty_and_conflicting_boot_fails_closed() {
     let mut unlocked = sample_probe_json();
     unlocked["properties"]["boot_and_os"]["ro.boot.flash.locked"] = json!("0");
     unlocked["properties"]["boot_and_os"]["ro.boot.vbmeta.device_state"] = json!("unlocked");
@@ -253,25 +253,21 @@ fn unlocked_modern_kernel_stays_gated_and_conflicting_boot_fails_closed() {
         gate_status(&report, "kernel_and_rust_support"),
         GateStatus::Unknown
     );
-    assert_eq!(report.overall_status, OverallStatus::BlockedOnPrerequisites);
+    assert_eq!(report.overall_status, OverallStatus::ProceedWithCautions);
+    assert!(report.blocked_gates.is_empty());
     assert!(!report.native_boot_ready);
     assert!(!report.device_installation_allowed);
 
-    let fail_closed_boot_cases = [
+    let conflicting_boot_cases = [
         ("1", "unlocked", "green"),
         ("0", "locked", "green"),
         ("0", "unlocked", "green"),
         ("0", "unlocked", "yellow"),
         ("0", "unlocked", "red"),
-        ("0", "", ""),
-        ("", "unlocked", ""),
-        ("", "", "orange"),
-        ("0", "unlocked", ""),
         ("maybe", "unlocked", "orange"),
         ("0", "UNLOCKED", "orange"),
-        ("", "", ""),
     ];
-    for (flash_locked, vbmeta_state, vboot_state) in fail_closed_boot_cases {
+    for (flash_locked, vbmeta_state, vboot_state) in conflicting_boot_cases {
         let mut rep = sample_probe_json();
         rep["properties"]["boot_and_os"]["ro.boot.flash.locked"] = json!(flash_locked);
         rep["properties"]["boot_and_os"]["ro.boot.vbmeta.device_state"] = json!(vbmeta_state);
@@ -634,12 +630,12 @@ fn backup_gate_preserves_partial_vs_full_os_boundary_and_rejects_forged_reports(
     unlocked["properties"]["boot_and_os"]["ro.boot.verifiedbootstate"] = json!("orange");
     unlocked["runtime_observed"]["kernel_release"] = json!("6.12.0-sm8250+");
 
-    // 1. Valid partial shared-file verification report: recorded as verified, but gate stays BLOCKED.
+    // A verified shared backup leaves recovery risk.
     let valid_backup = sample_backup_verify_json();
     let with_backup = assess_probe_value(&unlocked, Some(&valid_backup)).expect("assesses");
     assert_eq!(
         gate_status(&with_backup, "pre_install_backup_and_recovery"),
-        GateStatus::Blocked
+        GateStatus::Warn
     );
     assert!(!with_backup.native_boot_ready);
     assert!(!with_backup.device_installation_allowed);
@@ -702,7 +698,7 @@ fn backup_gate_preserves_partial_vs_full_os_boundary_and_rejects_forged_reports(
         let assessed = assess_probe_value(&unlocked, Some(&rust_valid)).expect("assesses");
         assert_eq!(
             gate_status(&assessed, "pre_install_backup_and_recovery"),
-            GateStatus::Blocked
+            GateStatus::Warn
         );
         assert!(!assessed.native_boot_ready);
         assert!(!assessed.device_installation_allowed);
@@ -759,7 +755,7 @@ fn backup_gate_preserves_partial_vs_full_os_boundary_and_rejects_forged_reports(
         let assessed = assess_probe_value(&unlocked, Some(&forged)).expect("assesses");
         assert_eq!(
             gate_status(&assessed, "pre_install_backup_and_recovery"),
-            GateStatus::Blocked
+            GateStatus::Unknown
         );
         let fev = gate_json_evidence(&assessed, "pre_install_backup_and_recovery");
         assert_eq!(fev["shared_file_backup_verified"], json!(false));
@@ -840,7 +836,7 @@ fn cli_device_assess_end_to_end_json_text_spoofed_and_error() {
     write_json(&probe_path, &sample_probe_json());
     write_json(&backup_path, &sample_backup_verify_json());
 
-    // 1. Valid PICO 4 probe + valid backup verify JSON -> exit 0, JSON report, install disallowed.
+    // 1. Valid PICO 4 probe + valid backup verify JSON -> exit 0, JSON report, no installation claim.
     let out_json = Command::new(bin)
         .args(["--format", "json", "device", "assess"])
         .arg(&probe_path)
@@ -867,7 +863,7 @@ fn cli_device_assess_end_to_end_json_text_spoofed_and_error() {
     assert_eq!(out_text.status.code(), Some(0));
     let stdout_text = String::from_utf8_lossy(&out_text.stdout);
     assert!(stdout_text.contains("Native Boot Ready     : false"));
-    assert!(stdout_text.contains("Device Install Allowed: false"));
+    assert!(stdout_text.contains("cannot verify boot or decide installation"));
     assert!(!stdout_text.contains("CLI_SENTINEL_DIR"));
 
     // 3. Spoofed sibling headset -> exit 2 with target_compatible=false.

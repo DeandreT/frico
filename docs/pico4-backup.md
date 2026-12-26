@@ -1,14 +1,14 @@
 # Standard Consumer PICO 4: Pre-Port Data Preservation Guide
 
-This guide helps a **standard consumer PICO 4** (`A8110`) owner preserve personal data **before** considering any OS port. The goal is non-destructive preservation—never to reset, update, unlink, or alter the headset.
+Backups reduce the cost of a failed experiment. The useful scope depends on what the operation can change and what you can afford to lose.
 
-## 1. Loss-Prevention Checklist (Do This First)
+## 1. Loss-prevention checklist
 
-1. **Pause if an important save cannot be preserved:** Do not proceed with any device change until every app or game save you care about has a confirmed preservation path, or you accept losing that local progress.
+1. **Identify irreplaceable data.** If an app has no working export or cloud save, a reset or failed installation may permanently erase local progress.
 2. **Copy—never move—visible personal files to private local storage outside this repository:** Connect the headset over USB and use standard [Android USB File Transfer (MTP)](https://support.google.com/android/answer/9064445). Generic USB file transfer requires **no** Developer Mode and **no** USB debugging.
 3. **Confirm save or export support per title:** Verify each important game or app individually for cloud sync, publisher accounts, or manual export to shared storage. Never assume universal automatic backup.
 4. **Verify a private second copy and test restore offline:** Keep a second private local copy (for example, on another local drive), then verify and test-export into a **different new private host folder** to confirm readability. Never upload personal data or backups to shared or public storage.
-5. **Keep OS rollback separate from file exports:** Preserving visible personal files never substitutes for an independently confirmed OS recovery and rollback path.
+5. **Consider stock recovery separately.** A file export cannot repair a damaged boot partition. See [boot and recovery choices](pico4-stock-restore.md).
 
 ## 2. Verified Offline Backup & Export Usage (Recommended First Path)
 
@@ -30,9 +30,9 @@ the headset. The allowlist commands expect `frico.backup.manifest.v1`; the snaps
 commands expect `frico.owner_shared_snapshot.v1`. Both reject duplicate keys and
 require nonnegative integers for counts, sizes, and byte totals.
 
-Frico's backup commands preserve **partial coverage only** (`partial_owner_shared_files_only`) from a fixed allowlist of eight top-level shared folders: `DCIM`, `Pictures` (including `Pictures/Screenshots`), `Movies`, `Recordings`, `Documents`, `Download`, `download`, and `Music`. They never create a complete device backup (no OS partitions, private app saves, settings, keys, or calibration), and verifying files never unlocks device installation or provides stock OS rollback.
+Frico's backup commands preserve **partial coverage only** (`partial_owner_shared_files_only`) from a fixed allowlist of eight top-level shared folders: `DCIM`, `Pictures` (including `Pictures/Screenshots`), `Movies`, `Recordings`, `Documents`, `Download`, `download`, and `Music`. They never create a complete device backup (no OS partitions, private app saves, settings, keys, or calibration), and file verification cannot demonstrate stock rollback.
 
-Lead with **offline `--from-export`** against a folder you already copied over USB/MTP containing allowed top-level directories, using a user-owned private (`0700`) parent directory outside this repository, a **brand-new non-existent** backup directory, and a **different brand-new non-existent** export directory. Test the workflow on a small synthetic private folder before running against real copied files:
+Lead with **offline `--from-export`** against a folder you already copied over USB/MTP containing allowed top-level directories, using a user-owned private (`0700`) parent directory outside this repository, a **brand-new non-existent** backup directory, and a **different brand-new non-existent** export directory. For a practice run, you can use a small synthetic folder:
 
 ```bash
 # Set PRIVATE_PARENT to an existing user-owned private directory outside this repository,
@@ -63,9 +63,9 @@ Lead with **offline `--from-export`** against a folder you already copied over U
 - **Integrity vs. encryption:** SHA-256 digests verify file integrity only; `0700`/`0600` filesystem permissions restrict local OS access and do **not** encrypt files (use encrypted local storage if encryption at rest is required).
 - **Keep manifests private:** `backup-manifest.json` lists your personal filenames and relative paths—never include it or raw file paths in public reports.
 
-### Separate Already-Authorized Physical USB Alternative (Never Auto-Run)
+### Physical USB alternative
 
-Only if your headset is already authorized for physical USB debugging per [first-device-procedure.md](first-device-procedure.md), you may inspect a dry-run plan and pull the same eight allowlisted shared folders directly over USB into a brand-new private `$BACKUP_DIR` outside the repository, then run `backup verify` and `backup export` offline as above:
+With [USB debugging authorized](first-device-procedure.md), you can inspect a plan and pull the same folders into a fresh private `$BACKUP_DIR` outside the repository. Verify and export offline as above.
 
 ```bash
 PYTHONPATH=src python3 -m frico backup plan --usb --dest "$BACKUP_DIR"
@@ -85,7 +85,7 @@ PYTHONPATH=src python3 -m frico backup export-snapshot "$SNAPSHOT_DIR" --dest "$
 ```
 
 - **Layout & format (`frico.owner_shared_snapshot.v1`):** Private owner-only directory (`0700` dirs, `0600` files) containing only `snapshot-manifest.json` and `files/`. The manifest pins `schema_version`, `payload_root="files"`, `source_root="/storage/emulated/0"`, exact `file_count` / `total_bytes`, false boundary flags (`full_os_or_internal_data_backup`, `is_frico_allowlist_backup`, `implies_install_readiness`), and `files[]` records (`relpath`, `size`, `sha256`, `source_digest_status` + `source_sha256_verified`, optional `transient_size_changed`). Snapshots may contain top-level files, hidden files, and `Android/data` or `Android/obb` where present; unrelated metadata is ignored and never echoed.
-- **Limits:** Reports show local file integrity separately from capture-time source digest status using safe aggregate counts only (no paths, filenames, or folder names). Snapshot reports are not accepted as standard `frico backup verify` reports for `frico assess --backup-verify-json`, do not cover private internal app data (`/data/data`) or OS recovery, and never permit OS installation.
+- **Limits:** Reports show local file integrity separately from capture-time source digest status using safe aggregate counts only (no paths, filenames, or folder names). Snapshot reports are not accepted as standard `frico backup verify` reports for `frico assess --backup-verify-json`, do not cover private internal app data (`/data/data`) or OS recovery, and cannot predict whether an installation will succeed.
 
 ## 3. Platform Limits & Critical Distinctions
 
@@ -93,4 +93,4 @@ PYTHONPATH=src python3 -m frico backup export-snapshot "$SNAPSHOT_DIR" --dest "$
 - **Cloud backup caveats:** [Android Auto Backup](https://developer.android.com/identity/data/backup) requires Google Drive / Google Mobile Services (absent on consumer PICO OS), and [Android 12 behavior changes](https://developer.android.com/about/versions/12/behavior-changes-12) exclude non-debuggable apps targeting Android 12+ from legacy `adb backup`. PICO's opt-in Cloud Storage SDK service is title-dependent; PICO's official [PlatformSample-Unreal](https://github.com/Pico-Developer/PlatformSample-Unreal) demo lists `PICO OS ≥ 5.8.0` and `PICO Integration SDK ≥ 2.4.0` for that sample, but individual titles vary and many keep saves strictly on-device.
 - **Purchase entitlements vs. game progress:** PICO Store purchases stay linked to your regional PICO Account under **Library → Not Installed** ([PICO 4 purchased games FAQ](https://www.picoxr.com/global/support/faq/view-or-install-games)), separate from local game progress. Consumer PICO 4 (Global vs. Mainland China) is distinct from Enterprise/Ultra models; regional accounts and packages are not interchangeable.
 - **Factory reset vs. OS reinstall & forward-only updates:** Factory reset only erases user data on the currently installed OS (never reinstalling or downgrading a replaced OS), and official online/offline [PICO 4 system upgrades](https://www.picoxr.com/global/support/faq/system-upgrade) run inside a working stock PICO OS and check for a **newer** version only.
-- **No verified consumer image/rollback path:** No documented consumer full-image backup or stock OS rollback path for standard PICO 4 has been verified by Frico (public-source review cannot establish universal absence across all regions, firmware revisions, or vendor service channels). Do not modify the OS without a separately confirmed recovery and rollback path.
+- **No verified consumer image/rollback path:** No documented consumer full-image backup or stock OS rollback path for standard PICO 4 has been verified by Frico (public-source review cannot establish universal absence across all regions, firmware revisions, or vendor service channels). Replacing recovery itself can remove a fallback even if Android still starts.

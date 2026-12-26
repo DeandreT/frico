@@ -109,9 +109,9 @@ PYTHONPATH=board python3 -m unittest discover -s board/tests -v
 - Linux 7.2 Licensing Rules: https://docs.kernel.org/7.2/process/license-rules.html
 - Mesa Freedreno / Turnip: https://docs.mesa3d.org/drivers/freedreno.html
 
-## Hardware Prerequisites and Limits
+## Hardware experiments and limits
 
-1. Boot and recovery: A coherent [sanitized probe](../docs/pico4-recovery-evidence.md) can show that a standard PICO 4 is already unlocked; no further unlock is needed, and OEM unlock eligibility is a separate observation. [RAM-only diagnostics](../bringup/README.md#ram-only-diagnostic) still require an independently verified, owner-authorized Linux startup path that does not write to stock storage. Installation separately requires verified stock OS restore evidence.
-2. Per-unit verification: Model (`A8110`), `LPDDR4X` memory type, installed PICO OS version, panel revision (`on`/`off` sequence and DSC PPS), and factory optical/IMU calibration must be confirmed per unit via read-only owner-authorized inspection.
-3. Device-owned firmware: Non-redistributable vendor firmware (`a650_*`, `adsp.mdt`, `cdsp.mdt`, `slpi.mdt`, `venus.mdt`, `QCA6390` Wi-Fi/BT firmware, `IMX471` register table, and ADSP audio calibration database) must be sourced lawfully from the owner's device.
+1. Boot and recovery: [Android lock properties](../docs/pico4-recovery-evidence.md), loader acceptance of a temporary boot, Linux startup and [return to stock](../docs/pico4-stock-restore.md) are separate observations. Installation can change the available recovery routes.
+2. Hardware variation: model, memory type, PICO OS build, panel revision, display timing and optical/IMU calibration may differ by unit. Record which variants a test covers.
+3. Firmware: use compatible, lawfully obtained firmware under its license. Keep restricted components private. Factory calibration may be unique to a particular unit.
 4. Kernel module policy: Using existing upstream Linux or community GPL-2.0 drivers is permitted under their upstream licenses (preserving `CONFIG_MODULE_SIG_FORCE` signing where enabled). Any newly authored Frico kernel module must be written in Rust against a Kbuild-resolved `LLVM=1 CONFIG_RUST=y` Linux 7.2+ tree in a segregated GPL-2.0-compatible subtree; see [docs/kernel-rust-policy.md](../docs/kernel-rust-policy.md).

@@ -2,18 +2,15 @@
 
 This guide covers Frico's **read-only first-device probe** (`frico probe`), a least-privilege, local-only ADB query run against an owner-authorized **standard PICO 4** connected directly over physical USB.
 
-Running `frico probe` is strictly observational. It grants **no** authorization to unlock the bootloader, reboot, enter fastboot/EDL, escalate to root, push files, install packages, reset, update, or modify any partition or setting.
-
-Any subsequent **owner-authorized personal-file export** is a separate step with different scope and prerequisites (generic USB File Transfer needs no debugging; see [pico4-backup.md](pico4-backup.md) and `PYTHONPATH=src python3 -m frico backup --help`). Complete personal data preservation before considering any later port work.
+`frico probe` reads Android properties and runtime metadata. It does not reboot, reset, install packages or change partitions. For separate experiments, see [Fastboot and return to stock](pico4-stock-restore.md). To copy personal files, see [backup coverage](pico4-backup.md); USB File Transfer needs no debugging.
 
 ---
 
-## 1. Prerequisites (Owner-Authorized)
+## 1. Connecting to Android
 
-1. Confirm physically that the headset is a **standard consumer PICO 4** (not PICO 4 Ultra, PICO 4 Enterprise, or PICO 4 Pro), charged above 50%.
-2. Preserve important personal files first ([pico4-backup.md](pico4-backup.md)); generic USB File Transfer does not require Developer Mode or USB debugging.
-3. For `frico probe` specifically, enable **Developer Mode** and **USB Debugging** through PICO's documented settings ([PICO Developer Platform](https://developer.picoxr.com/)).
-4. Connect the PICO 4 directly over a reliable USB data cable (disconnect other Android USB devices so `--usb` selects the headset unambiguously) and accept the USB debugging prompt inside the headset.
+1. This probe targets the standard consumer PICO 4. Check the edition if the model identifiers are ambiguous.
+2. For `frico probe`, enable **Developer Mode** and **USB Debugging** through PICO's documented settings ([PICO Developer Platform](https://developer.picoxr.com/)).
+3. Connect a USB data cable and accept the debugging prompt for the intended host. Use `--serial` if multiple devices are connected.
 
 ---
 
@@ -82,7 +79,7 @@ An unprivileged read-only probe is intentionally limited and **cannot**:
 
 - **Inspect full partitions or storage layouts:** It cannot read the GPT partition table, partition sizes, raw boot/system/vendor images, or vendor persist partition contents.
 - **Identify exact hardware sub-revisions:** It cannot confirm exact display panel model, DDR vendor/revision, camera/sensor hardware variants, or factory calibration contents.
-- **Distinguish `A8110` physical editions alone:** Stock `A8110` / `PICOA8110` / `Phoenix` properties do not separate standard consumer PICO 4 from PICO 4 Enterprise or PICO 4 Pro—physical owner verification is still required.
+- **Distinguish `A8110` physical editions alone:** Stock `A8110` / `PICOA8110` / `Phoenix` properties can occur on consumer, Enterprise and Pro models.
 - **Verify kernel build options:** It observes running `uname -r` only; it cannot verify kernel `.config` flags such as `CONFIG_RUST` (required only for newly written Frico kernel modules; see [kernel-rust-policy.md](kernel-rust-policy.md)).
 - **Back up personal data, read private app saves, or roll back the OS:** It never exports files, never accesses private app data, and cannot establish or perform a stock OS recovery or rollback path.
 
@@ -90,7 +87,7 @@ An unprivileged read-only probe is intentionally limited and **cannot**:
 
 ## 6. Exit Codes and Next Offline Steps
 
-- `0`: Read-only probe completed and matched standard PICO 4 candidate criteria (individual compatibility gates inside `frico assess`, such as a locked bootloader or missing verified rollback path, may still report `BLOCKED`).
-- `2`: Safety stop triggered (invalid flags/timeout, non-local ADB server, ambiguous/non-USB/unauthorized target, non-target device, or `adb` failure). Stop immediately, inspect `stop_code` and `remediation`, and do **not** retry with elevated privileges or unofficial tools.
+- `0`: Read-only probe completed and matched standard PICO 4 candidate criteria. The assessment may still report specific blockers such as a locked bootloader.
+- `2`: The probe failed (invalid flags/timeout, non-local ADB server, ambiguous/non-USB/unauthorized target, non-target device, or `adb` failure). Check `stop_code` and `remediation` to identify the cause before retrying.
 
 For offline inspection of locally obtained artifacts without touching the headset, see `PYTHONPATH=src python3 -m frico inspect-image --help`, [`board/README.md`](../board/README.md), [`steamframe/README.md`](../steamframe/README.md), and [`xr/README.md`](../xr/README.md).

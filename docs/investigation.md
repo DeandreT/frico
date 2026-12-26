@@ -1,8 +1,8 @@
 # Frico Technical Investigation: Standard PICO 4 -> Steam Frame OS
 
-This document records verified primary-source references, Frico's offline host/emulation verification boundaries, community-reported PICO 4 Linux findings, and unresolved hardware and recovery blockers for targeting native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
+This document distinguishes offline checks, physical observations and community reports for native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
 
-Frico has not verified physical Linux RAM handoff, OS boot, or bare-metal stock OS rollback on PICO 4. The [RAM-only diagnostic artifact](../bringup/README.md#ram-only-diagnostic) is for offline qualification and is separate from the OS port.
+Frico has not verified physical Linux RAM handoff, a Frico OS boot or stock rollback on PICO 4. The [RAM-only diagnostic](../bringup/README.md#ram-only-diagnostic) is a separate payload from the OS port.
 
 ## 1. Primary & Community Technical Sources
 
@@ -36,21 +36,21 @@ Frico treats three Valve versioning layers separately rather than conflating the
 
 ### 3.1 Device Identity (`A8110` / `phoenix`)
 - Standard PICO 4 uses Qualcomm Snapdragon XR2 Gen 1 (`SXR2130P` / `SM8250`-class), FCC ID `2A5NV-A8110` (distinct from PICO 4 Ultra `A9210`).
-- Live unit properties remain unknown until probed (`frico probe --usb`). Because PICO 4 Pro and Enterprise models share `A8110`/`Phoenix` properties, owner confirmation of the physical hardware edition is required.
+- `frico probe --usb` reports properties from one device. PICO 4 Pro and Enterprise models share `A8110`/`Phoenix` identifiers, so those strings alone cannot identify the edition.
 
 ### 3.2 CPU Architecture & Userspace ISA
 - Both PICO 4 (XR2 Gen 1, ARMv8.2-A) and Steam Frame (Snapdragon 8 Gen 3, ARMv9.2-A) are AArch64, but **AArch64 alone does not prove ISA or page-size compatibility**. Specific upstream binaries require offline ELF and rootfs audits ([`steamframe/`](../steamframe/README.md)).
 
-### 3.3 Authorized Boot & Stock Recovery Prerequisites (Hard Blocker)
-OS installation on a standard retail consumer PICO 4 (`A8110`) remains blocked by two independent gaps: a verified, authorized alternative-OS boot path and a verified stock OS reinstall/rollback path. The [offline recovery assessors](pico4-recovery-evidence.md) can report an observed already-unlocked state and check local recovery files. OEM unlock eligibility is separate, and neither observation nor file verification closes either gap.
+### 3.3 Boot and recovery evidence
+On PICO OS 5.13.8 the stock menu's START option returned to Android. Fastboot USB enumeration varied between visits. The [observations in #7](https://github.com/DeandreT/frico/issues/7) leave command support, temporary Linux boot and recovery after a hang open to experiment. The [assessor](pico4-recovery-evidence.md) reports Android lock signals and file coverage separately.
 
-Published official mechanisms do not satisfy either prerequisite:
+The following mechanisms address different tasks:
 - **PICO developer app testing vs. OS boot:** [PICO Developer Platform](https://developer.picoxr.com/) tools and SDKs cover XR app debugging on stock PICO OS, not custom OS booting.
-- **Enterprise vs. standard consumer PICO 4:** [PICO Business](https://business.picoxr.com/) and [picoxr/support](https://github.com/picoxr/support) Enterprise tooling targets Enterprise editions (e.g., PICO 4 Enterprise), not the standard retail consumer unit; owners must still confirm physical hardware edition because `A8110`/`Phoenix` properties alone do not disambiguate Pro/Enterprise units.
+- **Enterprise tools:** [PICO Business](https://business.picoxr.com/) and [picoxr/support](https://github.com/picoxr/support) describe Enterprise products. Their procedures may differ from the retail consumer unit.
 - **Factory reset and stock upgrades:** [Recovery factory reset](https://www.picoxr.com/global/support/faq/recovery-restore-factory-settings) wipes user data on the installed OS, and [system upgrade](https://www.picoxr.com/global/support/faq/system-upgrade) checks for a newer version within working stock UI. Neither establishes an independent stock OS reinstall or downgrade.
 - **Valve Steam Frame recovery & shared-file exports:** Valve's [Steam Frame recovery](https://store.steampowered.com/steamos/download/?ver=steamframe) applies only to Valve's `SM8650` headset, and Frico's partial [owner backup guide](pico4-backup.md) covers allowlisted shared media/documents only—not private app saves or full stock OS recovery.
 
-The [first-device procedure](first-device-procedure.md) covers owner-authorized read-only observation. It does not establish a Linux handoff or confirm stock restore capability.
+See the [first-device procedure](first-device-procedure.md) for observation and the [boot and recovery guide](pico4-stock-restore.md) for protocol tests, temporary startup and persistent changes.
 
 ### 3.4 Kernel, Virtual Boot & Rust Licensing
 - **Offline Kbuild & DTB (`board/`):** Sandboxed (`bwrap`) offline `LLVM=1` ARM64 Kbuild against a user-supplied `overpressure/linux` `phoenix/7.2` checkout (`dc26a086d9744a3fbc6f0adedd0927ea4422a67f`) compiles `Image`/`Image.gz`, all five existing community PICO 4 drivers (`CONFIG_DRM_PANEL_PICO4_LS026B3SA`, `CONFIG_VIDEO_PICO4_OV7251`, `CONFIG_VIDEO_PICO4_IMX471`, `CONFIG_BATTERY_PICO4_PM8150B`, and `q6calibration-pico4` under `CONFIG_SND_SOC_QDSP6_ROUTING`), and a `sm8250-pico4-phoenix.dtb` matching `kernel.json` byte-for-byte.
@@ -67,16 +67,16 @@ The [first-device procedure](first-device-procedure.md) covers owner-authorized 
 - **Userspace & Memory ([userspace/](https://docs.overpressure.org/phoenix/docs/internals/userspace/)):** Community reports ARM64 SteamOS-compatible userspace with `zstd` zram tuning on PICO 4's 8 GB (~7.6 GiB usable) RAM compared to Steam Frame's 16 GB RAM.
 - **Frico limits:** None of the above has been executed or verified by Frico on physical PICO 4 hardware, and Frico does not bundle vendor firmware or proprietary Valve binaries.
 
-## 4. Subproject Tooling & Remaining Gating Inputs
+## 4. Subproject tooling and open questions
 
-| Area | Local Offline Tooling | Remaining Gating Input |
+| Area | Local offline tooling | Further investigation |
 |---|---|---|
 | Read-only USB probe | [first-device-procedure.md](first-device-procedure.md) (`frico probe --usb`) | Owner-authorized probe on a confirmed standard PICO 4 |
-| Backup, bootloader & rollback | [pico4-backup.md](pico4-backup.md), `frico backup`, `frico assess` (fail-closed boot gate) | Verified private shared-file backup plus separately confirmed authorized boot and stock OS rollback paths |
-| Kernel, DTB, Kconfig & Rust gates | [board/README.md](../board/README.md) (`frico_board`) | Physical PICO 4 hardware boot & device-owned firmware verification |
+| Backup, bootloader & rollback | [Shared-file backup](pico4-backup.md), `frico backup`, `frico assess` | Loader behavior, data at risk and options for returning to stock |
+| Kernel, DTB, Kconfig & Rust | [board/README.md](../board/README.md) (`frico_board`) | Physical PICO 4 boot and firmware compatibility |
 | Steam Frame channels, ELF & rootfs | [steamframe/README.md](../steamframe/README.md) (`frico_steamframe`) | Lawfully obtained user-supplied upstream OS artifacts |
 | Rootless ARM64 `ext4`, clean base & subsystem audits | [system/README.md](../system/README.md), [system/base/README.md](../system/base/README.md), [system/audio/README.md](../system/audio/README.md), [system/network/README.md](../system/network/README.md), [system/power/README.md](../system/power/README.md) | Physical headset boot, vendor firmware, ADSP/SoundWire/ACDB calibration, QCA6390 radio/persist MACs, and physical fan/battery safety |
-| Curated PICO 4 overlay & native bundle | [target/README.md](../target/README.md), [native/README.md](../native/README.md) | Owner-supplied firmware, `/mnt/vendor/persist` calibration, and physical boot/rollback path |
+| Curated PICO 4 overlay & native bundle | [target/README.md](../target/README.md), [native/README.md](../native/README.md) | Firmware compatibility, per-unit calibration and physical startup |
 | Isolated ARM64 QEMU boot (`ext4 --steamframe`) | [vm/README.md](../vm/README.md) (`make vm-boot` / `frico_vm`) | Physical `SM8250` hardware vs. QEMU `virt`; full Steam Frame OS & rendered XR stack |
 | OpenXR, OpenVR, `driver_monado.so` & headless Monado diag | [xr/README.md](../xr/README.md), [xr/driver/README.md](../xr/driver/README.md) | Physical VR rendered frame loop, real 6DoF tracking/cameras/IMU, and hardware testing |
 | Stereo Vulkan, DRM & Turnip ICD loader checks | [graphics/README.md](../graphics/README.md) (`frico-gfx-check`, `test-arm64-guest`) | Real Adreno 650 Mesa Turnip rendering & `drm/msm` dual-DSI scanout on PICO 4 |

@@ -423,7 +423,7 @@ class SharedSnapshotTests(unittest.TestCase):
             gate = {g["gate_id"]: g for g in assessed["gates"]}[
                 "pre_install_backup_and_recovery"
             ]
-            self.assertEqual(gate["status"], "BLOCKED")
+            self.assertEqual(gate["status"], "UNKNOWN")
             self.assertFalse(gate["evidence"]["shared_file_backup_verified"])
             self.assertFalse(assessed["native_boot_ready"])
 
@@ -445,7 +445,7 @@ class SharedSnapshotTests(unittest.TestCase):
             cli_gate = {g["gate_id"]: g for g in json.loads(out_a)["gates"]}[
                 "pre_install_backup_and_recovery"
             ]
-            self.assertEqual(cli_gate["status"], "BLOCKED")
+            self.assertEqual(cli_gate["status"], "UNKNOWN")
             self.assertFalse(cli_gate["evidence"]["shared_file_backup_verified"])
 
     def test_snapshot_manifest_and_path_validation_fails_closed(self) -> None:

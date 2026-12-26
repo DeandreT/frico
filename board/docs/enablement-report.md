@@ -22,9 +22,9 @@ From official public PICO documentation:
 - Online and offline system upgrade (`dload`): placing an official signed PICO OS `.zip` in `/dload` and choosing Settings -> System Update -> Offline Update checks versions and installs only a newer official release (https://www.picoxr.com/global/support/faq/system-upgrade and https://developer-cn.picoxr.com/en/document/unity/offline-upgrade-device-system-version/).
 - No documented consumer rollback or bootloader unlock: official downloads (https://www.picoxr.com/global/software/pico-os) publish only the latest release. The cited developer documentation (https://developer.picoxr.com/document/unity/set-up-the-development-environment/) covers ADB and OpenXR app development; it does not establish an unlock or rollback procedure.
 
-On a locked retail PICO 4, starting a custom kernel or DTB still requires an owner-authorized boot path. Frico provides no unlock, bypass, or flashing procedure.
+A locked loader can reject a custom kernel or DTB. The offline board tools do not unlock or flash a device.
 
-For a coherent [sanitized probe](../../docs/pico4-recovery-evidence.md), the assessor can report that a standard PICO 4 is already unlocked; no further unlock is needed. The OEM eligibility flag does not establish that state. [RAM-only diagnostics](../../bringup/README.md#ram-only-diagnostic) require independent verification of an owner-authorized Linux startup path that does not write to stock storage. Installation also requires separate verified evidence that the stock OS can be restored; the documented factory reset, official updates, and matching files do not establish that capability.
+The [sanitized probe](../../docs/pico4-recovery-evidence.md) distinguishes an observed unlocked state from OEM eligibility. [Boot experiments](../../docs/pico4-stock-restore.md) can test loader responses and Linux startup. Replacing stock recovery removes the original rescue environment; a reset wipes user data and cannot establish stock rollback.
 
 ## 3. Offline DTB Compilation, Sandboxed Kbuild, and Evidence Boundaries
 
