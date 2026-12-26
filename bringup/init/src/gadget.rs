@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 
-//! Ephemeral USB configuration only. No sockets, IP configuration or tty input.
+//! Ephemeral ACM/NCM gadget. The selected init supplies its ACM input policy.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -44,6 +44,7 @@ pub fn report(sys: &File, terminal: &Terminal, observer_stop: &OnceLock<Stop>) -
 
 fn report_bound(sys: &File, controller: &str, acm: &mut File) -> Result<(), Stop> {
     let mut last = None;
+    let mut input = crate::physical::AcmInput::new();
     let mut local = crate::physical::LOG_USB.then(console).and_then(Result::ok);
     while allowed_gadget_window() {
         let link = usb_state(sys, controller);
@@ -51,7 +52,13 @@ fn report_bound(sys: &File, controller: &str, acm: &mut File) -> Result<(), Stop
         if !allowed_gadget_window() {
             break;
         }
-        report_link(acm, local.as_mut(), &mut last, link, ncm)?;
+        input.before_report(acm, link)?;
+        if report_link(acm, local.as_mut(), &mut last, link, ncm)? {
+            input.beacon_sent();
+        }
+        if !allowed_gadget_window() {
+            break;
+        }
         // PID 1 unparks this thread on terminal stop, including a stop racing
         // with this wait. No polling or USB cleanup ever runs on PID 1.
         std::thread::park_timeout(Duration::from_millis(200));
@@ -65,7 +72,7 @@ pub(crate) fn report_link(
     last: &mut Option<(&'static str, &'static str)>,
     link: &'static str,
     ncm: &'static str,
-) -> Result<(), Stop> {
+) -> Result<bool, Stop> {
     if ncm == "unexpected_up" {
         return Err(Stop::Gadget);
     }
@@ -79,24 +86,24 @@ pub(crate) fn report_link(
     }
     if link == "configured" {
         // The peer can open ACM long after enumeration.
-        emit(acm, RECEIPT)?;
+        return emit(acm, RECEIPT);
     }
-    Ok(())
+    Ok(false)
 }
 
-fn emit(acm: &mut impl Write, line: &str) -> Result<(), Stop> {
+fn emit(acm: &mut impl Write, line: &str) -> Result<bool, Stop> {
     if !allowed_gadget_window() {
-        return Ok(());
+        return Ok(false);
     }
     match acm.write(line.as_bytes()) {
-        Ok(_) => Ok(()),
+        Ok(n) => Ok(n == line.len()),
         // A CDC peer may not yet have opened the port. Drop this record; never
-        // wait for a peer, retry a partial write or consume incoming bytes.
+        // wait for a peer or retry a partial write.
         Err(error)
             if error.kind() == io::ErrorKind::WouldBlock
                 || matches!(error.raw_os_error(), Some(libc::EIO | libc::ENXIO)) =>
         {
-            Ok(())
+            Ok(false)
         }
         Err(_) => Err(Stop::Gadget),
     }
@@ -240,12 +247,18 @@ fn open_acm(sys: &File) -> io::Result<File> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let acm = OpenOptions::new()
+        .read(crate::physical::AcmInput::READ)
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
         .open("/dev/ttyGS0")?;
     if !check(acm.metadata()?) {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    raw_acm(&acm)?;
+    Ok(acm)
+}
+
+pub(crate) fn raw_acm(acm: &File) -> io::Result<()> {
     let mut raw = MaybeUninit::<libc::termios>::uninit();
     // SAFETY: descriptor is the verified gadget tty; tcgetattr initializes raw on success.
     unsafe {
@@ -260,7 +273,7 @@ fn open_acm(sys: &File) -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(acm)
+    Ok(())
 }
 
 fn usb_state(sys: &File, controller: &str) -> &'static str {

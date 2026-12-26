@@ -18,7 +18,19 @@ Look for product **Frico Phoenix PID1** (manufacturer `Frico`, shared Linux gadg
 FRICO_DIAG PID1 board=phoenix pid=1 udc=configured telemetry=unmeasured
 ```
 
-A complete line shows that the physical init reached its reporting loop. The numeric USB ID alone is shared with other gadgets. A Fastboot response, USB enumeration, or NCM registration alone does not confirm receipt. Battery, temperatures, cooling and Ethernet carrier remain unmeasured. The existing `FRICO_DIAG USB` line reports link and NCM state changes. Init leaves NCM down, sets no addresses, reads no ACM input and offers no command shell.
+A complete line shows that the physical init reached its reporting loop. The numeric USB ID alone is shared with other gadgets. A Fastboot response, USB enumeration, or NCM registration alone does not confirm receipt. Battery, temperatures, cooling and Ethernet carrier remain unmeasured. The existing `FRICO_DIAG USB` line reports link and NCM state changes. Init leaves NCM down, sets no addresses and offers no command shell.
+
+### Requesting a normal reboot
+
+On a physical image built with reboot support, the connected host may request a normal reboot. After reading the complete beacon, write this single ASCII line on the same raw, read/write ACM descriptor (shown here as shell fd 3):
+
+```sh
+printf 'FRICO_PID1_REBOOT_NORMAL\n' >&3
+```
+
+Use LF alone. Disable echo and output translation. The request can span reads; extra bytes, including CR, invalidate the whole line. Init discards pending input before the first beacon and resets partial lines when it observes a loss of configuration. After reconnecting, wait for another beacon and send the complete line. The beacon is unchanged from earlier, output-only images. Check which image was booted.
+
+The request uses the `SIGINT` shutdown path. Any attached host can request it. There is no reply or reboot timer. Check independently which OS starts next: a USB disconnect alone cannot confirm a return to stock Android.
 
 `SIGINT` requests reboot. `SIGTERM`, `SIGPWR`, an incompatible board or a gadget failure request power-off. Init attempts to detach the gadget and reports stop reasons on the local console when available. It does not wait indefinitely for a USB worker at shutdown. A kernel stall can still prevent detach or power-off. There is no automatic return to Fastboot on a successful attach.
 

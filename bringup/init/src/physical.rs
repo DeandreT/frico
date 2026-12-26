@@ -3,7 +3,9 @@
 
 //! Physical PID 1 reports startup independently of the supervised test fixture.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
@@ -30,6 +32,91 @@ extern "C" fn stop(signal: libc::c_int) {
 
 pub fn allowed_gadget_window() -> bool {
     SIGNAL.load(Ordering::Relaxed) == 0 && OBSERVER_STOP.get().is_none()
+}
+
+const REBOOT: &[u8] = b"FRICO_PID1_REBOOT_NORMAL";
+
+pub(crate) struct AcmInput {
+    armed: bool,
+    matched: usize,
+}
+
+impl AcmInput {
+    pub const READ: bool = true;
+
+    pub fn new() -> Self {
+        Self {
+            armed: false,
+            matched: 0,
+        }
+    }
+
+    pub fn beacon_sent(&mut self) {
+        self.armed = true;
+    }
+
+    pub fn before_report(&mut self, acm: &mut File, link: &str) -> Result<(), Stop> {
+        self.receive(acm, link, stop)
+    }
+
+    fn receive(
+        &mut self,
+        acm: &mut File,
+        link: &str,
+        request: extern "C" fn(i32),
+    ) -> Result<(), Stop> {
+        if link != "configured" {
+            *self = Self::new();
+            return Ok(());
+        }
+        if !self.armed {
+            // Drop queued input before the first beacon of this configuration.
+            // SAFETY: acm is the open gadget tty; discard input only.
+            if unsafe { libc::tcflush(acm.as_raw_fd(), libc::TCIFLUSH) } != 0 {
+                return Err(Stop::Gadget);
+            }
+            return Ok(());
+        }
+        // One bounded, nonblocking read per tick, even for a noisy peer.
+        let mut buf = [0; 256];
+        match acm.read(&mut buf) {
+            Ok(0) => *self = Self::new(),
+            Ok(n) => {
+                if self.accept(&buf[..n]) {
+                    *self = Self::new();
+                    request(libc::SIGINT);
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EIO | libc::ENXIO)) => {
+                *self = Self::new()
+            }
+            Err(_) => return Err(Stop::Gadget),
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, bytes: &[u8]) -> bool {
+        for &byte in bytes {
+            if byte == b'\n' {
+                let exact = self.matched == REBOOT.len();
+                self.matched = 0;
+                if exact {
+                    return true;
+                }
+            } else if REBOOT.get(self.matched) == Some(&byte) {
+                self.matched += 1;
+            } else {
+                // Reject the entire malformed line, including any valid suffix.
+                self.matched = REBOOT.len() + 1;
+            }
+        }
+        false
+    }
 }
 
 fn startup() -> Result<(), Stop> {
@@ -108,6 +195,89 @@ fn shutdown(signal: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_requires_one_exact_line() {
+        let mut input = AcmInput::new();
+        for bad in [
+            b"\x03\n".as_slice(),
+            b"FRICO_PID1_REBOOT_NORMAL\r\n",
+            b" FRICO_PID1_REBOOT_NORMAL\n",
+            b"FRICO_PID1_REBOOT_NORMAL\0\n",
+            RECEIPT.as_bytes(),
+        ] {
+            assert!(!input.accept(bad));
+        }
+        assert!(!input.accept(&[b'x'; 4096]));
+        assert!(!input.accept(b"FRICO_PID1_REBOOT_NORMAL\n"));
+        assert!(!input.accept(REBOOT));
+        assert!(input.accept(b"\n"));
+    }
+
+    #[test]
+    fn raw_pty_requires_a_beacon_and_resets_on_disconnect() {
+        use std::os::fd::FromRawFd;
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty fills both descriptors on success; transfer ownership once.
+        let (mut host, mut tty) = unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null()
+                ),
+                0
+            );
+            assert_eq!(libc::fcntl(slave, libc::F_SETFL, libc::O_NONBLOCK), 0);
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        gadget::raw_acm(&tty).unwrap();
+        let mut input = AcmInput::new();
+        let mut last = None;
+        static REQUEST: AtomicI32 = AtomicI32::new(0);
+        extern "C" fn record(signal: i32) {
+            REQUEST.store(signal, Ordering::Relaxed);
+        }
+        let mut tick = |link, expected| {
+            input.receive(&mut tty, link, record).unwrap();
+            assert_eq!(
+                REQUEST.swap(0, Ordering::Relaxed),
+                if expected { libc::SIGINT } else { 0 }
+            );
+            if gadget::report_link(&mut tty, None, &mut last, link, "registered_down").unwrap() {
+                input.beacon_sent();
+            }
+        };
+        let send = |host: &mut File, bytes: &[u8]| {
+            host.write_all(bytes).unwrap();
+            let mut event = libc::pollfd {
+                fd: slave,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: event points to one live pollfd for the open slave.
+            assert_eq!(unsafe { libc::poll(&mut event, 1, 1000) }, 1);
+        };
+        send(&mut host, b"FRICO_PID1_REBOOT_NORMAL\n");
+        tick("configured", false);
+        tick("configured", false);
+        let mut lines = [0; 512];
+        let n = host.read(&mut lines).unwrap();
+        assert!(lines[..n].starts_with(b"FRICO_DIAG USB "));
+        send(&mut host, b"FRICO_PID1_");
+        tick("configured", false);
+        tick("not_attached", false);
+        tick("configured", false);
+        send(&mut host, b"REBOOT_NORMAL\nFRICO_PID1_REBOOT_NORMAL\r\n");
+        tick("configured", false);
+        send(&mut host, b"FRICO_PID1_");
+        tick("configured", false);
+        tick("configured", false);
+        send(&mut host, b"REBOOT_NORMAL\nFRICO_PID1_REBOOT_NORMAL\n");
+        tick("configured", true);
+    }
 
     #[test]
     fn phoenix_starts_without_sensor_or_worker_permission() {
