@@ -1,0 +1,14 @@
+{
+  "action_manifest_version": 0,
+  "controller_type": "pico4_hmd",
+  "name": "Guest headset observation",
+  "bindings": {
+    "/actions/test": {
+      "sources": [
+        {"path": "/user/head/input/head_control", "mode": "button", "inputs": {"click": {"output": "/actions/test/in/head"}}},
+        {"path": "/user/head/input/volume_up", "mode": "button", "inputs": {"click": {"output": "/actions/test/in/up"}}},
+        {"path": "/user/head/input/volume_down", "mode": "button", "inputs": {"click": {"output": "/actions/test/in/down"}}}
+      ]
+    }
+  }
+}

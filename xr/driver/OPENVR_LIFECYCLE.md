@@ -60,6 +60,9 @@ Frame's compositor action manifest. This does not run the compositor or
 verify hardware, tracking or a visible click. Never stage this initramfs
 or host in a production image.
 
+For an independent public client, kernel evdev input and sensor loss under
+the installed Valve server, see the [private server test](PICO_SERVER.md).
+
 ### Standalone board and controller fixture
 
 The opt-in `pico-only` build uses the same public sources and toolchain below.

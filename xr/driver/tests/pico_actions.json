@@ -1,0 +1,9 @@
+{
+  "action_sets": [{"name": "/actions/test", "usage": "single"}],
+  "actions": [
+    {"name": "/actions/test/in/head", "type": "boolean"},
+    {"name": "/actions/test/in/up", "type": "boolean"},
+    {"name": "/actions/test/in/down", "type": "boolean"}
+  ],
+  "default_bindings": [{"controller_type": "pico4_hmd", "binding_url": "pico_bindings.json"}]
+}
