@@ -58,8 +58,8 @@ def packages() -> list[Package]:
     return pins
 
 
-def desktop_files(fd: int, src: Path, archive: g.Initrd) -> None:
-    for pin in packages():
+def package_files(fd: int, src: Path, archive: g.Initrd, pins: list[Package]) -> None:
+    for pin in pins:
         name = pin["filename"]
         sig = name + ".sig"
         vk.copy(fd, src, name, pin["size"], pin["sha256"])
@@ -96,6 +96,10 @@ def desktop_files(fd: int, src: Path, archive: g.Initrd) -> None:
                         "desktop_member",
                     )
                 archive.file(dest, payload)
+
+
+def desktop_files(fd: int, src: Path, archive: g.Initrd) -> None:
+    package_files(fd, src, archive, packages())
     archive.file("etc/fonts/wine-desktop.conf", CONFIG)
 
 
@@ -154,7 +158,13 @@ def write_layer(
     work: Path, name: str, prepare: Callable[[Path, g.Initrd], None]
 ) -> dict[str, str]:
     require(
-        name in ("wine-desktop.cpio.gz", "wine-d3d9.cpio.gz", "wine-d3d11.cpio.gz"),
+        name
+        in (
+            "wine-desktop.cpio.gz",
+            "wine-d3d9.cpio.gz",
+            "wine-d3d11.cpio.gz",
+            "wine-openvr.cpio.gz",
+        ),
         "layer_name",
     )
     require(

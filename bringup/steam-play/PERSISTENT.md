@@ -44,6 +44,54 @@ changes use `--state-spec` with the original root and omit `--wine-desktop`.
 Keep the populated volume. The packer does not upgrade existing state.
 Creating and writing a replacement state image would discard user data.
 
+## Optional Linux x86-64 OpenVR dependencies
+
+For a private Linux OpenVR application launched with `frico-fex`, add the
+following supplement when creating **fresh** desktop state. Leave it out
+for an ordinary desktop. It can coexist with either or both DXVK layers.
+`--state-spec` reuses an existing volume and cannot install the supplement.
+Keep existing state intact.
+
+Use the same signed x86-64 glibc archive and signature in `BASE` as the
+[desktop export](../../vm/guest-wine-desktop/README.md). In a separate
+`PACKAGES` directory stage these Arch x86-64 files and their detached
+`.sig` files from the official `extra` and `core` repositories respectively:
+
+- `libglvnd-1.7.1-1-x86_64.pkg.tar.zst`
+- `util-linux-libs-2.42.4-1-x86_64.pkg.tar.zst`
+
+The [manifest](../../vm/manifests/wine_openvr.json) pins archive and
+signature digests, signers and selected files. Use the desktop builder's
+offline environment and absolute paths. `WORK` must be private (0700)
+and outside the checkout. The export refuses to replace an existing file.
+
+```sh
+PYTHONPATH=vm python3 -B -m frico_vm.guest_wine_openvr \
+  --base "$BASE" --packages "$PACKAGES" --work "$WORK"
+```
+
+Add `--wine-openvr "$WORK/wine-openvr.cpio.gz"` alongside `--wine-desktop`
+in `pack.py`. Pass the same `--wine-openvr` argument to the
+[fresh media check](../full/PROVISION.md#create-and-inspect-the-pair)
+with `--media` and `--root`. Look for `wine_openvr_verified: true` in
+the JSON. This compares each library and notice in the ext4 upper to
+the pinned export. It does not run an application.
+
+The supplement adds `libGL.so.1`, `libEGL.so.1`, `libGLX.so.0`,
+`libGLdispatch.so.0` and `libuuid.so.1` for Valve's Linux x86-64
+`vrclient.so`. It also supplies `libdl.so.2`, `libpthread.so.0` and
+`librt.so.1` from the matching glibc for `libopenvr_api.so`. All go
+under `/rootfs/usr/lib`; notices go under `/usr/share/frico-wine-licenses`.
+The application still needs its own loader or a matching loader from
+the owner-supplied runtime and a working OpenVR registry and server.
+
+Use `/usr/local/bin/frico-fex /absolute/path/to/linux-application` as
+the ordinary session user. This leaves the native graphics stack, Steam
+tool selection and Wine launchers alone. GL dispatch libraries satisfy
+dynamic linking; rendering still needs a working graphics provider.
+See [the application check](../../xr/driver/FEX_OPENVR.md) for the
+server-only scope and the separate Steam-managed FEX and Proton paths.
+
 ## Optional x64 Direct3D
 
 Pass either or both of these additional options on the same fresh build

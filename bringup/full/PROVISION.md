@@ -56,7 +56,10 @@ to the fresh `pack.py` command. This consumes state space before sizing
 the library. Leave additional room in the budget for each Wine prefix.
 To offer x64 Direct3D, include one or both
 [DXVK supplements](../steam-play/PERSISTENT.md#optional-x64-direct3d)
-in the same pack command. Only the virtual display fixture needs a
+in the same pack command. For a Linux x86-64 OpenVR application, pass
+[`--wine-openvr "$WORK/wine-openvr.cpio.gz"`](../steam-play/PERSISTENT.md#optional-linux-x86-64-openvr-dependencies)
+to both `pack.py` and the fresh `provision.py` media check.
+Only the virtual display fixture needs a
 software driver. Keep its test overlays out of installation media.
 
 ```sh

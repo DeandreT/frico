@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,30 @@ from frico_vm.guest_gamescope import SmokeError
 
 
 class DesktopTests(unittest.TestCase):
+    def test_openvr_is_additive_and_guest_only(self) -> None:
+        pins = json.loads((desktop.vk.VM / "manifests/wine_openvr.json").read_bytes())
+        existing = {d for p in desktop.packages() for d in p["files"].values()}
+        libs = set()
+        for pin in pins:
+            for src, dst in pin["files"].items():
+                self.assertNotIn(dst, existing)
+                existing.add(dst)
+                if src.startswith("usr/share/licenses/"):
+                    self.assertEqual(src, dst)
+                else:
+                    self.assertTrue(dst.startswith("rootfs/usr/lib/"))
+                    libs.add(Path(dst).name)
+        self.assertEqual(
+            libs,
+            {
+                "libGL.so.1",
+                "libGLX.so.0",
+                "libGLdispatch.so.0",
+                "libEGL.so.1",
+                "libuuid.so.1",
+            },
+        )
+
     def test_x86_closure_and_license_locations(self) -> None:
         found: set[str] = set()
         packages = desktop.packages()

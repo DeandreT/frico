@@ -12,9 +12,10 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import tempfile
 import uuid
 
-from storage import verity_digest
+from storage import OPENVR_SHA256, OPENVR_SIZE, extract_layer, verity_digest
 
 GIB = 1 << 30
 MIB = 1 << 20
@@ -174,6 +175,30 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
     }
 
 
+def check_openvr(disk: Path, layer: Path) -> None:
+    """Compare the pinned supplement with the actual fresh upper, including notices."""
+    with tempfile.TemporaryDirectory() as tmp:
+        upper = Path(tmp) / "upper"
+        extract_layer(upper, layer, OPENVR_SIZE, OPENVR_SHA256, "OpenVR dependencies")
+        for src in upper.rglob("*"):
+            if not src.is_file():
+                continue
+            name = (
+                src.relative_to(upper)
+                .as_posix()
+                .replace("usr/share/licenses/", "usr/share/frico-wine-licenses/")
+            )
+            with subprocess.Popen(
+                ["debugfs", "-R", f"cat /upper/{name}", disk],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as proc:
+                assert proc.stdout
+                actual = proc.stdout.read(src.stat().st_size + 1)
+                if actual != src.read_bytes() or proc.wait():
+                    raise ValueError(f"missing or changed OpenVR dependency: {name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--geometry", type=Path, required=True)
@@ -182,6 +207,11 @@ def main() -> None:
     choice.add_argument("--dedicated-bytes", type=int)
     parser.add_argument("--media", type=Path)
     parser.add_argument("--root", type=Path)
+    parser.add_argument(
+        "--wine-openvr",
+        type=Path,
+        help="verify the installed OpenVR supplement against its pinned export",
+    )
     parser.add_argument(
         "--reserve-mib",
         type=int,
@@ -193,6 +223,8 @@ def main() -> None:
     if (args.media is None) != (args.root is None):
         parser.error("supply --media and --root together")
     if args.media is None:
+        if args.wine_openvr is not None:
+            parser.error("--wine-openvr requires --media and --root")
         print(
             json.dumps(
                 {
@@ -202,11 +234,11 @@ def main() -> None:
             )
         )
     else:
-        print(
-            json.dumps(
-                inspect(args.media, args.root, target, args.reserve_mib * MIB), indent=2
-            )
-        )
+        result = inspect(args.media, args.root, target, args.reserve_mib * MIB)
+        if args.wine_openvr is not None:
+            check_openvr(args.media / "state.ext4", args.wine_openvr)
+            result["wine_openvr_verified"] = True
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

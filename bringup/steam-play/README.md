@@ -71,7 +71,8 @@ x86-64 filesystem.
 For a Linux OpenVR application, the Valve x86-64 client also needs
 `libGL.so.1`, `libEGL.so.1`, `libGLX.so.0`, `libGLdispatch.so.0` and
 `libuuid.so.1` in the translated root. The minimal Wine desktop layer
-omits them. See the [private FEX OpenVR check](../../xr/driver/FEX_OPENVR.md)
+omits them. Add the [optional persistent supplement](PERSISTENT.md#optional-linux-x86-64-openvr-dependencies)
+when preparing fresh state. See the [private FEX OpenVR check](../../xr/driver/FEX_OPENVR.md)
 for the separate application root and simulated server procedure.
 
 ## Account-free engineering check

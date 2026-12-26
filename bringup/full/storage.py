@@ -51,6 +51,8 @@ D3D9_SIZE = 7536176
 D3D9_SHA256 = "4f2fca8d4441edd4012b8558a3385a37c2b7d85c0ab3e3c7a04cf13ef5da774b"
 D3D11_SIZE = 13316000
 D3D11_SHA256 = "8fb6328ae3b37b232ca07cba983a97b1c3739aa1697a19f57b80b97189d7bed8"
+OPENVR_SIZE = 1219804
+OPENVR_SHA256 = "7af004b416e78ea6085683707de875635923f0b63121d2108a7b97341d03c8ec"
 
 
 def extract_layer(upper: Path, layer: Path, size: int, digest: str, label: str) -> None:
@@ -86,7 +88,11 @@ def extract_layer(upper: Path, layer: Path, size: int, digest: str, label: str) 
 
 
 def seed_desktop(
-    content: Path, layer: Path, d3d9: Path | None = None, d3d11: Path | None = None
+    content: Path,
+    layer: Path,
+    d3d9: Path | None = None,
+    d3d11: Path | None = None,
+    openvr: Path | None = None,
 ) -> None:
     """Install only on a fresh OverlayFS upper, before building the volume."""
     upper = content / "upper"
@@ -97,6 +103,8 @@ def seed_desktop(
         extract_layer(upper, d3d9, D3D9_SIZE, D3D9_SHA256, "DXVK D3D9")
     if d3d11 is not None:
         extract_layer(upper, d3d11, D3D11_SIZE, D3D11_SHA256, "DXVK D3D11")
+    if openvr is not None:
+        extract_layer(upper, openvr, OPENVR_SIZE, OPENVR_SHA256, "OpenVR dependencies")
     # Avoid shadowing the native packages' license files.
     (upper / "usr/share/licenses").rename(upper / "usr/share/frico-wine-licenses")
     source = Path(__file__).resolve().parents[1] / "steam-play"
@@ -125,8 +133,11 @@ def prepare(
     desktop: Path | None = None,
     d3d9: Path | None = None,
     d3d11: Path | None = None,
+    openvr: Path | None = None,
 ) -> bytes:
     """Write only a new regular file, never a partition or existing image."""
+    if openvr is not None and desktop is None:
+        raise ValueError("OpenVR dependencies require --wine-desktop")
     size = root.stat().st_size
     if not stat.S_ISREG(root.lstat().st_mode) or not 0 < size <= 6 << 30:
         raise ValueError("expected regular Frame filesystem image")
@@ -149,7 +160,7 @@ def prepare(
                 raise ValueError("root changed during staging")
         measurement = verity_digest(image)
         if desktop is not None:
-            seed_desktop(content, desktop, d3d9, d3d11)
+            seed_desktop(content, desktop, d3d9, d3d11, openvr)
         disk = stage / "state.ext4"
         with disk.open("xb") as f:
             disk.chmod(0o600)
