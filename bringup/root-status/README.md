@@ -44,6 +44,7 @@ current **Frico Phoenix root** ACM device and run one client at a time:
 
 ```sh
 python3 bringup/root-status/client.py "$ACM"
+python3 bringup/root-status/client.py "$ACM" --login
 python3 bringup/root-status/client.py "$ACM" --services --audio
 python3 bringup/root-status/client.py "$ACM" --reboot
 ```
@@ -62,6 +63,38 @@ can send `FRICO_OS_REBOOT_NORMAL <id>` with the latest ID to request
 `systemctl --no-block reboot`. The ID does not authenticate the host.
 There is no shell, automatic return timer or confirmation of the next OS.
 Observe the next boot separately. A timeout or disconnect is inconclusive.
+
+## Observe graphical login first
+
+On images with login support, call `client.login(fd)` before probing user
+services or audio. The CLI runs `--login` after status and before either of
+those optional checks, regardless of argument order. For a second observation,
+repeat the login query before starting any user tools. Earlier images still
+support their original requests; omit `--login` on those images.
+
+`FRICO_OS_LOGIN <id>` returns `FRICO_LOGIN_V1 <id>` with four fixed unit
+records (`sddm`, `user_manager`, `logind`, `gamescope`) and six flags:
+
+- `can_graphical` is logind's `CanGraphical` for seat0.
+- `sddm_session` requires a local, non-closing steamos user session on
+  seat0, registered with logind by SDDM or its autologin service. A greeter,
+  remote login or `runuser` session does not count. This identifies a
+  registered session; it cannot diagnose individual PAM modules.
+- `graphical_session` also requires Wayland or X11. `graphical_active`
+  requires such a session to be active on the seat.
+- `gamescope_notify_ready` checks whether the notification-based
+  `gamescope-session.service` is active and running. `gamescope_main`
+  independently checks that its main process belongs to the expected user
+  and executes the installed Gamescope binary. The unit allows notifications
+  from its children. Neither flag proves that frames reached a display.
+
+The probe reads the system manager first. It queries logind only while
+running. It queries Gamescope only through the existing user manager's
+private socket when `user@1000.service` is active and running. It uses no
+PAM login, user bus activation, session launcher or unit start. A skipped
+or unavailable observation yields `unknown` or null. No account names,
+session IDs, process IDs or journal text are returned. Values are sampled
+in sequence and can change during startup.
 
 ## Investigate a dark display
 

@@ -155,7 +155,7 @@ fn wpctl() -> Option<String> {
     Some(endpoints(&String::from_utf8_lossy(&output.stdout)))
 }
 
-fn units(names: &[&str], user: bool) -> String {
+pub(crate) fn unit_data(names: &[&str], user: bool) -> String {
     let mut command = if user {
         user_command()
     } else {
@@ -165,24 +165,30 @@ fn units(names: &[&str], user: bool) -> String {
         cmd.args(["-k", "1", "3", "/usr/bin/systemctl"]);
         if user {
             cmd.arg("--user");
+            if names == ["gamescope-session.service"] {
+                // The login probe must never fall back to an activatable session bus.
+                cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/systemd/private");
+            }
         }
         cmd.args([
             "show",
-            "--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus",
+            "--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,Type,MainPID",
         ])
         .args(names)
         .stderr(Stdio::null())
         .output()
         .ok()
     });
-    let text = output
-        .as_ref()
-        .map(|o| String::from_utf8_lossy(&o.stdout))
-        .unwrap_or_default();
-    summarize(&text, names)
+    output
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
 }
 
-fn summarize(text: &str, names: &[&str]) -> String {
+fn units(names: &[&str], user: bool) -> String {
+    summarize(&unit_data(names, user), names)
+}
+
+pub(crate) fn summarize(text: &str, names: &[&str]) -> String {
     names
         .iter()
         .map(|name| {

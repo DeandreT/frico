@@ -116,6 +116,16 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     return out
 
 
+def login(fd: int, timeout: float = 30) -> dict[str, object]:
+    """Observe the existing graphical login before probing user services."""
+    return _summary(
+        _query(fd, timeout, False, b"LOGIN"),
+        "sddm user_manager logind gamescope",
+        "can_graphical sddm_session graphical_session graphical_active "
+        "gamescope_notify_ready gamescope_main",
+    )
+
+
 def audio(fd: int, timeout: float = 30) -> dict[str, object]:
     return _summary(
         _query(fd, timeout, False, b"AUDIO"),
@@ -138,6 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("acm")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--reboot", action="store_true")
+    parser.add_argument("--login", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--audio", action="store_true")
     args = parser.parse_args()
@@ -145,6 +156,8 @@ if __name__ == "__main__":
     try:
         state = status(fd, args.timeout)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
+        if args.login:
+            print(json.dumps(login(fd)), flush=True)
         if args.services:
             print(json.dumps(services(fd)), flush=True)
         if args.audio:
