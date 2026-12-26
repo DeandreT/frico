@@ -1,0 +1,44 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+[[ -d /sys/module/mac80211_hwsim ]] && grep -q 'wifi.phase=' /proc/cmdline || exit 1
+finish() {
+    if (( $? )); then
+        echo "WIFI: failed near line $1"
+        cat /run/wifi-result || :
+        ip netns exec lab iw dev || :
+        ip netns exec lab ip -brief link || :
+        iw dev || :
+        iw dev wlan0 scan dump | grep -E 'SSID:|freq:|signal:' || :
+        nmcli -c no -f SSID,CHAN,SIGNAL dev wifi list --rescan no || :
+        ip netns exec lab ss -ulnt || :
+        journalctl -b --no-pager -k -g 'wlan|hwsim|80211|firmware|rfkill' || :
+        journalctl -b --no-pager -u wifi-station -u wifi-ap -u set-wifi-mac-address \
+            -u NetworkManager -u wpa_supplicant -u polkit -u systemd-logind -n 100 || :
+    fi
+    sync
+    systemctl reboot
+}
+trap 'finish $LINENO' ERR
+phase=$(sed -n 's/.*wifi.phase=\([^ ]*\).*/\1/p' /proc/cmdline)
+echo "WIFI: starting $phase"
+ip netns exec lab iw dev | grep -q 'type AP'
+for unit in wifi-ap NetworkManager set-wifi-mac-address systemd-resolved; do systemctl is-active "$unit"; done
+profile=/etc/NetworkManager/system-connections/FricoLab.nmconnection
+if [[ $phase == first ]]; then
+    [[ ! -e $profile ]]
+    setpriv --reuid=nobody --regid=nobody --clear-groups nmcli -w 60 -t general permissions |
+        grep -E '^org.freedesktop.NetworkManager.settings.modify.system:(auth|no)$'
+    echo 'WIFI: inactive control not authorized'
+else
+    [[ $(stat -c %u:%a "$profile") == 0:600 ]]
+fi
+systemctl start wifi-station
+grep '^WIFI:' /run/wifi-result
+[[ $(stat -c %u:%a "$profile") == 0:600 ]]
+[[ -s /run/lab.leases ]]
+systemctl is-active wpa_supplicant
+systemctl is-active polkit
+echo "WIFI: PASS $phase"
+sync
+systemctl reboot

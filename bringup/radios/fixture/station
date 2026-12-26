@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+[[ -d /sys/module/mac80211_hwsim ]] && grep -q 'wifi.phase=' /proc/cmdline || exit 1
+trap 'echo "station failed at $LINENO"' ERR
+[[ $(id -un) == steamos ]]
+[[ $(loginctl show-session self -p Seat --value) == seat0 ]]
+[[ $(loginctl show-session self -p Active --value) == yes ]]
+[[ $(loginctl show-session self -p Remote --value) == no ]]
+echo 'WIFI: active local steamos'
+permissions=$(nmcli -w 60 -t general permissions)
+for action in wifi.scan network-control settings.modify.system; do
+    grep -Fxq "org.freedesktop.NetworkManager.$action:yes" <<<"$permissions"
+done
+echo 'WIFI: permissions allowed'
+if grep -qw wifi.phase=first /proc/cmdline; then
+    # A scan may already be in flight at login. Read the completed results
+    # instead of continually restarting discovery.
+    nmcli -w 30 device wifi rescan ifname wlan0 || :
+    for ((i=0;i<10;i++)); do
+        found=$(nmcli -c no -t -f SSID device wifi list ifname wlan0 --rescan no)
+        if grep -Fxq FricoLab <<<"$found"; then break; fi
+        sleep 2
+    done
+    ((i < 10))
+    nmcli -w 60 device wifi connect FricoLab password only-for-hwsim ifname wlan0
+else
+    for ((i=0;i<90;i++)); do
+        if [[ $(nmcli -g GENERAL.STATE device show wlan0) == 100* ]]; then break; fi
+        sleep 1
+    done
+fi
+[[ $(nmcli -g GENERAL.CONNECTION device show wlan0) == FricoLab ]]
+iw dev wlan0 link | grep -q 'SSID: FricoLab'
+nmcli -g 802-11-wireless-security.key-mgmt connection show FricoLab | grep -Fxq wpa-psk
+[[ $(cat /sys/class/net/wlan0/address) == 02:50:00:00:12:34 ]]
+echo 'WIFI: WPA2 associated with synthetic persist address'
+nmcli -g IP4.ADDRESS device show wlan0 | grep -Eq '^192\.0\.2\.([12][0-9]|30)/24$'
+nmcli -g IP4.DNS device show wlan0 | grep -Fxq 192.0.2.1
+resolvectl query wifi.test | grep -F '192.0.2.1'
+[[ $(curl --noproxy '*' -fsS --max-time 12 http://wifi.test:8080/) == frico-local ]]
+echo 'WIFI: DHCP DNS HTTP passed'

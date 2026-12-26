@@ -1,0 +1,32 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+[[ -d /sys/module/mac80211_hwsim ]] && grep -q 'wifi.phase=' /proc/cmdline || exit 1
+ip netns add lab
+iw phy phy1 set netns name lab
+lab() { ip netns exec lab "$@"; }
+lab ip link set lo up
+dev=$(lab iw dev | awk '/Interface/ {print $2; exit}')
+lab ip addr add 192.0.2.1/24 dev "$dev"
+cat >/run/lab.conf <<EOF
+interface=$dev
+driver=nl80211
+ssid=FricoLab
+hw_mode=g
+channel=6
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=only-for-hwsim
+EOF
+# Frame's softapmanager runs `killall hostapd` on startup. Network namespaces
+# share a PID namespace. Give only the test AP its own process name.
+cp /usr/bin/hostapd /run/lab-ap
+lab /run/lab-ap -B /run/lab.conf
+lab dnsmasq --conf-file=/dev/null --no-resolv --no-hosts --interface="$dev" \
+    --dhcp-range=192.0.2.10,192.0.2.30,255.255.255.0,1h --dhcp-leasefile=/run/lab.leases \
+    --address=/wifi.test/192.0.2.1
+mkdir /run/web
+echo frico-local >/run/web/index.html
+lab python3 -m http.server 8080 --bind 192.0.2.1 --directory /run/web &
+echo 'WIFI: AP started'

@@ -1,0 +1,9 @@
+[Unit]
+Wants=wifi-ap.service NetworkManager.service systemd-resolved.service
+After=wifi-ap.service NetworkManager.service systemd-resolved.service systemd-user-sessions.service steamos-create-homedir.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/probe
+StandardOutput=tty
+TTYPath=/dev/console
