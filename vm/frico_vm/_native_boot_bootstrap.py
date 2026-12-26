@@ -49,8 +49,13 @@ def build_native_bootstrap_initramfs(
     vendor_default: bool = False,
     gpt_root: bool = False,
     pico_lifecycle_header: Path | None = None,
+    stock_user: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(stock_user) is not bool or (
+        stock_user and (not vendor_default or pico_lifecycle_header is not None)
+    ):
+        raise NativeBootError("Stock user requires a separate vendor-default boot")
     if pico_lifecycle_header is not None and not vendor_default:
         raise NativeBootError("PICO lifecycle requires vendor default")
     if vendor_default and (
@@ -161,6 +166,14 @@ def build_native_bootstrap_initramfs(
         )
 
     run_artifacts: list[str] = []
+    if stock_user:
+        run_artifacts.extend(
+            [
+                "/run/frico-user",
+                "/run/frico-native-state",
+                "/run/systemd/user/frico-user-probe.service",
+            ]
+        )
     if pico_lifecycle_header is not None:
         from ._native_pico import lifecycle_payload
 
@@ -231,6 +244,7 @@ def build_native_bootstrap_initramfs(
         | (int(ephemeral_overlay and has_standalone_session) << 3)
         | (int(vendor_default) << 4)
         | (int(pico_lifecycle_header is not None) << 5)
+        | (int(stock_user) << 6)
     )
     entries.extend(
         (
@@ -242,7 +256,9 @@ def build_native_bootstrap_initramfs(
             CpioEntry(
                 path="init",
                 mode=stat.S_IFREG | 0o755,
-                data=_build_native_guest_init(output_path.parent),
+                data=_build_native_guest_init(output_path.parent, stock_user=True)
+                if stock_user
+                else _build_native_guest_init(output_path.parent),
             ),
         )
     )

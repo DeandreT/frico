@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-mod exec;
+pub(crate) mod exec;
 mod services;
 
 use exec::{
@@ -733,6 +733,13 @@ fn execute_probe(
         && ext_xr_ok
         && ext_drv_ok
     {
+        #[cfg(feature = "stock-user")]
+        if let Err(reason) = crate::stock_user::verify(out) {
+            writeln!(out, "FRICO_NATIVE_USER_ERROR={reason}")?;
+            writeln!(out, "FRICO_VM_RESULT=FAIL")?;
+            writeln!(out, "FRICO_NATIVE_PROBE_RAN=1")?;
+            return Ok(ExitCode::from(18));
+        }
         writeln!(out, "FRICO_VM_RESULT=PASS")?;
         writeln!(out, "FRICO_NATIVE_PROBE_RAN=1")?;
         Ok(ExitCode::SUCCESS)

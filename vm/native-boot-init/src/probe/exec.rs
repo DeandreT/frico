@@ -120,6 +120,14 @@ pub fn run_subject(
     for &(key, value) in env_pairs {
         command.env(key, value);
     }
+    run_command(command, deadline, max_stdout)
+}
+
+pub(crate) fn run_command(
+    mut command: Command,
+    deadline: Instant,
+    max_stdout: usize,
+) -> Result<Capture, ExecError> {
     let mut child = command.spawn().map_err(|_| ExecError::Spawn)?;
     let result = collect_pipes(&mut child, deadline, max_stdout);
     if result.is_err() {
@@ -290,7 +298,11 @@ pub fn parse_sha256_stdout(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
     let line = text.lines().next()?.trim_end_matches('\r');
     let digest = line.split_ascii_whitespace().next()?;
-    if digest.len() == 64 && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         Some(digest.to_owned())
     } else {
         None
@@ -309,7 +321,10 @@ mod tests {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = fs::canonicalize(std::env::temp_dir())
             .unwrap()
-            .join(format!("frico-probe-exec-{label}-{}-{n}", std::process::id()));
+            .join(format!(
+                "frico-probe-exec-{label}-{}-{n}",
+                std::process::id()
+            ));
         fs::create_dir(&dir).unwrap();
         dir
     }

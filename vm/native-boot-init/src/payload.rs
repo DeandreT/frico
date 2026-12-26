@@ -49,6 +49,8 @@ pub struct Options {
     driver: bool,
     unprivileged: bool,
     pico_lifecycle: bool,
+    #[cfg(feature = "stock-user")]
+    pub stock_user: bool,
 }
 
 impl Options {
@@ -56,12 +58,15 @@ impl Options {
         match bytes {
             [flags]
                 if matches!(*flags, 17 | 49)
+                    || (cfg!(feature = "stock-user") && *flags == 81)
                     || (*flags < 16 && (flags & 8 == 0 || flags & 1 != 0)) =>
             {
                 Ok(Self {
                     overlay: flags & 1 != 0,
                     vendor_default: flags & 16 != 0,
                     pico_lifecycle: *flags == 49,
+                    #[cfg(feature = "stock-user")]
+                    stock_user: *flags == 81,
                     xr: flags & 2 != 0,
                     driver: flags & 4 != 0,
                     unprivileged: flags & 8 != 0,
@@ -269,7 +274,9 @@ mod tests {
         for flags in 0_u8..=255 {
             assert_eq!(
                 Options::parse(&[flags]).is_ok(),
-                matches!(flags, 17 | 49) || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
+                matches!(flags, 17 | 49)
+                    || (cfg!(feature = "stock-user") && flags == 81)
+                    || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
             );
         }
         assert!(Options::parse(&[]).is_err());
