@@ -153,7 +153,10 @@ def export_layer(
 def write_layer(
     work: Path, name: str, prepare: Callable[[Path, g.Initrd], None]
 ) -> dict[str, str]:
-    require(name in ("wine-desktop.cpio.gz", "wine-d3d9.cpio.gz"), "layer_name")
+    require(
+        name in ("wine-desktop.cpio.gz", "wine-d3d9.cpio.gz", "wine-d3d11.cpio.gz"),
+        "layer_name",
+    )
     require(
         work.is_absolute()
         and work.resolve() == work
@@ -184,7 +187,7 @@ def write_layer(
             return {"layer": output.name, "sha256": digest}
 
 
-def build(src: Path, *, d3d9: bool = False) -> dict[str, bytes]:
+def build(src: Path, *, d3d9: bool = False, d3d11: bool = False) -> dict[str, bytes]:
     target = "aarch64-unknown-linux-musl"
     env = {
         "PATH": os.environ["PATH"],
@@ -209,7 +212,7 @@ def build(src: Path, *, d3d9: bool = False) -> dict[str, bytes]:
             target,
             "--bins",
             "--features",
-            "wine-d3d9" if d3d9 else "wine-desktop",
+            "wine-d3d11" if d3d11 else "wine-d3d9" if d3d9 else "wine-desktop",
             "-j",
             "4",
         ],
@@ -218,6 +221,42 @@ def build(src: Path, *, d3d9: bool = False) -> dict[str, bytes]:
         check=True,
         timeout=120,
     )
+    client = vk.VM / "guest-wine-d3d9/triangle.c" if d3d9 else SOURCE / "window.c"
+    if d3d11:
+        client = vk.VM / "guest-wine-d3d11/orbit.c"
+        with (src / "shaders.h").open("x") as header:
+            for entry, profile in (("vertex", "vs_5_0"), ("pixel", "ps_5_0")):
+                code = subprocess.run(
+                    [
+                        g.trusted_tool("vkd3d-compiler"),
+                        "-x",
+                        "hlsl",
+                        "-b",
+                        "dxbc-tpf",
+                        "-p",
+                        profile,
+                        "-e",
+                        entry,
+                        "-o",
+                        "-",
+                        str(client.with_suffix(".hlsl")),
+                    ],
+                    cwd=src,
+                    env=env,
+                    check=True,
+                    timeout=30,
+                    stdout=subprocess.PIPE,
+                ).stdout
+                require(
+                    code.startswith(b"DXBC") and len(code) < 65536, "shader_bytecode"
+                )
+                header.write(
+                    "static const unsigned char "
+                    + entry
+                    + "[] = {"
+                    + ",".join(map(str, code))
+                    + "};\n"
+                )
     subprocess.run(
         [
             g.trusted_tool("x86_64-w64-mingw32-gcc"),
@@ -228,7 +267,8 @@ def build(src: Path, *, d3d9: bool = False) -> dict[str, bytes]:
             "-Wl,--entry,desktop_entry,--no-insert-timestamp",
             "-o",
             "desktop.exe",
-            str(vk.VM / "guest-wine-d3d9/triangle.c" if d3d9 else SOURCE / "window.c"),
+            str(client),
+            *(["-I.", "-ld3d11", "-ldxguid"] if d3d11 else []),
             "-luser32",
             "-lgdi32",
             "-lkernel32",
@@ -340,6 +380,7 @@ def boot(
     prepare: Callable[[Path, g.Initrd], None],
     *,
     wine_layer: Path | None = None,
+    d3d11: bool = False,
 ) -> tuple[int, bytes]:
     pins: g._GamescopePins = json.loads(g.PINS.read_text())
     vm = load_manifest()
@@ -374,7 +415,7 @@ def boot(
         )
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src = Path(tmp)
-            scripts = build(src, d3d9=wine_layer is not None)
+            scripts = build(src, d3d9=wine_layer is not None and not d3d11, d3d11=d3d11)
             pinned = src / "pinned"
             pinned.mkdir(mode=0o700)
             for p in native:

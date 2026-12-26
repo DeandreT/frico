@@ -11,6 +11,7 @@ publish = false
 fex-present = []
 wine-desktop = ["fex-present"]
 wine-d3d9 = ["wine-desktop"]
+wine-d3d11 = ["wine-desktop"]
 
 [dependencies]
 libc = "=0.2.191"

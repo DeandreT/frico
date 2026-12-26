@@ -57,7 +57,8 @@ is attached.
 
 ## Guest-local SHM compatibility
 
-Only this feature sets `WLR_XWAYLAND` on the guest Gamescope launch.
+This feature and the [D3D11 guest](guest-wine-d3d11/README.md) set
+`WLR_XWAYLAND` on their respective guest Gamescope launches.
 The [launcher](guest-xr-visible/src/renew.rs) execs the pinned rootless
 Xwayland and places a helper on its inherited Wayland socket. For the
 single-buffer SHM pools used by Xwayland 24.1.9 it defers pool destruction
