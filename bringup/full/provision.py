@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: MIT
+"""Check a local Phoenix pair against measured capacity and prepare transport."""
+
+import argparse
+from dataclasses import asdict, dataclass
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import uuid
+
+from storage import verity_digest
+
+GIB = 1 << 30
+MIB = 1 << 20
+
+
+@dataclass(frozen=True)
+class Layout:
+    boot_bytes: int
+    state_bytes: int
+    effect: str
+
+
+def layout(geometry: Path, dedicated: int | None) -> Layout:
+    """Read #429 rows; Linux sysfs reports sectors of 512 bytes even on 4K UFS."""
+    rows = geometry.read_text(encoding="ascii").splitlines()
+    if not 1 <= len(rows) <= 512:
+        raise ValueError("invalid inventory count")
+    roles: dict[str, list[int]] = {}
+    disks: dict[str, list[tuple[int, int, int]]] = {}
+    for row in rows:
+        if not re.fullmatch(
+            r"sd[a-z]{1,4} [0-9]{1,6} [0-9]{1,20} [0-9]{1,20} "
+            r"(boot|recovery|dtbo|vbmeta|super|userdata|cache|vbmeta_system|dtbobak|vbmetabak|other)",
+            row,
+        ):
+            raise ValueError("invalid inventory row")
+        disk, part, start, count, role = row.split()
+        n, lo, size = int(part), int(start), int(count)
+        if min(n, lo, size) <= 0 or lo + size >= 1 << 55:
+            raise ValueError("invalid partition extent")
+        ranges = disks.setdefault(disk, [])
+        if any(n == p or (lo < b and a < lo + size) for p, a, b in ranges):
+            raise ValueError("duplicate or overlapping partitions")
+        ranges.append((n, lo, lo + size))
+        roles.setdefault(role, []).append(size * 512)
+
+    def unique(role: str) -> int:
+        if len(roles.get(role, [])) != 1:
+            raise ValueError(f"missing or ambiguous {role}")
+        return roles[role][0]
+
+    if dedicated is not None:
+        if dedicated <= 0 or dedicated % 512:
+            raise ValueError("expected measured dedicated partition bytes")
+        return Layout(
+            unique("boot"),
+            dedicated,
+            "Replaces dedicated volume; keeps Android userdata",
+        )
+    return Layout(
+        unique("boot"),
+        unique("userdata"),
+        "ERASES Android userdata, apps, saves and personal files",
+    )
+
+
+def file_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def embedded(media: Path, name: str) -> bytes:
+    ramdisk = (media / "initramfs.gz").read_bytes()
+    with (media / "boot.img").open("rb") as boot:
+        header = boot.read(4096)
+        magic, kernel, _, length, *_, page, version = struct.unpack_from(
+            "<8s9I", header
+        )
+        dtb = struct.unpack_from("<I", header, 1648)[0]
+        offset = 4096 + ((kernel + 4095) & ~4095)
+        end = offset + ((length + 4095) & ~4095) + ((dtb + 4095) & ~4095)
+        if not kernel or not dtb or os.fstat(boot.fileno()).st_size != end:
+            raise ValueError("unexpected boot image extent")
+        boot.seek(offset)
+        if (magic, page, version, length) != (
+            b"ANDROID!",
+            4096,
+            2,
+            len(ramdisk),
+        ) or boot.read(length) != ramdisk:
+            raise ValueError("boot image and initramfs differ")
+    return subprocess.run(
+        ["cpio", "-i", "--quiet", "--to-stdout", name],
+        input=gzip.decompress(ramdisk),
+        stdout=subprocess.PIPE,
+        check=True,
+    ).stdout
+
+
+def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, object]:
+    disk = media / "state.ext4"
+    size = disk.stat().st_size
+    boot_size = (media / "boot.img").stat().st_size
+    if not 0 < size <= target.state_bytes or not 0 < boot_size <= target.boot_bytes:
+        raise ValueError("state or boot image exceeds measured partition")
+    if reserve < 0:
+        raise ValueError("negative reserve")
+    spec = embedded(media, "state.spec")
+    if spec != (media / "state.spec").read_bytes():
+        raise ValueError("boot and state specification differ")
+    identity, measurement = spec.decode("ascii").splitlines()
+    root_bytes = root.stat().st_size
+    pin = file_hash(root)
+    if embedded(
+        media, "root.spec"
+    ) != f"btrfs\n{root_bytes}\n{pin}\n5\n".encode() or measurement != verity_digest(
+        root
+    ):
+        raise ValueError("boot does not match supplied root")
+    subprocess.run(["e2fsck", "-fn", disk], check=True, stdout=subprocess.DEVNULL)
+    fields = {}
+    for line in subprocess.check_output(
+        ["dumpe2fs", "-h", disk], text=True, env={**os.environ, "LC_ALL": "C"}
+    ).splitlines():
+        key, _, value = line.partition(":")
+        fields[key] = value.strip()
+    block = int(fields["Block size"])
+    if (
+        uuid.UUID(fields["Filesystem UUID"]).hex != identity
+        or block != 4096
+        or int(fields["Block count"]) * block != size
+        or "verity" not in fields["Filesystem features"].split()
+    ):
+        raise ValueError("ext4 UUID, extent or verity feature mismatch")
+    with subprocess.Popen(
+        ["debugfs", "-R", "cat /frame.btrfs", disk], stdout=subprocess.PIPE
+    ) as proc:
+        assert isinstance(proc.stdout, io.BufferedReader)
+        stored = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
+        if proc.wait() or stored != pin:
+            raise ValueError("stored Frame bytes differ")
+    available = (
+        int(fields["Free blocks"]) - int(fields["Reserved block count"])
+    ) * block
+    # SHA-256 packs 128 hashes per 4 KiB page. Include descriptor and slack.
+    pages = root_bytes // block
+    tree = 0
+    while pages > 1:
+        pages = (pages + 127) // 128
+        tree += pages * block
+    return {
+        **asdict(target),
+        "boot_image_bytes": boot_size,
+        "volume_bytes": size,
+        "unused_partition_bytes": target.state_bytes - size,
+        "unprivileged_free_bytes": available,
+        "verity_tree_bytes": tree,
+        "system_reserve_bytes": reserve,
+        "estimated_library_bytes": max(0, available - tree - MIB - reserve),
+        "boot_sha256": file_hash(media / "boot.img"),
+        "root_sha256": pin,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--geometry", type=Path, required=True)
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--fresh-userdata", action="store_true")
+    choice.add_argument("--dedicated-bytes", type=int)
+    parser.add_argument("--media", type=Path)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--reserve-mib", type=int, default=2048)
+    args = parser.parse_args()
+    target = layout(args.geometry, args.dedicated_bytes)
+    if (args.media is None) != (args.root is None):
+        parser.error("supply --media and --root together")
+    if args.media is None:
+        print(
+            json.dumps(
+                {
+                    **asdict(target),
+                    "max_state_gib": min(1024, target.state_bytes // GIB),
+                }
+            )
+        )
+    else:
+        print(
+            json.dumps(
+                inspect(args.media, args.root, target, args.reserve_mib * MIB), indent=2
+            )
+        )
+
+
+if __name__ == "__main__":
+    main()
