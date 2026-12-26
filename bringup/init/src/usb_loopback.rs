@@ -30,6 +30,20 @@ pub const PRODUCT: &str = "Frico virtual loopback";
 pub const LOG_USB: bool = true;
 pub const RECEIPT: &str = KNOWN_RECORD;
 pub const UDC_ATTEMPTS: usize = 5;
+
+// The dummy host fixture observes only its synthetic output.
+pub(crate) struct AcmInput;
+
+impl AcmInput {
+    pub const READ: bool = false;
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn before_report(&mut self, _: &mut File, _: &str) -> Result<(), Stop> {
+        Ok(())
+    }
+    pub fn beacon_sent(&mut self) {}
+}
 const PASS: &[u8] = b"FRICO_USB_LOOPBACK ACM=received NCM_HOST=present NCM_GADGET=present NCM_ADMIN=down IP=disabled DETACH=confirmed\n";
 
 fn fixture_fault(code: &str) -> Stop {
