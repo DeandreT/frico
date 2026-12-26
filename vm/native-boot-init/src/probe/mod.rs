@@ -687,6 +687,8 @@ fn execute_probe(
     // Bidirectional serial handshake (10s bounded wait).
     writeln!(out, "FRICO_VM_HANDSHAKE_READY")?;
     out.flush()?;
+    #[cfg(feature = "android-user")]
+    let mut challenge = String::new();
     let handshake_ok = match read_handshake() {
         HandshakeRead::Timeout => {
             writeln!(out, "FRICO_VM_HANDSHAKE_ERROR=timeout")?;
@@ -702,6 +704,8 @@ fn execute_probe(
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
                 {
                     writeln!(out, "FRICO_VM_HANDSHAKE_PONG={nonce}")?;
+                    #[cfg(feature = "android-user")]
+                    challenge.push_str(nonce);
                     true
                 } else {
                     writeln!(out, "FRICO_VM_HANDSHAKE_ERROR=empty_nonce")?;
@@ -733,6 +737,17 @@ fn execute_probe(
         && ext_xr_ok
         && ext_drv_ok
     {
+        #[cfg(feature = "android-user")]
+        if let Some((start, end)) = crate::android::witness() {
+            writeln!(
+                out,
+                "FRICO_NATIVE_ANDROID={challenge} {start:08x} {end:08x}"
+            )?;
+        } else {
+            writeln!(out, "FRICO_NATIVE_ANDROID_ERROR=handoff")?;
+            writeln!(out, "FRICO_VM_RESULT=FAIL")?;
+            return Ok(ExitCode::from(20));
+        }
         #[cfg(feature = "stock-user")]
         if let Err(reason) = crate::stock_user::verify(out) {
             writeln!(out, "FRICO_NATIVE_USER_ERROR={reason}")?;

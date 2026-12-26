@@ -1,0 +1,1 @@
+console=ttyAMA0,115200 panic=-1 rdinit=/init systemd.log_target=console systemd.log_level=info systemd.show_status=true systemd.crash_reboot=no loglevel=4 FRICO_VM_PROBE_MODE=normal

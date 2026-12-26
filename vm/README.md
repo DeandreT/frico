@@ -140,6 +140,64 @@ same PID exited successfully with no failed user units. This exercises
 manager registration, without interactive login or persistent activation.
 Run the PICO lifecycle separately on its own pinned image.
 
+### Opt-in Android v2 delivery of the stock user session
+
+This Linux x86-64 check uses a separate `android-user` init feature. The
+default native, GPT and diagnostic profiles do not select it. Keep the
+stock user inputs, paired `FRICO_RS_BIN`, offline Cargo cache and static
+AArch64 musl toolchain above. The new verifier is a standalone crate.
+From the repository root, with a private `TARGET` directory:
+
+```sh
+export RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=3
+export RUSTFLAGS="-Zthreads=4 -Clink-arg=-fuse-ld=mold"
+cargo +nightly nextest run --offline --locked --target-dir "$TARGET" \
+  --manifest-path vm/android-verify/Cargo.toml
+cargo +nightly nextest run --offline --locked --target-dir "$TARGET" \
+  --manifest-path vm/native-boot-init/Cargo.toml --features android-user
+cargo +nightly build --release --offline --locked --target-dir "$TARGET" \
+  --manifest-path vm/android-verify/Cargo.toml
+```
+
+Use the reviewed host build once per source/toolchain pairing. Bind that
+executable read-only at `/inputs/android-verify` in the offline sandbox.
+The runner checks its SHA-256 and the installed AOSP `mkbootimg`, certificate
+helper and QEMU 11.1.4 pins. With nested unprivileged Bubblewrap available,
+run `PYTHONPATH=vm:. python3 -B -m unittest tests.test_native_android`.
+The paired tests use synthetic inputs and paused, firmware-free `dumpdtb`
+only. Without the verifier the paired cases skip.
+
+For a separately authorized guest, also bind the qualified `virt_boot.LOADER`
+read-only at `/inputs/u-boot.bin`. Use a private work directory. The operator
+can retain the bounded capture on every exit by passing a fresh
+`AndroidCapture()` to `tests.native_android_qemu.qualify(bundle, inputs,
+work, capture)` and handling it in `finally`. Keep evidence private. The
+equivalent foreground invocation prints only a summary:
+
+```sh
+PYTHONPATH=vm:native/src:. python3 -B vm/tests/native_android_qemu.py \
+  --bundle "$BUNDLE" --inputs-dir "$INPUTS" --work-dir "$WORK"
+```
+
+The fixed machine has two Cortex-A76 CPUs, 768 MiB of RAM and single-threaded
+TCG. The preparation helpers run without the root or firmware. AOSP writes
+the complete image to a memfd. Rust checks the sealed bytes, legacy ID,
+padding and pinned virtual DT. Only QEMU receives the sealed whole-disk
+NVMe root, read-only at both block layers. There is no host kernel, initrd,
+command line, disk writer or image export option.
+
+`bootm 43fff000 43fff000 40000000` uses the live QEMU DT. The raw kernel
+starts at `0x44000000` with resident end `0x4d990000`. The compressed
+bootstrap (at most 16 MiB) starts at `0x4c78d000` in future BSS, followed
+by the 1 MiB virtual DT. Require XIP and relocation before entering Linux:
+ramdisk load address `0x55000000`, header DT address `0x57000000`, final DT
+and ramdisk above `0x60000000` and below relocated U-Boot. At `loglevel=4`
+the guest compares the exact DT bootargs (NUL) and procfs command line
+(newline), PL011 console, PSCI/HVC and relocated initrd bounds. The fresh
+nonce binds those observations to the existing user proof. Require one QMP
+guest shutdown, exit zero within 120 seconds and at most 1 MiB per stream.
+This check makes no physical boot claim.
+
 ## Offline NetworkManager and iwd readiness
 
 For the independently assembled `--include-wifi` variant, use

@@ -15,6 +15,8 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "android-user")]
+mod android;
 mod payload;
 mod probe;
 mod report;
@@ -119,6 +121,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
         return Err("wifi_profile_required");
     }
     let device = options.root_device()?;
+    #[cfg(feature = "android-user")]
+    if !options.stock_user || cfg!(feature = "stock-wifi") || !matches!(device, RootDevice::Whole) {
+        return Err("android_profile_required");
+    }
     let device_id = wait_for_nvme(device)?;
     mount_root(device, device_id, options.overlay)?;
     if options.vendor_default {

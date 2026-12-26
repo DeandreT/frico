@@ -52,8 +52,13 @@ def build_native_bootstrap_initramfs(
     stock_user: bool = False,
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
+    android_user: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(android_user) is not bool or (
+        android_user and (not stock_user or stock_wifi or gpt_root)
+    ):
+        raise NativeBootError("Android requires the whole-disk stock user profile")
     if type(wifi_authorization) is not bool or (wifi_authorization and not stock_wifi):
         raise NativeBootError("Wi-Fi authorization requires stock Wi-Fi")
     if type(stock_wifi) is not bool or (stock_wifi and (not stock_user or gpt_root)):
@@ -276,6 +281,10 @@ def build_native_bootstrap_initramfs(
                 path="init",
                 mode=stat.S_IFREG | 0o755,
                 data=_build_native_guest_init(
+                    output_path.parent, stock_user=True, android_user=True
+                )
+                if android_user
+                else _build_native_guest_init(
                     output_path.parent,
                     stock_user=True,
                     stock_wifi=True,
