@@ -10,7 +10,11 @@ Ordinary `fastboot reboot` received `OKAY`. An independent USB check confirmed t
 
 The stock Android shell exposed unsuffixed `boot`, `recovery`, `dtbo` and `vbmeta` partitions. It reported DTB index 3 and DTBO index 6. No A/B slot suffix appeared. Names such as `bootbak` do not establish a usable second slot. The shell could not read partition starts, sizes or image contents. Neither the Fastboot download limit nor an OTA file length measures installed partition capacity.
 
-On a separate visit, Fastboot reported `boot` at 96 MiB, `recovery` at 100 MiB, `dtbo` at 24 MiB and `vbmeta` at 64 KiB. These capacities apply to the tested headset. Start offsets remain unknown. The slot queries were inconclusive. Standard `fastboot fetch boot` failed at `max-fetch-size`, so no installed image was saved. The loader reported both `unlocked: yes` and `secure: yes`. Write access remains untested.
+On a separate visit, Fastboot reported `boot` at 96 MiB, `recovery` at 100 MiB, `dtbo` at 24 MiB and `vbmeta` at 64 KiB. These capacities apply to the tested headset. Start offsets remain unknown. The slot queries were inconclusive. Standard `fastboot fetch boot` failed at `max-fetch-size`, so no installed image was saved. The loader reported both `unlocked: yes` and `secure: yes`.
+
+**A later `fastboot flash boot` attempt with the #531 trial image returned a remote `FAILED`.** The controller discarded the stage and device message. The record cannot establish whether the download completed, whether the loader received the write command or whether any installed bytes changed. The operator stopped without retrying, rebooting or writing a restoration image. Read-only Fastboot queries still worked. The earlier “not allowed” response and verified Android return apply to the #408 RAM boot attempt only.
+
+If a write fails at an unknown stage, preserve the working Fastboot connection. Record the last acknowledged step, device messages and client exit status before deciding how to recover. The matching b10102 OTA boot image has the reported partition length, but no installed readback established byte equality.
 
 The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/recovery/#booting) describe a RAM boot refusal with an engineering loader. A different loader or build may behave differently. An unlocked Android report says nothing about which Fastboot commands the current endpoint implements.
 
