@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{self, Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HELPER: &str = "/usr/libexec/frico/pico4-monado-standalone";
 const HEARTBEAT: &str = "/run/pico4-fan/state.json";
@@ -28,7 +28,7 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
 }
 
-fn call(args: &[&str]) -> Output {
+fn launcher(args: &[&str]) -> Command {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -38,7 +38,8 @@ fn call(args: &[&str]) -> Output {
         format!("{{\"time\":{now},\"pid\":201,\"duty\":30,\"rpm\":5120,\"error\":null,\"boost\":false,\"sleep\":false}}\n"),
     )
     .unwrap();
-    Command::new(HELPER)
+    let mut command = Command::new(HELPER);
+    command
         .env_clear()
         .env("HOME", "/absent-home")
         .env("PATH", "/usr/bin")
@@ -46,9 +47,93 @@ fn call(args: &[&str]) -> Output {
         .gid(UID)
         .uid(UID)
         .stdin(Stdio::null())
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    command
+}
+
+fn call(args: &[&str]) -> Output {
+    launcher(args).output().unwrap()
+}
+
+fn guarded_launch() {
+    // PID 1 briefly joins the group so the launcher inherits it before exec.
+    fs::create_dir("/groups").unwrap();
+    let result = unsafe {
+        mount(
+            c"none".as_ptr(),
+            c"/groups".as_ptr(),
+            c"cgroup2".as_ptr(),
+            MOUNT_FLAGS,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(
+        result,
+        0,
+        "mount cgroup2: {}",
+        std::io::Error::last_os_error()
+    );
+    let group = Path::new("/groups/frico-pico4-monado.service");
+    fs::create_dir(group).unwrap();
+    fs::write(group.join("cgroup.procs"), "0").unwrap();
+    let mut helper = launcher(&["--", "--fixture", "guarded"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fs::write("/groups/cgroup.procs", "0").unwrap();
+
+    let started = Instant::now();
+    let marker = Path::new("/run/user/1000/stub.pid");
+    while !marker.exists() {
+        assert!(
+            helper.try_wait().unwrap().is_none(),
+            "launcher exited early"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "stub not ready"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid: u32 = fs::read_to_string(marker).unwrap().parse().unwrap();
+    let child = Path::new("/kernel-proc").join(pid.to_string());
+    let status = fs::read_to_string(child.join("status")).unwrap();
+    assert!(status.contains("State:\tS") || status.contains("State:\tR"));
+    assert!(status.contains(&format!("PPid:\t{}\n", helper.id())));
+    assert!(status.contains("Uid:\t1000\t1000\t1000\t1000\n"));
+    for id in [helper.id(), pid] {
+        assert_eq!(
+            fs::read_to_string(format!("/kernel-proc/{id}/cgroup")).unwrap(),
+            "0::/frico-pico4-monado.service\n"
+        );
+    }
+    println!(
+        "FRICO_GUEST_GUARD_RUNNING launcher={} child={pid}",
+        helper.id()
+    );
+    let fault = Instant::now();
+    fs::write("/sys/class/power_supply/battery/temp", "600\n").unwrap();
+    while helper.try_wait().unwrap().is_none() {
+        assert!(fault.elapsed() < Duration::from_secs(18), "guard timeout");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_case(
+        &helper.wait_with_output().unwrap(),
+        2,
+        &[],
+        &["Standalone session stopped: battery empty or above 59 C"],
+        false,
+    );
+    assert!(!child.try_exists().unwrap());
+    assert!(
+        fs::read_to_string(group.join("cgroup.procs"))
+            .unwrap()
+            .is_empty()
+    );
+    println!(
+        "FRICO_GUEST_GUARD_STOPPED exit=2 child=gone elapsed={:?}",
+        fault.elapsed()
+    );
 }
 
 fn assert_case(output: &Output, code: i32, stdout: &[&str], stderr: &[&str], no_wrapper: bool) {
@@ -267,6 +352,7 @@ fn verify() {
         true,
     );
     ready();
+    guarded_launch();
 }
 
 fn main() {

@@ -265,6 +265,55 @@ pub(super) fn fan(root: &Root, now: f64, source: Source) -> Check {
     )
 }
 
+const BATTERY: &str = "/sys/class/power_supply/battery";
+const HOT_LIMIT: i64 = 590;
+
+fn valid_status(status: Option<&str>) -> bool {
+    matches!(
+        status,
+        Some("Charging" | "Discharging" | "Not charging" | "Full")
+    )
+}
+
+pub(super) enum Sample {
+    Dangerous,
+    Unavailable,
+    Protected(f64),
+}
+
+// The gauge temperature is cached by the driver. Never count repeated reads
+// as independent confirmations. One explicit shutdown value suffices.
+pub(super) fn sample(root: &Root, source: Source, now: impl FnOnce() -> f64) -> Sample {
+    let temp = read_int(root, &format!("{BATTERY}/temp"), false);
+    if temp.is_some_and(|t| t > HOT_LIMIT) {
+        return Sample::Dangerous;
+    }
+    let cap = read_int(root, &format!("{BATTERY}/capacity"), false);
+    if cap == Some(0) {
+        return Sample::Dangerous;
+    }
+    let status = root.text(&format!("{BATTERY}/status"), 64, false);
+    if !matches!(cap, Some(1..=100))
+        || !matches!(temp, Some(-500..=HOT_LIMIT))
+        || !valid_status(status.as_deref().map(str::trim))
+        || Service::Battery.observe(root, source).is_err()
+    {
+        return Sample::Unavailable;
+    }
+    let Ok(pid) = Service::Fan.observe(root, source) else {
+        return Sample::Unavailable;
+    };
+    let Ok(state) = fan_state(root) else {
+        return Sample::Unavailable;
+    };
+    let mut errors = Vec::new();
+    check_state(&state, Some(pid), now(), &mut errors);
+    match state.get("time").and_then(Value::as_f64) {
+        Some(stamp) if errors.is_empty() => Sample::Protected(stamp),
+        _ => Sample::Unavailable,
+    }
+}
+
 pub(super) fn battery(root: &Root, source: Source) -> (Check, Vec<String>) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -272,17 +321,14 @@ pub(super) fn battery(root: &Root, source: Source) -> (Check, Vec<String>) {
         .observe(root, source)
         .map_err(|err| errors.push(err))
         .ok();
-    let dir = "/sys/class/power_supply/battery";
+    let dir = BATTERY;
     let cap = read_int(root, &format!("{dir}/capacity"), false);
     let raw_status = root.text(&format!("{dir}/status"), 64, false);
     let status = raw_status
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let valid = matches!(
-        status,
-        Some("Charging" | "Discharging" | "Not charging" | "Full")
-    );
+    let valid = valid_status(status);
     let temp = read_int(root, &format!("{dir}/temp"), false);
     match cap {
         Some(0) => errors.push("battery capacity 0% < upstream empty shutdown threshold (1%, applies even while charging)".to_owned()),
@@ -298,7 +344,7 @@ pub(super) fn battery(root: &Root, source: Source) -> (Check, Vec<String>) {
     match temp {
         None => errors.push(format!("missing or invalid {dir}/temp (upstream battery-guard silently skips >59.0 C shutdown when temp is absent)")),
         Some(t) if t < -500 => errors.push(format!("battery temp {:.1} C is below the plausible minimum (-50.0 C)", t as f64 / 10.0)),
-        Some(t) if t > 590 => errors.push(format!("battery temp {:.1} C > upstream overheat shutdown threshold (59.0 C, applies even while charging)", t as f64 / 10.0)),
+        Some(t) if t > HOT_LIMIT => errors.push(format!("battery temp {:.1} C > upstream overheat shutdown threshold (59.0 C, applies even while charging)", t as f64 / 10.0)),
         Some(t) if t >= 580 => warnings.push(format!("Battery temp {:.1} C reached upstream hot notice threshold (58.0 C; shutdown above 59.0 C).", t as f64 / 10.0)),
         Some(_) => {}
     }

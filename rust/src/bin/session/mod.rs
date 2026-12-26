@@ -7,6 +7,7 @@ mod board;
 mod devices;
 mod drm;
 mod firmware;
+mod guard;
 mod kernel;
 mod power;
 mod root;
@@ -367,7 +368,16 @@ pub(super) fn installed_main() -> ExitCode {
         let _ = report.write_text(&mut io::stderr().lock());
         return ExitCode::from(2);
     };
-    let err = command.args(args.forward).exec();
+    command.args(args.forward);
+    match guard::in_unit(&root) {
+        Some(true) => return guard::launch(root, command),
+        Some(false) => {}
+        None => {
+            eprintln!("Cannot determine standalone session unit membership");
+            return ExitCode::from(2);
+        }
+    }
+    let err = command.exec();
     eprintln!("ERROR: failed to exec {WRAPPER}: {err}");
     ExitCode::from(126)
 }
