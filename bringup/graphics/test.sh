@@ -16,7 +16,7 @@ if [[ $# == 1 ]]; then
         --ro-bind "$PWD/overlay/usr/libexec" /frame/usr/libexec \
         --tmpfs /frame/tmp --tmpfs /tmp --tmpfs /run --dir /etc --dev /dev \
         --proc /proc --setenv SYSTEMD_UNIT_PATH /run: \
-        --setenv SYSTEMD_ENVIRONMENT_GENERATOR_PATH /dev/null \
+        --dir /empty --setenv SYSTEMD_ENVIRONMENT_GENERATOR_PATH /empty \
         systemd-analyze --root=/frame --generators=no --man=no --recursive-errors=no \
         verify sddm.service frico-pico4-panel.service
 fi
