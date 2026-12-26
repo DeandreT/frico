@@ -26,6 +26,13 @@ Pass `--overlay "$WORK/status-overlay"` alongside the other overlays to
 `bringup/full/pack.py`. The unit starts with `sysinit.target` so it can report
 while the OS is still starting. It skips machines without the loader's port.
 
+## Optional installed references
+
+The separate [UFS overlay](../ufs/README.md) adds a fixed, encrypted export
+on this same connection. Without the helper the service returns unavailable.
+The operator must finish the transfer before any other query and obtain a
+fresh status challenge for reboot.
+
 ## Query the booted OS
 
 Use a trusted direct connection. After `feed.feed(fd, stream, pin)` returns,

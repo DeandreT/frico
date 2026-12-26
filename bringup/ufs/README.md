@@ -13,7 +13,7 @@ storage. The host needs Python 3.11+ with `cryptography`. From `bringup/ufs`:
 ```sh
 umask 077
 mkdir -m 700 "$CAPTURE"
-python3 -B -c 'from receive import prepare, Path; import sys; prepare(Path(sys.argv[1]))' "$CAPTURE"
+python3 -B -c 'from receive import prepare; from pathlib import Path; import sys; prepare(Path(sys.argv[1]))' "$CAPTURE"
 RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
   cargo +nightly build --offline --locked --release --target-dir "$WORK/target" \
     --target aarch64-unknown-linux-musl
@@ -22,7 +22,8 @@ install -m 755 "$WORK/target/aarch64-unknown-linux-musl/release/ufs-export" \
 ```
 
 Include **only** `--overlay "$CAPTURE/overlay"` alongside the full-root
-status overlay in the trusted temporary image. Keep `owner.pem` on the host;
+status overlay built with the UFS hook in the trusted temporary image.
+The static exporter needs no guest crypto packages. Keep `owner.pem` on the host;
 never include the parent directory in any image. Use a fresh recipient per
 capture. Verify the temporary image and root before use.
 
@@ -33,7 +34,7 @@ to finish, pause other requests. Import `receive` from this directory and call
 `receive.receive(fd, Path(capture))` once on the same open raw ACM connection.
 It restores the descriptor settings. Do not start a second serial client.
 Keep the headset directly connected to the trusted host. Recheck status before
-requesting reboot. If interrupted, let the bounded sender finish or time out
+requesting reboot. If interrupted, let the sender finish or time out (285 s)
 before reusing the port. A partial transfer cannot be resumed.
 
 The recipient public key is fixed in the overlay. The guest wraps a fresh

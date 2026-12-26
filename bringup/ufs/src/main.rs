@@ -205,6 +205,9 @@ fn export(
 }
 
 fn main() -> io::Result<()> {
+    // Bound exclusive use of the status port even if the reader disappears.
+    // SAFETY: this single-purpose process owns its timer and uses default SIGALRM.
+    unsafe { libc::alarm(285) };
     let key = RsaPublicKey::from_public_key_der(&fs::read("/usr/lib/frico/ufs-recipient.der")?)
         .map_err(|_| invalid())?;
     let sys = Path::new("/sys");

@@ -3,12 +3,14 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import sys
+import termios
 import threading
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidTag  # ty: ignore[import-not-found]
 from receive import LIMITS, MAGIC, prepare, receive
 
 
@@ -29,6 +31,27 @@ def transfer(base: Path, data: bytes) -> str:
         thread.join()
 
 
+def serial_transfer(base: Path, data: bytes) -> None:
+    peer, host = os.openpty()
+    original = termios.tcgetattr(host)
+
+    def serve() -> None:
+        assert os.read(peer, len(MAGIC)) == MAGIC
+        remaining = memoryview(data)
+        while remaining:
+            remaining = remaining[os.write(peer, remaining) :]
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        assert receive(host, base, timeout=15) == "images"
+        assert termios.tcgetattr(host) == original and os.get_blocking(host)
+    finally:
+        os.close(host)
+        thread.join()
+        os.close(peer)
+
+
 def verify(base: Path) -> None:
     assert transfer(base, (base / "missing").read_bytes()) == "inventory-only"
     data = (base / "stream").read_bytes()
@@ -46,7 +69,7 @@ def verify(base: Path) -> None:
         else:
             raise AssertionError("accepted incomplete or modified stream")
         assert set(base.iterdir()) == before
-    assert transfer(base, data) == "images"
+    serial_transfer(base, data)
     dest = base / "images"
     assert "persist" not in (dest / "geometry.txt").read_text()
     results = json.loads((dest / "installed.json").read_text())

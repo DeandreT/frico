@@ -41,6 +41,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/full/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
+"bringup/ufs/**/*.py" = "py311"
 "native/**/*.py" = "py311"
 "src/frico/__init__.py" = "py310"
 "src/frico/__main__.py" = "py310"
@@ -128,6 +129,10 @@ roots = ["bringup/kernel", "board", "system/src", "src"]
 [tool.frico.python-quality.groups.cli]
 include = ["src/frico/**/*.py"]
 roots = ["src"]
+
+[tool.frico.python-quality.groups.bringup-ufs]
+include = ["bringup/ufs/**/*.py"]
+roots = ["bringup/ufs"]
 
 [tool.frico.python-quality.groups.graphics]
 include = ["graphics/**/*.py"]

@@ -80,11 +80,27 @@ fn state() -> io::Result<String> {
     Ok(String::from_utf8_lossy(value).into_owned())
 }
 
+fn export_ufs(tty: &mut File) -> io::Result<()> {
+    use std::process::Stdio;
+    // Keep this loop the sole reader. Only the fixed optional helper writes
+    // the encrypted reply; never pass peer-controlled arguments or stderr.
+    let result = Command::new("/usr/lib/frico/ufs-export")
+        .stdin(Stdio::null())
+        .stdout(tty.try_clone()?)
+        .stderr(Stdio::null())
+        .status();
+    if !result.is_ok_and(|s| s.success()) {
+        tty.write_all(b"FRICO_UFS_NO\n")?;
+    }
+    Ok(())
+}
+
 fn serve(
     mut tty: File,
     observe: impl Fn() -> io::Result<String>,
     audio: fn() -> String,
     services: fn() -> String,
+    export: fn(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     raw(&tty)?;
     let mut pending = None;
@@ -103,7 +119,10 @@ fn serve(
                 }
                 continue;
             }
-            if let Some((op, id)) = std::str::from_utf8(&line)
+            if line == b"FRICO_UFS_V1" {
+                pending = None;
+                export(&mut tty)?;
+            } else if let Some((op, id)) = std::str::from_utf8(&line)
                 .ok()
                 .and_then(|s| s.split_once(' '))
                 && id.len() == 16
@@ -142,7 +161,7 @@ fn main() -> io::Result<()> {
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(endpoint()?)?;
-    serve(tty, state, probes::audio, probes::services)?;
+    serve(tty, state, probes::audio, probes::services, export_ufs)?;
     if !Command::new("/usr/bin/systemctl")
         .args(["--no-block", "reboot"])
         .status()?

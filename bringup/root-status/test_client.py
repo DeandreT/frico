@@ -38,6 +38,11 @@ def exercise_pty() -> None:
     os.write(0, b"FRICO_PID1_REBOOT_NORMAL\n" + b"x" * 300 + b"\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    os.write(0, b"FRICO_UFS_V1\n")
+    assert os.read(0, 4) == b"\x00\xff\n\r"
+    # Export invalidates the previous reboot challenge.
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    assert client.status(0, 3) == "degraded"
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\r\n")
     assert client.reboot(0, 3) == "degraded"
 

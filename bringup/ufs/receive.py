@@ -12,9 +12,10 @@ import termios
 import time
 import tty
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+# The standalone capture host supplies cryptography outside the CLI quality lock.
+from cryptography.hazmat.primitives import hashes, serialization  # ty: ignore[import-not-found]
+from cryptography.hazmat.primitives.asymmetric import padding, rsa  # ty: ignore[import-not-found]
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # ty: ignore[import-not-found]
 
 LIMITS = {"boot": 128, "recovery": 128, "dtbo": 32, "vbmeta": 8}
 CHUNK = 1024 * 1024
@@ -103,7 +104,12 @@ def receive(fd: int, directory: Path, timeout: float = 300) -> str:
             if original is not None:
                 tty.setraw(fd, termios.TCSANOW)
             os.set_blocking(fd, False)
-            if os.write(fd, MAGIC) != len(MAGIC) or take(len(MAGIC)) != MAGIC:
+            if os.write(fd, MAGIC) != len(MAGIC):
+                raise OSError("short UFS request")
+            reply = take(len(MAGIC))
+            if reply == b"FRICO_UFS_NO\n":
+                raise OSError("UFS export unavailable")
+            if reply != MAGIC:
                 raise ValueError("unexpected UFS reply")
             cipher = AESGCM(
                 key.decrypt(
@@ -120,7 +126,7 @@ def receive(fd: int, directory: Path, timeout: float = 300) -> str:
                     raise ValueError("invalid record size")
                 nonce = seq.to_bytes(12, "big")
                 seq += 1
-                return cipher.decrypt(nonce, take(size), None)
+                return bytes(cipher.decrypt(nonce, take(size), None))
 
             geometry = record()
             sizes = _geometry(geometry)
