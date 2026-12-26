@@ -200,8 +200,11 @@ struct TreeSpec {
     memory_extra: Option<(Vec<u8>, Vec<u8>)>,
     memreserves: Vec<(u64, u64)>,
     static_reserved: Vec<(u64, u64)>,
+    single_child: bool,
+    ordinary: Option<u64>,
     disabled_reserved: Option<(u64, u64)>,
     dynamic_size: Option<u64>,
+    heap: bool,
     reserved_ranges_prop: Option<Vec<u8>>,
     ufs_host_status: Vec<u8>,
     ufs_phy_status: Vec<u8>,
@@ -225,8 +228,11 @@ impl TreeSpec {
             memory_extra: None,
             memreserves: Vec::new(),
             static_reserved: Vec::new(),
+            single_child: false,
+            ordinary: None,
             disabled_reserved: None,
             dynamic_size: None,
+            heap: false,
             reserved_ranges_prop: Some(Vec::new()),
             ufs_host_status: b"disabled\0".to_vec(),
             ufs_phy_status: b"disabled\0".to_vec(),
@@ -275,6 +281,7 @@ impl TreeSpec {
             fdt.end_node();
         }
         if !self.static_reserved.is_empty()
+            || self.heap
             || self.disabled_reserved.is_some()
             || self.dynamic_size.is_some()
         {
@@ -284,10 +291,13 @@ impl TreeSpec {
             if let Some(ref ranges) = self.reserved_ranges_prop {
                 fdt.prop(b"ranges", ranges);
             }
-            if !self.static_reserved.is_empty() {
-                fdt.begin(b"static-tz@100900000");
-                fdt.prop(b"reg", &tuples_2x2(&self.static_reserved));
-                fdt.prop(b"no-map", b"");
+            let width = if self.single_child { usize::MAX } else { 1 };
+            for entries in self.static_reserved.chunks(width) {
+                fdt.begin(format!("static-tz@{:x}", entries[0].0).as_bytes());
+                fdt.prop(b"reg", &tuples_2x2(entries));
+                if Some(entries[0].0) != self.ordinary {
+                    fdt.prop(b"no-map", b"");
+                }
                 fdt.end_node();
             }
             if let Some((addr, size)) = self.disabled_reserved {
@@ -296,7 +306,15 @@ impl TreeSpec {
                 fdt.prop(b"status", b"disabled\0");
                 fdt.end_node();
             }
-            if let Some(size) = self.dynamic_size {
+            if self.heap {
+                fdt.begin(b"adsp-rpc-heap");
+                fdt.prop(b"compatible", b"shared-dma-pool\0");
+                fdt.prop(b"reusable", b"");
+                fdt.prop(b"size", &0xc00000u64.to_be_bytes());
+                fdt.prop(b"alignment", &0x400000u64.to_be_bytes());
+                fdt.prop(b"alloc-ranges", &tuples_2x2(&[(0, 0xffffffff)]));
+                fdt.end_node();
+            } else if let Some(size) = self.dynamic_size {
                 fdt.begin(b"dynamic-cma");
                 fdt.prop(b"size", &size.to_be_bytes());
                 fdt.prop(b"alignment", &0x10_0000u64.to_be_bytes());
@@ -521,6 +539,111 @@ fn assert_refused(out: &Output, expected_substring: &str) {
         !stderr.contains("do-not-echo"),
         "private path/value leaked in stderr: `{stderr}`"
     );
+}
+
+#[test]
+fn phoenix_heap_header_collision() {
+    let base = 0x8000_0000u64;
+    let mut spec = TreeSpec {
+        heap: true,
+        ..TreeSpec::packaged()
+    };
+    let stage = TestStage::new(&spec.build());
+    let rd = base + 0x0100_0000;
+    let end = rd + stage.ramdisk_len;
+    let dt = base + 0x0200_0000;
+    spec.include_chosen = true;
+    spec.chosen_initrd = Some((rd.to_be_bytes().to_vec(), end.to_be_bytes().to_vec()));
+    spec.banks = vec![(base, 0x0400_0000)];
+    let tree = stage.root.join("final.dtb");
+    let evidence = stage.root.join("ranges.json");
+    let verify = |spec: &TreeSpec, header: u64, length: u64, valid: bool| {
+        let mut spec = spec.clone();
+        spec.memreserves = vec![(header, length)];
+        let &(last, size) = spec.banks.last().unwrap();
+        let bytes = spec.build();
+        // These cases use a single continuous exclusion including the header.
+        let reserved_end = spec
+            .static_reserved
+            .iter()
+            .map(|&(addr, size)| addr + size)
+            .fold(header + length, u64::max);
+        let ranges = json!({
+            "kernel_addr": base + 0x80000,
+            "ramdisk_span": [rd, end],
+            "dtb_span": [dt, dt + bytes.len() as u64],
+            "ram_banks": [[base, last + size]],
+            "reserved_ranges": [[header, reserved_end]],
+        });
+        fs::write(&evidence, ranges.to_string()).unwrap();
+        fs::write(&tree, bytes).unwrap();
+        let ev = evidence.to_str().unwrap();
+        assert!(
+            stage
+                .verify_cli(&["--handoff-evidence", ev])
+                .status
+                .success()
+        );
+        let out = stage.verify_cli(&[
+            "--handoff-evidence",
+            ev,
+            "--handoff-dtb",
+            tree.to_str().unwrap(),
+        ]);
+        if !valid {
+            assert_refused(
+                &out,
+                "dynamic allocation may overlap header-only reservation",
+            );
+            return;
+        }
+        assert!(out.status.success(), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            report["handoff_comparison"]["physical_handoff_verified"],
+            false
+        );
+        assert_eq!(
+            report["handoff_comparison"]["final_dtb"]["dynamic_reservations"],
+            1
+        );
+    };
+    // [0x83400000, 0x84000000) is a whole eligible placement.
+    verify(&spec, 0x8390_0000, 0x2000, false);
+    // A top-down candidate below the exclusive 0xffffffff limit.
+    spec.banks = vec![(base, 0x8000_0000)];
+    verify(&spec, 0xff80_0000, 0x1000, false);
+    verify(&spec, 0xffc0_0000, 0x1000, true);
+    // An earlier ordinary reservation blocks the entire overlapping no-map
+    // child, exposing the first page to [0xff000000, 0xffc00000).
+    let mut ordered = spec.clone();
+    ordered.ordinary = Some(0xffc0_0000);
+    ordered.static_reserved = vec![(0xffc0_0000, 0x1000), (0xff80_0000, 0x401000)];
+    verify(&ordered, 0xff80_0000, 0x1000, false);
+    ordered.static_reserved.reverse();
+    verify(&ordered, 0xff80_0000, 0x1000, true);
+    ordered.static_reserved.reverse();
+    ordered.static_reserved[1].1 = 0x400000; // touching only
+    verify(&ordered, 0xff80_0000, 0x1000, true);
+    ordered.static_reserved[1].1 = 0x3ff000; // disjoint, one-page gap cannot fit the heap
+    verify(&ordered, 0xff80_0000, 0x400000, true);
+    ordered.ordinary = Some(0xff80_0000);
+    ordered.static_reserved.reverse();
+    ordered.static_reserved[0].1 = 0x401000;
+    verify(&ordered, 0xff80_0000, 0x1000, true); // ordinary coverage survives
+    // The whole candidate spans adjacent bank tuples.
+    spec.banks = vec![(base, 0x0380_0000), (0x8380_0000, 0x0080_0000)];
+    verify(&spec, 0x8390_0000, 0x2000, false);
+    let header = 0x833f_f000;
+    spec.disabled_reserved = Some((header, 0x2000));
+    verify(&spec, header, 0x2000, false);
+    spec.static_reserved = vec![(header, 0x1000)];
+    verify(&spec, header, 0x2000, false);
+    spec.static_reserved.push((header + 0x1000, 0x1000));
+    spec.single_child = true;
+    verify(&spec, header, 0x2000, false);
+    spec.single_child = false;
+    verify(&spec, header, 0x2000, true);
 }
 
 #[test]
@@ -777,6 +900,13 @@ fn direct_cli_handoff_dtb_consistency_and_controls() {
     const THERMAL_ERROR: &str =
         "handoff DTB: required Phoenix thermal declarations are missing or changed";
     for (mutated, expected_err) in [
+        (
+            TreeSpec {
+                single_child: true,
+                ..final_spec.clone()
+            },
+            "dynamic allocation may overlap header-only reservation",
+        ),
         (
             TreeSpec {
                 first_input: None,

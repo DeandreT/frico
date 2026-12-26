@@ -9,6 +9,8 @@ use crate::arm64::Kernel;
 use crate::fdt::{Dtb, HandoffDtb};
 use crate::{Error, M2, MAX_DTB, MIB, PAGE, PHYS_LIMIT, Result, require};
 
+mod dynamic;
+
 pub(crate) const MAX_EVIDENCE: usize = 16 * 1024;
 const MAX_RANGES: usize = 128;
 const GIB: u64 = 1024 * MIB as u64;
@@ -450,13 +452,19 @@ pub(crate) fn compare_handoff(
             spans_covered_by(&dtb.reserved, &final_reserved),
             "handoff DTB: final DTB omits a packaged DT static reservation",
         )?;
+        dynamic::check(
+            &final_ram,
+            &final_tree.early_static,
+            &final_tree.reserved[..final_tree.memreserve_entries],
+            &final_tree.dynamic_reservations,
+        )?;
         Some(HandoffDtbReport {
             consistency_only: true,
             dtb_bytes: final_tree.byte_len,
             ram_banks: final_tree.ram.len(),
             memreserve_entries: final_tree.memreserve_entries,
             static_reserved_memory_entries: final_tree.static_reserved_memory_entries,
-            dynamic_reservations: final_tree.dynamic_reservations,
+            dynamic_reservations: final_tree.dynamic_reservations.len(),
             chosen_bootargs_present: final_tree.chosen_bootargs_present,
             physical_handoff_verified: false,
         })

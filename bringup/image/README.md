@@ -269,7 +269,20 @@ conservative subset rather than guessing loader behavior:
   (including ambiguous payload-owned reservations). Active dynamic children
   declaring `size` without `reg` are validated and counted separately in
   `handoff_comparison.final_dtb.dynamic_reservations` without assuming a
-  resolved address.
+  resolved address. [Phoenix Linux processes header reservations after
+  dynamic allocation](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/of/fdt.c#L495-L517).
+  The final-DTB comparison refuses a whole aligned placement that could touch
+  a `/memreserve/` byte in RAM outside the [first `reg` tuple of each active
+  static child](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/of/of_reserved_mem.c#L152-L178).
+  If a `no-map` span overlaps an earlier ordinary first tuple, Linux can
+  [decline the whole span](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/of/of_reserved_mem.c#L125-L136).
+  The check gives that span no early protection. All tuples still count
+  toward the evidence comparison. The check considers
+  each `alloc-ranges` window separately (all RAM if absent), without relying
+  on allocation order or other early allocations to prevent a collision.
+  Omitted alignment defaults to 64 bytes. A window ending at memblock's
+  special limit value `1` is treated as unrestricted. Excessive interval
+  comparisons fail closed.
 
 When `--handoff-dtb` succeeds, `handoff_comparison.kind` is
 `"caller-supplied-final-dtb-consistency"` and `handoff_comparison.final_dtb`

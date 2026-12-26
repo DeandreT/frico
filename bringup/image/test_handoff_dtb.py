@@ -745,10 +745,20 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 make_good(dynamic_size=0),
                 make_good(dynamic_align=0x3000),
                 make_good(dynamic_alloc_ranges=((base, 0),)),
+                make_good(dynamic_alloc_ranges=((0, 1),)),
             ):
                 self._exact_refusal(
                     _invoke(write_pair(bad_tree), f.fake_audit), _POLICY
                 )
+
+            # The first eligible byte with omitted alignment is header + 64.
+            for length, code in ((63, 0), (64, 1)):
+                tree = make_good(
+                    dynamic_size=1,
+                    dynamic_align=None,
+                    dynamic_alloc_ranges=((base + 0x00900001, length),),
+                )
+                self.assertEqual(_invoke(write_pair(tree), f.fake_audit)[0], code)
 
             # Malformed / truncated / trailing bytes FDT structure refusals.
             for corrupt in (
@@ -1027,6 +1037,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             rd_end = rd_start + rd_len
             compiled = f.root / "realistic-final-do-not-echo.dtb"
             sensors = thermal.Thermal(20)
+            window = "alloc-ranges = <0x1 0x01200000 0x0 0x00800000>;"
             source = f"""/dts-v1/;
 /memreserve/ 0x0000000100900000 0x0000000000001000;
 / {{
@@ -1070,6 +1081,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         }};
 
         adsp_cma {{
+            {window}
             size = <0x0 0x00200000>;
             alignment = <0x0 0x00100000>;
             reusable;
@@ -1191,6 +1203,10 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             for case, t, valid in thermal.adc_cases(20):
                 with self.subTest(adc=case):
                     compare(compile_tree(usb_fixture.Usb(), t), valid, thermal.ERROR)
+
+            # Unrestricted [base+8 MiB, base+10 MiB) can cover the header at +9 MiB.
+            source = source.replace(window, "")
+            compare(compile_tree(usb_fixture.Usb(), sensors), False, _POLICY)
 
 
 if __name__ == "__main__":
