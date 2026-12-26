@@ -116,6 +116,27 @@ def frame_jobs(paths: set[str]) -> list[CpioEntry]:
         )
     )
 
+    # Check the running kernel, not the Frame recovery kernel. Keep the
+    # stock modprobe and its errors even for an unindexed module file.
+    loader = "private/etc/systemd/system/steamvr-v4l2loopback.service.d"
+    if loader not in paths:
+        guards.append(CpioEntry(loader, stat.S_IFDIR | 0o755))
+    name = f"{loader}/70-phoenix-provider.conf"
+    if name in paths:
+        raise ValueError("conflicting loopback provider condition")
+    guards.append(
+        CpioEntry(
+            name,
+            stat.S_IFREG | 0o644,
+            b"[Service]\n"
+            b"ExecCondition=/usr/bin/bash -O globstar -O extglob -c '"
+            b"[[ -d /sys/module/v4l2loopback ]] || "
+            b"/usr/bin/modinfo -F filename v4l2loopback >/dev/null 2>&1 || "
+            b'compgen -G "/usr/lib/modules/%v/**/v4l2loopback.ko?(.gz|.xz|.zst)"'
+            b"'\n",
+        )
+    )
+
     # The stock forwarder restarts unconditionally and opens video99 by
     # number. Only start it with the loopback module and a virtual output.
     user = "private/etc/systemd/user"
