@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the bonded PICO 4 DSI panel modes
+ConditionFirmware=device-tree-compatible(pico,phoenix)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=8s
+ExecStart=/usr/libexec/frico/pico4-panel-probe
