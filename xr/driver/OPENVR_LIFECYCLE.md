@@ -60,6 +60,19 @@ Frame's compositor action manifest. This does not run the compositor or
 verify hardware, tracking or a visible click. Never stage this initramfs
 or host in a production image.
 
+After HMD activation in each scenario, the host requests `IVRDisplayComponent_003`
+and compares its window and eye viewports with the
+[bonded Sharp modes](../../graphics/tests/fixtures/modes_pico4_full.txt).
+The pinned plugin reports a 4320×2160 window at `(1920,0)`. The connector
+mode specifies the extent only. The left and right 2160×2160 viewports start
+at `(0,0)` and `(2160,0)` within the output. The recommended 3024×3024
+intermediate render target per eye is separate from those visible pixels.
+The host checks the HMD's
+`Prop_DisplayFrequency_Float` against the nominal 72 and 90 Hz modes and
+checks that `Prop_DisplayAvailableFrameRates_Float_Array` advertises both.
+These are driver declarations. The fixture does not select a connector,
+switch refresh rates or present a frame.
+
 For an independent public client, kernel evdev input and sensor loss under
 the installed Valve server, see the [private server test](PICO_SERVER.md).
 

@@ -18,13 +18,63 @@
 #include <unistd.h>
 #include "pico4_ssc.h"
 #include "pico4_station.h"
+#include <openvr/openvr_driver.h>
 
+static void headset_property(uint64_t, const vr::PropertyWrite_t &);
 static void headset_component(uint64_t, const char *, uint64_t);
 static void headset_update(uint64_t, bool);
 #define FRICO_HEADSET_KEYS_TEST
 #include "../src/frico_openvr_lifecycle.cpp"
 
 static void *hmd, *provider;
+static float frequency, rates[2];
+static bool runtime_change;
+static void headset_property(uint64_t container, const vr::PropertyWrite_t &p) {
+    if (container != 1) return; // HMD index zero maps to property container one.
+    auto capture = [&](auto &value, vr::PropertyTypeTag_t tag) {
+        assert(p.writeType == vr::PropertyWrite_Set && p.unTag == tag);
+        assert(p.pvBuffer && p.unBufferSize == sizeof(value));
+        memcpy(&value, p.pvBuffer, sizeof(value));
+    };
+    if (p.prop == vr::Prop_DisplayFrequency_Float)
+        capture(frequency, vr::k_unFloatPropertyTag);
+    if (p.prop == vr::Prop_DisplayAvailableFrameRates_Float_Array)
+        capture(rates, vr::k_unFloatPropertyTag);
+    if (p.prop == vr::Prop_DisplaySupportsRuntimeFramerateChange_Bool)
+        capture(runtime_change, vr::k_unBoolPropertyTag);
+}
+
+static void check_display() {
+    auto *device = static_cast<vr::ITrackedDeviceServerDriver *>(hmd);
+    // Phoenix uses _003. Its added inverse-distortion method follows the
+    // public geometry methods declared by the pinned host SDK.
+    auto *display = static_cast<vr::IVRDisplayComponent *>(
+        device->GetComponent(vr::IVRDisplayComponent_Version3));
+    printf("DISPLAY %s present=%d frequency=%.6f Hz rates=%g,%g runtime-change=%d\n",
+           vr::IVRDisplayComponent_Version3, !!display, frequency, rates[0], rates[1], runtime_change);
+    assert(display);
+    int32_t x = -1, y = -1;
+    uint32_t w = 0, h = 0, rw = 0, rh = 0;
+    display->GetWindowBounds(&x, &y, &w, &h);
+    display->GetRecommendedRenderTargetSize(&rw, &rh);
+    printf("DISPLAY bounds=%d,%d %ux%u recommended-per-eye=%ux%u\n", x, y, w, h, rw, rh);
+    // DRM modes specify an extent, not a desktop window position.
+    bool match = w == 4320 && h == 2160;
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t left = UINT32_MAX, top = UINT32_MAX, width = 0, height = 0;
+        display->GetEyeOutputViewport(i ? vr::Eye_Right : vr::Eye_Left,
+                                      &left, &top, &width, &height);
+        printf("DISPLAY %s=%u,%u %ux%u\n", i ? "right" : "left", left, top, width, height);
+        match &= left == i * 2160 && top == 0 && width == 2160 && height == 2160;
+    }
+    // Bonded Sharp LS026B3SA: graphics/tests/fixtures/modes_pico4_full.txt.
+    // The render recommendation is independent of the visible pixel grid.
+    assert(match && rw && rh);
+    assert((rates[0] == 72 && rates[1] == 90) || (rates[0] == 90 && rates[1] == 72));
+    // The driver converts a whole-nanosecond frame interval to float Hz.
+    assert((frequency > 89.99f && frequency < 90.01f) ||
+           (frequency > 71.99f && frequency < 72.01f));
+}
 static int hands, lookups, connected;
 static bool ble;
 static int pipes[2];
@@ -162,6 +212,7 @@ static void exercise(const void *, void *context) {
     int activation = frico_lifecycle_activate(hmd, 0);
     printf("Activate=%d\n", activation);
     assert(activation == 0);
+    check_display();
     assert(handles[0] && handles[1] && handles[2]);
     expect(4, ble ? 3 : 0);
     if (ble) {
