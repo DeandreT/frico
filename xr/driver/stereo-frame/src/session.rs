@@ -378,14 +378,50 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "fex-stereo")]
+    fn checkpoint(&self, step: u32) -> Result<(), &'static str> {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let [left, right] = &self.eyes;
+        let record = format!(
+            "{step} {} {} {} {} {} {} {}",
+            std::process::id(),
+            left.images.len(),
+            right.images.len(),
+            self.instance.sizes[0][0],
+            self.instance.sizes[0][1],
+            self.instance.sizes[1][0],
+            self.instance.sizes[1][1]
+        );
+        let path = format!("/run/gfx/step-{step}");
+        fs::write("/run/gfx/pending", record)
+            .and_then(|()| fs::rename("/run/gfx/pending", &path))
+            .map_err(|_| "publish stereo checkpoint")?;
+        let ack = format!("{path}.ack");
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end {
+            if std::path::Path::new(&ack).is_file() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Err("stereo inspection deadline")
+    }
+
     fn render_stereo(
         &mut self,
         gpu: &Gpu<'_>,
         options: &mut Options,
         report: &mut Report,
     ) -> Result<(), &'static str> {
+        #[cfg(feature = "fex-stereo")]
+        self.checkpoint(0)?;
         for eye in 0..2 {
             self.create_swapchain(eye, true, report)?;
+            #[cfg(feature = "fex-stereo")]
+            self.checkpoint(eye as u32 + 1)?;
         }
         let renderer = Renderer::create(gpu, self.format, &self.eyes)?;
         self.create_spaces()?;
@@ -464,6 +500,10 @@ impl<'a> Session<'a> {
             report.frames.push(frame);
             if !submitted {
                 return Err("stereo frame render/readback/submission failed");
+            }
+            #[cfg(feature = "fex-stereo")]
+            if report.rendered_frames_submitted == 1 {
+                self.checkpoint(3)?;
             }
             #[cfg(feature = "audio-barrier")]
             if report.rendered_frames_submitted == 1 {

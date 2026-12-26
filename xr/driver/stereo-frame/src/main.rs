@@ -5,6 +5,12 @@ compile_error!("features `visible-capture` and `audio-barrier` are mutually excl
 
 extern crate alloc;
 
+#[cfg(all(
+    feature = "fex-stereo",
+    any(feature = "audio-barrier", feature = "visible-capture")
+))]
+compile_error!("fex-stereo requires the isolated two-frame protocol");
+
 mod abi;
 #[cfg(feature = "audio-barrier")]
 mod audio_barrier;
