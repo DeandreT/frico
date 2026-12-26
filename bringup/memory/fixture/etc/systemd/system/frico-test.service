@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Measure temporary home in an isolated Phoenix guest
+DefaultDependencies=no
+Wants=frico-compressed-home.service
+After=frico-compressed-home.service
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TimeoutStartSec=15min
+ExecStart=/usr/libexec/frico/test-compressed-home

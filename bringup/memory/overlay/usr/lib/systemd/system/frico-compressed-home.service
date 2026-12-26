@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Compress the temporary Phoenix home before SteamOS initializes it
+DefaultDependencies=no
+After=local-fs-pre.target
+Before=local-fs.target systemd-tmpfiles-setup.service steamos-create-homedir.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/frico/compressed-home
+RemainAfterExit=yes
+TimeoutStartSec=60s

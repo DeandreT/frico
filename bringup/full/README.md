@@ -45,6 +45,10 @@ gadget on the controller already bound to the initramfs ACM function.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
 applications and swap. All volatile changes disappear on shutdown.
 
+For the Frame client's first unpack, add `--overlay bringup/memory/overlay`
+to use a [compressed writable home](../memory/README.md) in RAM. The stock
+home creator and client updater still run against `/home`.
+
 ## Transfer
 
 Have the feeder ready before a temporary boot. Select the actual Phoenix root
