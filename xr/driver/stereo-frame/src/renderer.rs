@@ -234,7 +234,26 @@ impl<'a> Renderer<'a> {
         if width == 0 || height == 0 {
             return Draw::Complete(false);
         }
+        #[cfg(not(feature = "fex-visible"))]
         let pattern = Pattern::new(eye, width, height);
+        #[cfg(feature = "fex-visible")]
+        let pattern = {
+            static WORDS: std::sync::OnceLock<Option<[u8; 8]>> = std::sync::OnceLock::new();
+            let Some(bytes) =
+                WORDS.get_or_init(|| std::fs::read("/challenge").ok()?.try_into().ok())
+            else {
+                return Draw::Complete(false);
+            };
+            if (width, height) != (896, 1007) {
+                return Draw::Complete(false);
+            }
+            let start = eye * 4;
+            let word = u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
+            if word & 0x81000081 != 1 {
+                return Draw::Complete(false);
+            }
+            Pattern::guarded(eye, word)
+        };
         if !self.record(attachment, &pattern, width, height) {
             return Draw::Complete(false);
         }
@@ -351,8 +370,31 @@ impl<'a> Renderer<'a> {
                 let bg_clear = color_clear(pattern.background);
                 call!(vk.clear_attachments; self.command, 1, &bg_clear, bg_count, bg_rects.as_ptr());
             }
-            let center = color_clear(pattern.center);
-            call!(vk.clear_attachments; self.command, 1, &center, 1, &center_rect);
+            #[cfg(feature = "fex-visible")]
+            for alternate in [false, true] {
+                // Only two bridge calls for the grid. Rectangles are disjoint,
+                // so batching by color cannot expose an intermediate clear.
+                let mut tiles = [center_rect; 32];
+                let mut count = 0;
+                let mut color = pattern.center;
+                for index in 0..32 {
+                    let cell = pattern.cell(index);
+                    if (cell != pattern.center) == alternate {
+                        color = cell;
+                        tiles[count] = challenge_rect(pattern, index);
+                        count += 1;
+                    }
+                }
+                if count != 0 {
+                    let clear = color_clear(color);
+                    call!(vk.clear_attachments; self.command, 1, &clear, count as u32, tiles.as_ptr());
+                }
+            }
+            #[cfg(not(feature = "fex-visible"))]
+            {
+                let center = color_clear(pattern.center);
+                call!(vk.clear_attachments; self.command, 1, &center, 1, &center_rect);
+            }
         }
         #[cfg(not(feature = "visible-capture"))]
         {
@@ -491,6 +533,74 @@ fn color_clear(color: [f32; 4]) -> VkClearAttachment {
         clearValue: VkClearValue {
             color: VkClearColorValue { float32: color },
         },
+    }
+}
+
+#[cfg(feature = "fex-visible")]
+fn challenge_rect(pattern: &Pattern, index: u32) -> VkClearRect {
+    let (col, row) = (index % 8, index / 8);
+    // Pad the four exterior edges, without moving any interior cell boundary.
+    let edge = |i: u32, n: u32, length: u32| match i {
+        0 => 0,
+        k if k == n => length,
+        k => 4 + k * (length - 8) / n,
+    };
+    let x = edge(col, 8, pattern.width);
+    let y = edge(row, 4, pattern.height);
+    VkClearRect {
+        rect: rect(
+            pattern.x + x,
+            pattern.y + y,
+            edge(col + 1, 8, pattern.width) - x,
+            edge(row + 1, 4, pattern.height) - y,
+        ),
+        baseArrayLayer: 0,
+        layerCount: 1,
+    }
+}
+
+#[cfg(all(feature = "fex-visible", test))]
+#[test]
+fn challenge_partition_matches_full_odd_height_readback() {
+    for eye in 0..2 {
+        let p = Pattern::guarded(eye, [0x427cd235, 0x56240f6b][eye]);
+        for bgra in [false, true] {
+            let mut data = Pattern::channels(p.background, bgra).repeat(896 * 1007);
+            for i in 0..32 {
+                let r = challenge_rect(&p, i).rect;
+                for y in r.offset.y as u32..r.offset.y as u32 + r.extent.height {
+                    for x in r.offset.x as u32..r.offset.x as u32 + r.extent.width {
+                        let n = ((y * 896 + x) * 4) as usize;
+                        assert_eq!(data[n..n + 4], Pattern::channels(p.background, bgra));
+                        data[n..n + 4].copy_from_slice(&Pattern::channels(p.cell(i), bgra));
+                    }
+                }
+            }
+            let mut report = EyeReport::default();
+            assert!(p.verify(&data, 896, 1007, bgra, &mut report));
+            assert_eq!(
+                (report.bg_pixels_verified, report.center_pixels_verified),
+                (669256, 233016)
+            );
+            assert_eq!(
+                report.pixel_fnv1a,
+                [
+                    [0x95295db2215c70e5, 0x4f1849f81956df85],
+                    [0x6ea7391177488025, 0x1c17e1cb9750c365]
+                ][bgra as usize][eye]
+            );
+            let n = 4 * (500 * 896 + 224);
+            data[n] ^= 1;
+            assert!(!p.verify(&data, 896, 1007, bgra, &mut report));
+            data[n] ^= 1;
+            for index in [0, 495 * 896 + 895, 496 * 896 + 220, 1006 * 896 + 675] {
+                data[4 * index + 3] ^= 1;
+                assert!(!p.verify(&data, 896, 1007, bgra, &mut report));
+                data[4 * index + 3] ^= 1;
+            }
+            data[4 * (1006 * 896 + 895)] ^= 1;
+            assert!(!p.verify(&data, 896, 1007, bgra, &mut report));
+        }
     }
 }
 

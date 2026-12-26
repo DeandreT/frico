@@ -207,6 +207,7 @@ class _StereoEvaluator(Protocol):
         socket_ready: bool,
         *,
         expected_frames: int = 2,
+        view_charts: bool = False,
     ) -> tuple[bool, list[str], Mapping[str, object]]: ...
 
 

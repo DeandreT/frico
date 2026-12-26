@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .clang_arg(format!("--target={}", env::var("TARGET")?))
         .allowlist_type(concat!(
             "PFN_xr(VoidFunction|GetInstanceProcAddr|EnumerateInstanceExtensionProperties|CreateInstance|",
-            "Destroy(Instance|Session|Space|Swapchain)|Get(InstanceProperties|System|SystemProperties|",
+            "Destroy(Instance|Session|Space|Swapchain)|Get(InstanceProperties|System|SystemProperties|ViewConfigurationProperties|",
             "VulkanGraphicsRequirements2KHR|VulkanGraphicsDevice2KHR)|Enumerate(ViewConfigurationViews|",
             "SwapchainFormats|SwapchainImages)|Create(VulkanInstanceKHR|VulkanDeviceKHR|Session|Swapchain|",
             "ReferenceSpace)|AcquireSwapchainImage|Wait(SwapchainImage|Frame)|ReleaseSwapchainImage|PollEvent|",
@@ -68,7 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ))
         .allowlist_type(concat!(
             "Xr(EventDataSessionStateChanged|GraphicsBindingVulkan2KHR|SwapchainImageVulkan2KHR|",
-            "GraphicsRequirementsVulkan2KHR|CompositionLayerProjection|CompositionLayerProjectionView)",
+            "GraphicsRequirementsVulkan2KHR|CompositionLayerProjection|CompositionLayerProjectionView|CompositionLayerQuad)",
         ))
         .allowlist_type(concat!(
             "Vk(Access|BufferUsage|CommandBufferUsage|CommandPoolCreate|ImageAspect|",

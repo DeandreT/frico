@@ -13,11 +13,15 @@ use std::{
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
-    ptr, thread,
-    time::{Duration, Instant},
+    ptr,
 };
 
 use crate::wire::read_proc_bounded;
+#[cfg(not(feature = "fex-visible"))]
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 pub const GUEST_UID: u32 = 12345;
 pub const GUEST_GID: u32 = 992;
@@ -28,6 +32,10 @@ pub const LINGERING_COMMS: &[&str] = &[
     "gamescopereaper",
     "monado-service",
     "xr-client",
+    #[cfg(feature = "fex-visible")]
+    "FEX",
+    #[cfg(feature = "fex-visible")]
+    "FEXServer",
 ];
 
 // Fixed Linux RTNETLINK UAPI constants (architecture-independent values).
@@ -499,32 +507,12 @@ pub fn setup_pid1_environment() -> Result<(), &'static str> {
         chmod_path(dir, 0o700).map_err(|_| "guest_mount")?;
     }
 
-    // Wait up to 10s for the read-only NVMe clean base disk.
-    let nvme_deadline = Instant::now() + Duration::from_secs(10);
-    while !fs::symlink_metadata("/dev/nvme0n1").is_ok_and(|meta| meta.file_type().is_block_device())
-    {
-        if Instant::now() >= nvme_deadline {
-            return Err("guest_nvme");
-        }
-        thread::sleep(Duration::from_millis(100));
+    #[cfg(not(feature = "fex-visible"))]
+    mount_disk(nosuid_nodev)?;
+    #[cfg(feature = "fex-visible")]
+    if !path_absent(Path::new("/dev/nvme0n1")) {
+        return Err("guest_nvme");
     }
-
-    mount_fs(
-        c"/dev/nvme0n1",
-        c"/lower",
-        Some(c"ext4"),
-        libc::MS_RDONLY | nosuid_nodev,
-        Some(c"noload"),
-    )
-    .map_err(|_| "guest_mount")?;
-    mount_fs(
-        c"overlay",
-        c"/xr",
-        Some(c"overlay"),
-        libc::MS_RDONLY | nosuid_nodev,
-        Some(c"lowerdir=/target:/lower"),
-    )
-    .map_err(|_| "guest_mount")?;
     mount_fs(
         c"tmpfs",
         c"/xr/run",
@@ -578,8 +566,49 @@ pub fn setup_pid1_environment() -> Result<(), &'static str> {
         mount_fs(src, dst, None, libc::MS_BIND, None).map_err(|_| "guest_mount")?;
     }
 
+    #[cfg(feature = "fex-visible")]
+    for dir in [
+        c"/xr/run/gfx",
+        c"/xr/run/gfx/home",
+        c"/xr/run/gfx/runtime",
+        c"/xr/run/gfx/xdg-cache",
+    ] {
+        mkdir_mode(dir, 0o700).map_err(|_| "guest_mount")?;
+        lchown_path(dir, GUEST_UID, GUEST_GID).map_err(|_| "guest_mount")?;
+    }
     mkdir_mode(c"/xr/run/xr", 0o700).map_err(|_| "guest_mount")?;
     lchown_path(c"/xr/run/xr", GUEST_UID, GUEST_GID).map_err(|_| "guest_mount")?;
     chmod_path(c"/xr/run/xr", 0o700).map_err(|_| "guest_mount")?;
+    Ok(())
+}
+
+#[cfg(not(feature = "fex-visible"))]
+fn mount_disk(nosuid_nodev: libc::c_ulong) -> Result<(), &'static str> {
+    // Wait up to 10s for the read-only NVMe clean base disk.
+    let nvme_deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::symlink_metadata("/dev/nvme0n1").is_ok_and(|meta| meta.file_type().is_block_device())
+    {
+        if Instant::now() >= nvme_deadline {
+            return Err("guest_nvme");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    mount_fs(
+        c"/dev/nvme0n1",
+        c"/lower",
+        Some(c"ext4"),
+        libc::MS_RDONLY | nosuid_nodev,
+        Some(c"noload"),
+    )
+    .map_err(|_| "guest_mount")?;
+    mount_fs(
+        c"overlay",
+        c"/xr",
+        Some(c"overlay"),
+        libc::MS_RDONLY | nosuid_nodev,
+        Some(c"lowerdir=/target:/lower"),
+    )
+    .map_err(|_| "guest_mount")?;
     Ok(())
 }
