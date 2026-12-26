@@ -27,6 +27,45 @@ and DMA heaps. The PICO-only OpenVR driver owns the cameras directly. This
 layer launches no second camera reader, Monado instance or vendor SLAM engine.
 IMU discovery alone does not establish tracking or calibration quality.
 
+## Stock Android IMU timing
+
+`android/` is a separate, dependency-free Rust diagnostic. It requests only
+the default accelerometer and gyroscope through the public NDK sensor manager
+under the caller's ordinary identity. It reports each default handle's
+availability and creates a sampling queue only when both are present.
+It reports aggregate counts, timing and validity and writes no samples to disk.
+
+From the repository root, use a private existing `OUT` directory and set
+`ANDROID_NDK_ROOT` to the Linux Android NDK r29. The build checks the event
+layout against API 29 headers and uses nightly Rust with `aarch64-linux-android`.
+
+```bash
+cargo +nightly nextest run --locked --offline --target-dir "$OUT/host" \
+    --manifest-path system/sensors/android/Cargo.toml
+bash system/sensors/android/build.sh "$OUT"
+```
+
+An authorized operator can verify the printed SHA-256 before and after
+temporary transfer, run `frico-imu` once without arguments under a six-second
+timeout, then remove the executable and its private directory. Leave the
+headset stationary in its current state. Stop on denial, unavailable sensors
+or silence. Exit 0 means pass, 1 unavailable, 2 usage and 3 invalid data.
+
+The two-second window requests 200 Hz (Frico's synthetic VIT cadence).
+The [Phoenix driver](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L553-L571)
+defaults to 1 kHz. Its pairing rule takes the last acceleration received for
+each strictly newer gyro sample. Gyros before the first acceleration do not
+pair. Reuse and a newer accelerometer timestamp are possible. `max_skew_us`
+measures the largest absolute timestamp difference across those pairs.
+More than one second without delivery stops the check.
+
+The diagnostic also requires finite three-component vectors, positive and
+strictly increasing timestamps per stream, and at least one second of overlap
+between the acceleration and paired gyro time ranges. Rates use event intervals
+over elapsed sensor time; zero denotes insufficient or invalid data. The
+measurement checks relative Android event timing only. It cannot qualify
+Linux SLPI discovery, QTimer conversion, fusion, controllers or motion accuracy.
+
 ## Selecting before pairing
 
 With a working station and neither hand connected, point with the headset,
