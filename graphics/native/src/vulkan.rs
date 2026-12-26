@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-#[path = "render.rs"]
-mod render;
-
-use crate::{abi::*, policy, prefix, put, text};
+use crate::{abi::*, policy, prefix, put, render, text};
 use ash::{Entry, Instance, vk};
 use std::{ffi::CStr, fs::File, io::Read};
 

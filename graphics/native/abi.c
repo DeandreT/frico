@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "abi.h"
+#include "../src/frico_stereo_shaders.h"
+#ifndef __ANDROID__
 #include <dlfcn.h>
 #include <drm/drm_fourcc.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <vulkan/vk_icd.h>
-#include "../src/frico_stereo_shaders.h"
 
 _Static_assert(DRM_MODE_CONNECTOR_DSI == FRICO_DRM_CONNECTOR_TYPE_DSI, "DRM DSI constant mismatch");
 _Static_assert(DRM_FORMAT_MOD_QCOM_COMPRESSED == FRICO_DRM_FORMAT_MOD_QCOM_COMPRESSED, "DRM UBWC modifier mismatch");
@@ -26,6 +27,8 @@ uint64_t gfx_qcom_compressed_modifier(void) {
     return DRM_FORMAT_MOD_QCOM_COMPRESSED;
 }
 
+#endif
+
 const uint32_t *gfx_shader_words(bool fragment, size_t *count) {
     if (fragment) {
         *count = sizeof(frico_stereo_eye_frag_spv) / sizeof(uint32_t);
@@ -35,6 +38,7 @@ const uint32_t *gfx_shader_words(bool fragment, size_t *count) {
     return frico_stereo_eye_vert_spv;
 }
 
+#ifndef __ANDROID__
 /* The Khronos loader/ICD interface is separate from Vulkan's public dispatch API. */
 void gfx_negotiate_icd(FricoIcdProbe *out) {
     void *handle = dlopen(out->library_path, RTLD_NOW | RTLD_LOCAL);
@@ -71,3 +75,4 @@ void gfx_negotiate_icd(FricoIcdProbe *out) {
     out->has_create_instance = gipa && gipa(VK_NULL_HANDLE, "vkCreateInstance") != NULL;
     dlclose(handle);
 }
+#endif

@@ -10,11 +10,19 @@ pub mod abi {
     include!(concat!(env!("OUT_DIR"), "/gfx_abi.rs"));
 }
 
+#[cfg(feature = "stereo-diagnostic")]
+pub mod diagnostic;
+#[cfg(not(target_os = "android"))]
 pub mod display;
+#[cfg(not(target_os = "android"))]
 mod exports;
 pub mod pixels;
+#[cfg(not(target_os = "android"))]
 pub mod policy;
+mod render;
+#[cfg(not(target_os = "android"))]
 pub mod report;
+#[cfg(not(target_os = "android"))]
 pub mod vulkan;
 
 use std::ffi::c_char;

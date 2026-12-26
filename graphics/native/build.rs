@@ -36,6 +36,30 @@ fn main() {
         abi = abi.clang_args(args.split_whitespace());
     }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("binding output directory"));
+    if env::var_os("CARGO_FEATURE_STEREO_DIAGNOSTIC").is_some() {
+        for stage in ["vert", "frag"] {
+            let input = src.join(format!("../shaders/stereo_eye.{stage}"));
+            println!("cargo:rerun-if-changed={}", input.display());
+            let spv = output.join(format!("{stage}.spv"));
+            assert!(
+                std::process::Command::new("glslangValidator")
+                    .args(["-V", "--target-env", "vulkan1.0", "-o"])
+                    .arg(&spv)
+                    .arg(input)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                std::process::Command::new("spirv-val")
+                    .args(["--target-env", "vulkan1.0"])
+                    .arg(spv)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
     abi.generate()
         .expect("first-party graphics and Linux DRM ABI")
         .write_to_file(output.join("gfx_abi.rs"))

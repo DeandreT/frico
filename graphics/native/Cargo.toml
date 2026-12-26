@@ -21,6 +21,11 @@ path = "src/main.rs"
 [features]
 default = []
 linked-vulkan = ["ash/linked"]
+stereo-diagnostic = ["linked-vulkan"]
+
+[[example]]
+name = "frico-stereo"
+required-features = ["stereo-diagnostic"]
 
 [dependencies]
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
