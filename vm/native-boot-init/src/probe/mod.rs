@@ -740,6 +740,13 @@ fn execute_probe(
             writeln!(out, "FRICO_NATIVE_PROBE_RAN=1")?;
             return Ok(ExitCode::from(18));
         }
+        #[cfg(feature = "stock-wifi")]
+        if let Err(reason) = crate::stock_wifi::verify(out) {
+            writeln!(out, "FRICO_NATIVE_WIFI_ERROR={reason}")?;
+            writeln!(out, "FRICO_VM_RESULT=FAIL")?;
+            writeln!(out, "FRICO_NATIVE_PROBE_RAN=1")?;
+            return Ok(ExitCode::from(19));
+        }
         writeln!(out, "FRICO_VM_RESULT=PASS")?;
         writeln!(out, "FRICO_NATIVE_PROBE_RAN=1")?;
         Ok(ExitCode::SUCCESS)

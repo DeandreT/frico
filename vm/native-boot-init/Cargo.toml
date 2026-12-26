@@ -10,9 +10,11 @@ publish = false
 [dependencies]
 libc = "=0.2.191"
 compose-boot-init = { path = "../compose-boot-init", optional = true }
+serde_json = { version = "=1.0.157", optional = true }
 
 [features]
 stock-user = ["dep:compose-boot-init"]
+stock-wifi = ["stock-user", "dep:serde_json"]
 
 [profile.release]
 opt-level = "z"

@@ -666,6 +666,7 @@ def run_native_filesystem_boot_check(
     vendor_default: bool = False,
     pico_lifecycle_header: Path | None = None,
     stock_user: bool = False,
+    stock_wifi: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -676,6 +677,8 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
+    if type(stock_wifi) is not bool or (stock_wifi and not stock_user):
+        raise NativeBootError("Stock Wi-Fi requires the stock user proof")
     if type(stock_user) is not bool or (
         stock_user and pico_lifecycle_header is not None
     ):
@@ -722,7 +725,11 @@ def run_native_filesystem_boot_check(
     kernel_path = Path(ver.kernel_path)
     ext4_path = Path(ver.ext4_path)
     ext4_size_before, ext4_sha_before = ver.ext4_size_bytes, ver.ext4_sha256
-    if stock_user:
+    if stock_wifi:
+        from ._native_wifi import require_wifi_image
+
+        require_wifi_image(ext4_size_before, ext4_sha_before)
+    elif stock_user:
         from ._native_user import require_user_image
 
         require_user_image(ext4_size_before, ext4_sha_before)
@@ -803,6 +810,7 @@ def run_native_filesystem_boot_check(
             vendor_default=vendor_default,
             pico_lifecycle_header=pico_lifecycle_header,
             stock_user=stock_user,
+            stock_wifi=stock_wifi,
         )
 
         cmd = build_native_boot_qemu_command(
@@ -887,6 +895,15 @@ def run_native_filesystem_boot_check(
             failures = (*failures, "Missing or inconsistent stock user evidence")
         elif system_services_report is not None:
             system_services_report["stock_user"] = witness
+    if stock_wifi:
+        from ._native_wifi import wifi_witness
+
+        wifi = wifi_witness(serial.console, run_nonce)
+        checks["stock_wifi"] = wifi is not None
+        if wifi is None:
+            failures = (*failures, "Missing or inconsistent stock Wi-Fi evidence")
+        elif system_services_report is not None:
+            system_services_report["stock_wifi"] = wifi
     overall_passed = bool(checks) and all(checks.values()) and len(failures) == 0
     scope_boundaries = {
         "execution_target": (
