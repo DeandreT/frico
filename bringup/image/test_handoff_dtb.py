@@ -1085,7 +1085,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         #address-cells = <2>;
         #size-cells = <2>;
         ranges = <0 0 0 0 0x10 0>;
-        {sensors.soc.dts()}
+        SENSOR_FIXTURE
         USB_FIXTURE
         restart@c264000 {{
             compatible = "qcom,pshold";
@@ -1103,17 +1103,18 @@ class HandoffDtbCompiledTests(unittest.TestCase):
 }};
 """
 
-            def compile_tree(path: usb_fixture.Usb) -> bytes:
+            def compile_tree(path: usb_fixture.Usb, sensors: thermal.Thermal) -> bytes:
+                text = source.replace("SENSOR_FIXTURE", sensors.soc.dts())
                 subprocess.run(
                     [dtc, "-I", "dts", "-O", "dtb", "-o", compiled],
-                    input=source.replace("USB_FIXTURE", path.soc.dts()).encode("ascii"),
+                    input=text.replace("USB_FIXTURE", path.soc.dts()).encode("ascii"),
                     check=True,
                     capture_output=True,
                     timeout=15,
                 )
                 return compiled.read_bytes()
 
-            blob = compile_tree(usb_fixture.Usb())
+            blob = compile_tree(usb_fixture.Usb(), sensors)
             parsed = libfdt.FdtRo(blob)
             usb = parsed.path_offset("/soc@0/usb@a6f8800")
             self.assertEqual(bytes(parsed.getprop(usb, "compatible")), _USB)
@@ -1136,21 +1137,21 @@ class HandoffDtbCompiledTests(unittest.TestCase):
 
             dt_start = base + 0x01FFFFF8
             evidence = f.root / "compiled-ev-do-not-echo.json"
-            evidence.write_text(
-                json.dumps(
-                    {
-                        "kernel_addr": base + 0x00080000,
-                        "ramdisk_span": [rd_start, rd_end],
-                        "dtb_span": [dt_start, dt_start + len(blob)],
-                        "ram_banks": [[base, base + 0x02400000]],
-                        "reserved_ranges": [
-                            [base + 0x00900000, base + 0x00901000],
-                            [base + 0x00A00000, base + 0x00A02000],
-                        ],
-                    }
-                ),
-                encoding="ascii",
-            )
+
+            def write_evidence(size: int) -> None:
+                ranges = {
+                    "kernel_addr": base + 0x00080000,
+                    "ramdisk_span": [rd_start, rd_end],
+                    "dtb_span": [dt_start, dt_start + size],
+                    "ram_banks": [[base, base + 0x02400000]],
+                    "reserved_ranges": [
+                        [base + 0x00900000, base + 0x00901000],
+                        [base + 0x00A00000, base + 0x00A02000],
+                    ],
+                }
+                evidence.write_text(json.dumps(ranges), encoding="ascii")
+
+            write_evidence(len(blob))
             args = [
                 *f.verify(),
                 "--handoff-evidence",
@@ -1176,16 +1177,20 @@ class HandoffDtbCompiledTests(unittest.TestCase):
                 },
             )
 
-            ranges = json.loads(evidence.read_text(encoding="ascii"))
+            def compare(data: bytes, valid: bool, error: str) -> None:
+                write_evidence(len(data))
+                result = _invoke(args, f.fake_audit)
+                if valid:
+                    self.assertEqual(result[0], 0)
+                else:
+                    self.assertEqual(result, (1, "", f"frico bootimg: {error}\n"))
+
             for case, path, valid in usb_fixture.compiled_cases():
                 with self.subTest(usb=case):
-                    ranges["dtb_span"][1] = dt_start + len(compile_tree(path))
-                    evidence.write_text(json.dumps(ranges), encoding="ascii")
-                    result = _invoke(args, f.fake_audit)
-                    if valid:
-                        self.assertEqual(result[0], 0)
-                    else:
-                        self.assertEqual(result, (1, "", f"frico bootimg: {_POLICY}\n"))
+                    compare(compile_tree(path, sensors), valid, _POLICY)
+            for case, t, valid in thermal.adc_cases(20):
+                with self.subTest(adc=case):
+                    compare(compile_tree(usb_fixture.Usb(), t), valid, thermal.ERROR)
 
 
 if __name__ == "__main__":

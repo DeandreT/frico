@@ -241,6 +241,10 @@ conservative subset rather than guessing loader behavior:
   extras and zones for other sensors remain allowed. Direct trips
   must supply type, temperature and hysteresis, including exactly one enabled
   critical trip above zero and at most 110 °C (TSENS) or 145 °C (PMIC).
+  Each PMIC alarm's sole `thermal` input must resolve uniquely to its own
+  enabled `adc@3100` (ADC5) and die channel 6 with 1:1 prescaling. The
+  verifier identifies the channel by `reg` and rejects competing enabled
+  claims, including those under a different channel name.
   These declarations cannot establish live readings, ADC operation, cooling
   or hardware protection. The check does not change PID 1's safety limits.
 - `/chosen` is required with no child nodes and only `linux,initrd-start`,

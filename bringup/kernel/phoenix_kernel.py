@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import gzip
 import hashlib
 import importlib
@@ -28,7 +29,7 @@ if _BOARD_DIR not in sys.path:
     sys.path.insert(0, _BOARD_DIR)
 
 from frico_board.audit import audit_abl_dtbo_safety
-from frico_board.fdt import parse_dtb_bytes
+from frico_board.fdt import DtNode, parse_dtb_bytes
 from frico_board.kbuild import (
     TESTED_KBUILD_PROVENANCE,
     _assert_arm64_le_4k_image,
@@ -67,6 +68,8 @@ class FdtTree(Protocol):
     def first_subnode(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
     def next_subnode(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
     def get_name(self, nodeoffset: int) -> str: ...
+    def set_name(self, nodeoffset: int, name: str) -> int: ...
+    def add_subnode(self, parentoffset: int, name: str) -> int: ...
     def del_node(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
     def delprop(self, nodeoffset: int, prop_name: str) -> int: ...
 
@@ -200,6 +203,66 @@ def audit_config(data: bytes) -> None:
         and cfg.get("CONFIG_ARM64_64K_PAGES") is None,
         "expected little-endian ARM64, 4 KiB pages",
     )
+
+
+def _audit_pmic_adc(
+    nodes: dict[str, DtNode], prop: Callable[[str, str], bytes | None]
+) -> None:
+    # A missing IIO input can leave the alarm reporting a stage estimate.
+    # Include disabled nodes in collision checks, just as in the final DT.
+    refs: dict[bytes, str | None] = {}
+    for path, node in nodes.items():
+        if not {"phandle", "linux,phandle"}.intersection(node.properties):
+            continue
+        aliases = {
+            raw
+            for name in ("phandle", "linux,phandle")
+            if (raw := prop(path, name)) is not None
+        }
+        for raw in aliases:
+            if len(raw) < 4:
+                continue
+            key = raw[:4]
+            valid = len(aliases) == 1 and len(raw) == 4 and key not in refs
+            refs[key] = path if valid and key not in (bytes(4), b"\xff" * 4) else None
+
+    def available(path: str) -> bool:
+        return path in nodes and prop(path, "status") in (None, b"ok\0", b"okay\0")
+
+    die = struct.pack(">I", 6)
+    for (alarm,) in PMIC_ZONES.values():
+        pmic = alarm.rsplit("/", 1)[0]
+        adc = pmic + "/adc@3100"
+        link = prop(alarm, "io-channels") if alarm in nodes else None
+        require(
+            all(available(p) for p in ("/", "/soc@0", PMIC_PATH, pmic, alarm, adc))
+            and prop(alarm, "compatible") == b"qcom,spmi-temp-alarm\0"
+            and prop(alarm, "reg") == struct.pack(">I", 0x2400)
+            and refs.get(prop(alarm, "phandle") or b"") == alarm
+            and prop(alarm, "io-channel-names") == b"thermal\0"
+            and link is not None
+            and link[4:] == die
+            and refs.get(link[:4]) == adc
+            and prop(adc, "compatible") == b"qcom,spmi-adc5\0"
+            and prop(adc, "reg") == struct.pack(">I", 0x3100)
+            and prop(adc, "#io-channel-cells") == struct.pack(">I", 1),
+            f"invalid PMIC ADC5 thermal input: {alarm}",
+        )
+        # ADC5 matches the first u32 of reg, independent of the node name.
+        claims = [
+            path
+            for path in nodes
+            if path.rpartition("/")[0] == adc
+            and (prop(path, "reg") or b"").startswith(die)
+            and (prop(path, "status") or b"ok\0").split(b"\0", 1)[0] in (b"ok", b"okay")
+        ]
+        require(
+            len(claims) == 1
+            and available(claims[0])
+            and prop(claims[0], "reg") == die
+            and prop(claims[0], "qcom,pre-scaling") == struct.pack(">II", 1, 1),
+            f"invalid PMIC ADC5 die channel: {adc}",
+        )
 
 
 def audit_dtb(data: bytes) -> None:
@@ -342,6 +405,7 @@ def audit_dtb(data: bytes) -> None:
         "/chosen" not in nodes or prop("/chosen", "stdout-path") is None,
         "Phoenix DT must not configure any UART as a console",
     )
+    _audit_pmic_adc(nodes, prop)
     seen_providers = set()
     seen_sensors = set()
     for prefix, zones, compatible in (

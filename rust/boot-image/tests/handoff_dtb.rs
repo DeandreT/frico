@@ -75,7 +75,7 @@ impl FdtBuilder {
         pad4(&mut self.body);
     }
 
-    fn thermal_providers(&mut self) {
+    fn thermal_providers(&mut self, first_input: Option<u32>) {
         for (unit, handle, count) in [("c263000", 1u32, 16u32), ("c265000", 2, 9)] {
             self.begin(format!("thermal-sensor@{unit}").as_bytes());
             self.prop(b"compatible", b"qcom,sm8250-tsens\0qcom,tsens-v2\0");
@@ -89,8 +89,24 @@ impl FdtBuilder {
             self.begin(format!("pmic@{}", i * 2).as_bytes());
             self.begin(b"temp-alarm@2400");
             self.prop(b"compatible", b"qcom,spmi-temp-alarm\0");
+            self.prop(b"reg", &0x2400u32.to_be_bytes());
+            self.prop(b"io-channel-names", b"thermal\0");
+            let adc = 6 + i;
+            if let Some(input) = if i == 0 { first_input } else { Some(adc) } {
+                self.prop(b"io-channels", &[input, 6].map(u32::to_be_bytes).concat());
+            }
             self.prop(b"phandle", &(3 + i).to_be_bytes());
             self.prop(b"#thermal-sensor-cells", &0u32.to_be_bytes());
+            self.end_node();
+            self.begin(b"adc@3100");
+            self.prop(b"compatible", b"qcom,spmi-adc5\0");
+            self.prop(b"reg", &0x3100u32.to_be_bytes());
+            self.prop(b"phandle", &adc.to_be_bytes());
+            self.prop(b"#io-channel-cells", &1u32.to_be_bytes());
+            self.begin(b"channel@6");
+            self.prop(b"reg", &6u32.to_be_bytes());
+            self.prop(b"qcom,pre-scaling", &[1, 1].map(u32::to_be_bytes).concat());
+            self.end_node();
             self.end_node();
             self.end_node();
         }
@@ -192,6 +208,7 @@ struct TreeSpec {
     utmi: Option<&'static [u8]>,
     child_utmi: bool,
     usb_phys: &'static [u8],
+    first_input: Option<u32>,
     phy_alias: Option<u32>,
     root_extra: Option<(Vec<u8>, Vec<u8>)>,
 }
@@ -216,6 +233,7 @@ impl TreeSpec {
             utmi: Some(b""),
             child_utmi: false,
             usb_phys: b"\0\0\0\xc8",
+            first_input: Some(6),
             phy_alias: None,
             root_extra: None,
         }
@@ -338,7 +356,7 @@ impl TreeSpec {
                 fdt.prop(b"linux,phandle", &alias.to_be_bytes());
             }
             fdt.end_node();
-            fdt.thermal_providers();
+            fdt.thermal_providers(self.first_input);
         }
         fdt.end_node();
         if self.include_chosen {
@@ -756,7 +774,23 @@ fn direct_cli_handoff_dtb_consistency_and_controls() {
 
     const USB_ERROR: &str =
         "handoff DTB: required Phoenix USB2 controller or PHY is missing or changed";
+    const THERMAL_ERROR: &str =
+        "handoff DTB: required Phoenix thermal declarations are missing or changed";
     for (mutated, expected_err) in [
+        (
+            TreeSpec {
+                first_input: None,
+                ..final_spec.clone()
+            },
+            THERMAL_ERROR,
+        ),
+        (
+            TreeSpec {
+                first_input: Some(7),
+                ..final_spec.clone()
+            },
+            THERMAL_ERROR,
+        ),
         (
             TreeSpec {
                 usb_phys: b"\0\0\0\x01",

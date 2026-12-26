@@ -66,17 +66,36 @@ class Thermal:
         self.zone("aoss0", cells(start, 0))
         self.spmi = Node()
         self.soc.children["spmi@c440000"] = self.spmi
+        self.alarms: list[Node] = []
+        self.adcs: list[Node] = []
         for i, name in enumerate(("pm8150", "pm8150b", "pm8150l")):
             handle = cells(start + 2 + i)
+            adc_id = start + 5 + i
             alarm = Node(
                 {
                     "compatible": b"qcom,spmi-temp-alarm\0",
+                    "reg": cells(0x2400),
+                    "io-channel-names": b"thermal\0",
+                    "io-channels": cells(adc_id, 6),
                     "phandle": handle,
                     "#thermal-sensor-cells": cells(0),
                 }
             )
+            adc = Node(
+                {
+                    "compatible": b"qcom,spmi-adc5\0",
+                    "reg": cells(0x3100),
+                    "phandle": cells(adc_id),
+                    "#io-channel-cells": cells(1),
+                    "#address-cells": cells(1),
+                    "#size-cells": cells(0),
+                },
+                {"channel@6": Node({"reg": cells(6), "qcom,pre-scaling": cells(1, 1)})},
+            )
+            self.alarms.append(alarm)
+            self.adcs.append(adc)
             self.spmi.children[f"pmic@{2 * i}"] = Node(
-                children={"temp-alarm@2400": alarm}
+                children={"temp-alarm@2400": alarm, "adc@3100": adc}
             )
             self.zone(name, handle, 145000)
 
@@ -95,8 +114,41 @@ class Thermal:
         self.zones.children = {"zz-extra": extra, **self.zones.children}
 
 
+def adc_cases(start: int) -> Iterator[tuple[str, Thermal, bool]]:
+    t = Thermal(start)
+    adc = t.adcs[0]
+    adc.props["phandle"] = cells(401)
+    t.alarms[0].props["io-channels"] = cells(401, 6)
+    adc.children["die@6"] = adc.children.pop("channel@6")
+    adc.children["unused"] = Node({"status": b"disabled\0", "reg": cells(6)})
+    yield "renamed and renumbered", t, True
+    for i in range(3):
+        t = Thermal(start)
+        del t.alarms[i].props["io-channels"]
+        yield f"missing input {i}", t, False
+        t = Thermal(start)
+        t.alarms[i].props["io-channels"] = t.alarms[(i + 1) % 3].props["io-channels"]
+        yield f"cross-linked input {i}", t, False
+    t = Thermal(start)
+    del t.spmi.children["pmic@2"].children["adc@3100"]
+    yield "missing ADC", t, False
+    t = Thermal(start)
+    t.adcs[0].children.clear()
+    yield "missing die", t, False
+    t = Thermal(start)
+    t.adcs[2].children["other"] = Node({"reg": cells(6, 1)})
+    yield "competing first cell", t, False
+    t = Thermal(start)
+    t.adcs[1].children["channel@6"].props["qcom,pre-scaling"] = cells(1, 3)
+    yield "wrong prescale", t, False
+
+
 def accepted() -> Iterator[Thermal]:
     yield Thermal(100)
+    t = Thermal()
+    t.adcs[0].props["linux,phandle"] = t.adcs[0].props.pop("phandle")
+    t.adcs[1].props["linux,phandle"] = t.adcs[1].props["phandle"]
+    yield t
     t = Thermal()
     t.claim_first(b"disabled\0")
     t.zone("later", cells(1, 1))
@@ -116,6 +168,46 @@ def accepted() -> Iterator[Thermal]:
 
 
 def refusals() -> Iterator[tuple[str, Thermal]]:
+    for key, raw in (
+        ("io-channel-names", None),
+        ("io-channel-names", b"thermal"),
+        ("io-channel-names", b"thermal\0extra\0"),
+        ("io-channels", cells(6)),
+        ("io-channels", cells(6, 9)),
+        ("io-channels", cells(6, 6, 0)),
+        ("io-channels", cells(0, 6)),
+        ("io-channels", cells(400, 6)),
+    ):
+        t = Thermal()
+        if raw is None:
+            del t.alarms[0].props[key]
+        else:
+            t.alarms[0].props[key] = raw
+        yield f"alarm {key} {raw!r}", t
+    for key, value in (
+        ("status", b"disabled\0"),
+        ("compatible", b"qcom,spmi-adc5\0other\0"),
+        ("reg", cells(0x3100, 0)),
+        ("#io-channel-cells", cells(2)),
+        ("phandle", cells(6, 0)),
+        ("linux,phandle", cells(42)),
+    ):
+        t = Thermal()
+        t.adcs[0].props[key] = value
+        yield f"ADC {key}", t
+    for key, value in (
+        ("status", b"disabled\0"),
+        ("reg", cells(6, 0)),
+        ("qcom,pre-scaling", cells(1)),
+    ):
+        t = Thermal()
+        t.adcs[1].children["channel@6"].props[key] = value
+        yield f"die {key}", t
+    t = Thermal()
+    t.root.children["other"] = Node(
+        {"linux,phandle": cells(8), "status": b"disabled\0"}
+    )
+    yield "ambiguous ADC handle", t
     for name, value in (
         ("aoss", cells(1, 0)),
         ("duplicate", cells(1, 2)),

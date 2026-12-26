@@ -178,6 +178,67 @@ class RealBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(kernel.AuditError, "identity"):
             kernel.audit_dtb(mutated)
 
+    def test_pmic_adc5_inputs(self) -> None:
+        kernel.audit_dtb(self.dtb)
+        tree = kernel.libfdt.Fdt(self.dtb)
+        alarms = [path for (path,) in kernel.PMIC_ZONES.values()]
+        inputs = [
+            bytes(tree.getprop(tree.path_offset(p), "io-channels")) for p in alarms
+        ]
+        for i, path in enumerate(alarms):
+            for change in (
+                lambda f, n: f.delprop(n, "io-channels"),
+                _set_prop("io-channels", inputs[(i + 1) % 3]),
+            ):
+                with (
+                    self.subTest(alarm=path),
+                    self.assertRaisesRegex(kernel.AuditError, "ADC5"),
+                ):
+                    kernel.audit_dtb(self.mutate(path, change))
+
+        alarm = alarms[0]
+        adc = alarm.rsplit("/", 1)[0] + "/adc@3100"
+        die = adc + "/channel@6"
+        kernel.audit_dtb(self.mutate(die, lambda f, n: f.set_name(n, "die@6")))
+
+        def renumber(f: kernel.FdtTree, n: int) -> None:
+            handle = struct.pack(">I", 0x70000001)
+            f.setprop(n, "phandle", handle)
+            f.setprop(n, "linux,phandle", handle)
+            f.setprop(f.path_offset(alarm), "io-channels", handle + inputs[0][4:])
+
+        kernel.audit_dtb(self.mutate(adc, renumber))
+
+        def duplicate(f: kernel.FdtTree, n: int) -> None:
+            child = f.add_subnode(n, "other")
+            f.setprop(child, "reg", struct.pack(">II", 6, 0))
+
+        changes: tuple[tuple[str, Callable[[kernel.FdtTree, int], object]], ...] = (
+            (alarm, lambda f, n: f.delprop(n, "io-channel-names")),
+            (alarm, _set_prop("io-channel-names", b"thermal")),
+            (alarm, _set_prop("io-channels", inputs[0] + bytes(4))),
+            (alarm, _set_prop("io-channels", inputs[0][:4] + bytes(4))),
+            (adc, lambda f, n: f.del_node(n)),
+            (adc, _set_prop("status", b"disabled\0")),
+            (adc, _set_prop("compatible", b"qcom,spmi-adc5\0extra\0")),
+            (adc, _set_prop("reg", bytes(4))),
+            (adc, _set_prop("#io-channel-cells", bytes(4))),
+            (adc, _set_prop("linux,phandle", inputs[1][:4])),
+            (adc, duplicate),
+            (die, _set_prop("linux,phandle", inputs[0][:4])),
+            (die, _set_prop("reg", struct.pack(">II", 6, 0))),
+            (die, _set_prop("status", b"disabled\0")),
+            (die, lambda f, n: f.del_node(n)),
+            (die, lambda f, n: f.delprop(n, "qcom,pre-scaling")),
+            (die, _set_prop("qcom,pre-scaling", struct.pack(">II", 1, 3))),
+        )
+        for path, change in changes:
+            with (
+                self.subTest(path=path, change=change),
+                self.assertRaisesRegex(kernel.AuditError, "ADC5"),
+            ):
+                kernel.audit_dtb(self.mutate(path, change))
+
     def test_thermal_specifiers_must_be_complete_and_distinct(self) -> None:
         tree = kernel.libfdt.Fdt(self.dtb)
         cpu0 = "/thermal-zones/cpu0-thermal"
