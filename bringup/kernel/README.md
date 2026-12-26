@@ -168,3 +168,20 @@ The pinned tree links Qualcomm ICP and Hexagon platform clients even when
 link unchanged upstream source. Those clients match SM8650 Devicetree nodes
 only; the generated `virt` tree has neither node, and the profile enables no
 Qualcomm mailbox hardware provider.
+
+## Bootloader trial
+
+`phoenix_kernel.py build` and `audit` accept `--bootloader-trial` for a
+separate `-frico-bootloader-trial` profile. It applies `bootloader-trial.config`
+last and keeps the board's PM8150 PON node enabled. The audit requires its
+existing `mode-bootloader` mapping, power key and built-in reboot-mode driver.
+Block storage stays disabled. Default diagnostic audits reject this profile.
+
+[Phoenix reports Fastboot entry](https://docs.overpressure.org/phoenix/docs/internals/kernel/#results)
+using [the Linux restart argument](https://github.com/overpressure/phoenix/blob/main/src/reboot/pico4-reboot.c).
+The [reboot notifier](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/power/reset/reboot-mode.c)
+passes the DT value to the [PON driver](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/power/reset/qcom-pon.c)
+for a PMIC register write. It ignores the write result. No BCB or boot-stage
+edit is involved. If the write fails or the loader ignores the reason, the
+installed boot image may start again. Fastboot entry does not restore stock.
+An independent return route is necessary if Linux hangs or USB never appears.

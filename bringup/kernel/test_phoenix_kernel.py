@@ -39,6 +39,27 @@ class ConfigTests(unittest.TestCase):
     def test_required_config(self) -> None:
         kernel.audit_config(self.config)
 
+    def test_trial_and_diagnostic_profiles_are_disjoint(self) -> None:
+        trial = self.config
+        for line in kernel.TRIAL_FRAGMENT.read_bytes().splitlines():
+            if line.startswith(b"CONFIG_"):
+                key, value = line.split(b"=", 1)
+                trial = set_config(trial, key.decode("ascii"), value)
+        kernel.audit_config(trial, trial=True)
+        with self.assertRaises(kernel.AuditError):
+            kernel.audit_config(trial)
+        with self.assertRaises(kernel.AuditError):
+            kernel.audit_config(self.config, trial=True)
+        for name in ("POWER_RESET_QCOM_PON", "REBOOT_MODE", "INPUT_PM8941_PWRKEY"):
+            with self.subTest(name=name), self.assertRaises(kernel.AuditError):
+                kernel.audit_config(
+                    set_config(trial, "CONFIG_" + name, b"n"), trial=True
+                )
+        with self.assertRaises(kernel.AuditError):
+            kernel.audit_config(
+                set_config(trial, "CONFIG_NVMEM_REBOOT_MODE", b"y"), trial=True
+            )
+
     def test_unsafe_config(self) -> None:
         for symbol in (
             "CONFIG_BLOCK",

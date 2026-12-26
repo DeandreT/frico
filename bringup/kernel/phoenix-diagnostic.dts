@@ -74,5 +74,7 @@
 &uart6 { status = "disabled"; };
 &spi19 { status = "disabled"; };
 &{/station-power} { status = "disabled"; };
+#ifndef FRICO_BOOTLOADER_TRIAL
 &pon { status = "disabled"; };
+#endif
 &{/reserved-memory/ramoops@b0000000} { status = "disabled"; };

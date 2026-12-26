@@ -7,6 +7,8 @@ mod gadget;
 mod physical;
 
 const MARKER: &str = "FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1";
+#[cfg(all(target_os = "linux", target_arch = "aarch64", target_endian = "little"))]
+const BOOTLOADER_TRIAL: bool = false;
 
 fn main() {
     std::hint::black_box(MARKER);
