@@ -4,9 +4,9 @@
 #[cfg_attr(feature = "guest-fixture", allow(dead_code))]
 mod inventory;
 mod plan;
-#[cfg(any(test, not(feature = "guest-fixture")))]
+#[cfg(any(test, not(feature = "guest-fixture"), feature = "wire-fixture"))]
 mod protocol;
-#[cfg(not(feature = "guest-fixture"))]
+#[cfg(any(not(feature = "guest-fixture"), feature = "wire-fixture"))]
 #[allow(dead_code)]
 #[path = "../../full/src/transport.rs"]
 mod transport;
@@ -88,24 +88,51 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
     Ok(())
 }
 
-#[cfg(not(feature = "guest-fixture"))]
+#[cfg(any(not(feature = "guest-fixture"), feature = "wire-fixture"))]
 fn run() -> io::Result<()> {
     let raw = fs::read("/install.plan")?;
     let plan = Plan::parse(&raw)?;
     let key = fs::read("/install.key")?
         .try_into()
         .map_err(|_| io::Error::other("key length"))?;
+    #[cfg(not(feature = "guest-fixture"))]
     let mut tty = transport::gadget(Instant::now())?;
-    protocol::session(&mut tty, &key, &raw, |stream| {
+    #[cfg(feature = "wire-fixture")]
+    let mut tty = {
+        use std::io::Write;
+        check_virt()?;
+        let mut port = transport::raw_tty("/dev/ttyAMA0")?;
+        port.write_all(b"READY\n")?;
+        port
+    };
+    let result = protocol::session(&mut tty, &key, &raw, |stream| {
         install(&plan, |_, data| stream.read_exact(data))
-    })
+    });
+    #[cfg(feature = "wire-fixture")]
+    {
+        use std::io::Write;
+        match &result {
+            Ok(()) => tty.write_all(b"ACKED\n")?,
+            Err(e) => writeln!(tty, "FAILED: {:?}", e.kind())?,
+        }
+        // SAFETY: live PL011 descriptor; drain fixture diagnostics before poweroff.
+        unsafe {
+            libc::tcdrain(tty.as_raw_fd());
+        }
+    }
+    result
 }
 
 #[cfg(feature = "guest-fixture")]
+fn check_virt() -> io::Result<()> {
+    let dt = fs::read("/sys/firmware/devicetree/base/compatible")?;
+    require(dt.starts_with(b"linux,dummy-virt\0"), "not QEMU virt")
+}
+
+#[cfg(all(feature = "guest-fixture", not(feature = "wire-fixture")))]
 fn run() -> io::Result<()> {
     use std::os::unix::fs::FileExt;
-    let dt = fs::read("/sys/firmware/devicetree/base/compatible")?;
-    require(dt.starts_with(b"linux,dummy-virt\0"), "not QEMU virt")?;
+    check_virt()?;
     let plan = Plan::parse(&fs::read("/install.plan")?)?;
     let start = Instant::now();
     while !Path::new("/dev/sda").exists() {

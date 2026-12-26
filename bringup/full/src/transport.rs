@@ -55,11 +55,26 @@ pub fn gadget(start: Instant) -> io::Result<File> {
         .trim()
         .parse::<u32>()
         .map_err(io::Error::other)?;
+    let tty = raw_tty(&format!("/dev/ttyGS{port}"))?;
+    let udc = loop {
+        let mut controllers = fs::read_dir("/sys/class/udc")?;
+        if let Some(entry) = controllers.next() {
+            require(controllers.next().is_none(), "ambiguous UDC")?;
+            break entry?.file_name();
+        }
+        require(start.elapsed().as_secs() < 60, "no USB controller")?;
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    fs::write(gadget.join("UDC"), udc.as_encoded_bytes())?;
+    Ok(tty)
+}
+
+pub fn raw_tty(path: &str) -> io::Result<File> {
     let tty = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
-        .open(format!("/dev/ttyGS{port}"))?;
+        .open(path)?;
     let fd = tty.as_raw_fd();
     // SAFETY: live tty fd, initialized termios after successful tcgetattr.
     unsafe {
@@ -76,15 +91,5 @@ pub fn gadget(start: Instant) -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
     }
-    let udc = loop {
-        let mut controllers = fs::read_dir("/sys/class/udc")?;
-        if let Some(entry) = controllers.next() {
-            require(controllers.next().is_none(), "ambiguous UDC")?;
-            break entry?.file_name();
-        }
-        require(start.elapsed().as_secs() < 60, "no USB controller")?;
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    fs::write(gadget.join("UDC"), udc.as_encoded_bytes())?;
     Ok(tty)
 }
