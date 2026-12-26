@@ -155,7 +155,7 @@ def check_launch_paths(archive: Initrd) -> None:
                 require(stat.S_ISDIR(mode) and mode & stat.S_IXOTH, f"search:{parent}")
 
 
-def stage(tmp: Path, archive: Initrd) -> None:
+def stage_native(tmp: Path, archive: Initrd) -> None:
     for name in ("dev", "proc", "sys", "run", "tmp", "var", "home", "rootfs"):
         archive.put(name, stat.S_IFDIR | 0o755)
     archive.link("lib", "usr/lib")
@@ -174,7 +174,9 @@ def stage(tmp: Path, archive: Initrd) -> None:
                 if rel == SERVICE:
                     f.elf(data, 183, b"/lib/ld-linux-aarch64.so.1")
                 archive.file(rel, data, native_mode(rel))
-    vk.stage(tmp, archive)
+
+
+def stage_loader(tmp: Path, archive: Initrd, directory_name: str) -> None:
     for package, (member, soname, size, digest) in LIBS.items():
         with tarfile.open(
             fileobj=io.BytesIO(decompress_zstd(tmp / package)), mode="r:"
@@ -183,7 +185,13 @@ def stage(tmp: Path, archive: Initrd) -> None:
             require((len(data), sha256(data)) == (size, digest), "xr_member")
             vk.machine(data, 62)
             (tmp / soname).write_bytes(data)
-            archive.file("rootfs/lib64/" + soname, data)
+        archive.file(directory_name + soname, data)
+
+
+def stage(tmp: Path, archive: Initrd) -> None:
+    stage_native(tmp, archive)
+    vk.stage(tmp, archive)
+    stage_loader(tmp, archive, "rootfs/lib64/")
     archive.file(
         "runtime.json",
         b'{"file_format_version":"1.0.0","runtime":{"library_path":"/lib64/libopenxr_monado.so"}}\n',
