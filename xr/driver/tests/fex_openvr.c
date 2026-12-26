@@ -19,6 +19,10 @@ extern void VR_ShutdownInternal(void);
 extern void *VR_GetGenericInterface(const char *, EVRInitError *);
 extern bool VR_GetRuntimePath(char *, uint32_t, uint32_t *);
 
+#ifdef FRICO_WMR_ACTIONS
+#include "wmr_actions.h"
+#endif
+
 static bool stereo(struct VR_IVRSystem_FnTable *sys) {
     uint32_t w = 0, h = 0;
     sys->GetRecommendedRenderTargetSize(&w, &h);
@@ -140,10 +144,16 @@ int main(void) {
                      !input->GetInputSourceHandle("/user/hand/right", &right) && left && right &&
                      left != right;
         printf("APP hand_sources=%d\n", hands);
+#ifdef FRICO_WMR_ACTIONS
+        bool actions = hands && observe_actions(sys, input, left, right);
+#endif
         bool geometry = stereo(sys);
         bool tracked = devices(sys);
         printf("APP stereo=%d tracked=%d\n", geometry, tracked);
         ok = version && !strcmp(version, "2.17.10") && hands && geometry && tracked;
+#ifdef FRICO_WMR_ACTIONS
+        ok = ok && actions;
+#endif
     }
     VR_ShutdownInternal();
     puts("APP shutdown");

@@ -37,6 +37,7 @@ mount -t tmpfs tmpfs dev/shm
 if [ -f /steamrt ]; then
     mount -t ext4 -o nosuid,nodev /dev/vda home/steamos
     touch run/steamrt
+    if [ -f /wmr_actions.json ]; then cp /wmr_actions.json /wmr_bindings.json run/; fi
 else
     mount -t tmpfs tmpfs home/steamos
 fi

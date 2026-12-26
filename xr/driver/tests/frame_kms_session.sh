@@ -11,7 +11,12 @@ cd "$HOME"
 [[ ! -e .config/openvr && ! -e .local/share/Steam/config ]]
 [[ $(ls /sys/class/net) == lo ]]
 plugin=/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
-echo "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8  $plugin" | sha256sum -c -
+digest=238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8
+if [[ -f /run/wmr_actions.json ]]; then
+    [[ -f /run/steamrt && -f /run/server-only ]]
+    digest=fb442973c3c97fa4ac9a7a4aaa781231fd0a18252d0fb0bafdabb0451f6a606a
+fi
+echo "$digest  $plugin" | sha256sum -c -
 export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth"
 unset WAYLAND_DISPLAY XDG_SESSION_TYPE
 export VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 LIBGL_ALWAYS_SOFTWARE=true
@@ -127,6 +132,9 @@ if server_running; then
             fi
         done
         wait "$probe" || result=$?
+        if [[ -f /run/wmr_actions.json ]]; then
+            grep -Ei 'holographic|wmr_bindings|wmr_actions|binding.*failed|action manifest' "$logs/vrserver.txt" | tail -15 || :
+        fi
         grep -F 'fex-openvr' "$logs/vrserver.txt" | tail -6 || :
     else
         timeout -k 2 30 /run/probe --ongoing || result=$?

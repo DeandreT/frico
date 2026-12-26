@@ -16,8 +16,11 @@ from frico_xr_driver._smoke_manifest import DriverSmokeError
 class PicoDriverTests(unittest.TestCase):
     def test_frame_controller_fixture_is_guest_only(self) -> None:
         pin = lifecycle._driver_pin("frame-controller-fixture")
+        actions = lifecycle._driver_pin("frame-action-fixture")
+        self.assertNotEqual(actions[1], pin[1])
         for variant in ("frame-pico", "pico-only", "controller-fixture", "stock"):
             self.assertNotEqual(pin[1], lifecycle._driver_pin(variant)[1])
+            self.assertNotEqual(actions[1], lifecycle._driver_pin(variant)[1])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             # Even a correctly sized fixture cannot replace the board plugin.
@@ -79,6 +82,8 @@ class PicoDriverTests(unittest.TestCase):
             src.write_bytes(original)
             with self.assertRaisesRegex(DriverSmokeError, "SHA-256"):
                 reproduce_repaired_driver._repair_controller_cleanup(src)
+            with self.assertRaisesRegex(DriverSmokeError, "SHA-256"):
+                reproduce_repaired_driver._drive_simulated_actions(src)
             self.assertEqual(src.read_bytes(), original)
 
     def test_stage_rejects_foreign_predecessor_and_alias_before_output(self) -> None:

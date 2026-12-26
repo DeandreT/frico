@@ -14,6 +14,10 @@ export PRESSURE_VESSEL_FILESYSTEMS_RO=/opt/steamvr:/run/frico-display-guest
 mkdir -m 700 local-fex
 cp /run/emulator.json "$STEAM_COMPAT_EMULATOR"
 cp /run/fex-openvr .
+if [[ -f /run/wmr_actions.json ]]; then
+    # The container and outer vrserver must resolve the same absolute path.
+    cp /run/wmr_actions.json /run/wmr_bindings.json .
+fi
 cd SteamLinuxRuntime_4
 pressure-vessel-arm64/bin/pv-verify
 expected=$(sha256sum steamrt4_platform_*/files/bin/bash)
@@ -94,3 +98,7 @@ grep -Fx "APP_PROCESS=${app##*/}" runtime.log
 grep -F " $ns" runtime.log
 grep -Fx 'APP stereo=1 tracked=1' app.log
 grep -Fx 'APP shutdown' app.log
+if [[ -f /run/wmr_actions.json ]]; then
+    grep -Fx 'ACTION PASS idle left right release origins' app.log
+    echo FRAME-ACTIONS-PASS
+fi
