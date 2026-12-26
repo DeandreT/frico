@@ -103,9 +103,9 @@ def _driver_pin(variant: PinnedVariant) -> tuple[int, str, str]:
         )
     if variant == "frame-pico":
         return (
-            1_670_696,
-            "9be57bffab2efdd30e9047a7769937e2d4e85992e9ec11d1fcb3a05ce8853e7c",
-            "a7aa0e24cea4c0069dae420c0c8d3b1fd471a594",
+            1_670_744,
+            "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a",
+            "82bc68950b2a08c2a3b2e483016da9b49a187abd",
         )
     if variant == "pico-only":
         return (

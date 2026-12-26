@@ -68,6 +68,12 @@ class PicoDriverTests(unittest.TestCase):
 
     def test_unknown_source_is_not_patched(self) -> None:
         with tempfile.TemporaryDirectory() as root:
+            builder = Path(root) / "target_builder_legacy.c"
+            sentinel = b"static const char *driver_list[] = {\n    NULL,\n};\n"
+            builder.write_bytes(sentinel)
+            with self.assertRaisesRegex(DriverSmokeError, "SHA-256"):
+                reproduce_repaired_driver._register_frame_prober(builder)
+            self.assertEqual(builder.read_bytes(), sentinel)
             src = Path(root) / "ovrd_driver.cpp"
             original = b"\tm_left->m_xdev = NULL;\n\tm_right->m_xdev = NULL;"
             src.write_bytes(original)

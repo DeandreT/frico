@@ -1,0 +1,7 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# The unit bounds the whole wait, including stalled QRTR requests.
+# list exits successfully only for a nonempty result. Keep sensor IDs private.
+until /usr/bin/pico4-imu list ble_mcu >/dev/null 2>&1; do
+    /usr/bin/sleep 1
+done
