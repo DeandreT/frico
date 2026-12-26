@@ -15,6 +15,13 @@ and video99 exists as a virtual device with a device node. The module load
 job remains enabled. A Frame module built for another kernel cannot provide
 this output on Phoenix. PICO tracking cameras are separate.
 
+The stock GPU capture daemon handles SIGINT by stopping capture and
+shutting down its server. Phoenix uses this handler instead of the
+`--exit` client: the exit RPC raises `SystemExit` inside Python's XML-RPC
+dispatcher, which replies with a fault. `KillMode=mixed` lets the daemon
+stop its own recording children before systemd enforces the stop timeout.
+The daemon's startup and recording policy stay unchanged.
+
 ## Where to look when the desktop does not start
 
 1. Check `loginctl show-seat seat0 -p CanGraphical` and the boot journal
