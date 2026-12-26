@@ -53,6 +53,48 @@ pulling in the stock partition and filesystem-check jobs.
 pair and fs-verity covers the Valve file only. Writable files can override
 system binaries. Keep copies with identical UUIDs detached from the guest.
 
+## Request a Steam client update
+
+For a persistent installation, add `--overlay bringup/full/client-update`
+to the pack command. For an existing pair, use the `--state-spec` workflow
+above to keep the same home. This optional overlay adds one command and
+doesn't change automatic startup.
+
+If Steam offers a client update and restart in its own UI, use that first.
+Valve's [Frame dashboard](https://help.steampowered.com/en/faqs/view/2668-0B6E-79E0-A85B)
+also offers system and device updates. Those are outside this procedure.
+On the recovery image, `steam.service` can download a client update but
+keep launching with `-skipinitialbootstrap`, leaving it pending even after
+a reboot. The desktop shortcut starts the executable directly and doesn't
+manage this user service.
+
+Finish games and downloads, save your work and connect power. Allow room for
+both the download and extraction alongside the installed client. From a
+terminal independent of Steam in the running `steamos` session:
+
+```sh
+df -h /home
+frico-steam-update
+```
+
+The command restarts only the running `steam.service` through `systemctl
+--user`. It requires the persistent home and a completed stock installation.
+It temporarily removes `-skipinitialbootstrap` from the unit's extra
+arguments, then restores the normal service configuration as soon as the
+launch request returns. Valve checks the packages and decides whether to
+install them. Its service handles a requested relaunch (exit 42).
+Keep the session running until Steam returns. The command reports the
+request, not installation success.
+
+If already current, expect the same build. Offline, an installed client
+can return to setup after a failed network check. Reconnect and request
+again if necessary. Check **Settings → System** for the client version
+when available. For a client that fails to return, check `systemctl --user
+status steam.service` and the latest startup in
+`~/.local/share/Steam/logs/bootstrap_log.txt` locally. Look for installation,
+verification, or download failures. Keep logs private. Custom environment
+files or launcher overrides may change the effective options.
+
 ## What a fresh retail install would change
 
 The full Phoenix configuration includes Qualcomm UFS, its PHY, SCSI disk,
