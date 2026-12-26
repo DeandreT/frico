@@ -12,9 +12,11 @@ The stock Android shell exposed unsuffixed `boot`, `recovery`, `dtbo` and `vbmet
 
 On a separate visit, Fastboot reported `boot` at 96 MiB, `recovery` at 100 MiB, `dtbo` at 24 MiB and `vbmeta` at 64 KiB. These capacities apply to the tested headset. Start offsets remain unknown. The slot queries were inconclusive. Standard `fastboot fetch boot` failed at `max-fetch-size`, so no installed image was saved. The loader reported both `unlocked: yes` and `secure: yes`.
 
-**First #531 attempt: failure stage unknown.** The standard `fastboot flash boot` request returned a remote `FAILED`. The controller discarded the stage and reason. Neither the #408 RAM boot response nor the later #531 result establishes where this attempt failed.
+**First #531 attempt: failure stage unknown.** The standard `fastboot flash boot` request returned a remote `FAILED`. The controller discarded the stage and reason. The other attempts cannot establish where this one failed.
 
-**Instrumented #531 attempt: download acknowledged, write authorization refused.** The bootloader accepted the full 81,383,424-byte transfer, then explicitly denied authorization to write `boot`. The client exited with status 1. The last acknowledgment was for the download. Neither a successful transfer nor an unlocked state establishes flash authority. Stop on this refusal.
+**Instrumented #531 attempt: retail write authorization refused.** The retail bootloader accepted the full 81,383,424-byte transfer, then explicitly denied authorization to write `boot`. The client exited with status 1. Neither a successful transfer nor an unlocked state establishes flash authority. Stop on this refusal.
+
+**Subsequent #531 attempt: `unknown command` at write.** In a changed bootloader environment, the loader acknowledged the full diagnostic download, then returned `unknown command` at the write stage. There was no write acknowledgment, retry or restoration flash. This response differs from the retail authorization refusal. Its cause remains unknown.
 
 After each #531 failure, the operator confirmed that Fastboot responded and issued one ordinary reboot. No restoration image was sent. Authorized ADB confirmed `sys.boot_completed=1` on Android 10, PICO OS 5.13.8 (b10102). The build fields and AVB digest, algorithm and size matched the pre-trial readings. The device still reported unlocked and orange. This verifies an operational Android return. Without partition readback, whether any `boot` bytes changed remains unknown.
 
