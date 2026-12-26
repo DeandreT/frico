@@ -1,0 +1,11 @@
+[package]
+name = "ram-verify"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
+sha1 = "=0.11.0"
+sha2 = "=0.11.3"
