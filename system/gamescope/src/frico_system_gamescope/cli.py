@@ -254,6 +254,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Test ARM64 SONAMEs in isolated QEMU",
     )
     client.add_argument("--format", choices=("text", "json"), default="text")
+    users = sub.add_parser(
+        "compose-user-services",
+        help="Add stock user-manager files to the exact client-library base, offline",
+    )
+    users.add_argument("--base-dir", required=True, type=Path)
+    users.add_argument("--inputs-dir", required=True, type=Path)
+    users.add_argument("--output", required=True, type=Path)
+    users.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -261,6 +269,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "compose-user-services":
+            from .user_services import compose_user_services
+
+            result = compose_user_services(args.base_dir, args.inputs_dir, args.output)
+            _emit(
+                result,
+                args.format,
+                [
+                    f"Stock user services: {result['base_dir']}",
+                    f"Tree SHA-256: {result['tree_sha256']}",
+                    "Offline files only; no user created or service activated.",
+                ],
+            )
+            return 0
+
         if args.command == "compose-client-libraries":
             from .client_libraries import compose_client_libraries
 

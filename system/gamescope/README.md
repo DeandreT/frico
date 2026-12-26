@@ -66,6 +66,52 @@ private directory containing `composed/base`, `basepkgs` and `clientpkgs`.
 The test removes selected links only inside a disposable copy and checks
 that missing dependencies and unresolved symbols fail.
 
+## Optional stock user-manager files
+
+After `compose-client-libraries`, use the matching `frico-rs` and a flat directory
+of the five stock archives pinned in
+[`user_service_inputs_policy.rs`](../../rust/artifact-integrity/src/user_service_inputs_policy.rs)
+(systemd, pam, pambase, libnsl and libtirpc):
+
+```bash
+PYTHONPATH=system/gamescope/src python3 -B -m frico_system_gamescope compose-user-services \
+  --base-dir /work/with-libraries/base --inputs-dir /work/user-archives \
+  --output /work/with-user-services --format json
+```
+
+Pass `/work/with-user-services/base` to `native-build --base-dir` with the
+usual combined ext4 options. The optional PICO-only driver remains a separate
+native selection. The original base and the Gamescope layer's extraction
+exclusions stay unchanged.
+
+The command verifies the exact client-library tree and uses the Rust collector
+for all stock files. The paired `user-service-composition` operation prefixes
+the unchanged `user-service-payload` frame with one JSON layout line. The
+composer pins that line and the v1 header together. Only the stock libtirpc
+library, SONAME link and license may already exist; their modes, bytes and
+link text must match. The composer derives the expected tree from the verified
+predecessor, the remaining 38 files, two links and missing parent directories.
+It checks the private copy and rechecks the source before publishing `base/`.
+Keep the reported tree digest for the native handoff.
+
+This adds stock PAM policy, modules and systemd units **offline**. It creates
+no account, credentials, login path, activation links or privileged helper.
+It runs no package scripts or services. A separate guest check is necessary
+to establish session behavior. Preserve notices and corresponding-source
+obligations for the selected packages before redistribution.
+
+For opt-in controls, set `FRICO_USER_ARCHIVES` to the dedicated five-archive
+directory. After verifying the native PICO-only bundle with full ext4 byte
+readback, set `FRICO_CLIENT_BASE` and `FRICO_USER_BASE` to the two `base/`
+directories, `FRICO_USER_EXT4_MANIFEST` to the combined ext4 manifest and
+`FRICO_USER_EXT4_MANIFEST_SHA256` to the manifest pin from the verified
+bundle's `combined_rootfs_identity`. Run the handoff check alone:
+
+```bash
+PYTHONPATH=system/gamescope/src:system/gamescope/tests python3 -B -m unittest \
+  test_user_services.StockInputsTests.test_verified_native_handoff
+```
+
 ## Stable CLI & Python API (for Root Workflows & Composition)
 
 Run from the repository root with `PYTHONPATH=system/gamescope/src`.

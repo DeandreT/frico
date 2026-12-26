@@ -14,7 +14,7 @@ use artifact_integrity::curated_boot::{
     verify_readback, verify_staged,
 };
 use artifact_integrity::digest::Sha256Digest;
-use artifact_integrity::user_service_inputs::collect_verified_payload;
+use artifact_integrity::user_service_inputs::{collect_verified_payload, policy};
 use clap::ValueEnum;
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::process::{getegid, geteuid};
@@ -32,6 +32,7 @@ pub(crate) enum Operation {
     BootServicesDigest,
     BootServicesEvidence,
     UserServicePayload,
+    UserServiceComposition,
     BootUserServicesDigest,
     BootUserServicesEvidence,
 }
@@ -198,6 +199,21 @@ fn run_boot_context() -> ExitCode {
     }
 }
 
+/// The native composer needs the boundaries and links omitted by the VM frame.
+/// Prefix that unchanged frame with one deterministic, payload-free JSON line.
+fn run_user_service_composition() -> ExitCode {
+    let files = policy::REGULAR_FILES.map(|f| (f.path, f.mode, f.size_bytes, f.sha256));
+    let links = policy::SYMLINKS.map(|s| (s.path, s.mode, s.linkname));
+    let mut out = io::stdout().lock();
+    if serde_json::to_writer(&mut out, &(files.as_slice(), links.as_slice())).is_err()
+        || out.write_all(b"\n").is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    drop(out);
+    run_user_service_payload()
+}
+
 /// Authenticate the five fixed user-service archives in the current directory
 /// and write one header line plus the exact verified payload to stdout.
 fn run_user_service_payload() -> ExitCode {
@@ -347,6 +363,7 @@ fn check(operation: Operation) -> Result<(), AdmissionError> {
         | Operation::BootServicesDigest
         | Operation::BootServicesEvidence
         | Operation::UserServicePayload
+        | Operation::UserServiceComposition
         | Operation::BootUserServicesDigest
         | Operation::BootUserServicesEvidence => Err(AdmissionError::Invalid),
     }
@@ -361,6 +378,7 @@ pub(crate) fn run(operation: Operation) -> ExitCode {
         Operation::BootServicesDigest => run_boot_services_digest(),
         Operation::BootServicesEvidence => run_boot_evidence(Evidence::Services),
         Operation::UserServicePayload => run_user_service_payload(),
+        Operation::UserServiceComposition => run_user_service_composition(),
         Operation::BootUserServicesDigest => run_boot_user_services_digest(),
         Operation::BootUserServicesEvidence => run_boot_evidence(Evidence::UserServices),
         _ => match check(operation) {
