@@ -170,9 +170,44 @@ def _parse_nonneg_int(raw: str | None) -> int:
     return val if val >= 0 else -1
 
 
+def usb_witness(console: str, nonce: str) -> bool:
+    lines = console.splitlines()
+    start = "FRICO_NATIVE_USB_ROOT=FRICO-USB-ROOT-1 8:0 xhci_hcd usb-storage 08:06:50 removable ro"
+    live = f"FRICO_NATIVE_USB_LIVE={nonce} 8:0 tmpfs"
+    pong = f"FRICO_VM_HANDSHAKE_PONG={nonce}"
+    switch = "FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT=1"
+    end = "FRICO_VM_RESULT=PASS"
+    return (
+        [line for line in lines if "FRICO_NATIVE_USB_" in line] == [start, live]
+        and all(lines.count(line) == 1 for line in (switch, pong, end))
+        and lines.index(start)
+        < lines.index(switch)
+        < lines.index(pong)
+        < lines.index(live)
+        < lines.index(end)
+        and all(
+            console.count(f"FRICO_NATIVE_{field}=") == 1
+            for field in (
+                "LOWER_SOURCE",
+                "LOWER_DEV_MAJMIN",
+                "LOWER_BLOCK_DEV",
+                "LOWER_FSTYPE",
+                "LOWER_OPTS",
+                "LOWER_WRITE_RC",
+                "OVERLAY_UPPER_EMPTY",
+                "OVERLAY_WRITE_RC",
+                "ROOT_FSTYPE",
+                "ROOT_OPTS",
+            )
+        )
+    )
+
+
 def evaluate_ephemeral_overlay_services(
     parsed: ParsedNativeConsole,
     profile_capabilities: dict[str, Any],
+    *,
+    usb_root: bool = False,
 ) -> tuple[dict[str, bool], list[str], dict[str, Any]]:
     """Evaluate --ephemeral-overlay mount invariants, real SteamOS system services, and D-Bus."""
     f = parsed.fields
@@ -207,7 +242,18 @@ def evaluate_ephemeral_overlay_services(
         and f.get("FRICO_NATIVE_ROOT_FSTYPE") == "overlay"
         and overlay_rw
         and f.get("FRICO_NATIVE_LOWER_FSTYPE") == "ext4"
-        and f.get("FRICO_NATIVE_LOWER_BLOCK_DEV") == "nvme0n1"
+        and f.get("FRICO_NATIVE_LOWER_BLOCK_DEV") == ("sda" if usb_root else "nvme0n1")
+        and (
+            not usb_root
+            or (
+                f.get("FRICO_NATIVE_LOWER_SOURCE") == "/dev/sda"
+                and f.get("FRICO_NATIVE_LOWER_DEV_MAJMIN") == "8:0"
+                and "ro" not in root_opts_tokens
+                and "lowerdir=/run/frico-native-lower" in root_opts_tokens
+                and "upperdir=/ephemeral-state/upper" in root_opts_tokens
+                and "workdir=/ephemeral-state/work" in root_opts_tokens
+            )
+        )
         and lower_has_ro
         and lower_has_noload
         and f.get("FRICO_NATIVE_RUN_FSTYPE") == "tmpfs",
@@ -380,7 +426,9 @@ def evaluate_ephemeral_overlay_services(
         }
 
     summary: dict[str, Any] = {
-        "overlay_mode": "empty_ram_tmpfs_upper_over_ro_nvme_ext4",
+        "overlay_mode": "empty_ram_tmpfs_upper_over_ro_usb_bot_ext4"
+        if usb_root
+        else "empty_ram_tmpfs_upper_over_ro_nvme_ext4",
         "upper_started_empty": f.get("FRICO_NATIVE_OVERLAY_UPPER_EMPTY") == "1",
         "overlay_ram_writable": overlay_ram_writable,
         "lower_mount": {

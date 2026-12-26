@@ -198,6 +198,48 @@ nonce binds those observations to the existing user proof. Require one QMP
 guest shutdown, exit zero within 120 seconds and at most 1 MiB per stream.
 This check makes no physical boot claim.
 
+### Opt-in virtual USB root
+
+Use the same sealed Android v2 stock-user procedure above with `--usb-root`
+or `qualify(bundle, inputs, work, capture, usb_root=True)`. The default
+remains NVMe. This mode changes only the VM root transport and its evidence;
+U-Boot still consumes the Android image from guest RAM. It does not test
+physical USB boot, firmware USB discovery, host devices or passthrough.
+
+Keep the fixed read-only `/inputs/android-verify` binding. NVMe accepts
+only the original 540,184-byte verifier (SHA-256
+`b7e42a32b16093987e2e924162cb13c4e7a04a3115ad30560e168206db6af73b`).
+USB also accepts the reviewed 540,016-byte native Linux x86-64 release
+build (`26bb84fd868ee8dc1aaa807c6ba16837ed2eae9c49e69f755098be1aabd8429a`).
+Both use the same standalone crate, lockfile, arguments and three Rust
+sources. Use the locked offline nightly release procedure above. Linker
+versions and flags can change the output; source identity alone does not
+qualify a build. The image and serial checks must use the same approved
+digest selected at preflight. All other tool pins stay fixed.
+
+The file and raw nodes stay read-only. One `qemu-xhci` controller presents
+one `usb-storage` device on port 1 with `removable=on` and serial
+`FRICO-USB-ROOT-1`. QEMU implements USB Bulk-Only Transport (BOT) with
+an emulated SCSI disk. The guest needs built-in PCI xHCI, USB storage,
+SCSI disk and ext4 support. There is no alternate controller or fallback.
+
+The `usb-root` feature requires its exact initramfs marker and the vendor
+stock-user profile. PID 1 waits up to eight seconds for `/dev/sda` (8:0).
+It checks the sysfs aliases, whole-disk sector count, removable and read-only
+bits, `sd`, USB interface `08:06:50`, `usb-storage`, serial and PCI
+`xhci_hcd` ancestry before mounting. A second disk, partition, extra USB
+peripheral or conflicting marker fails selection. The probe rechecks the
+topology, the same read-only `noload` ext4 lower and the retained writable
+tmpfs backing. Require both USB markers, the live nonce, the Android and
+user-manager witnesses, unchanged disk hashes and clean shutdown. Retain
+the bounded capture in `finally`, including on discovery failure.
+
+For source-only fixtures, use the nightly nextest command above for
+`vm/native-boot-init/Cargo.toml` with `--features usb-root`, then run
+`PYTHONPATH=vm:native/src:. python3 -B -m unittest tests.test_native_usb_root`.
+These checks use synthetic sysfs and console data and do not qualify a
+kernel or launch a VM.
+
 ## Offline NetworkManager and iwd readiness
 
 For the independently assembled `--include-wifi` variant, use

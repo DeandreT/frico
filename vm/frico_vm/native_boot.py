@@ -672,6 +672,7 @@ def run_native_filesystem_boot_check(
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
     android: AndroidCapture | None = None,
+    usb_root: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -682,6 +683,8 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
+    if type(usb_root) is not bool or (usb_root and android is None):
+        raise NativeBootError("USB root requires the Android stock user profile")
     if android is not None:
         from ._native_android import AndroidCapture
 
@@ -842,23 +845,44 @@ def run_native_filesystem_boot_check(
             stock_wifi=stock_wifi,
             wifi_authorization=wifi_authorization,
             android_user=android is not None,
+            usb_root=usb_root,
         )
 
         serial: _NativeSerialRun | None = None
         if android is not None:
             from ._native_android import run_android
 
-            cmd = run_android(
-                android,
-                boot_kernel,
-                initramfs_path,
-                rd_size,
-                rd_pin,
-                boot_disk,
-                ext4_size_before,
-                ext4_sha_before,
-                run_nonce,
-            )
+            try:
+                cmd = run_android(
+                    android,
+                    boot_kernel,
+                    initramfs_path,
+                    rd_size,
+                    rd_pin,
+                    boot_disk,
+                    ext4_size_before,
+                    ext4_sha_before,
+                    run_nonce,
+                    usb_root=usb_root,
+                )
+            except Exception as error:
+                if usb_root:
+                    # An early collector failure bypasses the normal two postchecks.
+                    for label, path in (
+                        ("private", boot_disk),
+                        ("original", ext4_path),
+                    ):
+                        try:
+                            if _measure_native_ext4(path) != (
+                                ext4_size_before,
+                                ext4_sha_before,
+                            ):
+                                error.add_note(f"{label} USB disk changed")
+                        except (OSError, NativeBootError) as check_error:
+                            error.add_note(
+                                f"{label} USB disk check failed: {check_error}"
+                            )
+                raise
         else:
             cmd = build_native_boot_qemu_command(
                 qemu_bin=resolved_qemu,
@@ -883,7 +907,7 @@ def run_native_filesystem_boot_check(
     if android is not None:
         from ._native_android import validate
 
-        serial = validate(android)
+        serial = validate(android, usb_root=usb_root)
         disclosure.update(
             mechanism="android_v2_xip_stock_user",
             image_sha256=android.image_sha256,
@@ -904,6 +928,7 @@ def run_native_filesystem_boot_check(
         serial.console,
         truncated=serial.truncated,
         nonce=run_nonce,
+        usb_root=usb_root,
         handshake_sent=serial.handshake_sent,
         qemu_exit_code=serial.exit_code,
         timed_out=serial.timed_out,
@@ -933,7 +958,7 @@ def run_native_filesystem_boot_check(
     system_services_report: dict[str, Any] | None = None
     if ephemeral_overlay:
         _, _, system_services_report = evaluate_ephemeral_overlay_services(
-            parsed, ver.profile_capabilities
+            parsed, ver.profile_capabilities, usb_root=usb_root
         )
 
     if pico_lifecycle_header is not None:

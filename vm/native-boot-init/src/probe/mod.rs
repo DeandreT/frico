@@ -752,6 +752,14 @@ fn execute_probe(
         && ext_xr_ok
         && ext_drv_ok
     {
+        #[cfg(feature = "usb-root")]
+        if crate::usb::live().is_ok() {
+            writeln!(out, "FRICO_NATIVE_USB_LIVE={challenge} 8:0 tmpfs")?;
+        } else {
+            writeln!(out, "FRICO_NATIVE_USB_ERROR=live")?;
+            writeln!(out, "FRICO_VM_RESULT=FAIL")?;
+            return Ok(ExitCode::from(20));
+        }
         #[cfg(feature = "android-user")]
         if let Some((start, end)) = crate::android::witness() {
             writeln!(

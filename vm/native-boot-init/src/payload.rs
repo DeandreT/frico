@@ -28,6 +28,8 @@ const MAX_PROBE: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootDevice {
+    #[cfg(feature = "usb-root")]
+    Usb,
     Whole,
     Gpt,
 }
@@ -35,6 +37,8 @@ pub enum RootDevice {
 impl RootDevice {
     pub fn source(self) -> &'static CStr {
         match self {
+            #[cfg(feature = "usb-root")]
+            Self::Usb => c"/dev/sda",
             Self::Whole => c"/dev/nvme0n1",
             Self::Gpt => c"/dev/nvme0n1p2",
         }
@@ -88,7 +92,33 @@ impl Options {
     }
 
     pub fn root_device(self) -> BootResult<RootDevice> {
-        self.select_root(read_bounded("/native-boot-gpt-root-v1", 2))
+        self.select_storage(
+            read_bounded("/native-boot-gpt-root-v1", 2),
+            read_bounded("/native-boot-usb-root-v1", 2),
+        )
+    }
+
+    fn select_storage(
+        self,
+        gpt: io::Result<Vec<u8>>,
+        usb: io::Result<Vec<u8>>,
+    ) -> BootResult<RootDevice> {
+        let device = self.select_root(gpt)?;
+        match usb {
+            #[cfg(feature = "usb-root")]
+            Ok(bytes)
+                if bytes == b"1\n"
+                    && device == RootDevice::Whole
+                    && self.stock_user
+                    && !cfg!(feature = "stock-wifi") =>
+            {
+                Ok(RootDevice::Usb)
+            }
+            Err(e) if !cfg!(feature = "usb-root") && e.kind() == io::ErrorKind::NotFound => {
+                Ok(device)
+            }
+            _ => Err("invalid_usb_root_profile"),
+        }
     }
 
     fn select_root(self, marker: io::Result<Vec<u8>>) -> BootResult<RootDevice> {
@@ -295,6 +325,32 @@ mod tests {
         }
         assert!(Options::parse(&[]).is_err());
         assert!(Options::parse(&[0, 0]).is_err());
+    }
+
+    #[test]
+    fn usb_requires_its_own_feature_and_marker() {
+        let absent = || Err(io::ErrorKind::NotFound.into());
+        let present = || Ok(b"1\n".to_vec());
+        let direct = Options::parse(&[0]).unwrap();
+        assert!(direct.select_storage(present(), present()).is_err());
+        assert!(direct.select_storage(absent(), present()).is_err());
+        assert_eq!(
+            direct.select_storage(absent(), absent()).is_ok(),
+            !cfg!(feature = "usb-root")
+        );
+        #[cfg(feature = "usb-root")]
+        {
+            let stock = Options::parse(&[81]).unwrap();
+            assert!(stock.select_storage(absent(), absent()).is_err());
+            assert!(stock.select_storage(present(), present()).is_err());
+            assert!(stock.select_storage(absent(), Ok(b"1".to_vec())).is_err());
+            if !cfg!(feature = "stock-wifi") {
+                assert_eq!(
+                    stock.select_storage(absent(), present()).unwrap().source(),
+                    c"/dev/sda"
+                );
+            }
+        }
     }
 
     #[test]
