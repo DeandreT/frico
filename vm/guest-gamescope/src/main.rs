@@ -2,6 +2,9 @@
 
 mod evidence;
 mod ownership;
+#[cfg(feature = "fex-present")]
+#[path = "../../guest-fex-present/session.rs"]
+mod session;
 // Share the proven waitid/owned process-group handling without coupling the
 // Gamescope entry point or its package to any XR case or service configuration.
 #[path = "../../guest-xr/src/process.rs"]
@@ -32,7 +35,9 @@ const GID: u32 = 992;
 const MAX_LOG: usize = 512 * 1024;
 const GAMESCOPE: &str = "/usr/bin/gamescope";
 const XWAYLAND: &str = "/usr/bin/Xwayland";
+#[cfg(not(feature = "fex-present"))]
 const XLOGO: &str = "/usr/bin/xlogo";
+#[cfg(not(feature = "fex-present"))]
 const CLIENT_ARGUMENTS: &[&str] = &["-geometry", "320x240", "-fg", "#ff0000", "-bg", "#0000ff"];
 
 fn command(program: &str) -> Command {
@@ -114,6 +119,7 @@ fn running(game: &Process, log: &mut Log, failure: &'static str) -> Check<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "fex-present"))]
 fn ready_pair(leader: u32) -> Check<Option<(Task, Task)>> {
     let mut client = None;
     let mut xwayland = None;
@@ -130,6 +136,7 @@ fn ready_pair(leader: u32) -> Check<Option<(Task, Task)>> {
     Ok(client.zip(xwayland))
 }
 
+#[cfg(not(feature = "fex-present"))]
 fn await_ready(
     game: &Process,
     log: &mut Log,
@@ -152,6 +159,7 @@ fn await_ready(
     }
 }
 
+#[cfg(not(feature = "fex-present"))]
 fn verify_renderer(game: &Process, log: &Log, client: &Task, xwayland: &Task) -> Check<()> {
     let pid = game.pid();
     if !Task::read(pid).is_some_and(|task| task.proves(UID, Path::new(GAMESCOPE)))
@@ -233,13 +241,18 @@ fn take_screenshot(
 fn frame_session(game: &Process, log: &mut Log, out: &mut impl Write) -> Check<()> {
     let base = Path::new(BASE);
     let socket = base.join("runtime/gamescope-0");
-    let (client, xwayland) = await_ready(game, log, &socket, Duration::from_secs(130))?;
-    verify_renderer(game, log, &client, &xwayland)?;
-    writeln!(
-        out,
-        "FRICO_SOFTWARE_BACKEND=llvmpipe\nFRICO_XWAYLAND_AND_XLOGO=ready"
-    )
-    .map_err(|_| "capture_transfer")?;
+    #[cfg(feature = "fex-present")]
+    let live = session::ready(game, log, &socket, out)?;
+    #[cfg(not(feature = "fex-present"))]
+    {
+        let (client, xwayland) = await_ready(game, log, &socket, Duration::from_secs(130))?;
+        verify_renderer(game, log, &client, &xwayland)?;
+        writeln!(
+            out,
+            "FRICO_SOFTWARE_BACKEND=llvmpipe\nFRICO_XWAYLAND_AND_XLOGO=ready"
+        )
+        .map_err(|_| "capture_transfer")?;
+    }
     let settle = Instant::now() + Duration::from_secs(4);
     while Instant::now() < settle {
         running(game, log, "gamescope_exited_during_capture")?;
@@ -255,6 +268,8 @@ fn frame_session(game: &Process, log: &mut Log, out: &mut impl Write) -> Check<(
         .stderr(Stdio::null());
     take_screenshot(capture, game, log, Duration::from_secs(20))?;
     let bytes = await_frame(game, log, &image, Duration::from_secs(45))?;
+    #[cfg(feature = "fex-present")]
+    live.finish(game, log, out)?;
     let mut hash = command("/usr/bin/busybox");
     hash.arg("sha256sum");
     let digest = evidence::hash_frame(hash, base, &bytes).map_err(|_| "capture_transfer")?;
@@ -273,6 +288,14 @@ fn supervise(
     let mut game = Process::spawn(&mut cmd).map_err(|_| "gamescope_exited")?;
     drop(cmd);
     let result = session(&game, &mut log);
+    #[cfg(feature = "fex-present")]
+    if result.is_err() {
+        let _ = log.drain();
+        eprintln!(
+            "session error: {}",
+            String::from_utf8_lossy(&log.bytes[log.bytes.len().saturating_sub(1600)..])
+        );
+    }
     let stopped = game.terminate(grace);
     drop(game);
     let reaped = ownership::reap_adopted();
@@ -329,9 +352,11 @@ fn run(out: &mut impl Write) -> Check<()> {
         "-r",
         "30",
         "--",
-        XLOGO,
-    ])
-    .args(CLIENT_ARGUMENTS);
+    ]);
+    #[cfg(not(feature = "fex-present"))]
+    game.arg(XLOGO).args(CLIENT_ARGUMENTS);
+    #[cfg(feature = "fex-present")]
+    game.args(["/guest-run", "--xcb"]);
     supervise(game, Duration::from_secs(10), |game, log| {
         frame_session(game, log, out)
     })?;
@@ -340,6 +365,10 @@ fn run(out: &mut impl Write) -> Check<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "fex-present")]
+    if std::env::args().nth(1).as_deref() == Some("--xcb") {
+        return session::launch();
+    }
     let mut out = io::stdout().lock();
     let result = process::handle_signals()
         .and_then(|()| ownership::enable_subreaper())

@@ -229,7 +229,7 @@ def stage(src: Path, archive: Initrd) -> None:
                     )
 
 
-def build(src: Path, archive: Initrd) -> None:
+def build(src: Path, archive: Initrd, *, present: bool = False) -> None:
     rustc = (
         Path(pwd.getpwuid(os.getuid()).pw_dir)
         / ".rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/rustc"
@@ -252,19 +252,20 @@ def build(src: Path, archive: Initrd) -> None:
             check=True,
         )
 
-    compile_for(
-        "aarch64-unknown-linux-musl",
-        "--edition=2024",
-        "-Clinker=rust-lld",
-        "-Clinker-flavor=ld.lld",
-        "-Crelocation-model=static",
-        str(SRC / "init.rs"),
-        "-o",
-        "init",
-    )
-    init = (src / "init").read_bytes()
-    f.elf(init, 183)
-    archive.file("init", init, 0o755)
+    if not present:
+        compile_for(
+            "aarch64-unknown-linux-musl",
+            "--edition=2024",
+            "-Clinker=rust-lld",
+            "-Clinker-flavor=ld.lld",
+            "-Crelocation-model=static",
+            str(SRC / "init.rs"),
+            "-o",
+            "init",
+        )
+        init = (src / "init").read_bytes()
+        f.elf(init, 183)
+        archive.file("init", init, 0o755)
     with tarfile.open(src / (ASH + ".crate"), "r:gz") as tar:
         for entry in tar:
             if entry.name.startswith(ASH + "/src/") and entry.name.endswith(".rs"):
@@ -290,15 +291,18 @@ def build(src: Path, archive: Initrd) -> None:
         "-o",
         "libash.rlib",
     )
-    for shader in ("triangle.vert", "color.frag"):
-        f.tool(
-            "glslc",
-            "--target-env=vulkan1.0",
-            str(SRC / shader),
-            "-o",
-            str(src / (shader.split(".")[1] + ".spv")),
-        )
-    shutil.copyfile(SRC / "probe.rs", src / "probe.rs")
+    if present:
+        shutil.copyfile(VM / "guest-fex-present/client.rs", src / "probe.rs")
+    else:
+        for shader in ("triangle.vert", "color.frag"):
+            f.tool(
+                "glslc",
+                "--target-env=vulkan1.0",
+                str(SRC / shader),
+                "-o",
+                str(src / (shader.split(".")[1] + ".spv")),
+            )
+        shutil.copyfile(SRC / "probe.rs", src / "probe.rs")
     compile_for(
         target,
         "--edition=2021",
@@ -328,6 +332,7 @@ def build(src: Path, archive: Initrd) -> None:
             for n in (
                 "crt1.o",
                 "probe.a",
+                *(["libxcb.so.1"] if present else []),
                 "libvulkan.so.1",
                 "libgcc_s.so.1",
                 "libc.so.6",
@@ -338,7 +343,9 @@ def build(src: Path, archive: Initrd) -> None:
     data = exe.read_bytes()
     f.elf(data, 62, f.INTERP.encode())
     require(b"[libvulkan.so.1]" in f.tool("readelf", "-Wd", str(exe)), "vulkan_import")
-    archive.file("probe", data, 0o755)
+    if present:
+        require(b"[libxcb.so.1]" in f.tool("readelf", "-Wd", str(exe)), "xcb_import")
+    archive.file("present" if present else "probe", data, 0o755)
 
 
 def evaluate(code: int, log: bytes, colors: bytes) -> dict[str, str]:
