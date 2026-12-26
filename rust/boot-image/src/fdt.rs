@@ -168,12 +168,17 @@ fn check_ufs_safeguard<'a>(
     Ok(())
 }
 
-fn check_root_compatible(parsed: &ParsedFdt<'_>, refusal: &'static str) -> Result<()> {
-    let root = &parsed.root().properties;
-    let mut compatible = strings(prop(root, "compatible", b"")).map_err(|_| Error(refusal))?;
+fn check_handoff_identity(root: &Properties<'_>) -> Result<()> {
+    const COMPATIBLE: &[u8] = b"pico,phoenix\0qcom,sm8250\0";
+    const MODEL: &[u8] = b"PICO 4 (phoenix)\0";
+    // Pinned Linux restore_root_identity() replaces each live property from
+    // its backup even when the original is correct, before PSCI matching.
     require(
-        compatible.next() == Some(b"pico,phoenix") && compatible.any(|item| item == b"qcom,sm8250"),
-        refusal,
+        prop(root, "compatible", b"") == COMPATIBLE
+            && prop(root, "pico4,compatible", COMPATIBLE) == COMPATIBLE
+            && prop(root, "model", MODEL) == MODEL
+            && prop(root, "pico4,model", MODEL) == MODEL,
+        "handoff DTB: expected PICO 4 Phoenix root identity",
     )
 }
 
@@ -430,10 +435,7 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
     let memreserve_entries = parsed.reservations.len();
 
     let root = &parsed.root().properties;
-    check_root_compatible(
-        &parsed,
-        "handoff DTB: expected PICO 4 Phoenix SM8250 root compatible",
-    )?;
+    check_handoff_identity(root)?;
     require(
         !parsed.root().children.keys().any(|part| {
             *part == "__fixups__" || *part == "__local_fixups__" || part.starts_with("fragment@")

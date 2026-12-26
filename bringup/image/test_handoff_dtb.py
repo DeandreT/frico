@@ -463,6 +463,30 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 ]
 
             good_tree = make_good()
+            compat = b"pico,phoenix\0qcom,sm8250\0"
+            model = b"PICO 4 (phoenix)\0"
+            saved = b"pico4,compatible"
+            identity = ((saved, compat), (b"model", model), (b"pico4,model", model))
+            exact = make_good(root_extra=identity)
+            self.assertEqual(_invoke(write_pair(exact), f.fake_audit)[0], 0)
+            wrong_soc = make_good(
+                root_extra=((saved, compat.replace(b"8250", b"8650")), *identity[1:])
+            )
+            self.assertEqual(len(wrong_soc), len(exact))
+            for tree in (
+                wrong_soc,
+                make_good(root_extra=((saved, compat + b"arm,psci-1.0\0"),)),
+                make_good(root_extra=((saved, compat[:-1]),)),
+                make_good(root_extra=((b"model", model[:-1]),)),
+                make_good(root_extra=((b"pico4,model", b"do-not-echo\0"),)),
+                make_good(root_extra=((b"model", model), (b"pico4,model", model[:-1]))),
+                make_good(root_extra=((b"model", model + b"extra\0"),)),
+                make_good(board=b"pico,phoenix\0qcom,kona-mtp"),
+                make_good(board=b"qcom,kona-mtp", root_extra=identity),
+                good_tree.replace(compat, compat[:-1] + b"!"),
+            ):
+                self._exact_refusal(_invoke(write_pair(tree), f.fake_audit), _POLICY)
+
             self.assertNotEqual(len(good_tree), len(f.files[_DTB]))
             args = write_pair(good_tree)
             with patch.object(
@@ -1026,8 +1050,10 @@ class HandoffDtbCompiledTests(unittest.TestCase):
                 f"""/dts-v1/;
 /memreserve/ 0x0000000100900000 0x0000000000001000;
 / {{
-    model = "PICO 4 Synthetic Final Handoff";
+    model = "PICO 4 (phoenix)";
     compatible = "pico,phoenix", "qcom,sm8250";
+    pico4,model = "PICO 4 (phoenix)";
+    pico4,compatible = "pico,phoenix", "qcom,sm8250";
     #address-cells = <2>;
     #size-cells = <2>;
 
