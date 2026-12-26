@@ -96,6 +96,34 @@ destination is never replaced. Extraction uses a newly created private
 directory and regular files only; it does not expand the archive on the host
 or create its device nodes.
 
+### Bootloader-return trial
+
+Use this separate offline command only for the [trial kernel](../kernel/README.md#bootloader-trial)
+and [physical trial init](../init/README.md#opt-in-bootloader-trial). Obtain the
+SHA-256 pins for `artifacts.json` and the static ELF from the builder.
+Use an existing private output directory and a fresh filename.
+
+```sh
+python3 -IB bringup/image/bootloader_trial.py \
+  --bundle "$trial_bundle" --record-sha256 "$record_pin" \
+  --init "$trial_init" --init-sha256 "$init_pin" \
+  --output "$private/bootloader-trial.img"
+```
+
+The trial audit checks the embedded config, Phoenix identity, storage
+exclusion, PM8150 reboot mode and power key. The packager requires the
+physical trial marker, excludes guest and production init markers, and
+uses a raw Image, gzip newc and one DTB. It compares the Android v2 bytes
+with a reconstruction by `/usr/bin/unpack_bootimg` and `/usr/bin/mkbootimg`
+before publishing. The ordinary packager still rejects this flavor.
+
+Only after the complete `FRICO_TRIAL PID1 board=phoenix pid=1 udc=configured return=bootloader`
+line, the same raw read/write ACM connection accepts `FRICO_PID1_REBOOT_BOOTLOADER`
+followed by one LF. A restart request cannot establish Fastboot entry.
+If written to `boot`, the trial persists and could run again. Preserve the
+whole matching stock boot image and an independent way to reach the menu.
+This file supplies neither recovery DTBO nor OEM verification metadata.
+
 ### Smaller transfer and recovery comparison
 
 For a smaller alternative, keep the raw image and use a fresh output path.
