@@ -222,6 +222,15 @@ conservative subset rather than guessing loader behavior:
   [selects UTMI before registering the child](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/usb/dwc3/dwc3-qcom-legacy.c#L787-L796)
   because the diagnostic disables the SuperSpeed PHY. These declarations
   cannot establish USB probe or enumeration.
+- `--handoff-dtb` also requires the wrapper's only `snps,dwc3` child to be
+  the enabled `usb@a600000`, with exactly that compatible. Even a disabled
+  sibling with that fallback can match first during legacy child lookup.
+  The controller must declare `peripheral` mode and `high-speed`, without
+  `usb-role-switch` or `ports`. Its sole `usb2-phy` reference must be one
+  cell resolving uniquely to the enabled `/soc@0/phy@88e3000` with
+  `#phy-cells = <0>` and exactly `"qcom,sm8250-usb-hs-phy",
+  "qcom,usb-snps-hs-7nm-phy"` in order. Consistent phandle renumbering is
+  allowed; collisions and conflicting `linux,phandle` aliases are refused.
 - The final tree must retain the packaged audit's 14 CPU/GPU TSENS and three
   PMIC die sensor mappings. Phandles may change consistently. The verifier
   checks enabled provider paths and ancestors, compatible lists, sensor cell

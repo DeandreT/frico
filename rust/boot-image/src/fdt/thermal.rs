@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use artifact_integrity::fdt::{Node, ParsedFdt};
 
-use super::prop;
+use super::{enabled, prop};
 use crate::{Error, Result, require};
 
 pub(crate) const THERMAL_ERROR: &str =
@@ -43,13 +43,6 @@ const ZONES: [(&str, usize, u32); 17] = [
     ("pm8150b-thermal", 3, 0),
     ("pm8150l-thermal", 4, 0),
 ];
-
-fn enabled(node: &Node<'_>) -> bool {
-    matches!(
-        prop(&node.properties, "status", b"okay\0"),
-        b"okay\0" | b"ok\0"
-    )
-}
 
 fn cell(raw: &[u8]) -> Result<u32> {
     Ok(u32::from_be_bytes(raw.try_into().map_err(|_| INVALID)?))
@@ -96,29 +89,6 @@ fn check_trips(tree: &ParsedFdt<'_>, zone: &Node<'_>, ceiling: u32) -> Result<()
         }
     }
     require(critical, THERMAL_ERROR)
-}
-
-// Index references once. Linux accepts either spelling and uses the first
-// nonzero value. A conflicting alias or duplicate cannot identify a sensor.
-fn handles(tree: &ParsedFdt<'_>) -> BTreeMap<u32, Option<usize>> {
-    let mut map = BTreeMap::new();
-    for (index, node) in tree.nodes.iter().enumerate() {
-        let props = &node.properties;
-        let primary = props.get("phandle");
-        let legacy = props.get("linux,phandle");
-        let ambiguous = primary.is_some() && legacy.is_some() && primary != legacy;
-        for raw in [primary, legacy].into_iter().flatten() {
-            if let Some(bytes) = raw.first_chunk::<4>() {
-                let key = u32::from_be_bytes(*bytes);
-                let valid = !ambiguous && raw.len() == 4 && !matches!(key, 0 | u32::MAX);
-                let entry = map.entry(key).or_insert(Some(index));
-                if !valid || *entry != Some(index) {
-                    *entry = None;
-                }
-            }
-        }
-    }
-    map
 }
 
 fn sensor_map(
@@ -169,9 +139,8 @@ fn sensor_map(
     Ok(required)
 }
 
-pub(super) fn check(tree: &ParsedFdt<'_>) -> Result<()> {
-    let refs = handles(tree);
-    let required = sensor_map(tree, &refs)?;
+pub(super) fn check(tree: &ParsedFdt<'_>, refs: &BTreeMap<u32, Option<usize>>) -> Result<()> {
+    let required = sensor_map(tree, refs)?;
     let mut claimed = BTreeSet::new();
     // Linux finds the container globally and uses the first active match.
     // Check every active child so a later claim cannot hide behind that match.
