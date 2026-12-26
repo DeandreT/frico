@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+//! Reuse the root loader's serial function after systemd execs.
+mod probes;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::process::Command;
+
+const PORT: &str = "/sys/kernel/config/usb_gadget/frico-root/functions/acm.root/port_num";
+
+fn endpoint() -> io::Result<String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {
+            let port = fs::read_to_string(PORT)?
+                .trim()
+                .parse::<u32>()
+                .map_err(io::Error::other)?;
+            Ok(format!("/dev/ttyGS{port}"))
+        }
+        [flag, tty]
+            if flag == "--guest-tty"
+                && tty.starts_with("/dev/tty")
+                && fs::read("/sys/firmware/devicetree/base/compatible")?
+                    .split(|&b| b == 0)
+                    .any(|v| v == b"linux,dummy-virt") =>
+        {
+            Ok(tty.clone())
+        }
+        _ => Err(io::Error::other("unexpected arguments")),
+    }
+}
+
+fn raw(tty: &File) -> io::Result<()> {
+    let fd = tty.as_raw_fd();
+    // SAFETY: live fd; tcgetattr initializes term on success.
+    unsafe {
+        let mut term = std::mem::MaybeUninit::uninit();
+        if libc::tcgetattr(fd, term.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut term = term.assume_init();
+        libc::cfmakeraw(&mut term);
+        term.c_cflag |= libc::CLOCAL;
+        term.c_cc[libc::VMIN] = 1;
+        term.c_cc[libc::VTIME] = 0;
+        if libc::tcsetattr(fd, libc::TCSAFLUSH, &term) != 0 || libc::fcntl(fd, libc::F_SETFL, 0) < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn state() -> io::Result<String> {
+    let pid1 = fs::metadata("/proc/1/exe")?;
+    let systemd = fs::metadata("/usr/lib/systemd/systemd")?;
+    if (pid1.dev(), pid1.ino()) != (systemd.dev(), systemd.ino()) {
+        return Err(io::Error::other("unexpected PID 1"));
+    }
+    let result = Command::new("/usr/bin/systemctl")
+        .args(["show", "--property=SystemState", "--value"])
+        .output()?;
+    let value = result.stdout.strip_suffix(b"\n").unwrap_or_default();
+    if !result.status.success()
+        || !matches!(
+            value,
+            b"initializing"
+                | b"starting"
+                | b"running"
+                | b"degraded"
+                | b"maintenance"
+                | b"stopping"
+                | b"offline"
+        )
+    {
+        return Err(io::Error::other("systemd state unavailable"));
+    }
+    Ok(String::from_utf8_lossy(value).into_owned())
+}
+
+fn serve(
+    mut tty: File,
+    observe: impl Fn() -> io::Result<String>,
+    audio: fn() -> String,
+    services: fn() -> String,
+) -> io::Result<()> {
+    raw(&tty)?;
+    let mut pending = None;
+    let mut line = Vec::with_capacity(64);
+    let mut buf = [0; 256];
+    loop {
+        let n = tty.read(&mut buf)?;
+        if n == 0 {
+            return Err(io::Error::other("serial disconnected"));
+        }
+        for &byte in &buf[..n] {
+            if byte != b'\n' {
+                // A truncated oversized line exceeds either valid request length.
+                if line.len() < 64 {
+                    line.push(byte);
+                }
+                continue;
+            }
+            if let Some((op, id)) = std::str::from_utf8(&line)
+                .ok()
+                .and_then(|s| s.split_once(' '))
+                && id.len() == 16
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                match op {
+                    "FRICO_OS_AUDIO" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_AUDIO_V1 {id} {}", audio())?;
+                    }
+                    "FRICO_OS_SERVICES" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_SERVICES_V1 {id} {}", services())?;
+                    }
+                    "FRICO_OS_STATUS" => {
+                        let value = observe()?;
+                        writeln!(tty, "FRICO_OS_V1 {id} pid1=systemd state={value}")?;
+                        pending = Some(id.to_owned());
+                    }
+                    "FRICO_OS_REBOOT_NORMAL" if pending.take().as_deref() == Some(id) => {
+                        return Ok(());
+                    }
+                    _ => pending = None,
+                }
+            } else if !line.is_empty() {
+                pending = None;
+            }
+            line.clear();
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    let tty = File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(endpoint()?)?;
+    serve(tty, state, probes::audio, probes::services)?;
+    if !Command::new("/usr/bin/systemctl")
+        .args(["--no-block", "reboot"])
+        .status()?
+        .success()
+    {
+        return Err(io::Error::other("systemd refused reboot"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
