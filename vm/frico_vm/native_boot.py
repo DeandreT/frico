@@ -667,6 +667,7 @@ def run_native_filesystem_boot_check(
     pico_lifecycle_header: Path | None = None,
     stock_user: bool = False,
     stock_wifi: bool = False,
+    wifi_authorization: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -677,6 +678,8 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
+    if type(wifi_authorization) is not bool or (wifi_authorization and not stock_wifi):
+        raise NativeBootError("Wi-Fi authorization requires the stock Wi-Fi proof")
     if type(stock_wifi) is not bool or (stock_wifi and not stock_user):
         raise NativeBootError("Stock Wi-Fi requires the stock user proof")
     if type(stock_user) is not bool or (
@@ -725,7 +728,11 @@ def run_native_filesystem_boot_check(
     kernel_path = Path(ver.kernel_path)
     ext4_path = Path(ver.ext4_path)
     ext4_size_before, ext4_sha_before = ver.ext4_size_bytes, ver.ext4_sha256
-    if stock_wifi:
+    if wifi_authorization:
+        from ._native_authorization import require_authorization_image
+
+        require_authorization_image(ext4_size_before, ext4_sha_before)
+    elif stock_wifi:
         from ._native_wifi import require_wifi_image
 
         require_wifi_image(ext4_size_before, ext4_sha_before)
@@ -811,6 +818,7 @@ def run_native_filesystem_boot_check(
             pico_lifecycle_header=pico_lifecycle_header,
             stock_user=stock_user,
             stock_wifi=stock_wifi,
+            wifi_authorization=wifi_authorization,
         )
 
         cmd = build_native_boot_qemu_command(
@@ -904,6 +912,18 @@ def run_native_filesystem_boot_check(
             failures = (*failures, "Missing or inconsistent stock Wi-Fi evidence")
         elif system_services_report is not None:
             system_services_report["stock_wifi"] = wifi
+    if wifi_authorization:
+        from ._native_authorization import authorization_witness
+
+        authorization = authorization_witness(serial.console, run_nonce)
+        checks["wifi_authorization"] = authorization is not None
+        if authorization is None:
+            failures = (
+                *failures,
+                "Missing or inconsistent Wi-Fi authorization evidence",
+            )
+        elif system_services_report is not None:
+            system_services_report["wifi_authorization"] = authorization
     overall_passed = bool(checks) and all(checks.values()) and len(failures) == 0
     scope_boundaries = {
         "execution_target": (

@@ -26,9 +26,9 @@ _MAX_INIT_BYTES = 2 * 1024 * 1024
 _BUILD_TIMEOUT = 90
 
 
-def _validate_init_elf(data: bytes) -> None:
+def _validate_init_elf(data: bytes, *, caller: bool = False) -> None:
     try:
-        verify_static_aarch64_elf("exec_2m", data)
+        verify_static_aarch64_elf("exec_4m" if caller else "exec_2m", data)
     except StaticElfRefusal as exc:
         raise NativeBootError(
             static_elf_refusal_message(exc.code, "native guest init")
@@ -37,9 +37,30 @@ def _validate_init_elf(data: bytes) -> None:
         raise NativeBootError(str(exc)) from None
 
 
+def build_authorization_caller(scratch: Path) -> bytes:
+    return _build_static(scratch, [], caller=True)
+
+
 def _build_native_guest_init(
-    scratch: Path, *, stock_user: bool = False, stock_wifi: bool = False
+    scratch: Path,
+    *,
+    stock_user: bool = False,
+    stock_wifi: bool = False,
+    wifi_authorization: bool = False,
 ) -> bytes:
+    feature = (
+        "wifi-authorization"
+        if wifi_authorization
+        else "stock-wifi"
+        if stock_wifi
+        else "stock-user"
+    )
+    return _build_static(scratch, ["--features", feature] if stock_user else [])
+
+
+def _build_static(scratch: Path, features: list[str], *, caller: bool = False) -> bytes:
+    crate = _CRATE.with_name("wifi-authorization") if caller else _CRATE
+    binary = "wifi-authorization" if caller else "native-boot-init"
     cargo = shutil.which("cargo")
     if cargo is None:
         raise NativeBootError(
@@ -71,21 +92,17 @@ def _build_native_guest_init(
                     "+nightly",
                     "build",
                     "--release",
-                    *(
-                        ["--features", "stock-wifi" if stock_wifi else "stock-user"]
-                        if stock_user
-                        else []
-                    ),
+                    *features,
                     "--locked",
                     "--offline",
                     "--manifest-path",
-                    str(_CRATE / "Cargo.toml"),
+                    str(crate / "Cargo.toml"),
                     "--target-dir",
                     str(target),
                     "--target",
                     _TRIPLE,
                     "--bin",
-                    "native-boot-init",
+                    binary,
                     "-j",
                     "4",
                 ],
@@ -97,7 +114,9 @@ def _build_native_guest_init(
                 start_new_session=True,
             ) as proc:
                 try:
-                    output, _ = proc.communicate(timeout=_BUILD_TIMEOUT)
+                    output, _ = proc.communicate(
+                        timeout=240 if caller else _BUILD_TIMEOUT
+                    )
                 except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
                     _terminate_process_group(proc)
                     proc.communicate()
@@ -111,15 +130,15 @@ def _build_native_guest_init(
                     raise NativeBootError(
                         f"Native guest init compilation failed: {detail}"
                     )
-            path = target / _TRIPLE / "release/native-boot-init"
+            path = target / _TRIPLE / "release" / binary
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise NativeBootError(
                         "Native guest init build did not produce a regular file"
                     )
-                data = stream.read(_MAX_INIT_BYTES + 1)
+                data = stream.read((4 * 1024 * 1024 if caller else _MAX_INIT_BYTES) + 1)
     except OSError as exc:
         raise NativeBootError(f"Native guest init build failed: {exc}") from exc
-    _validate_init_elf(data)
+    _validate_init_elf(data, caller=caller)
     return data

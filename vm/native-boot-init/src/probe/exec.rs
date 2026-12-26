@@ -39,6 +39,8 @@ impl ExecError {
 
 #[derive(Debug)]
 pub struct Capture {
+    #[cfg(feature = "wifi-authorization")]
+    pub pid: u32,
     pub code: i32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -205,6 +207,8 @@ fn collect_pipes(
             && let Some(status) = child.try_wait().map_err(|_| ExecError::Read)?
         {
             return Ok(Capture {
+                #[cfg(feature = "wifi-authorization")]
+                pid: child.id(),
                 code: status.code().unwrap_or(125),
                 stdout,
                 stderr,

@@ -51,8 +51,11 @@ def build_native_bootstrap_initramfs(
     pico_lifecycle_header: Path | None = None,
     stock_user: bool = False,
     stock_wifi: bool = False,
+    wifi_authorization: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(wifi_authorization) is not bool or (wifi_authorization and not stock_wifi):
+        raise NativeBootError("Wi-Fi authorization requires stock Wi-Fi")
     if type(stock_wifi) is not bool or (stock_wifi and (not stock_user or gpt_root)):
         raise NativeBootError("Stock Wi-Fi requires the whole-disk user proof")
     if type(stock_user) is not bool or (
@@ -169,6 +172,18 @@ def build_native_bootstrap_initramfs(
         )
 
     run_artifacts: list[str] = []
+    if wifi_authorization:
+        from ._native_boot_init import build_authorization_caller
+
+        entries.append(
+            CpioEntry(
+                path="wifi-authorization",
+                mode=stat.S_IFREG | 0o755,
+                data=build_authorization_caller(output_path.parent),
+            )
+        )
+        initramfs_sources.append("wifi-authorization")
+        run_artifacts.append("/run/wifi-authorization")
     if stock_user:
         run_artifacts.extend(
             [
@@ -261,6 +276,13 @@ def build_native_bootstrap_initramfs(
                 path="init",
                 mode=stat.S_IFREG | 0o755,
                 data=_build_native_guest_init(
+                    output_path.parent,
+                    stock_user=True,
+                    stock_wifi=True,
+                    wifi_authorization=True,
+                )
+                if wifi_authorization
+                else _build_native_guest_init(
                     output_path.parent, stock_user=True, stock_wifi=stock_wifi
                 )
                 if stock_user

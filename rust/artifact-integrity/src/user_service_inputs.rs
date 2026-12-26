@@ -10,6 +10,7 @@
 
 #[path = "user_service_inputs_policy.rs"]
 pub mod policy;
+pub mod wifi_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -490,6 +491,7 @@ fn snapshot_verified_archive(
     if file_type(&before) != FileType::RegularFile
         || before.st_dev != dir_dev
         || (before.st_mode & 0o6000) != 0
+        || (before.st_nlink != 1 && wifi_policy::ARCHIVES.contains(archive))
     {
         return Err(UserServiceInputError::UnsafeArchiveInput { archive_index });
     }
@@ -750,6 +752,17 @@ fn extract_archive_members(
                 ..
             } => {
                 member_count += 1;
+                // The pinned NM archive also contains five hardlinked manual
+                // pages. Never resolve them or admit them as payload.
+                if kind == TarMemberKind::Hardlink
+                    && archive == &wifi_policy::ARCHIVES[0]
+                    && size == 0
+                    && link.as_deref().is_some_and(|target| {
+                        wifi_policy::MAN_PAGES.contains(&(path.as_str(), target))
+                    })
+                {
+                    continue;
+                }
                 if matches!(
                     kind,
                     TarMemberKind::Hardlink

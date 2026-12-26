@@ -112,6 +112,38 @@ PYTHONPATH=system/gamescope/src:system/gamescope/tests python3 -B -m unittest \
   test_user_services.StockInputsTests.test_verified_native_handoff
 ```
 
+## Optional stock Wi-Fi authorization files
+
+Use the exact `compose-user-services` output above and the paired `frico-rs`.
+Supply the following unsigned ARM64 archives in one local directory. Their
+[fixed pins](../../rust/artifact-integrity/src/user_service_inputs/wifi_policy.rs)
+match the [Overpressure lock](../network/network_pins.json) and the official
+Holo `mash-20251118.3` extra and Deckard `release/0.3.x` package metadata.
+
+- `polkit-126-2.2-aarch64.pkg.tar.zst` (LGPL-2.0-or-later)
+- `duktape-2.7.0-7-aarch64.pkg.tar.zst` (MIT, license included)
+- `networkmanager-1.52.1-1.1-aarch64.pkg.tar.zst` (LGPL-2.1-or-later and GPL-2.0-or-later)
+
+```bash
+PYTHONPATH=system/gamescope/src python3 -B -m frico_system_gamescope compose-wifi-authorization \
+  --base-dir /work/with-user-services/base --inputs-dir /work/authorization-archives \
+  --output /work/with-authorization --format json
+```
+
+Pass `/work/with-authorization/base` to `native-build --base-dir` and select
+`--include-wifi` separately. The offline composer adds the stock authority,
+libraries, SONAME links, service and D-Bus descriptors, action XML, default
+administrator rule, sysusers and tmpfiles declarations. It leaves existing
+files intact and excludes setuid helpers, agents and activation links. Keep
+the original notices and corresponding sources for redistribution.
+
+The installed service uses `polkitd` (UID/GID 102). At boot, stock sysusers
+and tmpfiles must establish that identity and `/etc/polkit-1/rules.d`
+(`0750`, root:polkitd). The composer creates no account or local rule and
+starts no service. The system bus can activate the installed authority on
+demand. File verification alone establishes neither a local login session
+nor permission to change connections.
+
 ## Stable CLI & Python API (for Root Workflows & Composition)
 
 Run from the repository root with `PYTHONPATH=system/gamescope/src`.

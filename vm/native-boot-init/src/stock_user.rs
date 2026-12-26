@@ -18,7 +18,7 @@ use compose_boot_init::{
 // Keep the bounded decoders identical to the compose guest without changing its contract.
 #[allow(dead_code)]
 #[path = "../../compose-boot-init/src/services/parse.rs"]
-mod system;
+pub(crate) mod system;
 #[allow(dead_code)]
 #[path = "../../compose-boot-init/src/user_services/parse.rs"]
 mod user;
@@ -486,6 +486,14 @@ fn finite_service(manager: u32) -> Check<(u32, u32)> {
         return Ok((pid, state.exit_status.ok_or(FAIL)?));
     }
     Err("stock_probe_timeout")
+}
+
+#[cfg(feature = "wifi-authorization")]
+pub fn live_session() -> Check<(u32, u32, u32)> {
+    let manager = manager()?;
+    login(manager)?;
+    let (_, _, launcher, broker) = bus(manager)?;
+    Ok((manager, launcher, broker))
 }
 
 pub fn verify(out: &mut impl Write) -> Check {
