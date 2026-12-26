@@ -85,6 +85,8 @@ to exit naturally before the positive launch through `frico-fex`. Switching
 even with the complete root. The positive root includes those providers in addition to the
 X11 and C runtime closure. These five SONAMEs are also needed when
 preparing a private Linux OpenVR root from the minimal Wine desktop layer.
+For persistent state, use the [signed package supplement](../../bringup/steam-play/PERSISTENT.md#optional-linux-x86-64-openvr-dependencies)
+instead of staging the test roots. It includes the loader's glibc compatibility objects.
 Never substitute ARM64 libraries or change the system GL configuration.
 
 Check `APP live` for simultaneous FEX, application, loader, client and
@@ -97,3 +99,31 @@ return valid state without any button transitions. Require normal observer
 and server exit, `FRAME-SERVER-CONTROL-PASS` and `FRAME finish 0`.
 This exercises tracking and stereo geometry only. It never requests a
 compositor or submits textures and does not qualify a display or hardware.
+
+## Checking a packed persistent root
+
+Use separate fresh desktop-only and supplemented pairs. Verify each
+pair with `provision.py` before boot, including `--wine-openvr` for the
+supplemented pair. Run only on disposable copies of `state.ext4`.
+Do **not** run `stage_fex_openvr.sh` here: it supplies its own FEX and
+libraries, which would invalidate the packer check.
+
+Use the server-only transport above with the Debian `ext4` and `loop`
+modules in addition to the normal module set. Attach only the copied
+state file as writable virtual NVMe. In the guest mount it at `/state`,
+attach `/state/frame.btrfs` to a read-only loop device and mount Btrfs
+read-only at `/base`. Use the simulated driver tree and `/base` as lower
+directories, `/state/upper` and `/state/work` as the OverlayFS upper and
+work directories, and temporary `/run`, `/tmp` and home. The simulated
+tree must not supply `/rootfs`, FEX or the Linux launcher. Keep the
+board layer out of the guest.
+
+Launch the same `fex_openvr.c` executable from `/run` via the installed
+`/usr/local/bin/frico-fex`. The desktop-only control can fail on a
+missing glibc compatibility object before the API can report error 102.
+For the supplemented root check the live mappings above and all eight
+SONAMEs under `/rootfs/usr/lib`. Write and sync a fresh marker under
+`/var/lib` and boot a second guest process on that same disposable state.
+Require the marker, unchanged libraries and fresh application observations.
+Record application shutdown, FEXServer drainage and the server wait status
+separately. A successful observer cannot establish a clean server exit.

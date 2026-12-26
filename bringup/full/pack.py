@@ -172,7 +172,10 @@ def pack(
     wine_desktop: Path | None = None,
     wine_d3d9: Path | None = None,
     wine_d3d11: Path | None = None,
+    wine_openvr: Path | None = None,
 ) -> None:
+    if wine_openvr is not None and wine_desktop is None:
+        raise ValueError("OpenVR dependencies require --wine-desktop")
     if (wine_d3d9 is not None or wine_d3d11 is not None) and wine_desktop is None:
         raise ValueError("DXVK supplements require --wine-desktop")
     if wine_desktop is not None and state_gib is None:
@@ -237,7 +240,14 @@ def pack(
     if persistent:
         if state_gib is not None:
             state = prepare(
-                root, output, state_gib, pin, wine_desktop, wine_d3d9, wine_d3d11
+                root,
+                output,
+                state_gib,
+                pin,
+                wine_desktop,
+                wine_d3d9,
+                wine_d3d11,
+                wine_openvr,
             )
         else:
             assert state_spec is not None
@@ -337,6 +347,11 @@ if __name__ == "__main__":
     )
     state_options = parser.add_mutually_exclusive_group()
     parser.add_argument(
+        "--wine-openvr",
+        type=Path,
+        help="add the pinned Linux x86-64 OpenVR dependencies to fresh desktop state",
+    )
+    parser.add_argument(
         "--wine-d3d11",
         type=Path,
         help="add the pinned x64 DXVK D3D11 and DXGI supplement",
@@ -373,4 +388,5 @@ if __name__ == "__main__":
         args.wine_desktop,
         args.wine_d3d9,
         args.wine_d3d11,
+        args.wine_openvr,
     )
