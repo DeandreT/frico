@@ -25,6 +25,11 @@ FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_QEMU_FIXTURE_V1"
 PRODUCTION: Final = b"FRICO_PHOENIX_DIAG_INIT_PHYSICAL_V1"
 USB_FIXTURE: Final = b"FRICO_ARM64_DIAG_INIT_USB_LOOPBACK_V1"
 RETURN_FIXTURE: Final = b"FRICO_ARM64_ACM_RETURN_V1"
+TRIAL_FIXTURE: Final = b"FRICO_ARM64_ACM_BOOTLOADER_V1"
+TRIAL_INIT: Final = b"FRICO_PHOENIX_BOOTLOADER_TRIAL_V1"
+TRIAL_PASS: Final = (
+    b"FRICO_ACM_TRIAL beacon=exact normal=ignored request=fragmented detach=confirmed"
+)
 RETURN_PASS: Final = (
     b"FRICO_ACM_RETURN beacon=exact invalid=ignored echo=none request=fragmented "
     b"signal=SIGINT detach=confirmed"
@@ -122,6 +127,7 @@ class _RunArgs(_UsbRunArgs, Protocol):
 class _Parsed(argparse.Namespace):
     command: Literal["pack", "pack-usb", "run", "run-usb", "run-return"] = "run"
     debian_modules: Path | None = None
+    bootloader_trial: bool = False
     fixture: Path = Path()
     pack_case: str = ""
     case: list[str] | None = None
@@ -176,7 +182,14 @@ def fixture_elf(path: Path, marker: bytes = FIXTURE) -> bytes:
                     break
                 if dynamic_tag == 1:
                     raise FixtureError("fixture has a dynamic dependency")
-    other_markers = {FIXTURE, USB_FIXTURE, RETURN_FIXTURE, PRODUCTION} - {marker}
+    other_markers = {
+        FIXTURE,
+        USB_FIXTURE,
+        RETURN_FIXTURE,
+        PRODUCTION,
+        TRIAL_FIXTURE,
+        TRIAL_INIT,
+    } - {marker}
     if not load or marker not in elf or any(other in elf for other in other_markers):
         raise FixtureError("input is not the fixture executable")
     return elf
@@ -330,10 +343,18 @@ def check_result(
             shutdowns.append(event.get("data"))
         if event.get("event") in ("GUEST_PANICKED", "RESET"):
             raise FixtureError("guest panicked or reset")
-    if image == RETURN_FIXTURE:
-        records = [line for line in console.splitlines() if line.startswith(b"FRICO_")]
-        if records != [b"FRICO_DIAG IMAGE=" + RETURN_FIXTURE, RETURN_PASS]:
+    if image in (RETURN_FIXTURE, TRIAL_FIXTURE):
+        lines = console.splitlines()
+        records = [line for line in lines if line.startswith(b"FRICO_")]
+        expected = TRIAL_PASS if image == TRIAL_FIXTURE else RETURN_PASS
+        if records != [b"FRICO_DIAG IMAGE=" + image, expected]:
             raise FixtureError("missing or unexpected ACM return evidence")
+        if image == TRIAL_FIXTURE:
+            restart = b"reboot: Restarting system with command 'bootloader'"
+            if not any(
+                line.endswith(restart) for line in lines[lines.index(expected) + 1 :]
+            ):
+                raise FixtureError("kernel did not confirm bootloader restart argument")
         if shutdowns != [{"guest": True, "reason": "guest-reset"}]:
             raise FixtureError("QMP did not confirm guest-requested reboot")
         return
@@ -406,7 +427,7 @@ def boot(
     control, remote = socket.socketpair(socket.AF_UNIX)
     with control, remote:
         command = qemu_command(qemu, kernel, initrd, remote.fileno())
-        if image == RETURN_FIXTURE:
+        if image in (RETURN_FIXTURE, TRIAL_FIXTURE):
             # A kernel panic must never produce the expected reboot event.
             command[-1] = command[-1].replace("panic=1", "panic=0")
         with subprocess.Popen(
@@ -488,13 +509,19 @@ def usb_runner(args: _UsbRunArgs) -> None:
 
 def return_runner(args: _Parsed) -> None:
     check_inputs(args)
-    elf = fixture_elf(args.fixture, RETURN_FIXTURE)
+    image = TRIAL_FIXTURE if args.bootloader_trial else RETURN_FIXTURE
+    elf = fixture_elf(args.fixture, image)
     with tempfile.TemporaryDirectory(
         prefix="frico-return-", dir=args.work_dir
     ) as folder:
         initrd = Path(folder) / "return.cpio.gz"
         initrd.write_bytes(archive(elf, None, modules=args.debian_modules))
-        boot(args.qemu, args.kernel, initrd, RETURN_FIXTURE, "", False, args.timeout)
+        boot(args.qemu, args.kernel, initrd, image, "", False, args.timeout)
+    if args.bootloader_trial:
+        print(
+            "PASS virtual ACM trial: normal request ignored, detached, Linux reboot reason bootloader, guest reset"
+        )
+        return
     print(
         "PASS virtual ACM: exact beacon, CRLF ignored, no echo, fragmented LF request, detach, guest reboot"
     )
@@ -521,6 +548,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     exchange = commands.add_parser(
         "run-return", help="exercise the guest ACM reboot request"
+    )
+    exchange.add_argument(
+        "--bootloader-trial",
+        action="store_true",
+        help="require the separate bootloader guest and kernel restart argument",
     )
     exchange.add_argument(
         "--debian-modules",

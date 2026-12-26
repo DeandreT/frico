@@ -107,6 +107,7 @@ SOURCE_SHA256 = "32ba66d6f174bbf20c4f582eac26d94cfa922d929686ed4eb30fb01b5f84009
 SOURCE_MAX_BYTES = 400_000_000
 LLVM = Path("/usr/lib/llvm21")
 FRAGMENT = HERE / "diagnostic.config"
+TRIAL_FRAGMENT = HERE / "bootloader-trial.config"
 DT_SOURCE = HERE / "phoenix-diagnostic.dts"
 DT_NAME = "sm8250-pico4-phoenix.dtb"
 RECORD = "artifacts.json"
@@ -165,7 +166,7 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def audit_config(data: bytes) -> None:
+def audit_config(data: bytes, *, trial: bool = False) -> None:
     cfg = parse_kconfig_text(data.decode("utf-8"))
     require(
         cfg.evidence_kind == "resolved-dotconfig"
@@ -176,9 +177,13 @@ def audit_config(data: bytes) -> None:
         and cfg.get_int("CONFIG_CLANG_VERSION") == 210108,
         "expected the LLVM 21.1.8-resolved ARM64 Linux 7.2.0 config",
     )
-    expected = parse_kconfig_text(FRAGMENT.read_text(encoding="utf-8"))
+    expected = dict(parse_kconfig_text(FRAGMENT.read_text(encoding="utf-8")).entries)
+    if trial:
+        expected.update(
+            parse_kconfig_text(TRIAL_FRAGMENT.read_text(encoding="utf-8")).entries
+        )
     mismatches = [
-        name for name, entry in expected.entries.items() if cfg.get(name) != entry.value
+        name for name, entry in expected.items() if cfg.get(name) != entry.value
     ]
     require(not mismatches, f"config policy mismatch: {', '.join(sorted(mismatches))}")
     require(
@@ -307,7 +312,7 @@ def _audit_pmic_adc(
         )
 
 
-def audit_dtb(data: bytes) -> None:
+def audit_dtb(data: bytes, *, trial: bool = False) -> None:
     doc = parse_dtb_bytes(data)
     require(
         doc.total_size == len(data) and not doc.is_overlay,
@@ -438,6 +443,18 @@ def audit_dtb(data: bytes) -> None:
         ),
         "missing Phoenix PS_HOLD or PSCI poweroff declarations",
     )
+    pon = f"{PMIC_PATH}/pmic@0/pon@800"
+    if trial:
+        require(
+            enabled(pon)
+            and prop(pon, "compatible") == b"qcom,pm8998-pon\0"
+            and prop(pon, "mode-bootloader") == (2).to_bytes(4, "big")
+            and enabled(pon + "/pwrkey")
+            and prop(pon + "/pwrkey", "compatible") == b"qcom,pm8941-pwrkey\0",
+            "trial requires the Phoenix PM8150 bootloader mode and power key",
+        )
+    else:
+        require(not enabled(pon), "unexpected diagnostic PON activation")
     fan_uart = doc.aliases.get("serial1", "")
     require(
         enabled(fan_uart) and "qcom,geni-uart" in nodes[fan_uart].compatibles,
@@ -546,16 +563,19 @@ def read_member(directory_fd: int, name: str, limit: int) -> bytes:
         os.close(fd)
 
 
-def verify_payloads(files: dict[str, bytes]) -> PhoenixAuditReport:
+def verify_payloads(
+    files: dict[str, bytes], *, trial: bool = False
+) -> PhoenixAuditReport:
     config = files["config"]
-    audit_config(config)
-    audit_dtb(files[DT_NAME])
+    audit_config(config, trial=trial)
+    audit_dtb(files[DT_NAME], trial=trial)
     image = files["Image"]
     header = _parse_arm64_image_bytes(image, "Image")
     _assert_arm64_le_4k_image(header)
+    suffix = "bootloader-trial" if trial else "diag"
     require(
         len(image) <= header["image_size_bytes"] <= LIMITS["Image"]
-        and str(header["banner"]).startswith("Linux version 7.2.0-frico-diag "),
+        and str(header["banner"]).startswith(f"Linux version 7.2.0-frico-{suffix} "),
         "unexpected ARM64 Image footprint or version",
     )
     with gzip.GzipFile(fileobj=io.BytesIO(files["Image.gz"])) as wrapped:
@@ -584,13 +604,17 @@ def verify_payloads(files: dict[str, bytes]) -> PhoenixAuditReport:
         "kernel_text_offset": int(header["text_offset"], 16),
         "declared_thermal_zones": {"tsens": len(TSENS_ZONES), "pmic": len(PMIC_ZONES)},
         "battery": SAFETY["battery"],
-        "physical_usb": SAFETY["physical_usb"],
-        "physical_init": SAFETY["physical_init"],
+        "physical_usb": "trial ACM/NCM; hardware unverified"
+        if trial
+        else SAFETY["physical_usb"],
+        "physical_init": "bootloader trial only; return unverified"
+        if trial
+        else SAFETY["physical_init"],
         "physical_validation": SAFETY["physical_validation"],
     }
 
 
-def audit_bundle_fd(directory_fd: int) -> PhoenixAuditReport:
+def audit_bundle_fd(directory_fd: int, *, trial: bool = False) -> PhoenixAuditReport:
     """Verify a caller-held directory without reopening a bundle path."""
     with os.scandir(directory_fd) as entries:
         members = {entry.name for entry in itertools.islice(entries, len(LIMITS) + 1)}
@@ -603,7 +627,7 @@ def audit_bundle_fd(directory_fd: int) -> PhoenixAuditReport:
         isinstance(record, dict) and record.get("source_commit") == COMMIT,
         "wrong source pin",
     )
-    report = verify_payloads(files)
+    report = verify_payloads(files, trial=trial)
     require(
         record.get("sha256") == report["sha256"],
         "artifact record mismatch: sha256",
@@ -615,11 +639,11 @@ def audit_bundle_fd(directory_fd: int) -> PhoenixAuditReport:
     return report
 
 
-def audit_bundle(bundle: Path) -> PhoenixAuditReport:
+def audit_bundle(bundle: Path, *, trial: bool = False) -> PhoenixAuditReport:
     """Verify exact artifact bytes and local build record; raise on any failure."""
     directory_fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        return audit_bundle_fd(directory_fd)
+        return audit_bundle_fd(directory_fd, trial=trial)
     finally:
         os.close(directory_fd)
 
@@ -659,7 +683,9 @@ def extract_source(archive: Path, work: Path) -> None:
         ) from exc
 
 
-def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
+def build(
+    archive: Path, workspace: Path, bundle: Path, jobs: int, *, trial: bool = False
+) -> None:
     require(1 <= jobs <= 4, "jobs must be between 1 and 4")
     require(
         not bundle.exists() and not bundle.is_symlink(), "bundle path already exists"
@@ -679,7 +705,7 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         plan = plan_kernel_build(
             tree,
             output,
-            fragments=[FRAGMENT],
+            fragments=[FRAGMENT, TRIAL_FRAGMENT] if trial else [FRAGMENT],
             targets=["Image", "Image.gz"],
             jobs=jobs,
             llvm_dir=LLVM,
@@ -687,11 +713,12 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         )
         subprocess.run(plan.sandbox_config_cmd, check=True)
         config = (output / ".config").read_bytes()
-        audit_config(config)
+        audit_config(config, trial=trial)
 
         # The source include wrapper is bind-mounted read-only. This is a base DTB,
         # not a runtime overlay, and must retain the upstream explicit symbol table.
         dts = "/src/arch/arm64/boot/dts/qcom"
+        define = "-DFRICO_BOOTLOADER_TRIAL" if trial else ""
         dt_cmd = build_sandbox_command(
             tree,
             output,
@@ -699,7 +726,7 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
                 "/usr/bin/sh",
                 "-ceu",
                 (
-                    f"/usr/bin/cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp "
+                    f"/usr/bin/cpp -nostdinc -undef -D__DTS__ {define} -x assembler-with-cpp "
                     f"-I {dts} -I /src/scripts/dtc/include-prefixes -I /src/include "
                     f"/frico-inputs/diagnostic.dts /build/diagnostic.pp.dts\n"
                     f"/usr/bin/dtc -I dts -O dtb -o /build/{DT_NAME} /build/diagnostic.pp.dts"
@@ -709,7 +736,7 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
         )
         subprocess.run(dt_cmd, check=True)
         dtb = (output / DT_NAME).read_bytes()
-        audit_dtb(dtb)
+        audit_dtb(dtb, trial=trial)
         subprocess.run(plan.sandbox_build_cmd, check=True)
         require(
             (output / ".config").read_bytes() == config,
@@ -725,7 +752,7 @@ def build(archive: Path, workspace: Path, bundle: Path, jobs: int) -> None:
             all(0 < len(data) <= LIMITS[name] for name, data in files.items()),
             "artifact too large",
         )
-        report = verify_payloads(files)
+        report = verify_payloads(files, trial=trial)
         record = {"source_commit": COMMIT, "source_tag": TAG, **report}
         bundle.mkdir(mode=0o700)
         try:
@@ -757,11 +784,27 @@ def main() -> int:
     builder.add_argument("--workspace", type=Path, required=True)
     builder.add_argument("--bundle", type=Path, required=True)
     builder.add_argument("--jobs", type=int, default=2)
+    for command in (builder, auditor):
+        command.add_argument(
+            "--bootloader-trial",
+            action="store_true",
+            help="separate PM8150 bootloader-return trial only",
+        )
     args = parser.parse_args()
     try:
         if args.command == "build":
-            build(args.source_archive, args.workspace, args.bundle, args.jobs)
-        print(json.dumps(audit_bundle(args.bundle), sort_keys=True))
+            build(
+                args.source_archive,
+                args.workspace,
+                args.bundle,
+                args.jobs,
+                trial=args.bootloader_trial,
+            )
+        print(
+            json.dumps(
+                audit_bundle(args.bundle, trial=args.bootloader_trial), sort_keys=True
+            )
+        )
     except (
         ValueError,
         RuntimeError,

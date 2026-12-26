@@ -11,6 +11,21 @@ import qemu_fixture as fixture
 
 
 class FixtureTests(unittest.TestCase):
+    def test_trial_needs_linux_bootloader_argument_after_detach(self) -> None:
+        console = b"FRICO_DIAG IMAGE=" + fixture.TRIAL_FIXTURE + b"\n"
+        passed = console + fixture.TRIAL_PASS + b"\n"
+        reason = b"[    2.930] reboot: Restarting system with command 'bootloader'\n"
+        reboot = b'{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-reset"}}\n'
+        fixture.check_result(passed + reason, reboot, fixture.TRIAL_FIXTURE, "", False)
+        for output in (
+            passed,
+            reason + passed,
+            passed + reason.replace(b"bootloader", b"recovery"),
+            passed.replace(fixture.TRIAL_PASS, fixture.RETURN_PASS) + reason,
+        ):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_result(output, reboot, fixture.TRIAL_FIXTURE, "", False)
+
     def test_return_needs_complete_exchange_and_guest_reset(self) -> None:
         console = b"FRICO_DIAG IMAGE=" + fixture.RETURN_FIXTURE + b"\n"
         passed = console + fixture.RETURN_PASS + b"\n"

@@ -9,6 +9,8 @@ pub mod policy;
 #[cfg(all(test, target_os = "linux"))]
 extern crate self as diag_init;
 #[cfg(all(test, target_os = "linux"))]
+const BOOTLOADER_TRIAL: bool = false;
+#[cfg(all(test, target_os = "linux"))]
 pub mod gadget;
 #[cfg(all(test, target_os = "linux"))]
 pub mod physical;

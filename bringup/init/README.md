@@ -93,3 +93,21 @@ python3 -B bringup/init/qemu_fixture.py run-return \
 For a modular Debian 13 arm64 guest, use its unpacked kernel and add `--debian-modules /path/to/lib/modules/<release>/kernel` from the same trusted package. The runner includes only the listed `.ko.xz` USB dependencies and loads them inside the diskless guest. Debian can include IP and block support; QEMU supplies no disks, network devices or USB passthrough. Both NCM interfaces must stay down.
 
 One raw guest `ttyACM0` descriptor receives the exact production beacon, sends a CRLF near miss, then splits the valid request before its final LF. Further beacons must arrive without echo after each incomplete or invalid input. The test requires the reporter’s SIGINT request, an empty ConfigFS binding, disappearance of both host interfaces and a QMP guest reset. The production beacon identifies the wire format here; the fixture never selects a Phoenix board or verifies a headset reboot or stock return.
+
+### Opt-in bootloader trial
+
+The `bootloader-trial` Cargo feature makes a separate `frico-bootloader-trial`
+binary and `acm-bootloader` example available. It leaves the diagnostic binary
+on normal reboot. To exercise the guest, replace `--example acm-return` above
+with `--features bootloader-trial --example acm-bootloader`, point `--fixture`
+at `examples/acm-bootloader` and add `--bootloader-trial` to `run-return`.
+The runner requires Linux to log `Restarting system with command 'bootloader'`
+after detach, followed by a guest reset. QEMU has no Phoenix PMIC or retail loader.
+
+The physical trial requires Phoenix and an exact `bootloader` token in
+`/sys/class/reboot-mode/qcom-pon/reboot_modes` before USB setup. Its beacon is
+`FRICO_TRIAL PID1 board=phoenix pid=1 udc=configured return=bootloader` plus LF.
+Only `FRICO_PID1_REBOOT_BOOTLOADER` plus LF requests `RESTART2("bootloader")`.
+The normal command is ignored. A signal or a returned syscall takes the
+poweroff path. See the [kernel profile](../kernel/README.md#bootloader-trial)
+for what can happen even when the syscall succeeds.

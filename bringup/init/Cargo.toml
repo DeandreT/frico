@@ -7,6 +7,15 @@ rust-version = "1.88"
 license = "MIT"
 publish = false
 
+[features]
+bootloader-trial = []
+
+[[bin]]
+name = "frico-bootloader-trial"
+path = "src/trial.rs"
+required-features = ["bootloader-trial"]
+test = false
+
 [[bin]]
 name = "frico-diag-init"
 path = "src/main.rs"
@@ -22,6 +31,12 @@ path = "src/usb_fixture.rs"
 [[example]]
 name = "acm-return"
 path = "src/acm_return.rs"
+
+[[example]]
+name = "acm-bootloader"
+path = "src/acm_bootloader.rs"
+required-features = ["bootloader-trial"]
+test = false
 
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_endian = "little"))'.dependencies]
 libc = "=0.2.191"

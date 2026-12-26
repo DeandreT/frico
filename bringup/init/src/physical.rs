@@ -15,12 +15,19 @@ use diag_init::early::{
 };
 use diag_init::policy::{DT_MAX, Stop, is_phoenix};
 
-use crate::gadget;
+use crate::{BOOTLOADER_TRIAL, gadget};
 
-pub const PRODUCT: &str = "Frico Phoenix PID1";
+pub const PRODUCT: &str = if BOOTLOADER_TRIAL {
+    "Frico Phoenix bootloader trial"
+} else {
+    "Frico Phoenix PID1"
+};
 pub const LOG_USB: bool = false;
-pub const RECEIPT: &str =
-    "FRICO_DIAG PID1 board=phoenix pid=1 udc=configured telemetry=unmeasured\n";
+pub const RECEIPT: &str = if BOOTLOADER_TRIAL {
+    "FRICO_TRIAL PID1 board=phoenix pid=1 udc=configured return=bootloader\n"
+} else {
+    "FRICO_DIAG PID1 board=phoenix pid=1 udc=configured telemetry=unmeasured\n"
+};
 pub const UDC_ATTEMPTS: usize = 300;
 static TERMINAL: Terminal = Terminal::new();
 static OBSERVER_STOP: OnceLock<Stop> = OnceLock::new();
@@ -34,7 +41,14 @@ pub fn allowed_gadget_window() -> bool {
     SIGNAL.load(Ordering::Relaxed) == 0 && OBSERVER_STOP.get().is_none()
 }
 
-const REBOOT: &[u8] = b"FRICO_PID1_REBOOT_NORMAL";
+const REBOOT: &[u8] = if BOOTLOADER_TRIAL {
+    b"FRICO_PID1_REBOOT_BOOTLOADER"
+} else {
+    b"FRICO_PID1_REBOOT_NORMAL"
+};
+// Internal event only. Never treat a signal or a normal reboot request as
+// authorization for a bootloader restart.
+pub(crate) const BOOTLOADER_REQUEST: i32 = -1;
 
 pub(crate) struct AcmInput {
     armed: bool,
@@ -84,7 +98,11 @@ impl AcmInput {
             Ok(n) => {
                 if self.accept(&buf[..n]) {
                     *self = Self::new();
-                    request(libc::SIGINT);
+                    request(if BOOTLOADER_TRIAL {
+                        BOOTLOADER_REQUEST
+                    } else {
+                        libc::SIGINT
+                    });
                 }
             }
             Err(e)
@@ -122,7 +140,25 @@ impl AcmInput {
 fn startup() -> Result<(), Stop> {
     let sys = mount_sys()?;
     let board = read_sys(&sys, ROOT_COMPATIBLE, DT_MAX).map_err(|_| Stop::IncompatibleBoard)?;
-    report_on_phoenix(&board, || gadget::report(&sys, &TERMINAL, &OBSERVER_STOP))
+    report_on_phoenix(&board, || {
+        if BOOTLOADER_TRIAL {
+            let modes = read_sys(&sys, "class/reboot-mode/qcom-pon/reboot_modes", 256)
+                .map_err(|_| Stop::IncompatibleBoard)?;
+            if !has_bootloader(&modes) {
+                return Err(Stop::IncompatibleBoard);
+            }
+        }
+        gadget::report(&sys, &TERMINAL, &OBSERVER_STOP)
+    })
+}
+
+fn has_bootloader(modes: &[u8]) -> bool {
+    // The pinned reboot_modes_show includes the trailing NUL in its size.
+    modes
+        .strip_suffix(b"\0")
+        .unwrap_or(modes)
+        .split(u8::is_ascii_whitespace)
+        .any(|mode| mode == b"bootloader")
 }
 
 fn report_on_phoenix(board: &[u8], report: impl FnOnce() -> Result<(), Stop>) -> Result<(), Stop> {
@@ -182,10 +218,18 @@ pub(crate) fn requested_signal() -> i32 {
 }
 
 pub(crate) fn shutdown(signal: i32) -> ! {
-    // SAFETY: only the guarded physical PID 1 calls reboot. Ctrl-Alt-Del
-    // delivers SIGINT; faults, termination and power failure request poweroff.
+    // SAFETY: guarded PID 1 only. The trial uses the Linux reboot ABI with a
+    // fixed, NUL-terminated platform reason. Never retry as a plain reboot.
     unsafe {
-        if signal == libc::SIGINT {
+        if BOOTLOADER_TRIAL && signal == BOOTLOADER_REQUEST {
+            libc::syscall(
+                libc::SYS_reboot,
+                libc::LINUX_REBOOT_MAGIC1,
+                libc::LINUX_REBOOT_MAGIC2,
+                libc::LINUX_REBOOT_CMD_RESTART2,
+                c"bootloader".as_ptr(),
+            );
+        } else if !BOOTLOADER_TRIAL && signal == libc::SIGINT {
             libc::reboot(libc::RB_AUTOBOOT);
         }
         libc::reboot(libc::RB_POWER_OFF);
@@ -199,6 +243,14 @@ pub(crate) fn shutdown(signal: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_exact_registered_bootloader_mode() {
+        assert!(has_bootloader(b"recovery bootloader\n\0"));
+        assert!(has_bootloader(b"bootloader recovery\n"));
+        assert!(!has_bootloader(b"recovery bootloader-extra\n"));
+        assert!(!has_bootloader(b""));
+    }
 
     #[test]
     fn reboot_requires_one_exact_line() {
