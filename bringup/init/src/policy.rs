@@ -34,6 +34,7 @@ pub const OUTPUT_BUDGET: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
+    Requested,
     Deadline,
     Clock,
     Mount,
@@ -59,6 +60,7 @@ pub enum Stop {
 impl Stop {
     pub fn code(self) -> &'static str {
         match self {
+            Self::Requested => "requested",
             Self::Deadline => "deadline",
             Self::Clock => "clock",
             Self::Mount => "mount",

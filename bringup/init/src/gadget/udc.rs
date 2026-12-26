@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::io::{self, Write};
 
-pub(super) fn bind<W: Write>(
+pub(crate) fn bind<W: Write>(
     open: impl FnOnce() -> io::Result<W>,
     allowed: impl FnOnce() -> bool,
     controller: &[u8],
