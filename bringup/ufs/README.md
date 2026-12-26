@@ -1,0 +1,77 @@
+# Installed Phoenix boot references
+
+This optional overlay lets the [temporary full system](../full/README.md)
+report internal partition geometry and stream four installed images back
+to the operator. Nothing here mounts storage, writes partitions or runs
+as a startup prerequisite. Leave out the overlay for ordinary boots.
+
+## Prepare on the trusted host
+
+Use a fresh, absolute, owner-only directory outside the checkout on private
+storage. The host needs Python 3.11+ with `cryptography`. From `bringup/ufs`:
+
+```sh
+umask 077
+mkdir -m 700 "$CAPTURE"
+python3 -B -c 'from receive import prepare, Path; import sys; prepare(Path(sys.argv[1]))' "$CAPTURE"
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --offline --locked --release --target-dir "$WORK/target" \
+    --target aarch64-unknown-linux-musl
+install -m 755 "$WORK/target/aarch64-unknown-linux-musl/release/ufs-export" \
+  "$CAPTURE/overlay/usr/lib/frico/ufs-export"
+```
+
+Include **only** `--overlay "$CAPTURE/overlay"` alongside the full-root
+status overlay in the trusted temporary image. Keep `owner.pem` on the host;
+never include the parent directory in any image. Use a fresh recipient per
+capture. Verify the temporary image and root before use.
+
+## Receive in the existing operator process
+
+After feeding the root, confirming systemd status and allowing SCSI discovery
+to finish, pause other requests. Import `receive` from this directory and call
+`receive.receive(fd, Path(capture))` once on the same open raw ACM connection.
+It restores the descriptor settings. Do not start a second serial client.
+Keep the headset directly connected to the trusted host. Recheck status before
+requesting reboot. If interrupted, let the bounded sender finish or time out
+before reusing the port. A partial transfer cannot be resumed.
+
+The recipient public key is fixed in the overlay. The guest wraps a fresh
+AES-256 key with RSA-3072 OAEP/SHA-256 and encrypts ordered records with
+AES-GCM using the record counter as nonce. A peer cannot specify a key,
+path, offset or command. An observer can see traffic length and timing.
+Encryption protects the contents; it does not authenticate the headset.
+Anyone with the public key could construct a new stream. Keep the trusted
+direct connection and compare evidence independently.
+
+## Interpret the result
+
+`geometry.txt` has one row per internal partition: Linux disk name, partition
+number, start and length in **512-byte sectors**, then a limited role or
+`other`. Disk letters can change between boots. No serials, GUIDs or free-space
+claims are included. The exporter checks the board compatible and the UFS
+controller's device-tree link, then follows sysfs ancestry across LUNs.
+USB disks with matching labels are excluded.
+
+* `inventory-only/` means at least one required unsuffixed partition was
+  missing, ambiguous, overlapping, over the transfer limit or unavailable
+  for exclusive read. No image was returned.
+* `images/` contains `boot.img`, `recovery.img`, `dtbo.img`, `vbmeta.img`,
+  geometry and `installed.json` with full byte lengths and SHA-256. The guest
+  checks block type, device numbers and `BLKGETSIZE64`, and checks geometry
+  again after reading. The host verifies saved bytes before renaming the
+  private directory. Limits of 128, 128, 32 and 8 MiB bound transfers; they
+  do not describe the partition map.
+* A timeout or error provides no complete backup. Check for and remove only
+  known incomplete staging directories after a host crash. Keep previous
+  results separate.
+
+Compare complete images with matching [stock references](../../docs/pico4-stock-restore.md)
+only when build, role and length agree. An OTA may contain just a short
+`vbmeta` payload. Never trim a partition dump to force equality. These four
+images do not cover app data, calibration, `super`, backup partitions or a
+tested restore path.
+
+Run `cargo +nightly nextest run --locked --offline` here with the host Python
+dependency available. The fixtures exercise internal versus external storage,
+missing and conflicting roles, short reads and the encrypted host round trip.
