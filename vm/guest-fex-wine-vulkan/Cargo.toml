@@ -1,0 +1,12 @@
+[package]
+name = "frico-guarded-wine-vulkan-tests"
+edition = "2024"
+version = "0.1.0"
+publish = false
+autobins = false
+
+[[test]]
+name = "guarded"
+path = "init.rs"
+
+[workspace]
