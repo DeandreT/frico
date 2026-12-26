@@ -1,0 +1,11 @@
+[Unit]
+Description=Serve the PICO 4 ADSP audio process over FastRPC
+Requires=frico-pico4-adsp.service
+After=frico-pico4-adsp.service
+ConditionFirmware=device-tree-compatible(pico,phoenix)
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/frico/pico4-audio-start serve
+Restart=always
+RestartSec=2

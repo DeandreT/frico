@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow PICO 4 wear state for microphone mute
+PartOf=steamvr.service
+After=steamvr.service pipewire.service wireplumber.service
+ConditionUser=steamos
+
+[Service]
+ExecStart=/usr/libexec/pico4/micmute
+Restart=on-failure
+RestartSec=2
