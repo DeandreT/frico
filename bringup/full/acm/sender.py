@@ -9,22 +9,22 @@ import struct
 import termios
 import time
 
-from client import services
-from feed import feed
-
 
 def deadline(_signum: int, _frame: object) -> None:
     raise TimeoutError("guest deadline")
 
 
-def main() -> None:
+def guest_mode() -> str:
     if (
         not Path("/sys/firmware/devicetree/base/compatible")
         .read_bytes()
         .startswith(b"linux,dummy-virt\0")
     ):
         raise RuntimeError("guest only")
-    mode = Path("/proc/cmdline").read_text().split("acm.case=")[1].split()[0]
+    return Path("/proc/cmdline").read_text().split("acm.case=")[1].split()[0]
+
+
+def configured() -> tuple[int, int, float]:
     signal.signal(signal.SIGALRM, deadline)
     signal.alarm(90)
     monitor = os.open("/sys/kernel/debug/usb/usbmon/0u", os.O_RDONLY | os.O_NONBLOCK)
@@ -46,6 +46,15 @@ def main() -> None:
     ):
         raise RuntimeError("unexpected tty")
     print("configured", time.monotonic() - start)
+    return pid, monitor, start
+
+
+def main() -> None:
+    from client import services
+    from feed import feed
+
+    mode = guest_mode()
+    pid, monitor, start = configured()
     if mode == "idle":
         _, code = os.waitpid(pid, 0)
         elapsed = time.monotonic() - start

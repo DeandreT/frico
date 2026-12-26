@@ -55,7 +55,6 @@ gzip's 32-bit trailer size wraps modulo 4 GiB. The fixture does not
 measure full-image throughput, available RAM, mount success or retail
 controller behavior.
 
-The temporary installer uses the same gadget and raw terminal setup.
-Its authenticated binary exchange and disk checks have [separate guest
-coverage](../install/GUEST.md). This test verifies the common startup
-path only; the installer protocol does not run here.
+The [installer ACM check](../install/GUEST.md#diskless-linux-acm-session)
+uses the same guest with a separate authenticated receiver and sender.
+Run it separately from the full-root check.
