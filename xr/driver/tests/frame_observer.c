@@ -14,12 +14,26 @@ typedef uint32_t (*Init)(EVRInitError *, EVRApplicationType);
 typedef intptr_t (*GetInterface)(const char *, EVRInitError *);
 typedef void (*Shutdown)(void);
 
-static int observe(struct VR_IVRSystem_FnTable *system) {
+static bool quitting(struct VR_IVRSystem_FnTable *system) {
+    struct VREvent_t event;
+    while (system->PollNextEvent(&event, sizeof(event))) {
+        if (event.eventType == EVREventType_VREvent_Quit) {
+            puts("FRAME-QUIT");
+            system->AcknowledgeQuit_Exiting();
+            return true;
+        }
+    }
+    return false;
+}
+
+static int observe(struct VR_IVRSystem_FnTable *system, bool ongoing) {
     TrackedDevicePose_t poses[64];
     HmdMatrix34_t first[64] = {0};
     unsigned valid[64] = {0}, changed[64] = {0};
     unsigned left[64] = {0}, right[64] = {0};
     for (int i = 0; i < 40; i++) {
+        if (ongoing && quitting(system))
+            return 11;
         system->GetDeviceToAbsoluteTrackingPose(
             ETrackingUniverseOrigin_TrackingUniverseRawAndUncalibrated, 0, poses, 64);
         for (int j = 0; j < 64; j++) {
@@ -77,7 +91,9 @@ static int observe(struct VR_IVRSystem_FnTable *system) {
     return mask == 7 ? 0 : 10;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--ongoing")))
+        return 2;
     setbuf(stdout, NULL);
     void *api = dlopen("/opt/steamvr/bin/linuxarm64/libopenvr_api.so", RTLD_NOW);
     if (!api)
@@ -95,7 +111,19 @@ int main(void) {
     struct VR_IVRSystem_FnTable *system =
         (struct VR_IVRSystem_FnTable *)get("FnTable:IVRSystem_023", &error);
     printf("FRAME-API %d\n", error);
-    int result = system && !error ? observe(system) : 8;
+    int result = system && !error ? observe(system, argc == 2) : 8;
+    if (!result && argc == 2) {
+        for (int i = 0; i < 40 && !result; i++) {
+            if (quitting(system))
+                result = 11;
+            else
+                usleep(100000);
+        }
+        if (!result) {
+            puts("FRAME-SECOND-WINDOW");
+            result = observe(system, true);
+        }
+    }
     stop();
     printf("FRAME-CLIENT-STOP result=%d\n", result);
     return result;

@@ -1,0 +1,120 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Guest-only. This script expects a disposable home and a real modesetting
+# X server started by the private initramfs, with no host device passthrough.
+set -eu
+umask 077
+ulimit -c 0
+cd "$HOME"
+[[ $UID == 1000 && -f /run/frico-display-guest && -x /run/probe ]]
+[[ $(cat /sys/class/drm/card*-Virtual-1/status) == connected ]]
+[[ ! -e .config/openvr && ! -e .local/share/Steam/config ]]
+[[ $(ls /sys/class/net) == lo ]]
+plugin=/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
+echo "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8  $plugin" | sha256sum -c -
+export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth"
+unset WAYLAND_DISPLAY XDG_SESSION_TYPE
+export VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 LIBGL_ALWAYS_SOFTWARE=true
+export LIBGL_DRIVERS_PATH=/usr/lib/dri
+xrandr --query >randr
+grep -E ' connected|[*]' randr
+grep -q ' connected ' randr
+echo FRAME-RANDR
+modetest -M virtio_gpu -c -p >kms
+grep -E 'connected|[0-9]+x[0-9]+[+]' kms | head -8
+grep -q -w connected kms
+echo FRAME-KMS
+[[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]
+if [[ -f /run/scanout ]]; then
+    for color in red blue; do
+        xsetroot -solid "$color"
+        sleep 1
+        echo "FRAME-SCANOUT $color"
+        sleep 3
+    done
+    xsetroot -solid black
+fi
+for icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /run/lvp.json; do
+    status=0
+    VK_DRIVER_FILES="$icd" timeout 35 vulkaninfo >caps 2>&1 || status=$?
+    echo "FRAME-VULKAN $icd status=$status"
+    grep -E 'deviceName|VK_LAYER_PICO4|ERROR' caps | head -12 || :
+    for ext in VK_KHR_surface VK_KHR_swapchain VK_KHR_display VK_EXT_direct_mode_display \
+               VK_EXT_acquire_drm_display VK_EXT_acquire_xlib_display VK_EXT_physical_device_drm; do
+        if grep -Eq "^[[:space:]]*$ext[[:space:]]+:" caps; then
+            echo "FRAME-EXT $ext advertised"
+        elif [[ $status == 0 ]]; then
+            echo "FRAME-EXT $ext absent"
+        fi
+    done
+    if [[ $icd == /run/lvp.json ]]; then
+        [[ $status == 0 ]]
+        grep -q 'deviceName' caps
+    fi
+done
+set -a
+. /usr/share/deckard/mesavars.sh
+set +a
+mkdir -p .config/openvr .local/share/Steam/{config,logs}
+cp /usr/share/pico4/openvrpaths.vrpath .config/openvr/
+cp /usr/share/pico4/steamvr.vrsettings .local/share/Steam/config/
+while IFS= read -r line; do
+    [[ $line != Environment=* ]] || export "${line#Environment=}"
+done < /usr/lib/systemd/user/steamvr.service.d/60-pico4-env.conf
+selector=/usr/share/deckard/select_steamvr.sh
+logs=.local/share/Steam/logs
+tool=vrstartup
+if [[ -f /run/server-only ]]; then tool=vrserver; fi
+echo "FRAME-TOOL $tool"
+SIMULATED_ENABLE=1 SIMULATED_LEFT=wmr SIMULATED_RIGHT=wmr \
+    timeout -k 5 110 "$selector" "bin/linuxarm64/$tool" >startup.log 2>&1 &
+launcher=$!
+for _ in {1..60}; do
+    # Direct vrserver can wait for its first client before loading drivers.
+    if [[ $tool == vrserver ]] && pgrep -x vrserver >/dev/null; then
+        sleep 2
+        break
+    fi
+    if grep -q 'Starting controller pose update thread for WinMR Right' "$logs/vrserver.txt" 2>/dev/null; then
+        break
+    fi
+    kill -0 "$launcher" 2>/dev/null || break
+    sleep .5
+done
+result=1
+if pgrep -x vrserver >/dev/null; then
+    result=0
+    timeout -k 2 30 /run/probe --ongoing || result=$?
+fi
+echo "FRAME-OBSERVER $result"
+if [[ $result == 11 ]]; then sleep 2; fi
+if pgrep -x vrserver >/dev/null; then
+    shutdown=0
+    timeout -k 4 40 "$selector" bin/linuxarm64/vrstartup -shutdown >shutdown.log 2>&1 || shutdown=$?
+    echo "FRAME-SHUTDOWN $shutdown"
+fi
+launch=0
+wait "$launcher" || launch=$?
+echo "FRAME-STARTUP $launch"
+sleep 4
+gone=0
+if ! pgrep -x 'vrserver|vrcompositor|vrstartup' >/dev/null; then
+    echo FRAME-VR-GONE
+    gone=1
+fi
+for log in "$logs"/{vrserver,vrstartup,vrcompositor}.txt; do
+    [[ -f $log ]] || continue
+    echo "FRAME-LOG ${log##*/}"
+    grep -Ei '(stopping|starting) .*pose|deactivate|graceful exit|direct display|compositor.*(connect|exit)|VR_Init error|VK_KHR_display|direct mode|VK_EXT_acquire|HmdNotFound' "$log" | tail -30 || :
+done
+echo FRAME-END
+if (( result )); then exit "$result"; fi
+[[ $gone == 1 && $launch == 0 && ${shutdown:-0} == 0 ]] || exit 12
+grep -q 'Graceful exit' "$logs/vrserver.txt" || exit 13
+if [[ $tool == vrserver ]]; then
+    [[ ! -s $logs/vrcompositor.txt ]] || exit 14
+    echo FRAME-SERVER-CONTROL-PASS
+else
+    # A zero launcher status still requires separate compositor evidence.
+    echo FRAME-LAUNCH-RETURNED
+fi
