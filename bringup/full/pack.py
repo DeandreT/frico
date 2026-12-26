@@ -100,6 +100,22 @@ def frame_jobs(paths: set[str]) -> list[CpioEntry]:
             raise ValueError(f"conflicting system unit {unit}")
         guards.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
 
+    # The exit RPC calls sys.exit() inside the XML-RPC dispatcher, which
+    # sends a fault to ExecStop. SIGINT runs the same cleanup outside RPC.
+    trace = "private/etc/systemd/system/gpu-trace.service.d"
+    if trace not in paths:
+        guards.append(CpioEntry(trace, stat.S_IFDIR | 0o755))
+    name = f"{trace}/70-phoenix-stop.conf"
+    if name in paths:
+        raise ValueError("conflicting GPU trace stop policy")
+    guards.append(
+        CpioEntry(
+            name,
+            stat.S_IFREG | 0o644,
+            b"[Service]\nExecStop=\nKillSignal=SIGINT\nKillMode=mixed\n",
+        )
+    )
+
     # The stock forwarder restarts unconditionally and opens video99 by
     # number. Only start it with the loopback module and a virtual output.
     user = "private/etc/systemd/user"

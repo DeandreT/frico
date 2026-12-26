@@ -20,9 +20,23 @@ class FrameJobTests(unittest.TestCase):
         masks = {
             e.path: (e.mode, e.data)
             for e in frame_jobs(set())
-            if e.path.startswith(units)
+            if e.path.startswith(units) and e.path.endswith(".service")
         }
         self.assertEqual(masks, {units + job: (0o120777, b"/dev/null") for job in jobs})
+
+    def test_trace_stop_uses_daemon_cleanup(self) -> None:
+        directory = "private/etc/systemd/system/gpu-trace.service.d"
+        name = directory + "/70-phoenix-stop.conf"
+        tree = {e.path: e for e in frame_jobs(set())}
+        self.assertEqual(tree[directory].mode, 0o40755)
+        self.assertEqual(tree[name].mode, 0o100644)
+        self.assertEqual(
+            tree[name].data.splitlines(),
+            [b"[Service]", b"ExecStop=", b"KillSignal=SIGINT", b"KillMode=mixed"],
+        )
+        self.assertNotIn(directory, {e.path for e in frame_jobs({directory})})
+        with self.assertRaisesRegex(ValueError, "GPU trace stop"):
+            frame_jobs({name})
 
     def test_camera_only_with_virtual_output(self) -> None:
         user = "private/etc/systemd/user"
