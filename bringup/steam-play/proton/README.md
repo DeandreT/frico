@@ -1,7 +1,7 @@
 # Windowless Windows x64 probe on ARM64 Proton
 
 For graphical checks see [Windows OpenTTD](OPENTTD.md),
-[D3D11 presentation](D3D11.md) and [D3D12 texture readback](D3D12.md).
+[D3D11 presentation](D3D11.md) and [D3D12 readback and presentation](D3D12.md).
 
 This offline developer check uses the complete
 [UMU-Proton 11.0-2e ARM64 release](https://github.com/Open-Wine-Components/umu-proton/releases/tag/UMU-Proton-11.0-2e)
