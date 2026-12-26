@@ -93,7 +93,7 @@ class UsbRoot(unittest.TestCase):
         self.assertEqual(
             measure.call_args_list, [call(Path("private")), call(Path("original"))]
         )
-        self.assertEqual(len(failure.__notes__), 2)
+        self.assertEqual(len(vars(failure)["__notes__"]), 2)
 
     def test_only_devices_change(self) -> None:
         default = android._command(4, 5, 6, 7)
@@ -118,14 +118,18 @@ class UsbRoot(unittest.TestCase):
 
     def test_reject_other_profiles_before_inputs(self) -> None:
         with patch.object(native_boot, "verify_native_boot_inputs") as verify:
-            for extra in (
-                {},
-                {"android": android.AndroidCapture()},
-                {"stock_user": True},
+            for capture, stock_user in (
+                (None, False),
+                (android.AndroidCapture(), False),
+                (None, True),
             ):
                 with self.assertRaises(native_boot.NativeBootError):
                     native_boot.run_native_filesystem_boot_check(
-                        Path("bundle"), Path("inputs"), usb_root=True, **extra
+                        Path("bundle"),
+                        Path("inputs"),
+                        usb_root=True,
+                        android=capture,
+                        stock_user=stock_user,
                     )
             verify.assert_not_called()
 
