@@ -827,11 +827,13 @@ class TestBoardLayerExportAndVerify(unittest.TestCase):
                         bundle_dir: Path,
                         out_dir: Path,
                         *,
+                        pico_only: bool,
                         work_dir: Path | None = None,
                     ) -> dict[str, Any]:
                         return orig_export(
                             bundle_dir,
                             out_dir,
+                            pico_only=pico_only,
                             work_dir=work_dir,
                             kernel_pin_spec=kpin,
                             verify_integration_pins=False,
@@ -841,12 +843,14 @@ class TestBoardLayerExportAndVerify(unittest.TestCase):
                         export_dir: Path,
                         *,
                         bundle: Path,
+                        pico_only: bool,
                         expected_manifest_sha256: str | None = None,
                         expected_image_sha256: str | None = None,
                     ) -> dict[str, Any]:
                         return orig_verify(
                             export_dir,
                             bundle=bundle,
+                            pico_only=pico_only,
                             expected_manifest_sha256=expected_manifest_sha256,
                             expected_image_sha256=expected_image_sha256,
                             kernel_pin_spec=kpin,

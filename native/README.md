@@ -70,7 +70,7 @@ PYTHONPATH=native/src python3 -m frico_native verify-board-layer \
   --expected-manifest-sha256 <HEX64>
 ```
 
-### PICO-only OpenVR driver in the combined ext4
+### PICO-only OpenVR driver in the combined ext4 and optional board layer
 
 Use the [pinned production plugin](../xr/driver/OPENVR_LIFECYCLE.md) and
 the `base/` from [Gamescope with GTK2 and IBus](../system/gamescope/README.md):
@@ -91,8 +91,18 @@ exact stock and replacement ELF identities, then substitutes only
 `/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so` in the image.
 `verify` checks the stock predecessor and final selection against the pins
 and reads back all image files without needing the separate plugin input.
-The target, board-layer export and two-layer comparison still describe the
-stock overlay. Older bundles carry no PICO-only verification claim.
+The target, default board-layer export and two-layer comparison still describe
+the stock overlay. Older bundles carry no PICO-only verification claim.
+
+To carry the same selection into the separate board layer, add `--pico-only`
+to **both** `export-board-layer` and `verify-board-layer` above. This requires
+a verified combined image built with `--pico-only-driver`. Export reads the
+plugin from that image. The v1 index binds its exact path, mode, ownership,
+size and digest under `/overlay`; the target overlay digest still identifies
+the stock predecessor. The [read-only composition consumer](../vm/board-layer.md)
+uses the independently supplied manifest pin to select the matching index
+and verifies it against the bundle. No guest options or services change.
+
 The separate private seed does not start services. These steps do not install
 Steam, execute SteamVR, or establish physical tracking or game support.
 

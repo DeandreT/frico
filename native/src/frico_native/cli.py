@@ -549,6 +549,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional SHA-256 pin for board-layer.ext4",
     )
     p_vbl.add_argument("--format", choices=("text", "json"), default="text")
+    for board_parser in (p_exp, p_vbl):
+        board_parser.add_argument(
+            "--pico-only",
+            action="store_true",
+            help="Require the verified combined image's PICO-only OpenVR driver instead of stock",
+        )
 
     return parser
 
@@ -625,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
             res = export_board_layer(
                 args.bundle,
                 args.output,
+                pico_only=args.pico_only,
                 work_dir=args.work_dir,
             )
             _print_result(
@@ -638,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
             res = verify_board_layer(
                 args.export_dir,
                 bundle=args.bundle,
+                pico_only=args.pico_only,
                 expected_manifest_sha256=args.expected_manifest_sha256,
                 expected_image_sha256=args.expected_image_sha256,
             )
