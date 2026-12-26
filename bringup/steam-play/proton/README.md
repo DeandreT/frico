@@ -1,6 +1,7 @@
 # Windowless Windows x64 probe on ARM64 Proton
 
-For a separate graphical startup check see [Windows OpenTTD](OPENTTD.md).
+For graphical checks see [Windows OpenTTD](OPENTTD.md) and
+[D3D11 presentation](D3D11.md).
 
 This offline developer check uses the complete
 [UMU-Proton 11.0-2e ARM64 release](https://github.com/Open-Wine-Components/umu-proton/releases/tag/UMU-Proton-11.0-2e)
