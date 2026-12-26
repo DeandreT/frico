@@ -588,7 +588,32 @@ BuildVariant = Literal[
     "frame-pico",
     "controller-fixture",
     "frame-controller-fixture",
+    "frame-action-fixture",
 ]
+
+
+def _drive_simulated_actions(path: Path) -> None:
+    """Alternate WinMR controls on the simulator clock, without client feedback."""
+    src = path.read_bytes()
+    if hashlib.sha256(src).hexdigest() != (
+        "db8a87c51e33a13aeac74cca3cf9e92a96f304f6974bd526ba50b234eee0fa25"
+    ):
+        raise DriverSmokeError("Unexpected simulated_controller.c SHA-256")
+    anchor = b"\t\txdev->inputs[i].active = true;"
+    if src.count(anchor) != 1:
+        raise DriverSmokeError("Unexpected simulator input update")
+    controls = b"""
+        if (xdev->name == XRT_DEVICE_WMR_CONTROLLER) {
+            // One shared cycle: idle, left, idle, right.
+            unsigned phase = (now / 750000000ULL) % 4;
+            bool left = xdev->device_type == XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER;
+            bool down = phase == (left ? 1 : 3);
+            if (xdev->inputs[i].name == XRT_INPUT_WMR_SQUEEZE_CLICK)
+                xdev->inputs[i].value.boolean = down;
+            if (xdev->inputs[i].name == XRT_INPUT_WMR_TRIGGER_VALUE)
+                xdev->inputs[i].value.vec1.x = down ? (left ? 0.375f : 0.875f) : 0.0f;
+        }"""
+    path.write_bytes(src.replace(anchor, anchor + controls))
 
 
 def _repair_controller_cleanup(path: Path, *, wmr_grip: bool = False) -> None:
@@ -642,7 +667,8 @@ def reproduce_repaired_driver(
     if variant not in get_args(BuildVariant):
         raise DriverSmokeError("Unsupported build variant")
     physical = variant in ("pico-only", "frame-pico")
-    frame = variant in ("frame-pico", "frame-controller-fixture")
+    wmr_fixture = variant in ("frame-controller-fixture", "frame-action-fixture")
+    frame = variant == "frame-pico" or wmr_fixture
     if not (MIN_JOBS <= jobs <= MAX_JOBS):
         raise DriverSmokeError(f"--jobs must be between {MIN_JOBS} and {MAX_JOBS}")
     tools = _check_host_prerequisites()
@@ -767,7 +793,11 @@ def reproduce_repaired_driver(
         if variant != "repaired":
             _repair_controller_cleanup(
                 monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp",
-                wmr_grip=variant == "frame-controller-fixture",
+                wmr_grip=wmr_fixture,
+            )
+        if variant == "frame-action-fixture":
+            _drive_simulated_actions(
+                monado_dir / "src/xrt/drivers/simulated/simulated_controller.c"
             )
         if not physical:
             _apply_simulated_hmd_repair(

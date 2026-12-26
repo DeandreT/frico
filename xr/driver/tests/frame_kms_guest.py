@@ -16,6 +16,7 @@ import time
 HERE = Path(__file__).resolve().parent
 RELEASE = "6.12.117+deb13-arm64"
 FIXTURE = "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8"
+ACTION_FIXTURE = "fb442973c3c97fa4ac9a7a4aaa781231fd0a18252d0fb0bafdabb0451f6a606a"
 
 
 def modules(kernel: Path, dest: Path, steamrt: bool = False) -> None:
@@ -54,6 +55,7 @@ def initramfs(
     server: bool,
     direct: str | None = None,
     steamrt: bool = False,
+    actions: bool = False,
 ) -> Path:
     tree = temp / "tree"
     tree.mkdir()
@@ -73,10 +75,13 @@ def initramfs(
     (tree / "lvp.json").chmod(0o644)
     for name in ("extra", "board"):
         shutil.copytree(inputs / name, tree / name, symlinks=True)
+    if actions and not steamrt:
+        raise ValueError("Action fixture requires SteamRT server-only mode")
     plugin = tree / "board/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
+    expected = ACTION_FIXTURE if actions else FIXTURE
     if (
         plugin.resolve() != plugin
-        or hashlib.sha256(plugin.read_bytes()).hexdigest() != FIXTURE
+        or hashlib.sha256(plugin.read_bytes()).hexdigest() != expected
     ):
         raise ValueError("Expected the private guest's pinned WinMR fixture")
     (tree / "epoch").write_text(str(int(time.time())))
@@ -85,6 +90,10 @@ def initramfs(
         (tree / "server-only").touch()
     if steamrt:
         (tree / "steamrt").touch()
+    if actions:
+        for name in ("wmr_actions.json", "wmr_bindings.json"):
+            shutil.copyfile(HERE / name, tree / name)
+            (tree / name).chmod(0o644)
     if direct:
         shutil.copyfile(inputs / "direct", tree / "direct")
         (tree / "direct").chmod(0o755)
@@ -151,13 +160,14 @@ def boot(
     log: Path,
     direct: str | None = None,
     steamrt: bool = False,
+    actions: bool = False,
 ) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
     if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
         raise ValueError("SteamRT needs a disposable server-only home image")
-    archive = initramfs(inputs, temp, server, direct, steamrt)
+    archive = initramfs(inputs, temp, server, direct, steamrt, actions)
     cmd = [
         "qemu-system-aarch64",
         "-machine",
@@ -241,6 +251,8 @@ def boot(
         return
     if expected not in lines or b"FRAME finish 0" not in lines:
         raise SystemExit("Guest check failed; inspect private serial log")
+    if actions and b"FRAME-ACTIONS-PASS" not in lines:
+        raise SystemExit("Missing translated action evidence")
     print(
         "Server-only control passed"
         if server
@@ -255,6 +267,7 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--server-only", action="store_true")
     modes.add_argument("--steamrt-openvr", action="store_true")
+    modes.add_argument("--steamrt-actions", action="store_true")
     modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
     args = parser.parse_args()
     os.umask(0o077)
@@ -262,8 +275,9 @@ if __name__ == "__main__":
         boot(
             args.inputs.resolve(),
             Path(work),
-            args.server_only or args.steamrt_openvr,
+            args.server_only or args.steamrt_openvr or args.steamrt_actions,
             args.log,
             args.direct,
-            args.steamrt_openvr,
+            args.steamrt_openvr or args.steamrt_actions,
+            args.steamrt_actions,
         )

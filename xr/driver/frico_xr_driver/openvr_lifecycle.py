@@ -91,10 +91,18 @@ class RunResult(TypedDict):
     stderr: str
 
 
-PinnedVariant = DriverVariant | Literal["frame-controller-fixture"]
+PinnedVariant = (
+    DriverVariant | Literal["frame-controller-fixture", "frame-action-fixture"]
+)
 
 
 def _driver_pin(variant: PinnedVariant) -> tuple[int, str, str]:
+    if variant == "frame-action-fixture":
+        return (
+            1_678_360,
+            "fb442973c3c97fa4ac9a7a4aaa781231fd0a18252d0fb0bafdabb0451f6a606a",
+            "db89b1c39e4fe18a9855c6d7a64f5557f35f13c1",
+        )
     if variant == "frame-controller-fixture":
         return (
             1_678_296,

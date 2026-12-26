@@ -1,0 +1,10 @@
+{
+  "action_sets": [{"name": "/actions/test", "usage": "leftright"}],
+  "actions": [
+    {"name": "/actions/test/in/grab", "type": "boolean"},
+    {"name": "/actions/test/in/pull", "type": "vector1"}
+  ],
+  "default_bindings": [
+    {"controller_type": "holographic_controller", "binding_url": "wmr_bindings.json"}
+  ]
+}

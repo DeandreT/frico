@@ -239,6 +239,35 @@ exit and `FRAME-SERVER-CONTROL-PASS`. A mixed-provider glibc warning can
 occur during setup. This probe does not exercise GL rendering or submit
 frames. Retire the temporary inputs and guest log after review.
 
+### Hand-specific actions in SteamRT 4
+
+Use another fresh container guest for this test. The ordinary
+`frame-controller-fixture` keeps both hands idle. For changing input,
+build `frame-action-fixture` with the same [pinned source recipe](OPENVR_LIFECYCLE.md#optional-valve-arm64-host-check-private-guest-only)
+and a separate work directory and output. Put only that fixture at
+`$I/board/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so`.
+Compile the Linux application above with `-DFRICO_WMR_ACTIONS`, stage it
+as `fex-openvr` and use `--steamrt-actions` instead of `--steamrt-openvr`.
+Both guest modes check their own driver digest.
+
+The simulated devices alternate idle, left grip, idle and right grip on
+a shared monotonic clock. The active hand also moves its trigger. The
+test manifest binds the same boolean and scalar actions to both hands.
+The translated application restricts each read to a hand and resolves
+the active origins to the corresponding controller roles. Check the
+`ACTION` lines for separate press and release edges and trigger levels
+of 0.375 on the left and 0.875 on the right. The opposite hand stays
+idle. Require `FRAME-ACTIONS-PASS` as well as the container and shutdown
+checks above. The grip edge and trigger update can arrive in different
+samples. Check the trigger level during the hold.
+
+Keep legacy `GetControllerState` results separate. Its pressed and
+touched masks stayed zero even with working `IVRInput` actions. The
+simulated profile also lacks `/input/application_menu` for automatic
+remapping. The explicit grip and trigger bindings do not depend on that
+path. This check does not cover physical bindings, dashboard input,
+compositor output or a game.
+
 ## Checking a packed persistent root
 
 Use separate fresh desktop-only and supplemented pairs. Verify each
