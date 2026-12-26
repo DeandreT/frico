@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::inventory::{Partition, geometry};
+use crate::inventory::{Partition, ROLES, geometry, open_checked};
 use crate::require;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -19,21 +19,30 @@ pub struct Plan {
     layout: Hash,
     uuid: [u8; 16],
     chunks: Vec<Hash>,
+    // Full post-install boot (including untouched tail), recovery, dtbo, vbmeta.
+    context: Option<[Hash; 4]>,
 }
 
 impl Plan {
     pub fn parse(raw: &[u8]) -> io::Result<Self> {
+        let restore = raw.starts_with(b"FRICOR01");
         require(
-            raw.len() >= 65 && &raw[..8] == b"FRICOI01" && raw[8] <= 1,
+            raw.len() >= 65
+                && if restore {
+                    raw[8] == 1
+                } else {
+                    raw.starts_with(b"FRICOI01") && raw[8] <= 1
+                },
             "plan header",
         )?;
         let boot = raw[8] == 1;
         let bytes = u64::from_le_bytes(raw[9..17].try_into().unwrap());
+        let end = 65 + bytes.div_ceil(BLOCK as u64) as usize * 32;
         require(
             bytes != 0
                 && bytes.is_multiple_of(4096)
                 && bytes <= if boot { 128 << 20 } else { 1 << 40 }
-                && raw.len() == 65 + bytes.div_ceil(BLOCK as u64) as usize * 32,
+                && raw.len() == end + if restore { 128 } else { 0 },
             "plan extent",
         )?;
         Ok(Self {
@@ -41,7 +50,8 @@ impl Plan {
             bytes,
             layout: raw[17..49].try_into().unwrap(),
             uuid: raw[49..65].try_into().unwrap(),
-            chunks: raw[65..].as_chunks::<32>().0.to_vec(),
+            chunks: raw[65..end].as_chunks::<32>().0.to_vec(),
+            context: restore.then(|| raw[end..].as_chunks::<32>().0.try_into().unwrap()),
         })
     }
 
@@ -67,9 +77,47 @@ impl Plan {
         };
         let state = unique("userdata")?;
         let boot = unique("boot")?;
+        if self.context.is_some() {
+            require(self.bytes / 512 == boot.sectors, "partial boot restore")?;
+            for (role, mib) in ROLES[1..].iter().zip([128, 32, 8]) {
+                require(unique(role)?.sectors <= mib * 2048, "stock extent")?;
+            }
+        }
         let target = if self.boot { boot } else { state };
         require(self.bytes / 512 <= target.sectors, "partition too small")?;
         Ok((target, state))
+    }
+
+    pub fn check_context(&self, rows: &[Partition], disk: &File) -> io::Result<()> {
+        let Some(expected) = self.context else {
+            return Ok(());
+        };
+        let mut buf = vec![0; BLOCK];
+        for (role, digest) in ROLES.into_iter().zip(expected) {
+            let p = rows
+                .iter()
+                .find(|p| p.role == role)
+                .ok_or_else(crate::inventory::invalid)?;
+            let reference;
+            let file = if role == "boot" {
+                disk
+            } else {
+                reference = open_checked(p, File::options().read(true))?;
+                &reference
+            };
+            let mut h = Sha256::new();
+            let bytes = p.sectors * 512;
+            for offset in (0..bytes).step_by(BLOCK) {
+                let data = &mut buf[..(bytes - offset).min(BLOCK as u64) as usize];
+                file.read_exact_at(data, offset)?;
+                h.update(data);
+            }
+            require(
+                Hash::from(h.finalize()) == digest,
+                "installed context mismatch",
+            )?;
+        }
+        Ok(())
     }
 
     pub fn check_state(&self, file: &File) -> io::Result<()> {

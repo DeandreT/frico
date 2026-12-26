@@ -62,7 +62,9 @@ def prepare(work: Path, init: Path) -> None:
         f.write(b"\x5a" * (17 << 20))
 
 
-def relay(master: int, guest: subprocess.Popen[bytes], cut: bool) -> tuple[int, bytes]:
+def relay(
+    master: int, guest: subprocess.Popen[bytes], cut: bool, reject: bool = False
+) -> tuple[int, bytes]:
     """Fragment replies and interrupt the second transmitted data block on demand."""
     assert guest.stdin and guest.stdout
     tx = guest.stdin.fileno()
@@ -71,7 +73,9 @@ def relay(master: int, guest: subprocess.Popen[bytes], cut: bool) -> tuple[int, 
     reply = bytearray()
     deadline = time.monotonic() + 180
     while True:
-        interrupted = cut and sent == CUTOFF
+        # For preflight rejection, supply authentication but no payload.
+        limit = 65 if reject else CUTOFF
+        interrupted = (cut or reject) and sent == limit
         fds = [rx] if interrupted else [rx, master]
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not (ready := select.select(fds, [], [], remaining)[0]):
@@ -86,7 +90,7 @@ def relay(master: int, guest: subprocess.Popen[bytes], cut: bool) -> tuple[int, 
             if not interrupted and os.write(master, part) != len(part):
                 raise OSError("short PTY reply")
         if master in ready:
-            part = os.read(master, min(4096, CUTOFF - sent) if cut else 4096)
+            part = os.read(master, min(4096, limit - sent) if cut or reject else 4096)
             # Linux reports a writable pipe when at least PIPE_BUF is free.
             if not select.select([], [tx], [], max(0, deadline - time.monotonic()))[1]:
                 raise TimeoutError("guest stopped consuming serial input")
@@ -96,10 +100,14 @@ def relay(master: int, guest: subprocess.Popen[bytes], cut: bool) -> tuple[int, 
     return sent, bytes(reply)
 
 
-def run(work: Path, kernel: Path, cut: bool) -> None:
+def exchange(
+    work: Path,
+    kernel: Path,
+    command: list[str],
+    cut: bool = False,
+    reject: bool = False,
+) -> tuple[int, bytes, int, bytes, bytes]:
     disk = work / "disk.raw"
-    before = disk.read_bytes()
-    data = (work / "state.ext4").read_bytes()
     vm = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -133,7 +141,6 @@ def run(work: Path, kernel: Path, cut: bool) -> None:
     ]
     master, slave = os.openpty()
     tty.setraw(slave)
-    start = time.monotonic()
     try:
         with subprocess.Popen(
             vm, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
@@ -149,13 +156,7 @@ def run(work: Path, kernel: Path, cut: bool) -> None:
                 cli = [
                     sys.executable,
                     "-B",
-                    str(Path(__file__).with_name("installer.py")),
-                    "feed",
-                    "--installer",
-                    str(work),
-                    "--media",
-                    str(work),
-                    "--erase-userdata",
+                    *command,
                     "--acm",
                     os.ttyname(slave),
                 ]
@@ -163,7 +164,7 @@ def run(work: Path, kernel: Path, cut: bool) -> None:
                     cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                 ) as host:
                     try:
-                        sent, reply = relay(master, guest, cut)
+                        sent, reply = relay(master, guest, cut, reject)
                         if guest.wait(timeout=10):
                             raise RuntimeError("guest did not power off normally")
                         os.close(master)
@@ -179,23 +180,38 @@ def run(work: Path, kernel: Path, cut: bool) -> None:
         if master >= 0:
             os.close(master)
         os.close(slave)
+    return sent, reply, host.returncode, out, err
+
+
+def run(work: Path, kernel: Path, cut: bool) -> None:
+    disk = work / "disk.raw"
+    before = disk.read_bytes()
+    data = (work / "state.ext4").read_bytes()
+    start = time.monotonic()
+    command = [
+        str(Path(__file__).with_name("installer.py")),
+        "feed",
+        "--installer",
+        str(work),
+        "--media",
+        str(work),
+        "--erase-userdata",
+    ]
+    sent, reply, code, out, err = exchange(work, kernel, command, cut)
     pin = sha((work / "install.plan").read_bytes())
     if not reply.startswith(HELLO + pin):
         raise RuntimeError("missing installer identity")
     if cut:
         if (
             sent != CUTOFF
-            or not host.returncode
+            or not code
             or out
             or not reply[REPLY:].startswith(b"FAILED: UnexpectedEof")
         ):
             raise RuntimeError("missing interrupted-session failure")
         written = 2 * BLOCK
     else:
-        if (
-            host.returncode
-            or out != b"Verified on target: userdata " + pin.hex().encode() + b"\n"
-        ):
+        if code or out != b"Verified on target: userdata " + pin.hex().encode() + b"\n":
             raise RuntimeError(f"missing authenticated receipt: {err!r}")
         if reply[REPLY + 32 :] != b"ACKED\n" or sent != 65 + len(data) - BLOCK + 1:
             raise RuntimeError("guest did not receive acknowledgment")

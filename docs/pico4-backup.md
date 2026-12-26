@@ -8,7 +8,7 @@ Backups reduce the cost of a failed experiment. The useful scope depends on what
 2. **Copy—never move—visible personal files to private local storage outside this repository:** Connect the headset over USB and use standard [Android USB File Transfer (MTP)](https://support.google.com/android/answer/9064445). Generic USB file transfer requires **no** Developer Mode and **no** USB debugging.
 3. **Confirm save or export support per title:** Verify each important game or app individually for cloud sync, publisher accounts, or manual export to shared storage. Never assume universal automatic backup.
 4. **Verify a private second copy and test restore offline:** Keep a second private local copy (for example, on another local drive), then verify and test-export into a **different new private host folder** to confirm readability. Never upload personal data or backups to shared or public storage.
-5. **Consider stock recovery separately.** A file export cannot repair a damaged boot partition. See [boot and recovery choices](pico4-stock-restore.md).
+5. **Preserve installed boot separately.** Before installing Frico, keep the complete [UFS `images/` capture](../bringup/ufs/README.md) and record the metadata digest separately as described in [boot restoration](../bringup/install/RESTORE.md). A file export cannot repair boot, and restoring boot cannot recover personal data. See [boot and recovery choices](pico4-stock-restore.md).
 
 ## 2. Verified Offline Backup & Export Usage (Recommended First Path)
 

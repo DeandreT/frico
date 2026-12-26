@@ -1,10 +1,10 @@
 # Standard consumer PICO 4: boot experiments and recovery choices
 
-Choose the experiment by the question you want to answer and the loss you can tolerate. You can test a protocol or try a temporary boot while physical memory placement, startup, recovery after a hang and stock restore are still unknown. Frico has no automated headset installer.
+Choose the experiment by the question you want to answer and the loss you can tolerate. Frico has a [dedicated temporary installer](../bringup/install/README.md) for paired `userdata` and `boot` images. Installation and [exact boot restoration](../bringup/install/RESTORE.md) have guest coverage. Neither has been demonstrated on a retail headset.
 
 ## What has worked
 
-On a retail PICO 4 (`A8110`, PICO OS `5.13.8`), the stock Fastboot menu appeared on two visits. On one visit Linux saw no Fastboot interface; on another it saw incomplete descriptors followed by a standard Fastboot interface. Selecting **START** returned to the same stock version and Android reported boot complete. [Those observations](https://github.com/DeandreT/frico/issues/7) included no Fastboot protocol request or image transfer. They establish a menu round trip only.
+On a retail PICO 4 (`A8110`, PICO OS `5.13.8`), the first two stock menu visits ended with **START** and a confirmed Android boot. Linux saw a Fastboot interface only on the second visit. On the third, a targeted `getvar version` returned an unexpected label, leaving the version unknown. Targeted `fastboot reboot` received `OKAY` and Android 10 completed startup on the same build. On a later visit USB disconnected and neither endpoint reappeared during observation. The cause and subsequent state are unknown. [Issue #7](https://github.com/DeandreT/frico/issues/7) establishes no image transfer, temporary boot, flash, download limit, endpoint type or recovery after a failed installation.
 
 The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/recovery/#booting) describe a RAM boot refusal with an engineering loader. A different loader or build may behave differently. An unlocked Android report says nothing about which Fastboot commands the current endpoint implements.
 
@@ -17,7 +17,7 @@ The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/
 
 ## Returning to stock
 
-If the stock menu responds, select **START** and check the build and Android boot completion. For a frozen headset, the [user manual, p. 17](https://www.manualslib.com/manual/2873251/Pico-4.html?page=17) describes holding Power for more than ten seconds to force a restart. This can lose unsaved changes. Recovery from a Linux hang remains unverified. Check important files and apps separately from the startup check.
+**START** selects normal boot. After Frico replaces `boot`, use the [boot return procedure](../bringup/install/RESTORE.md) if its prerequisites hold. Save Linux files first: even starting Android with the original boot bytes can reformat Linux state. Restoring boot cannot recover Android userdata or guarantee startup. With stock boot and data intact, select **START** and check the build and Android boot completion. For a frozen headset, the [user manual, p. 17](https://www.manualslib.com/manual/2873251/Pico-4.html?page=17) describes holding Power for more than ten seconds to force a restart. This can lose unsaved changes. Recovery from a Linux hang remains unverified. Check important files and apps separately from the startup check.
 
 **Factory reset erases user data.** [PICO's reset procedure](https://www.picoxr.com/global/support/faq/recovery-restore-factory-settings) may help with damaged user settings if recovery still works. It does not reinstall overwritten boot partitions or guarantee a downgrade. A [stock upgrade](https://www.picoxr.com/global/support/faq/system-upgrade) depends on working stock software. Neither demonstrates independent recovery when stock and its rescue environment both fail.
 

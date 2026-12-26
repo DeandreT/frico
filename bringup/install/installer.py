@@ -54,24 +54,12 @@ def prepare(
     output: Path,
     boot: bool,
 ) -> None:
-    from frico_vm.initramfs import CpioEntry, encode_cpio_newc
-    from pack import entries, kernel_inputs, wrap_boot
     from provision import inspect, layout
-
-    from frico_system.native_boundary import verify_static_aarch64_elf
 
     target = layout(geometry, None)
     rows = geometry.read_bytes()
     if not rows.endswith(b"\n"):
         raise ValueError("use the original geometry.txt")
-    binary = init.read_bytes()
-    verify_static_aarch64_elf("exec_4m", binary)
-    if (
-        b"FRICO_INSTALL_V1\n" not in binary
-        and b"fixture input must be read-only" not in binary
-    ):
-        raise ValueError("expected installer init")
-    kernel, dtb = kernel_inputs(bundle / "board", False)
     files = [
         root,
         geometry,
@@ -95,6 +83,23 @@ def prepare(
     raw = plan(payload(media, boot), boot, rows, identity)
     if snapshot() != before:
         raise ValueError("inputs changed during preparation")
+    package(bundle, init, output, raw)
+
+
+def package(bundle: Path, init: Path, output: Path, raw: bytes) -> None:
+    from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+    from pack import entries, kernel_inputs, wrap_boot
+
+    from frico_system.native_boundary import verify_static_aarch64_elf
+
+    binary = init.read_bytes()
+    verify_static_aarch64_elf("exec_4m", binary)
+    if (
+        b"FRICO_INSTALL_V1\n" not in binary
+        and b"fixture input must be read-only" not in binary
+    ):
+        raise ValueError("expected installer init")
+    kernel, dtb = kernel_inputs(bundle / "board", False)
     key = os.urandom(32)
     output.mkdir(mode=0o700)
     archive = entries(None, [])
@@ -130,13 +135,17 @@ def read(fd: int, size: int, timeout: int = 90) -> bytes:
     return bytes(result)
 
 
-def feed(fd: int, path: Path, raw: bytes, key: bytes, boot: bool) -> None:
+def feed(
+    fd: int, path: Path, raw: bytes, key: bytes, boot: bool, *, restore: bool = False
+) -> None:
     magic, role, length, _, _ = HEADER.unpack_from(raw)
     if (
-        magic != b"FRICOI01"
+        magic != (b"FRICOR01" if restore else b"FRICOI01")
+        or (restore and not boot)
         or role != int(boot)
         or len(key) != 32
-        or len(raw) != HEADER.size + 32 * ((length + BLOCK - 1) // BLOCK)
+        or len(raw)
+        != HEADER.size + 32 * ((length + BLOCK - 1) // BLOCK) + (128 if restore else 0)
         or not path.is_file()
         or path.stat().st_size != length
     ):
@@ -190,20 +199,31 @@ def main() -> None:
             a.media, a.root, a.geometry, a.bundle, a.init, a.installer, a.replace_boot
         )
         return
-    raw = (a.installer / "install.plan").read_bytes()
-    key = (a.installer / "install.key").read_bytes()
-    with a.acm.open("r+b", buffering=0) as port:
+    transfer(a.acm, a.installer, payload(a.media, a.replace_boot), a.replace_boot)
+
+
+def transfer(
+    acm: Path,
+    directory: Path,
+    path: Path,
+    boot: bool,
+    *,
+    restore_plan: bytes | None = None,
+) -> None:
+    raw = (directory / "install.plan").read_bytes()
+    if restore_plan is not None and raw != restore_plan:
+        raise ValueError("wrong restore installer")
+    key = (directory / "install.key").read_bytes()
+    with acm.open("r+b", buffering=0) as port:
         fd = port.fileno()
         old = termios.tcgetattr(fd)
         try:
             tty.setraw(fd)
             os.set_blocking(fd, False)
-            feed(fd, payload(a.media, a.replace_boot), raw, key, a.replace_boot)
+            feed(fd, path, raw, key, boot, restore=restore_plan is not None)
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, old)
-    print(
-        "Verified on target:", "boot" if a.replace_boot else "userdata", sha(raw).hex()
-    )
+    print("Verified on target:", "boot" if boot else "userdata", sha(raw).hex())
 
 
 if __name__ == "__main__":
