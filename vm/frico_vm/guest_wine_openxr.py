@@ -111,7 +111,7 @@ def windows(inputs: Path, tmp: Path) -> None:
     (tmp / "dispatch.h").write_text(dispatch(headers))
 
 
-def build(tmp: Path) -> None:
+def build(tmp: Path, *, visible: bool = False) -> None:
     env = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ["HOME"],
@@ -132,7 +132,15 @@ def build(tmp: Path) -> None:
         "-Wl,--no-insert-timestamp",
     ]
     vulkan = "/usr/lib/wine/x86_64-windows/libvulkan-1.a"
-    run(*pe, str(SOURCE / "client.c"), "openxr_loader.dll", vulkan, "-o", "winxr.exe")
+    run(
+        *pe,
+        *(["-DWINXR_VISIBLE"] if visible else []),
+        str(SOURCE / "client.c"),
+        "openxr_loader.dll",
+        vulkan,
+        "-o",
+        "winxr.exe",
+    )
     run(
         *pe,
         "-shared",
@@ -156,6 +164,8 @@ def build(tmp: Path) -> None:
         "-o",
         "fricoxr.so",
     )
+    if visible:
+        return
     target = "aarch64-unknown-linux-musl"
     run(
         "rustc",
@@ -197,7 +207,9 @@ def build(tmp: Path) -> None:
     )
 
 
-def prepare(tmp: Path, archive: g.Initrd, runtime: Path) -> None:
+def prepare(
+    tmp: Path, archive: g.Initrd, runtime: Path, *, visible: bool = False
+) -> None:
     xr.stage_native(tmp, archive)
     archive.link("bin", "usr/bin")
     xr.stage_loader(tmp, archive, "rootfs/usr/lib/")
@@ -220,6 +232,8 @@ def prepare(tmp: Path, archive: g.Initrd, runtime: Path) -> None:
         "guest-run",
         "init",
     ):
+        if visible and path in ("init", "guest-run"):
+            continue
         data = (tmp / Path(path).name).read_bytes()
         if path in ("init", "guest-run"):
             xr.validate_init_elf(data)
@@ -290,6 +304,16 @@ def evaluate(code: int, log: bytes) -> dict[str, int]:
     }
 
 
+def copy_layer(layers: int, saved: Path) -> None:
+    g.verified_copy(
+        layers,
+        saved.name,
+        148113170,
+        "f31cdee566295c75cdd82e6f7a2e446336a7d924a44d863687d383df235cf24a",
+        saved,
+    )
+
+
 def smoke(
     inputs: Path, arm: Path, runtime: Path, windows_inputs: Path, wine: Path, work: Path
 ) -> dict[str, int]:
@@ -322,13 +346,7 @@ def smoke(
                 "kernel",
             )
             saved = tmp / "wine-desktop.cpio.gz"
-            g.verified_copy(
-                layers,
-                saved.name,
-                148113170,
-                "f31cdee566295c75cdd82e6f7a2e446336a7d924a44d863687d383df235cf24a",
-                saved,
-            )
+            copy_layer(layers, saved)
             with gzip.open(guest / "initrd.gz", "wb", compresslevel=1) as stream:
                 archive = g.Initrd(stream)
                 prepare(tmp, archive, runtime)

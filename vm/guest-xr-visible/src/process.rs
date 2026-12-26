@@ -308,6 +308,8 @@ pub struct BoundedLog {
     partial_line: Vec<u8>,
     saw_llvmpipe: bool,
     saw_xcb_init: bool,
+    #[cfg(feature = "wine-visible")]
+    pub xr_warnings: [usize; 3],
 }
 
 impl BoundedLog {
@@ -326,6 +328,8 @@ impl BoundedLog {
                 partial_line: Vec::new(),
                 saw_llvmpipe: false,
                 saw_xcb_init: false,
+                #[cfg(feature = "wine-visible")]
+                xr_warnings: [0; 3],
             },
             writer,
         ))
@@ -373,6 +377,16 @@ impl BoundedLog {
 
     fn inspect_line(&mut self, line: &[u8]) {
         let text = String::from_utf8_lossy(line);
+        #[cfg(feature = "wine-visible")]
+        {
+            let lower = text.to_ascii_lowercase();
+            self.xr_warnings[0] += usize::from(lower.contains("missed") && lower.contains("frame"));
+            self.xr_warnings[1] += usize::from(
+                (lower.contains("dropped") || lower.contains("dropping"))
+                    && lower.contains("frame"),
+            );
+            self.xr_warnings[2] += usize::from(lower.contains("visible but not active"));
+        }
         if !self.saw_llvmpipe
             && text.contains("selecting physical device")
             && text.to_ascii_lowercase().contains("llvmpipe")

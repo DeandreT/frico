@@ -16,6 +16,7 @@ mod isolation;
 // Native lifecycle fixtures share the test binary.
 mod monado;
 #[cfg(feature = "fex-visible")]
+#[cfg_attr(feature = "wine-visible", allow(dead_code))] // Linux-only probe checkpoints.
 #[path = "../../guest-fex-openxr-stereo/supervisor.rs"]
 mod observer;
 #[cfg(feature = "fex-visible")]
@@ -80,7 +81,12 @@ fn exit_from(result: std::io::Result<()>) -> ExitCode {
     }
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+        Err(error) => {
+            if cfg!(feature = "wine-visible") {
+                eprintln!("XR worker: {error}");
+            }
+            ExitCode::FAILURE
+        }
     }
 }
 

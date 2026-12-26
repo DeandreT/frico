@@ -390,8 +390,16 @@ fn run(mut c: UnixStream, mut s: UnixStream) -> io::Result<usize> {
             events: libc::POLLIN,
             revents: 0,
         });
-        // Two owned descriptors; the guest supervisor bounds process lifetime.
-        let r = unsafe { libc::poll(pf.as_mut_ptr(), 2, 120000) };
+        // Wine initializes a fresh prefix after the neutral window closes.
+        // Match its bounded capture-request grace during this quiet interval.
+        #[allow(unexpected_cfgs)] // Also included by the desktop-only guest crate.
+        let idle_ms = if cfg!(feature = "wine-visible") {
+            440_000
+        } else {
+            120_000
+        };
+        // SAFETY: two owned descriptors; the supervisor bounds process lifetime.
+        let r = unsafe { libc::poll(pf.as_mut_ptr(), 2, idle_ms) };
         if r < 0 && io::Error::last_os_error().kind() == ErrorKind::Interrupted {
             continue;
         }

@@ -185,6 +185,14 @@ fn main() -> io::Result<()> {
             let exit_status = args.next().unwrap_or_else(|| "0".into());
             atomic_write(&gfx.join("display"), format!("{display}\n").as_bytes())?;
             atomic_write(&gfx.join("baseline-ready"), b"yes\n")?;
+            #[cfg(feature = "wine-visible")]
+            {
+                while !gfx.join("capture-request-first").is_file() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                atomic_write(&gfx.join("capture-complete-first"), b"yes\n")?;
+                atomic_write(&gfx.join("visible-ready-first"), b"yes\n")?;
+            }
             while !gfx.join("capture-request").is_file() {
                 thread::sleep(Duration::from_millis(20));
             }
@@ -206,6 +214,22 @@ fn main() -> io::Result<()> {
             let xr = Path::new(&args.next().expect("xr")).to_path_buf();
             let gfx = Path::new(&args.next().expect("gfx")).to_path_buf();
             let scenario = args.next().unwrap_or_else(|| "pass".into());
+            #[cfg(feature = "wine-visible")]
+            {
+                atomic_write(&xr.join("count"), b"10\n")?;
+                atomic_write(&xr.join("inspect-ready-first"), b"8\n")?;
+                while !gfx.join("capture-complete-first").is_file() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                for n in 13..36 {
+                    if xr.join("advance").is_file() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                    atomic_write(&xr.join("count"), format!("{n}\n").as_bytes())?;
+                }
+                assert!(xr.join("advance").is_file());
+            }
             atomic_write(&xr.join("count"), b"43\n")?;
             atomic_write(&xr.join("inspect-ready"), b"36\n")?;
             while !gfx.join("capture-request").is_file() {

@@ -6,7 +6,7 @@ use std::{
         process::ExitStatusExt,
     },
     path::Path,
-    process::{Child, Command},
+    process::Child,
     thread,
     time::{Duration, Instant},
 };
@@ -17,41 +17,8 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
-fn command(exe: &str) -> Command {
-    let mut c = Command::new(exe);
-    c.env_clear()
-        .current_dir("/")
-        .env("HOME", "/run/gfx/home")
-        .env("PATH", "/usr/bin")
-        .env("USER", "fricogfx")
-        .env("XDG_RUNTIME_DIR", "/run/gfx/runtime")
-        .env("XDG_CACHE_HOME", "/run/gfx/xdg-cache")
-        .env(
-            "VK_DRIVER_FILES",
-            "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
-        )
-        .env("LP_NUM_THREADS", "1")
-        .env("MESA_SHADER_CACHE_DISABLE", "true");
-    c
-}
-fn wine(binary: &str) -> Command {
-    let mut c = command(FEX);
-    c.arg(binary)
-        .env("FEX_ROOTFS", "/rootfs")
-        .env(
-            "FEX_THUNKHOSTLIBS",
-            "/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks",
-        )
-        .env(
-            "FEX_APP_CONFIG_LOCATION",
-            "/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/",
-        )
-        .env("WINEPREFIX", "/run/gfx/home/prefix")
-        .env("FONTCONFIG_FILE", "/etc/fonts/wine-desktop.conf")
-        .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
-        .env("WINEDEBUG", "-all");
-    c
-}
+mod launch;
+use launch::{command, shared, wine};
 fn until(seconds: u64, mut f: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(seconds);
     while !f() {
@@ -78,23 +45,14 @@ fn mappings(pid: u32, paths: &[&str]) -> String {
     }
     data
 }
-fn shared(maps: &str) -> impl Iterator<Item = (&str, &str)> {
-    maps.lines().filter_map(|l| {
-        let mut f = l.split_whitespace();
-        if !f.nth(1)?.ends_with('s') || f.next()? != "00000000" {
-            return None;
-        }
-        let dev = f.next()?;
-        let inode = f.next()?;
-        (inode != "0" && f.next()? == "/dev/shm/monado_shm").then_some((dev, inode))
-    })
-}
 fn main() -> io::Result<()> {
     let m = fs::metadata("/proc/self")?;
     assert_eq!((m.uid(), m.gid()), (12345, 992));
-    assert!(fs::read_to_string("/proc/self/status")?
-        .lines()
-        .any(|l| l == "CapEff:\t0000000000000000"));
+    assert!(
+        fs::read_to_string("/proc/self/status")?
+            .lines()
+            .any(|l| l == "CapEff:\t0000000000000000")
+    );
     assert!(!Path::new(SOCKET).try_exists()?);
     let mut absent = wine("/usr/bin/wine")
         .args(["/winxr.exe", "absent"])

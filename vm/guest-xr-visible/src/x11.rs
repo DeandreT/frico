@@ -41,17 +41,22 @@ fn reply(
     Ok(b)
 }
 
-pub fn ready(display: &str) -> io::Result<bool> {
+pub fn ready(display: &str, challenge: Option<[u32; 2]>) -> io::Result<bool> {
     check(crate::wire::is_valid_display(display))?;
     let name = format!("/tmp/.X11-unix/X{}", &display[1..]);
     let address = SocketAddr::from_abstract_name(name.as_bytes())?;
     let mut s = UnixStream::connect_addr(&address).or_else(|_| UnixStream::connect(name))?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    inspect(&mut s)
+    inspect_chart(&mut s, challenge)
 }
 
-fn inspect(mut s: impl Read + Write) -> io::Result<bool> {
+#[cfg(test)]
+fn inspect(s: impl Read + Write) -> io::Result<bool> {
+    inspect_chart(s, None)
+}
+
+fn inspect_chart(mut s: impl Read + Write, challenge: Option<[u32; 2]>) -> io::Result<bool> {
     s.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0])?;
     let mut setup = [0; 8];
     s.read_exact(&mut setup)?;
@@ -106,6 +111,21 @@ fn inspect(mut s: impl Read + Write) -> io::Result<bool> {
                     return Ok(false);
                 }
             }
+        }
+        // Wait for this phase's cells, not just the invariant corner markers.
+        if let Some(words) = challenge {
+            for index in 0..32 {
+                let bit = words[eye] & (1 << index) != 0;
+                let rgb = if eye == 0 {
+                    [false, bit, true]
+                } else {
+                    [true, !bit, bit]
+                };
+                if !matches(90 + 20 * (index % 8), 75 + 30 * (index / 8), rgb) {
+                    return Ok(false);
+                }
+            }
+            continue;
         }
         for (x, y, bit) in [
             (90, 75, true),

@@ -16,6 +16,11 @@ use sha2::{Digest as _, Sha256};
 use crate::process::{Process, check_interrupted, pause_until};
 
 pub const MAX_PNG_BYTES: usize = 280_000;
+pub const CAPTURE_SUFFIXES: &[&str] = if cfg!(feature = "wine-visible") {
+    &["-first", ""]
+} else {
+    &[""]
+};
 pub const MAX_CLIENT_JSON_BYTES: usize = 524_288;
 pub const PNG_IEND_TAIL: [u8; 8] = [0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
 pub const CONTINUED_POLLS: usize = 25;

@@ -295,7 +295,14 @@ def stage(
 
 
 def assemble(
-    tmp: Path, inputs: Path, arm: Path, runtime: Path, display: Path, nonce: bytes
+    tmp: Path,
+    inputs: Path,
+    arm: Path,
+    runtime: Path,
+    display: Path,
+    nonce: bytes,
+    *,
+    windows_challenge: bytes | None = None,
 ) -> Path:
     """Separate verification and assembly boundary; no guest execution here."""
     words(nonce)
@@ -335,13 +342,22 @@ def assemble(
         )
     xr.signed_inputs(inputs, tmp)
     xr.service(arm.absolute(), tmp)
+
+    def inner(outer: gfx.Initrd) -> None:
+        if windows_challenge is None:
+            stage(tmp, runtime, outer, supervisor, nonce)
+        else:
+            from .guest_wine_visible import stage_windows
+
+            stage_windows(tmp, runtime, outer, supervisor, nonce, windows_challenge)
+
     guest = gfx.assemble(
         tmp,
         pins,
         [*packages, busy],
         kernel,
         guest_scripts={"init": supervisor, "guest-run": supervisor},
-        extend=lambda outer: stage(tmp, runtime, outer, supervisor, nonce),
+        extend=inner,
     )
     require(
         (guest / "initrd.gz").stat().st_size <= 384 * gfx.MIB, "compressed_initrd_size"

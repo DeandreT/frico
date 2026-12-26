@@ -22,7 +22,13 @@ pub(super) fn identities(service: u32, app: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn exercise(service: &mut Child, display: &str, xcb: &AtomicBool) -> io::Result<()> {
+#[cfg(feature = "wine-visible")]
+#[path = "../../guest-wine-openxr/visible.rs"]
+mod windows;
+#[cfg(feature = "wine-visible")]
+use windows::exercise;
+
+fn ready_service(service: &mut Child) -> io::Result<()> {
     until(after(40), || {
         if service.try_wait()?.is_some() {
             return Err(io::Error::other("service exited"));
@@ -33,6 +39,12 @@ fn exercise(service: &mut Child, display: &str, xcb: &AtomicBool) -> io::Result<
                 .any(|l| l.split_whitespace().nth(5) == Some(ICD)))
     })?;
     healthy(service)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "wine-visible"))]
+fn exercise(service: &mut Child, display: &str, xcb: &AtomicBool) -> io::Result<()> {
+    ready_service(service)?;
     let mut control = client("withheld")?;
     finish(&mut control, "withheld", after(35), 1)?;
     healthy(service)?;
@@ -48,7 +60,10 @@ fn exercise(service: &mut Child, display: &str, xcb: &AtomicBool) -> io::Result<
             return Err(io::Error::other("exited before window inspection"));
         }
         let n = read_u64_file(Path::new("/run/xr/count")).unwrap_or(0);
-        if n < 8 || !xcb.load(Ordering::Acquire) || !crate::x11::ready(display).unwrap_or(false) {
+        if n < 8
+            || !xcb.load(Ordering::Acquire)
+            || !crate::x11::ready(display, None).unwrap_or(false)
+        {
             return Ok(false);
         }
         identities(service.id(), app.id())?;
@@ -93,13 +108,23 @@ pub fn run(display: &str) -> io::Result<()> {
     let dir = fs::symlink_metadata(RUN)?;
     assert!(dir.is_dir() && dir.uid() == 12345 && dir.mode() & 0o777 == 0o700);
     verify_manifest(Path::new("/opt/xr-sha256"))?;
+    #[cfg(not(feature = "wine-visible"))]
     assert_eq!(
         command("/probe").spawn().unwrap_err().raw_os_error(),
         Some(libc::ENOEXEC)
     );
     assert!(!Path::new(SOCKET).try_exists()? && !Path::new(BRIDGE).try_exists()?);
+    #[cfg(feature = "wine-visible")]
+    windows::absent()?;
     let (mut log, writer) = BoundedLog::open(2 << 20)?;
-    let mut service = command(SERVICE)
+    let mut cmd = command(SERVICE);
+    #[cfg(feature = "wine-visible")]
+    // Give the TCG guest a software-rendering budget instead of desktop timing.
+    cmd.env("XRT_COMPOSITOR_DEFAULT_FRAMERATE", "3")
+        .env("U_PACING_APP_MIN_TIME_MS", "200");
+    #[cfg(not(feature = "wine-visible"))]
+    cmd.env("P_OVERRIDE_ACTIVE_CONFIG", "simulated");
+    let mut service = cmd
         .env("DISPLAY", display)
         .env("XRT_COMPOSITOR_FORCE_XCB", "1")
         .env("XRT_COMPOSITOR_COMPUTE", "0")
@@ -110,7 +135,6 @@ pub fn run(display: &str) -> io::Result<()> {
         .env("SIMULATED_ENABLE", "1")
         .env("SIMULATED_LEFT", "simple")
         .env("SIMULATED_RIGHT", "simple")
-        .env("P_OVERRIDE_ACTIVE_CONFIG", "simulated")
         .env("DISABLE_GAMESCOPE_WSI", "1")
         .env("LP_NUM_THREADS", "2")
         .stdout(writer.try_clone()?)
@@ -126,7 +150,13 @@ pub fn run(display: &str) -> io::Result<()> {
             seen.store(log.saw_xcb_init(), Ordering::Release);
             thread::sleep(Duration::from_millis(25));
         }
-        log.drain()
+        log.drain()?;
+        #[cfg(feature = "wine-visible")]
+        {
+            let [missed, dropped, inactive] = log.xr_warnings;
+            println!("Monado frame diagnostics {missed} {dropped} {inactive}");
+        }
+        Ok(())
     });
     let result = exercise(&mut service, display, &xcb);
     if service.try_wait()?.is_none() {
