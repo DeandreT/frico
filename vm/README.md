@@ -118,6 +118,28 @@ PYTHONPATH=vm python3 -m frico_vm run \
 
 Omitting `--enable-xr` runs the joint kernel + systemd + `ext4` + curated `target/` boot without XR binaries.
 
+## Stock user manager on the native ARM64 disk
+
+With the matching `FRICO_RS_BIN`, verified user-service bundle, pinned public
+bootstrap packages and a private scratch directory, run from the repository root:
+
+```sh
+PYTHONPATH=vm:native/src python3 vm/tests/native_user_qemu.py \
+  --bundle "$BUNDLE" --inputs-dir "$INPUTS" --work-dir "$WORK"
+```
+
+`stock_user=True` selects one reviewed disk and the normal vendor-default
+`/sbin/init` boot. The guest checks all 40 files and three links against the
+installed ext4 lower and merged view, rejecting upper replacements before
+and after the proof. Only the locked `frico-user` account, home and finite
+probe unit are added for this check in RAM. The guest starts `user@1000.service`
+and checks the stock `systemd-user` PAM session through logind, cgroup
+delegation, private bus ownership and broker processes. It observes the
+user manager's `/usr/bin/sleep 8` process while running and verifies the
+same PID exited successfully with no failed user units. This exercises
+manager registration, without interactive login or persistent activation.
+Run the PICO lifecycle separately on its own pinned image.
+
 ## PICO-only OpenVR lifecycle in the native guest
 
 For the exact [combined FOSS image](../native/README.md#pico-only-openvr-driver-in-the-combined-ext4),

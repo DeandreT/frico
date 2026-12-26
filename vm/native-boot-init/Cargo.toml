@@ -9,6 +9,10 @@ publish = false
 
 [dependencies]
 libc = "=0.2.191"
+compose-boot-init = { path = "../compose-boot-init", optional = true }
+
+[features]
+stock-user = ["dep:compose-boot-init"]
 
 [profile.release]
 opt-level = "z"

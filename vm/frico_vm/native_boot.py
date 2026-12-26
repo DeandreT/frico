@@ -665,6 +665,7 @@ def run_native_filesystem_boot_check(
     ephemeral_overlay: bool = False,
     vendor_default: bool = False,
     pico_lifecycle_header: Path | None = None,
+    stock_user: bool = False,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -675,7 +676,12 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
-    if pico_lifecycle_header is not None and (
+    if type(stock_user) is not bool or (
+        stock_user and pico_lifecycle_header is not None
+    ):
+        raise NativeBootError("Stock user and PICO lifecycle require separate boots")
+    pinned_boot = stock_user or pico_lifecycle_header is not None
+    if pinned_boot and (
         not vendor_default
         or not ephemeral_overlay
         or probe_mode != "normal"
@@ -692,7 +698,7 @@ def run_native_filesystem_boot_check(
         )
     ):
         raise NativeBootError(
-            "PICO lifecycle requires the pinned vendor-default bundle and guest"
+            "This check requires the pinned vendor-default bundle and guest"
         )
     ver = verify_native_boot_inputs(
         bundle_dir,
@@ -703,7 +709,7 @@ def run_native_filesystem_boot_check(
         xr_probe_bin=xr_probe_bin,
         xr_driver_probe_bin=xr_driver_probe_bin,
         ephemeral_overlay=ephemeral_overlay,
-        require_pico_lifecycle=pico_lifecycle_header is not None,
+        require_pico_lifecycle=pinned_boot,
     )
     if not ver.passed:
         raise NativeBootError(
@@ -716,6 +722,10 @@ def run_native_filesystem_boot_check(
     kernel_path = Path(ver.kernel_path)
     ext4_path = Path(ver.ext4_path)
     ext4_size_before, ext4_sha_before = ver.ext4_size_bytes, ver.ext4_sha256
+    if stock_user:
+        from ._native_user import require_user_image
+
+        require_user_image(ext4_size_before, ext4_sha_before)
     if pico_lifecycle_header is not None:
         from ._native_pico import require_production_image
 
@@ -742,7 +752,7 @@ def run_native_filesystem_boot_check(
         tmp_root = Path(tmpdir)
         os.chmod(tmp_root, 0o700)
         boot_disk = ext4_path
-        if pico_lifecycle_header is not None:
+        if pinned_boot:
             # Never reopen caller-owned paths for execution after admission.
             from ._package_snapshot import PackageSnapshotError, verified_package_path
 
@@ -792,6 +802,7 @@ def run_native_filesystem_boot_check(
             ),
             vendor_default=vendor_default,
             pico_lifecycle_header=pico_lifecycle_header,
+            stock_user=stock_user,
         )
 
         cmd = build_native_boot_qemu_command(
@@ -807,11 +818,11 @@ def run_native_filesystem_boot_check(
         )
 
         serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
-        if pico_lifecycle_header is not None and _measure_native_ext4(boot_disk) != (
+        if pinned_boot and _measure_native_ext4(boot_disk) != (
             ext4_size_before,
             ext4_sha_before,
         ):
-            raise NativeBootError("PICO lifecycle boot disk changed")
+            raise NativeBootError("Private boot disk changed")
 
     # Post-boot byte-identity check on the unmodified native ext4 disk
     ext4_size_after, ext4_sha_after = _measure_native_ext4(ext4_path)
@@ -867,6 +878,15 @@ def run_native_filesystem_boot_check(
         checks["pico_only_lifecycle"] = lifecycle_passed(serial.console)
         if not checks["pico_only_lifecycle"]:
             failures = (*failures, "Unprivileged PICO-only lifecycle proof failed")
+    if stock_user:
+        from ._native_user import user_witness
+
+        witness = user_witness(serial.console, run_nonce)
+        checks["stock_user_manager"] = witness is not None
+        if witness is None:
+            failures = (*failures, "Missing or inconsistent stock user evidence")
+        elif system_services_report is not None:
+            system_services_report["stock_user"] = witness
     overall_passed = bool(checks) and all(checks.values()) and len(failures) == 0
     scope_boundaries = {
         "execution_target": (
@@ -882,7 +902,7 @@ def run_native_filesystem_boot_check(
         "native_ext4_mutated": False,
         "systemd_pid1_substituted": False,
         "fake_users_or_ids_baked": False,
-        "user_login_or_pam_tested": False,
+        "user_login_or_pam_tested": stock_user,
         "mock_openxr_runtime_used": False,
         "fake_apps_injected": False,
         "monado_service_started": False,

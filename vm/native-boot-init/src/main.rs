@@ -19,6 +19,12 @@ mod payload;
 mod probe;
 mod report;
 mod standalone_check;
+#[cfg(feature = "stock-user")]
+mod stock_user;
+#[cfg(feature = "stock-user")]
+use compose_boot_init::Check;
+#[cfg(all(test, feature = "stock-user"))]
+use compose_boot_init::{SERVICES_POLICY, digest, read_services_flag, services_digest};
 
 type BootResult<T = ()> = Result<T, &'static str>;
 
@@ -117,6 +123,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
         return Err("invalid_native_run_mountpoint");
     }
     payload::stage(options)?;
+    #[cfg(feature = "stock-user")]
+    if options.stock_user {
+        stock_user::stage()?;
+    }
 
     mount(c"/run", c"/sysroot/run", c"", libc::MS_MOVE, c"").map_err(|_| "move_run_failed")?;
     emit("FRICO_NATIVE_BOOTSTRAP_SWITCH_ROOT", "1");
