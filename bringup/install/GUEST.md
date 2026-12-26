@@ -1,5 +1,41 @@
 # Isolated installer guest
 
+## Serial session with a small disk
+
+The `wire-fixture` build runs the installer's authenticated session and
+block writer in an ARM64 guest. It requires QEMU `virt` and uses only the
+synthetic NVMe inventory. The Python harness owns a PTY and runs the
+ordinary `installer.py feed` command on its slave. QEMU connects the other
+end through a relay to the guest PL011. Keep the kernel console on `tty0`;
+console messages would corrupt the binary protocol.
+
+From the checkout root with the [host setup](README.md#prepare-offline)
+and a private absolute `WORK` directory:
+
+```sh
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/install/Cargo.toml \
+    --target-dir "$WORK/wire-target" --features wire-fixture --release \
+    --locked --offline --target aarch64-unknown-linux-musl
+gzip -dc "$BUNDLE/board/Image.gz" > "$WORK/wire-Image"
+python3 -B bringup/install/wire_guest.py --work "$WORK" \
+  --kernel "$WORK/wire-Image" \
+  --init "$WORK/wire-target/aarch64-unknown-linux-musl/release/phoenix-install"
+```
+
+The fixture uses synthetic bytes, no Valve root or supplied destination.
+It waits for PID 1 to put the UART into raw mode before starting the CLI.
+The relay fragments responses and checks that the guest received the host's
+acknowledgment of the signed readback result before powering off. A second
+run stops forwarding in the middle of a nonzero block. The receiver's
+inactivity timeout should end that run without a success receipt. Both
+runs compare the entire disk including the boot partition, zero extent,
+unwritten tail and GPT. The ready and acknowledgment diagnostics exist
+only in this fixture. PL011 cannot establish USB enumeration, ACM flow
+control, cable behavior or UFS compatibility.
+
+## Full paired system and boot readback
+
 Use only test media. The `guest-fixture` executable accepts QEMU `virt`,
 uses synthetic NVMe for the destination and reads the prepared artifact
 from a read-only emulated USB disk. It has no ACM session or physical UFS

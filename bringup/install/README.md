@@ -132,5 +132,6 @@ Run `cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml
 --locked --offline` with Python available. The cross-language test connects
 the production Rust session to the Python feeder over a socket. Separate
 tests exercise stale geometry, wrong partitions, auth, interruption,
-corruption and readback. For real kernel block I/O, see the
-[isolated guest procedure](GUEST.md).
+corruption and readback. The [isolated guest procedures](GUEST.md) cover
+the feeder and ARM64 installer together over a raw serial link, and a
+separate full-system startup using the installed partitions.

@@ -8,6 +8,7 @@ publish = false
 
 [features]
 guest-fixture = []
+wire-fixture = ["guest-fixture"]
 
 [dependencies]
 libc = "=0.2.191"
