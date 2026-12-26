@@ -371,15 +371,36 @@ def audit_abl_dtbo_safety(
             }
         )
 
-    has_backup_identity = bool(base_doc.backup_compatibles or base_doc.backup_model)
-    if not has_backup_identity and has_sm8250_compat:
+    # Phoenix restore_root_identity() replaces each present pair independently,
+    # including when no overlay was supplied to this audit.
+    matching: set[str] = set()
+    conflicts = set(base_doc.invalid_backups)
+    for key, primary, saved in (
+        ("compatible", base_doc.root_compatibles, base_doc.backup_compatibles),
+        ("model", base_doc.root_model, base_doc.backup_model),
+    ):
+        if primary and saved:
+            if primary != saved:
+                conflicts.add(key)
+            elif key not in conflicts:
+                matching.add(key)
+    has_backup_identity = len(matching) == 2
+    if conflicts:
+        findings.append(
+            {
+                "severity": "critical",
+                "code": "ABL_ROOT_IDENTITY_BACKUP_CONFLICT",
+                "message": f"Invalid or contradictory saved root identity: {sorted(conflicts)}. "
+                "Phoenix Linux copies each saved value over its corresponding primary at unflattening.",
+            }
+        )
+    elif not has_backup_identity and has_sm8250_compat:
         findings.append(
             {
                 "severity": "warning",
                 "code": "NO_ABL_ROOT_IDENTITY_BACKUP",
                 "message": (
-                    "Base tree lacks root identity backup properties (e.g. pico4,compatible / pico4,model). "
-                    "PICO 4's ABL kona MTP overlay overwrites root compatible with 'qcom,kona-mtp' at boot."
+                    "Base tree lacks a complete matching pair of pico4,compatible and pico4,model backups."
                 ),
             }
         )
@@ -388,11 +409,15 @@ def audit_abl_dtbo_safety(
     has_sink_include = any("dtbo-sink" in inc for inc in base_doc.includes)
     live_collisions: dict[str, str] = {}
     sunk_labels: dict[str, str] = {}
+
+    def in_sink(path: str) -> bool:
+        return path == sink_prefix or path.startswith(sink_prefix + "/")
+
     for lbl in colliding_labels:
         target = base_doc.symbols.get(lbl)
         if target is None:
             continue
-        if target.startswith(sink_prefix):
+        if in_sink(target):
             sunk_labels[lbl] = target
         else:
             live_collisions[lbl] = target
@@ -440,13 +465,12 @@ def audit_abl_dtbo_safety(
         ov_live_hits = {
             lbl: base_doc.symbols[lbl]
             for lbl in ov_fixups
-            if lbl in base_doc.symbols
-            and not base_doc.symbols[lbl].startswith(sink_prefix)
+            if lbl in base_doc.symbols and not in_sink(base_doc.symbols[lbl])
         }
         ov_sunk_hits = {
             lbl: base_doc.symbols[lbl]
             for lbl in ov_fixups
-            if lbl in base_doc.symbols and base_doc.symbols[lbl].startswith(sink_prefix)
+            if lbl in base_doc.symbols and in_sink(base_doc.symbols[lbl])
         }
         ov_unresolved = [lbl for lbl in ov_fixups if lbl not in base_doc.symbols]
 
@@ -456,7 +480,7 @@ def audit_abl_dtbo_safety(
                     "severity": "critical",
                     "code": "OVERLAY_TARGETS_LIVE_MAINLINE_LABELS",
                     "message": (
-                        f"Supplied overlay directly patches live base DTB nodes via labels {ov_live_hits}."
+                        f"Supplied overlay references base symbols outside the sink: {ov_live_hits}."
                     ),
                 }
             )
@@ -472,25 +496,38 @@ def audit_abl_dtbo_safety(
                     ),
                 }
             )
-        if overlay_doc.overlay_root_writes and not has_backup_identity:
+        writes = set(overlay_doc.overlay_root_writes)
+        identity = writes & {"compatible", "model"}
+        saved_writes = writes & {"pico4,compatible", "pico4,model"}
+        covered = {key for key in identity & matching if f"pico4,{key}" not in writes}
+        unprotected = identity - covered
+        other = writes - identity - saved_writes
+        if unprotected or saved_writes:
             findings.append(
                 {
                     "severity": "critical",
                     "code": "OVERLAY_OVERWRITES_ROOT_IDENTITY",
                     "message": (
-                        f"Supplied overlay overwrites root properties {overlay_doc.overlay_root_writes}, "
-                        "and base tree has no backup identity restore properties."
+                        f"Root writes without reliable restoration: {sorted(unprotected | saved_writes)}."
                     ),
                 }
             )
-        elif overlay_doc.overlay_root_writes and has_backup_identity:
+        if other:
+            findings.append(
+                {
+                    "severity": "warning",
+                    "code": "OVERLAY_OTHER_ROOT_WRITES",
+                    "message": f"Root writes outside Phoenix identity restoration: {sorted(other)}.",
+                }
+            )
+        if writes and writes == covered:
             findings.append(
                 {
                     "severity": "info",
                     "code": "OVERLAY_ROOT_OVERWRITE_MITIGATED",
                     "message": (
-                        f"Supplied overlay overwrites root properties {overlay_doc.overlay_root_writes}; "
-                        "base tree declares backup identity properties for early-boot restoration."
+                        f"Matching base backups cover direct root writes {sorted(covered)} "
+                        "under Phoenix Linux's per-property restoration."
                     ),
                 }
             )
@@ -504,6 +541,7 @@ def audit_abl_dtbo_safety(
             "safely_sunk_hits": ov_sunk_hits,
             "unresolved_in_base_symbols": ov_unresolved,
             "root_properties_overwritten": overlay_doc.overlay_root_writes,
+            "root_identity_writes_with_matching_backup": sorted(covered),
         }
 
     identity_verified = bool(
@@ -769,8 +807,6 @@ def _collect_node_signals(
                     firmware_names.append(fw)
 
     for c in doc.root_compatibles:
-        enabled_compatibles.add(c)
-    for c in doc.backup_compatibles:
         enabled_compatibles.add(c)
 
     return enabled_compatibles, disabled_compatibles, enabled_refs, firmware_names
