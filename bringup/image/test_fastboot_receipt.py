@@ -38,6 +38,12 @@ class ReceiptTests(unittest.TestCase):
             )
             self.assertEqual(r.client_status, 1)
 
+    def test_unknown_command_at_write(self) -> None:
+        receipt = parse(SENT + WRITE + b"FAILED (remote: 'unknown command')\n", 1)
+        self.assertEqual((receipt.stage, receipt.last_ack), ("write", "download"))
+        self.assertEqual((receipt.outcome, receipt.client_status), ("remote_failed", 1))
+        self.assertEqual(receipt.remote_reason, "unknown command")
+
     def test_interrupted(self) -> None:
         prefix = SENT + WRITE
         lost = (
