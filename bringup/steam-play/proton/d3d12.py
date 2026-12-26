@@ -43,7 +43,7 @@ def frame(raw: bytes, left: int) -> None:
     print("X11-PASS", left)
 
 
-def verify(tool: Path, exe: Path) -> None:
+def verify(tool: Path, exe: Path) -> int:
     wine = tool / "files/lib/wine"
     required = {
         exe,
@@ -80,11 +80,13 @@ def verify(tool: Path, exe: Path) -> None:
             if not filecmp.cmp(mapped, packaged, shallow=False):
                 raise SystemExit(f"Unexpected renderer: {mapped}")
         print("PACKAGED-VKD3D-PROTON")
-        return
+        return int(maps.parent.name)
     raise SystemExit("No live D3D12 process")
 
 
-def main(tool: Path, target: str) -> None:
+def main(tool: Path, target: str, verb: str = "runinprefix") -> None:
+    if verb not in ("runinprefix", "waitforexitandrun"):
+        raise SystemExit("Unexpected Proton verb")
     visible = target.endswith("\\swap12.exe")
     exe = Path.cwd() / ("swap12.exe" if visible else "readback.exe")
     drive = Path(os.environ["WINEPREFIX"]) / "drive_c"
@@ -93,9 +95,9 @@ def main(tool: Path, target: str) -> None:
     if libc.inotify_add_watch(fd, bytes(drive), 8) < 0:
         raise SystemExit("Cannot watch prefix")
     with Path("readback.log").open("xb") as log:
-        app = subprocess.Popen(
-            [tool / "proton", "runinprefix", target], stdout=log, stderr=log
-        )
+        app = subprocess.Popen([tool / "proton", verb, target], stdout=log, stderr=log)
+        child = None
+        frame_error = None
         pid = os.pidfd_open(app.pid)
         deadline = time.monotonic() + 360
         stages = (
@@ -115,21 +117,38 @@ def main(tool: Path, target: str) -> None:
             try:
                 if visible:
                     time.sleep(8)  # Present can complete before X11 updates.
-                    frame(
-                        Path("fb/Xvfb_screen0").read_bytes(),
-                        40 if ready == "first" else 200,
-                    )
+                    raw = Path("fb/Xvfb_screen0").read_bytes()
+                    try:
+                        frame(raw, 40 if ready == "first" else 200)
+                    except SystemExit as error:
+                        frame_error = error
+                        print(error)
                 else:
                     readback((drive / "pixels").read_bytes())
                 if ack == "checked":
-                    verify(tool, exe)
+                    client = verify(tool, exe)
+                    if verb == "waitforexitandrun":
+                        child = os.pidfd_open(client)
             finally:
                 (drive / ack).touch(exist_ok=False)
+        if child is not None:
+            if not select.select([child], [], [], 60)[0]:
+                raise SystemExit("Swapchain process still running")
+            print("SWAP12-CHILD-EXITED")
         result = app.wait(timeout=60)
-        print("SWAP12-EXIT" if visible else "READBACK-EXIT", result)
+        if child is not None:
+            print("WRAPPER-EXIT", result)
+        else:
+            print("SWAP12-EXIT" if visible else "READBACK-EXIT", result)
         if result:
             raise SystemExit("Client failed")
+        if frame_error:
+            raise frame_error
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2])
+    main(
+        Path(sys.argv[1]),
+        sys.argv[2],
+        sys.argv[3] if len(sys.argv) > 3 else "runinprefix",
+    )
