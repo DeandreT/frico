@@ -62,8 +62,12 @@ def _query(
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
-                if kind.startswith(b"PAIR_") or kind in (b"TURNIP", b"STEAMVR"):
-                    retry = deadline  # Never replay a radio operation.
+                if kind.startswith(b"PAIR_") or kind in (
+                    b"TURNIP",
+                    b"STEAMVR",
+                    b"VKD3D",
+                ):
+                    retry = deadline  # Never replay a radio operation or slow probe.
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
                 continue
             data = os.read(fd, 512)
@@ -256,6 +260,66 @@ def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
     }
 
 
+_VKD3D_REQUIRED = (
+    "loaderVulkan1.3",
+    "deviceVulkan1.3",
+    "shaderDrawParameters",
+    "samplerMirrorClampToEdge",
+    "descriptorIndexing",
+    "shaderStorageTexelBufferArrayNonUniformIndexing",
+    "shaderStorageImageArrayNonUniformIndexing",
+    "descriptorBindingVariableDescriptorCount",
+    "VK_KHR_push_descriptor",
+    "VK_EXT_robustness2",
+    "robustBufferAccess2",
+    "robustImageAccess2",
+    "nullDescriptor",
+)
+_VKD3D_LIMITS = (
+    "maxPerStageDescriptorUpdateAfterBindSampledImages",
+    "maxPerStageDescriptorUpdateAfterBindStorageImages",
+    "maxPerStageDescriptorUpdateAfterBindStorageBuffers",
+)
+
+
+def vkd3d(fd: int, timeout: float = 11) -> dict[str, object]:
+    """Read fixed vkd3d-proton prerequisite flags, never a readiness verdict."""
+    try:
+        text = _query(fd, timeout, False, b"VKD3D")
+    except TimeoutError:
+        text = ""
+    stage, bits, limits, buffer = "unknown", "?" * 13, "???", "?"
+    if re.fullmatch(r"unavailable [01?]\?{12} \?{3} \?", text):
+        stage, bits, limits, buffer = text.split(" ")
+    elif re.fullmatch(r"a650 [01]{2}[01?]{11} [01?]{3} [01?]", text):
+        _, flags, values, feature = text.split(" ")
+        core = flags[3:8] + values
+        extensions = flags[8:] + feature
+        if (
+            (flags[1] == "0" or "?" not in flags[2:8])
+            and (core == "?" * 8 or "?" not in core)
+            and re.fullmatch(r"\?{6}|[01]0\?{3}[01]|[01]1[01]{4}", extensions)
+        ):
+            stage, bits, limits, buffer = "a650", flags, values, feature
+    decode: dict[str, bool | None] = {"1": True, "0": False, "?": None}
+    checks = dict(zip(_VKD3D_REQUIRED, map(decode.__getitem__, bits), strict=True))
+    thresholds = dict(zip(_VKD3D_LIMITS, map(decode.__getitem__, limits), strict=True))
+    return {
+        "vkd3d": stage,
+        "required": {
+            "checks": checks,
+            "missing": [k for k, v in checks.items() if v is False],
+            "unavailable": [k for k, v in checks.items() if v is None],
+        },
+        "descriptor_set_path": {
+            "minimum": 1_000_000,
+            "meets_minimum": thresholds,
+            "below_minimum": [k for k, v in thresholds.items() if v is False],
+        },
+        "descriptorBuffer": decode[buffer],
+    }
+
+
 def audio(fd: int, timeout: float = 30) -> dict[str, object]:
     return _summary(
         _query(fd, timeout, False, b"AUDIO"),
@@ -286,6 +350,7 @@ if __name__ == "__main__":
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
+    parser.add_argument("--vkd3d", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
     if args.pair_missing and (args.reboot or args.reboot_bootloader):
@@ -302,6 +367,8 @@ if __name__ == "__main__":
             print(json.dumps(steamvr(fd)), flush=True)
         if args.turnip:
             print(json.dumps(turnip(fd)), flush=True)
+        if args.vkd3d:
+            print(json.dumps(vkd3d(fd)), flush=True)
         if args.audio:
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:

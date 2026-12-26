@@ -57,6 +57,23 @@ def exercise_pty(trial: bool) -> None:
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    os.write(0, b"FRICO_OS_VKD3D 1234567890abcdef extra\nFRICO_OS_VKD3D abc\n")
+    report = client.vkd3d(0, 3)
+    assert report["vkd3d"] == "a650" and report["descriptorBuffer"] is True
+    required, limits = report["required"], report["descriptor_set_path"]
+    assert isinstance(required, dict) and required["missing"] == ["nullDescriptor"]
+    assert isinstance(limits, dict) and limits["below_minimum"] == [
+        "maxPerStageDescriptorUpdateAfterBindStorageImages"
+    ]
+    assert termios.tcgetattr(0) == original
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    assert client.vkd3d(0, 3)["vkd3d"] == "unavailable"
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    assert client.vkd3d(0, 3)["vkd3d"] == "unknown"
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
     assert client.hands(0) == {"left": "unknown", "right": "away"}
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch("builtins.input", side_effect=["no", "pair left"]):
@@ -114,6 +131,38 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_vkd3d(self) -> None:
+        for text in (
+            "a650 1111111111111 11 1",
+            "a650 1111111111111 111 1 extra",
+            "a650 111111111111? 111 1",
+            "a650 1111111111111 1?1 1",
+            "unavailable 1111111111111 111 1",
+            "unknown ????????????? ??? ?",
+        ):
+            with patch.object(client, "_query", return_value=text):
+                report = client.vkd3d(0)
+                self.assertEqual(report["vkd3d"], "unknown")
+                self.assertIsNone(report["descriptorBuffer"])
+        with patch.object(
+            client, "_query", return_value="unavailable 1???????????? ??? ?"
+        ):
+            report = client.vkd3d(0)
+            self.assertEqual(report["vkd3d"], "unavailable")
+            required = report["required"]
+            assert isinstance(required, dict)
+            self.assertEqual(required["missing"], [])
+            self.assertEqual(len(required["unavailable"]), 12)
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            guest.sendall(b"FRICO_VKD3D_V1 bbbbbbbbbbbbbbbb a650 1111111111111 111 1\n")
+            self.assertEqual(client.vkd3d(host.fileno(), 0.05)["vkd3d"], "unknown")
+            self.assertEqual(guest.recv(512), b"\nFRICO_OS_VKD3D aaaaaaaaaaaaaaaa\n")
+
     def test_trial_requires_matching_opt_in_reply(self) -> None:
         host, guest = socket.socketpair()
         with (
