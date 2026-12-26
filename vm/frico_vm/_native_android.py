@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import selectors
 import socket
+import stat
 import subprocess
 import time
 from typing import BinaryIO
@@ -30,6 +31,10 @@ from .runner import MAX_CONSOLE_BYTES
 _QEMU = "/usr/bin/qemu-system-aarch64"
 _MACHINE = "virt,gic-version=3,secure=off,virtualization=off,dtb-randomness=off"
 _VERIFY = "/inputs/android-verify"
+_USB_VERIFY = (
+    540016,
+    "26bb84fd868ee8dc1aaa807c6ba16837ed2eae9c49e69f755098be1aabd8429a",
+)
 _PACK = "/usr/bin/mkbootimg"
 _TOOLS = {
     _VERIFY: "b7e42a32b16093987e2e924162cb13c4e7a04a3115ad30560e168206db6af73b",
@@ -70,6 +75,7 @@ class AndroidCapture(virt_boot.Capture):
     initrd_sha256: str = ""
     image_sha256: str = ""
     image_bytes: int = 0
+    verifier_sha256: str = ""
     layout: str = ""
     sent: bool = False
 
@@ -221,8 +227,10 @@ def _pack(kernel: int, rd: int, dt: int) -> list[str]:
 
 
 @contextmanager
-def _image(c: AndroidCapture, kernel: Path, initrd: Path) -> Generator[int, None, None]:
-    check_tools()
+def _image(
+    c: AndroidCapture, kernel: Path, initrd: Path, *, usb_root: bool = False
+) -> Generator[int, None, None]:
+    c.verifier_sha256 = check_tools(usb_root=usb_root)
     if not 0 < c.initrd_bytes <= 16 << 20:
         raise NativeBootError("Bootstrap outside XIP layout")
     with _generated(_dump(), (), 1 << 20) as tree:
@@ -236,6 +244,7 @@ def _image(c: AndroidCapture, kernel: Path, initrd: Path) -> Generator[int, None
         ):
             c.image_sha256 = _sha(image)
             c.image_bytes = os.fstat(image.fileno()).st_size
+            _require_pair(c, usb_root=usb_root)
             result = subprocess.run(
                 _isolated([_VERIFY, c.initrd_sha256]),
                 stdin=image,
@@ -251,14 +260,57 @@ def _image(c: AndroidCapture, kernel: Path, initrd: Path) -> Generator[int, None
             yield image.fileno()
 
 
-def check_tools() -> None:
-    for path, pin in _TOOLS.items():
+def _tool_identity(path: str) -> tuple[int, str]:
+    try:
         with Path(path).open("rb") as tool:
-            if _sha(tool) != pin:
-                raise NativeBootError("Unqualified Android tool")
+            info = os.fstat(tool.fileno())
+            if not stat.S_ISREG(info.st_mode) or (
+                path == _VERIFY and not info.st_mode & 0o111
+            ):
+                raise NativeBootError("Invalid Android tool")
+            return info.st_size, _sha(tool)
+    except OSError as exc:
+        raise NativeBootError("Missing or unreadable Android tool") from exc
 
 
-def _command(loader: int, image: int, root: int, peer: int) -> list[str]:
+def _verifier(*, usb_root: bool) -> str:
+    if type(usb_root) is not bool:
+        raise NativeBootError("Invalid Android storage profile")
+    identity = _tool_identity(_VERIFY)
+    if identity == (540184, _TOOLS[_VERIFY]) or (usb_root and identity == _USB_VERIFY):
+        return identity[1]
+    raise NativeBootError("Unqualified Android verifier")
+
+
+def _require_pair(c: AndroidCapture, *, usb_root: bool) -> None:
+    # Standalone NVMe transcript fixtures use the original build only.
+    actual = _verifier(usb_root=usb_root)
+    if (usb_root or c.verifier_sha256) and actual != c.verifier_sha256:
+        raise NativeBootError("Android verifier changed since preflight")
+
+
+def check_tools(*, usb_root: bool = False) -> str:
+    verifier = _verifier(usb_root=usb_root)
+    for path, pin in _TOOLS.items():
+        if path != _VERIFY and _tool_identity(path)[1] != pin:
+            raise NativeBootError("Unqualified Android tool")
+    return verifier
+
+
+def _command(
+    loader: int, image: int, root: int, peer: int, *, usb_root: bool = False
+) -> list[str]:
+    controller, storage = (
+        (
+            "qemu-xhci,id=xhci",
+            "usb-storage,bus=xhci.0,port=1,drive=frico-native-raw,removable=on,serial=FRICO-USB-ROOT-1",
+        )
+        if usb_root
+        else (
+            "nvme,id=nvme0,serial=frico-native-rootfs",
+            "nvme-ns,drive=frico-native-raw,bus=nvme0,nsid=1",
+        )
+    )
     return [
         *_platform(_MACHINE),
         "-serial",
@@ -292,9 +344,9 @@ def _command(loader: int, image: int, root: int, peer: int) -> list[str]:
             }
         ),
         "-device",
-        "nvme,id=nvme0,serial=frico-native-rootfs",
+        controller,
         "-device",
-        "nvme-ns,drive=frico-native-raw,bus=nvme0,nsid=1",
+        storage,
     ]
 
 
@@ -363,7 +415,7 @@ def _collect(
     guest.wait(timeout=max(0, deadline - time.monotonic()))
 
 
-def validate(c: AndroidCapture) -> _NativeSerialRun:
+def validate(c: AndroidCapture, *, usb_root: bool = False) -> _NativeSerialRun:
     start, end = c.launched_ns, c.completed_ns
     if (
         type(start) is not int
@@ -384,6 +436,7 @@ def validate(c: AndroidCapture) -> _NativeSerialRun:
         b"Hit any key to stop autoboot:"
     ) < c.console.find(prompts[0]):
         raise NativeBootError("Unexpected serial commands")
+    _require_pair(c, usb_root=usb_root)
     c.layout = (
         subprocess.run(
             _isolated([_VERIFY, "serial", str(c.initrd_bytes), c.nonce]),
@@ -412,17 +465,19 @@ def run_android(
     disk_bytes: int,
     disk_pin: str,
     nonce: str,
+    *,
+    usb_root: bool = False,
 ) -> list[str]:
     require_user_image(disk_bytes, disk_pin)
     c.nonce, c.initrd_bytes, c.initrd_sha256 = nonce, size, pin
     with (
-        _image(c, kernel, initrd) as image,
+        _image(c, kernel, initrd, usb_root=usb_root) as image,
         _snapshot(Path("/inputs/u-boot.bin"), *virt_boot.LOADER) as loader,
         _snapshot(disk, disk_bytes, disk_pin) as root,
     ):
         control, peer = socket.socketpair()
         with control, peer:
-            cmd = _command(loader, image, root, peer.fileno())
+            cmd = _command(loader, image, root, peer.fileno(), usb_root=usb_root)
             c.launched_ns = time.time_ns()
             deadline = time.monotonic() + _TIMEOUT
             with subprocess.Popen(

@@ -25,6 +25,8 @@ mod standalone_check;
 mod stock_user;
 #[cfg(feature = "stock-wifi")]
 mod stock_wifi;
+#[cfg(feature = "usb-root")]
+mod usb;
 #[cfg(feature = "stock-user")]
 use compose_boot_init::Check;
 #[cfg(all(test, feature = "stock-user"))]
@@ -122,10 +124,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
     }
     let device = options.root_device()?;
     #[cfg(feature = "android-user")]
-    if !options.stock_user || cfg!(feature = "stock-wifi") || !matches!(device, RootDevice::Whole) {
+    if !options.stock_user || cfg!(feature = "stock-wifi") || device == RootDevice::Gpt {
         return Err("android_profile_required");
     }
-    let device_id = wait_for_nvme(device)?;
+    let device_id = wait_for_root(device)?;
     mount_root(device, device_id, options.overlay)?;
     if options.vendor_default {
         verify_init(Path::new("/sysroot"))?;
@@ -203,9 +205,11 @@ fn mount(
     }
 }
 
-fn wait_for_nvme(device: RootDevice) -> BootResult<u64> {
+fn wait_for_root(device: RootDevice) -> BootResult<u64> {
     let path = OsStr::from_bytes(device.source().to_bytes());
     let (invalid, inspect_failed, missing) = match device {
+        #[cfg(feature = "usb-root")]
+        RootDevice::Usb => return usb::wait(),
         RootDevice::Whole => ("invalid_nvme0n1", "inspect_nvme0n1_failed", "no_nvme0n1"),
         RootDevice::Gpt => (
             "invalid_nvme0n1p2",
@@ -258,6 +262,8 @@ fn mount_root(device: RootDevice, device_id: u64, overlay: bool) -> BootResult {
     };
     mount(device.source(), lower, c"ext4", libc::MS_RDONLY, c"noload")
         .map_err(|_| "mount_ro_ext4_failed")?;
+    #[cfg(feature = "usb-root")]
+    usb::mounted(device_id)?;
     if device == RootDevice::Gpt {
         verify_gpt_mount(device_id)?;
     }

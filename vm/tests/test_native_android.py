@@ -95,9 +95,16 @@ class NativeAndroid(unittest.TestCase):
             exit_code=0,
             sent=True,
         )
-        with patch.object(
-            subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")
-        ) as checker:
+        with (
+            patch.object(
+                a, "_tool_identity", return_value=(540184, a._TOOLS[a._VERIFY])
+            ),
+            patch.object(
+                subprocess,
+                "run",
+                side_effect=subprocess.CalledProcessError(1, "verify"),
+            ) as checker,
+        ):
             with self.assertRaises(subprocess.CalledProcessError):
                 a.validate(c)
             self.assertEqual(c.console, _DIALOGUE)

@@ -48,9 +48,12 @@ def _build_native_guest_init(
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
     android_user: bool = False,
+    usb_root: bool = False,
 ) -> bytes:
     feature = (
-        "android-user"
+        "usb-root"
+        if usb_root
+        else "android-user"
         if android_user
         else "wifi-authorization"
         if wifi_authorization

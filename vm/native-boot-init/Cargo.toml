@@ -13,6 +13,7 @@ compose-boot-init = { path = "../compose-boot-init", optional = true }
 serde_json = { version = "=1.0.157", optional = true }
 
 [features]
+usb-root = ["android-user"]
 android-user = ["stock-user"]
 stock-user = ["dep:compose-boot-init"]
 stock-wifi = ["stock-user", "dep:serde_json"]

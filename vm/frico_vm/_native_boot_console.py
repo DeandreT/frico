@@ -280,6 +280,7 @@ def evaluate_native_boot_console(
     xr_diag_mod: ModuleType | None = None,
     driver_smoke_mod: ModuleType | None = None,
     gpt_root: bool = False,
+    usb_root: bool = False,
 ) -> tuple[
     ParsedNativeConsole,
     dict[str, bool],
@@ -291,6 +292,10 @@ def evaluate_native_boot_console(
     dict[str, Any] | None,
 ]:
     """Evaluate unmodified native filesystem boot console against strict invariants."""
+    if type(usb_root) is not bool or (
+        usb_root and (not ephemeral_overlay or not vendor_default or gpt_root)
+    ):
+        raise NativeBootError("USB requires the vendor whole-disk overlay")
     if type(gpt_root) is not bool:
         raise NativeBootError("GPT root selection must be a bool")
     if gpt_root and (
@@ -386,8 +391,16 @@ def evaluate_native_boot_console(
     # 4. Root filesystem & ephemeral overlay / service checks
     if ephemeral_overlay:
         ov_checks, ov_failures, services = evaluate_ephemeral_overlay_services(
-            parsed, profile_capabilities
+            parsed, profile_capabilities, usb_root=usb_root
         )
+        if usb_root:
+            from ._native_boot_services import usb_witness
+
+            record(
+                "usb_root",
+                usb_witness(console_text, nonce),
+                "Missing or conflicting USB root evidence",
+            )
         checks.update(ov_checks)
         failures.extend(ov_failures)
         untested = [

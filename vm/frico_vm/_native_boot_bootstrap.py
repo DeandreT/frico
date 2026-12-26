@@ -53,8 +53,11 @@ def build_native_bootstrap_initramfs(
     stock_wifi: bool = False,
     wifi_authorization: bool = False,
     android_user: bool = False,
+    usb_root: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(usb_root) is not bool or (usb_root and not android_user):
+        raise NativeBootError("USB root requires Android")
     if type(android_user) is not bool or (
         android_user and (not stock_user or stock_wifi or gpt_root)
     ):
@@ -122,6 +125,13 @@ def build_native_bootstrap_initramfs(
     )
 
     initramfs_sources: list[str] = []
+    if usb_root:
+        entries.append(
+            CpioEntry(
+                path="native-boot-usb-root-v1", mode=stat.S_IFREG | 0o400, data=b"1\n"
+            )
+        )
+        initramfs_sources.append("native-boot-usb-root-v1 (fixed removable BOT disk)")
     if gpt_root:
         entries.append(
             CpioEntry(
@@ -281,7 +291,10 @@ def build_native_bootstrap_initramfs(
                 path="init",
                 mode=stat.S_IFREG | 0o755,
                 data=_build_native_guest_init(
-                    output_path.parent, stock_user=True, android_user=True
+                    output_path.parent,
+                    stock_user=True,
+                    android_user=True,
+                    usb_root=usb_root,
                 )
                 if android_user
                 else _build_native_guest_init(
