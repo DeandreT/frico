@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import gzip
 import io
 import json
@@ -136,19 +137,30 @@ def export_layer(
     base: Path, extra: Path, desktop: Path, host: Path, work: Path
 ) -> dict[str, str]:
     """Write a private supplemental initramfs for a compatible ARM64 base."""
+
+    def prepare(src: Path, archive: g.Initrd) -> None:
+        with (
+            directory(base) as b,
+            directory(extra) as x,
+            directory(desktop) as d,
+            directory(host) as h,
+        ):
+            stage(b, x, d, h, src, archive)
+
+    return write_layer(work, "wine-desktop.cpio.gz", prepare)
+
+
+def write_layer(
+    work: Path, name: str, prepare: Callable[[Path, g.Initrd], None]
+) -> dict[str, str]:
+    require(name in ("wine-desktop.cpio.gz", "wine-d3d9.cpio.gz"), "layer_name")
     require(
         work.is_absolute()
         and work.resolve() == work
         and not work.is_relative_to(g.REPO),
         "work",
     )
-    with (
-        directory(work) as wd,
-        directory(base) as b,
-        directory(extra) as x,
-        directory(desktop) as d,
-        directory(host) as h,
-    ):
+    with directory(work) as wd:
         st = os.fstat(wd)
         require(
             st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o700,
@@ -156,7 +168,7 @@ def export_layer(
         )
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src = Path(tmp)
-            output = src / "wine-desktop.cpio.gz"
+            output = src / name
             with (
                 output.open("xb") as stream,
                 gzip.GzipFile(
@@ -164,7 +176,7 @@ def export_layer(
                 ) as gz,
             ):
                 archive = g.Initrd(gz)
-                stage(b, x, d, h, src, archive)
+                prepare(src, archive)
                 archive.put("TRAILER!!!", 0)
             output.chmod(0o400)
             digest = g.sha256_file(output)[1]
@@ -172,7 +184,7 @@ def export_layer(
             return {"layer": output.name, "sha256": digest}
 
 
-def build(src: Path) -> dict[str, bytes]:
+def build(src: Path, *, d3d9: bool = False) -> dict[str, bytes]:
     target = "aarch64-unknown-linux-musl"
     env = {
         "PATH": os.environ["PATH"],
@@ -197,7 +209,7 @@ def build(src: Path) -> dict[str, bytes]:
             target,
             "--bins",
             "--features",
-            "wine-desktop",
+            "wine-d3d9" if d3d9 else "wine-desktop",
             "-j",
             "4",
         ],
@@ -216,7 +228,7 @@ def build(src: Path) -> dict[str, bytes]:
             "-Wl,--entry,desktop_entry,--no-insert-timestamp",
             "-o",
             "desktop.exe",
-            str(SOURCE / "window.c"),
+            str(vk.VM / "guest-wine-d3d9/triangle.c" if d3d9 else SOURCE / "window.c"),
             "-luser32",
             "-lgdi32",
             "-lkernel32",
@@ -256,7 +268,7 @@ def check_pixels(raw: bytes, challenge: bytes) -> None:
             require(matches >= 560, "desktop_tile")
 
 
-def evaluate(code: int, console: bytes, challenge: bytes) -> dict[str, str]:
+def capture(code: int, console: bytes, marker: bytes) -> bytes:
     lines = console.replace(b"\r\n", b"\n").splitlines()
     protocol = [l for l in lines if l.startswith(b"FRICO_")]
     require(code == 0 and len(protocol) == 16, "desktop_protocol")
@@ -273,7 +285,7 @@ def evaluate(code: int, console: bytes, challenge: bytes) -> dict[str, str]:
             b"FRICO_IDENTITY=12345:992:0000000000000000",
             b"FRICO_UDMABUF_RW=yes",
             b"FRICO_STOCK_MEMBERS=yes",
-            b"FRICO_WINE_DESKTOP=FEX,X11,FreeType,Fontconfig",
+            marker,
             b"FRICO_WINE_EXIT=0,drained",
             protocol[8],
             protocol[9],
@@ -287,11 +299,15 @@ def evaluate(code: int, console: bytes, challenge: bytes) -> dict[str, str]:
         and re.fullmatch(rb"\[\s*\d+\.\d+\] reboot: Power down", lines[-1]),
         "desktop_result",
     )
-    png = g.decode_transfer(
+    return g.decode_transfer(
         lines[lines.index(protocol[10]) + 1 : lines.index(protocol[11])],
         int(size[1]),
         digest[1],
     )
+
+
+def evaluate(code: int, console: bytes, challenge: bytes) -> dict[str, str]:
+    png = capture(code, console, b"FRICO_WINE_DESKTOP=FEX,X11,FreeType,Fontconfig")
     check_pixels(g.decode_png_rgba(png, g.FRAME_SIZE).tobytes(), challenge)
     return {
         "status": "passed",
@@ -303,6 +319,28 @@ def evaluate(code: int, console: bytes, challenge: bytes) -> dict[str, str]:
 def smoke(
     gamescope: Path, base: Path, extra: Path, desktop: Path, host: Path, work: Path
 ) -> dict[str, str]:
+    def prepare(src: Path, archive: g.Initrd) -> None:
+        with (
+            directory(base) as b,
+            directory(extra) as x,
+            directory(desktop) as d,
+            directory(host) as h,
+        ):
+            stage(b, x, d, h, src, archive)
+
+    challenge = secrets.token_bytes(5)
+    code, console = boot(gamescope, work, challenge, prepare)
+    return evaluate(code, console, challenge)
+
+
+def boot(
+    gamescope: Path,
+    work: Path,
+    challenge: bytes,
+    prepare: Callable[[Path, g.Initrd], None],
+    *,
+    wine_layer: Path | None = None,
+) -> tuple[int, bytes]:
     pins: g._GamescopePins = json.loads(g.PINS.read_text())
     vm = load_manifest()
     kernel = vm.select_kernel(pins["bootstrap"]["kernel_profile"])
@@ -328,10 +366,6 @@ def smoke(
     with (
         directory(work) as wd,
         directory(gamescope) as fd,
-        directory(base) as b,
-        directory(extra) as x,
-        directory(desktop) as d,
-        directory(host) as h,
     ):
         st = os.fstat(wd)
         require(
@@ -340,7 +374,7 @@ def smoke(
         )
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src = Path(tmp)
-            scripts = build(src)
+            scripts = build(src, d3d9=wine_layer is not None)
             pinned = src / "pinned"
             pinned.mkdir(mode=0o700)
             for p in native:
@@ -354,7 +388,6 @@ def smoke(
                 kernel.sha256,
                 pinned / kernel.filename,
             )
-            challenge = secrets.token_bytes(5)
 
             def extend(archive: g.Initrd) -> None:
                 require(
@@ -368,20 +401,35 @@ def smoke(
                     ),
                     "native_graphics",
                 )
-                stage(b, x, d, h, src, archive)
+                prepare(src, archive)
                 archive.file("challenge", challenge)
                 archive.file("desktop.exe", (src / "desktop.exe").read_bytes(), 0o755)
 
             guest = g.assemble(
                 src, pins, native, kernel, guest_scripts=scripts, extend=extend
             )
+            if wine_layer is not None:
+                with directory(wine_layer) as layers:
+                    saved = src / "wine-desktop.cpio.gz"
+                    g.verified_copy(
+                        layers,
+                        saved.name,
+                        148113170,
+                        "f31cdee566295c75cdd82e6f7a2e446336a7d924a44d863687d383df235cf24a",
+                        saved,
+                    )
+                with (
+                    saved.open("rb") as data,
+                    (guest / "initrd.gz").open("ab") as initrd,
+                ):
+                    while chunk := data.read(1 << 20):
+                        initrd.write(chunk)
             args = g.qemu_command(guest)
             args[args.index("-cpu") + 1] = "cortex-a76"
             args[args.index("-m") + 1] = "3584"
-            code, console = g.run_bounded(
+            return g.run_bounded(
                 args, timeout=600, limit=g.MAX_CONSOLE_BYTES, label="wine_desktop"
             )
-            return evaluate(code, console, challenge)
 
 
 if __name__ == "__main__":
