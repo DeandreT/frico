@@ -136,6 +136,27 @@ class RealBundleTests(unittest.TestCase):
                 "expected one available DWC3 USB2 peripheral path and a disabled USB3 PHY",
             )
 
+    def test_usb_wrapper_utmi_selector(self) -> None:
+        key = "qcom,select-utmi-as-pipe-clk"
+        kernel.audit_dtb(self.dtb)
+
+        def child_only(tree: kernel.FdtTree, node: int) -> None:
+            tree.delprop(node, key)
+            tree.setprop(tree.path_offset(kernel.USB_CONTROLLER), key, b"")
+
+        changes: tuple[Callable[[kernel.FdtTree, int], object], ...] = (
+            lambda tree, node: tree.delprop(node, key),
+            child_only,
+            _set_prop(key, b"\0"),
+            _set_prop(key, struct.pack(">I", 1)),
+        )
+        for change in changes:
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(kernel.AuditError, "DWC3 USB2 peripheral"),
+            ):
+                kernel.audit_dtb(self.mutate(kernel.USB_WRAPPER, change))
+
     def test_wrong_usb_role_or_phy(self) -> None:
         changes: tuple[Callable[[kernel.FdtTree, int], object], ...] = (
             lambda f, n: f.setprop_str(n, "dr_mode", "otg"),

@@ -29,6 +29,7 @@ from frico import _engine
 
 _DTB = base_tests._DTB
 _USB = b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+_UTMI = b"qcom,select-utmi-as-pipe-clk"
 Fixture = base_tests.Fixture
 _invoke = base_tests._invoke
 _run = base_tests._run
@@ -82,6 +83,8 @@ def _handoff_dtb(
     sensors: thermal.Thermal | None = None,
     usb: bytes | None = _USB,
     usb_status: bytes = b"okay\0",
+    utmi: bytes | None = b"",
+    child_utmi: bool = False,
 ) -> bytes:
     """Build a synthetic, nonbootable packaged or final v17 FDT."""
     strings = bytearray()
@@ -205,6 +208,13 @@ def _handoff_dtb(
         node(b"usb@a6f8800")
         prop(b"compatible", usb)
         prop(b"status", usb_status)
+        if utmi is not None:
+            prop(_UTMI, utmi)
+        if child_utmi:
+            node(b"usb@a600000")
+            prop(b"compatible", b"snps,dwc3\0")
+            prop(_UTMI, b"")
+            emit(cells(2))
         emit(cells(2))
     if hold_reg is not None:
         node(b"restart@c264000")
@@ -310,6 +320,10 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 tree(usb=b"qcom,dwc3\0qcom,sm8250-dwc3\0"),
                 tree(usb=_USB[:-1]),
                 tree(usb=_USB + b"do-not-echo\0"),
+                tree(utmi=None),
+                tree(utmi=None, child_utmi=True),
+                tree(utmi=b"\0"),
+                tree(utmi=struct.pack(">I", 1)),
             ):
                 self._exact_refusal(compare(changed), _POLICY)
             for sensors in thermal.accepted():
@@ -1072,6 +1086,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         {sensors.soc.dts()}
         usb@a6f8800 {{
             compatible = "qcom,sm8250-dwc3", "qcom,dwc3";
+            qcom,select-utmi-as-pipe-clk;
         }};
         restart@c264000 {{
             compatible = "qcom,pshold";
@@ -1100,6 +1115,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             parsed = libfdt.FdtRo(blob)
             usb = parsed.path_offset("/soc@0/usb@a6f8800")
             self.assertEqual(bytes(parsed.getprop(usb, "compatible")), _USB)
+            self.assertEqual(bytes(parsed.getprop(usb, _UTMI.decode("ascii"))), b"")
             self.assertEqual(parsed.totalsize(), len(blob))
             chosen_off = parsed.path_offset("/chosen")
             self.assertEqual(

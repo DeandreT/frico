@@ -660,6 +660,9 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
             let props = &usb.properties;
             matches!(prop(props, "status", b"okay\0"), b"okay\0" | b"ok\0")
                 && prop(props, "compatible", b"") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+                && props
+                    .get("qcom,select-utmi-as-pipe-clk")
+                    .is_some_and(|v| v.is_empty())
         }),
         "handoff DTB: required Phoenix USB wrapper is missing or changed",
     )?;
