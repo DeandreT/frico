@@ -15,6 +15,14 @@ The component guides describe the [no-block kernel and DTB](kernel/README.md), [
 
 The [kernel](kernel/README.md) and [init](init/README.md) guides describe the selected profile's storage, charging, USB and shutdown behavior. The physical reporter can bind ACM/NCM without battery readings and runs until shutdown or a fault. Look for the [PID 1 record on the matching ACM port](init/README.md#recognizing-startup-on-the-host). A USB interface may come from the loader or the payload. Missing USB output alone cannot establish where execution stopped.
 
+## Frame and Steam
+
+Frico publishes the tools and overlays. Supply the Frame root, proprietary runtimes and device firmware separately as needed, and keep them private.
+
+- **System root:** Compare the [temporary streamed root](full/README.md) with [storage-backed Frame](full/STORAGE.md) for persistent `/home` and `/var`.
+- **Installation and recovery:** See the [temporary installer](install/README.md) for the destructive `userdata` replacement and [boot-only restore](install/RESTORE.md) for the original captured `boot` partition.
+- **Compatibility:** See [Steam Linux Runtime 4](steam-play/STEAMRT4.md), [Windows probes under ARM64 Proton](steam-play/proton/README.md) and [Proton on persistent Frame storage](steam-play/proton/PERSISTENCE.md). These checks run outside the Steam client and do not establish Steam-managed gameplay.
+
 ## Offline checks
 
 - `make test` includes the offline recovery fixtures and the diagnostic init’s Python tests of archive construction, QEMU command construction, and result parsing. These tests do not start QEMU.

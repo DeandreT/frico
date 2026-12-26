@@ -2,14 +2,17 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-**Testing on a headset?** See [boot experiments and recovery choices](docs/pico4-stock-restore.md). On PICO OS 5.13.8, START returned to Android from the stock Fastboot menu. A Fastboot interface appeared on one visit. Neither observation demonstrates that the loader will boot Linux. Frico has no headset installer or verified stock rollback. Writing `recovery` replaces rescue software, and a factory reset erases user data.
+**Testing on a headset?** On PICO OS 5.13.8, retail Fastboot refused both the diagnostic RAM boot and the `boot` partition write. Android restarted, but Frico has yet to start on a physical PICO 4. See [boot experiments and recovery choices](docs/pico4-stock-restore.md).
+
+Frico's [temporary installer](bringup/install/README.md) and [boot restoration tool](bringup/install/RESTORE.md) have been tested on virtual disks only. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Restoring `boot` alone cannot recover them or guarantee Android startup. Writing `recovery` replaces the rescue software.
 
 What works on a Linux host today vs. what remains unverified:
 
 - **Emulated ARM64 boot:** Boots the community PICO 4 Linux kernel in QEMU on a read-only virtual `ext4` disk with open ARM64 Steam Frame `systemd` userspace, a curated PICO 4 overlay, and OpenXR client checks.
 - **Offline staging & device tree:** Reproduces the community kernel device tree offline, builds a clean SteamOS XR filesystem and optional Gamescope/Xwayland layer, and assembles non-flashable native board bundles.
 - **Simulated XR checks:** Renders stereo projection frames on a simulated headset via Monado and Mesa Lavapipe (emulation only), and checks PICO 4 OpenXR controller bindings in isolated ARM64 Monado simulation (real PICO 4 bindings are accepted but remain inactive in simulation; opt-in Windows Mixed Reality control is simulated only).
-- **Not verified:** Physical PICO 4 boot, Adreno 650 GPU rendering and panel scanout, live camera/IMU or controller tracking, live SteamVR sessions, service activation on hardware, and any headset-ready installation.
+- **[Frame and Steam compatibility](bringup/README.md#frame-and-steam):** Guest tests exercise Linux and Windows software outside the Steam client. Steam-managed gameplay remains unverified.
+- **Hardware limits:** GPU results under Android do not verify Adreno 650 rendering under Linux. Panel scanout, live camera/IMU or controller tracking, SteamVR sessions and service activation on the headset remain unverified.
 
 ## Quickstart
 
