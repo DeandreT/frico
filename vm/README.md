@@ -2,7 +2,7 @@
 
 MIT-licensed Python harness (**Python 3.11+** for the integrated repository workflow; standalone `vm/` supports Python 3.10+) for booting pinned FOSS `aarch64` userspace inside an isolated, headless, network-free `qemu-system-aarch64` system VM. The boot workflows use the Python standard library; the optional Gamescope check uses Pillow to verify its PNG.
 
-Supports five offline workflows:
+Offline workflows:
 
 1. **Unmodified native filesystem boot check (`native-boot --bundle-dir PATH --inputs-dir PATH`):** Boots an already-verified Frico native board bundle ([`native/`](../native/)) and its unmodified, test-free ARM64 `ext4` rootfs ([`system/base/`](../system/base/) + [`target/`](../target/)) strictly read-only on emulated NVMe with genuine Steam Frame `systemd` PID 1 from the native disk and ephemeral external instrumentation only.
 2. **Joint Steam Frame + PICO 4 `ext4` (`run --root-mode ext4 --steamframe [--enable-xr] [--xr-driver-probe-bin PATH]`):** Assembles an instrumented read-only NVMe `ext4` test root combining the pinned `phoenix/7.2-15` (`7.2.0-pico4`) kernel, Steam Frame `systemd 257.7-2.2` ([`steamframe/`](../steamframe/)), curated PICO 4 overlay ([`target/`](../target/)), and optional OpenXR / OpenVR driver / Basalt VIT / `monado-service` checks ([`xr/`](../xr/)).
@@ -10,6 +10,7 @@ Supports five offline workflows:
 4. **Baseline initramfs (default):** Minimal deterministic `cpio.gz` initramfs boot with the pinned Debian 13 ARM64 generic kernel and Holo Core userspace.
 5. **[Optional Gamescope software frame](GUEST_GAMESCOPE.md):** Boots pinned Phoenix and a separate software-only initramfs to capture and verify a 320×240 Xwayland client using stock Gamescope and CPU Lavapipe.
 6. **[Optional visible OpenXR stereo](GUEST_XR_VISIBLE.md):** Checks both eye patterns in a stock Gamescope screenshot during live Monado XCB projection in the ARM64 guest.
+7. **[Guarded Wine Vulkan fixture](guest-fex-wine-vulkan/README.md):** Explicitly select a source-built FEX host thunk for a fixed offscreen AMD64 PE and two omission controls. Guest execution requires a separate flag.
 
 ## Scope & Isolation
 

@@ -223,6 +223,10 @@ roots = [
 include = ["vm/guest-*/tests/*.py"]
 roots = ["vm", "vm/tests", "src"]
 
+[tool.frico.python-quality.groups.vm-wine-vulkan-host]
+include = ["vm/guest-fex-wine-vulkan/host/**/*.py"]
+roots = ["vm/guest-fex-wine-vulkan/host"]
+
 [tool.frico.python-quality.groups.xr-bridge]
 include = ["xr/bridge/**/*.py"]
 roots = ["xr/bridge", "src", "system/src"]
