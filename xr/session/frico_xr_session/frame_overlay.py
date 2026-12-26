@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Deandre Thomas and Frico contributors
+"""Build a private Steam Frame login layer for the exported PICO board."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+
+from ._paths import SessionAuditError, TwoLayerRoot, read_json_vpath
+from ._steamvr import DRIVER_MONADO_PATH, REMAP_DEST_PATH, REMAP_LINK_PATH
+from .handoff import render_inert_steamvr_env_dropin
+from .inspector import _load_steamvr_contract_module, _validate_fresh_seed_dir
+
+UNITS = "usr/lib/systemd/user"
+LOGIN = f"{UNITS}/gamescope-session.service.d/60-pico4-seed.conf"
+ENV = f"{UNITS}/steamvr.service.d/60-pico4-env.conf"
+
+# SteamVR follows Gamescope and runs steamvr_first_init before vrstartup.
+# Its no-clobber copy would otherwise install the Deckard driver registry.
+SEED = b"""[Service]
+ExecStartPre=/usr/bin/mkdir -p %h/.config/openvr %h/.local/share/Steam/config %h/.local/share/Steam/logs
+ExecStartPre=/usr/bin/cp --update=none -T /usr/share/pico4/steamvr.vrsettings %h/.local/share/Steam/config/steamvr.vrsettings
+ExecStartPre=/usr/bin/cp --update=none -T /usr/share/pico4/openvrpaths.vrpath %h/.config/openvr/openvrpaths.vrpath
+"""
+
+
+def build(base: Path, pico: Path, output: Path) -> None:
+    root = TwoLayerRoot(base, pico, strict=True)
+    dest = _validate_fresh_seed_dir(output, protected_roots=[base, pico])
+    contract = _load_steamvr_contract_module()
+    if root.lstat_link_raw(REMAP_LINK_PATH) != (
+        "target_overlay",
+        contract.EXPECTED_REMAPPING_SYMLINK_TARGET,
+        "symlink",
+    ):
+        raise SessionAuditError("Missing PICO driver remapping link")
+    for path in (
+        DRIVER_MONADO_PATH,
+        f"{UNITS}/gamescope-session.service.d/50-pico4.conf",
+    ):
+        if root.lstat_link_raw(path) != ("target_overlay", None, "file"):
+            raise SessionAuditError(f"Missing PICO board file: {path}")
+    for path in (LOGIN, ENV):
+        if root.lstat_link_raw(path)[2] != "missing":
+            raise SessionAuditError(f"Conflicting session hook: {path}")
+
+    def document(path: str) -> dict[str, object]:
+        doc, errors = read_json_vpath(root, path, path)
+        if errors or not isinstance(doc, dict):
+            raise SessionAuditError(f"Invalid session JSON: {path}")
+        return doc
+
+    paths = document("usr/share/pico4/openvrpaths.vrpath")
+    settings = document("usr/share/pico4/steamvr.vrsettings")
+    if (
+        contract.validate_openvrpaths(paths, require_user_dirs=True)
+        or paths.get("config") != ["/home/steamos/.local/share/Steam/config"]
+        or paths.get("log") != ["/home/steamos/.local/share/Steam/logs"]
+        or contract.validate_steamvr_settings(settings, require_runtime_flags=True)
+    ):
+        raise SessionAuditError("Invalid PICO login templates")
+
+    profile = document(
+        "usr/share/steamvr-monado/resources/input/pico4_controller_profile.json"
+    )
+    frame = document("usr/share/pico4/frame-controller-remapping.json")
+    defaults = document(REMAP_DEST_PATH)
+    layouts = defaults.get("layouts")
+    if (
+        contract.validate_controller_profile(profile)
+        or contract.validate_remapping(profile, frame)
+        or defaults.get("to_controller_type") != "pico_controller"
+        or not isinstance(layouts, list)
+        or not layouts
+    ):
+        raise SessionAuditError("Invalid PICO controller inputs")
+    existing = [
+        item
+        for item in layouts
+        if isinstance(item, dict)
+        and item.get("from_controller_type") == "frame_controller"
+    ]
+    if not existing:
+        layouts.append(frame)
+    elif existing != [frame]:
+        raise SessionAuditError("Conflicting Frame controller layout")
+    result = contract.validate_remapping_collection(profile, defaults)
+    if not result["valid_schema"] or not result["frame_controller_valid"]:
+        raise SessionAuditError("Invalid merged PICO controller layouts")
+
+    dest.mkdir(mode=0o700)
+    try:
+        for name, data in (
+            (REMAP_DEST_PATH, (json.dumps(defaults, indent=2) + "\n").encode()),
+            (ENV, render_inert_steamvr_env_dropin()),
+            (LOGIN, SEED),
+        ):
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for parent in path.parents:
+                if parent == dest:
+                    break
+                parent.chmod(0o755)
+            path.write_bytes(data)
+            path.chmod(0o644)
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-root", type=Path, required=True)
+    parser.add_argument("--pico-overlay", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        build(args.base_root, args.pico_overlay, args.output)
+    except (OSError, SessionAuditError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

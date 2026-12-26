@@ -6,6 +6,33 @@ MIT-licensed offline, read-only prerequisite verifier and safe user-config seede
 >
 > **Static ELF & Dependency Inspection Limits:** Binaries are validated statically (bounded by `MAX_INSPECT_ELF_BYTES = 64 MiB`; pinned `libgallium-26.3.0-devel.so` is `23.8 MiB` with no LLVM/Lavapipe) for execute bits (`gamescope`, `Xwayland`, `vrserver`, `vrcompositor`, plus script helpers `/usr/bin/displays_turn_off_drm_master` and `/usr/libexec/pico4/monado-service`) and minimally loadable bounded ELF64 AArch64 structure (program header table, `PT_LOAD` segment, and bounded segment/section extents). Dependency checks verify direct `DT_NEEDED` entries for `driver_monado.so`, `libbasalt.so` (with all 9 VIT exports and `/usr/share/pico4-basalt/pico4-vio.json`), `libVkLayer_PICO4_swapchain_usage.so` (paired with implicit Vulkan layer manifest `VkLayer_PICO4_swapchain_usage.json`), `vrserver`, `vrcompositor`, GLVND/EGL/GLX/Wayland-EGL/XCB-GLX/GBM dispatchers (`libEGL.so.1`, `libGLESv2.so.2`, `libOpenGL.so.0`, `libGL.so.1`, `libGLdispatch.so.0`, `libGLX.so.0`, `libwayland-egl.so.1`, `libxcb-glx.so.0`, `libgbm.so.1`), GLVND EGL vendor providers (`egl_vendor.d/*.json` with `file_format_version` `1.0.x` → `libEGL_mesa.so.0`), `libGLX_mesa.so.0`, GBM backend (`usr/lib/gbm/dri_gbm.so` split plugin or direct-linked Gallium `libgbm.so.1`), every linked `libgallium-*.so` library (catching missing Gallium dependencies such as `libsensors.so.5` without requiring legacy `usr/lib/dri/zink_dri.so` or `libdril_dri.so`), and selected core graphics libraries plus `sdl2-compat` → `libSDL3.so.0` for `gamescope`/`Xwayland`. Verification targets the verified modern Mesa 26.3 direct-linked Gallium + split `dri_gbm.so` layout; unsupported pre-split non-Gallium GBM layouts remain conservatively unverified/blocked rather than guessed. Offline inspection does **not** run `ld.so`, resolve full transitive dependency closures, bind symbols, inspect `dlopen`-only proprietary SteamVR plugins, or prove that dynamic EGL/GLX/Zink/Basalt runtime execution succeeds.
 
+## Physical Steam Frame login layer
+
+With the restored Valve system tree and the verified PICO board export, build
+a separate private layer. Keep the result local: it contains SteamVR layout data.
+
+```bash
+PYTHONPATH=xr/session python3 -m frico_xr_session.frame_overlay \
+  --base-root "$FRAME_ROOT" --pico-overlay "$BOARD/overlay" --output "$NEW_LAYER"
+```
+
+Place its contents above the board overlay and below the writable upper layer.
+Provide a writable `/home/steamos` for the ordinary `steamos` account. SDDM
+starts `gamescope-session.target` through the packaged Wayland session.
+Gamescope refuses manual service starts. Its user-unit pre-start hook copies
+missing PICO OpenVR paths and settings before the deferred OpenVR backend
+starts. SteamVR follows Gamescope and its first-init helper preserves the
+existing registry. Existing user files take precedence; this hook does not
+migrate an already configured Deckard home.
+
+The registry selects `/opt/steamvr` and registers `/usr/share/steamvr-monado`.
+The board supplies the Zink and input defaults for Gamescope. The layer adds
+the SteamVR tracking and pacing environment and merges the Frame layout into
+SteamVR's PICO remapping collection, preserving other layouts. It refuses a
+conflicting Frame entry. The offline inspector's original stock-unit checks
+are separate from this customized deployment. Building the layer does not
+check shared-library availability or start SteamVR.
+
 ## ARM64 Session Component & Consumer Map
 
 | Path in Target ARM64 Root | Origin | Consumers | Role |
