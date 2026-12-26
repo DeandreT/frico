@@ -17,6 +17,11 @@ crate-type = ["rlib", "staticlib"]
 name = "frico-xr-probe"
 path = "probe_cli.rs"
 
+[[bin]]
+name = "pico4-xr-identity"
+path = "identity.rs"
+required-features = ["identity"]
+
 [[test]]
 name = "probe-contract"
 path = "../tests/probe_contract.rs"
@@ -26,6 +31,7 @@ default = ["dlopen"]
 dlopen = []
 linked-loader = []
 gnu-cli = ["dlopen"]
+identity = ["dlopen"]
 
 [build-dependencies]
 bindgen = { version = "=0.71.1", default-features = false, features = ["runtime"] }

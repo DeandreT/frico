@@ -16,7 +16,7 @@ Offline CLI (`python3 -m frico_native`) that pairs pinned PICO 4 (`A8110` / `pho
 - **Paired host `frico-rs` engine (required for `plan`, `build`, `verify`, and `compare-base`):** Install at `<Python sys.prefix>/bin/frico-rs` or set `FRICO_RS_BIN` to an offline out-of-tree build ([../rust/README.md](../rust/README.md#userspace-workspace--builds); exact basename `frico-rs`, no `PATH` lookup or implicit build).
 - **Optional `--assemble-rootfs`, `export-board-layer`, and `verify-board-layer`:** system `mke2fs`, `e2fsck`, and `debugfs` (`e2fsprogs`).
 - **Complete default target staging (all `build` runs):** Set `FRICO_DSP_RUNTIME_BIN` to the [offline-built pinned static ARM64 DSP helper](../target/docs/pico4-dsp-runtime.md#offline-build-and-staging). Read-only `verify` and `compare-base` do not need the local ELF.
-- **Opt-in `--include-standalone-session` staging:** Set `FRICO_STANDALONE_SESSION_BIN` to the [offline-built pinned static ARM64 standalone helper](../target/docs/pico4-standalone-rust.md#offline-asset). Read-only `verify` and `compare-base` do not need the local ELF and still recognize released historical helpers by pinned identity.
+- **Opt-in `--include-standalone-session` staging:** Set `FRICO_STANDALONE_SESSION_BIN` and `FRICO_XR_IDENTITY_BIN` to the [offline-built supervisor and identity client](../target/docs/pico4-standalone-rust.md#offline-asset). Read-only `verify` and `compare-base` need no local ELF and still recognize historical helpers with their matching unit.
 - **Pinned local public FOSS inputs (user-supplied offline):**
   - `overpressure/linux` `phoenix/7.2-15` (`dc26a086d9744a3fbc6f0adedd0927ea4422a67f`): `Image.gz` (or `phoenix-7.2-15-Image.gz`), `sm8250-pico4-phoenix.dtb`, `config`, `version`.
   - `overpressure/packages` `2026.12.6` (`a78867170d00cbc4cfc6854eb6968813da10eaf3`): curated PICO 4 `.pkg.tar.zst` set plus `SHA256SUMS`.
@@ -175,7 +175,7 @@ Run via the maintained developer runner (provisions host `frico-rs` and pinned A
 make test EXTRA_ARGS='--suite native'
 ```
 
-Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Python sys.prefix>/bin/frico-rs`), `FRICO_DSP_RUNTIME_BIN`, and `FRICO_STANDALONE_SESSION_BIN`:
+Direct `unittest` discovery requires paired `frico-rs` (`FRICO_RS_BIN` or `<Python sys.prefix>/bin/frico-rs`), `FRICO_DSP_RUNTIME_BIN`, `FRICO_XR_IDENTITY_BIN`, and `FRICO_STANDALONE_SESSION_BIN`:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=native/src:native/tests python3 -m unittest discover -s native/tests -v

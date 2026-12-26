@@ -82,6 +82,24 @@ linux-arm64: $(OUT_DIR)/oxr_inc/openxr
 		bash src/gnu-build.sh "$$sysroot" "$(abspath src)" "$(RUST_OUT)" "$(ARM64_GNU)" $(CARGO)
 	cp "$(RUST_OUT)/$(ARM64_GNU)/release/frico-xr-probe" "$(OUT_DIR)/frico-xr-probe-aarch64"
 
+.PHONY: standalone-identity test-standalone-identity
+test-standalone-identity: $(OUT_DIR)/oxr_inc/openxr
+	$(PROBE_CARGO_ENV) $(CARGO) build --offline --locked --manifest-path "$(PROBE_MANIFEST)" \
+		--target-dir "$(RUST_OUT)" --features identity --bin pico4-xr-identity --bin frico-xr-probe
+	RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition 2024 -Zthreads=4 -Cpanic=abort --crate-type staticlib \
+		tests/identity_socket.rs -o "$(OUT_DIR)/identity_socket.a"
+	$(CC) $(CFLAGS_COMMON) -shared -fPIC -fvisibility=hidden -DFRICO_TEST_IPC -I"$(OUT_DIR)/oxr_inc" \
+		tests/mock_openxr_runtime.c "$(OUT_DIR)/identity_socket.a" -o "$(OUT_DIR)/identity_mock.so"
+	$(PYTHON) -B tests/standalone_identity.py "$(RUST_OUT)/debug/pico4-xr-identity" "$(OUT_DIR)/identity_mock.so" "$(RUST_OUT)/debug/frico-xr-probe"
+
+standalone-identity: $(OUT_DIR)/oxr_inc/openxr
+	sysroot="$$(RUSTUP_AUTO_INSTALL=0 $(RUSTC) --print sysroot)" && \
+		$(PROBE_CARGO_ENV) ZIG="$(ZIG)" GLIBC_TARGET="$(GLIBC_TARGET)" FRICO_BUILD_IDENTITY=1 \
+		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$(ARM64_LINK)" \
+		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(ARM64_RUSTFLAGS) -Cstrip=symbols --remap-path-prefix=$(CURDIR)=/frico/xr --remap-path-prefix=$$sysroot=/rust --remap-path-prefix=$(RUST_OUT)=/target" \
+		bash src/gnu-build.sh "$$sysroot" "$(abspath src)" "$(RUST_OUT)" "$(ARM64_GNU)" $(CARGO)
+	cp "$(RUST_OUT)/$(ARM64_GNU)/release/pico4-xr-identity" "$(OUT_DIR)/pico4-xr-identity"
+
 # Supplementary Android arm64-v8a JNI library, with the shared Rust core.
 android-arm64: $(OUT_DIR)/oxr_inc/openxr
 	@test -n "$(ANDROID_CC)" && test -x "$(ANDROID_CC)" || { echo "error: set ANDROID_NDK_HOME or ANDROID_CC for Android API $(ANDROID_API)" >&2; exit 1; }

@@ -52,14 +52,19 @@ def _verify(role: str, source: Path) -> bytes:
             payload, _ = load_trusted_dsp_runtime_payload(source)
         except DspHelperAssetError as exc:
             raise ValueError(str(exc)) from None
-    elif role == "standalone-session":
+    elif role in {"standalone-session", "identity"}:
         from frico_target.standalone_session import (
             StandaloneAssetError,
+            load_identity_client,
             load_trusted_standalone_helper,
         )
 
         try:
-            payload = load_trusted_standalone_helper(source)
+            payload = (
+                load_identity_client(source)
+                if role == "identity"
+                else load_trusted_standalone_helper(source)
+            )
         except StandaloneAssetError as exc:
             message = (
                 "Cannot read standalone helper."

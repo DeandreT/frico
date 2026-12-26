@@ -267,6 +267,18 @@ static const MockProfile k_profiles[] = {
         .extensions = k_exts_pico4,
         .extension_count = (uint32_t)(sizeof(k_exts_pico4) / sizeof(k_exts_pico4[0]))
     },
+#define PICO_CAPS(profile, available, orientation, position) { \
+        .id = profile, .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0'", \
+        .system_name = "Monado: PICO 4", .runtime_version = XR_MAKE_VERSION(25, 1, 0), \
+        .hmd_available = available, .orientation_tracking = orientation, \
+        .position_tracking = position, .rec_width = 2160, .rec_height = 2160, \
+        .max_width = 4096, .max_height = 4096 \
+    }
+    PICO_CAPS("pico4_orientation_only", true, true, false),
+    PICO_CAPS("pico4_position_only", true, false, true),
+    PICO_CAPS("pico4_neither", true, false, false),
+    PICO_CAPS("pico4_unavailable", false, true, true),
+#undef PICO_CAPS
     {
         .id = "pico4_monado_git_tag",
         .runtime_name = "Monado(XRT) by Collabora et al 'v25.1.0-41-g1234abc'",

@@ -117,17 +117,18 @@ make test EXTRA_ARGS='--suite target --suite native'
 
 Target discovery of `test_standalone_session.py` or
 `test_staging_and_system_handoff.py`, and native discovery of
-`test_optin_integrations.py`, use both the pinned DSP and standalone ELFs.
+`test_optin_integrations.py`, use the pinned DSP, standalone and XR identity ELFs.
 The standalone session tests alone also use a freshly compiled ARM64 Rust
 libtest in private scratch, and require Bubblewrap for the installed CLI
 fixture. Target DSP CLI, target safety, and firmware handoff tests use the
 DSP ELF. On x86-64 the ARM64 execution fixtures use the installed
 `/usr/bin/qemu-aarch64`; ARM64 runs the binaries natively.
 
-Set `FRICO_DSP_RUNTIME_BIN` or `FRICO_STANDALONE_SESSION_BIN` to reuse an
-exact pinned ELF. The runner verifies explicit files before building other
-missing fixtures. It builds missing release ELFs together once with the
+Set `FRICO_DSP_RUNTIME_BIN`, `FRICO_STANDALONE_SESSION_BIN` or `FRICO_XR_IDENTITY_BIN`
+to reuse exact pinned ELFs. The runner verifies explicit files and builds
+the missing static release ELFs together once with the
 [pinned nightly and cached AArch64 musl toolchain](../target/docs/pico4-standalone-rust.md#offline-asset),
+builds the missing GNU client with `make -C xr standalone-identity` when needed,
 then compiles the standalone libtest separately only when selected. Standard
 suite runs ignore inherited `DSP_RUNTIME_BIN`, `DSP_RUNTIME_RUNNER`, and
 `STANDALONE_SESSION_TEST_BIN`. The test runner removes its verified copies and

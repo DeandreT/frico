@@ -181,6 +181,7 @@ def validate_feature_consistency(
         )
 
     ss_helper = entry_map.get(standalone_session.STANDALONE_HELPER_REL)
+    client = entry_map.get(standalone_session.IDENTITY_REL)
     ss_unit = entry_map.get(standalone_session.STANDALONE_UNIT_REL)
     if "standalone" in feature_set:
         if ss_helper is None or ss_helper.kind != "file" or ss_helper.mode != 0o755:
@@ -191,7 +192,11 @@ def validate_feature_consistency(
             raise BundleVerifyError(
                 f"Feature 'standalone' requires regular 0644 /{standalone_session.STANDALONE_UNIT_REL}"
             )
-    elif ss_helper is not None or ss_unit is not None:
+        if client is None or client.kind != "file" or client.mode != 0o755:
+            raise BundleVerifyError(
+                "Feature 'standalone' requires regular 0755 identity client"
+            )
+    elif ss_helper is not None or ss_unit is not None or client is not None:
         raise BundleVerifyError(
             "Unexpected standalone session helper or unit without 'standalone' feature"
         )

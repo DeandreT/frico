@@ -77,11 +77,13 @@ def make_static_aarch64_exec(tag: bytes) -> bytes:
 @contextmanager
 def helper_pin_env(tmp_dir: Path) -> Generator[None, None, None]:
     """Use real pinned ARM64 helpers when provided, or synthetic static AArch64 ELFs offline."""
-    _, target_stager, _ = import_frico_target()
+    _, target_stager, target_verifier = import_frico_target()
     from frico_target import dsp_helper_asset, standalone_session
 
-    if os.environ.get(dsp_helper_asset.DSP_RUNTIME_INPUT_ENV) and os.environ.get(
-        standalone_session.STANDALONE_INPUT_ENV
+    if (
+        os.environ.get(dsp_helper_asset.DSP_RUNTIME_INPUT_ENV)
+        and os.environ.get(standalone_session.STANDALONE_INPUT_ENV)
+        and os.environ.get(standalone_session.IDENTITY_ENV)
     ):
         yield
         return
@@ -92,6 +94,9 @@ def helper_pin_env(tmp_dir: Path) -> Generator[None, None, None]:
     ss_path = tmp_dir / "synthetic-standalone-session"
     dsp_path.write_bytes(dsp_bytes)
     ss_path.write_bytes(ss_bytes)
+    client_path = tmp_dir / "synthetic-identity"
+    client_bytes = b"fixture identity client"
+    client_path.write_bytes(client_bytes)
     os.chmod(dsp_path, 0o755)
     os.chmod(ss_path, 0o755)
 
@@ -112,11 +117,26 @@ def helper_pin_env(tmp_dir: Path) -> Generator[None, None, None]:
         )
         stack.enter_context(mock.patch.object(target_stager, "STANDALONE_RUST", ss_id))
         stack.enter_context(
+            mock.patch.object(target_verifier, "STANDALONE_RUST", ss_id)
+        )
+        stack.enter_context(
+            mock.patch.object(
+                standalone_session,
+                "IDENTITY_CLIENT",
+                standalone_session.AssetIdentity(
+                    hashlib.sha256(client_bytes).hexdigest(),
+                    len(client_bytes),
+                    "aarch64",
+                ),
+            )
+        )
+        stack.enter_context(
             mock.patch.dict(
                 os.environ,
                 {
                     dsp_helper_asset.DSP_RUNTIME_INPUT_ENV: str(dsp_path),
                     standalone_session.STANDALONE_INPUT_ENV: str(ss_path),
+                    standalone_session.IDENTITY_ENV: str(client_path),
                 },
             )
         )

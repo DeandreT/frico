@@ -213,6 +213,9 @@ KNOWN_OVERLAY_CONFLICT_GUIDANCE: dict[str, str] = {
         "Opt-in PICO 4 Wi-Fi backend drop-in must never replace an existing base file; inspect the existing "
         "NetworkManager drop-in and keep stock files untouched."
     ),
+    "usr/libexec/frico/pico4-xr-identity": (
+        "Opt-in standalone identity client conflicts with an existing base file."
+    ),
     "usr/libexec/frico/pico4-monado-standalone": (
         "Opt-in standalone Monado launcher conflicts with an existing file in base; review before merging."
     ),

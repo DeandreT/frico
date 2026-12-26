@@ -34,8 +34,9 @@ const STANDALONE_HELPER_REL: &str = "usr/libexec/frico/pico4-monado-standalone";
 const STANDALONE_UNIT_REL: &str = "usr/lib/systemd/user/frico-pico4-monado.service";
 const DSP_HELPER_REL: &str = "usr/libexec/frico/pico4-dsp-runtime";
 
-/// Compile-time table matching NATIVE_KEY_DIGEST_CHECKS in _native_boot_contract.py (bits 0..14).
-const KEY_DIGESTS: [(&str, &str); 15] = [
+const IDENTITY_REL: &str = "usr/libexec/frico/pico4-xr-identity";
+/// Compile-time table matching NATIVE_KEY_DIGEST_CHECKS in _native_boot_contract.py (bits 0..15).
+const KEY_DIGESTS: [(&str, &str); 16] = [
     ("usr/lib/systemd/systemd", "FRICO_NATIVE_SYSTEMD_SHA256"),
     ("usr/lib/libsystemd.so.0.40.0", "FRICO_NATIVE_LIBSYSTEMD_SHA256"),
     ("usr/lib/libc.so.6", "FRICO_NATIVE_LIBC_SHA256"),
@@ -51,6 +52,7 @@ const KEY_DIGESTS: [(&str, &str); 15] = [
     (STANDALONE_HELPER_REL, "FRICO_NATIVE_STANDALONE_HELPER_SHA256"),
     (STANDALONE_UNIT_REL, "FRICO_NATIVE_STANDALONE_UNIT_SHA256"),
     (DSP_HELPER_REL, "FRICO_NATIVE_DSP_HELPER_SHA256"),
+    (IDENTITY_REL, "FRICO_NATIVE_XR_IDENTITY_SHA256"),
 ];
 
 /// Compile-time table matching NATIVE_LD_LIST_BASE_TARGETS + NATIVE_LD_LIST_XR_EXTENDED_TARGETS (bits 0..11).
@@ -113,7 +115,7 @@ impl ProbeConfig {
         }
         let digest_mask = u16::from_str_radix(digest_hex, 16).ok()?;
         let ld_mask = u16::from_str_radix(ld_hex, 16).ok()?;
-        if digest_mask >= (1 << KEY_DIGESTS.len()) || ld_mask >= (1 << LD_TARGETS.len()) {
+        if ld_mask >= (1 << LD_TARGETS.len()) {
             return None;
         }
 
@@ -135,7 +137,7 @@ impl ProbeConfig {
             *slot = true;
         }
         // Refuse digest bits for opt-in helpers unless the matching capability flag is set.
-        if !standalone && (digest_mask & ((1 << 12) | (1 << 13)) != 0) {
+        if !standalone && (digest_mask & ((1 << 12) | (1 << 13) | (1 << 15)) != 0) {
             return None;
         }
         if !dsp && (digest_mask & (1 << 14) != 0) {
@@ -278,7 +280,12 @@ fn parse_probe_mode(env_mode: Option<&str>, cmdline: &str) -> String {
     sanitize_single_line(&mode, 32)
 }
 
-fn check_root_cleanliness(root: &Path, standalone: bool, dsp: bool) -> (bool, Vec<String>) {
+fn check_root_cleanliness(
+    root: &Path,
+    standalone: bool,
+    dsp: bool,
+    identity: bool,
+) -> (bool, Vec<String>) {
     let mut dirty = Vec::new();
     for rel in CLEANLINESS_ABSENT_PATHS {
         if fs::symlink_metadata(root.join(rel)).is_ok() {
@@ -289,6 +296,9 @@ fn check_root_cleanliness(root: &Path, standalone: bool, dsp: bool) -> (bool, Ve
     let mut allowed: Vec<&str> = Vec::new();
     if standalone {
         allowed.push(STANDALONE_HELPER_REL);
+        if identity {
+            allowed.push(IDENTITY_REL);
+        }
     }
     if dsp {
         allowed.push(DSP_HELPER_REL);
@@ -592,7 +602,12 @@ fn execute_probe(
         root_m.fstype == "ext4" && root_write_rc != 0
     };
 
-    let (clean_ok, dirty) = check_root_cleanliness(root, config.standalone, config.dsp);
+    let (clean_ok, dirty) = check_root_cleanliness(
+        root,
+        config.standalone,
+        config.dsp,
+        config.digest_mask & (1 << 15) != 0,
+    );
     writeln!(out, "FRICO_NATIVE_ROOT_CLEAN={}", u8::from(clean_ok))?;
     writeln!(out, "FRICO_NATIVE_ROOT_DIRTY_PATHS={}", dirty.join(" "))?;
 
@@ -791,6 +806,27 @@ mod tests {
     }
 
     #[test]
+    fn identity_digest_requires_standalone_and_coexists_with_dsp() {
+        let both = ProbeConfig::parse(&[
+            "strict",
+            "--digests=f000",
+            "--ld=000",
+            "--standalone",
+            "--dsp",
+        ])
+        .unwrap();
+        assert_eq!(both.digest_mask, 0xf000);
+        assert_eq!(
+            KEY_DIGESTS[15],
+            (IDENTITY_REL, "FRICO_NATIVE_XR_IDENTITY_SHA256")
+        );
+        assert!(ProbeConfig::parse(&["strict", "--digests=8000", "--ld=000", "--dsp"]).is_none());
+        assert!(
+            ProbeConfig::parse(&["strict", "--digests=f000", "--ld=000", "--standalone"]).is_none()
+        );
+    }
+
+    #[test]
     fn config_rejects_unknown_flags_out_of_range_masks_and_capability_mismatch() {
         assert_eq!(
             ProbeConfig::parse(&["strict", "--digests=7fff", "--ld=fff", "--standalone", "--dsp"]),
@@ -804,8 +840,11 @@ mod tests {
                 ext_driver: false,
             })
         );
-        // Bit 15 out of range
-        assert_eq!(ProbeConfig::parse(&["strict", "--digests=8000", "--ld=000"]), None);
+        // Bit 15 requires standalone.
+        assert_eq!(
+            ProbeConfig::parse(&["strict", "--digests=8000", "--ld=000"]),
+            None
+        );
         // Uppercase hex rejected
         assert_eq!(ProbeConfig::parse(&["strict", "--digests=000F", "--ld=000"]), None);
         // Standalone digest bit without --standalone rejected
@@ -834,6 +873,9 @@ mod tests {
 
         // Legacy clean root
         let r_leg = temp_root("clean-leg");
+        let check_root_cleanliness = |path: &Path, standalone, dsp| {
+            super::check_root_cleanliness(path, standalone, dsp, false)
+        };
         assert_eq!(check_root_cleanliness(&r_leg, false, false), (true, vec![]));
         write_file(&r_leg.join(DSP_HELPER_REL), 0o755);
         assert!(!check_root_cleanliness(&r_leg, false, false).0);
@@ -856,6 +898,11 @@ mod tests {
         // Mixed passes once standalone helper is present with exact modes
         write_file(&r_leg.join(STANDALONE_HELPER_REL), 0o755);
         assert_eq!(check_root_cleanliness(&r_leg, true, true), (true, vec![]));
+        assert!(!super::check_root_cleanliness(&r_leg, true, true, true).0);
+        write_file(&r_leg.join(IDENTITY_REL), 0o755);
+        assert!(super::check_root_cleanliness(&r_leg, true, true, true).0);
+        assert!(!check_root_cleanliness(&r_leg, true, true).0);
+        fs::remove_file(r_leg.join(IDENTITY_REL)).unwrap();
         // Symlinked helper refused
         fs::remove_file(r_leg.join(DSP_HELPER_REL)).unwrap();
         symlink("pico4-monado-standalone", r_leg.join(DSP_HELPER_REL)).unwrap();

@@ -71,6 +71,12 @@ class NativeBootDspCases(unittest.TestCase):
             "size": ss.STANDALONE_UNIT.size,
             "sha256": unit_sha,
         }
+        client = {
+            **valid_sa_helper,
+            "path": "/" + ss.IDENTITY_REL,
+            "size": ss.IDENTITY_CLIENT.size,
+            "sha256": ss.IDENTITY_CLIENT.sha256,
+        }
 
         # 1. Legacy disk (no DSP helper, no standalone pair) passes without loading DSP pins.
         man_legacy = _make_clean_ext4_manifest(
@@ -90,7 +96,7 @@ class NativeBootDspCases(unittest.TestCase):
         man_sa_only = _make_clean_ext4_manifest(
             with_mount_bin=True,
             with_empty_machine_id=True,
-            extra_entries=[libexec_dir, valid_sa_helper, valid_sa_unit],
+            extra_entries=[libexec_dir, valid_sa_helper, valid_sa_unit, client],
         )
         with mock.patch(
             "frico_vm.native_boot._import_frico_target_dsp_helper_asset",
@@ -157,7 +163,13 @@ class NativeBootDspCases(unittest.TestCase):
         man_mixed = _make_clean_ext4_manifest(
             with_mount_bin=True,
             with_empty_machine_id=True,
-            extra_entries=[libexec_dir, valid_dsp, valid_sa_helper, valid_sa_unit],
+            extra_entries=[
+                libexec_dir,
+                valid_dsp,
+                valid_sa_helper,
+                valid_sa_unit,
+                client,
+            ],
         )
         m_errs, m_caps, m_digests, _, _ = audit_native_ext4_manifest(man_mixed)
         self.assertEqual(

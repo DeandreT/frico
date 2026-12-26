@@ -1,10 +1,11 @@
 # Standalone Monado helper
 
 The `device-tools` binary `standalone-session` installs as
-`/usr/libexec/frico/pico4-monado-standalone` with mode `0755`. The existing
-`/usr/lib/systemd/user/frico-pico4-monado.service` remains byte-identical,
-mode `0644`, with no `[Install]` section or automatic activation. Both paths
-are staged only with `--include-standalone-session`.
+`/usr/libexec/frico/pico4-monado-standalone` with mode `0755`. The separately
+pinned GNU ARM64 client `/usr/libexec/frico/pico4-xr-identity` (`0755`) and
+`/usr/lib/systemd/user/frico-pico4-monado.service` (`0644`) accompany it only
+with `--include-standalone-session`. The unit has no `[Install]` section or
+automatic activation. The base continues to exclude diagnostic executables.
 
 The helper reads the installed root, checks the ordinary user and PICO 4
 board, and checks the required runtime, device access and power telemetry.
@@ -24,6 +25,33 @@ Under `frico-pico4-monado.service` it stays in the foreground and supervises
 the fixed wrapper, which execs Monado. A direct invocation outside that unit
 retains the original `exec` behavior and has **launch checks only**. Unknown
 membership blocks launch. Neither reporting mode starts a monitor.
+
+The manual unit uses `Type=notify`, `NotifyAccess=main` and a 90-second
+start limit including preflight. After spawning the wrapper, the supervisor
+starts power observation immediately and gives the client at most 60 seconds
+of monotonic time. The wrapper uses `exec /usr/bin/monado-service`, preserving
+its PID. The client waits for `$XDG_RUNTIME_DIR/monado_comp_ipc`, opens
+`/usr/lib/libopenxr_loader.so.1` with the fixed Monado runtime manifest and
+queries instance and HMD system properties without creating a session.
+
+The client requires a recognized Monado runtime and an exact `Monado: PICO 4`
+system. The same successful `xrGetSystemProperties` report must explicitly
+advertise both orientation and position tracking. Missing properties or either
+flag being false block startup. The diagnostic `--require-pico4` option
+continues to check identity alone.
+While that instance lives, the client requires a new connected Unix socket
+at the expected path with `SO_PEERCRED` matching the foreground PID and
+effective UID. It rejects inherited or ambiguous matching connections and
+searches only descriptors 0–1023. The supervisor sends `READY=1` after
+success, a protected power sample and a final check that Monado is alive.
+Neither service child receives the notification socket variable.
+
+Stock Monado can choose `Monado: Simulated HMD` after a failed sensor probe
+or retain the PICO name with only IMU orientation if SLAM creation fails.
+Both cases fail the startup check. Clients should wait for the unit start
+job to succeed; the socket can appear earlier. These reported capabilities
+do not establish ongoing tracking, actual poses, their provenance, SSC
+streaming, Basalt convergence or rendering.
 
 The supervisor reads battery capacity, status and temperature, checks both
 system services and their main processes, and checks the fan daemon's
@@ -47,10 +75,12 @@ waiting on the reader or starting another. It never opens the fan UART.
   must publish fresh awake state. The battery service has no heartbeat;
   its process and readable properties cannot prove forward progress.
 
-The supervisor returns the child's exit code (128 plus signal on signal
-death). On protection failure it sends TERM only to its unreaped foreground
-child, escalates to KILL after three seconds if needed, and allows up to
-eight seconds total for cleanup before returning 2. Ordinary unit stop
+After readiness the supervisor returns the child's exit code (128 plus signal
+on signal death). Before readiness even a clean service exit fails startup.
+Identity failure, timeout, failed notification or loss of protection stops
+both owned children. They share one cleanup deadline: TERM, KILL after three
+seconds if needed, and up to eight seconds total to reap before returning 2.
+Ordinary unit stop
 uses systemd's existing control-group termination and ten-second timeout.
 The unit never restarts automatically. A separate XR client may continue
 running after losing Monado. This guard cannot guarantee airflow, timely
@@ -109,15 +139,20 @@ cargo +nightly build --manifest-path rust/Cargo.toml --package device-tools \
   --config 'profile.release.panic="abort"'
 unset CARGO_ENCODED_RUSTFLAGS
 export FRICO_STANDALONE_SESSION_BIN="$PRIVATE_WORK_DIR/cargo/aarch64-unknown-linux-musl/release/standalone-session"
+make -C xr standalone-identity OUT_DIR="$PRIVATE_WORK_DIR/identity"
+export FRICO_XR_IDENTITY_BIN="$PRIVATE_WORK_DIR/identity/pico4-xr-identity"
 ```
 
-Every new `--include-standalone-session` stage checks both this exact static
-AArch64 ELF (`FRICO_STANDALONE_SESSION_BIN`) and the
+The client uses the XR GNU build with matching nightly `rust-src`, Zig,
+libclang and Khronos headers. Its runtime dependencies are `libc.so.6`,
+`libdl.so.2` and the dynamically loaded OpenXR loader. The supervisor stays
+static musl. Every new `--include-standalone-session` stage checks the
+supervisor, identity client and the
 [current pinned DSP ELF](pico4-dsp-runtime.md#offline-build-and-staging)
 (`FRICO_DSP_RUNTIME_BIN`). Only `--profile default` (including
 `frico_native build`) installs the DSP helper. `--profile xr-core` and
 custom package selections require it as an input and omit it from the overlay.
-Read-only verification needs neither local ELF. It has independent
+Read-only verification needs no local ELFs. It has independent
 digest, byte-length, mode and ELF-role checks. It does not use the staging
 environment variable or trust a digest merely because it appears in the
 manifest. Previous Rust helpers and the historical Python helpers from
@@ -128,8 +163,8 @@ verification by their exact identities.
 
 Run as an ordinary Linux user with the installed pinned nightly, mold,
 Bubblewrap, CPython 3.15.3, and (on x86-64) `qemu-aarch64`. Export
-`FRICO_STANDALONE_SESSION_BIN` as above and `FRICO_DSP_RUNTIME_BIN` from
-the DSP recipe. Those two inputs are also required by
+`FRICO_STANDALONE_SESSION_BIN` and `FRICO_XR_IDENTITY_BIN` as above and
+`FRICO_DSP_RUNTIME_BIN` from the DSP recipe. Those inputs are also required by
 `target/tests/test_staging_and_system_handoff.py` and
 `native/tests/test_optin_integrations.py`. Target staging verification
 and the native suite also use the usual `FRICO_RS_BIN` artifact verifier.
@@ -160,6 +195,14 @@ real installed ELF must refuse regular and FIFO device placeholders in
 Bubblewrap. Packaging tests check the exact historical registrations and
 reject substituted bytes. No Git checkout or legacy helper source is
 needed. The standalone production ELF has no fixture interface.
+
+`make -C xr test-standalone-identity OUT_DIR="$PRIVATE_WORK_DIR/identity-test"`
+exercises the host client with the installed Khronos loader and a mock whose
+socket exists only for the instance lifetime. It covers the correct and wrong
+peer PIDs, simulated and unknown headsets, unavailable properties and all
+four tracking flag combinations. It checks the diagnostic CLI separately
+with the same partial-capability fixtures. The Rust
+guard tests exercise notification and cleanup separately.
 
 ### Installed lifecycle in an isolated ARM64 guest
 

@@ -19,8 +19,10 @@ import re
 
 from .dsp_helper_asset import DSP_RUNTIME_HELPER_REL
 from .standalone_session import (
+    IDENTITY_REL,
     STANDALONE_HELPER_REL,
     STANDALONE_UNIT_REL,
+    standalone_asset_identity,
     validate_standalone_helper_content,
     validate_standalone_unit_content,
 )
@@ -163,7 +165,10 @@ def check_path_safety(
         violations.append(
             f"/{rel_path} blocked by safety policy (systemd user unit file; avoid service auto-startup)"
         )
-    if rel_path == STANDALONE_HELPER_REL and not allow_opt_in_standalone_session:
+    if (
+        rel_path in (STANDALONE_HELPER_REL, IDENTITY_REL)
+        and not allow_opt_in_standalone_session
+    ):
         violations.append(
             f"/{rel_path} blocked unless opt-in standalone session is explicitly enabled"
         )
@@ -232,6 +237,14 @@ def scan_file_content_safety(
         return [
             f"/{rel_path}: manual DSP runtime helper not permitted for this profile"
         ]
+    if rel_path == IDENTITY_REL:
+        import hashlib
+
+        if not allow_opt_in_standalone_session or not standalone_asset_identity(
+            rel_path, hashlib.sha256(data).hexdigest(), len(data)
+        ):
+            return [f"/{rel_path}: expected opt-in pinned identity client"]
+        return []
     if rel_path == STANDALONE_HELPER_REL:
         if not allow_opt_in_standalone_session:
             return [f"/{rel_path}: opt-in standalone helper not enabled"]

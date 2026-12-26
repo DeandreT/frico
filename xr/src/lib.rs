@@ -20,6 +20,8 @@ mod ffi {
 mod labels;
 mod loader;
 mod probe;
+#[cfg(feature = "identity")]
+pub use probe::standalone_identity;
 mod queries;
 mod report;
 

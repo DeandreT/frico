@@ -13,8 +13,12 @@ import stat
 import struct
 
 STANDALONE_HELPER_REL = "usr/libexec/frico/pico4-monado-standalone"
+IDENTITY_REL = "usr/libexec/frico/pico4-xr-identity"
+IDENTITY_ENV = "FRICO_XR_IDENTITY_BIN"
 STANDALONE_UNIT_REL = "usr/lib/systemd/user/frico-pico4-monado.service"
-STANDALONE_SESSION_PATHS = frozenset({STANDALONE_HELPER_REL, STANDALONE_UNIT_REL})
+STANDALONE_SESSION_PATHS = frozenset(
+    {STANDALONE_HELPER_REL, STANDALONE_UNIT_REL, IDENTITY_REL}
+)
 STANDALONE_REQUIRED_PACKAGES = frozenset(
     {"pico4-monado", "pico4-basalt", "pico4-session", "pico4-power"}
 )
@@ -33,16 +37,28 @@ class AssetIdentity:
 
 
 # Independent pins. A manifest or supplied file never selects a new trusted identity.
+IDENTITY_CLIENT = AssetIdentity(
+    "4564745004d72d75cb328bd68bdea9ef331bc85365708e63f8bd11947e213b69", 25016, "aarch64"
+)
 STANDALONE_RUST = AssetIdentity(
+    "854174e50e932d6ab8d77de066925d3fe04b379b483f3d47f13aab5a423256db",
+    660808,
+    "aarch64",
+)
+STANDALONE_UNIT = AssetIdentity(
+    "d7971e3bba69e382479845c5e121462b52d929fd0e1eee46f6fc8021483dfd1b", 1356, None
+)
+_POWER_ONLY = AssetIdentity(
     "683e48fbb666bbc23480ea9eb46f08887b2988587a4d9c963fb0f59f25e4cb16",
     656520,
     "aarch64",
 )
-STANDALONE_UNIT = AssetIdentity(
+_PREVIOUS_UNIT = AssetIdentity(
     "94cc6b2065dd5c0bc87d4f061b9afd00476b8f5be6afe497b626b03653947a98", 1319, None
 )
 # Previously staged Rust helpers; verify existing stages, never select them for new staging.
 _PREVIOUS_RUST_HELPERS = (
+    _POWER_ONLY,
     AssetIdentity(
         "b1d826ad2d3768b13753e6b2c92ca5e6a746aadf2dbc369bbb9f9dabd5e3db1e",
         607512,
@@ -95,7 +111,9 @@ def standalone_asset_identity(
     if relative_path == STANDALONE_HELPER_REL:
         candidates = (STANDALONE_RUST, *_PREVIOUS_RUST_HELPERS, *_LEGACY_HELPERS)
     elif relative_path == STANDALONE_UNIT_REL:
-        candidates = (STANDALONE_UNIT,)
+        candidates = (STANDALONE_UNIT, _PREVIOUS_UNIT)
+    elif relative_path == IDENTITY_REL:
+        candidates = (IDENTITY_CLIENT,)
     else:
         return None
     return next(
@@ -146,6 +164,29 @@ def validate_standalone_helper_content(data: bytes | str) -> list[str]:
     if identity.elf_arch is not None and not _static_aarch64_exec(raw):
         return [f"/{STANDALONE_HELPER_REL}: expected a static AArch64 executable"]
     return []
+
+
+def load_identity_client(source: Path | None = None) -> bytes:
+    """Only accept the production GNU client, never the diagnostic CLI."""
+    from frico_target._imports import read_verified_helper
+
+    if source is None:
+        configured = os.environ.get(IDENTITY_ENV)
+        if not configured:
+            raise StandaloneAssetError(
+                f"Set {IDENTITY_ENV} to the pinned offline-built identity client."
+            )
+        source = Path(configured)
+    try:
+        if not stat.S_ISREG(source.lstat().st_mode):
+            raise ValueError
+        return read_verified_helper(
+            source, sha256=IDENTITY_CLIENT.sha256, size=IDENTITY_CLIENT.size
+        )
+    except (OSError, ValueError, ImportError):
+        raise StandaloneAssetError(
+            "Expected pinned ARM64 OpenXR identity client."
+        ) from None
 
 
 def load_trusted_standalone_helper(source: Path | None = None) -> bytes:
@@ -228,7 +269,9 @@ ConditionPathExists=/usr/libexec/pico4/battery-guard
 Conflicts=steamvr.service gamescope-session.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=90
 ExecStart=/usr/libexec/frico/pico4-monado-standalone
 Restart=no
 TimeoutStopSec=10
