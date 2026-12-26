@@ -1,0 +1,2 @@
+# A late connector gets another attempt. Never reprobe on a DRM change event.
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card*-DSI-*", DRIVERS=="msm_dpu", TAG+="systemd", ENV{SYSTEMD_WANTS}+="frico-pico4-panel.service"

@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# Phoenix exposes one DSI connector: the master of the bonded pair.
+set -eu
+shopt -s nullglob
+
+reason="no MSM DSI connector"
+next_probe=0
+for ((attempt = 0; attempt < 21; attempt++)); do
+    if ((attempt)); then sleep 0.25; fi
+    for connector in /sys/class/drm/card*-DSI-*; do
+        name=${connector##*/}
+        [[ $name =~ ^card[0-9]+-DSI-[0-9]+$ ]] || continue
+        card=/sys/class/drm/${name%%-*}
+        [[ $card/device/driver -ef /sys/bus/platform/drivers/msm_dpu ]] || continue
+        reason="$name: incomplete connector attributes"
+        [[ -r $connector/status && -r $connector/modes && -r $connector/enabled ]] || continue
+        status=$(<"$connector/status")
+        mapfile -t modes < "$connector/modes"
+        for mode in "${modes[@]}"; do
+            if [[ $status == connected && $mode == 4320x2160 ]]; then
+                echo "$name: connected with bonded 4320x2160 mode"
+                exit 0
+            fi
+        done
+        reason="$name: status=$status, no connected 4320x2160 mode"
+        [[ $status == unknown || $status == connected ]] || continue
+        # Never disturb an attached encoder, even with a stale mode list.
+        if [[ $(<"$connector/enabled") != disabled ]]; then
+            reason+="; leaving encoder untouched"
+            continue
+        fi
+        # Allow registration to finish and recheck the cache after each probe.
+        if ((attempt >= next_probe && attempt < 20)); then
+            echo "$reason; requesting detection"
+            echo detect > "$connector/status"
+            next_probe=$((attempt + 4))
+        fi
+    done
+done
+echo "PICO 4 panel probe failed: $reason" >&2
+exit 1
