@@ -147,13 +147,14 @@ PY
         logs+=(bootstrap.log)
     fi
     stat -c 'PREFIX %i %u %n' "$WINEPREFIX"
-    export WINEDEBUG="$WINEDEBUG,+process,+steam,+winebus,+plugplay"
+    export WINEDEBUG="$WINEDEBUG,+process,+steam,+winebus,+plugplay,+service,+winedevice"
     rc=0
+    echo CLOCK-START
     timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >"$3.log" 2>&1 || rc=$?
     echo "WRAPPER-EXIT $rc"
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
     echo GAMEPAD-DRAINED
-    grep -HiE 'err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|IoSetDeviceInterfaceState.*IG_.*enable 1' "${logs[@]}" "$3.log" || :
+    grep -HiE 'err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|IoSetDeviceInterfaceState.*IG_|(Loaded|Unloaded module) .*\\(winebus|winexinput)\.sys|process_send_start_message .*L"(PlugPlay|winebus|wineusb|winebth)"|service_start returning|service group .*stopped|control dispatcher exited' "${logs[@]}" "$3.log" || :
     cat "$WINEPREFIX/drive_c/pad.log"
     [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]
     exit 0
