@@ -47,3 +47,44 @@ server exits before the application runs. A PlugPlay start error there
 cannot establish whether the next server registers the controller.
 This check covers a preconnected gamepad, independently of Steam Input,
 OpenVR hand actions and physical controllers.
+
+## Cold application launch on installed Phoenix
+
+Follow the [installed Phoenix variant](PERSISTENCE.md#installed-phoenix-variant)
+with the same private software stack and two ordinary starts. Replace the
+preference and title inputs with `gamepad.exe` and `gamepad.py`. Keep the
+guard and executable `/run/check`. Use the stock `check.sh` here: put the
+linked offline interface checks in a root-owned, readable `/run/no-network`
+and run them before mounting the probe disk. Keep `-nic none`.
+
+Phoenix has built-in `uinput` and `evdev`. Use the running system udev
+daemon. **Skip the Debian ownership change and custom udev rule.** After
+graphical startup, stage `/run/gamepad.exe` and `/run/gamepad.py` and
+prepare the private runtime directory and software libraries as above.
+From the guest-only observer, with `phase` set to `seed` on the fresh
+boot and `readback` on cold reuse, run:
+
+```bash
+cd /home/steamos
+timeout -k 10 880 env -i PATH=/usr/bin:/bin HOME=/home/steamos \
+  USER=steamos LOGNAME=steamos LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/probe-runtime \
+  setpriv --reuid=steamos --regid=steamos --init-groups bash -eu -c '
+    export LD_LIBRARY_PATH="$HOME/sw" LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
+    exec python3 -IBu /run/gamepad.py "$1"
+  ' _ "$phase" 3>/dev/uinput
+```
+
+Only the producer needs the observer to open descriptor 3. It makes the
+descriptor non-inheritable before starting any children. Compare `EVENT`
+with `RUNTIME-EVENT`: the same device number must open inside SteamRT.
+Compare the prefix inode and generation on both detached partitions.
+The second boot archives the first client's markers under `seed-` names
+and skips `getcompatpath` and its separate server lifetime.
+
+Check `bootstrap.log`, `gamepad.log` and `gamepad-reuse.log` independently.
+Compare HID interface enablement, any subsequent unload of `winexinput.sys`
+or `winebus.sys`, the client load and the first Windows state. A transient
+interface alone cannot pass. Exit 20 means the first state never matched;
+inspect `drive_c/pad.log` for API selection and actual values. Preserve
+the failure code and check passive drain and ordinary shutdown even when
+the application cannot see the controller.
