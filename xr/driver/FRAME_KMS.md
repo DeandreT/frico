@@ -100,6 +100,48 @@ shutdown the services can stop before SteamVR. Unit ordering alone cannot
 confirm a live Pulse context throughout logout. Keep the manual readiness
 check confined to this guest.
 
+### Connected shutdown under the Frame user manager
+
+Use a separate, offline [virtual seat](../../bringup/full/virtual-seat.md)
+with a fresh home and the same pinned simulated provider and observer. Boot
+the installed systemd as PID 1. Omit the manual session script and its audio
+daemons. Keep the stock user sockets, WirePlumber, SteamOS Manager, SteamVR
+audio ordering and the board audio overlay's user dependencies. Exclude
+hardware-only helpers, including microphone mute and speaker volume.
+
+1. Load the Debian guest's `uinput` and `evdev` modules before login. Wait for
+   udev and check `uaccess` on `/dev/uinput`. Use a system service with
+   `User=steamos`, `PAMName=login`, `StandardInput=tty-force` and
+   `TTYPath=/dev/tty1`, as in the [local login fixture](../../bringup/radios/fixture/wifi-station.service).
+   Keep the login open. Inside it, require `loginctl show-session self` to
+   report active, local `seat0` on `tty1` and verify a write-only open of
+   `/dev/uinput` succeeds before session services start. Let logind manage
+   access. A seatless manager can stall during screen-reader setup.
+2. In the guest only, run authenticated Xvfb as `gamescope-session.service`
+   and retain its vendor wants. Use the selector with `bin/linuxarm64/vrserver`
+   and the simulated WinMR settings as the SteamVR service's main process.
+   Clear the compositor startup, charger and display cleanup commands. Keep
+   the original `ExecStop` and timeout. Append a success marker as a second
+   `ExecStop` and capture `SERVICE_RESULT`, `EXIT_CODE` and `EXIT_STATUS` in
+   `ExecStopPost` outside the ephemeral user runtime directory.
+3. Require the Pulse socket before SteamVR starts. Check for a ready Pulse
+   context in the server log and match `steamvr.service`'s `MainPID` to
+   `application.process.id` in `pactl list clients`. Check the user SteamOS
+   Manager and audio services are active. Run `probe --wait-quit` as the
+   guest user from a separate system service outside the manager being
+   stopped. Wait for `FRAME-WAIT-QUIT` after the pose checks.
+4. End the PAM login and stop `user@1000.service` from the guest system
+   manager. Compare `journalctl -b -o short-monotonic` service stops and
+   socket closures. Distinguish a connected client losing Pulse during
+   logout from one that never connected. Require the launcher-initiated
+   quit in the server log, `FRAME-QUIT`, observer exit zero, completed
+   audio cleanup, graceful server exit and `success exited 0` for the
+   service. Check the manager result and individual unit timeouts separately.
+
+This exercises the packaged stop command with a connected background
+client. It bypasses the compositor-dependent `vrcmd` waiter and does not
+test presentation or physical audio.
+
 ### Display launch
 
 The display run uses `bin/linuxarm64/vrstartup`. Inspect the compositor

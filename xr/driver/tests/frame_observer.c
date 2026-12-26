@@ -92,7 +92,8 @@ static int observe(struct VR_IVRSystem_FnTable *system, bool ongoing) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--ongoing")))
+    bool wait_quit = argc == 2 && !strcmp(argv[1], "--wait-quit");
+    if (argc > 2 || (argc == 2 && !wait_quit && strcmp(argv[1], "--ongoing")))
         return 2;
     setbuf(stdout, NULL);
     void *api = dlopen("/opt/steamvr/bin/linuxarm64/libopenvr_api.so", RTLD_NOW);
@@ -112,7 +113,17 @@ int main(int argc, char **argv) {
         (struct VR_IVRSystem_FnTable *)get("FnTable:IVRSystem_023", &error);
     printf("FRAME-API %d\n", error);
     int result = system && !error ? observe(system, argc == 2) : 8;
-    if (!result && argc == 2) {
+    if (!result && wait_quit) {
+        puts("FRAME-WAIT-QUIT");
+        result = 12;
+        for (int i = 0; i < 350; i++) {
+            if (quitting(system)) {
+                result = 0;
+                break;
+            }
+            usleep(100000);
+        }
+    } else if (!result && argc == 2) {
         for (int i = 0; i < 40 && !result; i++) {
             if (quitting(system))
                 result = 11;
