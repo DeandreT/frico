@@ -18,6 +18,9 @@ from storage import verity_digest
 
 GIB = 1 << 30
 MIB = 1 << 20
+# Fresh /home grew to 4.16 GiB during one Steam update. Allow additional
+# room for writable system growth; this is a planning estimate, not a cap.
+DEFAULT_RESERVE_MIB = 6144
 
 
 @dataclass(frozen=True)
@@ -155,6 +158,7 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
     while pages > 1:
         pages = (pages + 127) // 128
         tree += pages * block
+    remaining = available - tree - MIB - reserve
     return {
         **asdict(target),
         "boot_image_bytes": boot_size,
@@ -163,7 +167,8 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
         "unprivileged_free_bytes": available,
         "verity_tree_bytes": tree,
         "system_reserve_bytes": reserve,
-        "estimated_library_bytes": max(0, available - tree - MIB - reserve),
+        "system_shortfall_bytes": max(0, -remaining),
+        "estimated_library_bytes": max(0, remaining),
         "boot_sha256": file_hash(media / "boot.img"),
         "root_sha256": pin,
     }
@@ -177,7 +182,12 @@ def main() -> None:
     choice.add_argument("--dedicated-bytes", type=int)
     parser.add_argument("--media", type=Path)
     parser.add_argument("--root", type=Path)
-    parser.add_argument("--reserve-mib", type=int, default=2048)
+    parser.add_argument(
+        "--reserve-mib",
+        type=int,
+        default=DEFAULT_RESERVE_MIB,
+        help="budget for future Steam setup, updates and system growth (default: %(default)s MiB)",
+    )
     args = parser.parse_args()
     target = layout(args.geometry, args.dedicated_bytes)
     if (args.media is None) != (args.root is None):

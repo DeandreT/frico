@@ -66,7 +66,7 @@ python3 "$F/pack.py" --bundle "$BUNDLE" --layer "$LAYER" \
   --firmware "$FIRMWARE_STAGE" --overlay "$SESSION" \
   --state-gib "$SIZE" --output "$MEDIA"
 python3 "$F/provision.py" --geometry "$GEOMETRY" --dedicated-bytes "$CAPACITY" \
-  --media "$MEDIA" --root "$ROOT" --reserve-mib 4096
+  --media "$MEDIA" --root "$ROOT"
 ```
 
 The second check uses GNU cpio and e2fsprogs. It compares the embedded
@@ -76,12 +76,29 @@ Use it on **fresh** media. Boot and state must each fit their own extent.
 This comparison does not check signing, bootloader transfer limits or the
 authenticity of your supplied root.
 
-`estimated_library_bytes` subtracts reserved ext4 blocks, the first-boot
-hash tree, 1 MiB of slack and the selected system budget from free space.
-The default budget is 2048 MiB. A zero result leaves no planned library
-space. Allow for Steam, downloads, update staging, shader caches, saves,
-logs and growth of the writable system. `/home` and `/var` compete for
-the same space. After startup check `df -B1 /home /var` and budget against
+`estimated_library_bytes` starts with fresh ext4 free space, excluding
+reserved blocks. The packed root and any seeded Wine or DXVK files already
+count against that space. The estimate deducts the first-boot verity tree,
+1 MiB of slack and **6144 MiB by default** for future system growth.
+
+The packer leaves `/home` for first boot. In one guest, `/home` used
+2,576,490,496 bytes before Steam launch, peaked at 4,466,171,904 bytes
+during an official update and settled at 3,381,960,704 bytes after sync.
+These are successive totals. The default allows about 1.84 GiB above the
+sampled peak for `/var`, writable overlays and other growth. One-second
+sampling can miss peaks, and later updates can need more.
+
+**A positive `system_shortfall_bytes` means the pair falls short of the
+selected budget before any games.** The 8 GiB test pair with a 5 GiB root
+had 3,388,100,608 bytes after verity and slack. It falls short by
+3,054,350,336 bytes at the default and reports zero library space. Choose
+a larger state image within the measured limit and recheck. The estimate
+does not block installation. `--reserve-mib` replaces the entire budget
+for other workloads; `--reserve-mib 0` still accounts for verity and slack.
+
+Allow additional space for game downloads, staging, prefixes, shader caches
+and saves. `/home` and `/var` compete for the same space. After startup
+check `df -B1 /home /var` and budget against
 the shared available count once. The profile retains `/var/log` and
 `/var/tmp` in the upper layer; log rotation and journald storage policy
 still determine what survives. `/run` is volatile.

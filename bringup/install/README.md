@@ -26,6 +26,9 @@ digest before changing storage. Inventory alone is insufficient.
 Use the [fresh paired media procedure](../full/PROVISION.md) with the same
 verified Valve `ROOT` and `BUNDLE`, normal Phoenix session and board inputs,
 `--fresh-userdata` for sizing, and no compressed-home or test overlays.
+Check `system_shortfall_bytes` before staging. Even when both images fit
+their partitions, Steam setup can exhaust the filesystem before a game
+is installed. Size the pair for updates and your intended library.
 Keep that original `$MEDIA` directory unchanged for both operations. Its
 `boot.img` is **the paired system**, never the installer. Allow enough
 time for the host to inspect the complete root and hash the state image.
