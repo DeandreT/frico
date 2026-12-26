@@ -54,7 +54,9 @@ DRIVER_GUEST_REL = "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
 MODE_REGISTRATION_ONLY: Literal["registration-only"] = "registration-only"
 MODE_FULL: Literal["full"] = "full"
 LifecycleMode = Literal["registration-only", "full"]
-DriverVariant = Literal["stock", "repaired", "pico-only", "controller-fixture"]
+DriverVariant = Literal[
+    "stock", "repaired", "pico-only", "frame-pico", "controller-fixture"
+]
 
 GUEST_BIN = "/usr/bin/frico-openvr-lifecycle"
 GUEST_ENV = {
@@ -90,6 +92,12 @@ class RunResult(TypedDict):
 
 
 def _driver_pin(variant: DriverVariant) -> tuple[int, str, str]:
+    if variant == "frame-pico":
+        return (
+            1_670_696,
+            "9be57bffab2efdd30e9047a7769937e2d4e85992e9ec11d1fcb3a05ce8853e7c",
+            "a7aa0e24cea4c0069dae420c0c8d3b1fd471a594",
+        )
     if variant == "pico-only":
         return (
             1_671_032,
@@ -228,6 +236,7 @@ def _run_case(sysroot: Path, case: str, variant: DriverVariant) -> RunResult:
         "stock": ("missing-settings", "registration"),
         "repaired": ("missing-settings", "registration", "simulated"),
         "pico-only": ("missing-settings", "no-hardware"),
+        "frame-pico": ("missing-settings", "no-hardware"),
         "controller-fixture": (
             "missing-settings",
             "hmd-only",

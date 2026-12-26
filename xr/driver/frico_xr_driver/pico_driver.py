@@ -26,7 +26,9 @@ from frico_xr_driver.openvr_lifecycle import (
 )
 
 
-def stage_driver(stock_root: Path, pico_driver: Path, output: Path) -> str:
+def stage_driver(
+    stock_root: Path, pico_driver: Path, output: Path, *, frame: bool = False
+) -> str:
     """Produce a separate, single-file final layer for frico_system --inject-file."""
     root = stock_root.resolve(strict=True)
     stock = root / DRIVER_GUEST_REL
@@ -34,10 +36,10 @@ def stage_driver(stock_root: Path, pico_driver: Path, output: Path) -> str:
         raise DriverSmokeError(
             "Expected a staged stock tree without driver path aliases"
         )
-    _verify_pinned_driver_file(stock, "stock", label="Stock predecessor")
-    data = _verify_pinned_driver_file(
-        pico_driver, "pico-only", label="PICO-only plugin"
-    )
+    predecessor: DriverVariant = "pico-only" if frame else "stock"
+    variant: DriverVariant = "frame-pico" if frame else "pico-only"
+    _verify_pinned_driver_file(stock, predecessor, label="Stock predecessor")
+    data = _verify_pinned_driver_file(pico_driver, variant, label="PICO-only plugin")
     out = _validate_fresh_output_dir(output, [root, pico_driver], label="output")
     if ":" in str(out):
         raise DriverSmokeError("Injection paths cannot contain ':'")
@@ -47,8 +49,8 @@ def stage_driver(stock_root: Path, pico_driver: Path, output: Path) -> str:
     with dest.open("xb") as stream:
         stream.write(data)
         os.fchmod(stream.fileno(), 0o755)
-    _verify_pinned_driver_file(dest, "pico-only", label="Staged PICO-only plugin")
-    return f"{dest}:/{DRIVER_GUEST_REL}:0755:{_driver_pin('pico-only')[1]}"
+    _verify_pinned_driver_file(dest, variant, label="Staged PICO-only plugin")
+    return f"{dest}:/{DRIVER_GUEST_REL}:0755:{_driver_pin(variant)[1]}"
 
 
 def _apply_guest_layer(stage: Path, sysroot: Path, spec: str) -> None:
@@ -165,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     stage = commands.add_parser("stage")
     stage.add_argument("--stock-root", type=Path, required=True)
+    stage.add_argument(
+        "--frame",
+        action="store_true",
+        help="Layer frame-pico over a pico-only board export",
+    )
     stage.add_argument("--output", type=Path, required=True)
     check = commands.add_parser("check")
     check.add_argument("--pkg-dir", type=Path, required=True)
@@ -176,10 +183,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "stage":
-            spec = stage_driver(args.stock_root, args.pico_only_driver, args.output)
+            spec = stage_driver(
+                args.stock_root, args.pico_only_driver, args.output, frame=args.frame
+            )
             report: dict[str, object] = {
                 "passed": True,
-                "stock_predecessor_sha256": STOCK_41_DRIVER_SHA256,
+                "stock_predecessor_sha256": _driver_pin(
+                    "pico-only" if args.frame else "stock"
+                )[1],
                 "frico_system_args": ["--inject-file", spec],
             }
         else:

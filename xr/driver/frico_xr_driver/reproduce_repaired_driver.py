@@ -420,7 +420,9 @@ def _write_toolchain_files(
     sysroot_dir: Path,
     zig_cache: Path,
     tools: dict[str, str],
+    frame: bool = False,
 ) -> Path:
+    glibc = "2.39" if frame else "2.42"
     for label, value in (
         ("stage", stage),
         ("monado_dir", monado_dir),
@@ -444,7 +446,7 @@ def _write_toolchain_files(
         "#!/usr/bin/env bash\n"
         f'export ZIG_GLOBAL_CACHE_DIR="{zig_cache}"\n'
         f'export ZIG_LOCAL_CACHE_DIR="{zig_cache}"\n'
-        f'exec "{tools["zig"]}" cc -target aarch64-linux-gnu.2.42 \\\n'
+        f'exec "{tools["zig"]}" cc -target aarch64-linux-gnu.{glibc} \\\n'
         f'  -ffile-prefix-map="{monado_dir}=/src/monado" \\\n'
         f'  -ffile-prefix-map="{build_dir}=/build" \\\n'
         f'  -ffile-prefix-map="{sysroot_dir}=/sysroot" \\\n'
@@ -468,7 +470,7 @@ def _write_toolchain_files(
         "  esac\n"
         "done\n"
         "common=(\n"
-        "  -target aarch64-linux-gnu.2.42 -nostdinc++ -nostdlib++\n"
+        f"  -target aarch64-linux-gnu.{glibc} -nostdinc++ -nostdlib++\n"
         "  -isystem /usr/include/c++/16\n"
         "  -isystem /usr/include/c++/16/x86_64-pc-linux-gnu\n"
         f'  -isystem "{sysroot_dir}/usr/include"\n'
@@ -557,7 +559,7 @@ def _disabled_driver_cmake_flags(cmakelists_path: Path) -> list[str]:
     return flags
 
 
-BuildVariant = Literal["repaired", "pico-only", "controller-fixture"]
+BuildVariant = Literal["repaired", "pico-only", "frame-pico", "controller-fixture"]
 
 
 def _repair_controller_cleanup(path: Path) -> None:
@@ -597,8 +599,9 @@ def reproduce_repaired_driver(
     variant: BuildVariant = "repaired",
 ) -> dict[str, object]:
     """Deterministically build and pin-verify the repaired ARM64 driver_monado.so."""
-    if variant not in ("repaired", "pico-only", "controller-fixture"):
+    if variant not in ("repaired", "pico-only", "frame-pico", "controller-fixture"):
         raise DriverSmokeError("Unsupported build variant")
+    physical = variant in ("pico-only", "frame-pico")
     if not (MIN_JOBS <= jobs <= MAX_JOBS):
         raise DriverSmokeError(f"--jobs must be between {MIN_JOBS} and {MAX_JOBS}")
     tools = _check_host_prerequisites()
@@ -630,6 +633,9 @@ def reproduce_repaired_driver(
         raise DriverSmokeError(f"Package verification failed: {errors}")
 
     env = os.environ.copy()
+    # Monado passes PYTHONPATH to CMake's SHELL_PATH generator expression.
+    # Frico's relative module search paths aren't build inputs.
+    env.pop("PYTHONPATH", None)
     env.update(
         LC_ALL="C",
         TZ="UTC",
@@ -651,9 +657,12 @@ def reproduce_repaired_driver(
         for d in (sysroot_dir, build_dir, zig_cache):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-        # Unpack only the 30 already-verified non-pico4-monado closure archives.
+        # Use Zig's target libc headers and stubs for Frame. The newer closure
+        # libc changes the termios speed ABI and cannot supply this target.
         for pkg in manifest.packages:
-            if pkg.name == "pico4-monado":
+            if pkg.name == "pico4-monado" or (
+                variant == "frame-pico" and pkg.name == "glibc"
+            ):
                 continue
             _run_checked(
                 [
@@ -716,7 +725,7 @@ def reproduce_repaired_driver(
             _repair_controller_cleanup(
                 monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp"
             )
-        if variant != "pico-only":
+        if not physical:
             _apply_simulated_hmd_repair(
                 monado_dir / "src/xrt/drivers/simulated/simulated_hmd.c"
             )
@@ -724,6 +733,15 @@ def reproduce_repaired_driver(
             monado_dir / "src/xrt/auxiliary/bindings/bindings.py"
         )
 
+        # libstdc++ uses include_next for C headers. Zig prepends and deduplicates
+        # its own include paths, so provide a distinct target header tree after C++.
+        if variant == "frame-pico":
+            for headers in ("generic-glibc", "aarch64-linux-gnu"):
+                shutil.copytree(
+                    Path("/usr/lib/zig/libc/include") / headers,
+                    sysroot_dir / "usr/include",
+                    dirs_exist_ok=True,
+                )
         toolchain = _write_toolchain_files(
             stage,
             monado_dir=monado_dir,
@@ -731,6 +749,7 @@ def reproduce_repaired_driver(
             sysroot_dir=sysroot_dir,
             zig_cache=zig_cache,
             tools=tools,
+            frame=variant == "frame-pico",
         )
         off_flags = _disabled_driver_cmake_flags(monado_dir / "CMakeLists.txt")
         cmake_cmd = [
@@ -751,7 +770,7 @@ def reproduce_repaired_driver(
             f"-DLIBUSB1_ROOT_DIR={sysroot_dir}/usr",
             "-DXRT_BUILD_DRIVER_PICO4=ON",
             "-DXRT_BUILD_DRIVER_SIMULATED=OFF"
-            if variant == "pico-only"
+            if physical
             else "-DXRT_BUILD_DRIVER_SIMULATED=ON",
             *off_flags,
             "-DXRT_FEATURE_STEAMVR_PLUGIN=ON",
@@ -847,7 +866,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument(
         "--variant",
-        choices=("repaired", "pico-only", "controller-fixture"),
+        choices=("repaired", "pico-only", "frame-pico", "controller-fixture"),
         default="repaired",
     )
     args = parser.parse_args(argv)
