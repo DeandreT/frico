@@ -6,11 +6,23 @@ ulimit -c 0
 cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
-    [[ $(ls /sys/class/net) == lo && ! -e compat && ! -e .local/share/Steam ]]
+    [[ $(ls /sys/class/net) == lo && ! -e .local/share/Steam ]]
+    if [[ ${1:-} == pref-read ]]; then
+        [[ -d compat/pfx && ! -L compat && ! -L compat/pfx && -f compat/pfx/user.reg ]]
+        [[ $(</run/challenge) == "$(<compat/pfx/drive_c/frico-preference.txt)" ]]
+        [[ $(sha256sum </run/preference.exe) == "$(sha256sum <preference.exe)" ]]
+    else
+        [[ ! -e compat ]]
+        mkdir compat
+    fi
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == swap12 || ${1:-} == wait12 ]]; then
+    if [[ ${1:-} == pref-write || ${1:-} == pref-read ]]; then
+        export PROTON_USE_XALIA=0
+        if [[ $1 == pref-write ]]; then cp /run/preference.exe .; fi
+        cp /run/challenge .
+    elif [[ ${1:-} == swap12 || ${1:-} == wait12 ]]; then
         export PROTON_USE_XALIA=0
         cp /run/{swap12.exe,d3d12.py} .
         mkdir fb
@@ -52,7 +64,6 @@ if [[ ${1:-} != inner ]]; then
     export STEAM_COMPAT_INSTALL_PATH="$HOME"
     export PROTONFIXES_DISABLE=1 PROTON_NO_FSYNC=1
     export WINEDEBUG=-all,err+all,+timestamp,+loaddll
-    mkdir compat
     cd SteamLinuxRuntime_4-arm64
     pressure-vessel/bin/pv-verify
     kill -0 "$wm" || { cat "$HOME/wm.log"; exit 1; }
@@ -78,9 +89,9 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == openttd || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 ]]; then
+if [[ ${3:-} == openttd || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
-        if [[ -f /run/host/usr/lib/$dep ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
+        if [[ -f /run/host/usr/lib/$dep && ${3:-} != pref-read ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
     export LD_LIBRARY_PATH="$HOME/sw${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
@@ -97,6 +108,34 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
     except OSError as error:
         print("Software driver unavailable:", error)
 PY
+fi
+if [[ ${3:-} == pref-write || ${3:-} == pref-read ]]; then
+    export WINEPREFIX="$HOME/compat/pfx"
+    [[ ! -v WINEDLLOVERRIDES && ! -v FRICO_WRITE ]]
+    value=$(<challenge)
+    [[ $value =~ ^[0-9a-f]{32}$ ]]
+    if [[ $3 == pref-write ]]; then
+        target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/preference.exe" 2>bootstrap.log)
+        [[ ${target%$'\r'} == 'Z:\home\steamos\preference.exe' ]]
+        timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+        export FRICO_WRITE=1
+    fi
+    stat -c 'PREFIX %i %u %a %n' "$WINEPREFIX" "$WINEPREFIX/drive_c"
+    if [[ -e $WINEPREFIX/savereg.tmp ]]; then stat "$WINEPREFIX/savereg.tmp"; fi
+    export FRICO_VALUE="$value" WINEDEBUG="$WINEDEBUG,+process,+steam"
+    rc=0
+    timeout -k 5 300 "$p/proton" waitforexitandrun 'Z:\home\steamos\preference.exe' >"$3.log" 2>&1 || rc=$?
+    echo "$3 WRAPPER-EXIT $rc"
+    timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
+    echo PREFIX-DRAINED
+    stat -c 'PREFIX %i %u %a %n' "$WINEPREFIX" "$WINEPREFIX/drive_c"
+    grep -Ei 'Loaded .*\\(steam|preference)\.exe|Running command|exit_code .*process_exiting 1|err:|could not save registry' "$3.log" || :
+    if [[ -e $WINEPREFIX/savereg.tmp ]]; then stat "$WINEPREFIX/savereg.tmp"; fi
+    [[ $rc == 0 ]]
+    cmp challenge "$WINEPREFIX/drive_c/frico-preference.txt"
+    grep -Fqx "\"Preference\"=\"$value\"" "$WINEPREFIX/user.reg"
+    echo "$3 PREFERENCE-PASS"
+    exit 0
 fi
 if [[ ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 ]]; then
     exe=readback.exe

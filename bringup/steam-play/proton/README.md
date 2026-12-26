@@ -1,5 +1,7 @@
 # Windowless Windows x64 probe on ARM64 Proton
 
+For cold-boot file and registry checks see [persistent preferences](PERSISTENCE.md).
+
 For installation in native Steam, see [local ARM64 Proton](LOCAL.md).
 The developer check below runs outside the client.
 
