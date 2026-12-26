@@ -1,5 +1,8 @@
 # Windowless Windows x64 probe on ARM64 Proton
 
+For installation in native Steam, see [local ARM64 Proton](LOCAL.md).
+The developer check below runs outside the client.
+
 For graphical checks see [Windows OpenTTD](OPENTTD.md),
 [D3D11 presentation](D3D11.md) and [D3D12 readback and presentation](D3D12.md).
 
