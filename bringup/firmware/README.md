@@ -28,6 +28,26 @@ python3 -B /path/to/frico/bringup/firmware/stage.py inventory \
 
 `inventory` validates the same selected payloads in memory without writing an output. `stage` accepts either verification option and requires a new, absolute destination outside the checkout, under an existing owner-controlled directory. It creates `0700` directories, `0600` files, and an aggregate `firmware-manifest.json` with no source paths or digests. Component mode identifies its narrower verification scope in the CLI's JSON output; the on-disk manifest format is unchanged. Pass `--bluetooth` only when the test needs the QCA6390 Bluetooth UART.
 
+An authorized owner can recheck an existing private stage without writing a second tree:
+
+```bash
+python3 -B /path/to/frico/bringup/firmware/stage.py compare \
+  --ota /private/stock.zip --expected-target phoenix_ovs --expected-version 5.13.8 \
+  --expected-sha256 "$EXPECTED_SHA256" --firmware-stage /private/new-firmware-root
+```
+
+Use either verification scope above and the original Bluetooth selection. Keep the stage
+idle in its private location. `compare` requires Linux `openat2`, rejects links, nested
+mounts, unexpected entries and changed ownership or modes, and compares every selected
+byte and the canonical manifest against a fresh in-memory extraction. It prints only
+the aggregate summary on success or a generic refusal. It never repairs or installs files.
+The separate native `compare-base` gate still checks structure and conflicts.
+
+Equality does not establish physical readiness. Built-in Wi-Fi and SLPI can request
+firmware before the real root is mounted; Adreno requests it on DRM open. An installed
+root must expose the files through `/lib/firmware` when requested. Post-mount driver
+and DSP startup remain [operator responsibilities](../../target/docs/pico4-adaptation-layer.md).
+
 The allowlist reads the Qualcomm modem FAT16 and the vendor v4 transfer-list/Brotli ext4 payload. It verifies the selected FAT chains and Qualcomm split load segments. It stages Adreno SQE/GMU and the Phoenix ZAP, ADSP/SLPI/CDSP, vendor sensor configuration, and the WSA8810/ADSP audio inputs at Frico's existing paths. The raw stock Wi-Fi board payload is `board.bin` (ath11k API 1); `board-2.bin` uses an API 2 container with indexed board records and is not produced. The panel driver and display configuration come from the pinned kernel and DTB.
 
 The per-unit SLPI registry, camera/IMU/lens calibration, optional audio profile, and runtime P4AC export are separate inputs. The tool does not read device state, mount filesystems, run vendor binaries, or write to the headset or source OTA. Keep the staged tree private; its vendor payloads retain their original terms. Frico's staging code is MIT-licensed.

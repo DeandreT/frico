@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Inventory or stage owner-approved PICO 4 firmware with the paired Rust engine."""
+"""Inventory, stage or compare owner-approved PICO 4 firmware with the paired Rust engine."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
-from typing import Literal, NoReturn
+from typing import NoReturn
 
 _CHECKOUT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_CHECKOUT / "src"))
@@ -19,6 +19,7 @@ from frico._firmware_image import (
     ComponentSet,
     FirmwareEngineError,
     Input,
+    Mode,
     WholePin,
     encode_path,
     firmware,
@@ -32,7 +33,7 @@ class _QuietParser(argparse.ArgumentParser):
 
 @dataclass
 class _Parsed(argparse.Namespace):
-    mode: Literal["inventory", "stage"] = "inventory"
+    mode: Mode = "inventory"
     ota: str = ""
     expected_sha256: str | None = None
     expected_component_set: ComponentSet | None = None
@@ -40,6 +41,7 @@ class _Parsed(argparse.Namespace):
     expected_version: str = ""
     bluetooth: bool = False
     output: str | None = None
+    firmware_stage: str | None = None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -50,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "the paired sys.prefix/bin/firmware-image."
         ),
     )
-    parser.add_argument("mode", choices=("inventory", "stage"))
+    parser.add_argument("mode", choices=("inventory", "stage", "compare"))
     parser.add_argument(
         "--ota", required=True, help="absolute path to the owner-approved stock ZIP"
     )
@@ -77,15 +79,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--output", help="new absolute private destination, required only for stage"
     )
+    parser.add_argument(
+        "--firmware-stage", help="existing absolute private directory, only for compare"
+    )
     args = parser.parse_args(argv, namespace=_Parsed())
     try:
         output = args.output
+        existing = args.firmware_stage
+        if args.mode == "compare":
+            if not existing or Path(existing).is_relative_to(_CHECKOUT):
+                raise FirmwareEngineError("Firmware comparison refused")
+        elif existing is not None:
+            raise FirmwareEngineError("--firmware-stage is required only for compare")
         if args.mode == "stage":
             if not output:
                 raise FirmwareEngineError("--output is required only for stage")
             if Path(output).is_relative_to(_CHECKOUT):
                 raise FirmwareEngineError("Output must be outside the Frico checkout.")
-        elif output:
+        elif output is not None:
             raise FirmwareEngineError("--output is required only for stage")
         verification: WholePin | ComponentPin
         if args.expected_component_set is not None:
@@ -104,7 +115,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             "bluetooth": args.bluetooth,
             "verification": verification,
         }
-        if output:
+        if args.mode == "compare" and existing:
+            result = firmware(
+                {
+                    "operation": "compare",
+                    "input": request,
+                    "firmware_stage_hex": encode_path(existing),
+                }
+            )
+        elif output:
             result = firmware(
                 {
                     "operation": "stage",
@@ -117,6 +136,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return 0
     except FirmwareEngineError as exc:
+        if args.mode == "compare":
+            print("Firmware comparison refused", file=sys.stderr)
+            return 1
         print(f"Firmware staging refused: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

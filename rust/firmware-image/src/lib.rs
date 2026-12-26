@@ -8,6 +8,7 @@ compile_error!("firmware-image requires a Linux host");
 mod archive;
 pub mod bridge;
 mod brotli;
+mod compare;
 mod ext4;
 mod fat;
 mod input;
@@ -118,6 +119,7 @@ impl Verification {
 pub enum Mode<'a> {
     Inventory,
     Stage(&'a Path),
+    Compare(&'a Path),
 }
 
 // Preserve the existing compact, sorted Python JSON wire bytes, including separators.
@@ -181,7 +183,7 @@ fn summary(
     Ok(out)
 }
 
-/// Verify the explicitly selected OTA, and either inventory or atomically stage its allowlist.
+/// Verify the explicitly selected OTA, then inventory, publish or compare its allowlist.
 pub fn run(
     path: &Path,
     target: &str,
@@ -209,6 +211,10 @@ fn emit(
 ) -> Result<Vec<u8>> {
     match mode {
         Mode::Inventory => summary(data, "inventory", variant),
+        Mode::Compare(path) => {
+            compare::verify(path, data)?;
+            summary(data, "compare", variant)
+        }
         Mode::Stage(destination) => {
             let result = summary(data, "stage", variant)?;
             output::publish(destination, data)?;

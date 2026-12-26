@@ -361,6 +361,147 @@ class StageFixtureCase(unittest.TestCase):
         return _invoke(args)
 
 
+class CompareTests(StageFixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        pack = self.fixture()
+        self.pin = hashlib.sha256(pack.read_bytes()).hexdigest()
+        self.common = [
+            "--ota",
+            str(pack),
+            "--expected-target",
+            "phoenix_ovs",
+            "--expected-version",
+            "5.13.8",
+        ]
+        self.options = ["--expected-sha256", self.pin]
+        self.existing = ["--firmware-stage", str(self.output)]
+        result = self.cli(pack, expected=self.pin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _snapshot(self) -> dict[Path, tuple[int, ...]]:
+        # Parent and directory timestamps also detect temporary creation/removal.
+        entries = {}
+        for path in (self.root, *self.root.rglob("*")):
+            st = path.lstat()
+            entries[path] = (
+                st.st_dev,
+                st.st_ino,
+                st.st_mode,
+                st.st_uid,
+                st.st_nlink,
+                st.st_size,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+            )
+        return entries
+
+    def _check(
+        self, options: list[str], *, matches: bool = False, bluetooth: bool = False
+    ) -> None:
+        before = self._snapshot()
+        result = _invoke(["compare", *self.common, *options])
+        self.assertEqual(self._snapshot(), before)
+        if matches:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout,
+                json.dumps(expected_summary("compare", bluetooth), sort_keys=True)
+                + "\n",
+            )
+        else:
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "Firmware comparison refused\n")
+
+    def test_exact_stage_bluetooth_and_verification_selection(self) -> None:
+        args = self.options + self.existing
+        leaf = self.output / _WIFI / "board.bin"
+        os.utime(leaf, ns=(0, leaf.stat().st_mtime_ns))
+        self._check(args, matches=True)
+        self._check(args + ["--bluetooth"])
+        self.assertEqual(leaf.stat().st_atime_ns, 0)
+        other = self.root / "with-bluetooth"
+        pack = self.root / "input.zip"
+        self.assertEqual(self.cli(pack, bluetooth=True, output=other).returncode, 0)
+        with_bt = self.options + ["--firmware-stage", str(other)]
+        self._check(with_bt)
+        self._check(with_bt + ["--bluetooth"], matches=True, bluetooth=True)
+        self._check(["--expected-sha256", "0" * 64, *self.existing])
+        for variant in ("b10102", "b10113"):
+            self._check(["--expected-component-set", variant, *self.existing])
+
+    def test_compare_options_never_select_publication(self) -> None:
+        self._check(self.options)
+        self._check(self.options + ["--firmware-stage", str(self.root / "absent")])
+        self._check(self.options + self.existing + ["--output", str(self.root / "new")])
+        before = self._snapshot()
+        for mode in ("stage", "inventory"):
+            reply = _invoke([mode, *self.common, *self.options, *self.existing])
+            self.assertEqual(reply.returncode, 1)
+            self.assertEqual(reply.stdout, "")
+            self.assertNotIn(str(self.root), reply.stderr)
+        for pins in ([], self.options + ["--expected-component-set", "b10113"]):
+            reply = _invoke(["compare", *self.common, *pins, *self.existing])
+            self.assertEqual(reply.returncode, 2)
+            self.assertEqual(reply.stdout, "")
+            self.assertNotIn(self.pin, reply.stderr)
+            self.assertNotIn(str(self.root), reply.stderr)
+        self.assertEqual(self._snapshot(), before)
+
+    def test_same_length_private_edits_and_truncation(self) -> None:
+        for name in (
+            f"{_FW}/qcom/a650_gmu.bin",
+            f"{_WIFI}/amss.bin",
+            f"{_FW}/slpi.b00",
+            "firmware-manifest.json",
+        ):
+            with self.subTest(name=name):
+                path = self.output / name
+                original = path.read_bytes()
+                # Even semantically equivalent manifest whitespace must match.
+                path.write_bytes(original[:-1] + b" ")
+                self._check(self.options + self.existing)
+                path.write_bytes(original)
+        short = self.output / _WIFI / "m3.bin"
+        short.write_bytes(short.read_bytes()[:-1])
+        self._check(self.options + self.existing)
+
+    def test_private_modes_names_links_and_file_types(self) -> None:
+        args = self.options + self.existing
+        leaf = self.output / _WIFI / "board.bin"
+        for path in (self.output, leaf.parent, leaf):
+            mode = stat.S_IMODE(path.stat().st_mode)
+            path.chmod(mode | 0o040)
+            self._check(args)
+            path.chmod(mode)
+        extra = leaf.parent / "unexpected-private-name"
+        extra.mkdir()
+        self._check(args)
+        extra.rmdir()
+        extra.write_bytes(b"extra")
+        self._check(args)
+        extra.unlink()
+        outside = self.root / "outside"
+        os.link(leaf, outside)
+        self._check(args)
+        outside.unlink()
+        for path in (leaf, leaf.parent, self.output):
+            path.rename(outside)
+            path.symlink_to(outside)
+            self._check(args)
+            path.unlink()
+            outside.rename(path)
+        renamed = leaf.with_name("BOARD.bin")
+        leaf.rename(renamed)
+        self._check(args)
+        renamed.unlink()
+        self._check(args)
+        os.mkfifo(leaf, 0o600)
+        self._check(args)
+
+
 class StageTests(StageFixtureCase):
     def test_complete_inventory_and_private_tree_match_fixed_bytes(self) -> None:
         pack = self.fixture()

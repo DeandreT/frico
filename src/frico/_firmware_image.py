@@ -46,7 +46,7 @@ _STOPS: Final = {
 }
 
 ComponentSet = Literal["b10102", "b10113"]
-Mode = Literal["inventory", "stage"]
+Mode = Literal["inventory", "stage", "compare"]
 
 
 class FirmwareEngineError(ValueError):
@@ -79,6 +79,12 @@ class Inventory(TypedDict):
 class Stage(TypedDict):
     operation: Literal["stage"]
     output_hex: str
+    input: Input
+
+
+class Compare(TypedDict):
+    operation: Literal["compare"]
+    firmware_stage_hex: str
     input: Input
 
 
@@ -132,7 +138,8 @@ def _object(value: object) -> dict[str, object]:
 
 
 def _call(
-    command: Inventory | Stage | MdtLayout | MdtSegments, evidence: bytes = b""
+    command: Inventory | Stage | Compare | MdtLayout | MdtSegments,
+    evidence: bytes = b"",
 ) -> dict[str, object]:
     header = json.dumps(
         {"protocol": _PROTOCOL, "command": command},
@@ -146,7 +153,9 @@ def _call(
         result = run_engine(
             ("python-v1",),
             payload=len(header).to_bytes(4, "big") + header + evidence,
-            timeout=300 if command["operation"] in ("inventory", "stage") else 15,
+            timeout=300
+            if command["operation"] in ("inventory", "stage", "compare")
+            else 15,
             output_limit=_MAX_REPLY,
             spec=EngineSpec.FIRMWARE_IMAGE,
         )
@@ -166,7 +175,7 @@ def _call(
     raise FirmwareEngineError(_UNAVAILABLE)
 
 
-def firmware(command: Inventory | Stage) -> Summary | ComponentSummary:
+def firmware(command: Inventory | Stage | Compare) -> Summary | ComponentSummary:
     result = _call(command)
     verification = command["input"]["verification"]
     count_keys = _GROUPS | (

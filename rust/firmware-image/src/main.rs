@@ -9,7 +9,7 @@ use clap::{ArgGroup, Parser, Subcommand, error::ErrorKind};
 use firmware_image::{ComponentSet, Mode, Verification, run};
 
 #[derive(Parser)]
-#[command(about = "Host-only offline PICO 4 firmware inventory and private staging")]
+#[command(about = "Offline PICO 4 firmware inventory, private staging and comparison")]
 struct Options {
     #[command(subcommand)]
     command: Command,
@@ -19,6 +19,12 @@ struct Options {
 enum Command {
     Inventory(Input),
     Stage(Input),
+    Compare {
+        #[command(flatten)]
+        input: Input,
+        #[arg(long)]
+        firmware_stage: PathBuf,
+    },
     #[command(hide = true, name = "python-v1")]
     PythonV1,
 }
@@ -54,9 +60,27 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (args, stage) = match options.command {
-        Command::Inventory(args) => (args, false),
-        Command::Stage(args) => (args, true),
+    let (args, mode) = match &options.command {
+        Command::Inventory(args) | Command::Stage(args) => {
+            if matches!(options.command, Command::Stage(_)) != args.output.is_some() {
+                eprintln!("Firmware staging refused: --output is required only for stage");
+                return ExitCode::FAILURE;
+            }
+            (
+                args,
+                args.output.as_deref().map_or(Mode::Inventory, Mode::Stage),
+            )
+        }
+        Command::Compare {
+            input,
+            firmware_stage,
+        } => {
+            if input.output.is_some() {
+                eprintln!("Firmware comparison refused");
+                return ExitCode::FAILURE;
+            }
+            (input, Mode::Compare(firmware_stage))
+        }
         Command::PythonV1 => {
             return ExitCode::from(firmware_image::bridge::serve(
                 std::io::stdin().lock(),
@@ -64,19 +88,20 @@ fn main() -> ExitCode {
             ));
         }
     };
-    if stage != args.output.is_some() {
-        eprintln!("Firmware staging refused: --output is required only for stage");
-        return ExitCode::from(1);
-    }
+    let refuse = |error: firmware_image::Error| {
+        if matches!(options.command, Command::Compare { .. }) {
+            eprintln!("Firmware comparison refused");
+        } else {
+            eprintln!("Firmware staging refused: {error}");
+        }
+        ExitCode::FAILURE
+    };
     let verification = if let Some(variant) = args.expected_component_set {
         Verification::Components(variant)
     } else if let Some(digest) = &args.expected_sha256 {
         match Verification::whole_archive(digest) {
             Ok(verification) => verification,
-            Err(error) => {
-                eprintln!("Firmware staging refused: {error}");
-                return ExitCode::from(1);
-            }
+            Err(error) => return refuse(error),
         }
     } else {
         eprintln!("Firmware staging refused: verification is required");
@@ -88,13 +113,10 @@ fn main() -> ExitCode {
         &args.expected_version,
         verification,
         args.bluetooth,
-        args.output.as_deref().map_or(Mode::Inventory, Mode::Stage),
+        mode,
     ) {
         Ok(report) => report,
-        Err(error) => {
-            eprintln!("Firmware staging refused: {error}");
-            return ExitCode::from(1);
-        }
+        Err(error) => return refuse(error),
     };
     if std::io::stdout().lock().write_all(&report).is_err() {
         eprintln!("Could not write the inventory report");
