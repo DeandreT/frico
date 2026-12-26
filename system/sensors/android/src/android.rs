@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Public android/sensor.h and android/looper.h, Android API 29.
-use crate::timing::Stats;
+use crate::{ACCEL, GYRO, defaults, timing::Stats};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
-const ACCEL: i32 = 1;
-const GYRO: i32 = 4;
 const READY: i32 = 1;
 const WINDOW: Duration = Duration::from_secs(2);
 
@@ -58,13 +56,10 @@ pub fn sample(stats: &mut Stats) -> Result<(), &'static str> {
     if manager.is_null() {
         return Err("manager");
     }
-    let mut sensors = [std::ptr::null(); 2];
-    for (index, (kind, stage)) in [(ACCEL, "accel"), (GYRO, "gyro")].into_iter().enumerate() {
-        sensors[index] = unsafe { ASensorManager_getDefaultSensor(manager, kind) };
-        if sensors[index].is_null() {
-            return Err(stage);
-        }
-    }
+    let sensors = defaults(|kind| {
+        let sensor = unsafe { ASensorManager_getDefaultSensor(manager, kind) };
+        (!sensor.is_null()).then_some(sensor)
+    })?;
     let looper = unsafe { ALooper_prepare(1) }; // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS
     if looper.is_null() {
         return Err("looper");

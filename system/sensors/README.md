@@ -31,8 +31,9 @@ IMU discovery alone does not establish tracking or calibration quality.
 
 `android/` is a separate, dependency-free Rust diagnostic. It requests only
 the default accelerometer and gyroscope through the public NDK sensor manager
-under the caller's ordinary identity. It reports aggregate counts, timing and
-validity. It writes no samples to disk.
+under the caller's ordinary identity. It reports each default handle's
+availability and creates a sampling queue only when both are present.
+It reports aggregate counts, timing and validity and writes no samples to disk.
 
 From the repository root, use a private existing `OUT` directory and set
 `ANDROID_NDK_ROOT` to the Linux Android NDK r29. The build checks the event
