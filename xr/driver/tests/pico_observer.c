@@ -132,6 +132,8 @@ int main(void) {
     printf("PICO class=%d modelMatch=%d typeMatch=%d binding=%d\n", vr->GetTrackedDeviceClass(0),
            !strcmp(model, "PICO 4"), !strcmp(type, "pico4_hmd"), binding);
     window("warm", 60);
+    // A background-only server can time out while waiting for a foreground app.
+    if (!access("/run/request-shutdown", F_OK)) goto shutdown;
     key(KEY_VOLUMEUP, 1); window("up", 20);
     key(KEY_VOLUMEUP, 0); window("released", 20);
     key(KEY_VOLUMEDOWN, 1); window("down", 20);
@@ -144,6 +146,28 @@ int main(void) {
     key(KEY_VOLUMEUP, 0);
     flag("/run/user/1000/lost", true); window("loss", 46);
     flag("/run/user/1000/lost", false); window("recovery", 60);
+shutdown:
+    if (!access("/run/hold-client", F_OK)) {
+        // Remain a real background client until the server asks us to quit.
+        flag("/run/user/1000/observed", true);
+        bool quit = false;
+        for (int n = 0; n < 1000 && !quit; n++) {
+            struct VREvent_t event;
+            while (vr->PollNextEvent(&event, sizeof(event))) {
+                if (event.eventType == EVREventType_VREvent_Quit) {
+                    vr->AcknowledgeQuit_Exiting();
+                    puts("PICO quit acknowledged");
+                    quit = true;
+                    break;
+                }
+            }
+            if (!quit) usleep(25000);
+        }
+        if (!quit) {
+            stop();
+            return 11;
+        }
+    }
     stop();
     puts("PICO client stopped");
     return 0;

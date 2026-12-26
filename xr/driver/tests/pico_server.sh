@@ -30,40 +30,67 @@ while IFS= read -r line; do
 done < /usr/lib/systemd/user/steamvr.service.d/60-pico4-env.conf
 selector=/usr/share/deckard/select_steamvr.sh
 logs=.local/share/Steam/logs
+if [[ -f /run/request-shutdown ]]; then [[ -f /run/sensors.so ]]; fi
+if [[ -f /run/hold-client || -f /run/waiter ]]; then
+    [[ -f /run/request-shutdown && -f /run/sensors.so ]]
+fi
+if [[ -f /run/waiter ]]; then [[ -f /run/hold-client ]]; fi
+if [[ -f /run/audio ]]; then
+    pipewire >pw.log 2>&1 &
+    pipewire-pulse >pulse.log 2>&1 &
+    for _ in {1..40}; do pactl info >/dev/null 2>&1 && break; sleep .2; done
+    pactl info >audio.log
+    echo 'PICO pulse connected'
+fi
 timeout -k 2 65 /run/observer >observer.log &
 client=$!
 for _ in {1..50}; do [[ -e /run/keys ]] && break; sleep .2; done
 [[ -e /run/keys ]]
-options=()
-if [[ -f /run/sensors.so ]]; then
-    options=(LD_PRELOAD=/run/sensors.so PICO4_SLAM=0)
+if [[ -f /run/request-shutdown && -f /run/sensors.so ]]; then
+    python3 -IB /run/process.py &
+    server=$!
+else
+    options=()
+    if [[ -f /run/sensors.so ]]; then
+        options=(LD_PRELOAD=/run/sensors.so PICO4_SLAM=0)
+    fi
+    timeout -k 4 95 env "${options[@]}" "$selector" bin/linuxarm64/vrserver >server.log 2>&1 &
+    server=$!
+    for _ in {1..50}; do pgrep -x vrserver >/dev/null && break; sleep .2; done
+    sleep 2
+    touch "$XDG_RUNTIME_DIR/start"
 fi
-timeout -k 4 95 env "${options[@]}" "$selector" bin/linuxarm64/vrserver >server.log 2>&1 &
-server=$!
-for _ in {1..50}; do pgrep -x vrserver >/dev/null && break; sleep .2; done
-sleep 2
-touch "$XDG_RUNTIME_DIR/start"
 result=0
 wait "$client" || result=$?
 cat observer.log
 echo "PICO client=$result"
-if [[ -f /run/request-shutdown && $result == 0 ]] && pgrep -x vrserver >/dev/null; then
-    shutdown=0
-    timeout -k 4 30 "$selector" bin/linuxarm64/vrstartup -shutdown >shutdown.log 2>&1 || shutdown=$?
-    echo "PICO shutdown=$shutdown"
-fi
+touch "$XDG_RUNTIME_DIR/done"
 launch=0
 wait "$server" || launch=$?
-echo "PICO server=$launch"
+echo "PICO lifecycle=$launch"
+grep -E 'VRMsg_StartVRCompositor|Compositor exited unexpectedly|AUDIO: Pulse context ready|Sending Quit event|Args: -shutdown|Shutting down server after' "$logs/vrserver.txt" || :
 sleep 2
 for log in server.log "$logs"/vr{server,client*,compositor}.txt; do
     [[ -f $log ]] || continue
     grep -Ei 'FIXTURE |PICO 4|pico4|sensor service|IMU stream|headset control|SNS client|monado:|HmdNotFound|108|Graceful exit|binding|manifest|action set|abort|fault|assert|free\(|terminat|signal|shutting|cleanup' "$log" | tail -85 || :
 done
-[[ ! -s "$logs/vrcompositor.txt" ]]
-if pgrep -x 'vrserver|vrcompositor|vrstartup' >/dev/null; then exit 12; fi
+if [[ -f /run/waiter ]]; then
+    grep -q 'Args: --background --waitforquit' "$logs/vrserver.txt"
+    if grep -q 'Compositor exited unexpectedly' "$logs/vrserver.txt"; then exit 14; fi
+else
+    [[ ! -s "$logs/vrcompositor.txt" ]]
+fi
+if pgrep -x 'vrserver|vrcompositor|vrstartup|vrcmd' >/dev/null; then exit 12; fi
 echo PICO-VR-GONE
-[[ $launch == 0 && ${shutdown:-0} == 0 ]] || exit 13
+[[ $launch == 0 ]] || exit 13
+if [[ -f /run/hold-client ]]; then grep -qx 'PICO quit acknowledged' observer.log; fi
+if [[ -f /run/request-shutdown && -f /run/sensors.so ]]; then
+    awk '/Args: -shutdown/ { requested=1 }
+         /Shutting down server after/ { bad=1 }
+         /Sending Quit event/ { if (!requested) bad=1; quit=1 }
+         END { exit bad || !quit }' "$logs/vrserver.txt"
+fi
+if [[ -f /run/audio ]]; then grep -q 'AUDIO: Pulse context ready' "$logs/vrserver.txt"; fi
 grep -q 'Graceful exit' "$logs/vrserver.txt"
 if [[ ! -e /run/sensors.so ]]; then
     [[ $result == 7 ]]
@@ -74,9 +101,15 @@ if [[ ! -e /run/sensors.so ]]; then
 fi
 [[ $result == 0 ]]
 grep -qx 'PICO class=1 modelMatch=1 typeMatch=1 binding=0' observer.log
+grep -q 'Stopping HMD pose update thread' "$logs/vrserver.txt"
+if [[ -f /run/request-shutdown ]]; then
+    awk '/^PICO warm / && /connected=60 valid=[3-6][0-9] ok=[3-6][0-9]/ &&
+         /hands=0 active=7 bits=1 error=0$/ { good=1 } END { exit !good }' observer.log
+    echo PICO-STOP-PASS
+    exit 0
+fi
 grep -q 'IMU stream lost' server.log
 grep -q 'IMU stream back' server.log
-grep -q 'Stopping HMD pose update thread' "$logs/vrserver.txt"
 awk '
 BEGIN { split("warm up released down released hand suppressed away again loss recovery",phase)
         split("1 3 1 5 1 0 0 1 3 1 1",want) }
