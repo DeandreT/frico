@@ -409,7 +409,8 @@ def _positive_details(case: str, temp: str) -> dict[str, str]:
             "Phoenix Adreno and bonded DSI panel bindings observed; GPU initialization, active mode, refresh rate, rendering, and scanout are unverified."
         ),
         "basalt_6dof_hardware": (
-            "Basalt 4-camera calibration (/usr/share/qcom/pico4/calibration), spidev0.0 (153:0), ttyHS1 (240:1), "
+            "4 readable nonempty regular camera calibration files "
+            "(/usr/share/qcom/pico4/calibration; metadata and access only), spidev0.0 (153:0), ttyHS1 (240:1), "
             "4 CAMSS video nodes, media0 (241:0), and 4 bound OV7251 tracking sensors verified "
             "(prerequisite check only; does not prove 6DoF tracking)."
         ),

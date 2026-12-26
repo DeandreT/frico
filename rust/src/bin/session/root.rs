@@ -266,9 +266,12 @@ impl Root {
         Ok(names)
     }
 
-    pub(super) fn accessible(&self, path: &str, flags: Access) -> bool {
-        self.lookup(path, Links::Resolve)
-            .is_ok_and(|entry| entry.accessible(flags))
+    pub(super) fn readable_nonempty_file(&self, path: &str) -> bool {
+        self.lookup(path, Links::Resolve).is_ok_and(|entry| {
+            entry.kind() == FileType::RegularFile
+                && entry.stat.st_size > 0
+                && entry.accessible(Access::READ_OK)
+        })
     }
 
     pub(super) fn text(&self, path: &str, limit: usize, prefix: bool) -> Option<String> {

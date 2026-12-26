@@ -238,14 +238,14 @@ def verify_native_guest_assets(
             standalone_ok = dir_ok
             helper_kind: StandaloneKind = "legacy-python"
             asset = _import_frico_target_standalone_session()
-            current = (
-                by_path[STANDALONE_HELPER_REL].get("sha256")
-                == asset.STANDALONE_RUST.sha256
+            needs_client = by_path[STANDALONE_HELPER_REL].get("sha256") in (
+                asset.STANDALONE_RUST.sha256,
+                asset.PREVIOUS_IDENTITY_SUPERVISOR.sha256,
             )
-            if current != (
+            if needs_client != (
                 by_path[STANDALONE_UNIT_REL].get("sha256")
                 == asset.STANDALONE_UNIT.sha256
-            ) or current != (IDENTITY_REL in by_path):
+            ) or needs_client != (IDENTITY_REL in by_path):
                 errors.append(
                     "Native ext4 mismatched standalone supervisor, unit and identity client"
                 )
