@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
 mod storage;
-mod transport;
+pub(crate) mod transport;
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-fn require(ok: bool, reason: &'static str) -> io::Result<()> {
+pub(crate) fn require(ok: bool, reason: &'static str) -> io::Result<()> {
     if ok {
         Ok(())
     } else {
@@ -20,7 +20,13 @@ fn require(ok: bool, reason: &'static str) -> io::Result<()> {
     }
 }
 
-fn mount(src: &str, dest: &str, kind: &str, flags: libc::c_ulong, opts: &str) -> io::Result<()> {
+pub(crate) fn mount(
+    src: &str,
+    dest: &str,
+    kind: &str,
+    flags: libc::c_ulong,
+    opts: &str,
+) -> io::Result<()> {
     let [src, dest, kind, opts] = [src, dest, kind, opts].map(|s| CString::new(s).unwrap());
     // SAFETY: all strings remain live throughout mount.
     if unsafe {
@@ -41,7 +47,7 @@ fn mount(src: &str, dest: &str, kind: &str, flags: libc::c_ulong, opts: &str) ->
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -84,6 +90,16 @@ fn ram_disk(length: u64, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::
         return Err(io::Error::last_os_error());
     }
     Ok(path)
+}
+
+pub(crate) fn receive(input: &mut File, length: u64, pin: &str) -> io::Result<String> {
+    let root = ram_disk(length, |disk| {
+        copy_root(GzDecoder::new(&mut *input), disk, length, pin)
+    })?;
+    if std::os::unix::fs::FileTypeExt::is_char_device(&input.metadata()?.file_type()) {
+        input.write_all(b"FRICO_ROOT_VERIFIED\n")?;
+    }
+    Ok(root)
 }
 
 fn boot() -> io::Result<()> {
@@ -133,12 +149,7 @@ fn boot() -> io::Result<()> {
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
         let mut input = transport::open(pin)?;
-        let root = ram_disk(length, |disk| {
-            copy_root(GzDecoder::new(&mut input), disk, length, pin)
-        })?;
-        if std::os::unix::fs::FileTypeExt::is_char_device(&input.metadata()?.file_type()) {
-            input.write_all(b"FRICO_ROOT_VERIFIED\n")?;
-        }
+        let root = receive(&mut input, length, pin)?;
         eprintln!("phoenix-root: verified {pin}");
         mount("tmpfs", "/ram", "tmpfs", 0, "mode=0755,size=3G")?;
         root

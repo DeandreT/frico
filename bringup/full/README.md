@@ -70,7 +70,16 @@ the expected filesystem; it does not authenticate the USB peer.
 python3 bringup/full/feed.py "$ACM" "$WORK/root.gz" "$WORK/media/root.sha256"
 ```
 
-The gadget allows 25 seconds of input inactivity. The receiver checks the
+The gadget's first read starts after binding the USB controller. Enumeration
+and opening the port can consume part of the nominal 25-second wait. A
+configured USB function or asserted DTR alone supplies no greeting. Start
+the feeder promptly. The timeout applies to each inactive read, not the
+whole transfer. The sender allows 10 seconds for the greeting response,
+30 seconds without write progress and 120 seconds for verification after
+sending. Use one reader and keep the stream available throughout.
+
+On failure, discard the session. Check the selected image, gzip stream
+and raw filesystem digest before a fresh temporary boot. The receiver checks the
 decompressed length and SHA-256 before mounting the new read-only zram device.
 The acknowledgment records that verification only. Mount or exec errors
 power down the guest. The full OS can run hardware services and access storage;
@@ -80,6 +89,8 @@ review the supplied units before device use.
 
 Run `cargo +nightly nextest run --manifest-path bringup/full/Cargo.toml --locked --offline`
 and `python3 -m unittest discover -s bringup/full` with the paths above.
+For the actual sender, configfs gadget, Linux CDC ACM host and subsequent
+status exchange inside a diskless VM, see [ACM verification](ACM.md).
 For an isolated guest, pack into a fresh directory `$WORK/test` with the extra
 `--overlay bringup/full/fixture`. The smaller native combined ext4 fixture
 also works with `--kind ext4` and no firmware or session inputs.

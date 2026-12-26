@@ -1,0 +1,61 @@
+# Diskless full-root ACM check
+
+Both USB ends run in the same ARM64 QEMU `virt` guest. Use private
+scratch storage and the [full-root build environment](README.md#prepare).
+No host serial device, USB controller, network, system service, disk
+image or physical board participates.
+
+Use existing verified offline inputs:
+
+- `KERNEL`: the [Debian ARM64 kernel and static BusyBox](virtual-seat.md#inputs)
+  package tree, version `6.12.117+deb13-arm64`, including matching `.ko.xz`
+  modules. The assembler copies selected modules into the initramfs. Only
+  guest BusyBox loads them.
+- `RUNTIME`: an extracted ARM64 Python 3.12 runtime with `usr/bin/python3.12`,
+  the shared interpreter, loader, libc, libm, libz and standard library under
+  `usr/lib`. Use a clean runtime without user packages or account data.
+- `WORK`: an absolute private directory. Use a fresh target directory.
+
+```bash
+umask 077
+export CARGO_TARGET_DIR="$WORK/acm-target"
+export RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static'
+build=(--locked --offline --release --target aarch64-unknown-linux-musl)
+cargo +nightly build --manifest-path bringup/full/Cargo.toml "${build[@]}" --example acm
+cargo +nightly build --manifest-path bringup/root-status/Cargo.toml "${build[@]}"
+python3 -B bringup/full/acm_guest.py --work "$WORK" --kernel "$KERNEL" \
+  --runtime "$RUNTIME" --release "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release"
+```
+
+The separate Rust example checks QEMU and dummy controller ancestry,
+then calls the production ACM greeting and root receiver directly.
+Production board selection stays unchanged. The guest opens `ttyACM0`
+under `dummy_hcd`, checks the configured state and DTR, and observes
+the CDC control-line request in guest usbmon. The normal Python `feed`
+function sends a gzip stream containing 2 MiB of synthetic binary data.
+The receiver decompresses into zram, checks length and SHA-256, syncs,
+sets the device read-only and acknowledges. The example independently
+reads the zram contents back, closes the gadget port and execs the real
+root-status binary. `client.services` uses a fresh challenge on the
+same open host descriptor. Service state can be unknown: the fixture
+has no systemd or Frame session.
+
+The cases cover a blocking descriptor, a delayed nonblocking open,
+a malformed gzip header that stops the consumer early, a valid gzip
+with the wrong root digest, and a configured port left unopened.
+The digest control cuts the host wait short after checking for acceptance;
+the idle case exercises the receiver's actual inactivity timeout.
+
+The feeder reads at most 256 KiB at a time and retries partial writes.
+For example, a 4,070,503,608-byte **compressed stream** takes 15,527
+full reads and a 193,720-byte tail with regular-file reads. The packed
+`root.spec` instead describes the aligned, decompressed image. The
+receiver tracks that length in 64 bits and checks the entire digest;
+gzip's 32-bit trailer size wraps modulo 4 GiB. The fixture does not
+measure full-image throughput, available RAM, mount success or retail
+controller behavior.
+
+The temporary installer uses the same gadget and raw terminal setup.
+Its authenticated binary exchange and disk checks have [separate guest
+coverage](../install/GUEST.md). This test verifies the common startup
+path only; the installer protocol does not run here.
