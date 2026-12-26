@@ -8,6 +8,11 @@ does not install Proton, register an app, or set a default tool.
 For the official Linux path, see [Steam Linux Runtime 4 on Phoenix](STEAMRT4.md).
 You can check Valve's native container without a Steam account or a game.
 
+For Windows games, start with Steam's own Proton selection. To offer an
+additional local tool on a persistent installation, see
+[ARM64 UMU-Proton discovery](proton/LOCAL.md). This works independently
+of the standalone Wine and DXVK options below.
+
 ## What the Frame release supplies
 
 * `/usr/share/deckard/RUNSTEAM.sh` starts the **native ARM64** client.
