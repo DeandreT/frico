@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Check the Phoenix root handoff in an isolated guest
+DefaultDependencies=no
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+ExecStart=/usr/bin/bash -ec 'test /proc/1/exe -ef /usr/lib/systemd/systemd; test -r /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so; echo volatile > /var/frico-test; grep MemAvailable /proc/meminfo; echo FRICO_ROOT_SYSTEMD_OK'

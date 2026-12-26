@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: MIT
+"""Build private Phoenix v2 boot media. The root image travels separately."""
+
+import argparse
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import tempfile
+
+from frico_native.pins import KERNEL_PIN
+from frico_vm._board_layer import open_verified_board_layer
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+
+from frico_system.native_boundary import verify_static_aarch64_elf
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def entries(firmware: Path | None, overlays: list[Path]) -> list[CpioEntry]:
+    result = [
+        CpioEntry(p, stat.S_IFDIR | 0o755)
+        for p in (
+            "dev",
+            "proc",
+            "sys",
+            "run",
+            "ram",
+            "system",
+            "board",
+            "sysroot",
+            "private",
+        )
+    ]
+    result.append(
+        CpioEntry("dev/console", stat.S_IFCHR | 0o600, rdev_major=5, rdev_minor=1)
+    )
+    if firmware is not None:
+        # Early request_firmware() uses /lib/firmware. Keep one copy in the
+        # highest-priority lower directory after the switch to the Frame root.
+        result.append(CpioEntry("lib", stat.S_IFLNK | 0o777, b"private/usr/lib"))
+        usr = firmware / "usr"
+        if not (usr / "lib/firmware").is_dir() or usr.is_symlink():
+            raise ValueError("expected a verified firmware stage")
+        for path in [usr, *sorted(usr.rglob("*"))]:
+            name = "private/" + path.relative_to(firmware).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                result.append(CpioEntry(name, stat.S_IFDIR | 0o755))
+            elif stat.S_ISREG(mode):
+                result.append(CpioEntry(name, stat.S_IFREG | 0o644, path.read_bytes()))
+            else:
+                raise ValueError("unexpected firmware entry")
+    seen = {item.path: item for item in result}
+    for directory in overlays:
+        if not directory.is_dir() or directory.is_symlink():
+            raise ValueError("expected an overlay directory")
+        for path in sorted(directory.rglob("*")):
+            name = "private/" + path.relative_to(directory).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                item = CpioEntry(name, stat.S_IFDIR | 0o755)
+            elif stat.S_ISLNK(mode):
+                item = CpioEntry(
+                    name, stat.S_IFLNK | 0o777, os.fsencode(os.readlink(path))
+                )
+            elif stat.S_ISREG(mode):
+                item = CpioEntry(
+                    name,
+                    stat.S_IFREG | (0o755 if mode & 0o111 else 0o644),
+                    path.read_bytes(),
+                )
+            else:
+                raise ValueError("unexpected overlay file type")
+            if name in seen and seen[name] != item:
+                raise ValueError(f"overlay conflict: {name}")
+            seen[name] = item
+    return list(seen.values())
+
+
+def pack(
+    bundle: Path,
+    layer: Path,
+    manifest: str,
+    init: Path,
+    firmware: Path | None,
+    root: Path,
+    kind: str,
+    output: Path,
+    raw: bool,
+    overlays: list[Path],
+) -> None:
+    output.mkdir(mode=0o700)
+    board = bundle / "board"
+    with (
+        tempfile.TemporaryDirectory(dir=output) as temp,
+        open_verified_board_layer(
+            layer, bundle=bundle, expected_manifest_sha256=manifest, scratch=Path(temp)
+        ) as sealed,
+    ):
+        image = os.pread(sealed.image_fd, sealed.image_bytes, 0)
+        if digest(image) != sealed.image_sha256:
+            raise ValueError("incomplete board image")
+    release = {}
+    for f in KERNEL_PIN.files:
+        data = (board / f.canonical_name).read_bytes()
+        if digest(data) != f.sha256:
+            raise ValueError("kernel release mismatch")
+        release[f.canonical_name] = data
+    kernel = release["Image.gz"]
+    if raw:
+        kernel = gzip.decompress(kernel)
+    dtb = release["sm8250-pico4-phoenix.dtb"]
+    with root.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if not 0 < size <= 6 << 30 or size % 4096:
+            raise ValueError("expected aligned whole filesystem")
+        pin = hashlib.file_digest(stream, "sha256").hexdigest()
+    spec = f"{kind}\n{size}\n{pin}\n5\n".encode()
+    binary = init.read_bytes()
+    verify_static_aarch64_elf("exec_4m", binary)
+    archive = entries(firmware, overlays)
+    if kind == "btrfs":
+        # /etc is already writable and /home is tmpfs. The recovery image
+        # expects Frame partition sets that aren't part of this machine.
+        paths = {item.path for item in archive}
+        for directory in (
+            "private/etc",
+            "private/etc/systemd",
+            "private/etc/systemd/system",
+        ):
+            if directory not in paths:
+                archive.append(CpioEntry(directory, stat.S_IFDIR | 0o755))
+        for unit in (
+            "etc.mount",
+            "home.mount",
+            "esp.mount",
+            "efi.mount",
+            "steamos-offload.target",
+        ):
+            name = f"private/etc/systemd/system/{unit}"
+            if name in paths:
+                raise ValueError(f"conflicting mount unit {unit}")
+            archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
+    archive += [
+        CpioEntry("init", stat.S_IFREG | 0o755, binary),
+        CpioEntry("board.ext4", stat.S_IFREG | 0o400, image),
+        CpioEntry("root.spec", stat.S_IFREG | 0o400, spec),
+    ]
+    ramdisk = gzip.compress(encode_cpio_newc(archive), compresslevel=6, mtime=0)
+    (output / "initramfs.gz").write_bytes(ramdisk)
+    (output / "root.sha256").write_text(pin + "\n", encoding="ascii")
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        scratch = Path(tmp)
+        (scratch / "Image").write_bytes(kernel)
+        (scratch / "phoenix.dtb").write_bytes(dtb)
+        boot = output / "boot.img"
+        subprocess.run(
+            [
+                "mkbootimg",
+                "--header_version",
+                "2",
+                "--pagesize",
+                "4096",
+                "--base",
+                "0",
+                "--kernel_offset",
+                "0x8000",
+                "--ramdisk_offset",
+                "0x1000000",
+                "--tags_offset",
+                "0x100",
+                "--dtb_offset",
+                "0x1f00000",
+                "--cmdline",
+                "rdinit=/init rootfstype=tmpfs fstab=no systemd.gpt_auto=no",
+                "--kernel",
+                scratch / "Image",
+                "--ramdisk",
+                output / "initramfs.gz",
+                "--dtb",
+                scratch / "phoenix.dtb",
+                "--output",
+                boot,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["unpack_bootimg", "--boot_img", boot, "--out", scratch], check=True
+        )
+        media = boot.read_bytes()
+        if struct.unpack_from("<8s9I", media) != (
+            b"ANDROID!",
+            len(kernel),
+            0x8000,
+            len(ramdisk),
+            0x1000000,
+            0,
+            0,
+            0x100,
+            4096,
+            2,
+        ) or struct.unpack_from("<IQIIQ", media, 1632) != (
+            0,
+            0,
+            1660,
+            len(dtb),
+            0x1F00000,
+        ):
+            raise ValueError("unexpected Phoenix v2 header")
+        for name, data in (("kernel", kernel), ("dtb", dtb), ("ramdisk", ramdisk)):
+            if (scratch / name).read_bytes() != data:
+                raise ValueError(f"v2 {name} readback mismatch")
+        print(f"boot.img {len(media)} bytes {digest(media)}")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("bundle", "layer", "init", "root", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--firmware", type=Path)
+    parser.add_argument("--overlay", action="append", type=Path, default=[])
+    parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
+    parser.add_argument("--raw", action="store_true")
+    args = parser.parse_args()
+    pack(
+        args.bundle,
+        args.layer,
+        args.manifest_sha256,
+        args.init,
+        args.firmware,
+        args.root,
+        args.kind,
+        args.output,
+        args.raw,
+        args.overlay,
+    )

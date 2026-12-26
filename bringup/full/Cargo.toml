@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "phoenix-root"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+sha2 = "=0.11.3"
+flate2 = "=1.1.11"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
+lto = true
