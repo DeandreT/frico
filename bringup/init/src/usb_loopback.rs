@@ -26,6 +26,10 @@ static OBSERVER_STOP: OnceLock<Stop> = OnceLock::new();
 const DUMMY_HOST: &str = "/sys/devices/platform/dummy_hcd.0";
 const DUMMY_UDC: &str = "/sys/devices/platform/dummy_udc.0";
 const KNOWN_RECORD: &str = "FRICO_LOOPBACK_PAYLOAD=v1\n";
+pub const PRODUCT: &str = "Frico virtual loopback";
+pub const LOG_USB: bool = true;
+pub const RECEIPT: &str = KNOWN_RECORD;
+pub const UDC_ATTEMPTS: usize = 5;
 const PASS: &[u8] = b"FRICO_USB_LOOPBACK ACM=received NCM_HOST=present NCM_GADGET=present NCM_ADMIN=down IP=disabled DETACH=confirmed\n";
 
 fn fixture_fault(code: &str) -> Stop {
@@ -60,21 +64,21 @@ fn sample(sampler: &Sampler) -> Result<(), Stop> {
             temps.add(name, || Some(b"33000".to_vec()))?;
         }
         temps.finish()?;
-        let charge = Charge::check(Some(b"52"), Some(b"Discharging"), Some(b"330"))?;
+        Charge::check(Some(b"52"), Some(b"Discharging"), Some(b"330"))?;
         sampler.heartbeat(started)?;
         if first {
             first = false;
-            start_workers(&sys, charge)?;
+            start_workers(&sys)?;
         }
         std::thread::sleep(SAMPLE_PERIOD);
     }
 }
 
-fn start_workers(sys: &File, charge: Charge) -> Result<(), Stop> {
+fn start_workers(sys: &File) -> Result<(), Stop> {
     let root = sys.try_clone().map_err(|_| Stop::Gadget)?;
     std::thread::Builder::new()
         .spawn(move || {
-            if let Err(stop) = crate::gadget::report(&root, charge, &TERMINAL, &OBSERVER_STOP) {
+            if let Err(stop) = crate::gadget::report(&root, &TERMINAL, &OBSERVER_STOP) {
                 if stop == Stop::Gadget {
                     fixture_fault("shared_gadget");
                 }
@@ -141,10 +145,6 @@ fn no_ip_or_block() -> Result<(), Stop> {
 
 pub fn allowed_gadget_window() -> bool {
     TERMINAL.allowed(&OBSERVER_STOP, boottime) && !PERMISSION_REVOKED.load(Ordering::Acquire)
-}
-
-pub fn summary(_sys: &File, _charge: Charge) -> String {
-    KNOWN_RECORD.into()
 }
 
 fn driver_is(path: &Path, driver: &str) -> bool {

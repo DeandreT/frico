@@ -9,26 +9,21 @@ use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use diag_init::early::{Terminal, console, mount_virtual, read_sys};
-use diag_init::policy::{ATTR_MAX, Charge, Stop, attribute, ncm_status};
+use diag_init::policy::{ATTR_MAX, Stop, attribute, ncm_status};
 
-use crate::physical::{allowed_gadget_window, summary};
+use crate::physical::{PRODUCT, RECEIPT, UDC_ATTEMPTS, allowed_gadget_window};
 
-mod udc;
+pub(crate) mod udc;
 
 const CONFIG: &str = "/sys/kernel/config/usb_gadget/frico";
 const ACM: &str = "functions/acm.telemetry";
 const NCM: &str = "functions/ncm.diagnostics";
 
-pub fn report(
-    sys: &File,
-    charge: Charge,
-    terminal: &Terminal,
-    observer_stop: &OnceLock<Stop>,
-) -> Result<(), Stop> {
+pub fn report(sys: &File, terminal: &Terminal, observer_stop: &OnceLock<Stop>) -> Result<(), Stop> {
     terminal.register_reporter();
     let Some(controller) = select_udc()? else {
         return Ok(());
@@ -38,7 +33,7 @@ pub fn report(
     else {
         return Ok(());
     };
-    let result = report_bound(sys, charge, &controller, &mut acm);
+    let result = report_bound(sys, &controller, &mut acm);
     if let Err(stop) = result {
         // Notify before the binding guard runs: a driver stalled in detach
         // must not delay PID 1 acting on an already known gadget fault.
@@ -47,52 +42,16 @@ pub fn report(
     result
 }
 
-fn report_bound(sys: &File, charge: Charge, controller: &str, acm: &mut File) -> Result<(), Stop> {
-    let snapshot = Arc::new(OnceLock::new());
-    let snapshot_worker = Arc::clone(&snapshot);
-    let root = sys.try_clone().map_err(|_| Stop::Gadget)?;
-    let _ = std::thread::Builder::new().spawn(move || {
-        let _ = snapshot_worker.set(summary(&root, charge));
-    });
+fn report_bound(sys: &File, controller: &str, acm: &mut File) -> Result<(), Stop> {
     let mut last = None;
-    let mut local = console().ok();
-    let mut sent_snapshot = false;
-    for _ in 0..75 {
-        if !allowed_gadget_window() {
-            break;
-        }
+    let mut local = crate::physical::LOG_USB.then(console).and_then(Result::ok);
+    while allowed_gadget_window() {
         let link = usb_state(sys, controller);
         let ncm = ncm_state(sys);
-        if ncm == "unexpected_up" {
-            return Err(Stop::Gadget);
-        }
         if !allowed_gadget_window() {
             break;
         }
-        if last != Some((link, ncm)) {
-            let line = format!(
-                "FRICO_DIAG USB udc={} ncm={} carrier=unmeasured\n",
-                link, ncm
-            );
-            if let Some(local) = &mut local {
-                let _ = local.write_all(line.as_bytes());
-            }
-            emit(acm, &line)?;
-            last = Some((link, ncm));
-        }
-        if let Some(line) = snapshot.get() {
-            if !sent_snapshot {
-                if let Some(local) = &mut local {
-                    let _ = local.write_all(line.as_bytes());
-                }
-                sent_snapshot = true;
-            }
-            if link == "configured" {
-                // A peer can open ACM after configuration; resend a bounded
-                // snapshot until the independent deadline, with no input path.
-                emit(acm, line)?;
-            }
-        }
+        report_link(acm, local.as_mut(), &mut last, link, ncm)?;
         // PID 1 unparks this thread on terminal stop, including a stop racing
         // with this wait. No polling or USB cleanup ever runs on PID 1.
         std::thread::park_timeout(Duration::from_millis(200));
@@ -100,7 +59,32 @@ fn report_bound(sys: &File, charge: Charge, controller: &str, acm: &mut File) ->
     Ok(())
 }
 
-fn emit(acm: &mut File, line: &str) -> Result<(), Stop> {
+pub(crate) fn report_link(
+    acm: &mut impl Write,
+    local: Option<&mut File>,
+    last: &mut Option<(&'static str, &'static str)>,
+    link: &'static str,
+    ncm: &'static str,
+) -> Result<(), Stop> {
+    if ncm == "unexpected_up" {
+        return Err(Stop::Gadget);
+    }
+    if *last != Some((link, ncm)) {
+        let line = format!("FRICO_DIAG USB udc={link} ncm={ncm} carrier=unmeasured\n");
+        if let Some(local) = local {
+            let _ = local.write_all(line.as_bytes());
+        }
+        emit(acm, &line)?;
+        *last = Some((link, ncm));
+    }
+    if link == "configured" {
+        // The peer can open ACM long after enumeration.
+        emit(acm, RECEIPT)?;
+    }
+    Ok(())
+}
+
+fn emit(acm: &mut impl Write, line: &str) -> Result<(), Stop> {
     if !allowed_gadget_window() {
         return Ok(());
     }
@@ -119,7 +103,7 @@ fn emit(acm: &mut File, line: &str) -> Result<(), Stop> {
 }
 
 fn select_udc() -> Result<Option<String>, Stop> {
-    for _ in 0..5 {
+    for _ in 0..UDC_ATTEMPTS {
         if !allowed_gadget_window() {
             return Ok(None);
         }
@@ -182,6 +166,10 @@ fn configure(
     // Linux Foundation multifunction gadget test descriptors; no serial string.
     write_setting(config.join("idVendor"), b"0x1d6b\n")?;
     write_setting(config.join("idProduct"), b"0x0104\n")?;
+    let strings = config.join("strings/0x409");
+    fs::create_dir(&strings)?;
+    write_setting(strings.join("manufacturer"), b"Frico")?;
+    write_setting(strings.join("product"), PRODUCT.as_bytes())?;
     fs::create_dir(config.join("configs/c.1"))?;
     fs::create_dir(config.join(ACM))?;
     fs::create_dir(config.join(NCM))?;
@@ -266,6 +254,8 @@ fn open_acm(sys: &File) -> io::Result<File> {
         }
         let mut raw = raw.assume_init();
         libc::cfmakeraw(&mut raw);
+        // Keep the gadget tty alive across a host disconnect/reconnect.
+        raw.c_cflag |= libc::CLOCAL;
         if libc::tcsetattr(acm.as_raw_fd(), libc::TCSANOW, &raw) != 0 {
             return Err(io::Error::last_os_error());
         }

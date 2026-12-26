@@ -181,7 +181,11 @@ impl Terminal {
         }
     }
 
-    fn set(&self, reason: Stop) {
+    pub fn reason(&self) -> Stop {
+        *self.reason.wait()
+    }
+
+    pub fn set(&self, reason: Stop) {
         let _ = self.reason.set(reason);
         self.wake_reporter();
     }

@@ -5,7 +5,17 @@
 
 pub mod policy;
 
-#[cfg(test)]
+// Exercise the production reporter with ordinary files on a Linux host.
+#[cfg(all(test, target_os = "linux"))]
+extern crate self as diag_init;
+#[cfg(all(test, target_os = "linux"))]
+pub mod gadget;
+#[cfg(all(test, target_os = "linux"))]
+pub mod physical;
+
+#[cfg(all(test, target_os = "linux"))]
+use gadget::udc;
+#[cfg(all(test, not(target_os = "linux")))]
 #[path = "gadget/udc.rs"]
 mod udc;
 
@@ -62,5 +72,38 @@ mod udc_tests {
         let error = bind(|| Ok(&mut short[..]), || true, b"dummy_udc.0").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
         assert_eq!(&short, b"du");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod reporter_tests {
+    use crate::gadget::report_link;
+    use crate::physical::RECEIPT;
+    use crate::policy::Stop;
+
+    #[test]
+    fn late_attach_and_reconnect_get_the_selected_receipt() {
+        let mut output = Vec::new();
+        let mut last = None;
+        let mut report = |link| {
+            report_link(&mut output, None, &mut last, link, "registered_down").unwrap();
+            String::from_utf8(std::mem::take(&mut output)).unwrap()
+        };
+        assert!(!report("unavailable").contains("PID1"));
+        assert!(!report("enumerating").contains("PID1"));
+        assert!(report("configured").ends_with(RECEIPT));
+        assert_eq!(report("configured"), RECEIPT);
+        assert!(!report("not_attached").contains("PID1"));
+        assert!(report("configured").ends_with(RECEIPT));
+    }
+
+    #[test]
+    fn unexpected_ncm_up_stops_before_any_receipt() {
+        let mut output = Vec::new();
+        assert_eq!(
+            report_link(&mut output, None, &mut None, "configured", "unexpected_up"),
+            Err(Stop::Gadget)
+        );
+        assert!(output.is_empty());
     }
 }
