@@ -26,6 +26,79 @@ Pass `--overlay "$WORK/status-overlay"` alongside the other overlays to
 `bringup/full/pack.py`. The unit starts with `sysinit.target` so it can report
 while the OS is still starting. It skips machines without the loader's port.
 
+## Optional PICO controller first use
+
+For a temporary root with a **trusted, directly attached operator**, add
+`"$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/pico-station"` as the
+third argument to `stage.sh` above. Use that layer in place of the ordinary
+status layer. Include the [controller rules](../controllers/README.md),
+driver, models, tracking and session layers. Keep the Frame firmware
+programmer masked. The default two-argument staging leaves this helper out.
+Anyone controlling the root cable can request pairing on an opted-in image;
+the prompt below protects against operator error, not an untrusted host.
+
+After the root transfer, wait for the `steamos` SteamVR session. Use the
+same operator and port, with no other reader or transfer in progress:
+
+```sh
+python3 bringup/root-status/client.py "$ACM" --hands
+```
+
+Wake both controllers with a button and allow at least 20 seconds. Repeat
+`--hands`. A controller bonded under PICO OS can reconnect without setup.
+`connected` means the driver saw a connection. `away` means the driver
+remembers a bond; check the battery and wake the controller. **`unknown`
+does not prove a hand is unpaired.** A fresh home has no history of sleeping
+controllers. The driver learns hands on connection and maintains
+`~/.local/share/pico4/paired-controllers`. Keep that home; never seed or
+delete this file to force pairing.
+
+Only for a hand you know is missing, run one command and confirm the exact
+hand when prompted. Listening can discard an unseen bond even on timeout.
+
+```sh
+python3 bringup/root-status/client.py "$ACM" --pair-missing left
+```
+
+Substitute `right` for the other hand. The helper checks again after a
+20-second reconnect window and skips a known hand. After about 25 seconds
+from confirmation, hold that controller's **Trigger + Home for six seconds**
+within the 60-second listening window. Wait for the result before using the
+port again. `paired` means the driver reported that hand paired and stopped
+listening. Check the subsequent live states. A connection on the opposite
+hand does not finish the request. Repeat separately only if necessary.
+
+`unavailable` means the helper, driver socket or valid reply was missing.
+Check SteamVR, station access and power. `busy`, `refused`, `noreply` and
+`timeout` do not establish success. If the cable drops, the guest request
+can still finish. If `stop-failed` appears, the radio may still be listening;
+stop the session normally before continuing. Never blindly repeat a request.
+The driver has no atomic “pair only if unbonded” operation. Avoid concurrent
+pairing tools. The helper uses UID 1000 and only the driver's private
+`SOCK_SEQPACKET` endpoint. It sends no unpair, direct SPI or reset commands.
+The wire carries only fixed states, never controller serials.
+
+### Getting a pointer
+
+With neither controller connected, the PICO driver uses the headset pose
+for the SteamVR laser. Aim with your head, tap **Volume Up** to select and
+**Volume Down** to toggle the dashboard. This depends on SteamVR tracking,
+the headset key grab and compositor bindings. The [driver starts the key
+thread](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L1899-L1917)
+only after station setup and `ble_mcu` discovery, so this fallback cannot
+compensate for a failed radio stack. A connected hand disables
+head control. The station handles connections and camera sync; SLPI
+`ble_mcu` supplies keys and IMU. The `pico_controller` compositor binding
+uses aim for the pointer and trigger for left click. A station connection
+alone proves neither tracking nor Steam setup interaction. The Frame
+controller page is not the PICO radio pairing interface. The board's
+`pico4-station` diagnostic can expose identifiers and tries direct device
+access first for pairing. Use the socket-only helper for this procedure.
+
+See the pinned [station protocol](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_station.h#L387-L407),
+[bond and reconnect policy](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_pairing.h#L13-L45)
+and [headset bindings](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4-hmd-vrcompositor-bindings.json).
+
 ## Optional installed references
 
 The separate [UFS overlay](../ufs/README.md) adds a fixed, encrypted export
@@ -147,6 +220,9 @@ Run `cargo +nightly nextest run --manifest-path bringup/root-status/Cargo.toml -
 and `python3 -B -m unittest discover -s bringup/root-status`. The PTY test
 uses the existing feeder, a synthetic state and the actual client and parser.
 It stops before calling systemctl.
+Run `bash bringup/root-status/test-station.sh "$WORK/status-overlay/usr/lib/frico/pico-station"`
+to exercise the optional ARM64 client against a synthetic station in a
+private namespace, including a reconnect during the real wait interval.
 
 For a `linux,dummy-virt` guest with a second serial port, add the following
 guest-only drop-in at `etc/systemd/system/frico-root-status.service.d/guest.conf`

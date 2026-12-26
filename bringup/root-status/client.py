@@ -59,6 +59,8 @@ def _query(
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind == b"STATUS" else 12)
+                if kind.startswith(b"PAIR_"):
+                    retry = deadline  # Never replay a radio operation.
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
                 continue
             data = os.read(fd, 512)
@@ -79,6 +81,47 @@ def _query(
                 else:
                     line[0] = 0
     raise TimeoutError("no matching Phoenix systemd status")
+
+
+def hands(fd: int) -> dict[str, str]:
+    text = _query(fd, 12, False, b"HANDS")
+    if not re.fullmatch(r"(connected|away|unknown) (connected|away|unknown)", text):
+        raise RuntimeError("PICO station unavailable; check the running driver")
+    left, right = text.split()
+    return {"left": left, "right": right}
+
+
+def pair_missing(fd: int, hand: str) -> str:
+    if hand not in ("left", "right"):
+        raise ValueError("expected left or right")
+    state = hands(fd)[hand]
+    if state != "unknown":
+        return state
+    print(
+        "Wake both controllers first. A sleeping bond may be invisible on a new "
+        "home. Listening can erase it even if pairing times out."
+    )
+    if input(f"Only for a known missing hand, type 'pair {hand}': ") != f"pair {hand}":
+        return "cancelled"
+    print(
+        f"Allow 20 seconds to reconnect. After 25 seconds hold Trigger + Home "
+        f"on the {hand} controller for 6 seconds. Keep the cable connected.",
+        flush=True,
+    )
+    result = _query(fd, 112, False, b"PAIR_" + hand.upper().encode("ascii"))
+    if result not in (
+        "connected",
+        "away",
+        "paired",
+        "busy",
+        "refused",
+        "noreply",
+        "timeout",
+        "stop-failed",
+        "unavailable",
+    ):
+        raise RuntimeError("unexpected station reply")
+    return result
 
 
 def status(fd: int, timeout: float = 120) -> str:
@@ -151,7 +194,11 @@ if __name__ == "__main__":
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--hands", action="store_true")
+    parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
+    if args.pair_missing and args.reboot:
+        parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         state = status(fd, args.timeout)
@@ -162,6 +209,14 @@ if __name__ == "__main__":
             print(json.dumps(services(fd)), flush=True)
         if args.audio:
             print(json.dumps(audio(fd)), flush=True)
+        if args.hands:
+            print(json.dumps(hands(fd)), flush=True)
+        if args.pair_missing:
+            outcome = pair_missing(fd, args.pair_missing)
+            print(f"{args.pair_missing}: {outcome}", flush=True)
+            if outcome not in ("paired", "connected"):
+                raise SystemExit(1)
+            print(json.dumps(hands(fd)), flush=True)
         if args.reboot:
             reboot(fd)
             print("Normal reboot requested; verify the next boot separately.")

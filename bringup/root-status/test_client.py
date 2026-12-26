@@ -42,6 +42,11 @@ def exercise_pty() -> None:
     assert audio["speaker_default"] is True and audio["mic_default"] is False
     services = client.services(0, 3)
     assert services["msm_render"] is True and services["bonded_panel"] is None
+    assert client.hands(0) == {"left": "unknown", "right": "away"}
+    with patch("builtins.input", side_effect=["no", "pair left"]):
+        assert client.pair_missing(0, "right") == "away"
+        assert client.pair_missing(0, "left") == "cancelled"
+        assert client.pair_missing(0, "left") == "paired"
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 0000000000000000\n")
     os.write(0, b"FRICO_PID1_REBOOT_NORMAL\n" + b"x" * 300 + b"\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):

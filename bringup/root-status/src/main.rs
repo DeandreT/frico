@@ -96,6 +96,43 @@ fn export_ufs(tty: &mut File) -> io::Result<()> {
     Ok(())
 }
 
+fn station(op: &str) -> String {
+    let Some(mut cmd) = probes::user_command() else {
+        return "unavailable".into();
+    };
+    // Optional, fixed path. The child gets no serial descriptor or root privileges.
+    let Ok(out) = cmd
+        .args(["-k", "1", "105", "/usr/lib/frico/pico-station", op])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return "unavailable".into();
+    };
+    let text = std::str::from_utf8(&out.stdout).unwrap_or("").trim_end();
+    let state = |s: &str| matches!(s, "unknown" | "away" | "connected");
+    let valid = if op == "status" {
+        text.split_once(' ')
+            .is_some_and(|(l, r)| state(l) && state(r))
+    } else {
+        matches!(
+            text,
+            "connected"
+                | "away"
+                | "paired"
+                | "busy"
+                | "refused"
+                | "noreply"
+                | "timeout"
+                | "stop-failed"
+        )
+    };
+    if out.status.success() && valid {
+        text.into()
+    } else {
+        "unavailable".into()
+    }
+}
+
 fn serve(
     mut tty: File,
     observe: impl Fn() -> io::Result<String>,
@@ -103,6 +140,7 @@ fn serve(
     services: fn() -> String,
     login: fn() -> String,
     export: fn(&mut File) -> io::Result<()>,
+    controller: fn(&str) -> String,
 ) -> io::Result<()> {
     raw(&tty)?;
     let mut pending = None;
@@ -131,6 +169,15 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_HANDS" | "FRICO_OS_PAIR_LEFT" | "FRICO_OS_PAIR_RIGHT" => {
+                        pending = None;
+                        let (kind, hand) = match op {
+                            "FRICO_OS_PAIR_LEFT" => ("PAIR_LEFT", "left"),
+                            "FRICO_OS_PAIR_RIGHT" => ("PAIR_RIGHT", "right"),
+                            _ => ("HANDS", "status"),
+                        };
+                        writeln!(tty, "FRICO_{kind}_V1 {id} {}", controller(hand))?;
+                    }
                     "FRICO_OS_LOGIN" => {
                         pending = None;
                         writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
@@ -174,6 +221,7 @@ fn main() -> io::Result<()> {
         probes::services,
         login::snapshot,
         export_ufs,
+        station,
     )?;
     if !Command::new("/usr/bin/systemctl")
         .args(["--no-block", "reboot"])

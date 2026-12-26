@@ -119,7 +119,7 @@ fn endpoints(text: &str) -> String {
     bits
 }
 
-fn user_command() -> Option<Command> {
+pub(super) fn user_command() -> Option<Command> {
     let users = fs::read_to_string("/etc/passwd").ok()?;
     let gid = users.lines().find_map(|line| {
         let mut fields = line.split(':');
