@@ -63,6 +63,11 @@ system ICD discovery, no user home settings and no inherited Vulkan overrides.
 It samples the installed stack independently of any running compositor.
 It creates no Vulkan device, acquires no display and performs no modeset.
 
+For the packaged vkd3d-proton Vulkan prerequisites, the staged helper also
+supports a separate [local JSON query](../steam-play/proton/D3D12.md#inspect-the-selected-linux-adapter):
+`/usr/lib/frico/gfx-check --vkd3d-status`. This option is local to the helper;
+the serial client does not forward it.
+
 - `manifest` means the installed ARM64 Freedreno manifest is missing,
   unreadable or does not match the expected layout. `imports` means the
   library or a dependency failed immediate loading. `negotiation` means

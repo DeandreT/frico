@@ -10,6 +10,8 @@ use std::{
 
 const USAGE: &str = "\
 Usage: frico-gfx-check [options]
+       frico-gfx-check --vkd3d-status [--mode hardware|gpu-only|lavapipe-test]
+                                    JSON only; inspect selected Vulkan adapter without rendering
 
 Options:
   --mode <hardware|gpu-only|lavapipe-test>
@@ -62,6 +64,15 @@ fn integer(value: &OsString) -> Option<u32> {
     (n <= 1_000_000).then_some(n as u32)
 }
 
+fn mode(value: &OsString) -> Option<FricoRunMode> {
+    match value.to_str()? {
+        "hardware" => Some(FRICO_RUN_MODE_HARDWARE),
+        "gpu-only" => Some(FRICO_RUN_MODE_GPU_ONLY),
+        "lavapipe-test" => Some(FRICO_RUN_MODE_LAVAPIPE_TEST),
+        _ => None,
+    }
+}
+
 fn parse(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<Option<(FricoGfxConfig, Input)>, (String, bool)> {
@@ -83,17 +94,12 @@ fn parse(
             "--skip-render" => cfg.skip_render = true,
             "--mode" => {
                 let value = args.next().ok_or_else(unknown)?;
-                cfg.mode = match value.to_str() {
-                    Some("hardware") => FRICO_RUN_MODE_HARDWARE,
-                    Some("gpu-only") => FRICO_RUN_MODE_GPU_ONLY,
-                    Some("lavapipe-test") => FRICO_RUN_MODE_LAVAPIPE_TEST,
-                    _ => {
-                        return Err(invalid(&format!(
-                            "invalid --mode '{}' (expected hardware, gpu-only, or lavapipe-test)",
-                            value.to_string_lossy()
-                        )));
-                    }
-                };
+                cfg.mode = mode(&value).ok_or_else(|| {
+                    invalid(&format!(
+                        "invalid --mode '{}' (expected hardware, gpu-only, or lavapipe-test)",
+                        value.to_string_lossy()
+                    ))
+                })?;
             }
             "--target-hz" => {
                 cfg.target_hz = integer(&args.next().ok_or_else(unknown)?)
@@ -167,6 +173,20 @@ fn parse(
 }
 
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--vkd3d-status") {
+        let mode = match (args.next(), args.next(), args.next()) {
+            (None, None, None) => Some(FRICO_RUN_MODE_HARDWARE),
+            (Some(flag), Some(value), None) if flag == "--mode" => mode(&value),
+            _ => None,
+        };
+        let Some(mode) = mode else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        println!("{}", vulkan::vkd3d_status(mode));
+        return ExitCode::SUCCESS;
+    }
     if std::env::args_os().skip(1).eq(["--turnip-status"]) {
         println!("{}", vulkan::turnip_status());
         return ExitCode::SUCCESS;

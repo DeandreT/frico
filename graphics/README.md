@@ -8,6 +8,13 @@ Using upstream Khronos Vulkan 1.2+ and Linux DRM UAPI / sysfs interfaces (with n
 2. Separates offscreen GPU readiness (`gpu_offscreen_ready`), live advertised native-mode verification (`live_display_mode_advertised`), combined gate (`hardware_ready`), and physical panel scanout (`scanout_verified`, always `false`), preventing software fallbacks, Qualcomm KGSL, non-A650 GPUs, or offline fixtures from producing a false hardware pass.
 3. Validates and selects published Sharp `LS026B3SA` bonded dual-DSI `90 Hz` / `72 Hz` modes non-mutatingly from opt-in live DRM UAPI (`--drm-card`), opt-in `VK_KHR_display` (`--probe-vk-display`), read-only DRM sysfs (`--drm-sysfs-dir`), or offline mode-timing fixtures (`--modes-file`).
 
+## Packaged vkd3d-proton prerequisites
+
+`frico-gfx-check --vkd3d-status` queries the selected Linux adapter without
+rendering. See the [package-specific checks and descriptor limits](../bringup/steam-play/proton/D3D12.md#inspect-the-selected-linux-adapter)
+for the separate JSON report and the Lavapipe control. The normal graphics
+report, C ABI and readiness gates are unchanged.
+
 ## Stock Android offscreen diagnostic
 
 `frico-stereo` is a separate Rust example for measuring the stock Android Vulkan
