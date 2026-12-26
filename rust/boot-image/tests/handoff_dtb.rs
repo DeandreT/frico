@@ -481,6 +481,7 @@ impl TestStage {
             init_sha256: init_sha.clone(),
             kernel_format: KernelFormat::Raw,
             layout: None,
+            phoenix_stock_header: false,
             cmdline: boot_image::DEFAULT_ARGS.to_string(),
             action: Action::Pack {
                 output: boot_image.clone(),

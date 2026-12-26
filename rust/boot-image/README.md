@@ -25,8 +25,11 @@ commands for the gzip-kernel container. The initramfs is always deterministic
 gzip over the exact six-entry root-owned newc archive. The host system zlib
 backend is intentional: the compressed bytes must match Python's reference.
 
-`--layout` is the existing arithmetic-only numeric reference. Without it,
-the report uses the synthetic layout. `verify` can optionally read
+Use `--phoenix-stock-header` on both commands for the [experimental A8110
+Fastboot header](../../bringup/image/README.md#temporary-boot-on-the-standard-pico-4).
+The header values describe the file; the loader selects runtime addresses.
+`--layout` selects an arithmetic-only numeric reference instead. With neither
+option the report uses the synthetic layout. `verify` can optionally read
 `--handoff-evidence` for a separate comparison of submitted RAM ranges, and
 optionally pair `--handoff-dtb` with `--handoff-evidence` to cross-check a
 bounded regular final v17 FDT against those ranges and the verified payloads.

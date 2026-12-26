@@ -1,10 +1,9 @@
-# Phoenix diagnostics boot image — offline only
+# Phoenix diagnostics boot image
 
 `bootimg.py` packs and verifies a fresh Android v2 container using Frico's
 audited PICO 4 Phoenix kernel bundle and the approved static diagnostics
 `/init`. The tool operates on local files. Its layout report does not establish
-physical RAM availability, loader compatibility, device readiness, or
-authorization to boot an image.
+physical RAM availability or loader compatibility.
 
 ## Pack and read back
 
@@ -59,13 +58,36 @@ By default the kernel section is raw `Image`, matching the locally
 confirmed stock v2 encoding. To compare the community gzip convention, use
 `--kernel-format gzip` on **both** commands. A gzip kernel requires an
 external decompressor and staging behavior this tool cannot establish.
-Neither encoding copies stock payload, arguments, metadata, or signature.
+Neither encoding copies stock payloads, arguments or signatures.
 `verify --extract-to` writes `Image`, `initramfs.cpio.gz`, and the sole
 Phoenix DTB from the verified container. Gzip mode additionally writes the
-stored `Image.gz`; `Image` is then its checked decompression. The production
-init requests poweroff on the wrong DT or missing required battery readings,
-before USB gadget setup. Its initial diagnostic profile lacks safe battery
-readings.
+stored `Image.gz`; `Image` is then its checked decompression. The selected
+[production init](../init/README.md) determines the USB and shutdown behavior.
+
+## Temporary boot on the standard PICO 4
+
+For an experimental Fastboot image, add `--phoenix-stock-header` to **both**
+commands above. Keep the default raw ARM64 Image, gzip initramfs and single
+Phoenix DTB. Use a physical init built for this board. Pass the resulting
+whole container to the bootloader's standard temporary boot command:
+
+```sh
+fastboot -s "$serial" boot "$private/boot.img"
+```
+
+The profile uses the [A8110 Android v2 header convention](https://docs.overpressure.org/phoenix/docs/internals/recovery/#the-stock-kernel-as-found):
+4 KiB pages, kernel `0x8000`, ramdisk `0x01000000`, tags `0x100` and
+DTB `0x01f00000`. The unused second-stage size and address are zero as in
+AOSP `mkbootimg`. These fields overlap if interpreted as literal load
+addresses for the Phoenix Image. The experiment depends on the bootloader
+selecting and placing the kernel, ramdisk and DTB. The `phoenix-stock-header`
+report therefore gives the encoded fields and DT counts without inventing
+load intervals. `--layout` remains a separate arithmetic model.
+
+`offline_only` describes the host checks. Record download, boot command
+response, board-specific PID 1 output and return to Android separately.
+An engineering loader has [rejected `boot` after download](https://docs.overpressure.org/phoenix/docs/internals/recovery/#booting);
+the retail loader's response can differ. The command does not request a flash.
 
 Inputs are descriptor-read, nonempty regular files with no symlinks in their
 paths. The image is written and read back before being published atomically
@@ -110,7 +132,7 @@ Unrestricted or API-only debugfs access is rejected. The tool checks the
 packaged arguments and supplied inputs. A physical bootloader may add or
 replace options, and its actual command line and RAM handoff remain unverified.
 
-With no `--layout`, the program uses an **offline synthetic address model**:
+With neither header option, the program uses an **offline synthetic address model**:
 kernel base `0x02000000` plus the Image's `text_offset`, ramdisk
 `0x12200000`, DTB `0x12600000`, and no legacy tags. Its synthetic window is
 `[0x02000000, 0x13000000)`. The JSON report lists conflicts with DT memory

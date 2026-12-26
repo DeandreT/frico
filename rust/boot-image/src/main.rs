@@ -31,6 +31,9 @@ struct Common {
     kernel_format: KernelFormat,
     #[arg(long)]
     layout: Option<PathBuf>,
+    /// Use A8110 Android v2 header metadata; runtime placement depends on the loader.
+    #[arg(long, conflicts_with = "layout")]
+    phoenix_stock_header: bool,
     #[arg(long, default_value = DEFAULT_ARGS, allow_hyphen_values = true)]
     cmdline: String,
 }
@@ -110,6 +113,7 @@ fn main() -> ExitCode {
         init_sha256: common.init_sha256,
         kernel_format: common.kernel_format,
         layout: common.layout,
+        phoenix_stock_header: common.phoenix_stock_header,
         cmdline: common.cmdline,
         action,
     }) {

@@ -50,6 +50,7 @@ class Parsed(argparse.Namespace):
     init_sha256: str = ""
     kernel_format: KernelFormat = "raw"
     layout: Path | None = None
+    phoenix_stock_header: bool = False
     handoff_evidence: Path | None = None
     handoff_dtb: Path | None = None
     cmdline: str = DEFAULT_ARGS
@@ -67,8 +68,14 @@ def cli() -> argparse.ArgumentParser:
         command.add_argument("--init", type=Path, required=True)
         command.add_argument("--init-sha256", required=True)
         command.add_argument("--kernel-format", choices=("raw", "gzip"), default="raw")
-        command.add_argument(
+        placement = command.add_mutually_exclusive_group()
+        placement.add_argument(
             "--layout", type=Path, help="numeric JSON reference, offline only"
+        )
+        placement.add_argument(
+            "--phoenix-stock-header",
+            action="store_true",
+            help="use PICO 4 v2 header fields; actual RAM placement depends on the loader",
         )
         command.add_argument(
             "--handoff-evidence",
@@ -210,6 +217,8 @@ def run(args: Parsed) -> Report:
         "layout": layout,
         "cmdline": args.cmdline,
     }
+    if args.phoenix_stock_header:
+        request["phoenix_stock_header"] = True
     return invoke(request)
 
 
