@@ -68,6 +68,12 @@ Proton-specific services, Steam SDK integration or a complete Steam Linux
 Runtime. The Linux entry is limited to the dependencies in the supplied
 x86-64 filesystem.
 
+For a Linux OpenVR application, the Valve x86-64 client also needs
+`libGL.so.1`, `libEGL.so.1`, `libGLX.so.0`, `libGLdispatch.so.0` and
+`libuuid.so.1` in the translated root. The minimal Wine desktop layer
+omits them. See the [private FEX OpenVR check](../../xr/driver/FEX_OPENVR.md)
+for the separate application root and simulated server procedure.
+
 ## Account-free engineering check
 
 Build both versions of the same probe in a private staging directory:
