@@ -7,15 +7,21 @@ test "$(id -u steamos):$(id -g steamos)" = 1000:1000
 case " $(cat /proc/cmdline) " in
     *" frico.fixture=seed "*) phase=seed ;;
     *" frico.fixture=readback "*) phase=readback ;;
+    *" frico.fixture=d3d9 "*) phase=d3d9 ;;
+    *" frico.fixture=d3d9-reuse "*) phase=d3d9-reuse ;;
+    *" frico.fixture=d3d11 "*) phase=d3d11 ;;
     *) exit 1 ;;
 esac
 export HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000
-if [[ $phase == seed ]]; then
+if [[ $phase == seed || $phase == d3d9 ]]; then
     test ! -e "$HOME/.steam"
     install -d -m700 -o steamos -g 1000 "$HOME"
 fi
 install -d -m700 -o steamos -g 1000 "$XDG_RUNTIME_DIR"
 install -d -m1777 /tmp/.X11-unix
+if [[ $phase == d3d* ]]; then
+    install -d -m700 -o steamos -g 1000 /run/gfx
+fi
 for file in /usr/bin/FEX /usr/bin/FEXServer /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so; do
     test "$(stat -c %u:%g "$file")" = 0:0
     /lib/ld-linux-aarch64.so.1 --list "$file"

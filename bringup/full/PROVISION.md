@@ -54,6 +54,10 @@ For optional x86-64 launchers, add
 [`--wine-desktop "$WORK/wine-desktop.cpio.gz"`](../steam-play/PERSISTENT.md)
 to the fresh `pack.py` command. This consumes state space before sizing
 the library. Leave additional room in the budget for each Wine prefix.
+To offer x64 Direct3D, include one or both
+[DXVK supplements](../steam-play/PERSISTENT.md#optional-x64-direct3d)
+in the same pack command. Only the virtual display fixture needs a
+software driver. Keep its test overlays out of installation media.
 
 ```sh
 python3 "$F/pack.py" --bundle "$BUNDLE" --layer "$LAYER" \

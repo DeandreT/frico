@@ -1,0 +1,5 @@
+"manifest"
+{
+    "version" "2"
+    "commandline" "/frico-dxvk-tool d3d11 %verb% --"
+}

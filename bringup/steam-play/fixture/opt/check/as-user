@@ -5,7 +5,9 @@ tool=/usr/local/share/steam/compatibilitytools.d/frico-wine-fex
 test -r "$tool/compatibilitytool.vdf" && test -r "$tool/toolmanifest.vdf" || exit 1
 test -x "$tool/frico-wine-tool"
 test ! -w "$tool/frico-wine-tool"
-Xvfb "$DISPLAY" -screen 0 640x480x24 -nolisten tcp -noreset &
+size=640x480x24
+if [[ $1 == d3d* ]]; then size=320x240x24; fi
+Xvfb "$DISPLAY" -screen 0 "$size" -nolisten tcp -noreset &
 server=$!
 trap 'kill "$server" || :' EXIT
 for i in {1..15}; do
@@ -13,13 +15,17 @@ for i in {1..15}; do
     sleep 1
 done
 xdpyinfo >/dev/null
-if [[ $1 == seed ]]; then
+if [[ $1 == seed || $1 == d3d9 ]]; then
     steam=$HOME/.local/share/Steam
     mkdir -p "$HOME/.steam" "$steam/linuxarm64" "$steam/steamrtarm64"
     install -m755 steam-launch-wrapper "$steam/linuxarm64/"
     install -m755 reaper "$steam/steamrtarm64/"
     ln -s "$steam/linuxarm64" "$HOME/.steam/sdkarm64"
     ln -s "$steam/steamrtarm64" "$HOME/.steam/binarm64"
+fi
+if [[ $1 == d3d* ]]; then
+    bash -eu ./dxvk "$1"
+elif [[ $1 == seed ]]; then
     ./check-launch
     cd "$HOME"/frico-check.??????
     sha256sum 'compat data/frico-wine/system.reg' 'working directory/'*.result > retained

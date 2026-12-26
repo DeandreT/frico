@@ -156,7 +156,11 @@ def pack(
     state_gib: int | None = None,
     state_spec: Path | None = None,
     wine_desktop: Path | None = None,
+    wine_d3d9: Path | None = None,
+    wine_d3d11: Path | None = None,
 ) -> None:
+    if (wine_d3d9 is not None or wine_d3d11 is not None) and wine_desktop is None:
+        raise ValueError("DXVK supplements require --wine-desktop")
     if wine_desktop is not None and state_gib is None:
         raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
@@ -227,7 +231,9 @@ def pack(
             archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
     if persistent:
         if state_gib is not None:
-            state = prepare(root, output, state_gib, pin, wine_desktop)
+            state = prepare(
+                root, output, state_gib, pin, wine_desktop, wine_d3d9, wine_d3d11
+            )
         else:
             assert state_spec is not None
             state = reuse(root, state_spec)
@@ -321,6 +327,16 @@ if __name__ == "__main__":
         help="seed fresh state with the pinned Wine desktop export and Steam Play tools",
     )
     state_options = parser.add_mutually_exclusive_group()
+    parser.add_argument(
+        "--wine-d3d11",
+        type=Path,
+        help="add the pinned x64 DXVK D3D11 and DXGI supplement",
+    )
+    parser.add_argument(
+        "--wine-d3d9",
+        type=Path,
+        help="add the pinned x64 DXVK supplement and a separate Steam Play tool",
+    )
     state_options.add_argument(
         "--state-gib",
         type=int,
@@ -346,4 +362,6 @@ if __name__ == "__main__":
         args.state_gib,
         args.state_spec,
         args.wine_desktop,
+        args.wine_d3d9,
+        args.wine_d3d11,
     )

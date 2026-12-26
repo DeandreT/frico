@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT
+# Virtual display and ICD only. No changes to Steam or global graphics settings.
+set -o pipefail
+api=${1%-reuse}
+tool=/usr/local/share/steam/compatibilitytools.d/frico-$api
+program=/opt/check/triangle.exe
+if [[ $api == d3d11 ]]; then program=/opt/check/orbit.exe; fi
+test -r "$tool/compatibilitytool.vdf"
+test -r "$tool/toolmanifest.vdf"
+test -x "$tool/frico-dxvk-tool"
+test ! -w "$tool/frico-dxvk-tool"
+export STEAM_COMPAT_DATA_PATH="$HOME/test compat data"
+export WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx"
+export FRICO_D3D9_PREFIX="$STEAM_COMPAT_DATA_PATH/frico-wine"
+export FRICO_D3D11_PREFIX="$FRICO_D3D9_PREFIX"
+prefix=$STEAM_COMPAT_DATA_PATH/frico-wine-$api
+if [[ $1 == d3d9 ]]; then
+    mkdir "$STEAM_COMPAT_DATA_PATH" "$WINEPREFIX" "$FRICO_D3D9_PREFIX"
+    ln -s pfx "$prefix"
+    rc=0
+    "$tool/frico-dxvk-tool" d3d9 run -- /opt/check/triangle.exe || rc=$?
+    test "$rc" = 2
+    test -L "$prefix"
+    unlink "$prefix"
+else
+    sha256sum -c "$HOME/registry.sha256"
+fi
+cd /run/gfx
+export VK_DRIVER_FILES=/opt/lvp/lvp.json LD_LIBRARY_PATH=/opt/lvp
+export LP_NUM_THREADS=2 MESA_SHADER_CACHE_DISABLE=true
+export DXVK_CONFIG="$api.reproducibleCommandStream = True"
+/lib/ld-linux-aarch64.so.1 --list /opt/lvp/libvulkan_lvp.so
+vulkaninfo --summary > devices
+grep -E 'deviceName|driverInfo|apiVersion' devices
+grep -q llvmpipe devices
+"$HOME/.steam/sdkarm64/steam-launch-wrapper" -- "$HOME/.steam/binarm64/reaper" \
+    SteamLaunch -- /bin/sh -c '"$@"; rc=$?; echo "$rc" > child.status; exit "$rc"' \
+    check "$tool/frico-dxvk-tool" "$api" waitforexitandrun -- "$program" >log 2>&1 &
+job=$!
+trap 'tail -50 log' EXIT
+for i in {1..590}; do
+    if [[ -f painted ]]; then break; fi
+    kill -0 "$job"
+    sleep 1
+done
+test -f painted
+test "$(stat -c %u:%g "$prefix")" = 1000:1000
+test "$(readlink "$prefix/drive_c/windows/system32/$api.dll")" = "/usr/lib/frico/dxvk/$api.dll"
+test -z "$(ls -A "$WINEPREFIX")"
+test -z "$(ls -A "$FRICO_D3D9_PREFIX")"
+for maps in /proc/[0-9]*/maps; do
+    if grep -q " /usr/lib/frico/dxvk/$api.dll$" "$maps" 2>/dev/null; then
+        cp "$maps" live
+        break
+    fi
+done
+if [[ $api == d3d11 ]]; then grep -Fm1 ' /usr/lib/frico/dxvk/dxgi.dll' live; fi
+for lib in "/usr/lib/frico/dxvk/$api.dll" /usr/lib/wine/x86_64-unix/winevulkan.so \
+    /rootfs/usr/lib/libvulkan.so.1 /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so \
+    /usr/lib/libvulkan.so.1.* /opt/lvp/libvulkan_lvp.so; do
+    grep -Fm1 " $lib" live || { echo "Missing $lib"; exit 1; }
+done
+grep -q 'Presenter: Actual swapchain properties:' log
+grep -q "${api^^}: presented" log
+xwd -silent -root -out frame.xwd
+touch captured
+wait "$job"
+test "$(cat child.status)" = 0
+FRICO_D3D9_PREFIX="$prefix" FRICO_D3D11_PREFIX="$prefix" "/usr/bin/frico-wine-$api" --wait
+if grep -E 'VK_ERROR_DEVICE_LOST|DxvkSubmissionQueue: Timeout|DXGI_ERROR_DEVICE_(REMOVED|HUNG|RESET)|Present.*failed|CreateDevice.*failed' log; then exit 1; fi
+if [[ $api == d3d9 ]]; then
+    sha256sum "$prefix/system.reg" > "$HOME/registry.sha256"
+else
+    sha256sum -c "$HOME/registry.sha256"
+fi
+echo FRICO_XWD_BEGIN
+gzip -c frame.xwd | base64
+echo FRICO_XWD_END

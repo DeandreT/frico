@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+fail() { echo "frico-dxvk-tool: $*" >&2; exit 2; }
+case ${1-} in
+    d3d9|d3d11) api=$1; shift ;;
+    *) fail 'expected d3d9 or d3d11' ;;
+esac
+case ${1-} in
+    run|waitforexitandrun) verb=$1; shift ;;
+    *) fail 'expected run or waitforexitandrun' ;;
+esac
+[ "${1-}" = -- ] || fail 'expected -- before the executable'
+shift
+[ -n "${1-}" ] && [ "$1" != --wait ] || fail 'expected a Windows executable'
+case ${STEAM_COMPAT_DATA_PATH-} in
+    /*) data=${STEAM_COMPAT_DATA_PATH%/} ;;
+    *) fail 'expected absolute STEAM_COMPAT_DATA_PATH' ;;
+esac
+uid=$(id -u)
+[ "$uid" != 0 ] || fail 'run as the Steam user'
+owned() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && [ -x "$1" ] &&
+        [ "$(stat -c %u "$1")" = "$uid" ]
+}
+owned "$data" || fail 'expected writable per-app directory owned by the Steam user'
+prefix="$data/frico-wine-$api"
+case $api in
+    d3d9) export FRICO_D3D9_PREFIX="$prefix" ;;
+    d3d11) export FRICO_D3D11_PREFIX="$prefix" ;;
+esac
+launcher=/usr/bin/frico-wine-$api
+[ -x "$launcher" ] && [ -r "/usr/lib/frico/dxvk/$api.dll" ] || fail 'missing DXVK supplement'
+# The DXVK launcher must create its own prefix and install the native DLL.
+# Its --wait requires that setup to have already succeeded.
+if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+    owned "$prefix" || fail 'unsafe DXVK prefix'
+    if [ "$verb" = waitforexitandrun ]; then
+        "$launcher" --wait
+    fi
+fi
+exec "$launcher" "$@"

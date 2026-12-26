@@ -47,25 +47,29 @@ def reuse(root: Path, spec: Path) -> bytes:
 
 DESKTOP_SIZE = 433197604
 DESKTOP_SHA256 = "75a368b2a649cba563e54a0591e096110528b613e2a4a6c29d7c26536ab9eebe"
+D3D9_SIZE = 7536176
+D3D9_SHA256 = "4f2fca8d4441edd4012b8558a3385a37c2b7d85c0ab3e3c7a04cf13ef5da774b"
+D3D11_SIZE = 13316000
+D3D11_SHA256 = "8fb6328ae3b37b232ca07cba983a97b1c3739aa1697a19f57b80b97189d7bed8"
 
 
-def seed_desktop(content: Path, layer: Path) -> None:
-    """Install only the qualified newc payload in a fresh OverlayFS upper."""
+def extract_layer(upper: Path, layer: Path, size: int, digest: str, label: str) -> None:
+    """Only extract a verified, bounded newc into private staging."""
     if not stat.S_ISREG(layer.lstat().st_mode):
-        raise ValueError("expected regular Wine desktop export")
-    with tempfile.TemporaryFile(dir=content.parent) as archive:
+        raise ValueError(f"expected regular {label} export")
+    with tempfile.TemporaryFile(dir=upper.parent.parent) as archive:
         with gzip.open(layer, "rb") as src:
             while chunk := src.read(1 << 20):
-                if archive.tell() + len(chunk) > DESKTOP_SIZE:
-                    raise ValueError("oversized Wine desktop layer")
+                if archive.tell() + len(chunk) > size:
+                    raise ValueError(f"oversized {label} layer")
                 archive.write(chunk)
         archive.seek(0)
-        if hashlib.file_digest(archive, "sha256").hexdigest() != DESKTOP_SHA256:
-            raise ValueError("unexpected Wine desktop layer")
+        if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
+            raise ValueError(f"unexpected {label} layer")
         archive.seek(0)
-        upper = content / "upper"
-        upper.mkdir()
-        upper.chmod(0o755)
+        if not upper.exists():
+            upper.mkdir()
+            upper.chmod(0o755)
         subprocess.run(
             [
                 "cpio",
@@ -79,10 +83,32 @@ def seed_desktop(content: Path, layer: Path) -> None:
             umask=0o022,
             check=True,
         )
+
+
+def seed_desktop(
+    content: Path, layer: Path, d3d9: Path | None = None, d3d11: Path | None = None
+) -> None:
+    """Install only on a fresh OverlayFS upper, before building the volume."""
+    upper = content / "upper"
+    if upper.exists() or upper.is_symlink():
+        raise FileExistsError(upper)
+    extract_layer(upper, layer, DESKTOP_SIZE, DESKTOP_SHA256, "Wine desktop")
+    if d3d9 is not None:
+        extract_layer(upper, d3d9, D3D9_SIZE, D3D9_SHA256, "DXVK D3D9")
+    if d3d11 is not None:
+        extract_layer(upper, d3d11, D3D11_SIZE, D3D11_SHA256, "DXVK D3D11")
     # Avoid shadowing the native packages' license files.
     (upper / "usr/share/licenses").rename(upper / "usr/share/frico-wine-licenses")
-    overlay = Path(__file__).resolve().parents[1] / "steam-play/overlay/usr/local"
-    shutil.copytree(overlay, upper / "usr/local")
+    source = Path(__file__).resolve().parents[1] / "steam-play"
+    shutil.copytree(source / "overlay/usr/local", upper / "usr/local")
+    tools = upper / "usr/local/share/steam/compatibilitytools.d"
+    for name, supplement in (("frico-d3d9", d3d9), ("frico-d3d11", d3d11)):
+        if supplement is not None:
+            shutil.copytree(source / name, tools / name)
+            shutil.copyfile(
+                source / "frico-dxvk-tool", tools / name / "frico-dxvk-tool"
+            )
+            (tools / name / "frico-dxvk-tool").chmod(0o755)
     for directory in (upper / "usr/local").rglob("*"):
         if directory.is_dir():
             directory.chmod(0o755)
@@ -92,7 +118,13 @@ def seed_desktop(content: Path, layer: Path) -> None:
 
 
 def prepare(
-    root: Path, output: Path, gib: int, expected: str, desktop: Path | None = None
+    root: Path,
+    output: Path,
+    gib: int,
+    expected: str,
+    desktop: Path | None = None,
+    d3d9: Path | None = None,
+    d3d11: Path | None = None,
 ) -> bytes:
     """Write only a new regular file, never a partition or existing image."""
     size = root.stat().st_size
@@ -117,7 +149,7 @@ def prepare(
                 raise ValueError("root changed during staging")
         measurement = verity_digest(image)
         if desktop is not None:
-            seed_desktop(content, desktop)
+            seed_desktop(content, desktop, d3d9, d3d11)
         disk = stage / "state.ext4"
         with disk.open("xb") as f:
             disk.chmod(0o600)

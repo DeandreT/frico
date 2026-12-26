@@ -1,0 +1,13 @@
+"compatibilitytools"
+{
+    "compat_tools"
+    {
+        "frico-d3d11"
+        {
+            "install_path" "."
+            "display_name" "Frico Wine (FEX, DXVK D3D11 x64)"
+            "from_oslist" "windows"
+            "to_oslist" "linux"
+        }
+    }
+}
