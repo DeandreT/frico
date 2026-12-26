@@ -1,5 +1,35 @@
 # Isolated installer guest
 
+## Diskless Linux ACM session
+
+Use the [diskless ARM64 guest inputs](../full/ACM.md), including the
+Python 3.12 `zlib` extension. Only the installer example needs building.
+From the checkout root with the same environment:
+
+```bash
+cargo +nightly build --manifest-path bringup/install/Cargo.toml "${build[@]}" --example installer_acm
+python3 -B bringup/full/acm_guest.py --installer --work "$WORK" \
+  --kernel "$KERNEL" --runtime "$RUNTIME" \
+  --release "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release"
+```
+
+Guest Linux provides the configfs gadget, `dummy_hcd` and CDC ACM driver.
+The Python `transfer` function opens the guest host port, selects raw
+nonblocking I/O and runs the production feeder. The separate Rust example
+uses the shared gadget, installer session, chunk verifier and readback
+with a guarded memory buffer. No partition or filesystem is opened.
+
+The payload contains two different nonzero 4 MiB chunks separated by
+a locally generated zero extent, then a 4 KiB tail. Success requires
+the host's verified result and the guest's receipt acknowledgment.
+Changing the second data chunk after planning makes the sender stop and
+close the port; the guest checks the completed prefix and untouched
+remainder. A third case supplies an invalid receipt after successful
+readback and requires the host to reject it without printing success.
+These cases isolate wire behavior. Use the separate checks below for
+partition access, cache invalidation and startup. Physical USB and UFS
+remain outside the scope of all three fixtures.
+
 ## Serial session with a small disk
 
 The `wire-fixture` build runs the installer's authenticated session and

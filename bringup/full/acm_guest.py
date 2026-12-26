@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = "6.12.117+deb13-arm64"
 
 
-def archive(kernel: Path, runtime: Path, release: Path) -> bytes:
+def archive(kernel: Path, runtime: Path, release: Path, installer: bool) -> bytes:
     files: dict[str, bytes] = {}
     modules = kernel / "usr/lib/modules" / VERSION
     paths = {p.name: p for p in modules.rglob("*.ko.xz")}
@@ -90,16 +90,24 @@ def archive(kernel: Path, runtime: Path, release: Path) -> bytes:
     ):
         (path,) = (std / "lib-dynload").glob(name + ".*.so")
         files[str(path.relative_to(runtime))] = path.read_bytes()
-    files["receiver"] = (release / "examples/acm").read_bytes()
-    files["frico-root-status"] = (release / "frico-root-status").read_bytes()
-    files["feed.py"] = (HERE / "feed.py").read_bytes()
-    files["client.py"] = (HERE.parent / "root-status/client.py").read_bytes()
-    files["sender.py"] = (HERE / "acm/sender.py").read_bytes()
-    data = random.Random(413).randbytes(2 << 20)
-    files["pin"] = hashlib.sha256(data).hexdigest().encode()
-    files["good.gz"] = gzip.compress(data, mtime=0)
-    files["broken.gz"] = b"!!" + files["good.gz"][2:]
-    files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
+    if installer:
+        (zlib,) = (std / "lib-dynload").glob("zlib.*.so")
+        files[str(zlib.relative_to(runtime))] = zlib.read_bytes()
+        files["receiver"] = (release / "examples/installer_acm").read_bytes()
+        files["installer.py"] = (HERE.parent / "install/installer.py").read_bytes()
+        files["sender.py"] = (HERE.parent / "install/acm_sender.py").read_bytes()
+        files["acm/sender.py"] = (HERE / "acm/sender.py").read_bytes()
+    else:
+        files["receiver"] = (release / "examples/acm").read_bytes()
+        files["frico-root-status"] = (release / "frico-root-status").read_bytes()
+        files["feed.py"] = (HERE / "feed.py").read_bytes()
+        files["client.py"] = (HERE.parent / "root-status/client.py").read_bytes()
+        files["sender.py"] = (HERE / "acm/sender.py").read_bytes()
+        data = random.Random(413).randbytes(2 << 20)
+        files["pin"] = hashlib.sha256(data).hexdigest().encode()
+        files["good.gz"] = gzip.compress(data, mtime=0)
+        files["broken.gz"] = b"!!" + files["good.gz"][2:]
+        files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
     dirs = {"sys", "proc", "dev"}
     for name in files:
         dirs.update(str(p) for p in Path(name).parents if str(p) != ".")
@@ -112,19 +120,31 @@ def archive(kernel: Path, runtime: Path, release: Path) -> bytes:
 
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--installer", action="store_true")
     for option in ("kernel", "runtime", "release", "work"):
         cli.add_argument("--" + option, type=Path, required=True)
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         init = Path(tmp) / "init.gz"
-        init.write_bytes(archive(args.kernel, args.runtime, args.release))
-        for mode, evidence in (
-            ("broken", b"invalid gzip header"),
-            ("nonblocking", b"ACM verified zram readback"),
-            ("good", b"ACM verified zram readback"),
-            ("bad", b"root digest"),
-            ("idle", b"UnexpectedEof"),
-        ):
+        init.write_bytes(
+            archive(args.kernel, args.runtime, args.release, args.installer)
+        )
+        cases = (
+            (
+                ("install", b"ACM verified RAM sink and received ACK"),
+                ("cut", b"ACM stopped at verified prefix"),
+                ("receipt", b"ACM injected invalid receipt after readback"),
+            )
+            if args.installer
+            else (
+                ("broken", b"invalid gzip header"),
+                ("nonblocking", b"ACM verified zram readback"),
+                ("good", b"ACM verified zram readback"),
+                ("bad", b"root digest"),
+                ("idle", b"UnexpectedEof"),
+            )
+        )
+        for mode, evidence in cases:
             result = subprocess.run(
                 [
                     "qemu-system-aarch64",
