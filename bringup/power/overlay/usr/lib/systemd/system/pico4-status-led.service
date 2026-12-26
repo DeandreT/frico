@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=PICO 4 battery and charging indicator
+After=systemd-udev-trigger.service
+ConditionPathExists=/sys/class/leds/rgb:status
+
+[Service]
+Type=exec
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/libexec/pico4/status-led run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

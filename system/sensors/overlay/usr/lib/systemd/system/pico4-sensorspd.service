@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Serve the PICO 4 sensor registry over SLPI FastRPC
+Requires=pico4-slpi.service
+After=pico4-slpi.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/udevadm wait --timeout=15 /dev/fastrpc-sdsp
+ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /run/frico-slpi/root
+# A subsystem restart can close the FastRPC channel with a successful exit.
+Restart=always
+RestartSec=2
+TimeoutStartSec=20

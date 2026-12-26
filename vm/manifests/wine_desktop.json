@@ -1,0 +1,255 @@
+[
+  {
+    "filename": "brotli-1.2.1-1-x86_64.pkg.tar.zst",
+    "size": 414192,
+    "sha256": "dff80818057da76e93c90045f7d9eef0469c35caa03b153cae02ba47bd3c4db2",
+    "sig_size": 566,
+    "sig_sha256": "a6dfa31b78f089e965de666687cddb34f26618e389bca0930dab1383cacdbaad",
+    "signer": "B5971F2C5C10A9A08C60030F786C63F330D7CB92",
+    "files": {
+      "usr/lib/libbrotlicommon.so.1.2.1": "rootfs/usr/lib/libbrotlicommon.so.1",
+      "usr/lib/libbrotlidec.so.1.2.1": "rootfs/usr/lib/libbrotlidec.so.1",
+      "usr/share/licenses/brotli/LICENSE": "usr/share/licenses/brotli/LICENSE"
+    }
+  },
+  {
+    "filename": "bzip2-1.0.8-6-x86_64.pkg.tar.zst",
+    "size": 59786,
+    "sha256": "8779003d659c441b952095c19907603a738c1366f25cc51be3fd139fa4e95748",
+    "sig_size": 119,
+    "sig_sha256": "ff3df6a767771006e974e4eced7c7330e6c37b954bafe9aa62934a241ba5eba6",
+    "signer": "0429897DE5F3BDAC537A30696D42BDD116E0068F",
+    "files": {
+      "usr/lib/libbz2.so.1.0.8": "rootfs/usr/lib/libbz2.so.1.0",
+      "usr/share/licenses/bzip2/LICENSE": "usr/share/licenses/bzip2/LICENSE"
+    }
+  },
+  {
+    "filename": "expat-2.11.0-1-x86_64.pkg.tar.zst",
+    "size": 146132,
+    "sha256": "56376e57f46331bf7ebee2e0ccf2773a0683e3fff6fbd92c36613e665f4ca715",
+    "sig_size": 566,
+    "sig_sha256": "df2a903fc8bce6f0490a087e8ae9aca99698f8869ad6dcba0315b0461325ea8e",
+    "signer": "B5971F2C5C10A9A08C60030F786C63F330D7CB92",
+    "files": {
+      "usr/lib/libexpat.so.1.14.0": "rootfs/usr/lib/libexpat.so.1",
+      "usr/share/licenses/expat/COPYING": "usr/share/licenses/expat/COPYING"
+    }
+  },
+  {
+    "filename": "fontconfig-2:2.18.4-1-x86_64.pkg.tar.zst",
+    "size": 420360,
+    "sha256": "944d1de8b213ba0e9d0002f202cfd757413e33a8d462795f0045599d1806a30e",
+    "sig_size": 119,
+    "sig_sha256": "ab8482c7dc7216b2931fde9de96958d43a2e443903a7532543ebaff0731ca071",
+    "signer": "83BC8889351B5DEBBB68416EB8AC08600F108CDF",
+    "files": {
+      "usr/lib/libfontconfig.so.1.17.0": "rootfs/usr/lib/libfontconfig.so.1",
+      "usr/share/licenses/fontconfig/COPYING": "usr/share/licenses/fontconfig/COPYING"
+    }
+  },
+  {
+    "filename": "freetype2-2.15.0-1-x86_64.pkg.tar.zst",
+    "size": 593190,
+    "sha256": "51ac42a702634f0fd8eb78a6c6110e1abb33c4f6045b432f46a915afdd370cc5",
+    "sig_size": 119,
+    "sig_sha256": "2e5c905dd5363be0c52eacdd4624aaaa499ce562530894074c82e9ba5c7b6a58",
+    "signer": "83BC8889351B5DEBBB68416EB8AC08600F108CDF",
+    "files": {
+      "usr/lib/libfreetype.so.6.20.7": "rootfs/usr/lib/libfreetype.so.6",
+      "usr/share/licenses/freetype2/FTL.TXT": "usr/share/licenses/freetype2/FTL.TXT"
+    }
+  },
+  {
+    "filename": "libpng-1.6.59-1-x86_64.pkg.tar.zst",
+    "size": 265171,
+    "sha256": "c25e3f039aa598e65d01ee4404cb4a83b383b53b483a7b8627e391cc2c036de1",
+    "sig_size": 119,
+    "sig_sha256": "979d4041cc01d77f1f73b016052fb9dc7e8a4c443367237a4eb4c9a51df5ad7d",
+    "signer": "0429897DE5F3BDAC537A30696D42BDD116E0068F",
+    "files": {
+      "usr/lib/libpng16.so.16.59.0": "rootfs/usr/lib/libpng16.so.16",
+      "usr/share/licenses/libpng/LICENSE": "usr/share/licenses/libpng/LICENSE"
+    }
+  },
+  {
+    "filename": "libx11-1.8.14-1-x86_64.pkg.tar.zst",
+    "size": 2120220,
+    "sha256": "47fff5bbeadabe30b5fb1ad3f3609c20e6064ef002ba0377dfd8564ec813da7b",
+    "sig_size": 119,
+    "sig_sha256": "53b0b53dce609fbf831eaf610806d1193d92ed854e791b91c2204a2fd3563dbc",
+    "signer": "54C1FD273361EA514A237793F296BDE50368C6CE",
+    "files": {
+      "usr/lib/libX11.so.6.4.0": "rootfs/usr/lib/libX11.so.6",
+      "usr/share/licenses/libx11/COPYING": "usr/share/licenses/libx11/COPYING"
+    }
+  },
+  {
+    "filename": "libxau-1.0.12-1-x86_64.pkg.tar.zst",
+    "size": 11633,
+    "sha256": "605c8b059c36792f4e0cc235acadf39d0762df6c7878825a1be01a00ae7ea21e",
+    "sig_size": 310,
+    "sig_sha256": "d0fc4f60d3a25addaf7ce78b5d7eb5fe5d46b6c6a3086e6946dbf98b0ecead77",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXau.so.6.0.0": "rootfs/usr/lib/libXau.so.6",
+      "usr/share/licenses/libxau/COPYING": "usr/share/licenses/libxau/COPYING"
+    }
+  },
+  {
+    "filename": "libxcb-1.17.0-1-x86_64.pkg.tar.zst",
+    "size": 1019918,
+    "sha256": "2b2e7ac64b1d56c08a227c10bcab179605f2773f31db0a8c89f49f4e5b2f1292",
+    "sig_size": 310,
+    "sig_sha256": "e6a8cef99027f32595301710a49d9e3a1fb0ed7284ba1e1da0150d98c9e6889a",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libxcb.so.1.1.0": "rootfs/usr/lib/libxcb.so.1",
+      "usr/share/licenses/libxcb/COPYING": "usr/share/licenses/libxcb/COPYING"
+    }
+  },
+  {
+    "filename": "libxcomposite-0.4.7-1-x86_64.pkg.tar.zst",
+    "size": 11961,
+    "sha256": "5d11e648ccccbd7cf19884a677441528d8546eb89a4fda57febb08446e619917",
+    "sig_size": 310,
+    "sig_sha256": "e8354d1483a02e1936c56c16558b1d5213af96f54b8bd3c352285e64187a972c",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXcomposite.so.1.0.0": "rootfs/usr/lib/libXcomposite.so.1",
+      "usr/share/licenses/libxcomposite/COPYING": "usr/share/licenses/libxcomposite/COPYING"
+    }
+  },
+  {
+    "filename": "libxcursor-1.2.3-1-x86_64.pkg.tar.zst",
+    "size": 33749,
+    "sha256": "2a90267877c2f5ffe6c41a8ef91e6def3b7720de7b4b2628b329373ce20c1b99",
+    "sig_size": 310,
+    "sig_sha256": "88ac13a14a0cfce9462389387ac87a901c5b65a928959d145da775bc2e883dd2",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXcursor.so.1.0.2": "rootfs/usr/lib/libXcursor.so.1",
+      "usr/share/licenses/libxcursor/COPYING": "usr/share/licenses/libxcursor/COPYING"
+    }
+  },
+  {
+    "filename": "libxdmcp-1.1.5-2-x86_64.pkg.tar.zst",
+    "size": 27949,
+    "sha256": "623c957c2fd4b427a0f5a531da44931f9f66521391ee0bd0e635479947036b65",
+    "sig_size": 566,
+    "sig_sha256": "cf2b3f2bd0f4c0329c3fa929304bf9566bb7d935f994baa0fda6b2aba507b328",
+    "signer": "F00B96D15228013FFC9C9D0393B11DAA4C197E3D",
+    "files": {
+      "usr/lib/libXdmcp.so.6.0.0": "rootfs/usr/lib/libXdmcp.so.6",
+      "usr/share/licenses/libxdmcp/COPYING": "usr/share/licenses/libxdmcp/COPYING"
+    }
+  },
+  {
+    "filename": "libxext-1.3.7-1-x86_64.pkg.tar.zst",
+    "size": 107586,
+    "sha256": "ac56905dc51bb652eca5f706fd7e7bb7ea81d4e057a236139fc769ce5ea10cf1",
+    "sig_size": 310,
+    "sig_sha256": "1a834468210368faff1b121a45f51f14bb37d6ed92a34737f238a909cdb3d840",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXext.so.6.4.0": "rootfs/usr/lib/libXext.so.6",
+      "usr/share/licenses/libxext/COPYING": "usr/share/licenses/libxext/COPYING"
+    }
+  },
+  {
+    "filename": "libxfixes-6.0.2-1-x86_64.pkg.tar.zst",
+    "size": 14237,
+    "sha256": "d58ab2dbf326e36cf84792fe0dc12c34239ea04ac34159006a566103203db272",
+    "sig_size": 310,
+    "sig_sha256": "116ac82ba75f65817155cfab9651c5215ff6d4491439fa7b12c76b95c70693ca",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXfixes.so.3.1.0": "rootfs/usr/lib/libXfixes.so.3",
+      "usr/share/licenses/libxfixes/COPYING": "usr/share/licenses/libxfixes/COPYING"
+    }
+  },
+  {
+    "filename": "libxi-1.8.4-1-x86_64.pkg.tar.zst",
+    "size": 75634,
+    "sha256": "264bcc5732f144774922654c2975504583451504044168798fe2f11cb2b0a5bc",
+    "sig_size": 119,
+    "sig_sha256": "37edf8dffe2fd8f7a14556c3756f49220af6a7135411c757d86b26296332e769",
+    "signer": "54C1FD273361EA514A237793F296BDE50368C6CE",
+    "files": {
+      "usr/lib/libXi.so.6.1.0": "rootfs/usr/lib/libXi.so.6",
+      "usr/share/licenses/libxi/COPYING": "usr/share/licenses/libxi/COPYING"
+    }
+  },
+  {
+    "filename": "libxinerama-1.1.6-1-x86_64.pkg.tar.zst",
+    "size": 10229,
+    "sha256": "7a91e2e649d9b24946b2b8088c3d7f70fa0673a96d3bae80497f403e57fb7654",
+    "sig_size": 310,
+    "sig_sha256": "503b9a9f8172e5d6149387a66b4cb801727899cda88a80b826d4d7d953bf8fbf",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXinerama.so.1.0.0": "rootfs/usr/lib/libXinerama.so.1",
+      "usr/share/licenses/libxinerama/COPYING": "usr/share/licenses/libxinerama/COPYING"
+    }
+  },
+  {
+    "filename": "libxrandr-1.5.5-1-x86_64.pkg.tar.zst",
+    "size": 28139,
+    "sha256": "49d3a3596311477f8ad2e1735dae612013118802822f21ce22886f65103dd899",
+    "sig_size": 310,
+    "sig_sha256": "21c9e9418ee5374dbd769cc670d44489d89a78bd8a006a92d8bc90319c9cb1fd",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXrandr.so.2.2.0": "rootfs/usr/lib/libXrandr.so.2",
+      "usr/share/licenses/libxrandr/COPYING": "usr/share/licenses/libxrandr/COPYING"
+    }
+  },
+  {
+    "filename": "libxrender-0.9.13-1-x86_64.pkg.tar.zst",
+    "size": 30862,
+    "sha256": "893571a9e101faf7a8d3fbdb13a76513236e6ceffd7c2229721bcc53e957b9a4",
+    "sig_size": 119,
+    "sig_sha256": "93c7b077bf931e49a6ad8134351dc1c24fc50edc73ccf3c67d2de3a94221da32",
+    "signer": "54C1FD273361EA514A237793F296BDE50368C6CE",
+    "files": {
+      "usr/lib/libXrender.so.1.3.0": "rootfs/usr/lib/libXrender.so.1",
+      "usr/share/licenses/libxrender/COPYING": "usr/share/licenses/libxrender/COPYING"
+    }
+  },
+  {
+    "filename": "libxxf86vm-1.1.7-1-x86_64.pkg.tar.zst",
+    "size": 16030,
+    "sha256": "b9215b44734a0149f6e9b3c9bfcbb5abef2b6f32b2767ed628bafc3f0cc38934",
+    "sig_size": 310,
+    "sig_sha256": "84022023fb62df3e50c09cdb8805a789a47bfa3e92996d7289fb9356d1fceb0d",
+    "signer": "ADC8A1FCC15E01D45310419E94657AB20F2A092B",
+    "files": {
+      "usr/lib/libXxf86vm.so.1.0.0": "rootfs/usr/lib/libXxf86vm.so.1",
+      "usr/share/licenses/libxxf86vm/COPYING": "usr/share/licenses/libxxf86vm/COPYING"
+    }
+  },
+  {
+    "filename": "ttf-dejavu-2.37+18+g9b5d1b2f-8-any.pkg.tar.zst",
+    "size": 2734601,
+    "sha256": "d46da489e776dd3d74def85d6d613509db408e9de7a7e3445c63832fd3798e65",
+    "sig_size": 566,
+    "sig_sha256": "dcbc82998d92e489bae33e7733d4e7c4c03434eb6e04657cb4db02955d2ee2f6",
+    "signer": "F00B96D15228013FFC9C9D0393B11DAA4C197E3D",
+    "files": {
+      "usr/share/fonts/TTF/DejaVuSans.ttf": "usr/share/fonts/TTF/DejaVuSans.ttf",
+      "usr/share/licenses/ttf-dejavu/LICENSE": "usr/share/licenses/ttf-dejavu/LICENSE"
+    }
+  },
+  {
+    "filename": "zlib-1:1.4-1-x86_64.pkg.tar.zst",
+    "size": 87496,
+    "sha256": "a56796509f9b9e953e31b2fbeef5ae6bb61bff7e3e84cde3f4184581e9eb810c",
+    "sig_size": 119,
+    "sig_sha256": "368e7266fdf499c0c5a6775588eb85587ea30168f8ba3a42451e53d77e06e5e9",
+    "signer": "62CC73F884E52957B2FDD8839B7A287D9A2EC608",
+    "files": {
+      "usr/lib/libz.so.1.4": "rootfs/usr/lib/libz.so.1",
+      "usr/share/licenses/zlib/LICENSE": "usr/share/licenses/zlib/LICENSE"
+    }
+  }
+]

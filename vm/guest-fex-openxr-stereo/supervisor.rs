@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Native, unprivileged observer. Never inspect FEX's virtual /proc from the client.
+#[cfg(not(feature = "fex-visible"))]
+use std::os::unix::process::ExitStatusExt;
 use std::{
     fs,
     io::{self, Read},
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        process::ExitStatusExt,
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -20,6 +19,7 @@ const FEX: &str = "/usr/bin/FEX";
 const BRIDGE: &str = "/run/gfx/bridge";
 const VK: &str = "/usr/lib/libvulkan.so.1.4.328";
 const ICD: &str = "/usr/lib/libvulkan_lvp.so";
+#[cfg(not(feature = "fex-visible"))]
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
     fn getpagesize() -> i32;
@@ -76,23 +76,26 @@ fn launch(phase: &'static str, cmd: &mut Command) -> io::Result<Child> {
 }
 fn client(phase: &'static str) -> io::Result<Child> {
     let report = fs::File::create_new(format!("/run/gfx/{phase}"))?;
+    #[cfg(feature = "fex-visible")]
+    let frames = ["--frames", "96", "--max-wait-frames", "128"];
+    #[cfg(not(feature = "fex-visible"))]
+    let frames = ["--frames", "2"];
     launch(
         phase,
         command(FEX)
             .env("FEX_ROOTFS", "/rootfs")
             .env("XR_RUNTIME_JSON", "/runtime.json")
-            .args([
-                "/probe",
-                "--mode",
-                "render",
-                "--frames",
-                "2",
-                "--allow-software-gpu",
-            ])
+            .args(["/probe", "--mode", "render"])
+            .args(frames)
+            .arg("--allow-software-gpu")
             .stdout(Stdio::from(report)),
     )
 }
 fn report(phase: &str, status: i32) -> io::Result<()> {
+    #[cfg(feature = "fex-visible")]
+    if phase == "render" && status == 0 {
+        return fs::rename("/run/gfx/render", "/run/xr/client.json");
+    }
     let text = read(&format!("/run/gfx/{phase}"), 32768)?;
     println!("SX {phase} {status} {}", text.replace(['\r', '\n'], " "));
     Ok(())
@@ -181,6 +184,8 @@ fn observe(step: u32, app: &mut Child, service: &mut Child, deadline: Instant) -
         .collect();
     assert_eq!(fields.len(), 8);
     assert_eq!(fields[..2], [step, app.id()]);
+    #[cfg(feature = "fex-visible")]
+    crate::fex_visible::identities(service.id(), app.id())?;
     let native = healthy(service)?;
     let translated = maps(
         app.id(),
@@ -204,12 +209,12 @@ fn observe(step: u32, app: &mut Child, service: &mut Child, deadline: Instant) -
     );
     fs::write(format!("{path}.ack"), b"ok")
 }
+#[cfg(not(feature = "fex-visible"))]
 fn main() -> io::Result<()> {
     let me = fs::metadata("/proc/self")?;
     assert_eq!((me.uid(), me.gid()), (12345, 992));
-    assert!(read("/proc/self/status", 16384)?
-        .lines()
-        .any(|l| l == "CapEff:\t0000000000000000"));
+    let status = read("/proc/self/status", 16384)?;
+    assert!(status.lines().any(|l| l == "CapEff:\t0000000000000000"));
     let dir = fs::symlink_metadata(RUN)?;
     assert!(dir.is_dir() && dir.uid() == 12345 && dir.mode() & 0o777 == 0o700);
     // SAFETY: no arguments.
@@ -272,3 +277,7 @@ fn main() -> io::Result<()> {
     println!("SX reaped");
     Ok(())
 }
+
+#[cfg(feature = "fex-visible")]
+#[path = "../guest-xr-visible/src/fex_visible.rs"]
+pub(crate) mod fex_visible;

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=PICO 4 GD32 blower and stall protection
+After=systemd-udev-trigger.service
+Before=systemd-user-sessions.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+RuntimeDirectory=pico4-fan
+RuntimeDirectoryMode=0755
+UMask=0022
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/pico4-fan run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

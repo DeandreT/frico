@@ -233,7 +233,7 @@ def _system_rust_tool(name: str) -> str:
     return tool
 
 
-def supervisor_bytes(scratch: Path) -> bytes:
+def _compile_supervisor(scratch: Path, *, translated: bool = False) -> bytes:
     """Compile the locked static ARM64 visible-XR supervisor offline."""
     cargo = _system_rust_tool("cargo")
     rustc = _system_rust_tool("rustc")
@@ -293,6 +293,8 @@ def supervisor_bytes(scratch: Path) -> bytes:
             "-j",
             "4",
         ]
+        if translated:
+            cmd.extend(["--features", "fex-visible"])
         deadline = time.monotonic() + SUPERVISOR_BUILD_TIMEOUT
         with subprocess.Popen(
             cmd,
@@ -300,7 +302,7 @@ def supervisor_bytes(scratch: Path) -> bytes:
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=None if translated else subprocess.DEVNULL,
             start_new_session=True,
         ) as proc:
             try:
@@ -325,6 +327,11 @@ def supervisor_bytes(scratch: Path) -> bytes:
             )
             data = stream.read(MAX_SUPERVISOR_BYTES + 1)
     require(len(data) <= MAX_SUPERVISOR_BYTES, "supervisor_size")
+    return data
+
+
+def supervisor_bytes(scratch: Path) -> bytes:
+    data = _compile_supervisor(scratch)
     validate_supervisor_elf(data)
     return data
 

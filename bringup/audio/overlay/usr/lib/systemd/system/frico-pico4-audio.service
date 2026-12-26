@@ -1,0 +1,16 @@
+[Unit]
+Description=Bind PICO 4 LPASS and Q6 audio calibration
+Wants=frico-pico4-audiopd.service
+After=frico-pico4-audiopd.service
+Requires=frico-pico4-adsp.service
+After=frico-pico4-adsp.service
+ConditionFirmware=device-tree-compatible(pico,phoenix)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=6min
+ExecStart=/usr/libexec/frico/pico4-audio-start lpass
+
+[Install]
+WantedBy=multi-user.target

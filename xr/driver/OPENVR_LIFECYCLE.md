@@ -2,6 +2,37 @@
 
 ## PICO-only board plugin (`frico_xr_driver.pico_driver`)
 
+### Steam Frame system image
+
+Use `frame-pico` with the Steam Frame glibc 2.39 runtime. The ordinary
+`pico-only` export targets glibc 2.42, including newer versions of
+`cfsetispeed` and `cfsetospeed`. The Frame build uses Zig's ARM64 glibc
+2.39 target and headers for both compilers, while retaining the pinned
+OpenCV and C++ dependencies. Both physical variants disable simulation.
+
+```bash
+export PYTHONPATH=xr/driver:system/src:src:vm
+python3 -m frico_xr_driver.frame_libraries \
+  --inputs-dir "$PKG_DIR" --output "$WORK/providers"
+python3 -m frico_xr_driver.reproduce_repaired_driver --variant frame-pico \
+  --pkg-dir "$PKG_DIR" --monado-tarball "$MONADO" \
+  --overpressure-tarball "$OVERPRESSURE" \
+  --work-dir "$WORK/build-frame" --output "$WORK/frame.so"
+python3 -m frico_xr_driver.pico_driver stage --frame \
+  --stock-root "$BOARD/overlay" --pico-only-driver "$WORK/frame.so" \
+  --output "$WORK/frame-driver"
+```
+
+Use the `pico4-runtime` archive pool including the Basalt delta for the
+provider step. The layer supplies versioned OpenCV, fmt and codec/math
+libraries and leaves the system loader and libc in place. Layer `providers`
+and `frame-driver` above the verified `pico-only` board export alongside
+the [private login layer](../session/README.md#physical-steam-frame-login-layer).
+The driver step verifies both the existing board plugin and its replacement.
+Keep the original board export intact.
+
+### Standalone board and controller fixture
+
 The opt-in `pico-only` build uses the same public sources and toolchain below.
 It disables the simulated driver at build time, so a failed PICO probe cannot
 select the fallback simulated HMD. It changes only the OpenVR plugin. The

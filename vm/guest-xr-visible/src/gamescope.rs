@@ -87,7 +87,11 @@ pub fn run() -> io::Result<()> {
         png_polls: 14,
         png_poll_interval: Duration::from_millis(400),
         request_timeout: Duration::from_secs(90),
-        stop_timeout: Duration::from_secs(30),
+        stop_timeout: Duration::from_secs(if cfg!(feature = "fex-visible") {
+            60
+        } else {
+            30
+        }),
         reap_grace: GAMESCOPE_REAP_GRACE,
         verify_stock_renderer: true,
     };
@@ -115,6 +119,8 @@ pub fn run() -> io::Result<()> {
         ])
         .stdin(Stdio::null());
 
+    #[cfg(feature = "fex-visible")]
+    game_cmd.env("WLR_XWAYLAND", "/guest-run");
     run_session(&cfg, &mut game_cmd, &mut out, |image| {
         let mut cmd = Command::new(GAMESCOPECTL);
         cmd.env_clear()
@@ -220,6 +226,28 @@ where
         pause_until(req_deadline);
     }
 
+    #[cfg(feature = "fex-visible")]
+    if cfg.verify_stock_renderer {
+        let xwayland = fs::read_dir("/proc")?
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .any(|pid| {
+                verify_process_identity(pid, GUEST_UID, GUEST_GID, Path::new("/usr/bin/Xwayland"))
+            });
+        if !xwayland
+            || !verify_process_identity(game.pid(), GUEST_UID, GUEST_GID, Path::new(GAMESCOPE))
+            || !process_maps_contain_all(
+                game.pid(),
+                &[
+                    LVP_SO,
+                    "/usr/lib/libLLVM.so.23.1",
+                    "/usr/lib/libvulkan.so.1.4.370",
+                ],
+            )
+        {
+            return Err(io::Error::other("outer graphics identity"));
+        }
+    }
     capture_frame(cfg, game, log, out, build_capture_cmd, "visible", "CAPTURE")?;
     atomic_write(&cfg.base.join("visible-ready"), b"yes\n")?;
 

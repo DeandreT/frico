@@ -206,6 +206,17 @@ impl<'a> Session<'a> {
         {
             return Err("xrEnumerateSwapchainImages failed");
         }
+        #[cfg(feature = "fex-visible")]
+        if written != 3
+            || count != 3
+            || images[..3].iter().enumerate().any(|(i, item)| {
+                item.image.is_null()
+                    || images[..i].iter().any(|prev| prev.image == item.image)
+                    || self.eyes[1 - eye].images.contains(&item.image)
+            })
+        {
+            return Err("expected three distinct images per eye");
+        }
         self.eyes[eye].images = images[..written as usize]
             .iter()
             .map(|image| image.image)
@@ -378,7 +389,7 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    #[cfg(feature = "fex-stereo")]
+    #[cfg(any(feature = "fex-stereo", feature = "fex-visible"))]
     fn checkpoint(&self, step: u32) -> Result<(), &'static str> {
         use std::{
             fs,
@@ -416,11 +427,11 @@ impl<'a> Session<'a> {
         options: &mut Options,
         report: &mut Report,
     ) -> Result<(), &'static str> {
-        #[cfg(feature = "fex-stereo")]
+        #[cfg(any(feature = "fex-stereo", feature = "fex-visible"))]
         self.checkpoint(0)?;
         for eye in 0..2 {
             self.create_swapchain(eye, true, report)?;
-            #[cfg(feature = "fex-stereo")]
+            #[cfg(any(feature = "fex-stereo", feature = "fex-visible"))]
             self.checkpoint(eye as u32 + 1)?;
         }
         let renderer = Renderer::create(gpu, self.format, &self.eyes)?;
@@ -482,6 +493,16 @@ impl<'a> Session<'a> {
                 ..Default::default()
             };
             let views = self.locate(&mut frame);
+            #[cfg(feature = "fex-visible")]
+            let (views, eye_views) = match self.view_eyes(&views, &mut frame).and_then(|eyes| {
+                crate::guard::project(views, &mut frame.projection).map(|guarded| (guarded, eyes))
+            }) {
+                Some(pair) => pair,
+                None => {
+                    self.end_frame(&lifecycle::empty_end(state.predictedDisplayTime));
+                    return Err("unsupported LOCAL view geometry");
+                }
+            };
             let mut ops = LiveEyes {
                 session: self,
                 renderer,
@@ -493,6 +514,8 @@ impl<'a> Session<'a> {
                 eyes_ok,
                 &views,
                 self.local,
+                #[cfg(feature = "fex-visible")]
+                (self.view, &eye_views),
                 &swaps,
                 |info| self.end_frame(info),
                 &mut report.rendered_frames_submitted,
@@ -501,7 +524,7 @@ impl<'a> Session<'a> {
             if !submitted {
                 return Err("stereo frame render/readback/submission failed");
             }
-            #[cfg(feature = "fex-stereo")]
+            #[cfg(any(feature = "fex-stereo", feature = "fex-visible"))]
             if report.rendered_frames_submitted == 1 {
                 self.checkpoint(3)?;
             }
@@ -517,10 +540,53 @@ impl<'a> Session<'a> {
                 && report.rendered_frames_submitted >= 2
             {
                 options.frames = report.rendered_frames_submitted;
-                break;
+                return Ok(());
             }
         }
+        #[cfg(feature = "fex-visible")]
+        return Err("visible capture was not acknowledged during submission");
+        #[cfg(not(feature = "fex-visible"))]
         Ok(())
+    }
+
+    #[cfg(feature = "fex-visible")]
+    fn view_eyes(&self, local: &[XrView; 2], frame: &mut FrameReport) -> Option<[XrView; 2]> {
+        let info = XrViewLocateInfo {
+            type_: XR_TYPE_VIEW_LOCATE_INFO,
+            viewConfigurationType: XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            displayTime: frame.predicted_display_time,
+            space: self.view,
+            ..Default::default()
+        };
+        let mut state = XrViewState {
+            type_: XR_TYPE_VIEW_STATE,
+            ..Default::default()
+        };
+        let mut eyes = [XrView {
+            type_: XR_TYPE_VIEW,
+            ..Default::default()
+        }; 2];
+        let mut count = 0;
+        let result = call!(self.fns().locate_views;self.handle,&info,&mut state,2,&mut count,eyes.as_mut_ptr());
+        let valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        frame.view_result = Some(XrCode(result));
+        frame.view_count = count;
+        frame.view_valid = state.viewStateFlags & valid == valid;
+        if result != XR_SUCCESS || count != 2 || !frame.view_valid || info.space == self.local {
+            return None;
+        }
+        frame.view_time = info.displayTime;
+        for (i, v) in eyes.iter().enumerate() {
+            if !pose_valid(v.pose)
+                || !fov_valid(v.fov)
+                || crate::guard::angles(v.fov) != crate::guard::angles(local[i].fov)
+            {
+                return None;
+            }
+            frame.projection[i].view_pose = crate::guard::pose(v.pose);
+            frame.projection[i].view_fov = crate::guard::angles(v.fov);
+        }
+        Some(eyes)
     }
 
     fn locate(&self, frame: &mut FrameReport) -> [XrView; 2] {
@@ -540,6 +606,10 @@ impl<'a> Session<'a> {
             ..Default::default()
         }; 2];
         let result = call!(self.fns().locate_views; self.handle, &info, &mut state, 2, &mut frame.located_view_count, views.as_mut_ptr());
+        #[cfg(feature = "fex-visible")]
+        {
+            frame.local_time = info.displayTime;
+        }
         frame.locate_views_result = Some(XrCode(result));
         if succeeded(result) {
             frame.views_orientation_valid =
@@ -570,6 +640,10 @@ impl<'a> Session<'a> {
             frame.space_position_valid =
                 location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT != 0;
             frame.space_math_valid = pose_valid(location.pose);
+            #[cfg(feature = "fex-visible")]
+            {
+                frame.head_in_local = crate::guard::pose(location.pose);
+            }
         }
         views
     }

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use std::os::fd::FromRawFd;
+
+#[test]
+fn feed_then_query_and_request_return_on_one_pty() {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty initializes both descriptors, transferred once on success.
+    let (host, mut guest) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null()
+            ),
+            0
+        );
+        (File::from_raw_fd(master), File::from_raw_fd(slave))
+    };
+    raw(&guest).unwrap();
+    let mut client = Command::new("python3")
+        .args(["-B", "test_client.py", "pty"])
+        .stdin(host)
+        .spawn()
+        .unwrap();
+    let mut greeting = [0; 1];
+    guest.read_exact(&mut greeting).unwrap();
+    assert_eq!(&greeting, b"?");
+    writeln!(guest, "FRICO_ROOT_V1 {}", "a".repeat(64)).unwrap();
+    let mut stream = [0; 5];
+    guest.read_exact(&mut stream).unwrap();
+    assert_eq!(&stream, b"bytes");
+    guest.write_all(b"FRICO_ROOT_VERIFIED\n").unwrap();
+    let queries = std::cell::Cell::new(0);
+    let result = serve(
+        guest.try_clone().unwrap(),
+        || {
+            queries.set(queries.get() + 1);
+            Ok("degraded".into())
+        },
+        || {
+            "active/running/success/? failed/failed/exit-code/2 missing/unknown/unknown/? 111100"
+                .into()
+        },
+        || format!("{}1?", "unknown/unknown/unknown/? ".repeat(17)),
+    );
+    assert!(client.wait().unwrap().success());
+    result.unwrap();
+    assert!(queries.get() >= 3);
+}
+
+#[test]
+fn connected_panel_requires_bonded_geometry() {
+    let root = std::env::temp_dir().join(format!("frico-status-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dsi = root.join("card4-DSI-1");
+    fs::create_dir(&dsi).unwrap();
+    fs::write(dsi.join("status"), "connected\n").unwrap();
+    assert_eq!(probes::drm(&root, &root), "0?");
+    fs::write(dsi.join("modes"), "2160x2160\n").unwrap();
+    assert_eq!(probes::drm(&root, &root), "00");
+    fs::write(dsi.join("modes"), "4320x2160\n").unwrap();
+    assert_eq!(probes::drm(&root, &root), "01");
+    fs::write(dsi.join("status"), "disconnected\n").unwrap();
+    assert_eq!(probes::drm(&root, &root), "00");
+    fs::remove_dir_all(root).unwrap();
+}

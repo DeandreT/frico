@@ -62,6 +62,7 @@ def evaluate_stereo_frame_outcome(
     socket_ready: bool,
     *,
     expected_frames: int = 2,
+    view_charts: bool = False,
     expected_extension_count: int = 46,
 ) -> tuple[bool, list[str], dict[str, Any]]:
     """Strictly validate positive and negative outcomes of ``frico-xr-stereo-frame``."""
@@ -316,12 +317,11 @@ def evaluate_stereo_frame_outcome(
                         f"{case_name}: {pfx}left and right eye pixel hashes must differ ({lh!r} vs {rh!r})"
                     )
 
-            if (
-                type(fr.get("submitted_layer_count")) is not int
-                or fr["submitted_layer_count"] != 1
-            ):
+            if type(fr.get("submitted_layer_count")) is not int or fr[
+                "submitted_layer_count"
+            ] != (3 if view_charts else 1):
                 errors.append(
-                    f"{case_name}: {pfx}expected submitted_layer_count=1, got {fr.get('submitted_layer_count')!r}"
+                    f"{case_name}: {pfx}expected submitted_layer_count={3 if view_charts else 1}, got {fr.get('submitted_layer_count')!r}"
                 )
             if (
                 type(fr.get("submitted_projection_views")) is not int

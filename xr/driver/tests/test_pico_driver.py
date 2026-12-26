@@ -8,12 +8,50 @@ import tempfile
 import unittest
 from unittest import mock
 
+from frico_xr_driver import frame_libraries, pico_driver, reproduce_repaired_driver
 from frico_xr_driver import openvr_lifecycle as lifecycle
-from frico_xr_driver import pico_driver, reproduce_repaired_driver
 from frico_xr_driver._smoke_manifest import DriverSmokeError
 
 
 class PicoDriverTests(unittest.TestCase):
+    def test_frame_providers_leave_system_and_driver_intact(self) -> None:
+        manifest = frame_libraries.frame_manifest()
+        paths = {path for pkg in manifest.packages for path in pkg.extract_files}
+        self.assertEqual(len(paths), 36)
+        self.assertTrue(
+            {
+                "usr/lib/libopencv_core.so.412",
+                "usr/lib/libopencv_imgcodecs.so.412",
+                "usr/lib/libopencv_features2d.so.412",
+                "usr/lib/libfmt.so.12",
+            }
+            <= paths
+        )
+        self.assertFalse(
+            {"usr/lib/libc.so.6", "usr/lib/libstdc++.so.6", lifecycle.DRIVER_GUEST_REL}
+            & paths
+        )
+
+    def test_frame_toolchain_keeps_original_target_distinct(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            for frame, version in ((True, "2.39"), (False, "2.42")):
+                reproduce_repaired_driver._write_toolchain_files(
+                    stage,
+                    monado_dir=stage,
+                    build_dir=stage,
+                    sysroot_dir=stage,
+                    zig_cache=stage,
+                    frame=frame,
+                    tools={
+                        tool: f"/usr/bin/{tool}"
+                        for tool in ("zig", "pkg-config", "llvm-ar", "llvm-ranlib")
+                    },
+                )
+                for compiler in ("aarch64-cc", "aarch64-cxx"):
+                    wrapper = (stage / "bin" / compiler).read_text()
+                    self.assertIn(f"-target aarch64-linux-gnu.{version} ", wrapper)
+
     def test_unknown_source_is_not_patched(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             src = Path(root) / "ovrd_driver.cpp"
@@ -42,7 +80,7 @@ class PicoDriverTests(unittest.TestCase):
     def test_optional_roles_never_reach_other_drivers(self) -> None:
         with mock.patch.object(lifecycle, "_execute") as execute:
             for case in ("hmd-only", "left-only", "right-only"):
-                for variant in ("stock", "repaired", "pico-only"):
+                for variant in ("stock", "repaired", "pico-only", "frame-pico"):
                     with self.assertRaisesRegex(
                         DriverSmokeError, "Unsupported lifecycle"
                     ):

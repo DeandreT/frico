@@ -179,6 +179,10 @@ impl<'a> Instance<'a> {
             self.proc(c"xrGetSystemProperties"),
             PFN_xrGetSystemProperties
         );
+        #[cfg(feature = "fex-visible")]
+        if props.is_none() {
+            return Err("missing system properties");
+        }
         if props.is_some() {
             let mut info = XrSystemProperties {
                 type_: XR_TYPE_SYSTEM_PROPERTIES,
@@ -186,6 +190,10 @@ impl<'a> Instance<'a> {
             };
             let code = call!(props; self.handle, self.system, &mut info);
             report.get_system_properties_result = Some(XrCode(code));
+            #[cfg(feature = "fex-visible")]
+            if code != XR_SUCCESS || info.graphicsProperties.maxLayerCount < 3 {
+                return Err("three composition layers required");
+            }
             if succeeded(code) {
                 report.system_name = name(&info.systemName);
                 report.orientation_tracking =
@@ -198,6 +206,29 @@ impl<'a> Instance<'a> {
             PFN_xrEnumerateViewConfigurationViews
         );
         const STEREO: XrViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        #[cfg(feature = "fex-visible")]
+        {
+            let get = proc_address!(
+                self.proc(c"xrGetViewConfigurationProperties"),
+                PFN_xrGetViewConfigurationProperties
+            );
+            if get.is_none() {
+                return Err("missing view configuration properties");
+            }
+            let mut props = XrViewConfigurationProperties {
+                type_: XR_TYPE_VIEW_CONFIGURATION_PROPERTIES,
+                ..Default::default()
+            };
+            let result = call!(get;self.handle,self.system,STEREO,&mut props);
+            report.view_properties_result = Some(XrCode(result));
+            if result != XR_SUCCESS
+                || props.viewConfigurationType != STEREO
+                || props.fovMutable != XR_TRUE
+            {
+                return Err("mutable primary stereo FOV required");
+            }
+            report.fov_mutable = true;
+        }
         let mut count = 0;
         if enumerate.is_some()
             && succeeded(
@@ -222,6 +253,14 @@ impl<'a> Instance<'a> {
                         ]
                     });
                     report.recommended_view_size = self.sizes[0];
+                    #[cfg(feature = "fex-visible")]
+                    if self.sizes != [[896, 1007]; 2]
+                        || views
+                            .iter()
+                            .any(|v| v.maxImageRectWidth < 896 || v.maxImageRectHeight < 1007)
+                    {
+                        return Err("unsupported guard view geometry");
+                    }
                 }
             }
         }

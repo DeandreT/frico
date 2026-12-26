@@ -11,9 +11,25 @@ mod display;
 mod gamescope;
 mod init;
 mod isolation;
+#[cfg(any(test, not(feature = "fex-visible")))]
+#[cfg_attr(all(test, feature = "fex-visible"), allow(dead_code))]
+// Native lifecycle fixtures share the test binary.
 mod monado;
+#[cfg(feature = "fex-visible")]
+#[path = "../../guest-fex-openxr-stereo/supervisor.rs"]
+mod observer;
+#[cfg(feature = "fex-visible")]
+mod renew;
+#[cfg(feature = "fex-visible")]
+use fex_visible as worker;
+#[cfg(not(feature = "fex-visible"))]
+use monado as worker;
+#[cfg(feature = "fex-visible")]
+use observer::fex_visible;
 mod process;
 mod wire;
+#[cfg(feature = "fex-visible")]
+mod x11;
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +45,12 @@ fn basename(arg0: Option<&str>) -> &str {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let prog = basename(args.first().map(String::as_str));
+    #[cfg(feature = "fex-visible")]
+    if prog == "Xwayland" {
+        return renew::exec_xwayland(&args);
+    } else if args == ["/guest-run", "shm-lifetime"] {
+        return renew::worker();
+    }
 
     match (
         prog,
@@ -37,8 +59,8 @@ fn main() -> ExitCode {
     ) {
         (_, Some("gamescope"), None) | ("guest-run", None, None) => exit_from(gamescope::run()),
         (_, Some("display"), None) | ("guest-display", None, None) => exit_from(display::run()),
-        (_, Some("monado"), Some(display)) if args.len() == 3 => exit_from(monado::run(display)),
-        ("xr-run", Some(display), None) if args.len() == 2 => exit_from(monado::run(display)),
+        (_, Some("monado"), Some(display)) if args.len() == 3 => exit_from(worker::run(display)),
+        ("xr-run", Some(display), None) if args.len() == 2 => exit_from(worker::run(display)),
         ("init", None, None) => {
             // Refuse accidental non-PID-1, non-root, or non-ARM64 host invocation
             // with zero side effects.

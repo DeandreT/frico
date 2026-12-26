@@ -1,0 +1,97 @@
+#!/usr/bin/python3
+"""Start Phoenix audio in dependency order on the native Frame root."""
+
+from collections.abc import Callable
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import TypeVar
+
+T = TypeVar("T")
+PLATFORM = Path("/sys/bus/platform")
+CAL = "17300000.remoteproc:glink-edge:apr:service@8:calibration"
+RUNTIME = Path("/usr/share/qcom/pico4-audio")
+
+
+def wait_for(check: Callable[[], T | None], seconds: int, label: str | Path) -> T:
+    deadline = time.monotonic() + seconds
+    while not (result := check()):
+        if time.monotonic() >= deadline:
+            sys.exit(f"Timed out waiting for {label}")
+        time.sleep(0.25)
+    return result
+
+
+def adsp() -> Path | None:
+    for device in Path("/sys/class/remoteproc").glob("remoteproc*"):
+        if (device / "name").read_text().strip() == "adsp":
+            return device
+    return None
+
+
+def boot(device: Path) -> None:
+    recovery = device / "recovery"
+    if not recovery.exists():
+        recovery = Path("/sys/kernel/debug/remoteproc") / device.name / "recovery"
+    if recovery.exists() and recovery.read_text().strip() != "enabled":
+        sys.exit("ADSP recovery disabled")
+    state = device / "state"
+    if state.read_text().strip() == "offline":
+        state.write_text("start\n")
+    wait_for(lambda: state.read_text().strip() == "running", 30, "ADSP running")
+
+
+def prepare() -> None:
+    output = Path("/run/pico4/audio-calibration.bin")
+    temp = output.with_suffix(".tmp")
+    subprocess.run(["/usr/bin/pico4-audiocal", "export", temp], check=True)
+    temp.replace(output)
+    boot(wait_for(adsp, 15, "ADSP remoteproc"))
+
+
+def serve() -> None:
+    node = Path("/dev/fastrpc-adsp")
+    wait_for(node.is_char_device, 15, node)
+    os.execl(
+        "/usr/bin/hexagonrpcd",
+        "hexagonrpcd",
+        "-f",
+        node,
+        "-d",
+        "adsp",
+        "-P",
+        "audiopd",
+        "-R",
+        RUNTIME,
+    )
+
+
+def bind(name: str, driver: str, attempts: int) -> None:
+    device = PLATFORM / "devices" / name
+    link = device / "driver"
+    for _ in range(attempts):
+        if device.exists() and not link.exists():
+            try:
+                (PLATFORM / "drivers_probe").write_text(name + "\n")
+            except OSError as error:
+                # AFE can still reject votes while audiopd loads its configuration.
+                print(f"{name}: {error}", flush=True)
+        if link.exists() and link.resolve().name == driver:
+            return
+        time.sleep(2)
+    sys.exit(f"{name}: missing {driver} binding")
+
+
+def lpass() -> None:
+    bind("3370000.codec", "va_macro", 40)
+    card = Path("/proc/asound/PICO4")
+    for pcm in ("pcm0p", "pcm1c"):
+        wait_for((card / pcm).is_dir, 30, pcm)
+    bind(CAL, "pico4-q6-calibration", 30)
+    print("PICO4 playback and capture PCMs registered; calibration bound")
+
+
+if __name__ == "__main__":
+    {"prepare": prepare, "serve": serve, "lpass": lpass}[sys.argv[1]]()

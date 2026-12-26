@@ -1,0 +1,10 @@
+[Unit]
+Description=Export PICO 4 calibration and start the audio DSP
+Wants=frico-pico4-persist.service sys-kernel-debug.mount
+After=frico-pico4-persist.service sys-kernel-debug.mount
+ConditionFirmware=device-tree-compatible(pico,phoenix)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/frico/pico4-audio-start prepare
