@@ -2,6 +2,7 @@
 //! Reuse the root loader's serial function after systemd execs.
 mod login;
 mod probes;
+mod steamvr;
 mod turnip;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -144,6 +145,7 @@ fn serve(
     export: fn(&mut File) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
+    startup: fn() -> String,
 ) -> io::Result<()> {
     raw(&tty)?;
     let mut pending = None;
@@ -172,6 +174,10 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_STEAMVR" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STEAMVR_V1 {id} {}", startup())?;
+                    }
                     "FRICO_OS_TURNIP" => {
                         pending = None;
                         writeln!(tty, "FRICO_TURNIP_V1 {id} {}", graphics())?;
@@ -230,6 +236,7 @@ fn main() -> io::Result<()> {
         export_ufs,
         station,
         turnip::snapshot,
+        steamvr::snapshot,
     )?;
     if !Command::new("/usr/bin/systemctl")
         .args(["--no-block", "reboot"])

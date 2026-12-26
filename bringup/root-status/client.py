@@ -12,6 +12,7 @@ import select
 import termios
 import time
 import tty
+from typing import Literal, TypedDict
 
 
 @contextmanager
@@ -59,7 +60,7 @@ def _query(
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind == b"STATUS" else 12)
-                if kind.startswith(b"PAIR_") or kind == b"TURNIP":
+                if kind.startswith(b"PAIR_") or kind in (b"TURNIP", b"STEAMVR"):
                     retry = deadline  # Never replay a radio operation.
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
                 continue
@@ -169,6 +170,36 @@ def login(fd: int, timeout: float = 30) -> dict[str, object]:
     )
 
 
+class SteamVR(TypedDict):
+    scope: Literal["boot-tail", "unavailable"]
+    platform_rejection: bool | None
+    direct_enabled: bool | None
+    direct_surface: bool | None
+    hmd_swapchain: bool | None
+    direct_failure: bool | None
+    hmd_not_found_108: bool | None
+    ipc_307: bool | None
+
+
+def steamvr(fd: int, timeout: float = 8) -> SteamVR:
+    """Reported markers only. A null flag means unknown across possibly mixed attempts."""
+    data = _query(fd, timeout, False, b"STEAMVR")
+    if not re.fullmatch(r"boot-tail [1?]{7}|unavailable \?{7}", data):
+        raise ValueError("invalid SteamVR evidence")
+    scope, bits = data.split()
+    seen = [True if bit == "1" else None for bit in bits]
+    return SteamVR(
+        scope="boot-tail" if scope == "boot-tail" else "unavailable",
+        platform_rejection=seen[0],
+        direct_enabled=seen[1],
+        direct_surface=seen[2],
+        hmd_swapchain=seen[3],
+        direct_failure=seen[4],
+        hmd_not_found_108=seen[5],
+        ipc_307=seen[6],
+    )
+
+
 def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
     """Optional clean steamos query. No presentation or display acquisition."""
     names = [
@@ -239,6 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("--reboot", action="store_true")
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--services", action="store_true")
+    parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
@@ -254,6 +286,8 @@ if __name__ == "__main__":
             print(json.dumps(login(fd)), flush=True)
         if args.services:
             print(json.dumps(services(fd)), flush=True)
+        if args.steamvr:
+            print(json.dumps(steamvr(fd)), flush=True)
         if args.turnip:
             print(json.dumps(turnip(fd)), flush=True)
         if args.audio:

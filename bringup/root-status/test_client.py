@@ -44,6 +44,13 @@ def exercise_pty() -> None:
     assert services["msm_render"] is True and services["bonded_panel"] is None
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    evidence = client.steamvr(0, 3)
+    assert evidence["platform_rejection"] and evidence["ipc_307"]
+    assert evidence["direct_enabled"] is None
+    assert termios.tcgetattr(0) == original
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
     result = client.turnip(0, 3)
     assert result["direct_extensions_advertised"] is True
     assert result["native_90"] is True and result["native_72"] is False
@@ -70,6 +77,24 @@ def exercise_pty() -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_steamvr(self) -> None:
+        for data in ("unavailable ???????", "boot-tail ???????"):
+            with patch.object(client, "_query", return_value=data):
+                result = client.steamvr(0)
+                self.assertEqual(result["scope"], data.split()[0])
+                self.assertIsNone(result["direct_surface"])
+        for data in (
+            "unavailable 1111111",
+            "boot-tail 0000000",
+            "boot-tail ?",
+            "private",
+        ):
+            with (
+                patch.object(client, "_query", return_value=data),
+                self.assertRaisesRegex(ValueError, "^invalid SteamVR evidence$"),
+            ):
+                client.steamvr(0)
+
     def test_turnip_stages(self) -> None:
         for text, expected, mode in (
             ("a650 1101111111100", False, False),

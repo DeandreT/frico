@@ -281,12 +281,69 @@ caller-supplied unit, command, filename or user is accepted. Probes return
 only selected states, exit codes and flags. They omit logs, account and
 device identifiers, network addresses, profiles and raw audio listings.
 
+## SteamVR startup evidence on a dark display
+
+On a new image with this responder, use `client.steamvr(fd)` or
+`python3 bringup/root-status/client.py "$ACM" --steamvr` on the trusted
+link. Omit the option on older images. The CLI still asks for status first.
+This request reads the system journal directly without opening a user
+session, querying a GPU or starting SteamVR. It clears any reboot challenge.
+
+`FRICO_OS_STEAMVR <id>` returns `FRICO_STEAMVR_V1 <id> <scope> <flags>`.
+`boot-tail` covers up to the last 512 current-boot journal entries across
+the two UID 1000 user units below. The query has a four-second timeout,
+one second to kill and a 1 MiB output limit. `unavailable` means the query
+failed or exceeded a limit. Each flag is `1` (reported, JSON true) or
+`?` (unknown, JSON null), in this order:
+
+- `platform_rejection`: the explicit SM8650/SM8250 fatal message on
+  `steamvr.service`'s journal stream. The packaged selector executes
+  `vrstartup` with inherited output. This marker depends on the message
+  reaching that stream; the file scraper alone cannot establish it.
+- `direct_enabled`, `direct_surface`, `hmd_swapchain`: `vrcompositor`
+  reported direct mode enabled, a nonzero direct surface handle or a
+  positive swapchain image count, respectively. Feature discovery alone
+  sets none of these.
+- `direct_failure`: `vrcompositor` reported no direct display or failed
+  to create the direct surface.
+- `hmd_not_found_108`, `ipc_307`: `vrstartup` reported HMD not found or
+  an invalid compositor connection response. IPC 307 gives no cause.
+
+The last six markers come from native journal messages sent by
+`steamvr-logs.service`, identified by the log filename stem. The shipped
+forwarder starts at EOF, skips `.previous.` files and strips recognized
+timestamps and severity tags. Rates, rotation, restarts, missing metadata
+and the bounded tail can hide evidence. These are reports from user
+software. **Different attempts can set different flags in one response.**
+No ordering, latest attempt or live state is implied. All nulls can also
+mean an empty journal. Silence never establishes platform acceptance.
+Even a reported swapchain does not establish a present or panel scanout.
+
 ## Tests
 
 Run `cargo +nightly nextest run --manifest-path bringup/root-status/Cargo.toml --locked --offline`
 and `python3 -B -m unittest discover -s bringup/root-status`. The PTY test
 uses the existing feeder, a synthetic state and the actual client and parser.
 It stops before calling systemctl.
+
+For an optional private transport check, use only synthetic files in a
+disposable directory. Load the shipped `steamvr_logs_to_journald.py` with
+its `inotify_simple` module and set `journal_sock` to one end of a private
+Unix datagram socket pair. Call `add_watch_recursive`, append timestamped
+`[Info] - ` lines to `vrcompositor.txt` and `vrstartup.txt`, and pass the
+inotify events to `handle_event`. Collect the binary journal fields from
+the other end. Keep the forwarder away from the host journal and real logs.
+
+In a diskless ARM64 guest, wrap those fields in journal export records
+with synthetic timestamps, the guest boot ID, UID 1000, user unit
+`steamvr-logs.service` and transport `journal`. Supply a separate synthetic
+fatal on `steamvr.service` with transport `stdout`. Import with
+`systemd-journal-remote --split-mode=none` into the guest's volatile
+journal. Use the static responder's `--guest-tty` and `client.steamvr(fd)`
+directly. Check direct reports, errors and unknowns separately, including
+wrong UID, other unit and previous boot controls. This exercises message
+transport and filtering with supplied metadata, without a live session.
+
 Run `bash bringup/root-status/test-station.sh "$WORK/status-overlay/usr/lib/frico/pico-station"`
 to exercise the optional ARM64 client against a synthetic station in a
 private namespace, including a reconnect during the real wait interval.
