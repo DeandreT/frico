@@ -96,6 +96,41 @@ destination is never replaced. Extraction uses a newly created private
 directory and regular files only; it does not expand the archive on the host
 or create its device nodes.
 
+### Smaller transfer and recovery comparison
+
+For a smaller alternative, keep the raw image and use a fresh output path.
+Add `--kernel-format gzip --phoenix-stock-header` to pack and verify.
+Compare the extracted `Image`, `initramfs.cpio.gz` and DTB with the raw
+candidate. The loader still needs to decompress the kernel and place its
+full footprint. Compression cannot fix an unsupported `boot` command.
+
+For a read-only comparison with a local A8110 recovery reference:
+
+```sh
+python3 -IB bringup/image/recovery_fit.py "$recovery_reference" "$candidate"
+```
+
+Use a whole Android v2 recovery file with its AVB footer and a temporary
+diagnostic or [full-system](../full/README.md) image. The tool checks the
+section IDs and offsets, decodes the candidate kernel, then projects the
+reference `recovery_dtbo` between the candidate ramdisk and its own DTB.
+Offsets are file positions in bytes. Negative `bytes_before_original_vbmeta`
+means the proposed body crosses the original metadata location.
+`bytes_after_reserving_metadata_pages` budgets page-rounded metadata of the
+observed size plus a footer page. Neither figure establishes installed
+partition size, overlay compatibility or signature acceptance. OEM signatures
+cover the original content. The tool creates no replacement image.
+
+[Overpressure's one-start experiment](https://docs.overpressure.org/phoenix/docs/internals/kernel/#a-one-shot-test-boot)
+writes `recovery`, replacing the rescue environment. With an empty bootloader
+message it selects recovery once via a reboot reason. In that environment
+[`fastboot reboot recovery` can instead persist `boot-recovery` in `misc`](https://docs.overpressure.org/phoenix/docs/internals/installed-system/).
+A normal reboot may then return to recovery. A diagnostic has no rescue menu
+or automatic recovery deadline. Check the actual loader, partition and boot
+selection state separately. Android startup does not restore rescue contents;
+an OTA reference is not a device backup. [Installed boot restoration](../install/RESTORE.md)
+addresses `boot`, not `recovery` or `misc`.
+
 ## Container and numeric layout
 
 The format follows the [AOSP boot image v2
