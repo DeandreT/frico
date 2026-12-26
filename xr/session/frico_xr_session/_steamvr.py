@@ -248,6 +248,7 @@ def _inspect_owner_runtime(
     )
     vrserver_vpath = "opt/steamvr/bin/linuxarm64/vrserver"
     vrcomp_vpath = "opt/steamvr/bin/linuxarm64/vrcompositor"
+    vrclient_vpath = "opt/steamvr/bin/linuxarm64/vrclient.so"
     vrserver_info = inspect_binary(
         root,
         vrserver_vpath,
@@ -262,10 +263,23 @@ def _inspect_owner_runtime(
         parse_dynamic=True,
         require_executable=True,
     )
+    # Gamescope's OpenVR glue loads this library by path, outside DT_NEEDED.
+    vrclient_info = inspect_binary(
+        root,
+        vrclient_vpath,
+        expect_shared_object=True,
+        parse_dynamic=True,
+        check_exports=("VRClientCoreFactory",),
+    )
+    if vrclient_info["status"] == "ok_aarch64" and vrclient_info.get(
+        "present_exports"
+    ) != ["VRClientCoreFactory"]:
+        vrclient_info["status"] = "missing_factory_export"
     remap_dest_lk = root.resolve(REMAP_DEST_PATH)
     steamvr_dep_checks: dict[str, dict[str, dict[str, Any]]] = {
         "vrserver": {},
         "vrcompositor": {},
+        "vrclient.so": {},
     }
 
     if steamvr_dir_lk.status == "missing":
@@ -298,6 +312,7 @@ def _inspect_owner_runtime(
         for label, b_vpath, binfo in (
             ("vrserver", vrserver_vpath, vrserver_info),
             ("vrcompositor", vrcomp_vpath, vrcomp_info),
+            ("vrclient.so", vrclient_vpath, vrclient_info),
         ):
             if binfo["status"] != "ok_aarch64":
                 bad_rt.append(
@@ -466,6 +481,9 @@ def _inspect_owner_runtime(
         },
         "vrcompositor": {
             k: v for k, v in vrcomp_info.items() if k != "_raw_bytes_checked"
+        },
+        "vrclient.so": {
+            k: v for k, v in vrclient_info.items() if k != "_raw_bytes_checked"
         },
         "dependencies": steamvr_dep_checks,
         "remapping_destination_status": remap_dest_lk.status,

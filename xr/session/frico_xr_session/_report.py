@@ -260,7 +260,7 @@ def build_report(
             "max_inspect_elf_bytes": MAX_INSPECT_ELF_BYTES,
             "dependency_inspection_scope": (
                 "Static direct DT_NEEDED checks (64 MiB per-ELF cap; pinned Gallium excludes LLVM/Lavapipe) "
-                "for driver_monado.so, libbasalt.so, libVkLayer_PICO4_swapchain_usage.so, vrserver, vrcompositor, "
+                "for driver_monado.so, libbasalt.so, libVkLayer_PICO4_swapchain_usage.so, vrserver, vrcompositor, vrclient.so, "
                 "GLVND/EGL/GLX/GBM dispatchers, Mesa EGL/GLX/GBM/DRI providers, and every linked libgallium-*.so "
                 "library, plus selected core graphics libraries and sdl2-compat->libSDL3.so.0 for gamescope/Xwayland; "
                 "targets modern Mesa direct-linked Gallium + split dri_gbm.so (pre-split non-Gallium GBM layouts "

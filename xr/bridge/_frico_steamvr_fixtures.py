@@ -55,6 +55,16 @@ def run_contract_self_test(
         }
     ), "must reject openvrpaths missing runtime"
 
+    registry = {
+        "jsonid": "vrpathreg",
+        "version": 1,
+        "external_drivers": ["/other/driver", "/usr/share/steamvr-monado"],
+        "runtime": ["/opt/steamvr", "/other/runtime"],
+    }
+    assert not validate_openvrpaths(registry)
+    for paths in ([], ["/other/runtime", "/opt/steamvr"], ["/opt/steamvr", "../bad"]):
+        assert validate_openvrpaths({**registry, "runtime": paths})
+
     assert validate_openvrpaths(["not", "a", "dict"]), (
         "must reject non-dict openvrpaths cleanly"
     )

@@ -115,8 +115,8 @@ def validate_openvrpaths(
         errors.append(
             "openvrpaths.vrpath: runtime must be a list of safe absolute paths"
         )
-    elif expected_runtime and expected_runtime not in runtime:
-        errors.append(f"openvrpaths.vrpath: runtime must include {expected_runtime!r}")
+    elif expected_runtime and (not runtime or runtime[0] != expected_runtime):
+        errors.append(f"openvrpaths.vrpath: runtime[0] must be {expected_runtime!r}")
 
     for key in ("config", "log"):
         if key in doc or require_user_dirs:

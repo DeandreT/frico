@@ -381,6 +381,13 @@ def _populate_complete_two_layer_fixture(
         vrc_path = base_root / "opt/steamvr/bin/linuxarm64/vrcompositor"
         vrs_path.write_bytes(vrserver_bin)
         vrc_path.write_bytes(vrcomp_bin)
+        client = vrs_path.with_name("vrclient.so")
+        client.write_bytes(
+            _make_synthetic_elf64(
+                dt_needed=["libc.so.6"], exported_symbols=["VRClientCoreFactory"]
+            )
+        )
+        client.chmod(0o644)
         os.chmod(vrs_path, 0o755)
         os.chmod(vrc_path, 0o755)
         launcher = base_root / "opt/steamvr/bin/vrstartup.sh"

@@ -108,7 +108,7 @@
       "path": "/home/<user>/.config/openvr/openvrpaths.vrpath",
       "origin": "Seeded from /usr/share/pico4/openvrpaths.vrpath (pico4-session)",
       "consumers": ["vrserver", "vrcompositor", "gamescope --backend openvr (OpenVR client)"],
-      "role": "Registers external_drivers=['/usr/share/steamvr-monado'], runtime=['/opt/steamvr'], and Steam config/log dirs."
+      "role": "Registers /usr/share/steamvr-monado in external_drivers, selects /opt/steamvr at runtime[0], and sets Steam config/log dirs."
     },
     {
       "path": "/home/<user>/.local/share/Steam/config/steamvr.vrsettings",
@@ -187,6 +187,12 @@
       "origin": "Owner-supplied restricted Valve SteamVR ARM64 runtime (never bundled/downloaded by Frico)",
       "consumers": ["systemd --user (steamvr.service)"],
       "role": "Loads external driver_monado.so and drives panels in direct mode via Turnip Vulkan display WSI."
+    },
+    {
+      "path": "/opt/steamvr/bin/linuxarm64/vrclient.so",
+      "origin": "Owner-supplied restricted Valve SteamVR ARM64 runtime (never bundled/downloaded by Frico)",
+      "consumers": ["gamescope --backend openvr"],
+      "role": "OpenVR loads the client by path and requests VRClientCoreFactory. Offline inspection checks the export name and direct dependencies only."
     }
   ],
   "recommended_steamvr_user_env": {
