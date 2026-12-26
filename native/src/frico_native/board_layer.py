@@ -14,6 +14,7 @@ import stat
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ._board_layer_driver import materialize_driver, select_driver
 from ._board_layer_ext4 import (
     BOARD_LAYER_LABEL,
     BOARD_LAYER_LAYOUT,
@@ -141,6 +142,7 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class _VerifiedBundleInventory:
+    driver_source: tuple[str, int] | None
     features: tuple[str, ...]
     audio_units: tuple[str, ...]
     entries: tuple[BoardLayerEntry, ...]
@@ -642,6 +644,7 @@ def _load_verified_bundle_inventory(
     validate_xr: bool,
     kernel_pin_spec: KernelPinSpec,
     verify_integration_pins: bool,
+    pico_only: bool | ParsedBoardLayerIndex,
 ) -> _VerifiedBundleInventory:
     """Verify the native bundle against production pins and collect its exact overlay entries."""
     receipt = NativeManifestReceipt()
@@ -805,6 +808,9 @@ def _load_verified_bundle_inventory(
         overlay_sets.append(("audio-overlay", audio_entries))
         features.append("audio")
 
+    driver_source = select_driver(
+        target_entries, verification, bundle_manifest, pico_only
+    )
     sorted_features = tuple(sorted(features))
     sorted_audio_units = tuple(sorted(audio_units))
     merged_entries = merge_overlay_entries(overlay_sets)
@@ -819,6 +825,7 @@ def _load_verified_bundle_inventory(
         source_date_epoch=source_date_epoch,
     )
     return _VerifiedBundleInventory(
+        driver_source=driver_source,
         features=sorted_features,
         audio_units=sorted_audio_units,
         entries=merged_entries,
@@ -959,11 +966,12 @@ def verify_board_layer(
     bundle: Path,
     expected_manifest_sha256: str | None = None,
     expected_image_sha256: str | None = None,
+    pico_only: bool | None = None,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
 ) -> dict[str, Any]:
-    """Strictly read-only verification of an exported board-layer dir against its verified bundle."""
+    """Require the requested driver. With no request, only a pinned manifest can select it."""
     _, _, sys_integrity, _ = import_frico_system()
     from frico_system.native_boundary import check_manifest_pin
 
@@ -997,10 +1005,15 @@ def verify_board_layer(
         export_abs / BOARD_LAYER_MANIFEST,
         BOARD_LAYER_MANIFEST,
     )
-    parse_board_layer_index(index_raw)
+    parsed = parse_board_layer_index(index_raw)
 
     inventory = _load_verified_bundle_inventory(
         bundle_abs,
+        pico_only=(
+            parsed
+            if pico_only is None and expected_manifest_sha256 is not None
+            else bool(pico_only)
+        ),
         validate_xr=validate_xr,
         kernel_pin_spec=kernel_pin_spec,
         verify_integration_pins=verify_integration_pins,
@@ -1086,6 +1099,7 @@ def export_board_layer(
     out_dir: Path,
     *,
     work_dir: Path | None = None,
+    pico_only: bool = False,
     validate_xr: bool = True,
     kernel_pin_spec: KernelPinSpec = KERNEL_PIN,
     verify_integration_pins: bool = True,
@@ -1102,6 +1116,7 @@ def export_board_layer(
 
     inventory = _load_verified_bundle_inventory(
         bundle_abs,
+        pico_only=pico_only,
         validate_xr=validate_xr,
         kernel_pin_spec=kernel_pin_spec,
         verify_integration_pins=verify_integration_pins,
@@ -1121,8 +1136,11 @@ def export_board_layer(
             ) as tmp_str:
                 scratch_path = Path(tmp_str)
                 os.chmod(scratch_path, 0o700)
+                entries = materialize_driver(
+                    inventory.entries, inventory.driver_source, bundle_abs, scratch_path
+                )
                 image_info = assemble_board_layer_ext4(
-                    inventory.entries,
+                    entries,
                     out_abs / BOARD_LAYER_IMAGE,
                     scratch_dir=scratch_path,
                     source_date_epoch=inventory.source_date_epoch,
@@ -1165,6 +1183,7 @@ def export_board_layer(
         return verify_board_layer(
             out_abs,
             bundle=bundle_abs,
+            pico_only=pico_only,
             expected_manifest_sha256=manifest_sha256,
             expected_image_sha256=image_sha256,
             validate_xr=validate_xr,
