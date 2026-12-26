@@ -13,7 +13,11 @@
     XR(xrGetInstanceProcAddr(instance, #name, (PFN_xrVoidFunction *)&name));                       \
     REQUIRE(name)
 
+#ifdef WINXR_VISIBLE
+#include "charts.h"
+#else
 enum { WIDTH = 64, HEIGHT = 64, BYTES = WIDTH * HEIGHT * 4 };
+#endif
 static struct {
     XrGraphicsBindingVulkanKHR binding;
     VkQueue queue;
@@ -90,6 +94,10 @@ static void graphics(XrInstance instance, XrSystemId system) {
     VkBufferCreateInfo buffer = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.size = BYTES;
     buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+#ifdef WINXR_VISIBLE
+    buffer.size += BYTES;
+    buffer.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+#endif
     VK(vkCreateBuffer(b->device, &buffer, NULL, &gpu.buffer));
     VkMemoryRequirements mem;
     vkGetBufferMemoryRequirements(b->device, gpu.buffer, &mem);
@@ -114,7 +122,11 @@ static void swapchains(XrSession session) {
     uint32_t n;
     XR(xrEnumerateSwapchainFormats(session, 128, &n, formats));
     unsigned i = 0;
+#ifdef WINXR_VISIBLE
+    while (i < n && formats[i] != VK_FORMAT_R8G8B8A8_SRGB)
+#else
     while (i < n && formats[i] != VK_FORMAT_R8G8B8A8_UNORM)
+#endif
         ++i;
     REQUIRE(i < n);
     XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -154,8 +166,21 @@ static void draw(unsigned eye, unsigned frame) {
     bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                          0, NULL, 0, NULL, 1, &bar);
+#ifdef WINXR_VISIBLE
+    // Upload and read back disjoint halves so a missing copy cannot pass.
+    void *upload;
+    VK(vkMapMemory(gpu.binding.device, gpu.memory, 0, 2 * BYTES, 0, &upload));
+    memcpy(upload, chart[frame][eye], BYTES);
+    memset((char *)upload + BYTES, 0, BYTES);
+    vkUnmapMemory(gpu.binding.device, gpu.memory);
+    VkBufferImageCopy src = {0};
+    src.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    src.imageExtent = (VkExtent3D){WIDTH, HEIGHT, 1};
+    vkCmdCopyBufferToImage(cmd, gpu.buffer, image, bar.newLayout, 1, &src);
+#else
     VkClearColorValue color = {.float32 = {eye == 0, frame == 1, eye == 1, 1}};
     vkCmdClearColorImage(cmd, image, bar.newLayout, &color, 1, &bar.subresourceRange);
+#endif
     bar.oldLayout = bar.newLayout;
     bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     bar.srcAccessMask = bar.dstAccessMask;
@@ -163,6 +188,9 @@ static void draw(unsigned eye, unsigned frame) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
                          NULL, 0, NULL, 1, &bar);
     VkBufferImageCopy copy = {0};
+#ifdef WINXR_VISIBLE
+    copy.bufferOffset = BYTES;
+#endif
     copy.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.imageExtent = (VkExtent3D){WIDTH, HEIGHT, 1};
     vkCmdCopyImageToBuffer(cmd, image, bar.newLayout, gpu.buffer, 1, &copy);
@@ -182,10 +210,15 @@ static void draw(unsigned eye, unsigned frame) {
     VK(vkQueueSubmit(gpu.queue, 1, &submit, VK_NULL_HANDLE));
     VK(vkQueueWaitIdle(gpu.queue));
     void *pixels;
+#ifdef WINXR_VISIBLE
+    VK(vkMapMemory(gpu.binding.device, gpu.memory, BYTES, BYTES, 0, &pixels));
+    REQUIRE(!memcmp(pixels, chart[frame][eye], BYTES));
+#else
     VK(vkMapMemory(gpu.binding.device, gpu.memory, 0, BYTES, 0, &pixels));
     unsigned char rgba[] = {eye ? 0 : 255, frame ? 255 : 0, eye ? 255 : 0, 255};
     for (unsigned j = 0; j < BYTES; j += 4)
         REQUIRE(!memcmp((char *)pixels + j, rgba, 4));
+#endif
     vkUnmapMemory(gpu.binding.device, gpu.memory);
     XrSwapchainImageReleaseInfo release = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     XR(xrReleaseSwapchainImage(gpu.chain[eye], &release));

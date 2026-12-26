@@ -9,6 +9,7 @@ publish = false
 
 [features]
 fex-visible = []
+wine-visible = ["fex-visible"]
 
 [dependencies]
 libc = "=0.2.191"

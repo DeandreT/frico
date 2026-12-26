@@ -86,7 +86,11 @@ pub fn run() -> io::Result<()> {
         capture_cmd_timeout: Duration::from_secs(12),
         png_polls: 14,
         png_poll_interval: Duration::from_millis(400),
-        request_timeout: Duration::from_secs(90),
+        request_timeout: Duration::from_secs(if cfg!(feature = "wine-visible") {
+            440
+        } else {
+            90
+        }),
         stop_timeout: Duration::from_secs(if cfg!(feature = "fex-visible") {
             60
         } else {
@@ -212,45 +216,58 @@ where
     )?;
     atomic_write(&cfg.base.join("baseline-taken"), b"yes\n")?;
 
-    // Wait for PID 1 to request the single visible stereo capture.
-    let req_path = cfg.base.join("capture-request");
-    let req_deadline = Instant::now() + cfg.request_timeout;
-    loop {
-        check_alive(game, log)?;
-        if non_empty_regular(&req_path) {
-            break;
+    for &suffix in crate::wire::CAPTURE_SUFFIXES {
+        let req_path = cfg.base.join(format!("capture-request{suffix}"));
+        let req_deadline = Instant::now() + cfg.request_timeout;
+        loop {
+            check_alive(game, log)?;
+            if non_empty_regular(&req_path) {
+                break;
+            }
+            if Instant::now() >= req_deadline {
+                return Err(io::Error::other("capture request timeout"));
+            }
+            pause_until(req_deadline);
         }
-        if Instant::now() >= req_deadline {
-            return Err(io::Error::other("capture request timeout"));
-        }
-        pause_until(req_deadline);
-    }
 
-    #[cfg(feature = "fex-visible")]
-    if cfg.verify_stock_renderer {
-        let xwayland = fs::read_dir("/proc")?
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .any(|pid| {
-                verify_process_identity(pid, GUEST_UID, GUEST_GID, Path::new("/usr/bin/Xwayland"))
-            });
-        if !xwayland
-            || !verify_process_identity(game.pid(), GUEST_UID, GUEST_GID, Path::new(GAMESCOPE))
-            || !process_maps_contain_all(
-                game.pid(),
-                &[
-                    LVP_SO,
-                    "/usr/lib/libLLVM.so.23.1",
-                    "/usr/lib/libvulkan.so.1.4.370",
-                ],
-            )
-        {
-            return Err(io::Error::other("outer graphics identity"));
+        #[cfg(feature = "fex-visible")]
+        if cfg.verify_stock_renderer {
+            let xwayland = fs::read_dir("/proc")?
+                .flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+                .any(|pid| {
+                    verify_process_identity(
+                        pid,
+                        GUEST_UID,
+                        GUEST_GID,
+                        Path::new("/usr/bin/Xwayland"),
+                    )
+                });
+            if !xwayland
+                || !verify_process_identity(game.pid(), GUEST_UID, GUEST_GID, Path::new(GAMESCOPE))
+                || !process_maps_contain_all(
+                    game.pid(),
+                    &[
+                        LVP_SO,
+                        "/usr/lib/libLLVM.so.23.1",
+                        "/usr/lib/libvulkan.so.1.4.370",
+                    ],
+                )
+            {
+                return Err(io::Error::other("outer graphics identity"));
+            }
         }
+        capture_frame(
+            cfg,
+            game,
+            log,
+            out,
+            build_capture_cmd,
+            &format!("visible{suffix}"),
+            "CAPTURE",
+        )?;
+        atomic_write(&cfg.base.join(format!("visible-ready{suffix}")), b"yes\n")?;
     }
-    capture_frame(cfg, game, log, out, build_capture_cmd, "visible", "CAPTURE")?;
-    atomic_write(&cfg.base.join("visible-ready"), b"yes\n")?;
-
     // Wait for PID 1 to request Gamescope teardown.
     let stop_path = cfg.base.join("stop");
     let stop_deadline = Instant::now() + cfg.stop_timeout;
@@ -308,10 +325,13 @@ where
     if !ready {
         return Err(io::Error::other("screenshot incomplete or oversize"));
     }
-    if kind == "visible" {
+    if let Some(suffix) = kind.strip_prefix("visible") {
         // Publish capture-complete BEFORE serial transfer so PID 1 samples the
         // live post-image submission count while the PNG streams over serial.
-        atomic_write(&cfg.base.join("capture-complete"), b"yes\n")?;
+        atomic_write(
+            &cfg.base.join(format!("capture-complete{suffix}")),
+            b"yes\n",
+        )?;
     }
     emit_packet(out, tag, &image, MAX_PNG_BYTES)
 }

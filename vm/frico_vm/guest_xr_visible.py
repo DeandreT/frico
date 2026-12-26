@@ -233,7 +233,9 @@ def _system_rust_tool(name: str) -> str:
     return tool
 
 
-def _compile_supervisor(scratch: Path, *, translated: bool = False) -> bytes:
+def _compile_supervisor(
+    scratch: Path, *, translated: bool = False, wine: bool = False
+) -> bytes:
     """Compile the locked static ARM64 visible-XR supervisor offline."""
     cargo = _system_rust_tool("cargo")
     rustc = _system_rust_tool("rustc")
@@ -293,8 +295,8 @@ def _compile_supervisor(scratch: Path, *, translated: bool = False) -> bytes:
             "-j",
             "4",
         ]
-        if translated:
-            cmd.extend(["--features", "fex-visible"])
+        if translated or wine:
+            cmd.extend(["--features", "wine-visible" if wine else "fex-visible"])
         deadline = time.monotonic() + SUPERVISOR_BUILD_TIMEOUT
         with subprocess.Popen(
             cmd,
@@ -302,7 +304,7 @@ def _compile_supervisor(scratch: Path, *, translated: bool = False) -> bytes:
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=None if translated else subprocess.DEVNULL,
+            stderr=None if translated or wine else subprocess.DEVNULL,
             start_new_session=True,
         ) as proc:
             try:

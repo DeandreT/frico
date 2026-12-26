@@ -518,7 +518,11 @@ pub fn setup_pid1_environment() -> Result<(), &'static str> {
         c"/xr/run",
         Some(c"tmpfs"),
         nosuid_nodev,
-        Some(c"mode=0755,size=32m"),
+        Some(if cfg!(feature = "wine-visible") {
+            c"mode=0755,size=768m"
+        } else {
+            c"mode=0755,size=32m"
+        }),
     )
     .map_err(|_| "guest_mount")?;
     mount_fs(
@@ -540,6 +544,10 @@ pub fn setup_pid1_environment() -> Result<(), &'static str> {
     .map_err(|_| "guest_mount")?;
     mount_fs(c"proc", c"/xr/proc", Some(c"proc"), 0, None).map_err(|_| "guest_mount")?;
     mount_fs(c"/sys", c"/xr/sys", None, libc::MS_BIND, None).map_err(|_| "guest_mount")?;
+    #[cfg(feature = "wine-visible")]
+    // Wine creates its per-user server socket under /tmp. The nested XR
+    // root normally has only a read-only-to-the-user X11 mount point.
+    chmod_path(c"/xr/tmp", 0o1777).map_err(|_| "guest_mount")?;
     mount_fs(
         c"/tmp/.X11-unix",
         c"/xr/tmp/.X11-unix",

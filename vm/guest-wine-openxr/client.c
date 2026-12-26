@@ -107,6 +107,14 @@ int main(int argc, char **argv) {
                                       {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     XR(xrEnumerateViewConfigurationViews(instance, id, STEREO, 2, &count, cfg));
     REQUIRE(count == 2 && cfg[0].recommendedImageRectWidth && cfg[1].recommendedImageRectWidth);
+#ifdef WINXR_VISIBLE
+    REQUIRE(render && props.graphicsProperties.maxLayerCount >= 3);
+    patterns();
+    unsigned phase = 0, change = 0, skipped = 0;
+    float min_dot = 1.0f;
+    XrTime first = 0;
+    XrQuaternionf initial = {0};
+#endif
     XrSessionCreateInfo sci = {XR_TYPE_SESSION_CREATE_INFO, NULL, 0, id};
     if (render) {
         graphics(instance, id);
@@ -128,7 +136,7 @@ int main(int argc, char **argv) {
     XR(xrCreateReferenceSpace(session, &space, &head));
     unsigned submitted = 0;
     float dist = 0;
-    for (int attempt = 0; attempt < 64; ++attempt) {
+    for (int attempt = 0; attempt < 128; ++attempt) {
         // Monado updates visibility as the application consumes state changes.
         for (int n = 0; render && n < 16; ++n) {
             XrEventDataBuffer event = {XR_TYPE_EVENT_DATA_BUFFER};
@@ -153,6 +161,9 @@ int main(int argc, char **argv) {
             end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
             if (!frame.shouldRender) {
                 XR(xrEndFrame(session, &end));
+#ifdef WINXR_VISIBLE
+                ++skipped;
+#endif
                 continue;
             }
         }
@@ -177,24 +188,80 @@ int main(int argc, char **argv) {
         REQUIRE(dist > 0 && dist < .25f);
         if (!render)
             break;
+#ifdef WINXR_VISIBLE
+        if (!first) {
+            first = time;
+            initial = location.pose.orientation;
+        }
+        XrQuaternionf current = location.pose.orientation;
+        float dot = initial.x * current.x + initial.y * current.y + initial.z * current.z +
+                    initial.w * current.w;
+        min_dot = fminf(min_dot, fabsf(dot));
+        if (!phase && signal_seen("Z:\\run\\xr\\advance")) {
+            phase = 1;
+            change = submitted;
+        }
+        XrView relative[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+        locate.space = head;
+        XR(xrLocateViews(session, &locate, &state, 2, &count, relative));
+        REQUIRE(count == 2 && (state.viewStateFlags & 3) == 3);
+        XrCompositionLayerQuad charts[2];
+#endif
         XrCompositionLayerProjectionView eyes[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                                     {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
         for (unsigned eye = 0; eye < 2; ++eye) {
-            draw(eye, submitted);
             eyes[eye].pose = views[eye].pose;
-            eyes[eye].fov = views[eye].fov;
             eyes[eye].subImage.swapchain = gpu.chain[eye];
+#ifdef WINXR_VISIBLE
+            validate(relative[eye].pose);
+            draw(eye, phase);
+            charts[eye] = quad(relative[eye], head, gpu.chain[eye], eye);
+            // Guard against simulated head rotation between locate and timewarp.
+            eyes[eye].fov = (XrFovf){-atanf(2), atanf(2), atanf(2.1f), -atanf(2.1f)};
+            eyes[eye].subImage.imageRect.extent = (XrExtent2Di){WIDTH, 80};
+#else
+            draw(eye, submitted);
+            eyes[eye].fov = views[eye].fov;
             eyes[eye].subImage.imageRect.extent = (XrExtent2Di){WIDTH, HEIGHT};
+#endif
         }
         XrCompositionLayerProjection projection = {
             XR_TYPE_COMPOSITION_LAYER_PROJECTION, NULL, 0, local, 2, eyes};
+#ifdef WINXR_VISIBLE
+        const XrCompositionLayerBaseHeader *list[] = {
+            (const void *)&projection, (const void *)&charts[0], (const void *)&charts[1]};
+        end.layerCount = 3;
+        end.layers = list;
+        XR(xrEndFrame(session, &end));
+        publish("Z:\\run\\xr\\count", ++submitted);
+        if (phase && submitted == change + 8)
+            publish("Z:\\run\\xr\\second", submitted);
+        if (signal_seen("Z:\\run\\xr\\captured"))
+            break;
+        // Give the software compositor a scheduling interval between projections.
+        Sleep(120);
+#else
         const XrCompositionLayerBaseHeader *layer = (const void *)&projection;
         end.layerCount = 1;
         end.layers = &layer;
         XR(xrEndFrame(session, &end));
         if (++submitted == 2)
             break;
+#endif
     }
+#ifdef WINXR_VISIBLE
+    REQUIRE(min_dot < .99999f && phase && change >= 8 && submitted >= change + 8 &&
+            signal_seen("Z:\\run\\xr\\captured"));
+    FILE *out = fopen("Z:\\run\\xr\\client.json", "wb");
+    REQUIRE(out);
+    fprintf(out,
+            "{\"frames\":%u,\"switch\":%u,\"skipped\":%u,\"first\":%lld,\"last\":%lld,\"separation_"
+            "um\":%u,\"rotation_mdeg\":%u,\"words\":[%u,%u,%u,%u]}",
+            submitted, change, skipped, (long long)first, (long long)time,
+            (unsigned)(dist * 1000000 + .5f), (unsigned)(acosf(min_dot) * 114591.56f + .5f),
+            words[0][0], words[0][1], words[1][0], words[1][1]);
+    REQUIRE(!fclose(out));
+#else
     REQUIRE(!render || submitted == 2);
     FILE *out = fopen("Z:\\run\\gfx\\pending", "wb");
     REQUIRE(out);
@@ -205,14 +272,22 @@ int main(int argc, char **argv) {
         REQUIRE(i < 600);
         Sleep(50);
     }
+#endif
     XR(xrRequestExitSession(session));
     wait_state(instance, session, XR_SESSION_STATE_STOPPING);
+    // Release the child objects in STOPPING. Keep end and destroy adjacent
+    // so Monado has no slow swapchain cleanup between deactivation and removal.
+#ifndef WINXR_VISIBLE
     XR(xrEndSession(session));
+#endif
     if (render)
         for (unsigned i = 0; i < 2; ++i)
             XR(xrDestroySwapchain(gpu.chain[i]));
     XR(xrDestroySpace(head));
     XR(xrDestroySpace(local));
+#ifdef WINXR_VISIBLE
+    XR(xrEndSession(session));
+#endif
     XR(xrDestroySession(session));
     if (render)
         close_graphics();

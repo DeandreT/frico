@@ -47,7 +47,9 @@ impl InitConfig {
             xr_dir: PathBuf::from("/xr/run/xr"),
             proc_root: PathBuf::from("/proc"),
             baseline_timeout: Duration::from_secs(125),
-            inspect_timeout: Duration::from_secs(if cfg!(feature = "fex-visible") {
+            inspect_timeout: Duration::from_secs(if cfg!(feature = "wine-visible") {
+                430
+            } else if cfg!(feature = "fex-visible") {
                 85
             } else {
                 65
@@ -247,108 +249,114 @@ where
         return Err("unexpected_guest_display");
     }
 
-    // 3. Launch chrooted Monado worker and wait up to 65s for inspect-ready.
+    // 3. Launch the chrooted Monado worker and wait for each inspection.
     *xp = Some(spawn_monado(&display).map_err(|_| "xr_exited_before_capture")?);
-    let inspect_ready = cfg.xr_dir.join("inspect-ready");
-    let inspect_deadline = Instant::now() + cfg.inspect_timeout;
-    loop {
+    // An independent second request can only follow transfer of the first image.
+    for &suffix in crate::wire::CAPTURE_SUFFIXES {
+        let inspect_ready = cfg.xr_dir.join(format!("inspect-ready{suffix}"));
+        let inspect_deadline = Instant::now() + cfg.inspect_timeout;
+        loop {
+            if xp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
+                return Err("xr_exited_before_capture");
+            }
+            if non_empty_regular(&inspect_ready) {
+                break;
+            }
+            if Instant::now() >= inspect_deadline {
+                return Err("initial_projection_timeout");
+            }
+            pause_until(inspect_deadline);
+        }
+
+        let front = read_u64_file(&inspect_ready).map_err(|_| "window_evidence")?;
         if xp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
             return Err("xr_exited_before_capture");
         }
-        if non_empty_regular(&inspect_ready) {
-            break;
+        let count_path = cfg.xr_dir.join("count");
+        let before = read_u64_file(&count_path).map_err(|_| "window_evidence")?;
+        if front < 8 || before < front {
+            return Err("window_evidence");
         }
-        if Instant::now() >= inspect_deadline {
-            return Err("initial_projection_timeout");
+
+        writeln!(out, "FRICO_VISIBLE_FRONT {front}").map_err(|_| "capture_timeout")?;
+        out.flush().map_err(|_| "capture_timeout")?;
+
+        // 4. Request the single visible screenshot and wait up to 24s for capture-complete.
+        atomic_write(
+            &cfg.gfx_dir.join(format!("capture-request{suffix}")),
+            format!("{before}\n").as_bytes(),
+        )
+        .map_err(|_| "capture_timeout")?;
+
+        let capture_complete = cfg.gfx_dir.join(format!("capture-complete{suffix}"));
+        let capture_deadline = Instant::now() + cfg.capture_timeout;
+        loop {
+            if gp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
+                return Err("gamescope_during_capture");
+            }
+            if xp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
+                return Err("xr_exited_during_capture");
+            }
+            if non_empty_regular(&capture_complete) {
+                break;
+            }
+            if Instant::now() >= capture_deadline {
+                return Err("capture_timeout");
+            }
+            let step = cfg
+                .capture_poll
+                .min(capture_deadline.saturating_duration_since(Instant::now()));
+            if !step.is_zero() {
+                std::thread::sleep(step);
+            }
         }
-        pause_until(inspect_deadline);
+
+        let complete = read_u64_file(&count_path).map_err(|_| "window_evidence")?;
+        if complete < before {
+            return Err("window_evidence");
+        }
+
+        // 5. Require continued submission after capture completed (`> complete` and `>= before + 3`).
+        let continued = continued_submission(
+            || xp.as_ref().is_some_and(|p| !p.exited().unwrap_or(true)),
+            before,
+            complete,
+            &count_path,
+            cfg.continued_polls,
+            cfg.continued_interval,
+            std::thread::sleep,
+        )
+        .ok_or("no_post_capture_submission")?;
+
+        // 6. Wait up to 4.8s for Gamescope worker to finish streaming CAPTURE packet.
+        let visible_ready = cfg.gfx_dir.join(format!("visible-ready{suffix}"));
+        let transfer_deadline = Instant::now() + cfg.transfer_timeout;
+        loop {
+            if non_empty_regular(&visible_ready) {
+                break;
+            }
+            if Instant::now() >= transfer_deadline {
+                return Err("capture_transfer_timeout");
+            }
+            let step = cfg
+                .transfer_poll
+                .min(transfer_deadline.saturating_duration_since(Instant::now()));
+            if !step.is_zero() {
+                std::thread::sleep(step);
+            }
+        }
+
+        writeln!(
+            out,
+            "FRICO_VISIBLE_PROGRESS {before} {complete} {continued}"
+        )
+        .map_err(|_| "capture_transfer_timeout")?;
+        out.flush().map_err(|_| "capture_transfer_timeout")?;
+
+        if suffix == "-first" {
+            atomic_write(&cfg.xr_dir.join("advance"), b"yes\n").map_err(|_| "capture_timeout")?;
+        }
     }
-
-    let front = read_u64_file(&inspect_ready).map_err(|_| "window_evidence")?;
-    if xp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
-        return Err("xr_exited_before_capture");
-    }
-    let count_path = cfg.xr_dir.join("count");
-    let before = read_u64_file(&count_path).map_err(|_| "window_evidence")?;
-    if front < 8 || before < front {
-        return Err("window_evidence");
-    }
-
-    writeln!(out, "FRICO_VISIBLE_FRONT {front}").map_err(|_| "capture_timeout")?;
-    out.flush().map_err(|_| "capture_timeout")?;
-
-    // 4. Request the single visible screenshot and wait up to 24s for capture-complete.
-    atomic_write(
-        &cfg.gfx_dir.join("capture-request"),
-        format!("{before}\n").as_bytes(),
-    )
-    .map_err(|_| "capture_timeout")?;
-
-    let capture_complete = cfg.gfx_dir.join("capture-complete");
-    let capture_deadline = Instant::now() + cfg.capture_timeout;
-    loop {
-        if gp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
-            return Err("gamescope_during_capture");
-        }
-        if xp.as_ref().is_none_or(|p| p.exited().unwrap_or(true)) {
-            return Err("xr_exited_during_capture");
-        }
-        if non_empty_regular(&capture_complete) {
-            break;
-        }
-        if Instant::now() >= capture_deadline {
-            return Err("capture_timeout");
-        }
-        let step = cfg
-            .capture_poll
-            .min(capture_deadline.saturating_duration_since(Instant::now()));
-        if !step.is_zero() {
-            std::thread::sleep(step);
-        }
-    }
-
-    let complete = read_u64_file(&count_path).map_err(|_| "window_evidence")?;
-    if complete < before {
-        return Err("window_evidence");
-    }
-
-    // 5. Require continued submission after capture completed (`> complete` and `>= before + 3`).
-    let continued = continued_submission(
-        || xp.as_ref().is_some_and(|p| !p.exited().unwrap_or(true)),
-        before,
-        complete,
-        &count_path,
-        cfg.continued_polls,
-        cfg.continued_interval,
-        std::thread::sleep,
-    )
-    .ok_or("no_post_capture_submission")?;
-
-    // 6. Wait up to 4.8s for Gamescope worker to finish streaming CAPTURE packet.
-    let visible_ready = cfg.gfx_dir.join("visible-ready");
-    let transfer_deadline = Instant::now() + cfg.transfer_timeout;
-    loop {
-        if non_empty_regular(&visible_ready) {
-            break;
-        }
-        if Instant::now() >= transfer_deadline {
-            return Err("capture_transfer_timeout");
-        }
-        let step = cfg
-            .transfer_poll
-            .min(transfer_deadline.saturating_duration_since(Instant::now()));
-        if !step.is_zero() {
-            std::thread::sleep(step);
-        }
-    }
-
-    writeln!(
-        out,
-        "FRICO_VISIBLE_PROGRESS {before} {complete} {continued}"
-    )
-    .map_err(|_| "capture_transfer_timeout")?;
-    out.flush().map_err(|_| "capture_transfer_timeout")?;
-
     // 7. Acknowledge capture to stereo client and wait for Monado worker exit.
     atomic_write(&cfg.xr_dir.join("captured"), b"yes\n").map_err(|_| "xr_teardown")?;
     wait_worker_clean(xp, cfg.xr_wait_timeout, "xr_teardown")?;

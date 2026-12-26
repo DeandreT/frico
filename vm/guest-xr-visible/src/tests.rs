@@ -422,9 +422,17 @@ fn synthetic_process_lifecycles_and_serial_parity() {
     let gs_bg = gs_dir.clone();
     let gs_driver = thread::spawn(move || {
         wait_for_file(&gs_bg.join("baseline-taken"), Duration::from_secs(5));
-        wire::atomic_write(&gs_bg.join("capture-request"), b"43\n").unwrap();
-        wait_for_file(&gs_bg.join("capture-complete"), Duration::from_secs(5));
-        wait_for_file(&gs_bg.join("visible-ready"), Duration::from_secs(5));
+        for suffix in wire::CAPTURE_SUFFIXES {
+            wire::atomic_write(&gs_bg.join(format!("capture-request{suffix}")), b"43\n").unwrap();
+            wait_for_file(
+                &gs_bg.join(format!("capture-complete{suffix}")),
+                Duration::from_secs(5),
+            );
+            wait_for_file(
+                &gs_bg.join(format!("visible-ready{suffix}")),
+                Duration::from_secs(5),
+            );
+        }
         wire::atomic_write(&gs_bg.join("stop"), b"yes\n").unwrap();
     });
     let gs_cfg = gamescope::GamescopeConfig {
@@ -449,7 +457,10 @@ fn synthetic_process_lifecycles_and_serial_parity() {
     gs_driver.join().unwrap();
     let gs_text = String::from_utf8(gs_out).unwrap();
     assert!(gs_text.contains("FRICO_VISIBLE_BASELINE "));
-    assert!(gs_text.contains("FRICO_VISIBLE_CAPTURE "));
+    assert_eq!(
+        gs_text.matches("FRICO_VISIBLE_CAPTURE ").count(),
+        wire::CAPTURE_SUFFIXES.len()
+    );
     assert_eq!(
         fs::read_to_string(gs_dir.join("exit-status"))
             .unwrap()
@@ -487,7 +498,10 @@ fn synthetic_process_lifecycles_and_serial_parity() {
     let gs_esc_bg = gs_esc.clone();
     let esc_driver = thread::spawn(move || {
         wait_for_file(&gs_esc_bg.join("baseline-taken"), Duration::from_secs(5));
-        wire::atomic_write(&gs_esc_bg.join("capture-request"), b"43\n").unwrap();
+        for suffix in wire::CAPTURE_SUFFIXES {
+            wire::atomic_write(&gs_esc_bg.join(format!("capture-request{suffix}")), b"43\n")
+                .unwrap();
+        }
         wait_for_file(&gs_esc_bg.join("visible-ready"), Duration::from_secs(5));
         wire::atomic_write(&gs_esc_bg.join("stop"), b"yes\n").unwrap();
     });
@@ -643,6 +657,10 @@ fn synthetic_process_lifecycles_and_serial_parity() {
     let orch_text = String::from_utf8(orch_out).unwrap();
     assert!(orch_text.contains("FRICO_VISIBLE_FRONT 36\n"));
     assert!(orch_text.contains("FRICO_VISIBLE_PROGRESS 43 63 65\n"));
+    assert_eq!(
+        orch_text.matches("FRICO_VISIBLE_PROGRESS ").count(),
+        wire::CAPTURE_SUFFIXES.len()
+    );
     assert!(orch_text.contains("FRICO_VISIBLE_CLIENT "));
     assert!(orch_text.contains("FRICO_VISIBLE_CLEAN monado 0 gamescope 143\n"));
     assert!(orch_text.contains("FRICO_VISIBLE_SHUTDOWN poweroff\n"));
