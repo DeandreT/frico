@@ -115,8 +115,8 @@ impl DriverVariant {
                 "41dac80eacef7ad94ab0af02e8f03cca438de3fa304f42ef124ccde0d51bed98",
             ),
             Self::FramePico => (
-                1_670_696,
-                "9be57bffab2efdd30e9047a7769937e2d4e85992e9ec11d1fcb3a05ce8853e7c",
+                1_670_744,
+                "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a",
             ),
             Self::ControllerFixture => (
                 1_678_584,

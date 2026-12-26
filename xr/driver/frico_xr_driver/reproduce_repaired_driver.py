@@ -537,6 +537,29 @@ def _write_toolchain_files(
     return toolchain
 
 
+def _register_frame_prober(path: Path) -> None:
+    # The PICO patch adds the auto-prober but omits the builder identifier.
+    # With every other driver off, legacy_estimate_system otherwise skips it.
+    source = path.read_bytes()
+    if hashlib.sha256(source).hexdigest() != (
+        "07fd63c3353629c0b193f4fefa2d3c6b31829a87a1ad903d1cd02cd84f193b39"
+    ):
+        raise DriverSmokeError("Unexpected legacy builder SHA-256")
+    start = b"static const char *driver_list[] = {\n"
+    # p_select also returns zero for an empty system. SteamVR requires a head.
+    assign = b"\tif (head_idx >= 0) {"
+    path.write_bytes(
+        source.replace(
+            start, start + b'#ifdef XRT_BUILD_DRIVER_PICO4\n    "pico4",\n#endif\n', 1
+        ).replace(
+            assign,
+            b"\tif (head_idx < 0) {\n\t\treturn XRT_ERROR_DEVICE_CREATION_FAILED;\n\t}\n"
+            + assign,
+            1,
+        )
+    )
+
+
 def _disabled_driver_cmake_flags(cmakelists_path: Path) -> list[str]:
     text = cmakelists_path.read_text(encoding="utf-8")
     match = re.search(
@@ -737,6 +760,10 @@ def reproduce_repaired_driver(
             shutil.copyfile(overpressure_dir / filename, pico4_dst / filename)
             (pico4_dst / filename).chmod(0o644)
 
+        if variant == "frame-pico":
+            _register_frame_prober(
+                monado_dir / "src/xrt/targets/common/target_builder_legacy.c"
+            )
         if variant != "repaired":
             _repair_controller_cleanup(
                 monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp",

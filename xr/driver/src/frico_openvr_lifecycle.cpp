@@ -124,8 +124,23 @@ class Input final : public vr::IVRDriverInput {
     }
 public:
     explicit Input(const void *s) : state(s) {}
-    vr::EVRInputError CreateBooleanComponent(uint64_t c, const char *, uint64_t *h) override { return create(c, h); }
-    vr::EVRInputError UpdateBooleanComponent(uint64_t h, bool, double) override { return update(h); }
+    vr::EVRInputError CreateBooleanComponent(uint64_t c, const char *name, uint64_t *h) override {
+        auto result = create(c, h);
+#ifdef FRICO_HEADSET_KEYS_TEST
+        if (result == vr::VRInputError_None) headset_component(c, name, *h);
+#else
+        (void)name;
+#endif
+        return result;
+    }
+    vr::EVRInputError UpdateBooleanComponent(uint64_t h, bool value, double) override {
+#ifdef FRICO_HEADSET_KEYS_TEST
+        headset_update(h, value);
+#else
+        (void)value;
+#endif
+        return update(h);
+    }
     vr::EVRInputError CreateScalarComponent(uint64_t c, const char *, uint64_t *h, vr::EVRScalarType,
                                             vr::EVRScalarUnits) override { return create(c, h); }
     vr::EVRInputError UpdateScalarComponent(uint64_t h, float, double) override { return update(h); }

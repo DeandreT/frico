@@ -9,6 +9,12 @@ Use `frame-pico` with the Steam Frame glibc 2.39 runtime. The ordinary
 `cfsetispeed` and `cfsetospeed`. The Frame build uses Zig's ARM64 glibc
 2.39 target and headers for both compilers, while retaining the pinned
 OpenCV and C++ dependencies. Both physical variants disable simulation.
+The Frame recipe also lists PICO in the legacy builder's driver table.
+Registering only the auto-prober leaves that table empty when all other
+drivers are off. In that case Monado rejects the builder before checking
+for a sensor DSP. A missing-hardware rejection alone cannot detect this.
+The builder also rejects an empty head role: Monado's selector can return
+zero with no devices, and the SteamVR adapter expects a head on success.
 
 ```bash
 export PYTHONPATH=xr/driver:system/src:src:vm
@@ -30,6 +36,29 @@ and `frame-driver` above the verified `pico-only` board export alongside
 the [private login layer](../session/README.md#physical-steam-frame-login-layer).
 The driver step verifies both the existing board plugin and its replacement.
 Keep the original board export intact.
+
+### Headset key fixture
+
+Use a private scratch directory on Linux, the Phoenix `Image`, restored
+ARM64 Frame root, provider layer and board overlay. Under `$SDK`, put the
+pinned `openvr/openvr_driver.h` described below and the two public headers
+`pico4-monado/{pico4_ssc.h,pico4_station.h}` from the pinned Overpressure
+archive's `phoenix` directory.
+
+```sh
+bash xr/driver/tests/headset_keys.sh "$IMAGE" "$FRAME_ROOT" \
+  "$WORK/providers" "$WORK/frame.so" "$SDK" "$BOARD/overlay"
+```
+
+The test boots a disposable QEMU `virt` initramfs at the 19.2 MHz timer
+frequency the driver requires. It uses the actual plugin, Frame libraries
+and OpenVR lifecycle host, with synthetic sensor and station replies and
+two FIFOs in place of evdev. Only the fixture answers key ioctls. The
+guest runs the prober and HMD as UID 1000 with the Frame input group.
+It checks the driver input callbacks and compares the PICO profile with
+Frame's compositor action manifest. This does not run the compositor or
+verify hardware, tracking or a visible click. Never stage this initramfs
+or host in a production image.
 
 ### Standalone board and controller fixture
 
