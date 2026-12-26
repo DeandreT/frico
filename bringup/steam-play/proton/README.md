@@ -95,8 +95,10 @@ remains after 30 seconds, the script requests a clean session end via
 `wineboot -e -s` and checks again. `PROTON-X64-PASS` requires all stages,
 including the missing-data-path control and the expected VR failure.
 
-Keep `waitforexitandrun` separate. Its pre-launch wait does not cover
-shutdown. With this guest it returned 37 and reached the bridge, but
+The [stock D3D12 wrapper check](D3D12.md#stock-wrapper-and-passive-shutdown)
+verifies `waitforexitandrun` with a GUI client and passive shutdown.
+Its pre-launch wait does not cover shutdown. With the windowless
+probe the wrapper returned 37 and reached the bridge, but
 Explorer, services and wineserver remained after `wineboot -e -s`
 returned and the second wait expired. Treat a guest timeout or a forced
 stop as failure. A headless console can also stall starting Explorer;
