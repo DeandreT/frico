@@ -1,0 +1,136 @@
+# Temporary Phoenix installer
+
+This is a **different boot image** from the normal Frame system. Its only
+job is to deliver one prepared image to one measured partition, sync, read
+back the written bytes and power down. The normal root feeder, status
+service and UFS exporter do not accept installation requests.
+
+**Replacing `userdata` destroys Android apps, settings, saves and personal
+files.** A Linux filesystem there can prevent Android from starting. Android
+or recovery may reformat it. Leaving `boot` intact does not preserve Android
+data or guarantee an Android fallback. If you want to keep Android data,
+retain the temporary profile or investigate a separately identified volume.
+This installer does not select a spare partition, `other`, a path, a slot
+or a raw disk. Its two destinations are the unique unsuffixed `userdata`
+and `boot` roles in a matching [UFS inventory](../ufs/README.md).
+
+## Prepare offline
+
+First try the [ordinary temporary system](../full/README.md) and collect
+`geometry.txt` from the intended headset. Preserve any important data and
+available [recovery material](../../docs/pico4-stock-restore.md). The four
+boot references do not back up personal data.
+
+Use the [fresh paired media procedure](../full/PROVISION.md) with the same
+verified Valve `ROOT` and `BUNDLE`, normal Phoenix session and board inputs,
+`--fresh-userdata` for sizing, and no compressed-home or test overlays.
+Keep that original `$MEDIA` directory unchanged for both operations. Its
+`boot.img` is **the paired system**, never the installer. Allow enough
+time for the host to inspect the complete root and hash the state image.
+
+From the checkout root in Bash with an absolute private `$WORK`:
+
+```sh
+umask 077
+export PYTHONPATH=bringup/full:vm:native/src:system/src:board:target/src:steamframe/src:src:.
+export CARGO_TARGET_DIR="$WORK/installer-target"
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/install/Cargo.toml \
+    --locked --offline --release --target aarch64-unknown-linux-musl
+INIT="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-install"
+I=bringup/install/installer.py
+inputs=(--geometry "$GEOMETRY" --media "$MEDIA" --root "$ROOT" \
+        --bundle "$BUNDLE" --init "$INIT")
+python3 "$I" prepare "${inputs[@]}" --erase-userdata --installer "$WORK/stage"
+```
+
+Use a fresh output directory. The generated installer `boot.img` and
+`initramfs.gz` contain a random shared key and the exact installation plan.
+Protect the entire directory like a credential. Do not publish it or put
+it in any system overlay. Each build chooses a new key. The service handles
+one connection per temporary launch; an old installer can still be booted
+again with its matching key. Retire the files after use.
+
+## Operator sequence
+
+Use only a trusted direct link with the intended device. This procedure
+depends on temporary loader acceptance, working Phoenix USB ACM and UFS,
+and the ability to start another temporary image after changing storage.
+The installer does not establish those capabilities. The physical operator
+selects the current ACM endpoint; do not have a second reader on it.
+
+1. **Stage state.** Temporarily launch `$WORK/stage/boot.img` through the
+   tested RAM boot path. Have the feeder ready when ACM appears. This
+   command starts the destructive transfer:
+
+   ```sh
+   python3 "$I" feed --media "$MEDIA" --installer "$WORK/stage" \
+     --erase-userdata --acm "$ACM"
+   ```
+
+   Look for `Verified on target: userdata` and wait for poweroff. This
+   operation replaces the state image extent from byte zero, leaving stock
+   `boot` unchanged. The remaining partition tail is untouched, so this
+   does not securely erase old data. No filesystem was mounted by the installer.
+
+2. **Trial the paired system.** Return directly to the loader and temporarily
+   launch `$MEDIA/boot.img`. No root feeder is involved. Check for the
+   expected systemd session, writable home, `/var` and storage space. First
+   boot creates the fs-verity tree, so the earlier raw state digest will no
+   longer match. Check saved data after a second temporary launch. If the
+   trial fails, investigate while the stock boot image is still present.
+
+3. **Install normal boot only if wanted after the trial.** Prepare another
+   temporary installer using the same original pair:
+
+   ```sh
+   python3 "$I" prepare "${inputs[@]}" --replace-boot --installer "$WORK/final"
+   ```
+
+   Temporarily launch `$WORK/final/boot.img`, then use its new ACM port:
+
+   ```sh
+   python3 "$I" feed --media "$MEDIA" --installer "$WORK/final" \
+     --replace-boot --acm "$ACM"
+   ```
+
+   This replaces the normal Android kernel and ramdisk with `$MEDIA/boot.img`.
+   The installer checks the ext4 UUID on `userdata`, receives the entire boot
+   image in memory and verifies its chunks before writing. It does not
+   reinstall state. `Verified on target: boot` reports byte integrity only.
+   Loader verification, placement and autonomous startup can still fail.
+   Neither operation changes GPT, `recovery`, `dtbo`, `vbmeta` or firmware.
+
+## Transfer and failure semantics
+
+The plan fixes the canonical #429 geometry digest, operation, image length,
+state UUID and ordered SHA-256 values for 4 MiB chunks. Zero chunks are
+written as zeros without transmission. The device checks the board and
+UFS host ancestry, inventory, partition role, extent, exclusivity and
+device number. Disk letters can change: a changed inventory needs fresh
+measurement and a new plan. Identical inventories on different units are
+possible. This is not device attestation.
+
+Host and guest authenticate both nonces and the plan digest with HMAC-SHA256.
+The payload travels in cleartext. The sender cannot supply offsets or a
+destination. The guest checks nonzero chunks before writing, syncs the
+exclusive partition, invalidates its block cache, reads back **every**
+chunk including zeros, rechecks geometry and authenticates the result.
+This path uses no Fastboot large-file or sparse support.
+
+Disconnect, timeouts, bad data and storage errors can leave a partial
+installation. The gadget allows 25 seconds of input inactivity. No authenticated
+receipt means the outcome is unknown, even if poweroff followed. Check the
+target and repeat the complete intended operation from a fresh temporary
+launch when appropriate. Repeating state staging **erases later Linux
+changes too**. A failed boot write may need independent loader recovery.
+Power loss during a write is not atomic and there is no automatic rollback.
+
+## Offline verification
+
+Run `cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml
+--locked --offline` with Python available. The cross-language test connects
+the production Rust session to the Python feeder over a socket. Separate
+tests exercise stale geometry, wrong partitions, auth, interruption,
+corruption and readback. For real kernel block I/O, see the
+[isolated guest procedure](GUEST.md).

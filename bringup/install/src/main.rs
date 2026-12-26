@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+//! A separate temporary PID 1. The wire cannot name a disk, length or offset.
+#[path = "../../ufs/src/inventory.rs"]
+#[cfg_attr(feature = "guest-fixture", allow(dead_code))]
+mod inventory;
+mod plan;
+#[cfg(any(test, not(feature = "guest-fixture")))]
+mod protocol;
+#[cfg(not(feature = "guest-fixture"))]
+#[allow(dead_code)]
+#[path = "../../full/src/transport.rs"]
+mod transport;
+
+use inventory::{Partition, open_checked};
+use plan::Plan;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn require(ok: bool, why: &'static str) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other(why))
+    }
+}
+
+fn mount(src: &str, dst: &str, kind: &str, flags: libc::c_ulong, opts: &str) -> io::Result<()> {
+    let [s, d, k, o] = [src, dst, kind, opts].map(|v| CString::new(v).unwrap());
+    // SAFETY: all four strings live across the mount call.
+    if unsafe { libc::mount(s.as_ptr(), d.as_ptr(), k.as_ptr(), flags, o.as_ptr().cast()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "guest-fixture"))]
+fn scan() -> io::Result<Vec<Partition>> {
+    inventory::inventory(Path::new("/sys"))
+}
+
+#[cfg(feature = "guest-fixture")]
+fn scan() -> io::Result<Vec<Partition>> {
+    let sys = Path::new("/sys");
+    let host = sys.join("class/block/nvme0n1").canonicalize()?;
+    let mut rows = inventory::partitions(sys, &host)?;
+    // Normalize the synthetic disk letter to the #429 test inventory only.
+    for row in &mut rows {
+        row.disk = "sda".into();
+    }
+    Ok(rows)
+}
+
+fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<()> {
+    let start = Instant::now();
+    let rows = loop {
+        match scan() {
+            Ok(rows) if plan.select(&rows).is_ok() => break rows,
+            _ if start.elapsed() < Duration::from_secs(45) => {
+                std::thread::sleep(Duration::from_millis(250))
+            }
+            _ => return Err(io::Error::other("no matching inventory")),
+        }
+    };
+    let (target, state) = plan.select(&rows)?;
+    if plan.boot {
+        plan.check_state(&open_checked(state, File::options().read(true))?)?;
+    }
+    let mut disk = open_checked(target, File::options().read(true).write(true))?;
+    require(scan()? == rows, "inventory changed")?;
+    eprintln!("phoenix-install: writing paired {}", target.role);
+    let delivered = plan.deliver(&mut disk, receive);
+    // Also flush a partially completed state transfer before poweroff.
+    disk.sync_all()?;
+    delivered?;
+    // SAFETY: Linux BLKFLSBUF takes no pointer, on this exclusive partition
+    // only. Drop cached pages so readback reaches the block layer.
+    if unsafe { libc::ioctl(disk.as_raw_fd(), 0x1261, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    eprintln!("phoenix-install: verifying written extent");
+    plan.verify(&mut disk)?;
+    require(scan()? == rows, "inventory changed during transfer")?;
+    eprintln!("phoenix-install: verified {} {}", target.role, plan.bytes);
+    Ok(())
+}
+
+#[cfg(not(feature = "guest-fixture"))]
+fn run() -> io::Result<()> {
+    let raw = fs::read("/install.plan")?;
+    let plan = Plan::parse(&raw)?;
+    let key = fs::read("/install.key")?
+        .try_into()
+        .map_err(|_| io::Error::other("key length"))?;
+    let mut tty = transport::gadget(Instant::now())?;
+    protocol::session(&mut tty, &key, &raw, |stream| {
+        install(&plan, |_, data| stream.read_exact(data))
+    })
+}
+
+#[cfg(feature = "guest-fixture")]
+fn run() -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let dt = fs::read("/sys/firmware/devicetree/base/compatible")?;
+    require(dt.starts_with(b"linux,dummy-virt\0"), "not QEMU virt")?;
+    let plan = Plan::parse(&fs::read("/install.plan")?)?;
+    let start = Instant::now();
+    while !Path::new("/dev/sda").exists() {
+        require(start.elapsed().as_secs() < 30, "missing fixture source")?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    require(
+        fs::read_to_string("/sys/block/sda/ro")?.trim() == "1",
+        "fixture input must be read-only",
+    )?;
+    let source = File::open("/dev/sda")?;
+    install(&plan, |offset, data| source.read_exact_at(data, offset))
+}
+
+fn main() {
+    assert_eq!(std::process::id(), 1, "installer PID 1 only");
+    let result = (|| {
+        for (kind, path) in [("devtmpfs", "/dev"), ("sysfs", "/sys"), ("proc", "/proc")] {
+            mount(kind, path, kind, 0, "")?;
+        }
+        run()
+    })();
+    if let Err(error) = result {
+        eprintln!("phoenix-install: stopped: {error}");
+    }
+    // SAFETY: only the dedicated installer PID 1 reaches this point.
+    unsafe {
+        libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests;

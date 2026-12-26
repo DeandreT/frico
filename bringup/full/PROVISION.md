@@ -84,6 +84,12 @@ still determine what survives. `/run` is volatile.
 
 ## Transport and readback
 
+For a fresh `userdata` installation, the separate [temporary Phoenix
+installer](../install/README.md) can stream the local pair directly over ACM
+and verify each written extent on the target before first mount. It handles
+state and normal boot in separate launches. The file transport below remains
+useful for moving media between trusted hosts.
+
 For a filesystem or link with small file limits, split each image separately.
 For example, to carry the state filesystem in at most 16 MiB pieces:
 

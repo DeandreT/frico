@@ -142,6 +142,20 @@ def persistent_home(archive: list[CpioEntry]) -> CpioEntry:
     )
 
 
+def kernel_inputs(board: Path, raw: bool) -> tuple[bytes, bytes]:
+    release = {}
+    for f in KERNEL_PIN.files:
+        data = (board / f.canonical_name).read_bytes()
+        if digest(data) != f.sha256:
+            raise ValueError("kernel release mismatch")
+        release[f.canonical_name] = data
+    kernel = release["Image.gz"]
+    if raw:
+        kernel = gzip.decompress(kernel)
+    dtb = release["sm8250-pico4-phoenix.dtb"]
+    return kernel, dtb
+
+
 def pack(
     bundle: Path,
     layer: Path,
@@ -173,16 +187,7 @@ def pack(
         image = os.pread(sealed.image_fd, sealed.image_bytes, 0)
         if digest(image) != sealed.image_sha256:
             raise ValueError("incomplete board image")
-    release = {}
-    for f in KERNEL_PIN.files:
-        data = (board / f.canonical_name).read_bytes()
-        if digest(data) != f.sha256:
-            raise ValueError("kernel release mismatch")
-        release[f.canonical_name] = data
-    kernel = release["Image.gz"]
-    if raw:
-        kernel = gzip.decompress(kernel)
-    dtb = release["sm8250-pico4-phoenix.dtb"]
+    kernel, dtb = kernel_inputs(board, raw)
     with root.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if not 0 < size <= 6 << 30 or size % 4096:
@@ -241,6 +246,10 @@ def pack(
     ramdisk = gzip.compress(encode_cpio_newc(archive), compresslevel=6, mtime=0)
     (output / "initramfs.gz").write_bytes(ramdisk)
     (output / "root.sha256").write_text(pin + "\n", encoding="ascii")
+    wrap_boot(output, kernel, dtb, ramdisk)
+
+
+def wrap_boot(output: Path, kernel: bytes, dtb: bytes, ramdisk: bytes) -> None:
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         scratch = Path(tmp)
         (scratch / "Image").write_bytes(kernel)
