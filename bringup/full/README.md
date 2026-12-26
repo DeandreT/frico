@@ -1,0 +1,86 @@
+# Temporary Phoenix system root
+
+This route uses the full Phoenix kernel and a separate Android v2 boot image.
+The shutdown diagnostic remains independent. Use a private working directory
+and trusted, verified local inputs. Keep all filesystem images, firmware,
+session data, generated files and console logs private.
+
+## Prepare
+
+From the repository root, set `WORK` to a new private working directory and
+`FRICO_RS_BIN` to the paired Rust artifact verifier. Use a pinned native bundle,
+its matching board-layer export and the independently recorded manifest digest.
+`ROOT` is a whole aligned filesystem image (up to 6 GiB), **not** a disk with a
+partition table. The Btrfs profile assumes the Frame recovery root, subvolume 5.
+
+```sh
+umask 077
+export PYTHONPATH=vm:native/src:system/src:board:target/src:steamframe/src:src:.
+export CARGO_TARGET_DIR="$WORK/target"
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/full/Cargo.toml \
+  --target aarch64-unknown-linux-musl --locked --offline --release
+gzip -1nc "$ROOT" > "$WORK/root.gz"
+python3 bringup/full/pack.py --bundle "$BUNDLE" --layer "$LAYER" \
+  --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \
+  --init "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-root" \
+  --firmware "$FIRMWARE_STAGE" --overlay "$SESSION" --output "$WORK/media"
+```
+
+Use Python 3.12+, AOSP `mkbootimg` and `unpack_bootimg`. By default the loader
+must decompress `Image.gz`; `--raw` packages the unpacked ARM64 Image. The
+header offsets are loader metadata. Readback verifies the header and payloads;
+it cannot establish loader placement or device acceptance.
+
+`--firmware` takes an already verified stage whose `usr/` contains only the
+runtime payload. Initramfs `/lib` points at its library tree for early probes.
+Repeat `--overlay` for trusted root-relative session, provider and service trees.
+These merge with the firmware tree; conflicting entries fail. Directories use
+0755, files 0644 or 0755, and symlinks retain their targets. The merged tree
+overrides the board's `/overlay`, which overrides the read-only OS. A tmpfs
+upper provides writable `/etc` and `/var`. Frame uses a fresh tmpfs `/home`
+and stock home creation. Frame partition mounts and offload are disabled.
+The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
+applications and swap. All volatile changes disappear on shutdown.
+
+## Transfer
+
+Have the feeder ready before a temporary boot. Select the actual Phoenix root
+ACM endpoint on a trusted direct connection. The digest exchange identifies
+the expected filesystem; it does not authenticate the USB peer.
+
+```sh
+python3 bringup/full/feed.py "$ACM" "$WORK/root.gz" "$WORK/media/root.sha256"
+```
+
+The gadget allows 25 seconds of input inactivity. The receiver checks the
+decompressed length and SHA-256 before mounting the new read-only zram device.
+The acknowledgment records that verification only. Mount or exec errors
+power down the guest. The full OS can run hardware services and access storage;
+review the supplied units before device use.
+
+## Offline checks
+
+Run `cargo +nightly nextest run --manifest-path bringup/full/Cargo.toml --locked --offline`
+and `python3 -m unittest discover -s bringup/full` with the paths above.
+For an isolated guest, pack into a fresh directory `$WORK/test` with the extra
+`--overlay bringup/full/fixture`. The smaller native combined ext4 fixture
+also works with `--kind ext4` and no firmware or session inputs.
+
+```sh
+gzip -dc "$BUNDLE/board/Image.gz" > "$WORK/Image"
+cp --reflink=auto "$WORK/root.gz" "$WORK/test.disk"
+truncate -s '%512' "$WORK/test.disk"
+timeout 1050 qemu-system-aarch64 -no-user-config -nodefaults \
+  -machine virt,gic-version=3 -accel tcg,thread=multi -cpu max -smp 4 \
+  -m 7680 -display none -nic none -serial stdio -no-reboot \
+  -kernel "$WORK/Image" -initrd "$WORK/test/initramfs.gz" \
+  -append 'rdinit=/init rootfstype=tmpfs fstab=no systemd.gpt_auto=no console=ttyAMA0 systemd.log_target=console systemd.unit=frico-test.service panic=-1' \
+  -drive "if=none,id=stream,file=$WORK/test.disk,format=raw,readonly=on" \
+  -device qemu-xhci -device usb-storage,drive=stream,removable=on,serial=FRICO-TEST
+```
+
+Require `FRICO_ROOT_SYSTEMD_OK` and guest poweroff. QEMU supplies its own DT
+and an emulated read-only USB disk carrying the gzip stream. This exercises
+PID 1 and the root switch. Physical ACM, remote processors, graphics, Steam
+provisioning and the graphical session require separate checks.

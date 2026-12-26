@@ -38,6 +38,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 [tool.ruff.per-file-target-version]
 # Single source of truth for per-file Python floors above the py310 default,
 # plus explicit py310 registrations for every installed src/frico module.
+"bringup/full/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
 "native/**/*.py" = "py311"
@@ -103,6 +104,10 @@ roots = ["board", "board/tests", "src"]
 [tool.frico.python-quality.groups.bringup-firmware]
 include = ["bringup/firmware/**/*.py"]
 roots = ["bringup/firmware", "src", "native/src", "target/src", "system/src"]
+
+[tool.frico.python-quality.groups.bringup-full]
+include = ["bringup/full/**/*.py"]
+roots = ["bringup/full", "vm", "native/src", "board", "system/src", "src"]
 
 [tool.frico.python-quality.groups.bringup-image]
 include = ["bringup/image/**/*.py"]
