@@ -12,9 +12,11 @@ The stock Android shell exposed unsuffixed `boot`, `recovery`, `dtbo` and `vbmet
 
 On a separate visit, Fastboot reported `boot` at 96 MiB, `recovery` at 100 MiB, `dtbo` at 24 MiB and `vbmeta` at 64 KiB. These capacities apply to the tested headset. Start offsets remain unknown. The slot queries were inconclusive. Standard `fastboot fetch boot` failed at `max-fetch-size`, so no installed image was saved. The loader reported both `unlocked: yes` and `secure: yes`.
 
-**A later `fastboot flash boot` attempt with the #531 trial image returned a remote `FAILED`.** The controller discarded the stage and device message. The record cannot establish whether the download completed, whether the loader received the write command or whether any installed bytes changed. The operator stopped without retrying, rebooting or writing a restoration image. Read-only Fastboot queries still worked. The earlier “not allowed” response and verified Android return apply to the #408 RAM boot attempt only.
+**A separate `fastboot flash boot` attempt with the #531 trial image returned a remote `FAILED`.** The controller discarded the failure stage and device message. The earlier “not allowed” response applies only to #408. The operator confirmed Fastboot still responded, then issued one ordinary `fastboot reboot` without retrying the flash or writing a restoration image.
 
-If a write fails at an unknown stage, preserve the working Fastboot connection. Record the last acknowledged step, device messages and client exit status before deciding how to recover. The matching b10102 OTA boot image has the reported partition length, but no installed readback established byte equality.
+ADB confirmed `sys.boot_completed=1` on Android 10, PICO OS 5.13.8 (b10102). The build fields, AVB digest, algorithm and size matched the pre-trial readings. The device still reported unlocked and orange. Android was operational again. Without partition readback, whether any `boot` bytes changed remains unknown.
+
+If a write fails, preserve the Fastboot connection while assessing recovery. Privately retain the last acknowledged step, failure stage, remote reason, device `INFO` messages and client exit status. If ADB times out after reboot, check whether an existing authorized ADB server already owns the USB interface. A timeout alone does not establish an `unauthorized` response.
 
 The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/recovery/#booting) describe a RAM boot refusal with an engineering loader. A different loader or build may behave differently. An unlocked Android report says nothing about which Fastboot commands the current endpoint implements.
 
