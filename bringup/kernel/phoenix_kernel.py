@@ -144,6 +144,8 @@ PMIC_ZONES = {
 }
 UFS_HOST = "/soc@0/ufshc@1d84000"
 UFS_PHY = "/soc@0/phy@1d87000"
+ADSP_RPC_HEAP = "/reserved-memory/adsp-rpc-heap"
+ADSP_FASTRPC = "/soc@0/remoteproc@17300000/glink-edge/fastrpc"
 USB_WRAPPER = "/soc@0/usb@a6f8800"
 USB_CONTROLLER = USB_WRAPPER + "/usb@a600000"
 USB2_PHY = "/soc@0/phy@88e3000"
@@ -205,10 +207,9 @@ def audit_config(data: bytes) -> None:
     )
 
 
-def _audit_pmic_adc(
+def _phandle_paths(
     nodes: dict[str, DtNode], prop: Callable[[str, str], bytes | None]
-) -> None:
-    # A missing IIO input can leave the alarm reporting a stage estimate.
+) -> dict[bytes, str | None]:
     # Include disabled nodes in collision checks, just as in the final DT.
     refs: dict[bytes, str | None] = {}
     for path, node in nodes.items():
@@ -225,7 +226,48 @@ def _audit_pmic_adc(
             key = raw[:4]
             valid = len(aliases) == 1 and len(raw) == 4 and key not in refs
             refs[key] = path if valid and key not in (bytes(4), b"\xff" * 4) else None
+    return refs
 
+
+def _audit_adsp_heap(
+    nodes: dict[str, DtNode],
+    prop: Callable[[str, str], bytes | None],
+    refs: dict[bytes, str | None],
+) -> None:
+    heap = ADSP_RPC_HEAP
+    require(
+        heap in nodes and prop(heap, "status") == b"disabled\0",
+        "ADSP RPC heap must be present and explicitly disabled",
+    )
+    link = prop(ADSP_FASTRPC, "memory-region") if ADSP_FASTRPC in nodes else None
+    require(
+        prop(heap, "compatible") == b"shared-dma-pool\0"
+        and prop(heap, "reusable") == b""
+        and prop(heap, "no-map") is None
+        and prop(heap, "reg") is None
+        and prop(heap, "size") == struct.pack(">Q", 0xC00000)
+        and prop(heap, "alignment") == struct.pack(">Q", 0x400000)
+        and prop(heap, "alloc-ranges") == struct.pack(">QQ", 0, 0xFFFFFFFF)
+        and link is not None
+        and refs.get(link) == heap
+        and prop(heap, "phandle") == link,
+        "expected the Phoenix ADSP RPC heap geometry and FastRPC reference",
+    )
+    # Early OF scans each direct child independently of its consumers.
+    for path, node in nodes.items():
+        if path.rpartition("/")[0] == "/reserved-memory" and "size" in node.properties:
+            require(
+                prop(path, "status") == b"disabled\0",
+                "unexpected active dynamic reservation",
+            )
+
+
+def _audit_pmic_adc(
+    nodes: dict[str, DtNode],
+    prop: Callable[[str, str], bytes | None],
+    refs: dict[bytes, str | None],
+) -> None:
+    # A missing IIO input can leave the alarm reporting a stage estimate.
     def available(path: str) -> bool:
         return path in nodes and prop(path, "status") in (None, b"ok\0", b"okay\0")
 
@@ -405,7 +447,9 @@ def audit_dtb(data: bytes) -> None:
         "/chosen" not in nodes or prop("/chosen", "stdout-path") is None,
         "Phoenix DT must not configure any UART as a console",
     )
-    _audit_pmic_adc(nodes, prop)
+    refs = _phandle_paths(nodes, prop)
+    _audit_adsp_heap(nodes, prop, refs)
+    _audit_pmic_adc(nodes, prop, refs)
     seen_providers = set()
     seen_sensors = set()
     for prefix, zones, compatible in (
