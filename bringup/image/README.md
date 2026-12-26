@@ -259,3 +259,61 @@ image and JSON vectors against the independent implementation retained at
 and use AOSP tools to rebuild both images byte-for-byte. The system-Python
 suite also checks real kernel-audit refusals. No suite boots an image,
 executes an extracted init, or claims a physical handoff.
+
+### Opt-in whole-image check (Linux x86-64, QEMU `virt` only)
+
+Run the offline controls with `python3 -B -m unittest discover -s bringup/image
+-p test_virt_boot.py`. They use synthetic messages and local pipes. For a
+separately authorized guest run, use an offline sandbox with `/proc`, the
+installed `/usr/bin/qemu-system-aarch64` (11.1.4) and the two read-only inputs:
+
+```sh
+python3 -IB bringup/image/virt_boot.py --loader /inputs/u-boot.bin --image /inputs/boot.img
+```
+
+The runner requires the independently reviewed raw v2 container (81,403,904
+bytes, SHA-256 `a41306c37dee96adde4e0e84064eef18e0bf427314380d2a1aad3814844d7004`).
+Neither pin is a CLI option. Use the
+production packer and verifier with `--layout` containing
+`{"page_size":4096,"kernel_addr":"0x42000000","ramdisk_addr":"0x54000000","tags_addr":0,"dtb_addr":"0x55000000","window_start":"0x40000000","window_size":"0x40000000"}`.
+This assumes zero text offset and reserves through `0x47de0000` for kernel
+and BSS. The sealed image starts at `0x60000000` and must end by `0x65000000`.
+The sealed BIOS receives only fixed serial observations and
+`bootm 60000000 60000000 40000000`. QEMU supplies the last address (PL011
+stdout and PSCI/HVC); the packaged Phoenix DTB stays unused. Both loader
+and kernel must report `rdinit=/init debugfs=off loglevel=7`. Require distinct
+high RAM relocations, production `incompatible_board` without USB or telemetry,
+one guest shutdown over QMP and clean exit within 90 seconds. This exercises
+foreign-board refusal only. It cannot qualify physical placement or return.
+
+#### Reference loader recipe
+
+Verify SHA-256 **and** the adjacent `.sig` with independently trusted keys
+before either extraction. Use the unmodified [U-Boot v2026.10 release](https://git.u-boot-project.org/u-boot/u-boot/-/releases/v2026.10/downloads/u-boot-2026.10.tar.bz2)
+(signed tag `5508406582f6f7120dce0c4b3059819a41788db2`,
+`3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015`,
+signer `F3CEA8743D60E0192F9B4C7A2BE2A0F50ABFE40A`) and
+[Arch AArch64 binutils 2.47-1](https://geo.mirror.pkgbuild.com/extra/os/x86_64/aarch64-linux-gnu-binutils-2.47-1-x86_64.pkg.tar.zst)
+(`db7e7e0829ff5c97b2d5e746dc1218d4ac8e11229b9eeae7b667b48be1260170`,
+signer `8E1992167465DB5FB045557CB02854ED753E0F1F`). In a clean offline
+sandbox mount the stripped source at `/source` and extracted tool directories
+`usr/bin` and `usr/aarch64-linux-gnu` under `/tools`, read-only. Use private
+`/tmp`, `/work/home` and empty `/work/out`, Clang 23.1.7, Make 4.4.1 and
+OpenSSL 3.5.10. The verified Bash recipe from `/source` was:
+
+```bash
+set -e
+umask 077
+ulimit -v 3000000
+export PATH=/tools/usr/bin:/usr/bin HOME=/work/home TMPDIR=/tmp LC_ALL=C TZ=UTC
+export SOURCE_DATE_EPOCH=1791236254 PYTHONDONTWRITEBYTECODE=1 PKG_CONFIG_PATH=/usr/lib/openssl-3/pkgconfig
+args=(O=/work/out CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=clang
+  "CC=clang --target=aarch64-linux-gnu -mno-outline-atomics"
+  HOSTCFLAGS=-I/usr/include/openssl-3 HOSTLDFLAGS=-L/usr/lib/openssl-3)
+make "${args[@]}" qemu_arm64_defconfig
+scripts/config --file /work/out/.config --enable ANDROID_BOOT_IMAGE
+make "${args[@]}" olddefconfig
+echo 'd9bb2f8d2db3b9c4a63ae04a5b6a38203e51938cfeb8bb1761c79b18475efc15  /work/out/.config' | sha256sum -c -
+make -j4 "${args[@]}" u-boot.bin
+echo 'f349b0c977d4aa683d260ad5a875be2971293e6a5642d4a3a8d64082db920e14  /work/out/u-boot.bin' | sha256sum -c -
+```
