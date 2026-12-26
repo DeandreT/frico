@@ -30,6 +30,9 @@ pub(crate) fn device_type_name(kind: VkPhysicalDeviceType) -> &'static str {
     }
 }
 
+#[cfg(feature = "fex-visible")]
+pub(crate) const FORMATS: [VkFormat; 2] = [VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB];
+#[cfg(not(feature = "fex-visible"))]
 pub(crate) const FORMATS: [VkFormat; 4] = [
     VK_FORMAT_R8G8B8A8_UNORM,
     VK_FORMAT_B8G8R8A8_UNORM,
@@ -76,6 +79,8 @@ fn separation<S: Serializer>(value: &Option<f64>, out: S) -> Result<S::Ok, S::Er
 pub(crate) struct EyeReport {
     pub acquire_result: Option<XrCode>,
     pub image_index: u32,
+    #[cfg(feature = "fex-visible")]
+    pub released_image: Option<[u32; 2]>,
     pub wait_result: Option<XrCode>,
     pub wait_attempts: u32,
     pub render_submitted: bool,
@@ -93,6 +98,22 @@ pub(crate) struct EyeReport {
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct FrameReport {
+    #[cfg(feature = "fex-visible")]
+    pub projection: [crate::guard::Projection; 2],
+    #[cfg(feature = "fex-visible")]
+    pub head_in_local: [f32; 7],
+    #[cfg(feature = "fex-visible")]
+    pub view_time: XrTime,
+    #[cfg(feature = "fex-visible")]
+    pub view_result: Option<XrCode>,
+    #[cfg(feature = "fex-visible")]
+    pub view_count: u32,
+    #[cfg(feature = "fex-visible")]
+    pub view_valid: bool,
+    #[cfg(feature = "fex-visible")]
+    pub local_time: XrTime,
+    #[cfg(feature = "fex-visible")]
+    pub submission_time: XrTime,
     pub frame_index: u32,
     pub wait_frame_result: XrCode,
     pub should_render: bool,
@@ -157,6 +178,10 @@ pub(crate) struct Report {
     pub orientation_tracking: bool,
     pub position_tracking: bool,
     pub stereo_view_count: u32,
+    #[cfg(feature = "fex-visible")]
+    pub fov_mutable: bool,
+    #[cfg(feature = "fex-visible")]
+    pub view_properties_result: Option<XrCode>,
     pub recommended_view_size: [u32; 2],
     pub graphics_requirements_result: Option<XrCode>,
     pub xr_create_vulkan_instance_result: Option<XrCode>,
@@ -194,6 +219,9 @@ impl Report {
             emulation_boundaries: Boundaries {
                 allow_software_gpu: options.allow_software,
                 not_physical_pico4_gpu_or_display: true,
+                #[cfg(feature = "fex-visible")]
+                scope_note: "Software diagnostic: LOCAL stereo projection and two VIEW charts on a simulated HMD. The independent capture determines visibility; no physical device is tested.",
+                #[cfg(not(feature = "fex-visible"))]
                 scope_note: "Isolated XR_KHR_vulkan_enable2 stereo swapchain/render/submission diagnostic only; emulation with Monado simulated HMD + null compositor + Mesa Lavapipe never proves physical PICO 4 Adreno GPU, tracking, or display panel output.",
                 ..Boundaries::default()
             },

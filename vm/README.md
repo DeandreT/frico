@@ -10,6 +10,7 @@ Offline workflows:
 4. **Baseline initramfs (default):** Minimal deterministic `cpio.gz` initramfs boot with the pinned Debian 13 ARM64 generic kernel and Holo Core userspace.
 5. **[Optional Gamescope software frame](GUEST_GAMESCOPE.md):** Boots pinned Phoenix and a separate software-only initramfs to capture and verify a 320×240 Xwayland client using stock Gamescope and CPU Lavapipe.
 6. **[Optional visible OpenXR stereo](GUEST_XR_VISIBLE.md):** Checks both eye patterns in a stock Gamescope screenshot during live Monado XCB projection in the ARM64 guest.
+   **[Translated visible stereo](GUEST_FEX_VISIBLE.md)** runs an x86-64 client through FEX with guest-local Wayland SHM buffer renewal.
 7. **[Guarded Wine Vulkan fixture](guest-fex-wine-vulkan/README.md):** Explicitly select a source-built FEX host thunk for a fixed offscreen AMD64 PE and two omission controls. Guest execution requires a separate flag.
 
 ## Scope & Isolation

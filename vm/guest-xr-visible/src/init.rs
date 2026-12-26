@@ -47,10 +47,18 @@ impl InitConfig {
             xr_dir: PathBuf::from("/xr/run/xr"),
             proc_root: PathBuf::from("/proc"),
             baseline_timeout: Duration::from_secs(125),
-            inspect_timeout: Duration::from_secs(65),
+            inspect_timeout: Duration::from_secs(if cfg!(feature = "fex-visible") {
+                85
+            } else {
+                65
+            }),
             capture_timeout: Duration::from_millis(600 * 40),
             capture_poll: Duration::from_millis(40),
-            continued_polls: CONTINUED_POLLS,
+            continued_polls: if cfg!(feature = "fex-visible") {
+                400
+            } else {
+                CONTINUED_POLLS
+            },
             continued_interval: CONTINUED_INTERVAL,
             transfer_timeout: Duration::from_millis(120 * 40),
             transfer_poll: Duration::from_millis(40),

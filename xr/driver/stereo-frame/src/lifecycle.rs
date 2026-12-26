@@ -91,6 +91,10 @@ pub(crate) fn eye_step(
     };
     let released = ops.release(eye);
     report.release_result = Some(XrCode(released));
+    #[cfg(feature = "fex-visible")]
+    if released == XR_SUCCESS {
+        report.released_image = Some([eye as u32, report.image_index]);
+    }
     rendered && released == XR_SUCCESS
 }
 
@@ -132,16 +136,28 @@ fn stereo_ready(frame: &FrameReport) -> bool {
         && frame.distinct_eye_renders
 }
 
+const LAYERS: u32 = if cfg!(feature = "fex-visible") { 3 } else { 1 };
+
 pub(crate) fn submit(
     frame: &mut FrameReport,
     eyes_ok: bool,
     views: &[XrView; 2],
     space: XrSpace,
+    #[cfg(feature = "fex-visible")] chart: (XrSpace, &[XrView; 2]),
     swapchains: &[Swapchain; 2],
     end: impl FnOnce(&XrFrameEndInfo) -> XrResult,
     submitted: &mut u32,
 ) -> bool {
     let queued = eyes_ok && stereo_ready(frame);
+    #[cfg(feature = "fex-visible")]
+    let queued = queued
+        && !space.is_null()
+        && !chart.0.is_null()
+        && chart.0 != space
+        && swapchains[0].handle != swapchains[1].handle
+        && swapchains
+            .iter()
+            .all(|s| !s.handle.is_null() && (s.width, s.height) == (896, 1007));
     let mut info = empty_end(frame.predicted_display_time);
     let projection_views = core::array::from_fn::<_, 2, _>(|eye| {
         let swapchain = swapchains[eye];
@@ -154,7 +170,11 @@ pub(crate) fn submit(
                 imageRect: XrRect2Di {
                     extent: XrExtent2Di {
                         width: swapchain.width as i32,
-                        height: swapchain.height as i32,
+                        height: if cfg!(feature = "fex-visible") {
+                            496
+                        } else {
+                            swapchain.height as i32
+                        },
                     },
                     ..Default::default()
                 },
@@ -170,9 +190,43 @@ pub(crate) fn submit(
         views: projection_views.as_ptr(),
         ..Default::default()
     };
-    let layers = [ptr::from_ref(&projection).cast::<XrCompositionLayerBaseHeader>()];
+    let base = ptr::from_ref(&projection).cast::<XrCompositionLayerBaseHeader>();
+    #[cfg(not(feature = "fex-visible"))]
+    let layers = [base];
+    #[cfg(feature = "fex-visible")]
+    let quads = core::array::from_fn::<_, 2, _>(|i| {
+        crate::guard::quad(chart.1[i], chart.0, swapchains[i].handle, i)
+    });
+    #[cfg(feature = "fex-visible")]
+    let layers = [
+        base,
+        ptr::from_ref(&quads[0]).cast(),
+        ptr::from_ref(&quads[1]).cast(),
+    ];
     if queued {
-        info.layerCount = 1;
+        #[cfg(feature = "fex-visible")]
+        {
+            use crate::guard::{angles, pose, subimage};
+            let releases = [
+                frame.left_eye.released_image,
+                frame.right_eye.released_image,
+            ];
+            frame.submission_time = info.displayTime;
+            for (i, e) in frame.projection.iter_mut().enumerate() {
+                let q = &quads[i];
+                let p = &projection_views[i];
+                e.local_space = projection.space == space && projection.layerFlags == 0;
+                e.view_space = q.space == chart.0 && q.layerFlags == 0;
+                e.submitted_pose = pose(p.pose);
+                e.submitted_fov = angles(p.fov);
+                e.quad_pose = pose(q.pose);
+                e.size = [q.size.width, q.size.height];
+                e.visibility = q.eyeVisibility as i32;
+                e.background = subimage(p.subImage, swapchains, releases);
+                e.chart = subimage(q.subImage, swapchains, releases);
+            }
+        }
+        info.layerCount = layers.len() as u32;
         info.layers = layers.as_ptr();
     }
     frame.submitted_layer_count = info.layerCount;
@@ -198,7 +252,7 @@ pub(crate) fn frames_ok(frames: &[FrameReport], submitted: u32, target: u32) -> 
         ordered
             && frame.predicted_display_period > 0
             && stereo_ready(frame)
-            && frame.submitted_layer_count == 1
+            && frame.submitted_layer_count == LAYERS
             && frame.submitted_projection_views == 2
             && frame.end_frame_result == Some(XrCode(XR_SUCCESS))
     })

@@ -19,6 +19,8 @@ pub(crate) struct ClearRegion {
 }
 
 pub(crate) struct Pattern {
+    #[cfg(feature = "fex-visible")]
+    pub challenge: Option<u32>,
     pub background: [f32; 4],
     pub center: [f32; 4],
     pub x: u32,
@@ -28,6 +30,7 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
+    #[cfg(any(not(feature = "fex-visible"), test))]
     pub(crate) fn new(eye: usize, width: u32, height: u32) -> Self {
         // Saturated channels are invariant between UNORM and SRGB encoding.
         let (background, center) = if eye == 0 {
@@ -36,6 +39,8 @@ impl Pattern {
             ([0., 1., 0., 1.], [1., 1., 0., 1.])
         };
         Self {
+            #[cfg(feature = "fex-visible")]
+            challenge: None,
             background,
             center,
             x: width / 4,
@@ -94,8 +99,52 @@ impl Pattern {
         (out, len)
     }
 
+    // Exact inverse sRGB transfer of code 188. Limiting the linear peak
+    // keeps filtered complementary channels from turning into white seams.
+    #[cfg(feature = "fex-visible")]
+    const PEAK: f32 = 0.502_886_5;
+
+    #[cfg(feature = "fex-visible")]
+    pub fn guarded(eye: usize, word: u32) -> Self {
+        let [x, y, width, height] = [220, 496, 456, 511];
+        let p = Self::PEAK;
+        let (background, center) = if eye == 0 {
+            ([p, 0., 0., 1.], [0., 0., p, 1.])
+        } else {
+            ([0., p, 0., 1.], [p, p, 0., 1.])
+        };
+        Self {
+            challenge: Some(word),
+            background,
+            center,
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    // One bit per cell, little endian, row major. The other color is
+    // cyan for the left eye and magenta for the right eye.
+    #[cfg(feature = "fex-visible")]
+    pub(crate) fn cell(&self, index: u32) -> [f32; 4] {
+        if self.challenge.unwrap_or(0) & (1 << index) == 0 {
+            self.center
+        } else if self.background[0] > 0.0 {
+            [0., Self::PEAK, Self::PEAK, 1.]
+        } else {
+            [Self::PEAK, 0., Self::PEAK, 1.]
+        }
+    }
+
     pub(crate) fn channels(color: [f32; 4], bgra: bool) -> [u8; 4] {
-        let mut bytes = color.map(|channel| if channel == 1.0 { 255 } else { 0 });
+        let mut bytes = color.map(|channel| {
+            #[cfg(feature = "fex-visible")]
+            if channel == Self::PEAK {
+                return 188;
+            }
+            if channel == 1.0 { 255 } else { 0 }
+        });
         if bgra {
             bytes.swap(0, 2);
         }
@@ -131,6 +180,15 @@ impl Pattern {
                 }
                 let center_pixel =
                     center_row && (self.x..self.x + self.width).contains(&(x as u32));
+                #[cfg(feature = "fex-visible")]
+                let center = if center_pixel && self.challenge.is_some() {
+                    // Invert floor(i * extent / cells) without losing the odd row.
+                    let col = ((x as u32).clamp(224, 671) - 224) / 56;
+                    let row = (((y as u32).clamp(500, 1002) - 499) * 4 - 1) / 503;
+                    Self::channels(self.cell(row * 8 + col), bgra)
+                } else {
+                    center
+                };
                 if center_pixel && pixel == center {
                     inside += 1;
                 } else if !center_pixel && pixel == bg {
@@ -315,6 +373,8 @@ mod tests {
             assert_eq!(Pattern::new(0, w, h).clear_regions(w, h).1, 0);
         }
         let bad_bounds = Pattern {
+            #[cfg(feature = "fex-visible")]
+            challenge: None,
             background: [1., 0., 0., 1.],
             center: [0., 0., 1., 1.],
             x: 3,

@@ -35,7 +35,7 @@ def objects(text: str) -> tuple[Object, dict[Object, int]]:
         )
         if not match:
             raise SmokeError("mapping")
-        key = (match[2], int(match[3]))
+        key = (str(match[2]), int(match[3]))
         require(key != ipc and key not in images, "duplicate_mapping")
         if match[1] == "ipc":
             require(ipc is None, "multiple_ipc")
@@ -155,12 +155,19 @@ def verify_frames(report: Report, last: Snapshot) -> None:
         "stereo_vulkan_render", 0, report, "", "", True, expected_frames=2
     )
     require(passed, errors[0] if errors else "stereo")
+    verify_translated_frames(report, last, 2)
+
+
+def verify_translated_frames(
+    report: Report, last: Snapshot, frames: int, *, grid_pixels: int | None = None
+) -> None:
+    """Additional FEX checks after the common stereo evaluator passes."""
     require(
         report.get("runtime_version") == "25.1.0"
         and "v25.1.0" in str(report.get("runtime_name"))
         and report.get("vulkan_device_name") == "llvmpipe (LLVM 21.1.5, 128 bits)"
-        and report.get("rendered_frames_submitted") == 2
-        and report.get("frame_attempts_recorded") == 2
+        and report.get("rendered_frames_submitted") == frames
+        and report.get("frame_attempts_recorded") == frames
         and report.get("recommended_view_size") == list(last.sizes[0])
         and report.get("error_detail") is None,
         "render_identity",
@@ -176,7 +183,11 @@ def verify_frames(report: Report, last: Snapshot) -> None:
             index = data.get("image_index")
             require(type(index) is int and 0 <= index < last.counts[eye], "image_index")
             w, h = last.sizes[eye]
-            center = max(w // 2, 1) * max(h // 2, 1)
+            center = (
+                grid_pixels
+                if grid_pixels is not None
+                else max(w // 2, 1) * max(h // 2, 1)
+            )
             require(
                 (data["width"], data["height"]) == (w, h)
                 and data["center_pixels_verified"] == center
@@ -218,9 +229,17 @@ def evaluate(code: int, console: bytes) -> Report:
         == ["SX reaped", "FRICO_INIT_RESULT=0", "FRICO_SHUTDOWN=poweroff"],
         "protocol",
     )
-    withheld(decode(lines[3], "SX withheld 1 "))
-    healthy = re.fullmatch(r"SX ENOEXEC healthy (\d{1,10}) (\d{1,10})", lines[4])
-    live = re.match(r"SX maps 0 (\d{1,10}) ", lines[5])
+    result, last = observations(lines[3:9])
+    report = decode(lines[9], "SX render 0 ")
+    verify_frames(report, last)
+    return {**result, "report": report}
+
+
+def observations(lines: list[str]) -> tuple[Report, Snapshot]:
+    require(len(lines) == 6, "observation_count")
+    withheld(decode(lines[0], "SX withheld 1 "))
+    healthy = re.fullmatch(r"SX ENOEXEC healthy (\d{1,10}) (\d{1,10})", lines[1])
+    live = re.match(r"SX maps 0 (\d{1,10}) ", lines[2])
     if healthy is None or live is None:
         raise SmokeError("service_health")
     service, control, client = int(healthy[1]), int(healthy[2]), int(live[1])
@@ -228,14 +247,11 @@ def evaluate(code: int, console: bytes) -> Report:
         len({service, control, client}) == 3 and min(service, control, client) > 1,
         "processes",
     )
-    stages = [snapshot(lines[5 + i], i, service, client) for i in range(4)]
+    stages = [snapshot(lines[2 + i], i, service, client) for i in range(4)]
     backing = verify_backing(stages)
-    report = decode(lines[9], "SX render 0 ")
-    verify_frames(report, stages[-1])
     return {
         "service": service,
         "client": client,
         "ipc": stages[0].ipc,
         "eye_backing": backing,
-        "report": report,
-    }
+    }, stages[-1]

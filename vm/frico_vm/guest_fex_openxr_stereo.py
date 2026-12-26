@@ -37,11 +37,9 @@ class StereoInitrd(Initrd):
         )
 
 
-def build(tmp: Path) -> None:
-    """Only compile the x86 executable; never invoke it on the build host."""
+def _build_environment(tmp: Path) -> dict[str, str]:
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    target = tmp / "target"
-    env = {
+    return {
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
         "LANG": "C",
@@ -51,6 +49,12 @@ def build(tmp: Path) -> None:
         "STEREO_FRAME_HEADERS": "/usr/include",
         "RUSTFLAGS": "-Zthreads=4 -Clink-arg=-fuse-ld=mold",
     }
+
+
+def build_client(tmp: Path, *, visible: bool = False) -> None:
+    """Only compile the x86 executable; never invoke it on the build host."""
+    target = tmp / "target"
+    env = _build_environment(tmp)
     subprocess.run(
         [
             "cargo",
@@ -68,7 +72,7 @@ def build(tmp: Path) -> None:
             "-j",
             "4",
             "--features",
-            "fex-stereo",
+            "fex-visible" if visible else "fex-stereo",
             "--bin",
             "stereo-frame",
             "--",
@@ -80,6 +84,11 @@ def build(tmp: Path) -> None:
         check=True,
     )
     (target / TARGET / "release/stereo-frame").rename(tmp / "probe")
+
+
+def build(tmp: Path) -> None:
+    build_client(tmp)
+    env = _build_environment(tmp)
     subprocess.run(
         [
             "rustc",

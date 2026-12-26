@@ -16,6 +16,8 @@ mod abi;
 mod audio_barrier;
 mod dispatch;
 mod gpu;
+#[cfg(feature = "fex-visible")]
+mod guard;
 mod lifecycle;
 mod openxr;
 mod options;
@@ -42,6 +44,14 @@ fn check_audio_barrier_options(options: &Options) -> Result<(), &'static str> {
 }
 
 fn run(options: &mut Options, report: &mut Report) -> Result<(), &'static str> {
+    #[cfg(feature = "fex-visible")]
+    if options.mode != options::Mode::Render
+        || options.frames != 96
+        || options.wait_frames != 128
+        || !options.allow_software
+    {
+        return Err("fex-visible requires the fixed software capture profile");
+    }
     #[cfg(feature = "audio-barrier")]
     check_audio_barrier_options(options)?;
     let xr_loader = XrLoader::open().ok_or("failed loading libopenxr_loader.so.1")?;
@@ -66,6 +76,23 @@ fn run(options: &mut Options, report: &mut Report) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(all(feature = "fex-visible", test))]
+#[test]
+fn visible_client_refuses_two_frame_profile_before_loading() {
+    let mut options = Options::parse(
+        ["--frames", "2", "--allow-software-gpu"]
+            .into_iter()
+            .map(String::from),
+    )
+    .unwrap();
+    let mut report = Report::new(options);
+    assert_eq!(
+        run(&mut options, &mut report),
+        Err("fex-visible requires the fixed software capture profile")
+    );
+    assert!(!report.loader_ok);
+}
+
 fn main() -> ExitCode {
     let args = std::env::args_os()
         .skip(1)
@@ -84,7 +111,14 @@ fn main() -> ExitCode {
         report.error_detail = Some(error);
     }
     let passed = report.finish(options.mode, options.frames);
-    if serde_json::to_writer_pretty(std::io::stdout().lock(), &report).is_err() {
+    #[cfg(feature = "fex-visible")]
+    let written = serde_json::to_vec(&report).is_ok_and(|bytes| {
+        bytes.len() < 524_288
+            && std::io::Write::write_all(&mut std::io::stdout().lock(), &bytes).is_ok()
+    });
+    #[cfg(not(feature = "fex-visible"))]
+    let written = serde_json::to_writer_pretty(std::io::stdout().lock(), &report).is_ok();
+    if !written {
         return ExitCode::FAILURE;
     }
     println!();

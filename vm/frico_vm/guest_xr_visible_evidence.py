@@ -201,7 +201,15 @@ def packet(
     return decode_transfer(body, int(m[1]), m[2]), end
 
 
-def qualify(code: int, console: bytes, stereo: _StereoEvaluator) -> dict[str, object]:
+def qualify(
+    code: int,
+    console: bytes,
+    stereo: _StereoEvaluator,
+    *,
+    check_capture: Callable[[bytes], dict[str, object]] | None = None,
+    view_charts: bool = False,
+    check_report: Callable[[dict[str, object], int], None] | None = None,
+) -> dict[str, object]:
     lines = console.replace(b"\r\n", b"\n").splitlines()
     require(code == 0, "qemu_exit")
     faults = [
@@ -283,8 +291,11 @@ def qualify(code: int, console: bytes, stereo: _StereoEvaluator) -> dict[str, ob
             "",
             True,
             expected_frames=frame_count,
+            view_charts=view_charts,
         )
         require(valid, "client_stereo")
+        if check_report is not None:
+            check_report(report, frame_count)
         for frame in report["frames"]:
             for eye in (frame["left_eye"], frame["right_eye"]):
                 require(
@@ -294,7 +305,9 @@ def qualify(code: int, console: bytes, stereo: _StereoEvaluator) -> dict[str, ob
         raise SmokeError("client_report") from exc
     return {
         "baseline": capture(baseline, baseline=True),
-        "capture": capture(screenshot, baseline=False),
+        "capture": capture(screenshot, baseline=False)
+        if check_capture is None
+        else check_capture(screenshot),
         "window_submission": window,
         "capture_between_submissions": [before, continued],
         "image_complete_submission": complete,
