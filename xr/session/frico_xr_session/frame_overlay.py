@@ -8,6 +8,7 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+from typing import cast
 
 from ._paths import SessionAuditError, TwoLayerRoot, read_json_vpath
 from ._steamvr import DRIVER_MONADO_PATH, REMAP_DEST_PATH, REMAP_LINK_PATH
@@ -16,6 +17,7 @@ from .inspector import _load_steamvr_contract_module, _validate_fresh_seed_dir
 
 UNITS = "usr/lib/systemd/user"
 LOGIN = f"{UNITS}/gamescope-session.service.d/60-pico4-seed.conf"
+LOGS = f"{UNITS}/steamvr-logs.service.d/60-pico4-seed.conf"
 ENV = f"{UNITS}/steamvr.service.d/60-pico4-env.conf"
 
 # SteamVR follows Gamescope and runs steamvr_first_init before vrstartup.
@@ -43,7 +45,7 @@ def build(base: Path, pico: Path, output: Path) -> None:
     ):
         if root.lstat_link_raw(path) != ("target_overlay", None, "file"):
             raise SessionAuditError(f"Missing PICO board file: {path}")
-    for path in (LOGIN, ENV):
+    for path in (LOGIN, LOGS, ENV):
         if root.lstat_link_raw(path)[2] != "missing":
             raise SessionAuditError(f"Conflicting session hook: {path}")
 
@@ -51,7 +53,8 @@ def build(base: Path, pico: Path, output: Path) -> None:
         doc, errors = read_json_vpath(root, path, path)
         if errors or not isinstance(doc, dict):
             raise SessionAuditError(f"Invalid session JSON: {path}")
-        return doc
+        # JSON object keys are always strings.
+        return cast(dict[str, object], doc)
 
     paths = document("usr/share/pico4/openvrpaths.vrpath")
     settings = document("usr/share/pico4/steamvr.vrsettings")
@@ -97,6 +100,9 @@ def build(base: Path, pico: Path, output: Path) -> None:
             (REMAP_DEST_PATH, (json.dumps(defaults, indent=2) + "\n").encode()),
             (ENV, render_inert_steamvr_env_dropin()),
             (LOGIN, SEED),
+            # The log reader resolves OpenVR paths at startup. Its stock
+            # Before=steamvr.service still puts it ahead of vrstartup.
+            (LOGS, b"[Unit]\nAfter=gamescope-session.service\n"),
         ):
             path = dest / name
             path.parent.mkdir(parents=True, exist_ok=True)
