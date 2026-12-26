@@ -19,6 +19,10 @@ path = "src/fixture.rs"
 name = "frico-diag-usb-fixture"
 path = "src/usb_fixture.rs"
 
+[[example]]
+name = "acm-return"
+path = "src/acm_return.rs"
+
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_endian = "little"))'.dependencies]
 libc = "=0.2.191"
 
