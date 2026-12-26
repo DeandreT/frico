@@ -167,6 +167,10 @@ fn parse(
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().skip(1).eq(["--turnip-status"]) {
+        println!("{}", vulkan::turnip_status());
+        return ExitCode::SUCCESS;
+    }
     let (cfg, input) = match parse(std::env::args_os().skip(1)) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {

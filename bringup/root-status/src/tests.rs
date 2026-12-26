@@ -54,6 +54,7 @@ fn feed_then_query_and_request_return_on_one_pty() {
             "left" => "paired".into(),
             _ => panic!("unexpected operation"),
         },
+        || "a650 1111111111101".into(),
     );
     assert!(client.wait().unwrap().success());
     result.unwrap();
