@@ -42,7 +42,9 @@ upper provides writable `/etc` and `/var`. Frame uses a fresh tmpfs `/home`
 and stock home creation. The packer replaces the stock `home.mount` with
 a tmpfs unit matching the mount PID 1 made. Keep this unit loadable: masking
 it can prevent systemd from starting the graphical target. The replacement
-has no Frame partition or filesystem-check dependencies. Offload is disabled.
+has no Frame partition or filesystem-check dependencies. The profile also
+disables the offload target and the stock `/var/log` and `/var/tmp` bind
+mounts, which would otherwise populate `/home` before compression starts.
 The Frame profile masks `usb-gadget.target` so udev cannot start a second
 gadget on the controller already bound to the initramfs ACM function.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,

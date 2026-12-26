@@ -155,6 +155,10 @@ def pack(
             "esp.mount",
             "efi.mount",
             "steamos-offload.target",
+            # Journald and other services can pull these in independently of
+            # the target. Their bind sources populate /home before compression.
+            "var-log.mount",
+            "var-tmp.mount",
             # Stock udev requests this on every UDC add, including coldplug.
             # The initramfs ACM function already owns the controller.
             "usb-gadget.target",
