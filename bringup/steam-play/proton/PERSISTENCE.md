@@ -52,3 +52,57 @@ normally replaces a single-link registry file via `savereg.tmp`.
 At [server shutdown](https://github.com/ValveSoftware/wine/blob/e60892cc2398b0a83c332a2078c7b85e47bdb42b/server/request.c#L933-L938)
 Wine separately saves dirty branches. Check actual retained data even
 when the process exits successfully. This checks clean shutdown only.
+
+## Installed Phoenix variant
+
+Start from the [ordinary installed shutdown check](../../full/STORAGE.md#ordinary-startup-and-shutdown-regression)
+with a fresh 16 GiB pair, Phoenix `Image`, the normal graphical target,
+`-nic none` and no device passthrough. Keep the measured root, OverlayFS
+upper and existing `/run/frico-home` bind to `/home`. Do not attach the
+Debian fixture's virtio home or another copy of the same state UUID.
+
+Put the verified extracted tool, runtime, `sw` libraries, preference
+inputs, `check.sh`, `openttd.py` and [verified title directory](OPENTTD.md)
+on a separate read-only NVMe probe disk. Mount it `ro,noload,nodev,nosuid`
+under `/run` in the VM. Keep the observer and all test changes out of
+the production archive. In the guest-only observer after graphical
+startup, verify `/home/steamos` belongs to UID 1000. Stage the usual
+`/run` inputs, including the guest guard. Give the diagnostic a fresh
+private runtime directory owned by that UID with mode 0700.
+
+Phoenix can expose a down virtual `teql0` without a NIC. In the guest
+copy of `check.sh` only, replace the exact `ls /sys/class/net` comparison
+with the following checks. Keep the separate Steam directory exclusion.
+Run the same checks before mounting the probe disk.
+
+```bash
+set -eu
+for dev in /sys/class/net/*; do
+    [[ ${dev##*/} != lo ]] || continue
+    [[ ! -e $dev/device && $(readlink -f "$dev") == /sys/devices/virtual/net/* ]]
+    (( ! ($(cat "$dev/flags") & 1) ))
+done
+awk 'NR>1 && $1!="lo" {exit 1}' /proc/net/route
+if [[ -f /proc/net/ipv6_route ]]; then
+    awk '$NF!="lo" {exit 1}' /proc/net/ipv6_route
+fi
+```
+
+Use the installed `steamos` UID and GID, a clean environment and a
+private D-Bus session. Scope `XDG_RUNTIME_DIR`, `LD_LIBRARY_PATH=$HOME/sw`,
+`LIBGL_DRIVERS_PATH=$HOME/sw` and `LP_NUM_THREADS=2` to the diagnostic.
+Keep the Xvfb desktop separate from the seat. On `seed`, copy the tool,
+runtime and software libraries to the fresh home preserving modes and
+symlinks, then run `pref-write`. On `readback`, copy only the title
+directory and run [title-reuse](OPENTTD.md#stock-wrapper-on-a-reused-prefix)
+instead of `pref-read`. Leave the survey untouched and request only
+normal window close.
+
+After each passive drain and runtime exit, unmount the probe disk,
+request the ordinary serial reboot and apply the linked detached
+filesystem checks, including absence of `needs_recovery`. Use
+`/home/steamos/compat/pfx` on the detached partition for both preference
+checks and the directory inode and generation. Inspect
+`/home/steamos/title.xwd` privately after the second exit. This variant
+checks retention on disk across title startup; only the separate
+`pref-read` client checks both values through WinAPI after reboot.
