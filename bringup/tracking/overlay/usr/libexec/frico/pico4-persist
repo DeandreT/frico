@@ -1,0 +1,65 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# Supply the one Android device alias expected by sm8250-base. Never use
+# by-partlabel alone: another disk could have a partition called persist.
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+
+fail() { echo "pico4-persist: $1" >&2; exit 1; }
+dt=/sys/firmware/devicetree/base
+mapfile -d '' -t compatibles < "$dt/compatible"
+[[ ${compatibles[0]-} == pico,phoenix && ${compatibles[1]-} == qcom,sm8250 ]] ||
+    fail 'expected standard PICO 4'
+
+select_partition() {
+    local host part path field
+    host=$(readlink -e /sys/bus/platform/devices/1d84000.ufshc) || return 1
+    [[ $(readlink -e "$host/of_node") == "$dt/soc@0/ufshc@1d84000" ]] || return 1
+    for part in /sys/class/block/*; do
+        [[ -f $part/partition ]] || continue
+        path=$(readlink -e "$part") || continue
+        [[ $path == "$host/"* ]] || continue
+        while IFS= read -r field; do
+            [[ $field == PARTNAME=persist ]] || continue
+            [[ -z $device ]] || fail 'multiple internal persist partitions'
+            device=/dev/${part##*/}
+            numbers=$(<"$part/dev")
+        done < "$part/uevent"
+    done
+    [[ -n $device && -e $device ]]
+}
+
+# Coldplug can still be creating the SCSI partition nodes.
+for ((attempt=0; attempt<6; attempt++)); do
+    device=
+    if select_partition; then break; fi
+    sleep 1
+done
+[[ -n $device && -n ${numbers:-} ]] || fail 'internal persist unavailable'
+# GNU stat does not follow a symlink unless -L is specified.
+[[ $(stat -c '%F %Hr:%Lr' "$device") == "block special file $numbers" ]] ||
+    fail 'device type or number mismatch'
+
+[[ $(readlink /mnt) == var/mnt ]] || fail 'unexpected Frame mount layout'
+for dir in /var/mnt /var/mnt/vendor /var/mnt/vendor/persist /dev/block /dev/block/by-name; do
+    [[ ! -L $dir ]] || fail 'unexpected symlink in mount or device path'
+    [[ -d $dir ]] || mkdir "$dir"
+done
+target=/var/mnt/vendor/persist
+alias=/dev/block/by-name/persist
+if [[ -L $alias || -e $alias ]]; then
+    [[ $(readlink -e "$alias") == "$device" ]] || fail 'conflicting persist alias'
+else
+    ln -sT "$device" "$alias"
+fi
+
+# The packaged helper sets the block device read-only and mounts ext4 with
+# noload. Never let its already-mounted shortcut accept an unrelated mount.
+if mountpoint -q "$target"; then fail 'persist already mounted'; fi
+/usr/libexec/sm8250/persist
+mounted=$(findmnt -rn -M "$target" -o MAJ:MIN,FSTYPE,VFS-OPTIONS)
+read -r source type flags <<< "$mounted"
+[[ $source == "$numbers" && $type == ext4 ]] || fail 'unexpected mounted partition'
+for flag in ro nodev nosuid noexec; do
+    [[ ,$flags, == *,"$flag",* ]] || fail 'unsafe persist mount'
+done

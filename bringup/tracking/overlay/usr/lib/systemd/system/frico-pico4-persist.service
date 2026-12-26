@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Expose this PICO 4's factory calibration read-only
+ConditionPathExists=/sys/firmware/devicetree/base/soc@0/ufshc@1d84000
+RequiresMountsFor=/var
+After=local-fs.target systemd-udev-trigger.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/frico/pico4-persist
+RemainAfterExit=yes
+TimeoutStartSec=15s
+
+[Install]
+WantedBy=multi-user.target
