@@ -91,3 +91,46 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(r.info, (("download", "[redacted]"),))
             self.assertEqual((r.last_ack, r.remote_reason), ("unknown", "[redacted]"))
             self.assertNotIn(msg, json.dumps(asdict(r)).encode())
+
+    def test_flash_authorization_category_discards_device_text(self) -> None:
+        for suffix in (
+            b"synthetic detail",
+            b"fixture') OKAY [  0.003s]",
+            b"fixture/extra",
+        ):
+            message = b"CmdFlash is not allowed without fixture authority for " + suffix
+            r = parse(SENT + WRITE + b"FAILED (remote: '" + message + b"')\n", 1)
+            self.assertEqual((r.stage, r.last_ack), ("write", "download"))
+            self.assertEqual((r.outcome, r.client_status), ("remote_failed", 1))
+            self.assertEqual(r.remote_reason, "flash_authorization_required")
+            self.assertNotIn("fixture", json.dumps(asdict(r)))
+            self.assertNotIn(suffix, json.dumps(asdict(r)).encode())
+
+    def test_flash_category_requires_complete_clean_write_refusal(self) -> None:
+        prefix = b"CmdFlash is not allowed without example authority for "
+        for detail in (
+            b"",
+            b" ",
+            b"fake\x00",
+            b"fake\r",
+            b"fake\nextra",
+            b"\x1b[31m",
+            b"\xff",
+        ):
+            r = parse(
+                SENT + WRITE + b"FAILED (remote: '" + prefix + detail + b"')\n", 1
+            )
+            self.assertEqual(r.remote_reason, "[redacted]")
+        failure = b"FAILED (remote: '" + prefix + b"fiction')\n"
+        for output in (
+            failure,
+            SEND + failure,
+            WRITE + failure,
+            SENT + WRITE + failure[:-3],
+            SENT + WRITE + failure.replace(b"authority", b"unknown"),
+            SENT + WRITE + failure.replace(b"CmdFlash", b"Other"),
+        ):
+            self.assertEqual(parse(output, 1).remote_reason, "[redacted]")
+        r = parse(SENT + WRITE + b"(bootloader) " + prefix + b"fiction\n" + DENIED, 1)
+        self.assertEqual(r.info, (("write", "[redacted]"),))
+        self.assertEqual(r.remote_reason, "not allowed")

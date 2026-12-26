@@ -74,6 +74,20 @@ def parse(
         elif line.startswith(b"FAILED (remote:"):
             match = re.fullmatch(rb"FAILED \(remote: '(.*)'\)", line)
             reason = _message(match[1]) if match else "[redacted]"
+            # Match the denial grammar only. Neither the authority name nor
+            # the trailing device text belongs in the receipt.
+            if (
+                match
+                and not invalid
+                and pending
+                and stage == "write"
+                and ack == "download"
+                and re.fullmatch(
+                    rb"CmdFlash is not allowed without [a-z]+ authority for [!-~][ -~]*",
+                    match[1],
+                )
+            ):
+                reason = "flash_authorization_required"
         elif line.startswith(
             (
                 b"FAILED (Status read failed",
