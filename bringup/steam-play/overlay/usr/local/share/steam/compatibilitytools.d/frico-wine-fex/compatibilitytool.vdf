@@ -1,0 +1,13 @@
+"compatibilitytools"
+{
+    "compat_tools"
+    {
+        "frico-wine-fex"
+        {
+            "install_path" "."
+            "display_name" "Frico Wine (FEX, experimental)"
+            "from_oslist" "windows"
+            "to_oslist" "linux"
+        }
+    }
+}
