@@ -66,8 +66,34 @@ Have the feeder ready before a temporary boot. Select the actual Phoenix root
 ACM endpoint on a trusted direct connection. The digest exchange identifies
 the expected filesystem; it does not authenticate the USB peer.
 
-```sh
-python3 bringup/full/feed.py "$ACM" "$WORK/root.gz" "$WORK/media/root.sha256"
+On Linux, prepare the paired `feed.py` and `client.py` modules and read the
+pin before the transition. Use `root_acm.py` from this directory. When the
+previous device detaches, or the expected root gadget starts enumerating,
+pass the trusted direct USB port (for example `1-3`) to the operator:
+
+```python
+from root_acm import open_root
+
+with open_root(port) as fd:
+    feed.feed(fd, stream, pin)
+    state = client.status(fd)
+    # Keep any further authorized queries inside this block.
+```
+
+`open_root` waits up to 10 seconds for enumeration and read/write access,
+checks the USB and tty mapping again after opening, and excludes further
+opens. A wrong product or interface fails closed. Start at root enumeration
+if the boot delay can exceed that budget. Do not open the tty separately
+or switch ports on failure. A successful transfer and a matching systemd
+response are separate observations.
+
+The full-root product differs from the bootloader trial and sets no
+manufacturer string. If ordinary access is missing, a host administrator
+can scope a **separate** udev rule to the selected direct port and operator.
+Example only: replace both port references and the account name locally.
+
+```udev
+ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", DEVPATH=="*/1-3/1-3:1.0/tty/ttyACM[0-9]*", KERNELS=="1-3", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="Frico Phoenix root", OWNER:="operator", MODE:="0600"
 ```
 
 The gadget's first read starts after binding the USB controller. Enumeration
