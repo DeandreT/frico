@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Deandre Thomas and Frico contributors
 //! PID 1 for the disposable ARM64 standalone-session proof, never installed.
+#![feature(peer_credentials_unix_socket, unix_socket_ancillary_data)]
+
+mod readiness;
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::fs;
@@ -28,16 +31,21 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
 }
 
-fn launcher(args: &[&str]) -> Command {
+fn heartbeat() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
     fs::write(
-        HEARTBEAT,
+        "/run/pico4-fan/state.tmp",
         format!("{{\"time\":{now},\"pid\":201,\"duty\":30,\"rpm\":5120,\"error\":null,\"boost\":false,\"sleep\":false}}\n"),
     )
     .unwrap();
+    fs::rename("/run/pico4-fan/state.tmp", HEARTBEAT).unwrap();
+}
+
+fn launcher(args: &[&str]) -> Command {
+    heartbeat();
     let mut command = Command::new(HELPER);
     command
         .env_clear()
@@ -55,8 +63,7 @@ fn call(args: &[&str]) -> Output {
     launcher(args).output().unwrap()
 }
 
-fn guarded_launch() {
-    // PID 1 briefly joins the group so the launcher inherits it before exec.
+fn mount_groups() -> &'static Path {
     fs::create_dir("/groups").unwrap();
     let result = unsafe {
         mount(
@@ -75,6 +82,12 @@ fn guarded_launch() {
     );
     let group = Path::new("/groups/frico-pico4-monado.service");
     fs::create_dir(group).unwrap();
+    group
+}
+
+fn guarded_launch() {
+    // PID 1 briefly joins the group so the launcher inherits it before exec.
+    let group = mount_groups();
     fs::write(group.join("cgroup.procs"), "0").unwrap();
     let mut helper = launcher(&["--", "--fixture", "guarded"])
         .stderr(Stdio::piped())
@@ -247,6 +260,10 @@ fn verify() {
     ] {
         chown(path, Some(UID), Some(UID)).unwrap();
     }
+    if Path::new("/readiness-proof").exists() {
+        readiness::verify();
+        return;
+    }
     // Deliberately keep /dev/fastrpc-sdsp root-only (0600) to prove ordinary users need no RW access.
     ready();
     assert_case(
@@ -356,6 +373,12 @@ fn verify() {
 }
 
 fn main() {
+    if std::env::args_os().next().as_deref()
+        == Some(std::ffi::OsStr::new("/usr/bin/monado-service"))
+    {
+        readiness::service();
+        return;
+    }
     assert!(process::id() == 1 && Path::new("/frico-standalone-guest").is_file());
     verify();
     println!("FRICO_STANDALONE_GUEST_PASS");

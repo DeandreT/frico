@@ -19,6 +19,12 @@ import tempfile
 from typing import BinaryIO
 
 from _standalone_fixture import CHAR_NODES, _build_complete_pico4_sandbox
+from _standalone_readiness import (
+    Readiness,
+    check_receipts,
+    install_readiness,
+    read_stage,
+)
 from frico_target.standalone_session import _static_aarch64_exec
 
 REPO = Path(__file__).resolve().parents[2]
@@ -103,7 +109,7 @@ def _fixture_binary(name: str, destination: Path) -> bytes:
     return destination.read_bytes()
 
 
-def _initramfs(directory: Path, elf: bytes) -> bytes:
+def _initramfs(directory: Path, elf: bytes, proof: Readiness | None = None) -> bytes:
     root = directory / "root"
     _build_complete_pico4_sandbox(root, installed_elf=elf)
     for name in ("kernel-proc", "sys/class/drm/card3-DSI-1"):
@@ -138,11 +144,12 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
         guest_char_nodes[f"/dev/{vname}"] = (81, idx)
 
     stub = _fixture_binary("standalone_session_stub.rs", directory / "stub")
-    for name in (
-        "usr/bin/systemctl",
-        "usr/libexec/pico4/monado-service",
-        "usr/libexec/frico/pico4-xr-identity",
-    ):
+    stubs = ["usr/bin/systemctl"]
+    if proof is None:
+        stubs.extend(
+            ["usr/libexec/pico4/monado-service", "usr/libexec/frico/pico4-xr-identity"]
+        )
+    for name in stubs:
         path = root / name
         path.write_bytes(stub)
         path.chmod(0o755)
@@ -151,6 +158,9 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
         CpioEntry("init", stat.S_IFREG | 0o755, init),
         CpioEntry("frico-standalone-guest", stat.S_IFREG | 0o400),
     ]
+    # newc is unpacked in stream order. Emit shell and loader files only
+    # after the sandbox has supplied their usr/bin and usr/lib parents.
+    runtime = install_readiness(directory, root, init, proof) if proof else []
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
         if path.is_symlink():
@@ -202,6 +212,9 @@ def _initramfs(directory: Path, elf: bytes) -> bytes:
             CpioEntry("dev/null", stat.S_IFCHR | 0o666, rdev_major=1, rdev_minor=3),
         ]
     )
+    entries.extend(runtime)
+    if len({entry.path for entry in entries}) != len(entries):
+        raise ValueError("Duplicate guest path")
     return gzip.compress(encode_cpio_newc(entries), mtime=0)
 
 
@@ -210,15 +223,41 @@ def main() -> int:
     parser.add_argument(
         "--kernel", type=Path, required=True, help="pinned Phoenix 7.2-15 Image.gz"
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
         "--standalone",
         type=Path,
-        required=True,
         help="offline-built static ARM64 standalone ELF",
     )
+    source.add_argument(
+        "--readiness-stage",
+        type=Path,
+        help="verified opt-in stage for readiness cases only",
+    )
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--tree-sha256")
+    parser.add_argument("--wrapper-sha256")
+    parser.add_argument("--holo-inputs", type=Path)
     args = parser.parse_args()
-    with _regular_input(args.standalone) as stream:
-        elf = stream.read(2 * 1024 * 1024 + 1)
+    extra = (
+        args.manifest_sha256,
+        args.tree_sha256,
+        args.wrapper_sha256,
+        args.holo_inputs,
+    )
+    proof = None
+    if args.readiness_stage is not None:
+        if not all(extra):
+            parser.error(
+                "readiness needs manifest, tree and wrapper pins plus --holo-inputs"
+            )
+        proof = read_stage(args.readiness_stage, *extra)
+        elf = proof.supervisor
+    else:
+        if any(item is not None for item in extra):
+            parser.error("readiness options require --readiness-stage")
+        with _regular_input(args.standalone) as stream:
+            elf = stream.read(2 * 1024 * 1024 + 1)
     if len(elf) > 2 * 1024 * 1024 or not _static_aarch64_exec(elf):
         parser.error("--standalone is not a bounded static AArch64 executable")
     print(f"Testing standalone SHA-256 {hashlib.sha256(elf).hexdigest()}", flush=True)
@@ -226,7 +265,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="frico-standalone-guest-") as temporary:
         directory = Path(temporary)
         _decode_kernel(args.kernel, directory / "Image")
-        (directory / "initramfs.gz").write_bytes(_initramfs(directory, elf))
+        (directory / "initramfs.gz").write_bytes(_initramfs(directory, elf, proof))
         proc = subprocess.run(
             [
                 "bwrap",
@@ -294,7 +333,7 @@ def main() -> int:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=90,
+            timeout=180 if proof else 90,
             check=False,
         )
     output = proc.stdout.decode("utf-8", errors="replace")
@@ -304,6 +343,8 @@ def main() -> int:
         or output.splitlines().count("FRICO_STANDALONE_GUEST_PASS") != 1
     ):
         raise SystemExit("Installed standalone guest proof failed")
+    if proof is not None:
+        check_receipts(output)
     return 0
 
 
