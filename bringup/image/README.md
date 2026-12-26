@@ -143,8 +143,11 @@ private_record.flush()
 ```
 
 Compare `stage` with `last_ack`: a write refusal after a download ACK differs
-from a refused download. `info` and `remote_reason` retain recognized messages
-only. `accepted` requires both ordered ACKs, completion and exit zero. It
+from a refused download. A recognized write authorization refusal after the
+download ACK yields `remote_failed` with `remote_reason` set to
+`flash_authorization_required`. Stop there. The receipt omits the device's
+trailing text and redacts unfamiliar messages. `accepted` requires both ordered
+ACKs, completion and exit zero. It
 confirms neither installed bytes nor startup. Preserve Fastboot on uncertain
 results; never replay automatically. See the [stock guide](../../docs/pico4-stock-restore.md).
 
