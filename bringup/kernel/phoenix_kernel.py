@@ -252,7 +252,9 @@ def audit_dtb(data: bytes) -> None:
     )
     require(
         all(enabled(path) for path in (USB_WRAPPER, USB_CONTROLLER, USB2_PHY))
-        and "qcom,sm8250-dwc3" in nodes[USB_WRAPPER].compatibles
+        # The legacy Qualcomm glue matches the fallback and populates the child.
+        and prop(USB_WRAPPER, "compatible") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+        and prop(USB_WRAPPER, "status") in (None, b"ok\0", b"okay\0")
         and "snps,dwc3" in nodes[USB_CONTROLLER].compatibles
         and "qcom,sm8250-usb-hs-phy" in nodes[USB2_PHY].compatibles
         and "qcom,usb-snps-hs-7nm-phy" in nodes[USB2_PHY].compatibles
