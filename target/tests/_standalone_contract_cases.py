@@ -57,11 +57,11 @@ from frico_target.standalone_session import (
     validate_standalone_helper_content,
     validate_standalone_unit_content,
 )
-from frico_target.verifier import verify_staged_target
+from frico_target.verifier import _validate_manifest_schema, verify_staged_target
 
 _PREVIOUS_RELEASE = (
-    "b1d826ad2d3768b13753e6b2c92ca5e6a746aadf2dbc369bbb9f9dabd5e3db1e",
-    607512,
+    "854174e50e932d6ab8d77de066925d3fe04b379b483f3d47f13aab5a423256db",
+    660808,
 )
 
 
@@ -904,6 +904,9 @@ raise SystemExit(0)
 
     def _assert_standalone_registrations(self, stage: Path) -> None:
         """Old registrations are known, but SHA-256 and size must match the staged bytes."""
+        from frico_target._imports import import_frico_system
+
+        contract, _, _ = import_frico_system()
         path = stage / "manifest.json"
         manifest = json.loads(path.read_bytes())
         records = {row["relative_path"]: row for row in manifest["staged_files"]}
@@ -917,8 +920,53 @@ raise SystemExit(0)
             (unit["sha256"], unit["size_bytes"], unit["mode"]),
             (STANDALONE_UNIT.sha256, STANDALONE_UNIT.size, "0644"),
         )
+        # Check historical manifests without substituting bytes for the staged files.
+        old_unit = {
+            **unit,
+            "sha256": "94cc6b2065dd5c0bc87d4f061b9afd00476b8f5be6afe497b626b03653947a98",
+            "size_bytes": 1319,
+        }
+        power_only = (
+            "683e48fbb666bbc23480ea9eb46f08887b2988587a4d9c963fb0f59f25e4cb16",
+            656520,
+        )
+        for pin in (
+            (helper["sha256"], helper["size_bytes"]),
+            _PREVIOUS_RELEASE,
+            power_only,
+        ):
+            for selected_unit in (unit, old_unit):
+                for client in (True, False):
+                    rows = dict(records)
+                    rows[STANDALONE_HELPER_REL] = {
+                        **helper,
+                        "sha256": pin[0],
+                        "size_bytes": pin[1],
+                    }
+                    rows[STANDALONE_UNIT_REL] = selected_unit
+                    if not client:
+                        del rows[IDENTITY_REL]
+                    candidate = dict(
+                        manifest,
+                        staged_files=list(rows.values()),
+                        staged_entry_count=len(rows),
+                    )
+                    errors = _validate_manifest_schema(
+                        candidate, sys_contract=contract
+                    )[0]
+                    if (pin != power_only) == (selected_unit is unit) == client:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertIn("mismatched standalone supervisor", str(errors))
+
         for digest, size, arch in (
             (*_PREVIOUS_RELEASE, "aarch64"),
+            (*power_only, "aarch64"),
+            (
+                "b1d826ad2d3768b13753e6b2c92ca5e6a746aadf2dbc369bbb9f9dabd5e3db1e",
+                607512,
+                "aarch64",
+            ),
             (
                 "7537b67d7257332fd4fb53ef7aa4532532b0c8831f1df963800c3888a7c21c41",
                 607512,

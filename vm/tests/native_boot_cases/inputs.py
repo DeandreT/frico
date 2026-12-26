@@ -275,8 +275,33 @@ class NativeBootInputCases(unittest.TestCase):
             {gap["gap"] for gap in audit_native_ext4_manifest(with_power)[-1]},
         )
 
+        previous = [
+            rust_pair[0],
+            {
+                **rust_pair[1],
+                "sha256": "854174e50e932d6ab8d77de066925d3fe04b379b483f3d47f13aab5a423256db",
+                "size": 660808,
+            },
+            *rust_pair[2:],
+        ]
+        previous_manifest = _make_clean_ext4_manifest(
+            with_mount_bin=True, with_empty_machine_id=True, extra_entries=previous
+        )
+        errors, caps, digests, _, _ = audit_native_ext4_manifest(previous_manifest)
+        self.assertEqual(errors, [])
+        self.assertTrue(caps["has_standalone_session"])
+        self.assertEqual(digests[STANDALONE_HELPER_REL], previous[1]["sha256"])
+
         # 2. Unauthorized, unpaired, tampered, wrong-mode, or pre-enabled standalone entries fail closed
         bad_cases: list[tuple[str, list[dict[str, object]]]] = [
+            ("previous without client", previous[:-1]),
+            ("previous as legacy pair", [*previous[:2], valid_pair[2]]),
+            (
+                "previous with old unit and client",
+                [*previous[:2], valid_pair[2], previous[3]],
+            ),
+            ("legacy with client", [*valid_pair, rust_pair[3]]),
+            ("legacy with new unit and client", [*valid_pair[:2], *rust_pair[2:]]),
             ("missing identity client", rust_pair[:-1]),
             (
                 "historical unit with current supervisor",

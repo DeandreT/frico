@@ -277,11 +277,11 @@ pub(super) fn tracking(root: &Root, env: &Environment) -> (Check, Option<String>
         let dir = dir.trim_end_matches('/');
         let missing: Vec<_> = (0..4)
             .map(|i| format!("cam{i}/sensor.yaml"))
-            .filter(|rel| !root.accessible(&format!("{dir}/pvr/mav0/{rel}"), Access::READ_OK))
+            .filter(|rel| !root.readable_nonempty_file(&format!("{dir}/pvr/mav0/{rel}")))
             .collect();
         if !missing.is_empty() {
             errors.push(format!(
-                "missing readable camera calibration under {dir}/pvr/mav0 ({})",
+                "expected readable nonempty regular camera files under {dir}/pvr/mav0 ({})",
                 missing.join(", ")
             ));
         }
@@ -302,7 +302,7 @@ pub(super) fn tracking(root: &Root, env: &Environment) -> (Check, Option<String>
             .as_ref()
             .expect("camss evidence present when errors empty");
         format!(
-            "Basalt 4-camera calibration ({}), spidev0.0 ({}:{}), ttyHS1 ({}:{}), {} CAMSS video nodes, {} ({}:{}), and 4 bound OV7251 tracking sensors verified (prerequisite check only; does not prove 6DoF tracking).",
+            "4 readable nonempty regular camera calibration files ({}; metadata and access only), spidev0.0 ({}:{}), ttyHS1 ({}:{}), {} CAMSS video nodes, {} ({}:{}), and 4 bound OV7251 tracking sensors verified (prerequisite check only; does not prove 6DoF tracking).",
             calib.as_deref().unwrap_or_default(),
             spi.major,
             spi.minor,

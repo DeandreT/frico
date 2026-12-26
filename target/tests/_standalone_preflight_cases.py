@@ -24,6 +24,54 @@ from fixtures import make_minimal_elf64
 
 
 class StandalonePreflightCases(unittest.TestCase):
+    def test_camera_file_metadata_and_access(self) -> None:
+        now = 1700000100.0
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "root"
+            root.mkdir()
+            _, env = _build_complete_pico4_sandbox(root, now=now)
+            mav = root / "usr/share/qcom/pico4/calibration/pvr/mav0"
+            fixture = StandaloneFixture()
+
+            def check(ok: bool) -> None:
+                report = fixture.run_preflight(
+                    root=root, env=env, machine="aarch64", now=now
+                )
+                self.assertEqual(
+                    _failed_checks(report), set() if ok else {"basalt_6dof_hardware"}
+                )
+                self.assertEqual(report["ready"], ok)
+
+            check(True)  # Nonempty placeholders suffice; no imu0 or YAML parsing.
+            for i in range(4):
+                with self.subTest(camera=i):
+                    leaf = mav / f"cam{i}/sensor.yaml"
+                    leaf.unlink()
+                    check(False)
+                    leaf.mkdir()
+                    check(False)
+                    leaf.rmdir()
+                    leaf.touch()
+                    check(False)
+                    leaf.write_bytes(b"x")
+                    leaf.chmod(0)
+                    check(False)
+                    leaf.chmod(0o600)
+                    check(True)
+
+            leaf = mav / "cam0/sensor.yaml"
+            leaf.unlink()
+            outside = Path(td) / "outside"
+            outside.write_bytes(b"x")
+            leaf.symlink_to(os.path.relpath(outside, leaf.parent))
+            check(False)
+            leaf.unlink()
+            leaf.symlink_to("../cam1/sensor.yaml")
+            pvr = mav.parent
+            pvr.rename(root / "factory")
+            pvr.symlink_to("/factory")
+            check(True)
+
     def test_preflight_positive_baseline_and_honesty_contract(self) -> None:
         """Realistic controlled PICO 4 fixture passes preflight while disclaiming runtime & physical safety proof."""
         fixed_now = 1700000100.0

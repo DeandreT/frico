@@ -41,6 +41,12 @@ IDENTITY_CLIENT = AssetIdentity(
     "4564745004d72d75cb328bd68bdea9ef331bc85365708e63f8bd11947e213b69", 25016, "aarch64"
 )
 STANDALONE_RUST = AssetIdentity(
+    "3d0cb866269ee0de31dc64629ab7b853bb3d8795492a2214a5f0a0104bfc3c20",
+    660920,
+    "aarch64",
+)
+# Read-only predecessor using the same unit and identity client.
+PREVIOUS_IDENTITY_SUPERVISOR = AssetIdentity(
     "854174e50e932d6ab8d77de066925d3fe04b379b483f3d47f13aab5a423256db",
     660808,
     "aarch64",
@@ -58,6 +64,7 @@ _PREVIOUS_UNIT = AssetIdentity(
 )
 # Previously staged Rust helpers; verify existing stages, never select them for new staging.
 _PREVIOUS_RUST_HELPERS = (
+    PREVIOUS_IDENTITY_SUPERVISOR,
     _POWER_ONLY,
     AssetIdentity(
         "b1d826ad2d3768b13753e6b2c92ca5e6a746aadf2dbc369bbb9f9dabd5e3db1e",
