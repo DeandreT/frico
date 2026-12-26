@@ -202,3 +202,6 @@ architectures. This shell probe does not qualify those libraries for
 graphics, 32-bit execution, or any specific game. Discard the private
 guest after the check. Leave the normal Steam session and tool mappings
 unchanged.
+
+For a separate guest-only draw and readback check, see
+[offscreen Vulkan in the x86 container](STEAMRT4_VULKAN.md).
