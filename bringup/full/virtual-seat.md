@@ -192,9 +192,20 @@ with `dumpe2fs -h home.img`. For every subsequent boot append `,snapshot=on`
 to the **home** drive and keep temporary files inside the private directory.
 Do not use a signed-in home or an updater disk.
 
-For the control, keep Zink and set
-`Environment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-use-vulkan"`
-in the guest Steam service drop-in. The launcher redirects errors to
+For the control, keep Zink. Put client arguments in a separate guest
+`extra/private/etc/systemd/user/steam.service.d/zz-seat-client.conf`:
+
+```ini
+[Service]
+Environment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-use-vulkan"
+```
+
+Systemd sorts drop-ins with different names lexically across directories.
+The packaged `disable_bootstrapper.conf` sorts **after** `99-seat.conf`
+and replaces `STEAM_EXTRA_ARGS` with `-skipinitialbootstrap`. Keep that
+flag in each comparison. Verify the running client as described in the
+[memory check](seat-memory.md) before attributing a result to CEF.
+The launcher redirects errors to
 `~/.local/share/Steam/logs/steam_output.log`. A retry can replace this
 file. Append this diagnostic to the same `[Service]` section to report
 only known errors before restart:
@@ -221,9 +232,10 @@ intervals, a live `steamwebhelper`, and `Before Login total time` in
 Check current-run entries only; the disk can contain earlier logs.
 
 To test rendering separately, keep that single SteamVR attempt and change
-only the guest **Steam** service, replacing its previous client flags:
+only the guest **Steam** service, replacing `zz-seat-client.conf`:
 
 ```ini
+[Service]
 UnsetEnvironment=GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
 Environment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-disable-gpu -cef-disable-gpu-compositing"
 ```
@@ -241,3 +253,5 @@ exit with status 1. Check `/dev/shm`, `/tmp`, home free space, guest memory
 and swap before attributing a signal to resource exhaustion. A later
 out-of-memory report during `swapoff` only establishes a shutdown failure.
 Require the normal reboot marker even if QEMU returns zero.
+For a [headless setup and memory check](seat-memory.md), measure both
+the filesystem backing the fault and the guest's available pages.
