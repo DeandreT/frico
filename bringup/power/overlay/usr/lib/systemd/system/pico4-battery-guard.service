@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=PICO 4 low and hot battery shutdown
+After=systemd-udev-trigger.service
+Before=systemd-user-sessions.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/pico4/battery-guard
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

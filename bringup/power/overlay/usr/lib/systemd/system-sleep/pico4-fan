@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+case "$1" in
+    pre) exec /usr/bin/pico4-fan sleep ;;
+    post) exec /usr/bin/pico4-fan wake ;;
+esac
