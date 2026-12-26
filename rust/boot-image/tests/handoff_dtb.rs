@@ -191,6 +191,8 @@ struct TreeSpec {
     ufs_phy_status: Vec<u8>,
     utmi: Option<&'static [u8]>,
     child_utmi: bool,
+    usb_phys: &'static [u8],
+    phy_alias: Option<u32>,
     root_extra: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -213,6 +215,8 @@ impl TreeSpec {
             ufs_phy_status: b"disabled\0".to_vec(),
             utmi: Some(b""),
             child_utmi: false,
+            usb_phys: b"\0\0\0\xc8",
+            phy_alias: None,
             root_extra: None,
         }
     }
@@ -312,11 +316,26 @@ impl TreeSpec {
             if let Some(value) = self.utmi {
                 fdt.prop(b"qcom,select-utmi-as-pipe-clk", value);
             }
+            fdt.begin(b"usb@a600000");
+            fdt.prop(b"compatible", b"snps,dwc3\0");
+            fdt.prop(b"dr_mode", b"peripheral\0");
+            fdt.prop(b"maximum-speed", b"high-speed\0");
+            fdt.prop(b"phy-names", b"usb2-phy\0");
+            fdt.prop(b"phys", self.usb_phys);
             if self.child_utmi {
-                fdt.begin(b"usb@a600000");
-                fdt.prop(b"compatible", b"snps,dwc3\0");
                 fdt.prop(b"qcom,select-utmi-as-pipe-clk", b"");
-                fdt.end_node();
+            }
+            fdt.end_node();
+            fdt.end_node();
+            fdt.begin(b"phy@88e3000");
+            fdt.prop(
+                b"compatible",
+                b"qcom,sm8250-usb-hs-phy\0qcom,usb-snps-hs-7nm-phy\0",
+            );
+            fdt.prop(b"#phy-cells", &0u32.to_be_bytes());
+            fdt.prop(b"phandle", &200u32.to_be_bytes());
+            if let Some(alias) = self.phy_alias {
+                fdt.prop(b"linux,phandle", &alias.to_be_bytes());
             }
             fdt.end_node();
             fdt.thermal_providers();
@@ -735,7 +754,30 @@ fn direct_cli_handoff_dtb_consistency_and_controls() {
         "handoff DTB: final DTB length does not match evidence dtb_span",
     );
 
+    const USB_ERROR: &str =
+        "handoff DTB: required Phoenix USB2 controller or PHY is missing or changed";
     for (mutated, expected_err) in [
+        (
+            TreeSpec {
+                usb_phys: b"\0\0\0\x01",
+                ..final_spec.clone()
+            },
+            USB_ERROR,
+        ),
+        (
+            TreeSpec {
+                usb_phys: b"\0\0\0\xc8\0",
+                ..final_spec.clone()
+            },
+            USB_ERROR,
+        ),
+        (
+            TreeSpec {
+                phy_alias: Some(201),
+                ..final_spec.clone()
+            },
+            USB_ERROR,
+        ),
         (
             TreeSpec {
                 utmi: None,

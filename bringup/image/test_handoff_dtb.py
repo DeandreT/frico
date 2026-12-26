@@ -23,13 +23,13 @@ sys.path[:0] = [str(_HERE), str(_ROOT / "src"), str(_ROOT)]
 
 import _bridge
 import _thermal_fixture as thermal
+import _usb_fixture as usb_fixture
 import test_bootimg as base_tests
 
 from frico import _engine
 
 _DTB = base_tests._DTB
-_USB = b"qcom,sm8250-dwc3\0qcom,dwc3\0"
-_UTMI = b"qcom,select-utmi-as-pipe-clk"
+_USB = usb_fixture.COMPAT
 Fixture = base_tests.Fixture
 _invoke = base_tests._invoke
 _run = base_tests._run
@@ -85,6 +85,7 @@ def _handoff_dtb(
     usb_status: bytes = b"okay\0",
     utmi: bytes | None = b"",
     child_utmi: bool = False,
+    path: usb_fixture.Usb | None = None,
 ) -> bytes:
     """Build a synthetic, nonbootable packaged or final v17 FDT."""
     strings = bytearray()
@@ -205,17 +206,15 @@ def _handoff_dtb(
     prop(b"status", bus_status)
     sensors.soc.emit(node, prop, lambda: emit(cells(2)))
     if usb is not None:
-        node(b"usb@a6f8800")
-        prop(b"compatible", usb)
-        prop(b"status", usb_status)
-        if utmi is not None:
-            prop(_UTMI, utmi)
+        path = path or usb_fixture.Usb()
+        path.wrapper.props.update(compatible=usb, status=usb_status)
+        if utmi is None:
+            path.wrapper.props.pop(usb_fixture.UTMI, None)
+        else:
+            path.wrapper.props[usb_fixture.UTMI] = utmi
         if child_utmi:
-            node(b"usb@a600000")
-            prop(b"compatible", b"snps,dwc3\0")
-            prop(_UTMI, b"")
-            emit(cells(2))
-        emit(cells(2))
+            path.core.props[usb_fixture.UTMI] = b""
+        path.soc.emit(node, prop, lambda: emit(cells(2)))
     if hold_reg is not None:
         node(b"restart@c264000")
         prop(b"compatible", b"qcom,pshold\0")
@@ -326,6 +325,11 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 tree(utmi=struct.pack(">I", 1)),
             ):
                 self._exact_refusal(compare(changed), _POLICY)
+            for path in usb_fixture.accepted():
+                self.assertEqual(compare(tree(path=path))[0], 0)
+            for case, path in usb_fixture.refusals():
+                with self.subTest(usb=case):
+                    self._exact_refusal(compare(tree(path=path)), _POLICY)
             for sensors in thermal.accepted():
                 self.assertEqual(compare(tree(sensors=sensors))[0], 0)
             for case, sensors in thermal.refusals():
@@ -1021,11 +1025,9 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             base = 0x100000000
             rd_start = base + 0x01000010
             rd_end = rd_start + rd_len
-            dts = f.root / "realistic-final-do-not-echo.dts"
             compiled = f.root / "realistic-final-do-not-echo.dtb"
             sensors = thermal.Thermal(20)
-            dts.write_text(
-                f"""/dts-v1/;
+            source = f"""/dts-v1/;
 /memreserve/ 0x0000000100900000 0x0000000000001000;
 / {{
     model = "PICO 4 (phoenix)";
@@ -1084,10 +1086,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         #size-cells = <2>;
         ranges = <0 0 0 0 0x10 0>;
         {sensors.soc.dts()}
-        usb@a6f8800 {{
-            compatible = "qcom,sm8250-dwc3", "qcom,dwc3";
-            qcom,select-utmi-as-pipe-clk;
-        }};
+        USB_FIXTURE
         restart@c264000 {{
             compatible = "qcom,pshold";
             reg = <0 0xc264000 0 4>;
@@ -1102,20 +1101,23 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         }};
     }};
 }};
-""",
-                encoding="ascii",
-            )
-            subprocess.run(
-                [dtc, "-I", "dts", "-O", "dtb", "-o", compiled, dts],
-                check=True,
-                capture_output=True,
-                timeout=15,
-            )
-            blob = compiled.read_bytes()
+"""
+
+            def compile_tree(path: usb_fixture.Usb) -> bytes:
+                subprocess.run(
+                    [dtc, "-I", "dts", "-O", "dtb", "-o", compiled],
+                    input=source.replace("USB_FIXTURE", path.soc.dts()).encode("ascii"),
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                return compiled.read_bytes()
+
+            blob = compile_tree(usb_fixture.Usb())
             parsed = libfdt.FdtRo(blob)
             usb = parsed.path_offset("/soc@0/usb@a6f8800")
             self.assertEqual(bytes(parsed.getprop(usb, "compatible")), _USB)
-            self.assertEqual(bytes(parsed.getprop(usb, _UTMI.decode("ascii"))), b"")
+            self.assertEqual(bytes(parsed.getprop(usb, usb_fixture.UTMI)), b"")
             self.assertEqual(parsed.totalsize(), len(blob))
             chosen_off = parsed.path_offset("/chosen")
             self.assertEqual(
@@ -1149,16 +1151,14 @@ class HandoffDtbCompiledTests(unittest.TestCase):
                 ),
                 encoding="ascii",
             )
-            report = _run(
-                [
-                    *f.verify(),
-                    "--handoff-evidence",
-                    str(evidence),
-                    "--handoff-dtb",
-                    str(compiled),
-                ],
-                f.fake_audit,
-            )
+            args = [
+                *f.verify(),
+                "--handoff-evidence",
+                str(evidence),
+                "--handoff-dtb",
+                str(compiled),
+            ]
+            report = _run(args, f.fake_audit)
             hc = report["handoff_comparison"]
             assert isinstance(hc, dict)
             self.assertEqual(hc["kind"], "caller-supplied-final-dtb-consistency")
@@ -1175,6 +1175,17 @@ class HandoffDtbCompiledTests(unittest.TestCase):
                     "physical_handoff_verified": False,
                 },
             )
+
+            ranges = json.loads(evidence.read_text(encoding="ascii"))
+            for case, path, valid in usb_fixture.compiled_cases():
+                with self.subTest(usb=case):
+                    ranges["dtb_span"][1] = dt_start + len(compile_tree(path))
+                    evidence.write_text(json.dumps(ranges), encoding="ascii")
+                    result = _invoke(args, f.fake_audit)
+                    if valid:
+                        self.assertEqual(result[0], 0)
+                    else:
+                        self.assertEqual(result, (1, "", f"frico bootimg: {_POLICY}\n"))
 
 
 if __name__ == "__main__":

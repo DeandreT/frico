@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use artifact_integrity::fdt::{self, FdtError, Limits, ParsedFdt};
+use artifact_integrity::fdt::{self, FdtError, Limits, Node, ParsedFdt};
 
 use crate::layout::Span;
 use crate::payload::boot_args;
@@ -425,6 +425,95 @@ pub(crate) fn check_dtb(data: &[u8], compare_final: bool) -> Result<Dtb> {
     })
 }
 
+fn enabled(node: &Node<'_>) -> bool {
+    matches!(
+        prop(&node.properties, "status", b"okay\0"),
+        b"okay\0" | b"ok\0"
+    )
+}
+
+// Index references once. Linux accepts either spelling and uses the first
+// nonzero value. A conflicting alias or duplicate cannot identify a provider.
+fn handles(tree: &ParsedFdt<'_>) -> BTreeMap<u32, Option<usize>> {
+    let mut map = BTreeMap::new();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        let props = &node.properties;
+        let primary = props.get("phandle");
+        let legacy = props.get("linux,phandle");
+        let ambiguous = primary.is_some() && legacy.is_some() && primary != legacy;
+        for raw in [primary, legacy].into_iter().flatten() {
+            if let Some(bytes) = raw.first_chunk::<4>() {
+                let key = u32::from_be_bytes(*bytes);
+                let valid = !ambiguous && raw.len() == 4 && !matches!(key, 0 | u32::MAX);
+                let entry = map.entry(key).or_insert(Some(index));
+                if !valid || *entry != Some(index) {
+                    *entry = None;
+                }
+            }
+        }
+    }
+    map
+}
+
+fn check_usb(tree: &ParsedFdt<'_>, refs: &BTreeMap<u32, Option<usize>>) -> Result<()> {
+    const WRAPPER: &str = "handoff DTB: required Phoenix USB wrapper is missing or changed";
+    const PATH: &str = "handoff DTB: required Phoenix USB2 controller or PHY is missing or changed";
+    // check_shutdown already requires an available root and soc@0.
+    let soc = tree.node(&["soc@0"]).ok_or(Error(PATH))?;
+    let wrapper = tree.node(&["soc@0", "usb@a6f8800"]).ok_or(Error(WRAPPER))?;
+    let props = &wrapper.properties;
+    require(
+        enabled(wrapper)
+            && prop(props, "compatible", b"") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+            && props
+                .get("qcom,select-utmi-as-pipe-clk")
+                .is_some_and(|v| v.is_empty()),
+        WRAPPER,
+    )?;
+    // Legacy glue takes the first compatible direct child, even if disabled.
+    let mut matches = wrapper
+        .children
+        .values()
+        .map(|&i| &tree.nodes[i])
+        .filter(|n| {
+            prop(&n.properties, "compatible", b"")
+                .split(|&b| b == 0)
+                .any(|s| s.eq_ignore_ascii_case(b"snps,dwc3"))
+        });
+    let core = matches.next().ok_or(Error(PATH))?;
+    let props = &core.properties;
+    require(
+        matches.next().is_none()
+            && core.name == "usb@a600000"
+            && enabled(core)
+            && prop(props, "compatible", b"") == b"snps,dwc3\0"
+            && prop(props, "dr_mode", b"") == b"peripheral\0"
+            && prop(props, "maximum-speed", b"") == b"high-speed\0"
+            && !props.contains_key("usb-role-switch")
+            && !core
+                .children
+                .keys()
+                .any(|name| name.split('@').next() == Some("ports"))
+            && prop(props, "phy-names", b"") == b"usb2-phy\0",
+        PATH,
+    )?;
+    let handle = u32::from_be_bytes(
+        prop(props, "phys", b"")
+            .try_into()
+            .map_err(|_| Error(PATH))?,
+    );
+    let &index = soc.children.get("phy@88e3000").ok_or(Error(PATH))?;
+    let phy = &tree.nodes[index];
+    require(
+        refs.get(&handle) == Some(&Some(index))
+            && enabled(phy)
+            && prop(&phy.properties, "compatible", b"")
+                == b"qcom,sm8250-usb-hs-phy\0qcom,usb-snps-hs-7nm-phy\0"
+            && prop(&phy.properties, "#phy-cells", b"") == 0u32.to_be_bytes(),
+        PATH,
+    )
+}
+
 pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
     let parsed = fdt::parse(data, fdt_limits()).map_err(map_handoff_fdt_error)?;
 
@@ -653,19 +742,9 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
     )?;
 
     check_shutdown(&parsed)?;
-    thermal::check(&parsed)?;
-    // The pinned legacy glue binds via qcom,dwc3 and creates the DWC3 child.
-    require(
-        parsed.node(&["soc@0", "usb@a6f8800"]).is_some_and(|usb| {
-            let props = &usb.properties;
-            matches!(prop(props, "status", b"okay\0"), b"okay\0" | b"ok\0")
-                && prop(props, "compatible", b"") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
-                && props
-                    .get("qcom,select-utmi-as-pipe-clk")
-                    .is_some_and(|v| v.is_empty())
-        }),
-        "handoff DTB: required Phoenix USB wrapper is missing or changed",
-    )?;
+    let refs = handles(&parsed);
+    thermal::check(&parsed, &refs)?;
+    check_usb(&parsed, &refs)?;
     Ok(HandoffDtb {
         byte_len: data.len(),
         initrd,
