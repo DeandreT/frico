@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: MIT
+"""Query the full OS on the Phoenix root port after feed() has returned."""
+
+import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+import json
+import os
+import re
+import secrets
+import select
+import termios
+import time
+import tty
+
+
+@contextmanager
+def _raw(fd: int) -> Iterator[None]:
+    original = termios.tcgetattr(fd) if os.isatty(fd) else None
+    blocking = os.get_blocking(fd)
+    try:
+        if original is not None:
+            tty.setraw(fd, termios.TCSANOW)
+        os.set_blocking(fd, False)
+        yield
+    finally:
+        os.set_blocking(fd, blocking)
+        if original is not None:
+            termios.tcsetattr(fd, termios.TCSANOW, original)
+
+
+def _send(fd: int, data: bytes, deadline: float) -> None:
+    while data:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([], [fd], [], left)[1]:
+            raise TimeoutError("Phoenix write timed out")
+        written = os.write(fd, data)
+        if not written:
+            raise OSError("Phoenix disconnected")
+        data = data[written:]
+
+
+def _query(
+    fd: int, timeout: float, request_reboot: bool, kind: bytes = b"STATUS"
+) -> str:
+    token = secrets.token_hex(8).encode("ascii")
+    response = re.compile(
+        rb"FRICO_OS_V1 " + token + rb" pid1=systemd state="
+        rb"(initializing|starting|running|degraded|maintenance|stopping|offline)"
+    )
+    if kind != b"STATUS":
+        response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
+    deadline = time.monotonic() + timeout
+    retry = 0
+    line = bytearray()
+    with _raw(fd):
+        while (now := time.monotonic()) < deadline:
+            if now >= retry:
+                # Finish any stale partial line on a re-opened transport.
+                _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
+                retry = now + (1 if kind == b"STATUS" else 12)
+            if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                continue
+            data = os.read(fd, 512)
+            if not data:
+                raise OSError("Phoenix disconnected")
+            for byte in data:
+                if byte == 10:
+                    match = response.fullmatch(bytes(line))
+                    line.clear()
+                    if match:
+                        if request_reboot:
+                            _send(
+                                fd, b"FRICO_OS_REBOOT_NORMAL " + token + b"\n", deadline
+                            )
+                        return match[1].decode("ascii")
+                elif len(line) < 1024:
+                    line.append(byte)
+                else:
+                    line[0] = 0
+    raise TimeoutError("no matching Phoenix systemd status")
+
+
+def status(fd: int, timeout: float = 120) -> str:
+    return _query(fd, timeout, False)
+
+
+def reboot(fd: int, timeout: float = 10) -> str:
+    """Return the observed state before sending the normal reboot request."""
+    return _query(fd, timeout, True)
+
+
+_FIELDS = ("ActiveState", "SubState", "Result")
+_VALID = (
+    "active inactive failed activating deactivating reloading refreshing maintenance missing unknown",
+    "running plugged tentative exited dead failed condition start-pre start start-post reload stop stop-post auto-restart auto-restart-queued stop-sigterm stop-sigkill final-sigterm final-sigkill cleaning unknown",
+    "success resources protocol timeout exit-code signal core-dump watchdog start-limit-hit oom-kill exec-condition assert condition unknown",
+)
+
+
+def _summary(data: str, units: str, flags: str) -> dict[str, object]:
+    *values, bits = data.split(" ")
+    out: dict[str, object] = {}
+    for key, value in zip(units.split(), values, strict=True):
+        *fields, code = value.split("/")
+        if code != "?" and (not code.isdecimal() or len(code) > 3 or int(code) > 255):
+            raise ValueError("unexpected exit status")
+        if any(v not in valid.split() for v, valid in zip(fields, _VALID, strict=True)):
+            raise ValueError("unexpected service state")
+        record: dict[str, object] = dict(zip(_FIELDS, fields, strict=True))
+        if key not in ("adsp", "audiopd", "audio"):
+            record["ExecMainStatus"] = None if code == "?" else int(code)
+        out[key] = record
+    for key, bit in zip(flags.split(), bits, strict=True):
+        out[key] = {"0": False, "1": True, "?": None}[bit]
+    return out
+
+
+def audio(fd: int, timeout: float = 30) -> dict[str, object]:
+    return _summary(
+        _query(fd, timeout, False, b"AUDIO"),
+        "adsp audiopd audio",
+        "wpctl_ok speaker_present speaker_default mic_present mic_default auto_null_present",
+    )
+
+
+def services(fd: int, timeout: float = 30) -> dict[str, object]:
+    return _summary(
+        _query(fd, timeout, False, b"SERVICES"),
+        "display_manager imu fan battery_guard persist wlan0 wifi_mac network_manager "
+        "wpa_supplicant resolved hci0 bluetooth_mac bluetooth iwd gamescope steamvr steam",
+        "msm_render bonded_panel",
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("acm")
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--reboot", action="store_true")
+    parser.add_argument("--services", action="store_true")
+    parser.add_argument("--audio", action="store_true")
+    args = parser.parse_args()
+    fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        state = status(fd, args.timeout)
+        print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
+        if args.services:
+            print(json.dumps(services(fd)), flush=True)
+        if args.audio:
+            print(json.dumps(audio(fd)), flush=True)
+        if args.reboot:
+            reboot(fd)
+            print("Normal reboot requested; verify the next boot separately.")
+    finally:
+        os.close(fd)

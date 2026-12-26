@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+import tempfile
+import termios
+import unittest
+from unittest.mock import patch
+
+import client
+
+
+def exercise_pty() -> None:
+    signal.alarm(12)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "full"))
+    from feed import feed
+
+    original = termios.tcgetattr(0)
+    with tempfile.TemporaryDirectory() as directory:
+        stream = Path(directory) / "root"
+        stream.write_bytes(b"bytes")
+        feed(0, stream, "a" * 64)
+    assert termios.tcgetattr(0) == original
+    assert client.status(0, 4) == "degraded"
+    assert termios.tcgetattr(0) == original
+    audio = client.audio(0, 3)
+    assert audio["audiopd"] == {
+        "ActiveState": "failed",
+        "SubState": "failed",
+        "Result": "exit-code",
+    }
+    assert audio["speaker_default"] is True and audio["mic_default"] is False
+    services = client.services(0, 3)
+    assert services["msm_render"] is True and services["bonded_panel"] is None
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 0000000000000000\n")
+    os.write(0, b"FRICO_PID1_REBOOT_NORMAL\n" + b"x" * 300 + b"\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\r\n")
+    assert client.reboot(0, 3) == "degraded"
+
+
+class ClientTests(unittest.TestCase):
+    def test_stale_and_malformed_records_never_request_reboot(self) -> None:
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            guest.sendall(
+                b"FRICO_ROOT_VERIFIED\n"
+                b"FRICO_OS_V1 bbbbbbbbbbbbbbbb pid1=systemd state=running\n"
+                b"FRICO_OS_V1 aaaaaaaaaaaaaaaa pid1=systemd state=secret\n"
+                b"FRICO_OS_V1 aaaaaaaaaaaaaaaa pid1=other state=running\n"
+            )
+            with self.assertRaises(TimeoutError):
+                client.reboot(host.fileno(), 0.05)
+            self.assertEqual(guest.recv(512), b"\nFRICO_OS_STATUS aaaaaaaaaaaaaaaa\n")
+            self.assertTrue(os.get_blocking(host.fileno()))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["pty"]:
+        exercise_pty()
+    else:
+        unittest.main()
