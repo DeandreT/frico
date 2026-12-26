@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import importlib
 import json
 import os
@@ -21,6 +22,7 @@ _ROOT = _HERE.parents[1]
 sys.path[:0] = [str(_HERE), str(_ROOT / "src"), str(_ROOT)]
 
 import _bridge
+import _thermal_fixture as thermal
 import test_bootimg as base_tests
 
 from frico import _engine
@@ -76,6 +78,7 @@ def _handoff_dtb(
     hold_reg: bytes | None = struct.pack(">QQ", 0xC264000, 4),
     translation: bytes = struct.pack(">QQQ", 0, 0, 1 << 36),
     competing: bytes | None = None,
+    sensors: thermal.Thermal | None = None,
 ) -> bytes:
     """Build a synthetic, nonbootable packaged or final v17 FDT."""
     strings = bytearray()
@@ -181,6 +184,8 @@ def _handoff_dtb(
         prop(b"compatible", competing)
         prop(b"status", b"disabled\0")
         emit(cells(2))
+    sensors = sensors or thermal.Thermal()
+    sensors.root.emit(node, prop, lambda: emit(cells(2)))
     node(b"psci")
     prop(b"compatible", b"arm,psci-1.0\0")
     prop(b"method", method)
@@ -192,6 +197,7 @@ def _handoff_dtb(
     prop(b"#size-cells", cells(2))
     prop(b"ranges", translation)
     prop(b"status", bus_status)
+    sensors.soc.emit(node, prop, lambda: emit(cells(2)))
     if hold_reg is not None:
         node(b"restart@c264000")
         prop(b"compatible", b"qcom,pshold\0")
@@ -253,7 +259,7 @@ class HandoffDtbWrapperTests(unittest.TestCase):
     def _exact_refusal(self, result: tuple[int, str, str], detail: str) -> None:
         self.assertEqual(result, (1, "", f"frico bootimg: {detail}\n"))
 
-    def test_shutdown_declarations_only_gate_final_tree_comparison(self) -> None:
+    def test_safety_declarations_only_gate_final_tree_comparison(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             f = Fixture(root)
@@ -285,8 +291,18 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 )
                 return _invoke([*args, "--handoff-dtb", str(final)], f.fake_audit)
 
-            good = _handoff_dtb(initrd=span, banks=banks)
+            tree = partial(_handoff_dtb, initrd=span, banks=banks)
+            good = tree()
             self.assertEqual(compare(good)[0], 0)
+            for sensors in thermal.accepted():
+                self.assertEqual(compare(tree(sensors=sensors))[0], 0)
+            for case, sensors in thermal.refusals():
+                with self.subTest(thermal=case):
+                    changed = tree(sensors=sensors)
+                    if case == "aoss":
+                        self.assertNotEqual(good, changed)
+                        self.assertEqual(len(good), len(changed))
+                    self._exact_refusal(compare(changed), thermal.ERROR)
             hvc = good.replace(b"smc\0", b"hvc\0")
             self.assertNotEqual(good, hvc)
             self.assertEqual(len(good), len(hvc))
@@ -298,34 +314,20 @@ class HandoffDtbWrapperTests(unittest.TestCase):
                 good.replace(b"qcom,pshold", b"qcom,absent"),
                 good.replace(b"simple-bus", b"other-bus!"),
                 good.replace(b"restart@", b"renamed@"),
-                _handoff_dtb(initrd=span, banks=banks, method=b"smc\0hvc\0"),
-                _handoff_dtb(initrd=span, banks=banks, psci_status=b"disabled\0"),
-                _handoff_dtb(initrd=span, banks=banks, bus_status=b"disabled\0"),
-                _handoff_dtb(initrd=span, banks=banks, hold_status=b"disabled\0"),
-                _handoff_dtb(initrd=span, banks=banks, hold_reg=None),
-                _handoff_dtb(initrd=span, banks=banks, hold_reg=bytes(16)),
-                _handoff_dtb(
-                    initrd=span, banks=banks, hold_reg=struct.pack(">QQ", 0xC264000, 8)
-                ),
-                _handoff_dtb(
-                    initrd=span,
-                    banks=banks,
-                    hold_reg=struct.pack(">QQ", 0xC264000, 4) * 2,
-                ),
-                _handoff_dtb(
-                    initrd=span, banks=banks, hold_reg=struct.pack(">QQ", 4, 4)
-                ),
-                _handoff_dtb(initrd=span, banks=banks, translation=bytes(24)),
-                _handoff_dtb(
-                    initrd=span,
-                    banks=banks,
-                    translation=struct.pack(">QQQ", 0, 4, 1 << 36),
-                ),
-                _handoff_dtb(initrd=span, banks=banks, competing=b"arm,psci\0"),
-                _handoff_dtb(initrd=span, banks=banks, competing=b"arm,psci-0.2\0"),
-                _handoff_dtb(
-                    initrd=span, banks=banks, competing=b"other\0qcom,pshold\0"
-                ),
+                tree(method=b"smc\0hvc\0"),
+                tree(psci_status=b"disabled\0"),
+                tree(bus_status=b"disabled\0"),
+                tree(hold_status=b"disabled\0"),
+                tree(hold_reg=None),
+                tree(hold_reg=bytes(16)),
+                tree(hold_reg=struct.pack(">QQ", 0xC264000, 8)),
+                tree(hold_reg=struct.pack(">QQ", 0xC264000, 4) * 2),
+                tree(hold_reg=struct.pack(">QQ", 4, 4)),
+                tree(translation=bytes(24)),
+                tree(translation=struct.pack(">QQQ", 0, 4, 1 << 36)),
+                tree(competing=b"arm,psci\0"),
+                tree(competing=b"arm,psci-0.2\0"),
+                tree(competing=b"other\0qcom,pshold\0"),
             ):
                 self._exact_refusal(compare(changed), _SHUTDOWN)
 
@@ -1046,6 +1048,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             rd_end = rd_start + rd_len
             dts = f.root / "realistic-final-do-not-echo.dts"
             compiled = f.root / "realistic-final-do-not-echo.dtb"
+            sensors = thermal.Thermal(20)
             dts.write_text(
                 f"""/dts-v1/;
 /memreserve/ 0x0000000100900000 0x0000000000001000;
@@ -1057,6 +1060,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
     #address-cells = <2>;
     #size-cells = <2>;
 
+    {sensors.root.dts()}
     chosen {{
         bootargs = "rdinit=/init debugfs=off loglevel=7";
         linux,initrd-start = <0x{(rd_start >> 32):08x} 0x{(rd_start & 0xFFFFFFFF):08x}>;
@@ -1104,6 +1108,7 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         #address-cells = <2>;
         #size-cells = <2>;
         ranges = <0 0 0 0 0x10 0>;
+        {sensors.soc.dts()}
         restart@c264000 {{
             compatible = "qcom,pshold";
             reg = <0 0xc264000 0 4>;
