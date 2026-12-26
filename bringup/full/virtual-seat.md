@@ -163,3 +163,81 @@ monotonic timestamps across relogins: a new session can replace a timed-out
 one. `start-pre` alone says nothing about forward progress. Check the
 OpenXR link, `vrstartup`, `vrserver`, service main timestamps and logs
 before diagnosing a failure. Remove private fixture outputs after review.
+
+## Isolate a native Steam exit
+
+Keep the shipped client, offline loopback and normal login. Run the
+following comparisons serially. To reuse provisioning, add `virtio_blk`
+to the early module list and attach a new private disk:
+
+```bash
+test ! -e home.img && mkfs.ext4 -q -m 0 -L SEAT475 home.img 4G
+```
+
+Add `-drive if=none,id=home,file=home.img,format=raw` and
+`-device virtio-blk-pci,drive=home` to QEMU. On a base with the compressed
+home service, replace only its guest `ExecStart` using
+`extra/private/etc/systemd/system/frico-compressed-home.service.d/99-checkpoint.conf`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/bash -ec 'test "$(findmnt -n -M /home -o FSTYPE)" = tmpfs && test "$(blkid -s LABEL -o value /dev/vda)" = SEAT475 && mount -t ext4 -o nodev,nosuid /dev/vda /home'
+```
+
+Confirm `/dev/vda` backs `/home` in the observer. Allow up to 480 seconds
+for Steam's start job under TCG. After the health check writes its marker,
+reboot normally, wait for QEMU to exit and verify the filesystem is clean
+with `dumpe2fs -h home.img`. For every subsequent boot append `,snapshot=on`
+to the **home** drive and keep temporary files inside the private directory.
+Do not use a signed-in home or an updater disk.
+
+For the control, keep Zink and set
+`Environment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-use-vulkan"`
+in the guest Steam service drop-in. The launcher redirects errors to
+`~/.local/share/Steam/logs/steam_output.log`. A retry can replace this
+file. Append this diagnostic to the same `[Service]` section to report
+only known errors before restart:
+
+```ini
+ExecStopPost=-/usr/bin/grep -Fo -e "XOpenDisplay failed" -e "unable to open display" -e "glXChooseVisual failed" %h/.local/share/Steam/logs/steam_output.log
+```
+
+Correlate the user journal with the Gamescope and Xwayland PIDs, Steam's
+main start timestamp and its exit status. A failed `vrstartup` pre-start
+skips `ExecStop=…vrstartup -shutdown`. `ExecStopPost` still runs, starting
+with health tracking. A timeout there does not prove that the subsequent
+`displays_turn_off_drm_master` command ran. That helper targets MSM DSI.
+
+On this image, `gamescope-session.service` declares `PartOf=steamvr.service`.
+When systemd retries SteamVR, it stops Gamescope and its X servers. Steam
+can lose an existing connection or try to open the display between servers.
+To test this, add **only** `Restart=no` to the guest SteamVR `[Service]`
+section. Leave its initial attempt, cleanup, dependencies and failure
+visible. Check for the same live Steam PID across several former retry
+intervals, a live `steamwebhelper`, and `Before Login total time` in
+`webhelper_js.txt` under the Steam logs directory. `NoLAN` in
+`connection_log.txt` is expected offline.
+Check current-run entries only; the disk can contain earlier logs.
+
+To test rendering separately, keep that single SteamVR attempt and change
+only the guest **Steam** service, replacing its previous client flags:
+
+```ini
+UnsetEnvironment=GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
+Environment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-disable-gpu -cef-disable-gpu-compositing"
+```
+
+Compare the mapped Steam window on both X servers with account-free setup
+controls at matching geometry. Check the redirected pixmap with
+`XCompositeNameWindowPixmap` and `XGetImage` if the ordinary window read
+is black. Keep only aggregate measurements. A live helper, pre-login
+JavaScript or a nonuniform frame alone cannot identify setup controls.
+Even a matching window says nothing about headset presentation.
+Keep automatic VR recovery and hardware rendering intact on physical images.
+
+If the service exits with `status=7/BUS`, record it separately from an
+exit with status 1. Check `/dev/shm`, `/tmp`, home free space, guest memory
+and swap before attributing a signal to resource exhaustion. A later
+out-of-memory report during `swapoff` only establishes a shutdown failure.
+Require the normal reboot marker even if QEMU returns zero.
