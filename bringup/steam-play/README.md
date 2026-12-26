@@ -35,6 +35,11 @@ does not install Proton, register an app, or set a default tool.
 
 ## Opt in
 
+For **persistent Phoenix media**, follow the
+[state installation recipe](PERSISTENT.md). This installs both the desktop
+layer and these launchers on the state volume. Skip the separate overlay
+option below in that case.
+
 Use a private ARM64 image with the [Wine desktop layer](../../vm/guest-wine-desktop/README.md)
 and its matching native libraries. The overlay expects `/usr/bin/FEX`,
 `/rootfs` and `/usr/bin/frico-wine` from that layer; it does not unpack

@@ -155,7 +155,10 @@ def pack(
     overlays: list[Path],
     state_gib: int | None = None,
     state_spec: Path | None = None,
+    wine_desktop: Path | None = None,
 ) -> None:
+    if wine_desktop is not None and state_gib is None:
+        raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
     if persistent and kind != "btrfs":
         raise ValueError("persistent mode needs a Frame Btrfs root")
@@ -224,7 +227,7 @@ def pack(
             archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
     if persistent:
         if state_gib is not None:
-            state = prepare(root, output, state_gib, pin)
+            state = prepare(root, output, state_gib, pin, wine_desktop)
         else:
             assert state_spec is not None
             state = reuse(root, state_spec)
@@ -312,6 +315,11 @@ if __name__ == "__main__":
     parser.add_argument("--overlay", action="append", type=Path, default=[])
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
     parser.add_argument("--raw", action="store_true")
+    parser.add_argument(
+        "--wine-desktop",
+        type=Path,
+        help="seed fresh state with the pinned Wine desktop export and Steam Play tools",
+    )
     state_options = parser.add_mutually_exclusive_group()
     state_options.add_argument(
         "--state-gib",
@@ -337,4 +345,5 @@ if __name__ == "__main__":
         args.overlay,
         args.state_gib,
         args.state_spec,
+        args.wine_desktop,
     )

@@ -1,17 +1,60 @@
 # SPDX-License-Identifier: MIT
 """Host-only persistent image tests."""
 
+import gzip
 import hashlib
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 from pack import entries, persistent_home
-from storage import prepare, reuse, verity_digest
+from storage import prepare, reuse, seed_desktop, verity_digest
 
 
 class StorageTests(unittest.TestCase):
+    def test_seed_desktop(self) -> None:
+        raw = encode_cpio_newc(
+            [
+                CpioEntry(name, 0o40755)
+                for name in ("usr", "usr/bin", "usr/share", "usr/share/licenses")
+            ]
+            + [
+                CpioEntry("usr/bin/FEX", 0o100755, b"fixture"),
+                CpioEntry("usr/share/licenses/test", 0o100644, b"notice"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            content = directory / "content"
+            content.mkdir()
+            layer = directory / "layer.gz"
+            layer.write_bytes(gzip.compress(raw))
+            with self.assertRaisesRegex(ValueError, "unexpected Wine"):
+                seed_desktop(content, layer)
+            self.assertFalse((content / "upper").exists())
+            with (
+                patch("storage.DESKTOP_SIZE", len(raw) - 1),
+                self.assertRaisesRegex(ValueError, "oversized"),
+            ):
+                seed_desktop(content, layer)
+            with patch("storage.DESKTOP_SHA256", hashlib.sha256(raw).hexdigest()):
+                seed_desktop(content, layer)
+                with self.assertRaises(FileExistsError):
+                    seed_desktop(content, layer)
+            usr = content / "upper/usr"
+            self.assertFalse((usr / "share/licenses").exists())
+            self.assertEqual(
+                (usr / "share/frico-wine-licenses/test").read_bytes(), b"notice"
+            )
+            self.assertEqual((usr / "bin/FEX").stat().st_mode, 0o100755)
+            self.assertEqual((usr / "local/bin/frico-fex").stat().st_mode, 0o100755)
+            tool = usr / "local/share/steam/compatibilitytools.d/frico-wine-fex"
+            self.assertEqual((tool / "frico-wine-tool").stat().st_mode, 0o100755)
+            self.assertEqual((tool / "compatibilitytool.vdf").stat().st_mode, 0o100644)
+
     def test_repack_requires_same_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             image = Path(tmp) / "root"
