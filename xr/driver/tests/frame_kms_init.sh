@@ -1,0 +1,82 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+# PID 1 for the disposable QEMU guest only. No block device is writable.
+[ "$$" = 1 ] && [ -f /frico-virt-initrd ] || exit 1
+export PATH=/bin
+busybox mount -t proc proc /proc || exit 1
+busybox --install -s /bin
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1 </dev/null
+trap 'echo "FRAME finish $?"; poweroff -f' EXIT
+set -e
+date -s "@$(cat /epoch)"
+ip link set lo up
+for m in /modules/*; do insmod "$m"; done
+sleep 1
+echo "FRAME-NVME-RO $(cat /sys/block/nvme0n1/ro)"
+grep -qx connected /sys/class/drm/card0-Virtual-1/status
+# QEMU enforces readonly=on on the backing file. NVMe namespace flags
+# need not mirror that host setting. Check the guest mount independently.
+mount -t btrfs -o ro,rescue=nologreplay /dev/nvme0n1 /base
+grep -q ' /base btrfs ro,' /proc/mounts
+mkdir /rw
+mount -t tmpfs tmpfs /rw
+mkdir /rw/upper /rw/work
+mount -t overlay overlay -o lowerdir=/base,upperdir=/rw/upper,workdir=/rw/work /guest
+cd /guest
+mount -o bind /proc proc
+mount -o bind /sys sys
+mount -o bind /dev dev
+ln -sf /proc/self/fd dev/fd
+ln -sf /proc/self/fd/0 dev/stdin
+ln -sf /proc/self/fd/1 dev/stdout
+ln -sf /proc/self/fd/2 dev/stderr
+mkdir -p dev/shm dev/pts run/user/1000 tmp/.X11-unix home/steamos
+mount -t tmpfs tmpfs dev/shm
+mount -t tmpfs tmpfs home/steamos
+mount -t devpts devpts dev/pts
+chmod 1777 tmp tmp/.X11-unix dev/shm
+cp /session /reap /probe /lvp.json run/
+touch run/frico-display-guest
+cp /extra/* usr/lib/
+mv usr/lib/swrast_dri.so usr/lib/dri/
+ln -sfn swrast_dri.so usr/lib/dri/zink_dri.so
+cp -a /board/* ./
+chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000 /dev/dri/card0 /dev/dri/renderD128
+if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
+chroot . /usr/bin/chmod 700 /run/user/1000
+chroot . /usr/bin/dbus-uuidgen >etc/machine-id
+mkdir -p run/dbus
+chroot . /usr/bin/dbus-daemon --system --fork --nopidfile
+cat >etc/X11/frico.conf <<'EOF'
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoAddGPU" "false"
+    Option "AllowMouseOpenFail" "true"
+EndSection
+Section "Device"
+    Identifier "virtio"
+    Driver "modesetting"
+    Option "kmsdev" "/dev/dri/card0"
+    Option "AccelMethod" "none"
+    Option "ShadowFB" "true"
+EndSection
+EOF
+chroot . /bin/bash -ec '
+export XAUTHORITY=/run/user/1000/auth
+touch "$XAUTHORITY"
+xauth add :0 . "$(mcookie)"
+chown 1000:1000 "$XAUTHORITY"
+chmod 600 "$XAUTHORITY"
+exec /usr/lib/Xorg :0 -config /etc/X11/frico.conf -auth "$XAUTHORITY" -nolisten tcp -noreset -novtswitch -sharevts vt7 -logfile /run/xorg.log
+' >run/xout 2>&1 &
+xp=$!
+for n in $(seq 1 25); do
+    if chroot . /usr/bin/env DISPLAY=:0 XAUTHORITY=/run/user/1000/auth /usr/bin/xdpyinfo >/dev/null 2>&1; then break; fi
+    kill -0 "$xp" 2>/dev/null || break
+    sleep 1
+done
+chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos USER=steamos LOGNAME=steamos LANG=C.UTF-8 \
+    XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
+    /usr/bin/dbus-run-session -- /run/reap

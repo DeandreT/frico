@@ -24,3 +24,22 @@ With the firmware loaded, `pico4-vulkan-test` exercises offscreen rendering
 and pixel readback. Only a live session can establish that the compositor
 acquires the display, both eyes show the expected image, and standby and
 wake restore it. The Phoenix kernel has no virtio GPU driver in QEMU.
+
+## Direct display prerequisites
+
+The backlight rule does not probe the DSI connector. Check the
+`bonded_panel` and `msm_render` [root status fields](../root-status/README.md)
+before attributing a startup failure to OpenVR. On mainline MSM a connector
+can remain unprobed until a DRM master queries it. Upstream supplies a
+[panel probe unit](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-base/pico4-panel-probe.service)
+for systems without a boot splash. Do not assume the Frame image runs it.
+An unknown status, no modes or a fallback 1024×768 mode leaves this prerequisite
+unresolved. A connected bonded DSI output should advertise 4320×2160.
+
+The [graphics checks](../../graphics/README.md) distinguish a cached sysfs
+mode from live 72/90 Hz enumeration and Turnip's direct-display extensions.
+SteamVR needs access to the matching DRM primary and render nodes and an
+available display. Its compositor owns the panel; Gamescope consumes OpenVR.
+The PICO swapchain layer handles image usage and pacing. It cannot create a
+display or provide a missing Vulkan extension. Keep the virtual
+[KMS control](../../xr/driver/FRAME_KMS.md) separate from board readiness.

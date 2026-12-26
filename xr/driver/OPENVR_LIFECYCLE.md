@@ -163,6 +163,9 @@ shutdown alone cannot establish provider cleanup. Inspect compositor startup
 separately; pose availability
 does not establish presentation, physical tracking or stock package activation.
 
+For an active DRM connector, independent server control and kernel exit
+statuses, use the [private virtio KMS procedure](FRAME_KMS.md).
+
 ## Stock and repaired simulation diagnostics
 
 This separate opt-in diagnostic exercises the ARM64 Monado SteamVR plugin
