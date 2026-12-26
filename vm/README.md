@@ -12,6 +12,7 @@ Offline workflows:
 6. **[Optional visible OpenXR stereo](GUEST_XR_VISIBLE.md):** Checks both eye patterns in a stock Gamescope screenshot during live Monado XCB projection in the ARM64 guest.
 7. **[Guarded Wine Vulkan fixture](guest-fex-wine-vulkan/README.md):** Explicitly select a source-built FEX host thunk for a fixed offscreen AMD64 PE and two omission controls. Guest execution requires a separate flag.
 8. **[Wine desktop layer](guest-wine-desktop/README.md):** Add x86-64 X11 and font support to an ARM64 Gamescope image, or exercise the launcher with a Windows window and independently checked text and tiles.
+9. **[Direct3D 9 layer](guest-wine-d3d9/README.md):** Add x64 DXVK to the Wine desktop and check depth-tested geometry in an independent Gamescope screenshot.
 
 ## Scope & Isolation
 

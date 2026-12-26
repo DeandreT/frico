@@ -6,7 +6,15 @@ const FEX: &str = "/usr/bin/FEX";
 const READY: &str = "/run/gfx/painted";
 
 fn translated(display: &str) -> Command {
-    let mut cmd = command("/usr/bin/frico-wine");
+    let mut cmd = command(if cfg!(feature = "wine-d3d9") {
+        "/usr/bin/frico-wine-d3d9"
+    } else {
+        "/usr/bin/frico-wine"
+    });
+    // TCG + Lavapipe can spend more than five seconds on one submission.
+    // Keep the guest deadlines while DXVK waits for actual GPU completion.
+    #[cfg(feature = "wine-d3d9")]
+    cmd.env("DXVK_CONFIG", "d3d9.reproducibleCommandStream = True");
     cmd.current_dir("/")
         .env("DISPLAY", display)
         .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
@@ -40,6 +48,7 @@ pub fn launch() -> ExitCode {
             .is_ok_and(|s| s.success())
         || fs::write("/run/gfx/done", b"ok").is_err()
     {
+        let _ = fs::write("/run/gfx/failed", b"failed");
         return ExitCode::FAILURE;
     }
     std::thread::sleep(Duration::from_secs(45));
@@ -86,6 +95,31 @@ impl Live {
                 return Err(path);
             }
         }
+        #[cfg(feature = "wine-d3d9")]
+        {
+            let mapped = |path: &str| {
+                maps.split(|b| *b == b'\n')
+                    .any(|l| l.rsplit(|b| *b == b' ').next() == Some(path.as_bytes()))
+            };
+            for path in [
+                "/usr/lib/frico/dxvk/d3d9.dll",
+                "/usr/lib/wine/x86_64-unix/winevulkan.so",
+                "/rootfs/usr/lib/libvulkan.so.1",
+                "/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so",
+                "/usr/lib/libvulkan.so.1.4.370",
+                "/usr/lib/libvulkan_lvp.so",
+            ] {
+                if !mapped(path) {
+                    return Err(path);
+                }
+            }
+            // DXVK loads winevulkan directly, with vulkan-1 as a fallback.
+            if !mapped("/usr/lib/wine/x86_64-windows/winevulkan.dll")
+                && !mapped("/run/gfx/home/.frico-wine-d3d9/drive_c/windows/system32/winevulkan.dll")
+            {
+                return Err("winevulkan.dll");
+            }
+        }
         Ok(())
     }
 
@@ -101,6 +135,10 @@ impl Live {
             pause_until(end);
         }
         log.drain().map_err(|_| "wine_log")?;
+        #[cfg(feature = "wine-d3d9")]
+        if log.contains("VK_ERROR_DEVICE_LOST") || log.contains("DxvkSubmissionQueue: Timeout") {
+            return Err("dxvk_device_lost");
+        }
         if log.contains("Wine cannot find the FreeType font library")
             || !owns_xwayland(&self.xwayland, game.pid())
         {
@@ -114,12 +152,23 @@ pub fn ready(game: &Process, log: &mut Log, socket: &Path, out: &mut impl Write)
     let end = Instant::now() + Duration::from_secs(385);
     while !Path::new(READY).exists() {
         running(game, log, "desktop_early_exit")?;
+        if Path::new("/run/gfx/failed").exists() {
+            return Err("wine_client_failed");
+        }
         if Instant::now() >= end {
             return Err("desktop_timeout");
         }
         pause_until(end);
     }
     running(game, log, "desktop_exited")?;
+    #[cfg(feature = "wine-d3d9")]
+    if !log.contains("Presenter: Actual swapchain properties:")
+        || !log.contains("D3D9: presented")
+        || log.contains("VK_ERROR_DEVICE_LOST")
+        || log.contains("DxvkSubmissionQueue: Timeout")
+    {
+        return Err("dxvk_swapchain");
+    }
     if !log.contains("selecting physical device 'llvmpipe (")
         || !log.contains("Starting Xwayland")
         || !fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
@@ -148,6 +197,9 @@ pub fn ready(game: &Process, log: &mut Log, socket: &Path, out: &mut impl Write)
         xwayland_args,
     };
     live.inspect(game)?;
+    #[cfg(feature = "wine-d3d9")]
+    writeln!(out, "FRICO_WINE_D3D9=DXVK,WineVulkan,FEX,X11,Lavapipe").map_err(|_| "receipt")?;
+    #[cfg(not(feature = "wine-d3d9"))]
     writeln!(out, "FRICO_WINE_DESKTOP=FEX,X11,FreeType,Fontconfig").map_err(|_| "receipt")?;
     Ok(live)
 }

@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Install only in a dedicated, newly initialized prefix.
+set -eu
+: "${HOME:?missing user home}"
+export WINEPREFIX="${FRICO_D3D9_PREFIX:-$HOME/.frico-wine-d3d9}"
+case "$WINEPREFIX" in /*) ;; *) exit 2 ;; esac
+source=/usr/lib/frico/dxvk/d3d9.dll
+target="$WINEPREFIX/drive_c/windows/system32/d3d9.dll"
+box=/usr/bin/busybox
+if [ "$#" -eq 0 ]; then
+    echo 'usage: frico-wine-d3d9 PROGRAM [ARG ...] | --wait' >&2
+    exit 2
+fi
+if [ ! -e "$WINEPREFIX" ] && [ "$1" != --wait ]; then
+    "$box" mkdir -m 700 "$WINEPREFIX"
+    /usr/bin/frico-wine wineboot.exe --init
+    /usr/bin/frico-wine --wait
+    if [ -f "$target" ]; then
+        "$box" mv "$target" "$target.wine"
+    fi
+    "$box" ln -s "$source" "$target"
+fi
+if [ ! -r "$source" ] || [ "$("$box" readlink "$target")" != "$source" ]; then
+    echo 'frico-wine-d3d9: expected a dedicated DXVK prefix' >&2
+    exit 1
+fi
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3d9=n"
+exec /usr/bin/frico-wine "$@"
