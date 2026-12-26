@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Allow the official bootstrapper on one persistent Steam service launch."""
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+def ctl(*args):
+    return subprocess.check_output(["systemctl", "--user", *args], text=True).strip()
+
+
+def extra_args():
+    env = shlex.split(ctl("show", "steam.service", "-p", "Environment", "--value"))
+    value = next((v.split("=", 1)[1] for v in env if v.startswith("STEAM_EXTRA_ARGS=")), "")
+    if not re.fullmatch(r"[-a-zA-Z0-9_ ./:=,]*", value):
+        sys.exit("Unexpected Steam launch options; leaving the session unchanged.")
+    return value.split()
+
+
+def request(runtime):
+    directory = runtime / "systemd/user/steam.service.d"
+    drop = directory / "zzzz-frico-update.conf"
+    if drop.exists() or drop.is_symlink():
+        sys.exit("Steam update override already present; leaving it untouched.")
+    if ctl("show", "steam.service", "-p", "SubState", "--value") != "running":
+        sys.exit("Wait for steam.service to be running.")
+    args = extra_args()
+    if any(arg.lower() in ("-inhibitbootstrap", "-nobootstrapperupdate") for arg in args):
+        sys.exit("Steam updates are disabled by launch options; leaving Steam running.")
+    if "-skipinitialbootstrap" not in args:
+        ctl("try-restart", "steam.service")
+        return
+    keep = [arg for arg in args if arg != "-skipinitialbootstrap"]
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w") as tmp:
+        tmp.write(f'[Service]\nEnvironment="STEAM_EXTRA_ARGS={" ".join(keep)}"\n')
+        tmp.flush()
+        # Publish the whole file without replacing another caller's request.
+        os.link(tmp.name, drop)
+        try:
+            ctl("daemon-reload")
+            if extra_args() != keep:
+                sys.exit("A conflicting Steam override prevented the update launch.")
+            ctl("try-restart", "steam.service")
+        finally:
+            drop.unlink()
+            ctl("daemon-reload")
+
+
+def main():
+    if sys.argv[1:]:
+        sys.exit("Usage: frico-steam-update")
+    home = Path("/home/steamos")
+    runtime = Path("/run/user/1000")
+    if (
+        os.getuid() != 1000
+        or Path.home() != home
+        or os.getenv("XDG_RUNTIME_DIR") != str(runtime)
+        or not Path("/run/frico-home").is_mount()
+        or not Path("/home").samefile("/run/frico-home")
+    ):
+        sys.exit("Run as steamos in the persistent Frame session.")
+    if not (home / ".local/share/Steam/.install-complete").is_file() or (
+        home / "devkit-game/devkit-steam"
+    ).exists():
+        sys.exit("Expected a provisioned, non-devkit Steam installation.")
+    # Finish removing the runtime override even if the terminal goes away.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGTERM, signal.SIGINT})
+    request(runtime)
+    print("Steam restart requested. Check the client for the update result.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        sys.exit(f"Steam update request failed: {exc}")
