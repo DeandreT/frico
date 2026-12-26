@@ -48,8 +48,11 @@ def build_native_bootstrap_initramfs(
     request_logind: bool = False,
     vendor_default: bool = False,
     gpt_root: bool = False,
+    pico_lifecycle_header: Path | None = None,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if pico_lifecycle_header is not None and not vendor_default:
+        raise NativeBootError("PICO lifecycle requires vendor default")
     if vendor_default and (
         not ephemeral_overlay
         or not request_logind
@@ -158,6 +161,13 @@ def build_native_bootstrap_initramfs(
         )
 
     run_artifacts: list[str] = []
+    if pico_lifecycle_header is not None:
+        from ._native_pico import lifecycle_payload
+
+        for item in lifecycle_payload(output_path.parent, pico_lifecycle_header):
+            entries.append(item)
+            initramfs_sources.append(item.path)
+            run_artifacts.append(item.path.replace("ephemeral-run/", "/run/", 1))
     for uname, ubody in sorted(
         _render_ephemeral_systemd_units(
             ephemeral_overlay=ephemeral_overlay,
@@ -220,6 +230,7 @@ def build_native_bootstrap_initramfs(
         | (int(xr_driver_probe_bin is not None) << 2)
         | (int(ephemeral_overlay and has_standalone_session) << 3)
         | (int(vendor_default) << 4)
+        | (int(pico_lifecycle_header is not None) << 5)
     )
     entries.extend(
         (

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import os
@@ -293,6 +294,7 @@ def verify_native_boot_inputs(
     ephemeral_overlay: bool = False,
     native_mod: ModuleType | None = None,
     system_ext4_mod: ModuleType | None = None,
+    require_pico_lifecycle: bool = False,
 ) -> NativeBootVerification:
     """Strictly read-only offline verification of a native board bundle, clean ext4, and bootstrap pins."""
     eff_manifest = (
@@ -325,6 +327,11 @@ def verify_native_boot_inputs(
         b_res = None
 
     if isinstance(b_res, dict):
+        if (
+            require_pico_lifecycle
+            and b_res.get("pico_only_driver_verified") is not True
+        ):
+            errors.append("Expected verified PICO-only driver selection")
         bundle_manifest_sha = b_res.get("manifest_sha256")
         if not b_res.get("verified"):
             for b_err in b_res.get("errors", []):
@@ -657,6 +664,7 @@ def run_native_filesystem_boot_check(
     workdir: Path | None = None,
     ephemeral_overlay: bool = False,
     vendor_default: bool = False,
+    pico_lifecycle_header: Path | None = None,
 ) -> NativeBootReport:
     """Verify an unmodified Frico native bundle + clean ext4, boot read-only under QEMU, and prove byte identity."""
     if not (1.0 <= timeout_sec <= 120.0):
@@ -667,6 +675,25 @@ def run_native_filesystem_boot_check(
         manifest if manifest is not None else load_manifest(DEFAULT_MANIFEST_PATH)
     )
 
+    if pico_lifecycle_header is not None and (
+        not vendor_default
+        or not ephemeral_overlay
+        or probe_mode != "normal"
+        or any(
+            item is not None
+            for item in (
+                manifest,
+                ext4_image,
+                ext4_manifest_path,
+                xr_probe_bin,
+                xr_driver_probe_bin,
+                qemu_bin,
+            )
+        )
+    ):
+        raise NativeBootError(
+            "PICO lifecycle requires the pinned vendor-default bundle and guest"
+        )
     ver = verify_native_boot_inputs(
         bundle_dir,
         inputs_dir,
@@ -676,6 +703,7 @@ def run_native_filesystem_boot_check(
         xr_probe_bin=xr_probe_bin,
         xr_driver_probe_bin=xr_driver_probe_bin,
         ephemeral_overlay=ephemeral_overlay,
+        require_pico_lifecycle=pico_lifecycle_header is not None,
     )
     if not ver.passed:
         raise NativeBootError(
@@ -688,6 +716,10 @@ def run_native_filesystem_boot_check(
     kernel_path = Path(ver.kernel_path)
     ext4_path = Path(ver.ext4_path)
     ext4_size_before, ext4_sha_before = ver.ext4_size_bytes, ver.ext4_sha256
+    if pico_lifecycle_header is not None:
+        from ._native_pico import require_production_image
+
+        require_production_image(ext4_size_before, ext4_sha_before)
 
     resolved_qemu = qemu_bin or shutil.which("qemu-system-aarch64")
     if not resolved_qemu:
@@ -703,11 +735,38 @@ def run_native_filesystem_boot_check(
         except OSError as exc:
             raise NativeBootError(f"Failed creating workdir {workdir}: {exc}") from exc
 
-    with tempfile.TemporaryDirectory(
-        prefix="frico-native-boot-", dir=workdir
-    ) as tmpdir:
+    with (
+        tempfile.TemporaryDirectory(prefix="frico-native-boot-", dir=workdir) as tmpdir,
+        ExitStack() as snapshots,
+    ):
         tmp_root = Path(tmpdir)
         os.chmod(tmp_root, 0o700)
+        boot_disk = ext4_path
+        if pico_lifecycle_header is not None:
+            # Never reopen caller-owned paths for execution after admission.
+            from ._package_snapshot import PackageSnapshotError, verified_package_path
+
+            try:
+                kernel_path = snapshots.enter_context(
+                    verified_package_path(
+                        kernel_path,
+                        eff_manifest.alternate_kernels["phoenix-7.2-15"].size,
+                        ver.kernel_sha256,
+                        follow_symlinks=False,
+                        directory=tmp_root,
+                    )
+                )
+                boot_disk = snapshots.enter_context(
+                    verified_package_path(
+                        ext4_path,
+                        ext4_size_before,
+                        ext4_sha_before,
+                        follow_symlinks=False,
+                        directory=tmp_root,
+                    )
+                )
+            except PackageSnapshotError as exc:
+                raise NativeBootError(str(exc)) from exc
         boot_kernel = tmp_root / "Image"
         try:
             _decompress_gzip_kernel(kernel_path, boot_kernel)
@@ -732,13 +791,14 @@ def run_native_filesystem_boot_check(
                 ver.profile_capabilities, "org.freedesktop.login1"
             ),
             vendor_default=vendor_default,
+            pico_lifecycle_header=pico_lifecycle_header,
         )
 
         cmd = build_native_boot_qemu_command(
             qemu_bin=resolved_qemu,
             kernel_path=boot_kernel,
             initramfs_path=initramfs_path,
-            ext4_root_path=ext4_path,
+            ext4_root_path=boot_disk,
             cpu=cpu,
             memory_mb=memory_mb,
             smp=smp,
@@ -747,6 +807,11 @@ def run_native_filesystem_boot_check(
         )
 
         serial = _run_native_serial(cmd, nonce=run_nonce, timeout=timeout_sec)
+        if pico_lifecycle_header is not None and _measure_native_ext4(boot_disk) != (
+            ext4_size_before,
+            ext4_sha_before,
+        ):
+            raise NativeBootError("PICO lifecycle boot disk changed")
 
     # Post-boot byte-identity check on the unmodified native ext4 disk
     ext4_size_after, ext4_sha_after = _measure_native_ext4(ext4_path)
@@ -796,6 +861,12 @@ def run_native_filesystem_boot_check(
             parsed, ver.profile_capabilities
         )
 
+    if pico_lifecycle_header is not None:
+        from ._native_pico import lifecycle_passed
+
+        checks["pico_only_lifecycle"] = lifecycle_passed(serial.console)
+        if not checks["pico_only_lifecycle"]:
+            failures = (*failures, "Unprivileged PICO-only lifecycle proof failed")
     overall_passed = bool(checks) and all(checks.values()) and len(failures) == 0
     scope_boundaries = {
         "execution_target": (
@@ -816,7 +887,9 @@ def run_native_filesystem_boot_check(
         "fake_apps_injected": False,
         "monado_service_started": False,
         "live_openxr_instance_created": False,
-        "xr_driver_init_called": False,
+        "xr_driver_init_called": False
+        if pico_lifecycle_header is None
+        else (True if checks["pico_only_lifecycle"] else None),
         "xr_basalt_tracking_api_called": False,
         "boot_ready": False,
         "suitable_for_device_deployment": False,
@@ -828,7 +901,7 @@ def run_native_filesystem_boot_check(
     return NativeBootReport(
         overall_passed=overall_passed,
         bundle_dir=str(bundle_dir),
-        kernel_path=str(kernel_path),
+        kernel_path=ver.kernel_path,
         kernel_sha256=ver.kernel_sha256,
         ext4_path=str(ext4_path),
         ext4_sha256_before=ext4_sha_before,

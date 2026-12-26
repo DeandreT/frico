@@ -48,15 +48,20 @@ pub struct Options {
     xr: bool,
     driver: bool,
     unprivileged: bool,
+    pico_lifecycle: bool,
 }
 
 impl Options {
     fn parse(bytes: &[u8]) -> BootResult<Self> {
         match bytes {
-            [flags] if *flags == 17 || (*flags < 16 && (flags & 8 == 0 || flags & 1 != 0)) => {
+            [flags]
+                if matches!(*flags, 17 | 49)
+                    || (*flags < 16 && (flags & 8 == 0 || flags & 1 != 0)) =>
+            {
                 Ok(Self {
                     overlay: flags & 1 != 0,
-                    vendor_default: *flags == 17,
+                    vendor_default: flags & 16 != 0,
+                    pico_lifecycle: *flags == 49,
                     xr: flags & 2 != 0,
                     driver: flags & 4 != 0,
                     unprivileged: flags & 8 != 0,
@@ -172,6 +177,11 @@ pub fn stage(options: Options) -> BootResult {
     for service in SERVICES
         .into_iter()
         .chain(options.unprivileged.then_some(UNPRIV))
+        .chain(
+            options
+                .pico_lifecycle
+                .then_some("frico-pico-lifecycle.service"),
+        )
     {
         copy(
             &format!("{UNIT_DIR}/{service}"),
@@ -207,6 +217,21 @@ pub fn stage(options: Options) -> BootResult {
             MAX_INIT,
             "stage_standalone_check_failed",
         )?;
+    }
+    if options.pico_lifecycle {
+        // systemd binds the guest's own /usr and /etc read-only here. Leave
+        // /sys, /mnt and device trees absent for the lifecycle sandbox.
+        let view = "/run/frico-native-check/view";
+        fs::create_dir(view).map_err(|_| "stage_view_failed")?;
+        symlink("usr/lib", format!("{view}/lib")).map_err(|_| "stage_loader_failed")?;
+        for name in ["lifecycle", "check.py", "schema.py"] {
+            copy(
+                &format!("{SCRIPT_DIR}/view/{name}"),
+                if name == "lifecycle" { 0o755 } else { 0o644 },
+                MAX_PROBE,
+                "stage_lifecycle_failed",
+            )?;
+        }
     }
     if options.xr || options.driver {
         fs::create_dir(format!("/run/{SCRIPT_DIR}/bin"))
@@ -244,7 +269,7 @@ mod tests {
         for flags in 0_u8..=255 {
             assert_eq!(
                 Options::parse(&[flags]).is_ok(),
-                flags == 17 || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
+                matches!(flags, 17 | 49) || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
             );
         }
         assert!(Options::parse(&[]).is_err());
@@ -253,7 +278,7 @@ mod tests {
 
     #[test]
     fn root_profile_selects_only_the_fixed_device() {
-        for flags in [0, 1, 2, 4, 15, 17] {
+        for flags in [0, 1, 2, 4, 15, 17, 49] {
             let options = Options::parse(&[flags]).unwrap();
             let whole = options.select_root(Err(io::ErrorKind::NotFound.into()));
             assert_eq!(whole.unwrap().source(), c"/dev/nvme0n1");

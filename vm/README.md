@@ -118,6 +118,37 @@ PYTHONPATH=vm python3 -m frico_vm run \
 
 Omitting `--enable-xr` runs the joint kernel + systemd + `ext4` + curated `target/` boot without XR binaries.
 
+## PICO-only OpenVR lifecycle in the native guest
+
+For the exact [combined FOSS image](../native/README.md#pico-only-openvr-driver-in-the-combined-ext4),
+use the paired `FRICO_RS_BIN`, native boot prerequisites, and the
+[pinned public header and ARM64 cross tools](../xr/driver/OPENVR_LIFECYCLE.md).
+The opt-in test accepts only the reviewed whole-image digest and verified
+PICO-only selection. It snapshots the pinned kernel and disk privately and
+builds the existing lifecycle probe offline for the external initramfs.
+
+```bash
+PYTHONPATH=vm:native/src python3 -B vm/tests/native_pico_qemu.py \
+  --bundle /work/native --inputs-dir /work/inputs \
+  --work-dir /work/private --openvr-header /work/openvr_driver.h
+```
+
+The vendor-default guest runs a fixed service in RAM. GNU `chroot` drops to
+numeric UID/GID 1000 with no supplementary groups before guest Python or
+the driver runs. The private view binds the guest's `/usr` and `/etc`
+read-only and omits hardware paths. Each child checks its credentials,
+zero capabilities and `no_new_privs` before exec. The receiver checks the
+kernel-supplied PID/UID/GID on each lifecycle reply.
+
+Expected results: missing settings (105), HMD absent (108) despite the
+simulation controls, no registered devices or pose callbacks, and successful
+`dlclose`. A failed `Init` never calls provider `Cleanup`. The guest checks
+direct Basalt VIT, GTK2 and IBus exports, OpenVR paths, the driver manifest,
+controller profile, both bindings and the Frame reference. The SteamVR
+remapping link stays unresolved. This does not test login, a user manager,
+hardware, tracking, or a SteamVR client. The guest must power off within
+120 seconds with both the private disk and original image unchanged.
+
 ## Unmodified Native Filesystem Boot Check (`native-boot`)
 
 Verifies booting a clean, unmodified Frico native ARM64 filesystem (`frico_system_base` + `frico_native --assemble-rootfs`) strictly read-only under QEMU `virt,gic-version=3` using the bundle's pinned `board/Image.gz` (`7.2.0-pico4`).
