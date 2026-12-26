@@ -654,6 +654,15 @@ pub(crate) fn check_handoff_dtb(data: &[u8]) -> Result<HandoffDtb> {
 
     check_shutdown(&parsed)?;
     thermal::check(&parsed)?;
+    // The pinned legacy glue binds via qcom,dwc3 and creates the DWC3 child.
+    require(
+        parsed.node(&["soc@0", "usb@a6f8800"]).is_some_and(|usb| {
+            let props = &usb.properties;
+            matches!(prop(props, "status", b"okay\0"), b"okay\0" | b"ok\0")
+                && prop(props, "compatible", b"") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+        }),
+        "handoff DTB: required Phoenix USB wrapper is missing or changed",
+    )?;
     Ok(HandoffDtb {
         byte_len: data.len(),
         initrd,

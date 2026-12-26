@@ -28,6 +28,7 @@ import test_bootimg as base_tests
 from frico import _engine
 
 _DTB = base_tests._DTB
+_USB = b"qcom,sm8250-dwc3\0qcom,dwc3\0"
 Fixture = base_tests.Fixture
 _invoke = base_tests._invoke
 _run = base_tests._run
@@ -79,6 +80,8 @@ def _handoff_dtb(
     translation: bytes = struct.pack(">QQQ", 0, 0, 1 << 36),
     competing: bytes | None = None,
     sensors: thermal.Thermal | None = None,
+    usb: bytes | None = _USB,
+    usb_status: bytes = b"okay\0",
 ) -> bytes:
     """Build a synthetic, nonbootable packaged or final v17 FDT."""
     strings = bytearray()
@@ -198,6 +201,11 @@ def _handoff_dtb(
     prop(b"ranges", translation)
     prop(b"status", bus_status)
     sensors.soc.emit(node, prop, lambda: emit(cells(2)))
+    if usb is not None:
+        node(b"usb@a6f8800")
+        prop(b"compatible", usb)
+        prop(b"status", usb_status)
+        emit(cells(2))
     if hold_reg is not None:
         node(b"restart@c264000")
         prop(b"compatible", b"qcom,pshold\0")
@@ -294,6 +302,16 @@ class HandoffDtbWrapperTests(unittest.TestCase):
             tree = partial(_handoff_dtb, initrd=span, banks=banks)
             good = tree()
             self.assertEqual(compare(good)[0], 0)
+            self.assertEqual(compare(tree(usb_status=b"ok\0"))[0], 0)
+            for changed in (
+                tree(usb=None),
+                tree(usb_status=b"disabled\0"),
+                tree(usb=b"qcom,sm8250-dwc3\0"),
+                tree(usb=b"qcom,dwc3\0qcom,sm8250-dwc3\0"),
+                tree(usb=_USB[:-1]),
+                tree(usb=_USB + b"do-not-echo\0"),
+            ):
+                self._exact_refusal(compare(changed), _POLICY)
             for sensors in thermal.accepted():
                 self.assertEqual(compare(tree(sensors=sensors))[0], 0)
             for case, sensors in thermal.refusals():
@@ -355,74 +373,17 @@ class HandoffDtbWrapperTests(unittest.TestCase):
             evidence = f.root / "handoff-do-not-echo.json"
             final_dtb = f.root / "final-do-not-echo.dtb"
 
-            def make_good(
-                *,
-                initrd: tuple[int, int] | None = (rd_start, rd_end),
-                initrd_start_fmt: str = ">Q",
-                initrd_end_fmt: str | None = None,
-                bootargs: bytes | None = b"rdinit=/init debugfs=off loglevel=7\0",
-                chosen_extra: tuple[tuple[bytes, bytes], ...] = (),
-                chosen_child: bool = False,
-                chosen_name: bytes = b"chosen",
-                banks: tuple[tuple[int, int], ...] = (
-                    (base, 0x00100000),
-                    (base + 0x00100000, 0x02300000),
-                ),
-                memory_extra: tuple[tuple[bytes, bytes], ...] = (),
-                memory_status: bytes | None = None,
-                reservations: tuple[tuple[int, int], ...] = (
-                    (base + 0x00900000, 0x1000),
-                ),
-                reserved_regs: tuple[tuple[int, int], ...] = (
-                    pkg_rsv,
-                    (base + 0x00A00000, 0x2000),
-                ),
-                dynamic_size: int | None = 0x00200000,
-                dynamic_align: int | None = 0x00100000,
-                dynamic_alloc_ranges: tuple[tuple[int, int], ...] = (
-                    (base + 0x01200000, 0x00800000),
-                ),
-                reserved_ranges_prop: bytes | None = b"",
-                reserved_ac: int = 2,
-                reserved_sc: int = 2,
-                reserved_extra_child: bool = False,
-                reserved_both_reg_and_size: bool = False,
-                board: bytes = b"pico,phoenix",
-                ufs_status: bytes = b"disabled",
-                phy_status: bytes = b"disabled",
-                include_phy: bool = True,
-                root_extra: tuple[tuple[bytes, bytes], ...] = (),
-                overlay_node: bytes | None = None,
-            ) -> bytes:
-                return _handoff_dtb(
-                    initrd=initrd,
-                    initrd_start_fmt=initrd_start_fmt,
-                    initrd_end_fmt=initrd_end_fmt,
-                    bootargs=bootargs,
-                    chosen_extra=chosen_extra,
-                    chosen_child=chosen_child,
-                    chosen_name=chosen_name,
-                    banks=banks,
-                    memory_extra=memory_extra,
-                    memory_status=memory_status,
-                    reservations=reservations,
-                    reserved_regs=reserved_regs,
-                    disabled_reserved=(0xB0000000, 0x00100000),
-                    dynamic_size=dynamic_size,
-                    dynamic_align=dynamic_align,
-                    dynamic_alloc_ranges=dynamic_alloc_ranges,
-                    reserved_ranges_prop=reserved_ranges_prop,
-                    reserved_ac=reserved_ac,
-                    reserved_sc=reserved_sc,
-                    reserved_extra_child=reserved_extra_child,
-                    reserved_both_reg_and_size=reserved_both_reg_and_size,
-                    board=board,
-                    ufs_status=ufs_status,
-                    phy_status=phy_status,
-                    include_phy=include_phy,
-                    root_extra=root_extra,
-                    overlay_node=overlay_node,
-                )
+            make_good = partial(
+                _handoff_dtb,
+                initrd=(rd_start, rd_end),
+                banks=((base, 0x00100000), (base + 0x00100000, 0x02300000)),
+                reservations=((base + 0x00900000, 0x1000),),
+                reserved_regs=(pkg_rsv, (base + 0x00A00000, 0x2000)),
+                disabled_reserved=(0xB0000000, 0x00100000),
+                dynamic_size=0x00200000,
+                dynamic_align=0x00100000,
+                dynamic_alloc_ranges=((base + 0x01200000, 0x00800000),),
+            )
 
             def write_pair(
                 tree: bytes,
@@ -1109,6 +1070,9 @@ class HandoffDtbCompiledTests(unittest.TestCase):
         #size-cells = <2>;
         ranges = <0 0 0 0 0x10 0>;
         {sensors.soc.dts()}
+        usb@a6f8800 {{
+            compatible = "qcom,sm8250-dwc3", "qcom,dwc3";
+        }};
         restart@c264000 {{
             compatible = "qcom,pshold";
             reg = <0 0xc264000 0 4>;
@@ -1134,6 +1098,8 @@ class HandoffDtbCompiledTests(unittest.TestCase):
             )
             blob = compiled.read_bytes()
             parsed = libfdt.FdtRo(blob)
+            usb = parsed.path_offset("/soc@0/usb@a6f8800")
+            self.assertEqual(bytes(parsed.getprop(usb, "compatible")), _USB)
             self.assertEqual(parsed.totalsize(), len(blob))
             chosen_off = parsed.path_offset("/chosen")
             self.assertEqual(

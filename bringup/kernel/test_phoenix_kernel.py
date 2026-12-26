@@ -116,6 +116,26 @@ class RealBundleTests(unittest.TestCase):
                     self.mutate(path, lambda f, n: f.setprop_str(n, "status", "okay"))
                 )
 
+    def test_usb_wrapper_compatible(self) -> None:
+        kernel.audit_dtb(self.dtb)
+        for value in (
+            b"qcom,sm8250-dwc3\0",
+            b"qcom,dwc3\0qcom,sm8250-dwc3\0",
+            b"qcom,sm8250-dwc3\0qcom,dwc3",
+            b"qcom,sm8250-dwc3\0qcom,dwc3\0do-not-echo\0",
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(kernel.AuditError) as error,
+            ):
+                kernel.audit_dtb(
+                    self.mutate(kernel.USB_WRAPPER, _set_prop("compatible", value))
+                )
+            self.assertEqual(
+                str(error.exception),
+                "expected one available DWC3 USB2 peripheral path and a disabled USB3 PHY",
+            )
+
     def test_wrong_usb_role_or_phy(self) -> None:
         changes: tuple[Callable[[kernel.FdtTree, int], object], ...] = (
             lambda f, n: f.setprop_str(n, "dr_mode", "otg"),

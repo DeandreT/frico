@@ -303,6 +303,9 @@ impl TreeSpec {
         fdt.prop(b"status", &self.ufs_phy_status);
         fdt.end_node();
         if self.include_chosen {
+            fdt.begin(b"usb@a6f8800");
+            fdt.prop(b"compatible", b"qcom,sm8250-dwc3\0qcom,dwc3\0");
+            fdt.end_node();
             fdt.thermal_providers();
         }
         fdt.end_node();
