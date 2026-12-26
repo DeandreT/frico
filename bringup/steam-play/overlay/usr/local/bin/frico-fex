@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Explicit Linux x86-64 entry for a local shortcut on the Frico desktop layer.
+set -eu
+if [ -z "${1-}" ] || [ "$(id -u)" = 0 ]; then
+    echo 'usage: frico-fex PROGRAM [ARG ...] (as the Steam user)' >&2
+    exit 2
+fi
+if [ ! -x /usr/bin/FEX ] || [ ! -d /rootfs ]; then
+    echo 'frico-fex: missing FEX runtime or x86-64 rootfs' >&2
+    exit 2
+fi
+export FEX_ROOTFS=/rootfs
+export FEX_THUNKHOSTLIBS=/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks
+export FEX_APP_CONFIG_LOCATION="$FEX_THUNKHOSTLIBS/"
+exec /usr/bin/FEX "$@"

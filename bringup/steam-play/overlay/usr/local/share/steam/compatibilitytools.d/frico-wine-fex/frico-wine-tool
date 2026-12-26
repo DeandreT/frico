@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Steam Play v2 entry point. Leave Wine setup to the desktop layer.
+set -eu
+fail() { echo "frico-wine-tool: $*" >&2; exit 2; }
+
+case ${1-} in
+    run|waitforexitandrun) verb=$1; shift ;;
+    *) fail 'expected run or waitforexitandrun' ;;
+esac
+[ "${1-}" = -- ] || fail 'expected -- before the executable'
+shift
+[ -n "${1-}" ] && [ "$1" != --wait ] || fail 'expected a Windows executable'
+[ -x /usr/bin/frico-wine ] && [ -x /usr/bin/FEX ] || fail 'missing Frico Wine desktop layer'
+case ${STEAM_COMPAT_DATA_PATH-} in
+    /*) data=$STEAM_COMPAT_DATA_PATH ;;
+    *) fail 'expected absolute STEAM_COMPAT_DATA_PATH' ;;
+esac
+uid=$(id -u)
+[ "$uid" != 0 ] || fail 'run as the Steam user'
+owned() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && [ -x "$1" ] &&
+        [ "$(stat -c %u "$1")" = "$uid" ]
+}
+owned "$data" || fail 'expected writable per-app directory owned by the Steam user'
+# Never reuse the inherited prefix, the desktop default or Proton's pfx.
+export WINEPREFIX="${data%/}/frico-wine"
+if [ ! -d "$WINEPREFIX" ]; then
+    (umask 077; mkdir "$WINEPREFIX") || fail 'cannot create private prefix'
+fi
+owned "$WINEPREFIX" || fail 'unsafe Wine prefix'
+
+if [ "$verb" = waitforexitandrun ]; then
+    /usr/bin/frico-wine --wait
+fi
+exec /usr/bin/frico-wine "$@"
