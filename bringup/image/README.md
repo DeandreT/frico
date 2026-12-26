@@ -193,7 +193,14 @@ conservative subset rather than guessing loader behavior:
 
 - Exact file byte length and declared FDT `totalsize` must equal the length of
   `dtb_span`.
-- Root `compatible` (`pico,phoenix` and `qcom,sm8250`), non-overlay structure
+- Root `compatible` must be exactly `pico,phoenix`, `qcom,sm8250` in that
+  order. If present, `pico4,compatible` must match that list, and `model`
+  and `pico4,model` must each be exactly `PICO 4 (phoenix)`. Each string
+  requires its terminating NUL. [Pinned Linux](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/of/fdt.c#L1287-L1333)
+  replaces live root properties from their backups before PSCI matching,
+  even when the primary values are correct. A downstream root identity
+  remains unsupported even with correct backups.
+- Non-overlay structure
   (no `__fixups__`, `__local_fixups__`, or `fragment@*`), root `#address-cells`
   and `#size-cells` both `2`, and explicitly disabled UFS controller and PHY
   safeguards are retained.
