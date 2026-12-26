@@ -25,6 +25,15 @@ pub fn open(pin: &str) -> io::Result<File> {
         compatible(b"pico,phoenix") && compatible(b"qcom,sm8250"),
         "wrong board",
     )?;
+    let mut tty = gadget(start)?;
+    let mut hello = [0; 1];
+    tty.read_exact(&mut hello)?;
+    require(hello == *b"?", "host greeting")?;
+    writeln!(tty, "FRICO_ROOT_V1 {pin}")?;
+    Ok(tty)
+}
+
+pub fn gadget(start: Instant) -> io::Result<File> {
     mount(
         "configfs",
         "/sys/kernel/config",
@@ -46,7 +55,7 @@ pub fn open(pin: &str) -> io::Result<File> {
         .trim()
         .parse::<u32>()
         .map_err(io::Error::other)?;
-    let mut tty = OpenOptions::new()
+    let tty = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
@@ -77,9 +86,5 @@ pub fn open(pin: &str) -> io::Result<File> {
         std::thread::sleep(Duration::from_millis(200));
     };
     fs::write(gadget.join("UDC"), udc.as_encoded_bytes())?;
-    let mut hello = [0; 1];
-    tty.read_exact(&mut hello)?;
-    require(hello == *b"?", "host greeting")?;
-    writeln!(tty, "FRICO_ROOT_V1 {pin}")?;
     Ok(tty)
 }

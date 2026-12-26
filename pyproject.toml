@@ -40,6 +40,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 # plus explicit py310 registrations for every installed src/frico module.
 "bringup/controller-models/**/*.py" = "py311"
 "bringup/full/**/*.py" = "py312"
+"bringup/install/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
 "bringup/ufs/**/*.py" = "py311"
@@ -122,6 +123,10 @@ roots = ["bringup/full", "vm", "native/src", "board", "system/src", "src"]
 [tool.frico.python-quality.groups.bringup-image]
 include = ["bringup/image/**/*.py"]
 roots = ["bringup/image", "src", "."]
+
+[tool.frico.python-quality.groups.bringup-install]
+include = ["bringup/install/**/*.py"]
+roots = ["bringup/install", "bringup/full", "vm", "native/src", "board", "system/src", "src"]
 
 [tool.frico.python-quality.groups.bringup-init]
 include = ["bringup/init/**/*.py"]
