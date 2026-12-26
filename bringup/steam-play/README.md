@@ -5,6 +5,9 @@ separate Wine choice for Windows executables and a direct Linux x86-64
 entry point for engineering shortcuts. It contains no Valve files and
 does not install Proton, register an app, or set a default tool.
 
+For the official Linux path, see [Steam Linux Runtime 4 on Phoenix](STEAMRT4.md).
+You can check Valve's native container without a Steam account or a game.
+
 ## What the Frame release supplies
 
 * `/usr/share/deckard/RUNSTEAM.sh` starts the **native ARM64** client.
