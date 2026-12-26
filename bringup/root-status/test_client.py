@@ -25,6 +25,14 @@ def exercise_pty() -> None:
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
     assert termios.tcgetattr(0) == original
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    login = client.login(0, 3)
+    assert login["can_graphical"] is False
+    assert login["graphical_session"] is False
+    assert login["gamescope_notify_ready"] is None
+    assert termios.tcgetattr(0) == original
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     audio = client.audio(0, 3)
     assert audio["audiopd"] == {
         "ActiveState": "failed",
@@ -48,6 +56,25 @@ def exercise_pty() -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_login_ignores_stale_reply_and_returns_only_fixed_fields(self) -> None:
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            records = b"active/running/success/? " * 4
+            guest.sendall(
+                b"FRICO_LOGIN_V1 bbbbbbbbbbbbbbbb " + records + b"000000\n"
+                b"FRICO_LOGIN_V1 aaaaaaaaaaaaaaaa " + records + b"111111\n"
+            )
+            report = client.login(host.fileno(), 1)
+            self.assertIs(report["graphical_active"], True)
+            self.assertIs(report["gamescope_notify_ready"], True)
+            self.assertIs(report["gamescope_main"], True)
+            self.assertEqual(guest.recv(512), b"\nFRICO_OS_LOGIN aaaaaaaaaaaaaaaa\n")
+            self.assertTrue(os.get_blocking(host.fileno()))
+
     def test_stale_and_malformed_records_never_request_reboot(self) -> None:
         host, guest = socket.socketpair()
         with (

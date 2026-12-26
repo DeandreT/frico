@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
+mod login;
 mod probes;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -100,6 +101,7 @@ fn serve(
     observe: impl Fn() -> io::Result<String>,
     audio: fn() -> String,
     services: fn() -> String,
+    login: fn() -> String,
     export: fn(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     raw(&tty)?;
@@ -129,6 +131,10 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_LOGIN" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
+                    }
                     "FRICO_OS_AUDIO" => {
                         pending = None;
                         writeln!(tty, "FRICO_AUDIO_V1 {id} {}", audio())?;
@@ -161,7 +167,14 @@ fn main() -> io::Result<()> {
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(endpoint()?)?;
-    serve(tty, state, probes::audio, probes::services, export_ufs)?;
+    serve(
+        tty,
+        state,
+        probes::audio,
+        probes::services,
+        login::snapshot,
+        export_ufs,
+    )?;
     if !Command::new("/usr/bin/systemctl")
         .args(["--no-block", "reboot"])
         .status()?
