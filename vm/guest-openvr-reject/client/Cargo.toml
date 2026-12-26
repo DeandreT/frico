@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "reject-client"
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+factory = []
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+codegen-units = 1
+strip = "symbols"
