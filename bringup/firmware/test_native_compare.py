@@ -183,6 +183,85 @@ class NativeCompareStageTests(test_stage.StageFixtureCase):
                 [fingerprint(path) for path in (base, bundle, self.output)], before
             )
 
+        firmware = base / "usr/lib/firmware"
+        release = kpin.expected_version_text
+        earlier = (f"updates/{release}", "updates", release)
+        shadow = "Higher-priority firmware candidate"
+        ambiguous = "Potential ath11k API 2 firmware selection ambiguity"
+        wifi = "ath11k/QCA6390/hw2.0"
+
+        def candidate(name: str) -> Path:
+            path = firmware / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
+
+        def accepted(selected: Path | None) -> None:
+            rc, text, stderr = self.compare(base, bundle, kpin, selected)
+            self.assertEqual(rc, 0, stderr + text)
+            if selected is None:
+                self.assertNotIn("firmware_stage", json.loads(text))
+            else:
+                self.assertTrue(json.loads(text)["firmware_stage"]["passed"])
+
+        for prefix in earlier:
+            with self.subTest(prefix=prefix):
+                override = candidate(f"{prefix}/qcom/a650_sqe.fw")
+                override.write_bytes(bytes(4) + (0x096).to_bytes(4, "little"))
+                accepted(None)
+                assert_rejected(shadow)
+                override.unlink()
+        for name in (
+            "slpi.b00",
+            ZAP.removeprefix("usr/lib/firmware/") + ".b00",
+            f"{wifi}/amss.bin",
+            "qca/htnv20.bin",
+        ):
+            with self.subTest(name=name):
+                override = candidate(f"updates/{name}")
+                override.write_bytes(b"private-sentinel")
+                assert_rejected(shadow)
+                if name.startswith("qca/"):
+                    accepted(optional)
+                override.unlink()
+        for prefix in (*earlier, ""):
+            for name in ("firmware-2.bin", "board-2.bin"):
+                with self.subTest(prefix=prefix, name=name):
+                    alternative = candidate(
+                        f"{wifi}/{name}" if not prefix else f"{prefix}/{wifi}/{name}"
+                    )
+                    alternative.write_bytes(b"private-sentinel")
+                    assert_rejected(ambiguous)
+                    alternative.unlink()
+
+        # Absolute virtual targets can cross usr-merge into the verified overlay.
+        alias = candidate("updates/qcom/a650_sqe.fw")
+        alias.symlink_to("/lib/libopenxr_monado.so")
+        assert_rejected(shadow)
+        alias.unlink()
+        # A relative directory alias can select another base file.
+        alias = candidate(f"{release}/qca")
+        alias.symlink_to("../private-sentinel")
+        candidate("private-sentinel/htnv20.bin").write_bytes(b"override")
+        assert_rejected(shadow)
+        alias.unlink()
+        alias = candidate("updates/qcom/a650_sqe.fw")
+        alias.symlink_to("/lib/firmware/qcom/a650_gmu.bin")
+        assert_rejected(shadow)
+        alias.unlink()
+        alias.symlink_to("/lib/firmware/qcom/a650_sqe.fw")
+        for name in (
+            "a650_sqe.fw",
+            "updates/a650_gmu.bin",
+            "updates/slpir.jsn",
+            "updates/qcom/a650_sqe.fw.zst",
+            f"{release}/slpi.b00.xz",
+            "updates/unrelated.bin",
+            "other-release/qcom/a650_sqe.fw",
+        ):
+            candidate(name).write_bytes(b"unrelated")
+        accepted(self.output)
+        alias.unlink()
+
         def check_payload(relative: str, data: bytes, refusal: str | None) -> None:
             path = self.output / relative
             original = path.read_bytes()

@@ -45,6 +45,18 @@ Only `compare-base --firmware-stage` checks these Phoenix `7.2-15` driver limits
   to the smaller of the file and buffer sizes. Frico refuses an oversized file because
   the driver would send only its prefix. This check cannot establish board authenticity.
 
+For default post-mount [kernel lookup](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/base/firmware_loader/main.c#L472-L478),
+the gate checks base and overlay names, including in-root aliases, without reading
+competing payloads. It refuses uncompressed alternatives under `/lib/firmware/`
+in `updates/<release>/`, `updates/` and `<release>/` for staged kernel requests,
+including required split segments. The release comes from the verified kernel pin.
+Compressed siblings and legacy flat Adreno names do not outrank the staged names.
+
+In those locations and the ordinary QCA6390 directory, `firmware-2.bin` and
+`board-2.bin` make selection ambiguous. The gate refuses both without assuming
+the driver would find [embedded images](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/net/wireless/ath/ath11k/fw.c#L107-L122)
+or a [matching board record](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/net/wireless/ath/ath11k/core.c#L1849-L1899).
+This check does not cover custom search paths or requests before the real root mounts.
 The separate owner-run `stage.py compare` still checks exact extraction bytes independently.
 
 With `--firmware-stage`, exit `0` means the offline gate passed and `2` means it

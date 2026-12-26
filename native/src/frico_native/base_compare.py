@@ -37,7 +37,7 @@ from ._imports import (
     import_frico_steamframe_extras,
     import_frico_system,
 )
-from .pins import KNOWN_OVERLAY_CONFLICT_GUIDANCE
+from .pins import KERNEL_PIN, KNOWN_OVERLAY_CONFLICT_GUIDANCE
 from .safety import PathSafetyError, validate_offline_base_dir
 
 # Keep the original lookup entry points and constants importable.
@@ -129,6 +129,7 @@ def compare_base_rootfs(
     expected_audio_manifest_sha256: str | None = None,
     require_pinned_audio_plugin: bool = True,
     firmware_stage: Path | None = None,
+    kernel_release: str = KERNEL_PIN.expected_version_text,
     steam_overlays: tuple[tuple[str, Path], ...] | None = None,
 ) -> dict[str, Any]:
     """Compare an explicitly supplied offline prepared ARM64 base rootfs against staged overlays.
@@ -768,23 +769,20 @@ def compare_base_rootfs(
                 "Resolve base or overlay compatibility blockers and conflicts before checking the firmware stage."
             )
         else:
-            overlay_kinds = {
-                item["relative_path"]: item["kind"] for item in overlay_entries
+            overlay = {
+                _canonicalize_virtual_lookup(item["relative_path"], sys_vfs): (
+                    item["kind"],
+                    item.get("linkname"),
+                )
+                for item in overlay_entries
             }
 
-            def conflicts(path: str, directory: bool) -> bool:
-                base_entry = base_entries.get(path)
-                kinds = (
-                    base_entry.kind if base_entry is not None else None,
-                    overlay_kinds.get(path),
-                )
-                return any(
-                    kind is not None and (not directory or kind != "dir")
-                    for kind in kinds
-                )
-
             result["firmware_stage"] = check_firmware_stage(
-                firmware_stage, conflicts=conflicts
+                firmware_stage,
+                base=base_entries,
+                overlay=overlay,
+                aliases=dict(sys_vfs.USR_MERGE_PREFIXES),
+                release=kernel_release,
             )
     if steam_overlays is not None:
         assert launch is not None

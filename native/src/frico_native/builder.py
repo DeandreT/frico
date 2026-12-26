@@ -1163,6 +1163,7 @@ def _compare_bundle_to_base(
         expected_audio_manifest_sha256=audio_man_sha,
         require_pinned_audio_plugin=verify_integration_pins,
         firmware_stage=firmware_stage,
+        kernel_release=kernel_pin_spec.expected_version_text,
         steam_overlays=steam_overlays,
     )
 
