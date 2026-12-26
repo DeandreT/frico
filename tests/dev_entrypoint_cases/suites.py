@@ -72,6 +72,10 @@ class SuiteCases(unittest.TestCase):
             ],
         )
         self.assertEqual(test_dirs.count("vm/tests"), 1)
+        self.assertEqual(
+            recorded[test_dirs.index("vm/tests")][1]["PYTHONPATH"],
+            os.pathsep.join(str(REPO_ROOT / p) for p in ("vm", "steamframe/src")),
+        )
         native_idx = test_dirs.index("native/tests")
         self.assertEqual(
             recorded[native_idx][1]["PYTHONPATH"],

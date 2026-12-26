@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import stat
 import struct
 import tempfile
@@ -26,7 +27,6 @@ from frico_vm.native_boot import (
     NATIVE_KEY_DIGEST_CHECKS,
     NATIVE_LD_LIST_BASE_TARGETS,
     NATIVE_LD_LIST_XR_EXTENDED_TARGETS,
-    STANDALONE_HELPER_REL,
     NativeBootError,
     NativeBootVerification,
     _render_ephemeral_systemd_units,
@@ -362,15 +362,13 @@ class NativeBootScriptCases(unittest.TestCase):
         rust_probe = (
             Path(__file__).resolve().parents[2] / "native-boot-init/src/probe/mod.rs"
         ).read_text(encoding="utf-8")
-        for rel, fld, _ in NATIVE_KEY_DIGEST_CHECKS:
-            if rel in (
-                STANDALONE_HELPER_REL,
-                "usr/lib/systemd/user/frico-pico4-monado.service",
-                "usr/libexec/frico/pico4-dsp-runtime",
-            ):
-                self.assertIn(f'"{fld}"', rust_probe)
-            else:
-                self.assertIn(f'("{rel}", "{fld}")', rust_probe)
+        constants = dict(re.findall(r'const (\w+_REL): &str = "([^"]+)";', rust_probe))
+        table = rust_probe.split("const KEY_DIGESTS:", 1)[1].split("];", 1)[0]
+        pairs = re.findall(r'\(("[^"]+"|\w+), "(\w+)"\)', table)
+        self.assertEqual(
+            [(constants.get(path, path.strip('"')), field) for path, field in pairs],
+            [(rel, field) for rel, field, _ in NATIVE_KEY_DIGEST_CHECKS],
+        )
         all_ld = (*NATIVE_LD_LIST_BASE_TARGETS, *NATIVE_LD_LIST_XR_EXTENDED_TARGETS)
         positions = [rust_probe.index(f'"{target}"') for target in all_ld]
         self.assertEqual(positions, sorted(positions))
