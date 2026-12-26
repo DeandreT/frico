@@ -8,10 +8,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
-use crate::policy::{HARD_DEADLINE, OUTPUT_BUDGET, Stop, clock_stop, sample_is_fresh};
+use crate::policy::{
+    HARD_DEADLINE, OUTPUT_BUDGET, Stop, clock_stop, gadget_window, sample_is_fresh,
+};
 pub use crate::sysfs::{open_sys, read_small, read_sys};
 
 pub const ROOT_COMPATIBLE: &str = "firmware/devicetree/base/compatible";
@@ -30,6 +33,9 @@ pub fn boot_environment() -> bool {
     }
     // SAFETY: statfs succeeded.
     let kind = unsafe { stat.assume_init() }.f_type;
+    // Linux x86_64 uses a signed f_type in the host test build.
+    #[cfg(all(test, not(target_arch = "aarch64")))]
+    let kind = kind as u64;
     (kind == RAMFS_MAGIC || kind == libc::TMPFS_MAGIC as u64)
         && ["/dev", "/proc", "/sys"]
             .iter()
@@ -98,18 +104,40 @@ pub fn console() -> io::Result<File> {
     Ok(file)
 }
 
-pub struct Sampler(mpsc::SyncSender<Result<Duration, Stop>>);
+pub struct Sampler<'a> {
+    sender: mpsc::SyncSender<Result<Duration, Stop>>,
+    accepted: mpsc::Receiver<()>,
+    terminal: &'a Terminal,
+}
 
-impl Sampler {
+impl Drop for Sampler<'_> {
+    fn drop(&mut self) {
+        self.terminal.worker_gone.store(true, Ordering::Release);
+        self.terminal.wake_reporter();
+    }
+}
+
+impl Sampler<'_> {
     pub fn heartbeat(&self, sweep_start: Duration) -> Result<(), Stop> {
-        if !sample_is_fresh(sweep_start, boottime().map_err(|_| Stop::Clock)?) {
+        self.heartbeat_at(sweep_start, boottime().map_err(|_| Stop::Clock)?)
+    }
+
+    fn heartbeat_at(&self, sweep_start: Duration, now: Duration) -> Result<(), Stop> {
+        if !sample_is_fresh(sweep_start, now) {
             return Err(Stop::SampleStalled);
         }
-        self.0.send(Ok(sweep_start)).map_err(|_| Stop::SamplerLost)
+        self.sender
+            .send(Ok(sweep_start))
+            .map_err(|_| Stop::SamplerLost)?;
+        // Only the worker waits. In particular, neither reporter can start
+        // before PID 1 has accepted and published the first complete sweep.
+        self.accepted.recv().map_err(|_| Stop::SamplerLost)
     }
 }
 
 pub struct Terminal {
+    accepted_ns: AtomicU64,
+    worker_gone: AtomicBool,
     reason: OnceLock<Stop>,
     reporter: OnceLock<std::thread::Thread>,
 }
@@ -117,13 +145,30 @@ pub struct Terminal {
 impl Terminal {
     pub const fn new() -> Self {
         Self {
+            accepted_ns: AtomicU64::new(0),
+            worker_gone: AtomicBool::new(false),
             reason: OnceLock::new(),
             reporter: OnceLock::new(),
         }
     }
 
     pub fn stopping(&self) -> bool {
-        self.reason.get().is_some()
+        self.reason.get().is_some() || self.worker_gone.load(Ordering::Acquire)
+    }
+
+    pub fn allowed(
+        &self,
+        observer: &OnceLock<Stop>,
+        clock: impl FnOnce() -> io::Result<Duration>,
+    ) -> bool {
+        let stamp = self.accepted_ns.load(Ordering::Acquire);
+        clock().is_ok_and(|now| {
+            gadget_window(
+                now,
+                stamp.checked_sub(1).map(Duration::from_nanos),
+                self.stopping() || observer.get().is_some(),
+            )
+        })
     }
 
     pub fn register_reporter(&self) {
@@ -172,13 +217,19 @@ pub fn supervise(
         let _ = writeln!(output, "FRICO_DIAG STOP={}", stop.code());
     });
     let (sender, receiver) = mpsc::sync_channel(1);
+    let (ack, accepted) = mpsc::sync_channel(1);
     let worker = std::thread::Builder::new().spawn(move || {
-        let sampler = Sampler(sender);
+        let sampler = Sampler {
+            sender,
+            accepted,
+            terminal,
+        };
         let result = run(&sampler).and(Err(Stop::SamplerLost));
-        let _ = sampler.0.send(result);
+        terminal.worker_gone.store(true, Ordering::Release);
+        let _ = sampler.sender.send(result);
     });
     let reason = if worker.is_ok() {
-        supervise_samples(receiver, started, observer_stop)
+        supervise_samples(receiver, started, observer_stop, terminal, ack, boottime)
     } else {
         Stop::SamplerLost
     };
@@ -195,10 +246,13 @@ fn supervise_samples(
     receiver: mpsc::Receiver<Result<Duration, Stop>>,
     started: Duration,
     observer_stop: &OnceLock<Stop>,
+    terminal: &Terminal,
+    ack: mpsc::SyncSender<()>,
+    mut clock: impl FnMut() -> io::Result<Duration>,
 ) -> Stop {
     let mut last_sample = None;
     loop {
-        let Ok(now) = boottime() else {
+        let Ok(now) = clock() else {
             return Stop::Clock;
         };
         if let Some(stop) = clock_stop(now, started, last_sample) {
@@ -208,7 +262,33 @@ fn supervise_samples(
             return *stop;
         }
         match receiver.recv_timeout(SUPERVISOR_PERIOD) {
-            Ok(Ok(at)) => last_sample = Some(at),
+            Ok(Ok(at)) => {
+                // The wait can straddle the previous (or initial) deadline.
+                let Ok(now) = clock() else {
+                    return Stop::Clock;
+                };
+                if let Some(stop) = clock_stop(now, started, last_sample) {
+                    return stop;
+                }
+                if let Some(stop) = observer_stop.get().or_else(|| terminal.reason.get()) {
+                    return *stop;
+                }
+                if terminal.worker_gone.load(Ordering::Acquire) {
+                    return Stop::SamplerLost;
+                }
+                if !sample_is_fresh(at, now) {
+                    return Stop::SampleStalled;
+                }
+                last_sample = Some(at);
+                // Zero means no acceptance. Boot time is bounded by 15 s.
+                terminal
+                    .accepted_ns
+                    .store(at.as_nanos() as u64 + 1, Ordering::Release);
+                if ack.try_send(()).is_err() {
+                    terminal.worker_gone.store(true, Ordering::Release);
+                    return Stop::SamplerLost;
+                }
+            }
             Ok(Err(stop)) => return stop,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Stop::SamplerLost,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -227,3 +307,6 @@ fn power_off() -> ! {
         std::thread::park();
     }
 }
+
+#[cfg(test)]
+mod tests;

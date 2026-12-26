@@ -17,6 +17,8 @@ use diag_init::policy::{ATTR_MAX, Charge, Stop, attribute, ncm_status};
 
 use crate::physical::{allowed_gadget_window, summary};
 
+mod udc;
+
 const CONFIG: &str = "/sys/kernel/config/usb_gadget/frico";
 const ACM: &str = "functions/acm.telemetry";
 const NCM: &str = "functions/ncm.diagnostics";
@@ -194,11 +196,20 @@ fn configure(
     if !allowed_gadget_window() {
         return Ok(None);
     }
-    let binding = Binding(config.join("UDC"));
-    if let Err(error) = write_setting(&binding.0, controller.as_bytes()) {
-        let _ = observer_stop.set(Stop::Gadget);
-        return Err(error);
-    }
+    let path = config.join("UDC");
+    let binding = match udc::bind(
+        || open_setting(&path),
+        allowed_gadget_window,
+        controller.as_bytes(),
+    ) {
+        Ok(true) => Binding(path),
+        Ok(false) => return Ok(None),
+        Err(error) => {
+            let _ = observer_stop.set(Stop::Gadget);
+            drop(Binding(path));
+            return Err(error);
+        }
+    };
     if !allowed_gadget_window() {
         return Ok(None);
     }
@@ -215,15 +226,15 @@ fn read_setting(path: PathBuf) -> io::Result<Vec<u8>> {
     )
 }
 
-fn write_setting(path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
+fn open_setting(path: impl AsRef<Path>) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
-    if file.write(data)? != data.len() {
-        return Err(io::ErrorKind::WriteZero.into());
-    }
-    Ok(())
+        .open(path)
+}
+
+fn write_setting(path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
+    udc::write_once(open_setting(path)?, data)
 }
 
 fn open_acm(sys: &File) -> io::Result<File> {
