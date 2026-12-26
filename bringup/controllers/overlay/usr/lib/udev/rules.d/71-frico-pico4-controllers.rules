@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Leave ownership with root. The SteamVR driver and fan lock the same UART.
+ACTION=="add|change", SUBSYSTEM=="spidev", KERNEL=="spidev0.0", SUBSYSTEMS=="platform", KERNELS=="894000.spi", GROUP:="steamos", MODE:="0660"
+ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyHS1", SUBSYSTEMS=="platform", KERNELS=="984000.serial", GROUP:="steamos", MODE:="0660"
+
+# The regulator consumer creates state during probe, potentially after add.
+ACTION=="add|bind|change", SUBSYSTEM=="platform", KERNEL=="station-power", DRIVER=="reg-userspace-consumer", TEST=="state", RUN+="/usr/bin/chgrp steamos /sys%p/state", RUN+="/usr/bin/chmod g+w /sys%p/state"
