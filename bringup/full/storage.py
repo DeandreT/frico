@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """Prepare a fresh ext4 partition image for the persistent Frame profile."""
 
+import gzip
 import hashlib
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
@@ -43,7 +45,55 @@ def reuse(root: Path, spec: Path) -> bytes:
     return f"{identity}\n{measurement}\n".encode("ascii")
 
 
-def prepare(root: Path, output: Path, gib: int, expected: str) -> bytes:
+DESKTOP_SIZE = 433197604
+DESKTOP_SHA256 = "75a368b2a649cba563e54a0591e096110528b613e2a4a6c29d7c26536ab9eebe"
+
+
+def seed_desktop(content: Path, layer: Path) -> None:
+    """Install only the qualified newc payload in a fresh OverlayFS upper."""
+    if not stat.S_ISREG(layer.lstat().st_mode):
+        raise ValueError("expected regular Wine desktop export")
+    with tempfile.TemporaryFile(dir=content.parent) as archive:
+        with gzip.open(layer, "rb") as src:
+            while chunk := src.read(1 << 20):
+                if archive.tell() + len(chunk) > DESKTOP_SIZE:
+                    raise ValueError("oversized Wine desktop layer")
+                archive.write(chunk)
+        archive.seek(0)
+        if hashlib.file_digest(archive, "sha256").hexdigest() != DESKTOP_SHA256:
+            raise ValueError("unexpected Wine desktop layer")
+        archive.seek(0)
+        upper = content / "upper"
+        upper.mkdir()
+        upper.chmod(0o755)
+        subprocess.run(
+            [
+                "cpio",
+                "-id",
+                "--quiet",
+                "--no-absolute-filenames",
+                "--no-preserve-owner",
+            ],
+            stdin=archive,
+            cwd=upper,
+            umask=0o022,
+            check=True,
+        )
+    # Avoid shadowing the native packages' license files.
+    (upper / "usr/share/licenses").rename(upper / "usr/share/frico-wine-licenses")
+    overlay = Path(__file__).resolve().parents[1] / "steam-play/overlay/usr/local"
+    shutil.copytree(overlay, upper / "usr/local")
+    for directory in (upper / "usr/local").rglob("*"):
+        if directory.is_dir():
+            directory.chmod(0o755)
+        else:
+            directory.chmod(0o755 if directory.stat().st_mode & 0o111 else 0o644)
+    (upper / "usr/local").chmod(0o755)
+
+
+def prepare(
+    root: Path, output: Path, gib: int, expected: str, desktop: Path | None = None
+) -> bytes:
     """Write only a new regular file, never a partition or existing image."""
     size = root.stat().st_size
     if not stat.S_ISREG(root.lstat().st_mode) or not 0 < size <= 6 << 30:
@@ -66,12 +116,17 @@ def prepare(root: Path, output: Path, gib: int, expected: str) -> bytes:
             if hashlib.file_digest(src, "sha256").hexdigest() != expected:
                 raise ValueError("root changed during staging")
         measurement = verity_digest(image)
+        if desktop is not None:
+            seed_desktop(content, desktop)
         disk = stage / "state.ext4"
         with disk.open("xb") as f:
             disk.chmod(0o600)
             f.truncate(gib << 30)
         subprocess.run(
             [
+                # Map only the builder to root so -d records system files
+                # as root-owned, even when the builder has Steam's UID.
+                *(["unshare", "-Ur", "--"] if desktop is not None else []),
                 "mkfs.ext4",
                 "-q",
                 "-b",

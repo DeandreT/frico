@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+set -o pipefail
+test /run/frico-home -ef /home
+grep -q ' /home ext4 rw' /proc/mounts
+grep -q ' / overlay rw' /proc/mounts
+test "$(id -u steamos):$(id -g steamos)" = 1000:1000
+case " $(cat /proc/cmdline) " in
+    *" frico.fixture=seed "*) phase=seed ;;
+    *" frico.fixture=readback "*) phase=readback ;;
+    *) exit 1 ;;
+esac
+export HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000
+if [[ $phase == seed ]]; then
+    test ! -e "$HOME/.steam"
+    install -d -m700 -o steamos -g 1000 "$HOME"
+fi
+install -d -m700 -o steamos -g 1000 "$XDG_RUNTIME_DIR"
+install -d -m1777 /tmp/.X11-unix
+for file in /usr/bin/FEX /usr/bin/FEXServer /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so; do
+    test "$(stat -c %u:%g "$file")" = 0:0
+    /lib/ld-linux-aarch64.so.1 --list "$file"
+done
+cd /opt/check
+setpriv --reuid=steamos --regid=1000 --clear-groups \
+    env USER=steamos LOGNAME=steamos DISPLAY=:65 STEAM_LAUNCH_WRAPPER_AUDIO_NAMESPACE=0 \
+    WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all bash -eu ./as-user "$phase"
+sync
+echo "FRICO_WINE_OK=$phase"

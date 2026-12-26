@@ -50,6 +50,11 @@ Omit the temporary compressed-home overlay and guest test services. Use the
 current packer's [Frame hardware exclusions](frame-session.md) for BLE,
 FPGA programming and resume, and Deckard boot images.
 
+For optional x86-64 launchers, add
+[`--wine-desktop "$WORK/wine-desktop.cpio.gz"`](../steam-play/PERSISTENT.md)
+to the fresh `pack.py` command. This consumes state space before sizing
+the library. Leave additional room in the budget for each Wine prefix.
+
 ```sh
 python3 "$F/pack.py" --bundle "$BUNDLE" --layer "$LAYER" \
   --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \

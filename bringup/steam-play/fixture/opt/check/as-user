@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+test "$(id -u):$(id -g)" = 1000:1000
+test "$(command -v frico-fex)" = /usr/local/bin/frico-fex
+tool=/usr/local/share/steam/compatibilitytools.d/frico-wine-fex
+test -r "$tool/compatibilitytool.vdf" && test -r "$tool/toolmanifest.vdf" || exit 1
+test -x "$tool/frico-wine-tool"
+test ! -w "$tool/frico-wine-tool"
+Xvfb "$DISPLAY" -screen 0 640x480x24 -nolisten tcp -noreset &
+server=$!
+trap 'kill "$server" || :' EXIT
+for i in {1..15}; do
+    if xdpyinfo >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+xdpyinfo >/dev/null
+if [[ $1 == seed ]]; then
+    steam=$HOME/.local/share/Steam
+    mkdir -p "$HOME/.steam" "$steam/linuxarm64" "$steam/steamrtarm64"
+    install -m755 steam-launch-wrapper "$steam/linuxarm64/"
+    install -m755 reaper "$steam/steamrtarm64/"
+    ln -s "$steam/linuxarm64" "$HOME/.steam/sdkarm64"
+    ln -s "$steam/steamrtarm64" "$HOME/.steam/binarm64"
+    ./check-launch
+    cd "$HOME"/frico-check.??????
+    sha256sum 'compat data/frico-wine/system.reg' 'working directory/'*.result > retained
+else
+    cd "$HOME"/frico-check.??????
+    sha256sum -c retained
+    export STEAM_COMPAT_DATA_PATH="$PWD/compat data"
+    export WINEPREFIX="$STEAM_COMPAT_DATA_PATH/frico-wine"
+    test "$(stat -c %u:%g "$WINEPREFIX")" = 1000:1000
+    mkdir restart
+    cd restart
+    "$HOME/.steam/sdkarm64/steam-launch-wrapper" -- "$HOME/.steam/binarm64/reaper" \
+        SteamLaunch -- "$tool/frico-wine-tool" run -- '/opt/check/windows probe.exe' 'two words' '' '$HOME;*'
+    test "$(cat windows.result)" = argv-ok
+    /usr/bin/frico-wine --wait
+fi
