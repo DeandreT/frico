@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Only for a disposable, account-free Frame fixture with the two test binaries.
+set -eu
+[ "$(id -u):$(id -g)" = 1000:1000 ]
+[ "$HOME" = /home/steamos ]
+: "${DISPLAY:?run in a disposable X session}"
+here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+work=$(mktemp -d "$HOME/frico-check.XXXXXX")
+echo "Fixture state: $work"
+cd "$work"
+mkdir 'working directory' 'compat data' 'compat data/pfx'
+export STEAM_COMPAT_DATA_PATH="$work/compat data"
+export WINEPREFIX="$work/do-not-use"
+cd 'working directory'
+launch() {
+    "$HOME/.steam/sdkarm64/steam-launch-wrapper" -- \
+        "$HOME/.steam/binarm64/reaper" SteamLaunch -- "$@"
+}
+verify() {
+    # The stock reaper can exit successfully regardless of its child's code.
+    # Require the probe's own result in this fresh directory in either case.
+    echo "Wrapper status=$1 expected child=$2 marker=$3"
+    { [ "$1" = 0 ] || [ "$1" = "$2" ]; } && [ -f "$3" ] &&
+        [ "$(cat "$3")" = argv-ok ] && [ "$(stat -c %u:%g "$3")" = 1000:1000 ] || {
+        echo "Missing or incorrect probe result: $3" >&2
+        exit 1
+    }
+}
+rc=0
+launch /usr/local/bin/frico-fex "$here/linux probe" 'two words' '' '$HOME;*' || rc=$?
+verify "$rc" 37 linux.result
+echo 'Linux x86-64: argv, cwd and identity passed'
+
+tool=/usr/local/share/steam/compatibilitytools.d/frico-wine-fex/frico-wine-tool
+prefix=$STEAM_COMPAT_DATA_PATH/frico-wine
+ln -s pfx "$prefix"
+rc=0
+"$tool" run -- "$here/windows probe.exe" || rc=$?
+[ "$rc" = 2 ] && [ -L "$prefix" ] || exit 1
+rm "$prefix"
+rc=0
+launch "$tool" waitforexitandrun -- "$here/windows probe.exe" 'two words' '' '$HOME;*' || rc=$?
+verify "$rc" 38 windows.result
+WINEPREFIX="$prefix" /usr/bin/frico-wine --wait
+[ -f "$prefix/system.reg" ]
+[ "$(stat -c %u:%g "$prefix")" = 1000:1000 ]
+[ ! -e "$WINEPREFIX" ]
+[ ! -e "$STEAM_COMPAT_DATA_PATH/pfx/system.reg" ]
+echo 'Windows x86-64: argv, cwd, identity and prefix passed'

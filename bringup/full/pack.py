@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Build private Phoenix v2 boot media. The root image travels separately."""
+"""Build private Phoenix v2 boot media. Stream a temporary root or pair a local state image."""
 
 import argparse
 import gzip
@@ -14,6 +14,7 @@ import tempfile
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+from storage import prepare, reuse
 
 from frico_system.native_boundary import verify_static_aarch64_elf
 
@@ -131,6 +132,16 @@ def home_mount() -> CpioEntry:
     )
 
 
+def persistent_home(archive: list[CpioEntry]) -> CpioEntry:
+    if any(item.path.endswith("/frico-compressed-home.service") for item in archive):
+        raise ValueError("compressed home would hide persistent state")
+    return CpioEntry(
+        "private/etc/systemd/system/home.mount",
+        stat.S_IFREG | 0o644,
+        b"[Mount]\nWhat=/run/frico-home\nWhere=/home\nType=none\nOptions=bind\n",
+    )
+
+
 def pack(
     bundle: Path,
     layer: Path,
@@ -142,7 +153,12 @@ def pack(
     output: Path,
     raw: bool,
     overlays: list[Path],
+    state_gib: int | None = None,
+    state_spec: Path | None = None,
 ) -> None:
+    persistent = state_gib is not None or state_spec is not None
+    if persistent and kind != "btrfs":
+        raise ValueError("persistent mode needs a Frame Btrfs root")
     output.mkdir(mode=0o700)
     board = bundle / "board"
     with (
@@ -174,7 +190,7 @@ def pack(
     verify_static_aarch64_elf("exec_4m", binary)
     archive = entries(firmware, overlays)
     if kind == "btrfs":
-        # /etc is already writable and /home is tmpfs. The recovery image
+        # Init supplies writable /etc and /home. The recovery image
         # expects Frame partition sets that aren't part of this machine.
         paths = {item.path for item in archive}
         for directory in (
@@ -184,7 +200,7 @@ def pack(
         ):
             if directory not in paths:
                 archive.append(CpioEntry(directory, stat.S_IFDIR | 0o755))
-        home = home_mount()
+        home = persistent_home(archive) if persistent else home_mount()
         if home.path in paths:
             raise ValueError("conflicting system unit home.mount")
         archive.append(home)
@@ -206,6 +222,14 @@ def pack(
             if name in paths:
                 raise ValueError(f"conflicting system unit {unit}")
             archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
+    if persistent:
+        if state_gib is not None:
+            state = prepare(root, output, state_gib, pin)
+        else:
+            assert state_spec is not None
+            state = reuse(root, state_spec)
+        (output / "state.spec").write_bytes(state)
+        archive.append(CpioEntry("state.spec", stat.S_IFREG | 0o400, state))
     archive += [
         CpioEntry("init", stat.S_IFREG | 0o755, binary),
         CpioEntry("board.ext4", stat.S_IFREG | 0o400, image),
@@ -288,6 +312,17 @@ if __name__ == "__main__":
     parser.add_argument("--overlay", action="append", type=Path, default=[])
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
     parser.add_argument("--raw", action="store_true")
+    state_options = parser.add_mutually_exclusive_group()
+    state_options.add_argument(
+        "--state-gib",
+        type=int,
+        help="create paired persistent state.ext4 of this size in GiB",
+    )
+    state_options.add_argument(
+        "--state-spec",
+        type=Path,
+        help="reuse a previous state.spec without creating a disk",
+    )
     args = parser.parse_args()
     pack(
         args.bundle,
@@ -300,4 +335,6 @@ if __name__ == "__main__":
         args.output,
         args.raw,
         args.overlay,
+        args.state_gib,
+        args.state_spec,
     )

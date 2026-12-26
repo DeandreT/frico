@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+set -o pipefail
+test /proc/1/exe -ef /usr/lib/systemd/systemd
+test /run/frico-home -ef /home
+systemctl is-active home.mount
+for unit in var-log.mount var-tmp.mount; do
+    test "$(systemctl show --property=LoadState --value "$unit")" = masked
+done
+if grep -Eq ' /var/(log|tmp) ' /proc/mounts; then
+    exit 1
+fi
+test -r /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
+grep -q ' /home ext4 rw' /proc/mounts
+grep -q ' / overlay rw' /proc/mounts
+grep MemAvailable /proc/meminfo
+case " $(cat /proc/cmdline) " in
+    *" frico.fixture=seed "*)
+        test ! -e /home/storage-test
+        test ! -e /var/lib/frico-storage-test
+        install -d -o 1000 -g 1000 /home/storage-test
+        setpriv --reuid=1000 --regid=1000 --clear-groups bash -ec '
+            cd /home/storage-test
+            echo original > library
+            echo updated > download
+            mv download library
+        '
+        echo installed > /var/lib/frico-storage-test
+        sync
+        echo FRICO_STATE_WRITTEN
+        ;;
+    *" frico.fixture=readback "*)
+        test "$(stat -c %u /home/storage-test/library)" = 1000
+        test "$(cat /home/storage-test/library)" = updated
+        test "$(cat /var/lib/frico-storage-test)" = installed
+        echo FRICO_STATE_RESTORED
+        ;;
+    *) exit 1 ;;
+esac
