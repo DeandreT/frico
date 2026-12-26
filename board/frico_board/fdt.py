@@ -102,6 +102,12 @@ class DeviceTreeDocument:
     deleted_nodes: list[str] = field(default_factory=list)
     mem_rsvmap: list[tuple[int, int]] = field(default_factory=list)
     aliases: dict[str, str] = field(default_factory=dict)
+    invalid_backups: set[str] = field(default_factory=set)
+
+    def record_root_writes(self, keys: list[str]) -> None:
+        for key in keys:
+            if key not in self.overlay_root_writes:
+                self.overlay_root_writes.append(key)
 
 
 def _align4(offset: int) -> int:
@@ -329,10 +335,17 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
             doc.qcom_board_id = _pairs_from_cells(
                 _decode_u32_cells(raw_props.get("qcom,board-id", b""))
             )
-            if doc.is_overlay:
-                for key in ("compatible", "model", "qcom,msm-id", "qcom,board-id"):
-                    if key in raw_props and key not in doc.overlay_root_writes:
-                        doc.overlay_root_writes.append(key)
+            # Linux copies the entire saved value and length, not just the first
+            # decoded string. Empty properties are present and get copied too.
+            for key in ("compatible", "model"):
+                saved = raw_props.get(f"pico4,{key}")
+                if saved is not None and (
+                    not saved.endswith(b"\0")
+                    or not all(saved[:-1].split(b"\0"))
+                    or (key == "model" and len(b_models) != 1)
+                    or (key in raw_props and saved != raw_props[key])
+                ):
+                    doc.invalid_backups.add(key)
         elif path == "/__symbols__":
             continue
         elif path == "/__fixups__":
@@ -348,14 +361,11 @@ def parse_dtb_bytes(data: bytes, source_path: str = "<memory>") -> DeviceTreeDoc
             continue
 
         # Detect compiled DTBO fragment targeting root node "/"
-        if path.startswith("/fragment@") and path.count("/") == 1:
+        payload = by_path.get(f"{path}/__overlay__")
+        if path.count("/") == 1 and payload is not None:
             doc.is_overlay = True
-            tpaths = _decode_string_list(raw_props.get("target-path", b""))
-            if "/" in tpaths:
-                ov_props = by_path.get(f"{path}/__overlay__", {})
-                for key in ("compatible", "model", "qcom,msm-id", "qcom,board-id"):
-                    if key in ov_props and key not in doc.overlay_root_writes:
-                        doc.overlay_root_writes.append(key)
+            if "target" not in raw_props and raw_props.get("target-path") == b"/\0":
+                doc.record_root_writes(list(payload))
 
         status_vals = _decode_string_list(raw_props.get("status", b""))
         status = status_vals[0] if status_vals else "okay"
@@ -497,7 +507,9 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
     stripped = _strip_dts_comments(text)
     # Remove remaining preprocessor directives (#include, #define, etc.)
     cleaned_lines = [
-        line for line in stripped.splitlines() if not line.lstrip().startswith("#")
+        line
+        for line in stripped.splitlines()
+        if not re.match(r"^\s*#(?![\w-]+\s*=)", line)
     ]
     body = "\n".join(cleaned_lines)
 
@@ -546,6 +558,8 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
             idx += 1
         return body[start:idx], idx
 
+    payloads: dict[str, list[str]] = {}
+
     def parse_block(
         idx: int, current_path: str, current_name: str, current_label: str | None
     ) -> int:
@@ -572,7 +586,8 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                 if not stmt_clean or stmt_clean.startswith("/"):
                     continue
                 if "=" in stmt_clean:
-                    k, v = stmt_clean.split("=", 1)
+                    # Preserve whitespace in literal model and compatible strings.
+                    k, v = stmt.split("=", 1)
                     raw_props[k.strip()] = v.strip()
                 else:
                     raw_props[stmt_clean] = ""
@@ -618,7 +633,10 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
             return idx
 
         # Finalize this node
-        if current_path == "/":
+        if doc.is_overlay and current_path == "/" and current_name == "/":
+            # &{/} is an applied payload; / { ... } is container metadata.
+            doc.record_root_writes(list(raw_props))
+        elif current_path == "/":
             if "model" in raw_props:
                 models = _parse_dts_strings(raw_props["model"])
                 if models:
@@ -641,10 +659,22 @@ def parse_dts_text(text: str, source_path: str = "<memory>") -> DeviceTreeDocume
                 doc.qcom_board_id.extend(
                     _pairs_from_cells(_parse_dts_cells(raw_props["qcom,board-id"]))
                 )
-            if doc.is_overlay:
-                for key in ("compatible", "model", "qcom,msm-id", "qcom,board-id"):
-                    if key in raw_props and key not in doc.overlay_root_writes:
-                        doc.overlay_root_writes.append(key)
+            for key in ("compatible", "model"):
+                saved_rhs = raw_props.get(f"pico4,{key}")
+                if saved_rhs is not None:
+                    values = _parse_dts_strings(saved_rhs)
+                    if (
+                        not values
+                        or not all(values)
+                        or (key == "model" and len(values) != 1)
+                    ):
+                        doc.invalid_backups.add(key)
+        elif current_name == "__overlay__" and current_path.count("/") == 2:
+            payloads[current_path.rsplit("/", 1)[0]] = list(raw_props)
+        elif current_path in payloads:
+            doc.is_overlay = True
+            if "target" not in raw_props and raw_props.get("target-path") == '"/"':
+                doc.record_root_writes(payloads[current_path])
 
         if current_path == "/aliases":
             for k, v in raw_props.items():

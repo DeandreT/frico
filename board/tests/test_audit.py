@@ -63,6 +63,221 @@ def _make_full_resolved_pico4_config() -> str:
 
 
 class TestBoardEnablementAudit(unittest.TestCase):
+    @unittest.skipUnless(HAS_DTC, "dtc required for source/binary parity")
+    def test_root_restore_contract(self) -> None:
+        base = (FIXTURES / "pico4_linux72_model.dts").read_text(encoding="utf-8")
+        saved_model = 'pico4,model = "PICO 4 (phoenix) Test Fixture";'
+        saved_compat = 'pico4,compatible = "pico,phoenix", "qcom,sm8250";'
+        no_model = base.replace(saved_model, "")
+        no_compat = base.replace(saved_compat, "")
+        model = 'model = "Kona";'
+        compat = 'compatible = "qcom,kona-mtp";'
+        metadata = (
+            '/dts-v1/; /plugin/; / { model = "Container"; qcom,board-id = <8 0>; '
+        )
+
+        def fragment(props: str, target: str = "/") -> str:
+            return (
+                (metadata if target != "/" else "/dts-v1/; /plugin/; / { ")
+                + f'fragment@0 {{ target-path = "{target}"; __overlay__ {{ {props} }}; }}; }};'
+            )
+
+        aligned = "board-artifacts-aligned-pending-hardware-gates"
+        partial = "partial-board-enablement"
+        blocked = "blocked-critical-hazards"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cfg = tmp / "resolved.config"
+            cfg.write_text(_make_full_resolved_pico4_config(), encoding="utf-8")
+            config = load_kconfig(cfg)
+            for name, tree, overlay, writes, complete, mitigated, status in (
+                ("metadata", base, fragment(model, "/soc@0"), [], True, False, aligned),
+                (
+                    "nested",
+                    base,
+                    fragment('child { model = "Child"; };'),
+                    [],
+                    True,
+                    False,
+                    aligned,
+                ),
+                (
+                    "both",
+                    base,
+                    fragment(compat + model),
+                    ["compatible", "model"],
+                    True,
+                    True,
+                    aligned,
+                ),
+                ("missing", no_model, "", [], False, False, partial),
+                (
+                    "covered",
+                    no_model,
+                    fragment(compat),
+                    ["compatible"],
+                    False,
+                    True,
+                    partial,
+                ),
+                (
+                    "model only",
+                    no_compat,
+                    fragment(model),
+                    ["model"],
+                    False,
+                    True,
+                    partial,
+                ),
+                (
+                    "mixed",
+                    no_model,
+                    fragment(compat + model),
+                    ["compatible", "model"],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "shorthand",
+                    no_compat,
+                    "/dts-v1/; /plugin/; &{/} { " + compat + " };",
+                    ["compatible"],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "stale",
+                    base.replace(saved_model, 'pico4,model = "Other";'),
+                    "",
+                    [],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "model whitespace",
+                    base.replace(saved_model, saved_model.replace("PICO 4", "PICO  4")),
+                    "",
+                    [],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "empty",
+                    base.replace(saved_model, 'pico4,model = "";'),
+                    "",
+                    [],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "order",
+                    base.replace(
+                        saved_compat,
+                        'pico4,compatible = "qcom,sm8250", "pico,phoenix";',
+                    ),
+                    "",
+                    [],
+                    False,
+                    False,
+                    blocked,
+                ),
+                (
+                    "saved write",
+                    base,
+                    fragment(model + 'pico4,model = "Other";'),
+                    ["model", "pico4,model"],
+                    True,
+                    False,
+                    blocked,
+                ),
+                (
+                    "selection",
+                    base,
+                    fragment("qcom,board-id = <8 0>;"),
+                    ["qcom,board-id"],
+                    True,
+                    False,
+                    partial,
+                ),
+                (
+                    "other",
+                    base,
+                    fragment(model + "vendor,other;"),
+                    ["model", "vendor,other"],
+                    True,
+                    False,
+                    partial,
+                ),
+            ):
+                src = tmp / "base.dts"
+                src.write_text(tree, encoding="utf-8")
+                dtb = tmp / "base.dtb"
+                _compile_dtc(src, dtb)
+                dtso = tmp / "overlay.dtso"
+                dtbo = tmp / "overlay.dtbo"
+                if overlay:
+                    dtso.write_text(overlay, encoding="utf-8")
+                    _compile_dtc(dtso, dtbo)
+                inputs = (
+                    [(src, dtso), (dtb, dtso), (dtb, dtbo)]
+                    if overlay
+                    else [(src, None), (dtb, None)]
+                )
+                for path, ov in inputs:
+                    with self.subTest(
+                        case=name, base=path.name, overlay=ov.name if ov else None
+                    ):
+                        report = audit_board(
+                            load_devicetree(path),
+                            config=config,
+                            overlay_doc=load_devicetree(ov) if ov else None,
+                        )
+                        abl = report["abl_dtbo_safety"]
+                        codes = {f["code"] for f in abl["findings"]}
+                        expected = (
+                            "dts-source-aligned-compile-dtb-to-verify"
+                            if path == src and status == aligned
+                            else status
+                        )
+                        self.assertEqual(report["overall_status"], expected)
+                        if overlay:
+                            self.assertEqual(
+                                abl["overlay_analysis"]["root_properties_overwritten"],
+                                writes,
+                            )
+                            if name == "mixed":
+                                self.assertEqual(
+                                    abl["overlay_analysis"][
+                                        "root_identity_writes_with_matching_backup"
+                                    ],
+                                    ["compatible"],
+                                )
+                        self.assertEqual(abl["has_backup_root_identity"], complete)
+                        self.assertEqual(
+                            "OVERLAY_ROOT_OVERWRITE_MITIGATED" in codes, mitigated
+                        )
+
+    def test_sink_lookalike_is_live(self) -> None:
+        base = (FIXTURES / "pico4_linux72_model.dts").read_text(encoding="utf-8")
+        report = audit_board(
+            parse_dts_text(
+                base.replace("/pico4-dtbo-sink/tlmm", "/pico4-dtbo-sink-other/tlmm")
+            ),
+            overlay_doc=parse_dts_text(
+                '/dts-v1/; /plugin/; &tlmm { status = "okay"; };'
+            ),
+        )
+        abl = report["abl_dtbo_safety"]
+        self.assertIn("tlmm", abl["live_colliding_symbols"])
+        self.assertIn("tlmm", abl["overlay_analysis"]["live_base_symbol_hits"])
+        self.assertNotIn("tlmm", abl["overlay_analysis"]["safely_sunk_hits"])
+        self.assertEqual(report["overall_status"], "blocked-critical-hazards")
+
     @unittest.skipUnless(
         HAS_DTC, "dtc binary required for compiled DTB/DTBO audit tests"
     )
@@ -145,6 +360,12 @@ class TestBoardEnablementAudit(unittest.TestCase):
             )
             resolved_cfg = load_kconfig(resolved_cfg_path)
             rep_ok = audit_board(pico_doc, config=resolved_cfg, overlay_doc=ov_doc)
+            analysis = rep_ok["abl_dtbo_safety"]["overlay_analysis"]
+            self.assertEqual(analysis["live_base_symbol_hits"], {})
+            self.assertEqual(set(analysis["safely_sunk_hits"]), {"tlmm", "spmi_bus"})
+            self.assertEqual(
+                analysis["root_properties_overwritten"], ["compatible", "model"]
+            )
             self.assertEqual(
                 rep_ok["overall_status"],
                 "board-artifacts-aligned-pending-hardware-gates",

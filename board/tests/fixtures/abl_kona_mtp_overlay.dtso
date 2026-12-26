@@ -13,6 +13,11 @@
 	qcom,board-id = <0x10008 0>;
 };
 
+&{/} {
+	compatible = "qcom,kona-mtp", "qcom,kona";
+	model = "Kona MTP";
+};
+
 &tlmm {
 	vendor_pin_state {
 		pins = "gpio0";
