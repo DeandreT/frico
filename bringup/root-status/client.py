@@ -2,7 +2,7 @@
 """Query the full OS on the Phoenix root port after feed() has returned."""
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import json
 import os
@@ -15,7 +15,7 @@ import tty
 
 
 @contextmanager
-def _raw(fd: int) -> Iterator[None]:
+def _raw(fd: int) -> Generator[None, None, None]:
     original = termios.tcgetattr(fd) if os.isatty(fd) else None
     blocking = os.get_blocking(fd)
     try:
@@ -73,7 +73,7 @@ def _query(
                             _send(
                                 fd, b"FRICO_OS_REBOOT_NORMAL " + token + b"\n", deadline
                             )
-                        return match[1].decode("ascii")
+                        return str(match.group(1), "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
                 else:

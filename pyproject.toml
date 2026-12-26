@@ -131,6 +131,10 @@ roots = ["bringup/init"]
 include = ["bringup/kernel/**/*.py"]
 roots = ["bringup/kernel", "board", "system/src", "src"]
 
+[tool.frico.python-quality.groups.bringup-root-status]
+include = ["bringup/root-status/**/*.py"]
+roots = ["bringup/root-status", "bringup/full"]
+
 [tool.frico.python-quality.groups.cli]
 include = ["src/frico/**/*.py"]
 roots = ["src"]
