@@ -1,0 +1,118 @@
+# Local Frame root and persistent state
+
+Use this profile to start the full Phoenix kernel without feeding a root over
+USB. The default [temporary profile](README.md) remains available for trying
+the system before changing storage.
+
+## Build a pair
+
+Follow the [build setup](README.md#prepare), skipping the gzip stream. Add
+`--state-gib` to the Btrfs pack command. For example, with `mkfs.ext4`
+from e2fsprogs and GNU `cp`:
+
+```sh
+python3 bringup/full/pack.py --bundle "$BUNDLE" --layer "$LAYER" \
+  --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \
+  --init "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-root" \
+  --state-gib 8 --output "$WORK/local"
+```
+
+Use the matching firmware and session overlays as needed. Omit the
+compressed-home overlay: it would cover the persistent home. The example
+size is for a test. Budget for the root, ext4 metadata, the verity tree,
+updates, downloads, games and user data. Free space inside a partition beyond
+the ext4 image is unused by this profile.
+
+`state.ext4` is one filesystem image, with no GPT. Keep it with the matching
+`boot.img` and `state.spec`. The initramfs contains the new filesystem UUID
+and expected fs-verity measurement. To change the init or services while
+keeping state, replace `--state-gib 8` with `--state-spec "$WORK/local/state.spec"`
+and choose a new output directory. This checks the same Frame root and
+rebuilds boot media without opening the volume. Existing upper files may
+hide changes to lower layers. Replacing a populated
+state image with a fresh one loses saved changes. Keep private copies of
+important files before switching pairs. This format provides no encryption.
+
+PID 1 looks for the ext4 UUID on partitions visible through sysfs and
+devtmpfs. It mounts the matching volume writable, then enables fs-verity on
+`frame.btrfs` on first use. This initial operation reads the whole file and
+writes a hash tree. Later boots check the measurement and read verified
+blocks on demand through a read-only loop device. The small board layer
+still uses zram. OverlayFS keeps `/etc`, `/var` and other changes in
+`upper`; a separate `home` directory on the same volume backs `/home`.
+PID 1 binds that directory at `/run/frico-home` and then at `/home`.
+Moving `/run` into the new root keeps the bind source available to the
+replacement `home.mount` unit. Services can require this unit without
+pulling in the stock partition and filesystem-check jobs.
+`work` belongs to OverlayFS. Trust the state volume: a UUID identifies the
+pair and fs-verity covers the Valve file only. Writable files can override
+system binaries. Keep copies with identical UUIDs detached from the guest.
+
+## What a fresh retail install would change
+
+The full Phoenix configuration includes Qualcomm UFS, its PHY, SCSI disk,
+GPT, loop, ext4, fs-verity, Btrfs and OverlayFS. The board DT enables the
+SM8250 UFS host and PHY. These are driver and configuration observations.
+Use [the UFS inventory work](https://github.com/DeandreT/frico/issues/418)
+to compare actual LUNs, names, sizes and available recovery material. The
+stock BLOCK OTA names `boot`, `recovery`, `dtbo` and `vbmeta` without slot
+suffixes. It gives no basis for assuming a spare boot slot.
+
+- A temporary loader launch with the default RAM profile needs neither
+  image written to internal storage. If a suitable unused partition exists,
+  it could hold `state.ext4` while the paired boot image launches temporarily.
+  Writing that partition destroys its previous contents.
+- For an authorized fresh installation, a sufficiently large `userdata`
+  could hold `state.ext4` without changing GPT. That replaces Android apps,
+  settings, saves and personal files, including encrypted data. Stock Android
+  may refuse to start or reformat that volume. Returning to Android could
+  therefore erase the Linux state as well.
+- Autonomous startup would additionally need a loader that accepts the
+  paired image, for example in place of `boot` if it fits. This replaces
+  Android's normal kernel and ramdisk. The design leaves `recovery`, `dtbo`,
+  `vbmeta`, calibration, firmware and GPT unchanged. Loader checks or an
+  incompatible device tree could prevent startup. No partition sizes or
+  offsets are inferred here. See [recovery choices](../../docs/pico4-stock-restore.md).
+
+The packer builds files only. It does not install to a headset or establish
+physical UFS discovery, verified boot acceptance, graphical startup or Steam
+compatibility.
+
+## Two-start guest check
+
+Pack as above with `--overlay bringup/full/storage-fixture` in a fresh
+directory. Use this overlay only for the test. The example below creates a
+new synthetic GPT disk with one 8 GiB partition starting at 1 MiB. It uses
+NVMe on QEMU `virt` and the full Phoenix kernel. The disk layout and
+transport are independent of the headset. Use a fresh private directory
+for the guest, with `WORK` and `BUNDLE` absolute:
+
+```sh
+set -eu
+mkdir -m 700 "$WORK/guest"
+cd "$WORK/guest"
+gzip -dc "$BUNDLE/board/Image.gz" > Image
+truncate -s 8200M guest.raw
+sgdisk -n 1:2048:+8G -c 1:fixture guest.raw
+dd if="$WORK/local/state.ext4" of=guest.raw bs=1M seek=1 conv=notrunc,sparse
+for phase in seed readback; do
+  timeout 640 qemu-system-aarch64 -no-user-config -nodefaults \
+    -machine virt,gic-version=3 -accel tcg,thread=multi -cpu max -smp 4 \
+    -m 4096 -display none -nic none -serial stdio -no-reboot \
+    -kernel Image -initrd "$WORK/local/initramfs.gz" \
+    -append "rdinit=/init rootfstype=tmpfs fstab=no systemd.gpt_auto=no console=ttyAMA0 loglevel=6 systemd.log_target=console systemd.unit=frico-storage-test.service panic=-1 frico.fixture=$phase" \
+    -drive if=none,id=state,file=guest.raw,format=raw \
+    -device nvme,drive=state,serial=FRICO-TEST > "$phase.log" 2>&1
+done
+grep FRICO_STATE_WRITTEN seed.log
+grep FRICO_STATE_RESTORED readback.log
+```
+
+The test service requires `home.mount`, checks systemd as PID 1 and looks
+for the board driver. It replaces a file as UID 1000, records state under
+`/var/lib` and syncs before poweroff. A new guest process checks ownership
+and contents on the same disk. Only the first boot should report building
+the verity tree. The read-only loop device still backs the live root during
+shutdown. Systemd can report it busy while detaching devices; check for the
+final filesystem sync and poweroff. This targeted service does not start
+the graphical session.
