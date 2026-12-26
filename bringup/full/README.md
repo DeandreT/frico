@@ -57,6 +57,9 @@ For the Frame client's first unpack, add `--overlay bringup/memory/overlay`
 to use a [compressed writable home](../memory/README.md) in RAM. The stock
 home creator and client updater still run against `/home`.
 
+The [Frame startup policy](frame-session.md) also excludes Frame-only board
+programming and checks for the virtual camera before starting its forwarder.
+
 ## Transfer
 
 Have the feeder ready before a temporary boot. Select the actual Phoenix root

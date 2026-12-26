@@ -84,6 +84,44 @@ def entries(firmware: Path | None, overlays: list[Path]) -> list[CpioEntry]:
     return list(seen.values())
 
 
+def frame_jobs(paths: set[str]) -> list[CpioEntry]:
+    """Keep Frame board programming out of the Phoenix boot transaction."""
+    guards = []
+    for unit in (
+        # Even the programmer's pre-start step changes SPI bindings.
+        "steamvr-program-ble.service",
+        "deckard-fpga.service",
+        "deckard-fpga-resume.service",
+        # The Frame calibration and EFI boot partition are absent.
+        "deckard-boot-images.service",
+    ):
+        name = f"private/etc/systemd/system/{unit}"
+        if name in paths:
+            raise ValueError(f"conflicting system unit {unit}")
+        guards.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
+
+    # The stock forwarder restarts unconditionally and opens video99 by
+    # number. Only start it with the loopback module and a virtual output.
+    user = "private/etc/systemd/user"
+    dropin = f"{user}/steamvr-v4l2cam.service.d"
+    for directory in (user, dropin):
+        if directory not in paths:
+            guards.append(CpioEntry(directory, stat.S_IFDIR | 0o755))
+    name = f"{dropin}/70-phoenix-loopback.conf"
+    if name in paths:
+        raise ValueError("conflicting SteamVR camera condition")
+    guards.append(
+        CpioEntry(
+            name,
+            stat.S_IFREG | 0o644,
+            b"[Unit]\nConditionPathExists=/sys/module/v4l2loopback\n"
+            b"ConditionPathExists=/sys/devices/virtual/video4linux/video99\n"
+            b"ConditionPathExists=/dev/video99\n",
+        )
+    )
+    return guards
+
+
 def home_mount() -> CpioEntry:
     # PID 1 already mounted /home. Keep the unit loadable for services with
     # RequiresMountsFor=/home, without inheriting Frame's disk or fsck jobs.
@@ -166,6 +204,7 @@ def pack(
         if home.path in paths:
             raise ValueError("conflicting system unit home.mount")
         archive.append(home)
+        archive.extend(frame_jobs(paths))
         for unit in (
             "etc.mount",
             "esp.mount",
