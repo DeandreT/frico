@@ -22,7 +22,9 @@ python3 bringup/full/pack.py --bundle "$BUNDLE" --layer "$LAYER" \
 
 Use the matching firmware and session overlays as needed. Omit the
 compressed-home overlay: it would cover the persistent home. The example
-size is for a test. Budget for the root, ext4 metadata, the verity tree,
+size is for a storage test. With a 5 GiB root, the 8 GiB test pair fell
+short of the [Steam setup budget](PROVISION.md#create-and-inspect-the-pair)
+before any games. Budget for the root, ext4 metadata, the verity tree,
 updates, downloads, games and user data. Free space inside a partition beyond
 the ext4 image is unused by this profile.
 
