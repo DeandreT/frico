@@ -305,7 +305,12 @@ class WrapperTests(unittest.TestCase):
     def test_static_elf_and_efi_footprint(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             f = Fixture(Path(folder))
+            # A suffix on the production marker would still match the scanner.
+            trial = _elf(b"FRICO_PHOENIX_BOOTLOADER_TRIAL_V1")
+            self.assertNotIn(_PRODUCTION, trial)
+            self.assertNotIn(_QEMU, trial)
             for data in (
+                trial,
                 b"#!/bin/sh\n",
                 _elf(machine=62),
                 _elf(extra_segment=2),
