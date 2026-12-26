@@ -164,6 +164,7 @@ fn serve(
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
+    mut vkd3d: impl FnMut() -> String,
     startup: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
@@ -200,6 +201,10 @@ fn serve(
                     "FRICO_OS_TURNIP" => {
                         pending = None;
                         writeln!(tty, "FRICO_TURNIP_V1 {id} {}", graphics())?;
+                    }
+                    "FRICO_OS_VKD3D" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_VKD3D_V1 {id} {}", vkd3d())?;
                     }
                     "FRICO_OS_HANDS" | "FRICO_OS_PAIR_LEFT" | "FRICO_OS_PAIR_RIGHT" => {
                         pending = None;
@@ -285,6 +290,7 @@ fn main() -> io::Result<()> {
         export_ufs,
         station,
         turnip::snapshot,
+        turnip::vkd3d,
         steamvr::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");

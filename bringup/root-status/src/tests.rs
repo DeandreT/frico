@@ -51,6 +51,7 @@ fn session(trial: bool) {
     assert_eq!(&stream, b"bytes");
     guest.write_all(b"FRICO_ROOT_VERIFIED\n").unwrap();
     let queries = std::cell::Cell::new(0);
+    let mut graphics_queries = 0;
     let result = serve(
         guest.try_clone().unwrap(),
         trial,
@@ -79,9 +80,14 @@ fn session(trial: bool) {
             _ => panic!("unexpected operation"),
         },
         || "a650 1111111111101".into(),
+        || {
+            graphics_queries += 1;
+            turnip::fixture(graphics_queries)
+        },
         || "boot-tail 1?11??1".into(),
     );
     assert!(client.wait().unwrap().success());
+    assert_eq!(graphics_queries, 3);
     assert_eq!(
         result.unwrap(),
         if trial {

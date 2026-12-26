@@ -63,11 +63,6 @@ system ICD discovery, no user home settings and no inherited Vulkan overrides.
 It samples the installed stack independently of any running compositor.
 It creates no Vulkan device, acquires no display and performs no modeset.
 
-For the packaged vkd3d-proton Vulkan prerequisites, the staged helper also
-supports a separate [local JSON query](../steam-play/proton/D3D12.md#inspect-the-selected-linux-adapter):
-`/usr/lib/frico/gfx-check --vkd3d-status`. This option is local to the helper;
-the serial client does not forward it.
-
 - `manifest` means the installed ARM64 Freedreno manifest is missing,
   unreadable or does not match the expected layout. `imports` means the
   library or a dependency failed immediate loading. `negotiation` means
@@ -91,6 +86,30 @@ the serial client does not forward it.
   a matching mode. Null means unavailable evidence. Compare `bonded_panel`
   separately: cached DSI geometry does not establish refresh, Vulkan access,
   panel ownership, compositor connection or scanout.
+
+### Optional vkd3d-proton prerequisites
+
+On new combined images, after both login observations, use `client.vkd3d(fd)`
+or `python3 bringup/root-status/client.py "$ACM" --vkd3d`. The single
+`FRICO_OS_VKD3D <id>` request clears the pending reboot challenge and runs
+the [hardware query](../steam-play/proton/D3D12.md#inspect-the-selected-linux-adapter)
+with the same account, environment and deadline as Turnip. It accepts no
+arguments beyond the request ID. No driver strings or logs cross the link.
+
+`FRICO_VKD3D_V1 <id> <stage> <13 flags> <3 limits> <buffer>` uses `1` for
+true, `0` for false and `?` for unavailable. `a650` means a matching adapter
+was observed. `unavailable` means no selected adapter evidence; the loader
+check may still be known. `unknown` covers helper failure, invalid output or
+no matching reply (including older responders).
+
+The client names each prerequisite under `required` and lists `missing`
+and `unavailable` separately. `descriptor_set_path` reports whether sampled
+images, storage images and storage buffers each reach 1,000,000 per stage.
+These limits apply only on the descriptor-set path. `descriptorBuffer`
+reports feature support alone. Neither runtime path selection nor D3D12
+readiness follows from this query.
+
+### Offline Turnip verification
 
 For offline verification, run `bash bringup/root-status/test-turnip.sh
 "$FRAME_ROOT" "$PICO" "$PROVIDERS" "$WORK/combined-status"` on the matching
