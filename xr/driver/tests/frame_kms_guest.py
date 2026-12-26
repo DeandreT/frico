@@ -18,9 +18,12 @@ RELEASE = "6.12.117+deb13-arm64"
 FIXTURE = "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8"
 
 
-def modules(kernel: Path, dest: Path) -> None:
+def modules(kernel: Path, dest: Path, steamrt: bool = False) -> None:
     ordered: dict[Path, None] = {}
-    for name in ("nvme", "btrfs", "overlay", "virtio_pci", "virtio_gpu"):
+    names = ["nvme", "btrfs", "overlay", "virtio_pci", "virtio_gpu"]
+    if steamrt:
+        names.extend(["virtio_blk", "ext4"])
+    for name in names:
         deps = subprocess.check_output(
             [
                 "modprobe",
@@ -46,17 +49,21 @@ def modules(kernel: Path, dest: Path) -> None:
 
 
 def initramfs(
-    inputs: Path, temp: Path, server: bool, direct: str | None = None
+    inputs: Path,
+    temp: Path,
+    server: bool,
+    direct: str | None = None,
+    steamrt: bool = False,
 ) -> Path:
     tree = temp / "tree"
     tree.mkdir()
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
         (tree / path).mkdir()
-    modules(inputs / "kernel", tree / "modules")
+    modules(inputs / "kernel", tree / "modules", steamrt)
     for source, target in (
         (inputs / "busybox", "bin/busybox"),
         (inputs / "reap", "reap"),
-        (inputs / "probe", "probe"),
+        (HERE / "steamrt_openvr.sh" if steamrt else inputs / "probe", "probe"),
         (HERE / "frame_kms_init.sh", "init"),
         (HERE / "frame_kms_session.sh", "session"),
     ):
@@ -76,6 +83,8 @@ def initramfs(
     (tree / "frico-virt-initrd").touch()
     if server:
         (tree / "server-only").touch()
+    if steamrt:
+        (tree / "steamrt").touch()
     if direct:
         shutil.copyfile(inputs / "direct", tree / "direct")
         (tree / "direct").chmod(0o755)
@@ -136,18 +145,25 @@ def scanout(temp: Path, color: str) -> None:
 
 
 def boot(
-    inputs: Path, temp: Path, server: bool, log: Path, direct: str | None = None
+    inputs: Path,
+    temp: Path,
+    server: bool,
+    log: Path,
+    direct: str | None = None,
+    steamrt: bool = False,
 ) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
-    archive = initramfs(inputs, temp, server, direct)
+    if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
+        raise ValueError("SteamRT needs a disposable server-only home image")
+    archive = initramfs(inputs, temp, server, direct, steamrt)
     cmd = [
         "qemu-system-aarch64",
         "-machine",
         "virt,gic-version=3",
         "-cpu",
-        "max",
+        "cortex-a76" if steamrt else "max",
         "-accel",
         "tcg,thread=multi",
         "-smp",
@@ -180,18 +196,27 @@ def boot(
         "-qmp",
         "unix:qmp,server=on,wait=off",
     ]
+    if steamrt:
+        cmd.extend(
+            [
+                "-drive",
+                f"file={inputs}/home.ext4,if=none,format=raw,id=home,snapshot=on",
+                "-device",
+                "virtio-blk-pci,drive=home",
+            ]
+        )
     colors = [] if server else ["red", "blue"]
     if direct:
         colors = ["tiles0", "tiles1", "tiles2"]
     with (
-        log.open("xb") as out,
+        log.open("xb", buffering=0) as out,
         subprocess.Popen(
-            ["timeout", "-k", "5", "380", *cmd],
+            ["timeout", "-k", "5", "1020" if steamrt else "380", *cmd],
             cwd=temp,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            env={"PATH": "/usr/bin", "HOME": str(temp)},
+            env={"PATH": "/usr/bin", "HOME": str(temp), "TMPDIR": str(temp)},
         ) as child,
     ):
         assert child.stdout
@@ -229,8 +254,16 @@ if __name__ == "__main__":
     parser.add_argument("log", type=Path)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--server-only", action="store_true")
+    modes.add_argument("--steamrt-openvr", action="store_true")
     modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=args.log.resolve().parent) as work:
-        boot(args.inputs.resolve(), Path(work), args.server_only, args.log, args.direct)
+        boot(
+            args.inputs.resolve(),
+            Path(work),
+            args.server_only or args.steamrt_openvr,
+            args.log,
+            args.direct,
+            args.steamrt_openvr,
+        )
