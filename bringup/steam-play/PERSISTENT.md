@@ -44,6 +44,47 @@ changes use `--state-spec` with the original root and omit `--wine-desktop`.
 Keep the populated volume. The packer does not upgrade existing state.
 Creating and writing a replacement state image would discard user data.
 
+## Optional x64 Direct3D
+
+Pass either or both of these additional options on the same fresh build
+as `--wine-desktop`. Each input is a separate private `--layer-only`
+export:
+
+* `--wine-d3d9 "$NINE/wine-d3d9.cpio.gz"` installs the
+  [D3D9 launcher](../../vm/guest-wine-d3d9/README.md) and x64 `d3d9.dll`.
+* `--wine-d3d11 "$ELEVEN/wine-d3d11.cpio.gz"` installs the
+  [D3D11 launcher](../../vm/guest-wine-d3d11/README.md) and x64 `d3d11.dll`
+  and `dxgi.dll`.
+
+The packer checks each decompressed archive separately. Each supplement
+adds a local tool in `/usr/local/share/steam/compatibilitytools.d`.
+Select **Frico Wine (FEX, DXVK D3D9 x64)** or **Frico Wine (FEX, DXVK
+D3D11 x64)** only for the intended title if offered. The original Frico
+Wine choice and Steam's own selections remain available. No default or
+global DLL override is set.
+
+The corresponding prefix under `STEAM_COMPAT_DATA_PATH` is
+`frico-wine-d3d9` or `frico-wine-d3d11`. Leave it absent for first use:
+the launcher initializes it and installs the DLL links. On a subsequent
+`waitforexitandrun`, it waits for that prefix's server before launching.
+Keep separate space for each prefix. Switching tools does not migrate saves.
+An incomplete prefix without the intended links fails closed. Preserve
+its contents before moving it aside for a fresh launch.
+
+For an explicit CLI launch inside the user's X session, with a private
+absolute `STEAM_COMPAT_DATA_PATH` already created and exported:
+
+```sh
+TOOLS=/usr/local/share/steam/compatibilitytools.d
+"$TOOLS/frico-d3d9/frico-dxvk-tool" d3d9 waitforexitandrun -- "$PROGRAM" "$@"
+```
+
+For D3D11 replace both occurrences of `d3d9` with `d3d11`. Use the
+normal Vulkan driver and Xwayland display. The device must expose the
+features and presentation support required by DXVK. These options install
+no software ICD or replacement ARM64 loader. They do not provide 32-bit
+DXVK, D3D12 or Proton.
+
 ## Isolated two-start check
 
 Use a **disposable** private pair with the full Phoenix kernel. Follow the
@@ -76,3 +117,49 @@ with these changes:
 This checks CLI launch and persistence. It does not establish client UI
 selection, authenticated library access, graphics acceleration or physical
 partition fit.
+
+## Virtual graphics check
+
+Use a disposable copy of fresh state with the selected supplements.
+Use a **separate** `--state-spec` repack for all test overlays below;
+keep the production boot image free of the test service, ICD and probes.
+Use the two ARM64 wrappers above and the same fixture unit. The test
+starts its own 320×240 Xvfb server; it needs no user session or network.
+
+1. Under the private test overlay, stage ARM64 `libvulkan_lvp.so`,
+   `libLLVM.so.21.1`, `libxml2.so.16`, `libicuuc.so.78` and
+   `libicudata.so.78` in `opt/lvp` as regular files. Use the compatible
+   Mesa 25.2.7 / LLVM 21.1.5 guest set. In its `lvp.json` copy of the
+   ICD manifest, set `library_path` to `/opt/lvp/libvulkan_lvp.so`.
+   The service scopes this directory and ICD to the virtual check.
+2. Build `vm/guest-wine-d3d9/triangle.c` as `opt/check/triangle.exe`
+   with the MinGW flags in `frico_vm.guest_wine_desktop.build`. Put a
+   fresh six-byte `challenge` at the overlay root (first three bytes
+   0–143, remaining bytes 128–255). Start with `frico.fixture=d3d9`.
+   Require `FRICO_WINE_OK=d3d9` and poweroff. Retain the private serial
+   log and original challenge together until checked.
+3. To reuse the D3D9 prefix on another boot, use `frico.fixture=d3d9-reuse`.
+   For the D3D11 check after D3D9, use `frico.fixture=d3d11` on that same
+   disk and repack only the fixture boot with `opt/check/orbit.exe` built
+   from the D3D11 source and shaders using the same build helper. Replace
+   the challenge with three fresh bytes (80–143, 144–207, 192–255).
+   Require the matching success marker. This checks the saved D3D9
+   registry before and after the separate D3D11 run.
+4. From the repository with the packer's Python paths, run
+   `python3 bringup/full/check_dxvk.py "$LOG" "$CHALLENGE"` for each
+   capture, adding `--d3d11` for the shader probe. The test reads the X
+   root window while the application is presenting. The host checks the
+   depth-tested colors or shader output against the original challenge.
+
+The fixture sets the API-specific reproducible command stream only for
+bounded software rendering. It records child status inside `reaper`,
+checks live DLL, thunk, loader and ICD mappings and rejects device loss
+or submission timeouts even if presentation started. An Xvfb capture
+does not establish Gamescope scanout or physical GPU support.
+
+When diagnosing presentation, check the `vulkaninfo` device name and
+driver first. A loader warning about the PICO swapchain layer declaring
+Vulkan 1.3 while the query requests 1.4 does not establish device loss.
+Check the actual DXVK swapchain, application exit and image result. Keep
+the board layer enabled. The software test uses the same Frame loader as
+the application; its isolated ICD does not validate the headset's driver.
