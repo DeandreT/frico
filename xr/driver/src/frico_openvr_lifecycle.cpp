@@ -101,6 +101,9 @@ public:
             ? vr::TrackedProp_Success : vr::TrackedProp_InvalidDevice;
         for (uint32_t i = 0; i < count; ++i) {
             batch[i].eError = error;
+#ifdef FRICO_HEADSET_KEYS_TEST
+            if (error == vr::TrackedProp_Success) headset_property(container, batch[i]);
+#endif
         }
         return error;
     }
