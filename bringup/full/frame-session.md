@@ -22,8 +22,13 @@ room view use separate camera paths.
 The stock GPU capture daemon handles SIGINT by stopping capture and
 shutting down its server. Phoenix uses this handler instead of the
 `--exit` client: the exit RPC raises `SystemExit` inside Python's XML-RPC
-dispatcher, which replies with a fault. `KillMode=mixed` lets the daemon
-stop its own recording children before systemd enforces the stop timeout.
+dispatcher, which replies with a fault. During startup a stop can interrupt
+the performance probe before the daemon has initialized its capture state.
+The probe can treat this as a capability failure and continue starting.
+Before systemd sends SIGINT, the stop job waits up to 15 seconds for a
+successful tracing status query. Both idle and recording are ready. A
+timeout fails the stop job. `KillMode=mixed` lets the daemon stop its own
+recording children before systemd enforces the stop timeout.
 The daemon's startup and recording policy stay unchanged.
 
 ## Where to look when the desktop does not start
