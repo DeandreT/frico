@@ -4,7 +4,11 @@ Choose the experiment by the question you want to answer and the loss you can to
 
 ## What has worked
 
-On a retail PICO 4 (`A8110`, PICO OS `5.13.8`), the first two stock menu visits ended with **START** and a confirmed Android boot. Linux saw a Fastboot interface only on the second visit. On the third, a targeted `getvar version` returned an unexpected label, leaving the version unknown. Targeted `fastboot reboot` received `OKAY` and Android 10 completed startup on the same build. On a later visit USB disconnected and neither endpoint reappeared during observation. The cause and subsequent state are unknown. [Issue #7](https://github.com/DeandreT/frico/issues/7) establishes no image transfer, temporary boot, flash, download limit, endpoint type or recovery after a failed installation.
+**The retail bootloader accepted the diagnostic download and refused to boot it.** On a standard PICO 4 (`A8110`, PICO OS `5.13.8` b10102), Android reported an unlocked bootloader. After a restart to the stock Fastboot menu, `getvar is-userspace` returned `no` and `getvar max-download-size` reported 1,717,986,918 bytes. The bootloader acknowledged the 81,379,328-byte raw #408 image transfer, then rejected `boot` with **“not allowed”**. There was no evidence of Frico kernel or PID1 startup. No partition was flashed.
+
+Ordinary `fastboot reboot` received `OKAY`. An independent USB check confirmed that Android 10 finished booting on the same build. Selecting **START** on the headset also returned to Android on earlier visits. [Issue #7](https://github.com/DeandreT/frico/issues/7) records the separate visits, including intermittent USB enumeration. These returns used intact stock partitions. Entering Fastboot from power-off without Android and recovering after a failed installation remain untested.
+
+The stock Android shell exposed unsuffixed `boot`, `recovery`, `dtbo` and `vbmeta` partitions. It reported DTB index 3 and DTBO index 6. No A/B slot suffix appeared. Names such as `bootbak` do not establish a usable second slot. The shell could not read partition starts, sizes or image contents. Neither the Fastboot download limit nor an OTA file length measures installed partition capacity.
 
 The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/recovery/#booting) describe a RAM boot refusal with an engineering loader. A different loader or build may behave differently. An unlocked Android report says nothing about which Fastboot commands the current endpoint implements.
 
@@ -21,7 +25,7 @@ The [community boot notes](https://docs.overpressure.org/phoenix/docs/internals/
 
 **Factory reset erases user data.** [PICO's reset procedure](https://www.picoxr.com/global/support/faq/recovery-restore-factory-settings) may help with damaged user settings if recovery still works. It does not reinstall overwritten boot partitions or guarantee a downgrade. A [stock upgrade](https://www.picoxr.com/global/support/faq/system-upgrade) depends on working stock software. Neither demonstrates independent recovery when stock and its rescue environment both fail.
 
-If a write is under consideration, [back up what matters](pico4-backup.md) and compare available restore material with the exact edition, region, build, role and slot. Missing material increases the risk of permanent loss. If you restore a partition, compare readback in the same byte format where available. Check Android startup, recovery availability and personal data separately.
+If a write is under consideration, [back up what matters](pico4-backup.md) and compare available restore material with the exact edition, region, build, role and slot. Capture the original `boot` before replacing it. A later readback captures the replacement, and an ordinary reboot can select it again. If you restore a partition, compare readback in the same byte format where available. Check Android startup, recovery availability and personal data separately.
 
 ## Optional offline checks
 
