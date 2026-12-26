@@ -7,7 +7,7 @@ cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
     [[ $(ls /sys/class/net) == lo && ! -e .local/share/Steam ]]
-    if [[ ${1:-} == pref-read ]]; then
+    if [[ ${1:-} == pref-read || ${1:-} == title-reuse ]]; then
         [[ -d compat/pfx && ! -L compat && ! -L compat/pfx && -f compat/pfx/user.reg ]]
         [[ $(</run/challenge) == "$(<compat/pfx/drive_c/frico-preference.txt)" ]]
         [[ $(sha256sum </run/preference.exe) == "$(sha256sum <preference.exe)" ]]
@@ -18,7 +18,12 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == pref-write || ${1:-} == pref-read ]]; then
+    if [[ ${1:-} == title-reuse ]]; then
+        export PROTON_USE_XALIA=0
+        cp /run/openttd.py .
+        mkdir fb
+        fb=(-fbdir "$HOME/fb")
+    elif [[ ${1:-} == pref-write || ${1:-} == pref-read ]]; then
         export PROTON_USE_XALIA=0
         if [[ $1 == pref-write ]]; then cp /run/preference.exe .; fi
         cp /run/challenge .
@@ -89,9 +94,9 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == openttd || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
+if [[ ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
-        if [[ -f /run/host/usr/lib/$dep && ${3:-} != pref-read ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
+        if [[ -f /run/host/usr/lib/$dep && $3 != pref-read && $3 != title-reuse ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
     export LD_LIBRARY_PATH="$HOME/sw${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
@@ -202,21 +207,28 @@ if [[ ${3:-} == d3d11 ]]; then
     if grep -Ei 'device.lost|device removed|submission failed|VK_ERROR_' orbit.log; then exit 1; fi
     exit 0
 fi
-if [[ ${3:-} == openttd ]]; then
+if [[ ${3:-} == openttd || ${3:-} == title-reuse ]]; then
     sha256sum -c - <<'EOF'
 90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7  title/openttd.exe
 9389bcb0807058c80bd95121e978f05d9ef86b4b1bc3ac2da8da8bb02456043c  title/baseset/opengfx-8.0.tar
 970cffbc340c93401427555fefe7d9265491d53bfb7543ca0168e14413589ef4  title/baseset/opntitle.dat
 EOF
     cd title
-    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$PWD/openttd.exe" 2>../bootstrap.log)
-    [[ ${target%$'\r'} == 'Z:\home\steamos\title\openttd.exe' ]]
     export WINEPREFIX="$HOME/compat/pfx"
-    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
-    echo BOOTSTRAP-DRAINED
-    export WINEDEBUG=-all,err+all,+timestamp,+loaddll,+explorer,+x11drv,+module
+    if [[ $3 == title-reuse ]]; then
+        [[ ! -v WINEDLLOVERRIDES && ! -v PROTON_USE_WINED3D && ! -e $WINEPREFIX/drive_c/openttd.cfg ]]
+        target='Z:\home\steamos\title\openttd.exe'
+        export WINEDEBUG="$WINEDEBUG,+process,+steam"
+        stat -c 'PREFIX %i %n' "$WINEPREFIX" "$WINEPREFIX/drive_c"
+    else
+        target=$(timeout -k 5 300 "$p/proton" getcompatpath "$PWD/openttd.exe" 2>../bootstrap.log)
+        [[ ${target%$'\r'} == 'Z:\home\steamos\title\openttd.exe' ]]
+        timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+        echo BOOTSTRAP-DRAINED
+        export WINEDEBUG=-all,err+all,+timestamp,+loaddll,+explorer,+x11drv,+module
+    fi
     rc=0
-    python3 -u ../openttd.py "$p" "${target%$'\r'}" || rc=$?
+    python3 -u ../openttd.py "$p" "${target%$'\r'}" "$3" || rc=$?
     if [[ $rc != 0 ]]; then
         echo "Title observer failed: $rc"
         cp ../fb/Xvfb_screen0 ../title.xwd
@@ -226,6 +238,12 @@ EOF
     grep -Ei 'err:|warn:|openttd.exe|fex.dll|fatal|exception' ../title.log | tail -16 || :
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
     echo TITLE-DRAINED
+    if [[ $3 == title-reuse ]]; then
+        grep -Ei 'Loaded .*\\(steam|openttd)\.exe|Running command|exit_code .*process_exiting 1|flush|could not save registry' ../title.log
+        cmp ../challenge "$WINEPREFIX/drive_c/frico-preference.txt"
+        grep -Fqx "\"Preference\"=\"$(<../challenge)\"" "$WINEPREFIX/user.reg"
+        echo TITLE-PREFERENCES-RETAINED
+    fi
     exit "$rc"
 fi
 [[ -r /opt/steamvr/bin/linuxarm64/vrclient.so ]]

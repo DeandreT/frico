@@ -60,3 +60,24 @@ Require all of the following:
 Wine can warn about window hints and activation. This checks software
 rendering only. It does not exercise Steam-managed selection, accelerated
 rendering, audio or gameplay. Retire all private inputs, logs and images.
+
+## Stock wrapper on a reused prefix
+
+After both [cold-boot preference checks](PERSISTENCE.md), keep the
+unmounted home disk for one more boot. Extract the two verified archives
+above into separate private staging. At guest startup copy only the
+resulting `title` directory into the test home, owned by UID 1000.
+Keep `/run/preference.exe` and `/run/challenge` identical to the two
+controls. Add `/run/openttd.py` and use the same guard and launcher.
+
+Run `dbus-run-session -- /run/check title-reuse` as `steamos`. This
+mode skips prefix bootstrap, uses `waitforexitandrun` with the Windows
+path and leaves both DLL preferences and OpenTTD's video driver selection
+at their defaults. Sound and music remain disabled. Do not infer a
+particular graphics backend from the image.
+
+Require the same private title image and normal close checks above.
+`OPENTTD-EXIT` now reports the wrapper status; check the game and helper
+exit traces individually. Require `TITLE-PREFERENCES-RETAINED`, repeat
+the clean unmount and offline filesystem checks, and compare the prefix
+identity and both values again before removing all staging.
