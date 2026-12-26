@@ -144,6 +144,36 @@ PY
     echo "PASS: $(basename "${bin}") verified 9,331,200/9,331,200 stereo pixels on isolated lavapipe (hardware_ready=false)"
 done
 
+checker="${TMPD}/frico-gfx-check-dlopen"
+run_lavapipe_isolated "$checker" --vkd3d-status --mode lavapipe-test > "$TMPD/vkd.json"
+run_lavapipe_isolated "$checker" --vkd3d-status > "$TMPD/vkd-other.json"
+run_with_icd "$TMPD/absent.json" "$checker" --vkd3d-status > "$TMPD/vkd-empty.json"
+"${PYTHON_CHECK}" -IB - "$TMPD" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+ref = json.loads((root / "frico-gfx-check-dlopen.lavapipe.json").read_text())
+report = json.loads((root / "vkd.json").read_text())
+dev = report["selected_device"]
+checks = report["required"]["checks"]
+limits = report["descriptor_set_path"]["limits"]
+if (dev["index"] != ref["selected_device_index"] or dev["path_class"] != "software_lavapipe"
+        or dev["device_name"] != ref["devices"][dev["index"]]["device_name"]
+        or checks["VK_EXT_robustness2"] != ref["devices"][dev["index"]]["extensions"]["VK_EXT_robustness2"]
+        or checks["descriptorIndexing"] is None or len(limits) != 3
+        or "hardware_ready" in report or "render" in report):
+    raise SystemExit(report)
+print("Selected Lavapipe:", json.dumps(report, sort_keys=True))
+for name in ("vkd-other.json", "vkd-empty.json"):
+    result = json.loads((root / name).read_text())
+    if (result["selected_device"] is not None or not result["error"]
+            or result["required"]["status"] != "unavailable"
+            or result["descriptor_set_path"]["status"] != "unavailable"):
+        raise SystemExit(result)
+PY
+
 echo "=== [4/7] Negative regressions (no false hardware pass, routing/seam faults, isolation gates) ==="
 # 4a: Hardware & gpu-only gates MUST reject lavapipe
 for gate in hardware gpu-only; do

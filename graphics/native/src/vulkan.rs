@@ -105,6 +105,8 @@ fn collect<T: Default>(
 
 mod turnip;
 pub use turnip::turnip_status;
+mod vkd3d;
+pub use vkd3d::vkd3d_status;
 
 fn instance_extensions(entry: &Entry) -> Option<FricoVkExtensionFlags> {
     let mut ext = FricoVkExtensionFlags::default();
@@ -130,6 +132,7 @@ fn device_extensions(
     instance: &Instance,
     gpu: vk::PhysicalDevice,
     ext: &mut FricoVkExtensionFlags,
+    extra: &mut vkd3d::Extensions,
 ) {
     let call = instance.fp_v1_0().enumerate_device_extension_properties;
     ext.device_extensions_attempted = true;
@@ -157,6 +160,8 @@ fn device_extensions(
                         "VK_KHR_external_memory_fd" => ext.khr_external_memory_fd = true,
                         "VK_EXT_external_memory_dma_buf" => ext.ext_external_memory_dma_buf = true,
                         "VK_EXT_robustness2" => ext.ext_robustness2 = true,
+                        "VK_KHR_push_descriptor" => extra.push = true,
+                        "VK_EXT_descriptor_buffer" => extra.buffer = true,
                         "VK_KHR_present_wait" => ext.khr_present_wait = true,
                         _ => (),
                     }
@@ -222,7 +227,7 @@ fn inspect_device(
     gpu: vk::PhysicalDevice,
     index: u32,
     ext: FricoVkExtensionFlags,
-) -> FricoVkDeviceInfo {
+) -> (FricoVkDeviceInfo, vkd3d::Extensions) {
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
     unsafe { instance.get_physical_device_properties2(gpu, &mut props) };
@@ -260,13 +265,14 @@ fn inspect_device(
         info.graphics_queue_count = q.queue_count;
         info.graphics_queue_has_compute = q.queue_flags.contains(vk::QueueFlags::COMPUTE);
     }
-    device_extensions(instance, gpu, &mut info.ext);
+    let mut extra = vkd3d::Extensions::default();
+    device_extensions(instance, gpu, &mut info.ext, &mut extra);
     if info.ext.ext_image_drm_format_modifier {
         info.ubwc_bgra8 = inspect_modifiers(instance, gpu);
     }
     info.path_class = policy::classify(&info);
     info.direct_display_extensions_ready = policy::direct_display(&info.ext);
-    info
+    (info, extra)
 }
 
 fn display(
@@ -398,7 +404,7 @@ pub fn run(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> bool {
     report.vulkan_loaded = false;
     report.vk_create_instance_result = 0;
     report.vk_enum_devices_result = 0;
-    match run_inner(cfg, report) {
+    match run_inner(cfg, report, None) {
         Ok(()) => true,
         Err(error) => {
             put(&mut report.error, &error);
@@ -408,8 +414,17 @@ pub fn run(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> bool {
     }
 }
 
-fn run_inner(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> Result<(), String> {
+fn run_inner(
+    cfg: &FricoGfxConfig,
+    report: &mut FricoGfxReport,
+    mut probe: Option<&mut vkd3d::Probe>,
+) -> Result<(), String> {
     let loader = Loader::open()?;
+    let api = if let Some(p) = probe.as_deref_mut() {
+        p.instance_api(&loader.entry)?
+    } else {
+        vk::API_VERSION_1_2
+    };
     let flags = instance_extensions(&loader.entry).unwrap_or_default();
     let with_display = cfg.probe_vk_display
         && matches!(cfg.mode, FRICO_RUN_MODE_HARDWARE | FRICO_RUN_MODE_GPU_ONLY)
@@ -422,7 +437,7 @@ fn run_inner(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> Result<(), St
     let app = vk::ApplicationInfo::default()
         .application_name(c"frico-gfx-check")
         .application_version(vk::make_api_version(0, 0, 1, 0))
-        .api_version(vk::API_VERSION_1_2);
+        .api_version(api);
     let create = vk::InstanceCreateInfo::default()
         .application_info(&app)
         .enabled_extension_names(if with_display { &names } else { &[] });
@@ -457,6 +472,9 @@ fn run_inner(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> Result<(), St
         )
     {
         report.enumerated_device_count = 0;
+        if probe.is_some() {
+            return Err(format!("no Vulkan devices: VkResult={}", rc.as_raw()));
+        }
         drop(instance);
         drop(loader);
         probe_icd(&mut report.icd_probe);
@@ -476,20 +494,26 @@ fn run_inner(cfg: &FricoGfxConfig, report: &mut FricoGfxReport) -> Result<(), St
     })?;
     let count = gpus.len().min(report.devices.len());
     report.enumerated_device_count = count as u32;
+    let mut selected = None;
     for (i, (dev, gpu)) in report
         .devices
         .iter_mut()
         .zip(gpus.iter().copied())
         .enumerate()
     {
-        *dev = inspect_device(instance_ref, gpu, i as u32, flags);
+        let (info, extra) = inspect_device(instance_ref, gpu, i as u32, flags);
+        *dev = info;
+        if selected.is_none() && policy::path_allowed(cfg.mode, dev.path_class) {
+            selected = Some((i, extra));
+        }
     }
-    if let Some((i, dev)) = report.devices[..count]
-        .iter()
-        .enumerate()
-        .find(|(_, d)| policy::path_allowed(cfg.mode, d.path_class))
-    {
+    if let Some((i, extra)) = selected {
+        let dev = &report.devices[i];
         report.selected_device_index = i as i32;
+        if let Some(p) = probe {
+            p.inspect(instance_ref, gpus[i], dev, extra);
+            return Ok(());
+        }
         if with_display && !report.display_input.populated {
             display(&loader, instance_ref, gpus[i], &mut report.display_input);
         }

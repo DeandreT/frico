@@ -119,7 +119,7 @@ fn observe() -> Result<String, &'static str> {
         Err(_) => return Ok(format!("enumeration {}???", extensions(&flags))),
     };
     for (index, gpu) in devices.into_iter().enumerate() {
-        let dev = inspect_device(instance, gpu, index as u32, flags);
+        let (dev, _) = inspect_device(instance, gpu, index as u32, flags);
         if dev.path_class == FRICO_PATH_HARDWARE_TURNIP_A650 {
             let panel = display.then(|| modes(&loader, instance, gpu)).flatten();
             return Ok(format!(
