@@ -91,6 +91,7 @@ enum DriverVariant {
     Stock,
     Repaired,
     PicoOnly,
+    FramePico,
     ControllerFixture,
 }
 
@@ -100,6 +101,7 @@ impl DriverVariant {
             Self::Stock => "stock",
             Self::Repaired => "repaired",
             Self::PicoOnly => "pico-only",
+            Self::FramePico => "frame-pico",
             Self::ControllerFixture => "controller-fixture",
         }
     }
@@ -111,6 +113,10 @@ impl DriverVariant {
             Self::PicoOnly => (
                 1_671_032,
                 "41dac80eacef7ad94ab0af02e8f03cca438de3fa304f42ef124ccde0d51bed98",
+            ),
+            Self::FramePico => (
+                1_670_696,
+                "9be57bffab2efdd30e9047a7769937e2d4e85992e9ec11d1fcb3a05ce8853e7c",
             ),
             Self::ControllerFixture => (
                 1_678_584,
@@ -135,7 +141,7 @@ fn validate_case_variant(case: Case, variant: DriverVariant) -> Result<(), Strin
     }
     match (case, variant) {
         (Case::MissingSettings, _)
-        | (Case::NoHardware, DriverVariant::PicoOnly)
+        | (Case::NoHardware, DriverVariant::PicoOnly | DriverVariant::FramePico)
         | (Case::Registration, DriverVariant::Stock | DriverVariant::Repaired)
         | (Case::Simulated, DriverVariant::Repaired | DriverVariant::ControllerFixture)
         | (Case::HmdOnly | Case::LeftOnly | Case::RightOnly, DriverVariant::ControllerFixture) => {
@@ -558,6 +564,8 @@ fn main() -> ExitCode {
                 DriverVariant::Repaired
             } else if v == "pico-only" {
                 DriverVariant::PicoOnly
+            } else if v == "frame-pico" {
+                DriverVariant::FramePico
             } else if v == "controller-fixture" {
                 DriverVariant::ControllerFixture
             } else {
@@ -605,12 +613,15 @@ mod tests {
                 DriverVariant::Stock,
                 DriverVariant::Repaired,
                 DriverVariant::PicoOnly,
+                DriverVariant::FramePico,
             ] {
                 assert!(validate_case_variant(case, variant).is_err());
             }
             assert!(validate_case_variant(case, DriverVariant::ControllerFixture).is_ok());
         }
         assert!(validate_case_variant(Case::Simulated, DriverVariant::PicoOnly).is_err());
+        assert!(validate_case_variant(Case::Simulated, DriverVariant::FramePico).is_err());
+        assert!(validate_case_variant(Case::NoHardware, DriverVariant::FramePico).is_ok());
         assert!(validate_case_variant(Case::NoHardware, DriverVariant::ControllerFixture).is_err());
     }
 
