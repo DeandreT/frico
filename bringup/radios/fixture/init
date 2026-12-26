@@ -1,0 +1,28 @@
+#!/busybox sh
+# SPDX-License-Identifier: MIT
+set -eu
+[ "$$" = 1 ] || exit 1
+/busybox mkdir /bin
+/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1 </dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+while read -r path; do insmod "$path"; done </order
+mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda /base
+mount -t ext4 /dev/vdb /state
+mkdir -p /state/upper /state/work /state/home /run/frico-home
+mount --bind /state/home /run/frico-home
+mount -t tmpfs tmpfs /board
+cp -a /private/. /board/
+mount -t overlay -o lowerdir=/board:/base,upperdir=/state/upper,workdir=/state/work,index=off,metacopy=off overlay /root
+mount --bind /run/frico-home /root/home
+mkdir -p /root/var/mnt/vendor/persist
+mount -t tmpfs tmpfs /root/var/mnt/vendor/persist
+echo Intf0MacAddress=025000001234 >/root/var/mnt/vendor/persist/wlan_mac.bin
+mount -o remount,ro /root/var/mnt/vendor/persist
+ip link set lo up
+for d in dev sys proc run; do mount -o move /$d /root/$d; done
+exec switch_root /root /usr/lib/systemd/systemd

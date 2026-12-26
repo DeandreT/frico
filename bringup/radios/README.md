@@ -29,5 +29,7 @@ BlueZ and active-session permissions. The board's `10-pico4-wlan.link` keeps
 The separate iwd backend is optional.
 
 `check.sh` uses bubblewrap and QEMU user mode on x86-64 Arch Linux. It checks
-the ARM64 userspace and unit composition offline. Only a headset can establish
-firmware acceptance, radio enumeration, association and pairing.
+the ARM64 userspace and unit composition offline. The separate [virtual Wi-Fi
+guest](fixture/) exercises WPA2 association, DHCP, DNS, local HTTP and profile
+reuse across a cold boot. Physical firmware acceptance, RF behavior and
+Bluetooth pairing still require a headset.

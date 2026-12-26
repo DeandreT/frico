@@ -1,0 +1,14 @@
+[Unit]
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=oneshot
+User=steamos
+PAMName=login
+StandardInput=tty-force
+TTYPath=/dev/tty1
+StandardOutput=truncate:/run/wifi-result
+StandardError=inherit
+ExecStart=/usr/libexec/station
+TimeoutStartSec=300

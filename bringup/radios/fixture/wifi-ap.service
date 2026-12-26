@@ -1,0 +1,10 @@
+[Unit]
+Description=Private hwsim access point
+After=systemd-udev-trigger.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ap
+StandardOutput=journal+console
