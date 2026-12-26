@@ -22,7 +22,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
-from typing import Literal
+from typing import Literal, get_args
 
 from frico_xr_driver._smoke_manifest import (
     DEFAULT_MANIFEST_PATH,
@@ -559,10 +559,16 @@ def _disabled_driver_cmake_flags(cmakelists_path: Path) -> list[str]:
     return flags
 
 
-BuildVariant = Literal["repaired", "pico-only", "frame-pico", "controller-fixture"]
+BuildVariant = Literal[
+    "repaired",
+    "pico-only",
+    "frame-pico",
+    "controller-fixture",
+    "frame-controller-fixture",
+]
 
 
-def _repair_controller_cleanup(path: Path) -> None:
+def _repair_controller_cleanup(path: Path, *, wmr_grip: bool = False) -> None:
     """Apply to the exact post-Overpressure Monado source (BSL-1.0)."""
     src = path.read_bytes()
     if hashlib.sha256(src).hexdigest() != (
@@ -576,6 +582,17 @@ def _repair_controller_cleanup(path: Path) -> None:
     if src.count(old) != 1:
         raise DriverSmokeError("Unexpected Monado controller teardown")
     src = src.replace(old, new)
+    if wmr_grip:
+        # The fallback requests a head pose and consumes an unset relation
+        # when the simulated WinMR controller returns INPUT_UNSUPPORTED.
+        anchor = b"} else if (m_xdev->name == XRT_DEVICE_SIMPLE_CONTROLLER) {\n\t\t\tgrip_name = XRT_INPUT_SIMPLE_GRIP_POSE;"
+        if src.count(anchor) != 1:
+            raise DriverSmokeError("Unexpected Monado grip selection")
+        src = src.replace(
+            anchor,
+            b"} else if (m_xdev->name == XRT_DEVICE_WMR_CONTROLLER) {\n"
+            b"\t\t\tgrip_name = XRT_INPUT_WMR_GRIP_POSE;\n\t\t" + anchor,
+        )
     # The pose loops read the stop flag on another thread. Reclaim each
     # heap-allocated thread only after Deactivate has joined it.
     src = src.replace(
@@ -599,9 +616,10 @@ def reproduce_repaired_driver(
     variant: BuildVariant = "repaired",
 ) -> dict[str, object]:
     """Deterministically build and pin-verify the repaired ARM64 driver_monado.so."""
-    if variant not in ("repaired", "pico-only", "frame-pico", "controller-fixture"):
+    if variant not in get_args(BuildVariant):
         raise DriverSmokeError("Unsupported build variant")
     physical = variant in ("pico-only", "frame-pico")
+    frame = variant in ("frame-pico", "frame-controller-fixture")
     if not (MIN_JOBS <= jobs <= MAX_JOBS):
         raise DriverSmokeError(f"--jobs must be between {MIN_JOBS} and {MAX_JOBS}")
     tools = _check_host_prerequisites()
@@ -660,9 +678,7 @@ def reproduce_repaired_driver(
         # Use Zig's target libc headers and stubs for Frame. The newer closure
         # libc changes the termios speed ABI and cannot supply this target.
         for pkg in manifest.packages:
-            if pkg.name == "pico4-monado" or (
-                variant == "frame-pico" and pkg.name == "glibc"
-            ):
+            if pkg.name == "pico4-monado" or (frame and pkg.name == "glibc"):
                 continue
             _run_checked(
                 [
@@ -723,7 +739,8 @@ def reproduce_repaired_driver(
 
         if variant != "repaired":
             _repair_controller_cleanup(
-                monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp"
+                monado_dir / "src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp",
+                wmr_grip=variant == "frame-controller-fixture",
             )
         if not physical:
             _apply_simulated_hmd_repair(
@@ -735,7 +752,7 @@ def reproduce_repaired_driver(
 
         # libstdc++ uses include_next for C headers. Zig prepends and deduplicates
         # its own include paths, so provide a distinct target header tree after C++.
-        if variant == "frame-pico":
+        if frame:
             for headers in ("generic-glibc", "aarch64-linux-gnu"):
                 shutil.copytree(
                     Path("/usr/lib/zig/libc/include") / headers,
@@ -749,7 +766,7 @@ def reproduce_repaired_driver(
             sysroot_dir=sysroot_dir,
             zig_cache=zig_cache,
             tools=tools,
-            frame=variant == "frame-pico",
+            frame=frame,
         )
         off_flags = _disabled_driver_cmake_flags(monado_dir / "CMakeLists.txt")
         cmake_cmd = [
@@ -866,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument(
         "--variant",
-        choices=("repaired", "pico-only", "frame-pico", "controller-fixture"),
+        choices=get_args(BuildVariant),
         default="repaired",
     )
     args = parser.parse_args(argv)

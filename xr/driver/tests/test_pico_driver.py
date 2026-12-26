@@ -14,6 +14,20 @@ from frico_xr_driver._smoke_manifest import DriverSmokeError
 
 
 class PicoDriverTests(unittest.TestCase):
+    def test_frame_controller_fixture_is_guest_only(self) -> None:
+        pin = lifecycle._driver_pin("frame-controller-fixture")
+        for variant in ("frame-pico", "pico-only", "controller-fixture", "stock"):
+            self.assertNotEqual(pin[1], lifecycle._driver_pin(variant)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # Even a correctly sized fixture cannot replace the board plugin.
+            fixture = root / "fixture.so"
+            fixture.write_bytes(bytes(pin[0]))
+            with self.assertRaisesRegex(DriverSmokeError, "pinned frame-pico"):
+                lifecycle._verify_pinned_driver_file(
+                    fixture, "frame-pico", label="PICO-only plugin"
+                )
+
     def test_frame_providers_leave_system_and_driver_intact(self) -> None:
         manifest = frame_libraries.frame_manifest()
         paths = {path for pkg in manifest.packages for path in pkg.extract_files}

@@ -91,7 +91,16 @@ class RunResult(TypedDict):
     stderr: str
 
 
-def _driver_pin(variant: DriverVariant) -> tuple[int, str, str]:
+PinnedVariant = DriverVariant | Literal["frame-controller-fixture"]
+
+
+def _driver_pin(variant: PinnedVariant) -> tuple[int, str, str]:
+    if variant == "frame-controller-fixture":
+        return (
+            1_678_296,
+            "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8",
+            "b66195c6d38d02334f233aaf512d9b00142ea537",
+        )
     if variant == "frame-pico":
         return (
             1_670_696,
@@ -139,7 +148,7 @@ def _verified_sdk(header: Path) -> bytes:
 
 
 def _verify_pinned_driver_file(
-    path: Path, variant: DriverVariant, *, label: str
+    path: Path, variant: PinnedVariant, *, label: str
 ) -> bytes:
     expected_bytes, expected_sha, expected_build_id = _driver_pin(variant)
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
