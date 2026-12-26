@@ -30,6 +30,7 @@ tests=xr/driver/tests
 run="$T/add/run"
 install -m755 "$tests/pico_server_init.sh" "$T/init"
 install -m755 "$tests/pico_server.sh" "$run/session"
+install -m644 "$tests/pico_process.py" "$run/process.py"
 install -m644 "$tests/pico_actions.json" "$run/actions.json"
 install -m644 "$tests/pico_bindings.json" "$run/pico_bindings.json"
 touch "$run/pico-test"
@@ -73,7 +74,37 @@ motion, invalidation, reacquisition and orderly exit. This does not verify
 physical sensors, controller tracking, default dashboard actions or scanout.
 
 Require `FINISH 0` as well as the appropriate pass marker. QEMU poweroff
-alone does not establish success. Normally the server exits after the last
-client disconnects. An optional empty `$run/request-shutdown` asks the
-vendor launcher to stop the active server instead. Check the server exit
-independently even when the launcher returns success.
+alone does not establish success. These two boots allow the server to exit
+on its own.
+
+## Explicit stop with a live background client
+
+Use another fresh synthetic hardware tree. Before packing it, run:
+
+```bash
+touch "$run/request-shutdown" "$run/hold-client" "$run/audio"
+```
+
+This test runs the packaged selector and `bin/linuxarm64/vrstartup -shutdown`
+after the initial PICO tracking and input window. A background-only server
+can shut itself down after 20 seconds waiting for a foreground app. Run the
+longer routing and recovery sequence separately to avoid racing that timer.
+The service's 20-second stop budget starts when the stop command is issued.
+
+Require `PICO-STOP-PASS` and `FINISH 0`. Check the independent `PROCESS exit`
+lines: zero for both server and launcher within the budget. Negative return
+codes indicate signals. The server must record the request before sending
+quit, stop its HMD thread and exit gracefully. The held client must receive
+and acknowledge the OpenVR quit event. `audio` starts PipeWire and its Pulse
+server and requires a ready Pulse context in the VR server. Omit `audio` for
+the no-daemon control or `hold-client` to disconnect before the request.
+Never add `request-shutdown` to the missing-service boot.
+
+Adding `$run/waiter` to the live-client test also starts the packaged
+`vrcmd --background --waitforquit` through the selector. This can start
+`vrcompositor` even though the observer only needs `vrserver`. Allow eight
+seconds for startup before requesting shutdown. An early exit or unexpected
+compositor loss fails this control even if the waiter returns zero. A guest
+without a working compositor cannot qualify the full service lifecycle.
+These checks start the server directly and do not run systemd, the service's
+startup helpers or its display cleanup.
