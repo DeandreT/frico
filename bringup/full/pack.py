@@ -100,8 +100,9 @@ def frame_jobs(paths: set[str]) -> list[CpioEntry]:
             raise ValueError(f"conflicting system unit {unit}")
         guards.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
 
-    # The exit RPC calls sys.exit() inside the XML-RPC dispatcher, which
-    # sends a fault to ExecStop. SIGINT runs the same cleanup outside RPC.
+    # During startup the perf probe can swallow an interrupted shutdown.
+    # Wait for a live status reply (idle or recording), then let systemd
+    # send SIGINT outside the RPC dispatcher. Bound even a hung client.
     trace = "private/etc/systemd/system/gpu-trace.service.d"
     if trace not in paths:
         guards.append(CpioEntry(trace, stat.S_IFDIR | 0o755))
@@ -112,7 +113,11 @@ def frame_jobs(paths: set[str]) -> list[CpioEntry]:
         CpioEntry(
             name,
             stat.S_IFREG | 0o644,
-            b"[Service]\nExecStop=\nKillSignal=SIGINT\nKillMode=mixed\n",
+            b"[Service]\nExecStop=\n"
+            b"ExecStop=:/usr/bin/timeout -k 1 15 /usr/bin/bash -c '"
+            b"until state=$(/usr/bin/gpu-trace --get-tracing-status --logfile /dev/null "
+            b"2>/dev/null) && [[ $state == [01] ]]; do /usr/bin/sleep 0.25 || exit 1; done'\n"
+            b"KillSignal=SIGINT\nKillMode=mixed\n",
         )
     )
 

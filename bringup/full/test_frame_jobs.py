@@ -32,10 +32,35 @@ class FrameJobTests(unittest.TestCase):
         tree = {e.path: e for e in frame_jobs(set())}
         self.assertEqual(tree[directory].mode, 0o40755)
         self.assertEqual(tree[name].mode, 0o100644)
+        section, reset, wait, signal, mode = tree[name].data.decode().splitlines()
+        self.assertEqual((section, reset), ("[Service]", "ExecStop="))
+        self.assertEqual((signal, mode), ("KillSignal=SIGINT", "KillMode=mixed"))
+        # The ':' prefix leaves shell variables for bash, not systemd.
+        self.assertTrue(wait.startswith("ExecStop=:"))
+        args = shlex.split(wait.removeprefix("ExecStop=:"))
         self.assertEqual(
-            tree[name].data.splitlines(),
-            [b"[Service]", b"ExecStop=", b"KillSignal=SIGINT", b"KillMode=mixed"],
+            args[:-1], ["/usr/bin/timeout", "-k", "1", "15", "/usr/bin/bash", "-c"]
         )
+        probe = "/usr/bin/gpu-trace --get-tracing-status --logfile /dev/null"
+        self.assertIn(probe, args[-1])
+        with tempfile.TemporaryDirectory() as tmp:
+
+            def check(reply: str, seconds: str = "2") -> int:
+                command = args[-1].replace(probe, reply)
+                return subprocess.run(
+                    [*args[:3], seconds, *args[4:-1], command],
+                    cwd=tmp,
+                    check=False,
+                    timeout=4,
+                ).returncode
+
+            self.assertEqual(check("echo 0"), 0)
+            self.assertEqual(check("echo 1"), 0)
+            self.assertEqual(
+                check("if [[ -e ready ]]; then echo 0; else touch ready; exit 1; fi"), 0
+            )
+            for reply in ("echo invalid", "echo 1; exit 1", "sleep 5"):
+                self.assertEqual(check(reply, "0.4"), 124)
         self.assertNotIn(directory, {e.path for e in frame_jobs({directory})})
         with self.assertRaisesRegex(ValueError, "GPU trace stop"):
             frame_jobs({name})
