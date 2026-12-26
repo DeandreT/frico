@@ -66,6 +66,62 @@ class ConfigTests(unittest.TestCase):
             kernel.audit_config(kernel.FRAGMENT.read_bytes())
 
 
+class AdspHeapTests(unittest.TestCase):
+    def test_disabled_heap_contract(self) -> None:
+        heap = "/reserved-memory/adsp-rpc-heap"
+        rpc = "/soc@0/remoteproc@17300000/glink-edge/fastrpc"
+        handle = struct.pack(">I", 17)
+        props = {
+            "status": b"disabled\0",
+            "compatible": b"shared-dma-pool\0",
+            "reusable": b"",
+            "size": struct.pack(">Q", 12 << 20),
+            "alignment": struct.pack(">Q", 4 << 20),
+            "alloc-ranges": struct.pack(">QQ", 0, (1 << 32) - 1),
+            "phandle": handle,
+        }
+        base = {
+            heap: props,
+            rpc: {"memory-region": handle},
+            "/reserved-memory/memory@8a100000": {
+                "reg": struct.pack(">QQ", 0x8A100000, 40 << 20)
+            },
+        }
+
+        def audit(raw: dict[str, dict[str, bytes]]) -> None:
+            nodes = {
+                path: kernel.DtNode(path, path.split("/")[-1], properties=dict(values))
+                for path, values in raw.items()
+            }
+
+            def prop(path: str, name: str) -> bytes | None:
+                return raw[path].get(name)
+
+            kernel._audit_adsp_heap(nodes, prop, kernel._phandle_paths(nodes, prop))
+
+        audit(base)
+        with self.assertRaisesRegex(kernel.AuditError, "explicitly disabled"):
+            audit({rpc: base[rpc]})
+        for key in props:
+            with self.subTest(missing=key), self.assertRaises(kernel.AuditError):
+                audit({**base, heap: {k: v for k, v in props.items() if k != key}})
+        for status in (b"ok\0", b"okay\0", b"disabled\0okay\0"):
+            with self.subTest(status=status), self.assertRaises(kernel.AuditError):
+                audit({**base, heap: {**props, "status": status}})
+        for path, change in (
+            (heap, {"size": struct.pack(">Q", 8 << 20)}),
+            (heap, {"reg": struct.pack(">QQ", 0, 12 << 20)}),
+            (rpc, {"memory-region": struct.pack(">I", 18)}),
+            ("/other", {"phandle": handle}),
+            ("/reserved-memory/extra", {"size": props["size"]}),
+        ):
+            with (
+                self.subTest(path=path, change=change),
+                self.assertRaises(kernel.AuditError),
+            ):
+                audit({**base, path: {**base.get(path, {}), **change}})
+
+
 @unittest.skipUnless(
     os.environ.get("FRICO_KERNEL_TEST_BUNDLE"), "real build bundle not supplied"
 )
@@ -100,6 +156,20 @@ class RealBundleTests(unittest.TestCase):
         self.assertEqual(report["declared_thermal_zones"], {"tsens": 14, "pmic": 3})
         self.assertFalse(report["physical_validation"])
         self.assertIn("blocked", report["physical_usb"])
+
+    def test_compiled_adsp_heap_status(self) -> None:
+        kernel.audit_dtb(self.dtb)
+        changes: tuple[Callable[[kernel.FdtTree, int], object], ...] = (
+            lambda f, n: f.del_node(n),
+            lambda f, n: f.delprop(n, "status"),
+            _set_prop("status", b"okay\0"),
+        )
+        for change in changes:
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(kernel.AuditError, "explicitly disabled"),
+            ):
+                kernel.audit_dtb(self.mutate(kernel.ADSP_RPC_HEAP, change))
 
     def test_dt_cannot_reenable_storage_or_power_drivers(self) -> None:
         paths = [

@@ -94,6 +94,12 @@ not need a real bundle, source download or kernel build for those tests.
   Both UFS nodes are disabled in the DT; no modules, USB storage, persistent
   logging, RTC, or restart-mode writes are enabled. External initramfs remains
   supported without a block layer.
+- The diagnostic keeps the fixed 40 MiB ADSP firmware region and disables
+  the unused 12 MiB FastRPC heap. [Pinned Linux allocates dynamic regions
+  before processing header reservations](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/of/fdt.c#L495-L517).
+  The bundle audit requires the disabled heap and its FastRPC reference,
+  and rejects active dynamic reservations. Loader edits still require
+  independent final-tree checks.
 - The pinned SPMI makefile builds its debug translation unit whenever SPMI is
   enabled. `DEBUG_FS_ALLOW_NONE=y` keeps that code buildable while preventing
   debugfs filesystem registration and file creation by default. Use

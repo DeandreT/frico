@@ -61,6 +61,7 @@
 &mdss_dp { status = "disabled"; };
 &mdss_dp_out { /delete-property/ remote-endpoint; };
 &adsp { status = "disabled"; };
+&adsp_rpc_heap { status = "disabled"; };
 &cdsp { status = "disabled"; };
 &slpi { status = "disabled"; };
 &sound { status = "disabled"; };
