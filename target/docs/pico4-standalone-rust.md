@@ -221,3 +221,36 @@ The runner checks both kernel digests and boots a disposable initramfs
 without network or host devices. Inert character-device metadata exists
 only inside the guest. An unprivileged process runs the installed ELF
 through readiness, dry-run, sanitized stub exec, and refusal cases.
+
+### Staged readiness in an isolated ARM64 guest
+
+The optional readiness mode takes a verified opt-in stage instead of
+`--standalone`. Supply the manifest and overlay tree pins from the stage
+owner and the digest of `usr/libexec/pico4/monado-service` from the verified
+`pico4-session` payload. Use a paired `FRICO_RS_BIN`, the kernel above, Zig
+and the installed OpenXR headers. The input directory needs the pinned Holo
+`glibc`, `readline`, `ncurses`, `openxr`, `jsoncpp` and `gcc-libs` archives
+from `vm/manifests/holo_core_aarch64_preview.json`, plus the base's Bash
+hotfix from `steamframe/manifests/steamframe_systemd_257_foss.json`.
+
+```bash
+TMPDIR="$PRIVATE_WORK_DIR" PYTHONPATH=target/src:system/src:src \
+  python3.15 -B target/tests/standalone_guest.py \
+  --kernel "$PINNED_PHOENIX_IMAGE_GZ" --readiness-stage "$STAGE" \
+  --manifest-sha256 "$MANIFEST_SHA" --tree-sha256 "$TREE_SHA" \
+  --wrapper-sha256 "$WRAPPER_SHA" --holo-inputs "$INPUTS"
+```
+
+The runner reads the stage without changing it. Only the disposable guest
+gets a fixture service and mock OpenXR runtime. The staged supervisor starts
+the stock wrapper, which execs the fixture service. The staged identity
+client loads the real GNU and Khronos libraries. Guest PID 1 checks process
+ancestry, mapped libraries, the runtime's socket connection and the sender
+of `READY=1`. It holds the property query open to catch premature readiness.
+The timeout case waits for the production 60-second deadline. The guest
+also injects an unsafe battery temperature while the query is blocked and
+after readiness, then checks the shutdown reason and child removal.
+
+The fixture uses synthetic devices, power observations, calibration and a
+notification receiver. It cannot establish user-manager acceptance, stock
+Monado startup on hardware, live tracking, pose provenance or physical safety.

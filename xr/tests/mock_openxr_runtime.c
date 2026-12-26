@@ -32,7 +32,9 @@
 
 #include "mock_openxr_profiles.h"
 
-#ifdef FRICO_TEST_IPC
+#ifdef FRICO_GUEST_IPC
+#include "guest_identity.h"
+#elif defined(FRICO_TEST_IPC)
 extern int identity_test_connect(void);
 extern void identity_test_close(int fd);
 #endif
@@ -69,7 +71,14 @@ typedef struct MockActionState {
 } MockActionState;
 
 static const MockProfile *select_active_profile(void) {
+#ifdef FRICO_GUEST_IPC
+    char profile[64] = {0};
+    FILE *input = fopen("/run/profile", "r");
+    if (!input || !fread(profile, 1, sizeof(profile) - 1, input) || fclose(input)) abort();
+    const char *env = profile;
+#else
     const char *env = getenv("FRICO_MOCK_PROFILE");
+#endif
     if (env == NULL || env[0] == '\0') {
         return &k_profiles[0];
     }
@@ -274,6 +283,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrGetSystemProperties(
     const MockInstanceState *state = (const MockInstanceState *)instance;
     const MockProfile *p = state->profile;
     if (p->fail_system_properties) {
+#ifdef FRICO_GUEST_IPC
+        guest_properties(state->ipc_fd, p, NULL);
+#endif
         return XR_ERROR_RUNTIME_FAILURE;
     }
 
@@ -291,6 +303,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL mock_xrGetSystemProperties(
     properties->graphicsProperties.maxLayerCount = 16;
     properties->trackingProperties.orientationTracking = p->orientation_tracking ? XR_TRUE : XR_FALSE;
     properties->trackingProperties.positionTracking = p->position_tracking ? XR_TRUE : XR_FALSE;
+#ifdef FRICO_GUEST_IPC
+    guest_properties(state->ipc_fd, p, properties);
+#endif
 
     XrBaseOutStructure *node = (XrBaseOutStructure *)properties->next;
     while (node != NULL) {
