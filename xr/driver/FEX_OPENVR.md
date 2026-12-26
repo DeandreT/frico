@@ -40,6 +40,76 @@ standalone FEX. The approved recovery and bootstrap lack those managed
 tools, a Proton installation and an application `openvr_api.dll`.
 `bin/vrclient_x64.dll` alone cannot exercise Proton's OpenVR integration.
 
+## Windows x64: where the loader hands off
+
+The same [observer](tests/fex_openvr.c) can import Valve's public
+[Windows loader](https://github.com/ValveSoftware/openvr/tree/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/bin/win64).
+Use the matching `openvr_capi.h` below. Keep the DLL beside the executable
+in a private directory. The SDK header defines `bool` on Windows, so use
+C17 with MinGW.
+
+```sh
+echo "ab29257e8e75f8364047ff0a948c44c24f545547d50f4f29688b18fc990b91da  $SDK/openvr_api.dll" | sha256sum -c -
+x86_64-w64-mingw32-gcc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem "$SDK" \
+  xr/driver/tests/fex_openvr.c "$SDK/openvr_api.dll" -o "$SDK/probe.exe"
+```
+
+The [PE loader](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/src/openvr_api_public.cpp#L111-L170)
+looks for `bin\vrclient_x64.dll` in a **Windows** runtime. It calls
+`VRClientCoreFactory("IVRClientCore_003", ...)`. It cannot load the
+Linux ELF client directly. The Linux supplement supplies dependencies
+for that ELF client; it contains no Windows-to-Linux bridge.
+The recovery inventory identifies a PE32+ `bin/vrclient_x64.dll`.
+Its filename and machine type do not establish that it is Proton's
+bridge or that it has a matching Unix module.
+
+### Reproducing loader failures
+
+Use a disposable offline ARM64 guest with the [Wine console fixture's
+runtime](../../vm/frico_vm/guest_fex_wine.py) and a fresh prefix. Stage
+`/probe.exe` and `/openvr_api.dll` together. Create the empty guard file
+`/run/frico-openvr-guest` inside the guest. Use the fixture's UID 1000,
+`FEX_ROOTFS=/rootfs`, `WINEPREFIX=/tmp/home/prefix` and initialized
+Wine prefix. Run `/usr/bin/FEX /usr/bin/wine /probe.exe` in place of
+the console challenge. Wait for `/usr/bin/FEX /usr/bin/wineserver -w`
+after each invocation. These checks need no Steam session or server.
+
+* Without a Windows path registry or overrides, expect error 110
+  (`Init_PathRegistryNotFound`). `VR_OVERRIDE` alone can locate the
+  runtime for `VR_GetRuntimePath` but leaves config and log paths
+  unresolved for `VR_InitInternal`.
+* Create an empty `drive_c/vrclient/bin` under the prefix and set
+  `VR_OVERRIDE`, `VR_CONFIG_PATH` and `VR_LOG_PATH` to `C:\vrclient`
+  for this invocation only. The [path resolver](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/src/vrcore/vrpathregistry_public.cpp#L355-L440)
+  now has every requested path. Expect error 102 (`Init_VRClientDLLNotFound`).
+  Both controls must return application exit code 3. Neither reaches IPC.
+
+### Proton prerequisites
+
+In [Proton 11](https://github.com/ValveSoftware/Proton/blob/e78e12322b45bb31e95420a98d41e9aa13c2c07f/proton#L357-L399),
+the launcher translates the Linux path registry into a Windows one
+pointing at `C:\vrclient` and passes the Linux runtime in
+`PROTON_VR_RUNTIME`. Proton supplies a [paired PE and Unix module](https://github.com/ValveSoftware/Proton/blob/e78e12322b45bb31e95420a98d41e9aa13c2c07f/vrclient_x64/Makefile.in#L1-L10).
+The [Steam helper](https://github.com/ValveSoftware/Proton/blob/e78e12322b45bb31e95420a98d41e9aa13c2c07f/steam_helper/steam.c#L931-L991)
+queues VR initialization on its Steam game-process path. The ordinary
+[factory](https://github.com/ValveSoftware/Proton/blob/e78e12322b45bb31e95420a98d41e9aa13c2c07f/vrclient_x64/vrclient_main.c#L197-L281)
+checks the resulting Wine VR state and Vulkan extensions. Setting the
+runtime path alone does not initialize them.
+
+The [Unix setup](https://github.com/ValveSoftware/Proton/blob/e78e12322b45bb31e95420a98d41e9aa13c2c07f/vrclient_x64/unixlib.cpp#L180-L322)
+loads `bin/linux64/vrclient.so`, initializes a background client and
+queries `IVRCompositor_028` for Vulkan extensions. Even a tracking-only
+application needs that setup on this path. An interface query alone
+does not prove presentation. [Proton 9](https://github.com/ValveSoftware/Proton/blob/2c620c0fd7c2c424f6bd91898602bdc4d4260468/vrclient_x64/unixlib.cpp#L45-L112)
+instead requires five `__wine_get_*` Vulkan handle helpers that the
+pinned Arch Wine 11.23 `winevulkan.so` does not export.
+
+For a positive check use an authorized matching Proton environment with
+real launcher initialization. Require both bridge modules, the Linux
+client and the simulated server in live mappings, then verify the same
+observer outputs as on Linux. Keep Pulse available through server exit.
+Do not set synthetic Steam IDs or seed Wine VR readiness by hand.
+
 ## Private server-only fixture
 
 Use a **new** [server-only guest](FRAME_KMS.md#inputs) and the

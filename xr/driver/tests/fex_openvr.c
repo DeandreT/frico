@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Linux x86-64 application for a disposable #459 server-only guest.
+// x86-64 application for disposable FEX guests.
 #include "openvr_capi.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error Build the application for Linux x86-64
+#if defined(_WIN64) && defined(__x86_64__)
+#include <windows.h>
+#include <stdbool.h>
+extern const char *VR_GetVRInitErrorAsSymbol(EVRInitError);
+#elif !defined(__linux__) || !defined(__x86_64__)
+#error Build the application for Linux or Windows x86-64
 #endif
 
 extern uint32_t VR_InitInternal(EVRInitError *, EVRApplicationType);
@@ -85,7 +89,11 @@ static bool devices(struct VR_IVRSystem_FnTable *sys) {
                 ++changed;
             ++samples[role];
         }
+#ifdef _WIN64
+        Sleep(100);
+#else
         usleep(100000);
+#endif
     }
     printf("APP samples=%u,%u,%u changed=%u states=%u,%u\n", samples[0], samples[1], samples[2],
            changed, states[1], states[2]);
@@ -98,14 +106,27 @@ int main(void) {
     setbuf(stdout, NULL);
     char path[256] = {0};
     uint32_t required = 0;
+#ifdef _WIN64
+    if (access("Z:\\run\\frico-openvr-guest", F_OK))
+        return 2;
+    bool found = VR_GetRuntimePath(path, sizeof(path), &required);
+    if (found && required > sizeof(path))
+        return 2;
+    printf("APP PE64 runtime=%s\n", found ? path : "missing");
+#else
     if (access("/run/frico-display-guest", F_OK) || getuid() != 1000 ||
         !VR_GetRuntimePath(path, sizeof(path), &required) || required > sizeof(path) ||
         strcmp(path, "/opt/steamvr"))
         return 2;
     printf("APP pid=%d runtime=%s\n", getpid(), path);
+#endif
     EVRInitError err = 0;
     uint32_t token = VR_InitInternal(&err, EVRApplicationType_VRApplication_Background);
     printf("APP init=%d\n", err);
+#ifdef _WIN64
+    if (err)
+        printf("APP error=%s\n", VR_GetVRInitErrorAsSymbol(err));
+#endif
     if (!token || err)
         return 3;
     struct VR_IVRSystem_FnTable *sys = VR_GetGenericInterface("FnTable:IVRSystem_023", &err);
