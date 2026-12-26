@@ -1,0 +1,89 @@
+# Restore the installed Android boot partition after Frico
+
+This procedure covers one completed [paired installation](README.md) on
+the same standard PICO 4. It returns the whole unsuffixed `boot` partition
+to its captured bytes, including padding. It leaves Linux `userdata` in
+place. **Android data erased during staging stays lost.** Save Linux files
+elsewhere before attempting Android startup. Android may refuse the volume
+or reformat it. A factory reset can destroy the Linux system and saves.
+
+## Preserve the source and installation record
+
+1. While the original stock build is still installed, obtain a complete
+   [installed capture](../ufs/README.md) through a trusted temporary launch.
+   Keep `images/` intact on private storage. Record the headset, build,
+   edition, region and capture provenance privately. At capture time run
+   `sha256sum < "$IMAGES/installed.json"` and retain the hex digest
+   independently as `CAPTURE_SHA256`. Use the absolute `images/` path.
+   An inventory, OTA, extracted kernel, recovery checklist, another unit's
+   files or a later capture of Frico boot cannot substitute for this source.
+2. Keep the original paired `boot.img` and `state.spec` under `$MEDIA`.
+   Record the hex digest printed by the authenticated **final install**
+   after `Verified on target: boot` as `BOOT_RECEIPT`. Keep these records
+   together privately. The digest identifies the plan; it cannot prove
+   completion by itself. Do not reconstruct missing records from suspect
+   inputs. No old installer key or export decryption key is needed.
+3. Use this route only if the existing unlocked loader can still temporarily
+   boot the dedicated image, and Phoenix UFS and ACM work. Establish the
+   temporary route before installing. If the loader refuses, the device
+   disappears or the original context is uncertain, stop. The [retail
+   observations](../../docs/pico4-stock-restore.md) do not establish RAM boot.
+
+## Prepare privately and return boot
+
+Use the [host setup and current production init](README.md#prepare-offline)
+with a fresh output directory. Keep the input files unchanged. `prepare`
+checks the exact exporter metadata, lengths, hashes, geometry and paired
+install plan. It packages only the restore plan and fresh session key with
+the installer. Protect the output like a credential.
+
+```bash
+R=bringup/install/restore.py
+return_args=(--images "$IMAGES" --capture-sha256 "$CAPTURE_SHA256" \
+  --media "$MEDIA" --boot-receipt "$BOOT_RECEIPT" --installer "$WORK/return")
+python3 "$R" prepare "${return_args[@]}" --bundle "$BUNDLE" --init "$INIT"
+```
+
+The physical operator selects the intended bootloader endpoint and uses
+ordinary temporary `fastboot -s "$TARGET" boot "$WORK/return/boot.img"`.
+Never flash the installer. Have the following command ready for the sole
+new ACM endpoint on a trusted direct link. The payload travels in cleartext.
+**This command authorizes replacing boot.**
+
+```bash
+python3 "$R" feed "${return_args[@]}" --acm "$ACM"
+```
+
+The receiver checks the exact inventory, unique roles, whole boot length
+and paired ext4 UUID. It compares current boot against the paired image
+plus the original untouched tail, and reads all of `recovery`, `dtbo` and
+`vbmeta` against their original hashes. These checks cannot identify a
+particular unit or attest firmware, `super` or the truth of host records.
+Changed geometry, later boot replacements or a partial installation need
+separate investigation. Do not edit a plan to force a match.
+
+The installer buffers and verifies every chunk before writing boot. It
+syncs, drops cached pages and rereads the full partition before issuing
+the authenticated `Verified on target: boot` result. Wait for poweroff.
+Power loss during writing can leave boot unusable. Without a receipt the
+outcome is unknown; use an independent read-only capture in a fresh location
+if available. A repeat after success should fail the current-boot check.
+Retire the temporary installer and key. Check Android startup, build and
+recovery separately; readback alone establishes none of them.
+
+## Disposable guest check
+
+Use the [serial guest build](GUEST.md#serial-session-with-a-small-disk)
+and the normal packaging prerequisites, then run:
+
+```bash
+python3 -B bringup/install/restore_guest.py --work "$WORK" --bundle "$BUNDLE" \
+  --kernel "$WORK/wire-Image" \
+  --init "$WORK/wire-target/aarch64-unknown-linux-musl/release/phoenix-install"
+```
+
+The fixture creates a private GPT disk, synthetic capture and small byte
+patterns with a simulated state superblock. It runs both installer stages
+and the return over PL011, checks rejection of mismatches, and compares
+the entire disk after poweroff. It cannot boot Android or test physical
+USB, UFS, the retail loader or recovery.

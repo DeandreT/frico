@@ -70,8 +70,10 @@ USB disks with matching labels are excluded.
 Compare complete images with matching [stock references](../../docs/pico4-stock-restore.md)
 only when build, role and length agree. An OTA may contain just a short
 `vbmeta` payload. Never trim a partition dump to force equality. These four
-images do not cover app data, calibration, `super`, backup partitions or a
-tested restore path.
+images do not cover app data, calibration, `super` or backup partitions.
+For [returning boot after paired installation](../install/RESTORE.md),
+preserve the complete original `images/` and record the `installed.json`
+digest separately **at capture time**. The exporter remains read-only.
 
 Run `cargo +nightly nextest run --locked --offline` here with the host Python
 dependency available. The fixtures exercise internal versus external storage,

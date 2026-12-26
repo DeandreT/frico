@@ -62,6 +62,40 @@ fn geometry_role_extent_and_state_identity() -> io::Result<()> {
 }
 
 #[test]
+fn restore_requires_whole_boot_and_checks_last_padding_byte() -> io::Result<()> {
+    let mut rows = rows();
+    for (i, role) in ["recovery", "dtbo", "vbmeta"].into_iter().enumerate() {
+        rows.push(Partition {
+            disk: "sdb".into(),
+            index: i as u64 + 1,
+            start: (i as u64 + 1) * 2048,
+            sectors: 2048,
+            dev: format!("8:{}", i + 17),
+            node: format!("sdb{}", i + 1),
+            role: role.into(),
+        });
+    }
+    let data = vec![1; BLOCK + 4096];
+    let mut bytes = raw(&data, true);
+    bytes[..8].copy_from_slice(b"FRICOR01");
+    bytes[17..49].copy_from_slice(&hash(&inventory::geometry(&rows)?));
+    assert!(Plan::parse(&bytes).is_err());
+    bytes.extend([3; 128]);
+    assert!(Plan::parse(&bytes)?.select(&rows).is_err());
+    rows[0].sectors = data.len() as u64 / 512;
+    bytes[17..49].copy_from_slice(&hash(&inventory::geometry(&rows)?));
+    let plan = Plan::parse(&bytes)?;
+    plan.select(&rows)?;
+    let mut disk = Cursor::new(data);
+    plan.verify(&mut disk)?;
+    *disk.get_mut().last_mut().unwrap() ^= 1;
+    assert!(plan.verify(&mut disk).is_err());
+    bytes[8] = 0;
+    assert!(Plan::parse(&bytes).is_err());
+    Ok(())
+}
+
+#[test]
 fn incomplete_or_corrupt_never_commits_bad_blocks() -> io::Result<()> {
     let data = vec![7; BLOCK + 4096];
     for boot in [false, true] {

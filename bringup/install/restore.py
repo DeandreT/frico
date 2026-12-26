@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT
+"""Return only boot to its complete pre-install #429 contents."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import uuid
+
+from installer import BLOCK, HEADER, package, sha, transfer
+from provision import layout
+
+LIMITS = {"boot": 128, "recovery": 128, "dtbo": 32, "vbmeta": 8}
+
+
+def regular(path: Path, limit: int) -> bytes:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        raise ValueError("expected bounded regular file")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) != info.st_size:
+        raise ValueError("input changed")
+    return data
+
+
+def chunks(data: bytes) -> bytes:
+    zero = bytes(BLOCK)
+    return b"".join(
+        bytes(32) if part == zero else sha(part)
+        for offset in range(0, len(data), BLOCK)
+        for part in (data[offset : offset + BLOCK],)
+    )
+
+
+def restore_plan(images: Path, capture_sha256: str, media: Path, receipt: str) -> bytes:
+    """Use independently retained pins, never a new capture of the installed system."""
+    if images.resolve() != images.absolute() or images.name != "images":
+        raise ValueError("expected original installed images directory")
+    manifest = regular(images / "installed.json", 4096)
+    if sha(manifest).hex() != capture_sha256:
+        raise ValueError("wrong capture metadata")
+    path = images / "geometry.txt"
+    geometry = regular(path, 65536)
+    target = layout(path, None)
+    if not geometry.endswith(b"\n") or target.boot_bytes % 4096:
+        raise ValueError("invalid installed extent")
+    records = {}
+    stock = b""
+    context = bytearray()
+    for role, limit in LIMITS.items():
+        sizes = [
+            int(row.split()[3]) * 512
+            for row in geometry.decode("ascii").splitlines()
+            if row.split()[-1] == role
+        ]
+        data = regular(images / f"{role}.img", limit << 20)
+        if sizes != [len(data)]:
+            raise ValueError(f"missing, ambiguous or incomplete {role}")
+        digest = sha(data)
+        records[role] = {"bytes": len(data), "sha256": digest.hex()}
+        if role == "boot":
+            stock = data
+        else:
+            context.extend(digest)
+    # Match the exact receive.py serialization, including all roles and types.
+    if manifest != json.dumps(records, indent=2).encode() or not stock.startswith(
+        b"ANDROID!"
+    ):
+        raise ValueError("invalid installed capture")
+    paired = regular(media / "boot.img", len(stock))
+    identity = uuid.UUID(
+        regular(media / "state.spec", 256).decode("ascii").splitlines()[0]
+    ).bytes
+    if (
+        not paired.startswith(b"ANDROID!")
+        or len(paired) % 4096
+        or paired == stock[: len(paired)]
+    ):
+        raise ValueError("invalid paired boot")
+    original = HEADER.pack(
+        b"FRICOI01", 1, len(paired), sha(geometry), identity
+    ) + chunks(paired)
+    if sha(original).hex() != receipt:
+        raise ValueError("wrong final boot installation receipt")
+    current = sha(paired + stock[len(paired) :])
+    return (
+        HEADER.pack(b"FRICOR01", 1, len(stock), sha(geometry), identity)
+        + chunks(stock)
+        + current
+        + context
+    )
+
+
+def main() -> None:
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    actions = cli.add_subparsers(dest="command", required=True)
+    prepare = actions.add_parser("prepare")
+    feed = actions.add_parser("feed")
+    for cmd in (prepare, feed):
+        for name in ("images", "media", "installer"):
+            cmd.add_argument("--" + name, type=Path, required=True)
+        cmd.add_argument("--capture-sha256", required=True)
+        cmd.add_argument("--boot-receipt", required=True)
+    prepare.add_argument("--bundle", type=Path, required=True)
+    prepare.add_argument("--init", type=Path, required=True)
+    feed.add_argument("--acm", type=Path, required=True)
+    a = cli.parse_args()
+    raw = restore_plan(a.images, a.capture_sha256, a.media, a.boot_receipt)
+    if a.command == "prepare":
+        package(a.bundle, a.init, a.installer, raw)
+    else:
+        transfer(a.acm, a.installer, a.images / "boot.img", True, restore_plan=raw)
+
+
+if __name__ == "__main__":
+    main()

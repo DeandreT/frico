@@ -19,7 +19,9 @@ and `boot` roles in a matching [UFS inventory](../ufs/README.md).
 First try the [ordinary temporary system](../full/README.md) and collect
 `geometry.txt` from the intended headset. Preserve any important data and
 available [recovery material](../../docs/pico4-stock-restore.md). The four
-boot references do not back up personal data.
+boot references do not back up personal data. For a later [boot return](RESTORE.md),
+keep the complete pre-install `images/` and separately record the capture
+digest before changing storage. Inventory alone is insufficient.
 
 Use the [fresh paired media procedure](../full/PROVISION.md) with the same
 verified Valve `ROOT` and `BUNDLE`, normal Phoenix session and board inputs,
@@ -99,7 +101,10 @@ selects the current ACM endpoint; do not have a second reader on it.
    image in memory and verifies its chunks before writing. It does not
    reinstall state. `Verified on target: boot` reports byte integrity only.
    Loader verification, placement and autonomous startup can still fail.
-   Neither operation changes GPT, `recovery`, `dtbo`, `vbmeta` or firmware.
+    Neither operation changes GPT, `recovery`, `dtbo`, `vbmeta` or firmware.
+    Keep the digest printed after `Verified on target: boot` privately with
+    the paired `$MEDIA/boot.img` and `$MEDIA/state.spec` for restoration.
+    These files come from the pair, outside the temporary installer directory.
 
 ## Transfer and failure semantics
 

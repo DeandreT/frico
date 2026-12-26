@@ -70,6 +70,7 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
         plan.check_state(&open_checked(state, File::options().read(true))?)?;
     }
     let mut disk = open_checked(target, File::options().read(true).write(true))?;
+    plan.check_context(&rows, &disk)?;
     require(scan()? == rows, "inventory changed")?;
     eprintln!("phoenix-install: writing paired {}", target.role);
     let delivered = plan.deliver(&mut disk, receive);
