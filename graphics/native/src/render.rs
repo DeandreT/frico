@@ -5,7 +5,11 @@ use ash::{Device, Instance, vk};
 use std::ffi::CStr;
 
 const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-const FENCE_NS: u64 = 30_000_000_000;
+pub(crate) struct Pattern<'a> {
+    pub shaders: [&'a [u32]; 2],
+    pub reversed: bool,
+    pub fence_ns: u64,
+}
 const DEVICE_CALLS: &[&CStr] = &[
     c"vkDestroyDevice",
     c"vkGetDeviceQueue",
@@ -116,7 +120,7 @@ unsafe extern "C" {
     fn gfx_shader_words(fragment: bool, count: *mut usize) -> *const u32;
 }
 
-fn shader(fragment: bool) -> &'static [u32] {
+pub(crate) fn shader(fragment: bool) -> &'static [u32] {
     let mut count = 0;
     // The adapter returns an immutable static array from the checked-in SPIR-V header.
     let words = unsafe { gfx_shader_words(fragment, &mut count) };
@@ -225,7 +229,11 @@ fn setup_buffers(
     Ok(flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT))
 }
 
-fn setup_pipeline(o: &mut Objects<'_>, extent: vk::Extent3D) -> Result<(), String> {
+fn setup_pipeline(
+    o: &mut Objects<'_>,
+    extent: vk::Extent3D,
+    shaders: [&[u32]; 2],
+) -> Result<(), String> {
     let d = o.dev;
     let attachment = vk::AttachmentDescription::default()
         .format(FORMAT)
@@ -278,7 +286,7 @@ fn setup_pipeline(o: &mut Objects<'_>, extent: vk::Extent3D) -> Result<(), Strin
     o.vertex = checked(
         unsafe {
             d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(shader(false)),
+                &vk::ShaderModuleCreateInfo::default().code(shaders[0]),
                 None,
             )
         },
@@ -287,7 +295,7 @@ fn setup_pipeline(o: &mut Objects<'_>, extent: vk::Extent3D) -> Result<(), Strin
     o.fragment = checked(
         unsafe {
             d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(shader(true)),
+                &vk::ShaderModuleCreateInfo::default().code(shaders[1]),
                 None,
             )
         },
@@ -389,6 +397,7 @@ fn submit(
     family: u32,
     layout: &FricoStereoLayout,
     fault: FricoFaultInject,
+    fence_ns: u64,
 ) -> Result<(), String> {
     let d = o.dev;
     let queue = unsafe { d.get_device_queue(family, 0) };
@@ -484,7 +493,7 @@ fn submit(
         unsafe { d.queue_submit(queue, &[submit], o.fence) },
         "vkQueueSubmit failed",
     )?;
-    let waited = unsafe { d.wait_for_fences(&[o.fence], true, FENCE_NS) };
+    let waited = unsafe { d.wait_for_fences(&[o.fence], true, fence_ns) };
     // On a timeout the queue can still be executing. Keep the instance, loader
     // and device alive and report failure instead of destroying in-flight objects.
     o.pending = matches!(waited, Err(rc) if rc != vk::Result::ERROR_DEVICE_LOST);
@@ -499,6 +508,7 @@ fn execute(
     family: u32,
     fault: FricoFaultInject,
     out: &mut FricoRenderResult,
+    pattern: Pattern<'_>,
 ) -> Result<(), String> {
     let extent = vk::Extent3D {
         width: layout.surface_width,
@@ -506,8 +516,8 @@ fn execute(
         depth: 1,
     };
     let coherent = setup_buffers(o, extent, properties)?;
-    setup_pipeline(o, extent)?;
-    submit(o, extent, family, layout, fault)?;
+    setup_pipeline(o, extent, pattern.shaders)?;
+    submit(o, extent, family, layout, fault, pattern.fence_ns)?;
     let data = checked(
         unsafe {
             o.dev.map_memory(
@@ -535,21 +545,45 @@ fn execute(
     // Time-bounded fence and transfer-to-host barrier make the readback visible.
     // The allocation covers the full extent and stays mapped through verification.
     let len = extent.width as usize * extent.height as usize * 4;
-    pixels::verify(
+    pixels::verify_pattern(
         unsafe { std::slice::from_raw_parts(data.cast(), len) },
         layout,
         out,
+        pattern.reversed,
     );
     Ok(())
 }
 
 /// Returns true if in-flight work prevents destroying the Vulkan instance.
+#[cfg(not(target_os = "android"))]
 pub fn run(
     instance: &Instance,
     gpu: vk::PhysicalDevice,
     info: &FricoVkDeviceInfo,
     cfg: &FricoGfxConfig,
     out: &mut FricoRenderResult,
+) -> bool {
+    run_pattern(
+        instance,
+        gpu,
+        info,
+        cfg,
+        out,
+        Pattern {
+            shaders: [shader(false), shader(true)],
+            reversed: false,
+            fence_ns: 30_000_000_000,
+        },
+    )
+}
+
+pub(crate) fn run_pattern(
+    instance: &Instance,
+    gpu: vk::PhysicalDevice,
+    info: &FricoVkDeviceInfo,
+    cfg: &FricoGfxConfig,
+    out: &mut FricoRenderResult,
+    pattern: Pattern<'_>,
 ) -> bool {
     *out = FricoRenderResult {
         injected_fault: cfg.inject_fault,
@@ -618,6 +652,7 @@ pub fn run(
         family,
         cfg.inject_fault,
         out,
+        pattern,
     ) {
         put(&mut out.error, &error);
     }

@@ -8,6 +8,40 @@ Using upstream Khronos Vulkan 1.2+ and Linux DRM UAPI / sysfs interfaces (with n
 2. Separates offscreen GPU readiness (`gpu_offscreen_ready`), live advertised native-mode verification (`live_display_mode_advertised`), combined gate (`hardware_ready`), and physical panel scanout (`scanout_verified`, always `false`), preventing software fallbacks, Qualcomm KGSL, non-A650 GPUs, or offline fixtures from producing a false hardware pass.
 3. Validates and selects published Sharp `LS026B3SA` bonded dual-DSI `90 Hz` / `72 Hz` modes non-mutatingly from opt-in live DRM UAPI (`--drm-card`), opt-in `VK_KHR_display` (`--probe-vk-display`), read-only DRM sysfs (`--drm-sysfs-dir`), or offline mode-timing fixtures (`--modes-file`).
 
+## Stock Android offscreen diagnostic
+
+`frico-stereo` is a separate Rust example for measuring the stock Android Vulkan
+stack. It uses the public loader, the first enumerated device and a graphics
+queue. It creates no surface or swapchain. The result describes offscreen
+readback only. Linux boot, Turnip, DRM, panel scanout and `hardware_ready`
+remain independent.
+
+Build from the repository root with a private existing `OUT` directory, the
+locked Cargo dependencies, nightly Rust with `aarch64-linux-android`,
+`glslangValidator` and `spirv-val`. Set `ANDROID_NDK_ROOT` to the Linux NDK
+(r29, API 29). The host controls use Bubblewrap and Mesa Lavapipe.
+
+```bash
+bash graphics/native/stereo.sh host "$OUT"
+bash graphics/native/stereo.sh android "$OUT"
+```
+
+The Android build prints the executable path and SHA-256. An authorized
+operator can verify the temporary shell executable against this digest,
+run it with no arguments and then with `--stale` after a pass, and remove it.
+Limit each invocation to 15 seconds. Each frame has a three-second fence wait.
+
+The first frame uses the canonical eye pattern. The second reverses the
+shader eye IDs while keeping both 2160×2160 regions fixed. The CPU checks
+every RGBA8 pixel against the expected pattern for its frame and region,
+including the four columns on each side of the seam. `--stale` repeats the
+first pattern to exercise mismatch detection. Exit codes: 0 verified, 1 Vulkan
+or setup error, 2 usage, 3 pixel mismatch.
+
+The shader line distinguishes checked-in SPIR-V 1.5 (loader and device
+support Vulkan 1.2) from the same GLSL compiled for Vulkan 1.0. The host
+control exercises both paths using `--compat` for the latter.
+
 ## Upstream Hardware and Interface Contract
 
 Pinned public FOSS references (technical references only; no upstream code bundled):

@@ -52,6 +52,15 @@ pub fn expected(x: u32, y: u32, eye: &FricoEyeRect) -> [u8; 4] {
 }
 
 pub fn verify(rgba: &[u8], layout: &FricoStereoLayout, out: &mut FricoRenderResult) -> bool {
+    verify_pattern(rgba, layout, out, false)
+}
+
+pub(crate) fn verify_pattern(
+    rgba: &[u8],
+    layout: &FricoStereoLayout,
+    out: &mut FricoRenderResult,
+    reversed: bool,
+) -> bool {
     let (w, h) = (layout.surface_width, layout.surface_height);
     let eye = &layout.left;
     let eye_width = w / 2;
@@ -84,7 +93,8 @@ pub fn verify(rgba: &[u8], layout: &FricoStereoLayout, out: &mut FricoRenderResu
             for (span, bound) in bounds.windows(2).enumerate() {
                 let [start, end] = [bound[0], bound[1]];
                 let x = eye_index * eye_pixels + start;
-                let wanted = expected(x as u32, y as u32, eye);
+                let source_x = (eye_index ^ usize::from(reversed)) * eye_pixels + start;
+                let wanted = expected(source_x as u32, y as u32, eye);
                 let different = |pixel: &&[u8; 4]| {
                     **pixel != wanted && pixel.iter().zip(wanted).any(|(a, b)| a.abs_diff(b) > 1)
                 };
