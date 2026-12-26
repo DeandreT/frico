@@ -1,5 +1,7 @@
 # Windowless Windows x64 probe on ARM64 Proton
 
+For a separate graphical startup check see [Windows OpenTTD](OPENTTD.md).
+
 This offline developer check uses the complete
 [UMU-Proton 11.0-2e ARM64 release](https://github.com/Open-Wine-Components/umu-proton/releases/tag/UMU-Proton-11.0-2e)
 with Valve's [ARM64 Steam Linux Runtime 4](../STEAMRT4.md#check-the-native-container).
@@ -13,7 +15,7 @@ under FEX to select an ARM64 tool. See [Valve's ARM64 instructions](https://gith
 Use a fresh private directory on executable storage as UID 1000. Set
 `src` to the absolute path of this directory in the source tree. Stage
 the verified ARM64 runtime archive from the linked instructions and
-[Valve's Windows x64 loader](../../../../xr/driver/FEX_OPENVR.md#windows-x64-where-the-loader-hands-off)
+[Valve's Windows x64 loader](../../../xr/driver/FEX_OPENVR.md#windows-x64-where-the-loader-hands-off)
 as `openvr_api.dll`. On the connected staging machine:
 
 ```bash
@@ -44,10 +46,10 @@ clang --target=x86_64-windows-gnu -O2 -Wall -Werror -ffreestanding \
 lld-link /entry:start /subsystem:windows /nodefaultlib x64.obj x64.lib /out:x64.exe
 ```
 
-Use a disposable offline [Frame guest](../../../../xr/driver/FRAME_KMS.md#inputs)
+Use a disposable offline [Frame guest](../../../xr/driver/FRAME_KMS.md#inputs)
 with the Debian ARM64 kernel, Cortex-A76, 4 vCPUs, 6 GiB RAM, read-only
 recovery, RAM upper and a virtio block snapshot of `home.ext4` mounted
-on `/home/steamos`. Use `switch_root` as in the [Linux container check](../../../../xr/driver/FEX_OPENVR.md#inside-the-x86-steam-linux-runtime-4-container).
+on `/home/steamos`. Use `switch_root` as in the [Linux container check](../../../xr/driver/FEX_OPENVR.md#inside-the-x86-steam-linux-runtime-4-container).
 Use the guest's Xvfb, Xauth, Openbox and software Mesa libraries. Mount
 devpts and tmpfs `/dev/shm`; give `/dev/shm` and `/tmp/.X11-unix` mode
 1777. Leave networking off except loopback. Do not start Steam, an
