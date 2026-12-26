@@ -9,11 +9,17 @@ if [[ ${1:-} != inner ]]; then
     [[ $(ls /sys/class/net) == lo && ! -e compat && ! -e .local/share/Steam ]]
     cp /run/check .
     fb=()
-    if [[ ${1:-} == openttd ]]; then
+    screen=1280x800x24
+    if [[ ${1:-} == openttd || ${1:-} == d3d11 ]]; then
         export PROTON_USE_XALIA=0
-        cp /run/openttd.py .
+        cp "/run/$1.py" .
         mkdir fb
         fb=(-fbdir "$HOME/fb")
+        if [[ $1 == d3d11 ]]; then
+            screen=320x240x24
+            fb+=(-nocursor)
+            cp /run/{orbit.exe,challenge} .
+        fi
     else
         cp /run/{x64.exe,openvr_api.dll} .
         echo "ab29257e8e75f8364047ff0a948c44c24f545547d50f4f29688b18fc990b91da  openvr_api.dll" | sha256sum -c -
@@ -24,7 +30,7 @@ if [[ ${1:-} != inner ]]; then
     export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth" LIBGL_ALWAYS_SOFTWARE=true
     touch "$XAUTHORITY"
     xauth add :0 . "$(mcookie)"
-    coproc X { exec Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 1280x800x24 "${fb[@]}" -displayfd 4 4>&1 >/dev/null 2>xlog; }
+    coproc X { exec Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 "$screen" "${fb[@]}" -displayfd 4 4>&1 >/dev/null 2>xlog; }
     server=$X_PID
     read -rt 30 number <&"${X[0]}" || { cat xlog; exit 1; }
     [[ $number == 0 ]]
@@ -63,7 +69,7 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == openttd ]]; then
+if [[ ${3:-} == openttd || ${3:-} == d3d11 ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
         if [[ -f /run/host/usr/lib/$dep ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
@@ -82,6 +88,29 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
     except OSError as error:
         print("Software driver unavailable:", error)
 PY
+fi
+if [[ ${3:-} == d3d11 ]]; then
+    target=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/orbit.exe" 2>bootstrap.log)
+    [[ ${target%$'\r'} == 'Z:\home\steamos\orbit.exe' ]]
+    export WINEPREFIX="$HOME/compat/pfx"
+    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+    echo BOOTSTRAP-DRAINED
+    cp challenge "$WINEPREFIX/drive_c/"
+    rc=0
+    # runinprefix skips setup_prefix and its per-process DXVK preferences.
+    export DXVK_LOG_LEVEL=info
+    WINEDLLOVERRIDES='dxgi,d3d11=n' python3 -u d3d11.py "$p" "${target%$'\r'}" || rc=$?
+    grep -Ei 'DXVK:|D3D11:|llvmpipe|err:|failed|device.lost|d3d11.dll|dxgi.dll|winevulkan' orbit.log | tail -35 || :
+    timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
+    echo D3D11-DRAINED
+    [[ $rc == 0 ]]
+    grep -F 'D3D11: presented' orbit.log
+    grep -F 'DXVK: v' orbit.log
+    grep -Fi llvmpipe orbit.log
+    if grep -Ei 'device.lost|device removed|submission failed|VK_ERROR_' orbit.log; then exit 1; fi
+    exit 0
+fi
+if [[ ${3:-} == openttd ]]; then
     sha256sum -c - <<'EOF'
 90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7  title/openttd.exe
 9389bcb0807058c80bd95121e978f05d9ef86b4b1bc3ac2da8da8bb02456043c  title/baseset/opengfx-8.0.tar

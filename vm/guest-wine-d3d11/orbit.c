@@ -20,10 +20,31 @@ static void pump(void) {
     }
 }
 
+#ifdef FRICO_PROTON
+#define CHALLENGE L"C:\\challenge"
+#define GFX L"C:\\"
+#else
+#define CHALLENGE L"Z:\\challenge"
+#define GFX L"Z:\\run\\gfx\\"
+#endif
+
+static void capture(const WCHAR *painted, const WCHAR *captured) {
+    HANDLE ready = CreateFileW(painted, GENERIC_WRITE, 0, NULL,
+                               CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (ready == INVALID_HANDLE_VALUE) ExitProcess(14);
+    CloseHandle(ready);
+    for (int tick = 0; tick < 1800; ++tick) {
+        pump();
+        if (GetFileAttributesW(captured) != INVALID_FILE_ATTRIBUTES) return;
+        Sleep(50);
+    }
+    ExitProcess(15);
+}
+
 void WINAPI desktop_entry(void) {
     BYTE rgb[3];
     DWORD count;
-    HANDLE input = CreateFileW(L"Z:\\challenge", GENERIC_READ, 0, NULL,
+    HANDLE input = CreateFileW(CHALLENGE, GENERIC_READ, 0, NULL,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (!ReadFile(input, rgb, sizeof rgb, &count, NULL) || count != sizeof rgb)
         ExitProcess(10);
@@ -86,29 +107,22 @@ void WINAPI desktop_entry(void) {
         ID3D11DeviceContext_Draw(ctx, 3, 0);
         CHECK(IDXGISwapChain_Present(chain, 1, 0));
         CHECK(ID3D11Device_GetDeviceRemovedReason(dev));
+#ifdef FRICO_PROTON
+        if (!frame) capture(GFX L"first", GFX L"seen");
+#endif
     }
     mark("D3D11: presented\n");
-    HANDLE ready = CreateFileW(L"Z:\\run\\gfx\\painted", GENERIC_WRITE, 0, NULL,
-                               CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (ready == INVALID_HANDLE_VALUE) ExitProcess(14);
-    CloseHandle(ready);
-    for (int tick = 0; tick < 1800; ++tick) {
-        pump();
-        if (GetFileAttributesW(L"Z:\\run\\gfx\\captured") != INVALID_FILE_ATTRIBUTES) {
-            ID3D11DeviceContext_ClearState(ctx);
-            ID3D11DeviceContext_Flush(ctx);
-            CHECK(ID3D11Device_GetDeviceRemovedReason(dev));
-            ID3D11Buffer_Release(palette);
-            ID3D11PixelShader_Release(ps);
-            ID3D11VertexShader_Release(vs);
-            ID3D11RenderTargetView_Release(view);
-            IDXGISwapChain_Release(chain);
-            ID3D11DeviceContext_Release(ctx);
-            ID3D11Device_Release(dev);
-            DestroyWindow(window);
-            ExitProcess(0);
-        }
-        Sleep(50);
-    }
-    ExitProcess(15);
+    capture(GFX L"painted", GFX L"captured");
+    ID3D11DeviceContext_ClearState(ctx);
+    ID3D11DeviceContext_Flush(ctx);
+    CHECK(ID3D11Device_GetDeviceRemovedReason(dev));
+    ID3D11Buffer_Release(palette);
+    ID3D11PixelShader_Release(ps);
+    ID3D11VertexShader_Release(vs);
+    ID3D11RenderTargetView_Release(view);
+    IDXGISwapChain_Release(chain);
+    ID3D11DeviceContext_Release(ctx);
+    ID3D11Device_Release(dev);
+    DestroyWindow(window);
+    ExitProcess(0);
 }
