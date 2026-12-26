@@ -89,6 +89,80 @@ plan` and `assemble` using that same target overlay. The SHA-256-pinned
 driver manifest, input resources and licenses. The separate staging tree
 contains only the plugin; using it alone would omit the required board stack.
 
+## Optional Valve ARM64 host check (private guest only)
+
+`frame-controller-fixture` combines the controller and battery repairs with
+the Frame glibc 2.39 toolchain. It also selects `XRT_INPUT_WMR_GRIP_POSE`
+for WinMR controllers. The provider's fallback asks for a head pose and can
+mark an unset relation valid when the controller rejects that request.
+This fixture has its own ELF pin. Neither board staging
+mode accepts it. Keep it out of physical images and normal user sessions.
+
+Use the same public inputs as `frame-pico` and the unmodified
+[OpenVR C header](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/headers/openvr_capi.h)
+in `$SDK` (SHA-256 `c268bdef60bbeac7e53d264eac11c84e65ec92cd3e265f30592b701e424de481`).
+If the GitLab download uses a tag prefix, `git archive --prefix="monado-$commit/"`
+with the pinned commit as its tree argument, piped through `gzip -n`, produces
+the commit-prefixed source. The normal archive digest check still applies.
+
+```bash
+export PYTHONPATH=xr/driver:system/src:src:vm
+python3 -m frico_xr_driver.reproduce_repaired_driver \
+  --variant frame-controller-fixture --pkg-dir "$PKG_DIR" \
+  --monado-tarball "$MONADO" --overpressure-tarball "$OVERPRESSURE" \
+  --work-dir "$WORK/build-fixture" --output "$WORK/fixture.so"
+zig cc -target aarch64-linux-gnu.2.39 -O2 -I"$SDK" \
+  xr/driver/tests/frame_observer.c -ldl -o "$WORK/probe"
+```
+
+Use a disposable ARM64 QEMU `virt` guest with no network adapter, hardware
+passthrough or host shares. Mount the owner's clean Steam Frame system and
+runtime read-only with fresh RAM overlays. Use the Frame provider layer,
+driver resources, PICO settings and OpenVR paths described above. Replace
+only the guest copy of `driver_monado.so` with `fixture.so`. Copy the observer
+to `/run/probe`. Keep logs private. Start a fresh unprivileged D-Bus session
+with guest Xvfb and software graphics; no Steam sign-in is needed. In the
+guest, seed `~/.config/openvr/openvrpaths.vrpath` and the corresponding
+Steam `config/steamvr.vrsettings` from `/usr/share/pico4/`. Confirm the
+runtime resolves to `/opt/steamvr` and the external driver to
+`/usr/share/steamvr-monado`. Run as the guest user with a bounded outer
+guest timeout. Keep the three statuses separate:
+
+```bash
+selector=/usr/share/deckard/select_steamvr.sh
+SIMULATED_ENABLE=1 SIMULATED_LEFT=wmr SIMULATED_RIGHT=wmr \
+  timeout -k 5 110 "$selector" bin/linuxarm64/vrstartup &
+startup=$!
+probe=1
+shutdown=automatic
+for delay in 8 8 15; do
+  sleep "$delay"
+  pgrep -x vrserver >/dev/null || continue
+  if timeout -k 2 25 /run/probe; then probe=0; break; else probe=$?; fi
+done
+if pgrep -x vrserver >/dev/null; then
+  shutdown=0
+  timeout -k 4 40 "$selector" bin/linuxarm64/vrstartup -shutdown || shutdown=$?
+fi
+launch=0
+wait "$startup" || launch=$?
+printf 'observer=%s startup=%s shutdown=%s\n' "$probe" "$launch" "$shutdown"
+```
+
+Check the private server log for the selected driver, device activation and
+shutdown. The background observer uses the stock loader and `IVRSystem_023`.
+It requires the simulated HMD and both WinMR models with their corresponding
+roles, connected devices, repeated finite valid poses and a changing HMD
+matrix. `changed` counts samples different from the first valid matrix.
+Each valid controller position must match the simulated builder's fixed
+grip center within 1 mm: left (−0.2, 1.3, −0.5) m and right (0.2, 1.3, −0.5) m.
+`expected` counts those matches for controllers and changes for the HMD.
+Require a zero observer exit, controller and HMD pose thread stops, device
+deactivation, a graceful server exit and no surviving VR processes. Client
+shutdown alone cannot establish provider cleanup. Inspect compositor startup
+separately; pose availability
+does not establish presentation, physical tracking or stock package activation.
+
 ## Stock and repaired simulation diagnostics
 
 This separate opt-in diagnostic exercises the ARM64 Monado SteamVR plugin
