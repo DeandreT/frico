@@ -50,8 +50,11 @@ def build_native_bootstrap_initramfs(
     gpt_root: bool = False,
     pico_lifecycle_header: Path | None = None,
     stock_user: bool = False,
+    stock_wifi: bool = False,
 ) -> tuple[Path, str, int, dict[str, Any]]:
     """Build a fresh private (0600) ephemeral bootstrap initramfs strictly external to the native ext4."""
+    if type(stock_wifi) is not bool or (stock_wifi and (not stock_user or gpt_root)):
+        raise NativeBootError("Stock Wi-Fi requires the whole-disk user proof")
     if type(stock_user) is not bool or (
         stock_user and (not vendor_default or pico_lifecycle_header is not None)
     ):
@@ -245,6 +248,7 @@ def build_native_bootstrap_initramfs(
         | (int(vendor_default) << 4)
         | (int(pico_lifecycle_header is not None) << 5)
         | (int(stock_user) << 6)
+        | (int(stock_wifi) << 7)
     )
     entries.extend(
         (
@@ -256,7 +260,9 @@ def build_native_bootstrap_initramfs(
             CpioEntry(
                 path="init",
                 mode=stat.S_IFREG | 0o755,
-                data=_build_native_guest_init(output_path.parent, stock_user=True)
+                data=_build_native_guest_init(
+                    output_path.parent, stock_user=True, stock_wifi=stock_wifi
+                )
                 if stock_user
                 else _build_native_guest_init(output_path.parent),
             ),

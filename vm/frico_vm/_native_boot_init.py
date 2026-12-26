@@ -37,7 +37,9 @@ def _validate_init_elf(data: bytes) -> None:
         raise NativeBootError(str(exc)) from None
 
 
-def _build_native_guest_init(scratch: Path, *, stock_user: bool = False) -> bytes:
+def _build_native_guest_init(
+    scratch: Path, *, stock_user: bool = False, stock_wifi: bool = False
+) -> bytes:
     cargo = shutil.which("cargo")
     if cargo is None:
         raise NativeBootError(
@@ -69,7 +71,11 @@ def _build_native_guest_init(scratch: Path, *, stock_user: bool = False) -> byte
                     "+nightly",
                     "build",
                     "--release",
-                    *(["--features", "stock-user"] if stock_user else []),
+                    *(
+                        ["--features", "stock-wifi" if stock_wifi else "stock-user"]
+                        if stock_user
+                        else []
+                    ),
                     "--locked",
                     "--offline",
                     "--manifest-path",

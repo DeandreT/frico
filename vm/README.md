@@ -140,6 +140,25 @@ same PID exited successfully with no failed user units. This exercises
 manager registration, without interactive login or persistent activation.
 Run the PICO lifecycle separately on its own pinned image.
 
+## Offline NetworkManager and iwd readiness
+
+For the independently assembled `--include-wifi` variant, use
+`vm/tests/native_wifi_qemu.py` with the same arguments and environment as the
+stock user check. `stock_wifi=True` requires `stock_user=True` and its own
+reviewed disk. Loopback must be up and the only usable interface. The pinned
+kernel can also create `teql0`; the guest checks its exact virtual path,
+device absence, type, flags, down state and inactive carrier history before
+and after service observations. If NetworkManager lists it, it must be an
+unmanaged generic device with no active connection. The wireless PHY list
+must be readable and empty. After the PAM and user-service
+checks it starts the installed units without enabling them. It compares their
+live executables, MainPIDs and unique system-bus owners across read-only calls,
+checks NetworkManager's effective `wifi.backend=iwd` and `Startup=false`, and
+rejects wireless devices or adapters. The report separates UID 1000's Startup
+and iwd object reads from root's observations. A read denial is reported;
+a timeout or malformed reply fails the proof. This says nothing about permission
+to change connections, radio operation or connectivity.
+
 ## PICO-only OpenVR lifecycle in the native guest
 
 For the exact [combined FOSS image](../native/README.md#pico-only-openvr-driver-in-the-combined-ext4),

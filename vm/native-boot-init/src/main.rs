@@ -21,6 +21,8 @@ mod report;
 mod standalone_check;
 #[cfg(feature = "stock-user")]
 mod stock_user;
+#[cfg(feature = "stock-wifi")]
+mod stock_wifi;
 #[cfg(feature = "stock-user")]
 use compose_boot_init::Check;
 #[cfg(all(test, feature = "stock-user"))]
@@ -112,6 +114,10 @@ fn boot() -> BootResult<std::convert::Infallible> {
     mount(c"devtmpfs", c"/dev", c"devtmpfs", 0, c"").map_err(|_| "mount_dev_failed")?;
     mount(c"tmpfs", c"/run", c"tmpfs", TMPFS_FLAGS, RUN_TMPFS).map_err(|_| "mount_run_failed")?;
     let options = payload::Options::read()?;
+    #[cfg(feature = "stock-wifi")]
+    if !options.stock_wifi {
+        return Err("wifi_profile_required");
+    }
     let device = options.root_device()?;
     let device_id = wait_for_nvme(device)?;
     mount_root(device, device_id, options.overlay)?;

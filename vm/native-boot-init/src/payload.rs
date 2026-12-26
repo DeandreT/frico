@@ -51,6 +51,8 @@ pub struct Options {
     pico_lifecycle: bool,
     #[cfg(feature = "stock-user")]
     pub stock_user: bool,
+    #[cfg(feature = "stock-wifi")]
+    pub stock_wifi: bool,
 }
 
 impl Options {
@@ -59,6 +61,7 @@ impl Options {
             [flags]
                 if matches!(*flags, 17 | 49)
                     || (cfg!(feature = "stock-user") && *flags == 81)
+                    || (cfg!(feature = "stock-wifi") && *flags == 209)
                     || (*flags < 16 && (flags & 8 == 0 || flags & 1 != 0)) =>
             {
                 Ok(Self {
@@ -66,7 +69,9 @@ impl Options {
                     vendor_default: flags & 16 != 0,
                     pico_lifecycle: *flags == 49,
                     #[cfg(feature = "stock-user")]
-                    stock_user: *flags == 81,
+                    stock_user: matches!(*flags, 81 | 209),
+                    #[cfg(feature = "stock-wifi")]
+                    stock_wifi: *flags == 209,
                     xr: flags & 2 != 0,
                     driver: flags & 4 != 0,
                     unprivileged: flags & 8 != 0,
@@ -276,6 +281,7 @@ mod tests {
                 Options::parse(&[flags]).is_ok(),
                 matches!(flags, 17 | 49)
                     || (cfg!(feature = "stock-user") && flags == 81)
+                    || (cfg!(feature = "stock-wifi") && flags == 209)
                     || (flags < 16 && (flags & 8 == 0 || flags & 1 != 0))
             );
         }
