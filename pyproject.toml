@@ -101,6 +101,10 @@ unsound-return = "error"
 include = ["board/**/*.py"]
 roots = ["board", "board/tests", "src"]
 
+[tool.frico.python-quality.groups.bringup-audio]
+include = ["bringup/audio/**/*.py"]
+roots = ["bringup/audio"]
+
 [tool.frico.python-quality.groups.bringup-firmware]
 include = ["bringup/firmware/**/*.py"]
 roots = ["bringup/firmware", "src", "native/src", "target/src", "system/src"]
