@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from ._imports import _ensure_sys_path, _load_sibling_module, import_frico_target
 from .safety import PathSafetyError, validate_existing_input_dir
@@ -141,11 +141,15 @@ def _scan_stage(
     directories: dict[str, tuple[str, re.Pattern[str]]],
     mdts: tuple[str, ...],
     acdb_dir: str,
+    sqe: str,
     board_bin: str,
     target: str,
     version: str,
     max_file: int,
     mdt: Callable[[BinaryIO, int], dict[int, int]],
+    compatible: Callable[
+        [BinaryIO, os.stat_result, Literal["stage-sqe", "stage-board"]], bool
+    ],
     conflicts: Callable[[str, bool], bool],
 ) -> tuple[dict[str, int], Counter[str], set[bytes], dict[str, int], dict[str, int]]:
     """Read bounded headers from the exact #53 allowlist, anchored to the private root fd."""
@@ -252,10 +256,20 @@ def _scan_stage(
                             (f"{path[:-4]}.b{index:02d}", size)
                             for index, size in segments.items()
                         )
-                    elif path == board_bin:
-                        if file.read(4) != b"\x7fELF":
+                    elif path in (sqe, board_bin):
+                        try:
+                            ok = compatible(
+                                file, st, "stage-sqe" if path == sqe else "stage-board"
+                            )
+                        except ValueError:
                             raise FirmwareStageError(
-                                "QCA6390 board.bin is not a stock API 1 ELF payload."
+                                "Could not check staged firmware compatibility."
+                            ) from None
+                        if not ok:
+                            raise FirmwareStageError(
+                                "Incompatible staged Adreno 650 SQE microcode."
+                                if path == sqe
+                                else "QCA6390 requires a stock API 1 ELF payload that fits the board transfer."
                             )
                     elif parent == acdb_dir:
                         header = file.read(32)
@@ -294,7 +308,13 @@ def check_firmware_stage(
             "_frico_bringup_firmware_containers", "bringup/firmware/containers.py"
         )
         _ensure_sys_path("src")
-        from frico._firmware_image import MAX_FILE, TARGET, VERSION, mdt_segments
+        from frico._firmware_image import (
+            MAX_FILE,
+            TARGET,
+            VERSION,
+            mdt_segments,
+            staged_header_compatible,
+        )
     except ImportError:
         return stage_result(
             "Private firmware staging format support is unavailable in this checkout."
@@ -365,11 +385,13 @@ def check_firmware_stage(
                 directories=directories,
                 mdts=mdts,
                 acdb_dir=_ACDB_DIR,
+                sqe=adreno["sqe_preferred_rel"],
                 board_bin=network["wifi-qca6390"][2],
                 target=TARGET,
                 version=VERSION,
                 max_file=MAX_FILE,
                 mdt=mdt_segments,
+                compatible=staged_header_compatible,
                 conflicts=conflicts,
             )
         finally:

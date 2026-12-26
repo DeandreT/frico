@@ -44,6 +44,12 @@ enum Command {
         input: Input,
         firmware_stage_hex: String,
     },
+    StageSqe {
+        length: usize,
+    },
+    StageBoard {
+        length: usize,
+    },
     MdtLayout {
         length: usize,
     },
@@ -166,6 +172,21 @@ fn handle(bytes: &[u8]) -> Result<Value, Refusal> {
         Command::Stage { input, output_hex } => {
             stage(input, Mode::Stage(&path(&output_hex)?), evidence)
         }
+        Command::StageSqe { length } => {
+            // Phoenix adreno_fw_create_bo skips the first dword; a6xx_ucode_check_version
+            // checks the low 12 bits of the next one.
+            if length < 8 || evidence.len() != 8 {
+                return Err(Refusal::Request);
+            }
+            Ok(json!({"compatible": (crate::le32(evidence, 4) & 0xfff) >= 0x095}))
+        }
+        Command::StageBoard { length } => {
+            // QCA6390 API 1: QMI sends min(board_size, bd.len), even for ELF.
+            if length < 4 || evidence.len() != 4 {
+                return Err(Refusal::Request);
+            }
+            Ok(json!({"compatible": evidence == b"\x7fELF" && length <= 256 * 1024}))
+        }
         Command::MdtLayout { length } => {
             if evidence.len() != mdt::HEADER {
                 return Err(Refusal::Request);
@@ -220,6 +241,23 @@ mod tests {
             code,
             serde_json::from_slice(&output).expect("redacted bridge response"),
         )
+    }
+
+    #[test]
+    fn staged_headers_require_exact_evidence() {
+        for (op, width) in [("stage-sqe", 8), ("stage-board", 4)] {
+            for (length, count) in [(width - 1, width), (width, width - 1), (width, width + 1)] {
+                let header =
+                    json!({"protocol": PROTOCOL, "command": {"operation": op, "length": length}});
+                assert_eq!(
+                    reply(&header.to_string(), &[0; 9][..count]),
+                    (
+                        2,
+                        json!({"protocol": PROTOCOL, "stop_code": "INVALID_REQUEST"})
+                    )
+                );
+            }
+        }
     }
 
     #[test]
