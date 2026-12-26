@@ -189,6 +189,8 @@ struct TreeSpec {
     reserved_ranges_prop: Option<Vec<u8>>,
     ufs_host_status: Vec<u8>,
     ufs_phy_status: Vec<u8>,
+    utmi: Option<&'static [u8]>,
+    child_utmi: bool,
     root_extra: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -209,6 +211,8 @@ impl TreeSpec {
             reserved_ranges_prop: Some(Vec::new()),
             ufs_host_status: b"disabled\0".to_vec(),
             ufs_phy_status: b"disabled\0".to_vec(),
+            utmi: Some(b""),
+            child_utmi: false,
             root_extra: None,
         }
     }
@@ -305,6 +309,15 @@ impl TreeSpec {
         if self.include_chosen {
             fdt.begin(b"usb@a6f8800");
             fdt.prop(b"compatible", b"qcom,sm8250-dwc3\0qcom,dwc3\0");
+            if let Some(value) = self.utmi {
+                fdt.prop(b"qcom,select-utmi-as-pipe-clk", value);
+            }
+            if self.child_utmi {
+                fdt.begin(b"usb@a600000");
+                fdt.prop(b"compatible", b"snps,dwc3\0");
+                fdt.prop(b"qcom,select-utmi-as-pipe-clk", b"");
+                fdt.end_node();
+            }
             fdt.end_node();
             fdt.thermal_providers();
         }
@@ -723,6 +736,28 @@ fn direct_cli_handoff_dtb_consistency_and_controls() {
     );
 
     for (mutated, expected_err) in [
+        (
+            TreeSpec {
+                utmi: None,
+                ..final_spec.clone()
+            },
+            "handoff DTB: required Phoenix USB wrapper is missing or changed",
+        ),
+        (
+            TreeSpec {
+                utmi: None,
+                child_utmi: true,
+                ..final_spec.clone()
+            },
+            "handoff DTB: required Phoenix USB wrapper is missing or changed",
+        ),
+        (
+            TreeSpec {
+                utmi: Some(b"\0"),
+                ..final_spec.clone()
+            },
+            "handoff DTB: required Phoenix USB wrapper is missing or changed",
+        ),
         (
             {
                 let mut s = final_spec.clone();

@@ -217,8 +217,11 @@ conservative subset rather than guessing loader behavior:
 - The packaged audit and final comparison require an enabled `/soc@0/usb@a6f8800`
   with exactly `"qcom,sm8250-dwc3", "qcom,dwc3"` in that order. The pinned
   [legacy driver](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/usb/dwc3/dwc3-qcom-legacy.c#L916-L929)
-  matches the fallback to populate the controller child. This declaration
-  alone cannot establish USB probe or enumeration.
+  matches the fallback to populate the controller child. Both checks require
+  the empty boolean `qcom,select-utmi-as-pipe-clk;` on that wrapper. The driver
+  [selects UTMI before registering the child](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/usb/dwc3/dwc3-qcom-legacy.c#L787-L796)
+  because the diagnostic disables the SuperSpeed PHY. These declarations
+  cannot establish USB probe or enumeration.
 - The final tree must retain the packaged audit's 14 CPU/GPU TSENS and three
   PMIC die sensor mappings. Phandles may change consistently. The verifier
   checks enabled provider paths and ancestors, compatible lists, sensor cell

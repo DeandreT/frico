@@ -68,6 +68,7 @@ class FdtTree(Protocol):
     def next_subnode(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
     def get_name(self, nodeoffset: int) -> str: ...
     def del_node(self, nodeoffset: int, quiet: tuple[int, ...] = ()) -> int: ...
+    def delprop(self, nodeoffset: int, prop_name: str) -> int: ...
 
 
 class LibFdtModule(Protocol):
@@ -254,6 +255,7 @@ def audit_dtb(data: bytes) -> None:
         all(enabled(path) for path in (USB_WRAPPER, USB_CONTROLLER, USB2_PHY))
         # The legacy Qualcomm glue matches the fallback and populates the child.
         and prop(USB_WRAPPER, "compatible") == b"qcom,sm8250-dwc3\0qcom,dwc3\0"
+        and prop(USB_WRAPPER, "qcom,select-utmi-as-pipe-clk") == b""
         and prop(USB_WRAPPER, "status") in (None, b"ok\0", b"okay\0")
         and "snps,dwc3" in nodes[USB_CONTROLLER].compatibles
         and "qcom,sm8250-usb-hs-phy" in nodes[USB2_PHY].compatibles

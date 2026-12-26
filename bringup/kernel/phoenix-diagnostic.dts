@@ -17,6 +17,9 @@
 };
 
 // The fixed USB2 gadget path does not bind the PD PHY or source VBUS.
+&usb_1 {
+	qcom,select-utmi-as-pipe-clk;
+};
 &usb_1_dwc3 {
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
