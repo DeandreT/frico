@@ -4,6 +4,9 @@ Use this profile to start the full Phoenix kernel without feeding a root over
 USB. The default [temporary profile](README.md) remains available for trying
 the system before changing storage.
 
+For measured sizing, game space, transport and readback, see
+[preparing an installation offline](PROVISION.md).
+
 ## Build a pair
 
 Follow the [build setup](README.md#prepare), skipping the gzip stream. Add
