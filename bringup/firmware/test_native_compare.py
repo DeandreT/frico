@@ -46,6 +46,7 @@ class _NativeFixtures(Protocol):
 fixtures = cast(_NativeFixtures, _loaded_fixtures)
 
 ZAP = "usr/lib/firmware/qcom/sm8250/pico/phoenix/a650_zap"
+SQE = "usr/lib/firmware/qcom/a650_sqe.fw"
 WIFI_BOARD = "usr/lib/firmware/ath11k/QCA6390/hw2.0/board.bin"
 DEVICE_ACDB = "usr/lib/pico4-audio/acdb/device.acdb"
 
@@ -128,6 +129,9 @@ class NativeCompareStageTests(test_stage.StageFixtureCase):
         vendor_image = test_stage.vendor_image
 
         def split_zap(vendor: Path) -> bytes:
+            (vendor / "firmware/a650_sqe.fw").write_bytes(
+                bytes(4) + (0x095).to_bytes(4, "little")
+            )
             (vendor / "firmware/a650_zap.mdt").write_bytes(test_stage.mdt())
             (vendor / "firmware/a650_zap.b00").write_bytes(test_stage.SEGMENT)
             return vendor_image(vendor)
@@ -178,6 +182,43 @@ class NativeCompareStageTests(test_stage.StageFixtureCase):
             self.assertEqual(
                 [fingerprint(path) for path in (base, bundle, self.output)], before
             )
+
+        def check_payload(relative: str, data: bytes, refusal: str | None) -> None:
+            path = self.output / relative
+            original = path.read_bytes()
+            path.write_bytes(data)
+            try:
+                if refusal is not None:
+                    assert_rejected(refusal)
+                else:
+                    rc, text, stderr = self.compare(base, bundle, kpin, self.output)
+                    self.assertEqual(rc, 0, stderr + text)
+                    self.assertEqual(json.loads(text)["firmware_stage"], stage)
+            finally:
+                path.write_bytes(original)
+
+        sqe_error = "Incompatible staged Adreno 650 SQE"
+        for word, refusal in (
+            (0x094, sqe_error),
+            (0x095, None),
+            (0x096, None),
+            (0xFFFFF094, sqe_error),
+            (0x800, None),
+        ):
+            with self.subTest(word=word):
+                check_payload(SQE, bytes(4) + word.to_bytes(4, "little"), refusal)
+        # A good word at offset zero or eight cannot rescue a bad second word.
+        good = (0x095).to_bytes(4, "little")
+        check_payload(SQE, good + bytes(4) + good, sqe_error)
+        check_payload(SQE, good + good[:3], sqe_error)
+        check_payload(SQE, bytes(4) + good[::-1], sqe_error)
+        for length in (262143, 262144, 262145):
+            with self.subTest(length=length):
+                check_payload(
+                    WIFI_BOARD,
+                    b"\x7fELF" + bytes(length - 4),
+                    "fits the board transfer" if length > 262144 else None,
+                )
 
         for relative, data, expected in (
             (ZAP + ".b00", b"wrong length", "wrong-sized MDT sibling"),

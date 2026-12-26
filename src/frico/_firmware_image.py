@@ -88,6 +88,11 @@ class Compare(TypedDict):
     input: Input
 
 
+class StageHeader(TypedDict):
+    operation: Literal["stage-sqe", "stage-board"]
+    length: int
+
+
 class MdtLayout(TypedDict):
     operation: Literal["mdt-layout"]
     length: int
@@ -138,7 +143,7 @@ def _object(value: object) -> dict[str, object]:
 
 
 def _call(
-    command: Inventory | Stage | Compare | MdtLayout | MdtSegments,
+    command: Inventory | Stage | Compare | StageHeader | MdtLayout | MdtSegments,
     evidence: bytes = b"",
 ) -> dict[str, object]:
     header = json.dumps(
@@ -213,6 +218,25 @@ def firmware(command: Inventory | Stage | Compare) -> Summary | ComponentSummary
 
 def _stamp(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def staged_header_compatible(
+    file: BinaryIO,
+    state: os.stat_result,
+    operation: Literal["stage-sqe", "stage-board"],
+) -> bool:
+    """Send only a bounded prefix and the size of the already confined stage entry."""
+    fd = file.fileno()
+    width = 8 if operation == "stage-sqe" else 4
+    if not stat.S_ISREG(state.st_mode) or not width <= state.st_size <= MAX_FILE:
+        return False
+    header = os.pread(fd, width, 0)
+    if len(header) != width:
+        return False
+    reply = _call({"operation": operation, "length": state.st_size}, header)
+    if _stamp(os.fstat(fd)) != _stamp(state) or reply.keys() != {"compatible"}:
+        raise FirmwareEngineError(_UNAVAILABLE)
+    return reply["compatible"] is True
 
 
 def mdt_segments(file: BinaryIO, size: int) -> dict[int, int]:

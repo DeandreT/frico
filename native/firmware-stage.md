@@ -3,7 +3,7 @@
 `frico_native compare-base` can check an already-created [private firmware stage](../bringup/firmware/README.md) beside a verified PICO 4 bundle and a prepared offline ARM64 base.
 
 The `--firmware-stage` check also requires the trusted prebuilt `firmware-image`
-for MDT inspection. Set `FRICO_FIRMWARE_IMAGE_BIN` to its absolute path (the
+for MDT and driver compatibility checks. Set `FRICO_FIRMWARE_IMAGE_BIN` to its absolute path (the
 file must be named `firmware-image`), or use the paired
 `sys.prefix/bin/firmware-image`. The direct entrypoint uses this pairing
 without searching `PATH` or building the executable.
@@ -34,6 +34,18 @@ already present in the base or an overlay is a conflict; a shared directory is
 fine. The stage manifest's aggregate counts are checked against the files
 present. They cannot authenticate the firmware or detect arbitrary changes to
 opaque files of the same size.
+
+Only `compare-base --firmware-stage` checks these Phoenix `7.2-15` driver limits:
+
+- Adreno 650 SQE needs at least eight bytes. The driver [skips the first word](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/msm/adreno/adreno_gpu.c#L651-L657)
+  and [requires at least `0x095`](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/msm/adreno/a6xx_gpu.c#L1293-L1301)
+  in the low 12 bits of the little-endian word at byte offset four.
+- QCA6390 API 1 `board.bin` must have ELF magic and fit the [256 KiB board buffer](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/net/wireless/ath/ath11k/core.c#L219-L225).
+  [QMI limits the transfer](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/net/wireless/ath/ath11k/qmi.c#L2437-L2448)
+  to the smaller of the file and buffer sizes. Frico refuses an oversized file because
+  the driver would send only its prefix. This check cannot establish board authenticity.
+
+The separate owner-run `stage.py compare` still checks exact extraction bytes independently.
 
 With `--firmware-stage`, exit `0` means the offline gate passed and `2` means it
 was refused or found a blocker. Read `firmware_stage.errors` in the comparison
