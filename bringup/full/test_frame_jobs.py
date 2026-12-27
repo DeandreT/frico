@@ -11,6 +11,25 @@ from pack import entries, frame_jobs
 
 
 class FrameJobTests(unittest.TestCase):
+    def test_pipewire_can_start_before_gamescope_notifies(self) -> None:
+        directory = "private/etc/systemd/user/pipewire.service.d"
+        name = directory + "/pipewire-steamvr.conf"
+        tree = {e.path: e for e in frame_jobs(set())}
+        self.assertEqual(tree[directory].mode, 0o40755)
+        self.assertEqual(tree[name].mode, 0o100644)
+        self.assertEqual(
+            [
+                line
+                for line in tree[name].data.splitlines()
+                if not line.startswith(b"#")
+            ],
+            [b"[Unit]"],
+        )
+        self.assertFalse(any("wireplumber" in p or "pipewire-pulse" in p for p in tree))
+        self.assertNotIn(directory, {e.path for e in frame_jobs({directory})})
+        with self.assertRaisesRegex(ValueError, "PipeWire startup ordering"):
+            frame_jobs({name})
+
     def test_frame_masks_only_incompatible_board_jobs(self) -> None:
         units = "private/etc/systemd/system/"
         jobs = {
