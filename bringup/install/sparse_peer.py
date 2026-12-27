@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Disposable Fastboot TCP peer. Run only inside the installed guest sandbox."""
 
+import ctypes
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import socket
 import stat
 import struct
 import subprocess
+import time
 from typing import BinaryIO
 
 MIB = 1 << 20
@@ -44,6 +46,19 @@ def sparse(data: memoryview, disk: BinaryIO, length: int, covered: int) -> int:
             if kind == 0xCAC1:
                 require(len(payload) == end - offset)
                 require(disk.write(payload) == len(payload))
+            elif payload == bytes(4) and kind == 0xCAC2 and end - offset >= MIB:
+                # FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE. This explicit
+                # zero fill must clear the previous bytes, unlike DONT_CARE.
+                disk.flush()
+                require(
+                    ctypes.CDLL(None).fallocate(
+                        disk.fileno(),
+                        3,
+                        ctypes.c_int64(MIB + offset),
+                        ctypes.c_int64(end - offset),
+                    )
+                    == 0
+                )
             else:
                 require(kind == 0xCAC2 and len(payload) == 4)
                 fill = bytes(payload) * (MIB // 4)
@@ -87,14 +102,26 @@ def serve(peer: socket.socket, disk: BinaryIO, role: str, length: int) -> None:
     peer.sendall(b"FB01")
     require(read(4) == b"FB01")
     covered = pieces = 0
+    started = time.monotonic()
     while covered < length:
+        # Fastboot can scan the entire raw file before the first download.
+        # Keep the original payload timeout and outer batch deadline.
+        if not pieces and length == 106 << 30:
+            peer.settimeout(60 * 106 / 16)
         (size,) = struct.unpack(">Q", read(8))
+        peer.settimeout(60)
         require(0 < size <= 128)
         cmd = bytes(read(size))
         if cmd.startswith(b"getvar:"):
             send(b"OKAY" + variables[cmd[7:]])
             continue
         require(cmd.startswith(b"download:") and len(cmd) == 17)
+        if not pieces:
+            print(
+                role,
+                f"first download after {time.monotonic() - started:.1f}s",
+                flush=True,
+            )
         total = int(cmd[9:], 16)
         require(0 < total <= LIMIT)
         send(b"DATA" + cmd[9:])

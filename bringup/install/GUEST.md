@@ -2,13 +2,24 @@
 
 ## From sparse transfer to installed startup
 
-`installed_guest.py` takes a fresh, private 16 GiB [installed pair](../full/PROVISION.md)
+`installed_guest.py` takes a fresh, private 16 or 106 GiB [installed pair](../full/PROVISION.md)
 with the standard #472 driver, repaired [Basalt layer](../full/ASSEMBLY.md#recommended-basalt-shutdown-repair)
 and default installed PID 1. Use the host paths below, the `guest-fixture`
 state verifier from the read-only check, the same Debian kernel tree with
 its filesystem and storage modules, and Fastboot 37.0.0. Use a fresh
-private directory on a Linux filesystem supporting range reflinks.
+private directory on a Linux filesystem supporting range reflinks and hole punching.
 Keep the pair, logs and guest files private.
+
+The state length selects the fixture. Both use a 100,663,296-byte boot
+partition. The 16 GiB case leaves 1 MiB of userdata padding. The 106 GiB
+case uses a 113,885,650,944-byte partition and checks all 69,017,600 trailing
+bytes. Only these capacities model the headset; the GPT layout is synthetic.
+For 106 GiB the loopback peer allows 397.5 seconds between commands while
+Fastboot prepares the first download. The 60-second payload timeout and
+600-second overall transfer limit stay fixed.
+The pre-mount VM budget scales from 900 seconds to 5,962 seconds for the
+larger scan, below the physical verifier's two-hour watchdog. The observer
+exchange and each installed boot retain their original deadlines.
 
 ```sh
 umask 077
@@ -22,6 +33,8 @@ sysfs and no USB devices. The TCP peer accepts only the fixture's unsuffixed
 and raw partitions. Every sparse piece starts at partition offset zero.
 `DONT_CARE` preserves earlier bytes; RAW and FILL must cover the image
 exactly once in order, including zeros. Every partition starts nonzero.
+The fixture reflinks a nonzero seed across userdata. Large explicit zero
+fills punch holes in that file; the verifier still reads every planned byte.
 These are loader assumptions. No claim about retail flash permissions,
 erase policy, sparse handling or image acceptance follows.
 
