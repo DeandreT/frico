@@ -239,6 +239,37 @@ exit and `FRAME-SERVER-CONTROL-PASS`. A mixed-provider glibc warning can
 occur during setup. This probe does not exercise GL rendering or submit
 frames. Retire the temporary inputs and guest log after review.
 
+### Phoenix controller actions in SteamRT 4
+
+Use a fresh private SteamRT home and the same `kernel`, `busybox`, `reap`,
+read-only `rootfs-A`, FEX tools and `emulator.json` as above. Use the
+[packaged PICO provider, profiles and session routes](PICO_SERVER.md#prepare-two-independent-boots)
+under `$I/board`, including the approved `frame-pico` driver. Leave out the
+WinMR fixture, display layers, `extra` and `lvp.json`. This mode uses Xvfb
+without a GPU. With the same pinned C and PICO headers:
+
+```bash
+tests=xr/driver/tests
+cc -O2 -Wall -Wextra -Werror -DFRICO_PICO_ACTIONS -isystem "$SDK" \
+  "$tests/fex_openvr.c" -L"$ROOT/opt/steamvr/bin/linux64" -lopenvr_api \
+  -Wl,-rpath,/opt/steamvr/bin/linux64 -o "$I/board/run/fex-openvr"
+zig cc -target aarch64-linux-gnu.2.39 -O2 -shared -fPIC -I"$SDK/pico4-monado" \
+  "$tests/pico_game_sensors.c" -o "$I/board/run/sensors.so"
+python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/pico.log" --steamrt-pico
+```
+
+The 19.2 MHz guest supplies sensor discovery and synthetic station connections
+to the native server. The sensor shim alternates left X and right A with
+separate idle intervals and distinct trigger levels. Only the background
+application reads Valve actions. Its explicit `pico_controller` binding
+requires both digital and analog origins to resolve to the expected hand
+source and role index. Each side must release back to idle.
+
+Require the same missing-server control, live namespace and mapping checks,
+application and server shutdown evidence as above, plus `PICO-SERVER-SENSORS`
+and `FRAME-PICO-ACTIONS-PASS`. This does not test automatic remapping, a
+game's own bindings, tracking, physical hardware or presentation.
+
 ### Hand-specific actions in SteamRT 4
 
 Use another fresh container guest for this test. The ordinary

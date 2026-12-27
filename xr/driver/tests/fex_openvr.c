@@ -10,7 +10,7 @@
 #include <windows.h>
 #include <stdbool.h>
 extern const char *VR_GetVRInitErrorAsSymbol(EVRInitError);
-#elif !defined(__linux__) || !defined(__x86_64__)
+#elif !defined(__linux__) || (!defined(__x86_64__) && !(defined(__aarch64__) && defined(FRICO_PICO_ACTIONS)))
 #error Build the application for Linux or Windows x86-64
 #endif
 
@@ -19,10 +19,11 @@ extern void VR_ShutdownInternal(void);
 extern void *VR_GetGenericInterface(const char *, EVRInitError *);
 extern bool VR_GetRuntimePath(char *, uint32_t, uint32_t *);
 
-#ifdef FRICO_WMR_ACTIONS
+#if defined(FRICO_WMR_ACTIONS) || defined(FRICO_PICO_ACTIONS)
 #include "wmr_actions.h"
 #endif
 
+#ifndef FRICO_PICO_ACTIONS
 static bool stereo(struct VR_IVRSystem_FnTable *sys) {
     uint32_t w = 0, h = 0;
     sys->GetRecommendedRenderTargetSize(&w, &h);
@@ -106,6 +107,7 @@ static bool devices(struct VR_IVRSystem_FnTable *sys) {
            states[2] >= 3;
 }
 
+#endif
 int main(void) {
     setbuf(stdout, NULL);
     char path[256] = {0};
@@ -144,6 +146,10 @@ int main(void) {
                      !input->GetInputSourceHandle("/user/hand/right", &right) && left && right &&
                      left != right;
         printf("APP hand_sources=%d\n", hands);
+#ifdef FRICO_PICO_ACTIONS
+        ok = version && !strcmp(version, "2.17.10") && hands &&
+             observe_actions(sys, input, left, right);
+#else
 #ifdef FRICO_WMR_ACTIONS
         bool actions = hands && observe_actions(sys, input, left, right);
 #endif
@@ -153,6 +159,7 @@ int main(void) {
         ok = version && !strcmp(version, "2.17.10") && hands && geometry && tracked;
 #ifdef FRICO_WMR_ACTIONS
         ok = ok && actions;
+#endif
 #endif
     }
     VR_ShutdownInternal();

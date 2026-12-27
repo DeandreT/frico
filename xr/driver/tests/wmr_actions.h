@@ -12,17 +12,47 @@ static bool observe_actions(struct VR_IVRSystem_FnTable *sys, struct VR_IVRInput
     VRActiveActionSet_t set = {0};
     VRActionHandle_t grab = 0, pull = 0;
     VRInputValueHandle_t hands[] = {left, right};
+#ifdef FRICO_PICO_ACTIONS
+    char manifest[] = "/home/steamos/pico_game_actions.json";
+    const float levels[] = {.4f, .8f};
+#else
+    char manifest[] = "/home/steamos/wmr_actions.json";
+    const float levels[] = {.375f, .875f};
+#endif
     uint32_t ids[] = {
         sys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_LeftHand),
         sys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_RightHand),
     };
+#ifdef FRICO_PICO_ACTIONS
+    // The station connection can follow the server's first client.
+    for (int n = 0; n < 100; ++n) {
+        if (ids[0] < 64 && ids[1] < 64 && ids[0] != ids[1] &&
+            sys->IsTrackedDeviceConnected(ids[0]) && sys->IsTrackedDeviceConnected(ids[1]))
+            break;
+        usleep(25000);
+        ids[0] = sys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_LeftHand);
+        ids[1] = sys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_RightHand);
+    }
+    printf("ACTION PICO indices=%u,%u\n", ids[0], ids[1]);
+#endif
     if (ids[0] >= 64 || ids[1] >= 64 || ids[0] == ids[1] ||
-        input->SetActionManifestPath("/home/steamos/wmr_actions.json") ||
+        input->SetActionManifestPath(manifest) ||
         input->GetActionSetHandle("/actions/test", &set.ulActionSet) ||
         input->GetActionHandle("/actions/test/in/grab", &grab) ||
         input->GetActionHandle("/actions/test/in/pull", &pull))
         return false;
     printf("ACTION roles=%u,%u\n", ids[0], ids[1]);
+#ifdef FRICO_PICO_ACTIONS
+    for (int i = 0; i < 2; ++i) {
+        char type[128] = {0};
+        ETrackedPropertyError error = 0;
+        sys->GetStringTrackedDeviceProperty(ids[i], ETrackedDeviceProperty_Prop_ControllerType_String,
+                                            type, sizeof(type), &error);
+        if (error || strcmp(type, "pico_controller") || !sys->IsTrackedDeviceConnected(ids[i]))
+            return false;
+    }
+    puts("ACTION PICO roles connected");
+#endif
 
     // Start at a measured idle interval, regardless of the simulator's phase.
     unsigned idle = 0, pressed = 0, released = 0, verified = 0, previous = 0;
@@ -59,17 +89,29 @@ static bool observe_actions(struct VR_IVRSystem_FnTable *sys, struct VR_IVRInput
         }
         if (active != 3 || down == 3)
             return false;
-        pressed |= down & ~previous & changed;
+#ifdef FRICO_PICO_ACTIONS
+        if (previous && down && previous != down)
+            return false;
+        if (previous && !down && rest && (changed & previous) && (verified & previous)) {
+            released |= previous;
+            printf("ACTION released=%u both idle\n", previous);
+        }
+#else
         released |= previous & ~down & changed & pressed;
+#endif
+        pressed |= down & ~previous & changed;
         previous = down;
         if (down) {
             int i = down == 1 ? 0 : 1;
             if (fabsf(a[1-i].x) > .001f)
                 return false;
-            if (fabsf(a[i].x - (i ? .875f : .375f)) < .01f) {
+            if (fabsf(a[i].x - levels[i]) < .01f) {
                 if (!origin_matches(input, d[i].activeOrigin, hands[i], ids[i]) ||
                     !origin_matches(input, a[i].activeOrigin, hands[i], ids[i]))
                     return false;
+#ifdef FRICO_PICO_ACTIONS
+                if (!(pressed & down)) continue;
+#endif
                 verified |= down;
             }
         }
