@@ -145,6 +145,8 @@ class TrialTests(unittest.TestCase):
 
     def exchange(self, mode: str) -> None:
         ready = threading.Event()
+        retry_ready = threading.Event()
+        reads: list[int] = []
         observe = trial_acm._observe
         original = termios.tcgetattr(self.slave)
         ioctl = trial_acm.fcntl.ioctl
@@ -164,7 +166,8 @@ class TrialTests(unittest.TestCase):
             return 0
 
         def receive(fd: int, deadline: float) -> None:
-            ready.set()
+            reads.append(fd)
+            (ready if len(reads) == 1 else retry_ready).set()
             observe(fd, deadline)
 
         def peer() -> None:
@@ -186,7 +189,15 @@ class TrialTests(unittest.TestCase):
             self.assertFalse(select.select([self.master], [], [], 0.05)[0])
             if mode != "timeout":
                 os.write(self.master, b"\n")
-            if mode in ("request", "dropped", "stalled", "hangup"):
+            if mode in (
+                "request",
+                "dropped",
+                "stalled",
+                "hangup",
+                "retry",
+                "changed",
+                "twice",
+            ):
                 self.assertTrue(select.select([self.master], [], [], 1)[0])
                 self.assertEqual(os.read(self.master, 512), REQUEST)
                 if mode == "hangup":
@@ -197,13 +208,27 @@ class TrialTests(unittest.TestCase):
                     self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
                 os.write(self.master, BEACON * 2)
                 self.assertFalse(select.select([self.master], [], [], 0.05)[0])
-                if mode == "request":
+                if mode in ("retry", "changed", "twice"):
+                    self.assertTrue(retry_ready.wait(1))
+                    self.assertEqual(reads, [reads[0]] * 2)
+                    if mode == "changed":
+                        (self.device / "product").write_text("Frico Phoenix root\n")
+                    os.write(self.master, b"wrong\n" + BEACON[:-1])
+                    self.assertFalse(select.select([self.master], [], [], 0.05)[0])
+                    os.write(self.master, b"\n")
+                    if mode == "changed":
+                        return
+                    self.assertTrue(select.select([self.master], [], [], 1)[0])
+                    self.assertEqual(os.read(self.master, 512), REQUEST)
+                    os.write(self.master, BEACON * 2)
+                if mode in ("request", "retry"):
                     (self.sys / "bus/usb/devices/1-3").unlink()
 
         with (
             patch.object(trial_acm, "_observe", receive),
             patch.object(trial_acm.fcntl, "ioctl", simulate),
             patch.object(trial_acm, "_DRAIN_SECONDS", 0.12),
+            patch.object(trial_acm, "_RETRY_AFTER", 0.4),
             patch.object(trial_acm, "_DETACH_SECONDS", 0.7),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()) as errors,
@@ -216,14 +241,21 @@ class TrialTests(unittest.TestCase):
             else:
                 args = ["1-3"] if mode == "observe" else ["1-3", "--reboot-bootloader"]
                 self.assertEqual(
-                    trial_acm.main(args), int(mode not in ("request", "observe"))
+                    trial_acm.main(args),
+                    int(mode not in ("request", "observe", "retry")),
                 )
             future.result()
         self.assertEqual(
             controls,
             [] if mode == "observe" else [termios.TIOCM_DTR | termios.TIOCM_RTS],
         )
-        if mode in ("dropped", "hangup", "stalled"):
+        self.assertEqual(
+            errors.getvalue().count("retrying return once"),
+            int(mode in ("retry", "twice")),
+        )
+        if mode == "changed":
+            self.assertIn("product", errors.getvalue())
+        if mode in ("dropped", "hangup", "stalled", "twice"):
             self.assertIn(
                 "did not drain" if mode == "stalled" else "still present",
                 errors.getvalue(),
@@ -236,7 +268,7 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
             return
         self.assertEqual(termios.tcgetattr(self.slave), original)
-        if mode == "request":
+        if mode in ("request", "retry"):
             self.assertIn("trial USB detached", output.getvalue())
             self.assertIn("next boot unconfirmed", output.getvalue())
         elif mode in ("observe", "timeout"):
@@ -251,8 +283,17 @@ class TrialTests(unittest.TestCase):
     def test_return_only_after_lf(self) -> None:
         self.exchange("request")
 
-    def test_missing_detach_does_not_replay(self) -> None:
+    def test_buffered_beacons_do_not_authorize_retry(self) -> None:
         self.exchange("dropped")
+
+    def test_retry_only_after_fresh_lf(self) -> None:
+        self.exchange("retry")
+
+    def test_no_retry_after_product_change(self) -> None:
+        self.exchange("changed")
+
+    def test_no_third_attempt(self) -> None:
+        self.exchange("twice")
 
     def test_hangup_alone_is_inconclusive(self) -> None:
         self.exchange("hangup")
