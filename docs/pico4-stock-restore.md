@@ -4,6 +4,14 @@ Choose the experiment by the question you want to answer and the loss you can to
 
 ## What has worked
 
+### Graphical login from RAM
+
+On a standard PICO 4 with an engineering bootloader, Fastboot accepted the #672 temporary image. A single production client delivered the full 5 GiB Valve root filesystem, which verified in RAM. Systemd responded and reported an active graphical login session. Gamescope reported ready, failed with a core dump and later reported ready again. Both lens checks showed a dark display, including one while Gamescope reported ready. [#685](https://github.com/DeandreT/frico/issues/685) tracks the diagnosis. Session state alone cannot confirm visible output, VR or gameplay.
+
+The [V2 readback](../bringup/ufs/README.md) verified the installed `boot`, `recovery`, `dtbo` and `vbmeta` images. The manifest digest was recorded independently. The entire installed `boot` image matched the boot image from the signed b10102 OTA by digest. This covers four partitions only. It does not establish the original pre-trial bytes, a whole-device backup or a working restore.
+
+After capture, systemd reported `degraded`. A requested reboot returned the headset to Fastboot, confirmed independently. This trial did not flash or restore a partition, install Linux, pair controllers or reboot into Android. It does not establish retail loader support or recovery from a hang. [Issue #7](https://github.com/DeandreT/frico/issues/7) records the measurements and separate attempts.
+
 ### RAM startup and interrupted root transfer
 
 On a standard PICO 4 with the engineering bootloader already installed, the first full-system RAM request timed out on the host after 75 seconds. The last completed stage is unknown. The same USB device remained present. A product query also timed out, then succeeded after a USB reset limited to that device.
@@ -12,7 +20,7 @@ On a fresh request, ordinary Fastboot acknowledged both the download and `boot` 
 
 A separate host monitor waited for the older diagnostic and mistakenly stopped the active transfer. The headset disconnected and returned to Fastboot automatically. An ordinary reboot then returned to Android 10 on PICO OS 5.13.8 (b10102). Independent checks confirmed boot completion and matching `vbmeta`. No partition was flashed.
 
-This confirms RAM startup and one automatic return after an interrupted transfer. There was no root completion acknowledgment, login, probe result or capture. It does not establish display output, full OS startup, repeatable recovery or retail loader support. See [root transfer](../bringup/full/README.md#transfer) and [issue #7](https://github.com/DeandreT/frico/issues/7).
+This earlier attempt confirmed RAM startup and one automatic return after an interrupted transfer. It ended before root acknowledgment, login, probes or capture. See [root transfer](../bringup/full/README.md#transfer).
 
 **Later #672 attempt:** In a fresh Fastboot session after Android, the loader accepted the same image download but returned `unknown command` at `boot` (exit 1). Linux did not start and no partition was flashed. The cause remains unknown. Download acceptance alone cannot predict boot acceptance.
 
@@ -22,7 +30,7 @@ On a standard PICO 4 with the engineering bootloader already installed, the load
 
 The first #620 return attempt reported `sent`, but the trial USB gadget remained present for more than 30 seconds. After a second send of the same line with DTR and RTS asserted and output drained, the gadget disappeared within 0.2 seconds. Fastboot appeared about five seconds later. The cause of the different outcomes is unknown. A sender status alone cannot confirm a return.
 
-The loader accepted the 100,663,296-byte `boot` image from the matching signed b10102 OTA. An independent check confirmed Android 10 completed startup on PICO OS 5.13.8. The build, kernel and `vbmeta` readings matched the pre-trial values. The engineering bootloader remains installed. No independent capture of the original `boot` bytes exists for comparison, so this establishes an operational Android return only.
+The loader accepted the 100,663,296-byte `boot` image from the matching signed b10102 OTA. An independent check confirmed Android 10 completed startup on PICO OS 5.13.8. The build, kernel and `vbmeta` readings matched the pre-trial values. The engineering bootloader remains installed. The later RAM trial verified the replacement `boot` image against the OTA. No independent capture of the original pre-flash bytes exists for comparison.
 
 ### Earlier observations and refusals
 
