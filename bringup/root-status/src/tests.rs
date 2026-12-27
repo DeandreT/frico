@@ -97,6 +97,7 @@ fn session(trial: bool) {
         || {
             "1111 1/0/1108 ? ? ? 0/0/8/9/10 30/0/13 ? 31000 110/321-200 1/300/100 2/400/? ? ? ? ? ? 89-11-120 ? 1-1108-88 0".into()
         },
+        || "300 ok limited imu-request/10/10 pose-thread/20/240".into(),
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);

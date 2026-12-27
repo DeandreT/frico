@@ -213,6 +213,21 @@ return and causes exit 1. Malformed replies, timeouts and disconnects stop
 the transfer. Keep `--return-on-unavailable` with `--reboot-bootloader`
 to continue past unavailable display or startup evidence too.
 
+With a matching normal responder and client, `--display --startup --tracking`
+adds one [tracking observation](../root-status/README.md#tracking-milestones)
+per paired display, including the final pair, even without a live server.
+Immediate STARTUP `.0` and any eligible `--hands-on-display` request go
+first. `tracking N skipped_budget` means fewer than 4.5 seconds remained
+in that 30-second window. Later STARTUP slots still skip elapsed times.
+
+`tracking N` JSON reports the previous sampled window and a `gap` for
+intervening skipped or wholly unavailable reads. The first usable sample
+sets a baseline. `previous` includes repeated timestamps; `since_previous`
+means the latest marker is newer than the previous device sample time.
+Partial coverage retains usable evidence. Any unavailable window requires
+`--return-on-unavailable` to continue and leaves an incomplete result.
+A malformed reply, timeout or disconnect stops transfer before return.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. By default, selected queries run in the order shown after
