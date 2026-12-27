@@ -131,6 +131,15 @@ drains and the command waits up to 30 seconds for the original USB device
 to detach. A timeout exits nonzero. Confirm the next boot separately. A failed
 transfer or status query stops the command; there is no automatic reboot.
 
+For a trial with optional hardware, use the matching host scripts and add
+`--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
+more of `--steamvr --turnip --vkd3d --hands`. After both login samples,
+explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
+`unknown` or `unavailable` replies let later observations and the challenged
+return proceed. The command lists incomplete observations and exits 1 even
+after detach. Malformed or unexpected replies, timeouts, a changed connection
+or a failed challenge still stop the return. No return command is retried.
+
 `open_root` waits up to 10 seconds for enumeration and read/write access,
 checks the USB and tty mapping again after opening, and excludes further
 opens. A wrong product or interface fails closed. Without `--wait-root`,

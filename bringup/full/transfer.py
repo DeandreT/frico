@@ -3,6 +3,7 @@
 
 import argparse
 from array import array
+from collections.abc import Callable
 import fcntl
 import json
 import os
@@ -25,7 +26,7 @@ import client
 _RETURN_SECONDS = 30.0
 
 
-def _return(fd: int, port: str) -> str:
+def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
     # The paired client restores the incoming tty mode immediately after
     # writing the challenged command. Keep that mode raw until USB removal.
     device = root_acm._SYS / "bus/usb/devices" / port
@@ -33,7 +34,11 @@ def _return(fd: int, port: str) -> str:
     original = termios.tcgetattr(fd)
     try:
         tty.setraw(fd, termios.TCSANOW)
-        state = client.reboot_bootloader(fd)
+        if check is None:
+            state = client.reboot_bootloader(fd)
+        else:
+            check()
+            state = client.reboot_bootloader(fd, before_return=check)
         start = time.monotonic()
         queued = array("i", [1])
         while True:
@@ -92,7 +97,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--reboot-bootloader", action="store_true", help="request trial return last"
     )
+    parser.add_argument(
+        "--return-on-unavailable",
+        action="store_true",
+        help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
+    )
     args = parser.parse_args(argv)
+    strict = args.return_on_unavailable
+    if strict and not (
+        args.reboot_bootloader
+        and (args.steamvr or args.turnip or args.vkd3d or args.hands)
+    ):
+        parser.error(
+            "--return-on-unavailable requires --reboot-bootloader and --steamvr, --turnip, --vkd3d or --hands"
+        )
+    if strict and not hasattr(client, "StationUnavailable"):
+        parser.error("--return-on-unavailable needs the matching root-status/client.py")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     login = any(
@@ -109,6 +129,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.feed_only and (login or args.reboot_bootloader):
         parser.error("--feed-only cannot include observations or a return request")
+
+    incomplete: list[str] = []
+    options = {"strict": True} if strict else {}
+
+    def unavailable(name: str, message: str) -> None:
+        if not strict:
+            raise RuntimeError(message)
+        incomplete.append(name)
+        print(f"{name}: incomplete: {message}", file=sys.stderr, flush=True)
 
     stage = "local inputs"
     try:
@@ -134,6 +163,19 @@ def main(argv: list[str] | None = None) -> int:
                 else root_acm.open_root(args.port)
             )
             with opener as fd:
+                check = None
+                if strict:
+                    connection = root_acm.connection(root_acm.direct_device(args.port))
+                    endpoint = root_acm._endpoint(args.port, connection)
+
+                    def check_endpoint() -> None:
+                        if (
+                            root_acm._endpoint(args.port, connection) != endpoint
+                            or os.fstat(fd).st_rdev != endpoint[1]
+                        ):
+                            raise ValueError("root endpoint changed before return")
+
+                    check = check_endpoint
                 stage = "root transfer"
                 print("Root ACM open; starting transfer", flush=True)
                 feed.feed(fd, stream, pin)
@@ -142,52 +184,71 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 stage = "systemd status"
                 print("Waiting for systemd status", flush=True)
-                print(f"systemd state={client.status(fd)}", flush=True)
+                print(f"systemd state={client.status(fd, **options)}", flush=True)
                 if login:
                     stage = "login 1"
-                    print(stage, json.dumps(client.login(fd)), flush=True)
+                    print(stage, json.dumps(client.login(fd, **options)), flush=True)
                     time.sleep(30)
                     stage = "login 2"
-                    print(stage, json.dumps(client.login(fd)), flush=True)
+                    print(stage, json.dumps(client.login(fd, **options)), flush=True)
                 if args.power:
                     stage = "power"
-                    print(stage, json.dumps(client.power(fd)), flush=True)
+                    print(stage, json.dumps(client.power(fd, **options)), flush=True)
                 if args.services:
                     stage = "services"
-                    print(stage, json.dumps(client.services(fd)), flush=True)
+                    print(stage, json.dumps(client.services(fd, **options)), flush=True)
                 if args.steamvr:
                     stage = "steamvr"
-                    markers = client.steamvr(fd)
+                    markers = client.steamvr(fd, **options)
                     print(stage, json.dumps(markers), flush=True)
                     if markers["scope"] == "unavailable":
-                        raise RuntimeError("SteamVR journal query unavailable")
+                        unavailable(stage, "SteamVR journal query unavailable")
                 if args.turnip:
                     stage = "turnip"
-                    print(stage, json.dumps(client.turnip(fd)), flush=True)
+                    graphics = client.turnip(fd, **options)
+                    print(stage, json.dumps(graphics), flush=True)
+                    if strict and graphics["turnip"] == "unknown":
+                        unavailable(stage, "Turnip evidence unknown")
                 if args.vkd3d:
                     stage = "vkd3d"
-                    report = client.vkd3d(fd)
+                    report = client.vkd3d(fd, **options)
                     print(stage, json.dumps(report), flush=True)
                     if report["vkd3d"] == "unknown":
-                        raise RuntimeError("no usable VKD3D probe reply")
+                        unavailable(stage, "no usable VKD3D probe reply")
+                    elif strict and report["vkd3d"] == "unavailable":
+                        unavailable(stage, "VKD3D adapter unavailable")
                 if args.audio:
                     stage = "audio"
                     try:
-                        audio = client.audio(fd)
+                        audio = client.audio(fd, **options)
                     except (ValueError, KeyError) as exc:
                         raise RuntimeError("invalid audio status reply") from exc
                     print(stage, json.dumps(audio), flush=True)
                 if args.hands:
                     stage = "hands"
-                    print(stage, json.dumps(client.hands(fd)), flush=True)
+                    try:
+                        print(
+                            stage, json.dumps(client.hands(fd, **options)), flush=True
+                        )
+                    except RuntimeError as exc:
+                        if not strict or not isinstance(exc, client.StationUnavailable):
+                            raise
+                        unavailable(stage, str(exc))
                 if args.reboot_bootloader:
                     stage = "bootloader request"
-                    state = _return(fd, args.port)
+                    state = _return(fd, args.port, check)
                     print(
                         f"Bootloader request sent (prior state={state}); "
                         "root USB detached; verify the next boot separately",
                         flush=True,
                     )
+                    if incomplete:
+                        print(
+                            "Incomplete observations: " + ", ".join(incomplete),
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return 1
     except (
         EOFError,
         OSError,
