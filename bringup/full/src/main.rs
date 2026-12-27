@@ -200,7 +200,13 @@ fn boot() -> io::Result<()> {
         storage::open(&fs::read_to_string("/state.spec")?, length)?
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
-        let root = match stream_root(length, pin, |pin| transport::open(pin, &mut monitor)) {
+        let root = match stream_root(length, pin, |pin| {
+            transport::open(pin, || {
+                monitor = Some(battery::Monitor::start(std::path::Path::new(
+                    "/sys/class/power_supply/battery",
+                )));
+            })
+        }) {
             Ok(root) => root,
             Err(error) => return Err(stream_failure(error, monitor, phoenix_return_supported)),
         };
