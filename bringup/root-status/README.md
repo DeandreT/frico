@@ -422,6 +422,11 @@ later samples show a different process or successful startup.
   driver load, permission, pipe, direct surface, swapchain, assertion and
   present-wait markers with the core timeline. Steam display-open and GLX
   errors, repair, extraction and no-space markers are observations only.
+  In the Steam service journal, `repair` includes a missing install
+  sentinel or backup preparation. `unpack` includes an attempted **or
+  failed** unpacked reset. First launch and recovery after repeated
+  failures can produce the same pair. Neither proves success or a retry
+  loop. Compare distinct timestamps with Steam exits and restart counts.
   Files may rotate more than once between reads. No marker proves a frame.
 - `primary_read/write` and `render_read/write` check access to matching
   `msm_dpu` device nodes without opening them. Compare with the compositor's

@@ -7,6 +7,30 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 
 const WINDOW: usize = 64 * 1024;
 
+// Only the Steam unit's journal stream runs the packaged health check.
+// Both launch-time provisioning and recovery can enter the same routine.
+pub(super) fn steam_health(text: &str) -> Option<u16> {
+    let path_between = |prefix: &str, suffix: &str| {
+        text.strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+            .is_some_and(|path| path.starts_with('/') && path.len() > 1 && !path.contains('\''))
+    };
+    if text == "Failed to find .install-complete sentinel file, repairing..."
+        || path_between("Backing up precious Steam files to ", "...")
+    {
+        Some(5)
+    } else if path_between("Attempting to reset unpacked '", "'")
+        || path_between(
+            "Failed to reset unpacked installation '",
+            "'! This is a huge problem!",
+        )
+    {
+        Some(6)
+    } else {
+        None
+    }
+}
+
 // Only fixed events and a bounded VR_Init code survive projection.
 pub(super) fn marker(source: &str, text: &str) -> Option<u16> {
     let s = text.trim_end();

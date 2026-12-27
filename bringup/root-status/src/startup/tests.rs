@@ -6,6 +6,72 @@ use std::os::unix::fs::symlink;
 const IPC: &str = "VR_Init error, exiting: Shared IPC Compositor Invalid Connect Response (307)";
 
 #[test]
+fn packaged_steam_health_attempts_are_service_only() {
+    let missing = "Failed to find .install-complete sentinel file, repairing...";
+    let backup = "Backing up precious Steam files to /synthetic/private...";
+    let reset = "Attempting to reset unpacked '/synthetic/Steam'";
+    let failed =
+        "Failed to reset unpacked installation '/synthetic/Steam'! This is a huge problem!";
+    let row = |ms: u32, message: &str| {
+        json!({"_SYSTEMD_USER_UNIT":"steam.service", "_TRANSPORT":"stdout",
+               "__MONOTONIC_TIMESTAMP":(ms*1000).to_string(),"MESSAGE":message})
+        .to_string()
+    };
+    for (body, code) in [(missing, 5), (backup, 5), (reset, 6), (failed, 6)] {
+        let record = row(10, body);
+        assert_eq!(
+            system::events(record.as_bytes(), false).unwrap(),
+            format!("0-{code}-10")
+        );
+        assert_eq!(logs::marker("steam", body), None);
+        for wrong in [
+            record.replace("steam.service", "steamvr.service"),
+            record.replace("stdout", "journal"),
+        ] {
+            assert_eq!(system::events(wrong.as_bytes(), false).unwrap(), "0");
+        }
+    }
+    // A missing sentinel on first launch is sufficient to produce both
+    // classes. A later reset failure is still only evidence of an attempt.
+    let records = [
+        row(10, missing),
+        row(11, backup),
+        row(12, reset),
+        row(20, "XOpenDisplay failed"),
+        row(27010, backup),
+        row(27011, reset),
+        row(27012, failed),
+    ]
+    .join("\n");
+    assert_eq!(
+        system::events(records.as_bytes(), false).unwrap(),
+        "0-5-10/0-6-12/0-2-20"
+    );
+    assert_eq!(
+        system::events(records.as_bytes(), true).unwrap(),
+        "0-2-20/0-5-27010/0-6-27012"
+    );
+    for body in [
+        "Failed to find .install-complete sentinel file",
+        "Steam .install-complete sentinel file missing, repairing....",
+        "Refusing to repair sideloaded steam",
+        "Backing up precious Steam files to ...",
+        "Attempting to reset unpacked ''",
+        "Failed to reset overlay installation '/synthetic'! This is a huge problem!",
+        "Failed to reset unpacked installation '/synthetic'",
+        "Marking Steam installation as successful...",
+        &format!("quoted: {reset}"),
+        &format!("{reset} extra"),
+        &format!("{backup}\n{failed}"),
+    ] {
+        assert_eq!(
+            system::events(row(10, body).as_bytes(), false).unwrap(),
+            "0"
+        );
+    }
+}
+
+#[test]
 fn previous_attempt_survives_rotation_without_path_escape() {
     let base = std::env::temp_dir().join(format!("frico-rotation-{}", std::process::id()));
     fs::create_dir(&base).unwrap();
