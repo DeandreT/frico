@@ -1,5 +1,33 @@
 # Isolated installer guest
 
+## PCI UFS with six logical units
+
+This opt-in check needs QEMU `virt` with `ufs` and `ufs-lu`, util-linux
+`sfdisk` with `--sector-size`, the [Debian ARM64 kernel and static
+BusyBox](../full/virtual-seat.md#inputs), and its matching `scsi_common`,
+`scsi_mod`, `sd_mod`, `ufshcd-core` and `ufshcd-pci` modules. Only guest
+Linux loads the modules. Use the installer host Python paths and a fresh
+private absolute `WORK` directory:
+
+```sh
+umask 077
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/ufs/Cargo.toml --example lun_guest \
+    --locked --offline --release --target aarch64-unknown-linux-musl --target-dir "$WORK/target"
+python3 -B bringup/install/lun_guest.py --kernel "$KERNEL" --work "$WORK" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/lun_guest"
+```
+
+The harness creates six disposable regular files. Each GPT uses the same
+partition number and 4 KiB LBA range. The guest checks the actual SCSI LUN
+number, 512-byte sysfs counts, exporter selection and checked block opens.
+It uses local synthetic plan vectors to exercise the installer’s state,
+boot and whole-boot return checks, including a mismatched companion digest.
+The host compares every byte of every disk after shutdown. Only the staged
+state prefix should differ. This covers the storage layer below Phoenix
+controller selection. The separate wire tests cover authentication; the
+fixture has no external command channel, physical USB or firmware inputs.
+
 ## Diskless Linux ACM session
 
 Use the [diskless ARM64 guest inputs](../full/ACM.md), including the
