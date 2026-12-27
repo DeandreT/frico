@@ -7,7 +7,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 
 const WINDOW: usize = 64 * 1024;
 
-// Only the Steam unit's journal stream runs the packaged health check.
+// SteamVR can request the same repair via steam-health-check --repair-now.
 // Both launch-time provisioning and recovery can enter the same routine.
 pub(super) fn steam_health(text: &str) -> Option<u16> {
     let path_between = |prefix: &str, suffix: &str| {
