@@ -2,7 +2,7 @@
 
 This document distinguishes offline checks, physical observations and community reports for native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
 
-On a physical PICO 4 with an engineering bootloader, a [flashed diagnostic](pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 and a [separate RAM boot](pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer) reached root transfer. Full Steam Frame OS startup and exact stock rollback remain unverified.
+On a physical PICO 4 with an engineering bootloader, Frico [booted the complete streamed Valve root to graphical login](pico4-stock-restore.md#graphical-login-from-ram). Gamescope failed and later reported ready again. Both lens checks showed a dark display. [#685](https://github.com/DeandreT/frico/issues/685) tracks the cause. Persistent installation and exact stock rollback remain unverified.
 
 ## 1. Primary & Community Technical Sources
 
@@ -60,12 +60,12 @@ See the [first-device procedure](first-device-procedure.md) for observation and 
 - **Baselines vs. live state:** `bytedance/phoenix-kernel` (`4.19.81`) is a published source baseline only; live kernel version and `CONFIG_RUST` state remain unknown on unprobed hardware.
 - **Rust boundary:** Existing upstream mainline and community GPL-2.0 C drivers do not require Rust. Rust (`CONFIG_RUST=y`, ARM64 LE, Linux ≥ 6.1) applies only to **newly written Frico kernel modules** ([docs/kernel-rust-policy.md](kernel-rust-policy.md)).
 
-### 3.5 Community-Reported PICO 4 Subsystem Results (Unverified by Frico)
+### 3.5 Community-Reported PICO 4 Subsystem Results
 - **Display & GPU ([kernel/](https://docs.overpressure.org/phoenix/docs/internals/kernel/)):** Community reports dual 2160×2160 display scanout and Adreno 650 (`drm/msm` + Turnip) on `overpressure/linux` `phoenix/7.2` with ABL DTBO sink isolation.
 - **Cameras, IMU, Tracking & SteamVR ([kernel/](https://docs.overpressure.org/phoenix/docs/internals/kernel/), [session/](https://docs.overpressure.org/phoenix/docs/internals/session/)):** Community reports SLPI IMU, CAMSS tracking cameras, Monado 6DoF tracking with owner-supplied components, and SteamVR/gamescope sessions.
 - **Audio & Networking ([audio/](https://docs.overpressure.org/phoenix/docs/internals/audio/), [network/](https://docs.overpressure.org/phoenix/docs/internals/network/)):** Community reports SM8250 SoundWire/ADSP audio (with owner-supplied calibration and PipeWire suspend-capture workarounds), QCA6390 Wi-Fi (`ath11k` using owner-supplied firmware/board data), and USB networking.
 - **Userspace & Memory ([userspace/](https://docs.overpressure.org/phoenix/docs/internals/userspace/)):** Community reports ARM64 SteamOS-compatible userspace with `zstd` zram tuning on PICO 4's 8 GB (~7.6 GiB usable) RAM compared to Steam Frame's 16 GB RAM.
-- **Frico limits:** None of the above has been executed or verified by Frico on physical PICO 4 hardware, and Frico does not bundle vendor firmware or proprietary Valve binaries.
+- **Frico observations:** The physical RAM trial detected an MSM render node, a connected 4320×2160 display with 72 and 90 Hz modes, Adreno 650 Turnip Vulkan direct-display extensions and VKD3D prerequisites. Audio endpoints and service readiness do not establish playback, radio operation or tracking. Frico has not demonstrated visible scanout, SteamVR or gameplay.
 
 ## 4. Subproject tooling and open questions
 
@@ -73,7 +73,7 @@ See the [first-device procedure](first-device-procedure.md) for observation and 
 |---|---|---|
 | Read-only USB probe | [first-device-procedure.md](first-device-procedure.md) (`frico probe --usb`) | Owner-authorized probe on a confirmed standard PICO 4 |
 | Backup, bootloader & rollback | [Shared-file backup](pico4-backup.md), `frico backup`, `frico assess` | Loader behavior, data at risk and options for returning to stock |
-| Kernel, DTB, Kconfig & Rust | [board/README.md](../board/README.md) (`frico_board`) | Full OS startup on PICO 4 and firmware compatibility |
+| Kernel, DTB, Kconfig & Rust | [board/README.md](../board/README.md) (`frico_board`) | Repeatable startup on PICO 4 and firmware compatibility |
 | Steam Frame channels, ELF & rootfs | [steamframe/README.md](../steamframe/README.md) (`frico_steamframe`) | Lawfully obtained user-supplied upstream OS artifacts |
 | Rootless ARM64 `ext4`, clean base & subsystem audits | [system/README.md](../system/README.md), [system/base/README.md](../system/base/README.md), [system/audio/README.md](../system/audio/README.md), [system/network/README.md](../system/network/README.md), [system/power/README.md](../system/power/README.md) | Physical headset boot, vendor firmware, ADSP/SoundWire/ACDB calibration, QCA6390 radio/persist MACs, and physical fan/battery safety |
 | Curated PICO 4 overlay & native bundle | [target/README.md](../target/README.md), [native/README.md](../native/README.md) | Firmware compatibility, per-unit calibration and physical startup |

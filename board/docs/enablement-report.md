@@ -2,7 +2,7 @@
 
 This reference documents primary-source hardware findings, Devicetree and Kconfig constraints, recovery and rollback limits, and Linux 7.2 `CONFIG_RUST` gates for porting native Steam Frame OS (`linux-valve` 7.2, ARM64) to standard consumer PICO 4 hardware.
 
-The [flashed diagnostic](../../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a physical PICO 4 with an engineering bootloader. A full Steam Frame OS boot remains unverified.
+A physical PICO 4 with an engineering bootloader [reached graphical login from RAM](../../docs/pico4-stock-restore.md#graphical-login-from-ram). Linux reported a connected display, but neither lens check showed a visible frame.
 
 ## 1. Sources and Provenance
 
