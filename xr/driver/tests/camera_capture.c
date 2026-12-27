@@ -19,6 +19,18 @@ static uint64_t ticks(void) {
 
 static atomic_uint_fast64_t epoch;
 static uint64_t next_sample, start;
+#ifdef ALIGNED
+static uint64_t sof_ns[24], delivered_ns[24];
+static uint64_t batches, worst_age, worst_gap, last_batch, first_batch;
+
+// Read only after provider cleanup has joined the sensor threads.
+void capture_timing(void) {
+    printf("IMU %lu %lu %lu %lu %lu\n", (next_sample - start) / 18750, batches,
+           last_batch - first_batch, worst_age, worst_gap);
+    for (unsigned i = 0; i < 24; ++i)
+        printf("CAM %u %lu %lu\n", i, sof_ns[i], delivered_ns[i]);
+}
+#endif
 static unsigned views;
 static uint32_t scanlines[24][4];
 static int fd;
@@ -31,10 +43,22 @@ bool capture_done(void) { return atomic_load(&done); }
 int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *out, int count) {
     if (!next_sample) {
         start = next_sample = ticks();
+#ifdef ALIGNED
+        atomic_store(&epoch, next_sample + 19200000);
+#else
         atomic_store(&epoch, next_sample + 19200000 / 4);
+#endif
     }
     usleep(3500);
+#ifdef ALIGNED
+    uint64_t now = ticks();
+    if (!batches++) first_batch = now;
+    if (last_batch && now - last_batch > worst_gap) worst_gap = now - last_batch;
+    last_batch = now;
+    if (now >= next_sample && now - next_sample > worst_age) worst_age = now - next_sample;
+#else
     uint64_t now = start + (ticks() - start) / 4;
+#endif
     int n = 0;
     while (next_sample <= now && n + 2 <= count) {
         out[n++] = (struct pico4_ssc_sample){.suid = {1, 0}, .ticks = next_sample,
@@ -74,9 +98,17 @@ int pico4_cam_next(struct pico4_cam *cam, struct pico4_cam_frame *out, int timeo
         usleep(20000);
         return -EINTR;
     }
+#ifdef ALIGNED
+    // Every twelfth scene pulse on the unscaled 19.2 MHz guest counter.
+    uint64_t sof = first + set * 9216000ULL;
+    while (ticks() < sof) usleep(1000);
+    unsigned frame_id = set * 24;
+#else
     // Deliver every third scene pulse, at quarter speed under TCG.
     uint64_t sof = first + set * 2304000ULL;
     while (start + (ticks() - start) / 4 < sof) usleep(1000);
+    unsigned frame_id = set * 6;
+#endif
     off_t offset = ((moving ? set * 4 : 0) + factory[slot]) * sizeof(image);
     if (pread(fd, image, sizeof(image), offset) != sizeof(image)) abort();
     raw[4] = 16 << 2;
@@ -89,8 +121,14 @@ int pico4_cam_next(struct pico4_cam *cam, struct pico4_cam_frame *out, int timeo
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     int64_t mono = ts.tv_sec * 1000000000LL + ts.tv_nsec - (ticks() - sof) * 10000 / 192;
+#ifdef ALIGNED
+    if (slot == 3) {
+        sof_ns[set] = mono;
+        delivered_ns[set] = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    }
+#endif
     *out = (struct pico4_cam_frame){
-        .slot = slot, .frame_id = set * 6, .sof_qtimer_ns = sof * 10000 / 192,
+        .slot = slot, .frame_id = frame_id, .sof_qtimer_ns = sof * 10000 / 192,
         .sof_monotonic_ns = mono, .sof_boottime_ns = mono, .width = 640, .height = 480,
         .lines = 481, .stride = 1280, .meta = raw, .data = raw + 640, .size = sizeof(raw)};
     if (++views == 24 * 4) atomic_store(&done, true);
