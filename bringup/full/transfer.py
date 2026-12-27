@@ -5,6 +5,7 @@ import argparse
 from array import array
 from collections.abc import Callable
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,69 @@ sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
 
 _RETURN_SECONDS = 30.0
+
+
+def _prepare_capture(directory: Path) -> Callable[[int], str]:
+    if not directory.is_absolute() or directory.resolve().is_relative_to(
+        HERE.parents[1]
+    ):
+        raise ValueError(
+            "use an absolute private capture directory outside the checkout"
+        )
+    if not hasattr(client, "status_once"):
+        raise ValueError("use the matching root-status/client.py for capture")
+    sys.path.insert(0, str(HERE.parent / "ufs"))
+    try:
+        from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm  # ty: ignore[import-not-found]
+        import receive
+    except ImportError as exc:
+        raise ValueError(
+            "UFS capture requires bringup/ufs/receive.py and cryptography"
+        ) from exc
+    finally:
+        sys.path.pop(0)
+    if not hasattr(receive, "load_recipient"):
+        raise ValueError("use the matching ufs/receive.py for capture")
+
+    digest_path = directory / "installed.json.sha256"
+
+    def fresh() -> None:
+        if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
+            raise ValueError("expected a writable capture directory")
+        if any(
+            os.path.lexists(p)
+            for p in (directory / "images", directory / "inventory-only", digest_path)
+        ):
+            raise ValueError("capture directory already used; select a fresh recipient")
+
+    fresh()
+    try:
+        receive.load_recipient(directory)
+    except (TypeError, UnsupportedAlgorithm) as exc:
+        raise ValueError("invalid UFS recipient") from exc
+
+    def capture(fd: int) -> str:
+        fresh()
+        try:
+            kind = receive.receive(fd, directory, paced=True)
+        except (InvalidTag, TypeError, UnsupportedAlgorithm) as exc:
+            raise ValueError(
+                "UFS recipient or encrypted record verification failed"
+            ) from exc
+        if kind == "images":
+            manifest = (directory / "images/installed.json").read_bytes()
+            digest = hashlib.sha256(manifest).hexdigest()
+            with os.fdopen(
+                os.open(digest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "w"
+            ) as out:
+                out.write(digest + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+        elif kind != "inventory-only":
+            raise ValueError("unexpected UFS result")
+        return kind
+
+    return capture
 
 
 def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
@@ -101,6 +165,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
+        "--capture-ufs",
+        type=Path,
+        metavar="DIRECTORY",
+        help="receive one paced V2 UFS capture in a prepared private directory after login and probes",
+    )
+    parser.add_argument(
         "--reboot-bootloader", action="store_true", help="request trial return last"
     )
     parser.add_argument(
@@ -134,13 +204,14 @@ def main(argv: list[str] | None = None) -> int:
             args.vkd3d,
             args.audio,
             args.hands,
+            args.capture_ufs is not None,
         )
     )
     if args.feed_only and (login or args.reboot_bootloader):
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
-    options = {"strict": True} if strict else {}
+    options = {"strict": True} if strict or args.capture_ufs is not None else {}
 
     def unavailable(name: str, message: str) -> None:
         if not strict:
@@ -148,8 +219,12 @@ def main(argv: list[str] | None = None) -> int:
         incomplete.append(name)
         print(f"{name}: incomplete: {message}", file=sys.stderr, flush=True)
 
-    stage = "local inputs"
+    stage = "UFS preflight"
     try:
+        capture = (
+            _prepare_capture(args.capture_ufs) if args.capture_ufs is not None else None
+        )
+        stage = "local inputs"
         if not args.pin.is_file() or not args.stream.is_file():
             raise ValueError("expected regular pin and stream files")
         if args.pin.stat().st_size > 128:
@@ -173,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             with opener as fd:
                 check = None
-                if strict:
+                if strict or capture is not None:
                     connection = root_acm.connection(root_acm.direct_device(args.port))
                     endpoint = root_acm._endpoint(args.port, connection)
 
@@ -182,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
                             root_acm._endpoint(args.port, connection) != endpoint
                             or os.fstat(fd).st_rdev != endpoint[1]
                         ):
-                            raise ValueError("root endpoint changed before return")
+                            raise ValueError("root endpoint changed")
 
                     check = check_endpoint
                 stage = "root transfer"
@@ -245,6 +320,31 @@ def main(argv: list[str] | None = None) -> int:
                         if not strict or not isinstance(exc, client.StationUnavailable):
                             raise
                         unavailable(stage, str(exc))
+                if capture is not None:
+                    stage = "UFS capture"
+                    assert check is not None
+                    check()
+                    print("Receiving one paced UFS V2 capture", flush=True)
+                    kind = capture(fd)
+                    if kind == "images":
+                        print(
+                            "UFS images: four readbacks verified. Keep installed.json.sha256 "
+                            "separately on private storage. After flashing the trial, "
+                            "boot.img contains trial boot rather than original Android boot.",
+                            flush=True,
+                        )
+                    else:
+                        incomplete.append("UFS images")
+                        print(
+                            "UFS inventory-only: geometry received; no images",
+                            flush=True,
+                        )
+                    stage = "post-capture systemd status"
+                    check()
+                    print(
+                        f"post-capture systemd state={client.status_once(fd)}",
+                        flush=True,
+                    )
                 if args.reboot_bootloader:
                     stage = "bootloader request"
                     state = _return(fd, args.port, check)
@@ -253,13 +353,13 @@ def main(argv: list[str] | None = None) -> int:
                         "root USB detached; verify the next boot separately",
                         flush=True,
                     )
-                    if incomplete:
-                        print(
-                            "Incomplete observations: " + ", ".join(incomplete),
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                        return 1
+                if incomplete:
+                    print(
+                        "Incomplete observations: " + ", ".join(incomplete),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return 1
     except (
         EOFError,
         OSError,
