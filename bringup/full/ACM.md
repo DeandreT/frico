@@ -29,8 +29,12 @@ python3 -B bringup/full/acm_guest.py --work "$WORK" --kernel "$KERNEL" \
 
 The separate Rust example checks QEMU and dummy controller ancestry,
 then calls the production ACM greeting and root receiver directly.
-Production board selection stays unchanged. The guest opens `ttyACM0`
-under `dummy_hcd`, checks the configured state and DTR, and observes
+Production board selection stays unchanged. The guest derives the direct
+port from the single-port `dummy_hcd` root hub and calls `open_root` during
+enumeration. It checks the [documented tty match](README.md#transfer)
+against the opened descriptor's sysfs path and USB parent attributes,
+substituting the guest port. This checks the add-event match expressions
+without running udev or granting permissions. It checks configuration and DTR and observes
 the CDC control-line request in guest usbmon. The normal Python `feed`
 function sends a gzip stream containing 2 MiB of synthetic binary data.
 The receiver decompresses into zram, checks length and SHA-256, syncs,
@@ -40,7 +44,8 @@ root-status binary. `client.services` uses a fresh challenge on the
 same open host descriptor. Service state can be unknown: the fixture
 has no systemd or Frame session.
 
-The cases cover a blocking descriptor, a delayed nonblocking open,
+Use `--handoff` for just the successful blocking transfer and services query.
+The default cases cover a blocking descriptor, a delayed nonblocking open,
 a malformed gzip header that stops the consumer early, a valid gzip
 with the wrong root digest, and a configured port left unopened.
 The digest control cuts the host wait short after checking for acceptance;
