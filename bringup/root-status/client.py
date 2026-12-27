@@ -52,9 +52,11 @@ def _query(
 ) -> str:
     token = secrets.token_hex(8).encode("ascii")
     trial = kind == b"STATUS_BOOTLOADER"
+    discovery = strict and kind == b"STATUS" and not request_reboot
+    pending: list[bytes] = []
     prefix = b"FRICO_OS_BOOTLOADER_V1 " if trial else b"FRICO_OS_V1 "
     response = re.compile(
-        prefix + token + rb" pid1=systemd state="
+        prefix + (rb"([0-9a-f]{16})" if discovery else token) + rb" pid1=systemd state="
         rb"(initializing|starting|running|degraded|maintenance|stopping|offline)"
     )
     if not trial and kind != b"STATUS":
@@ -65,6 +67,10 @@ def _query(
     with _raw(fd):
         while (now := time.monotonic()) < deadline:
             if now >= retry:
+                if discovery:
+                    if pending:
+                        token = secrets.token_hex(8).encode("ascii")
+                    pending.append(token)
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
@@ -85,15 +91,29 @@ def _query(
                 if byte == 10:
                     match = response.fullmatch(bytes(line))
                     line.clear()
-                    if strict and (not match or index != len(data) - 1):
+                    if strict and not match:
                         raise ValueError("unexpected trial reply")
                     if match:
+                        value = match[2 if discovery else 1]
                         if (
                             strict
                             and kind in (b"STATUS", b"STATUS_BOOTLOADER")
-                            and match[1] in (b"maintenance", b"stopping", b"offline")
+                            and value in (b"maintenance", b"stopping", b"offline")
                         ):
                             raise ValueError("systemd is not starting or running")
+                        if discovery:
+                            # Startup TCSAFLUSH can discard a prefix of requests.
+                            # After the first reply, stop sending and consume the
+                            # remaining synchronous replies in order before LOGIN.
+                            if retry != deadline and match[1] in pending:
+                                del pending[: pending.index(match[1])]
+                                retry = deadline
+                            if pending.pop(0) != match[1]:
+                                raise ValueError("unexpected discovery reply")
+                            if pending:
+                                continue
+                        if strict and index != len(data) - 1:
+                            raise ValueError("unexpected trial reply")
                         if request_reboot:
                             command = (
                                 b"FRICO_OS_REBOOT_BOOTLOADER "
@@ -103,7 +123,7 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
-                        return str(match.group(1), "ascii")
+                        return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
                 else:
