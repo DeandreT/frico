@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Mute off-head sources without taking ownership of an existing mute."""
+
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+from typing import NamedTuple
+
+
+class Source(NamedTuple):
+    server: str
+    serial: int
+    name: str
+
+
+def pulse(*args: str) -> str:
+    return subprocess.run(
+        ["pactl", "-f", "json", *args], check=True, text=True, stdout=subprocess.PIPE,
+        timeout=3,
+    ).stdout
+
+
+def update(owned: set[Source], off_head: bool) -> None:
+    info = json.loads(pulse("info"))
+    server = info["cookie"]
+    # PipeWire-Pulse addresses sources by object serial, unlike reusable node IDs.
+    sources = {
+        Source(server, item["index"], item["name"]): item["mute"]
+        for item in json.loads(pulse("list", "sources"))
+        if str(item["index"]) == item["properties"].get("object.serial")
+    }
+    owned.intersection_update(source for source, muted in sources.items() if muted is True)
+    for source, muted in sources.items():
+        if off_head:
+            if source.name == info["default_source_name"] and muted is False:
+                pulse("set-source-mute", str(source.serial), "1")
+                owned.add(source)
+        elif source in owned:
+            pulse("set-source-mute", str(source.serial), "0")
+            owned.remove(source)
+
+
+def main() -> None:
+    wear = Path(os.environ["XDG_RUNTIME_DIR"]) / "pico4-worn"
+    owned: set[Source] = set()
+    stopping = False
+
+    def stop(*_: object) -> None:
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    while True:
+        final = stopping
+        try:
+            state = wear.read_bytes().strip()
+        except OSError:
+            state = b""
+        try:
+            if final or state == b"1":
+                if owned:
+                    update(owned, False)
+            elif state == b"0":
+                update(owned, True)
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            # Never infer ownership from a mute observed after a failed command.
+            pass
+        if final:
+            break
+        if not stopping:
+            time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    main()

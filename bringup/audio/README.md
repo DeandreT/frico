@@ -15,8 +15,15 @@ PipeWire and WirePlumber without replacing the distribution library.
 checks playback PCM 0 and capture PCM 1 and retries Q6 calibration binding.
 The [DSP inspector](../../target/docs/pico4-dsp-runtime.md) remains manual.
 
-SteamVR pulls in PipeWire and the board's wear-based mic helper. The latter
-sets the default source mute from `pico4-worn`, treating unknown wear as worn.
+SteamVR pulls in PipeWire and Frico's wear-based mic helper. While
+`pico4-worn` reports off-head, the helper mutes each new default source
+through PipeWire-Pulse. Unknown wear leaves mute unchanged. On return
+or clean stop it restores only sources it muted in this process, matching
+server cookie, source serial and name. A restart never claims an existing
+mute, so after a crash the user may need to unmute manually. The source
+reports one mute bit: another mute request while already auto-muted
+cannot be distinguished from no change.
+
 PipeWire pulls in WirePlumber and the SAMI volume listener. The overlay masks
 Frame's codec setup and proximity mixer, leaves the mono microphone to UCM
 and names the speakers separately from Frame's hidden spatial endpoint.
