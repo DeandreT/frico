@@ -142,6 +142,9 @@ def archive(
         files["receiver"] = (release / "examples/acm").read_bytes()
         files["frico-root-status"] = (release / "frico-root-status").read_bytes()
         files["feed.py"] = (HERE / "feed.py").read_bytes()
+        files["root_acm.py"] = (HERE / "root_acm.py").read_bytes()
+        rule = (HERE / "README.md").read_text().split("```udev\n")[1].split("\n```")[0]
+        files["root.rules"] = rule.encode()
         files["client.py"] = (HERE.parent / "root-status/client.py").read_bytes()
         files["sender.py"] = (HERE / "acm/sender.py").read_bytes()
         data = random.Random(413).randbytes(2 << 20)
@@ -166,6 +169,9 @@ def main() -> None:
     mode_group = cli.add_mutually_exclusive_group()
     mode_group.add_argument("--installer", action="store_true")
     mode_group.add_argument("--ufs", action="store_true")
+    mode_group.add_argument(
+        "--handoff", action="store_true", help="only the full-root happy path"
+    )
     for option in ("kernel", "runtime", "release", "work"):
         cli.add_argument("--" + option, type=Path, required=True)
     args = cli.parse_args()
@@ -191,6 +197,8 @@ def main() -> None:
         )
         if args.ufs:
             cases = (("ufs", b"ACM export and status verified"),)
+        if args.handoff:
+            cases = (("good", b"ACM verified zram readback"),)
         for mode, evidence in cases:
             result = subprocess.run(
                 [
