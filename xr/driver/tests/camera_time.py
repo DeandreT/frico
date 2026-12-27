@@ -12,6 +12,8 @@ from camera_motion import Sample, sample, verified_case, verify_rows
 
 PERIOD = 480_000_000
 TICKS_MS = 19_200
+POSITION_VALID = 1 << 1
+POSITION_TRACKED = 1 << 5
 
 
 def timing(label: str, ns: list[int]) -> None:
@@ -35,6 +37,7 @@ def errors(
     for start, end in ((0.0, 2.4), (2.4, 11.04)):
         window = [(t, p) for t, p in observations if start <= t <= end]
         if not window:
+            print(f"{start:g}-{end:g}s no samples; error unavailable")
             continue
         signed = [p[2] + 0.052 - speed * t for t, p in window]
         distances = [
@@ -49,6 +52,39 @@ def errors(
             f"{min(signed) * 1000:.2f}/{mean(signed) * 1000:.2f}/{max(signed) * 1000:.2f} "
             f"3D median/max mm={median(distances) * 1000:.2f}/{max(distances) * 1000:.2f}"
         )
+
+
+def xrt_report(rows: list[list[str]], epoch: int, speed: float) -> None:
+    valid: list[Sample] = []
+    tracked: list[Sample] = []
+    invalid = 0
+    for fields in rows:
+        if not 0 <= int(fields[0]) - epoch <= 23 * PERIOD:
+            continue
+        flags = int(fields[9])
+        # Undefined coordinates can be finite. Check validity before parsing.
+        if not flags & POSITION_VALID:
+            invalid += 1
+            continue
+        valid.append(sample(fields, 2))
+        if flags & POSITION_TRACKED:
+            tracked.append(valid[-1])
+
+    total = invalid + len(valid)
+    print(
+        f"XRT trajectory total={total} invalid={invalid} "
+        f"valid-but-untracked={len(valid) - len(tracked)} tracked={len(tracked)}"
+    )
+    if total:
+        print(f"XRT availability valid={len(valid)}/{total} tracked={len(tracked)}/{total}")
+    else:
+        print("XRT availability unavailable: no trajectory samples")
+    for label, data in (("XRT position-valid", valid), ("XRT tracked", tracked)):
+        if len(data) < 2:
+            print(label, "gap unavailable: fewer than two samples")
+        else:
+            timing(label + " gap", [b[0] - a[0] for a, b in pairwise(data)])
+        errors(label, data, epoch, speed, 0.0)
 
 
 def transport(lines: list[str]) -> list[int]:
@@ -93,8 +129,7 @@ def report(log: str, name: str) -> None:
         sof = transport(verified_case(log, name).splitlines())
     images: list[Sample] = []
     latency: list[int] = []
-    xrt: list[Sample] = []
-    tracked: list[Sample] = []
+    xrt: list[list[str]] = []
     poses: list[Sample] = []
     print("fusion gap reports", case.count("following SLAM after a gap"))
     for line in case.splitlines():
@@ -106,10 +141,7 @@ def report(log: str, name: str) -> None:
             images.append(sample(fields, 5))
             latency.append(int(fields[1]) - int(fields[0]))
         elif line.startswith("POSECSV "):
-            fields = line[8:].split(",")
-            xrt.append(sample(fields, 2))
-            if int(fields[9]) & 0x22 == 0x22:
-                tracked.append(xrt[-1])
+            xrt.append(line[8:].split(","))
         elif line.startswith("OPENVR "):
             poses.append(sample(line.split()[1:], 1))
         elif any(
@@ -135,7 +167,6 @@ def report(log: str, name: str) -> None:
         sorted(set(range(24)) - set(slots)),
     )
     timing("image to fusion", latency)
-    timing("tracked XRT gap", [b[0] - a[0] for a, b in pairwise(tracked)])
     timing("sampled valid OpenVR gap", [b[0] - a[0] for a, b in pairwise(poses)])
     print("visual lag >500 ms", sum(v > 500_000_000 for v in latency))
     if not images:
@@ -150,12 +181,8 @@ def report(log: str, name: str) -> None:
         images[-1][1][2],
         speed * slots[-1] * 0.48,
     )
-    for label, data, height in (
-        ("XRT all", xrt, 0.0),
-        ("XRT tracked", tracked, 0.0),
-        ("OpenVR valid", poses, 1.6),
-    ):
-        errors(label, data, epoch, speed, height)
+    xrt_report(xrt, epoch, speed)
+    errors("OpenVR valid callback (position flags unavailable)", poses, epoch, speed, 1.6)
 
 
 if __name__ == "__main__":
@@ -166,3 +193,4 @@ if __name__ == "__main__":
         f"END {arm} status=0\n" not in text for arm in ("stationary", "moving")
     ):
         sys.exit("FAILED: incomplete guest lifecycle")
+    print("Guest lifecycle passed; continuous position tracking is not certified")

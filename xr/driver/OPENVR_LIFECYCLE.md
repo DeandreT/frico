@@ -98,6 +98,18 @@ separately from all queried XRT poses and valid OpenVR callbacks. The
 driver can hold a position after 500 ms without a fresh visual update.
 OpenVR validity alone cannot distinguish that condition.
 
+Within the trajectory, XRT availability uses every sampled query as the
+denominator. Position-invalid rows count toward missing availability only.
+Position-valid errors include held positions; tracked errors require both
+position bits. Gaps measure intervals between successive qualifying samples
+and exclude leading and trailing absence. The OpenVR stream samples every
+eighth accepted callback independently. Orientation alone can qualify a
+callback, and its position can reflect the standing offset or a held pose.
+It has no per-position flags to match against the XRT queries.
+
+Run `python3 -IB xr/driver/tests/test_camera_time.py` for the synthetic
+scoring regression without a guest.
+
 The reference starts at the first scheduled exposure midpoint. Compare
 XRT at query time and OpenVR at callback time against the rig's +Z
 trajectory with the fixed headset offset and OpenVR standing height.
