@@ -14,6 +14,8 @@ A separate host monitor waited for the older diagnostic and mistakenly stopped t
 
 This confirms RAM startup and one automatic return after an interrupted transfer. There was no root completion acknowledgment, login, probe result or capture. It does not establish display output, full OS startup, repeatable recovery or retail loader support. See [root transfer](../bringup/full/README.md#transfer) and [issue #7](https://github.com/DeandreT/frico/issues/7).
 
+**Later #672 attempt:** In a fresh Fastboot session after Android, the loader accepted the same image download but returned `unknown command` at `boot` (exit 1). Linux did not start and no partition was flashed. The cause remains unknown. Download acceptance alone cannot predict boot acceptance.
+
 ### Flashed diagnostic and Android return
 
 On a standard PICO 4 with the engineering bootloader already installed, the loader accepted both the 81,383,424-byte #531 download and the write to `boot` in an authorized session. Linux enumerated over USB as **Frico / Frico Phoenix bootloader trial** and emitted the exact expected PID 1 beacon. This separate trial confirms that the flashed diagnostic reached Linux userspace.
