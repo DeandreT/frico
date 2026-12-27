@@ -155,6 +155,16 @@ whole transfer. The sender allows 10 seconds for the greeting response,
 30 seconds without write progress and 120 seconds for verification after
 sending. Use one reader and keep the stream available throughout.
 
+On the temporary Phoenix USB path, PID 1 checks battery temperature and
+capacity before opening the gadget, every five seconds independently of
+USB progress, and again before systemd or transfer-failure recovery.
+Either a temperature above 59.0 °C or a capacity of 0% triggers direct
+power-off, even while charging. Missing or malformed readings do not
+block startup or invalidate the other channel. The PM8150B driver owns
+charging and refreshes its temperature cache on a 30-second poll.
+The [system services](../power/README.md) take over after systemd starts;
+the loader does not drive the blower.
+
 On failure, discard the session. Check the selected image, gzip stream
 and raw filesystem digest before a fresh temporary boot. The receiver checks the
 decompressed length and SHA-256 before mounting the new read-only zram device.

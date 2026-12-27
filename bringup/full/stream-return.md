@@ -17,6 +17,8 @@ systemd starts, also include the independent
 [root-status trial drop-in](../root-status/README.md#bootloader-return-for-a-future-full-root-trial).
 Neither option activates the other. Existing media keep their original behavior.
 
+Confirmed battery emergencies always power off directly, even if the transfer
+also failed. PID 1 joins the monitor and checks once more before recovery.
 If opening the initial USB stream or receiving and verifying the root fails,
 PID 1 closes the stream and checks the Phoenix compatible strings and the exact
 `bootloader` token in `/sys/class/reboot-mode/qcom-pon/reboot_modes`. The trial
@@ -45,7 +47,10 @@ PYTHONPATH=vm:src:. python3 -B bringup/full/stream_failure_guest.py \
 
 The example requires QEMU `virt` and both ends of `dummy_hcd`. It uses the
 real ACM greeting, gzip decoder, zram receiver, failure handler and power-off
-path. Only the guest example supplies synthetic mode lists. The `virt` case
+path. Only the guest example supplies synthetic mode lists and battery files.
+It withholds payload bytes while hot or empty readings appear, checks the
+59.0 °C boundary, and injects danger at digest failure and after a valid ACK.
+The `virt` case
 uses the physical compatibility check unchanged. A corrupt payload has a valid
 gzip envelope and a wrong root digest. The runner distinguishes Linux's exact
 restart argument and QMP reset from power-off, and checks the verified ACK
