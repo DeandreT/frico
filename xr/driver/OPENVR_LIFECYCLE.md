@@ -61,6 +61,28 @@ the guest marker alone does not verify the tracker logs.
 This checks fallback, not positional tracking. The [direct VIT test](BASALT_VIT.md)
 exercises estimator motion separately.
 
+### Paired Basalt camera motion
+
+For a separate run in fresh scratch, append `motion` to the command above.
+Include the matching `pico4-monado/pico4_cam.h` under `$SDK`. Nightly Rust
+and mold build the host renderer shared with the direct VIT fixture.
+
+The guest supplies invented four-camera calibration, RAW10 frames at the
+capture API, station camera operations and SSC samples. Both runs use the
+same gravity and zero angular velocity at 1024 Hz in sensor time. One repeats
+the initial views; the other translates the rig at 0.09 m/s. The host checks
+each outgoing camera's center-row checksum against the rendered pixels.
+The pinned driver, Basalt, tuning and OpenVR callbacks run unchanged.
+
+Compare image-time SLAM displacement with the rendered motion. Separately
+compare the driver's position-valid and position-tracked XRT samples with
+valid OpenVR callbacks over the same guest-time windows. The fixture supplies
+every third scene exposure at quarter speed to bound emulation costs. The
+driver predicts from sensor time to guest time, so the reported positions
+can overshoot the image-time trajectory. This checks visual contribution
+and shutdown, without qualifying real-time accuracy or physical capture.
+Require the host scorer to exit successfully for both runs.
+
 ### Headset key fixture
 
 Use a private scratch directory on Linux, the Phoenix `Image`, restored

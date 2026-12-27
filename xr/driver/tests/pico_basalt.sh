@@ -56,10 +56,20 @@ T_BS:
 EOF
 done
 target=aarch64-linux-gnu.2.39
-zig cc -target "$target" -O2 -I"$sdk/pico4-monado" -c "$here/pico_sensors.c" -o sensors.o
+capture=()
+sensor_flags=()
+if [[ ${8:-} == motion ]]; then
+    echo "787136e02024254b355d1aae427799c206456307040ecc29d543962179364a96  $sdk/pico4-monado/pico4_cam.h" | sha256sum -c -
+    rustc +nightly -Zthreads=4 -C link-arg=-fuse-ld=mold --edition=2024 -O "$here/camera_scene.rs" -o scene
+    ./scene
+    zig cc -target "$target" -O2 -I"$sdk/pico4-monado" -c "$here/camera_capture.c" -o capture.o
+    capture=(capture.o)
+    sensor_flags=(-Dpico4_ssc_read=unused_rotation_read)
+fi
+zig cc -target "$target" -O2 -I"$sdk/pico4-monado" "${sensor_flags[@]}" -c "$here/pico_sensors.c" -o sensors.o
 zig c++ -target "$target" -O2 -std=c++17 -fno-exceptions -fno-rtti \
     -isystem "$sdk" -c "$here/pico_basalt.cpp" -o host.o
-zig cc -target "$target" host.o sensors.o -ldl -lm -lpthread -rdynamic -o tree/init
+zig cc -target "$target" host.o sensors.o "${capture[@]}" -ldl -lm -lpthread -rdynamic -o tree/init
 loader=$frame/usr/lib/ld-linux-aarch64.so.1
 cp "$loader" tree/lib/
 for elf in tree/init tree/driver_monado.so tree/lib/libbasalt.so; do
@@ -76,6 +86,9 @@ timeout 100 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=1920
     -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' >result
 grep -E 'CASE |calibration in|Using VIO config|cameras failed|CLEANUP|END |HOST PASS' result
 grep -q '^BASALT HOST PASS' result
+if [[ ${8:-} == motion ]]; then
+    exec python3 -IB "$here/camera_motion.py"
+fi
 python3 -IB - <<'PY'
 from pathlib import Path
 
