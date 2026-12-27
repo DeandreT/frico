@@ -32,9 +32,11 @@ The separate iwd backend is optional.
 the ARM64 userspace and unit composition offline. The separate [virtual Wi-Fi
 guest](fixture/) exercises WPA2 association, DHCP, DNS, local HTTP and profile
 reuse across a cold boot. Physical firmware acceptance, RF behavior and
-Bluetooth pairing still require a headset.
+pairing with a physical accessory still require a headset.
 
 For a separate offline BlueZ connection and adapter persistence check, see
 the [Bluetooth H4 guest](bluetooth/).
 The [UHID control](uhid/) checks gamepad report handling and active-user
 evdev access independently of Bluetooth.
+The [HID-over-GATT guest](hogp/) links two emulated LE controllers for
+stock pairing, gamepad input, disconnect and a cold reconnect.

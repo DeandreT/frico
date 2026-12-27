@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: MIT
+"""Guest-only linked BlueZ controllers and a synthetic GATT gamepad."""
+
+import asyncio
+from importlib import import_module
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+from dbus_next import BusType, Message, MessageType  # ty: ignore[import-not-found]
+from dbus_next import Variant as V  # ty: ignore[import-not-found]
+from dbus_next.aio import MessageBus  # ty: ignore[import-not-found]
+
+pad = import_module("pad")
+HOST = "/org/bluez/hci0"
+PAD = "/org/bluez/hci1"
+SERVICE = "/pad/hid"
+REPORT = SERVICE + "/input"
+CHAR = "org.bluez.GattCharacteristic1"
+PROPS = "org.freedesktop.DBus.Properties"
+ADAPTER = "org.bluez.Adapter1"
+DEVICE = "org.bluez.Device1"
+
+
+def relay(source: int, dest: int) -> None:
+    while data := os.read(source, 4096):
+        while data:
+            data = data[os.write(dest, data) :]
+
+
+def transport(phase: str) -> None:
+    if Path("/sys/class/bluetooth/hci0").exists():
+        raise RuntimeError("expected isolated guest")
+    # The check service owns all children and its own private /tmp.
+    subprocess.Popen(["/usr/libexec/btvirt", "-s"])
+    server = Path("/tmp/bt-server-le")
+    for _ in range(100):
+        if server.is_socket():
+            break
+        time.sleep(0.1)
+    links = []
+    for index in range(2):
+        link = socket.socket(socket.AF_UNIX)
+        link.connect(str(server))
+        links.append(link)
+        master, slave = os.openpty()
+        for pair in ((master, link.fileno()), (link.fileno(), master)):
+            threading.Thread(target=relay, args=pair, daemon=True).start()
+        subprocess.Popen(["btattach", "-B", os.ttyname(slave), "-P", "h4", "-N"])
+        for _ in range(300):
+            if (
+                subprocess.run(
+                    [
+                        "busctl",
+                        "get-property",
+                        "org.bluez",
+                        f"/org/bluez/hci{index}",
+                        ADAPTER,
+                        "Address",
+                    ],
+                    check=False,
+                    capture_output=True,
+                ).returncode
+                == 0
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise TimeoutError(f"hci{index} unavailable")
+    result = subprocess.run(["systemctl", "start", "hogp-user"], check=False)
+    output = Path("/run/hogp-result").read_text()
+    print(output)
+    if result.returncode:
+        subprocess.run(
+            ["journalctl", "-b", "-u", "bluetooth", "--no-pager", "-n", "40"],
+            check=False,
+        )
+    result.check_returncode()
+    if "REMOVED" not in output.splitlines():
+        raise RuntimeError("no evdev removal")
+    print(f"HOGP: PASS {phase}")
+
+
+def uuid(short: str) -> str:
+    return f"0000{short}-0000-1000-8000-00805f9b34fb"
+
+
+async def gamepad(phase: str) -> None:
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    peripheral = await MessageBus(bus_type=BusType.SYSTEM).connect()
+
+    async def call(
+        path: str,
+        interface: str,
+        method: str,
+        signature: str = "",
+        *args: object,
+        owner: MessageBus = bus,
+    ) -> list[object]:
+        reply = await owner.call(
+            Message(
+                destination="org.bluez",
+                path=path,
+                interface=interface,
+                member=method,
+                signature=signature,
+                body=list(args),
+            )
+        )
+        if reply.message_type == MessageType.ERROR:
+            raise RuntimeError(method, reply.error_name, reply.body)
+        return list(reply.body)
+
+    async def properties(path: str, interface: str) -> dict[str, object]:
+        (values,) = await call(path, PROPS, "GetAll", "s", interface)
+        assert isinstance(values, dict)
+        return {key: item.value for key, item in values.items()}
+
+    objects = {
+        SERVICE: {
+            "org.bluez.GattService1": {
+                "UUID": V("s", uuid("1812")),
+                "Primary": V("b", True),
+            }
+        }
+    }
+    values = {
+        SERVICE + "/map": pad.DESCRIPTOR,
+        SERVICE + "/info": b"\x11\x01\x00\x02",
+        REPORT: bytes(3),
+        REPORT + "/ref": b"\x00\x01",
+    }
+    for name, short, flags in (
+        ("info", "2a4a", ["encrypt-read"]),
+        ("map", "2a4b", ["encrypt-read"]),
+        ("control", "2a4c", ["write-without-response", "encrypt-write"]),
+        ("input", "2a4d", ["encrypt-read", "encrypt-notify"]),
+    ):
+        objects[SERVICE + "/" + name] = {
+            CHAR: {
+                "UUID": V("s", uuid(short)),
+                "Service": V("o", SERVICE),
+                "Flags": V("as", flags),
+            }
+        }
+    objects[REPORT + "/ref"] = {
+        "org.bluez.GattDescriptor1": {
+            "UUID": V("s", uuid("2908")),
+            "Characteristic": V("o", REPORT),
+            "Flags": V("as", ["encrypt-read"]),
+        }
+    }
+    advertisement = {
+        "Type": V("s", "peripheral"),
+        "LocalName": V("s", "TestPad"),
+        "Appearance": V("q", 0x03C4),
+        "ServiceUUIDs": V("as", [uuid("1812")]),
+        "Discoverable": V("b", True),
+    }
+    subscribed = asyncio.Event()
+    reads: set[str] = set()
+    confirmations: dict[str, Message] = {}
+
+    def serve(msg: Message) -> Message | bool | None:
+        if msg.message_type != MessageType.METHOD_CALL:
+            return None
+        if msg.path == "/agent" and msg.interface == "org.bluez.Agent1":
+            if msg.member in ("Release", "Cancel"):
+                confirmations.clear()
+                return Message.new_method_return(msg)
+            if msg.member != "RequestConfirmation" or phase != "first":
+                return Message.new_error(
+                    msg, "org.bluez.Error.Rejected", "Unexpected prompt"
+                )
+            path = msg.body[0]
+            adapter = path.split("/dev_")[0]
+            if (
+                adapter not in (HOST, PAD)
+                or adapter in confirmations
+                or (adapter == HOST and path != device)
+            ):
+                return Message.new_error(
+                    msg, "org.bluez.Error.Rejected", "Unexpected peer"
+                )
+            confirmations[adapter] = msg
+            if len(confirmations) == 2:
+                match = confirmations[HOST].body[1] == confirmations[PAD].body[1]
+                for side, prompt in confirmations.items():
+                    owner = bus if side == HOST else peripheral
+                    owner.send(
+                        Message.new_method_return(prompt)
+                        if match
+                        else Message.new_error(
+                            prompt, "org.bluez.Error.Rejected", "Mismatch"
+                        )
+                    )
+                confirmations.clear()
+                print("numeric comparison", match)
+            return True
+        if msg.path == "/pad" and msg.member == "GetManagedObjects":
+            return Message.new_method_return(msg, "a{oa{sa{sv}}}", [objects])
+        if msg.path == "/adv" and msg.member == "GetAll":
+            return Message.new_method_return(msg, "a{sv}", [advertisement])
+        if msg.member == "ReadValue" and msg.path in values:
+            reads.add(msg.path)
+            print("read", msg.path)
+            offset = msg.body[0].get("offset", V("q", 0)).value
+            return Message.new_method_return(msg, "ay", [values[msg.path][offset:]])
+        if msg.path == REPORT and msg.member == "StartNotify":
+            subscribed.set()
+        elif msg.path == REPORT and msg.member == "StopNotify":
+            subscribed.clear()
+        elif (msg.path, msg.member) not in {
+            (SERVICE + "/control", "WriteValue"),
+            ("/adv", "Release"),
+        }:
+            return None
+        return Message.new_method_return(msg)
+
+    bus.add_message_handler(serve)
+    if phase == "first":
+        # BlueZ allows one simultaneous confirmation per agent. Pair uses
+        # its caller's agent; incoming pairing uses the default agent.
+        peripheral.add_message_handler(serve)
+        for owner in (bus, peripheral):
+            await call(
+                "/org/bluez",
+                "org.bluez.AgentManager1",
+                "RegisterAgent",
+                "os",
+                "/agent",
+                "DisplayYesNo",
+                owner=owner,
+            )
+        await call(
+            "/org/bluez",
+            "org.bluez.AgentManager1",
+            "RequestDefaultAgent",
+            "o",
+            "/agent",
+            owner=peripheral,
+        )
+    for adapter in (HOST, PAD):
+        await call(adapter, PROPS, "Set", "ssv", ADAPTER, "Powered", V("b", True))
+
+    async def get_peer() -> str:
+        # BlueZ owns the object path; the initial LE address can be private.
+        for _ in range(100):
+            (managed,) = await call(
+                "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"
+            )
+            assert isinstance(managed, dict)
+            peers = [
+                path
+                for path, items in managed.items()
+                if path.startswith(HOST + "/dev_") and DEVICE in items
+            ]
+            if peers:
+                (path,) = peers
+                return str(path)
+            await asyncio.sleep(0.2)
+        raise TimeoutError("no LE device found")
+
+    device = ""
+    if phase == "reconnect":
+        device = await get_peer()
+        if not (await properties(device, DEVICE)).get("Bonded"):
+            raise RuntimeError("bond not retained before advertising")
+        print("retained bond")
+    await call(
+        PAD, "org.bluez.GattManager1", "RegisterApplication", "oa{sv}", "/pad", {}
+    )
+    await call(
+        PAD,
+        "org.bluez.LEAdvertisingManager1",
+        "RegisterAdvertisement",
+        "oa{sv}",
+        "/adv",
+        {},
+    )
+    print("advertising")
+    if phase == "first":
+        await call(
+            HOST, ADAPTER, "SetDiscoveryFilter", "a{sv}", {"Transport": V("s", "le")}
+        )
+        await call(HOST, ADAPTER, "StartDiscovery")
+        device = await get_peer()
+        found = await properties(device, DEVICE)
+        print("discovered", found.get("Name"), found.get("AddressType"))
+        services = found.get("UUIDs")
+        if not isinstance(services, list) or uuid("1812") not in services:
+            raise RuntimeError("missing gamepad service advertisement")
+        print("pairing")
+        await call(device, DEVICE, "Pair")
+        await call(HOST, ADAPTER, "StopDiscovery")
+        device = await get_peer()
+        print("Pair returned")
+    if not (await properties(device, DEVICE)).get("Connected"):
+        print("explicit Connect")
+        await call(device, DEVICE, "Connect")
+    try:
+        await asyncio.wait_for(subscribed.wait(), 30)
+    except TimeoutError:
+        status = await properties(device, DEVICE)
+        print(
+            {
+                key: status.get(key)
+                for key in ("Paired", "Bonded", "Connected", "ServicesResolved")
+            }
+        )
+        raise
+    props = await properties(device, DEVICE)
+    peer = str(props["Address"])
+    if not all(
+        props.get(key) for key in ("Paired", "Bonded", "Connected", "ServicesResolved")
+    ):
+        raise RuntimeError("incomplete bonded service connection")
+    if phase == "first" and not {REPORT, SERVICE + "/map", REPORT + "/ref"} <= reads:
+        raise RuntimeError("missing HID reads")
+    print("bonded and subscribed")
+    await asyncio.to_thread(pad.device, peer)
+    await asyncio.to_thread(
+        subprocess.run, ["udevadm", "settle", "--timeout=15"], check=True
+    )
+    loop = asyncio.get_running_loop()
+    markers: asyncio.Queue[str] = asyncio.Queue()
+
+    def signal(marker: str) -> None:
+        loop.call_soon_threadsafe(markers.put_nowait, marker)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(asyncio.to_thread(pad.read_pad, peer, signal))
+        if await markers.get() != "OPEN":
+            raise RuntimeError("reader did not open")
+        for report in pad.REPORTS:
+            values[REPORT] = struct.pack("3b", *report)
+            await bus.send(
+                Message.new_signal(
+                    REPORT,
+                    PROPS,
+                    "PropertiesChanged",
+                    "sa{sv}as",
+                    [CHAR, {"Value": V("ay", values[REPORT])}, []],
+                )
+            )
+            await asyncio.sleep(0.15)
+        if await markers.get() != "CENTERED":
+            raise RuntimeError("reader did not center")
+        await call(
+            PAD,
+            "org.bluez.LEAdvertisingManager1",
+            "UnregisterAdvertisement",
+            "o",
+            "/adv",
+        )
+        await call(device, DEVICE, "Disconnect")
+    if (await properties(device, DEVICE))["Connected"]:
+        raise RuntimeError("still connected")
+
+
+if __name__ == "__main__":
+    phase = next(
+        arg.split("=")[1]
+        for arg in Path("/proc/cmdline").read_text().split()
+        if arg.startswith("hogp.phase=")
+    )
+    if phase not in ("first", "reconnect"):
+        raise SystemExit("guest only")
+    if sys.argv[1:] == ["transport"]:
+        transport(phase)
+    elif sys.argv[1:] == ["user"]:
+        asyncio.run(gamepad(phase))

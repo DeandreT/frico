@@ -1,0 +1,15 @@
+[Unit]
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+ConditionKernelCommandLine=hogp.phase
+
+[Service]
+Type=oneshot
+User=steamos
+PAMName=login
+StandardInput=tty-force
+TTYPath=/dev/tty1
+StandardOutput=truncate:/run/hogp-result
+StandardError=inherit
+ExecStart=/usr/bin/python3 -Bu /usr/libexec/hogp.py user
+TimeoutStartSec=150
