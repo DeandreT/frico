@@ -42,6 +42,13 @@ if [[ -f /run/audio ]]; then
     pactl info >audio.log
     echo 'PICO pulse connected'
 fi
+if [[ -f /run/overlay_guest.py ]]; then
+    [[ -f /run/audio && -f /run/request-shutdown && -f /run/sensors.so ]]
+    [[ ! -e /run/hold-client && ! -e /run/waiter ]]
+    # Keep Xvfb and the audio servers outside the VR child reaper.
+    python3 -IB /run/overlay_guest.py
+    exit 0
+fi
 timeout -k 2 65 /run/observer >observer.log &
 client=$!
 for _ in {1..50}; do [[ -e /run/keys ]] && break; sleep .2; done
