@@ -11,19 +11,23 @@
 #include <pthread.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../src/frico_openvr_lifecycle.cpp"
 
 static void *provider, *hmd;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static bool motion;
+extern "C" bool capture_done() __attribute__((weak));
 static unsigned valid;
 static double first[4], change;
 
 extern "C" {
 bool frico_lifecycle_registered(const void *, const char *serial, int kind, void *device) {
     if (kind == 1) {
-        assert(!hmd && !strstr(serial, "(SLAM)"));
+        // OpenVR registers xdev->str, not the SLAM-specific xdev->serial.
+        assert(!hmd && (motion ? !strcmp(serial, "PICO 4") : !strstr(serial, "(SLAM)")));
         hmd = device;
     }
     return true;
@@ -35,6 +39,12 @@ void frico_lifecycle_pose(const void *, uint32_t index, const LifecyclePose *p) 
     double dot = 0;
     for (int i = 0; i < 4; ++i) dot += first[i] * p->rotation[i];
     change = fmax(change, 1 - fabs(dot)); // q and -q describe the same rotation.
+    if (motion && valid % 8 == 1) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        printf("OPENVR %lld %.6f %.6f %.6f\n", (long long)now.tv_sec * 1000000000 + now.tv_nsec,
+               p->position[0], p->position[1], p->position[2]);
+    }
     pthread_mutex_unlock(&lock);
 }
 void frico_lifecycle_eye_transform(const void *, uint32_t) {}
@@ -53,14 +63,31 @@ bool frico_lifecycle_input_update(const void *, uint64_t) { return true; }
 static void exercise(const void *, void *context) {
     assert(frico_lifecycle_init(provider, context) == 0 && hmd);
     assert(frico_lifecycle_activate(hmd, 0) == 0);
-    for (int i = 0; i < 150; ++i) {
+    for (int i = 0; motion ? !capture_done() : i < 150; ++i) {
         frico_lifecycle_frame(provider);
         usleep(10000);
     }
+    if (motion) usleep(150000);
     frico_lifecycle_deactivate(hmd);
+    if (motion) {
+        // The built-in diagnostic preserves the XRT position-tracked bit that
+        // OpenVR running/valid alone cannot distinguish from orientation.
+        for (const char *file : {"/home/fusion_slam.csv", "/home/fusion_pose.csv"}) {
+            FILE *f = fopen(file, "r");
+            assert(f);
+            char line[512];
+            unsigned n = 0;
+            while (fgets(line, sizeof(line), f)) {
+                if (*line == '#') continue;
+                if (strstr(file, "slam")) printf("SLAMCSV %s", line);
+                else if (n++ % 16 == 0) printf("POSECSV %s", line);
+            }
+            fclose(f);
+        }
+    }
     frico_lifecycle_cleanup(provider);
     printf("CLEANUP valid=%u rotation-change=%g\n", valid, change);
-    assert(valid >= 3 && change > 0.0001);
+    assert(valid >= 3 && (motion || change > 0.0001));
 }
 
 static void run() {
@@ -75,6 +102,7 @@ static void run() {
     }
     fclose(env);
     assert(!setenv("HOME", "/home", 1));
+    if (motion) assert(!setenv("PICO4_FUSION_CSV", "/home", 1));
     void *plugin = dlopen("/driver_monado.so", RTLD_NOW | RTLD_LOCAL);
     if (!plugin) { puts(dlerror()); exit(2); }
     int error = 0;
@@ -89,7 +117,18 @@ int main() {
     assert(!mount("proc", "/proc", "proc", 0, nullptr));
     const char *config = "/usr/share/pico4-basalt/pico4-vio.json";
     bool ok = true;
-    for (const char *name : {"no-calibration", "no-tuning", "no-camera"}) {
+    motion = !access("/views", F_OK);
+    if (motion) {
+        assert(!rename("/invented", "/var/mnt/vendor/persist/pvr"));
+        assert(!chown("/home", 1000, 1000));
+    }
+    for (const char *name : {"no-calibration", "no-tuning", "no-camera", "stationary", "moving"}) {
+        if (motion != (!strcmp(name, "stationary") || !strcmp(name, "moving"))) continue;
+        if (motion) {
+            unlink("/home/fusion_pose.csv");
+            unlink("/home/fusion_slam.csv");
+            if (!strcmp(name, "moving")) assert(!mkdir("/moving", 0755));
+        }
         if (!strcmp(name, "no-tuning")) {
             assert(!rename("/invented", "/var/mnt/vendor/persist/pvr"));
             assert(!rename(config, "/tuning"));
