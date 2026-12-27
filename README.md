@@ -2,7 +2,7 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-**Testing on a headset?** A [flashed Frico diagnostic](docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a standard PICO 4 with an engineering bootloader. Android started again after the matching stock `boot` image was written. Retail Fastboot refused both RAM boot and the partition write. A full Steam Frame OS boot and Linux installation remain unverified.
+**Testing on a headset?** A standard PICO 4 with an engineering bootloader [started Frico from RAM](docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer) and began receiving the root filesystem. After the host interrupted the transfer, the headset returned to Fastboot automatically and rebooted into Android on request. No partition was flashed. Retail Fastboot previously refused both RAM boot and a diagnostic write. Full Steam Frame OS startup and Linux installation remain unverified.
 
 Frico's [temporary installer](bringup/install/README.md) and [boot restoration tool](bringup/install/RESTORE.md) have been tested on virtual disks only. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Restoring `boot` alone cannot recover them or guarantee Android startup. Writing `recovery` replaces the rescue software.
 

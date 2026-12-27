@@ -31,8 +31,9 @@ original boot bytes and did not exercise this paired restore procedure.
 3. Use this route only if the existing unlocked loader can still temporarily
    boot the dedicated image, and Phoenix UFS and ACM work. Establish the
    temporary route before installing. If the loader refuses, the device
-   disappears or the original context is uncertain, stop. The [retail
-   observations](../../docs/pico4-stock-restore.md) do not establish RAM boot.
+   disappears or the original context is uncertain, stop. The [engineering
+   loader RAM trial](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer)
+   used a different image and did not test the restore installer.
 
 ## Prepare privately and return boot
 

@@ -220,7 +220,8 @@ The pinned SPMI driver requires debugfs to compile, so the kernel config
 must enable `CONFIG_DEBUG_FS=y` with `CONFIG_DEBUG_FS_ALLOW_NONE=y`.
 Unrestricted or API-only debugfs access is rejected. The tool checks the
 packaged arguments and supplied inputs. A physical bootloader may add or
-replace options, and its actual command line and RAM handoff remain unverified.
+replace options. The [physical RAM startup](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer)
+did not measure the final command line or memory placement.
 
 With neither header option, the program uses an **offline synthetic address model**:
 kernel base `0x02000000` plus the Image's `text_offset`, ramdisk
