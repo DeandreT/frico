@@ -3,6 +3,7 @@
 For cold-boot file and registry checks see [persistent preferences](PERSISTENCE.md).
 For a VM-only Windows controller check see [gamepad input](GAMEPAD.md).
 For default Windows playback see [virtual stereo output](STEREO.md).
+For Windows input and source mute see [virtual mono capture](MONO.md).
 
 For installation in native Steam, see [local ARM64 Proton](LOCAL.md).
 The developer check below runs outside the client.

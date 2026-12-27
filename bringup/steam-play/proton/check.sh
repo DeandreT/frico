@@ -7,7 +7,7 @@ cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
     [[ ! -e .local/share/Steam ]]
-    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse || ${1:-} == stereo ) && -f /run/no-network ]]; then
+    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse || ${1:-} == stereo || ${1:-} == mono ) && -f /run/no-network ]]; then
         bash /run/no-network
     else
         [[ $(ls /sys/class/net) == lo ]]
@@ -26,7 +26,13 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == stereo ]]; then
+    if [[ ${1:-} == mono ]]; then
+        [[ ${FRICO_MONO_VM:-} == isolated && -S $XDG_RUNTIME_DIR/pulse/native ]]
+        ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
+        [[ $(pactl get-default-source) == PICO4_Test_Mono ]]
+        export PROTON_USE_XALIA=0
+        cp /run/mono.exe .
+    elif [[ ${1:-} == stereo ]]; then
         [[ -S $XDG_RUNTIME_DIR/pulse/native ]]
         ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
         [[ $(pactl get-default-sink) == auto_null ]]
@@ -131,25 +137,27 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
         print("Software driver unavailable:", error)
 PY
 fi
-if [[ ${3:-} == stereo ]]; then
+if [[ ${3:-} == stereo || ${3:-} == mono ]]; then
     [[ ! -v WINEDLLOVERRIDES ]]
     ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
     export WINEPREFIX="$HOME/compat/pfx"
-    target='Z:\home\steamos\stereo.exe'
-    path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/stereo.exe" 2>bootstrap.log)
+    target='Z:\home\steamos\'"$3.exe"
+    path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/$3.exe" 2>bootstrap.log)
     [[ ${path%$'\r'} == "$target" ]]
     timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
     echo BOOTSTRAP-DRAINED
     export WINEDEBUG="$WINEDEBUG,+process,+steam"
     rc=0
-    timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >stereo.log 2>&1 || rc=$?
+    timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >"$3.log" 2>&1 || rc=$?
     echo "WRAPPER-EXIT $rc"
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
-    echo STEREO-DRAINED
-    grep -HiE 'err:service|Loaded .*\\(steam.exe|stereo.exe|winepulse.drv)|exit_code .*process_exiting 1' bootstrap.log stereo.log || :
-    cat "$WINEPREFIX/drive_c/render.log"
+    echo "${3^^}-DRAINED"
+    grep -HiE 'err:service|Loaded .*\\(steam.exe|stereo.exe|mono.exe|winepulse.drv)|exit_code .*process_exiting 1' bootstrap.log "$3.log" || :
+    report="$WINEPREFIX/drive_c/render.log"
+    if [[ $3 == mono ]]; then report="$WINEPREFIX/drive_c/capture.log"; fi
+    cat "$report"
     [[ $rc == 0 ]]
-    grep -q '^WASAPI-DONE' "$WINEPREFIX/drive_c/render.log"
+    grep -q '^WASAPI-DONE' "$report"
     exit 0
 fi
 if [[ ${3:-} == gamepad || ${3:-} == gamepad-reuse ]]; then
