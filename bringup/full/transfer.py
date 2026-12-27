@@ -25,6 +25,8 @@ sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
 
 _RETURN_SECONDS = 30.0
+# Full strict request budget in the paired client.hands().
+_HANDS_SECONDS = 12.0
 
 
 def _prepare_capture(directory: Path) -> Callable[[int], str]:
@@ -234,6 +236,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
+        "--hands-on-display",
+        action="store_true",
+        help="move --hands into the first eligible --display window with 12 seconds left",
+    )
+    parser.add_argument(
         "--startup",
         action="store_true",
         help="sample early VR and Steam evidence during --display windows",
@@ -272,6 +279,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
     if args.display and not hasattr(client, "display"):
         parser.error("--display needs the matching root-status/client.py")
+    if args.hands_on_display and not (
+        args.display and args.hands and hasattr(client, "StationUnavailable")
+    ):
+        parser.error(
+            "--hands-on-display requires --display --hands and the matching client"
+        )
     if args.startup and (not args.display or not hasattr(client, "startup")):
         parser.error(
             "--startup requires --display and the matching root-status/client.py"
@@ -325,12 +338,51 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     def unavailable(name: str, message: str) -> None:
-        if not strict:
+        if not strict and not (args.hands_on_display and name == "hands"):
             raise RuntimeError(message)
         incomplete.append(name)
         print(f"{name}: incomplete: {message}", file=sys.stderr, flush=True)
 
+    hands_pending = args.hands
     stage = "UFS preflight"
+
+    def observe_hands(
+        fd: int,
+        sample: int | None = None,
+        displayed: float | None = None,
+        deadline: float | None = None,
+    ) -> None:
+        nonlocal hands_pending, stage
+        before = time.monotonic()
+        if deadline is not None and before + _HANDS_SECONDS > deadline:
+            return
+        stage = "hands"
+        hands_pending = False
+        message = None
+        try:
+            states = client.hands(fd, **options)
+        except RuntimeError as exc:
+            if not (strict or args.hands_on_display) or not isinstance(
+                exc, client.StationUnavailable
+            ):
+                raise
+            states = None
+            message = str(exc)
+        if args.hands_on_display:
+            timing = {
+                "display_sample": sample,
+                "after_display_ms": None
+                if displayed is None
+                else round((before - displayed) * 1000),
+                "duration_ms": round((time.monotonic() - before) * 1000),
+                "result": "answered" if states is not None else "unavailable",
+            }
+            print("hands-window", json.dumps(timing), flush=True)
+        if message is not None:
+            unavailable(stage, message)
+        else:
+            print(stage, json.dumps(states), flush=True)
+
     try:
         capture = (
             _prepare_capture(args.capture_ufs) if args.capture_ufs is not None else None
@@ -398,9 +450,24 @@ def main(argv: list[str] | None = None) -> int:
                             stage = f"display {sample}"
                             started = time.monotonic()
                             evidence = client.display(fd)
+                            displayed = time.monotonic()
                             print(stage, json.dumps(evidence), flush=True)
                             if evidence["journal"] == "unavailable":
                                 unavailable(stage, "display journal unavailable")
+                            eligible = (
+                                args.hands_on_display
+                                and hands_pending
+                                and all(
+                                    evidence[key] is True
+                                    for key in (
+                                        "vrserver_live",
+                                        "monado_mapped",
+                                        "station_socket",
+                                    )
+                                )
+                            )
+                            if eligible and not args.startup:
+                                observe_hands(fd, sample, displayed, started + 30)
                             if args.startup:
                                 # Start once after DISPLAY. Reserve the entire host
                                 # timeout before the next LOGIN; skip missed slots.
@@ -430,6 +497,10 @@ def main(argv: list[str] | None = None) -> int:
                                     ):
                                         unavailable(
                                             stage, "startup evidence incomplete"
+                                        )
+                                    if slot == 0 and eligible:
+                                        observe_hands(
+                                            fd, sample, displayed, started + 30
                                         )
                             delay = max(0.0, 30 - (time.monotonic() - started))
                 if args.power:
@@ -465,16 +536,8 @@ def main(argv: list[str] | None = None) -> int:
                     except (ValueError, KeyError) as exc:
                         raise RuntimeError("invalid audio status reply") from exc
                     print(stage, json.dumps(audio), flush=True)
-                if args.hands:
-                    stage = "hands"
-                    try:
-                        print(
-                            stage, json.dumps(client.hands(fd, **options)), flush=True
-                        )
-                    except RuntimeError as exc:
-                        if not strict or not isinstance(exc, client.StationUnavailable):
-                            raise
-                        unavailable(stage, str(exc))
+                if hands_pending:
+                    observe_hands(fd)
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None
