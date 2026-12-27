@@ -6,12 +6,15 @@ set -eu
 umask 077
 ulimit -c 0
 cd "$HOME"
-[[ $UID == 1000 && -f /run/frico-display-guest && -x /run/probe ]]
+[[ $UID == 1000 && -f /run/frico-display-guest && ( -x /run/probe || -f /run/selection.py ) ]]
 [[ ! -e .config/openvr && ! -e .local/share/Steam/config ]]
 [[ $(ls /sys/class/net) == lo ]]
 plugin=/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
 digest=238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8
-if [[ -f /run/pico_game_actions.json ]]; then
+if [[ -f /run/selection.py ]]; then
+    [[ -f /run/direct-compositor && -f /run/pico-test && -f /run/sensors.so ]]
+    digest=77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a
+elif [[ -f /run/pico_game_actions.json ]]; then
     [[ -f /run/steamrt && -f /run/server-only && -f /run/pico-test && -f /run/sensors.so ]]
     digest=77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a
 elif [[ -f /run/wmr_actions.json ]]; then
@@ -21,7 +24,7 @@ fi
 echo "$digest  $plugin" | sha256sum -c -
 export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth"
 unset WAYLAND_DISPLAY XDG_SESSION_TYPE
-if [[ ! -f /run/pico_game_actions.json ]]; then
+if [[ ! -f /run/pico_game_actions.json && ! -f /run/selection.py ]]; then
 [[ $(cat /sys/class/drm/card*-Virtual-1/status) == connected ]]
 export VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 LIBGL_ALWAYS_SOFTWARE=true
 export LIBGL_DRIVERS_PATH=/usr/lib/dri
@@ -107,7 +110,11 @@ echo "FRAME-TOOL $tool"
 if [[ -f /run/direct-compositor ]]; then
     export VK_DRIVER_FILES=/run/lvp.json VK_LOADER_DEBUG=error,warn,driver
 fi
-if [[ -f /run/pico_game_actions.json ]]; then
+if [[ -f /run/selection.py ]]; then
+    export LP_NUM_THREADS=2 LIBGL_ALWAYS_SOFTWARE=true LIBGL_DRIVERS_PATH=/usr/lib/dri
+    xdpyinfo >/dev/null
+    exec python3 -IBu /run/selection.py
+elif [[ -f /run/pico_game_actions.json ]]; then
     LD_PRELOAD=/run/sensors.so PICO4_SLAM=0 \
         timeout -k 5 110 "$selector" bin/linuxarm64/vrserver >startup.log 2>&1 &
 else

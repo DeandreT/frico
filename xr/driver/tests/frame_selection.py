@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: MIT
+"""Guest-only direct-display selection diagnostic. No standalone presentation."""
+
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+HOME = Path("/home/steamos")
+STEAM = HOME / ".local/share/Steam"
+SELECTOR = ["/usr/share/deckard/select_steamvr.sh", "bin/linuxarm64/vrstartup"]
+
+
+def running() -> set[str]:
+    # A renamed main thread can hide a live process from pgrep -x.
+    live = set()
+    for exe in Path("/proc").glob("[0-9]*/exe"):
+        try:
+            target = exe.readlink()
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+        if target.name in {"vrserver", "vrcompositor", "vrstartup"}:
+            live.add(target.name)
+    return live
+
+
+def inspect_display() -> None:
+    settings = json.loads((STEAM / "config/steamvr.vrsettings").read_bytes())
+    defaults = Path("/opt/steamvr/resources/settings/default.vrsettings")
+    direct = json.loads(defaults.read_bytes())["direct_mode"]
+    if "direct_mode" in settings or settings["steamvr"]["forcedDriver"] != "monado":
+        raise RuntimeError("Unexpected session settings")
+    print("FRAME-DEFAULTS", direct["enable"], direct["count"])
+    drm = ctypes.CDLL("libdrm.so.2")
+    with open("/dev/dri/card0", "r+b", buffering=0) as card:
+        if drm.drmIsMaster(card.fileno()) != 1:
+            raise RuntimeError("DRM master unavailable")
+        print("FRAME-MASTER available")
+    # modetest queries the connector and formats the kernel's mode timings.
+    report = subprocess.check_output(["modetest", "-M", "virtio_gpu", "-c"], text=True)
+    connector = Path("/sys/class/drm/card0-Virtual-1")
+    if (connector / "status").read_text().strip() != "connected":
+        raise RuntimeError("Missing virtual display")
+    edid = (connector / "edid").read_bytes()
+    if not edid:
+        print("FRAME-EDID absent")
+    else:
+        if (
+            len(edid) < 128
+            or len(edid) != 128 * (1 + edid[126])
+            or any(sum(edid[i : i + 128]) % 256 for i in range(0, len(edid), 128))
+        ):
+            raise RuntimeError("Invalid EDID")
+        match = any(
+            direct[f"edidVid{i}"]
+            in {int.from_bytes(edid[8:10], e) for e in ("big", "little")}
+            and direct[f"edidPid{i}"] == int.from_bytes(edid[10:12], "little")
+            for i in range(direct["count"])
+        )
+        print("FRAME-EDID", "listed" if match else "unlisted")
+    for line in report.splitlines():
+        if re.match(r"^\s*(?:#\d+\s+)?\d+x\d+", line):
+            print("FRAME-MODE", line.strip())
+    if "4320x2160" not in (connector / "modes").read_text().splitlines():
+        raise RuntimeError("No matching DRM extent")
+
+
+def main() -> None:
+    if (
+        os.getuid() != 1000
+        or Path.cwd() != HOME
+        or not Path("/run/pico-test").is_file()
+        or b"linux,dummy-virt"
+        not in Path("/sys/firmware/devicetree/base/compatible")
+        .read_bytes()
+        .split(b"\0")
+    ):
+        raise RuntimeError("Expected the isolated virt guest")
+    inspect_display()
+    env = dict(os.environ, LD_PRELOAD="/run/sensors.so", PICO4_SLAM="0")
+    with open("startup.log", "xb") as out:
+        launch = subprocess.run(
+            ["timeout", "-k", "5", "110", *SELECTOR],
+            check=False,
+            env=env,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+    print("FRAME-STARTUP", launch.returncode)
+    if "vrserver" in running():
+        stop = subprocess.run(
+            ["timeout", "-k", "4", "40", *SELECTOR, "-shutdown"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+        print("FRAME-SHUTDOWN", stop.returncode)
+    time.sleep(4)
+    pattern = re.compile(
+        r"DIRECT-WSI|FIXTURE SSC|Window Bounds|display frequency|4320|"
+        r"direct (mode|display)|selected display|HMD swapchain|WSI|"
+        r"Invalid device|SM8650|SM8250|fatal|compositor.*(exit|connect)|"
+        r"VR_Init error|IPC|307|Graceful exit|HmdNotFound|vrcompositor.*pid|"
+        r"refresh rate|displayfrequency|platform|linux,dummy-virt|failed to load",
+        re.IGNORECASE,
+    )
+    logs = STEAM / "logs"
+    for path in [
+        Path("startup.log"),
+        *(logs / f"{name}.txt" for name in ("vrserver", "vrcompositor", "vrstartup")),
+    ]:
+        if path.is_file():
+            for line in path.read_text(errors="replace").splitlines():
+                if pattern.search(line) and "edid" not in line.lower():
+                    print(path.name, line[:400])
+    if running():
+        raise RuntimeError("VR process remained")
+    print("FRAME-SELECTION-END")
+
+
+if __name__ == "__main__":
+    main()

@@ -231,3 +231,32 @@ Check `Selected display mode`, `Direct mode surface`, `HMD swapchain` and
 Require independent connection and scanout evidence for those claims.
 The three earlier captures belong exclusively to the standalone probe.
 Keep launcher errors, child signals and IPC status separate.
+
+### Match the PICO provider extent
+
+`--direct pico-selection` runs the stock launcher once on a fresh RAM
+home with Xvfb and no standalone probe. Use the same direct ICD and
+software libraries, but keep the [production plugin and sensor
+transport](PICO_SERVER.md) in `board`. Include the provider libraries,
+manifest, resources, remapping, session environment and unmodified
+`steamvr.vrsettings` and `openvrpaths.vrpath`. Place the test-only
+`pico_sensors.c` build at `board/run/sensors.so`. This mode uses synthetic
+sensor callbacks with SLAM off. Omit Basalt, implicit layers, the observer
+and SteamRT. The Frame guest needs Python 3 with ctypes and `modetest`.
+
+```bash
+python3 -IB "$runner" "$I" "$WORK/selection.log" --direct pico-selection
+```
+
+QEMU requests 4320×2160 with its default EDID and timing. The guest
+checks master availability, closes the descriptor, reports DRM timings
+and classifies the EDID against the stock direct-mode pairs. It stops
+before startup if the extent is absent. Compare the actual refresh with
+the provider separately. The window origin is a desktop offset; do not
+add it to the requested width. Keep the guest platform unchanged.
+`FRAME-SELECTION-END` means the observation finished and no VR process
+remained at that check. The host also requires successful startup, clean
+guest shutdown and normal zero exits for every reaped VR child. If the
+server was still running, its shutdown command must also succeed. Review
+selection evidence separately even on failure. Neither selection nor
+swapchain creation proves a present or headset output.
