@@ -48,18 +48,40 @@ cd "$box"
 mkdir -p tree/{usr/lib,dev/input,home,sys/class/remoteproc/remoteproc0}
 ln -s usr/lib tree/lib
 touch tree/frico-key-guest
+marker='HEADKEY PASS'
 if [[ ${7:-} == --panel ]]; then
+    marker='PANEL PASS'
     mkdir -p tree/sys/class/backlight/pico4-panel
     printf 4 >tree/sys/class/backlight/pico4-panel/bl_power
 fi
 echo slpi > tree/sys/class/remoteproc/remoteproc0/name
+flags=()
+if [[ ${7:-} == --mcu ]]; then
+    flags=(-DFRICO_MCU_TEST)
+    marker='MCU PASS'
+    echo "0a8024d8bec4719f307618d3ea1e2e97e5c6ff01734499c12abc1b87320175dc  $kernel" | sha256sum -c -
+    echo "81899ac36a3ca784da208b1426e6e6f7fe777ebc6ece8c99eda84e97acf892cd  $board/usr/bin/pico4-fan" | sha256sum -c -
+    mkdir -p tree/{run,proc,dev/pts,usr/bin,sys/class/thermal,tmp}
+    ln -s usr/bin tree/bin
+    cp "$frame/usr/bin/"{bash,env,python3.12} "$board/usr/bin/pico4-fan" tree/usr/bin/
+    ln -s bash tree/usr/bin/sh
+    ln -s python3.12 tree/usr/bin/python3
+    cp "$here/../../../bringup/power/overlay/usr/lib/systemd/system-sleep/pico4-fan" tree/hook
+    cp "$here/mcu_guest.py" tree/mcu.py
+    (cd "$frame/usr/lib" && tar --exclude=site-packages --exclude=__pycache__ -cf - python3.12) |
+        tar -xf - -C tree/usr/lib
+fi
 zig c++ -target aarch64-linux-gnu.2.39 -O2 -std=c++17 -fno-exceptions -fno-rtti \
-    -isystem "$sdk" -isystem "$sdk/pico4-monado" -c "$here/headset_keys.cpp" -o test.o
+    "${flags[@]}" -isystem "$sdk" -isystem "$sdk/pico4-monado" -c "$here/headset_keys.cpp" -o test.o
 zig cc -target aarch64-linux-gnu.2.39 test.o -ldl -lpthread -rdynamic -o tree/init
 cp "$plugin" tree/driver_monado.so
 loader=$frame/usr/lib/ld-linux-aarch64.so.1
 cp "$loader" tree/lib/
-for elf in tree/init tree/driver_monado.so; do
+elfs=(tree/init tree/driver_monado.so)
+if [[ $marker == 'MCU PASS' ]]; then
+    elfs+=(tree/usr/bin/{bash,env,python3.12} tree/usr/lib/python3.12/lib-dynload/{zlib,_bz2,_lzma}.*.so)
+fi
+for elf in "${elfs[@]}"; do
     qemu-aarch64 "$loader" --library-path "$frame/usr/lib:$providers/usr/lib" --list "$elf" >deps
     while read -r name arrow path rest; do
         if [[ $arrow == '=>' && $path == /* && $name != */* ]]; then cp -L "$path" "tree/lib/$name"; fi
@@ -70,8 +92,4 @@ timeout 90 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200
     -accel tcg,thread=multi -smp 2 -m 1024 -nodefaults -no-user-config -no-reboot \
     -display none -monitor none -serial stdio -nic none -kernel "$kernel" -initrd initrd \
     -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' | tee result
-if [[ ${7:-} == --panel ]]; then
-    grep -q '^PANEL PASS' result
-else
-    grep -q '^HEADKEY PASS' result
-fi
+grep -q "^$marker" result

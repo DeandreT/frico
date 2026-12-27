@@ -21,6 +21,14 @@
 #include "pico4_station.h"
 #include <openvr/openvr_driver.h>
 #include "hand_controls.hpp"
+#ifdef FRICO_MCU_TEST
+#include <sys/mount.h>
+#include <sys/sysmacros.h>
+static void observe_eyes(uint32_t index, const vr::HmdMatrix34_t &left, const vr::HmdMatrix34_t &right) {
+    assert(index == 0);
+    printf("EYES %.7f %.7f\n", left.m[0][3], right.m[0][3]);
+}
+#endif
 
 static void headset_property(uint64_t, const vr::PropertyWrite_t &);
 static void headset_component(uint64_t, const char *, uint64_t);
@@ -31,7 +39,7 @@ static void headset_update(uint64_t, bool);
 static void *hmd, *provider;
 static constexpr auto panel = "/sys/class/backlight/pico4-panel/bl_power";
 static constexpr gid_t VIDEO_GROUP = 985; // Frame recovery video
-static bool panel_test, writable;
+static bool panel_test, writable, mcu_test;
 static unsigned poses;
 static float frequency, rates[2];
 static bool runtime_change;
@@ -45,6 +53,13 @@ static void headset_property(uint64_t container, const vr::PropertyWrite_t &p) {
     };
     if (p.prop == vr::Prop_DisplayFrequency_Float)
         capture(frequency, vr::k_unFloatPropertyTag);
+#ifdef FRICO_MCU_TEST
+    if (p.prop == vr::Prop_UserIpdMeters_Float) {
+        float value;
+        capture(value, vr::k_unFloatPropertyTag);
+        printf("IPD %.7f\n", value);
+    }
+#endif
     if (p.prop == vr::Prop_DisplayAvailableFrameRates_Float_Array)
         capture(rates, vr::k_unFloatPropertyTag);
     if (p.prop == vr::Prop_DisplaySupportsRuntimeFramerateChange_Bool)
@@ -153,7 +168,7 @@ int pico4_ssc_find(pico4_ssc *, const char *name, pico4_ssc_suid *out, int) {
 int pico4_ssc_enable(pico4_ssc *, const pico4_ssc_suid *, float) { return 0; }
 int pico4_ssc_disable(pico4_ssc *, const pico4_ssc_suid *) { return 0; }
 int pico4_ssc_read(pico4_ssc *, int, pico4_ssc_sample *out, int count) {
-    if (panel_test) {
+    if (panel_test || mcu_test) {
         assert(count >= 2);
         usleep(4000);
         uint64_t ticks;
@@ -188,6 +203,7 @@ void pico4_station_get_controller(pico4_station *, pico4_station_hand hand, pico
     out->connected = (__atomic_load_n(&connected, __ATOMIC_SEQ_CST) & hand) != 0;
 }
 
+#ifndef FRICO_MCU_TEST
 // No ioctl is forwarded. Only synthetic FIFOs implement evdev capabilities.
 int ioctl(int fd, unsigned long op, ...) noexcept {
     struct stat st;
@@ -214,6 +230,7 @@ int ioctl(int fd, unsigned long op, ...) noexcept {
     va_end(args);
     return 0;
 }
+#endif
 }
 
 static void key(int index, int value) {
@@ -356,6 +373,18 @@ static void exercise(const void *, void *context) {
     printf("Activate=%d\n", activation);
     assert(activation == 0);
     check_display();
+#ifdef FRICO_MCU_TEST
+    puts("ACTIVE");
+    for (int n = 0; n < 4500 && access("/run/finish", F_OK); ++n) {
+        frico_lifecycle_frame(provider);
+        usleep(10000);
+    }
+    assert(!access("/run/finish", F_OK));
+    frico_lifecycle_deactivate(hmd);
+    frico_lifecycle_cleanup(provider);
+    puts("CLEAN");
+    return;
+#endif
     assert(handles[0] && handles[1] && handles[2]);
     if (panel_test) {
         power("startup", '0');
@@ -411,6 +440,41 @@ static void exercise(const void *, void *context) {
 }
 
 int main() {
+#ifdef FRICO_MCU_TEST
+    if (access("/frico-key-guest", F_OK)) return 1;
+    setbuf(stdout, nullptr);
+    if (getpid() == 1) {
+        assert(!mount("proc", "/proc", "proc", 0, nullptr));
+        assert(!mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3)) || errno == EEXIST);
+        assert(!mount("devpts", "/dev/pts", "devpts", 0, "ptmxmode=0666"));
+        assert(!symlink("pts/ptmx", "/dev/ptmx"));
+        pid_t pid = fork();
+        if (!pid) {
+            setenv("PATH", "/usr/bin", 1);
+            setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+            execl("/usr/bin/python3", "python3", "-u", "/mcu.py", nullptr);
+            _exit(2);
+        }
+        int status = -1;
+        if (pid > 0 && waitpid(pid, &status, 0) == pid && status == 0)
+            puts("MCU PASS");
+        else
+            printf("MCU FAILED status=%d\n", status);
+        reboot(RB_POWER_OFF);
+        return 1;
+    }
+    assert(getuid() == 1000 && getgid() == 1000 && getppid() != 1);
+    mcu_test = true;
+    setenv("HOME", "/home", 1);
+    setenv("PICO4_SLAM", "0", 1);
+    void *plugin = dlopen("/driver_monado.so", RTLD_NOW | RTLD_LOCAL);
+    if (!plugin) { puts(dlerror()); return 2; }
+    int error = 0;
+    provider = frico_lifecycle_factory(dlsym(plugin, "HmdDriverFactory"), &error);
+    assert(provider && !error && frico_lifecycle_abi_ok());
+    frico_lifecycle_with_context(nullptr, false, exercise, nullptr);
+    return 0;
+#else
     if (getpid() != 1 || access("/frico-key-guest", F_OK)) return 1;
     setbuf(stdout, nullptr);
     const char *paths[] = {"/dev/input/event2", "/dev/input/event7"};
@@ -467,4 +531,5 @@ int main() {
     }
     puts(panel_test ? "PANEL PASS" : "HEADKEY PASS");
     reboot(RB_POWER_OFF);
+#endif
 }

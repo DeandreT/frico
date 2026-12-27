@@ -118,6 +118,17 @@ and the writable case reads `0` at startup, `4` on standby, `0` on wake,
 before standby and after wake. This covers driver requests only; the guest
 has no panel, compositor or system suspend.
 
+Append `--mcu` instead to stage the board's packaged `pico4-fan`, the
+repository's sleep hook and Frame's Python 3.12, `env` and Bash. This mode
+uses a guest devpts pair at `/dev/ttyHS1`. The test supplies invented MCU
+replies and observes the plugin's OpenVR IPD property and eye transforms.
+It rejects unexpected requests, including lens and brightness writes.
+The empty thermal tree selects the fan's failsafe duty. Compare acknowledged
+duty commands with the daemon's state before, during and after the hook.
+Require the driver to retain its first spacing across bad checksums and
+accept a new spacing after wake. `MCU PASS` requires normal fan and driver
+host exit. The guest never suspends or operates hardware.
+
 After HMD activation in each scenario, the host requests `IVRDisplayComponent_003`
 and compares its window and eye viewports with the
 [bonded Sharp modes](../../graphics/tests/fixtures/modes_pico4_full.txt).

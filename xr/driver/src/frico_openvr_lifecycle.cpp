@@ -76,7 +76,13 @@ public:
         return false;
 #endif
     }
-    void SetDisplayEyeToHead(uint32_t index, const vr::HmdMatrix34_t &, const vr::HmdMatrix34_t &) override {
+    void SetDisplayEyeToHead(uint32_t index, const vr::HmdMatrix34_t &left, const vr::HmdMatrix34_t &right) override {
+#ifdef FRICO_MCU_TEST
+        observe_eyes(index, left, right);
+#else
+        (void)left;
+        (void)right;
+#endif
         frico_lifecycle_eye_transform(state, index);
     }
     void VsyncEvent(double) override {}
