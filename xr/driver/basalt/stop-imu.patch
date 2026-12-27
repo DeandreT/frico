@@ -1,0 +1,20 @@
+SPDX-License-Identifier: BSD-3-Clause
+Apply after Overpressure's realtime-input and vio-config patches.
+
+--- a/src/vit/vit_tracker.cpp
++++ b/src/vit/vit_tracker.cpp
+@@ -448,8 +448,12 @@
+   void stop() {
+     running = false;
+     image_data_queue->push(nullptr);
+-    imu_data_queue->push(nullptr);
+-    opt_flow_ptr->input_imu_queue.push(nullptr);
++    // A worker can exit on the image sentinel without draining its IMU
++    // queue. Still enqueue both IMU sentinels: a worker processing the
++    // last image may be waiting for another sample. Retry even if the
++    // consumer wins the race to pop after a failed try_push.
++    push_replacing_oldest(*imu_data_queue, {});
++    push_replacing_oldest(opt_flow_ptr->input_imu_queue, {});
+ 
+     if (print_queue) queues_printer_thread.join();
+     if (!deterministic) state_consumer_thread.join();
