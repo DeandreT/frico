@@ -4,6 +4,16 @@ Choose the experiment by the question you want to answer and the loss you can to
 
 ## What has worked
 
+### Flashed diagnostic and Android return
+
+On a standard PICO 4 with the engineering bootloader already installed, the loader accepted both the 81,383,424-byte #531 download and the write to `boot` in an authorized session. Linux enumerated over USB as **Frico / Frico Phoenix bootloader trial** and emitted the exact expected PID 1 beacon. This confirms that the flashed diagnostic reached Linux userspace. Standard RAM boot, a full Steam Frame OS boot and an installed Linux system remain unverified.
+
+The first #620 return attempt reported `sent`, but the trial USB gadget remained present for more than 30 seconds. After a second send of the same line with DTR and RTS asserted and output drained, the gadget disappeared within 0.2 seconds. Fastboot appeared about five seconds later. The cause of the different outcomes is unknown. A sender status alone cannot confirm a return.
+
+The loader accepted the 100,663,296-byte `boot` image from the matching signed b10102 OTA. An independent check confirmed Android 10 completed startup on PICO OS 5.13.8. The build, kernel and `vbmeta` readings matched the pre-trial values. The engineering bootloader remains installed. No independent capture of the original `boot` bytes exists for comparison, so this establishes an operational Android return only.
+
+### Earlier observations and refusals
+
 **The retail bootloader accepted the diagnostic download and refused to boot it.** On a standard PICO 4 (`A8110`, PICO OS `5.13.8` b10102), Android reported an unlocked bootloader. After a restart to the stock Fastboot menu, `getvar is-userspace` returned `no` and `getvar max-download-size` reported 1,717,986,918 bytes. The bootloader acknowledged the 81,379,328-byte raw #408 image transfer, then rejected `boot` with **“not allowed”**. There was no evidence of Frico kernel or PID1 startup. No partition was flashed.
 
 Ordinary `fastboot reboot` received `OKAY`. An independent USB check confirmed that Android 10 finished booting on the same build. Selecting **START** on the headset also returned to Android on earlier visits. [Issue #7](https://github.com/DeandreT/frico/issues/7) records the separate visits, including intermittent USB enumeration. These returns used intact stock partitions. Entering Fastboot from power-off without Android and recovering after a failed installation remain untested.
