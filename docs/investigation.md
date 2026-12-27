@@ -2,7 +2,7 @@
 
 This document distinguishes offline checks, physical observations and community reports for native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
 
-On a physical PICO 4 with an engineering bootloader, Frico [booted the complete streamed Valve root to graphical login](pico4-stock-restore.md#graphical-login-from-ram). Gamescope failed and later reported ready again. Both lens checks showed a dark display. [#685](https://github.com/DeandreT/frico/issues/685) tracks the cause. Persistent installation and exact stock rollback remain unverified.
+On a physical PICO 4 with an engineering bootloader, Frico [booted the complete streamed Valve root to graphical login](pico4-stock-restore.md#graphical-login-from-ram). Gamescope failed and later reported ready again. Both lens checks showed a dark display. On the [follow-up RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), the DSI display was disabled at every check despite panel detection, and Gamescope and Steam crashed repeatedly. An active graphical session and panel detection alone cannot confirm scanout or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks whether the crashes and dark display are related. [Persistent installation and exact stock rollback](https://github.com/DeandreT/frico/issues/7) remain unverified.
 
 ## 1. Primary & Community Technical Sources
 

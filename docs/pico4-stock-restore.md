@@ -6,11 +6,13 @@ Choose the experiment by the question you want to answer and the loss you can to
 
 ### Graphical login from RAM
 
-On a standard PICO 4 with an engineering bootloader, Fastboot accepted the #672 temporary image. A single production client delivered the full 5 GiB Valve root filesystem, which verified in RAM. Systemd responded and reported an active graphical login session. Gamescope reported ready, failed with a core dump and later reported ready again. Both lens checks showed a dark display, including one while Gamescope reported ready. [#685](https://github.com/DeandreT/frico/issues/685) tracks the diagnosis. Session state alone cannot confirm visible output, VR or gameplay.
+On a standard PICO 4 with an engineering bootloader, Fastboot accepted the #672 temporary image. A single production client delivered the full 5 GiB Valve root filesystem, which verified in RAM. Systemd responded and reported an active graphical login session. Gamescope reported ready, failed with a core dump and later reported ready again. Both lens checks showed a dark display, including one while Gamescope reported ready.
 
 The [V2 readback](../bringup/ufs/README.md) verified the installed `boot`, `recovery`, `dtbo` and `vbmeta` images. The manifest digest was recorded independently. The entire installed `boot` image matched the boot image from the signed b10102 OTA by digest. This covers four partitions only. It does not establish the original pre-trial bytes, a whole-device backup or a working restore.
 
 After capture, systemd reported `degraded`. A requested reboot returned the headset to Fastboot, confirmed independently. This trial did not flash or restore a partition, install Linux, pair controllers or reboot into Android. It does not establish retail loader support or recovery from a hang. [Issue #7](https://github.com/DeandreT/frico/issues/7) records the measurements and separate attempts.
+
+On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel but the DSI display was disabled at every check. Gamescope and Steam crashed repeatedly. The headset returned to Fastboot without another capture. Neither a reported graphical session nor panel detection establishes visible scanout or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the unresolved failures.
 
 ### RAM startup and interrupted root transfer
 
