@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+display-test = []
 trial-stream-return = []
 
 [dependencies]

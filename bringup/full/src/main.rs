@@ -153,6 +153,22 @@ pub(crate) fn stream_failure(
     error
 }
 
+#[cfg(feature = "display-test")]
+fn arm_display(root: &std::path::Path, volatile_frame: bool) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let token = b"FRICO_DISPLAY_RAM_V1\n";
+    require(
+        volatile_frame
+            && fs::read(root.join("display-test.spec"))? == token
+            && fs::read_link(root.join("sysroot/etc/systemd/system/default.target"))?
+                == std::path::Path::new("frico-display-test.target"),
+        "display profile",
+    )?;
+    let mut file = File::create_new(root.join("run/frico-display-test.boot"))?;
+    file.write_all(token)?;
+    file.set_permissions(fs::Permissions::from_mode(0o444))
+}
+
 fn boot() -> io::Result<()> {
     for (kind, path) in [
         ("devtmpfs", "/dev"),
@@ -269,6 +285,11 @@ fn boot() -> io::Result<()> {
             )?;
         }
     }
+    #[cfg(feature = "display-test")]
+    if let Err(error) = arm_display(std::path::Path::new("/"), !persistent && kind == "btrfs") {
+        // Never block power or the independent status/return service on this probe.
+        eprintln!("phoenix-root: display control disabled: {}", error.kind());
+    }
     for dir in ["dev", "proc", "sys", "run"] {
         let dest = format!("/sysroot/{dir}");
         if !std::path::Path::new(&dest).exists() {
@@ -312,6 +333,33 @@ pub(crate) fn power_off(result: io::Result<()>) -> ! {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "display-test")]
+    #[test]
+    fn display_marker_only_for_explicit_volatile_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("frico-arm-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("run")).unwrap();
+        let target = root.join("sysroot/etc/systemd/system/default.target");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let marker = root.join("run/frico-display-test.boot");
+        assert!(super::arm_display(&root, true).is_err());
+        std::fs::write(root.join("display-test.spec"), b"FRICO_DISPLAY_RAM_V1\n").unwrap();
+        symlink("graphical.target", &target).unwrap();
+        assert!(super::arm_display(&root, true).is_err());
+        std::fs::remove_file(&target).unwrap();
+        symlink("frico-display-test.target", &target).unwrap();
+        assert!(super::arm_display(&root, false).is_err());
+        assert!(!marker.exists());
+        super::arm_display(&root, true).unwrap();
+        assert_eq!(
+            marker.metadata().unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(std::fs::read(marker).unwrap(), b"FRICO_DISPLAY_RAM_V1\n");
+        assert!(super::arm_display(&root, true).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use super::*;
     #[test]
     fn registered_mode_is_a_whole_token() {

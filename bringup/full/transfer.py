@@ -124,6 +124,65 @@ def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
             termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
+def _direct(payload: str) -> dict[str, object]:
+    state, *parts = payload.split(" ")
+    if state in ("pending", "timeout", "unavailable") and not parts:
+        return {"state": state}
+    stage, reason, vk, hz, ack, kms, release = parts
+    if (
+        state not in ("passed", "failed", "pending", "timeout")
+        or not re.fullmatch(
+            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] [0-2] [0-3]",
+            " ".join(parts),
+        )
+        or (vk != "?" and not -(2**31) <= int(vk) < 2**31)
+        or (reason == "1" and " ".join(parts) != "10 1 ? 90 3 1 2")
+        or (state == "passed" and reason != "1")
+        or (state == "failed" and int(reason) < 2)
+    ):
+        raise ValueError("invalid direct reply")
+    return {
+        "state": state,
+        "stage": int(stage),
+        "reason": int(reason),
+        "vk": None if vk == "?" else int(vk),
+        "hz": int(hz),
+        "ack": int(ack),
+        "kms": int(kms),
+        "release": int(release),
+    }
+
+
+def observe_direct(fd: int) -> bool:
+    """Wait for the automatic one-shot, never request a start."""
+    end = time.monotonic() + 120
+    previous = None
+    sampled = False
+    while True:
+        report = _direct(client._query(fd, 6, False, b"DIRECT", strict=True))
+        if previous != report:
+            print("direct", json.dumps(report), flush=True)
+            previous = report
+        done = report["state"] != "pending"
+        if done or (report.get("stage") == 7 and not sampled):
+            print(
+                "display final" if done else "display hold",
+                json.dumps(client.display(fd)),
+                flush=True,
+            )
+            sampled = True
+        if done:
+            return report["state"] == "passed"
+        if time.monotonic() >= end:
+            print(
+                "direct: observation deadline; no final result",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        time.sleep(1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="direct Linux USB port, e.g. 1-3")
@@ -150,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
         help="take 2–11 login samples with 30s pauses before probes or return (implies --login)",
     )
     parser.add_argument("--power", action="store_true", help="sample battery and fan")
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="observe an isolated RAM display test and its final display state",
+    )
     parser.add_argument(
         "--display",
         action="store_true",
@@ -192,10 +256,17 @@ def main(argv: list[str] | None = None) -> int:
     strict = args.return_on_unavailable
     if strict and not (
         args.reboot_bootloader
-        and (args.display or args.steamvr or args.turnip or args.vkd3d or args.hands)
+        and (
+            args.direct
+            or args.display
+            or args.steamvr
+            or args.turnip
+            or args.vkd3d
+            or args.hands
+        )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --turnip, --vkd3d or --hands"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -224,13 +295,32 @@ def main(argv: list[str] | None = None) -> int:
             args.capture_ufs is not None,
         )
     )
+    if args.direct:
+        if any(
+            (
+                args.feed_only,
+                args.login,
+                args.login_samples is not None,
+                args.display,
+                args.startup,
+                args.services,
+                args.steamvr,
+                args.turnip,
+                args.vkd3d,
+                args.audio,
+                args.hands,
+                args.capture_ufs is not None,
+            )
+        ):
+            parser.error("--direct permits only power and return observations")
+        login = False
     if args.feed_only and (login or args.reboot_bootloader):
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
     options = (
         {"strict": True}
-        if strict or args.display or args.capture_ufs is not None
+        if strict or args.direct or args.display or args.capture_ufs is not None
         else {}
     )
 
@@ -269,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             with opener as fd:
                 check = None
-                if strict or args.display or capture is not None:
+                if strict or args.direct or args.display or capture is not None:
                     connection = root_acm.connection(root_acm.direct_device(args.port))
                     endpoint = root_acm._endpoint(args.port, connection)
 
@@ -290,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
                 stage = "systemd status"
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
+                if args.direct:
+                    stage = "direct"
+                    if not observe_direct(fd):
+                        unavailable(stage, "display test did not pass")
                 if login:
                     delay = 30.0
                     count = args.login_samples or 2

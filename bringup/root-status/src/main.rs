@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
+#[cfg(feature = "display-test")]
+mod direct;
 mod display;
 mod login;
 mod power;
@@ -200,6 +202,11 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(feature = "display-test")]
+                    "FRICO_OS_DIRECT" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_DIRECT_V1 {id} {}", direct::snapshot())?;
+                    }
                     "FRICO_OS_STARTUP" => {
                         pending = None;
                         writeln!(tty, "FRICO_STARTUP_V1 {id} {}", early())?;
@@ -283,6 +290,10 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "display-test")]
+    if args == ["--display-supervisor"] {
+        return direct::supervise();
+    }
     if args == ["--startup-files"] || args == ["--startup-system"] {
         return startup::helper(&args[0]);
     }

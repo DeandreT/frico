@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=One Phoenix RAM display check
+ConditionPathExists=/run/frico-display-test.boot
+Requires=frico-pico4-panel.service
+After=frico-pico4-panel.service multi-user.target
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+User=steamos
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RuntimeDirectory=frico-display-test
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/usr/lib/frico/root-status --display-supervisor
+TimeoutStartSec=30s
+TimeoutStopSec=2s
+KillMode=control-group
+RemainAfterExit=yes
+Restart=no
+StandardOutput=null
+StandardError=null

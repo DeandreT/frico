@@ -26,6 +26,20 @@ import client
 
 
 class TransferCliTests(unittest.TestCase):
+    def test_direct_terminal_validation(self) -> None:
+        self.assertEqual(transfer._direct("passed 10 1 ? 90 3 1 2")["release"], 2)
+        self.assertEqual(transfer._direct("timeout 7 0 ? 90 1 1 1")["state"], "timeout")
+        for payload in (
+            "failed",
+            "passed 10 1 ? 90 3 1 1",
+            "unavailable extra",
+            "failed 10 1 ? 90 3 1 2",
+            "pending 7 0 -2147483649 90 1 1 1",
+            "failed 1 3 ? 0 0 0 0 extra",
+        ):
+            with self.assertRaises(ValueError):
+                transfer._direct(payload)
+
     def test_isolated_help_outside_checkout(self) -> None:
         script = Path(__file__).resolve().with_name("transfer.py")
         with tempfile.TemporaryDirectory() as cwd:
@@ -372,6 +386,74 @@ class RootAcmTests(RootAcmFixture):
 
     def test_bad_second_display_stops_before_power_and_return(self) -> None:
         self.display_trial(True)
+
+    def direct_trial(self, result: bytes, malformed: bool = False) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--direct", "--power", "--return-on-unavailable", "--reboot-bootloader"
+        )
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=starting"
+            )
+            for payload in (b"pending 7 0 ? 90 1 1 1", result):
+                self.reply(b"FRICO_DIRECT_V1 " + self.token(b"DIRECT") + b" " + payload)
+                if malformed and payload == result:
+                    return
+                data = (
+                    b"unknown/unknown/unknown/? " * 4
+                    + b"111?????? ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                    + b"boot-tail "
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?"
+                )
+                self.reply(b"FRICO_DISPLAY_V1 " + self.token(b"DISPLAY") + b" " + data)
+            self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=degraded"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        with (
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            patch.object(transfer, "time", wraps=time) as clock,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = lambda delay: time.sleep(min(delay, 0.05))
+            future = pool.submit(peer)
+            self.assertEqual(
+                transfer.main(args), 0 if result.startswith(b"passed") else 1
+            )
+            future.result()
+            opened.assert_called_once()
+        self.assertIn("display hold", output.getvalue())
+        self.assertEqual("root USB detached" in output.getvalue(), not malformed)
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_direct_failed_return(self) -> None:
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0")
+
+    def test_direct_unavailable_return(self) -> None:
+        self.direct_trial(b"unavailable")
+
+    def test_direct_timeout_return(self) -> None:
+        self.direct_trial(b"timeout 7 0 ? 90 1 1 1")
+
+    def test_direct_passed_return(self) -> None:
+        self.direct_trial(b"passed 10 1 ? 90 3 1 2")
+
+    def test_direct_malformed_stops(self) -> None:
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0 extra", True)
 
     def startup_trial(self, malformed: bool) -> None:
         (self.device / "devnum").write_text("17\n")
