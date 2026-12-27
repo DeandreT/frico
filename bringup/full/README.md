@@ -102,7 +102,9 @@ nonzero exit before return. Earlier results remain printed.
 For an intentional
 [trial return](../root-status/README.md#bootloader-return-for-a-future-full-root-trial),
 add `--reboot-bootloader` to the same invocation. It requests return last,
-after a fresh opt-in challenge. Confirm the next boot separately. A failed
+after a fresh opt-in challenge. The tty stays raw while the final write
+drains and the command waits up to 30 seconds for the original USB device
+to detach. A timeout exits nonzero. Confirm the next boot separately. A failed
 transfer or status query stops the command; there is no automatic reboot.
 
 `open_root` waits up to 10 seconds for enumeration and read/write access,
