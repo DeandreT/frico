@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::time::{Duration, Instant};
 
-pub fn open(pin: &str) -> io::Result<File> {
+pub fn open(pin: &str, monitor: &mut Option<super::battery::Monitor>) -> io::Result<File> {
     let dt = fs::read("/sys/firmware/devicetree/base/compatible")?;
     let compatible = |name: &[u8]| dt.split(|b| *b == 0).any(|v| v == name);
     let start = Instant::now();
@@ -25,6 +25,9 @@ pub fn open(pin: &str) -> io::Result<File> {
         compatible(b"pico,phoenix") && compatible(b"qcom,sm8250"),
         "wrong board",
     )?;
+    *monitor = Some(super::battery::Monitor::start(std::path::Path::new(
+        "/sys/class/power_supply/battery",
+    )));
     acm(start, pin)
 }
 

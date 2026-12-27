@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const PAYLOAD: [u8; 4096] = [0x45; 4096];
 
-fn sender(pin: &str, good: bool) -> io::Result<fs::File> {
+fn sender(pin: &str, good: bool, case: &str) -> io::Result<fs::File> {
     let start = Instant::now();
     while !std::path::Path::new("/dev/ttyACM0").exists() {
         require(start.elapsed().as_secs() < 15, "no guest ACM")?;
@@ -29,6 +29,25 @@ fn sender(pin: &str, good: bool) -> io::Result<fs::File> {
     let mut got = vec![0; hello.len()];
     tty.read_exact(&mut got)?;
     require(got == hello.as_bytes(), "bad greeting")?;
+    if matches!(case, "hot" | "empty") {
+        // Keep the ACM endpoint open and withhold the gzip stream. Only the
+        // independent monitor can respond before the first read times out.
+        std::thread::sleep(Duration::from_millis(250));
+        fs::create_dir("/battery")?;
+        eprintln!("ACM withholding stream");
+        if case == "hot" {
+            fs::write("/battery/temp", "591\n")?;
+        } else {
+            fs::write("/battery/capacity", "0\n")?;
+        }
+        std::thread::sleep(Duration::from_secs(12));
+        eprintln!("ACM missed emergency");
+        return Err(io::Error::other("poll timeout"));
+    }
+    if case == "collision" {
+        fs::create_dir("/battery")?;
+        fs::write("/battery/temp", "591\n")?;
+    }
     let mut data = PAYLOAD;
     if !good {
         data[0] ^= 1;
@@ -54,26 +73,46 @@ fn run() -> io::Result<()> {
         "dummy guest required",
     )?;
     let case = fs::read_to_string("/case")?;
-    let good = case == "good";
+    let good = matches!(case.as_str(), "good" | "boundary" | "handoff");
+    if case == "boundary" {
+        fs::create_dir("/battery")?;
+        fs::write("/battery/temp", "590\n")?;
+        fs::write("/battery/capacity", "1\n")?;
+    }
+    let monitor = Some(root::battery::Monitor::start(std::path::Path::new(
+        "/battery",
+    )));
     let pin = hex(&Sha256::digest(PAYLOAD));
     let expected = pin.clone();
-    let host = std::thread::spawn(move || sender(&expected, good));
+    let scenario = case.clone();
+    let host = std::thread::spawn(move || sender(&expected, good, &scenario));
     let result = root::stream_root(PAYLOAD.len() as u64, &pin, |pin| {
         root::transport::acm(Instant::now(), pin)
     });
     host.join().unwrap()?;
-    let disk = result.map_err(|error| {
-        root::stream_failure(error, || match case.as_str() {
-            "unsupported" => root::has_bootloader(b"bootloader-extra recovery\n\0"),
-            "virt" => root::phoenix_return_supported(),
-            _ => root::has_bootloader(b"recovery bootloader\n\0"),
-        })
-    })?;
+    let disk = match result {
+        Ok(disk) => disk,
+        Err(error) => {
+            eprintln!("ACM failure: {error}");
+            return Err(root::stream_failure(error, monitor, || {
+                match case.as_str() {
+                    "unsupported" => root::has_bootloader(b"bootloader-extra recovery\n\0"),
+                    "virt" => root::phoenix_return_supported(),
+                    _ => root::has_bootloader(b"recovery bootloader\n\0"),
+                }
+            }));
+        }
+    };
     require(
         good && fs::read(disk)? == PAYLOAD,
         "unexpected stream result",
     )?;
     eprintln!("ACM verified ACK and zram readback");
+    if case == "handoff" {
+        fs::create_dir("/battery")?;
+        fs::write("/battery/capacity", "0\n")?;
+    }
+    root::battery::finish(monitor);
     Ok(())
 }
 

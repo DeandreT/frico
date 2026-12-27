@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
+pub(crate) mod battery;
 mod storage;
 pub(crate) mod transport;
 
@@ -129,7 +130,12 @@ pub(crate) fn stream_root(
 
 // Only pass the outcome of the initial transfer here. Other stop reasons
 // must propagate directly to power_off, even when the transfer also failed.
-pub(crate) fn stream_failure(error: io::Error, supported: impl FnOnce() -> bool) -> io::Error {
+pub(crate) fn stream_failure(
+    error: io::Error,
+    monitor: Option<battery::Monitor>,
+    supported: impl FnOnce() -> bool,
+) -> io::Error {
+    battery::finish(monitor);
     if cfg!(feature = "trial-stream-return") && supported() {
         eprintln!("phoenix-root: transfer failed: {error}; requesting bootloader");
         // SAFETY: initramfs PID 1, fixed Linux reboot ABI and static C string.
@@ -188,14 +194,15 @@ fn boot() -> io::Result<()> {
         "root size",
     )?;
     let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    let mut monitor = None;
     let root = if persistent {
         require(kind == "btrfs", "persistent root format")?;
         storage::open(&fs::read_to_string("/state.spec")?, length)?
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
-        let root = match stream_root(length, pin, transport::open) {
+        let root = match stream_root(length, pin, |pin| transport::open(pin, &mut monitor)) {
             Ok(root) => root,
-            Err(error) => return Err(stream_failure(error, phoenix_return_supported)),
+            Err(error) => return Err(stream_failure(error, monitor, phoenix_return_supported)),
         };
         eprintln!("phoenix-root: verified {pin}");
         mount("tmpfs", "/ram", "tmpfs", 0, "mode=0755,size=3G")?;
@@ -271,6 +278,7 @@ fn boot() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     std::env::set_current_dir("/")?;
+    battery::finish(monitor);
     eprintln!("phoenix-root: exec systemd");
     Err(Command::new("/usr/lib/systemd/systemd")
         .env_clear()
@@ -311,10 +319,12 @@ mod tests {
     fn failed_greeting_reaches_the_same_power_off_fallback() {
         let error =
             stream_root(4096, "pin", |_| Err(io::ErrorKind::UnexpectedEof.into())).unwrap_err();
-        let error = stream_failure(error, || {
-            assert!(cfg!(feature = "trial-stream-return"));
+        let mut checked = false;
+        let error = stream_failure(error, None, || {
+            checked = true;
             false
         });
+        assert_eq!(checked, cfg!(feature = "trial-stream-return"));
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 

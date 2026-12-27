@@ -80,13 +80,28 @@ def run(kernel: Path, initrd: Path, case: str) -> None:
     reason = "guest-reset" if restart else "guest-shutdown"
     marker = {
         "good": b"ACM verified ACK and zram readback",
+        "boundary": b"ACM verified ACK and zram readback",
+        "hot": b"phoenix-root: stopped: battery above 59 C",
+        "empty": b"phoenix-root: stopped: empty battery",
+        "collision": b"phoenix-root: stopped: battery above 59 C",
+        "handoff": b"phoenix-root: stopped: empty battery",
         "trial": b"phoenix-root: transfer failed: root digest; requesting bootloader",
     }.get(case, b"phoenix-root: stopped: root digest")
     lines = console.splitlines()
+    before = {
+        "hot": b"ACM withholding stream",
+        "empty": b"ACM withholding stream",
+        "collision": b"ACM failure: root digest",
+        "handoff": b"ACM verified ACK and zram readback",
+    }.get(case)
     reboot = b"reboot: Restarting system with command 'bootloader'"
     restarts = [i for i, line in enumerate(lines) if b"Restarting system" in line]
     if (
         lines.count(marker) != 1
+        or (before is not None and before not in lines[: lines.index(marker)])
+        or b"ACM missed emergency" in console
+        or (not restart and b"requesting bootloader" in console)
+        or (case in ("good", "boundary") and b"phoenix-root: stopped:" in console)
         or len(restarts) != int(restart)
         or (
             restart
@@ -109,7 +124,18 @@ def main() -> None:
     args = parser.parse_args()
     entries = common(args.kernel)
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
-        for case in ("default", "unsupported", "virt", "trial", "good"):
+        for case in (
+            "default",
+            "unsupported",
+            "virt",
+            "trial",
+            "good",
+            "boundary",
+            "hot",
+            "empty",
+            "collision",
+            "handoff",
+        ):
             receiver = args.default if case == "default" else args.trial
             archive = encode_cpio_newc(
                 entries
