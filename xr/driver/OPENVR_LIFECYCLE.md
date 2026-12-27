@@ -84,6 +84,18 @@ Frame's compositor action manifest. This does not run the compositor or
 verify hardware, tracking or a visible click. Never stage this initramfs
 or host in a production image.
 
+Append `--panel` to run the standby control separately. PID 1 gives the
+synthetic `pico4-panel/bl_power` file the Frame `video` group (985) and
+compares mode 0644 with the [panel rule's](../../bringup/graphics/README.md)
+0664. Both children use UID 1000 with the same groups. The host supplies
+accelerometer and gyro samples and delivers enter/leave standby through
+`PollNextEvent` during `RunFrame`. Only the plugin writes the attribute
+after initialization. Require `PANEL PASS`: the denied case stays at `4`,
+and the writable case reads `0` at startup, `4` on standby, `0` on wake,
+`4` on another standby and `0` after cleanup. Check valid pose callbacks
+before standby and after wake. This covers driver requests only; the guest
+has no panel, compositor or system suspend.
+
 After HMD activation in each scenario, the host requests `IVRDisplayComponent_003`
 and compares its window and eye viewports with the
 [bonded Sharp modes](../../graphics/tests/fixtures/modes_pico4_full.txt).

@@ -48,6 +48,10 @@ cd "$box"
 mkdir -p tree/{usr/lib,dev/input,home,sys/class/remoteproc/remoteproc0}
 ln -s usr/lib tree/lib
 touch tree/frico-key-guest
+if [[ ${7:-} == --panel ]]; then
+    mkdir -p tree/sys/class/backlight/pico4-panel
+    printf 4 >tree/sys/class/backlight/pico4-panel/bl_power
+fi
 echo slpi > tree/sys/class/remoteproc/remoteproc0/name
 zig c++ -target aarch64-linux-gnu.2.39 -O2 -std=c++17 -fno-exceptions -fno-rtti \
     -isystem "$sdk" -isystem "$sdk/pico4-monado" -c "$here/headset_keys.cpp" -o test.o
@@ -66,4 +70,8 @@ timeout 90 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200
     -accel tcg,thread=multi -smp 2 -m 1024 -nodefaults -no-user-config -no-reboot \
     -display none -monitor none -serial stdio -nic none -kernel "$kernel" -initrd initrd \
     -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' | tee result
-grep -q '^HEADKEY PASS' result
+if [[ ${7:-} == --panel ]]; then
+    grep -q '^PANEL PASS' result
+else
+    grep -q '^HEADKEY PASS' result
+fi
