@@ -128,8 +128,17 @@ by default and waits up to ten seconds for a fresh, complete trial line.
 The beacon shows that PID 1 reached its reporting loop. USB descriptors
 and the beacon do not authenticate the peer.
 
-To request return, add `--reboot-bootloader`. This invocation must receive
-its own matching beacon first. A successful write confirms only that the host
-sent the request. Check the actual outcome separately. A timeout or
-disconnect is inconclusive. The ordinary diagnostic and full-root service
-use different products and protocols.
+To request return, add `--reboot-bootloader`. The command asserts DTR and
+RTS, discards queued input and waits for its own matching beacon. It sends
+the LF-terminated request. PID 1 reads once per 200 ms tick. If the write
+has drained and the trial is still present after one second, the command
+discards queued input again. It retries once only on a new complete beacon
+within the next second and a matching device and tty on the same connection.
+The retry message means the first attempt had no observed detach.
+
+The same tty stays raw with echo off while Linux drains pending writes
+(up to two seconds) and the command watches for the original USB device to
+detach (ten seconds total after writing). A tty hangup alone is insufficient.
+If the device stays present, the command exits nonzero. Even an observed
+detach leaves the next boot unconfirmed. The ordinary diagnostic and
+full-root service use different products and protocols.

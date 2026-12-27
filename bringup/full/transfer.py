@@ -2,12 +2,16 @@
 """Feed a temporary Phoenix root and observe startup on one direct USB port."""
 
 import argparse
+from array import array
+import fcntl
 import json
+import os
 from pathlib import Path
 import re
 import sys
 import termios
 import time
+import tty
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -17,6 +21,38 @@ from wait_root import wait_root
 
 sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
+
+_RETURN_SECONDS = 30.0
+
+
+def _return(fd: int, port: str) -> str:
+    # The paired client restores the incoming tty mode immediately after
+    # writing the challenged command. Keep that mode raw until USB removal.
+    device = root_acm._SYS / "bus/usb/devices" / port
+    generation = device.stat().st_ino
+    original = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd, termios.TCSANOW)
+        state = client.reboot_bootloader(fd)
+        start = time.monotonic()
+        queued = array("i", [1])
+        while True:
+            try:
+                if device.stat().st_ino != generation:
+                    return state
+            except FileNotFoundError:
+                return state
+            elapsed = time.monotonic() - start
+            if queued[0] and os.isatty(fd):
+                fcntl.ioctl(fd, termios.TIOCOUTQ, queued)
+                if queued[0] and elapsed >= 2:
+                    raise TimeoutError("root return output did not drain")
+            if elapsed >= _RETURN_SECONDS:
+                raise TimeoutError("root USB still present; return unconfirmed")
+            time.sleep(0.05)
+    finally:
+        if os.isatty(fd):
+            termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,10 +182,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(client.hands(fd)), flush=True)
                 if args.reboot_bootloader:
                     stage = "bootloader request"
-                    state = client.reboot_bootloader(fd)
+                    state = _return(fd, args.port)
                     print(
                         f"Bootloader request sent (prior state={state}); "
-                        "verify the next boot separately",
+                        "root USB detached; verify the next boot separately",
                         flush=True,
                     )
     except (

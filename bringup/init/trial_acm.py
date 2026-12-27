@@ -2,6 +2,7 @@
 """Observe the running Phoenix bootloader trial on a direct Linux USB port."""
 
 import argparse
+from array import array
 import fcntl
 import os
 from pathlib import Path
@@ -16,6 +17,9 @@ import tty
 _SYS = Path("/sys")
 _BEACON = b"FRICO_TRIAL PID1 board=phoenix pid=1 udc=configured return=bootloader\n"
 _RETURN = b"FRICO_PID1_REBOOT_BOOTLOADER\n"
+_DRAIN_SECONDS = 2.0
+_DETACH_SECONDS = 10.0
+_RETRY_AFTER = 1.0
 
 
 def _node(name: str) -> Path:
@@ -88,6 +92,16 @@ def _observe(fd: int, deadline: float) -> None:
     raise TimeoutError("no complete trial PID 1 beacon")
 
 
+def _assert_lines(fd: int) -> None:
+    mask = termios.TIOCM_DTR | termios.TIOCM_RTS
+    lines = array("i", [mask])
+    fcntl.ioctl(fd, termios.TIOCMBIS, lines)
+    lines[0] = 0
+    fcntl.ioctl(fd, termios.TIOCMGET, lines)
+    if lines[0] & mask != mask:
+        raise OSError("trial ACM did not assert DTR and RTS")
+
+
 def _request(fd: int) -> None:
     deadline = time.monotonic() + 2
     pending = _RETURN
@@ -101,18 +115,75 @@ def _request(fd: int) -> None:
         pending = pending[written:]
 
 
+def _wait_return(fd: int, port: str, endpoint: tuple[Path, int, int]) -> None:
+    device = _SYS / "bus/usb/devices" / port
+    start = time.monotonic()
+    drain_start = start
+    retry = True
+    # Linux cdc_acm counts outstanding writes in TIOCOUTQ. tcdrain itself
+    # has no deadline, even on a nonblocking descriptor.
+    queued = array("i", [0])
+    draining = True
+    while True:
+        try:
+            if device.stat().st_ino != endpoint[2]:
+                return
+        except FileNotFoundError:
+            return
+        if draining:
+            try:
+                fcntl.ioctl(fd, termios.TIOCOUTQ, queued)
+            except OSError:
+                if os.isatty(fd):
+                    raise
+                # Hangup may precede sysfs removal. It alone proves nothing.
+                draining = False
+            else:
+                draining = queued[0] != 0
+        elapsed = time.monotonic() - start
+        if draining and time.monotonic() - drain_start >= _DRAIN_SECONDS:
+            raise TimeoutError("trial return output did not drain")
+        if elapsed >= _DETACH_SECONDS:
+            raise TimeoutError(
+                "trial still present after return request; delivery unconfirmed"
+            )
+        if retry and not draining and elapsed >= _RETRY_AFTER and os.isatty(fd):
+            # Five receive ticks have passed. Old beacons queued during the
+            # write cannot authorize a second attempt.
+            retry = False
+            try:
+                termios.tcflush(fd, termios.TCIFLUSH)
+                _observe(fd, min(start + _DETACH_SECONDS, time.monotonic() + 1))
+            except (OSError, termios.error):
+                # A late disconnect still needs independent USB removal.
+                continue
+            if _endpoint(port) != endpoint:
+                raise ValueError("trial connection changed before retry")
+            print(
+                "Fresh trial beacon; retrying return once.", file=sys.stderr, flush=True
+            )
+            _request(fd)
+            drain_start = time.monotonic()
+            draining = True
+        time.sleep(0.02 if draining else 0.05)
+
+
 def observe(port: str, *, request_return: bool = False, timeout: float = 10) -> None:
     endpoint = _endpoint(port)
     node, dev, _ = endpoint
     fd = os.open(node, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
     try:
-        if os.fstat(fd).st_rdev != dev or _endpoint(port) != endpoint:
+        if os.fstat(fd).st_rdev != dev:
             raise ValueError("trial connection changed during open")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.ioctl(fd, termios.TIOCEXCL)
         original = termios.tcgetattr(fd)
         try:
             tty.setraw(fd, termios.TCSANOW)
+            if _endpoint(port) != endpoint:
+                raise ValueError("trial connection changed during open")
+            if request_return:
+                _assert_lines(fd)
             termios.tcflush(fd, termios.TCIFLUSH)
             _observe(fd, time.monotonic() + timeout)
             print(_BEACON.decode("ascii"), end="", flush=True)
@@ -120,7 +191,11 @@ def observe(port: str, *, request_return: bool = False, timeout: float = 10) -> 
                 if _endpoint(port) != endpoint:
                     raise ValueError("trial connection changed before request")
                 _request(fd)
-                print("Return request sent; next boot unconfirmed.", flush=True)
+                _wait_return(fd, port, endpoint)
+                print(
+                    "Return requested; trial USB detached; next boot unconfirmed.",
+                    flush=True,
+                )
         finally:
             # A hung-up tty cannot be restored; keep the disconnect diagnostic.
             if os.isatty(fd):

@@ -12,6 +12,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest.mock import patch
@@ -188,17 +189,22 @@ class RootAcmTests(RootAcmFixture):
             )
             request = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
             self.assertEqual(self.read(len(request)), request)
+            time.sleep(0.1)
+            self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
+            self.link.unlink()
 
         with (
             patch("builtins.input", ready),
-            patch.object(transfer, "time") as clock,
+            patch.object(transfer, "time", wraps=time) as clock,
             patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
             patch.object(feed, "feed", wraps=feed.feed) as sender,
             patch.object(client, "_query", wraps=client._query) as queries,
             redirect_stdout(io.StringIO()) as output,
             ThreadPoolExecutor(1) as pool,
         ):
-            clock.sleep.side_effect = elapsed.append
+            clock.sleep.side_effect = lambda delay: (
+                elapsed.append(30) if delay == 30 else time.sleep(delay)
+            )
             result = pool.submit(peer)
             self.assertEqual(transfer.main(args), 0)
             result.result()
@@ -225,6 +231,7 @@ class RootAcmTests(RootAcmFixture):
             '"left": "unknown"',
             '"right": "away"',
             "Bootloader request sent",
+            "root USB detached",
         ):
             self.assertIn(marker, text)
         self.assertFalse(select.select([self.master], [], [], 0)[0])
@@ -344,6 +351,34 @@ class RootAcmTests(RootAcmFixture):
             result.result()
         self.assertIn("systemd status", error.getvalue())
         self.assertNotIn("systemd state=", output.getvalue())
+
+    def test_transfer_return_without_detach(self) -> None:
+        args = self.command("--reboot-bootloader")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            token = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running"
+            )
+            request = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+            self.assertEqual(self.read(len(request)), request)
+
+        with (
+            patch.object(transfer, "_RETURN_SECONDS", 0.15),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            result.result()
+        self.assertIn("root USB still present", error.getvalue())
+        self.assertNotIn("request sent", output.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
 
     def test_transfer_unsupported_return_has_no_fallback(self) -> None:
         args = self.command("--reboot-bootloader")
