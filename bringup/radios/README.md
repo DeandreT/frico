@@ -36,3 +36,5 @@ Bluetooth pairing still require a headset.
 
 For a separate offline BlueZ connection and adapter persistence check, see
 the [Bluetooth H4 guest](bluetooth/).
+The [UHID control](uhid/) checks gamepad report handling and active-user
+evdev access independently of Bluetooth.
