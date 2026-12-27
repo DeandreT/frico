@@ -101,12 +101,17 @@ startup. The Btrfs packer lets PipeWire start before SteamVR. The
 [audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
 explicit microphone mute across wear transitions.
 
-### Optional Basalt shutdown repair
+### Recommended Basalt shutdown repair
 
-For either profile, append the following layer to `common` before packing.
+For new streamed and installed builds, append this layer to `common` before
+packing. A full IMU queue can hang the stock tracker during shutdown.
+To reproduce the stock library, skip this block and use `common` unchanged.
+
 Set `BASALT` to a private directory containing the [repaired ARM64
 library](https://github.com/DeandreT/frico/blob/274bacbf6b934a26bf34b9bf1213e2c4f449a566/xr/driver/basalt/README.md)
-and its `LICENSE` and `NOTICE`. This example selects the verified build.
+and its `LICENSE` and `NOTICE`. The SHA-256 below identifies the tested
+build. For an independent rebuild, first qualify its dependencies, motion
+and full-queue shutdown, then substitute that build's verified digest.
 
 ```bash
 fix="$WORK/basalt-stop"
