@@ -18,6 +18,8 @@ On a separate visit, Fastboot reported `boot` at 96 MiB, `recovery` at 100 MiB, 
 
 **Subsequent #531 attempt: `unknown command` at write.** In a changed bootloader environment, the loader acknowledged the full diagnostic download, then returned `unknown command` at the write stage. There was no write acknowledgment, retry or restoration flash. This response differs from the retail authorization refusal. Its cause remains unknown.
 
+**Separate #531 RAM boot: `unknown command` at boot.** The changed environment reported a 768 MiB download limit. Fastboot acknowledged the full 81,383,424-byte transfer, then rejected `boot` with `unknown command`. The client exited with status 1. There was no boot acknowledgment, retry or flash request. The earlier #531 write attempt tested a different command. Neither response explains the cause.
+
 After each #531 failure, the operator confirmed that Fastboot responded and issued one ordinary reboot. No restoration image was sent. Authorized ADB confirmed `sys.boot_completed=1` on Android 10, PICO OS 5.13.8 (b10102). The build fields and AVB digest, algorithm and size matched the pre-trial readings. The device still reported unlocked and orange. This verifies an operational Android return. Without partition readback, whether any `boot` bytes changed remains unknown.
 
 If a write fails, preserve the Fastboot connection while assessing recovery. Keep a [private Fastboot receipt](../bringup/image/README.md#private-fastboot-receipts) with the last acknowledged step, failure stage, sanitized reason, device `INFO` and client exit status. If ADB times out after reboot, check whether an existing authorized ADB server already owns the USB interface. A timeout alone does not establish an `unauthorized` response.
