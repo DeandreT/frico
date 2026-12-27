@@ -149,7 +149,10 @@ the paired `boot.img` temporarily if supported. Replacing `boot` changes
 normal startup; the design needs no writes to `recovery`, `dtbo`, `vbmeta`,
 firmware, calibration or GPT. See [recovery risks](../../docs/pico4-stock-restore.md).
 
-Before first mount, use `--readback` on a private regular-file capture
+Before first mount, the optional [read-only state verifier](../install/STATE-CHECK.md)
+can compare the staged state prefix locally when an independent authorized
+boot handoff is available. It cannot check the installed boot image.
+For independent captures, use `--readback` on a private regular-file capture
 starting at byte zero of each partition. It checks the exact image prefix
 including zeros, ignores trailing partition padding and identifies the
 first mismatching chunk. The UFS reference exporter does **not** capture

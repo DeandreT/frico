@@ -6,9 +6,11 @@ import gzip
 import lzma
 import os
 from pathlib import Path
+import select
 import stat
 import subprocess
 import tempfile
+import time
 
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 
@@ -17,7 +19,7 @@ MIB = 1 << 20
 ROLES = ("userdata", "recovery", "dtbo", "vbmeta", "boot", "bootbak")
 
 
-def archive(kernel: Path, helper: Path) -> bytes:
+def archive(kernel: Path, helper: Path, plan: bytes | None = None) -> bytes:
     modules = kernel / "usr/lib/modules" / VERSION
     entries = [CpioEntry(p, stat.S_IFDIR | 0o755) for p in ("sys", "dev", "proc")]
     entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
@@ -25,6 +27,9 @@ def archive(kernel: Path, helper: Path) -> bytes:
         "busybox": (kernel / "usr/bin/busybox").read_bytes(),
         "check": helper.read_bytes(),
     }
+    if plan is not None:
+        files["state.plan"] = plan
+        files["state.ticket"] = b"T" * 16
     script = [
         "#!/busybox sh",
         "set -eu",
@@ -50,9 +55,74 @@ def archive(kernel: Path, helper: Path) -> bytes:
     return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
 
 
-def exercise(work: Path, kernel: Path, helper: Path) -> None:
+def check_guest(command: list[str], work: Path, success: bool) -> None:
+    from state_check import observe
+
+    deadline = time.monotonic() + 90
+    with subprocess.Popen(
+        command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as guest:
+        try:
+            assert guest.stdout and guest.stdin
+            reader = guest.stdout.fileno()
+            log = bytearray()
+            while not log.endswith(b"CHECK_READY\n"):
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([reader], [], [], left)[0]:
+                    raise TimeoutError("guest verifier did not start")
+                chunk = os.read(reader, 4096)
+                if not chunk:
+                    raise RuntimeError(log[-512:].decode(errors="replace"))
+                log.extend(chunk)
+            seen: list[bool] = []
+            result = observe(
+                reader,
+                guest.stdin.fileno(),
+                b"T" * 16,
+                True,
+                seen.append,
+                min(10, deadline - time.monotonic()),
+            )
+            os.set_blocking(reader, True)
+            out, _ = guest.communicate(timeout=deadline - time.monotonic())
+            if (
+                guest.returncode
+                or seen != [success]
+                or result != success
+                or b"MULTILUN_PASS" not in out
+            ):
+                raise RuntimeError("wrong guest verdict or return request")
+        finally:
+            if guest.poll() is None:
+                guest.kill()
+
+
+def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) -> None:
     init = work / "init.gz"
-    init.write_bytes(archive(kernel, helper))
+    raw = None
+    state = bytearray()
+    if case is not None:
+        from installer import plan
+
+        # Same ext4 identity in every case. Only a full prefix check can
+        # distinguish the interrupted transfer and the two corruptions.
+        state = bytearray(b"A" * (4 * MIB) + bytes(4 * MIB) + b"B" * 4096)
+        state[1080:1082] = b"\x53\xef"
+        state[1128:1144] = b"U" * 16
+        source = work / "state.ext4"
+        source.write_bytes(state)
+        rows = "".join(
+            f"sd{chr(97 + i)} 1 2048 {20480 if i == 0 else 4096} {'other' if role == 'bootbak' else role}\n"
+            for i, role in enumerate(ROLES)
+        )
+        raw = plan(source, False, rows.encode(), b"U" * 16)
+        if case == "partial":
+            state[2 * MIB :] = b"P" * (len(state) - 2 * MIB)
+        elif case == "zero":
+            state[5 * MIB] = 1
+        elif case == "data":
+            state[-1] ^= 1
+    init.write_bytes(archive(kernel, helper, raw))
     command = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -81,13 +151,14 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
         "-append",
         "rdinit=/init console=ttyAMA0 loglevel=5 panic=-1",
         "-device",
-        "ufs,id=ufs0,serial=FRICO-FIXTURE",
+        "ufs,id=ufs0,addr=1,serial=FRICO-FIXTURE",
     ]
     expected = {}
     for lun, role in enumerate(ROLES):
         disk = work / f"lun{lun}.raw"
+        length = 10 if case is not None and lun == 0 else 2
         with disk.open("xb") as f:
-            f.truncate(4 * MIB)
+            f.truncate((length + 2) * MIB)
         # LBAs here are 4096 bytes. Every disk has the same partition
         # number and range so a lookup that ignores the LUN cannot pass.
         subprocess.run(
@@ -99,16 +170,19 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
                 "--no-tell-kernel",
                 disk,
             ],
-            input=f"label: gpt\nstart=256,size=512,name={role}\n",
+            input=f"label: gpt\nstart=256,size={length * 256},name={role}\n",
             text=True,
             check=True,
             stdout=subprocess.DEVNULL,
         )
         with disk.open("r+b") as f:
             f.seek(MIB)
-            f.write(bytes([lun + 1]) * (2 * MIB))
+            f.write(bytes([lun + 1]) * (length * MIB))
+            if case is not None and lun == 0:
+                f.seek(MIB)
+                f.write(state)
         image = bytearray(disk.read_bytes())
-        if role == "userdata":
+        if role == "userdata" and case is None:
             image[MIB : MIB + 4096] = b"\x33" * 4096
             image[MIB + 1080 : MIB + 1082] = b"\x53\xef"
             image[MIB + 1128 : MIB + 1144] = b"\x42" * 16
@@ -121,6 +195,13 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
                 f"ufs-lu,bus=ufs0,drive=d{lun},lun={lun}",
             ]
         )
+    if case is not None:
+        check_guest(command, work, case == "complete")
+        for disk, image in expected.items():
+            if disk.read_bytes() != image:
+                raise RuntimeError("verifier changed backing file")
+        print(f"{case}: expected verdict and unchanged disks")
+        return
     result = subprocess.run(
         command,
         check=False,
@@ -143,12 +224,23 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--state-check",
+        action="store_true",
+        help="use the guest-fixture state_check helper",
+    )
     for name in ("kernel", "helper", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(dir=args.work) as tmp:
-        exercise(Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve())
+    cases: list[str | None] = (
+        ["complete", "partial", "zero", "data"] if args.state_check else [None]
+    )
+    for case in cases:
+        with tempfile.TemporaryDirectory(dir=args.work) as tmp:
+            exercise(
+                Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve(), case
+            )
 
 
 if __name__ == "__main__":
