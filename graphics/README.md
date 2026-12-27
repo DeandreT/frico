@@ -8,6 +8,44 @@ Using upstream Khronos Vulkan 1.2+ and Linux DRM UAPI / sysfs interfaces (with n
 2. Separates offscreen GPU readiness (`gpu_offscreen_ready`), live advertised native-mode verification (`live_display_mode_advertised`), combined gate (`hardware_ready`), and physical panel scanout (`scanout_verified`, always `false`), preventing software fallbacks, Qualcomm KGSL, non-A650 GPUs, or offline fixtures from producing a false hardware pass.
 3. Validates and selects published Sharp `LS026B3SA` bonded dual-DSI `90 Hz` / `72 Hz` modes non-mutatingly from opt-in live DRM UAPI (`--drm-card`), opt-in `VK_KHR_display` (`--probe-vk-display`), read-only DRM sysfs (`--drm-sysfs-dir`), or offline mode-timing fixtures (`--modes-file`).
 
+## Separate RAM-only presentation control
+
+`bash graphics/native/build.sh arm64-display-test "$OUT"` builds the private
+`display-test-aarch64` binary with the same offline toolchain as `arm64`.
+Only the isolated RAM profile may install it as `/usr/lib/frico/display-test`.
+The normal checker has no display activation switch. The control uses the
+system `libdrm.so.2`, `libvulkan.so.1` and Turnip. No guest ICD is suitable.
+
+The supervisor runs it once with `--phoenix-ram-display-test` and a pipe.
+The service must exclude graphical login, SteamVR and standalone Monado for
+the whole trial. The helper independently checks its boot marker, credentials,
+service cgroup, environment, session state, Phoenix DT, idle MSM DSI connector
+and DRM master status. It never requests a master takeover. Only an A650
+matching both DRM nodes may acquire the display.
+
+At 4320×2160 and 90 Hz the control copies the same gray cross on black to both
+eyes. It waits for the first present and verifies the current encoder, CRTC,
+mode and framebuffer before holding for eight seconds. It then presents black,
+waits again and releases the display. Pixel values do not certify luminance.
+The helper never commands the backlight. A failed wait stops submission;
+if a driver hangs, the independent service timeout can interrupt cleanup.
+Only an observer can confirm what appeared in the lenses.
+
+Each pipe line is `FRICO_PRESENT_V1 stage reason vk hz ack kms release`.
+`vk` is a signed Vulkan result or `?`. The stages, starting at zero, are
+gate, node, master, display, surface, swapchain, pattern, hold, black, cleanup
+and done. Reasons from zero are progress, pass, gate, hardware, access, busy,
+unsupported, Vulkan, timeout, KMS, cleanup and I/O. `hz` is zero until mode
+selection. `ack` combines completed pattern (1) and black (2) waits. `kms`
+is unchecked (0), active (1) or mismatch (2). Release is unacquired (0),
+acquired (1), released (2) or failed (3). Require successful exit **and**
+`FRICO_PRESENT_V1 10 1 ? 90 3 1 2`. An interrupted stream is inconclusive.
+
+For device-free unit tests use `cargo +nightly nextest run --offline --locked
+--manifest-path graphics/native/Cargo.toml --features display-test --bin display-test`
+with an isolated target directory. These checks cover policy, pixel content
+and result sequencing. They never open a graphics device.
+
 ## Packaged vkd3d-proton prerequisites
 
 `frico-gfx-check --vkd3d-status` queries the selected Linux adapter without

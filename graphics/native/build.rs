@@ -65,6 +65,11 @@ fn main() {
         .write_to_file(output.join("gfx_abi.rs"))
         .expect("write graphics bindings");
     let mut compiler = cc::Build::new();
+    if env::var_os("CARGO_FEATURE_DISPLAY_TEST").is_some() {
+        let kms = src.join("src/proof/kms.c");
+        println!("cargo:rerun-if-changed={}", kms.display());
+        compiler.file(kms);
+    }
     compiler.std("c11").file(src.join("abi.c"));
     if let Some(include) = env::var_os("GFX_VULKAN_INCLUDE_ROOT") {
         compiler.include(include);
