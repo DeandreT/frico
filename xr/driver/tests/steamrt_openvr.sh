@@ -11,6 +11,10 @@ export STEAM_COMPAT_EMULATOR="$HOME/local-fex/emulator.json"
 export STEAM_COMPAT_MACHINE_ARCHITECTURE=aarch64-linux-gnu
 export STEAM_COMPAT_GRAPHICS_PROVIDER="$root/graphics_provider.json"
 export PRESSURE_VESSEL_FILESYSTEMS_RO=/opt/steamvr:/run/frico-display-guest
+if [[ -f /run/pico-haptics ]]; then
+    [[ -f /run/pico-test && -f /run/pico_game_actions.json && ! -e motor-ready ]]
+    PRESSURE_VESSEL_FILESYSTEMS_RO+=:/run/pico-haptics
+fi
 mkdir -m 700 local-fex
 cp /run/emulator.json "$STEAM_COMPAT_EMULATOR"
 cp /run/fex-openvr .
@@ -87,6 +91,10 @@ while kill -0 "$runtime" 2>/dev/null; do
                 mapped "$server" /run/sensors.so
                 grep -Fq '/run/sensors.so' "$app/maps" && exit 1
                 echo PICO-SERVER-SENSORS
+                if [[ -f /run/pico-haptics ]]; then
+                    grep -Fq '/run/sensors.so' "$server/maps"
+                    echo "${app##*/}" >motor-ready
+                fi
             fi
             echo "LIVE app=$app $ns server=$server"
             awk '/\/(FEX|fex-openvr|vrclient.so|libopenvr_api.so)$/ && !seen[$6]++ {print "MAP", $6}' "$app/maps"

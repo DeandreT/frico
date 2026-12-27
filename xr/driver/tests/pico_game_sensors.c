@@ -14,6 +14,11 @@ void pico4_station_get_controller(struct pico4_station *s, enum pico4_station_ha
 
 int pico4_station_motor(struct pico4_station *s, enum pico4_station_hand hand,
                         unsigned level, unsigned duration_ms) {
+    if (!access("/run/pico-haptics", F_OK)) {
+        // Terminal sink only. No transport, device access or acknowledgement.
+        fprintf(stderr, "INERT-MOTOR %d %d %u %u\n", getpid(),
+                s == (struct pico4_station *)&station ? (int)hand : -1, level, duration_ms);
+    }
     return -ENODEV;
 }
 

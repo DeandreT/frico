@@ -19,6 +19,43 @@ extern void VR_ShutdownInternal(void);
 extern void *VR_GetGenericInterface(const char *, EVRInitError *);
 extern bool VR_GetRuntimePath(char *, uint32_t, uint32_t *);
 
+#ifdef FRICO_PICO_HAPTICS
+#if !defined(FRICO_PICO_ACTIONS) || !defined(__linux__) || !defined(__x86_64__) || defined(FRICO_WMR_ACTIONS)
+#error Only the isolated Linux x86-64 PICO observer supports inert feedback
+#endif
+static bool feedback(struct VR_IVRInput_FnTable *input, VRInputValueHandle_t left,
+                     VRInputValueHandle_t right) {
+    // The outer observer grants this PID only after verifying live mappings.
+    if (access("/run/pico-haptics", F_OK)) return false;
+    FILE *file = fopen("/home/steamos/motor-ready", "r");
+    if (!file) return false;
+    int pid = 0;
+    int fields = fscanf(file, "%d", &pid);
+    fclose(file);
+    if (fields != 1 || pid != getpid()) return false;
+    VRActionHandle_t pulse = 0, unbound = 0;
+    if (input->GetActionHandle("/actions/test/out/pulse", &pulse) ||
+        input->GetActionHandle("/actions/test/out/unbound", &unbound) ||
+        !pulse || !unbound || pulse == unbound) return false;
+
+    // API acceptance alone cannot establish delivery, including for the
+    // declared output with no binding. Give each request a distinct pulse.
+    EVRInputError error = input->TriggerHapticVibrationAction(unbound, 0, .0625f, 100, .25f, left);
+    printf("HAPTIC unbound result=%d\n", error);
+    if (error && error != EVRInputError_VRInputError_InvalidDevice &&
+        error != EVRInputError_VRInputError_NoData) return false;
+    usleep(300000);
+    error = input->TriggerHapticVibrationAction(pulse, 0, .125f, 100, .5f, left);
+    printf("HAPTIC left result=%d\n", error);
+    if (error) return false;
+    usleep(300000);
+    error = input->TriggerHapticVibrationAction(pulse, 0, .0625f, 100, .75f, right);
+    printf("HAPTIC right result=%d\n", error);
+    usleep(300000);
+    return !error;
+}
+#endif
+
 #if defined(FRICO_WMR_ACTIONS) || defined(FRICO_PICO_ACTIONS)
 #include "wmr_actions.h"
 #endif
@@ -149,6 +186,9 @@ int main(void) {
 #ifdef FRICO_PICO_ACTIONS
         ok = version && !strcmp(version, "2.17.10") && hands &&
              observe_actions(sys, input, left, right);
+#ifdef FRICO_PICO_HAPTICS
+        if (ok) ok = feedback(input, left, right);
+#endif
 #else
 #ifdef FRICO_WMR_ACTIONS
         bool actions = hands && observe_actions(sys, input, left, right);

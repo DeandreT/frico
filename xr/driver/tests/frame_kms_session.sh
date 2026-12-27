@@ -166,6 +166,10 @@ fi
 launch=0
 wait "$launcher" || launch=$?
 echo "FRAME-STARTUP $launch"
+if [[ -f /run/pico-haptics ]]; then
+    grep '^HAPTIC ' app.log || :
+    grep '^INERT-MOTOR ' startup.log || :
+fi
 if [[ $tool == vrserver ]]; then
     grep -Ei 'assertion|abort|fatal|terminate called|corrupt' startup.log | tail -10 || :
     grep -E 'Pulse context ready|Uninitializing Pulse Audio|Finished cleaning up audio defaults|has initiated a quit all|Shutting down server after' "$logs/vrserver.txt" || :
@@ -199,6 +203,18 @@ if [[ $tool == vrserver ]]; then
     if [[ ! -f /run/passive-stop ]]; then
         [[ ${shutdown:-1} == 0 ]] || exit 17
         grep -q 'vrstartup has initiated a quit all' "$logs/vrserver.txt" || exit 18
+    fi
+    if [[ -f /run/pico-haptics ]]; then
+        [[ -f /run/pico-test && -f /run/pico_game_actions.json && ! -f /run/passive-stop ]]
+        grep -q '^HAPTIC unbound result=' app.log
+        grep -qx 'HAPTIC left result=0' app.log
+        grep -qx 'HAPTIC right result=0' app.log
+        # Compare the entire server lifetime, including negative and quit.
+        # PICO truncates amplitude * 255 and duration in milliseconds.
+        server=$(cat server-pid)
+        [[ $(grep '^INERT-MOTOR ' startup.log) == \
+            "INERT-MOTOR $server 1 127 125"$'\n'"INERT-MOTOR $server 2 191 62" ]]
+        echo FRAME-PICO-HAPTICS-PASS
     fi
     echo FRAME-SERVER-CONTROL-PASS
 else
