@@ -10,24 +10,34 @@ session data, generated files and console logs private.
 
 ## Prepare
 
-From the repository root, set `WORK` to a new private working directory and
+For both standard PICO 4 profiles, use Bash at the repository root. Set
+`WORK` to a new absolute private directory outside the checkout and export
 `FRICO_RS_BIN` to the paired Rust artifact verifier. Use a pinned native bundle,
 its matching board-layer export and the independently recorded manifest digest.
 `ROOT` is a whole aligned filesystem image (up to 6 GiB), **not** a disk with a
 partition table. The Btrfs profile assumes the Frame recovery root, subvolume 5.
 
-```sh
+```bash
+set -euo pipefail
 umask 077
 export PYTHONPATH=vm:native/src:system/src:board:target/src:steamframe/src:src:.
-export CARGO_TARGET_DIR="$WORK/target"
 RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
   cargo +nightly build --manifest-path bringup/full/Cargo.toml \
-  --target aarch64-unknown-linux-musl --locked --offline --release
+  --target-dir "$WORK/target" --target aarch64-unknown-linux-musl --locked --offline --release
+INIT="$WORK/target/aarch64-unknown-linux-musl/release/phoenix-root"
+```
+
+Follow [standard PICO 4 assembly](ASSEMBLY.md) in the same shell to stage
+the inputs and define `common`. The session layer alone omits the Frame
+driver, providers and hardware services. For [persistent state](PROVISION.md)
+skip the next block.
+
+## Streamed media
+
+```bash
 gzip -1nc "$ROOT" > "$WORK/root.gz"
-python3 bringup/full/pack.py --bundle "$BUNDLE" --layer "$LAYER" \
-  --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \
-  --init "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-root" \
-  --firmware "$FIRMWARE_STAGE" --overlay "$SESSION" --output "$WORK/media"
+python3 bringup/full/pack.py "${common[@]}" \
+  --overlay bringup/memory/overlay --output "$WORK/media"
 ```
 
 Use Python 3.12+, AOSP `mkbootimg` and `unpack_bootimg`. By default the loader
@@ -53,8 +63,8 @@ gadget on the controller already bound to the initramfs ACM function.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
 applications and swap. All volatile changes disappear on shutdown.
 
-For the Frame client's first unpack, add `--overlay bringup/memory/overlay`
-to use a [compressed writable home](../memory/README.md) in RAM. The stock
+For the Frame client's first unpack, the command above uses a
+[compressed writable home](../memory/README.md) in RAM. The stock
 home creator and client updater still run against `/home`.
 
 The [Frame startup policy](frame-session.md) also excludes Frame-only board

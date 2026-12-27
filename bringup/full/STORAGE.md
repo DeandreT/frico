@@ -9,19 +9,17 @@ For measured sizing, game space, transport and readback, see
 
 ## Build a pair
 
-Follow the [build setup](README.md#prepare), skipping the gzip stream. Add
+Follow the [build setup](README.md#prepare) and define `common` using
+[standard PICO 4 assembly](ASSEMBLY.md), skipping the gzip stream. Add
 `--state-gib` to the Btrfs pack command. For example, with `mkfs.ext4`
 from e2fsprogs and GNU `cp`:
 
-```sh
-python3 bringup/full/pack.py --bundle "$BUNDLE" --layer "$LAYER" \
-  --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \
-  --init "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-root" \
+```bash
+python3 bringup/full/pack.py "${common[@]}" \
   --state-gib 8 --output "$WORK/local"
 ```
 
-Use the matching firmware and session overlays as needed. Omit the
-compressed-home overlay: it would cover the persistent home. The example
+Omit the compressed-home overlay: it would cover the persistent home. The example
 size is for a storage test. With a 5 GiB root, the 8 GiB test pair fell
 short of the [Steam setup budget](PROVISION.md#create-and-inspect-the-pair)
 before any games. Budget for the root, ext4 metadata, the verity tree,

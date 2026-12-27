@@ -44,11 +44,11 @@ full logical size on the target.
 
 ## Create and inspect the pair
 
-Build `phoenix-root` from this checkout. Use the same verified whole Valve
-Btrfs `ROOT`, board bundle, layer and runtime inputs as the temporary test.
-Omit the temporary compressed-home overlay and guest test services. Use the
-current packer's [Frame hardware exclusions](frame-session.md) for BLE,
-FPGA programming and resume, and Deckard boot images.
+Use [Prepare](README.md#prepare) and [standard PICO 4 assembly](ASSEMBLY.md)
+to build `phoenix-root` and define the Bash array `common`. Use the same
+verified whole Valve Btrfs `ROOT`, board bundle and runtime layers as the
+temporary test. Leave out compressed home, operator services and guest
+fixtures. Set `MEDIA` to a new output path.
 
 For optional x86-64 launchers, add
 [`--wine-desktop "$WORK/wine-desktop.cpio.gz"`](../steam-play/PERSISTENT.md)
@@ -62,11 +62,8 @@ to both `pack.py` and the fresh `provision.py` media check.
 Only the virtual display fixture needs a
 software driver. Keep its test overlays out of installation media.
 
-```sh
-python3 "$F/pack.py" --bundle "$BUNDLE" --layer "$LAYER" \
-  --manifest-sha256 "$MANIFEST_SHA256" --kind btrfs --root "$ROOT" \
-  --init "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/phoenix-root" \
-  --firmware "$FIRMWARE_STAGE" --overlay "$SESSION" \
+```bash
+python3 "$F/pack.py" "${common[@]}" \
   --state-gib "$SIZE" --output "$MEDIA"
 python3 "$F/provision.py" --geometry "$GEOMETRY" --dedicated-bytes "$CAPACITY" \
   --media "$MEDIA" --root "$ROOT"
