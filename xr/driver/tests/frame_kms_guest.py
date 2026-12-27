@@ -202,6 +202,28 @@ def scanout(temp: Path, color: str) -> None:
     print(f"Virtual-1: 1280x{height} {color} confirmed", flush=True)
 
 
+def check_selection(lines: list[bytes]) -> None:
+    """Process outcomes are independent of display selection and guest shutdown."""
+    for prefix in (b"FRAME-STARTUP", b"FRAME-SHUTDOWN", b"FRAME finish"):
+        records = [line for line in lines if line.startswith(prefix)]
+        if prefix == b"FRAME-SHUTDOWN" and not records:
+            # No stop command is sent when vrserver has already exited.
+            continue
+        if records != [prefix + b" 0"]:
+            raise SystemExit(
+                f"Missing or failed {prefix.decode()}; inspect private serial log"
+            )
+    # waitid reports CLD_EXITED (1) for normal exits. A signal is not an exit code.
+    for line in lines:
+        if line.startswith(b"FRAME-REAP") and line not in (
+            b"FRAME-REAP vrserver code=1 status=0",
+            b"FRAME-REAP vrcompositor code=1 status=0",
+        ):
+            raise SystemExit("Abnormal VR child exit; inspect private serial log")
+    if b"FRAME-SELECTION-END" not in lines:
+        raise SystemExit("Incomplete selection trial; inspect private serial log")
+
+
 def boot(
     inputs: Path,
     temp: Path,
@@ -303,9 +325,10 @@ def boot(
                 child.terminate()
     lines = log.read_bytes().splitlines()
     if direct == "pico-selection":
-        if b"FRAME finish 0" not in lines or b"FRAME-SELECTION-END" not in lines:
-            raise SystemExit("Incomplete selection trial; inspect private serial log")
-        print("Inspect launcher, display selection and platform outcome separately")
+        check_selection(lines)
+        print(
+            "Clean process exit; inspect display selection and presentation separately"
+        )
         return
     expected = b"FRAME-SERVER-CONTROL-PASS" if server else b"FRAME-LAUNCH-RETURNED"
     if direct and b"DIRECT released" not in lines:

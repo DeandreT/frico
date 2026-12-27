@@ -255,6 +255,8 @@ before startup if the extent is absent. Compare the actual refresh with
 the provider separately. The window origin is a desktop offset; do not
 add it to the requested width. Keep the guest platform unchanged.
 `FRAME-SELECTION-END` means the observation finished and no VR process
-remained. Inspect the launcher result and `FRAME-REAP` signals even on a
-clean guest shutdown. Neither selection nor swapchain creation proves a
-present or headset output.
+remained at that check. The host also requires successful startup, clean
+guest shutdown and normal zero exits for every reaped VR child. If the
+server was still running, its shutdown command must also succeed. Review
+selection evidence separately even on failure. Neither selection nor
+swapchain creation proves a present or headset output.
