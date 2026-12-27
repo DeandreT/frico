@@ -7,9 +7,11 @@ import hashlib
 import lzma
 from pathlib import Path
 import random
+import re
 import stat
 import subprocess
 import tempfile
+import time
 
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 
@@ -56,12 +58,32 @@ def export_files(files: dict[str, bytes], runtime: Path, release: Path) -> None:
 
 
 def archive(
-    kernel: Path, runtime: Path, release: Path, installer: bool, ufs: bool = False
+    kernel: Path,
+    runtime: Path,
+    release: Path,
+    installer: bool,
+    ufs: bool = False,
+    full: tuple[int, str] | None = None,
 ) -> bytes:
     files: dict[str, bytes] = {}
     modules = kernel / "usr/lib/modules" / VERSION
     paths = {p.name: p for p in modules.rglob("*.ko.xz")}
     load = []
+    extra = (
+        (
+            "virtio_blk",
+            "crc32c_generic",
+            "libcrc32c",
+            "raid6_pq",
+            "xor-neon",
+            "xor",
+            "blake2b_generic",
+            "xxhash_generic",
+            "btrfs",
+        )
+        if full
+        else ()
+    )
     for name in (
         "usb-common",
         "usbcore",
@@ -76,6 +98,7 @@ def archive(
         "lz4_compress",
         "lz4hc_compress",
         "zram",
+        *extra,
     ):
         files[name + ".ko"] = lzma.decompress(paths[name + ".ko.xz"].read_bytes())
         load.append(f"/busybox insmod /{name}.ko")
@@ -147,11 +170,16 @@ def archive(
         files["root.rules"] = rule.encode()
         files["client.py"] = (HERE.parent / "root-status/client.py").read_bytes()
         files["sender.py"] = (HERE / "acm/sender.py").read_bytes()
-        data = random.Random(413).randbytes(2 << 20)
-        files["pin"] = hashlib.sha256(data).hexdigest().encode()
-        files["good.gz"] = gzip.compress(data, mtime=0)
-        files["broken.gz"] = b"!!" + files["good.gz"][2:]
-        files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
+        if full:
+            size, pin = full
+            files["stream-size"] = str(size).encode()
+            files["pin"] = pin.encode()
+        else:
+            data = random.Random(413).randbytes(2 << 20)
+            files["pin"] = hashlib.sha256(data).hexdigest().encode()
+            files["good.gz"] = gzip.compress(data, mtime=0)
+            files["broken.gz"] = b"!!" + files["good.gz"][2:]
+            files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
         if ufs:
             export_files(files, runtime, release)
     dirs = {"sys", "proc", "dev"}
@@ -170,15 +198,40 @@ def main() -> None:
     mode_group.add_argument("--installer", action="store_true")
     mode_group.add_argument("--ufs", action="store_true")
     mode_group.add_argument(
+        "--full", nargs=2, type=Path, metavar=("ROOT_GZ", "ROOT_SHA256")
+    )
+    mode_group.add_argument(
         "--handoff", action="store_true", help="only the full-root happy path"
     )
     for option in ("kernel", "runtime", "release", "work"):
         cli.add_argument("--" + option, type=Path, required=True)
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
+        full = None
+        drive: list[str] = []
+        if args.full:
+            stream, pinfile = args.full
+            pin = pinfile.read_text("ascii").strip()
+            if not stream.is_file() or not re.fullmatch("[0-9a-f]{64}", pin):
+                cli.error("expected a frozen gzip file and decompressed root SHA-256")
+            disk = Path(tmp) / "source.raw"
+            subprocess.run(["cp", "--reflink=always", "--", stream, disk], check=True)
+            size = disk.stat().st_size
+            full = size, pin
+            with disk.open("ab") as output:
+                output.write(bytes(-size % 512))
+            drive = [
+                "-drive",
+                "if=none,id=source,format=raw,readonly=on,file="
+                + str(disk).replace(",", ",,"),
+                "-device",
+                "virtio-blk-pci,drive=source",
+            ]
         init = Path(tmp) / "init.gz"
         init.write_bytes(
-            archive(args.kernel, args.runtime, args.release, args.installer, args.ufs)
+            archive(
+                args.kernel, args.runtime, args.release, args.installer, args.ufs, full
+            )
         )
         cases = (
             (
@@ -199,7 +252,10 @@ def main() -> None:
             cases = (("ufs", b"ACM export and status verified"),)
         if args.handoff:
             cases = (("good", b"ACM verified zram readback"),)
+        if full:
+            cases = (("full", b"same ACM services response verified"),)
         for mode, evidence in cases:
+            started = time.monotonic()
             result = subprocess.run(
                 [
                     "qemu-system-aarch64",
@@ -214,7 +270,8 @@ def main() -> None:
                     "-smp",
                     "2",
                     "-m",
-                    "768",
+                    "7680" if full else "768",
+                    *drive,
                     "-nic",
                     "none",
                     "-display",
@@ -231,10 +288,11 @@ def main() -> None:
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                timeout=120,
+                timeout=5700 if full else 120,
                 check=True,
             )
             print(mode, result.stdout.decode(errors="replace"), flush=True)
+            print("guest wall seconds", time.monotonic() - started)
             if (
                 b"ACM_PASS" not in result.stdout.splitlines()
                 or evidence not in result.stdout
