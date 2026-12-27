@@ -81,7 +81,7 @@ def transport(phase: str) -> None:
             check=False,
         )
     result.check_returncode()
-    if "REMOVED" not in output.splitlines():
+    if "REMOVED" not in output.splitlines() and "BOND-SEED" not in output.splitlines():
         raise RuntimeError("no evdev removal")
     print(f"HOGP: PASS {phase}")
 
@@ -91,6 +91,7 @@ def uuid(short: str) -> str:
 
 
 async def gamepad(phase: str) -> None:
+    proton = Path("/usr/libexec/gamepad.exe").is_file()
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     peripheral = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
@@ -300,7 +301,9 @@ async def gamepad(phase: str) -> None:
         await call(HOST, ADAPTER, "StopDiscovery")
         device = await get_peer()
         print("Pair returned")
-    if not (await properties(device, DEVICE)).get("Connected"):
+    if proton and phase == "reconnect":
+        print("waiting for automatic reconnect")
+    elif not (await properties(device, DEVICE)).get("Connected"):
         print("explicit Connect")
         await call(device, DEVICE, "Connect")
     try:
@@ -323,21 +326,97 @@ async def gamepad(phase: str) -> None:
     if phase == "first" and not {REPORT, SERVICE + "/map", REPORT + "/ref"} <= reads:
         raise RuntimeError("missing HID reads")
     print("bonded and subscribed")
-    await asyncio.to_thread(pad.device, peer)
+    node = await asyncio.to_thread(pad.device, peer)
     await asyncio.to_thread(
         subprocess.run, ["udevadm", "settle", "--timeout=15"], check=True
     )
     loop = asyncio.get_running_loop()
+    if proton and phase == "first":
+        await call(
+            PAD,
+            "org.bluez.LEAdvertisingManager1",
+            "UnregisterAdvertisement",
+            "o",
+            "/adv",
+        )
+        await call(device, DEVICE, "Disconnect")
+        print("BOND-SEED")
+        return
+    home = Path("/home/steamos")
+    drive = home / "compat/pfx/drive_c"
+    client = None
+    if proton:
+        if (
+            not home.is_mount()
+            or (home / "compat").exists()
+            or not Path("/run/frico-proton-guest").exists()
+        ):
+            raise RuntimeError("expected fresh offline runtime disk")
+        os.environ.update(FRICO_EVENT=str(node), FRICO_RDEV=str(node.stat().st_rdev))
+        env = {
+            key: os.environ[key]
+            for key in (
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "XDG_RUNTIME_DIR",
+                "FRICO_EVENT",
+                "FRICO_RDEV",
+            )
+        }
+        env.update(
+            LANG="C.UTF-8",
+            FRICO_HOGP="cold",
+            LD_LIBRARY_PATH=str(home / "sw"),
+            LIBGL_DRIVERS_PATH=str(home / "sw"),
+            LP_NUM_THREADS="2",
+        )
+        # The PAM login owns the seat. Launch the runtime without any
+        # inherited or ambient login capabilities, as required by bwrap.
+        print(
+            [
+                line
+                for line in Path("/proc/self/status").read_text().splitlines()
+                if line.startswith(("CapAmb:", "CapInh:", "CapEff:"))
+            ]
+        )
+        client = await asyncio.create_subprocess_exec(
+            "setpriv",
+            "--ambient-caps=-all",
+            "--inh-caps=-all",
+            "dbus-run-session",
+            "--",
+            "/run/check",
+            "gamepad",
+            cwd=home,
+            env=env,
+        )
+        while not (home / "container-OPEN").is_file():
+            if client.returncode is not None:
+                raise RuntimeError("runtime exited before opening controller")
+            await asyncio.sleep(0.2)
     markers: asyncio.Queue[str] = asyncio.Queue()
 
     def signal(marker: str) -> None:
         loop.call_soon_threadsafe(markers.put_nowait, marker)
 
     async with asyncio.TaskGroup() as group:
-        group.create_task(asyncio.to_thread(pad.read_pad, peer, signal))
+        group.create_task(asyncio.to_thread(pad.read_pad, peer, signal, windows=proton))
         if await markers.get() != "OPEN":
             raise RuntimeError("reader did not open")
-        for report in pad.REPORTS:
+        for marker, report in zip(
+            ("idle", "pressed", "released"), pad.REPORTS, strict=True
+        ):
+            if client:
+                while not (drive / marker).is_file():
+                    if (
+                        client.returncode is not None
+                        or (home / "wrapper-done").exists()
+                    ):
+                        print("missing Windows marker", marker)
+                        break
+                    await asyncio.sleep(0.1)
             values[REPORT] = struct.pack("3b", *report)
             await bus.send(
                 Message.new_signal(
@@ -351,6 +430,9 @@ async def gamepad(phase: str) -> None:
             await asyncio.sleep(0.15)
         if await markers.get() != "CENTERED":
             raise RuntimeError("reader did not center")
+        if client:
+            rc = await client.wait()
+            print("RUNTIME STATUS", rc)
         await call(
             PAD,
             "org.bluez.LEAdvertisingManager1",
@@ -361,6 +443,8 @@ async def gamepad(phase: str) -> None:
         await call(device, DEVICE, "Disconnect")
     if (await properties(device, DEVICE))["Connected"]:
         raise RuntimeError("still connected")
+    if client and (client.returncode or not (drive / "centered").is_file()):
+        raise RuntimeError("Windows input did not complete")
 
 
 if __name__ == "__main__":

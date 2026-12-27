@@ -19,6 +19,12 @@ mount -t tmpfs tmpfs /board
 cp -a /private/. /board/
 mount -t overlay -o lowerdir=/board:/base,upperdir=/state/upper,workdir=/state/work,index=off,metacopy=off overlay /root
 mount --bind /run/frico-home /root/home
+if [ -f /board/usr/libexec/gamepad.exe ] && grep -qw hogp.phase=reconnect /proc/cmdline; then
+    mkdir -p /root/home/steamos
+    mount -t ext4 /dev/vdc /root/home/steamos
+    cp /board/usr/libexec/check /board/usr/libexec/gamepad.exe /run/
+    touch /run/frico-proton-guest
+fi
 mkdir -p /root/var/mnt/vendor/persist
 mount -t tmpfs tmpfs /root/var/mnt/vendor/persist
 if grep -q 'bt.phase=' /proc/cmdline; then

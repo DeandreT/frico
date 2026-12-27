@@ -48,6 +48,7 @@ if [[ ${1:-} != inner ]]; then
     elif [[ ${1:-} == gamepad || ${1:-} == gamepad-reuse ]]; then
         export PROTON_USE_XALIA=0
         if [[ $1 == gamepad ]]; then cp /run/gamepad.exe .; fi
+        if [[ ${FRICO_HOGP:-} == cold ]]; then cp /usr/libexec/pad.py .; fi
     elif [[ ${1:-} == title-reuse ]]; then
         export PROTON_USE_XALIA=0
         cp /run/openttd.py .
@@ -197,12 +198,31 @@ PY
     fi
     stat -c 'PREFIX %i %u %n' "$WINEPREFIX"
     export WINEDEBUG="$WINEDEBUG,+process,+steam,+winebus,+plugplay,+pid,+service,+ntoskrnl"
+    if [[ ${FRICO_HOGP:-} == cold ]]; then
+        python3 -Bu - <<'PY' &
+from pathlib import Path
+import pad
+pad.read_pad(runtime=True, windows=True, signal=lambda state: Path("container-" + state).touch())
+PY
+        observer=$!
+        for ((i=0; i<150; i++)); do
+            [[ ! -f container-OPEN ]] || break
+            kill -0 "$observer"
+            sleep 0.1
+        done
+        [[ -f container-OPEN ]]
+    fi
     rc=0
     echo CLOCK-START
     timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >"$3.log" 2>&1 || rc=$?
     echo "WRAPPER-EXIT $rc"
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
     echo GAMEPAD-DRAINED
+    if [[ ${FRICO_HOGP:-} == cold ]]; then
+        touch wrapper-done
+        wait "$observer"
+        [[ -f container-CENTERED ]]
+    fi
     grep -HiE 'err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|IoSetDeviceInterfaceState.*IG_|(Loaded|Unloaded module) .*\\(winebus|winexinput)\.sys|process_send_start_message .*L"(PlugPlay|winebus|wineusb|winebth)"|service_start returning|starting service group|service_handler shutting down|service group .*stopped|control dispatcher exited' "${logs[@]}" "$3.log" || :
     cat "$WINEPREFIX/drive_c/pad.log"
     [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]

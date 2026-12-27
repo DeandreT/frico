@@ -72,7 +72,12 @@ int main(void) {
                 fprintf(logfile, "step %d X %ld button %d\n", step, x, button);
             previous = x;
             last_button = button;
-            if (x == axes[step] && button == (step == 1)) break;
+            int match = x == axes[step];
+#ifdef FRICO_HOGP
+            // Symmetric -127..127 maps to the midpoint of a 65536-value range.
+            if (!axes[step] && x == -1) match = 1;
+#endif
+            if (match && button == (step == 1)) break;
             Sleep(50);
         }
         HANDLE marker = CreateFileA(markers[step], GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
