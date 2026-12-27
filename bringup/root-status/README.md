@@ -266,6 +266,30 @@ bootloader separately: Linux cannot guarantee PMIC persistence or how
 the bootloader will handle the restart. This request does not restore
 the boot partition.
 
+## Battery and fan snapshot
+
+On a matching image, `client.power(fd, timeout=10)` sends one
+`FRICO_OS_POWER <id>` request. `transfer.py --power` samples after both
+login observations; `client.py --power` samples once on an existing full
+OS connection. Omit the option on older images.
+
+`FRICO_POWER_V1 <id> <capacity> <status> <temp> <duty> <rpm> <flags>`
+uses `?` for unknown fields or bits (JSON null). The battery supply's
+`capacity_percent` (0–100), `status` (`charging`, `discharging`,
+`not-charging`, `full`) and `temp_decicelsius` (tenths of °C, accepted
+range −500 to 1500) are independent. These are parsing bounds, not
+operating limits.
+
+The three flags describe `/run/pico4-fan/state.json`: `fan_error`,
+`fan_sleep`, `fan_fresh`. Freshness uses the daemon's wall timestamp,
+allowing five seconds of age and 0.1 seconds of rounding ahead. Flags
+describe the recorded sample even when stale. Only a fresh, awake record
+with explicit null error and measured `fan_rpm` (including zero) can
+report `fan_duty_percent`. The daemon's `duty` is the last acknowledged
+setting in live mode; dry runs also set it but never measure RPM. Neither
+the snapshot nor unit state proves airflow or thermal safety. This query
+starts no service and clears any pending reboot challenge.
+
 ## Observe graphical login first
 
 On images with login support, call `client.login(fd)` before probing user

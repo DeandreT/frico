@@ -65,6 +65,7 @@ def _query(
                 if kind.startswith(b"PAIR_") or kind in (
                     b"TURNIP",
                     b"STEAMVR",
+                    b"POWER",
                     b"VKD3D",
                 ):
                     retry = deadline  # Never replay a radio operation or slow probe.
@@ -172,6 +173,40 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     for key, bit in zip(flags.split(), bits, strict=True):
         out[key] = {"0": False, "1": True, "?": None}[bit]
     return out
+
+
+def power(fd: int, timeout: float = 10) -> dict[str, int | str | None]:
+    """Sample the battery and fan state once without starting any services."""
+    data = _query(fd, timeout, False, b"POWER")
+    match = re.fullmatch(
+        r"(\?|[0-9]{1,3}) (charging|discharging|not-charging|full|\?) "
+        r"(\?|-?[0-9]{1,4}) (\?|[0-9]{1,3}) (\?|[0-9]{1,5}) ([01?]{3})",
+        data,
+    )
+    if not match:
+        raise ValueError("invalid power reply")
+    capacity, status, temp, duty, rpm, flags = match.groups()
+
+    def reading(text: str, high: int, low: int = 0) -> int | None:
+        if text == "?":
+            return None
+        if not low <= int(text) <= high:
+            raise ValueError("invalid power reply")
+        return int(text)
+
+    if (rpm != "?" and flags != "001") or (duty != "?" and rpm == "?"):
+        raise ValueError("invalid power reply")
+    error, sleep, fresh = ({"0": False, "1": True, "?": None}[bit] for bit in flags)
+    return {
+        "capacity_percent": reading(capacity, 100),
+        "status": None if status == "?" else status,
+        "temp_decicelsius": reading(temp, 1500, -500),
+        "fan_duty_percent": reading(duty, 100),
+        "fan_rpm": reading(rpm, 65535),
+        "fan_error": error,
+        "fan_sleep": sleep,
+        "fan_fresh": fresh,
+    }
 
 
 def login(fd: int, timeout: float = 30) -> dict[str, object]:
@@ -345,6 +380,7 @@ if __name__ == "__main__":
     reboot_mode.add_argument("--reboot", action="store_true")
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
+    parser.add_argument("--power", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--audio", action="store_true")
@@ -361,6 +397,8 @@ if __name__ == "__main__":
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login:
             print(json.dumps(login(fd)), flush=True)
+        if args.power:
+            print(json.dumps(power(fd)), flush=True)
         if args.services:
             print(json.dumps(services(fd)), flush=True)
         if args.steamvr:

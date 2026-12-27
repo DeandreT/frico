@@ -111,9 +111,11 @@ and `cdc_acm` ready beforehand. Use `--feed-only` instead of `--login` for
 an image without status support. No boot or return is requested by this flag.
 
 `--login` samples twice with a 30-second pause after the first reply.
-Append any of `--services --steamvr --turnip --vkd3d --audio --hands` to
+Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies both login samples. Selected queries run in the order shown.
+`--power` reads one battery and fan snapshot. Missing readings are null
+and do not prevent later queries or an explicit return.
 Journal markers, Vulkan prerequisites and audio routes do not prove a
 working session. A null field means evidence is missing; an `unknown`
 hand does not establish that it needs pairing. `--hands` only reads status.

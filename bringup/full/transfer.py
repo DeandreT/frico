@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--login", action="store_true", help="sample login twice, 30s apart"
     )
+    parser.add_argument("--power", action="store_true", help="sample battery and fan")
     parser.add_argument(
         "--services", action="store_true", help="query units after login samples"
     )
@@ -61,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     login = any(
         (
             args.login,
+            args.power,
             args.services,
             args.steamvr,
             args.turnip,
@@ -111,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
                     time.sleep(30)
                     stage = "login 2"
                     print(stage, json.dumps(client.login(fd)), flush=True)
+                if args.power:
+                    stage = "power"
+                    print(stage, json.dumps(client.power(fd)), flush=True)
                 if args.services:
                     stage = "services"
                     print(stage, json.dumps(client.services(fd)), flush=True)

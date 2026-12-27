@@ -33,6 +33,19 @@ def exercise_pty(trial: bool) -> None:
     assert login["gamescope_notify_ready"] is None
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    assert client.power(0) == {
+        "capacity_percent": 42,
+        "status": "discharging",
+        "temp_decicelsius": -15,
+        "fan_duty_percent": 40,
+        "fan_rpm": 5120,
+        "fan_error": False,
+        "fan_sleep": False,
+        "fan_fresh": True,
+    }
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     audio = client.audio(0, 3)
     assert audio["audiopd"] == {
         "ActiveState": "failed",
@@ -111,6 +124,9 @@ def exercise_trial(fd: int) -> None:
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
     arm(a)
+    assert client.power(fd)["fan_rpm"] == 5120
+    os.write(fd, request)
+    arm(a)
     os.write(fd, b"FRICO_OS_REBOOT_BOOTLOADER bbbbbbbbbbbbbbbb\n" + request)
     arm(a)
     arm(b)
@@ -131,6 +147,22 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_power_missing_stale_and_invalid(self) -> None:
+        with patch.object(client, "_query", return_value="? ? ? ? ? ???") as query:
+            self.assertEqual(list(client.power(0).values()), [None] * 8)
+            query.return_value = "0 charging 601 ? ? 000"
+            self.assertIs(client.power(0)["fan_fresh"], False)
+            for invalid in (
+                "101 full 0 ? ? ???",
+                "1 private 1 ? ? ???",
+                "? ? ? 1 ? 001",
+                "? ? ? 5 65536 001",
+                "? ? ? ? ? 001 extra",
+            ):
+                query.return_value = invalid
+                with self.assertRaisesRegex(ValueError, "invalid power reply"):
+                    client.power(0)
+
     def test_vkd3d(self) -> None:
         for text in (
             "a650 1111111111111 11 1",
