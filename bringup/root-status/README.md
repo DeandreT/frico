@@ -422,7 +422,9 @@ later samples show a different process or successful startup.
   driver load, permission, pipe, direct surface, swapchain, assertion and
   present-wait markers with the core timeline. Steam display-open and GLX
   errors, repair, extraction and no-space markers are observations only.
-  In the Steam service journal, `repair` includes a missing install
+  Both `steam.service` and `steamvr.service` can invoke the Steam health
+  check. Journal source `steam` or `steamvr` identifies the emitting unit.
+  For either service, `repair` includes a missing install
   sentinel or backup preparation. `unpack` includes an attempted **or
   failed** unpacked reset. First launch and recovery after repeated
   failures can produce the same pair. Neither proves success or a retry

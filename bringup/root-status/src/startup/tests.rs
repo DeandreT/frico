@@ -17,19 +17,66 @@ fn packaged_steam_health_attempts_are_service_only() {
                "__MONOTONIC_TIMESTAMP":(ms*1000).to_string(),"MESSAGE":message})
         .to_string()
     };
+    let vr = |ms, message: &str| row(ms, message).replace("steam.service", "steamvr.service");
     for (body, code) in [(missing, 5), (backup, 5), (reset, 6), (failed, 6)] {
         let record = row(10, body);
+        // Adjacent identical events from distinct units must not coalesce.
+        let both = format!("{record}\n{}", vr(11, body));
         assert_eq!(
-            system::events(record.as_bytes(), false).unwrap(),
-            format!("0-{code}-10")
+            system::events(both.as_bytes(), false).unwrap(),
+            format!("0-{code}-10/1-{code}-11")
         );
-        assert_eq!(logs::marker("steam", body), None);
+        for source in ["steam", "vrstartup", "vrserver", "vrcompositor"] {
+            assert_eq!(logs::marker(source, body), None);
+        }
         for wrong in [
-            record.replace("steam.service", "steamvr.service"),
+            record.replace("steam.service", "gamescope-session.service"),
             record.replace("stdout", "journal"),
+            vr(10, body).replace("stdout", "journal"),
         ] {
             assert_eq!(system::events(wrong.as_bytes(), false).unwrap(), "0");
         }
+        for ident in ["vrstartup", "vrserver", "vrcompositor"] {
+            let forwarded = json!({"_SYSTEMD_USER_UNIT":"steamvr-logs.service",
+                "_TRANSPORT":"journal","SYSLOG_IDENTIFIER":ident,
+                "__MONOTONIC_TIMESTAMP":"10000","MESSAGE":body});
+            assert_eq!(
+                system::events(forwarded.to_string().as_bytes(), false).unwrap(),
+                "0"
+            );
+        }
+    }
+    assert_eq!(
+        system::events(vr(12, IPC).as_bytes(), false).unwrap(),
+        "1-1307-12"
+    );
+    let mixed = [
+        json!({"_SYSTEMD_USER_UNIT":"steamvr-logs.service","_TRANSPORT":"journal",
+            "SYSLOG_IDENTIFIER":"vrstartup","__MONOTONIC_TIMESTAMP":"366141000",
+            "MESSAGE":IPC})
+        .to_string(),
+        row(372016, backup),
+        row(372296, reset),
+        vr(553085, backup),
+        vr(553593, reset),
+    ]
+    .join("\n");
+    assert_eq!(
+        system::events(mixed.as_bytes(), false).unwrap(),
+        "2-1307-366141/0-5-372016/0-6-372296"
+    );
+    assert_eq!(
+        system::events(mixed.as_bytes(), true).unwrap(),
+        "0-6-372296/1-5-553085/1-6-553593"
+    );
+    // Steam's broader text markers do not apply to the VR service.
+    for body in [
+        "Repairing Steam",
+        "Unpacking Steam",
+        "Extracting Steam",
+        "XOpenDisplay failed",
+    ] {
+        assert_eq!(system::events(vr(10, body).as_bytes(), false).unwrap(), "0");
     }
     // A missing sentinel on first launch is sufficient to produce both
     // classes. A later reset failure is still only evidence of an attempt.
@@ -65,7 +112,11 @@ fn packaged_steam_health_attempts_are_service_only() {
         &format!("{backup}\n{failed}"),
     ] {
         assert_eq!(
-            system::events(row(10, body).as_bytes(), false).unwrap(),
+            system::events(
+                format!("{}\n{}", row(10, body), vr(11, body)).as_bytes(),
+                false
+            )
+            .unwrap(),
             "0"
         );
     }

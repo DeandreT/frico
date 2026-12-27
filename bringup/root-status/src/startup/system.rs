@@ -113,8 +113,10 @@ pub(super) fn events(data: &[u8], last: bool) -> Option<String> {
             }
             _ => continue,
         };
-        let code = match source {
-            "steam" => logs::steam_health(&s).or_else(|| logs::marker(source, &s)),
+        // SteamVR stdout shares its VR marker parser with forwarded vrstartup,
+        // but only the two service streams invoke the Steam health check.
+        let code = match id {
+            0 | 1 => logs::steam_health(&s).or_else(|| logs::marker(source, &s)),
             _ => logs::marker(source, &s),
         };
         if let (Some(code), Some(t)) = (code, stamp(&row)) {
