@@ -120,10 +120,17 @@ not extend the receiver's 25-second first-read window. Have scoped tty access
 and `cdc_acm` ready beforehand. Use `--feed-only` instead of `--login` for
 an image without status support. No boot or return is requested by this flag.
 
-`--login` samples twice with a 30-second pause after the first reply.
+`--login` takes two samples by default. To observe longer, use
+`--login-samples COUNT` (2–11, implies `--login`, excludes `--feed-only`).
+The first query follows systemd status. Each later query starts 30 seconds
+after the previous reply, so the pauses total 30–300 seconds plus time for
+the queries. Missing or positive readiness evidence never shortens the
+window. These snapshots cannot establish visible presentation or stability.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
-Each implies both login samples. Selected queries run in the order shown.
+Each implies login sampling. Selected queries run in the order shown after
+the last sample, before any separately requested return.
 `--power` reads one battery and fan snapshot. Missing readings are null
 and do not prevent later queries or an explicit return.
 Journal markers, Vulkan prerequisites and audio routes do not prove a
@@ -143,7 +150,7 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--steamvr --turnip --vkd3d --hands`. After both login samples,
+more of `--steamvr --turnip --vkd3d --hands`. After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
 `unknown` or `unavailable` replies let later observations and the challenged
 return proceed. The command lists incomplete observations and exits 1 even

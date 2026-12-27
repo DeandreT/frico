@@ -77,7 +77,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--feed-only", action="store_true", help="skip OS status")
     parser.add_argument(
-        "--login", action="store_true", help="sample login twice, 30s apart"
+        "--login", action="store_true", help="sample login twice by default, 30s apart"
+    )
+    parser.add_argument(
+        "--login-samples",
+        type=int,
+        metavar="COUNT",
+        help="take 2–11 login samples with 30s pauses before probes or return (implies --login)",
     )
     parser.add_argument("--power", action="store_true", help="sample battery and fan")
     parser.add_argument(
@@ -115,9 +121,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
+    if args.login_samples is not None and not 2 <= args.login_samples <= 11:
+        parser.error("--login-samples requires a count from 2 to 11")
     login = any(
         (
             args.login,
+            args.login_samples is not None,
             args.power,
             args.services,
             args.steamvr,
@@ -186,11 +195,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
                 if login:
-                    stage = "login 1"
-                    print(stage, json.dumps(client.login(fd, **options)), flush=True)
-                    time.sleep(30)
-                    stage = "login 2"
-                    print(stage, json.dumps(client.login(fd, **options)), flush=True)
+                    for sample in range(1, (args.login_samples or 2) + 1):
+                        if sample > 1:
+                            time.sleep(30)
+                        stage = f"login {sample}"
+                        print(
+                            stage, json.dumps(client.login(fd, **options)), flush=True
+                        )
                 if args.power:
                     stage = "power"
                     print(stage, json.dumps(client.power(fd, **options)), flush=True)
