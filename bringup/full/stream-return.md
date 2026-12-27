@@ -48,6 +48,9 @@ PYTHONPATH=vm:src:. python3 -B bringup/full/stream_failure_guest.py \
 The example requires QEMU `virt` and both ends of `dummy_hcd`. It uses the
 real ACM greeting, gzip decoder, zram receiver, failure handler and power-off
 path. Only the guest example supplies synthetic mode lists and battery files.
+After verifying the dummy controller, it bind-mounts a Phoenix compatible
+string over the guest property to exercise the pre-ACM callback. The `virt`
+control retains the original property.
 It withholds payload bytes while hot or empty readings appear, checks the
 59.0 °C boundary, and injects danger at digest failure and after a valid ACK.
 The `virt` case

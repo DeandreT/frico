@@ -79,15 +79,34 @@ fn run() -> io::Result<()> {
         fs::write("/battery/temp", "590\n")?;
         fs::write("/battery/capacity", "1\n")?;
     }
-    let monitor = Some(root::battery::Monitor::start(std::path::Path::new(
-        "/battery",
-    )));
+    // Exercise the physical transport branch only inside the verified dummy
+    // guest. Leave the real virt compatibility check intact for recovery.
+    let test_monitor = case != "virt";
+    if test_monitor {
+        fs::write("/compatible", b"pico,phoenix\0qcom,sm8250\0")?;
+        mount(
+            "/compatible",
+            "/sys/firmware/devicetree/base/compatible",
+            "",
+            libc::MS_BIND,
+            "",
+        )?;
+    }
+    let mut monitor = None;
     let pin = hex(&Sha256::digest(PAYLOAD));
     let expected = pin.clone();
     let scenario = case.clone();
     let host = std::thread::spawn(move || sender(&expected, good, &scenario));
     let result = root::stream_root(PAYLOAD.len() as u64, &pin, |pin| {
-        root::transport::acm(Instant::now(), pin)
+        if test_monitor {
+            root::transport::open(pin, || {
+                monitor = Some(root::battery::Monitor::start(std::path::Path::new(
+                    "/battery",
+                )));
+            })
+        } else {
+            root::transport::acm(Instant::now(), pin)
+        }
     });
     host.join().unwrap()?;
     let disk = match result {
