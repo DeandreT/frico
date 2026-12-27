@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import feed
 import root_acm
+from wait_root import wait_root
 
 sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
@@ -23,8 +24,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("port", help="direct Linux USB port, e.g. 1-3")
     parser.add_argument("stream", type=Path, help="unpadded root.gz")
     parser.add_argument("pin", type=Path, help="root.sha256 from the matching pack")
-    parser.add_argument(
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument(
         "--wait", action="store_true", help="wait for Enter before opening"
+    )
+    start.add_argument(
+        "--wait-root",
+        type=int,
+        metavar="SECONDS",
+        help="wait 1–300 seconds for Fastboot to give way to the root gadget",
     )
     parser.add_argument("--feed-only", action="store_true", help="skip OS status")
     parser.add_argument(
@@ -48,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         "--reboot-bootloader", action="store_true", help="request trial return last"
     )
     args = parser.parse_args(argv)
+    if args.wait_root is not None and not 1 <= args.wait_root <= 300:
+        parser.error("--wait-root requires 1–300 seconds")
     login = any(
         (
             args.login,
@@ -80,7 +90,12 @@ def main(argv: list[str] | None = None) -> int:
                 input("Inputs ready. Press Enter at the root USB transition: ")
             stage = "root ACM"
             print(f"Waiting for Phoenix root on {args.port}", flush=True)
-            with root_acm.open_root(args.port) as fd:
+            opener = (
+                wait_root(args.port, args.wait_root)
+                if args.wait_root is not None
+                else root_acm.open_root(args.port)
+            )
+            with opener as fd:
                 stage = "root transfer"
                 print("Root ACM open; starting transfer", flush=True)
                 feed.feed(fd, stream, pin)
