@@ -194,9 +194,28 @@ has only `.0`. Keep the numbered JSON output private. There is no separate
 log destination or storage capture. Omit both return flags unless the
 trial calls for a challenged bootloader return.
 
+To read the controllers while the station may still be available, use
+`--display --hands --hands-on-display`. This moves the single read-only
+`HANDS` query to the first sample where `vrserver_live`, `monado_mapped`
+and `station_socket` are all true and the full 12-second timeout fits
+within 30 seconds of the login reply. With `--startup`, the immediate
+`.0` query still goes first. Later slots keep their original times;
+missed slots are skipped. If no window qualifies, the query runs once
+in its usual late position. There is no retry or pairing.
+
+The `hands-window` JSON line reports `display_sample` (one-based),
+`after_display_ms` from the display reply to the query start, `duration_ms`
+and `result` (`answered` or `unavailable`). The first two fields are null
+for the late fallback. These are host timings. A socket can outlive its
+server; only an answer produces the usual `hands` line. In this mode an
+explicit station `unavailable` counts as the attempt, permits a requested
+return and causes exit 1. Malformed replies, timeouts and disconnects stop
+the transfer. Keep `--return-on-unavailable` with `--reboot-bootloader`
+to continue past unavailable display or startup evidence too.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
-Each implies login sampling. Selected queries run in the order shown after
+Each implies login sampling. By default, selected queries run in the order shown after
 the last sample, before any separately requested return.
 `--power` reads one battery and fan snapshot. Missing readings are null
 and do not prevent later queries or an explicit return.

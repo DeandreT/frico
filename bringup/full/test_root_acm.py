@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import select
@@ -143,6 +144,161 @@ class RootAcmFixture(unittest.TestCase):
                 + b"inactive/dead/success/? " * 4
                 + (b"111111" if count > 2 and index == 1 else b"0?????")
             )
+
+
+class HandsWindowTests(RootAcmFixture):
+    def trial(self, case: str) -> None:
+        (self.device / "devnum").write_text("17\n")
+        startup = case in ("early", "unavailable")
+        fallback = case == "fallback"
+        fatal = case in ("malformed", "timeout", "disconnect")
+        # Four trailing bits: server, compositor (irrelevant), Monado, socket.
+        windows = [(b"1011", 18), (b"1011", 18)]
+        if startup:
+            # Second snapshot has room before STARTUP but not after.
+            windows = [(b"111?", 0), (b"1011", 17), (b"1011", 1), (b"1011", 1)]
+        elif fallback:
+            windows = [(b"0111", 18), (b"11?1", 18), (b"1110", 18), (b"1011", 19)]
+        args = self.command("--display", "--hands", "--hands-on-display", "--power")
+        args.extend(["--login-samples", str(len(windows)), "--reboot-bootloader"])
+        if startup:
+            args.extend(["--startup", "--return-on-unavailable"])
+        now = [0.0]
+        observed = []
+
+        def hands() -> None:
+            token = self.token(b"HANDS")
+            observed.append(now[0])
+            if case == "timeout":
+                return
+            if case == "disconnect":
+                self.master_file.close()
+                return
+            now[0] += 11
+            payload = {
+                "unavailable": b"unavailable",
+                "malformed": b"connected away extra",
+            }.get(case, b"connected away")
+            self.reply(b"FRICO_HANDS_V1 " + token + b" " + payload)
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=degraded"
+            )
+            for i, (bits, latency) in enumerate(windows):
+                self.login_samples([], 1)
+                self.assertEqual(now[0], 30 * i)
+                token = self.token(b"DISPLAY")
+                now[0] += latency
+                data = (
+                    b"unknown/unknown/unknown/? " * 4
+                    + b"?????"
+                    + bits
+                    + b" ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                    + b"boot-tail "
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?"
+                )
+                self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data)
+                if startup:
+                    # Timely .0, no burst after slow DISPLAY or HANDS.
+                    slots = [(0, 5, 10, 15, 20, 25), (17, 25), (1, 15, 20, 25), (1,)]
+                    for offset in slots[i]:
+                        token = self.token(b"STARTUP")
+                        self.assertEqual(now[0], 30 * i + offset)
+                        now[0] += 2
+                        self.reply(
+                            b"FRICO_STARTUP_V1 "
+                            + token
+                            + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0"
+                        )
+                        if i == 2 and offset == 1:
+                            hands()
+                elif not fallback and i == 0:
+                    hands()
+                    if fatal:
+                        return
+            self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
+            if fallback:
+                hands()
+            token = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=degraded"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        def pause(delay: float) -> None:
+            if delay <= 0.05:
+                time.sleep(delay)
+            else:
+                now[0] += delay
+
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = pause
+            clock.monotonic.side_effect = lambda: now[0]
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+            opened.assert_called_once()
+        self.assertEqual(code, int(fatal or case == "unavailable"), errors.getvalue())
+        self.assertEqual(observed, [109 if fallback else 63 if startup else 18])
+        if not self.master_file.closed:
+            self.assertFalse(select.select([self.master], [], [], 0)[0])
+        self.assertEqual("root USB detached" in output.getvalue(), not fatal)
+        if fatal:
+            self.assertIn("hands:", errors.getvalue())
+            self.assertNotIn("hands-window", output.getvalue())
+            return
+        lines = output.getvalue().splitlines()
+        (record,) = [line for line in lines if line.startswith("hands-window ")]
+        self.assertEqual(
+            json.loads(record.split(" ", 1)[1]),
+            {
+                "display_sample": None if fallback else 3 if startup else 1,
+                "after_display_ms": None if fallback else 2000 if startup else 0,
+                "duration_ms": 11000,
+                "result": "unavailable" if case == "unavailable" else "answered",
+            },
+        )
+        self.assertEqual(
+            'hands {"left": "connected", "right": "away"}' in lines,
+            case != "unavailable",
+        )
+        if case == "unavailable":
+            self.assertIn("Incomplete observations: hands", errors.getvalue())
+
+    def test_first_fitting_window_after_immediate_startup(self) -> None:
+        self.trial("early")
+
+    def test_unavailable_consumes_only_attempt_and_returns(self) -> None:
+        self.trial("unavailable")
+
+    def test_no_startup_exact_budget(self) -> None:
+        self.trial("exact")
+
+    def test_missing_flags_or_budget_falls_back_after_power(self) -> None:
+        self.trial("fallback")
+
+    def test_malformed_stops_before_return(self) -> None:
+        self.trial("malformed")
+
+    def test_disconnect_stops_before_return(self) -> None:
+        self.trial("disconnect")
+
+    def test_timeout_stops_without_retry(self) -> None:
+        self.trial("timeout")
 
 
 class RootAcmTests(RootAcmFixture):
@@ -906,6 +1062,13 @@ class RootAcmTests(RootAcmFixture):
                     transfer.main([*args[:3], "--login-samples", count])
             with self.assertRaises(SystemExit):
                 transfer.main([*args[:4], "--login-samples", "2"])
+            for extra in (
+                ["--display"],
+                ["--hands"],
+                ["--hands", "--display", "--direct"],
+            ):
+                with self.assertRaises(SystemExit):
+                    transfer.main([*args[:3], "--hands-on-display", *extra])
             for extra in (
                 ["--hands"],
                 ["--reboot-bootloader"],
