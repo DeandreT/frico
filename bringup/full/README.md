@@ -66,19 +66,35 @@ Have the feeder ready before a temporary boot. Select the actual Phoenix root
 ACM endpoint on a trusted direct connection. The digest exchange identifies
 the expected filesystem; it does not authenticate the USB peer.
 
-On Linux, prepare the paired `feed.py` and `client.py` modules and read the
-pin before the transition. Use `root_acm.py` from this directory. When the
-previous device detaches, or the expected root gadget starts enumerating,
-pass the trusted direct USB port (for example `1-3`) to the operator:
+On Linux, run **one** command from the repository root before the transition.
+Replace `1-3` with the trusted direct USB port. Use the unpadded gzip stream
+and the matching packer's digest of the raw filesystem. For an ordinary
+image without the optional [status service](../root-status/README.md):
 
-```python
-from root_acm import open_root
-
-with open_root(port) as fd:
-    feed.feed(fd, stream, pin)
-    state = client.status(fd)
-    # Keep any further authorized queries inside this block.
+```sh
+python3 bringup/full/transfer.py 1-3 "$WORK/root.gz" "$WORK/media/root.sha256" --wait --feed-only
 ```
+
+For an image with status and login support, use this instead:
+
+```sh
+python3 bringup/full/transfer.py 1-3 "$WORK/root.gz" "$WORK/media/root.sha256" --wait --login
+```
+
+`--wait` reads the pin and opens the local stream before prompting. Press
+Enter when the previous device detaches or the root gadget starts enumerating.
+Omit `--wait` to start immediately at that transition. The command keeps
+one exclusive connection through `feed.py` and the paired `client.py`.
+Without `--feed-only`, allow up to 120 seconds for the first systemd reply.
+`initializing`, `starting` and `degraded` are observations, not login results.
+
+`--login` samples twice with a 30-second pause after the first reply.
+`--services` and `--turnip` each imply both samples before querying units
+or graphics. Use only the queries supported by the image. For an intentional
+[trial return](../root-status/README.md#bootloader-return-for-a-future-full-root-trial),
+add `--reboot-bootloader` to the same invocation. It requests return last,
+after a fresh opt-in challenge. Confirm the next boot separately. A failed
+transfer or status query stops the command; there is no automatic reboot.
 
 `open_root` waits up to 10 seconds for enumeration and read/write access,
 checks the USB and tty mapping again after opening, and excludes further

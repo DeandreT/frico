@@ -2,8 +2,10 @@
 """Synthetic sysfs, private PTYs and the production feeder and status client."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import hashlib
+import io
 import os
 from pathlib import Path
 import select
@@ -15,6 +17,7 @@ from unittest.mock import patch
 
 import feed
 import root_acm
+import transfer
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "root-status"))
 import client
@@ -26,7 +29,7 @@ class RootAcmTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.master, self.slave = os.openpty()
-        self.addCleanup(os.close, self.master)
+        self.master_file = self.enterContext(os.fdopen(self.master, "r+b", buffering=0))
         self.addCleanup(os.close, self.slave)
         self.node = Path(os.ttyname(self.slave))
         self.enterContext(patch.object(root_acm, "_SYS", self.root))
@@ -65,6 +68,209 @@ class RootAcmTests(unittest.TestCase):
             self.assertTrue(select.select([self.master], [], [], 2)[0])
             buf.extend(os.read(self.master, size - len(buf)))
         return bytes(buf)
+
+    def command(self, *options: str) -> list[str]:
+        self.payload = gzip.compress(b"synthetic root")
+        self.pin = hashlib.sha256(b"synthetic root").hexdigest()
+        stream = self.root / "root.gz"
+        stream.write_bytes(self.payload)
+        pin = self.root / "root.sha256"
+        pin.write_text(self.pin + "\n")
+        return ["1-3", str(stream), str(pin), *options]
+
+    def reply(self, data: bytes) -> None:
+        os.write(self.master, data[:5])
+        time.sleep(0.01)
+        os.write(self.master, data[5:] + b"\n")
+
+    def accept_root(self) -> None:
+        self.assertEqual(self.read(1), b"?")
+        self.reply(f"FRICO_ROOT_V1 {self.pin}".encode())
+        self.assertEqual(self.read(len(self.payload)), self.payload)
+        self.reply(b"FRICO_ROOT_VERIFIED")
+
+    def token(self, kind: bytes) -> bytes:
+        prefix = b"\nFRICO_OS_" + kind + b" "
+        self.assertEqual(self.read(len(prefix)), prefix)
+        token = self.read(16)
+        self.assertEqual(self.read(1), b"\n")
+        return token
+
+    def test_transfer_observes_login_before_probes_and_requests_return(self) -> None:
+        args = self.command("--turnip", "--services", "--reboot-bootloader", "--wait")
+        elapsed: list[int] = []
+
+        def ready(_: str) -> str:
+            # The prepared files must survive a rename before enumeration.
+            Path(args[1]).unlink()
+            Path(args[2]).unlink()
+            return ""
+
+        def peer() -> None:
+            self.accept_root()
+            token = self.token(b"STATUS")
+            self.assertEqual(self.token(b"STATUS"), token)  # late responder
+            self.reply(b"FRICO_OS_V1 " + token + b" pid1=systemd state=initializing")
+            for expected in ([], [30]):
+                token = self.token(b"LOGIN")
+                self.assertEqual(elapsed, expected)
+                self.reply(
+                    b"FRICO_LOGIN_V1 "
+                    + token
+                    + b" "
+                    + b"inactive/dead/success/? " * 4
+                    + b"0?????"
+                )
+            self.reply(
+                b"FRICO_SERVICES_V1 "
+                + self.token(b"SERVICES")
+                + b" "
+                + b"missing/unknown/unknown/? " * 17
+                + b"0?"
+            )
+            self.reply(
+                b"FRICO_TURNIP_V1 " + self.token(b"TURNIP") + b" unknown ?????????????"
+            )
+            token = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=degraded"
+            )
+            request = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+            self.assertEqual(self.read(len(request)), request)
+
+        with (
+            patch("builtins.input", ready),
+            patch.object(transfer, "time") as clock,
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            patch.object(feed, "feed", wraps=feed.feed) as sender,
+            patch.object(client, "_query", wraps=client._query) as queries,
+            redirect_stdout(io.StringIO()) as output,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = elapsed.append
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 0)
+            result.result()
+            opened.assert_called_once_with("1-3")
+            sender.assert_called_once()
+            fd = sender.call_args.args[0]
+            self.assertEqual(
+                [call.args[0] for call in queries.call_args_list], [fd] * 6
+            )
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        text = output.getvalue()
+        for marker in (
+            "state=initializing",
+            "login 1",
+            "login 2",
+            "missing",
+            "turnip",
+            "Bootloader request sent",
+        ):
+            self.assertIn(marker, text)
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_transfer_default_no_reboot(self) -> None:
+        args = self.command()
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=starting"
+            )
+
+        with redirect_stdout(io.StringIO()) as output, ThreadPoolExecutor(1) as pool:
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 0)
+            result.result()
+        self.assertIn("state=starting", output.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_transfer_feed_only(self) -> None:
+        args = self.command("--feed-only")
+        with redirect_stdout(io.StringIO()) as output, ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.accept_root)
+            self.assertEqual(transfer.main(args), 0)
+            result.result()
+        self.assertIn("startup unconfirmed", output.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_transfer_missing_status_stops_before_return(self) -> None:
+        args = self.command("--reboot-bootloader")
+        status = client.status
+        with (
+            patch.object(client, "status", side_effect=lambda fd: status(fd, 0.1)),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            result = pool.submit(self.accept_root)
+            self.assertEqual(transfer.main(args), 1)
+            result.result()
+        self.token(b"STATUS")
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+        self.assertIn("systemd status", error.getvalue())
+        self.assertNotIn("request sent", output.getvalue())
+
+    def test_transfer_device_loss(self) -> None:
+        args = self.command()
+
+        def peer() -> None:
+            self.accept_root()
+            self.token(b"STATUS")
+            self.master_file.close()
+
+        with (
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            result.result()
+        self.assertIn("systemd status", error.getvalue())
+        self.assertNotIn("systemd state=", output.getvalue())
+
+    def test_transfer_unsupported_return_has_no_fallback(self) -> None:
+        args = self.command("--reboot-bootloader")
+        request = client.reboot_bootloader
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.token(b"STATUS_BOOTLOADER")
+
+        with (
+            patch.object(
+                client, "reboot_bootloader", side_effect=lambda fd: request(fd, 0.1)
+            ),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            result.result()
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+        self.assertIn("bootloader request", error.getvalue())
+        self.assertNotIn("request sent", output.getvalue())
+
+    def test_transfer_errors_before_open(self) -> None:
+        args = self.command("--feed-only", "--reboot-bootloader")
+        with (
+            patch.object(root_acm, "open_root") as opened,
+            redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                transfer.main(args)
+            Path(args[2]).write_text("invalid")
+            self.assertEqual(transfer.main(args[:3]), 1)
+            opened.assert_not_called()
 
     def test_late_enumeration_and_access_through_status(self) -> None:
         raw = b"synthetic root"
