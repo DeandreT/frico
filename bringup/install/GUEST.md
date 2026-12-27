@@ -54,6 +54,12 @@ return request over PL011, then powers off in the harness. It cannot test
 physical USB, PON or loader entry. Each case compares all disks after exit,
 including the incomplete state with intact identity and the nonzero tail.
 
+Use `--state-battery` instead of `--state-check` with the same helper for
+the focused emergency checks. Synthetic readings appear only in the guest
+ramdisk. The host withholds the greeting for a late hot reading and requests
+return before the final hot and empty readings. Missing readings and 59 °C
+must preserve the ordinary verdict and return path.
+
 ## Diskless Linux ACM session
 
 Use the [diskless ARM64 guest inputs](../full/ACM.md), including the

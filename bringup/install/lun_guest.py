@@ -17,9 +17,17 @@ from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 VERSION = "6.12.117+deb13-arm64"
 MIB = 1 << 20
 ROLES = ("userdata", "recovery", "dtbo", "vbmeta", "boot", "bootbak")
+READINGS = {
+    "safe": ("battery", "temp", b"590"),
+    "blocked": ("late", "temp", b"591"),
+    "hot-return": ("final", "temp", b"591"),
+    "empty-return": ("final", "capacity", b"0"),
+}
 
 
-def archive(kernel: Path, helper: Path, plan: bytes | None = None) -> bytes:
+def archive(
+    kernel: Path, helper: Path, plan: bytes | None = None, case: str | None = None
+) -> bytes:
     modules = kernel / "usr/lib/modules" / VERSION
     entries = [CpioEntry(p, stat.S_IFDIR | 0o755) for p in ("sys", "dev", "proc")]
     entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
@@ -30,6 +38,12 @@ def archive(kernel: Path, helper: Path, plan: bytes | None = None) -> bytes:
     if plan is not None:
         files["state.plan"] = plan
         files["state.ticket"] = b"T" * 16
+        if case is not None and case in READINGS:
+            directory, field, value = READINGS[case]
+            entries.append(CpioEntry(directory, stat.S_IFDIR | 0o755))
+            entries.append(
+                CpioEntry(f"{directory}/{field}", stat.S_IFREG | 0o444, value)
+            )
     script = [
         "#!/busybox sh",
         "set -eu",
@@ -55,7 +69,7 @@ def archive(kernel: Path, helper: Path, plan: bytes | None = None) -> bytes:
     return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
 
 
-def check_guest(command: list[str], work: Path, success: bool) -> None:
+def check_guest(command: list[str], work: Path, case: str) -> None:
     from state_check import observe
 
     deadline = time.monotonic() + 90
@@ -74,24 +88,32 @@ def check_guest(command: list[str], work: Path, success: bool) -> None:
                 if not chunk:
                     raise RuntimeError(log[-512:].decode(errors="replace"))
                 log.extend(chunk)
-            seen: list[bool] = []
-            result = observe(
-                reader,
-                guest.stdin.fileno(),
-                b"T" * 16,
-                True,
-                seen.append,
-                min(10, deadline - time.monotonic()),
-            )
+            if case == "blocked":
+                # Hold the greeting open past a poll, before the tty timeout.
+                guest.wait(timeout=min(15, deadline - time.monotonic()))
+            else:
+                seen: list[bool] = []
+                result = observe(
+                    reader,
+                    guest.stdin.fileno(),
+                    b"T" * 16,
+                    True,
+                    seen.append,
+                    min(10, deadline - time.monotonic()),
+                )
+                success = case == "complete" or case in READINGS
+                if seen != [success] or result != success:
+                    raise RuntimeError("wrong guest verdict")
             os.set_blocking(reader, True)
             out, _ = guest.communicate(timeout=deadline - time.monotonic())
+            emergency = case in READINGS and case != "safe"
             if (
                 guest.returncode
-                or seen != [success]
-                or result != success
-                or b"MULTILUN_PASS" not in out
+                or (b"CHECK_EMERGENCY" in out) != emergency
+                or (b"MULTILUN_PASS" in out) == emergency
+                or b"MULTILUN_FAIL" in out
             ):
-                raise RuntimeError("wrong guest verdict or return request")
+                raise RuntimeError("wrong emergency shutdown or return request")
         finally:
             if guest.poll() is None:
                 guest.kill()
@@ -122,7 +144,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
             state[5 * MIB] = 1
         elif case == "data":
             state[-1] ^= 1
-    init.write_bytes(archive(kernel, helper, raw))
+    init.write_bytes(archive(kernel, helper, raw, case))
     command = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -196,7 +218,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
             ]
         )
     if case is not None:
-        check_guest(command, work, case == "complete")
+        check_guest(command, work, case)
         for disk, image in expected.items():
             if disk.read_bytes() != image:
                 raise RuntimeError("verifier changed backing file")
@@ -224,7 +246,11 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--state-battery", action="store_true", help="check verifier emergency poweroff"
+    )
+    mode.add_argument(
         "--state-check",
         action="store_true",
         help="use the guest-fixture state_check helper",
@@ -236,6 +262,8 @@ def main() -> None:
     cases: list[str | None] = (
         ["complete", "partial", "zero", "data"] if args.state_check else [None]
     )
+    if args.state_battery:
+        cases = ["complete", *READINGS]
     for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
