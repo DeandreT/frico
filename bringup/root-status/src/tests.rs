@@ -67,6 +67,7 @@ fn session(trial: bool) {
         || {
             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
         },
+        || "42 discharging -15 40 5120 001".into(),
         |tty, paced| {
             tty.write_all(if paced {
                 b"FRICO_UFS_NO\n"

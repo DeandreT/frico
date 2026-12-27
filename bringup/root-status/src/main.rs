@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
 mod login;
+mod power;
 mod probes;
 mod steamvr;
 mod turnip;
@@ -161,6 +162,7 @@ fn serve(
     audio: fn() -> String,
     services: fn() -> String,
     login: fn() -> String,
+    power: fn() -> String,
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
@@ -218,6 +220,10 @@ fn serve(
                     "FRICO_OS_LOGIN" => {
                         pending = None;
                         writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
+                    }
+                    "FRICO_OS_POWER" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_POWER_V1 {id} {}", power())?;
                     }
                     "FRICO_OS_AUDIO" => {
                         pending = None;
@@ -287,6 +293,7 @@ fn main() -> io::Result<()> {
         probes::audio,
         probes::services,
         login::snapshot,
+        power::snapshot,
         export_ufs,
         station,
         turnip::snapshot,
