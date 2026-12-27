@@ -250,6 +250,27 @@ does not establish presentation, physical tracking or stock package activation.
 For an active DRM connector, independent server control and kernel exit
 statuses, use the [private virtio KMS procedure](FRAME_KMS.md).
 
+## Stock PICO devices with synthetic sensor transport
+
+Run `bash xr/driver/tests/stock_pico.sh "$IMAGE" "$PKG_DIR" "$SDK"` with
+the pinned Phoenix Image, the 31 original FOSS archives, and the public
+headers `openvr/openvr_driver.h`, `pico4_ssc.h` and `pico4_station.h`
+under `$SDK`. Supply the matching `frico-rs` verifier as for the load-only
+smoke test. Use a private `TMPDIR` with space for the extracted closure,
+Zig build and initramfs.
+
+The diskless guest supplies an SLPI discovery entry and SSC and station
+transport. The unchanged `-41` plugin selects and creates the devices.
+Its PICO headset and controller implementations install battery callbacks.
+The host requires all three exact PICO identities and device classes before
+activation. A separate process withholds `IVRSettings_003` and requires
+error 105 with zero registrations.
+
+This checks changing HMD orientation, controller callbacks, frame polling
+and shutdown. It does not establish positional tracking, optical controller
+tracking or lens calibration. The stock `SIMULATED` activation refusal
+below still applies.
+
 ## Stock and repaired simulation diagnostics
 
 This separate opt-in diagnostic exercises the ARM64 Monado SteamVR plugin
