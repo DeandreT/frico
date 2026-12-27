@@ -93,15 +93,19 @@ def initramfs(
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
         (tree / path).mkdir()
     modules(inputs / "kernel", tree / "modules", steamrt, pico)
+    selection = direct == "pico-selection"
     for source, target in (
         (inputs / "busybox", "bin/busybox"),
         (inputs / "reap", "reap"),
-        (HERE / "steamrt_openvr.sh" if steamrt else inputs / "probe", "probe"),
         (HERE / "frame_kms_init.sh", "init"),
         (HERE / "frame_kms_session.sh", "session"),
     ):
         shutil.copyfile(source, tree / target)
         (tree / target).chmod(0o755)
+    if not selection:
+        probe = HERE / "steamrt_openvr.sh" if steamrt else inputs / "probe"
+        shutil.copyfile(probe, tree / "probe")
+        (tree / "probe").chmod(0o755)
     if not pico:
         shutil.copyfile(inputs / "lvp.json", tree / "lvp.json")
         (tree / "lvp.json").chmod(0o644)
@@ -112,7 +116,7 @@ def initramfs(
     plugin = tree / "board/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
     if pico and (not steamrt or not server or direct or actions):
         raise ValueError("PICO requires its own SteamRT server-only mode")
-    expected = PICO if pico else ACTION_FIXTURE if actions else FIXTURE
+    expected = PICO if pico or selection else ACTION_FIXTURE if actions else FIXTURE
     if (
         plugin.resolve() != plugin
         or hashlib.sha256(plugin.read_bytes()).hexdigest() != expected
@@ -134,7 +138,12 @@ def initramfs(
         for name in ("wmr_actions.json", "wmr_bindings.json"):
             shutil.copyfile(HERE / name, tree / name)
             (tree / name).chmod(0o644)
-    if direct:
+    if selection:
+        shutil.copyfile(HERE / "frame_selection.py", tree / "selection.py")
+        (tree / "selection.py").chmod(0o644)
+        if not (tree / "board/run/sensors.so").is_file():
+            raise ValueError("Missing guest sensor transport")
+    elif direct:
         shutil.copyfile(inputs / "direct", tree / "direct")
         (tree / "direct").chmod(0o755)
         (tree / direct).touch()
@@ -215,7 +224,11 @@ def boot(
         "-machine",
         "virt,gic-version=3",
         "-cpu",
-        "cortex-a76,cntfrq=19200000" if pico else "cortex-a76" if steamrt else "max",
+        "cortex-a76,cntfrq=19200000"
+        if pico or direct == "pico-selection"
+        else "cortex-a76"
+        if steamrt
+        else "max",
         "-accel",
         "tcg,thread=multi",
         "-smp",
@@ -246,7 +259,9 @@ def boot(
         "-qmp",
         "unix:qmp,server=on,wait=off",
     ]
-    if not pico:
+    if direct == "pico-selection":
+        cmd.extend(["-device", "virtio-gpu-pci,xres=4320,yres=2160"])
+    elif not pico:
         cmd.extend(
             ["-device", f"virtio-gpu-pci,xres=1280,yres={720 if direct else 800}"]
         )
@@ -260,7 +275,9 @@ def boot(
             ]
         )
     colors = [] if server else ["red", "blue"]
-    if direct:
+    if direct == "pico-selection":
+        colors = []
+    elif direct:
         colors = ["tiles0", "tiles1", "tiles2"]
     with (
         log.open("xb", buffering=0) as out,
@@ -285,6 +302,11 @@ def boot(
             if child.poll() is None:
                 child.terminate()
     lines = log.read_bytes().splitlines()
+    if direct == "pico-selection":
+        if b"FRAME finish 0" not in lines or b"FRAME-SELECTION-END" not in lines:
+            raise SystemExit("Incomplete selection trial; inspect private serial log")
+        print("Inspect launcher, display selection and platform outcome separately")
+        return
     expected = b"FRAME-SERVER-CONTROL-PASS" if server else b"FRAME-LAUNCH-RETURNED"
     if direct and b"DIRECT released" not in lines:
         raise SystemExit("Incomplete Vulkan display test")
@@ -318,7 +340,9 @@ if __name__ == "__main__":
     modes.add_argument("--steamrt-actions", action="store_true")
     modes.add_argument("--steamrt-pico", action="store_true")
     modes.add_argument("--steamrt-pico-haptics", action="store_true")
-    modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
+    modes.add_argument(
+        "--direct", choices=["direct-only", "direct-compositor", "pico-selection"]
+    )
     args = parser.parse_args()
     pico = args.steamrt_pico or args.steamrt_pico_haptics
     os.umask(0o077)

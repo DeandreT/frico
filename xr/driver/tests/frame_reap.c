@@ -38,8 +38,11 @@ int main(void) {
             fclose(file);
             name[strcspn(name, "\n")] = 0;
         }
-        if (!strcmp(name, "vrserver") || !strcmp(name, "vrcompositor"))
+        if (!strcmp(name, "vrserver") || !strcmp(name, "vrcompositor")) {
+            if (access("/run/selection.py", F_OK) == 0)
+                printf("FRAME-CHILD %s pid=%d\n", name, event.si_pid);
             printf("FRAME-REAP %s code=%d status=%d\n", name, event.si_code, event.si_status);
+        }
         if (waitpid(event.si_pid, NULL, 0) < 0)
             return 25;
         if (event.si_pid == child) {

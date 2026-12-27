@@ -15,7 +15,7 @@ ip link set lo up
 for m in /modules/*; do insmod "$m"; done
 sleep 1
 echo "FRAME-NVME-RO $(cat /sys/block/nvme0n1/ro)"
-if [ -f /pico_game_actions.json ]; then
+if [ -f /pico_game_actions.json ] || [ -f /selection.py ]; then
     tr '\000' '\n' </sys/firmware/devicetree/base/compatible | grep -qx linux,dummy-virt
 else
     grep -qx connected /sys/class/drm/card0-Virtual-1/status
@@ -47,15 +47,18 @@ else
 fi
 mount -t devpts devpts dev/pts
 chmod 1777 tmp tmp/.X11-unix dev/shm
-cp /session /reap /probe run/
+cp /session /reap run/
+if [ ! -f /selection.py ]; then cp /probe run/; fi
 touch run/frico-display-guest
-if [ -f /pico_game_actions.json ]; then
+if [ -f /pico_game_actions.json ] || [ -f /selection.py ]; then
     # Same synthetic sensor discovery boundary as pico_server_init.sh.
     mkdir -p run/remoteproc/remoteproc0
     echo slpi >run/remoteproc/remoteproc0/name
     mount -o bind run/remoteproc sys/class/remoteproc
-    cp /pico_game_actions.json /pico_game_bindings.json run/
     touch run/pico-test
+fi
+if [ -f /pico_game_actions.json ]; then
+    cp /pico_game_actions.json /pico_game_bindings.json run/
     if [ -f /pico-haptics ]; then touch run/pico-haptics; fi
 else
     cp /lvp.json run/
@@ -68,7 +71,11 @@ cp -a /board/* ./
 chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000
 if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
 chroot . /usr/bin/chmod 700 /run/user/1000
-if [ -x /direct ]; then
+if [ -f /selection.py ]; then
+    cp /selection.py run/
+    rm -f run/scanout
+    touch run/direct-compositor
+elif [ -x /direct ]; then
     cp /direct run/direct
     chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000 \
         VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 \
