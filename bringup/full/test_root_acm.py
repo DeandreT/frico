@@ -37,6 +37,9 @@ class TransferCliTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertIn("--feed-only", result.stdout)
+        for name in ("--steamvr", "--vkd3d", "--audio", "--hands"):
+            self.assertIn(name, result.stdout)
+        self.assertNotIn("--pair", result.stdout)
 
 
 class RootAcmTests(unittest.TestCase):
@@ -112,8 +115,29 @@ class RootAcmTests(unittest.TestCase):
         self.assertEqual(self.read(1), b"\n")
         return token
 
+    def login_samples(self, elapsed: list[int]) -> None:
+        for expected in ([], [30]):
+            token = self.token(b"LOGIN")
+            self.assertEqual(elapsed, expected)
+            self.reply(
+                b"FRICO_LOGIN_V1 "
+                + token
+                + b" "
+                + b"inactive/dead/success/? " * 4
+                + b"0?????"
+            )
+
     def test_transfer_observes_login_before_probes_and_requests_return(self) -> None:
-        args = self.command("--turnip", "--services", "--reboot-bootloader", "--wait")
+        args = self.command(
+            "--hands",
+            "--audio",
+            "--vkd3d",
+            "--turnip",
+            "--steamvr",
+            "--services",
+            "--reboot-bootloader",
+            "--wait",
+        )
         elapsed: list[int] = []
 
         def ready(_: str) -> str:
@@ -127,16 +151,7 @@ class RootAcmTests(unittest.TestCase):
             token = self.token(b"STATUS")
             self.assertEqual(self.token(b"STATUS"), token)  # late responder
             self.reply(b"FRICO_OS_V1 " + token + b" pid1=systemd state=initializing")
-            for expected in ([], [30]):
-                token = self.token(b"LOGIN")
-                self.assertEqual(elapsed, expected)
-                self.reply(
-                    b"FRICO_LOGIN_V1 "
-                    + token
-                    + b" "
-                    + b"inactive/dead/success/? " * 4
-                    + b"0?????"
-                )
+            self.login_samples(elapsed)
             self.reply(
                 b"FRICO_SERVICES_V1 "
                 + self.token(b"SERVICES")
@@ -145,8 +160,24 @@ class RootAcmTests(unittest.TestCase):
                 + b"0?"
             )
             self.reply(
+                b"FRICO_STEAMVR_V1 " + self.token(b"STEAMVR") + b" boot-tail ?1?????"
+            )
+            self.reply(
                 b"FRICO_TURNIP_V1 " + self.token(b"TURNIP") + b" unknown ?????????????"
             )
+            self.reply(
+                b"FRICO_VKD3D_V1 "
+                + self.token(b"VKD3D")
+                + b" unavailable 1???????????? ??? ?"
+            )
+            self.reply(
+                b"FRICO_AUDIO_V1 "
+                + self.token(b"AUDIO")
+                + b" "
+                + b"active/running/success/? " * 3
+                + b"110???"
+            )
+            self.reply(b"FRICO_HANDS_V1 " + self.token(b"HANDS") + b" unknown away")
             token = self.token(b"STATUS_BOOTLOADER")
             self.reply(
                 b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=degraded"
@@ -171,7 +202,7 @@ class RootAcmTests(unittest.TestCase):
             sender.assert_called_once()
             fd = sender.call_args.args[0]
             self.assertEqual(
-                [call.args[0] for call in queries.call_args_list], [fd] * 6
+                [call.args[0] for call in queries.call_args_list], [fd] * 10
             )
             with self.assertRaises(OSError):
                 os.fstat(fd)
@@ -181,11 +212,67 @@ class RootAcmTests(unittest.TestCase):
             "login 1",
             "login 2",
             "missing",
+            '"direct_enabled": true',
             "turnip",
+            '"loaderVulkan1.3": true',
+            '"descriptorBuffer": null',
+            '"speaker_default": false',
+            '"left": "unknown"',
+            '"right": "away"',
             "Bootloader request sent",
         ):
             self.assertIn(marker, text)
         self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def probe_failure(self, kind: bytes, response: bytes, message: str) -> str:
+        option = kind.decode().lower()
+        args = self.command("--" + option, "--reboot-bootloader")
+        elapsed: list[int] = []
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=degraded"
+            )
+            self.login_samples(elapsed)
+            token = self.token(kind)
+            time.sleep(0.05)
+            self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + response)
+
+        with (
+            patch.object(transfer, "time") as clock,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = elapsed.append
+            result = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            result.result()
+        self.assertIn(f"{option}: ", error.getvalue())
+        self.assertIn(message, error.getvalue())
+        self.assertIn("login 2", output.getvalue())
+        self.assertNotIn("request sent", output.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+        return output.getvalue()
+
+    def test_unavailable_station(self) -> None:
+        self.probe_failure(b"HANDS", b"unavailable", "station unavailable")
+
+    def test_failed_journal_probe(self) -> None:
+        text = self.probe_failure(
+            b"STEAMVR", b"unavailable ???????", "journal query unavailable"
+        )
+        self.assertIn('"scope": "unavailable"', text)
+
+    def test_invalid_vkd3d_reply(self) -> None:
+        text = self.probe_failure(b"VKD3D", b"invalid", "no usable VKD3D")
+        self.assertIn('"vkd3d": "unknown"', text)
+
+    def test_malformed_audio_reply(self) -> None:
+        self.probe_failure(b"AUDIO", b"invalid", "invalid audio status reply")
 
     def test_transfer_default_no_reboot(self) -> None:
         args = self.command()
@@ -282,8 +369,15 @@ class RootAcmTests(unittest.TestCase):
             patch.object(root_acm, "open_root") as opened,
             redirect_stderr(io.StringIO()),
         ):
-            with self.assertRaises(SystemExit):
-                transfer.main(args)
+            for flag in (
+                "--reboot-bootloader",
+                "--steamvr",
+                "--vkd3d",
+                "--audio",
+                "--hands",
+            ):
+                with self.subTest(flag=flag), self.assertRaises(SystemExit):
+                    transfer.main([*args[:4], flag])
             Path(args[2]).write_text("invalid")
             self.assertEqual(transfer.main(args[:3]), 1)
             opened.assert_not_called()

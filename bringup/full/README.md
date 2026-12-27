@@ -89,8 +89,17 @@ Without `--feed-only`, allow up to 120 seconds for the first systemd reply.
 `initializing`, `starting` and `degraded` are observations, not login results.
 
 `--login` samples twice with a 30-second pause after the first reply.
-`--services` and `--turnip` each imply both samples before querying units
-or graphics. Use only the queries supported by the image. For an intentional
+Append any of `--services --steamvr --turnip --vkd3d --audio --hands` to
+the same command on a [compatible image](../root-status/README.md).
+Each implies both login samples. Selected queries run in the order shown.
+Journal markers, Vulkan prerequisites and audio routes do not prove a
+working session. A null field means evidence is missing; an `unknown`
+hand does not establish that it needs pairing. `--hands` only reads status.
+VKD3D `unavailable` can still report the loader check. VKD3D `unknown`,
+an unavailable station or a failed journal query stops the command with a
+nonzero exit before return. Earlier results remain printed.
+
+For an intentional
 [trial return](../root-status/README.md#bootloader-return-for-a-future-full-root-trial),
 add `--reboot-bootloader` to the same invocation. It requests return last,
 after a fresh opt-in challenge. Confirm the next boot separately. A failed
