@@ -57,6 +57,37 @@ def export_files(files: dict[str, bytes], runtime: Path, release: Path) -> None:
     files["receive.py"] = (HERE.parent / "ufs/receive.py").read_bytes()
 
 
+def combined_files(files: dict[str, bytes]) -> None:
+    for name in ("transfer.py", "wait_root.py", "feed.py", "root_acm.py"):
+        files["repo/bringup/full/" + name] = (HERE / name).read_bytes()
+    files["repo/bringup/root-status/client.py"] = files.pop("client.py")
+    files["repo/bringup/ufs/receive.py"] = files.pop("receive.py")
+    files["acm_capture.py"] = files["sender.py"]
+    files["sender.py"] = (HERE / "acm/combined.py").read_bytes()
+    files["status"] = files["frico-root-status"]
+    files["frico-root-status"] = b"""#!/busybox sh
+exec /status --allow-bootloader --guest-tty /dev/ttyGS0
+"""
+    # The state check compares PID 1's executable inode. Only this initramfs
+    # aliases BusyBox and records the reboot argument instead of resetting.
+    files["init"] = files["init"].replace(
+        b"export LD_LIBRARY_PATH",
+        b"/busybox mkdir -p /usr/lib/systemd\n"
+        b"/busybox ln -s /busybox /usr/lib/systemd/systemd\n"
+        b"export LD_LIBRARY_PATH",
+    )
+    files["usr/bin/systemctl"] = b"""#!/busybox sh
+set -eu
+echo "$*" >> /requests
+case "$*" in
+  'show --property=SystemState --value') echo degraded ;;
+  '--no-block --reboot-argument=bootloader reboot')
+    echo '' > /sys/kernel/config/usb_gadget/frico-root/UDC ;;
+  *) exit 1 ;;
+esac
+"""
+
+
 def archive(
     kernel: Path,
     runtime: Path,
@@ -64,7 +95,9 @@ def archive(
     installer: bool,
     ufs: bool = False,
     full: tuple[int, str] | None = None,
+    combined: bool = False,
 ) -> bytes:
+    ufs = ufs or combined
     files: dict[str, bytes] = {}
     modules = kernel / "usr/lib/modules" / VERSION
     paths = {p.name: p for p in modules.rglob("*.ko.xz")}
@@ -182,6 +215,8 @@ def archive(
             files["bad.gz"] = gzip.compress(data[:-1] + bytes([data[-1] ^ 1]), mtime=0)
         if ufs:
             export_files(files, runtime, release)
+        if combined:
+            combined_files(files)
     dirs = {"sys", "proc", "dev"}
     for name in files:
         dirs.update(str(p) for p in Path(name).parents if str(p) != ".")
@@ -197,6 +232,7 @@ def main() -> None:
     mode_group = cli.add_mutually_exclusive_group()
     mode_group.add_argument("--installer", action="store_true")
     mode_group.add_argument("--ufs", action="store_true")
+    mode_group.add_argument("--combined", action="store_true")
     mode_group.add_argument(
         "--full", nargs=2, type=Path, metavar=("ROOT_GZ", "ROOT_SHA256")
     )
@@ -230,7 +266,13 @@ def main() -> None:
         init = Path(tmp) / "init.gz"
         init.write_bytes(
             archive(
-                args.kernel, args.runtime, args.release, args.installer, args.ufs, full
+                args.kernel,
+                args.runtime,
+                args.release,
+                args.installer,
+                args.ufs,
+                full,
+                args.combined,
             )
         )
         cases = (
@@ -250,6 +292,8 @@ def main() -> None:
         )
         if args.ufs:
             cases = (("ufs", b"ACM export and status verified"),)
+        if args.combined:
+            cases = (("combined", b"ACM verified zram readback"),)
         if args.handoff:
             cases = (("good", b"ACM verified zram readback"),)
         if full:

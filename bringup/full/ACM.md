@@ -45,6 +45,28 @@ same open host descriptor. Service state can be unknown: the fixture
 has no systemd or Frame session.
 
 Use `--handoff` for just the successful blocking transfer and services query.
+
+### Combined trial
+
+Follow the [UFS guest build and runtime instructions](../ufs/README.md).
+Replace `--ufs` with `--combined` for one 2 MiB synthetic root
+and a disposable in-memory recipient. The guest calls `transfer.main` with
+two normally spaced login samples, all seven probes, paced capture and
+explicit challenged return. It checks Linux tty exclusivity, command order,
+window credits, every image byte, geometry, manifest and private digest.
+Initial STATUS discovery can repeat while the responder takes over the
+tty. The fixture prints every request and requires a single send for each
+subsequent step, including the fresh status check and bootloader challenge.
+
+BusyBox stands in for PID 1. A guest-only `systemctl` reports `degraded`
+and unbinds the dummy gadget only on the bootloader reboot argument. The
+production responder uses its QEMU tty option. Missing session services
+exercise incomplete observations (exit 1); the separate command record
+and USB removal establish delivery and detach. This does not exercise a
+real systemd session, physical partitions, reset or subsequent boot.
+
+### Default cases
+
 The default cases cover a blocking descriptor, a delayed nonblocking open,
 a malformed gzip header that stops the consumer early, a valid gzip
 with the wrong root digest, and a configured port left unopened.

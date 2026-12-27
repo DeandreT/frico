@@ -38,9 +38,7 @@ def withhold_credit(fd: int) -> None:
         termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
-def main() -> None:
-    if guest_mode() != "ufs":
-        raise RuntimeError("expected UFS guest")
+def inputs() -> tuple[Path, Path, bytearray, dict[str, dict[str, int | str]]]:
     capture = Path("/capture")
     capture.mkdir(mode=0o700)
     prepare(capture)
@@ -56,6 +54,13 @@ def main() -> None:
         (source / role).write_bytes(data)
         records[role] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
+    return capture, source, geometry, records
+
+
+def main() -> None:
+    if guest_mode() != "ufs":
+        raise RuntimeError("expected UFS guest")
+    capture, source, geometry, records = inputs()
     _, monitor, _ = configured()
     os.close(monitor)
     with Path("/dev/ttyACM0").open("r+b", buffering=0) as port:
