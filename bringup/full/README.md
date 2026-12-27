@@ -132,6 +132,14 @@ after the previous reply, so the pauses total 30–300 seconds plus time for
 the queries. Missing or positive readiness evidence never shortens the
 window. These snapshots cannot establish visible presentation or stability.
 
+With the matching [display responder and client](../root-status/README.md#display-and-crash-evidence),
+add `--display` to observe each login on that same connection. It implies
+login sampling. Each display query starts just after the login reply and
+uses part of the 30-second pause. Compare main process start and exit
+times across samples: repeated `core-dump` status 6 can describe one exit.
+Use `--display --login-samples 11` for the longer window. No storage
+capture is needed. Older responders do not answer this optional request.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. Selected queries run in the order shown after
@@ -155,7 +163,7 @@ After flashing a trial, the boot readback contains that trial, **not the
 original Android boot**.
 
 For an intentional
-[trial return](../root-status/README.md#bootloader-return-for-a-future-full-root-trial),
+[trial return](../root-status/README.md#bootloader-return-for-a-full-root-trial),
 add `--reboot-bootloader` to the same invocation. It requests return last,
 after a fresh opt-in challenge. The tty stays raw while the final write
 drains and the command waits up to 30 seconds for the original USB device
@@ -164,7 +172,8 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--steamvr --turnip --vkd3d --hands`. After all login samples,
+more of `--display --steamvr --turnip --vkd3d --hands`. A display journal
+`unavailable` then permits later samples. After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
 `unknown` or `unavailable` replies let later observations and the challenged
 return proceed. The command lists incomplete observations and exits 1 even

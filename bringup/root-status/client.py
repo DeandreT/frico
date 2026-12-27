@@ -281,6 +281,142 @@ def login(fd: int, timeout: float = 30, *, strict: bool = False) -> dict[str, ob
     )
 
 
+_DISPLAY_MARKERS = [
+    "main_abrt",
+    "main_segv",
+    "oom_kill",
+    "start_limit",
+    "assertion",
+    "terminate",
+    "openvr_init",
+    "backend_create",
+    "missing_extension",
+    "device_lost",
+    "vulkan_oom",
+    "vulkan_init",
+    "incompatible_driver",
+    "vulkan_setup",
+    "zink_device",
+    "xwayland_failure",
+    "wayland_display",
+    "allocation_failure",
+    "no_direct_display",
+    "direct_surface_failure",
+    "x11_io_abort",
+    "controller_stream_failure",
+    "steamvr_version_mismatch",
+    "dummy_black_texture",
+    "headless_commit",
+    "queue_submit",
+    "semaphore_counter",
+    "wait_semaphores",
+    "reset_command_buffer",
+    "begin_command_buffer",
+    "end_command_buffer",
+    "x11_orderly_shutdown",
+    "wait_frame_sync",
+    "vulkan_composite",
+    "allocate_memory",
+    "create_image",
+    "create_image_view",
+    "xwayland_xwm_startup",
+]
+
+
+def display(fd: int, timeout: float = 30) -> dict[str, object]:
+    """One strict, non-activating observation. Return only fixed fields."""
+    data = _query(fd, timeout, False, b"DISPLAY", strict=True)
+    parts = data.split(" ")
+    if len(parts) != 24 or not re.fullmatch("[01?]{9}", parts[4]):
+        raise ValueError("invalid display reply")
+    units = "gamescope steamvr steam panel"
+    out = _summary(
+        " ".join(parts[:5]),
+        units,
+        "dsi_connected dsi_enabled native_mode bl_power_writable worn "
+        "vrserver_live vrcompositor_live monado_mapped station_socket",
+    )
+
+    def numeric(v: str, limit: int = 2**64 - 1) -> int | None:
+        if v == "?":
+            return None
+        if not re.fullmatch("[0-9]{1,20}", v) or int(v) > limit:
+            raise ValueError("invalid display number")
+        return int(v)
+
+    out["bl_power"] = numeric(parts[5], 4)
+    names = "worn_age_s mem_available_kib swap_total_kib swap_free_kib oom_kills"
+    for name, token in zip(names.split(), parts[6:11], strict=True):
+        out[name] = numeric(token)
+    for unit, token in zip(units.split()[:3], parts[11:14], strict=True):
+        record = out[unit]
+        assert isinstance(record, dict)
+        keys = "MainPID NRestarts ExecMainCode ExecMainStartTimestampMonotonic ExecMainExitTimestampMonotonic"
+        for key, value, limit in zip(
+            keys.split(),
+            token.split("/"),
+            (4194304, 2**32 - 1, 3, 2**64 - 1, 2**64 - 1),
+            strict=True,
+        ):
+            record[key] = numeric(value, limit)
+    scope, markers, abort, x11, xwayland, fatal, stamp, result = parts[14:22]
+    index = numeric(fatal, 30)
+    if (
+        scope not in ("boot-tail", "empty", "unavailable")
+        or not re.fullmatch("[1?]{38}", markers)
+        or (scope == "unavailable" and "1" in markers)
+        or (
+            scope == "empty"
+            and any(
+                bit == "1" and i not in (18, 19, 21) for i, bit in enumerate(markers)
+            )
+        )
+        or (scope != "boot-tail" and (abort, x11, xwayland) != ("?", "?", "?"))
+        or (
+            index is not None
+            and (index not in (20, *range(22, 31)) or markers[index] != "1")
+        )
+        or (
+            index is None
+            and (stamp != "?" or markers[20] == "1" or "1" in markers[22:31])
+        )
+        or ((result != "?") != (index is not None and index >= 25))
+        or (
+            result != "?"
+            and (
+                not re.fullmatch("-?[0-9]{1,10}", result)
+                or not -(2**31) <= int(result) < 2**31
+            )
+        )
+        or (abort != "?" and markers[0] != "1")
+        or (x11 != "?" and markers[20] != "1")
+    ):
+        raise ValueError("invalid display journal evidence")
+    out["journal"] = scope
+    out["signatures"] = [
+        name for name, bit in zip(_DISPLAY_MARKERS, markers, strict=True) if bit == "1"
+    ]
+    out["main_abrt_us"] = numeric(abort)
+    out["x11_io_abort_us"] = numeric(x11)
+    out["xwayland_exit_us"] = numeric(xwayland)
+    out["last_fatal"] = None if index is None else _DISPLAY_MARKERS[index]
+    out["last_fatal_us"] = numeric(stamp)
+    out["vk_result"] = None if result == "?" else int(result)
+    for name, token in zip(
+        ("gamescope_core", "xwayland_core"), parts[22:], strict=True
+    ):
+        pid, sig, stamp = token.split("/")
+        if token == "?/?/?":
+            out[name] = None
+        elif (
+            not numeric(pid, 4194304) or not numeric(sig, 64) or numeric(stamp) is None
+        ):
+            raise ValueError("invalid display crash metadata")
+        else:
+            out[name] = {"pid": int(pid), "signal": int(sig), "reported_us": int(stamp)}
+    return out
+
+
 class SteamVR(TypedDict):
     scope: Literal["boot-tail", "unavailable"]
     platform_rejection: bool | None
@@ -452,6 +588,7 @@ if __name__ == "__main__":
     reboot_mode.add_argument("--reboot", action="store_true")
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
+    parser.add_argument("--display", action="store_true")
     parser.add_argument("--power", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
@@ -465,10 +602,12 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        state = status(fd, args.timeout)
+        state = status(fd, args.timeout, strict=args.display)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
-        if args.login:
-            print(json.dumps(login(fd)), flush=True)
+        if args.login or args.display:
+            print(json.dumps(login(fd, strict=args.display)), flush=True)
+        if args.display:
+            print(json.dumps(display(fd)), flush=True)
         if args.power:
             print(json.dumps(power(fd)), flush=True)
         if args.services:

@@ -156,6 +156,10 @@ fn wpctl() -> Option<String> {
 }
 
 pub(crate) fn unit_data(names: &[&str], user: bool) -> String {
+    query_units(names, user, false)
+}
+
+pub(super) fn query_units(names: &[&str], user: bool, details: bool) -> String {
     let mut command = if user {
         user_command()
     } else {
@@ -165,15 +169,18 @@ pub(crate) fn unit_data(names: &[&str], user: bool) -> String {
         cmd.args(["-k", "1", "3", "/usr/bin/systemctl"]);
         if user {
             cmd.arg("--user");
-            if names == ["gamescope-session.service"] {
+            if details || names == ["gamescope-session.service"] {
                 // The login probe must never fall back to an activatable session bus.
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/systemd/private");
             }
         }
-        cmd.args([
-            "show",
-            "--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,Type,MainPID",
-        ])
+        cmd.arg("show");
+        if details {
+            cmd.arg("--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,MainPID,NRestarts,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic");
+        } else {
+            cmd.arg("--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,Type,MainPID");
+        }
+        cmd
         .args(names)
         .stderr(Stdio::null())
         .output()
@@ -192,18 +199,21 @@ pub(crate) fn summarize(text: &str, names: &[&str]) -> String {
     names
         .iter()
         .map(|name| {
-            text.split("\n\n")
-                .find(|block| {
-                    block.lines().any(|line| {
-                        line.strip_prefix("Names=")
-                            .is_some_and(|list| list.split_whitespace().any(|alias| alias == *name))
-                    })
-                })
+            unit_block(text, name)
                 .map(service)
                 .unwrap_or_else(|| "unknown/unknown/unknown/?".into())
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(super) fn unit_block<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.split("\n\n").find(|block| {
+        block.lines().any(|line| {
+            line.strip_prefix("Names=")
+                .is_some_and(|list| list.split_whitespace().any(|alias| alias == name))
+        })
+    })
 }
 
 pub fn audio() -> String {

@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 const LIMIT: u64 = 1024 * 1024;
 
-fn journal() -> Option<Vec<u8>> {
+pub(super) fn journal(fields: &str, filters: &[&str]) -> Option<Vec<u8>> {
     let mut child = Command::new("/usr/bin/timeout")
         .env_clear()
         .env("LC_ALL", "C")
@@ -20,11 +20,9 @@ fn journal() -> Option<Vec<u8>> {
             "--no-pager",
             "--lines=512",
             "--output=json",
-            "--output-fields=_SYSTEMD_USER_UNIT,_TRANSPORT,SYSLOG_IDENTIFIER,MESSAGE",
-            "_UID=1000",
-            "_SYSTEMD_USER_UNIT=steamvr.service",
-            "_SYSTEMD_USER_UNIT=steamvr-logs.service",
+            fields,
         ])
+        .args(filters)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -43,7 +41,7 @@ fn journal() -> Option<Vec<u8>> {
 
 // journalctl may encode terminal colours as a byte array. Reject repeated fields,
 // null (elided) values, embedded records and malformed UTF-8.
-fn message(value: &Value) -> Option<String> {
+pub(super) fn message(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(s) => s.clone(),
         Value::Array(a) if a.len() <= 4096 => {
@@ -106,9 +104,16 @@ fn summarize(data: &[u8]) -> Option<String> {
 }
 
 pub(super) fn snapshot() -> String {
-    journal()
-        .and_then(|data| summarize(&data))
-        .unwrap_or_else(|| "unavailable ???????".into())
+    journal(
+        "--output-fields=_SYSTEMD_USER_UNIT,_TRANSPORT,SYSLOG_IDENTIFIER,MESSAGE",
+        &[
+            "_UID=1000",
+            "_SYSTEMD_USER_UNIT=steamvr.service",
+            "_SYSTEMD_USER_UNIT=steamvr-logs.service",
+        ],
+    )
+    .and_then(|data| summarize(&data))
+    .unwrap_or_else(|| "unavailable ???????".into())
 }
 
 #[cfg(test)]

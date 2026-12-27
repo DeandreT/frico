@@ -151,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--power", action="store_true", help="sample battery and fan")
     parser.add_argument(
+        "--display",
+        action="store_true",
+        help="sample crash, panel and memory evidence after each login (requires matching responder)",
+    )
+    parser.add_argument(
         "--services", action="store_true", help="query units after login samples"
     )
     parser.add_argument(
@@ -182,13 +187,15 @@ def main(argv: list[str] | None = None) -> int:
     strict = args.return_on_unavailable
     if strict and not (
         args.reboot_bootloader
-        and (args.steamvr or args.turnip or args.vkd3d or args.hands)
+        and (args.display or args.steamvr or args.turnip or args.vkd3d or args.hands)
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --steamvr, --turnip, --vkd3d or --hands"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --turnip, --vkd3d or --hands"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
+    if args.display and not hasattr(client, "display"):
+        parser.error("--display needs the matching root-status/client.py")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
@@ -196,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     login = any(
         (
             args.login,
+            args.display,
             args.login_samples is not None,
             args.power,
             args.services,
@@ -211,7 +219,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
-    options = {"strict": True} if strict or args.capture_ufs is not None else {}
+    options = (
+        {"strict": True}
+        if strict or args.display or args.capture_ufs is not None
+        else {}
+    )
 
     def unavailable(name: str, message: str) -> None:
         if not strict:
@@ -248,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             with opener as fd:
                 check = None
-                if strict or capture is not None:
+                if strict or args.display or capture is not None:
                     connection = root_acm.connection(root_acm.direct_device(args.port))
                     endpoint = root_acm._endpoint(args.port, connection)
 
@@ -270,13 +282,22 @@ def main(argv: list[str] | None = None) -> int:
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
                 if login:
+                    delay = 30.0
                     for sample in range(1, (args.login_samples or 2) + 1):
                         if sample > 1:
-                            time.sleep(30)
+                            time.sleep(delay)
                         stage = f"login {sample}"
                         print(
                             stage, json.dumps(client.login(fd, **options)), flush=True
                         )
+                        if args.display:
+                            stage = f"display {sample}"
+                            started = time.monotonic()
+                            evidence = client.display(fd)
+                            print(stage, json.dumps(evidence), flush=True)
+                            if evidence["journal"] == "unavailable":
+                                unavailable(stage, "display journal unavailable")
+                            delay = max(0.0, 30 - (time.monotonic() - started))
                 if args.power:
                     stage = "power"
                     print(stage, json.dumps(client.power(fd, **options)), flush=True)
