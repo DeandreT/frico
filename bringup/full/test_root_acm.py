@@ -42,7 +42,7 @@ class TransferCliTests(unittest.TestCase):
         self.assertNotIn("--pair", result.stdout)
 
 
-class RootAcmTests(unittest.TestCase):
+class RootAcmFixture(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -127,6 +127,8 @@ class RootAcmTests(unittest.TestCase):
                 + b"0?????"
             )
 
+
+class RootAcmTests(RootAcmFixture):
     def test_transfer_observes_login_before_probes_and_requests_return(self) -> None:
         args = self.command(
             "--hands",

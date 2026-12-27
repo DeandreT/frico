@@ -88,6 +88,28 @@ one exclusive connection through `feed.py` and the paired `client.py`.
 Without `--feed-only`, allow up to 120 seconds for the first systemd reply.
 `initializing`, `starting` and `degraded` are observations, not login results.
 
+For unattended transfer, replace `--wait` with `--wait-root SECONDS`:
+
+```sh
+python3 bringup/full/transfer.py 1-3 "$WORK/root.gz" "$WORK/media/root.sha256" --wait-root 120 --login
+```
+
+Start on an empty direct port or while ordinary single-interface Fastboot
+(`ff/42/03`) is still present. After `Waiting for Phoenix root`, initiate
+the separately authorized transition independently. The command has already
+read the digest and holds the stream open. It polls Linux sysfs every 50 ms,
+issues no Fastboot commands and never opens a preceding device. It accepts
+only the exact root gadget on that port. A different observed device,
+replacement during root selection or timeout stops the attempt. Polling can
+miss short attachments; descriptors and connection numbers are not identity
+proof. Keep the cable and port trusted throughout.
+
+The 1–300 second limit covers the wait through tty open, including up to
+10 seconds for root enumeration and permissions once configured. It does
+not extend the receiver's 25-second first-read window. Have scoped tty access
+and `cdc_acm` ready beforehand. Use `--feed-only` instead of `--login` for
+an image without status support. No boot or return is requested by this flag.
+
 `--login` samples twice with a 30-second pause after the first reply.
 Append any of `--services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
@@ -107,8 +129,8 @@ transfer or status query stops the command; there is no automatic reboot.
 
 `open_root` waits up to 10 seconds for enumeration and read/write access,
 checks the USB and tty mapping again after opening, and excludes further
-opens. A wrong product or interface fails closed. Start at root enumeration
-if the boot delay can exceed that budget. Do not open the tty separately
+opens. A wrong product or interface fails closed. Without `--wait-root`,
+start at root enumeration if the boot delay can exceed that budget. Do not open the tty separately
 or switch ports on failure. A successful transfer and a matching systemd
 response are separate observations.
 
