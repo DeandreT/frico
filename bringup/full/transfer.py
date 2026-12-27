@@ -34,13 +34,31 @@ def main(argv: list[str] | None = None) -> int:
         "--services", action="store_true", help="query units after login samples"
     )
     parser.add_argument(
+        "--steamvr", action="store_true", help="read SteamVR boot journal markers"
+    )
+    parser.add_argument(
         "--turnip", action="store_true", help="query graphics after login samples"
     )
+    parser.add_argument(
+        "--vkd3d", action="store_true", help="query VKD3D-Proton prerequisites"
+    )
+    parser.add_argument("--audio", action="store_true", help="observe audio routing")
+    parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
         "--reboot-bootloader", action="store_true", help="request trial return last"
     )
     args = parser.parse_args(argv)
-    login = args.login or args.services or args.turnip
+    login = any(
+        (
+            args.login,
+            args.services,
+            args.steamvr,
+            args.turnip,
+            args.vkd3d,
+            args.audio,
+            args.hands,
+        )
+    )
     if args.feed_only and (login or args.reboot_bootloader):
         parser.error("--feed-only cannot include observations or a return request")
 
@@ -81,9 +99,31 @@ def main(argv: list[str] | None = None) -> int:
                 if args.services:
                     stage = "services"
                     print(stage, json.dumps(client.services(fd)), flush=True)
+                if args.steamvr:
+                    stage = "steamvr"
+                    markers = client.steamvr(fd)
+                    print(stage, json.dumps(markers), flush=True)
+                    if markers["scope"] == "unavailable":
+                        raise RuntimeError("SteamVR journal query unavailable")
                 if args.turnip:
                     stage = "turnip"
                     print(stage, json.dumps(client.turnip(fd)), flush=True)
+                if args.vkd3d:
+                    stage = "vkd3d"
+                    report = client.vkd3d(fd)
+                    print(stage, json.dumps(report), flush=True)
+                    if report["vkd3d"] == "unknown":
+                        raise RuntimeError("no usable VKD3D probe reply")
+                if args.audio:
+                    stage = "audio"
+                    try:
+                        audio = client.audio(fd)
+                    except (ValueError, KeyError) as exc:
+                        raise RuntimeError("invalid audio status reply") from exc
+                    print(stage, json.dumps(audio), flush=True)
+                if args.hands:
+                    stage = "hands"
+                    print(stage, json.dumps(client.hands(fd)), flush=True)
                 if args.reboot_bootloader:
                     stage = "bootloader request"
                     state = client.reboot_bootloader(fd)
@@ -92,7 +132,14 @@ def main(argv: list[str] | None = None) -> int:
                         "verify the next boot separately",
                         flush=True,
                     )
-    except (EOFError, OSError, termios.error, ValueError, KeyError) as exc:
+    except (
+        EOFError,
+        OSError,
+        termios.error,
+        ValueError,
+        KeyError,
+        RuntimeError,
+    ) as exc:
         print(f"{stage}: {exc}", file=sys.stderr, flush=True)
         return 1
     return 0
