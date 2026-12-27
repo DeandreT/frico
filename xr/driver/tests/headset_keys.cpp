@@ -29,6 +29,10 @@ static void headset_update(uint64_t, bool);
 #include "../src/frico_openvr_lifecycle.cpp"
 
 static void *hmd, *provider;
+static constexpr auto panel = "/sys/class/backlight/pico4-panel/bl_power";
+static constexpr gid_t VIDEO_GROUP = 985; // Frame recovery video
+static bool panel_test, writable;
+static unsigned poses;
 static float frequency, rates[2];
 static bool runtime_change;
 static void headset_property(uint64_t container, const vr::PropertyWrite_t &p) {
@@ -113,7 +117,10 @@ bool frico_lifecycle_registered(const void *, const char *, int kind, void *devi
     }
     return true;
 }
-void frico_lifecycle_pose(const void *, uint32_t, const LifecyclePose *) {}
+void frico_lifecycle_pose(const void *, uint32_t index, const LifecyclePose *pose) {
+    if (panel_test && !index && pose && pose->valid && pose->connected)
+        __atomic_add_fetch(&poses, 1u, __ATOMIC_RELAXED);
+}
 void frico_lifecycle_eye_transform(const void *, uint32_t) {}
 void frico_lifecycle_poll(const void *, bool) {}
 void frico_lifecycle_log(const void *, const char *) {}
@@ -146,6 +153,20 @@ int pico4_ssc_find(pico4_ssc *, const char *name, pico4_ssc_suid *out, int) {
 int pico4_ssc_enable(pico4_ssc *, const pico4_ssc_suid *, float) { return 0; }
 int pico4_ssc_disable(pico4_ssc *, const pico4_ssc_suid *) { return 0; }
 int pico4_ssc_read(pico4_ssc *, int, pico4_ssc_sample *out, int count) {
+    if (panel_test) {
+        assert(count >= 2);
+        usleep(4000);
+        uint64_t ticks;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+        for (int i = 0; i < 2; ++i) {
+            out[i] = {};
+            out[i].suid.low = i + 1;
+            out[i].ticks = ticks;
+            out[i].count = 3;
+            out[i].values[0] = i ? .45f : 9.81f;
+        }
+        return 2;
+    }
     return controls::read(out, count);
 }
 int pico4_station_open(pico4_station **out, const char *) {
@@ -297,6 +318,35 @@ static void exercise_hands() {
 }
 } // namespace controls
 
+static void power(const char *stage, char expected) {
+    char value[2];
+    int fd = open(panel, O_RDONLY);
+    assert(fd >= 0 && read(fd, value, sizeof(value)) == 1);
+    close(fd);
+    printf("PANEL writable=%d %s=%c poses=%u\n", writable, stage, value[0],
+           __atomic_load_n(&poses, __ATOMIC_RELAXED));
+    assert(value[0] == (writable ? expected : '4'));
+}
+
+static void standby(bool enter) {
+    assert(!controls::pending.eventType);
+    controls::pending.eventType = enter ? vr::VREvent_EnterStandbyMode : vr::VREvent_LeaveStandbyMode;
+    controls::pending.trackedDeviceIndex = 0;
+    frico_lifecycle_frame(provider);
+    assert(!controls::pending.eventType);
+    power(enter ? "standby" : "wake", enter ? '4' : '0');
+}
+
+static void wait_pose() {
+    unsigned before = __atomic_load_n(&poses, __ATOMIC_RELAXED);
+    for (int i = 0; i < 250; ++i) {
+        frico_lifecycle_frame(provider);
+        if (__atomic_load_n(&poses, __ATOMIC_RELAXED) > before) return;
+        usleep(10000);
+    }
+    abort();
+}
+
 static void exercise(const void *, void *context) {
     int init = frico_lifecycle_init(provider, context);
     printf("Init=%d hmd=%d hands=%d ble lookups=%d\n", init, !!hmd, hands, lookups);
@@ -307,6 +357,18 @@ static void exercise(const void *, void *context) {
     assert(activation == 0);
     check_display();
     assert(handles[0] && handles[1] && handles[2]);
+    if (panel_test) {
+        power("startup", '0');
+        wait_pose();
+        standby(true);
+        standby(false);
+        wait_pose();
+        standby(true);
+        frico_lifecycle_deactivate(hmd);
+        frico_lifecycle_cleanup(provider);
+        power("cleanup", '0');
+        return;
+    }
     expect(4, ble ? 3 : 0);
     if (ble) {
         unsigned start = __atomic_load_n(&changes, __ATOMIC_SEQ_CST);
@@ -352,10 +414,15 @@ int main() {
     if (getpid() != 1 || access("/frico-key-guest", F_OK)) return 1;
     setbuf(stdout, nullptr);
     const char *paths[] = {"/dev/input/event2", "/dev/input/event7"};
+    panel_test = !access(panel, F_OK);
     for (const char *path : paths) {
         assert(!mkfifo(path, 0600) && !chown(path, 0, 994) && !chmod(path, 0660));
     }
-    for (int scenario = -1; scenario < 2; ++scenario) {
+    for (int scenario = panel_test ? 0 : -1; scenario < 2; ++scenario) {
+        if (panel_test) {
+            writable = scenario;
+            assert(!chown(panel, 0, VIDEO_GROUP) && !chmod(panel, writable ? 0664 : 0644));
+        }
         pid_t pid = fork();
         if (!pid) {
             if (scenario < 0) {
@@ -364,10 +431,14 @@ int main() {
                     assert(open(path, O_RDONLY | O_NONBLOCK) == -1 && errno == EACCES);
                 _exit(0);
             }
-            ble = scenario;
-            printf("HEADKEY ble_mcu=%d\n", scenario);
-            gid_t input = 994;
-            assert(!setgroups(1, &input) && !setgid(1000) && !setuid(1000));
+            ble = !panel_test && scenario;
+            printf("HEADKEY ble_mcu=%d\n", ble);
+            gid_t groups[] = {994, VIDEO_GROUP};
+            assert(!setgroups(panel_test ? 2 : 1, groups) && !setgid(1000) && !setuid(1000));
+            if (panel_test) {
+                assert((access(panel, W_OK) == 0) == writable);
+                power("initial", '4');
+            }
             printf("uid=%u\n", getuid());
             setenv("HOME", "/home", 1);
             setenv("PICO4_SLAM", "0", 1);
@@ -394,6 +465,6 @@ int main() {
             return 1;
         }
     }
-    puts("HEADKEY PASS");
+    puts(panel_test ? "PANEL PASS" : "HEADKEY PASS");
     reboot(RB_POWER_OFF);
 }
