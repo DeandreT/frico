@@ -9,6 +9,7 @@ import io
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,6 +22,21 @@ import transfer
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "root-status"))
 import client
+
+
+class TransferCliTests(unittest.TestCase):
+    def test_isolated_help_outside_checkout(self) -> None:
+        script = Path(__file__).resolve().with_name("transfer.py")
+        with tempfile.TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                [sys.executable, "-IB", script, "--help"],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+        self.assertIn("--feed-only", result.stdout)
 
 
 class RootAcmTests(unittest.TestCase):
