@@ -94,7 +94,10 @@ under `sockets.target`, listening on `%t/pulse/native`. The socket belongs
 to the user session and remains enabled across a SteamVR-only stop. The
 [board audio overlay](../../bringup/audio/README.md) adds a SteamVR want
 for PipeWire and configures ALSA. Frame orders PipeWire and WirePlumber
-after SteamVR, and the Pulse service starts after them. The socket can
+after SteamVR, and the Pulse service starts after them. The Phoenix
+[full Btrfs pack](../../bringup/full/frame-session.md) lifts only the core
+server's ordering behind SteamVR so Gamescope can acquire its stream node.
+WirePlumber and Pulse retain their stock ordering. The socket can
 therefore accept a connection before the service handles it. On a joint
 shutdown the services can stop before SteamVR. Unit ordering alone cannot
 confirm a live Pulse context throughout logout. Keep the manual readiness

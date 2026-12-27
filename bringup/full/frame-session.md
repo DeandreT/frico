@@ -48,6 +48,13 @@ The daemon's startup and recording policy stay unchanged.
    the user manager. Inspect the user journal for `gamescope-session.service`
    first, then `steamvr.service`, then `steam.service`.
 
+   Gamescope waits for a PipeWire stream node before invoking its readiness
+   helper. SteamVR waits for that notification. The full Btrfs pack shadows
+   Frame's `pipewire.service.d/pipewire-steamvr.conf` under `/etc/systemd/user`
+   so the core server can answer the socket during startup. WirePlumber
+   still waits for SteamVR, and Pulse still follows the session manager.
+   Repack the initramfs for this change; the Valve root stream is unchanged.
+
 Use monotonic journal timestamps to distinguish a pending start from a
 failed service. The system's kernel-thread tuning and virtual camera module
 jobs are wanted by `multi-user.target`; neither is a required dependency

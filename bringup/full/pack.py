@@ -161,6 +161,22 @@ def frame_jobs(paths: set[str]) -> list[CpioEntry]:
             b"ConditionPathExists=/dev/video99\n",
         )
     )
+    # Gamescope waits for a PipeWire stream before notifying SteamVR's
+    # prerequisite. Shadow only the vendor server ordering drop-in.
+    # WirePlumber still waits for SteamVR to prepare its files.
+    server = f"{user}/pipewire.service.d"
+    if server not in paths:
+        guards.append(CpioEntry(server, stat.S_IFDIR | 0o755))
+    name = f"{server}/pipewire-steamvr.conf"
+    if name in paths:
+        raise ValueError("conflicting PipeWire startup ordering")
+    guards.append(
+        CpioEntry(
+            name,
+            stat.S_IFREG | 0o644,
+            b"[Unit]\n# Keep socket activation independent of the SteamVR launcher.\n",
+        )
+    )
     return guards
 
 
