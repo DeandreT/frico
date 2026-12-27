@@ -67,9 +67,14 @@ public:
         const auto view = pose_view(pose);
         frico_lifecycle_pose(state, index, &view);
     }
-    bool PollNextEvent(vr::VREvent_t *, uint32_t size) override {
+    bool PollNextEvent(vr::VREvent_t *event, uint32_t size) override {
         frico_lifecycle_poll(state, size == sizeof(vr::VREvent_t));
+#ifdef FRICO_HEADSET_KEYS_TEST
+        return controls::poll(event, size);
+#else
+        (void)event;
         return false;
+#endif
     }
     void SetDisplayEyeToHead(uint32_t index, const vr::HmdMatrix34_t &, const vr::HmdMatrix34_t &) override {
         frico_lifecycle_eye_transform(state, index);
@@ -144,10 +149,28 @@ public:
 #endif
         return update(h);
     }
+#ifdef FRICO_HEADSET_KEYS_TEST
+    vr::EVRInputError CreateScalarComponent(uint64_t c, const char *name, uint64_t *h, vr::EVRScalarType,
+                                            vr::EVRScalarUnits) override {
+        auto result = create(c, h);
+        if (result == vr::VRInputError_None) controls::component(c, name, *h, controls::Scalar);
+        return result;
+    }
+    vr::EVRInputError UpdateScalarComponent(uint64_t h, float value, double) override {
+        controls::update(h, value, controls::Scalar);
+        return update(h);
+    }
+    vr::EVRInputError CreateHapticComponent(uint64_t c, const char *name, uint64_t *h) override {
+        auto result = create(c, h);
+        if (result == vr::VRInputError_None) controls::component(c, name, *h, controls::Output);
+        return result;
+    }
+#else
     vr::EVRInputError CreateScalarComponent(uint64_t c, const char *, uint64_t *h, vr::EVRScalarType,
                                             vr::EVRScalarUnits) override { return create(c, h); }
     vr::EVRInputError UpdateScalarComponent(uint64_t h, float, double) override { return update(h); }
     vr::EVRInputError CreateHapticComponent(uint64_t c, const char *, uint64_t *h) override { return create(c, h); }
+#endif
     vr::EVRInputError CreateSkeletonComponent(uint64_t c, const char *, const char *, const char *,
                                               vr::EVRSkeletalTrackingLevel, const vr::VRBoneTransform_t *,
                                               uint32_t, uint64_t *h) override { return create(c, h); }
