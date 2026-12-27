@@ -6,8 +6,8 @@ set -euo pipefail
 native="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mode="${1:-}"
 case "$mode" in
-    host-linked|host-dlopen|host-nextest|arm64|arm64-harness) ;;
-    *) printf 'Usage: %s {host-linked|host-dlopen|host-nextest|arm64|arm64-harness} OUT_DIR\n' "$0" >&2; exit 2 ;;
+    host-linked|host-dlopen|host-nextest|arm64|arm64-harness|arm64-display-test) ;;
+    *) printf 'Usage: %s {host-linked|host-dlopen|host-nextest|arm64|arm64-harness|arm64-display-test} OUT_DIR\n' "$0" >&2; exit 2 ;;
 esac
 mkdir -p -- "${2:?missing output directory}"
 out="$(cd -- "$2" && pwd -P)"
@@ -61,7 +61,7 @@ esac
 zig="$(command -v "${ZIG:-zig}")"
 zig_lib="$("$zig" env | sed -n 's/^[[:space:]]*\.lib_dir = "\(.*\)",$/\1/p')"
 clang_include="$("${CLANG:-clang}" -print-resource-dir)/include"
-if [[ "$mode" == arm64 ]]; then
+if [[ "$mode" != arm64-harness ]]; then
     target=aarch64-unknown-linux-gnu
     family=glibc
     arch_headers=aarch64-linux-gnu
@@ -100,7 +100,7 @@ chmod 700 "$work/zig-cc"
 export "CC_${target//-/_}=$work/zig-cc"
 
 cross=(--target "$target" --config "target.$target.rustflags=[\"-Zthreads=$jobs\"]")
-if [[ "$mode" == arm64 ]]; then
+if [[ "$mode" != arm64-harness ]]; then
     sysroot="$("$rustc" "$toolchain" --print sysroot)"
     std_vendor="$sysroot/lib/rustlib/src/rust/library/vendor"
     test -d "$std_vendor" || { echo "The installed nightly needs rust-src with its vendored std dependencies" >&2; exit 1; }
@@ -110,9 +110,15 @@ if [[ "$mode" == arm64 ]]; then
         dest="$work/vendor/${package##*/}"
         if [[ ! -e "$dest" ]]; then ln -s -- "$package" "$dest"; fi
     done
+    bin=frico-gfx-check
+    features=()
+    if [[ "$mode" == arm64-display-test ]]; then
+        bin=display-test
+        features=(--features display-test)
+    fi
     "$cargo" "$toolchain" build "${common[@]}" -j "$jobs" "${cross[@]}" -Zbuild-std=std,panic_abort \
-        --config "$work/vendor.toml" --config "target.$target.linker=\"$work/zig-cc\"" --bin frico-gfx-check
-    publish_binary "$work/target/$target/release/frico-gfx-check" frico-gfx-check-aarch64
+        --config "$work/vendor.toml" --config "target.$target.linker=\"$work/zig-cc\"" --bin "$bin" "${features[@]}"
+    publish_binary "$work/target/$target/release/$bin" "$bin-aarch64"
 else
     "$cargo" "$toolchain" build "${common[@]}" -j "$jobs" "${cross[@]}" \
         --config "target.$target.linker=\"rust-lld\"" --lib

@@ -20,8 +20,14 @@ path = "src/main.rs"
 
 [features]
 default = []
+display-test = []
 linked-vulkan = ["ash/linked"]
 stereo-diagnostic = ["linked-vulkan"]
+
+[[bin]]
+name = "display-test"
+path = "src/proof/main.rs"
+required-features = ["display-test"]
 
 [[example]]
 name = "frico-stereo"
