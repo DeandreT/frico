@@ -15,13 +15,18 @@ import time
 
 HERE = Path(__file__).resolve().parent
 RELEASE = "6.12.117+deb13-arm64"
+PICO = "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a"
 FIXTURE = "238192365ff172041fca1edee75612438bef648947ed47a9e55fa816215532e8"
 ACTION_FIXTURE = "fb442973c3c97fa4ac9a7a4aaa781231fd0a18252d0fb0bafdabb0451f6a606a"
 
 
-def modules(kernel: Path, dest: Path, steamrt: bool = False) -> None:
+def modules(
+    kernel: Path, dest: Path, steamrt: bool = False, pico: bool = False
+) -> None:
     ordered: dict[Path, None] = {}
-    names = ["nvme", "btrfs", "overlay", "virtio_pci", "virtio_gpu"]
+    names = ["nvme", "btrfs", "overlay", "virtio_pci"]
+    if not pico:
+        names.append("virtio_gpu")
     if steamrt:
         names.extend(["virtio_blk", "ext4"])
     for name in names:
@@ -56,12 +61,13 @@ def initramfs(
     direct: str | None = None,
     steamrt: bool = False,
     actions: bool = False,
+    pico: bool = False,
 ) -> Path:
     tree = temp / "tree"
     tree.mkdir()
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
         (tree / path).mkdir()
-    modules(inputs / "kernel", tree / "modules", steamrt)
+    modules(inputs / "kernel", tree / "modules", steamrt, pico)
     for source, target in (
         (inputs / "busybox", "bin/busybox"),
         (inputs / "reap", "reap"),
@@ -71,25 +77,32 @@ def initramfs(
     ):
         shutil.copyfile(source, tree / target)
         (tree / target).chmod(0o755)
-    shutil.copyfile(inputs / "lvp.json", tree / "lvp.json")
-    (tree / "lvp.json").chmod(0o644)
-    for name in ("extra", "board"):
-        shutil.copytree(inputs / name, tree / name, symlinks=True)
+    if not pico:
+        shutil.copyfile(inputs / "lvp.json", tree / "lvp.json")
+        (tree / "lvp.json").chmod(0o644)
+        shutil.copytree(inputs / "extra", tree / "extra", symlinks=True)
+    shutil.copytree(inputs / "board", tree / "board", symlinks=True)
     if actions and not steamrt:
         raise ValueError("Action fixture requires SteamRT server-only mode")
     plugin = tree / "board/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so"
-    expected = ACTION_FIXTURE if actions else FIXTURE
+    if pico and (not steamrt or not server or direct or actions):
+        raise ValueError("PICO requires its own SteamRT server-only mode")
+    expected = PICO if pico else ACTION_FIXTURE if actions else FIXTURE
     if (
         plugin.resolve() != plugin
         or hashlib.sha256(plugin.read_bytes()).hexdigest() != expected
     ):
-        raise ValueError("Expected the private guest's pinned WinMR fixture")
+        raise ValueError("Expected the private guest's pinned driver")
     (tree / "epoch").write_text(str(int(time.time())))
     (tree / "frico-virt-initrd").touch()
     if server:
         (tree / "server-only").touch()
     if steamrt:
         (tree / "steamrt").touch()
+    if pico:
+        for name in ("pico_game_actions.json", "pico_game_bindings.json"):
+            shutil.copyfile(HERE / name, tree / name)
+            (tree / name).chmod(0o644)
     if actions:
         for name in ("wmr_actions.json", "wmr_bindings.json"):
             shutil.copyfile(HERE / name, tree / name)
@@ -161,19 +174,20 @@ def boot(
     direct: str | None = None,
     steamrt: bool = False,
     actions: bool = False,
+    pico: bool = False,
 ) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
     if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
         raise ValueError("SteamRT needs a disposable server-only home image")
-    archive = initramfs(inputs, temp, server, direct, steamrt, actions)
+    archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico)
     cmd = [
         "qemu-system-aarch64",
         "-machine",
         "virt,gic-version=3",
         "-cpu",
-        "cortex-a76" if steamrt else "max",
+        "cortex-a76,cntfrq=19200000" if pico else "cortex-a76" if steamrt else "max",
         "-accel",
         "tcg,thread=multi",
         "-smp",
@@ -191,8 +205,6 @@ def boot(
         "stdio",
         "-nic",
         "none",
-        "-device",
-        f"virtio-gpu-pci,xres=1280,yres={720 if direct else 800}",
         "-kernel",
         str(inputs / "kernel/boot" / f"vmlinuz-{RELEASE}"),
         "-initrd",
@@ -206,6 +218,10 @@ def boot(
         "-qmp",
         "unix:qmp,server=on,wait=off",
     ]
+    if not pico:
+        cmd.extend(
+            ["-device", f"virtio-gpu-pci,xres=1280,yres={720 if direct else 800}"]
+        )
     if steamrt:
         cmd.extend(
             [
@@ -253,6 +269,8 @@ def boot(
         raise SystemExit("Guest check failed; inspect private serial log")
     if actions and b"FRAME-ACTIONS-PASS" not in lines:
         raise SystemExit("Missing translated action evidence")
+    if pico and b"FRAME-PICO-ACTIONS-PASS" not in lines:
+        raise SystemExit("Missing translated PICO action evidence")
     print(
         "Server-only control passed"
         if server
@@ -268,6 +286,7 @@ if __name__ == "__main__":
     modes.add_argument("--server-only", action="store_true")
     modes.add_argument("--steamrt-openvr", action="store_true")
     modes.add_argument("--steamrt-actions", action="store_true")
+    modes.add_argument("--steamrt-pico", action="store_true")
     modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
     args = parser.parse_args()
     os.umask(0o077)
@@ -275,9 +294,13 @@ if __name__ == "__main__":
         boot(
             args.inputs.resolve(),
             Path(work),
-            args.server_only or args.steamrt_openvr or args.steamrt_actions,
+            args.server_only
+            or args.steamrt_openvr
+            or args.steamrt_actions
+            or args.steamrt_pico,
             args.log,
             args.direct,
-            args.steamrt_openvr or args.steamrt_actions,
+            args.steamrt_openvr or args.steamrt_actions or args.steamrt_pico,
             args.steamrt_actions,
+            args.steamrt_pico,
         )

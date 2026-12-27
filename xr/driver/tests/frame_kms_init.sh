@@ -15,7 +15,11 @@ ip link set lo up
 for m in /modules/*; do insmod "$m"; done
 sleep 1
 echo "FRAME-NVME-RO $(cat /sys/block/nvme0n1/ro)"
-grep -qx connected /sys/class/drm/card0-Virtual-1/status
+if [ -f /pico_game_actions.json ]; then
+    tr '\000' '\n' </sys/firmware/devicetree/base/compatible | grep -qx linux,dummy-virt
+else
+    grep -qx connected /sys/class/drm/card0-Virtual-1/status
+fi
 # QEMU enforces readonly=on on the backing file. NVMe namespace flags
 # need not mirror that host setting. Check the guest mount independently.
 mount -t btrfs -o ro,rescue=nologreplay /dev/nvme0n1 /base
@@ -43,13 +47,24 @@ else
 fi
 mount -t devpts devpts dev/pts
 chmod 1777 tmp tmp/.X11-unix dev/shm
-cp /session /reap /probe /lvp.json run/
+cp /session /reap /probe run/
 touch run/frico-display-guest
-cp /extra/* usr/lib/
-mv usr/lib/swrast_dri.so usr/lib/dri/
-ln -sfn swrast_dri.so usr/lib/dri/zink_dri.so
+if [ -f /pico_game_actions.json ]; then
+    # Same synthetic sensor discovery boundary as pico_server_init.sh.
+    mkdir -p run/remoteproc/remoteproc0
+    echo slpi >run/remoteproc/remoteproc0/name
+    mount -o bind run/remoteproc sys/class/remoteproc
+    cp /pico_game_actions.json /pico_game_bindings.json run/
+    touch run/pico-test
+else
+    cp /lvp.json run/
+    cp /extra/* usr/lib/
+    mv usr/lib/swrast_dri.so usr/lib/dri/
+    ln -sfn swrast_dri.so usr/lib/dri/zink_dri.so
+    chroot . /usr/bin/chown 1000:1000 /dev/dri/card0 /dev/dri/renderD128
+fi
 cp -a /board/* ./
-chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000 /dev/dri/card0 /dev/dri/renderD128
+chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000
 if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
 chroot . /usr/bin/chmod 700 /run/user/1000
 if [ -x /direct ]; then
@@ -85,7 +100,7 @@ touch "$XAUTHORITY"
 xauth add :0 . "$(mcookie)"
 chown 1000:1000 "$XAUTHORITY"
 chmod 600 "$XAUTHORITY"
-if [[ -f /run/direct-compositor ]]; then
+if [[ -f /run/direct-compositor || -f /run/pico_game_actions.json ]]; then
     exec /usr/bin/Xvfb :0 -auth "$XAUTHORITY" -nolisten tcp -noreset -screen 0 1280x800x24
 fi
 exec /usr/lib/Xorg :0 -config /etc/X11/frico.conf -auth "$XAUTHORITY" -nolisten tcp -noreset -novtswitch -sharevts vt7 -logfile /run/xorg.log

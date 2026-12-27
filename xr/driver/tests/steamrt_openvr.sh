@@ -17,6 +17,8 @@ cp /run/fex-openvr .
 if [[ -f /run/wmr_actions.json ]]; then
     # The container and outer vrserver must resolve the same absolute path.
     cp /run/wmr_actions.json /run/wmr_bindings.json .
+elif [[ -f /run/pico_game_actions.json ]]; then
+    cp /run/pico_game_actions.json /run/pico_game_bindings.json .
 fi
 cd SteamLinuxRuntime_4
 pressure-vessel-arm64/bin/pv-verify
@@ -81,6 +83,11 @@ while kill -0 "$runtime" 2>/dev/null; do
             ns=$(readlink "$app/ns/mnt")
             [[ $ns != "$outer" && $(readlink "$server/ns/mnt") == "$outer" &&
                $server/exe -ef /opt/steamvr/bin/linuxarm64/vrserver ]]
+            if [[ -f /run/pico_game_actions.json ]]; then
+                mapped "$server" /run/sensors.so
+                grep -Fq '/run/sensors.so' "$app/maps" && exit 1
+                echo PICO-SERVER-SENSORS
+            fi
             echo "LIVE app=$app $ns server=$server"
             awk '/\/(FEX|fex-openvr|vrclient.so|libopenvr_api.so)$/ && !seen[$6]++ {print "MAP", $6}' "$app/maps"
             matched=1
@@ -96,8 +103,14 @@ echo "RUNTIME_EXIT=$status"
 grep -Fx 'INNER_EXIT=0' runtime.log
 grep -Fx "APP_PROCESS=${app##*/}" runtime.log
 grep -F " $ns" runtime.log
-grep -Fx 'APP stereo=1 tracked=1' app.log
 grep -Fx 'APP shutdown' app.log
+if [[ -f /run/pico_game_actions.json ]]; then
+    grep -Fx 'ACTION PICO roles connected' app.log
+    grep -Fx 'ACTION PASS idle left right release origins' app.log
+    echo FRAME-PICO-ACTIONS-PASS
+else
+    grep -Fx 'APP stereo=1 tracked=1' app.log
+fi
 if [[ -f /run/wmr_actions.json ]]; then
     grep -Fx 'ACTION PASS idle left right release origins' app.log
     echo FRAME-ACTIONS-PASS
