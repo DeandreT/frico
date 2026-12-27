@@ -54,12 +54,12 @@ def prepare(
     output: Path,
     boot: bool,
 ) -> None:
+    package(bundle, init, output, inspected_plan(media, root, geometry, boot))
+
+
+def inspected_plan(media: Path, root: Path, geometry: Path, boot: bool) -> bytes:
     from provision import inspect, layout
 
-    target = layout(geometry, None)
-    rows = geometry.read_bytes()
-    if not rows.endswith(b"\n"):
-        raise ValueError("use the original geometry.txt")
     files = [
         root,
         geometry,
@@ -76,6 +76,10 @@ def prepare(
         ]
 
     before = snapshot()
+    target = layout(geometry, None)
+    rows = geometry.read_bytes()
+    if not rows.endswith(b"\n"):
+        raise ValueError("use the original geometry.txt")
     inspect(media, root, target, 0)
     identity = uuid.UUID(
         (media / "state.spec").read_text("ascii").splitlines()[0]
@@ -83,7 +87,7 @@ def prepare(
     raw = plan(payload(media, boot), boot, rows, identity)
     if snapshot() != before:
         raise ValueError("inputs changed during preparation")
-    package(bundle, init, output, raw)
+    return raw
 
 
 def package(bundle: Path, init: Path, output: Path, raw: bytes) -> None:

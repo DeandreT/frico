@@ -28,6 +28,32 @@ state prefix should differ. This covers the storage layer below Phoenix
 controller selection. The separate wire tests cover authentication; the
 fixture has no external command channel, physical USB or firmware inputs.
 
+### Read-only prefix comparison
+
+For the [separate verifier](STATE-CHECK.md), first build its normal ARM64
+example as documented there and copy it to `$WORK/state_check` before
+building the guest variant. Use the same private environment, including
+`FRICO_RS_BIN` and the Debian `KERNEL` above.
+
+```sh
+export STATE_CHECK_INIT="$WORK/state_check"
+export STATE_CHECK_GUEST="$WORK/target/aarch64-unknown-linux-musl/release/examples/state_check"
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/install/Cargo.toml --example state_check \
+    --features guest-fixture --locked --offline --release \
+    --target aarch64-unknown-linux-musl --target-dir "$WORK/target"
+PYTHONPATH="bringup/install:$PYTHONPATH" python3 -B -m unittest test_state_check
+python3 -B bringup/install/lun_guest.py --state-check --work "$WORK" \
+  --kernel "$KERNEL" --helper "$STATE_CHECK_GUEST"
+```
+
+The package test substitutes dummy kernel and DT bytes. The guest variant
+uses the QEMU PCI device and LUN-relative fixture names while retaining
+real Linux nodes and device numbers. It exercises the verdict and explicit
+return request over PL011, then powers off in the harness. It cannot test
+physical USB, PON or loader entry. Each case compares all disks after exit,
+including the incomplete state with intact identity and the nonzero tail.
+
 ## Diskless Linux ACM session
 
 Use the [diskless ARM64 guest inputs](../full/ACM.md), including the
