@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Boot an offline Frame guest twice with synthetic Wi-Fi or Bluetooth."""
+"""Boot an offline Frame guest with synthetic Wi-Fi, Bluetooth or UHID."""
 
 import argparse
 import lzma
@@ -16,7 +16,12 @@ FIXTURE = BRINGUP / "radios/fixture"
 
 
 def ramdisk(
-    kernel: Path, pico: Path, radios: Path, *, bluetooth: bool = False
+    kernel: Path,
+    pico: Path,
+    radios: Path,
+    *,
+    bluetooth: bool = False,
+    uhid: bool = False,
 ) -> bytes:
     files = entries(None, [radios, BRINGUP / "tracking/overlay"])
     files.extend(frame_jobs({item.path for item in files}))
@@ -46,10 +51,28 @@ def ramdisk(
             "usr/libexec/pico4/wlan-address",
         )
     )
-    for item in board_files:
+    for item in () if uhid else board_files:
         mode = 0o100755 if item.startswith("usr/libexec/") else 0o100644
         files.append(CpioEntry(f"private/{item}", mode, (pico / item).read_bytes()))
-    fixture = FIXTURE.parent / "bluetooth" if bluetooth else FIXTURE
+    if uhid:
+        fixture = FIXTURE.parent / "uhid"
+        scripts = ()
+        drivers = ("hid_generic", "uhid")
+        files.append(
+            CpioEntry(
+                "private/usr/libexec/pad.py",
+                0o100644,
+                Path(__file__).with_name("guest_uhid.py").read_bytes(),
+            )
+        )
+    elif bluetooth:
+        fixture = FIXTURE.parent / "bluetooth"
+        scripts = ("bt-check", "bt-user")
+        drivers = ("hci_uart", "uhid", "algif_hash", "algif_skcipher")
+    else:
+        fixture = FIXTURE
+        scripts = ("ap", "station", "probe")
+        drivers = ("mac80211_hwsim",)
     for unit_path in sorted(fixture.glob("*.service")):
         files.append(
             CpioEntry(
@@ -58,7 +81,6 @@ def ramdisk(
                 unit_path.read_bytes(),
             )
         )
-    scripts = ("bt-check", "bt-user") if bluetooth else ("ap", "station", "probe")
     for script in scripts:
         files.append(
             CpioEntry(
@@ -92,11 +114,7 @@ def ramdisk(
         "ccm",
         "cmac",
         "gcm",
-        *(
-            ("hci_uart", "uhid", "algif_hash", "algif_skcipher")
-            if bluetooth
-            else ("mac80211_hwsim",)
-        ),
+        *drivers,
     ):
         output = subprocess.check_output(
             [
@@ -140,7 +158,13 @@ def check_h4(lines: list[str], phase: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--uhid",
+        action="store_true",
+        help="One independent HID report and removal check",
+    )
+    mode.add_argument(
         "--bluetooth",
         action="store_true",
         help="Use the isolated H4 fixture instead of Wi-Fi",
@@ -152,7 +176,13 @@ def main() -> None:
     os.umask(0o077)
     work.mkdir(mode=0o700)
     (work / "initrd").write_bytes(
-        ramdisk(args.kernel.resolve(), args.pico, args.radios, bluetooth=args.bluetooth)
+        ramdisk(
+            args.kernel.resolve(),
+            args.pico,
+            args.radios,
+            bluetooth=args.bluetooth,
+            uhid=args.uhid,
+        )
     )
     with (work / "state").open("xb") as disk:
         disk.truncate(1 << 30)
@@ -160,7 +190,9 @@ def main() -> None:
     frame = str(args.frame.resolve()).replace(",", ",,")
     target = "bt-check" if args.bluetooth else "wifi-probe"
     prefix = "BT" if args.bluetooth else "WIFI"
-    for phase in ("first", "reconnect"):
+    if args.uhid:
+        target, prefix = "uhid-check", "UHID"
+    for phase in ("first",) if args.uhid else ("first", "reconnect"):
         log = work / f"{phase}.log"
         with log.open("xb") as console:
             subprocess.run(
@@ -220,6 +252,8 @@ def main() -> None:
             raise SystemExit(f"{phase} failed; inspect the private guest console")
         if args.bluetooth:
             check_h4(lines, phase)
+        elif args.uhid:
+            print("UHID report, active-seat evdev and removal passed")
         else:
             print(f"Wi-Fi {phase} passed", flush=True)
 

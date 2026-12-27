@@ -1,0 +1,9 @@
+[Unit]
+After=systemd-user-sessions.service steamos-create-homedir.service
+ConditionKernelCommandLine=uhid.phase=first
+
+[Service]
+ExecStart=/usr/bin/python3 -Bu /usr/libexec/pad.py
+StandardOutput=tty
+TTYPath=/dev/console
+ExecStopPost=/usr/bin/systemctl --no-block reboot
