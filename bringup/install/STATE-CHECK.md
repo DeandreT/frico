@@ -70,3 +70,9 @@ watchdog timeout. Exit zero requires a pass and acknowledgment of the
 requested action. Confirm the next mode separately: the acknowledgment
 precedes the restart syscall and cannot prove loader entry. If USB fails
 or the kernel hangs, use the independent recovery route.
+
+From Phoenix identification through observation, the early battery monitor
+checks immediately, every five seconds and again before loader return.
+Zero capacity or a temperature above 59 °C requests emergency poweroff,
+even after a return acknowledgment. Missing readings do not block the check.
+Poweroff can interrupt observation; a missing verdict remains unverified.

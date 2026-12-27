@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Separate, one-shot verifier. No installer session or payload receiver.
+#[path = "../../full/src/battery.rs"]
+mod battery;
 #[allow(dead_code)]
 #[path = "../../ufs/src/inventory.rs"]
 mod inventory;
@@ -134,6 +136,11 @@ fn run() -> io::Result<bool> {
         fs::read("/sys/firmware/devicetree/base/compatible")?.starts_with(b"linux,dummy-virt\0"),
         "guest verifier only",
     )?;
+    #[cfg(not(feature = "guest-fixture"))]
+    let supply = Path::new("/sys/class/power_supply/battery");
+    #[cfg(feature = "guest-fixture")]
+    let supply = Path::new("/battery");
+    let monitor = battery::Monitor::start(supply);
     let ticket = fs::read("/state.ticket")?;
     let passed = verify().is_ok();
     #[cfg(not(feature = "guest-fixture"))]
@@ -149,13 +156,34 @@ fn run() -> io::Result<bool> {
     #[cfg(feature = "guest-fixture")]
     let (mut tty, supported) = {
         let mut tty = transport::raw_tty("/dev/ttyAMA0")?;
+        if Path::new("/late").exists() {
+            fs::rename("/late", supply)?;
+        }
         tty.write_all(b"CHECK_READY\n")?;
         (tty, true)
     };
     let reboot = report(&mut tty, passed, supported, &ticket)?;
     // Give the peer time to consume the final acknowledgement before detach.
     std::thread::sleep(Duration::from_millis(500));
+    #[cfg(feature = "guest-fixture")]
+    if Path::new("/final").exists() {
+        fs::rename("/final", supply)?;
+    }
+    battery::finish(Some(monitor));
     Ok(reboot)
+}
+
+fn power_off(_result: io::Result<()>) -> ! {
+    #[cfg(feature = "guest-fixture")]
+    eprintln!("CHECK_EMERGENCY");
+    // SAFETY: verifier PID 1 or the isolated QEMU helper. Never resume a
+    // pending loader return if emergency shutdown itself fails.
+    unsafe {
+        libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
+    }
+    loop {
+        std::thread::park();
+    }
 }
 
 #[cfg(not(feature = "guest-fixture"))]
@@ -177,11 +205,8 @@ fn main() {
                 c"bootloader".as_ptr(),
             );
         }
-        libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
     }
-    loop {
-        std::thread::park();
-    }
+    power_off(Ok(()))
 }
 
 #[cfg(feature = "guest-fixture")]
