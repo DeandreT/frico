@@ -70,6 +70,50 @@ home creator and client updater still run against `/home`.
 The [Frame startup policy](frame-session.md) also excludes Frame-only board
 programming and checks for the virtual camera before starting its forwarder.
 
+## Isolated display control
+
+Use only for a deliberately assembled, volatile Frame display trial.
+Build **both** `phoenix-root` and `frico-root-status` with the additional
+Cargo feature `display-test`. Keep the trial's existing stream-return
+choice. Stage the [status overlay and trial drop-in](../root-status/README.md#bootloader-return-for-a-full-root-trial)
+as usual. Keep the power and panel overlays. Pass `--display-test` with
+the trusted ARM64 graphics helper to `pack.py` when building the streamed
+Btrfs image. Do not add session fixtures, login overrides, alternate
+targets or a state image. Omit optional interactive tools and UFS capture.
+
+The packer adds a private default target, masks graphical login and user
+managers, and includes a fixed initramfs opt-in. Only the matched RAM init
+creates the boot marker after verifying the stream and target. The normal
+multi-user power services and independent early status service remain in
+the transaction. The display unit waits for multi-user startup and the
+panel probe. A skipped board-specific probe on a virtual machine allows
+the helper to report missing hardware. A failed required probe blocks it.
+
+The one-shot supervisor runs as `steamos`, without capabilities, and
+starts the fixed helper once. Systemd terminates the control group after
+30 seconds with two seconds of kill grace. The supervisor accepts at most
+16 fixed stdout lines of 64 bytes each and replaces a private volatile
+summary. There is no serial start, retry, file selection or log command.
+
+For the matching transfer add `--direct --power --return-on-unavailable
+--reboot-bootloader`. This replaces the login sequence. Use the same
+exclusive descriptor for status, `DIRECT`, `DISPLAY`, power and a fresh
+challenged return. The host waits up to 120 seconds for a terminal result,
+plus in-flight queries. It samples display state during the hold if seen
+and after the result. A missed hold cannot establish panel state during
+presentation. A failed, unavailable or timed-out check still permits
+the requested return with a nonzero host exit. Malformed replies and
+transport failures stop the sequence.
+
+`FRICO_OS_DIRECT <id>` reads `FRICO_DIRECT_V1 <id> <state>` with optional
+decimal `stage reason vk hz ack kms release` fields (`?` for unknown Vulkan
+result). `pending` and `timeout` may include the last valid record.
+`unavailable` has none. `failed 1 3 ? 0 0 0 0` reports missing hardware;
+`failed 0 2 ? 0 0 0 0` reports a guard rejection. Only a successful exit
+and `passed 10 1 ? 90 3 1 2` establish both presentation acknowledgements,
+native active framebuffer verification and a reported clean release.
+Neither a timeout nor an early exit proves clean release.
+
 ## Transfer
 
 Have the feeder ready before a temporary boot. Select the actual Phoenix root

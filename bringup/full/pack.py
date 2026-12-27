@@ -84,6 +84,68 @@ def entries(firmware: Path | None, overlays: list[Path]) -> list[CpioEntry]:
     return list(seen.values())
 
 
+def display_profile(
+    archive: list[CpioEntry], helper: Path | None, init: bytes, volatile_frame: bool
+) -> None:
+    units = "private/etc/systemd/system/"
+    exe = "private/usr/lib/frico/display-test"
+    tree = {e.path: e for e in archive}
+    enabled = b"FRICO_DISPLAY_RAM_V1\n" in init
+    if (
+        enabled != (helper is not None)
+        or exe in tree
+        or any("/frico-display-test." in p for p in tree)
+    ):
+        raise ValueError("use matching display-test init and explicit helper only")
+    if helper is None:
+        return
+    if not volatile_frame or not stat.S_ISREG(helper.lstat().st_mode):
+        raise ValueError(
+            "display-test requires a regular helper and volatile Frame root"
+        )
+    for path in (
+        "private/usr/lib/frico/root-status",
+        units + "frico-root-status.service",
+        "private/usr/lib/systemd/system/frico-pico4-panel.service",
+        *(
+            units + "multi-user.target.wants/pico4-" + name + ".service"
+            for name in ("fan", "battery-guard", "powerkey")
+        ),
+    ):
+        if path not in tree:
+            raise ValueError(f"display-test needs {path}")
+    if b"--display-supervisor" not in tree["private/usr/lib/frico/root-status"].data:
+        raise ValueError("display-test requires the matching responder")
+    additions = [
+        CpioEntry("display-test.spec", stat.S_IFREG | 0o400, b"FRICO_DISPLAY_RAM_V1\n"),
+        CpioEntry(exe, stat.S_IFREG | 0o755, helper.read_bytes()),
+        CpioEntry(
+            units + "default.target", stat.S_IFLNK | 0o777, b"frico-display-test.target"
+        ),
+    ]
+    for name in ("frico-display-test.target", "frico-display-test.service"):
+        additions.append(
+            CpioEntry(
+                units + name,
+                stat.S_IFREG | 0o644,
+                Path(__file__).with_name(name).read_bytes(),
+            )
+        )
+    for unit in (
+        "graphical.target",
+        "display-manager.service",
+        "sddm.service",
+        "user@.service",
+        "user@1000.service",
+        "getty.target",
+        "systemd-user-sessions.service",
+    ):
+        additions.append(CpioEntry(units + unit, stat.S_IFLNK | 0o777, b"/dev/null"))
+    if any(e.path in tree for e in additions):
+        raise ValueError("conflicting display-test profile")
+    archive.extend(additions)
+
+
 def frame_jobs(paths: set[str]) -> list[CpioEntry]:
     """Keep Frame board programming out of the Phoenix boot transaction."""
     guards = []
@@ -231,6 +293,7 @@ def pack(
     wine_d3d9: Path | None = None,
     wine_d3d11: Path | None = None,
     wine_openvr: Path | None = None,
+    display_test: Path | None = None,
 ) -> None:
     if wine_openvr is not None and wine_desktop is None:
         raise ValueError("OpenVR dependencies require --wine-desktop")
@@ -262,6 +325,7 @@ def pack(
     binary = init.read_bytes()
     verify_static_aarch64_elf("exec_4m", binary)
     archive = entries(firmware, overlays)
+    display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
     if kind == "btrfs":
         # Init supplies writable /etc and /home. The recovery image
         # expects Frame partition sets that aren't part of this machine.
@@ -396,6 +460,9 @@ if __name__ == "__main__":
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--firmware", type=Path)
     parser.add_argument("--overlay", action="append", type=Path, default=[])
+    parser.add_argument(
+        "--display-test", type=Path, help="isolated RAM-only display helper"
+    )
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
     parser.add_argument("--raw", action="store_true")
     parser.add_argument(
@@ -447,4 +514,5 @@ if __name__ == "__main__":
         args.wine_d3d9,
         args.wine_d3d11,
         args.wine_openvr,
+        args.display_test,
     )

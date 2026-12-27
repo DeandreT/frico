@@ -7,10 +7,69 @@ import subprocess
 import tempfile
 import unittest
 
-from pack import entries, frame_jobs
+from pack import display_profile, entries, frame_jobs
 
 
 class FrameJobTests(unittest.TestCase):
+    def test_ram_display_target_is_separate(self) -> None:
+        bringup = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "helper"
+            helper.write_bytes(b"fixture")
+            responder = Path(tmp) / "responder"
+            responder.write_bytes(b"--display-supervisor")
+            status = Path(tmp) / "status"
+            subprocess.run(
+                ["sh", bringup / "root-status/stage.sh", responder, status], check=True
+            )
+            archive = entries(
+                None, [status, bringup / "graphics/overlay", bringup / "power/overlay"]
+            )
+            original = archive.copy()
+            display_profile(archive, None, b"ordinary", False)
+            self.assertEqual(archive, original)
+            token = b"FRICO_DISPLAY_RAM_V1\n"
+            for binary, path, ram in [
+                (token, helper, False),
+                (token, None, True),
+                (b"ordinary", helper, True),
+            ]:
+                with self.assertRaises(ValueError):
+                    display_profile(archive, path, binary, ram)
+            display_profile(archive, helper, token, True)
+            tree = {e.path: e for e in archive}
+            self.assertEqual(tree["display-test.spec"].data, token)
+            units = "private/etc/systemd/system/"
+            self.assertEqual(
+                tree[units + "default.target"].data, b"frico-display-test.target"
+            )
+            for name in [
+                "user@.service",
+                "user@1000.service",
+                "sddm.service",
+                "graphical.target",
+                "display-manager.service",
+                "getty.target",
+            ]:
+                self.assertEqual(tree[units + name].data, b"/dev/null")
+            for e in original:
+                self.assertEqual(tree[e.path], e)
+            unit = tree[units + "frico-display-test.service"].data.splitlines()
+            for line in (
+                b"User=steamos",
+                b"NoNewPrivileges=yes",
+                b"CapabilityBoundingSet=",
+                b"Restart=no",
+                b"TimeoutStartSec=30s",
+                b"TimeoutStopSec=2s",
+                b"KillMode=control-group",
+                b"Requires=frico-pico4-panel.service",
+                b"ExecStart=/usr/lib/frico/root-status --display-supervisor",
+            ):
+                self.assertIn(line, unit)
+            with self.assertRaises(ValueError):
+                display_profile(archive, None, b"ordinary", True)
+
     def test_pipewire_can_start_before_gamescope_notifies(self) -> None:
         directory = "private/etc/systemd/user/pipewire.service.d"
         name = directory + "/pipewire-steamvr.conf"

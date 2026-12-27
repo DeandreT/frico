@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Isolated Phoenix RAM display check
+Requires=multi-user.target
+Wants=frico-root-status.service frico-display-test.service
+After=multi-user.target
+Conflicts=graphical.target
