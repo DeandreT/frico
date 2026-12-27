@@ -3,7 +3,10 @@
 use super::{Evidence, Fault::*, Result, board::Node, present};
 use ash::{Entry, Instance, ext, khr, vk};
 use graphics_check::{abi::*, policy::mode_matches};
-use std::{fs::File, os::fd::AsRawFd};
+use std::{
+    fs::File,
+    os::fd::{AsRawFd, IntoRawFd, RawFd},
+};
 
 mod draw;
 const EXTENT: vk::Extent2D = vk::Extent2D {
@@ -83,6 +86,20 @@ fn select(instance: &Instance, node: &Node) -> Result<vk::PhysicalDevice> {
     selected.ok_or(Unsupported)
 }
 
+// Vulkan requires a live fd through release. Mesa display WSI stores this
+// number on success and can close it on release. Keep KMS on a separate fd.
+fn acquire_with(
+    card: &File,
+    acquire: impl FnOnce(RawFd) -> ash::prelude::VkResult<()>,
+) -> Result<()> {
+    let duplicate = card.try_clone()?;
+    acquire(duplicate.as_raw_fd())?;
+    // No close-by-number after release: the slot could have been reused.
+    // If WSI leaves it open, the one-shot process exits immediately after cleanup.
+    let _ = duplicate.into_raw_fd();
+    Ok(())
+}
+
 pub fn run(e: &mut Evidence, node: &Node, card: &File, hold: impl FnOnce()) -> Result<()> {
     let names = [
         khr::surface::NAME,
@@ -110,7 +127,7 @@ pub fn run(e: &mut Evidence, node: &Node, card: &File, hold: impl FnOnce()) -> R
             if display == vk::DisplayKHR::null() {
                 return Err(Hardware);
             }
-            acquire.acquire_drm_display(gpu, card.as_raw_fd(), display)?;
+            acquire_with(card, |fd| acquire.acquire_drm_display(gpu, fd, display))?;
             e.release = 1;
             let work = (|| {
                 e.step(4)?;
@@ -212,6 +229,53 @@ fn surface(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        os::{
+            fd::{FromRawFd, OwnedFd},
+            unix::net::UnixStream,
+        },
+    };
+
+    #[test]
+    fn release_closes_only_the_transferred_duplicate() {
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut card = File::from(OwnedFd::from(writer));
+        let mut acquired = None;
+        acquire_with(&card, |fd| {
+            assert_ne!(card.as_raw_fd(), fd);
+            acquired = Some(fd);
+            Ok(())
+        })
+        .unwrap();
+        // SAFETY: successful acquisition transferred this live duplicate.
+        let mut wsi = unsafe { File::from_raw_fd(acquired.unwrap()) };
+        wsi.write_all(b"a").unwrap();
+        drop(wsi);
+        card.write_all(b"b").unwrap();
+        drop(card);
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"ab");
+    }
+
+    #[test]
+    fn rejected_acquisition_reclaims_duplicate() {
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut card = File::from(OwnedFd::from(writer));
+        let result = acquire_with(&card, |fd| {
+            assert_ne!(card.as_raw_fd(), fd);
+            Err(vk::Result::ERROR_INITIALIZATION_FAILED)
+        });
+        assert_eq!(result, Err(Vulkan(vk::Result::ERROR_INITIALIZATION_FAILED)));
+        card.write_all(b"k").unwrap();
+        drop(card);
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"k");
+    }
     #[test]
     fn require_same_primary_render_and_a650() {
         let drm = vk::PhysicalDeviceDrmPropertiesEXT::default()
