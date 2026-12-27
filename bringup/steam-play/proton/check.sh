@@ -7,7 +7,7 @@ cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
     [[ ! -e .local/share/Steam ]]
-    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse ) && -f /run/no-network ]]; then
+    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse || ${1:-} == stereo ) && -f /run/no-network ]]; then
         bash /run/no-network
     else
         [[ $(ls /sys/class/net) == lo ]]
@@ -26,7 +26,13 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == gamepad || ${1:-} == gamepad-reuse ]]; then
+    if [[ ${1:-} == stereo ]]; then
+        [[ -S $XDG_RUNTIME_DIR/pulse/native ]]
+        ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
+        [[ $(pactl get-default-sink) == auto_null ]]
+        export PROTON_USE_XALIA=0
+        cp /run/stereo.exe .
+    elif [[ ${1:-} == gamepad || ${1:-} == gamepad-reuse ]]; then
         export PROTON_USE_XALIA=0
         if [[ $1 == gamepad ]]; then cp /run/gamepad.exe .; fi
     elif [[ ${1:-} == title-reuse ]]; then
@@ -105,7 +111,7 @@ PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 [[ ! -v SteamGameId && ! -v SteamAppId && ! -v UMU_ID ]]
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
-if [[ ${3:-} == gamepad || ${3:-} == gamepad-reuse || ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
+if [[ ${3:-} == stereo || ${3:-} == gamepad || ${3:-} == gamepad-reuse || ${3:-} == openttd || ${3:-} == title-reuse || ${3:-} == d3d11 || ${3:-} == d3d12 || ${3:-} == swap12 || ${3:-} == wait12 || ${3:-} == pref-write || ${3:-} == pref-read ]]; then
     for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
         if [[ -f /run/host/usr/lib/$dep && $3 != pref-read && $3 != title-reuse && $3 != gamepad-reuse ]]; then ln -s "/run/host/usr/lib/$dep" sw/; fi
     done
@@ -124,6 +130,27 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
     except OSError as error:
         print("Software driver unavailable:", error)
 PY
+fi
+if [[ ${3:-} == stereo ]]; then
+    [[ ! -v WINEDLLOVERRIDES ]]
+    ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
+    export WINEPREFIX="$HOME/compat/pfx"
+    target='Z:\home\steamos\stereo.exe'
+    path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/stereo.exe" 2>bootstrap.log)
+    [[ ${path%$'\r'} == "$target" ]]
+    timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+    echo BOOTSTRAP-DRAINED
+    export WINEDEBUG="$WINEDEBUG,+process,+steam"
+    rc=0
+    timeout -k 5 300 "$p/proton" waitforexitandrun "$target" >stereo.log 2>&1 || rc=$?
+    echo "WRAPPER-EXIT $rc"
+    timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
+    echo STEREO-DRAINED
+    grep -HiE 'err:service|Loaded .*\\(steam.exe|stereo.exe|winepulse.drv)|exit_code .*process_exiting 1' bootstrap.log stereo.log || :
+    cat "$WINEPREFIX/drive_c/render.log"
+    [[ $rc == 0 ]]
+    grep -q '^WASAPI-DONE' "$WINEPREFIX/drive_c/render.log"
+    exit 0
 fi
 if [[ ${3:-} == gamepad || ${3:-} == gamepad-reuse ]]; then
     [[ ! -v WINEDLLOVERRIDES && ! -v SDL_GAMECONTROLLERCONFIG ]]
