@@ -109,9 +109,15 @@ On the host, record monotonic time as each line arrives. Subtract
 independent host deadline. The log excerpt printed after drain has Wine's
 own timestamps; its console arrival time cannot measure service latency.
 
-In the full application log, match `process_send_start_message` to
-`service_start returning` on the same thread. Check the shared process
-address for `winebus`, `wineusb` and `winebth`. Wine's
+The gamepad application adds `+pid,+service,+ntoskrnl`. Tracing can
+shift service timing, so keep it identical across controls. In the full
+log, follow the PID from `starting service group L"WinePlugPlay"` through
+any `shutting down` and `service group ... stopped` messages. A single
+driver reporting `STOPPED` does not establish a group stop.
+
+Match `process_send_start_message` to `service_start returning` on the
+same PID and thread. Compare the service manager's shared process address
+for `winebus`, `wineusb` and `winebth` separately from the host PID. Wine's
 [service manager](https://github.com/ValveSoftware/wine/blob/e60892cc2398b0a83c332a2078c7b85e47bdb42b/programs/services/services.c#L1171-L1209)
 can drop a timed-out service's reference while the driver host still
 processes the command. A [stopped service](https://github.com/ValveSoftware/wine/blob/e60892cc2398b0a83c332a2078c7b85e47bdb42b/programs/services/rpc.c#L915-L924)
