@@ -108,3 +108,30 @@ compositor loss fails this control even if the waiter returns zero. A guest
 without a working compositor cannot qualify the full service lifecycle.
 These checks start the server directly and do not run systemd, the service's
 startup helpers or its display cleanup.
+
+## Wear sensor and microphone policy
+
+Run this separately in the [Frame user manager guest](FRAME_KMS.md#server-audio-and-shutdown)
+with the production PICO plugin and a held background client. Keep the
+offline VM guard, fake `slpi`, fresh `steamos` home, guest-only Xvfb and
+direct `vrserver` startup. Use no audio hardware or passthrough. Include
+the Phoenix power-button mask, the [audio overlay](../../bringup/audio/README.md)
+LADSPA rule, `frico-pico4-micmute.service`, its `steamvr.service.wants`
+link and `/usr/libexec/frico/pico4-micmute`. Keep the hardware volume
+helper out of the guest. Let SteamVR pull the wear service in normally.
+
+Build the guest sensor library above with `-DFRICO_TEST_PROXIMITY`.
+Copy `tests/pico_wear.sh` into the private guest. As `steamos` on
+the same user bus, start `pipewire-pulse.service` and run
+`bash pico_wear.sh prepare` to create and mute a virtual source before
+starting `steamvr.service`. Once the launcher has executed `vrserver`,
+run `bash pico_wear.sh` alongside the held observer. The script checks
+mute state without opening a playback or recording stream.
+
+Only the sensor adapter reads `proximity-input`. It acknowledges on
+the next SSC read: `L` reports low-confidence far, `F` reliable far,
+and `N` reliable near. The production driver alone writes `pico4-worn`.
+Require `WEAR-PASS` before ending the login. Inspect the server and
+client shutdown results separately. This covers simulated indications,
+the production writer and the user service, with no physical sensor or
+microphone qualification.

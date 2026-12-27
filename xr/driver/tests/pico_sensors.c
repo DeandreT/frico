@@ -24,6 +24,9 @@ void pico4_ssc_close(struct pico4_ssc **out) {
 int pico4_ssc_find(struct pico4_ssc *s, const char *name, struct pico4_ssc_suid *out, int timeout) {
     int id = !strcmp(name, "accel") ? 1 : !strcmp(name, "gyro") ? 2 :
              !strcmp(name, "ble_mcu") ? 3 : 0;
+#ifdef FRICO_TEST_PROXIMITY
+    if (!strcmp(name, "proximity")) id = 4;
+#endif
     if (!id)
         return -ENOENT;
     *out = (struct pico4_ssc_suid){id, 0};
@@ -34,6 +37,44 @@ int pico4_ssc_enable(struct pico4_ssc *s, const struct pico4_ssc_suid *id, float
     return 0;
 }
 int pico4_ssc_disable(struct pico4_ssc *s, const struct pico4_ssc_suid *id) { return 0; }
+#ifdef FRICO_TEST_PROXIMITY
+static bool enabled;
+static int previous;
+
+int pico4_ssc_enable_on_change(struct pico4_ssc *s, const struct pico4_ssc_suid *id) {
+    enabled = id->low == 4 && !id->high;
+    return enabled ? 0 : -EINVAL;
+}
+int pico4_ssc_disable_on_change(struct pico4_ssc *s, const struct pico4_ssc_suid *id) {
+    enabled = false;
+    return 0;
+}
+
+// Send one indication per command. Acknowledge only on the next transport
+// read, after the production IMU thread has handled the previous sample.
+static bool proximity(struct pico4_ssc_sample *sample, uint64_t ticks) {
+    static bool pending;
+    if (pending) {
+        FILE *ack = fopen("/run/user/1000/proximity-ack", "w");
+        if (ack) {
+            fputc(previous, ack);
+            fclose(ack);
+        }
+        pending = false;
+    }
+    FILE *input = fopen("/run/user/1000/proximity-input", "r");
+    if (!input) return false;
+    int command = fgetc(input);
+    fclose(input);
+    if (command == previous || (command != 'L' && command != 'F' && command != 'N'))
+        return false;
+    previous = command;
+    pending = true;
+    *sample = (struct pico4_ssc_sample){.suid = {4, 0}, .ticks = ticks,
+        .values = {command == 'N', 210, command == 'L' ? 2 : 3}, .count = 3, .proximity = true};
+    return true;
+}
+#endif
 // Keep the reconnect transaction inside the same synthetic transport. A real
 // subscription must never consume the fixture's opaque client as a QRTR socket.
 int pico4_ssc_subscribe(struct pico4_ssc **out, const char *const *names,
@@ -57,6 +98,9 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *sa
                                           .values = {9.81f, 0, 0}, .count = 3};
     samples[1] = (struct pico4_ssc_sample){.suid = {2, 0}, .ticks = ticks,
                                           .values = {yaw, 0, 0}, .count = 3};
+#ifdef FRICO_TEST_PROXIMITY
+    if (enabled && count >= 3 && proximity(&samples[2], ticks)) return 3;
+#endif
     return 2;
 }
 int pico4_station_open(struct pico4_station **out, const char *path) {
