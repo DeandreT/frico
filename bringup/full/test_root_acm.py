@@ -142,7 +142,10 @@ class RootAcmTests(RootAcmFixture):
             "--hands",
         )
         elapsed: list[int] = []
-        returned = case in ("complete", "incomplete", "partial")
+        slow = case in ("together", "spill", "flushed", "bad_status")
+        returned = case in ("complete", "incomplete", "partial") or (
+            slow and case != "bad_status"
+        )
 
         def peer() -> None:
             if case == "feed":
@@ -151,12 +154,31 @@ class RootAcmTests(RootAcmFixture):
                 return
             self.accept_root()
             status = self.token(b"STATUS")
-            self.reply(
-                b"FRICO_OS_V1 "
-                + status
-                + b" pid1=systemd state="
-                + (b"offline" if case == "startup" else b"degraded")
-            )
+            if slow:
+                # systemctl show can take longer than the discovery interval.
+                time.sleep(1.1)
+                first = b"FRICO_OS_V1 " + status + b" pid1=systemd state=starting\n"
+                if case == "spill":
+                    os.write(self.master, first)
+                second = self.token(b"STATUS")
+                self.assertNotEqual(status, second)
+                latest = b"FRICO_OS_V1 " + second + b" pid1=systemd state=running\n"
+                if case == "spill":
+                    time.sleep(0.05)
+                    self.assertFalse(select.select([self.master], [], [], 0)[0])
+                if case == "bad_status":
+                    os.write(
+                        self.master, first + latest.replace(b"running", b"invalid")
+                    )
+                    return
+                os.write(self.master, (first if case == "together" else b"") + latest)
+            else:
+                self.reply(
+                    b"FRICO_OS_V1 "
+                    + status
+                    + b" pid1=systemd state="
+                    + (b"offline" if case == "startup" else b"degraded")
+                )
             if case == "startup":
                 return
             self.login_samples(elapsed)
@@ -251,6 +273,9 @@ class RootAcmTests(RootAcmFixture):
             fd = sender.call_args.args[0]
             self.assertTrue(all(c.args[0] == fd for c in queries.call_args_list))
         self.assertEqual("root USB detached" in output.getvalue(), returned)
+        if slow and returned:
+            self.assertIn("systemd state=running", output.getvalue())
+            self.assertIn("login 2", output.getvalue())
         if returned and case != "complete":
             missing = (
                 "steamvr, turnip, vkd3d, hands"
@@ -266,6 +291,18 @@ class RootAcmTests(RootAcmFixture):
 
     def test_optional_return_complete(self) -> None:
         self.trial("complete")
+
+    def test_slow_discovery_coalesced_replies(self) -> None:
+        self.trial("together")
+
+    def test_slow_discovery_separate_replies(self) -> None:
+        self.trial("spill")
+
+    def test_discovery_first_request_flushed(self) -> None:
+        self.trial("flushed")
+
+    def test_slow_discovery_invalid_second_reply(self) -> None:
+        self.trial("bad_status")
 
     def test_optional_return_incomplete(self) -> None:
         self.trial("incomplete")
