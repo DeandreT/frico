@@ -33,3 +33,6 @@ the ARM64 userspace and unit composition offline. The separate [virtual Wi-Fi
 guest](fixture/) exercises WPA2 association, DHCP, DNS, local HTTP and profile
 reuse across a cold boot. Physical firmware acceptance, RF behavior and
 Bluetooth pairing still require a headset.
+
+For a separate offline BlueZ connection and adapter persistence check, see
+the [Bluetooth H4 guest](bluetooth/).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Boot a separate, NIC-less Frame guest twice with synthetic Wi-Fi."""
+"""Boot an offline Frame guest twice with synthetic Wi-Fi or Bluetooth."""
 
 import argparse
 import lzma
@@ -15,7 +15,9 @@ BRINGUP = Path(__file__).resolve().parents[1]
 FIXTURE = BRINGUP / "radios/fixture"
 
 
-def ramdisk(kernel: Path, pico: Path, radios: Path) -> bytes:
+def ramdisk(
+    kernel: Path, pico: Path, radios: Path, *, bluetooth: bool = False
+) -> bytes:
     files = entries(None, [radios, BRINGUP / "tracking/overlay"])
     files.extend(frame_jobs({item.path for item in files}))
     files.append(persistent_home(files))
@@ -33,16 +35,22 @@ def ramdisk(kernel: Path, pico: Path, radios: Path) -> bytes:
         )
     for folder in ("base", "state", "root", "early"):
         files.append(CpioEntry(folder, 0o40755))
-    for item in (
-        "etc/NetworkManager/conf.d/50-pico4-wifi-address.conf",
-        "etc/NetworkManager/conf.d/50-pico4-wifi-autoconnect.conf",
-        "etc/iwd/main.conf",
-        "usr/lib/systemd/network/10-pico4-wlan.link",
-        "usr/libexec/pico4/wlan-address",
-    ):
-        mode = 0o100755 if item.endswith("wlan-address") else 0o100644
+    board_files = (
+        ("usr/libexec/pico4/bt-address",)
+        if bluetooth
+        else (
+            "etc/NetworkManager/conf.d/50-pico4-wifi-address.conf",
+            "etc/NetworkManager/conf.d/50-pico4-wifi-autoconnect.conf",
+            "etc/iwd/main.conf",
+            "usr/lib/systemd/network/10-pico4-wlan.link",
+            "usr/libexec/pico4/wlan-address",
+        )
+    )
+    for item in board_files:
+        mode = 0o100755 if item.startswith("usr/libexec/") else 0o100644
         files.append(CpioEntry(f"private/{item}", mode, (pico / item).read_bytes()))
-    for unit_path in sorted(FIXTURE.glob("*.service")):
+    fixture = FIXTURE.parent / "bluetooth" if bluetooth else FIXTURE
+    for unit_path in sorted(fixture.glob("*.service")):
         files.append(
             CpioEntry(
                 f"private/etc/systemd/system/{unit_path.name}",
@@ -50,12 +58,21 @@ def ramdisk(kernel: Path, pico: Path, radios: Path) -> bytes:
                 unit_path.read_bytes(),
             )
         )
-    for script in ("ap", "station", "probe"):
+    scripts = ("bt-check", "bt-user") if bluetooth else ("ap", "station", "probe")
+    for script in scripts:
         files.append(
             CpioEntry(
                 f"private/usr/libexec/{script}",
                 0o100755,
-                (FIXTURE / script).read_bytes(),
+                (fixture / script).read_bytes(),
+            )
+        )
+    if bluetooth:
+        files.append(
+            CpioEntry(
+                "private/usr/libexec/h4.py",
+                0o100644,
+                Path(__file__).with_name("guest_h4.py").read_bytes(),
             )
         )
     files.append(CpioEntry("init", 0o100755, (FIXTURE / "init").read_bytes()))
@@ -75,7 +92,11 @@ def ramdisk(kernel: Path, pico: Path, radios: Path) -> bytes:
         "ccm",
         "cmac",
         "gcm",
-        "mac80211_hwsim",
+        *(
+            ("hci_uart", "uhid", "algif_hash", "algif_skcipher")
+            if bluetooth
+            else ("mac80211_hwsim",)
+        ),
     ):
         output = subprocess.check_output(
             [
@@ -108,8 +129,22 @@ def ramdisk(kernel: Path, pico: Path, radios: Path) -> bytes:
     return encode_cpio_newc(sorted(files, key=lambda entry: entry.path))
 
 
+def check_h4(lines: list[str], phase: str) -> None:
+    # Generic H4 has a preset address and no vendor set_bdaddr callback.
+    if not any("bt-address: hci0 refused it (status 11)" in line for line in lines):
+        raise SystemExit("Unexpected address helper result; inspect private console")
+    if any("Failed to open crypto" in line for line in lines):
+        raise SystemExit("Guest BlueZ crypto interface unavailable")
+    print(f"BT {phase}: explicit connection passed; address write unsupported (H4)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--bluetooth",
+        action="store_true",
+        help="Use the isolated H4 fixture instead of Wi-Fi",
+    )
     for name in ("frame", "kernel", "pico", "radios", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
@@ -117,12 +152,14 @@ def main() -> None:
     os.umask(0o077)
     work.mkdir(mode=0o700)
     (work / "initrd").write_bytes(
-        ramdisk(args.kernel.resolve(), args.pico, args.radios)
+        ramdisk(args.kernel.resolve(), args.pico, args.radios, bluetooth=args.bluetooth)
     )
     with (work / "state").open("xb") as disk:
         disk.truncate(1 << 30)
     subprocess.run(["mkfs.ext4", "-q", "state"], cwd=work, check=True)
     frame = str(args.frame.resolve()).replace(",", ",,")
+    target = "bt-check" if args.bluetooth else "wifi-probe"
+    prefix = "BT" if args.bluetooth else "WIFI"
     for phase in ("first", "reconnect"):
         log = work / f"{phase}.log"
         with log.open("xb") as console:
@@ -157,8 +194,8 @@ def main() -> None:
                     "-append",
                     (
                         "console=ttyAMA0 loglevel=4 panic=-1 fstab=no systemd.gpt_auto=no "
-                        "systemd.unit=multi-user.target systemd.wants=wifi-probe.service "
-                        f"systemd.log_color=no wifi.phase={phase}"
+                        f"systemd.unit=multi-user.target systemd.wants={target}.service "
+                        f"systemd.log_color=no {prefix.lower()}.phase={phase}"
                     ),
                     "-drive",
                     f"if=none,id=frame,file={frame},format=raw,readonly=on",
@@ -177,11 +214,14 @@ def main() -> None:
                 check=True,
             )
         lines = log.read_text(errors="replace").splitlines()
-        if not any(line.endswith(f"WIFI: PASS {phase}") for line in lines) or not any(
-            "reboot: Restarting system" in line for line in lines
-        ):
+        if not any(
+            line.endswith(f"{prefix}: PASS {phase}") for line in lines
+        ) or not any("reboot: Restarting system" in line for line in lines):
             raise SystemExit(f"{phase} failed; inspect the private guest console")
-        print(f"Wi-Fi {phase} passed", flush=True)
+        if args.bluetooth:
+            check_h4(lines, phase)
+        else:
+            print(f"Wi-Fi {phase} passed", flush=True)
 
 
 if __name__ == "__main__":

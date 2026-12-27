@@ -1,0 +1,7 @@
+[Unit]
+After=systemd-udev-trigger.service systemd-user-sessions.service steamos-create-homedir.service
+
+[Service]
+ExecStart=/usr/libexec/bt-check
+StandardOutput=tty
+TTYPath=/dev/console

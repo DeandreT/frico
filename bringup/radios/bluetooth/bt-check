@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+phase=$(sed -n 's/.*bt.phase=\([^ ]*\).*/\1/p' /proc/cmdline)
+[[ $phase == first || $phase == reconnect ]] || exit 1
+finish() {
+    rc=$?
+    set +e
+    cat /run/bt-result
+    journalctl -b --no-pager -o short-monotonic -u bluetooth -u set-bluetooth-mac-address \
+        -u frico-pico4-persist -u bt-user
+    if ((rc)); then
+        echo "BT: failed near $1"
+        journalctl -b -k --no-pager -g 'Bluetooth|hci0|tty'
+        tail -60 /run/h4.log
+    else
+        echo "BT: PASS $phase"
+    fi
+    sync
+    systemctl reboot
+}
+trap 'finish "$LINENO"' EXIT
+[[ ! -e /sys/class/bluetooth/hci0 ]]
+python3 -B /usr/libexec/h4.py >/run/h4.log 2>&1 &
+for ((i=0;i<60;i++)); do
+    if systemctl is-active -q set-bluetooth-mac-address ||
+        systemctl is-failed -q set-bluetooth-mac-address; then break; fi
+    sleep 1
+done
+systemctl is-active bluetooth
+systemctl show set-bluetooth-mac-address -p ExecMainStartTimestampMonotonic -p ExecMainStatus -p Result
+start=$(systemctl show set-bluetooth-mac-address -p ExecMainStartTimestampMonotonic --value)
+blue=$(systemctl show bluetooth -p ActiveEnterTimestampMonotonic --value)
+(( start >= blue && blue > 0 ))
+systemctl start bt-user
+grep -qx 'BT: connected' /run/bt-result
