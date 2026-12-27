@@ -1,0 +1,22 @@
+SPDX-License-Identifier: BSD-3-Clause
+Frame GCC 15 provides C++17 std::filesystem in libstdc++ itself.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -209,5 +209,5 @@
+ elseif(UNIX)
+   # assume libstdc++
+-  set(STD_CXX_FS stdc++fs)
++  set(STD_CXX_FS)
+ 
+   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+@@ -305,8 +305,5 @@
+ 
+ # NOTE: not specifying version, since 2, 3 or 4 is fine
+-find_package(OpenCV QUIET COMPONENTS core imgproc calib3d highgui)
+-if(NOT OpenCV_FOUND)
+-  find_package(OpenCV REQUIRED COMPONENTS core imgproc calib geometry highgui)
+-endif()
++find_package(OpenCV REQUIRED COMPONENTS core imgproc features2d)
+ message(STATUS "Found OpenCV ${OpenCV_VERSION} headers in: ${OpenCV_INCLUDE_DIRS}")
+ message(STATUS "Found OpenCV_LIBS: ${OpenCV_LIBS}")
