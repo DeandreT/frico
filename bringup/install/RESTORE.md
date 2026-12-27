@@ -7,6 +7,11 @@ place. **Android data erased during staging stays lost.** Save Linux files
 elsewhere before attempting Android startup. Android may refuse the volume
 or reformat it. A factory reset can destroy the Linux system and saves.
 
+The [physical diagnostic trial](../../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return)
+returned to Android using a matching signed OTA boot image. The engineering
+bootloader remained installed. That trial had no independent capture of the
+original boot bytes and did not exercise this paired restore procedure.
+
 ## Preserve the source and installation record
 
 1. While the original stock build is still installed, obtain a complete

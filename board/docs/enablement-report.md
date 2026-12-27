@@ -2,7 +2,7 @@
 
 This reference documents primary-source hardware findings, Devicetree and Kconfig constraints, recovery and rollback limits, and Linux 7.2 `CONFIG_RUST` gates for porting native Steam Frame OS (`linux-valve` 7.2, ARM64) to standard consumer PICO 4 hardware.
 
-Frico does not claim a completed boot on physical PICO 4 hardware. Published specifications and community hardware observations are separated below from per-unit unknowns and offline build/audit checks.
+The [flashed diagnostic](../../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a physical PICO 4 with an engineering bootloader. A full Steam Frame OS boot remains unverified.
 
 ## 1. Sources and Provenance
 

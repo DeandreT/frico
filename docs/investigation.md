@@ -2,7 +2,7 @@
 
 This document distinguishes offline checks, physical observations and community reports for native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
 
-Frico has not verified physical Linux RAM handoff, a Frico OS boot or stock rollback on PICO 4. The [RAM-only diagnostic](../bringup/README.md#ram-only-diagnostic) is a separate payload from the OS port.
+The [flashed diagnostic](pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a physical PICO 4 with an engineering bootloader. Android started again after a matching OTA `boot` write. Standard RAM boot, full Steam Frame OS startup and exact stock rollback remain unverified.
 
 ## 1. Primary & Community Technical Sources
 
@@ -73,7 +73,7 @@ See the [first-device procedure](first-device-procedure.md) for observation and 
 |---|---|---|
 | Read-only USB probe | [first-device-procedure.md](first-device-procedure.md) (`frico probe --usb`) | Owner-authorized probe on a confirmed standard PICO 4 |
 | Backup, bootloader & rollback | [Shared-file backup](pico4-backup.md), `frico backup`, `frico assess` | Loader behavior, data at risk and options for returning to stock |
-| Kernel, DTB, Kconfig & Rust | [board/README.md](../board/README.md) (`frico_board`) | Physical PICO 4 boot and firmware compatibility |
+| Kernel, DTB, Kconfig & Rust | [board/README.md](../board/README.md) (`frico_board`) | Full OS startup on PICO 4 and firmware compatibility |
 | Steam Frame channels, ELF & rootfs | [steamframe/README.md](../steamframe/README.md) (`frico_steamframe`) | Lawfully obtained user-supplied upstream OS artifacts |
 | Rootless ARM64 `ext4`, clean base & subsystem audits | [system/README.md](../system/README.md), [system/base/README.md](../system/base/README.md), [system/audio/README.md](../system/audio/README.md), [system/network/README.md](../system/network/README.md), [system/power/README.md](../system/power/README.md) | Physical headset boot, vendor firmware, ADSP/SoundWire/ACDB calibration, QCA6390 radio/persist MACs, and physical fan/battery safety |
 | Curated PICO 4 overlay & native bundle | [target/README.md](../target/README.md), [native/README.md](../native/README.md) | Firmware compatibility, per-unit calibration and physical startup |
