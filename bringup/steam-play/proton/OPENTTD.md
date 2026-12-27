@@ -81,3 +81,46 @@ Require the same private title image and normal close checks above.
 exit traces individually. Require `TITLE-PREFERENCES-RETAINED`, repeat
 the clean unmount and offline filesystem checks, and compare the prefix
 identity and both values again before removing all staging.
+
+## Check the title on an existing Gamescope seat
+
+Use a disposable, offline copy of the [installed seat](../../full/virtual-seat.md)
+and an independent prefix. The Xvfb launcher above creates a separate
+desktop. For a standalone seat check, run the stock wrapper as the session
+user on the existing game Xwayland. Keep the login gate and genuine
+Gamescope notification. Leave Steam, window focus and the survey untouched.
+Check the translated process and match the viewable title XID and client
+geometry inside SteamRT and on the seat.
+
+[`title_score.c`](title_score.c) checks the first two letters of the
+800×600 automatic title. Build it for the observer's architecture. From
+the verified OpenGFX tar above, read `opengfx-8.0/ogfxi_logos.grf` in
+memory (SHA-256 `20644db32d97b2e1d7d7d9b73b0484b904a86f9e91752d9fc5f86bebb7706e5a`).
+Do not commit the GRF or retain frames.
+
+```c
+int title_score(const uint8_t *grf, size_t length, const uint8_t *pixels,
+                size_t bytes, size_t stride);
+```
+
+Validate an 800×600 **client** drawable before reading its top 98 rows
+with `XGetImage` in `ZPixmap` format. Pass little-endian BGRX, byte
+length and `bytes_per_line`. Check `depth` and `bits_per_pixel`
+separately. Score the window and `XCompositeNameWindowPixmap` separately.
+Report unavailable reads separately from zero matches. Reject `-1`
+(invalid input); require `hits * 10 >= 347 * 9` for a match.
+
+At 800×600, [automatic scale](https://github.com/OpenTTD/OpenTTD/blob/16.0/src/gfx.cpp#L1810-L1826)
+is 125% with normal sprite zoom. The [title painter](https://github.com/OpenTTD/OpenTTD/blob/16.0/src/main_gui.cpp#L252-L270)
+scales the 10-pixel gap to 12 and the baseline to 62. The O stays
+29 pixels wide. The P starts 41 pixels later and 7 pixels lower.
+Sample every third raster position in each sprite, skipping transparent
+pixels and retaining all four static DOS palette colours, including shading.
+
+Observe focus and [full composition](../../full/seat-memory.md) from
+the first mapped sample, even on a low score. Compare account-free
+title regions in memory at the actual output scale. Filtering can
+change exact colours. Report scaled comparisons and changes over time
+separately from the native score. Never infer presentation from mapping
+or a matching pixmap. Reserve host time for `WM_DELETE_WINDOW`, passive
+drain, user service stop and detached checks even if sampling stalls.
