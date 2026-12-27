@@ -1,6 +1,6 @@
 # PICO 4 bring-up
 
-The [flashed diagnostic](../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a standard consumer PICO 4 with an engineering bootloader. It ran separately from the [native SteamOS bundle](../native/README.md). Standard RAM boot, full Steam Frame OS startup and exact stock rollback remain unverified.
+On a standard consumer PICO 4 with an engineering bootloader, the [temporary image started from RAM](../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer) and began root transfer. A separate [flashed diagnostic](../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1. Full [Steam Frame OS](../native/README.md) startup and exact stock rollback remain unverified.
 The [boot and recovery guide](../docs/pico4-stock-restore.md) explains what a Fastboot query can establish, how to distinguish transfer from startup, and what changes if you write a partition.
 
 ## Read-only evidence and private firmware

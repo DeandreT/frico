@@ -120,6 +120,11 @@ not extend the receiver's 25-second first-read window. Have scoped tty access
 and `cdc_acm` ready beforehand. Use `--feed-only` instead of `--login` for
 an image without status support. No boot or return is requested by this flag.
 
+Let `transfer.py --wait-root` handle discovery. Its deadline ends when the
+serial port opens. A second timeout waiting for the older diagnostic USB
+product can [stop a working root transfer](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer).
+Wait for the feeder's acknowledgment before reporting root verification.
+
 `--login` takes two samples by default. To observe longer, use
 `--login-samples COUNT` (2–11, implies `--login`, excludes `--feed-only`).
 The first query follows systemd status. Each later query starts 30 seconds

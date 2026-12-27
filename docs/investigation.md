@@ -2,7 +2,7 @@
 
 This document distinguishes offline checks, physical observations and community reports for native **Steam Frame OS** on a **standard PICO 4** (`A8110` / `phoenix`).
 
-The [flashed diagnostic](pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a physical PICO 4 with an engineering bootloader. Android started again after a matching OTA `boot` write. Standard RAM boot, full Steam Frame OS startup and exact stock rollback remain unverified.
+On a physical PICO 4 with an engineering bootloader, a [flashed diagnostic](pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 and a [separate RAM boot](pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer) reached root transfer. Full Steam Frame OS startup and exact stock rollback remain unverified.
 
 ## 1. Primary & Community Technical Sources
 
@@ -42,7 +42,7 @@ Frico treats three Valve versioning layers separately rather than conflating the
 - Both PICO 4 (XR2 Gen 1, ARMv8.2-A) and Steam Frame (Snapdragon 8 Gen 3, ARMv9.2-A) are AArch64, but **AArch64 alone does not prove ISA or page-size compatibility**. Specific upstream binaries require offline ELF and rootfs audits ([`steamframe/`](../steamframe/README.md)).
 
 ### 3.3 Boot and recovery evidence
-On PICO OS 5.13.8 the stock menu's START option returned to Android. Fastboot USB enumeration varied between visits. The [observations in #7](https://github.com/DeandreT/frico/issues/7) leave command support, temporary Linux boot and recovery after a hang open to experiment. The [assessor](pico4-recovery-evidence.md) reports Android lock signals and file coverage separately.
+On PICO OS 5.13.8 the stock menu's START option returned to Android. Fastboot USB enumeration varied between visits. The [observations in #7](https://github.com/DeandreT/frico/issues/7) leave retail RAM boot and recovery after a hang open. The [assessor](pico4-recovery-evidence.md) reports Android lock signals and file coverage separately.
 
 The following mechanisms address different tasks:
 - **PICO developer app testing vs. OS boot:** [PICO Developer Platform](https://developer.picoxr.com/) tools and SDKs cover XR app debugging on stock PICO OS, not custom OS booting.

@@ -4,9 +4,21 @@ Choose the experiment by the question you want to answer and the loss you can to
 
 ## What has worked
 
+### RAM startup and interrupted root transfer
+
+On a standard PICO 4 with the engineering bootloader already installed, the first full-system RAM request timed out on the host after 75 seconds. The last completed stage is unknown. The same USB device remained present. A product query also timed out, then succeeded after a USB reset limited to that device.
+
+On a fresh request, ordinary Fastboot acknowledged both the download and `boot` of the 65,777,664-byte [#672 temporary image](https://github.com/DeandreT/frico/pull/672). The client exited successfully. **Frico Phoenix root** appeared about 11 seconds later. The production client opened the serial connection and began sending the root filesystem.
+
+A separate host monitor waited for the older diagnostic and mistakenly stopped the active transfer. The headset disconnected and returned to Fastboot automatically. An ordinary reboot then returned to Android 10 on PICO OS 5.13.8 (b10102). Independent checks confirmed boot completion and matching `vbmeta`. No partition was flashed.
+
+This confirms RAM startup and one automatic return after an interrupted transfer. There was no root completion acknowledgment, login, probe result or capture. It does not establish display output, full OS startup, repeatable recovery or retail loader support. See [root transfer](../bringup/full/README.md#transfer) and [issue #7](https://github.com/DeandreT/frico/issues/7).
+
+**Later #672 attempt:** In a fresh Fastboot session after Android, the loader accepted the same image download but returned `unknown command` at `boot` (exit 1). Linux did not start and no partition was flashed. The cause remains unknown. Download acceptance alone cannot predict boot acceptance.
+
 ### Flashed diagnostic and Android return
 
-On a standard PICO 4 with the engineering bootloader already installed, the loader accepted both the 81,383,424-byte #531 download and the write to `boot` in an authorized session. Linux enumerated over USB as **Frico / Frico Phoenix bootloader trial** and emitted the exact expected PID 1 beacon. This confirms that the flashed diagnostic reached Linux userspace. Standard RAM boot, a full Steam Frame OS boot and an installed Linux system remain unverified.
+On a standard PICO 4 with the engineering bootloader already installed, the loader accepted both the 81,383,424-byte #531 download and the write to `boot` in an authorized session. Linux enumerated over USB as **Frico / Frico Phoenix bootloader trial** and emitted the exact expected PID 1 beacon. This separate trial confirms that the flashed diagnostic reached Linux userspace.
 
 The first #620 return attempt reported `sent`, but the trial USB gadget remained present for more than 30 seconds. After a second send of the same line with DTR and RTS asserted and output drained, the gadget disappeared within 0.2 seconds. Fastboot appeared about five seconds later. The cause of the different outcomes is unknown. A sender status alone cannot confirm a return.
 
