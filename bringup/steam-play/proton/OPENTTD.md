@@ -124,3 +124,37 @@ change exact colours. Report scaled comparisons and changes over time
 separately from the native score. Never infer presentation from mapping
 or a matching pixmap. Reserve host time for `WM_DELETE_WINDOW`, passive
 drain, user service stop and detached checks even if sampling stalls.
+
+### Check native-size presentation
+
+For a separate 1:1 control, change only the active `gamescope-session.target`
+branch of the disposable headless wrapper. Set `--nested-width 800`,
+`--nested-height 600`, `--output-width 800` and `--output-height 600`.
+Keep `PerAppId`, both Xwaylands, the automatic title and the existing
+filter and colour settings. Check the running Gamescope arguments and
+the X dimensions. Check each delivered PNG's `IHDR` independently:
+only an 800×600 output can use the native score directly.
+
+As the session user, obtain only `GAMESCOPE_WAYLAND_DISPLAY` from the
+user manager. Run a separate worker with one request outstanding:
+
+1. Create a private directory under `$XDG_RUNTIME_DIR` and a mode `0600`
+   FIFO ending in `.png`. Open it `O_RDWR | O_NONBLOCK` before running
+   `gamescopectl screenshot "$fifo" 3` with the absolute FIFO path.
+2. Bound the command separately (8 guest seconds). Record its result,
+   then allow 30 guest seconds on a monotonic clock for delivery. A zero
+   exit can precede the first byte by more than 12 seconds under TCG.
+   Read through the PNG `IEND` trailer with a 6,000,000-byte cap.
+   Distinguish no bytes, partial delivery and decode failure. Close the
+   descriptor and remove the FIFO and directory on every path.
+3. Decode the title strip in memory, convert RGB or RGBA to BGRX without
+   resizing and apply the same 347-point check. Keep only aggregate
+   results. Record request and delivery times separately; neither gives
+   the exact capture time.
+
+Keep sampling both drawables while the worker waits. Allow for initial
+drawing after mapping and continue through subsequent natural updates.
+Compare the same landscape region between independently delivered,
+matching compositions to distinguish changing scenery from a static
+logo. Report the native result separately from scaled output, physical
+display and Steam-managed launch checks.
