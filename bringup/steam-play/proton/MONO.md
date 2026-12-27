@@ -75,3 +75,37 @@ markers first. Introduce a unique marker only after confirming source
 mute, then a different marker after release. Check every window for
 all markers, peak and exact zeros after draining queued frames. Keep
 this separate from the Windows probe, which rejects ALSA devices.
+
+## Windows on the Loopback capture PCM
+
+Use `alsa.py` for this separate regression. Keep `mono.py` and its
+no-device check for the virtual monitor. Start with the same offline
+Frame VM, fresh runtime home and software GL setup. Use the matching
+[Debian ARM64 kernel and modules](../../../xr/driver/FRAME_KMS.md#inputs)
+and load `snd-aloop pcm_substreams=1` only inside the guest. Leave
+all other sound devices absent. Run the guest's udev coldplug for
+platform and sound devices and wait for it to settle. Include the
+[audio overlay](../../audio/README.md) `50-alsa-config.conf` and
+`/usr/libexec/frico/pico4-micmute`. Keep normal `steamos` permissions.
+
+Build `mono.c` as above with `-DFRICO_ALSA_LOOPBACK` and output
+`alsa.exe`. Stage it and `alsa.py` in `/run` with `check`, `no-network`
+and the guest guard. From `/` in the clean user environment run
+`dbus-run-session -- python3 -IBu /run/alsa.py`. Keep the external
+deadline. No native reader is needed: the Windows client consumes
+the only recording stream.
+
+Require automatic selection of Loopback capture device 0 and the same
+Pulse source and stream through restoration. The producer writes identical
+channels to playback device 1 using the matched noninterleaved S32_LE
+48 kHz stereo cable. WASAPI requests shared 48 kHz mono. The controller
+calls the helper's `update` function, keeping its ownership set through
+the check. It sends the muted marker only after confirming mute and
+checks committed frames before acknowledging restoration.
+
+Require live marker changes, non-monitor capture ports, exact digital
+silence after drain, a distinct recovery marker, `DEFAULT-STABLE`,
+`ALSA-DRAINED`, zero wrapper and runtime exits and `ALSA-WASAPI-PASS`.
+Stop the guest session and unmount its home normally before poweroff.
+This checks software PCM routing independently of headset hardware,
+physical wear events and the systemd service lifecycle.

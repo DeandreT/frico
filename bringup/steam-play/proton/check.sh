@@ -7,7 +7,7 @@ cd "$HOME"
 if [[ ${1:-} != inner ]]; then
     [[ $UID == 1000 && $HOME == /home/steamos && -f /run/frico-proton-guest ]]
     [[ ! -e .local/share/Steam ]]
-    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse || ${1:-} == stereo || ${1:-} == mono ) && -f /run/no-network ]]; then
+    if [[ ( ${1:-} == gamepad || ${1:-} == gamepad-reuse || ${1:-} == stereo || ${1:-} == mono || ${1:-} == alsa ) && -f /run/no-network ]]; then
         bash /run/no-network
     else
         [[ $(ls /sys/class/net) == lo ]]
@@ -26,7 +26,14 @@ if [[ ${1:-} != inner ]]; then
     cp /run/check .
     fb=()
     screen=1280x800x24
-    if [[ ${1:-} == mono ]]; then
+    if [[ ${1:-} == alsa ]]; then
+        [[ ${FRICO_ALSA_VM:-} == loopback && -S $XDG_RUNTIME_DIR/pulse/native ]]
+        [[ $(< /proc/asound/card0/id) == Loopback && ! -e /proc/asound/card1 ]]
+        [[ $(readlink -f /sys/class/sound/card0/device/driver/module) == /sys/module/snd_aloop ]]
+        [[ $(pactl get-default-source) == alsa_input.platform-snd_aloop.* ]]
+        export PROTON_USE_XALIA=0
+        cp /run/alsa.exe .
+    elif [[ ${1:-} == mono ]]; then
         [[ ${FRICO_MONO_VM:-} == isolated && -S $XDG_RUNTIME_DIR/pulse/native ]]
         ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
         [[ $(pactl get-default-source) == PICO4_Test_Mono ]]
@@ -87,6 +94,9 @@ if [[ ${1:-} != inner ]]; then
     openbox --sm-disable >wm.log 2>&1 &
     wm=$!
     trap 'kill "$wm" "$server" 2>/dev/null || :' EXIT
+    if [[ ${1:-} == alsa ]]; then
+        trap 'kill "$wm" "$server" 2>/dev/null || :; wait "$wm" "$server" 2>/dev/null || :' EXIT
+    fi
     export STEAM_COMPAT_DATA_PATH="$HOME/compat"
     export STEAM_COMPAT_CLIENT_INSTALL_PATH="$HOME/.local/share/Steam"
     export STEAM_COMPAT_INSTALL_PATH="$HOME"
@@ -137,9 +147,13 @@ for name in ("swrast_dri.so", "libvulkan_lvp.so"):
         print("Software driver unavailable:", error)
 PY
 fi
-if [[ ${3:-} == stereo || ${3:-} == mono ]]; then
+if [[ ${3:-} == stereo || ${3:-} == mono || ${3:-} == alsa ]]; then
     [[ ! -v WINEDLLOVERRIDES ]]
-    ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
+    if [[ $3 == alsa ]]; then
+        [[ ${FRICO_ALSA_VM:-} == loopback && $(< /proc/asound/card0/id) == Loopback && ! -e /proc/asound/card1 ]]
+    else
+        ! compgen -G '/dev/snd/pcm*' >/dev/null || exit 1
+    fi
     export WINEPREFIX="$HOME/compat/pfx"
     target='Z:\home\steamos\'"$3.exe"
     path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/$3.exe" 2>bootstrap.log)
@@ -152,9 +166,9 @@ if [[ ${3:-} == stereo || ${3:-} == mono ]]; then
     echo "WRAPPER-EXIT $rc"
     timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w
     echo "${3^^}-DRAINED"
-    grep -HiE 'err:service|Loaded .*\\(steam.exe|stereo.exe|mono.exe|winepulse.drv)|exit_code .*process_exiting 1' bootstrap.log "$3.log" || :
+    grep -HiE 'err:service|Loaded .*\\(steam.exe|stereo.exe|mono.exe|alsa.exe|winepulse.drv)|exit_code .*process_exiting 1' bootstrap.log "$3.log" || :
     report="$WINEPREFIX/drive_c/render.log"
-    if [[ $3 == mono ]]; then report="$WINEPREFIX/drive_c/capture.log"; fi
+    if [[ $3 != stereo ]]; then report="$WINEPREFIX/drive_c/capture.log"; fi
     cat "$report"
     [[ $rc == 0 ]]
     grep -q '^WASAPI-DONE' "$report"

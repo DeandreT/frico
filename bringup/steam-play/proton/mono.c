@@ -14,8 +14,15 @@
 
 int main(void) {
     char guard[32];
+#ifdef FRICO_ALSA_LOOPBACK
+    if (GetEnvironmentVariableA("FRICO_ALSA_VM", guard, sizeof guard) != 8 ||
+        strcmp(guard, "loopback")) return 2;
+    const UINT64 muted = 0x1972debc864a30f5ULL;
+#else
     if (GetEnvironmentVariableA("FRICO_MONO_VM", guard, sizeof guard) != 8 ||
         strcmp(guard, "isolated")) return 2;
+    const UINT64 muted = 0xb451ac970f36de82ULL;
+#endif
     FILE *logfile = fopen("C:\\capture.log", "w");
     if (!logfile) return 3;
     setbuf(logfile, NULL);
@@ -57,14 +64,14 @@ int main(void) {
     CHECK(IAudioClient_Start(client));
     // Each bit is held for eight frames. Check all eight possible alignments.
     const UINT64 words[] = {0x536de20b943ac791ULL, 0xb451ac970f36de82ULL,
-                            0xb451ac970f36de82ULL, 0x732905decb619a4fULL};
+                            muted, 0x732905decb619a4fULL};
     for (int stage = 0; stage < 4; ++stage) {
         fprintf(logfile, "REQUEST %d\n", stage);
         char ack[] = "C:\\phase0";
         ack[8] += stage;
         ULONGLONG deadline = GetTickCount64() + 30000;
         UINT64 bits[8] = {0};
-        UINT32 frames = 0, clean = 0, hits = 0, nonzero = 0, gaps = 0, signs = 0;
+        UINT32 frames = 0, clean = 0, hits = 0, nonzero = 0, gaps = 0, signs = 0, prior = 0;
         int peak = 0;
         BOOL ready = FALSE;
         while (stage == 2 ? frames < 144000 : hits < 16) {
@@ -93,15 +100,16 @@ int main(void) {
                 *word = (*word >> 1) | ((UINT64)(value > 0) << 63);
                 clean = abs(value) > 256 ? clean + 1 : 0;
                 if (*word == words[stage]) ++signs;
+                if (stage == 2 && (*word == words[0] || *word == words[1])) ++prior;
                 if (clean >= 512 && *word == words[stage]) ++hits;
             }
             CHECK(IAudioCaptureClient_ReleaseBuffer(capture, n));
         }
         if (stage == 2)
-            fprintf(logfile, "MUTE %s frames=%u nonzero=%u peak=%d hits=%u signs=%u gaps=%u\n",
-                    nonzero || gaps ? "FAIL" : "PASS", frames - 48000, nonzero, peak, hits, signs, gaps);
+            fprintf(logfile, "MUTE %s frames=%u nonzero=%u peak=%d hits=%u signs=%u prior=%u gaps=%u\n",
+                    nonzero || gaps ? "FAIL" : "PASS", frames - 48000, nonzero, peak, hits, signs, prior, gaps);
         else
-            fprintf(logfile, "PASS phase=%d frames=%u hits=%u\n", stage, frames, hits);
+            fprintf(logfile, "PASS phase=%d frames=%u hits=%u peak=%d\n", stage, frames, hits, peak);
         IMMDevice *current;
         LPWSTR id;
         CHECK(IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eCapture, eMultimedia, &current));
@@ -112,6 +120,13 @@ int main(void) {
     }
     CoTaskMemFree(original);
     fprintf(logfile, "DEFAULT-STABLE\n");
+#ifdef FRICO_ALSA_LOOPBACK
+    limit = GetTickCount64() + 15000;
+    while (GetFileAttributesA("C:\\restored-ok") == INVALID_FILE_ATTRIBUTES) {
+        if (GetTickCount64() > limit) return 8;
+        Sleep(20);
+    }
+#endif
     CHECK(IAudioClient_Stop(client));
     IAudioCaptureClient_Release(capture);
     IAudioClient_Release(client);
