@@ -559,6 +559,80 @@ def startup(fd: int, timeout: float = 4.5) -> dict[str, object]:
     return _startup(_query(fd, timeout, False, b"STARTUP", strict=True))
 
 
+_DRIVER_EVENTS = frozenset(
+    [
+        "imu-request",
+        "sensor-worn",
+        "sensor-off",
+        "imu-lost",
+        "imu-back",
+        "tracker-start",
+        "first-set",
+        "set-rejected",
+        "fusion-start",
+        "fusion-gap",
+        "position-hold",
+        "tracker-reset",
+        "test-reset",
+    ]
+)
+_ADAPTER_EVENTS = frozenset(("pose-thread", "adapter-worn", "adapter-off"))
+
+
+class Tracking(TypedDict):
+    sample_ms: int | None
+    head: str
+    tail: str
+    events: dict[str, dict[str, int | str]]
+
+
+def tracking(fd: int, previous_ms: int | None = None) -> Tracking:
+    """Strict current-boot observation. Times use the device journal clock."""
+    payload = _query(fd, 4.5, False, b"TRACKING", strict=True)
+    if payload == "unavailable":
+        return {
+            "sample_ms": None,
+            "head": "unavailable",
+            "tail": "unavailable",
+            "events": {},
+        }
+
+    def stamp(text: str) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text):
+            raise ValueError("invalid tracking timestamp")
+        return int(text)
+
+    now, head, tail, *items = payload.split(" ")
+    sample = stamp(now)
+    if (
+        (previous_ms is not None and sample < previous_ms)
+        or (head == tail == "unavailable")
+        or not {head, tail} <= {"ok", "limited", "unavailable"}
+    ):
+        raise ValueError("invalid tracking coverage")
+    events: dict[str, dict[str, int | str]] = {}
+    for item in items:
+        name, start, end = item.split("/")
+        first, last = stamp(start), stamp(end)
+        if (
+            name in events
+            or name not in _DRIVER_EVENTS | _ADAPTER_EVENTS
+            or not first <= last <= sample
+        ):
+            raise ValueError("invalid tracking event")
+        events[name] = {
+            "source": "vrserver" if name in _ADAPTER_EVENTS else "steamvr",
+            "first_ms": first,
+            "last_ms": last,
+            "latest": "baseline"
+            if previous_ms is None
+            else "since_previous"
+            if last > previous_ms
+            else "previous",
+        }
+    return {"sample_ms": sample, "head": head, "tail": tail, "events": events}
+
+
 class SteamVR(TypedDict):
     scope: Literal["boot-tail", "unavailable"]
     platform_rejection: bool | None

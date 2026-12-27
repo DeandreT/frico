@@ -246,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:
         help="sample early VR and Steam evidence during --display windows",
     )
     parser.add_argument(
+        "--tracking",
+        action="store_true",
+        help="read bounded tracking milestones after immediate --startup and eligible HANDS",
+    )
+    parser.add_argument(
         "--capture-ufs",
         type=Path,
         metavar="DIRECTORY",
@@ -289,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--startup requires --display and the matching root-status/client.py"
         )
+    if args.tracking and (not args.startup or not hasattr(client, "tracking")):
+        parser.error("--tracking requires --display --startup and the matching client")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
@@ -438,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
                         unavailable(stage, "display test did not pass")
                 if login:
                     delay = 30.0
+                    previous_ms: int | None = None
+                    previous_sample = 0
                     count = args.login_samples or 2
                     for sample in range(1, count + 1):
                         if sample > 1:
@@ -486,6 +495,11 @@ def main(argv: list[str] | None = None) -> int:
                                         sample < count
                                         and time.monotonic() + 4.5 > started + 30
                                     ):
+                                        if slot == 0 and args.tracking:
+                                            print(
+                                                f"tracking {sample} skipped_budget",
+                                                flush=True,
+                                            )
                                         break
                                     last = time.monotonic()
                                     stage = f"startup {sample}.{slot}"
@@ -502,6 +516,34 @@ def main(argv: list[str] | None = None) -> int:
                                         observe_hands(
                                             fd, sample, displayed, started + 30
                                         )
+                                    if slot == 0 and args.tracking:
+                                        stage = f"tracking {sample}"
+                                        if time.monotonic() + 4.5 > started + 30:
+                                            print(stage, "skipped_budget", flush=True)
+                                            break
+                                        observation = client.tracking(fd, previous_ms)
+                                        print(
+                                            stage,
+                                            json.dumps(
+                                                {
+                                                    "previous_sample": previous_sample
+                                                    or None,
+                                                    "gap": sample > previous_sample + 1,
+                                                    **observation,
+                                                }
+                                            ),
+                                            flush=True,
+                                        )
+                                        if observation["sample_ms"] is not None:
+                                            previous_ms = observation["sample_ms"]
+                                            previous_sample = sample
+                                        if "unavailable" in (
+                                            observation["head"],
+                                            observation["tail"],
+                                        ):
+                                            unavailable(
+                                                stage, "tracking journal incomplete"
+                                            )
                             delay = max(0.0, 30 - (time.monotonic() - started))
                 if args.power:
                     stage = "power"

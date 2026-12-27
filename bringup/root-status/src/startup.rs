@@ -11,6 +11,7 @@ mod logs;
 mod system;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tracking;
 
 fn run(args: &[&str], limit: u64) -> Option<Vec<u8>> {
     let mut child = Command::new(args[0])

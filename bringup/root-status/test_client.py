@@ -45,6 +45,11 @@ def exercise_pty(trial: bool) -> None:
         {"source": "steamvr", "event": "vr_init_108", "ms": 88}
     ]
     assert early["xwayland"] == [{"pid": 321, "start_ms": 200}]
+    tracking = client.tracking(0, 100)
+    assert tracking["events"]["imu-request"]["latest"] == "previous"
+    assert tracking["events"]["pose-thread"]["latest"] == "since_previous"
+    assert tracking["tail"] == "limited"
+    assert termios.tcgetattr(0) == original
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
@@ -161,6 +166,46 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_tracking_clock_and_closed_vocabulary(self) -> None:
+        with patch.object(
+            client,
+            "_query",
+            return_value="101 ok limited fusion-start/8/100 adapter-off/101/101",
+        ) as query:
+            self.assertEqual(
+                client.tracking(7)["events"]["fusion-start"]["latest"], "baseline"
+            )
+            query.assert_called_once_with(7, 4.5, False, b"TRACKING", strict=True)
+            events = client.tracking(7, 100)["events"]
+            self.assertEqual(
+                events["fusion-start"],
+                {
+                    "source": "steamvr",
+                    "first_ms": 8,
+                    "last_ms": 100,
+                    "latest": "previous",
+                },
+            )
+            self.assertEqual(events["adapter-off"]["source"], "vrserver")
+            self.assertEqual(events["adapter-off"]["latest"], "since_previous")
+            query.return_value = "unavailable"
+            self.assertIsNone(client.tracking(7)["sample_ms"])
+            for bad in [
+                "99 ok ok",
+                "101 unknown ok",
+                "101 unavailable unavailable",
+                "101 ok ok pose/1/1",
+                "101 ok ok imu-back/1/102",
+                "101 ok ok imu-back/10/1",
+                "101 ok ok imu-back/1/1 imu-back/2/2",
+                "101 ok ok imu-back/01/2",
+                "10000000000000 ok ok",
+                "unavailable extra",
+            ]:
+                query.return_value = bad
+                with self.assertRaises(ValueError):
+                    client.tracking(7, 100)
+
     def test_rotated_startup_and_missing_system(self) -> None:
         data = "10?? 1/0/14 28/0/1307 ? ? 0/0/8/9/10 ? 5/0/2 unavailable"
         with patch.object(client, "_query", return_value=data) as query:

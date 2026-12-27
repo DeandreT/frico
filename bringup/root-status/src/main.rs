@@ -174,6 +174,7 @@ fn serve(
     startup: fn() -> String,
     display: fn() -> String,
     early: fn() -> String,
+    tracking: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -206,6 +207,10 @@ fn serve(
                     "FRICO_OS_DIRECT" => {
                         pending = None;
                         writeln!(tty, "FRICO_DIRECT_V1 {id} {}", direct::snapshot())?;
+                    }
+                    "FRICO_OS_TRACKING" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TRACKING_V1 {id} {}", tracking())?;
                     }
                     "FRICO_OS_STARTUP" => {
                         pending = None;
@@ -327,6 +332,7 @@ fn main() -> io::Result<()> {
         steamvr::snapshot,
         display::snapshot,
         startup::snapshot,
+        startup::tracking::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");

@@ -483,6 +483,34 @@ caller-supplied unit, command, filename or user is accepted. Probes return
 only selected states, exit codes and flags. They omit logs, account and
 device identifiers, network addresses, profiles and raw audio listings.
 
+## Tracking milestones
+
+`FRICO_OS_TRACKING <id>` replies `FRICO_TRACKING_V1 <id> unavailable` or
+`FRICO_TRACKING_V1 <id> <sample_ms> <head> <tail> [class/first_ms/last_ms ...]`.
+The strict client uses a single 4.5-second deadline. This separate request
+clears any pending reboot challenge and leaves STARTUP V1 unchanged.
+
+For UID 1000 in the current boot, two journal searches take the oldest
+and newest 128 candidate records (256 KiB each, 1.5 seconds plus 0.2
+seconds to kill each helper). `limited` means the cap was reached;
+`ok` means fewer records. Failed, malformed or oversized reads are
+`unavailable`. An empty successful window has no matching markers.
+Times are observed bounds in these windows, in device `CLOCK_MONOTONIC`
+milliseconds. They can include previous launches; the middle may be
+missing. Absence is inconclusive.
+
+The [pinned driver](https://github.com/overpressure/packages/tree/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado)
+uses `steamvr.service` stdout (`steamvr`): `imu-request`, `imu-lost`,
+`imu-back`, `sensor-worn`, `sensor-off`, `tracker-start` (Basalt banner),
+`first-set` (first complete set submitted), `set-rejected`, `fusion-start`
+(first accepted fusion), `fusion-gap` (reacquisition), `position-hold`,
+`tracker-reset` and `test-reset`. Silent fallback may leave no marker.
+The forwarded `steamvr-logs.service` journal identifier `vrserver` supplies
+`pose-thread` and `adapter-worn`/`adapter-off`. Only the latter two follow
+the pose callback. Neither thread start nor presence establishes position
+tracking. Even an accepted fusion event cannot establish continuity or
+tracking quality. The responder exports no message text or sensor values.
+
 ## SteamVR startup evidence on a dark display
 
 On a new image with this responder, use `client.steamvr(fd)` or

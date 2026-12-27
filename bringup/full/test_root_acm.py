@@ -149,9 +149,17 @@ class RootAcmFixture(unittest.TestCase):
 class HandsWindowTests(RootAcmFixture):
     def trial(self, case: str) -> None:
         (self.device / "devnum").write_text("17\n")
-        startup = case in ("early", "unavailable")
+        tracking = case.startswith("tracking")
+        startup = tracking or case in ("early", "unavailable")
         fallback = case == "fallback"
-        fatal = case in ("malformed", "timeout", "disconnect")
+        fatal = case in (
+            "malformed",
+            "timeout",
+            "disconnect",
+            "tracking-bad",
+            "tracking-timeout",
+            "tracking-disconnect",
+        )
         # Four trailing bits: server, compositor (irrelevant), Monado, socket.
         windows = [(b"1011", 18), (b"1011", 18)]
         if startup:
@@ -163,6 +171,9 @@ class HandsWindowTests(RootAcmFixture):
         args.extend(["--login-samples", str(len(windows)), "--reboot-bootloader"])
         if startup:
             args.extend(["--startup", "--return-on-unavailable"])
+        if tracking:
+            args.append("--tracking")
+            windows[1] = (b"1011", 24)
         now = [0.0]
         observed = []
 
@@ -207,6 +218,8 @@ class HandsWindowTests(RootAcmFixture):
                 if startup:
                     # Timely .0, no burst after slow DISPLAY or HANDS.
                     slots = [(0, 5, 10, 15, 20, 25), (17, 25), (1, 15, 20, 25), (1,)]
+                    if tracking:
+                        slots[1] = (24,)
                     for offset in slots[i]:
                         token = self.token(b"STARTUP")
                         self.assertEqual(now[0], 30 * i + offset)
@@ -218,6 +231,23 @@ class HandsWindowTests(RootAcmFixture):
                         )
                         if i == 2 and offset == 1:
                             hands()
+                        if tracking and offset == latency and i != 1:
+                            token = self.token(b"TRACKING")
+                            if case == "tracking-disconnect":
+                                self.master_file.close()
+                                return
+                            if case == "tracking-timeout":
+                                return
+                            payload = {
+                                0: b"100 ok ok imu-request/90/90",
+                                2: b"unavailable",
+                                3: b"500 ok ok imu-request/90/90 pose-thread/490/490",
+                            }[i]
+                            if case == "tracking-bad":
+                                payload = b"100 ok ok imu-request/90/101"
+                            self.reply(b"FRICO_TRACKING_V1 " + token + b" " + payload)
+                            if fatal:
+                                return
                 elif not fallback and i == 0:
                     hands()
                     if fatal:
@@ -252,7 +282,16 @@ class HandsWindowTests(RootAcmFixture):
             code = transfer.main(args)
             future.result()
             opened.assert_called_once()
-        self.assertEqual(code, int(fatal or case == "unavailable"), errors.getvalue())
+        self.assertEqual(
+            code, int(fatal or tracking or case == "unavailable"), errors.getvalue()
+        )
+        if tracking and fatal:
+            self.assertIn("tracking 1:", errors.getvalue())
+            self.assertFalse(observed)
+            self.assertNotIn("root USB detached", output.getvalue())
+            if not self.master_file.closed:
+                self.assertFalse(select.select([self.master], [], [], 0)[0])
+            return
         self.assertEqual(observed, [109 if fallback else 63 if startup else 18])
         if not self.master_file.closed:
             self.assertFalse(select.select([self.master], [], [], 0)[0])
@@ -262,6 +301,26 @@ class HandsWindowTests(RootAcmFixture):
             self.assertNotIn("hands-window", output.getvalue())
             return
         lines = output.getvalue().splitlines()
+        if tracking:
+            baseline, skip, missing, final = [
+                s for s in lines if s.startswith("tracking ")
+            ]
+            self.assertEqual(
+                json.loads(baseline.split(" ", 2)[2])["events"]["imu-request"][
+                    "latest"
+                ],
+                "baseline",
+            )
+            self.assertEqual(skip, "tracking 2 skipped_budget")
+            self.assertIsNone(json.loads(missing.split(" ", 2)[2])["sample_ms"])
+            result = json.loads(final.split(" ", 2)[2])
+            self.assertTrue(result["gap"])
+            self.assertEqual(result["previous_sample"], 1)
+            self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
+            self.assertEqual(
+                result["events"]["pose-thread"]["latest"], "since_previous"
+            )
+            self.assertIn("Incomplete observations: tracking 3", errors.getvalue())
         (record,) = [line for line in lines if line.startswith("hands-window ")]
         self.assertEqual(
             json.loads(record.split(" ", 1)[1]),
@@ -281,6 +340,18 @@ class HandsWindowTests(RootAcmFixture):
 
     def test_first_fitting_window_after_immediate_startup(self) -> None:
         self.trial("early")
+
+    def test_tracking_after_hands_and_budget_gap(self) -> None:
+        self.trial("tracking")
+
+    def test_tracking_malformed_stops(self) -> None:
+        self.trial("tracking-bad")
+
+    def test_tracking_timeout_stops(self) -> None:
+        self.trial("tracking-timeout")
+
+    def test_tracking_disconnect_stops(self) -> None:
+        self.trial("tracking-disconnect")
 
     def test_unavailable_consumes_only_attempt_and_returns(self) -> None:
         self.trial("unavailable")
