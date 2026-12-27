@@ -1,0 +1,123 @@
+# Standard PICO 4: assemble the Phoenix layers
+
+Start with [Prepare](README.md#prepare). Run the blocks in the same Bash
+shell at the repository root. Use a fresh private `WORK` and absolute input
+paths. Keep the stages, generated media and logs local. With existing verified
+stages, set their variables directly and skip their creation commands.
+
+## Base and driver
+
+- `ROOT` is the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
+  matching restored directory for reading packaged files. Only `ROOT` goes
+  into the stream or persistent volume. Leave the client archive in place;
+  SteamOS creates the user home and owns first-run setup.
+- Use the complete default [native bundle](../../native/README.md) `BUNDLE`
+  and its `--pico-only` board export `LAYER` with the independently recorded
+  `MANIFEST_SHA256`. This includes the DSP helper, Basalt, audio and power
+  payloads. An `xr-core` subset lacks required files.
+- Use the [Frame driver build](../../xr/driver/OPENVR_LIFECYCLE.md#steam-frame-system-image)
+  for `FRAME_SO` and the pinned `pico4-runtime` packages including the Basalt
+  delta for `PKG_DIR`. Select the corrected `frame-pico` (#472), SHA-256
+  `77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a`.
+  Avoid the superseded Frame10 driver (`b5decb0c…`).
+
+The bundle's `target/overlay` has the stock plugin. Read the actual
+`pico-only` predecessor from the verified board filesystem for `stage --frame`.
+The session builder needs the full template tree from the bundle.
+
+```bash
+python3 -m frico_native verify-board-layer "$LAYER" --pico-only \
+  --bundle "$BUNDLE" --expected-manifest-sha256 "$MANIFEST_SHA256"
+plugin=usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
+mkdir -p "$WORK/predecessor/${plugin%/*}"
+debugfs -R "cat /overlay/$plugin" "$LAYER/board-layer.ext4" > "$WORK/predecessor/$plugin"
+DRIVER="$WORK/frame-driver"
+PROVIDERS="$WORK/providers"
+SESSION="$WORK/session"
+PYTHONPATH="xr/driver:$PYTHONPATH" python3 -m frico_xr_driver.pico_driver stage --frame \
+  --stock-root "$WORK/predecessor" --pico-only-driver "$FRAME_SO" --output "$DRIVER"
+PYTHONPATH="xr/driver:$PYTHONPATH" python3 -m frico_xr_driver.frame_libraries \
+  --inputs-dir "$PKG_DIR" --output "$PROVIDERS"
+PYTHONPATH="xr/session:$PYTHONPATH" python3 -m frico_xr_session.frame_overlay \
+  --base-root "$FRAME_ROOT" --pico-overlay "$BUNDLE/target/overlay" --output "$SESSION"
+```
+
+## Firmware, calibration and services
+
+Set `OTA` to an authorized local copy of the global PICO OS 5.13.8 b10102 full OTA.
+Use it for both [firmware](../firmware/README.md) with Bluetooth and the
+[three controller models](../controller-models/README.md). Specify b10102
+in both commands: the model extractor defaults to b10113. Export the paired
+`FRICO_FIRMWARE_IMAGE_BIN` and set `PHOENIX` to the extractor checkout
+pinned in the model instructions. `GUARD` is the static
+ARM64 [battery guard](../power/README.md).
+
+```bash
+FIRMWARE_STAGE="$WORK/firmware"
+MODELS="$WORK/models"
+POWER="$WORK/power"
+RADIOS="$WORK/radios"
+python3 -B bringup/firmware/stage.py stage --ota "$OTA" \
+  --expected-target phoenix_ovs --expected-version 5.13.8 \
+  --expected-component-set b10102 --bluetooth --output "$FIRMWARE_STAGE"
+python3.15 -IB bringup/controller-models/stage.py \
+  --ota "$OTA" --expected-component-set b10102 \
+  --phoenix "$PHOENIX" --output "$MODELS"
+bash bringup/power/stage.sh "$GUARD" "$POWER"
+bash bringup/radios/stage.sh "$FRAME_ROOT" "$RADIOS"
+```
+
+For a retained firmware stage, check the original verification record or
+repeat the firmware command with `compare` instead of `stage` and
+`--firmware-stage` instead of `--output`. Keep `--bluetooth` and the
+component selection. The same OS version and file counts can hide different
+ADSP, CDSP, SLPI and Adreno ZAP `.mdt` files. Use one verified set intact.
+Pass its root to `--firmware`; the packer includes only `usr/`.
+
+Use the matching [sensor services](../../system/sensors/README.md) from
+this checkout, including the `ble_mcu` wait. The [tracking layer](../tracking/README.md)
+links to this headset's read-only persist data at boot. Models do not
+replace per-device camera and sensor calibration.
+
+## Shared pack arguments
+
+```bash
+common=(
+  --bundle "$BUNDLE" --layer "$LAYER" --manifest-sha256 "$MANIFEST_SHA256"
+  --kind btrfs --root "$ROOT" --init "$INIT" --firmware "$FIRMWARE_STAGE"
+  --overlay "$PROVIDERS" --overlay "$DRIVER" --overlay "$SESSION"
+  --overlay bringup/tracking/overlay --overlay system/sensors/overlay
+  --overlay "$MODELS" --overlay bringup/controllers/overlay
+  --overlay "$POWER" --overlay bringup/graphics/overlay
+  --overlay bringup/audio/overlay --overlay "$RADIOS"
+)
+```
+
+The packer merges these trees above the board, which sits above Frame.
+Conflicting supplemental files fail even if listed last. Keep symlinks and
+execute bits. Build PID 1 from the same checkout: it releases the installed
+staging mounts before switching roots and monitors the battery during USB
+startup. The Btrfs packer lets PipeWire start before SteamVR. The
+[audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
+explicit microphone mute across wear transitions.
+
+- [Streamed media](README.md#streamed-media) adds compressed, volatile home.
+- [Fresh installation](PROVISION.md#create-and-inspect-the-pair) adds
+  `--state-gib`; [reuse](STORAGE.md#build-a-pair) takes the paired
+  `--state-spec`. Keep the UUID and root measurement together. Omit
+  compressed home in both storage cases.
+
+Neither command includes guest display adapters, test services or a remote
+operator. For a separate temporary trial, explicitly add the
+[ACM status and reboot service](../root-status/README.md) to that pack
+command only. Its optional station helper enables pairing, the graphics
+helper enables a Turnip probe, and `trial.conf` enables bootloader return
+after systemd starts. [Early stream return](stream-return.md) requires a
+separate opt-in init build. The ordinary build powers off on transfer
+failure. A confirmed battery emergency always takes the power-off path.
+[UFS export](../ufs/README.md) is a separate privileged choice. Keep keys
+and trial controls out of ordinary installations.
+
+Packing checks input and image structure. It cannot confirm a retail loader
+will boot the image, a panel will light, controllers will track or SteamVR
+and a game will launch.
