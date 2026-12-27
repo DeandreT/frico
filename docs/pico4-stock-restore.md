@@ -12,7 +12,7 @@ The [V2 readback](../bringup/ufs/README.md) verified the installed `boot`, `reco
 
 After capture, systemd reported `degraded`. A requested reboot returned the headset to Fastboot, confirmed independently. This trial did not flash or restore a partition, install Linux, pair controllers or reboot into Android. It does not establish retail loader support or recovery from a hang. [Issue #7](https://github.com/DeandreT/frico/issues/7) records the measurements and separate attempts.
 
-On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel but the DSI display stayed disabled. Gamescope and Steam crashed repeatedly. The headset returned to Fastboot without another capture. Neither a reported graphical session nor panel detection establishes visible scanout or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the unresolved failures.
+On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel but the DSI display was disabled at every check. Gamescope and Steam crashed repeatedly. The headset returned to Fastboot without another capture. Neither a reported graphical session nor panel detection establishes visible scanout or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the unresolved failures.
 
 ### RAM startup and interrupted root transfer
 

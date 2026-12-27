@@ -4,7 +4,7 @@ Frico is an independent, MIT-licensed experimental project building an open-sour
 
 **Physical PICO 4 result:** A standard headset with an engineering bootloader [booted from RAM to graphical login](docs/pico4-stock-restore.md#graphical-login-from-ram). The complete 5 GiB Valve root filesystem verified in RAM and systemd reported an active graphical session. **Both lenses stayed dark during observation**, even when Gamescope reported ready.
 
-On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel, but the DSI display stayed disabled and Gamescope crashed repeatedly. Neither trial demonstrated visible output or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the investigation. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
+On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel, but the DSI display was disabled at every check and Gamescope crashed repeatedly. Neither trial demonstrated visible output or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the investigation. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
 
 Frico's [temporary installer](bringup/install/README.md) and [boot restoration tool](bringup/install/RESTORE.md) have been tested on virtual disks only. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Restoring `boot` alone cannot recover them or guarantee Android startup. Writing `recovery` replaces the rescue software.
 
