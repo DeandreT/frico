@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: MIT
+"""Exercise the trial host command with private PTYs and constructed sysfs."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import unittest
+from unittest.mock import patch
+
+import trial_acm
+
+BEACON = b"FRICO_TRIAL PID1 board=phoenix pid=1 udc=configured return=bootloader\n"
+REQUEST = b"FRICO_PID1_REBOOT_BOOTLOADER\n"
+
+
+class TrialTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sys = Path(tmp.name)
+        self.master, self.slave = os.openpty()
+        self.addCleanup(os.close, self.slave)
+        self.addCleanup(self.close_master)
+        self.node = Path(os.ttyname(self.slave))
+        devices = self.sys / "bus/usb/devices"
+        self.device = devices / "usb1/1-3"
+        self.tty = self.device / "1-3:1.0/tty/ttyACM7"
+        self.tty.mkdir(parents=True)
+        (devices / "1-3").symlink_to(self.device)
+        self.alias = self.sys / "class/tty/ttyACM7"
+        self.alias.parent.mkdir(parents=True)
+        self.alias.symlink_to(self.tty)
+        dev = self.node.stat().st_rdev
+        for name, value in {
+            "idVendor": "1d6b",
+            "idProduct": "0104",
+            "product": "Frico Phoenix bootloader trial",
+            "manufacturer": "Frico",
+            "bConfigurationValue": "1",
+            "bNumInterfaces": " 4",
+            "1-3:1.0/tty/ttyACM7/dev": f"{os.major(dev)}:{os.minor(dev)}",
+        }.items():
+            (self.device / name).write_text(value + "\n")
+        for index, pair in enumerate(("02 02", "0a 00", "02 0d", "0a 00")):
+            path = self.device / f"1-3:1.{index}"
+            path.mkdir(exist_ok=True)
+            kind, subclass = pair.split()
+            (path / "bInterfaceClass").write_text(kind + "\n")
+            (path / "bInterfaceSubClass").write_text(subclass + "\n")
+        self.syspatch = patch.object(trial_acm, "_SYS", self.sys)
+        self.syspatch.start()
+        self.addCleanup(self.syspatch.stop)
+        node = patch.object(trial_acm, "_node", self.node_for)
+        node.start()
+        self.addCleanup(node.stop)
+
+    def node_for(self, name: str) -> Path:
+        self.assertEqual(name, "ttyACM7")
+        return self.node
+
+    def close_master(self) -> None:
+        if self.master >= 0:
+            os.close(self.master)
+            self.master = -1
+
+    def test_reject_before_open(self) -> None:
+        with patch.object(os, "open") as opened:
+            for name, wrong in (
+                ("product", "Frico Phoenix PID1"),
+                ("product", "Frico Phoenix root"),
+                ("product", "Frico Phoenix bootloader trial "),
+                ("product", "Frico Phoenix bootloader trial\r"),
+                ("manufacturer", "Other"),
+                ("idVendor", "0000"),
+                ("idProduct", "0105"),
+                ("bConfigurationValue", "2"),
+                ("bNumInterfaces", "2"),
+                ("1-3:1.0/bInterfaceSubClass", "0d"),
+                ("1-3:1.1/bInterfaceClass", "02"),
+                ("1-3:1.2/bInterfaceSubClass", "02"),
+                ("1-3:1.3/bInterfaceClass", "ff"),
+                ("1-3:1.0/tty/ttyACM7/dev", "1:3"),
+            ):
+                path = self.device / name
+                original = path.read_bytes()
+                path.write_text(wrong + "\n")
+                with (
+                    self.subTest(name=name, wrong=wrong),
+                    self.assertRaises(ValueError),
+                ):
+                    trial_acm.observe("1-3", request_return=True)
+                path.write_bytes(original)
+            for port in ("1-3.2", "/dev/ttyACM7", "1-2"):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    trial_acm.observe(port)
+            self.alias.unlink()
+            self.alias.symlink_to(self.device / "1-3:1.2")
+            with self.assertRaises(ValueError):
+                trial_acm.observe("1-3")
+            (self.tty.parent / "ttyACM8").mkdir()
+            with self.assertRaises(ValueError):
+                trial_acm.observe("1-3")
+            opened.assert_not_called()
+
+    def test_replaced_node(self) -> None:
+        real_open = os.open
+
+        def replace(path: Path, flags: int) -> int:
+            fd = real_open(path, flags)
+            (self.device / "product").write_text("Frico Phoenix root\n")
+            return fd
+
+        with patch.object(os, "open", replace), self.assertRaises(ValueError):
+            trial_acm.observe("1-3", request_return=True)
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def exchange(self, mode: str) -> None:
+        ready = threading.Event()
+        observe = trial_acm._observe
+        original = termios.tcgetattr(self.slave)
+
+        def receive(fd: int, deadline: float) -> None:
+            ready.set()
+            observe(fd, deadline)
+
+        def peer() -> None:
+            self.assertTrue(ready.wait(2))
+            self.assertFalse(
+                termios.tcgetattr(self.slave)[3] & (termios.ECHO | termios.ICANON)
+            )
+            with self.assertRaises(OSError):
+                os.close(os.open(self.node, os.O_RDWR | os.O_NOCTTY))
+            if mode == "disconnect":
+                self.close_master()
+                return
+            os.write(
+                self.master,
+                b"FRICO_DIAG USB udc=configured ncm=registered_down carrier=unmeasured\n",
+            )
+            os.write(self.master, b"x" * 600 + BEACON + BEACON[:-1] + b"\r\n")
+            os.write(self.master, BEACON.replace(b"pid=1", b"pid=2") + BEACON[:-1])
+            self.assertFalse(select.select([self.master], [], [], 0.05)[0])
+            if mode != "timeout":
+                os.write(self.master, b"\n")
+
+        with (
+            patch.object(trial_acm, "_observe", receive),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            if mode == "timeout":
+                with self.assertRaises(TimeoutError):
+                    trial_acm.observe("1-3", request_return=True, timeout=0.25)
+            else:
+                args = ["1-3"] if mode == "observe" else ["1-3", "--reboot-bootloader"]
+                self.assertEqual(trial_acm.main(args), int(mode == "disconnect"))
+            future.result()
+        if mode == "disconnect":
+            self.assertIn("disconnected", errors.getvalue())
+            self.assertEqual(output.getvalue(), "")
+            return
+        self.assertEqual(termios.tcgetattr(self.slave), original)
+        if mode == "request":
+            self.assertTrue(select.select([self.master], [], [], 1)[0])
+            self.assertEqual(os.read(self.master, 512), REQUEST)
+            self.assertIn("next boot unconfirmed", output.getvalue())
+        else:
+            self.assertEqual(
+                output.getvalue(), "" if mode == "timeout" else BEACON.decode()
+            )
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_observation_sends_nothing(self) -> None:
+        self.exchange("observe")
+
+    def test_return_only_after_lf(self) -> None:
+        self.exchange("request")
+
+    def test_malformed_and_truncated_timeout(self) -> None:
+        self.exchange("timeout")
+
+    def test_disconnect(self) -> None:
+        self.exchange("disconnect")
+
+
+class CliTests(unittest.TestCase):
+    def test_isolated_help(self) -> None:
+        script = Path(__file__).resolve().with_name("trial_acm.py")
+        with tempfile.TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                [sys.executable, "-IB", script, "--help"],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+        self.assertIn("--reboot-bootloader", result.stdout)

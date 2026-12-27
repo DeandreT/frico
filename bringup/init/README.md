@@ -111,3 +111,25 @@ Only `FRICO_PID1_REBOOT_BOOTLOADER` plus LF requests `RESTART2("bootloader")`.
 The normal command is ignored. A signal or a returned syscall takes the
 poweroff path. See the [kernel profile](../kernel/README.md#bootloader-trial)
 for what can happen even when the syscall succeeds.
+
+### Observe an already-running trial from Linux
+
+Use a trusted direct USB connection and replace `1-3` with its port. Once
+the trial has enumerated and the ACM tty is accessible, run from the repository:
+
+```sh
+python3 -IB bringup/init/trial_acm.py 1-3
+```
+
+The command checks `Frico Phoenix bootloader trial` (manufacturer `Frico`,
+`1d6b:0104`, configuration 1, ACM 0/1 and NCM 2/3). It opens only the
+matching ACM tty, exclusively and raw with echo off. It sends no serial data
+by default and waits up to ten seconds for a fresh, complete trial line.
+The beacon shows that PID 1 reached its reporting loop. USB descriptors
+and the beacon do not authenticate the peer.
+
+To request return, add `--reboot-bootloader`. This invocation must receive
+its own matching beacon first. A successful write confirms only that the host
+sent the request. Check the actual outcome separately. A timeout or
+disconnect is inconclusive. The ordinary diagnostic and full-root service
+use different products and protocols.
