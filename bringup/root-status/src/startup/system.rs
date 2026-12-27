@@ -113,7 +113,11 @@ pub(super) fn events(data: &[u8], last: bool) -> Option<String> {
             }
             _ => continue,
         };
-        if let (Some(code), Some(t)) = (logs::marker(source, &s), stamp(&row)) {
+        let code = match source {
+            "steam" => logs::steam_health(&s).or_else(|| logs::marker(source, &s)),
+            _ => logs::marker(source, &s),
+        };
+        if let (Some(code), Some(t)) = (code, stamp(&row)) {
             if list.last().is_some_and(|&(i, c, _)| i == id && c == code) {
                 if last {
                     list.pop();
