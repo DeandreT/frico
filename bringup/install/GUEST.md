@@ -1,5 +1,45 @@
 # Isolated installer guest
 
+## From sparse transfer to installed startup
+
+`installed_guest.py` takes a fresh, private 16 GiB [installed pair](../full/PROVISION.md)
+with the standard #472 driver, repaired [Basalt layer](../full/ASSEMBLY.md#recommended-basalt-shutdown-repair)
+and default installed PID 1. Use the host paths below, the `guest-fixture`
+state verifier from the read-only check, the same Debian kernel tree with
+its filesystem and storage modules, and Fastboot 37.0.0. Use a fresh
+private directory on a Linux filesystem supporting range reflinks.
+Keep the pair, logs and guest files private.
+
+```sh
+umask 077
+python3 -B bringup/install/installed_guest.py --work "$WORK" --media "$MEDIA" \
+  --root "$ROOT" --kernel "$KERNEL" --helper "$STATE_CHECK_GUEST" --client "$FASTBOOT"
+```
+
+Bubblewrap gives the pinned client a private loopback interface, an empty
+sysfs and no USB devices. The TCP peer accepts only the fixture's unsuffixed
+`userdata` and `boot` operations. It advertises a 768 MiB download limit
+and raw partitions. Every sparse piece starts at partition offset zero.
+`DONT_CARE` preserves earlier bytes; RAW and FILL must cover the image
+exactly once in order, including zeros. Every partition starts nonzero.
+These are loader assumptions. No claim about retail flash permissions,
+erase policy, sparse handling or image acceptance follows.
+
+The pre-mount guest checks the full intended prefix through the same
+six PCI UFS LUNs. It uses #638's synthetic LUN names and serial verdict
+exchange. The host compares the paired boot bytes, then uses the ramdisk
+read from that partition. Only the guest copy gains a module prelude and
+a storage test service. Debian supplies the kernel and QEMU supplies the
+device tree because the Phoenix kernel lacks PCI UFS. The prelude execs
+the original `/init`. After the graphical target the service checks
+the composed libraries, `/home` and `/var`, and requests ordinary reboot.
+This checks storage and systemd startup, not a working graphical seat.
+
+Each cold start uses a new QEMU process with the same disks. Only the
+first may build the verity tree. After each exit the host checks a detached
+ext4 range with `dumpe2fs` and `e2fsck -fn`, compares boot again and checks
+all GPTs, partition tails and non-target bytes against their original values.
+
 ## PCI UFS with six logical units
 
 This opt-in check needs QEMU `virt` with `ufs` and `ufs-lu`, util-linux

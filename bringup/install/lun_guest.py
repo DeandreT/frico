@@ -69,10 +69,12 @@ def archive(
     return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
 
 
-def check_guest(command: list[str], work: Path, case: str) -> None:
+def check_guest(
+    command: list[str], work: Path, case: str, *, timeout: int = 90
+) -> None:
     from state_check import observe
 
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + timeout
     with subprocess.Popen(
         command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as guest:
