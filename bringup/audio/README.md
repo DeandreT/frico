@@ -21,6 +21,14 @@ PipeWire pulls in WirePlumber and the SAMI volume listener. The overlay masks
 Frame's codec setup and proximity mixer, leaves the mono microphone to UCM
 and names the speakers separately from Frame's hidden spatial endpoint.
 
+Frame's codec setup also creates the LADSPA links used by WirePlumber.
+With that unit masked, systemd-tmpfiles seeds `/run/ladspa` from the
+packaged `/opt/steamvr` before user sessions start. The rules leave
+existing links alone. SteamVR can replace them on a runtime switch;
+the boot defaults cover only the packaged runtime. No user service
+needs to wait for these links or for board calibration. Loading the
+compositor does not enable Frame's hidden speaker route on PICO 4.
+
 On the headset inspect the three system units and run `wpctl status` in the
 `steamos` session. Check for PICO 4 Speakers and the HiFi microphone. Card
 registration and driver binding alone cannot establish audible stereo,

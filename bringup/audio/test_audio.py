@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +17,25 @@ class AudioTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.audio = runpy.run_path(str(HELPER))
+
+    @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "requires systemd-tmpfiles")
+    def test_seed_packaged_audio_links_only_when_absent(self) -> None:
+        rule = "usr/lib/tmpfiles.d/frico-ladspa.conf"
+        config = self.root / rule
+        config.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).parent / "overlay" / rule, config)
+        command = ["systemd-tmpfiles", f"--root={self.root}", "--create", config.name]
+        subprocess.run(command, check=True)
+        directory = self.root / "run/ladspa"
+        for name in ("audiofilter.so", "libphonon.so", "vraudiocompositor.so"):
+            self.assertEqual(
+                (directory / name).readlink(), Path("/opt/steamvr/bin/linuxarm64") / name
+            )
+        selected = directory / "vraudiocompositor.so"
+        selected.unlink()
+        selected.symlink_to("selected.so")
+        subprocess.run(command, check=True)
+        self.assertEqual(selected.readlink(), Path("selected.so"))
 
     def test_start_offline_only(self) -> None:
         state = self.root / "state"
