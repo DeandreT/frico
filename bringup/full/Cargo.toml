@@ -6,6 +6,9 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+trial-stream-return = []
+
 [dependencies]
 libc = "=0.2.191"
 sha2 = "=0.11.3"
