@@ -101,6 +101,34 @@ startup. The Btrfs packer lets PipeWire start before SteamVR. The
 [audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
 explicit microphone mute across wear transitions.
 
+### Recommended Basalt shutdown repair
+
+For new streamed and installed builds, append this layer to `common` before
+packing. A full IMU queue can hang the stock tracker during shutdown.
+To reproduce the stock library, skip this block and use `common` unchanged.
+
+Set `BASALT` to a private directory containing the [repaired ARM64
+library](https://github.com/DeandreT/frico/blob/274bacbf6b934a26bf34b9bf1213e2c4f449a566/xr/driver/basalt/README.md)
+and its `LICENSE` and `NOTICE`. The SHA-256 below identifies the tested
+build. For an independent rebuild, first qualify its dependencies, motion
+and full-queue shutdown, then substitute that build's verified digest.
+
+```bash
+fix="$WORK/basalt-stop"
+mkdir -m 700 "$fix" &&
+  install -Dm755 "$BASALT/libbasalt.so.2.0.1" "$fix/usr/lib/libbasalt.so.2.0.1" &&
+  install -Dm644 -t "$fix/usr/share/licenses/pico4-basalt" "$BASALT/LICENSE" "$BASALT/NOTICE" &&
+  (cd "$fix" && echo '499e8baebf3540b2c938c4d52c60ef1e91523b9e337306d25b8a8d84dd4c24bd  usr/lib/libbasalt.so.2.0.1' | sha256sum -c -) &&
+  common+=(--overlay "$fix")
+```
+
+Stop if staging fails. The board links `libbasalt.so` to `libbasalt.so.2`,
+which resolves to `libbasalt.so.2.0.1` in the supplemental layer.
+Check that digest through `/usr/lib/libbasalt.so` in the composed root.
+Keep the board links, `pico4-vio.json`, Frame driver and providers unchanged.
+
+### Profile selection
+
 - [Streamed media](README.md#streamed-media) adds compressed, volatile home.
 - [Fresh installation](PROVISION.md#create-and-inspect-the-pair) adds
   `--state-gib`; [reuse](STORAGE.md#build-a-pair) takes the paired
