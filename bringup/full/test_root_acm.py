@@ -38,6 +38,7 @@ class TransferCliTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertIn("--feed-only", result.stdout)
+        self.assertIn("--login-samples COUNT", result.stdout)
         self.assertIn("--return-on-unavailable", result.stdout)
         for name in ("--steamvr", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
@@ -117,21 +118,21 @@ class RootAcmFixture(unittest.TestCase):
         self.assertEqual(self.read(1), b"\n")
         return token
 
-    def login_samples(self, elapsed: list[int]) -> None:
-        for expected in ([], [30]):
+    def login_samples(self, elapsed: list[int], count: int = 2) -> None:
+        for index in range(count):
             token = self.token(b"LOGIN")
-            self.assertEqual(elapsed, expected)
+            self.assertEqual(elapsed, [30] * index)
             self.reply(
                 b"FRICO_LOGIN_V1 "
                 + token
                 + b" "
                 + b"inactive/dead/success/? " * 4
-                + b"0?????"
+                + (b"111111" if count > 2 and index == 1 else b"0?????")
             )
 
 
 class RootAcmTests(RootAcmFixture):
-    def trial(self, case: str) -> None:
+    def trial(self, case: str, samples: int | None = None) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--return-on-unavailable",
@@ -141,6 +142,8 @@ class RootAcmTests(RootAcmFixture):
             "--vkd3d",
             "--hands",
         )
+        if samples is not None:
+            args.extend(["--login-samples", str(samples)])
         elapsed: list[int] = []
         slow = case in ("together", "spill", "flushed", "bad_status")
         returned = case in ("complete", "incomplete", "partial") or (
@@ -181,7 +184,7 @@ class RootAcmTests(RootAcmFixture):
                 )
             if case == "startup":
                 return
-            self.login_samples(elapsed)
+            self.login_samples(elapsed, samples or 2)
             token = self.token(b"STEAMVR")
             if case == "journal":
                 self.reply(b"FRICO_STEAMVR_V1 " + token + b" unavailable 1??????")
@@ -273,6 +276,15 @@ class RootAcmTests(RootAcmFixture):
             fd = sender.call_args.args[0]
             self.assertTrue(all(c.args[0] == fd for c in queries.call_args_list))
         self.assertEqual("root USB detached" in output.getvalue(), returned)
+        if samples is not None:
+            self.assertEqual(elapsed, [30] * (samples - 1))
+            self.assertIn(f"login {samples} ", output.getvalue())
+            self.assertIn("login 1 ", output.getvalue())
+            self.assertIn('"gamescope_notify_ready": null', output.getvalue())
+            self.assertIn('"gamescope_notify_ready": true', output.getvalue())
+            if case == "station":
+                self.assertIn("invalid station reply", error.getvalue())
+                self.assertIn("vkd3d ", output.getvalue())
         if slow and returned:
             self.assertIn("systemd state=running", output.getvalue())
             self.assertIn("login 2", output.getvalue())
@@ -291,6 +303,39 @@ class RootAcmTests(RootAcmFixture):
 
     def test_optional_return_complete(self) -> None:
         self.trial("complete")
+
+    def test_maximum_samples_before_probes_and_challenge(self) -> None:
+        self.trial("complete", 11)
+
+    def test_extended_login_visible_after_late_probe_failure(self) -> None:
+        self.trial("station", 4)
+
+    def test_sample_count_alone_implies_login_without_return(self) -> None:
+        args = self.command("--wait-root", "3", "--login-samples", "3")
+        (self.device / "devnum").write_text("17\n")
+        elapsed: list[int] = []
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=degraded"
+            )
+            self.login_samples(elapsed, 3)
+
+        with (
+            patch.object(transfer, "time") as clock,
+            redirect_stdout(io.StringIO()) as output,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = elapsed.append
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 0)
+            future.result()
+        self.assertEqual(elapsed, [30, 30])
+        self.assertIn("login 3 ", output.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
 
     def test_slow_discovery_coalesced_replies(self) -> None:
         self.trial("together")
@@ -625,6 +670,11 @@ class RootAcmTests(RootAcmFixture):
             patch.object(root_acm, "open_root") as opened,
             redirect_stderr(io.StringIO()),
         ):
+            for count in ("0", "1", "12", "2.5", "bad"):
+                with self.subTest(count=count), self.assertRaises(SystemExit):
+                    transfer.main([*args[:3], "--login-samples", count])
+            with self.assertRaises(SystemExit):
+                transfer.main([*args[:4], "--login-samples", "2"])
             for extra in (
                 ["--hands"],
                 ["--reboot-bootloader"],
