@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Guest only. Both ends of the link must belong to dummy_hcd."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 import fcntl
 from fnmatch import fnmatchcase
 import os
@@ -82,6 +84,64 @@ def check_rule(fd: int, port: str) -> None:
     print("full-root tty match", tty)
 
 
+@contextmanager
+def source(mode: str, fd: int) -> Generator[Path, None, None]:
+    if mode != "full":
+        yield Path("/good.gz" if mode == "nonblocking" else f"/{mode}.gz")
+        return
+    # The virtual disk is sector aligned. Give the unmodified feeder exact EOF.
+    size = int(Path("/stream-size").read_text())
+    assert Path("/sys/block/vda/ro").read_text().strip() == "1"
+    assert int(Path("/sys/block/vda/size").read_text()) == (size + 511) // 512
+    reader, writer = os.pipe()
+    child = os.fork()
+    if not child:
+        os.close(fd)
+        os.close(reader)
+        started = time.monotonic()
+        with open("/dev/vda", "rb") as disk, os.fdopen(writer, "wb") as pipe:
+            sent = 0
+            while sent < size:
+                data = disk.read(min(size - sent, 256 * 1024))
+                if not data:
+                    raise EOFError("short source disk")
+                sent += pipe.write(data)
+                if sent % (512 << 20) == 0 or sent == size:
+                    print("source bytes", sent, "seconds", time.monotonic() - started)
+            assert disk.read(512) == bytes(-size % 512)
+        os._exit(0)
+    os.close(writer)
+    try:
+        yield Path(f"/proc/self/fd/{reader}")
+    finally:
+        os.close(reader)
+        _, status = os.waitpid(child, 0)
+    assert status == 0
+
+
+def observe_mount() -> None:
+    (mount,) = (
+        line.split()
+        for line in Path("/proc/mounts").read_text().splitlines()
+        if line.split()[1] == "/system"
+    )
+    assert mount[2] == "btrfs" and {"ro", "subvolid=5"} <= set(mount[3].split(","))
+    disk = Path(mount[0])
+    assert disk in Path("/dev").glob("zram[0-9]*")
+    block = Path("/sys/block") / disk.name
+    assert (block / "ro").read_text().strip() == "1"
+    assert int((block / "disksize").read_text()) == 5 << 30
+    assert os.statvfs("/system").f_flag & os.ST_RDONLY
+    binary_path = Path("/system/usr/lib/systemd/systemd").resolve(strict=True)
+    assert binary_path.is_relative_to("/system") and binary_path.is_file()
+    with binary_path.open("rb") as binary:
+        assert binary.read(4) == b"\x7fELF"
+    print(
+        "read-only Btrfs ELF verified; zram mm_stat",
+        (block / "mm_stat").read_text().strip(),
+    )
+
+
 def main() -> None:
     from client import services
     from feed import feed
@@ -128,9 +188,11 @@ def main() -> None:
         if mode == "nonblocking":
             os.set_blocking(fd, False)
         before = termios.tcgetattr(fd)
-        stream = Path("/good.gz" if mode == "nonblocking" else f"/{mode}.gz")
+        if mode == "full":
+            signal.alarm(5600)
         try:
-            feed(fd, stream, Path("/pin").read_text())
+            with source(mode, fd) as stream:
+                feed(fd, stream, Path("/pin").read_text())
         except TimeoutError as exc:
             if mode == "broken":
                 assert str(exc) == "Phoenix stopped accepting root bytes"
@@ -144,9 +206,12 @@ def main() -> None:
         finally:
             assert os.get_blocking(fd) == (mode != "nonblocking")
             assert termios.tcgetattr(fd) == before
-        assert mode in ("good", "nonblocking")
+        assert mode in ("good", "nonblocking", "full")
         print("root accepted after", time.monotonic() - start)
         assert "steam" in services(fd, 26)
+        if mode == "full":
+            print("services after", time.monotonic() - start)
+            observe_mount()
         print("same ACM services response verified")
 
 

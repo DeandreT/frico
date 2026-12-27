@@ -1,6 +1,6 @@
 # PICO 4 bring-up
 
-The standard consumer PICO 4 (`A8110` / `phoenix`) diagnostics are separate from the [native SteamOS bundle](../native/README.md). There is no verified physical Linux RAM handoff, full OS boot, or stock OS rollback.
+The [flashed diagnostic](../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1 on a standard consumer PICO 4 with an engineering bootloader. It ran separately from the [native SteamOS bundle](../native/README.md). Standard RAM boot, full Steam Frame OS startup and exact stock rollback remain unverified.
 The [boot and recovery guide](../docs/pico4-stock-restore.md) explains what a Fastboot query can establish, how to distinguish transfer from startup, and what changes if you write a partition.
 
 ## Read-only evidence and private firmware

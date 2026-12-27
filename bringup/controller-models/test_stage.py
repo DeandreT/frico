@@ -1,10 +1,47 @@
 # SPDX-License-Identifier: MIT
 """Synthetic block-transfer checks; no controller calibration data."""
 
+from contextlib import redirect_stderr
+import hashlib
 import io
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from stage import reconstruct
+from stage import SYSTEMS, build_parser, reconstruct, verify_system
+
+
+class BuildTests(unittest.TestCase):
+    def test_selector_and_legacy_default(self) -> None:
+        args = ["--ota", "stock.zip", "--phoenix", "src", "--output", "/private/out"]
+        parse_args = build_parser().parse_args
+        self.assertEqual(parse_args(args).expected_component_set, "b10113")
+        for build in ("b10102", "b10113"):
+            selected = parse_args([*args, "--expected-component-set", build])
+            self.assertEqual(selected.expected_component_set, build)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            parse_args([*args, "--expected-component-set", "unknown"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_selected_size_and_digest_are_both_required(self) -> None:
+        pins = {
+            "b10102": (3, hashlib.sha256(b"one").hexdigest()),
+            "b10113": (3, hashlib.sha256(b"two").hexdigest()),
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(SYSTEMS, pins):
+            image = Path(tmp) / "system.img"
+            image.write_bytes(b"one")
+            verify_system(image, "b10102")
+            with self.assertRaisesRegex(ValueError, "b10113"):
+                verify_system(image, "b10113")
+            image.write_bytes(b"two")
+            verify_system(image, "b10113")
+            with self.assertRaisesRegex(ValueError, "b10102"):
+                verify_system(image, "b10102")
+            SYSTEMS["b10113"] = (4, pins["b10113"][1])
+            with self.assertRaisesRegex(ValueError, "b10113"):
+                verify_system(image, "b10113")
 
 
 class TransferTests(unittest.TestCase):

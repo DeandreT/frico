@@ -43,7 +43,7 @@ class TransferCliTests(unittest.TestCase):
         self.assertNotIn("--pair", result.stdout)
 
 
-class RootAcmTests(unittest.TestCase):
+class RootAcmFixture(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -128,6 +128,8 @@ class RootAcmTests(unittest.TestCase):
                 + b"0?????"
             )
 
+
+class RootAcmTests(RootAcmFixture):
     def test_transfer_observes_login_before_probes_and_requests_return(self) -> None:
         args = self.command(
             "--hands",
@@ -136,6 +138,7 @@ class RootAcmTests(unittest.TestCase):
             "--turnip",
             "--steamvr",
             "--services",
+            "--power",
             "--reboot-bootloader",
             "--wait",
         )
@@ -153,6 +156,7 @@ class RootAcmTests(unittest.TestCase):
             self.assertEqual(self.token(b"STATUS"), token)  # late responder
             self.reply(b"FRICO_OS_V1 " + token + b" pid1=systemd state=initializing")
             self.login_samples(elapsed)
+            self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
             self.reply(
                 b"FRICO_SERVICES_V1 "
                 + self.token(b"SERVICES")
@@ -208,7 +212,7 @@ class RootAcmTests(unittest.TestCase):
             sender.assert_called_once()
             fd = sender.call_args.args[0]
             self.assertEqual(
-                [call.args[0] for call in queries.call_args_list], [fd] * 10
+                [call.args[0] for call in queries.call_args_list], [fd] * 11
             )
             with self.assertRaises(OSError):
                 os.fstat(fd)
@@ -217,6 +221,7 @@ class RootAcmTests(unittest.TestCase):
             "state=initializing",
             "login 1",
             "login 2",
+            '"fan_fresh": null',
             "missing",
             '"direct_enabled": true',
             "turnip",
@@ -264,6 +269,9 @@ class RootAcmTests(unittest.TestCase):
         self.assertNotIn("request sent", output.getvalue())
         self.assertFalse(select.select([self.master], [], [], 0)[0])
         return output.getvalue()
+
+    def test_malformed_power_reply(self) -> None:
+        self.probe_failure(b"POWER", b"42 full 330 50 5000 000", "invalid power reply")
 
     def test_unavailable_station(self) -> None:
         self.probe_failure(b"HANDS", b"unavailable", "station unavailable")

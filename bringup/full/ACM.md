@@ -3,7 +3,7 @@
 Both USB ends run in the same ARM64 QEMU `virt` guest. Use private
 scratch storage and the [full-root build environment](README.md#prepare).
 No host serial device, USB controller, network, system service, disk
-image or physical board participates.
+image or physical board participates in the default cases.
 
 Use existing verified offline inputs:
 
@@ -57,8 +57,28 @@ full reads and a 193,720-byte tail with regular-file reads. The packed
 `root.spec` instead describes the aligned, decompressed image. The
 receiver tracks that length in 64 bits and checks the entire digest;
 gzip's 32-bit trailer size wraps modulo 4 GiB. The fixture does not
-measure full-image throughput, available RAM, mount success or retail
-controller behavior.
+measure retail controller behavior.
+
+## Full-size read-only source
+
+For an authorized frozen 5 GiB Btrfs root, add
+`--full "$ROOT_GZ" "$ROOT_SHA256"` to the assembler command. Use the
+matching feeder, selector and client revision. The pin file contains the
+decompressed SHA-256. Keep the private work directory on the same
+reflink-capable filesystem as the stream.
+
+This case uses 7680 MiB and one read-only virtio source disk. Only the
+temporary clone gets sector padding. A guest pipe stops at the original
+file length and reports source progress under backpressure. The receiver
+still gets every payload byte through ACM. After the production digest
+check it mounts zram read-only with log replay disabled. The sender checks
+the services reply, mount flags, disk size and a systemd ELF header without
+starting anything from the image.
+
+The outer guest limit is 95 minutes. Protocol inactivity limits stay
+unchanged. Guest elapsed times include emulation and concurrent storage,
+USB, decompression and hashing work. They do not predict board transfer
+time or system startup.
 
 The [installer ACM check](../install/GUEST.md#diskless-linux-acm-session)
 uses the same guest with a separate authenticated receiver and sender.

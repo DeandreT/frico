@@ -1,7 +1,9 @@
 # PICO 4 controller tracking models
 
 Create a private full-root overlay from an authorized local PICO OS 5.13.8
-global b10113 full OTA. Use the pinned
+global b10102 or b10113 full OTA. Reuse the same `OTA` and
+`--expected-component-set` as [firmware staging](../firmware/README.md).
+Use the pinned
 [Phoenix source tree](https://github.com/overpressure/phoenix/tree/169450331e82f1b1ace576a5bbea493fa1e5df18)
 as `PHOENIX`. On Arch Linux the tool uses Python 3.15, unzip, Brotli,
 bubblewrap with user namespaces and debugfs. Allow 6 GiB free in an existing
@@ -9,11 +11,14 @@ private directory outside the checkout.
 
 ```bash
 python3.15 -IB bringup/controller-models/stage.py \
-  --ota "$OTA" --phoenix "$PHOENIX" --output "$PRIVATE/controllers"
+  --ota "$OTA" --expected-component-set b10102 \
+  --phoenix "$PHOENIX" --output "$PRIVATE/controllers"
 ```
 
-The tool checks the reconstructed system partition against the public
-`tooling/stock/firmware.json` SHA-256 before reading three libraries as data.
+For b10113, pass `--expected-component-set b10113` or omit the option as before.
+The tool checks the reconstructed system partition's size and SHA-256 against
+the selected [Phoenix catalog entry](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/tooling/stock/firmware.json)
+before reading three libraries as data. It never retries with the other build.
 It runs the pinned upstream `tooling/controllers` extractors under their
 original terms. This verifies the selected image, not the complete OTA.
 Keep the resulting vendor data and any images containing it private.
