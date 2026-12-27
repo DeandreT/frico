@@ -417,6 +417,148 @@ def display(fd: int, timeout: float = 30) -> dict[str, object]:
     return out
 
 
+_STARTUP = (
+    "",
+    "no_space",
+    "xopen_display",
+    "unable_open_display",
+    "glx_visual",
+    "repair",
+    "unpack",
+    "platform_rejection",
+    "direct_enabled",
+    "direct_surface",
+    "hmd_swapchain",
+    "no_direct_display",
+    "surface_failed",
+    "present_wait_failed",
+    "startup_complete",
+    "assert",
+    "controller_stream_failed",
+    "driver_load_failed",
+    "pipe_connect_failed",
+    "permission_denied",
+)
+
+
+def _startup(data: str) -> dict[str, object]:
+    def integer(text: str, high: int = 2**64 - 1, low: int = 0) -> int:
+        if not re.fullmatch("[0-9]{1,20}", text) or not low <= int(text) <= high:
+            raise ValueError("invalid startup number")
+        return int(text)
+
+    def event(text: str) -> str:
+        code = integer(text)
+        if 1001 <= code <= 1999:
+            return f"vr_init_{code - 1000}"
+        if not 0 < code < len(_STARTUP):
+            raise ValueError("unknown startup marker")
+        return _STARTUP[code]
+
+    out: dict[str, object] = {}
+
+    def flags(text: str, names: str) -> None:
+        if not re.fullmatch("[01?]+", text):
+            raise ValueError("invalid startup flags")
+        for name, bit in zip(names.split(), text, strict=True):
+            out[name] = None if bit == "?" else bit == "1"
+
+    parts = data.split(" ")
+    files = parts[0] != "unavailable"
+    if files:
+        flags(parts[0], "primary_read primary_write render_read render_write")
+        names = "vrstartup vrstartup_previous vrserver vrserver_previous vrcompositor vrcompositor_previous steam_output"
+        for name, token in zip(names.split(), parts[1:8], strict=True):
+            if token == "?":
+                out[name] = None
+                continue
+            age, cut, *markers = token.split("/")
+            if len(markers) > 6 or (integer(cut, 3) >= 2 and len(markers) != 6):
+                raise ValueError("invalid log coverage")
+            out[name] = {
+                "age_s": None if age == "?" else integer(age, 2**32 - 1),
+                "middle_skipped": bool(int(cut) & 1),
+                "events_skipped": bool(int(cut) & 2),
+                "events": [event(v) for v in markers],
+            }
+    parts = parts[8 if files else 1 :]
+    out["file_probe"] = "available" if files else "unavailable"
+    if parts == ["unavailable"]:
+        return {**out, "system_probe": "unavailable"}
+    if len(parts) != 13:
+        raise ValueError("invalid startup reply")
+    out["system_probe"] = "available"
+    out["uptime_ms"] = None if parts[0] == "?" else integer(parts[0])
+    if parts[1] == "?":
+        out["xwayland"] = None
+    else:
+        bits, *procs = parts[1].split("/")
+        flags(
+            bits, "gamescope_native_vrclient compositor_primary_fd compositor_render_fd"
+        )
+        if len(procs) > 2:
+            raise ValueError("unexpected Xwayland count")
+        servers = []
+        for proc in procs:
+            pid, start = proc.split("-")
+            servers.append(
+                {"pid": integer(pid, 4194304, 1), "start_ms": integer(start)}
+            )
+        out["xwayland"] = servers
+    kinds = ("other", "tmpfs", "btrfs", "overlay", "ext")
+    for name, token in zip(("shm", "home", "tmp", "var"), parts[2:6], strict=True):
+        if token == "?":
+            out[name] = None
+            continue
+        kind, free, inodes = token.split("/")
+        out[name] = {
+            "type": kinds[integer(kind, 4)],
+            "available_kib": integer(free),
+            "free_inodes": None if inodes == "?" else integer(inodes),
+        }
+    if "-" in parts[6:11] and parts[6:11] != ["-"] * 5:
+        raise ValueError("invalid core coverage")
+    out["core_query"] = "unavailable" if parts[6] == "-" else "boot-tail"
+    for name, token in zip(
+        ("vrstartup", "vrserver", "vrcompositor", "steam", "steamwebhelper"),
+        parts[6:11],
+        strict=True,
+    ):
+        reports = []
+        for report in [] if token in ("-", "?") else token.split("/"):
+            pid, sig, stamp = report.split("-")
+            reports.append(
+                {
+                    "pid": integer(pid, 4194304, 1),
+                    "signal": integer(sig, 64, 1),
+                    "reported_ms": integer(stamp),
+                }
+            )
+        if len(reports) > 2:
+            raise ValueError("invalid core count")
+        out[name + "_core"] = reports
+    sources = ("steam", "steamvr", "vrstartup", "vrserver", "vrcompositor")
+    for key, token in zip(("journal_first", "journal_last"), parts[11:], strict=True):
+        records = []
+        for entry in [] if token in ("?", "0") else token.split("/"):
+            src, code, stamp = entry.split("-")
+            records.append(
+                {
+                    "source": sources[integer(src, 4)],
+                    "event": event(code),
+                    "ms": integer(stamp),
+                }
+            )
+        if len(records) > 3:
+            raise ValueError("invalid journal count")
+        out[key] = None if token == "?" else records
+    return out
+
+
+def startup(fd: int, timeout: float = 4.5) -> dict[str, object]:
+    return _startup(_query(fd, timeout, False, b"STARTUP", strict=True))
+
+
 class SteamVR(TypedDict):
     scope: Literal["boot-tail", "unavailable"]
     platform_rejection: bool | None
@@ -589,6 +731,11 @@ if __name__ == "__main__":
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--display", action="store_true")
+    parser.add_argument(
+        "--startup",
+        action="store_true",
+        help="include early VR and Steam evidence with --display",
+    )
     parser.add_argument("--power", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
@@ -598,6 +745,8 @@ if __name__ == "__main__":
     parser.add_argument("--vkd3d", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
+    if args.startup and not args.display:
+        parser.error("--startup requires --display")
     if args.pair_missing and (args.reboot or args.reboot_bootloader):
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -608,6 +757,8 @@ if __name__ == "__main__":
             print(json.dumps(login(fd, strict=args.display)), flush=True)
         if args.display:
             print(json.dumps(display(fd)), flush=True)
+        if args.startup:
+            print(json.dumps(startup(fd)), flush=True)
         if args.power:
             print(json.dumps(power(fd)), flush=True)
         if args.services:

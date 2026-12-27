@@ -373,6 +373,86 @@ class RootAcmTests(RootAcmFixture):
     def test_bad_second_display_stops_before_power_and_return(self) -> None:
         self.display_trial(True)
 
+    def startup_trial(self, malformed: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--startup", "--display", "--return-on-unavailable", "--reboot-bootloader"
+        )
+        now = [0.0]
+        times = []
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=degraded"
+            )
+            for sample in range(2):
+                self.login_samples([], 1)
+                self.assertEqual(now[0], sample * 30)
+                token = self.token(b"DISPLAY")
+                data = (
+                    b"unknown/unknown/unknown/? " * 4
+                    + b"????????? ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                )
+                data += b"boot-tail " + b"?" * 38 + b" ? ? ? ? ? ? ?/?/? ?/?/?"
+                if sample == 0:
+                    now[0] += 7
+                self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data)
+                for _ in range(4 if sample == 0 else 1):
+                    token = self.token(b"STARTUP")
+                    times.append(now[0])
+                    if malformed and len(times) == 2:
+                        self.reply(b"FRICO_STARTUP_V1 " + token + b" unavailable extra")
+                        return
+                    now[0] += 3
+                    self.reply(
+                        b"FRICO_STARTUP_V1 " + token + b" unavailable unavailable"
+                    )
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        def pause(delay: float) -> None:
+            if delay <= 0.05:
+                time.sleep(delay)
+            else:
+                now[0] += delay
+
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = pause
+            clock.monotonic.side_effect = lambda: now[0]
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+            opened.assert_called_once()
+        self.assertEqual(times, [7, 15] if malformed else [7, 15, 20, 25, 30])
+        self.assertIn("startup 1.0", output.getvalue())
+        self.assertEqual("root USB detached" in output.getvalue(), not malformed)
+        self.assertIn(
+            "startup 1.3:" if malformed else "Incomplete observations:",
+            errors.getvalue(),
+        )
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_unavailable_startup_skips_missed_slots_and_returns(self) -> None:
+        self.startup_trial(False)
+
+    def test_bad_startup_reply_prevents_return(self) -> None:
+        self.startup_trial(True)
+
     def test_maximum_samples_before_probes_and_challenge(self) -> None:
         self.trial("complete", 11)
 

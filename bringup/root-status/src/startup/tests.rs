@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use serde_json::json;
+use std::os::unix::fs::symlink;
+
+const IPC: &str = "VR_Init error, exiting: Shared IPC Compositor Invalid Connect Response (307)";
+
+#[test]
+fn previous_attempt_survives_rotation_without_path_escape() {
+    let base = std::env::temp_dir().join(format!("frico-rotation-{}", std::process::id()));
+    fs::create_dir(&base).unwrap();
+    let home = fs::File::open(&base).unwrap();
+    let uid = home.metadata().unwrap().uid();
+    let dir = base.join("steamos/.local/share/Steam/logs");
+    fs::create_dir_all(&dir).unwrap();
+    let read = |name| logs::file(&home, name, "vrstartup", uid);
+    let name = "vrstartup.txt";
+    let previous = "vrstartup.previous.txt";
+    let path = dir.join(name);
+    fs::write(
+        &path,
+        format!(
+            "private prefix - {IPC}\n{}\nXOpenDisplay failed\n{IPC}\n",
+            "x".repeat(145000)
+        ),
+    )
+    .unwrap();
+    assert!(read(name).unwrap().ends_with("/1/1307"));
+    fs::rename(&path, dir.join(previous)).unwrap();
+    fs::write(&path, "Startup Complete\n").unwrap();
+    assert!(read(name).unwrap().ends_with("/0/14"));
+    assert!(read(previous).unwrap().ends_with("/1/1307"));
+    fs::remove_file(&path).unwrap();
+    symlink(previous, &path).unwrap();
+    assert!(read(name).is_none());
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(dir.join(previous), &path).unwrap();
+    assert!(read(name).is_none());
+    fs::rename(&dir, base.join("elsewhere")).unwrap();
+    symlink(base.join("elsewhere"), &dir).unwrap();
+    assert!(read(name).is_none());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn fixed_sources_nonzero_surface_and_numeric_errors() {
+    for code in [100, 105, 108, 307] {
+        assert_eq!(
+            logs::marker(
+                "vrstartup",
+                &format!("prefix VR_Init error, exiting: private ({code})")
+            ),
+            Some(1000 + code)
+        );
+    }
+    for (body, code) in [
+        ("Direct mode: enabled", 8),
+        ("Direct mode surface: 0x123", 9),
+        ("HMD swapchain mode:2 count:2", 10),
+        ("No direct mode display!", 11),
+        (
+            "CHmdWindowVulkanWSI: Failed to create direct mode surface",
+            12,
+        ),
+        ("failed to wait for present", 13),
+        ("Startup Complete", 14),
+        ("ASSERT", 15),
+    ] {
+        assert_eq!(
+            logs::marker("vrcompositor", &format!("timestamp - {body}")),
+            Some(code)
+        );
+    }
+    for s in [
+        "Direct mode surface: 0x0",
+        "HMD swapchain mode:2 count:0",
+        "private (307)",
+        "VR_Init error, exiting: private (12345)",
+    ] {
+        assert_eq!(logs::marker("vrcompositor", s), None);
+    }
+    assert_eq!(logs::marker("steam", "XOpenDisplay failed"), Some(2));
+    assert_eq!(logs::marker("steam", "glXChooseVisual failed"), Some(4));
+    assert_eq!(logs::marker("steam", IPC), None);
+}
+
+#[test]
+fn first_and_last_reports_keep_times_and_discard_private_text() {
+    let row = |pid: &str, sig: &str, t: &str| {
+        json!({"COREDUMP_USER_UNIT":"steam.service","COREDUMP_UID":"1000","COREDUMP_EXE":"/private/steam","COREDUMP_PID":pid,"COREDUMP_SIGNAL":sig,"__MONOTONIC_TIMESTAMP":t}).to_string()
+    };
+    let data = [
+        row("50", "11", "12000000"),
+        row("64", "7", "39000000"),
+        row("90", "11", "66000000"),
+    ]
+    .join("\n");
+    assert_eq!(
+        system::cores(data.as_bytes()).unwrap(),
+        "? ? ? 50-11-12000/90-11-66000 ?"
+    );
+    let event = |t: usize| {
+        json!({"_SYSTEMD_USER_UNIT":"steamvr-logs.service","_TRANSPORT":"journal","SYSLOG_IDENTIFIER":"vrstartup","MESSAGE":IPC,"__MONOTONIC_TIMESTAMP":t.to_string()}).to_string()
+    };
+    let events = [event(1000000), event(28000000)].join("\n");
+    assert_eq!(
+        system::events(events.as_bytes(), false).unwrap(),
+        "2-1307-1000"
+    );
+    assert_eq!(
+        system::events(events.as_bytes(), true).unwrap(),
+        "2-1307-28000"
+    );
+    assert_eq!(
+        system::events(events.replace("steamvr-logs", "other").as_bytes(), true).unwrap(),
+        "0"
+    );
+    assert!(system::events(b"invalid", true).is_none());
+}
+
+#[test]
+fn live_generations_and_exact_native_client() {
+    let root = std::env::temp_dir().join(format!("frico-generations-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for (pid, comm, start) in [
+        (33, "Xwayland", 1300),
+        (24, "Xwayland", 1000),
+        (23, "gamescope", 900),
+    ] {
+        let dir = root.join(pid.to_string());
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("stat"),
+            format!("{pid} ({comm}) S {}{start}", "0 ".repeat(18)),
+        )
+        .unwrap();
+        symlink(format!("/usr/bin/{comm}"), dir.join("exe")).unwrap();
+    }
+    fs::write(
+        root.join("23/maps"),
+        "private /opt/steamvr/bin/linuxarm64/vrclient.so\n",
+    )
+    .unwrap();
+    let live = system::live(&root, root.metadata().unwrap().uid()).unwrap();
+    assert!(live.starts_with("1??/24-") && live.contains("/33-"));
+    fs::remove_dir_all(root).unwrap();
+}

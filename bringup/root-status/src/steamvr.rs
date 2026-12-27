@@ -56,13 +56,13 @@ pub(super) fn message(value: &Value) -> Option<String> {
     (text.len() <= 4096 && !text.contains(['\n', '\r', '\0'])).then_some(text)
 }
 
-fn surface(s: &str) -> bool {
+pub(super) fn surface(s: &str) -> bool {
     s.strip_prefix("Direct mode surface: 0x")
         .and_then(|hex| u64::from_str_radix(hex, 16).ok())
         .is_some_and(|v| v != 0)
 }
 
-fn swapchain(s: &str) -> bool {
+pub(super) fn swapchain(s: &str) -> bool {
     s.strip_prefix("HMD swapchain mode:")
         .and_then(|v| v.split_once(" count:"))
         .is_some_and(|(mode, count)| {

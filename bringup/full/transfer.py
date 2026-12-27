@@ -170,6 +170,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
+        "--startup",
+        action="store_true",
+        help="sample early VR and Steam evidence during --display windows",
+    )
+    parser.add_argument(
         "--capture-ufs",
         type=Path,
         metavar="DIRECTORY",
@@ -196,6 +201,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
     if args.display and not hasattr(client, "display"):
         parser.error("--display needs the matching root-status/client.py")
+    if args.startup and (not args.display or not hasattr(client, "startup")):
+        parser.error(
+            "--startup requires --display and the matching root-status/client.py"
+        )
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
@@ -283,7 +292,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
                 if login:
                     delay = 30.0
-                    for sample in range(1, (args.login_samples or 2) + 1):
+                    count = args.login_samples or 2
+                    for sample in range(1, count + 1):
                         if sample > 1:
                             time.sleep(delay)
                         stage = f"login {sample}"
@@ -297,6 +307,36 @@ def main(argv: list[str] | None = None) -> int:
                             print(stage, json.dumps(evidence), flush=True)
                             if evidence["journal"] == "unavailable":
                                 unavailable(stage, "display journal unavailable")
+                            if args.startup:
+                                # Start once after DISPLAY. Reserve the entire host
+                                # timeout before the next LOGIN; skip missed slots.
+                                last = None
+                                for slot in range(6 if sample < count else 1):
+                                    now = time.monotonic()
+                                    due = started + slot * 5
+                                    if slot and (
+                                        now > due
+                                        or (last is not None and due - last < 4.5)
+                                    ):
+                                        continue
+                                    if due > now:
+                                        time.sleep(due - now)
+                                    if (
+                                        sample < count
+                                        and time.monotonic() + 4.5 > started + 30
+                                    ):
+                                        break
+                                    last = time.monotonic()
+                                    stage = f"startup {sample}.{slot}"
+                                    report = client.startup(fd)
+                                    print(stage, json.dumps(report), flush=True)
+                                    if "unavailable" in (
+                                        report["file_probe"],
+                                        report["system_probe"],
+                                    ):
+                                        unavailable(
+                                            stage, "startup evidence incomplete"
+                                        )
                             delay = max(0.0, 30 - (time.monotonic() - started))
                 if args.power:
                     stage = "power"

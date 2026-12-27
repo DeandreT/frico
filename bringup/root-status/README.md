@@ -375,6 +375,62 @@ transfer, `--return-on-unavailable` with an explicit bootloader return
 allows later samples after a display journal failure and preserves a
 nonzero result. A timeout or malformed reply still stops the transfer.
 
+## Early SteamVR and Steam evidence
+
+`--startup` requires `--display` on both host commands. Use the matched
+`client.py`, `transfer.py` and static responder. The existing service
+executes the same `/usr/lib/frico/root-status` binary (mode 0755) for two
+bounded reads. No unit, group, log forwarding or driver changes are needed.
+Older responders ignore the request; a timeout ends the transfer before
+return. The standalone command takes one sample. The [transfer command](../full/README.md#transfer)
+uses the original exclusive descriptor and samples between logins.
+
+`FRICO_OS_STARTUP <id>` clears pending return challenges. The host accepts
+one matching `FRICO_STARTUP_V1` reply within 4.5 seconds. Each helper gets
+1.5 seconds plus 200 ms kill grace. `file_probe` and `system_probe` report
+helper availability separately. During transfer an explicit helper failure
+is incomplete; use `--return-on-unavailable` with `--reboot-bootloader` to
+continue through the remaining observations and return with exit 1.
+Missing individual sources stay unknown. A malformed or lost reply stops
+the run. Nothing starts or repairs a session.
+
+Read the numbered records in order. Keep the first failure even when
+later samples show a different process or successful startup.
+
+- `journal_first` and `journal_last` cover the first and last 192 selected
+  entries this boot from Steam, SteamVR and its log forwarder. Each gives
+  up to three ordered marker runs with monotonic milliseconds. `null`
+  means unavailable, `[]` means no recognized event in that window.
+  `core_query` covers a separate tail of 256 Steam and SteamVR core metadata
+  records. Each class reports its earliest and latest matches in that tail
+  (PID, signal, report time in ms). Classification uses executable basename
+  or command name. No core contents are read. Each query caps output at
+  512 KiB. Reports can lag exits and overlapping windows repeat events.
+- The file helper runs as `steamos` (UID 1000 with configured groups).
+  It reads only single-link regular files owned by that user under
+  `~/.local/share/Steam/logs`, without following symlinks or crossing mounts
+  beneath `/home`. `vrstartup`, `vrserver` and `vrcompositor` refer to
+  `.txt` files; `_previous` reads `.previous.txt`. `steam_output` reads
+  `steam_output.log`. These labels describe filenames, **not boot or
+  attempt identity**. `age_s` is file modification age, not event time.
+  Missing or rejected files yield null. The helper reads up to 128 KiB per
+  file (first and last 64 KiB for larger files), skipping lines over 4 KiB.
+  It keeps the first and last three marker runs when necessary and marks
+  skipped events and middle bytes. No paths or log text go on the wire.
+- `vr_init_307` means an invalid compositor connection response, distinct
+  from HMD absence (108) and interface rejection (105). Compare startup,
+  driver load, permission, pipe, direct surface, swapchain, assertion and
+  present-wait markers with the core timeline. Steam display-open and GLX
+  errors, repair, extraction and no-space markers are observations only.
+  Files may rotate more than once between reads. No marker proves a frame.
+- `primary_read/write` and `render_read/write` check access to matching
+  `msm_dpu` device nodes without opening them. Compare with the compositor's
+  open descriptor flags and Gamescope's native `vrclient.so` mapping.
+  Access and open descriptors do not establish DRM master or acquisition.
+  Compare up to two live Xwayland PIDs and start times (boot ms) with Steam
+  failures. `shm`, `home`, `tmp` and `var` report filesystem type, available
+  KiB and free inodes where meaningful. A snapshot can miss brief exhaustion.
+
 ## Investigate a dark display
 
 Use `client.services(fd)` and `client.audio(fd)` sequentially on the same
