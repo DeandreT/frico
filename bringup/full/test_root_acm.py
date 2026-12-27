@@ -38,6 +38,7 @@ class TransferCliTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertIn("--feed-only", result.stdout)
+        self.assertIn("--return-on-unavailable", result.stdout)
         for name in ("--steamvr", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
@@ -130,6 +131,178 @@ class RootAcmFixture(unittest.TestCase):
 
 
 class RootAcmTests(RootAcmFixture):
+    def trial(self, case: str) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--return-on-unavailable",
+            "--reboot-bootloader",
+            "--steamvr",
+            "--turnip",
+            "--vkd3d",
+            "--hands",
+        )
+        elapsed: list[int] = []
+        returned = case in ("complete", "incomplete", "partial")
+
+        def peer() -> None:
+            if case == "feed":
+                self.assertEqual(self.read(1), b"?")
+                os.write(self.master, b"wrong\n")
+                return
+            self.accept_root()
+            status = self.token(b"STATUS")
+            self.reply(
+                b"FRICO_OS_V1 "
+                + status
+                + b" pid1=systemd state="
+                + (b"offline" if case == "startup" else b"degraded")
+            )
+            if case == "startup":
+                return
+            self.login_samples(elapsed)
+            token = self.token(b"STEAMVR")
+            if case == "journal":
+                self.reply(b"FRICO_STEAMVR_V1 " + token + b" unavailable 1??????")
+                return
+            self.reply(
+                b"FRICO_STEAMVR_V1 "
+                + token
+                + (
+                    b" boot-tail ?1?????"
+                    if case == "complete"
+                    else b" unavailable ???????"
+                )
+            )
+            self.reply(
+                b"FRICO_TURNIP_V1 "
+                + self.token(b"TURNIP")
+                + {
+                    "graphics": b" unknown 1????????????",
+                    "incomplete": b" unknown ?????????????",
+                }.get(case, b" a650 1111111111111")
+            )
+            if case == "graphics":
+                return
+            token = self.token(b"VKD3D")
+            if case == "timeout":
+                return
+            if case == "lost":
+                self.master_file.close()
+                return
+            self.reply(
+                b"FRICO_VKD3D_V1 "
+                + token
+                + {
+                    "complete": b" a650 1111111111111 111 1",
+                    "partial": b" unavailable 1???????????? ??? ?",
+                    "invalid": b" unknown 1???????????? ??? ?",
+                }.get(case, b" unknown ????????????? ??? ?")
+            )
+            if case == "invalid":
+                return
+            self.reply(
+                b"FRICO_HANDS_V1 "
+                + self.token(b"HANDS")
+                + {
+                    "complete": b" unknown away",
+                    "station": b" unavailable extra",
+                }.get(case, b" unavailable")
+            )
+            if case == "station":
+                return
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.assertNotEqual(challenge, status)
+            if case == "replacement":
+                (self.device / "devnum").write_text("18\n")
+            if case == "challenge":
+                self.reply(b"FRICO_OS_V1 " + challenge + b" pid1=systemd state=running")
+                return
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            if returned:
+                command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+                self.assertEqual(self.read(len(command)), command)
+                self.link.unlink()
+
+        vkd3d = client.vkd3d
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            patch.object(
+                client,
+                "vkd3d",
+                side_effect=lambda fd, strict: vkd3d(fd, 0.3, strict=strict),
+            ),
+            patch.object(client, "_query", wraps=client._query) as queries,
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            patch.object(feed, "feed", wraps=feed.feed) as sender,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = lambda delay: (
+                elapsed.append(30) if delay == 30 else time.sleep(delay)
+            )
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+            self.assertEqual(code, int(case != "complete"), error.getvalue())
+            opened.assert_called_once()
+            fd = sender.call_args.args[0]
+            self.assertTrue(all(c.args[0] == fd for c in queries.call_args_list))
+        self.assertEqual("root USB detached" in output.getvalue(), returned)
+        if returned and case != "complete":
+            missing = (
+                "steamvr, turnip, vkd3d, hands"
+                if case == "incomplete"
+                else "steamvr, vkd3d, hands"
+            )
+            self.assertIn("Incomplete observations: " + missing, error.getvalue())
+            self.assertIn('"scope": "unavailable"', output.getvalue())
+        if case == "partial":
+            self.assertIn('"loaderVulkan1.3": true', output.getvalue())
+        if case != "lost":
+            self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_optional_return_complete(self) -> None:
+        self.trial("complete")
+
+    def test_optional_return_incomplete(self) -> None:
+        self.trial("incomplete")
+
+    def test_optional_return_partial_loader(self) -> None:
+        self.trial("partial")
+
+    def test_failed_feed_blocks_return(self) -> None:
+        self.trial("feed")
+
+    def test_offline_startup_blocks_return(self) -> None:
+        self.trial("startup")
+
+    def test_invalid_journal_blocks_return(self) -> None:
+        self.trial("journal")
+
+    def test_invalid_turnip_blocks_return(self) -> None:
+        self.trial("graphics")
+
+    def test_invalid_unknown_blocks_return(self) -> None:
+        self.trial("invalid")
+
+    def test_vkd3d_timeout_blocks_return(self) -> None:
+        self.trial("timeout")
+
+    def test_disconnect_blocks_return(self) -> None:
+        self.trial("lost")
+
+    def test_invalid_station_blocks_return(self) -> None:
+        self.trial("station")
+
+    def test_replacement_during_challenge_blocks_return(self) -> None:
+        self.trial("replacement")
+
+    def test_unexpected_challenge_blocks_return(self) -> None:
+        self.trial("challenge")
+
     def test_transfer_observes_login_before_probes_and_requests_return(self) -> None:
         args = self.command(
             "--hands",
@@ -286,6 +459,9 @@ class RootAcmTests(RootAcmFixture):
         text = self.probe_failure(b"VKD3D", b"invalid", "no usable VKD3D")
         self.assertIn('"vkd3d": "unknown"', text)
 
+    def test_explicit_unknown_still_stops_by_default(self) -> None:
+        self.probe_failure(b"VKD3D", b"unknown ????????????? ??? ?", "no usable VKD3D")
+
     def test_malformed_audio_reply(self) -> None:
         self.probe_failure(b"AUDIO", b"invalid", "invalid audio status reply")
 
@@ -412,6 +588,13 @@ class RootAcmTests(RootAcmFixture):
             patch.object(root_acm, "open_root") as opened,
             redirect_stderr(io.StringIO()),
         ):
+            for extra in (
+                ["--hands"],
+                ["--reboot-bootloader"],
+                ["--feed-only", "--hands", "--reboot-bootloader"],
+            ):
+                with self.assertRaises(SystemExit):
+                    transfer.main([*args[:3], "--return-on-unavailable", *extra])
             for flag in (
                 "--reboot-bootloader",
                 "--steamvr",

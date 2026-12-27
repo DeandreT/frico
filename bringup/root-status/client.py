@@ -2,7 +2,7 @@
 """Query the full OS on the Phoenix root port after feed() has returned."""
 
 import argparse
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 import json
 import os
@@ -42,7 +42,13 @@ def _send(fd: int, data: bytes, deadline: float) -> None:
 
 
 def _query(
-    fd: int, timeout: float, request_reboot: bool, kind: bytes = b"STATUS"
+    fd: int,
+    timeout: float,
+    request_reboot: bool,
+    kind: bytes = b"STATUS",
+    *,
+    strict: bool = False,
+    before_return: Callable[[], None] | None = None,
 ) -> str:
     token = secrets.token_hex(8).encode("ascii")
     trial = kind == b"STATUS_BOOTLOADER"
@@ -62,29 +68,40 @@ def _query(
                 # Finish any stale partial line on a re-opened transport.
                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
-                if kind.startswith(b"PAIR_") or kind in (
-                    b"TURNIP",
-                    b"STEAMVR",
-                    b"POWER",
-                    b"VKD3D",
+                # Keep initial status discovery while the service starts.
+                # In strict mode every subsequent query is single-shot.
+                if (
+                    (strict and kind != b"STATUS")
+                    or kind.startswith(b"PAIR_")
+                    or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D")
                 ):
-                    retry = deadline  # Never replay a radio operation or slow probe.
+                    retry = deadline
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
                 continue
             data = os.read(fd, 512)
             if not data:
                 raise OSError("Phoenix disconnected")
-            for byte in data:
+            for index, byte in enumerate(data):
                 if byte == 10:
                     match = response.fullmatch(bytes(line))
                     line.clear()
+                    if strict and (not match or index != len(data) - 1):
+                        raise ValueError("unexpected trial reply")
                     if match:
+                        if (
+                            strict
+                            and kind in (b"STATUS", b"STATUS_BOOTLOADER")
+                            and match[1] in (b"maintenance", b"stopping", b"offline")
+                        ):
+                            raise ValueError("systemd is not starting or running")
                         if request_reboot:
                             command = (
                                 b"FRICO_OS_REBOOT_BOOTLOADER "
                                 if trial
                                 else b"FRICO_OS_REBOOT_NORMAL "
                             )
+                            if before_return is not None:
+                                before_return()
                             _send(fd, command + token + b"\n", deadline)
                         return str(match.group(1), "ascii")
                 elif len(line) < 1024:
@@ -94,9 +111,17 @@ def _query(
     raise TimeoutError("no matching Phoenix systemd status")
 
 
-def hands(fd: int) -> dict[str, str]:
-    text = _query(fd, 12, False, b"HANDS")
+class StationUnavailable(RuntimeError):
+    """The station explicitly reported unavailable."""
+
+
+def hands(fd: int, *, strict: bool = False) -> dict[str, str]:
+    text = _query(fd, 12, False, b"HANDS", strict=strict)
+    if strict and text == "unavailable":
+        raise StationUnavailable("PICO station unavailable; check the running driver")
     if not re.fullmatch(r"(connected|away|unknown) (connected|away|unknown)", text):
+        if strict:
+            raise ValueError("invalid station reply")
         raise RuntimeError("PICO station unavailable; check the running driver")
     left, right = text.split()
     return {"left": left, "right": right}
@@ -135,8 +160,8 @@ def pair_missing(fd: int, hand: str) -> str:
     return result
 
 
-def status(fd: int, timeout: float = 120) -> str:
-    return _query(fd, timeout, False)
+def status(fd: int, timeout: float = 120, *, strict: bool = False) -> str:
+    return _query(fd, timeout, False, strict=strict)
 
 
 def reboot(fd: int, timeout: float = 10) -> str:
@@ -144,9 +169,18 @@ def reboot(fd: int, timeout: float = 10) -> str:
     return _query(fd, timeout, True)
 
 
-def reboot_bootloader(fd: int, timeout: float = 10) -> str:
+def reboot_bootloader(
+    fd: int, timeout: float = 10, *, before_return: Callable[[], None] | None = None
+) -> str:
     """Request a trial return only after a matching opt-in status reply."""
-    return _query(fd, timeout, True, b"STATUS_BOOTLOADER")
+    return _query(
+        fd,
+        timeout,
+        True,
+        b"STATUS_BOOTLOADER",
+        strict=before_return is not None,
+        before_return=before_return,
+    )
 
 
 _FIELDS = ("ActiveState", "SubState", "Result")
@@ -175,9 +209,11 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     return out
 
 
-def power(fd: int, timeout: float = 10) -> dict[str, int | str | None]:
+def power(
+    fd: int, timeout: float = 10, *, strict: bool = False
+) -> dict[str, int | str | None]:
     """Sample the battery and fan state once without starting any services."""
-    data = _query(fd, timeout, False, b"POWER")
+    data = _query(fd, timeout, False, b"POWER", strict=strict)
     match = re.fullmatch(
         r"(\?|[0-9]{1,3}) (charging|discharging|not-charging|full|\?) "
         r"(\?|-?[0-9]{1,4}) (\?|[0-9]{1,3}) (\?|[0-9]{1,5}) ([01?]{3})",
@@ -209,10 +245,10 @@ def power(fd: int, timeout: float = 10) -> dict[str, int | str | None]:
     }
 
 
-def login(fd: int, timeout: float = 30) -> dict[str, object]:
+def login(fd: int, timeout: float = 30, *, strict: bool = False) -> dict[str, object]:
     """Observe the existing graphical login before probing user services."""
     return _summary(
-        _query(fd, timeout, False, b"LOGIN"),
+        _query(fd, timeout, False, b"LOGIN", strict=strict),
         "sddm user_manager logind gamescope",
         "can_graphical sddm_session graphical_session graphical_active "
         "gamescope_notify_ready gamescope_main",
@@ -230,9 +266,9 @@ class SteamVR(TypedDict):
     ipc_307: bool | None
 
 
-def steamvr(fd: int, timeout: float = 8) -> SteamVR:
+def steamvr(fd: int, timeout: float = 8, *, strict: bool = False) -> SteamVR:
     """Reported markers only. A null flag means unknown across possibly mixed attempts."""
-    data = _query(fd, timeout, False, b"STEAMVR")
+    data = _query(fd, timeout, False, b"STEAMVR", strict=strict)
     if not re.fullmatch(r"boot-tail [1?]{7}|unavailable \?{7}", data):
         raise ValueError("invalid SteamVR evidence")
     scope, bits = data.split()
@@ -249,7 +285,7 @@ def steamvr(fd: int, timeout: float = 8) -> SteamVR:
     )
 
 
-def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
+def turnip(fd: int, timeout: float = 11, *, strict: bool = False) -> dict[str, object]:
     """Optional clean steamos query. No presentation or display acquisition."""
     names = [
         "VK_KHR_surface",
@@ -267,7 +303,9 @@ def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
         "native_90",
     ]
     try:
-        stage, bits = _query(fd, timeout, False, b"TURNIP").split(" ")
+        stage, bits = _query(fd, timeout, False, b"TURNIP", strict=strict).split(" ")
+        if strict and stage == "unknown" and bits != "?" * 13:
+            raise ValueError("invalid unknown graphics result")
         if stage not in [
             "manifest",
             "imports",
@@ -283,6 +321,8 @@ def turnip(fd: int, timeout: float = 11) -> dict[str, object]:
         ] or not re.fullmatch(r"[01?]{13}", bits):
             raise ValueError("unexpected graphics result")
     except (TimeoutError, ValueError):
+        if strict:
+            raise
         stage, bits = "unknown", "?" * len(names)
     flags = [{"1": True, "0": False, "?": None}[b] for b in bits]
     direct = None
@@ -317,11 +357,13 @@ _VKD3D_LIMITS = (
 )
 
 
-def vkd3d(fd: int, timeout: float = 11) -> dict[str, object]:
+def vkd3d(fd: int, timeout: float = 11, *, strict: bool = False) -> dict[str, object]:
     """Read fixed vkd3d-proton prerequisite flags, never a readiness verdict."""
     try:
-        text = _query(fd, timeout, False, b"VKD3D")
+        text = _query(fd, timeout, False, b"VKD3D", strict=strict)
     except TimeoutError:
+        if strict:
+            raise
         text = ""
     stage, bits, limits, buffer = "unknown", "?" * 13, "???", "?"
     if re.fullmatch(r"unavailable [01?]\?{12} \?{3} \?", text):
@@ -336,6 +378,8 @@ def vkd3d(fd: int, timeout: float = 11) -> dict[str, object]:
             and re.fullmatch(r"\?{6}|[01]0\?{3}[01]|[01]1[01]{4}", extensions)
         ):
             stage, bits, limits, buffer = "a650", flags, values, feature
+    if strict and stage == "unknown" and text != "unknown ????????????? ??? ?":
+        raise ValueError("invalid VKD3D reply")
     decode: dict[str, bool | None] = {"1": True, "0": False, "?": None}
     checks = dict(zip(_VKD3D_REQUIRED, map(decode.__getitem__, bits), strict=True))
     thresholds = dict(zip(_VKD3D_LIMITS, map(decode.__getitem__, limits), strict=True))
@@ -355,17 +399,19 @@ def vkd3d(fd: int, timeout: float = 11) -> dict[str, object]:
     }
 
 
-def audio(fd: int, timeout: float = 30) -> dict[str, object]:
+def audio(fd: int, timeout: float = 30, *, strict: bool = False) -> dict[str, object]:
     return _summary(
-        _query(fd, timeout, False, b"AUDIO"),
+        _query(fd, timeout, False, b"AUDIO", strict=strict),
         "adsp audiopd audio",
         "wpctl_ok speaker_present speaker_default mic_present mic_default auto_null_present",
     )
 
 
-def services(fd: int, timeout: float = 30) -> dict[str, object]:
+def services(
+    fd: int, timeout: float = 30, *, strict: bool = False
+) -> dict[str, object]:
     return _summary(
-        _query(fd, timeout, False, b"SERVICES"),
+        _query(fd, timeout, False, b"SERVICES", strict=strict),
         "display_manager imu fan battery_guard persist wlan0 wifi_mac network_manager "
         "wpa_supplicant resolved hci0 bluetooth_mac bluetooth iwd gamescope steamvr steam",
         "msm_render bonded_panel",
