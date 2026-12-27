@@ -22,6 +22,7 @@ def ramdisk(
     *,
     bluetooth: bool = False,
     uhid: bool = False,
+    btvirt: Path | None = None,
 ) -> bytes:
     files = entries(None, [radios, BRINGUP / "tracking/overlay"])
     files.extend(frame_jobs({item.path for item in files}))
@@ -51,10 +52,10 @@ def ramdisk(
             "usr/libexec/pico4/wlan-address",
         )
     )
-    for item in () if uhid else board_files:
+    for item in () if uhid or btvirt else board_files:
         mode = 0o100755 if item.startswith("usr/libexec/") else 0o100644
         files.append(CpioEntry(f"private/{item}", mode, (pico / item).read_bytes()))
-    if uhid:
+    if uhid or btvirt:
         fixture = FIXTURE.parent / "uhid"
         scripts = ()
         drivers = ("hid_generic", "uhid")
@@ -65,6 +66,19 @@ def ramdisk(
                 Path(__file__).with_name("guest_uhid.py").read_bytes(),
             )
         )
+        if btvirt:
+            fixture = FIXTURE.parent / "hogp"
+            drivers += ("hci_uart", "algif_hash", "algif_skcipher")
+            files.append(
+                CpioEntry("private/usr/libexec/btvirt", 0o100755, btvirt.read_bytes())
+            )
+            files.append(
+                CpioEntry(
+                    "private/usr/libexec/hogp.py",
+                    0o100644,
+                    Path(__file__).with_name("guest_hogp.py").read_bytes(),
+                )
+            )
     elif bluetooth:
         fixture = FIXTURE.parent / "bluetooth"
         scripts = ("bt-check", "bt-user")
@@ -160,6 +174,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--btvirt", type=Path, help="Use an ARM64 BlueZ test emulator for HOGP"
+    )
+    mode.add_argument(
         "--uhid",
         action="store_true",
         help="One independent HID report and removal check",
@@ -182,6 +199,7 @@ def main() -> None:
             args.radios,
             bluetooth=args.bluetooth,
             uhid=args.uhid,
+            btvirt=args.btvirt,
         )
     )
     with (work / "state").open("xb") as disk:
@@ -192,6 +210,8 @@ def main() -> None:
     prefix = "BT" if args.bluetooth else "WIFI"
     if args.uhid:
         target, prefix = "uhid-check", "UHID"
+    if args.btvirt:
+        target, prefix = "hogp-check", "HOGP"
     for phase in ("first",) if args.uhid else ("first", "reconnect"):
         log = work / f"{phase}.log"
         with log.open("xb") as console:
@@ -252,6 +272,8 @@ def main() -> None:
             raise SystemExit(f"{phase} failed; inspect the private guest console")
         if args.bluetooth:
             check_h4(lines, phase)
+        elif args.btvirt:
+            print(f"HOGP {phase} passed", flush=True)
         elif args.uhid:
             print("UHID report, active-seat evdev and removal passed")
         else:

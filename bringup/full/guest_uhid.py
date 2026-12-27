@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Guest-only generic gamepad: root writes UHID; the active seat opens evdev."""
 
+from collections.abc import Callable
 import errno
 import os
 from pathlib import Path
@@ -22,12 +23,13 @@ DESCRIPTOR = bytes.fromhex(
 REPORTS = ((1, 127, -127), (0, -127, 127), (0, 0, 0))
 
 
-def device() -> Path:
+def device(peer: str = "") -> Path:
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         for event in Path("/sys/class/input").glob("event*"):
             parent = event / "device"
-            if (parent / "name").read_text().strip() == NAME:
+            field, expected = ("uniq", peer) if peer else ("name", NAME)
+            if (parent / field).read_text().strip().lower() == expected.lower():
                 driver = (parent / "device/driver").resolve(strict=True)
                 if driver.name != "hid-generic":
                     raise RuntimeError("unexpected HID driver")
@@ -36,20 +38,20 @@ def device() -> Path:
     raise TimeoutError("no HID event device")
 
 
-def read_pad() -> None:
+def read_pad(peer: str = "", signal: Callable[[str], None] = print) -> None:
     session = subprocess.check_output(["loginctl", "show-session", "self"], text=True)
     if os.getuid() != 1000 or not {"Active=yes", "Remote=no", "Seat=seat0"}.issubset(
         session.splitlines()
     ):
         raise RuntimeError("expected active local steamos")
-    node = device()
+    node = device(peer)
     props = subprocess.check_output(
         ["udevadm", "info", "-q", "property", node], text=True
     )
     if "ID_INPUT_JOYSTICK=1" not in props.splitlines():
         raise RuntimeError("udev did not classify a joystick")
     with node.open("rb", buffering=0) as reader:
-        print("OPEN", flush=True)
+        signal("OPEN")
         # Ignore optional MSC_SCAN records; compare key and absolute changes
         # independently of their order within each SYN_REPORT.
         frames = []
@@ -72,7 +74,7 @@ def read_pad() -> None:
             [(3, 0, 0), (3, 1, 0)],
         ]:
             raise RuntimeError("unexpected button, stick or release events")
-        print("CENTERED", flush=True)
+        signal("CENTERED")
         poller = select.poll()
         poller.register(reader, select.POLLHUP)
         if not any(mask & select.POLLHUP for _, mask in poller.poll(10000)):
