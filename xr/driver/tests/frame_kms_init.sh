@@ -56,6 +56,7 @@ if [ -f /pico_game_actions.json ]; then
     mount -o bind run/remoteproc sys/class/remoteproc
     cp /pico_game_actions.json /pico_game_bindings.json run/
     touch run/pico-test
+    if [ -f /pico-haptics ]; then touch run/pico-haptics; fi
 else
     cp /lvp.json run/
     cp /extra/* usr/lib/

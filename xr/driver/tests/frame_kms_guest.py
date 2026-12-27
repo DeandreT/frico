@@ -54,6 +54,28 @@ def modules(
         (dest / f"{index:03d}.ko").write_bytes(data)
 
 
+def add_haptics(tree: Path) -> None:
+    """Extend only the temporary copies of the explicit PICO bindings."""
+    manifest = tree / "pico_game_actions.json"
+    binding = tree / "pico_game_bindings.json"
+    actions = json.loads(manifest.read_text())
+    bindings = json.loads(binding.read_text())
+    actions["actions"].extend(
+        {"name": f"/actions/test/out/{name}", "type": "vibration"}
+        for name in ("pulse", "unbound")
+    )
+    bindings["bindings"]["/actions/test"]["haptics"] = [
+        {
+            "path": f"/user/hand/{side}/output/haptic",
+            "output": "/actions/test/out/pulse",
+        }
+        for side in ("left", "right")
+    ]
+    manifest.write_text(json.dumps(actions))
+    binding.write_text(json.dumps(bindings))
+    (tree / "pico-haptics").touch()
+
+
 def initramfs(
     inputs: Path,
     temp: Path,
@@ -62,7 +84,10 @@ def initramfs(
     steamrt: bool = False,
     actions: bool = False,
     pico: bool = False,
+    haptics: bool = False,
 ) -> Path:
+    if haptics and not pico:
+        raise ValueError("Inert haptics require the synthetic PICO guest")
     tree = temp / "tree"
     tree.mkdir()
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
@@ -103,6 +128,8 @@ def initramfs(
         for name in ("pico_game_actions.json", "pico_game_bindings.json"):
             shutil.copyfile(HERE / name, tree / name)
             (tree / name).chmod(0o644)
+    if haptics:
+        add_haptics(tree)
     if actions:
         for name in ("wmr_actions.json", "wmr_bindings.json"):
             shutil.copyfile(HERE / name, tree / name)
@@ -175,13 +202,14 @@ def boot(
     steamrt: bool = False,
     actions: bool = False,
     pico: bool = False,
+    haptics: bool = False,
 ) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
     if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
         raise ValueError("SteamRT needs a disposable server-only home image")
-    archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico)
+    archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico, haptics)
     cmd = [
         "qemu-system-aarch64",
         "-machine",
@@ -271,6 +299,8 @@ def boot(
         raise SystemExit("Missing translated action evidence")
     if pico and b"FRAME-PICO-ACTIONS-PASS" not in lines:
         raise SystemExit("Missing translated PICO action evidence")
+    if haptics and b"FRAME-PICO-HAPTICS-PASS" not in lines:
+        raise SystemExit("Missing inert station callback evidence")
     print(
         "Server-only control passed"
         if server
@@ -287,20 +317,20 @@ if __name__ == "__main__":
     modes.add_argument("--steamrt-openvr", action="store_true")
     modes.add_argument("--steamrt-actions", action="store_true")
     modes.add_argument("--steamrt-pico", action="store_true")
+    modes.add_argument("--steamrt-pico-haptics", action="store_true")
     modes.add_argument("--direct", choices=["direct-only", "direct-compositor"])
     args = parser.parse_args()
+    pico = args.steamrt_pico or args.steamrt_pico_haptics
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=args.log.resolve().parent) as work:
         boot(
             args.inputs.resolve(),
             Path(work),
-            args.server_only
-            or args.steamrt_openvr
-            or args.steamrt_actions
-            or args.steamrt_pico,
+            args.server_only or args.steamrt_openvr or args.steamrt_actions or pico,
             args.log,
             args.direct,
-            args.steamrt_openvr or args.steamrt_actions or args.steamrt_pico,
+            args.steamrt_openvr or args.steamrt_actions or pico,
             args.steamrt_actions,
-            args.steamrt_pico,
+            pico,
+            args.steamrt_pico_haptics,
         )

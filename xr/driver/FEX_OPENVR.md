@@ -270,6 +270,27 @@ application and server shutdown evidence as above, plus `PICO-SERVER-SENSORS`
 and `FRAME-PICO-ACTIONS-PASS`. This does not test automatic remapping, a
 game's own bindings, tracking, physical hardware or presentation.
 
+### Inert PICO output check
+
+For a separate disposable PICO guest, add `-DFRICO_PICO_HAPTICS` alongside
+`-DFRICO_PICO_ACTIONS` when compiling the Linux x86-64 observer and run
+`--steamrt-pico-haptics` instead of `--steamrt-pico`. Never deploy this
+observer or the sensor shim. The launcher extends only the guest copies
+of the manifest and binding. It binds one vibration action to both hands
+and leaves a second vibration action unbound.
+
+The observer requires the guest marker, independent live process and
+sensor mapping checks for its PID, and successful input checks before
+calling `IVRInput_010::TriggerHapticVibrationAction`. It restricts each
+request to a hand source. The synthetic `pico4_station_motor` logs its
+arguments and returns `-ENODEV` without sending anything.
+
+Require `FRAME-PICO-HAPTICS-PASS` in addition to the input and shutdown
+checks. After server exit the entire callback record must contain exactly
+two calls from the observed server PID: left level 127 for 125 ms and right
+level 191 for 62 ms. The unbound control must produce no extra call.
+This measures routing to the station boundary only.
+
 ### Hand-specific actions in SteamRT 4
 
 Use another fresh container guest for this test. The ordinary
