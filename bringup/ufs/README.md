@@ -29,6 +29,24 @@ capture. Verify the temporary image and root before use.
 
 ## Receive in the existing operator process
 
+For a [full-root transfer](../full/README.md#transfer) with the V2 helper
+below and the matching recipient, append `--capture-ufs "$CAPTURE"` to
+`transfer.py`. Use the absolute private directory prepared above, outside
+the checkout. The command checks the recipient before the transition, takes
+the requested login samples and probes, then receives one paced capture.
+It checks systemd once more before any separately requested challenged
+return. There is no V1 fallback, retry or automatic reboot. On a transfer
+error it sends nothing further.
+
+`inventory-only` exits 1 and supplies no images. After verified image
+readback the host saves the SHA-256 of `images/installed.json` in the
+owner-only file `$CAPTURE/installed.json.sha256`. Retain its hex value
+independently on private storage at capture time. These four readbacks
+are not a complete backup. **If the trial was flashed to boot, `boot.img`
+contains the trial, not the original Android boot bytes.**
+
+For a custom operator using the original V1 service:
+
 After feeding the root, confirming systemd status and allowing SCSI discovery
 to finish, pause other requests. Import `receive` from this directory and call
 `receive.receive(fd, Path(capture))` once on the same open raw ACM connection.

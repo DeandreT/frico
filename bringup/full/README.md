@@ -140,6 +140,15 @@ VKD3D `unavailable` can still report the loader check. VKD3D `unknown`,
 an unavailable station or a failed journal query stops the command with a
 nonzero exit before return. Earlier results remain printed.
 
+For a [prepared V2 UFS recipient](../ufs/README.md#receive-in-the-existing-operator-process),
+add `--capture-ufs "$CAPTURE"` to this same invocation. It implies login
+sampling, excludes `--feed-only` and runs once after the selected probes.
+Only this option needs host `cryptography`. The host rechecks systemd on
+the same connection before any separately requested return. Inventory alone
+exits 1 even after a requested return. Capture or status errors stop the run.
+After flashing a trial, the boot readback contains that trial, **not the
+original Android boot**.
+
 For an intentional
 [trial return](../root-status/README.md#bootloader-return-for-a-future-full-root-trial),
 add `--reboot-bootloader` to the same invocation. It requests return last,

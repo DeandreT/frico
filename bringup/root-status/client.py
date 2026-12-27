@@ -48,11 +48,12 @@ def _query(
     kind: bytes = b"STATUS",
     *,
     strict: bool = False,
+    discover: bool = True,
     before_return: Callable[[], None] | None = None,
 ) -> str:
     token = secrets.token_hex(8).encode("ascii")
     trial = kind == b"STATUS_BOOTLOADER"
-    discovery = strict and kind == b"STATUS" and not request_reboot
+    discovery = strict and discover and kind == b"STATUS" and not request_reboot
     pending: list[bytes] = []
     prefix = b"FRICO_OS_BOOTLOADER_V1 " if trial else b"FRICO_OS_V1 "
     response = re.compile(
@@ -77,7 +78,7 @@ def _query(
                 # Keep initial status discovery while the service starts.
                 # In strict mode every subsequent query is single-shot.
                 if (
-                    (strict and kind != b"STATUS")
+                    (strict and not discovery)
                     or kind.startswith(b"PAIR_")
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D")
                 ):
@@ -182,6 +183,11 @@ def pair_missing(fd: int, hand: str) -> str:
 
 def status(fd: int, timeout: float = 120, *, strict: bool = False) -> str:
     return _query(fd, timeout, False, strict=strict)
+
+
+def status_once(fd: int, timeout: float = 30) -> str:
+    """Verify a live service after a binary transfer without discovery retries."""
+    return _query(fd, timeout, False, strict=True, discover=False)
 
 
 def reboot(fd: int, timeout: float = 10) -> str:

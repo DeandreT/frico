@@ -75,16 +75,24 @@ def _geometry(data: bytes) -> dict[str, list[int]]:
     return sizes
 
 
-def receive(
-    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
-) -> str:
-    """Run once, after status succeeds. The caller retains descriptor ownership."""
+def load_recipient(directory: Path) -> rsa.RSAPrivateKey:
+    """Validate the private destination and recipient without opening a port."""
     _private(directory)
     keyfile = directory / "owner.pem"
+    if not keyfile.is_file():
+        raise ValueError("expected a regular owner.pem")
     _private(keyfile)
     key = serialization.load_pem_private_key(keyfile.read_bytes(), password=None)
     if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
         raise ValueError("unexpected recipient")
+    return key
+
+
+def receive(
+    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
+) -> str:
+    """Run once, after status succeeds. The caller retains descriptor ownership."""
+    key = load_recipient(directory)
     deadline = time.monotonic() + timeout
     credit = WINDOW
 
