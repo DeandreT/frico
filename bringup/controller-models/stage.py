@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Produce a private Monado controller overlay from the b10113 full OTA."""
+"""Produce a private Monado controller overlay from a PICO OS 5.13.8 full OTA."""
 
 import argparse
 import hashlib
@@ -12,9 +12,17 @@ from typing import IO
 import zipfile
 
 # overpressure/phoenix 169450331e82f1b1ace576a5bbea493fa1e5df18:
-# tooling/stock/firmware.json (5.13.8-global-sek), tooling/controllers/*.py.
-SIZE = 5704597504
-SYSTEM = "8d9b7c9a90c87fcb5a06c6e0d23c16c4e2159faf7ae7c7c6c621402c9fc69ee8"
+# tooling/stock/firmware.json (builds.*.check.system), tooling/controllers/*.py.
+SYSTEMS = {
+    "b10102": (  # 5.13.8-global-seko
+        5_704_593_408,
+        "238d943cf790dfe19b1e0d7faa4eec6bd08ba9f64d58a4d56e6562744a2bc3da",
+    ),
+    "b10113": (  # 5.13.8-global-sek
+        5_704_597_504,
+        "8d9b7c9a90c87fcb5a06c6e0d23c16c4e2159faf7ae7c7c6c621402c9fc69ee8",
+    ),
+}
 TOOLS = {
     "ledmodel": (
         "439bc85bbcf78b9c595008062ebef86be59107330195c7a854268ecbab5c8c99",
@@ -69,7 +77,17 @@ def reconstruct(plan: bytes, data: IO[bytes], image: IO[bytes], size: int) -> No
         raise ValueError("system stream length mismatch")
 
 
-def extract(ota: Path, phoenix: Path, work: Path) -> None:
+def verify_system(image: Path, build: str) -> None:
+    size, digest = SYSTEMS[build]
+    with image.open("rb") as stream:
+        if (
+            os.fstat(stream.fileno()).st_size != size
+            or hashlib.file_digest(stream, "sha256").hexdigest() != digest
+        ):
+            raise ValueError(f"system image differs from {build}")
+
+
+def extract(ota: Path, phoenix: Path, work: Path, build: str) -> None:
     tools = work / "controllers"
     tools.mkdir()
     (tools / "__init__.py").touch()
@@ -94,12 +112,10 @@ def extract(ota: Path, phoenix: Path, work: Path) -> None:
     ):
         assert compressed.stdout and raw.stdout
         compressed.stdout.close()
-        reconstruct(plan, raw.stdout, out, SIZE)
+        reconstruct(plan, raw.stdout, out, SYSTEMS[build][0])
     if raw.returncode or compressed.returncode:
         raise ValueError("failed to decode system image")
-    with image.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != SYSTEM:
-            raise ValueError("system image differs from b10113")
+    verify_system(image, build)
     for name, (_, library, filename) in TOOLS.items():
         with (work / library).open("xb") as output:
             subprocess.run(
@@ -144,11 +160,22 @@ def extract(ota: Path, phoenix: Path, work: Path) -> None:
         )
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ota", type=Path, required=True)
     parser.add_argument("--phoenix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--expected-component-set",
+        choices=tuple(SYSTEMS),
+        default="b10113",
+        help="verify the reconstructed system for this build (default: b10113)",
+    )
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     output: Path = args.output
     os.umask(0o077)
@@ -162,7 +189,12 @@ def main() -> None:
         parser.error("keep extracted data outside the checkout")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
-        extract(args.ota.resolve(strict=True), args.phoenix, work)
+        extract(
+            args.ota.resolve(strict=True),
+            args.phoenix,
+            work,
+            args.expected_component_set,
+        )
         output.mkdir()
         (work / "overlay/usr").rename(output / "usr")
 
