@@ -228,11 +228,13 @@ can send `FRICO_OS_REBOOT_NORMAL <id>` with the latest ID to request
 There is no shell, automatic return timer or confirmation of the next OS.
 Observe the next boot separately. A timeout or disconnect is inconclusive.
 
-### Bootloader return for a future full-root trial
+### Bootloader return for a full-root trial
 
 **A normal reboot can select the trial again** if it occupies the ordinary
-boot partition. Existing images and the default service support only normal
-reboot. Never substitute `--reboot` for a failed trial return.
+boot partition. Builds without trial opt-in support only normal reboot.
+The [physical RAM trial](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer)
+returned to Fastboot with the opt-in service. Never substitute `--reboot`
+for a failed trial return.
 
 For a new trial only, build and stage the updated responder as above. Add
 `etc/systemd/system/frico-root-status.service.d/trial.conf` inside that
@@ -321,6 +323,57 @@ PAM login, user bus activation, session launcher or unit start. A skipped
 or unavailable observation yields `unknown` or null. No account names,
 session IDs, process IDs or journal text are returned. Values are sampled
 in sequence and can change during startup.
+
+## Display and crash evidence
+
+Use the matching responder and `client.py` with `--display`. The standalone
+client takes one login and display sample. During a [root transfer](../full/README.md#transfer)
+the host calls `client.display(fd)` immediately after **each** login on the
+original connection. `FRICO_OS_DISPLAY <id>` takes no arguments beyond the
+request ID. The host accepts a single matching `FRICO_DISPLAY_V1` reply
+within 30 seconds. No listener, service change or capture is required.
+
+- Compare `MainPID`, `NRestarts` and monotonic main start/exit times (µs
+  since boot) for Gamescope, SteamVR and Steam. Zero can mean no current
+  process or no timestamp. `ExecMainCode` 1 means exit, 2 signal and 3
+  core dump; read it with `ExecMainStatus`. A repeated result can describe
+  one exit. An external start need not increase the automatic restart count.
+- `signatures` lists matches from the current boot. `last_fatal` and
+  `last_fatal_us` identify the latest recognized fatal body in Gamescope's
+  service output, including X11 abort, runtime version mismatch, dummy
+  texture, headless commit and Vulkan failures. `vk_result` preserves a
+  signed result for those Vulkan calls (−1 host memory, −2 device memory,
+  −4 device lost). Orderly X11 shutdown has a separate marker. Compare
+  `xwayland_exit_us`, `x11_io_abort_us` and `main_abrt_us` with unit times.
+  Children inherit the stream and two Xwayland instances may run.
+- `gamescope_core` and `xwayland_core` give the latest matching journal
+  report's PID, signal and monotonic report time. Reporting can lag the
+  fault. Compare the PID to earlier samples. The responder requests only
+  selected metadata for those executables in the Gamescope user unit.
+  It never opens a core file. Neither journal text nor paths leave the OS.
+- Each journal read covers at most 512 selected records and 1 MiB, with
+  a four-second timeout and one-second kill grace. `boot-tail` means the
+  tail included Gamescope service or manager evidence; `empty` means none
+  was recognized. `unavailable` means the service log query failed.
+  Missing signatures and null crash records are inconclusive. Old markers
+  can persist after recovery or fall outside the tail.
+- `panel` summarizes `frico-pico4-panel.service`. The responder checks the
+  `msm_dpu` DSI connector's connected and enabled states and advertised
+  4320×2160 mode. `bl_power` is the requested power setting (0 unblank,
+  4 power down). The write-access check uses the session account and its
+  configured groups without writing. Neither sysfs nor readiness confirms
+  light, display acquisition or presented frames.
+- `worn` and file age in seconds describe the last recorded state, which
+  can outlive its producer. `station_socket` checks only socket type, UID
+  and mode. The VR process flags check non-zombie user processes by name;
+  `monado_mapped` checks the server's driver mapping. None establishes
+  tracking or controller connectivity. Compare available RAM and total/free
+  swap (KiB) with changes in the system-wide `oom_kills` counter.
+
+These are sequential observations. Missing fields stay unknown. During
+transfer, `--return-on-unavailable` with an explicit bootloader return
+allows later samples after a display journal failure and preserves a
+nonzero result. A timeout or malformed reply still stops the transfer.
 
 ## Investigate a dark display
 

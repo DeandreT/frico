@@ -14,7 +14,7 @@ RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocati
 Pass `"$WORK/trial/aarch64-unknown-linux-musl/release/phoenix-root"` to
 `--init` in the [volatile root recipe](README.md#prepare). For return after
 systemd starts, also include the independent
-[root-status trial drop-in](../root-status/README.md#bootloader-return-for-a-future-full-root-trial).
+[root-status trial drop-in](../root-status/README.md#bootloader-return-for-a-full-root-trial).
 Neither option activates the other. Existing media keep their original behavior.
 
 Confirmed battery emergencies always power off directly, even if the transfer

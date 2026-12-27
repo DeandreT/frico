@@ -31,6 +31,14 @@ def exercise_pty(trial: bool) -> None:
     assert login["can_graphical"] is False
     assert login["graphical_session"] is False
     assert login["gamescope_notify_ready"] is None
+    display = client.display(0)
+    game = display["gamescope"]
+    assert isinstance(game, dict)
+    assert game["MainPID"] == 81 and game["NRestarts"] == 2
+    assert display["gamescope_core"] == {"pid": 77, "signal": 6, "reported_us": 202}
+    assert display["signatures"] == ["main_abrt", "x11_io_abort"]
+    assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
+    assert display["station_socket"] is True and display["worn"] is False
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
@@ -147,6 +155,49 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_display_reply_is_closed_and_single_shot(self) -> None:
+        reply = (
+            "unknown/unknown/unknown/? " * 4
+            + "????????? ? ? ? ? ? ? "
+            + "?/?/?/?/? " * 3
+            + "unavailable "
+            + "?" * 38
+            + " ? ? ? ? ? ? ?/?/? ?/?/?"
+        )
+        with patch.object(client, "_query", return_value=reply) as query:
+            report = client.display(9)
+            query.assert_called_once_with(9, 30, False, b"DISPLAY", strict=True)
+            self.assertEqual(report["journal"], "unavailable")
+            self.assertIsNone(report["worn"])
+            self.assertIsNone(report["gamescope_core"])
+        fatal = (
+            reply.split("unavailable")[0]
+            + "boot-tail "
+            + "?" * 30
+            + "1"
+            + "?" * 7
+            + " ? ? ? 30 100 -4 ?/?/? ?/?/?"
+        )
+        with patch.object(client, "_query", return_value=fatal):
+            report = client.display(9)
+            self.assertEqual(report["last_fatal"], "end_command_buffer")
+            self.assertEqual(report["vk_result"], -4)
+        for bad in (
+            fatal.replace("-4", "invalid"),
+            reply + " extra",
+            reply.replace("????????? ", "11111111 "),
+            reply.replace("unavailable ", "unavailable 1"),
+            reply.replace("?" * 22, "1" + "?" * 21),
+            reply.replace("?/?/?/?/?", "12/0/4/1/0"),
+            reply[:-5] + "123/99/1",
+            reply.replace("unknown", "secret"),
+        ):
+            with (
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaises(ValueError),
+            ):
+                client.display(9)
+
     def test_power_missing_stale_and_invalid(self) -> None:
         with patch.object(client, "_query", return_value="? ? ? ? ? ???") as query:
             self.assertEqual(list(client.power(0).values()), [None] * 8)

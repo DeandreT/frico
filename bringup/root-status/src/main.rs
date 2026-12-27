@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
+mod display;
 mod login;
 mod power;
 mod probes;
@@ -168,6 +169,7 @@ fn serve(
     graphics: fn() -> String,
     mut vkd3d: impl FnMut() -> String,
     startup: fn() -> String,
+    display: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -196,6 +198,10 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_DISPLAY" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_DISPLAY_V1 {id} {}", display())?;
+                    }
                     "FRICO_OS_STEAMVR" => {
                         pending = None;
                         writeln!(tty, "FRICO_STEAMVR_V1 {id} {}", startup())?;
@@ -299,6 +305,7 @@ fn main() -> io::Result<()> {
         turnip::snapshot,
         turnip::vkd3d,
         steamvr::snapshot,
+        display::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");

@@ -304,6 +304,75 @@ class RootAcmTests(RootAcmFixture):
     def test_optional_return_complete(self) -> None:
         self.trial("complete")
 
+    def display_trial(self, malformed: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--display", "--return-on-unavailable", "--reboot-bootloader", "--power"
+        )
+        pauses: list[float] = []
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 "
+                + self.token(b"STATUS")
+                + b" pid1=systemd state=degraded"
+            )
+            for i in range(2):
+                self.login_samples([], 1)
+                self.assertEqual(len(pauses), i)
+                token = self.token(b"DISPLAY")
+                data = (
+                    b"unknown/unknown/unknown/? " * 4
+                    + b"????????? ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                )
+                data += (
+                    (b"unavailable " if i == 0 else b"boot-tail ")
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?"
+                )
+                if i and malformed:
+                    self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data + b" extra")
+                    return
+                self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data)
+            self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            patch.object(root_acm, "open_root", wraps=root_acm.open_root) as opened,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.sleep.side_effect = lambda delay: (
+                pauses.append(delay) if delay > 1 else time.sleep(delay)
+            )
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+            opened.assert_called_once()
+        self.assertIn('"mem_available_kib": 123', output.getvalue())
+        self.assertEqual("root USB detached" in output.getvalue(), not malformed)
+        self.assertIn(
+            "display 2:" if malformed else "Incomplete observations: display 1",
+            errors.getvalue(),
+        )
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_display_unavailable_preserves_later_samples_power_and_return(self) -> None:
+        self.display_trial(False)
+
+    def test_bad_second_display_stops_before_power_and_return(self) -> None:
+        self.display_trial(True)
+
     def test_maximum_samples_before_probes_and_challenge(self) -> None:
         self.trial("complete", 11)
 

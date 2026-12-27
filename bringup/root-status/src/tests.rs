@@ -86,6 +86,14 @@ fn session(trial: bool) {
             turnip::fixture(graphics_queries)
         },
         || "boot-tail 1?11??1".into(),
+        || {
+            format!(
+                "{}111101011 0 9 1024 512 256 3 81/2/0/300/0 0/1/3/10/20 0/0/0/0/0 boot-tail 1{}1{} 201 200 199 20 200 ? 77/6/202 ?/?/?",
+                "active/running/success/? ".repeat(4),
+                "?".repeat(19),
+                "?".repeat(17)
+            )
+        },
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);
