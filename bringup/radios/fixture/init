@@ -21,7 +21,11 @@ mount -t overlay -o lowerdir=/board:/base,upperdir=/state/upper,workdir=/state/w
 mount --bind /run/frico-home /root/home
 mkdir -p /root/var/mnt/vendor/persist
 mount -t tmpfs tmpfs /root/var/mnt/vendor/persist
-echo Intf0MacAddress=025000001234 >/root/var/mnt/vendor/persist/wlan_mac.bin
+if grep -q 'bt.phase=' /proc/cmdline; then
+    echo 02:50:00:00:12:34 >/root/var/mnt/vendor/persist/pico_bt_mac
+else
+    echo Intf0MacAddress=025000001234 >/root/var/mnt/vendor/persist/wlan_mac.bin
+fi
 mount -o remount,ro /root/var/mnt/vendor/persist
 ip link set lo up
 for d in dev sys proc run; do mount -o move /$d /root/$d; done
