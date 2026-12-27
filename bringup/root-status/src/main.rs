@@ -4,6 +4,7 @@ mod display;
 mod login;
 mod power;
 mod probes;
+mod startup;
 mod steamvr;
 mod turnip;
 use std::fs::{self, File};
@@ -170,6 +171,7 @@ fn serve(
     mut vkd3d: impl FnMut() -> String,
     startup: fn() -> String,
     display: fn() -> String,
+    early: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -198,6 +200,10 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    "FRICO_OS_STARTUP" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STARTUP_V1 {id} {}", early())?;
+                    }
                     "FRICO_OS_DISPLAY" => {
                         pending = None;
                         writeln!(tty, "FRICO_DISPLAY_V1 {id} {}", display())?;
@@ -277,6 +283,9 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--startup-files"] || args == ["--startup-system"] {
+        return startup::helper(&args[0]);
+    }
     let (trial, port) = match args.as_slice() {
         [flag, rest @ ..] if flag == "--allow-bootloader" => (true, rest),
         rest => (false, rest),
@@ -306,6 +315,7 @@ fn main() -> io::Result<()> {
         turnip::vkd3d,
         steamvr::snapshot,
         display::snapshot,
+        startup::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");

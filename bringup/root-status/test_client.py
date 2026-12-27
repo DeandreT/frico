@@ -39,6 +39,12 @@ def exercise_pty(trial: bool) -> None:
     assert display["signatures"] == ["main_abrt", "x11_io_abort"]
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
+    early = client.startup(0)
+    assert early["steam_core"] == [{"pid": 89, "signal": 11, "reported_ms": 120}]
+    assert early["journal_first"] == [
+        {"source": "steamvr", "event": "vr_init_108", "ms": 88}
+    ]
+    assert early["xwayland"] == [{"pid": 321, "start_ms": 200}]
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
@@ -155,6 +161,34 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_rotated_startup_and_missing_system(self) -> None:
+        data = "10?? 1/0/14 28/0/1307 ? ? 0/0/8/9/10 ? 5/0/2 unavailable"
+        with patch.object(client, "_query", return_value=data) as query:
+            result = client.startup(7)
+            query.assert_called_once_with(7, 4.5, False, b"STARTUP", strict=True)
+        self.assertEqual(
+            result["vrstartup_previous"],
+            {
+                "age_s": 28,
+                "middle_skipped": False,
+                "events_skipped": False,
+                "events": ["vr_init_307"],
+            },
+        )
+        self.assertEqual(result["system_probe"], "unavailable")
+        self.assertEqual(result["primary_write"], False)
+        self.assertIsNone(result["render_write"])
+        for bad in (
+            "",
+            data + " extra",
+            data.replace("1307", "2000"),
+            data.replace("1/0/14", "1/2/14"),
+            data.replace("10??", "101"),
+            "unavailable unavailable extra",
+        ):
+            with self.assertRaises(ValueError):
+                client._startup(bad)
+
     def test_display_reply_is_closed_and_single_shot(self) -> None:
         reply = (
             "unknown/unknown/unknown/? " * 4

@@ -140,6 +140,16 @@ times across samples: repeated `core-dump` status 6 can describe one exit.
 Use `--display --login-samples 11` for the longer window. No storage
 capture is needed. Older responders do not answer this optional request.
 
+For short SteamVR and Steam restarts, add `--startup` alongside `--display`
+with the [matching startup responder](../root-status/README.md#early-steamvr-and-steam-evidence).
+For example, `--display --startup --login-samples 11` observes startup
+inside the same five-minute window. The first `startup 1.0` line follows
+the first display reply. Slots `.1` through `.5` target 5, 10, 15, 20 and
+25 seconds after the login reply. Late slots are skipped; the final login
+has only `.0`. Keep the numbered JSON output private. There is no separate
+log destination or storage capture. Omit both return flags unless the
+trial calls for a challenged bootloader return.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. Selected queries run in the order shown after
@@ -173,7 +183,8 @@ transfer or status query stops the command; there is no automatic reboot.
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
 more of `--display --steamvr --turnip --vkd3d --hands`. A display journal
-`unavailable` then permits later samples. After all login samples,
+`unavailable` or unavailable startup helper then permits later samples.
+After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
 `unknown` or `unavailable` replies let later observations and the challenged
 return proceed. The command lists incomplete observations and exits 1 even
