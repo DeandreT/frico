@@ -12,4 +12,4 @@ TTYPath=/dev/tty1
 StandardOutput=truncate:/run/hogp-result
 StandardError=inherit
 ExecStart=/usr/bin/python3 -Bu /usr/libexec/hogp.py user
-TimeoutStartSec=150
+TimeoutStartSec=960

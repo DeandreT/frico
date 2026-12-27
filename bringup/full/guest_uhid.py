@@ -3,6 +3,7 @@
 
 from collections.abc import Callable
 import errno
+import fcntl
 import os
 from pathlib import Path
 import select
@@ -38,26 +39,32 @@ def device(peer: str = "") -> Path:
     raise TimeoutError("no HID event device")
 
 
-def read_pad(peer: str = "", signal: Callable[[str], None] = print) -> None:
-    session = subprocess.check_output(["loginctl", "show-session", "self"], text=True)
-    if os.getuid() != 1000 or not {"Active=yes", "Remote=no", "Seat=seat0"}.issubset(
-        session.splitlines()
-    ):
-        raise RuntimeError("expected active local steamos")
-    node = device(peer)
-    props = subprocess.check_output(
-        ["udevadm", "info", "-q", "property", node], text=True
-    )
-    if "ID_INPUT_JOYSTICK=1" not in props.splitlines():
-        raise RuntimeError("udev did not classify a joystick")
+def read_pad(
+    peer: str = "",
+    signal: Callable[[str], None] = print,
+    *,
+    runtime: bool = False,
+    windows: bool = False,
+) -> None:
+    if runtime:
+        node = Path(os.environ["FRICO_EVENT"])
+    else:
+        node = seat_node(peer)
     with node.open("rb", buffering=0) as reader:
+        if windows:
+            dev = os.fstat(reader.fileno()).st_rdev
+            if dev != int(os.environ["FRICO_RDEV"]):
+                raise RuntimeError("event device changed")
+            for axis in (0, 1):
+                state = fcntl.ioctl(reader, 0x80184540 + axis, bytes(24))
+                if struct.unpack("6i", state)[:3] != (0, -127, 127):
+                    raise RuntimeError("unexpected neutral or logical range")
+            print("CONTAINER" if runtime else "NATIVE", node, dev, "XY 0 [-127,127]")
         signal("OPEN")
-        # Ignore optional MSC_SCAN records; compare key and absolute changes
-        # independently of their order within each SYN_REPORT.
         frames = []
         changes: list[tuple[int, int, int]] = []
         while len(frames) < 3:
-            if not select.select([reader], [], [], 10)[0]:
+            if not select.select([reader], [], [], 100 if windows else 10)[0]:
                 raise TimeoutError("missing gamepad frame")
             for _, _, kind, code, value in EVENT.iter_unpack(
                 os.read(reader.fileno(), 4096)
@@ -75,9 +82,14 @@ def read_pad(peer: str = "", signal: Callable[[str], None] = print) -> None:
         ]:
             raise RuntimeError("unexpected button, stick or release events")
         signal("CENTERED")
+        if runtime:
+            return
         poller = select.poll()
         poller.register(reader, select.POLLHUP)
-        if not any(mask & select.POLLHUP for _, mask in poller.poll(10000)):
+        if not any(
+            mask & select.POLLHUP
+            for _, mask in poller.poll(240000 if windows else 10000)
+        ):
             raise TimeoutError("missing evdev hangup")
         try:
             os.read(reader.fileno(), EVENT.size)
@@ -87,6 +99,21 @@ def read_pad(peer: str = "", signal: Callable[[str], None] = print) -> None:
         else:
             raise RuntimeError("evdev still live after destroy")
         print("REMOVED")
+
+
+def seat_node(peer: str) -> Path:
+    session = subprocess.check_output(["loginctl", "show-session", "self"], text=True)
+    if os.getuid() != 1000 or not {"Active=yes", "Remote=no", "Seat=seat0"}.issubset(
+        session.splitlines()
+    ):
+        raise RuntimeError("expected active local steamos")
+    node = device(peer)
+    props = subprocess.check_output(
+        ["udevadm", "info", "-q", "property", node], text=True
+    )
+    if "ID_INPUT_JOYSTICK=1" not in props.splitlines():
+        raise RuntimeError("udev did not classify a joystick")
+    return node
 
 
 def produce() -> None:

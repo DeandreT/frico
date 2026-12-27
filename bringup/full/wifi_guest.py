@@ -23,6 +23,7 @@ def ramdisk(
     bluetooth: bool = False,
     uhid: bool = False,
     btvirt: Path | None = None,
+    proton: Path | None = None,
 ) -> bytes:
     files = entries(None, [radios, BRINGUP / "tracking/overlay"])
     files.extend(frame_jobs({item.path for item in files}))
@@ -87,6 +88,22 @@ def ramdisk(
         fixture = FIXTURE
         scripts = ("ap", "station", "probe")
         drivers = ("mac80211_hwsim",)
+    if proton:
+        src = BRINGUP / "steam-play/proton"
+        files.extend(
+            [
+                CpioEntry(
+                    "private/usr/libexec/check",
+                    0o100755,
+                    (src / "check.sh").read_bytes(),
+                ),
+                CpioEntry(
+                    "private/usr/libexec/gamepad.exe",
+                    0o100644,
+                    (proton / "gamepad.exe").read_bytes(),
+                ),
+            ]
+        )
     for unit_path in sorted(fixture.glob("*.service")):
         files.append(
             CpioEntry(
@@ -172,6 +189,9 @@ def check_h4(lines: list[str], phase: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--proton", type=Path, help="Private HOGP gamepad.exe and fresh home.ext4"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--btvirt", type=Path, help="Use an ARM64 BlueZ test emulator for HOGP"
@@ -189,6 +209,8 @@ def main() -> None:
     for name in ("frame", "kernel", "pico", "radios", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
+    if args.proton and not args.btvirt:
+        parser.error("--proton requires --btvirt")
     work: Path = args.work.resolve()
     os.umask(0o077)
     work.mkdir(mode=0o700)
@@ -200,6 +222,7 @@ def main() -> None:
             bluetooth=args.bluetooth,
             uhid=args.uhid,
             btvirt=args.btvirt,
+            proton=args.proton,
         )
     )
     with (work / "state").open("xb") as disk:
@@ -213,6 +236,17 @@ def main() -> None:
     if args.btvirt:
         target, prefix = "hogp-check", "HOGP"
     for phase in ("first",) if args.uhid else ("first", "reconnect"):
+        extra = []
+        if args.proton and phase == "reconnect":
+            disk_path = str((args.proton / "home.ext4").resolve(strict=True)).replace(
+                ",", ",,"
+            )
+            extra = [
+                "-drive",
+                f"if=none,id=runtime,file={disk_path},format=raw",
+                "-device",
+                "virtio-blk-pci,drive=runtime",
+            ]
         log = work / f"{phase}.log"
         with log.open("xb") as console:
             subprocess.run(
@@ -230,7 +264,7 @@ def main() -> None:
                     "-smp",
                     "4",
                     "-m",
-                    "4096",
+                    "6144" if extra else "4096",
                     "-display",
                     "none",
                     "-nic",
@@ -257,12 +291,13 @@ def main() -> None:
                     "if=none,id=state,file=state,format=raw",
                     "-device",
                     "virtio-blk-pci,drive=state",
+                    *extra,
                 ],
                 cwd=work,
                 stdin=subprocess.DEVNULL,
                 stdout=console,
                 stderr=subprocess.STDOUT,
-                timeout=900,
+                timeout=1080 if extra else 900,
                 check=True,
             )
         lines = log.read_text(errors="replace").splitlines()

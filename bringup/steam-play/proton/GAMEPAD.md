@@ -48,6 +48,38 @@ cannot establish whether the next server registers the controller.
 This check covers a preconnected gamepad, independently of Steam Input,
 OpenVR hand actions and physical controllers.
 
+## Bonded Bluetooth gamepad on Debian ARM64
+
+Use the [HID-over-GATT guest](../../radios/hogp/) with `--btvirt` and
+add `--proton "$CLIENT"`. Use a private, disposable `CLIENT` directory.
+Build `gamepad.exe` there with the command above plus `-DFRICO_HOGP`.
+The observer accepts either midpoint (0 or −1) for the symmetric signed
+HID range −127…127. The original uinput test still requires zero.
+
+Prepare the [pinned runtime home](README.md#private-staging) with only
+SteamRT4, UMU-Proton and the [software libraries](OPENTTD.md) in `sw`.
+Omit games, loaders for OpenVR, Steam IDs, existing prefixes and profiles.
+Create the image with `mkfs.ext4 -q -E root_owner=1000:1000 -d home home.ext4 8G`.
+Put a fresh **writable private copy** at `$CLIENT/home.ext4`; the guest
+mounts it directly. Keep the source image detached and unchanged.
+
+The first boot pairs and disconnects. Only the second boot attaches the
+runtime disk and uses 6 GiB RAM. It requires the retained bond and waits
+for a subscription without requesting a connection. The active `steamos`
+login launches the runtime child without inherited or ambient capabilities
+so Bubblewrap can start normally. No uinput, ownership changes or added
+udev rules are needed.
+
+Compare `NATIVE`, `CONTAINER` and `RUNTIME-EVENT` for the same event node
+and device number. Both readers check neutral and the signed HID range,
+then independently check the button and X/Y frames. Windows markers pace
+the GATT notifications. Missing markers fail the Windows check even if
+the Linux readers finish. Inspect the selected API and actual values in
+`pad.log`, the PE and helper exits, `GAMEPAD-DRAINED`, runtime exit,
+evdev hangup and guest home unmount. A successful XInput read does not
+qualify DirectInput, Steam Input or a physical controller. Retire the
+private disk copy, prefix, bond state, guest logs and binaries after review.
+
 ## Cold application launch on installed Phoenix
 
 Follow the [installed Phoenix variant](PERSISTENCE.md#installed-phoenix-variant)
