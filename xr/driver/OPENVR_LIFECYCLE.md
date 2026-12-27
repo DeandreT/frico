@@ -37,6 +37,30 @@ the [private login layer](../session/README.md#physical-steam-frame-login-layer)
 The driver step verifies both the existing board plugin and its replacement.
 Keep the original board export intact.
 
+### Basalt startup without cameras
+
+In an empty private scratch directory use the same inputs as the headset
+fixture below, plus the board's Basalt library and tuning and the private
+session layer's `60-pico4-env.conf`:
+
+```sh
+bash "$REPO/xr/driver/tests/pico_basalt.sh" "$IMAGE" "$FRAME_ROOT" \
+  "$PROVIDERS" "$FRAME_SO" "$SDK" "$BOARD/overlay" "$ENV_FILE"
+```
+
+The diskless guest uses the OpenVR lifecycle host and the PICO server
+fixture's synthetic IMU and station. Each child starts with SLAM enabled.
+Missing calibration must stop setup before VIT. With four invented
+calibrations, Basalt must initialize even when its tuning file is missing.
+Only the complete case should report loading `pico4-vio.json`. Neither
+calibrated case has camera devices: require capture failure, VIO shutdown
+and zero frame sets. All cases require changing valid headset orientation,
+deactivation, cleanup and normal child exit. Check the script exit status;
+the guest marker alone does not verify the tracker logs.
+
+This checks fallback, not positional tracking. The [direct VIT test](BASALT_VIT.md)
+exercises estimator motion separately.
+
 ### Headset key fixture
 
 Use a private scratch directory on Linux, the Phoenix `Image`, restored
