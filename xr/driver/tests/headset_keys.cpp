@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/input.h>
+#include <math.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -19,6 +20,7 @@
 #include "pico4_ssc.h"
 #include "pico4_station.h"
 #include <openvr/openvr_driver.h>
+#include "hand_controls.hpp"
 
 static void headset_property(uint64_t, const vr::PropertyWrite_t &);
 static void headset_component(uint64_t, const char *, uint64_t);
@@ -30,6 +32,7 @@ static void *hmd, *provider;
 static float frequency, rates[2];
 static bool runtime_change;
 static void headset_property(uint64_t container, const vr::PropertyWrite_t &p) {
+    if (p.prop == vr::Prop_ControllerRoleHint_Int32) controls::role(container, p);
     if (container != 1) return; // HMD index zero maps to property container one.
     auto capture = [&](auto &value, vr::PropertyTypeTag_t tag) {
         assert(p.writeType == vr::PropertyWrite_Set && p.unTag == tag);
@@ -84,12 +87,14 @@ static uint64_t handles[3];
 static const char *names[] = {"/input/volume_up/click", "/input/volume_down/click",
                               "/input/head_control/click"};
 static void headset_component(uint64_t c, const char *name, uint64_t handle) {
+    controls::component(c, name, handle, controls::Button);
     if (c == 1) {
         for (int i = 0; i < 3; ++i)
             if (!strcmp(name, names[i])) handles[i] = handle;
     }
 }
 static void headset_update(uint64_t handle, bool down) {
+    controls::update(handle, down, controls::Button);
     for (int i = 0; i < 3; ++i) {
         if (handles[i] != handle) continue;
         printf("IVRDriverInput_003 %s %d\n", names[i], down);
@@ -102,7 +107,10 @@ static void headset_update(uint64_t handle, bool down) {
 extern "C" {
 bool frico_lifecycle_registered(const void *, const char *, int kind, void *device) {
     if (kind == 1) hmd = device;
-    else if (kind == 2) ++hands;
+    else if (kind == 2) {
+        assert(hands < 2);
+        controls::devices[hands++] = device;
+    }
     return true;
 }
 void frico_lifecycle_pose(const void *, uint32_t, const LifecyclePose *) {}
@@ -137,7 +145,9 @@ int pico4_ssc_find(pico4_ssc *, const char *name, pico4_ssc_suid *out, int) {
 }
 int pico4_ssc_enable(pico4_ssc *, const pico4_ssc_suid *, float) { return 0; }
 int pico4_ssc_disable(pico4_ssc *, const pico4_ssc_suid *) { return 0; }
-int pico4_ssc_read(pico4_ssc *, int, pico4_ssc_sample *, int) { usleep(10000); return 0; }
+int pico4_ssc_read(pico4_ssc *, int, pico4_ssc_sample *out, int count) {
+    return controls::read(out, count);
+}
 int pico4_station_open(pico4_station **out, const char *) {
     *out = reinterpret_cast<pico4_station *>(&connected);
     return 0;
@@ -154,7 +164,7 @@ int pico4_station_control_open(pico4_station_control **, const char *, struct pi
 }
 void pico4_station_get_controller(pico4_station *, pico4_station_hand hand, pico4_station_controller *out) {
     *out = {};
-    out->connected = __atomic_load_n(&connected, __ATOMIC_SEQ_CST) == hand;
+    out->connected = (__atomic_load_n(&connected, __ATOMIC_SEQ_CST) & hand) != 0;
 }
 
 // No ioctl is forwarded. Only synthetic FIFOs implement evdev capabilities.
@@ -204,6 +214,89 @@ static void expect(unsigned mask, unsigned held) {
     abort();
 }
 
+namespace controls {
+// Expected values in public OpenVR path order, independent of the packet layout.
+struct State { float values[10]; };
+static bool matches(int side, const State &expected, bool diagnose) {
+    const char *paths[] = {
+        side ? "/input/a/click" : "/input/x/click", side ? "/input/b/click" : "/input/y/click",
+        "/input/system/click", "/input/trigger/click", "/input/grip/click", "/input/joystick/click",
+        "/input/trigger/value", "/input/grip/value", "/input/joystick/x", "/input/joystick/y",
+    };
+    for (int i = 0; i < 10; ++i) {
+        const auto &in = inputs[find(side, paths[i], i < 6 ? Button : Scalar)];
+        if (!in.seen || !(fabsf(in.value - expected.values[i]) < 0.00001f)) {
+            if (diagnose) printf("HAND side=%d %s seen=%d actual=%g expected=%g\n",
+                                 side, paths[i], in.seen, in.value, expected.values[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
+static void check(int n, State left, State right) {
+    __atomic_store_n(&phase, n, __ATOMIC_RELEASE);
+    for (int i = 0; i < 150; ++i) {
+        usleep(10000);
+        for (auto &in : inputs) in.seen = false;
+        frico_lifecycle_frame(provider);
+        if (matches(0, left, i == 149) && matches(1, right, i == 149)) {
+            printf("HAND phase=%d both matched\n", n);
+            return;
+        }
+    }
+    abort();
+}
+
+static void feedback(int side, float amplitude, float seconds, unsigned strength, unsigned ms) {
+    unsigned before = calls;
+    pending.eventType = vr::VREvent_Input_HapticVibration;
+    pending.trackedDeviceIndex = side < 0 ? 0 : containers[side] - 1;
+    pending.data.hapticVibration = {side < 0 ? 1 : containers[side], outputs[side == 1],
+                                   seconds, 100.f, amplitude};
+    frico_lifecycle_frame(provider);
+    assert(!pending.eventType);
+    if (side < 0) {
+        assert(calls == before);
+        return;
+    }
+    printf("HAND inert target=%d level=%u ms=%u\n", target, level, duration);
+    assert(calls == before + 1 && level == strength && duration == ms);
+    assert(target == (side ? PICO4_STATION_HAND_RIGHT : PICO4_STATION_HAND_LEFT));
+}
+
+static void exercise_hands() {
+    __atomic_store_n(&connected, 3, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 2; ++i) assert(frico_lifecycle_activate(devices[i], i + 1) == 0);
+    assert(containers[0] && containers[1] && containers[0] != containers[1]);
+    for (int i = 0; i < 2; ++i) {
+        outputs[i] = find(i, "/output/haptic", Output);
+        for (const auto &in : inputs) {
+            if (in.container != containers[i]) continue;
+            assert(strcmp(in.path, i ? "/input/x/click" : "/input/a/click"));
+            assert(strcmp(in.path, i ? "/input/y/click" : "/input/b/click"));
+        }
+    }
+    check(0, {}, {});
+    check(1, {{1,0,1,1,0,0, .2f,.8f,1,-1}}, {});
+    check(2, {{0,1,0,0,1,1, .6f,.4f,0,1}}, {});
+    check(0, {}, {});
+    check(3, {}, {{0,1,1,0,1,0, .8f,.2f,-1,0}});
+    check(4, {}, {{1,0,0,1,0,1, .4f,.6f,0,-1}});
+    check(5, {{1,0,0,0,0,1, 1,0,0,0}}, {{0,1,0,1,0,0, 0,1,1,0}});
+    check(6, {{0,0,1,0,1,0, 0,1,-1,0}}, {{0,0,1,0,0,1, 1,0,0,1}});
+    check(0, {}, {});
+    feedback(-1, .5f, .125f, 0, 0); // HMD container must not dispatch.
+    feedback(0, .5f, .125f, 127, 125);
+    feedback(1, 1.f, 0.f, 255, 10);
+    feedback(0, 0.f, .125f, 0, 0);
+    check(0, {}, {});
+    assert(calls == 3);
+    __atomic_store_n(&phase, -1, __ATOMIC_RELEASE);
+    for (auto *device : devices) frico_lifecycle_deactivate(device);
+}
+} // namespace controls
+
 static void exercise(const void *, void *context) {
     int init = frico_lifecycle_init(provider, context);
     printf("Init=%d hmd=%d hands=%d ble lookups=%d\n", init, !!hmd, hands, lookups);
@@ -248,9 +341,11 @@ static void exercise(const void *, void *context) {
         __atomic_store_n(&connected, 0, __ATOMIC_SEQ_CST);
         expect(4, 3);
         key(0, 1); expect(5, 3); key(0, 0); expect(4, 3);
+        controls::exercise_hands();
     }
     frico_lifecycle_deactivate(hmd);
     frico_lifecycle_cleanup(provider);
+    assert(controls::calls == (ble ? 3u : 0u));
 }
 
 int main() {

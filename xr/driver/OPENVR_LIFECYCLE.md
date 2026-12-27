@@ -73,6 +73,21 @@ checks that `Prop_DisplayAvailableFrameRates_Float_Array` advertises both.
 These are driver declarations. The fixture does not select a connector,
 switch refresh rates or present a frame.
 
+With `ble_mcu` available, the same guest activates both registered controllers.
+It supplies synthetic key records through `pico4_ssc_read`, leaving the
+plugin's packet decoder and OpenVR mapping in place. The host associates
+each property container with its reported hand role. Each matching frame
+must supply fresh boolean and scalar callbacks for both hands: X/Y or A/B,
+system, trigger, grip and stick clicks, trigger and grip values and both
+stick axes. The sequence covers isolated hands, simultaneous changes and
+release to neutral.
+
+The host also queues `VREvent_Input_HapticVibration` events for the registered
+outputs. An inert `pico4_station_motor` records hand, level and duration.
+The check ends before station transport or physical motor scaling. It
+does not exercise radio traffic, tracking, application bindings or hardware.
+Keep the OpenXR smoke separate and free of haptic requests.
+
 For an independent public client, kernel evdev input and sensor loss under
 the installed Valve server, see the [private server test](PICO_SERVER.md).
 
