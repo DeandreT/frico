@@ -8,17 +8,20 @@ import hashlib
 import lzma
 import os
 from pathlib import Path
+import random
 import re
 import stat
 import struct
 import subprocess
 import tempfile
+import time
 
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 from installer import inspected_plan
 from lun_guest import MIB, ROLES, VERSION, archive, check_guest
 
 HERE = Path(__file__).resolve().parent
+USERDATA = {16 << 30: (16 << 30) + MIB, 106 << 30: 113_885_650_944}
 DRIVER = "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a"
 BASALT = "499e8baebf3540b2c938c4d52c60ef1e91523b9e337306d25b8a8d84dd4c24bd"
 
@@ -28,11 +31,30 @@ def require(ok: bool, why: str) -> None:
         raise RuntimeError(why)
 
 
+def clone(source: int, dest: int, length: int, offset: int = 0) -> None:
+    # Linux FICLONERANGE. Both files are private regular fixture files.
+    fcntl.ioctl(dest, 0x4020940D, struct.pack("qQQQ", source, MIB, length, offset))
+
+
+def prefill(path: Path, length: int) -> None:
+    # Share a single incompressible seed rather than writing a full LUN.
+    # Every byte is nonzero, including the final fractional MiB.
+    block = random.Random(680).randbytes(MIB).replace(b"\0", b"\xa0")
+    span = min(128 * MIB, length)
+    with path.open("r+b") as disk:
+        disk.seek(MIB)
+        for pos in range(0, span, MIB):
+            disk.write(block[: span - pos])
+        disk.flush()
+        for pos in range(span, length, span):
+            clone(disk.fileno(), disk.fileno(), min(span, length - pos), MIB + pos)
+
+
 def disks(work: Path, size: int) -> list[Path]:
     paths = []
     rows = []
     for i, role in enumerate(ROLES):
-        length = {"userdata": size + MIB, "boot": 96 * MIB}.get(role, 2 * MIB)
+        length = {"userdata": USERDATA[size], "boot": 96 * MIB}.get(role, 2 * MIB)
         disk = work / f"lun{i}.raw"
         with disk.open("xb") as f:
             f.truncate(length + 2 * MIB)
@@ -50,11 +72,12 @@ def disks(work: Path, size: int) -> list[Path]:
             check=True,
             stdout=subprocess.DEVNULL,
         )
-        with disk.open("r+b") as f:
-            f.seek(MIB)
-            pattern = bytes([0xA0 + i]) * MIB
-            for _ in range(length // MIB):
-                f.write(pattern)
+        if role == "userdata":
+            prefill(disk, length)
+        else:
+            with disk.open("r+b") as f:
+                f.seek(MIB)
+                f.write(bytes([0xA0 + i]) * length)
         paths.append(disk)
         label = "other" if role == "bootbak" else role
         rows.append(f"sd{chr(97 + i)} 1 2048 {length // 512} {label}\n")
@@ -286,11 +309,8 @@ def vm(kernel: Path, paths: list[Path], init: Path, phase: str) -> list[str]:
 
 def journal(work: Path, size: int) -> None:
     part = work / "detached.ext4"
-    # Linux FICLONERANGE: take a detached readback without another 16 GiB write.
     with (work / "lun0.raw").open("rb") as source, part.open("xb") as dest:
-        fcntl.ioctl(
-            dest, 0x4020940D, struct.pack("qQQQ", source.fileno(), MIB, size, 0)
-        )
+        clone(source.fileno(), dest.fileno(), size)
     require(part.stat().st_size == size, "short detached partition")
     header = subprocess.check_output(["dumpe2fs", "-h", part], text=True)
     require(
@@ -307,17 +327,41 @@ def exercise(
 ) -> None:
     size = (media / "state.ext4").stat().st_size
     boot = (media / "boot.img").stat().st_size
-    require(size == 16 << 30 and 0 < boot <= 96 * MIB, "expected fresh 16 GiB pair")
+    require(
+        size in USERDATA and 0 < boot <= 96 * MIB, "expected fresh 16 or 106 GiB pair"
+    )
     paths = disks(work, size)
-    before = guards(paths, size, boot)
     raw = inspected_plan(media, root, work / "geometry.txt", False)
+    handoff(work, media, kernel, helper, client, paths, raw)
+
+
+def handoff(
+    work: Path,
+    media: Path,
+    kernel: Path,
+    helper: Path,
+    client: Path,
+    paths: list[Path],
+    raw: bytes,
+) -> None:
+    size = (media / "state.ext4").stat().st_size
+    boot = (media / "boot.img").stat().st_size
+    before = guards(paths, size, boot)
     transfer(work, media, client)
     ramdisk = read_boot(paths[4], media)
     require(guards(paths, size, boot) == before, "loopback changed guards")
     init = work / "check.gz"
     init.write_bytes(archive(kernel, helper, raw))
-    check_guest(vm(kernel, paths, init, ""), work, "complete", timeout=900)
-    print("Pre-mount verifier passed", flush=True)
+    # Scale only the guest harness's scan budget at the same minimum rate.
+    started = time.monotonic()
+    check_guest(
+        vm(kernel, paths, init, ""), work, "complete", timeout=900 * (size >> 30) // 16
+    )
+    print(f"Pre-mount verifier passed in {time.monotonic() - started:.1f}s", flush=True)
+    require(
+        guards(paths, size, boot) == before and read_boot(paths[4], media) == ramdisk,
+        "verifier changed guards or boot",
+    )
     init = work / "installed.gz"
     init.write_bytes(ramdisk + prelude(kernel))
     for phase, marker in [
