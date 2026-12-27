@@ -45,6 +45,7 @@ def read_pad(
     *,
     runtime: bool = False,
     windows: bool = False,
+    held: bool = False,
 ) -> None:
     if runtime:
         node = Path(os.environ["FRICO_EVENT"])
@@ -63,7 +64,7 @@ def read_pad(
         signal("OPEN")
         frames = []
         changes: list[tuple[int, int, int]] = []
-        while len(frames) < 3:
+        while len(frames) < (1 if held else 3):
             if not select.select([reader], [], [], 100 if windows else 10)[0]:
                 raise TimeoutError("missing gamepad frame")
             for _, _, kind, code, value in EVENT.iter_unpack(
@@ -74,15 +75,16 @@ def read_pad(
                 elif kind == 0 and code == 0:
                     frames.append(sorted(changes))
                     changes = []
-        print("EVDEV", frames)
-        if frames != [
+        print(f"EVDEV {frames}")
+        expected = [
             [(1, 304, 1), (3, 0, 127), (3, 1, -127)],
             [(1, 304, 0), (3, 0, -127), (3, 1, 127)],
             [(3, 0, 0), (3, 1, 0)],
-        ]:
+        ]
+        if frames != (expected[:1] if held else expected):
             raise RuntimeError("unexpected button, stick or release events")
-        signal("CENTERED")
-        if runtime:
+        signal("HELD" if held else "CENTERED")
+        if runtime and not held:
             return
         poller = select.poll()
         poller.register(reader, select.POLLHUP)
@@ -99,6 +101,8 @@ def read_pad(
         else:
             raise RuntimeError("evdev still live after destroy")
         print("REMOVED")
+        if held:
+            signal("GONE")
 
 
 def seat_node(peer: str) -> Path:

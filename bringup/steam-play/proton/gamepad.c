@@ -6,6 +6,8 @@
 #include <dinput.h>
 #include <xinput.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static IDirectInput8A *input;
 static IDirectInputDevice8A *pad;
@@ -26,8 +28,18 @@ static BOOL CALLBACK found(const DIDEVICEINSTANCEA *instance, void *unused) {
     return DIENUM_CONTINUE;
 }
 
+static int mark(const char *path) {
+    HANDLE marker = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (marker == INVALID_HANDLE_VALUE) return 40;
+    CloseHandle(marker);
+    return 0;
+}
+
 int main(void) {
-    const char *markers[] = {"C:\\idle", "C:\\pressed", "C:\\released", "C:\\centered"};
+    const char *markers[] = {"C:\\idle", "C:\\pressed", "C:\\released", "C:\\centered",
+                             "C:\\back-idle", "C:\\back-pressed", "C:\\back-released", "C:\\back-centered"};
+    const char *mode = getenv("FRICO_HOT");
+    int hot = mode && !strcmp(mode, "1");
     const LONG axes[] = {0, 32767, -32768, 0};
     logfile = fopen("C:\\pad.log", "w");
     if (!logfile) return 10;
@@ -36,7 +48,9 @@ int main(void) {
                                     &IID_IDirectInput8A, (void **)&input, NULL);
     fprintf(logfile, "DirectInput8Create %08lx\n", (DWORD)hr);
     int use_xinput = -1;
-    for (int step = 0; step < 4; ++step) {
+    for (int index = 0; index < (hot ? 8 : 4); ++index) {
+        int step = index % 4;
+        if (hot) fprintf(logfile, "client %lu index %d\n", GetCurrentProcessId(), index);
         ULONGLONG start = GetTickCount64();
         LONG previous = 99999;
         int last_button = -1;
@@ -46,7 +60,7 @@ int main(void) {
                 XINPUT_STATE state;
                 DWORD status = XInputGetState(0, &state);
                 if (status == ERROR_SUCCESS) use_xinput = 1;
-                else if (SUCCEEDED(hr)) {
+                else if (!hot && SUCCEEDED(hr)) {
                     IDirectInput8_EnumDevices(input, DI8DEVCLASS_GAMECTRL, found, NULL, DIEDFL_ATTACHEDONLY);
                     if (pad) use_xinput = 0;
                 }
@@ -58,7 +72,12 @@ int main(void) {
             int button;
             if (use_xinput) {
                 XINPUT_STATE state;
-                if (XInputGetState(0, &state)) return 30;
+                DWORD status = XInputGetState(0, &state);
+                if (index == 4 && status == ERROR_DEVICE_NOT_CONNECTED) {
+                    Sleep(50);
+                    continue;
+                }
+                if (status) return 30;
                 x = state.Gamepad.sThumbLX;
                 button = !!(state.Gamepad.wButtons & XINPUT_GAMEPAD_A);
             } else {
@@ -80,9 +99,22 @@ int main(void) {
             if (match && button == (step == 1)) break;
             Sleep(50);
         }
-        HANDLE marker = CreateFileA(markers[step], GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
-        if (marker == INVALID_HANDLE_VALUE) return 40;
-        CloseHandle(marker);
+        if (mark(markers[index])) return 40;
+        if (hot && index == 1) {
+            ULONGLONG deadline = GetTickCount64() + 45000;
+            for (;;) {
+                XINPUT_STATE state;
+                DWORD status = XInputGetState(0, &state);
+                if (status == ERROR_DEVICE_NOT_CONNECTED) {
+                    fprintf(logfile, "XInput slot 0 disconnected %lu\n", status);
+                    break;
+                }
+                if (status || GetTickCount64() >= deadline) return 32;
+                Sleep(50);
+            }
+            if (mark("C:\\disconnected")) return 40;
+            index = 3;  // Resume with an unpressed neutral sample.
+        }
     }
     if (pad) {
         IDirectInputDevice8_Unacquire(pad);

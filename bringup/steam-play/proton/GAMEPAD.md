@@ -80,6 +80,30 @@ evdev hangup and guest home unmount. A successful XInput read does not
 qualify DirectInput, Steam Input or a physical controller. Retire the
 private disk copy, prefix, bond state, guest logs and binaries after review.
 
+### Disconnect while the Windows client holds A
+
+Add `--hot-return` to the bonded guest invocation above. Use a fresh
+runtime copy and the same `-DFRICO_HOGP` build. The cold boot still
+requires automatic connection before launching the client. In this mode
+the client uses XInput slot 0 throughout and logs its Windows process ID.
+
+The peripheral stops advertising and disconnects after the client and
+both Linux readers see A pressed at positive X. Require both old handles
+to hang up and return `ENODEV`, the old event node to disappear, and
+XInput to report `ERROR_DEVICE_NOT_CONNECTED` (1167). The guest resets
+the peripheral report to neutral while disconnected, then advertises
+again. A bonded subscription can survive without a second `StartNotify`.
+
+Check that the same peer returns automatically. The native reader finds
+the new joystick by peer address and passes its current node and device
+number to the container reader. Linux may reuse both. Require fresh
+neutral, press, opposite stick with release and center from the same PE
+process, with matching reports in both readers. Inspect `back-centered`,
+client and helper exits, passive drain, final disconnect and unmount as
+above. This is a peripheral-initiated disconnect in an offline Debian
+guest; physical radio loss and installed Phoenix service timing remain
+separate.
+
 ## Cold application launch on installed Phoenix
 
 Follow the [installed Phoenix variant](PERSISTENCE.md#installed-phoenix-variant)
