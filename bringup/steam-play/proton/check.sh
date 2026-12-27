@@ -201,7 +201,23 @@ PY
     if [[ ${FRICO_HOGP:-} == cold ]]; then
         python3 -Bu - <<'PY' &
 from pathlib import Path
+import os
+import time
 import pad
+if os.getenv("FRICO_HOT") == "1":
+    pad.read_pad(runtime=True, windows=True, held=True, signal=lambda state: Path("container-" + state).touch())
+    for _ in range(900):
+        if Path("replacement").is_file():
+            break
+        if Path("wrapper-done").exists():
+            raise SystemExit("Client ended during disconnect")
+        time.sleep(0.1)
+    name, number = Path("replacement").read_text().split()
+    if not name.startswith("event") or not name[5:].isdigit():
+        raise SystemExit("Invalid event node")
+    os.environ.update(FRICO_EVENT="/dev/input/" + name, FRICO_RDEV=number)
+    pad.read_pad(runtime=True, windows=True, signal=lambda state: Path("back-" + state).touch())
+    raise SystemExit(0)
 pad.read_pad(runtime=True, windows=True, signal=lambda state: Path("container-" + state).touch())
 PY
         observer=$!
@@ -220,12 +236,20 @@ PY
     echo GAMEPAD-DRAINED
     if [[ ${FRICO_HOGP:-} == cold ]]; then
         touch wrapper-done
-        wait "$observer"
-        [[ -f container-CENTERED ]]
+        wait "$observer" || rc=1
+        if [[ ${FRICO_HOT:-} == 1 ]]; then
+            [[ -f back-CENTERED && -f container-GONE ]] || rc=1
+        else
+            [[ -f container-CENTERED ]] || rc=1
+        fi
     fi
     grep -HiE 'err:|Loaded .*\\(steam|gamepad)\.exe|Running command|exit_code .*process_exiting 1|IoSetDeviceInterfaceState.*IG_|(Loaded|Unloaded module) .*\\(winebus|winexinput)\.sys|process_send_start_message .*L"(PlugPlay|winebus|wineusb|winebth)"|service_start returning|starting service group|service_handler shutting down|service group .*stopped|control dispatcher exited' "${logs[@]}" "$3.log" || :
     cat "$WINEPREFIX/drive_c/pad.log"
-    [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]
+    if [[ ${FRICO_HOT:-} == 1 ]]; then
+        [[ $rc == 0 && -f $WINEPREFIX/drive_c/back-centered ]]
+    else
+        [[ $rc == 0 && -f $WINEPREFIX/drive_c/centered ]]
+    fi
     exit 0
 fi
 if [[ ${3:-} == pref-write || ${3:-} == pref-read ]]; then

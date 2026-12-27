@@ -190,6 +190,11 @@ def check_h4(lines: list[str], phase: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--hot-return",
+        action="store_true",
+        help="Disconnect and return during the same Proton client",
+    )
+    parser.add_argument(
         "--proton", type=Path, help="Private HOGP gamepad.exe and fresh home.ext4"
     )
     mode = parser.add_mutually_exclusive_group()
@@ -209,6 +214,8 @@ def main() -> None:
     for name in ("frame", "kernel", "pico", "radios", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
+    if args.hot_return and not args.proton:
+        parser.error("--hot-return requires --proton")
     if args.proton and not args.btvirt:
         parser.error("--proton requires --btvirt")
     work: Path = args.work.resolve()
@@ -282,6 +289,7 @@ def main() -> None:
                         "console=ttyAMA0 loglevel=4 panic=-1 fstab=no systemd.gpt_auto=no "
                         f"systemd.unit=multi-user.target systemd.wants={target}.service "
                         f"systemd.log_color=no {prefix.lower()}.phase={phase}"
+                        + (" hogp.hot=1" if args.hot_return and extra else "")
                     ),
                     "-drive",
                     f"if=none,id=frame,file={frame},format=raw,readonly=on",
