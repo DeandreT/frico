@@ -102,6 +102,51 @@ pub(crate) fn receive(input: &mut File, length: u64, pin: &str) -> io::Result<St
     Ok(root)
 }
 
+pub(crate) fn has_bootloader(modes: &[u8]) -> bool {
+    modes
+        .strip_suffix(b"\0")
+        .unwrap_or(modes)
+        .split(u8::is_ascii_whitespace)
+        .any(|mode| mode == b"bootloader")
+}
+
+pub(crate) fn phoenix_return_supported() -> bool {
+    fs::read("/sys/firmware/devicetree/base/compatible")
+        .is_ok_and(|dt| dt == b"pico,phoenix\0qcom,sm8250\0")
+        && fs::read("/sys/class/reboot-mode/qcom-pon/reboot_modes")
+            .is_ok_and(|modes| has_bootloader(&modes))
+}
+
+// Close the transfer descriptor before asking the kernel to restart. The
+// persistent path and failures after the handoff never enter this function.
+pub(crate) fn stream_root(
+    length: u64,
+    pin: &str,
+    open: impl FnOnce(&str) -> io::Result<File>,
+) -> io::Result<String> {
+    open(pin).and_then(|mut input| receive(&mut input, length, pin))
+}
+
+// Only pass the outcome of the initial transfer here. Other stop reasons
+// must propagate directly to power_off, even when the transfer also failed.
+pub(crate) fn stream_failure(error: io::Error, supported: impl FnOnce() -> bool) -> io::Error {
+    if cfg!(feature = "trial-stream-return") && supported() {
+        eprintln!("phoenix-root: transfer failed: {error}; requesting bootloader");
+        // SAFETY: initramfs PID 1, fixed Linux reboot ABI and static C string.
+        // If the syscall returns, propagate the error to the power-off path.
+        unsafe {
+            libc::syscall(
+                libc::SYS_reboot,
+                libc::LINUX_REBOOT_MAGIC1,
+                libc::LINUX_REBOOT_MAGIC2,
+                libc::LINUX_REBOOT_CMD_RESTART2,
+                c"bootloader".as_ptr(),
+            );
+        }
+    }
+    error
+}
+
 fn boot() -> io::Result<()> {
     for (kind, path) in [
         ("devtmpfs", "/dev"),
@@ -148,8 +193,10 @@ fn boot() -> io::Result<()> {
         storage::open(&fs::read_to_string("/state.spec")?, length)?
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
-        let mut input = transport::open(pin)?;
-        let root = receive(&mut input, length, pin)?;
+        let root = match stream_root(length, pin, transport::open) {
+            Ok(root) => root,
+            Err(error) => return Err(stream_failure(error, phoenix_return_supported)),
+        };
         eprintln!("phoenix-root: verified {pin}");
         mount("tmpfs", "/ram", "tmpfs", 0, "mode=0755,size=3G")?;
         root
@@ -233,7 +280,11 @@ fn boot() -> io::Result<()> {
 
 fn main() {
     assert_eq!(std::process::id(), 1, "initramfs PID 1 only");
-    if let Err(e) = boot() {
+    power_off(boot());
+}
+
+pub(crate) fn power_off(result: io::Result<()>) -> ! {
+    if let Err(e) = result {
         eprintln!("phoenix-root: stopped: {e}");
     }
     // SAFETY: only PID 1 on a failed boot reaches this point.
@@ -248,6 +299,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_mode_is_a_whole_token() {
+        assert!(has_bootloader(b"recovery bootloader\n\0"));
+        assert!(has_bootloader(b"bootloader normal\n"));
+        assert!(!has_bootloader(b"reboot-bootloader bootloader-extra\n"));
+        assert!(!has_bootloader(b""));
+    }
+
+    #[test]
+    fn failed_greeting_reaches_the_same_power_off_fallback() {
+        let error =
+            stream_root(4096, "pin", |_| Err(io::ErrorKind::UnexpectedEof.into())).unwrap_err();
+        let error = stream_failure(error, || {
+            assert!(cfg!(feature = "trial-stream-return"));
+            false
+        });
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
     #[test]
     fn exact_bytes_only() {
         let data = vec![17u8; 266240];
