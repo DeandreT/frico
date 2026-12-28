@@ -169,6 +169,15 @@ fn arm_display(root: &std::path::Path, volatile_frame: bool) -> io::Result<()> {
     file.set_permissions(fs::Permissions::from_mode(0o444))
 }
 
+fn installed_root(
+    supply: &'static std::path::Path,
+    open: impl FnOnce() -> io::Result<String>,
+) -> io::Result<(String, battery::Monitor)> {
+    // Discovery and first-boot verity construction can both block PID 1.
+    let monitor = battery::Monitor::start(supply);
+    Ok((open()?, monitor))
+}
+
 fn boot() -> io::Result<()> {
     for (kind, path) in [
         ("devtmpfs", "/dev"),
@@ -210,17 +219,20 @@ fn boot() -> io::Result<()> {
         "root size",
     )?;
     let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    let supply = std::path::Path::new("/sys/class/power_supply/battery");
     let mut monitor = None;
     let root = if persistent {
         require(kind == "btrfs", "persistent root format")?;
-        storage::open(&fs::read_to_string("/state.spec")?, length)?
+        let (root, guard) = installed_root(supply, || {
+            storage::open(&fs::read_to_string("/state.spec")?, length)
+        })?;
+        monitor = Some(guard);
+        root
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
         let root = match stream_root(length, pin, |pin| {
             transport::open(pin, || {
-                monitor = Some(battery::Monitor::start(std::path::Path::new(
-                    "/sys/class/power_supply/battery",
-                )));
+                monitor = Some(battery::Monitor::start(supply));
             })
         }) {
             Ok(root) => root,
@@ -318,6 +330,7 @@ fn main() {
     power_off(boot());
 }
 
+#[cfg(not(test))]
 pub(crate) fn power_off(result: io::Result<()>) -> ! {
     if let Err(e) = result {
         eprintln!("phoenix-root: stopped: {e}");
@@ -330,6 +343,11 @@ pub(crate) fn power_off(result: io::Result<()>) -> ! {
         std::thread::park();
     }
 }
+
+#[cfg(test)]
+mod installed_tests;
+#[cfg(test)]
+pub(crate) use installed_tests::power_off;
 
 #[cfg(test)]
 mod tests {

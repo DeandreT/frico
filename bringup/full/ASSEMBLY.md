@@ -100,8 +100,8 @@ Both home profiles use [restartable Steam repair](../steam-repair/README.md).
 The packer merges these trees above the board, which sits above Frame.
 Conflicting supplemental files fail even if listed last. Keep symlinks and
 execute bits. Build PID 1 from the same checkout: it releases the installed
-staging mounts before switching roots and monitors the battery during USB
-startup. The Btrfs packer lets PipeWire start before SteamVR. The
+staging mounts before switching roots and monitors the battery during both
+installed and USB startup. The Btrfs packer lets PipeWire start before SteamVR. The
 [audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
 explicit microphone mute across wear transitions.
 
