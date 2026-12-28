@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
-pub const START: &[u8] = b"FRICO_PRESERVE_1\n";
+pub const START: &[u8; 17] = b"FRICO_PRESERVE_1\n";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Phase {
@@ -126,6 +126,16 @@ pub fn session(
     stop: fn(Phase) -> !,
     send: impl FnOnce(Port<'_>) -> io::Result<()>,
 ) -> Result<(), (Phase, io::Error)> {
+    session_with_start(file, limits, stop, START, send)
+}
+
+pub(crate) fn session_with_start<const N: usize>(
+    file: &File,
+    limits: Limits,
+    stop: fn(Phase) -> !,
+    start: &[u8; N],
+    send: impl FnOnce(Port<'_>) -> io::Result<()>,
+) -> Result<(), (Phase, io::Error)> {
     use Phase::*;
     let fd = file.as_raw_fd();
     // SAFETY: caller owns the dedicated raw tty until this session ends.
@@ -156,9 +166,9 @@ pub fn session(
         })
         .map_err(|e| (Greeting, e))?;
     let result = (|| {
-        let mut hello = [0; START.len()];
+        let mut hello = [0; N];
         port.read_exact(&mut hello)?;
-        if hello != START {
+        if &hello != start {
             return Err(io::ErrorKind::InvalidData.into());
         }
         port.phase = Stream;

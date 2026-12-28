@@ -4,7 +4,7 @@
 import argparse
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 from io import BufferedReader
 import json
@@ -19,6 +19,9 @@ import threading
 import time
 from typing import IO
 from unittest.mock import patch
+
+from continuity import Receipt
+import generated_observation as observation
 
 # The launcher adds bringup/install to PYTHONPATH for this fixture only.
 import lun_guest  # ty: ignore[import-not-found]
@@ -60,6 +63,10 @@ def startup(console: IO[bytes], log: bytearray) -> bytes:
 # Magic + wrapped key + length and authentication tag on every record.
 RECORDS = (len(geometry("012345")), 8, MIB, MIB, 32, 8)
 FULL = len(b"FRICO_UFS_V1\n") + 384 + sum(n + 4 + 16 for n in RECORDS)
+
+
+def full_size(case: str) -> int:
+    return FULL + (observation.SIZE + 20 if case.startswith("observe-") else 0)
 
 
 def check(ok: bool, what: str) -> None:
@@ -118,16 +125,18 @@ def relay(
     delivered = credits = 0
     withheld = case in ("blocked", "cut")
     end = time.monotonic() + 75
-    for byte in transport.START:
+    full = full_size(case)
+    greeting = observation.START if case.startswith("observe-") else transport.START
+    for byte in greeting:
         check(peer.recv(1) == bytes([byte]), "greeting")
-    wire.sendall(transport.START)
+    wire.sendall(greeting)
     while True:
         wire.settimeout(max(0, end - time.monotonic()))
         data = wire.recv(min(4093, WINDOW - delivered % WINDOW))
         if not data:
             break
-        check(delivered + len(data) <= (WINDOW if withheld else FULL), "excess traffic")
-        if case == "disconnect" and delivered + len(data) == FULL:
+        check(delivered + len(data) <= (WINDOW if withheld else full), "excess traffic")
+        if case.endswith("disconnect") and delivered + len(data) == full:
             peer.shutdown(socket.SHUT_RD)
         peer.sendall(data)
         delivered += len(data)
@@ -143,8 +152,8 @@ def relay(
                 check(retry.wait(4), "missing F1 retries")
                 waits.append(time.monotonic())
                 stimulus(guest, b"hot\n")
-        if delivered == FULL:
-            if case == "disconnect":
+        if delivered == full:
+            if case.endswith("disconnect"):
                 wire.close()
                 return delivered, credits
             check(peer.recv(1) == b".", "terminal receipt")
@@ -164,8 +173,16 @@ def receive_case(
     guest: subprocess.Popen[bytes],
     case: str,
     layout: bytes,
-) -> None:
-    expected = case in ("success", "late", "disconnect")
+    trial: observation.Trial | None,
+) -> tuple[str, bool] | None:
+    expected = case in (
+        "success",
+        "late",
+        "disconnect",
+        "observe-success",
+        "observe-disconnect",
+        "observe-mismatch",
+    )
     before = set(root.iterdir())
     events: list[str] = []
 
@@ -199,15 +216,27 @@ def receive_case(
     # Same scoped substitution as test_preservation_host.py. No change to
     # geometry validation, available-space margin, deadlines or real I/O.
     with (
+        ExitStack() as fixture,
         patch.object(preserve, "CAPACITY", len(PAYLOAD)),
         patch.object(os, "fsync", observe_sync),
         patch.object(hashlib, "file_digest", observe_digest),
     ):
+        if trial is not None:
+            fixture.enter_context(patch.object(transport, "START", observation.START))
+            fixture.enter_context(
+                patch.object(
+                    preserve,
+                    "_records",
+                    side_effect=lambda *a, **kw: trial.reader(
+                        receive._records(*a, **kw)
+                    ),
+                )
+            )
         try:
             pin, queued = transport.capture(
                 root, layout, stream, total=70, idle=30, greeting=10, receipt=8
             )
-            check(queued == (case != "disconnect"), "local receipt queue")
+            check(queued == (not case.endswith("disconnect")), "local receipt queue")
         except EOFError:
             check(
                 not expected and events == ["abort"] and set(root.iterdir()) == before,
@@ -234,6 +263,7 @@ def receive_case(
         "wrong manifest",
     )
     print(f"{case}: verified readback, receipt queued={queued}", flush=True)
+    return pin, queued
 
 
 def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
@@ -242,7 +272,12 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
     receive.prepare(root)
     public = (root / "overlay/usr/lib/frico/ufs-recipient.der").read_bytes()
     init = work / "init.gz"
-    init.write_bytes(lun_guest.archive(kernel, helper, preservation=public))
+    trial = observation.Trial(root) if case.startswith("observe-") else None
+    init.write_bytes(
+        lun_guest.archive(
+            kernel, helper, trial.plan if trial else None, preservation=public
+        )
+    )
     command, disks = lun_guest.machine(work, kernel, init, source_only=True)
     command[command.index("-append") + 1] += f" preserve={case} loglevel=7"
     diagnostics = bytearray()
@@ -289,8 +324,10 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                         cooling = pool.submit(fan_peer, fan, retry)
                         peer.settimeout(35)
                         layout = startup(guest.stdout, diagnostics)
+                        if trial:
+                            (trial.images / "geometry.txt").write_bytes(layout)
                         task = pool.submit(
-                            receive_case, root, host, guest, case, layout
+                            receive_case, root, host, guest, case, layout, trial
                         )
                         try:
                             delivered, credits = relay(
@@ -298,7 +335,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                             )
                         finally:
                             peer.close()
-                        task.result()
+                        backup = task.result()
                     check(guest.wait(timeout=12) == 0, "guest exit")
                     exited = time.monotonic()
                     frames = cooling.result()
@@ -344,10 +381,13 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
             f"{case}: last stimulus or stall to observed exit {exited - waits[-1]:.3f}s",
             flush=True,
         )
+    confirmed = b"PRESERVE receipt confirmed" in diagnostics
     check(
-        (b"PRESERVE emitted" in diagnostics) == (delivered == FULL)
-        and (b"PRESERVE receipt confirmed" in diagnostics) == (case == "success")
-        and (b"PRESERVE receipt disconnected" in diagnostics) == (case == "disconnect"),
+        (b"PRESERVE emitted" in diagnostics) == (delivered == full_size(case))
+        and confirmed == (case in ("success", "observe-success", "observe-mismatch"))
+        and (b"PRESERVE drift rejected" in diagnostics) == (case == "observe-drift")
+        and (b"PRESERVE receipt disconnected" in diagnostics)
+        == case.endswith("disconnect"),
         "terminal state",
     )
     check(
@@ -355,11 +395,23 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         "source release",
     )
     withheld = case in ("blocked", "cut")
-    size = WINDOW if withheld else FULL - (28 if case == "changed" else 0)
+    size = WINDOW if withheld else full_size(case)
+    if case in ("changed", "observe-drift"):
+        size = FULL - 28
     check(
         delivered == size and credits == (1 if withheld else (size - 1) // WINDOW),
         "wire totals",
     )
+    if trial is not None and backup is not None:
+        pin, queued = backup
+        receipt = (
+            Receipt.CONFIRMED
+            if confirmed
+            else Receipt.QUEUED
+            if queued
+            else Receipt.FAILED
+        )
+        trial.finish(root, layout, pin, receipt, case == "observe-mismatch")
     print(
         f"{case}: {delivered} bytes, {credits} credits ({int(withheld)} withheld), {len(frames)} fan frames, six disks unchanged",
         flush=True,
@@ -368,11 +420,17 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--generated-observation", action="store_true")
     for name in ("kernel", "helper", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    for case in ("success", "cut", "changed", "blocked", "late", "disconnect"):
+    cases = (
+        ("observe-success", "observe-drift", "observe-disconnect", "observe-mismatch")
+        if args.generated_observation
+        else ("success", "cut", "changed", "blocked", "late", "disconnect")
+    )
+    for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
                 Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve(), case

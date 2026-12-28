@@ -12,8 +12,12 @@ use std::sync::{
 
 #[path = "../../full/src/battery.rs"]
 mod battery;
+#[path = "lun/observation.rs"]
+mod observation;
 #[path = "../src/quiet.rs"]
 mod quiet;
+#[path = "../src/session_source.rs"]
+mod session_source;
 #[path = "../src/preservation_transport.rs"]
 mod transport;
 include!("lun/shared.rs");
@@ -111,38 +115,52 @@ fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
         idle: Duration::from_secs(22),
         receipt: Duration::from_secs(12),
     };
-    let result = transport::session(&port, limits, expired, |link| {
-        let result = source::session(
-            CheckedWriter(link, p),
-            link,
-            &layout,
-            &recipient,
-            rows,
-            || {
-                busy(claim(p))?;
-                let mut after = inventory::partitions(Path::new("/sys"), host)?;
-                if case == "changed" {
-                    let i = after
-                        .iter()
-                        .position(|q| q.role == "userdata")
-                        .ok_or_else(inventory::invalid)?;
-                    after[i].start += 8;
-                }
-                Ok(after)
-            },
-        );
+    let send = |link: transport::Port<'_>| {
+        let result = if case.starts_with("observe-") {
+            observation::send(host, rows, &layout, &recipient, link, case)
+        } else {
+            source::session(
+                CheckedWriter(link, p),
+                link,
+                &layout,
+                &recipient,
+                rows,
+                || {
+                    busy(claim(p))?;
+                    let mut after = inventory::partitions(Path::new("/sys"), host)?;
+                    if case == "changed" {
+                        let i = after
+                            .iter()
+                            .position(|q| q.role == "userdata")
+                            .ok_or_else(inventory::invalid)?;
+                        after[i].start += 8;
+                    }
+                    Ok(after)
+                },
+            )
+        };
         drop(claim(p)?);
         println!("PRESERVE reclaimed {case}");
         result?;
         println!("PRESERVE emitted");
         Ok(())
-    });
+    };
+    let result = if case.starts_with("observe-") {
+        transport::session_with_start(&port, limits, expired, observation::START, send)
+    } else {
+        transport::session(&port, limits, expired, send)
+    };
     use transport::Phase::{Receipt, Stream};
     match (case, result) {
-        ("success", Ok(())) => println!("PRESERVE receipt confirmed"),
+        ("success" | "observe-success" | "observe-mismatch", Ok(())) => {
+            println!("PRESERVE receipt confirmed")
+        }
+        ("observe-drift", Err((Stream, e))) if e.to_string() == "final link drift" => {
+            println!("PRESERVE drift rejected")
+        }
         ("cut", Err((Stream, e))) if e.kind() == io::ErrorKind::TimedOut => (),
         ("changed", Err((Stream, e))) if e.to_string() == "changed inventory" => (),
-        ("disconnect", Err((Receipt, e)))
+        ("disconnect" | "observe-disconnect", Err((Receipt, e)))
             if matches!(
                 e.kind(),
                 io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
@@ -190,14 +208,27 @@ fn main() -> io::Result<()> {
     require(
         matches!(
             case.as_str(),
-            "success" | "cut" | "changed" | "blocked" | "late" | "disconnect"
+            "success"
+                | "cut"
+                | "changed"
+                | "blocked"
+                | "late"
+                | "disconnect"
+                | "observe-success"
+                | "observe-mismatch"
+                | "observe-drift"
+                | "observe-disconnect"
         ),
         "unknown fixture",
     )?;
     quiet::check()?;
     let monitor = battery::Monitor::start(Path::new("/battery"));
     let result = (|| {
-        let rows = discover(&host, true)?;
+        let rows = if case.starts_with("observe-") {
+            fixture_rows(&host)?
+        } else {
+            discover(&host, true)?
+        };
         let (worker, samples) = cooling()?;
         let result = run(&host, &rows, &case);
         let stop = Instant::now();

@@ -129,7 +129,7 @@ fn measure(reader: impl Read, pin: &Record, buf: &mut [u8]) -> io::Result<Record
 pub(crate) fn observe(
     expected: &Evidence,
     mut scan: impl FnMut() -> io::Result<Inventory>,
-    emit: impl FnMut(&[u8]) -> io::Result<()>,
+    mut emit: impl FnMut(&Evidence, &[u8]) -> io::Result<()>,
 ) -> io::Result<Evidence> {
     let live = scan()?;
     let selected = select(&live, expected)?;
@@ -148,21 +148,22 @@ pub(crate) fn observe(
         }
         let current = scan()?;
         if current != live {
-            return Err(invalid());
+            return Err(io::Error::other("changed reference inventory"));
         }
         Ok((current.rows, records))
     };
     let user = source::Source::acquire(&live.rows, &expected.geometry)?;
     let (_, references) = verify()?;
-    // Source checks the held userdata descriptor after the terminal scan
-    // and before local completion. An interrupted sink yields no evidence.
-    user.capture(|| Ok(verify()?.0), emit)?;
-    Ok(Evidence {
+    // These measurements are provisional until capture calls the sink with
+    // complete, after remeasuring all references and checking the held fd.
+    let evidence = Evidence {
         geometry: geometry(&live.rows)?,
-        links: live.links,
+        links: live.links.clone(),
         references,
         userdata_bytes: source::select(&live.rows, &expected.geometry)?.sectors * 512,
-    })
+    };
+    user.capture(|| Ok(verify()?.0), |data| emit(&evidence, data))?;
+    Ok(evidence)
 }
 
 #[cfg(test)]
