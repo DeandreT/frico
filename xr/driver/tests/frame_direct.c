@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 #include <xf86drm.h>
@@ -30,9 +31,52 @@
 
 enum { W = 1280, H = 720, BYTES = W * H * 4 };
 
-int main(void) {
+static void coexist(void) {
+    const char *extensions[] = {"VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface",
+                                "VK_KHR_xlib_surface"};
+    VkInstance instance;
+    CHECK(vkCreateInstance(
+        &(VkInstanceCreateInfo){.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                                .pApplicationInfo =
+                                    &(VkApplicationInfo){.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                                                         .apiVersion = VK_API_VERSION_1_3},
+                                .enabledExtensionCount = 4,
+                                .ppEnabledExtensionNames = extensions},
+        NULL, &instance));
+    VkPhysicalDevice gpu;
+    uint32_t count = 1;
+    CHECK(vkEnumeratePhysicalDevices(instance, &count, &gpu));
+    REQUIRE(count == 1);
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gpu, &props);
+    printf("NESTED pid=%d Wayland XCB Xlib device=%s\n", getpid(), props.deviceName);
+    pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        execl("/run/direct", "direct", "--acquire", (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+    REQUIRE(fd >= 0 && drmIsMaster(fd));
+    close(fd);
+    vkDestroyInstance(instance, NULL);
+    puts("NESTED master available after release");
+}
+
+int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     REQUIRE(getuid() == 1000 && !access("/run/frico-display-guest", F_OK));
+    if (argc == 2 && !strcmp(argv[1], "--multi-client")) {
+        coexist();
+        return 0;
+    }
+    REQUIRE(argc == 1 || (argc == 2 && !strcmp(argv[1], "--acquire")));
+    // Check automatic master assignment before the display-enabled instance opens its own FD.
+    int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+    REQUIRE(fd >= 0 && drmIsMaster(fd));
+    printf("DIRECT master pid=%d\n", getpid());
     const char *extensions[] = {"VK_KHR_surface", "VK_KHR_display", "VK_EXT_direct_mode_display",
                                 "VK_EXT_acquire_drm_display"};
     VkInstance instance;
@@ -54,8 +98,6 @@ int main(void) {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
     printf("DIRECT device %s\n", props.deviceName);
-    int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
-    REQUIRE(fd >= 0 && drmIsMaster(fd));
     drmModeRes *res = drmModeGetResources(fd);
     REQUIRE(res && res->count_connectors == 1);
     drmModeConnector *conn = drmModeGetConnector(fd, res->connectors[0]);

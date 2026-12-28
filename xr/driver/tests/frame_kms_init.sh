@@ -47,8 +47,10 @@ else
 fi
 mount -t devpts devpts dev/pts
 chmod 1777 tmp tmp/.X11-unix dev/shm
-cp /session /reap run/
-if [ ! -f /selection.py ]; then cp /probe run/; fi
+if [ ! -f /multi-client ]; then
+    cp /session /reap run/
+    if [ ! -f /selection.py ]; then cp /probe run/; fi
+fi
 touch run/frico-display-guest
 if [ -f /pico_game_actions.json ] || [ -f /selection.py ]; then
     # Same synthetic sensor discovery boundary as pico_server_init.sh.
@@ -63,11 +65,13 @@ if [ -f /pico_game_actions.json ]; then
 else
     cp /lvp.json run/
     cp /extra/* usr/lib/
-    mv usr/lib/swrast_dri.so usr/lib/dri/
-    ln -sfn swrast_dri.so usr/lib/dri/zink_dri.so
+    if [ ! -f /multi-client ]; then
+        mv usr/lib/swrast_dri.so usr/lib/dri/
+        ln -sfn swrast_dri.so usr/lib/dri/zink_dri.so
+    fi
     chroot . /usr/bin/chown 1000:1000 /dev/dri/card0 /dev/dri/renderD128
 fi
-cp -a /board/* ./
+if [ ! -f /multi-client ]; then cp -a /board/* ./; fi
 chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000
 if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
 chroot . /usr/bin/chmod 700 /run/user/1000
@@ -77,11 +81,13 @@ if [ -f /selection.py ]; then
     touch run/direct-compositor
 elif [ -x /direct ]; then
     cp /direct run/direct
+    set --
+    if [ -f /multi-client ]; then set -- --multi-client; fi
     chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000 \
         VK_DRIVER_FILES=/run/lvp.json LP_NUM_THREADS=2 \
         /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
-        /usr/bin/timeout -k 2 75 /run/direct
-    if [ -f /direct-only ]; then exit 0; fi
+        /usr/bin/timeout -k 2 75 /run/direct "$@"
+    if [ -f /direct-only ] || [ -f /multi-client ]; then exit 0; fi
     rm -f run/scanout
     touch run/direct-compositor
 fi
