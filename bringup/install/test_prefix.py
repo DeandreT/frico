@@ -16,7 +16,7 @@ from guard_guest import ARMED, NORMAL, PREFIX_LAYOUT
 from installer import BLOCK, inspected_plan, plan
 from interrupted_guest import MIB, PAGE, SIZE
 from pack import wrap_boot
-from provision import embedded
+from provision import embedded, file_hash
 from sparse_peer import sparse
 from storage import reuse, verity_digest
 
@@ -52,7 +52,7 @@ def repack(media: Path, pin: bytes) -> None:
 
 def wrap_fixture(media: Path, spec: bytes) -> None:
     root = media / "seed/frame.btrfs"
-    root_spec = f"btrfs\n{root.stat().st_size}\n{hashlib.sha256(root.read_bytes()).hexdigest()}\n5\n"
+    root_spec = f"btrfs\n{root.stat().st_size}\n{file_hash(root)}\n5\n"
     entries = [
         CpioEntry(name, stat.S_IFREG | 0o400, value)
         for name, value in (("root.spec", root_spec.encode()), ("state.spec", spec))

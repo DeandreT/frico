@@ -6,6 +6,14 @@ use session_source::Inventory;
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
 
+fn sectors(lun: usize) -> u64 {
+    match lun {
+        0 => SECTORS,
+        4 => BOOT as u64 / 512,
+        _ => 4096,
+    }
+}
+
 fn canonical(mut raw: Inventory) -> io::Result<Inventory> {
     require(
         raw.rows.len() == 6
@@ -31,7 +39,7 @@ fn canonical(mut raw: Inventory) -> io::Result<Inventory> {
                 && p.index == 1
                 && p.start == 2048
                 && p.role == ROLES[i]
-                && p.sectors == if i == 0 { SECTORS } else { 4096 }
+                && p.sectors == sectors(i)
                 && !raw.rows[..i]
                     .iter()
                     .any(|q| q.dev == p.dev || q.node == p.node),
@@ -251,7 +259,7 @@ impl final_boot::Target for Disks {
     }
     fn commit_boot(&self, claim: &Claim, p: &Partition, bytes: &[u8]) -> io::Result<()> {
         require(
-            p.role == "boot" && bytes.len() == 2 * MIB && self.claim()? == *claim,
+            p.role == "boot" && bytes.len() == BOOT && self.claim()? == *claim,
             "boot claim",
         )?;
         let mut file = self.open(p, true)?;
@@ -280,7 +288,7 @@ mod tests {
                     disk,
                     index: 1,
                     start: 2048,
-                    sectors: if lun == 0 { SECTORS } else { 4096 },
+                    sectors: sectors(lun as usize),
                     role: ROLES[lun as usize].into(),
                     dev: format!("8:{i}"),
                 }
@@ -301,5 +309,8 @@ mod tests {
         let mut short = sample();
         short.rows[2].sectors -= 8;
         assert!(canonical(short).is_err());
+        let mut boot = sample();
+        boot.rows[4].sectors -= 8;
+        assert!(canonical(boot).is_err());
     }
 }
