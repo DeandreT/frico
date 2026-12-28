@@ -6,7 +6,7 @@ import stat
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import route
 
@@ -51,11 +51,12 @@ class Controls(unittest.TestCase):
         argv = put("/proc/42/cmdline", b"\0".join(map(os.fsencode, route.ARGS)) + b"\0")
         card = "/sys/class/drm/card3"
         link(card + "/device", "/pci")
-        for driver in ("virtio-pci", "virtio_gpu"):
-            path(driver).mkdir()
-        link("/pci/driver", "/virtio-pci")
-        link("/pci/virtio5/driver", "/virtio_gpu")
-        kind = put("/pci/virtio5/device", b"0x0010\n")
+        path("cirrus").mkdir()
+        link("/pci/driver", "/cirrus")
+        put("/pci/vendor", b"0x1013")
+        put("/pci/subsystem_vendor", b"0x1af4")
+        put("/pci/subsystem_device", b"0x1100")
+        kind = put("/pci/device", b"0x00b8\n")
         nodes = {}
         for i, node in enumerate(
             (card, "/sys/class/input/event9", "/sys/class/input/event2")
@@ -67,17 +68,26 @@ class Controls(unittest.TestCase):
             name = ("/dev/input/" if i else "/dev/dri/") + Path(node).name
             nodes[put(name, b"")] = os.makedev(7, i)
             link(f"/proc/42/fd/{i}", name)
-            put(f"/proc/42/fdinfo/{i}", b"flags:\t02\n")
+            put(f"/proc/42/fdinfo/{i}", f"flags:\t02\nino:\t{100 + i}\n".encode())
 
         original = Path.stat
+
+        replaced = False
+        stale_fd = False
 
         def fake_stat(p: Path, **kwargs: bool) -> os.stat_result | SimpleNamespace:
             if p == path("/proc/42"):
                 return SimpleNamespace(st_uid=1000)
-            if p.parent == path("/proc/42/fd"):
+            fd = p.parent == path("/proc/42/fd")
+            if fd:
                 p = Path(os.readlink(p))
             if p in nodes:
-                return SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=nodes[p])
+                ino = 100 + os.minor(nodes[p])
+                if ino == 102 and (replaced or (fd and stale_fd)):
+                    ino += 1
+                return SimpleNamespace(
+                    st_mode=stat.S_IFCHR, st_dev=4, st_ino=ino, st_rdev=nodes[p]
+                )
             return original(p, **kwargs)
 
         env = SimpleNamespace(
@@ -98,18 +108,68 @@ class Controls(unittest.TestCase):
             patch.object(route, "ELF", hashlib.sha256(b"test").hexdigest()),
             patch.object(Path, "stat", fake_stat),
         ):
+            producer = Mock()
+            producer.poll.return_value = None
+            binding = route.bind(producer, "input1", "input2")
 
-            def run() -> tuple[int, int, int]:
-                return route.snapshot(42, 123, "input1", "input2")
+            def run() -> dict[str, tuple[route.Device, int]]:
+                return route.snapshot(42, 123, binding)
 
-            self.assertEqual(run(), tuple(nodes.values()))
-            for start, name in ((124, "input2"), (123, "input1"), (123, "input3")):
+            self.assertEqual(
+                run(), {str(i): (n, 2) for i, n in enumerate(binding.nodes)}
+            )
+            with self.assertRaises(ValueError):
+                route.snapshot(42, 124, binding)
+            for name in ("input1", "input3"):
                 with self.assertRaises(ValueError):
-                    route.snapshot(42, start, "input1", name)
+                    route.bind(producer, "input1", name)
+            replaced = True
+            with self.assertRaises(ValueError):
+                run()
+            replaced = False
+            stale_fd = True
+            with self.assertRaises(ValueError):
+                run()
+            stale_fd = False
+            producer.poll.return_value = 0
+            with self.assertRaises(ValueError):
+                run()
+            producer.poll.return_value = None
+            read = route.descriptors
+
+            def reuse(
+                proc: Path, bound: route.Binding
+            ) -> dict[str, tuple[route.Device, int]]:
+                result = read(proc, bound)
+                if result["2"][0] == bound.nodes[2]:
+                    for directory in ("fd", "fdinfo"):
+                        folder = proc / directory
+                        for a, b in (("2", "8"), ("1", "2"), ("8", "1")):
+                            (folder / a).rename(folder / b)
+                return result
+
+            with (
+                patch.object(route, "descriptors", side_effect=reuse),
+                self.assertRaises(ValueError),
+            ):
+                run()
+            for directory in ("fd", "fdinfo"):
+                for a, b in (("2", "8"), ("1", "2"), ("8", "1")):
+                    path(f"/proc/42/{directory}/{a}").rename(
+                        path(f"/proc/42/{directory}/{b}")
+                    )
+            with (
+                patch.object(route, "descriptors", side_effect=PermissionError),
+                self.assertRaises(PermissionError),
+            ):
+                run()
             for p, bad in (
+                (argv, argv.read_bytes() + b"--steam\0"),
                 (kind, b"0x0001"),
                 (argv, argv.read_bytes().replace(b"drm", b"headless")),
-                (path("/proc/42/fdinfo/2"), b"flags:\t01\n"),
+                (path("/proc/42/fdinfo/2"), b"flags:\t01\nino:\t102\n"),
+                (path("/proc/42/fdinfo/2"), b"flags:\t02\nino:\t103\n"),
+                (path("/proc/42/fdinfo/2"), b"flags:\t02\n"),
                 (path("/usr/bin/gamescope"), b"other"),
             ):
                 old = p.read_bytes()

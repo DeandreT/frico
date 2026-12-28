@@ -14,8 +14,8 @@ The archive hashes select the kernel, matching modules and stock ARM64
 compositor. The patched Overpressure build has a different digest.
 Use the [virtual seat's software graphics stack](../full/virtual-seat.md)
 only in a disposable guest. Omit its virtual keyboard, pointer, other
-input devices and automatic client startup. The Phoenix kernel lacks
-virtio-gpu. This Debian target has virtio GPU KMS and udmabuf; leave
+input devices and automatic client startup. Select only QEMU `cirrus-vga`
+and Debian's `cirrus` KMS driver with udmabuf; leave
 the modular traffic equalizer unloaded and require loopback alone.
 
 ## Why DRM
@@ -25,10 +25,18 @@ initializes Vulkan, a real wlroots session and KMS without SteamVR.
 The [session path](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/wlserver.cpp#L2045-L2057)
 adds libinput. Headless skips it. With no Vulkan primary ID,
 [Gamescope permits GPU discovery](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/Backends/DRMBackend.cpp#L1260-L1296).
-Keep a single virtio-gpu-pci card. A real atomic modeset, successful
+Keep a single QEMU Cirrus 5446 card. A real atomic modeset, successful
 [DMA-BUF export](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/rendervulkan.cpp#L2409-L2428)
 and import, and sustained presentation still need runtime evidence.
 Do not allow deferred startup or fallback to another backend.
+
+The [pinned software ICD](../../vm/manifests/gamescope_software_smoke.json)
+uses [llvmpipe udmabuf](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.3.3/src/gallium/drivers/llvmpipe/lp_texture.c#L1446-1534).
+Gamescope [imports the exported FD](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/Backends/DRMBackend.cpp#L1634-L1681).
+This kernel's [virtio-gpu rejects foreign scatter-gather imports](https://github.com/gregkh/linux/blob/v6.12.117/drivers/gpu/drm/virtio/virtgpu_prime.c#L187-L212).
+Use [Cirrus shmem PRIME](https://github.com/gregkh/linux/blob/v6.12.117/drivers/gpu/drm/tiny/cirrus.c#L653-L664)
+with its [shadow blit into visible VRAM](https://github.com/gregkh/linux/blob/v6.12.117/drivers/gpu/drm/tiny/cirrus.c#L378-L420).
+Check changing QMP pixels independently of flip notifications.
 
 ## Passive descriptor check
 
@@ -37,16 +45,24 @@ Use Python 3.11+ as the existing UID 1000, on active local seat0 VT1.
 Require explicit fixture opt-in, a disposable ARM64 virt DT without the
 power key, no NIC, no forwarding, an empty event inventory and an empty
 home. Keep Steam, SteamVR and audio clients absent for this prerequisite.
-Use `route.ARGS` exactly. Supply the managed Gamescope PID and original
-start ticks, and the producer's two `UI_GET_SYSNAME` results in Up, Down
-order. Never discover the target by process name or event number.
+Use `route.ARGS` exactly. Omit `--steam`: it selects
+[SteamControlled](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/main.cpp#L790-L794),
+which [filters out ordinary untagged windows](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/steamcompmgr.cpp#L4159-L4163).
+Both Xwayland servers still start through `--xwayland-count 2`.
+Call `bind` once before compositor startup with the supervisor's live
+producer `Popen` and its two `UI_GET_SYSNAME` results in Up, Down order.
+Keep the producer's original writers open until retirement. Use the same
+binding with the managed Gamescope PID and original start ticks for every
+`snapshot`. Never discover the target by process name or event number.
 
 The producer must independently verify [the split devices](https://github.com/DeandreT/frico/issues/1083#issuecomment-8159181084):
 `pm8941_resin` bus 0, key 115 only; `gpio-keys` BUS_HOST, vendor/product
 1:1, version 0x0100, key 114 only. Preserve group and logind authorization,
 stock udev classification and reader census. No extra reader or proxy.
 Sample before and after observation, requiring the same three device
-IDs. Any exception, inaccessible procfs, unexpected holder or change
+identities and descriptor maps. Each pass checks filesystem, inode, device
+number and fdinfo. Two samples cannot rule out an intervening close and
+reopen of the same inode with identical flags. Any exception, inaccessible procfs, unexpected holder or change
 means incomplete. Never add privileges. The helper opens no device and
 can only establish descriptor presence at the samples. Verify login,
 exclusive ownership, KMS activity and teardown separately.
