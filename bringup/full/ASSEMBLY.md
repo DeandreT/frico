@@ -40,6 +40,8 @@ PYTHONPATH="xr/driver:$PYTHONPATH" python3 -m frico_xr_driver.frame_libraries \
   --inputs-dir "$PKG_DIR" --output "$PROVIDERS"
 PYTHONPATH="xr/session:$PYTHONPATH" python3 -m frico_xr_session.frame_overlay \
   --base-root "$FRAME_ROOT" --pico-overlay "$BUNDLE/target/overlay" --output "$SESSION"
+REPAIR="$WORK/steam-repair"
+python3 -IB bringup/steam-repair/stage.py --base-root "$FRAME_ROOT" --output "$REPAIR"
 ```
 
 ## Firmware, calibration and services
@@ -86,6 +88,7 @@ common=(
   --bundle "$BUNDLE" --layer "$LAYER" --manifest-sha256 "$MANIFEST_SHA256"
   --kind btrfs --root "$ROOT" --init "$INIT" --firmware "$FIRMWARE_STAGE"
   --overlay "$PROVIDERS" --overlay "$DRIVER" --overlay "$SESSION"
+  --overlay "$REPAIR"
   --overlay bringup/tracking/overlay --overlay system/sensors/overlay
   --overlay "$MODELS" --overlay bringup/controllers/overlay
   --overlay "$POWER" --overlay bringup/graphics/overlay
@@ -93,6 +96,7 @@ common=(
 )
 ```
 
+Both home profiles use [restartable Steam repair](../steam-repair/README.md).
 The packer merges these trees above the board, which sits above Frame.
 Conflicting supplemental files fail even if listed last. Keep symlinks and
 execute bits. Build PID 1 from the same checkout: it releases the installed
