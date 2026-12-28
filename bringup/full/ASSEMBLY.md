@@ -44,6 +44,22 @@ REPAIR="$WORK/steam-repair"
 python3 -IB bringup/steam-repair/stage.py --base-root "$FRAME_ROOT" --output "$REPAIR"
 ```
 
+For the reviewed Frame recovery image only, replace the `frame_overlay`
+command above with this one to apply the PICO Steam client settings from
+first startup. Use a fresh `SESSION` and pack it as usual.
+
+```bash
+PYTHONPATH="xr/session:$PYTHONPATH" python3 -m frico_xr_session.frame_overlay \
+  --base-root "$FRAME_ROOT" --pico-overlay "$BUNDLE/target/overlay" \
+  --output "$SESSION" --frame-recovery-steam-client-env
+```
+
+This requests the `0xf0` launcher and desktop app masks, volume handling,
+Zink and Vulkan CEF while retaining `-skipinitialbootstrap`. Omit the flag
+for stock Steam settings and for software-CEF guests. See the
+[login layer](../../xr/session/README.md#physical-steam-frame-login-layer)
+for precedence and limits.
+
 ## Firmware, calibration and services
 
 Set `OTA` to an authorized local copy of the global PICO OS 5.13.8 b10102 full OTA.

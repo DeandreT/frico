@@ -16,6 +16,16 @@ PYTHONPATH=xr/session python3 -m frico_xr_session.frame_overlay \
   --base-root "$FRAME_ROOT" --pico-overlay "$BOARD/overlay" --output "$NEW_LAYER"
 ```
 
+By default this leaves the Steam client unchanged. For the reviewed recovery
+image, append `--frame-recovery-steam-client-env` to the command above.
+It uses the [recovery seed checks and settings](#steam-client-environment-opt-in)
+but places both files in the image's `etc/systemd/user/steam.service.d/`.
+They apply to user managers on that image even with an empty home. The
+same-name `disable_bootstrapper.conf` shadows the vendor fragment in place;
+later owner settings still win. The pinned Mesa `EnvironmentFile=` sets
+none of these five variables. Rebuild from reviewed inputs for each image.
+This option neither activates Steam nor verifies hardware behavior.
+
 Place its contents above the board overlay and below the writable upper layer.
 Provide a writable `/home/steamos` for the ordinary `steamos` account. SDDM
 starts `gamescope-session.target` through the packaged Wayland session.
