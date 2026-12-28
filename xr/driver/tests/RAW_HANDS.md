@@ -84,3 +84,34 @@ independently and never enter timing coverage. The client writes lifecycle
 checkpoints in guest monotonic nanoseconds. Server log observation times
 are upper bounds; use each stream's own ordering. A wait signal does not
 identify its sender. A guest-wide OOM counter alone cannot identify a victim.
+
+### Fixed instruction clock, passive arm
+
+Keep the no-daemon recipe, original deadlines and client. Compile `raw_clock.c`
+with `-DCONTROL` on the host and require exit 0 before launch. Build the
+same source without that define using the client cross compiler, install
+as executable `/run/raw_clock`, include it in the guest checksums and call
+it immediately after `sha256sum -c` in the staged session under `set -e`.
+This checks four online CPUs and 19.2 MHz counter progress against two
+monotonic brackets before starting X or SteamVR.
+
+In a fresh private staging directory with `Image`, `initrd` and the verified
+read-only `rootfs-A`, use the stopped barrier adapted from #965:
+
+```sh
+timeout -k 3 600 python3 -IB "$src/raw_stopped.py" qemu-system-aarch64 \
+  -machine virt,gic-version=3 -cpu max,cntfrq=19200000 -accel tcg,thread=single \
+  -icount shift=0,align=off,sleep=off -smp 4 -m 4096 -nodefaults -no-user-config \
+  -no-reboot -display none -serial stdio -nic none -kernel Image -initrd initrd \
+  -append 'rdinit=/init console=ttyAMA0 panic=-1 loglevel=4' \
+  -drive if=none,id=stock,file=rootfs-A,format=raw,readonly=on \
+  -device nvme,drive=stock,serial=stock -S -qmp unix:profile.sock
+```
+
+The launcher checks the actual executable, argument bytes and stopped QMP
+state, including negative controls, before one `cont`. Check `serial`
+separately for guest success, coverage, lifecycle and poweroff. The scorer
+prints the scheduled epoch and status changes at query start with call
+duration; these are observations, not exact internal transition times.
+If the session ends during server wait, tmpfs traces can disappear before
+scoring. Client completion alone cannot qualify any phase.
