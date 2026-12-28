@@ -13,7 +13,8 @@ from unittest.mock import patch
 import uuid
 
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
-from installer import plan, sha
+from installer import package, plan, sha
+from installer import prepare as prepare_installer
 from pack import wrap_boot
 from provision import embedded
 from state_check import observe, prepare
@@ -21,6 +22,83 @@ from storage import verity_digest
 
 
 class StateCheck(unittest.TestCase):
+    @unittest.skipUnless(
+        "INSTALLER_INIT" in os.environ and "STATE_CHECK_INIT" in os.environ,
+        "requires static ARM64 installer and verifier",
+    )
+    def test_guarded_packages(self) -> None:
+        from full_wire_guest import placement
+        from state_spec import StateSpec
+        from test_prefix import OFFSET, SIZE, pair, wrap_fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media = Path(tmp)
+            pair(media, True)
+            root = media / "seed/frame.btrfs"
+            disk = media / "state.ext4"
+            spec_path = media / "state.spec"
+            identity = spec_path.read_text().splitlines()[0]
+            spec = StateSpec(identity, verity_digest(root), SIZE).encode()
+            pin = sha(spec).hex()
+            spec_path.write_bytes(spec)
+            wrap_fixture(media, spec)
+            geometry = media / "geometry.txt"
+            geometry.write_bytes(b"sda 1 2048 133120 userdata\nsde 1 2048 16384 boot\n")
+            init = Path(os.environ["INSTALLER_INIT"])
+            verifier = Path(os.environ["STATE_CHECK_INIT"])
+            expected = plan(
+                disk, False, geometry.read_bytes(), bytes.fromhex(identity), spec=spec
+            )
+            self.assertEqual(placement(expected), placement(expected[: -len(spec)]))
+            self.assertEqual(placement(expected)[-1], 0)
+            with patch("pack.kernel_inputs", return_value=(b"dummy", b"dummy")):
+                with self.assertRaisesRegex(ValueError, "compatible installer"):
+                    package(media, verifier, media / "old", expected)
+                self.assertFalse((media / "old").exists())
+                for boot in (False, True):
+                    out = media / ("final" if boot else "stage")
+                    prepare_installer(
+                        media,
+                        root,
+                        geometry,
+                        media,
+                        init,
+                        out,
+                        boot,
+                        state_spec_sha256=pin,
+                    )
+                    raw = embedded(out, "install.plan")
+                    self.assertTrue(raw.startswith(b"FRICOI02" + bytes([boot])))
+                    self.assertTrue(raw.endswith(spec))
+                    self.assertEqual(embedded(out, "init"), init.read_bytes())
+                    if not boot:
+                        self.assertEqual(raw, expected)
+                prepare(
+                    media,
+                    root,
+                    geometry,
+                    media,
+                    verifier,
+                    media / "check",
+                    state_spec_sha256=pin,
+                )
+                self.assertEqual(embedded(media / "check", "state.plan"), expected)
+                with disk.open("r+b") as state:
+                    state.seek(OFFSET)
+                    state.write(b"X")
+                with self.assertRaisesRegex(ValueError, "guard"):
+                    prepare_installer(
+                        media,
+                        root,
+                        geometry,
+                        media,
+                        init,
+                        media / "bad",
+                        False,
+                        state_spec_sha256=pin,
+                    )
+                self.assertFalse((media / "bad").exists())
+
     def test_observer_rejects_stale_or_missing_result(self) -> None:
         seen: list[bool] = []
         a, b = socket.socketpair()

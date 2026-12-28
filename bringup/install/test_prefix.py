@@ -57,6 +57,11 @@ def wrap_fixture(media: Path, spec: bytes) -> None:
         CpioEntry(name, stat.S_IFREG | 0o400, value)
         for name, value in (("root.spec", root_spec.encode()), ("state.spec", spec))
     ]
+    if spec.startswith(b"FRICO_STATE_V2\n"):
+        # Marker only; this synthetic ramdisk is never executed.
+        entries.append(
+            CpioEntry("init", stat.S_IFREG | 0o755, b"FRICO_STATE_V2 guard verified")
+        )
     archive = gzip.compress(encode_cpio_newc(entries), mtime=0)
     (media / "initramfs.gz").write_bytes(archive)
     wrap_boot(media, b"generated kernel", b"generated dt", archive)
@@ -129,7 +134,7 @@ class Prefix(unittest.TestCase):
                     self.assertEqual(reuse(root, path), spec)
                     self.assertEqual(inspected_plan(media, root, geometry, False), wire)
                     continue
-                # The current two-line parser cannot inspect a new format.
+                # The historical third-line fixture remains unsupported.
                 with self.assertRaises(ValueError):
                     reuse(root, path)
                 with self.assertRaises(ValueError):

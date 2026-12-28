@@ -2,7 +2,7 @@
 //! Private files and socket pairs only. No device or package entry point.
 use super::*;
 use plan::hash;
-use std::io::{Cursor, Write};
+use std::io::Write;
 
 fn client(dir: &Path, phase: &str) -> Command {
     let mut cmd = Command::new("python3");
@@ -19,8 +19,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// One nonzero boot chunk, optional four context digests, then the complete
-// canonical spec. Only reuse V1 decoding after checking the V2 operation.
+// Retain the historical one-chunk encoding as an independent oracle.
 fn parse(raw: &[u8], final_boot: bool) -> io::Result<Plan> {
     let end = if final_boot { 97 } else { 225 };
     let magic = if final_boot { b"FRICOI02" } else { b"FRICOR02" };
@@ -43,27 +42,7 @@ fn parse(raw: &[u8], final_boot: bool) -> io::Result<Plan> {
         hex(&hash(&[b'G'; PAGE]))
     );
     require(spec == expected, "guard specification")?;
-    let mut core = raw[..end].to_vec();
-    core[7] = b'1';
-    Plan::parse(&core)
-}
-
-fn admit(plan: &Plan, rows: &[Partition], boot: &File, state: &File) -> io::Result<()> {
-    let (_, data) = plan.select(rows)?;
-    require(data.sectors * 512 >= SIZE as u64, "prefix capacity")?;
-    plan.check_state(state)?;
-    let mut sb = [0; 1024];
-    state.read_exact_at(&mut sb, 1024)?;
-    require(
-        sb[4..8] == ((END / PAGE) as u32).to_le_bytes()
-            && sb[24..28] == 2u32.to_le_bytes()
-            && sb[336..340] == [0; 4],
-        "ext4 extent",
-    )?;
-    plan.check_context(rows, boot)?;
-    let mut unit = [0; PAGE];
-    state.read_exact_at(&mut unit, END as u64)?;
-    require(unit == [b'G'; PAGE], "guard")
+    Plan::parse(raw)
 }
 
 struct Counted(File, usize);
@@ -88,8 +67,19 @@ enum Outcome {
 }
 use Outcome::*;
 
+// Preserve the original target's first gate independently of Plan::parse.
+fn legacy_header(raw: &[u8]) -> bool {
+    raw.len() >= 65
+        && if raw.starts_with(b"FRICOR01") {
+            raw[8] == 1
+        } else {
+            raw.starts_with(b"FRICOI01") && raw[8] <= 1
+        }
+}
+
 fn attempt(
     dir: &Path,
+    pin: &[u8; 32],
     rows: &[Partition],
     final_boot: bool,
     expected: Outcome,
@@ -105,14 +95,17 @@ fn attempt(
         let at = start + b"FRICO_STATE_V2\n".len() + 33;
         raw[at] = if raw[at] == b'0' { b'1' } else { b'0' };
     }
-    assert!(Plan::parse(&raw).is_err());
+    let mut old = raw.clone();
+    old[7] = b'1';
+    assert!(!legacy_header(&raw) && legacy_header(&old));
+    assert!(Plan::parse(&old).is_err());
     let plan = parse(&raw, final_boot)?;
     assert!(parse(&raw, !final_boot).is_err());
-    assert!(parse(&raw[..raw.len() - 1], final_boot).is_err());
+    assert!(Plan::parse(&raw[..raw.len() - 1]).is_err());
     for i in [49, raw.len() - 2] {
         let mut bad = raw.clone();
         bad[i] ^= 1;
-        assert!(parse(&bad, final_boot).is_err());
+        assert!(Plan::parse(&bad).is_err());
     }
     let state = File::open(dir.join("userdata"))?;
     let mut disk = Counted(
@@ -125,20 +118,23 @@ fn attempt(
     let (mut receiver, sender) = UnixStream::pair()?;
     receiver.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut host = client(dir, phase)
+        .arg(hex(pin))
         .stdin(Stdio::from(OwnedFd::from(sender)))
         .spawn()?;
     let mut entered = false;
     let mut buffered = false;
     let result = protocol::session(&mut receiver, &[11; 32], &raw, |wire| {
         entered = true;
-        admit(&plan, rows, &disk.0, &state)?;
-        let mut buffer = Cursor::new(Vec::new());
-        plan.deliver(&mut buffer, |_, block| wire.read_exact(block))?;
-        buffered = true;
-        drift()?;
-        admit(&plan, rows, &disk.0, &state)?;
-        disk.0.rewind()?;
-        disk.write_all(buffer.get_ref())?;
+        plan.admit_boot(rows, &disk.0, &state)?;
+        plan.deliver_checked(
+            &mut disk,
+            |_, block| wire.read_exact(block),
+            |d| {
+                buffered = true;
+                drift()?;
+                plan.admit_boot(rows, &d.0, &state)
+            },
+        )?;
         disk.0.sync_all()?;
         plan.verify(&mut File::open(dir.join("boot"))?)
     });
@@ -175,14 +171,44 @@ fn versioned_return() -> io::Result<()> {
     let pin = hash(&read("state.spec")?);
     let state = rw("userdata")?;
     let original = read("state.ext4")?;
-    state.write_all_at(&original, 0)?;
+    let raw = read("stage.plan")?;
+    let stage = Plan::parse(&raw)?;
+    assert!(!stage.boot && stage.guarded());
+    stage.select(&rows)?;
+    let mut old = raw.clone();
+    old[7] = b'1';
+    assert!(!legacy_header(&raw) && legacy_header(&old));
+    assert!(Plan::parse(&old).is_err());
+    let (mut receiver, sender) = UnixStream::pair()?;
+    receiver.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let mut host = client(dir, "stage")
+        .arg(hex(&pin))
+        .stdin(Stdio::from(OwnedFd::from(sender)))
+        .spawn()?;
+    let mut disk = rw("userdata")?;
+    protocol::session(&mut receiver, &[11; 32], &raw, |wire| {
+        stage.deliver_checked(
+            &mut disk,
+            |_, block| wire.read_exact(block),
+            |_| unreachable!(),
+        )?;
+        disk.sync_all()?;
+        stage.verify(&mut disk)?;
+        stage.check_state(&disk)
+    })?;
+    assert!(host.wait()?.success());
+    assert!(read("userdata")?[..SIZE] == original);
     state.write_all_at(&[b'X'; PAGE], END as u64)?;
-    attempt(dir, &rows, true, Early, || Ok(()))?;
+    attempt(dir, &pin, &rows, true, Early, || Ok(()))?;
     assert!(!dir.join("completed").exists());
     state.write_all_at(&original[END..], END as u64)?;
-    attempt(dir, &rows, true, Disagree, || Ok(()))?;
+    attempt(dir, &pin, &rows, true, Late, || {
+        state.write_all_at(&[0], (SIZE - 1) as u64)
+    })?;
+    state.write_all_at(&original[END..], END as u64)?;
+    attempt(dir, &pin, &rows, true, Disagree, || Ok(()))?;
     assert!(!dir.join("completed").exists());
-    attempt(dir, &rows, true, Commit, || Ok(()))?;
+    attempt(dir, &pin, &rows, true, Commit, || Ok(()))?;
     let receipt = read("completed")?;
     assert_eq!(receipt, hash(&read("final.plan")?));
     fs::remove_file(dir.join("completed"))?;
@@ -193,7 +219,7 @@ fn versioned_return() -> io::Result<()> {
             .success()
     );
     let installed = read("boot")?;
-    attempt(dir, &rows, false, Disagree, || Ok(()))?;
+    attempt(dir, &pin, &rows, false, Disagree, || Ok(()))?;
     for (at, bytes) in [
         (END, vec![b'X'; 512]),
         (END, vec![b'X'; PAGE]),
@@ -204,14 +230,14 @@ fn versioned_return() -> io::Result<()> {
         (1028, vec![0; 4]),
     ] {
         state.write_all_at(&bytes, at as u64)?;
-        attempt(dir, &rows, false, Early, || Ok(()))?;
+        attempt(dir, &pin, &rows, false, Early, || Ok(()))?;
         state.write_all_at(&original[at..at + bytes.len()], at as u64)?;
     }
     state.set_len((SIZE - 1) as u64)?;
-    attempt(dir, &rows, false, Early, || Ok(()))?;
+    attempt(dir, &pin, &rows, false, Early, || Ok(()))?;
     state.write_all_at(&original[SIZE - 1..], (SIZE - 1) as u64)?;
     state.write_all_at(&vec![0xab; TAIL], SIZE as u64)?;
-    attempt(dir, &rows[..4], false, Early, || Ok(()))?;
+    attempt(dir, &pin, &rows[..4], false, Early, || Ok(()))?;
     for role in ROLES.into_iter().chain(["userdata"]) {
         let file = rw(role)?;
         let at = if role == "userdata" {
@@ -221,13 +247,13 @@ fn versioned_return() -> io::Result<()> {
         };
         let mut byte = [0];
         file.read_exact_at(&mut byte, at)?;
-        attempt(dir, &rows, false, Late, || {
+        attempt(dir, &pin, &rows, false, Late, || {
             file.write_all_at(&[byte[0] ^ 1], at)
         })?;
         file.write_all_at(&byte, at)?;
     }
     assert_eq!(read("boot")?, installed);
-    attempt(dir, &rows, false, Commit, || Ok(()))?;
+    attempt(dir, &pin, &rows, false, Commit, || Ok(()))?;
     for role in ROLES {
         assert_eq!(read(role)?, read(&format!("images/{role}.img"))?);
     }

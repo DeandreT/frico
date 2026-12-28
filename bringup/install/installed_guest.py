@@ -323,7 +323,14 @@ def journal(work: Path, size: int) -> None:
 
 
 def exercise(
-    work: Path, media: Path, root: Path, kernel: Path, helper: Path, client: Path
+    work: Path,
+    media: Path,
+    root: Path,
+    kernel: Path,
+    helper: Path,
+    client: Path,
+    *,
+    state_spec_sha256: str | None = None,
 ) -> None:
     size = (media / "state.ext4").stat().st_size
     boot = (media / "boot.img").stat().st_size
@@ -331,7 +338,14 @@ def exercise(
         size in USERDATA and 0 < boot <= 96 * MIB, "expected fresh 16 or 106 GiB pair"
     )
     paths = disks(work, size)
-    raw = inspected_plan(media, root, work / "geometry.txt", False)
+    raw = inspected_plan(
+        media, root, work / "geometry.txt", False, state_spec_sha256=state_spec_sha256
+    )
+    if (
+        state_spec_sha256 is not None
+        and b"FRICO_GUARDED_CHECK_V2" not in helper.read_bytes()
+    ):
+        raise ValueError("incompatible state verifier")
     handoff(work, media, kernel, helper, client, paths, raw)
 
 
@@ -346,6 +360,7 @@ def handoff(
 ) -> None:
     size = (media / "state.ext4").stat().st_size
     boot = (media / "boot.img").stat().st_size
+    guarded = raw.startswith(b"FRICOI02")
     before = guards(paths, size, boot)
     transfer(work, media, client)
     ramdisk = read_boot(paths[4], media)
@@ -379,7 +394,17 @@ def handoff(
                 check=True,
                 timeout=900,
             )
-        journal(work, size)
+        if guarded:
+            from state_spec import GUARD
+
+            with paths[0].open("rb") as state:
+                state.seek(MIB + size - len(GUARD))
+                require(state.read(len(GUARD)) == GUARD, "changed state guard")
+            require(
+                b"FRICO_STATE_V2 guard verified" in log.read_bytes(),
+                "missing guard admission",
+            )
+        journal(work, size - 4096 if guarded else size)
         require(
             guards(paths, size, boot) == before
             and read_boot(paths[4], media) == ramdisk,
@@ -415,6 +440,7 @@ def check_log(data: bytes, phase: str, marker: bytes) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-spec-sha256")
     for name in ("work", "media", "root", "kernel", "helper", "client"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
@@ -428,6 +454,7 @@ def main() -> None:
             args.kernel,
             args.helper,
             args.client,
+            state_spec_sha256=args.state_spec_sha256,
         )
 
 

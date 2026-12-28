@@ -8,11 +8,25 @@ mod inventory {
     use std::fs::{File, OpenOptions};
     use std::io;
 
+    pub fn check_file(p: &Partition, file: &File) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata()?;
+        let current = std::fs::symlink_metadata(&p.node)?;
+        crate::require(
+            m.is_file()
+                && m.len() == p.sectors * 512
+                && (m.dev(), m.ino()) == (current.dev(), current.ino()),
+            "fixture extent or identity",
+        )
+    }
+
     // Only the three companion reads in Plan::check_context use this shim.
     pub fn open_checked(p: &Partition, options: &mut OpenOptions) -> io::Result<File> {
         assert!(ROLES[1..].contains(&p.role.as_str()));
         assert!(std::fs::symlink_metadata(&p.node)?.is_file());
-        options.open(&p.node)
+        let file = options.open(&p.node)?;
+        check_file(p, &file)?;
+        Ok(file)
     }
 }
 #[path = "../src/plan.rs"]

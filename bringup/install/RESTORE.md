@@ -66,6 +66,23 @@ it never writes the saved userdata image.
 
 ## Prepare privately and return boot
 
+For `FRICO_STATE_V2`, also retain the paired `initramfs.gz`, original Frame
+root image and independent specification pin. Add `--root "$ROOT"` and
+`--state-spec-sha256 "$STATE_SPEC_SHA256"` to `return_args` below for both
+commands. The host checks the measured root, embedded root description,
+installed init capability and exact external and embedded specification.
+It reconstructs the `FRICOI02` final boot plan against the original geometry
+and compares its digest with the independently recorded successful boot
+installation. A different repack needs its own completed installation record.
+
+`FRICOR02` appends the exact specification after the four full context
+digests. The target checks live partition identities and sizes, ext4 UUID
+and extent, all 4096 guard bytes, paired boot with stock tail and all three
+companions. It repeats admission after buffering and verifying the entire
+original boot, before committing any boot byte. Missing, partial or mixed
+context stops the operation. Never retry a mixed boot automatically.
+Return leaves userdata and the guard untouched.
+
 Use the [host setup and current production init](README.md#prepare-offline)
 with a fresh output directory. Keep the input files unchanged. `prepare`
 checks the exact exporter metadata, lengths, hashes, geometry and paired

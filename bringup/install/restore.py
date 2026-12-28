@@ -9,7 +9,9 @@ import stat
 import uuid
 
 from installer import BLOCK, HEADER, package, sha, transfer
-from provision import layout
+from provision import embedded, file_hash, layout
+from state_spec import MARKER, parse
+from storage import require_guarded_init, reuse
 
 LIMITS = {"boot": 128, "recovery": 128, "dtbo": 32, "vbmeta": 8}
 
@@ -34,7 +36,15 @@ def chunks(data: bytes) -> bytes:
     )
 
 
-def restore_plan(images: Path, capture_sha256: str, media: Path, receipt: str) -> bytes:
+def restore_plan(
+    images: Path,
+    capture_sha256: str,
+    media: Path,
+    receipt: str,
+    *,
+    state_spec_sha256: str | None = None,
+    root: Path | None = None,
+) -> bytes:
     """Use independently retained pins, never a new capture of the installed system."""
     if images.resolve() != images.absolute() or images.name != "images":
         raise ValueError("expected original installed images directory")
@@ -70,26 +80,56 @@ def restore_plan(images: Path, capture_sha256: str, media: Path, receipt: str) -
     ):
         raise ValueError("invalid installed capture")
     paired = regular(media / "boot.img", len(stock))
-    identity = uuid.UUID(
-        regular(media / "state.spec", 256).decode("ascii").splitlines()[0]
-    ).bytes
+    path = media / "state.spec"
+    raw = regular(path, 256)
+    spec = b""
+    if raw.startswith(MARKER) or state_spec_sha256 is not None or root is not None:
+        state = parse(raw)
+        if (
+            root is None
+            or state.prefix is None
+            or state.prefix > target.state_bytes
+            or reuse(root, path, state_spec_sha256) != raw
+            or embedded(media, "state.spec") != raw
+            or embedded(media, "root.spec")
+            != f"btrfs\n{root.stat().st_size}\n{file_hash(root)}\n5\n".encode()
+        ):
+            raise ValueError("guarded return requires the pinned measured pair")
+        require_guarded_init(embedded(media, "init"))
+        if regular(media / "boot.img", len(stock)) != paired:
+            raise ValueError("paired boot changed")
+        spec = raw
+        identity = bytes.fromhex(state.identity)
+    else:
+        identity = uuid.UUID(raw.decode("ascii").splitlines()[0]).bytes
     if (
         not paired.startswith(b"ANDROID!")
         or len(paired) % 4096
         or paired == stock[: len(paired)]
     ):
         raise ValueError("invalid paired boot")
-    original = HEADER.pack(
-        b"FRICOI01", 1, len(paired), sha(geometry), identity
-    ) + chunks(paired)
+    original = (
+        HEADER.pack(
+            b"FRICOI02" if spec else b"FRICOI01",
+            1,
+            len(paired),
+            sha(geometry),
+            identity,
+        )
+        + chunks(paired)
+        + spec
+    )
     if sha(original).hex() != receipt:
         raise ValueError("wrong final boot installation receipt")
     current = sha(paired + stock[len(paired) :])
     return (
-        HEADER.pack(b"FRICOR01", 1, len(stock), sha(geometry), identity)
+        HEADER.pack(
+            b"FRICOR02" if spec else b"FRICOR01", 1, len(stock), sha(geometry), identity
+        )
         + chunks(stock)
         + current
         + context
+        + spec
     )
 
 
@@ -104,15 +144,31 @@ def main() -> None:
             cmd.add_argument("--" + name, type=Path, required=True)
         cmd.add_argument("--capture-sha256", required=True)
         cmd.add_argument("--boot-receipt", required=True)
+        cmd.add_argument("--state-spec-sha256")
+        cmd.add_argument("--root", type=Path)
     prepare.add_argument("--bundle", type=Path, required=True)
     prepare.add_argument("--init", type=Path, required=True)
     feed.add_argument("--acm", type=Path, required=True)
     a = cli.parse_args()
-    raw = restore_plan(a.images, a.capture_sha256, a.media, a.boot_receipt)
+    raw = restore_plan(
+        a.images,
+        a.capture_sha256,
+        a.media,
+        a.boot_receipt,
+        state_spec_sha256=a.state_spec_sha256,
+        root=a.root,
+    )
     if a.command == "prepare":
         package(a.bundle, a.init, a.installer, raw)
     else:
-        transfer(a.acm, a.installer, a.images / "boot.img", True, restore_plan=raw)
+        transfer(
+            a.acm,
+            a.installer,
+            a.images / "boot.img",
+            True,
+            restore_plan=raw,
+            state_spec_sha256=a.state_spec_sha256,
+        )
 
 
 if __name__ == "__main__":

@@ -95,8 +95,8 @@ cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml \
 
 The host package uses dummy kernel and DT bytes. Pin the original
 specification independently in the model. Reject a stripped layout even
-if the remaining lines look valid. The current high-level inspector and
-reuse function require two lines. The fixture validates its own layout
+if the remaining lines look valid. Production inspection and reuse reject
+this historical third-line format. The fixture validates its own layout
 before exercising the ordinary chunk planner and receiver. Sparse decoding
 uses the existing peer on regular files without a transport or device.
 
@@ -109,13 +109,16 @@ independent environment will be reachable after interruption.
 ### Versioned boot return
 
 The same `--run-ignored all` command includes `prefix::versioned`. It
-uses two private directories, one per format. The legacy case uses the
-original feeder and target. The guarded case uses the same protocol
-and a fixture feeder restricted to one nonzero boot chunk. It appends
-the exact `FRICO_STATE_V2` specification to the final installation
-(`FRICOI02`) and return (`FRICOR02`) plans. The original parser must
-reject both. The fixture checks the operation and canonical specification
-before reusing the existing chunk and context checks.
+uses two private directories, one per format. Both use the production
+plan parser, feeder and authenticated session. The guarded case stages
+the complete generated prefix before installing and returning boot.
+`FRICOI02` appends the exact `FRICO_STATE_V2` specification after the
+state or boot chunk entries. `FRICOR02` appends it after the complete
+context. The original V1 parser rejected both new versions in the
+[historical comparison](https://github.com/DeandreT/frico/issues/911#issuecomment-8148126272).
+Keep the legacy-shaped negative controls and the independent one-chunk
+boot encoding check. The synthetic installed init carries only a marker;
+the host measures the actual generated root.
 
 The parent retains the capture manifest and specification digests in
 memory. It accepts a final plan digest only after verified readback and
