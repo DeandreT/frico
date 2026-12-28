@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Six-LUN RAM PID 1. Separate simulated fan UART, PL011 and data port.
-use phoenix_ram_cooling::{Worker, consume_reports};
+use phoenix_ram_cooling::{Fault, Worker, consume_reports};
 use rsa::{RsaPublicKey, pkcs8::DecodePublicKey};
 use std::io::Write;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
@@ -43,6 +43,16 @@ impl Write for CheckedWriter<'_> {
 
 const TEMP: &str = "/thermal/thermal_zone0/temp";
 
+// Fixture-only, separate from stdout's lock and the paced data descriptor.
+// A dropped diagnostic fails the host assertion; shutdown never awaits it.
+static EVENTS: OnceLock<File> = OnceLock::new();
+
+fn event(bytes: &[u8]) {
+    if let Some(mut tty) = EVENTS.get() {
+        let _ = tty.write(bytes);
+    }
+}
+
 fn cooling() -> io::Result<(Worker, Arc<AtomicUsize>)> {
     fs::create_dir_all("/thermal/thermal_zone0")?;
     fs::write("/thermal/thermal_zone0/type", "gpu-bottom-thermal\n")?;
@@ -51,12 +61,35 @@ fn cooling() -> io::Result<(Worker, Arc<AtomicUsize>)> {
     let samples = Arc::new(AtomicUsize::new(0));
     let count = samples.clone();
     let (tx, rx) = mpsc::sync_channel(1);
+    let mut boosted = false;
     let worker = Worker::start(
         uart.into(),
         Path::new("/thermal"),
         consume_reports(
-            |_| power_off(Ok(())),
+            |r| {
+                if r.hot_warning
+                    && r.request_power_off
+                    && r.fault == Some(Fault::Stalled)
+                    && r.current_zones == 2
+                    && r.hottest_mean_mc == Some(96000)
+                    && r.acknowledged.map(|v| v.0) == Some(100)
+                    && r.rpm.map(|v| v.0) == Some(0)
+                {
+                    event(b"PRESERVE sustained hot stall shutdown\n");
+                }
+                power_off(Ok(()))
+            },
             move |r, _| {
+                if !boosted
+                    && r.current_zones == 2
+                    && r.hottest_now_mc == Some(96000)
+                    && r.boosting
+                    && r.target == 100
+                    && r.acknowledged.map(|v| v.0) == Some(100)
+                {
+                    boosted = true;
+                    event(b"PRESERVE late zone acknowledged 100\n");
+                }
                 let healthy = r.current_zones == 1
                     && r.hottest_now_mc == Some(62000)
                     && r.acknowledged.map(|v| v.0) == Some(30)
@@ -97,6 +130,24 @@ fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
         .read(true)
         .write(true)
         .open("/dev/vport0p1")?;
+    if matches!(case, "capture-boost" | "capture-battery" | "capture-stall") {
+        let mut console = File::open("/dev/ttyAMA0")?;
+        let battery = case == "capture-battery";
+        std::thread::spawn(move || {
+            let mut signal = [0; 4];
+            console.read_exact(&mut signal).unwrap();
+            assert_eq!(&signal, b"add\n");
+            fs::create_dir("/new-zone").unwrap();
+            fs::write("/new-zone/type", "cpu1-thermal\n").unwrap();
+            fs::write("/new-zone/temp", "96000\n").unwrap();
+            fs::rename("/new-zone", "/thermal/thermal_zone7").unwrap();
+            if battery {
+                console.read_exact(&mut signal).unwrap();
+                assert_eq!(&signal, b"hot\n");
+                fs::rename("/hot", "/battery/temp").unwrap();
+            }
+        });
+    }
     if matches!(case, "blocked" | "late" | "capture-blocked") {
         let blocked = case != "late";
         let mut console = File::open("/dev/ttyAMA0")?;
@@ -136,7 +187,7 @@ fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
         drop(claim(p)?);
         println!("PRESERVE reclaimed {case}");
         return match (case, outcome) {
-            ("capture-success" | "capture-interop", Ok(())) => {
+            ("capture-success" | "capture-interop" | "capture-boost", Ok(())) => {
                 println!("PRESERVE receipt confirmed");
                 Ok(())
             }
@@ -227,12 +278,15 @@ fn halt(command: libc::c_int) -> ! {
     }
 }
 
-// The battery worker goes directly to poweroff. No logging, lock, port or join.
-fn power_off(_: io::Result<()>) -> ! {
+fn power_off(result: io::Result<()>) -> ! {
+    if result.is_err() {
+        event(b"PRESERVE battery shutdown\n");
+    }
     halt(libc::LINUX_REBOOT_CMD_POWER_OFF)
 }
 
 fn expired(_: transport::Phase) -> ! {
+    event(b"PRESERVE watchdog timeout\n");
     // -no-reboot: a reset cannot satisfy the host's poweroff assertion.
     halt(libc::LINUX_REBOOT_CMD_RESTART)
 }
@@ -262,10 +316,26 @@ fn main() -> io::Result<()> {
                 | "capture-interop"
                 | "capture-wrong"
                 | "capture-blocked"
+                | "capture-boost"
+                | "capture-battery"
+                | "capture-stall"
         ),
         "unknown fixture",
     )?;
     quiet::check()?;
+    if matches!(
+        case.as_str(),
+        "capture-boost" | "capture-battery" | "capture-stall"
+    ) {
+        EVENTS
+            .set(
+                File::options()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                    .open("/dev/ttyAMA0")?,
+            )
+            .unwrap();
+    }
     let monitor = battery::Monitor::try_start(Path::new("/battery"))?;
     let result = (|| {
         let rows = if case.starts_with("observe-") || case.starts_with("capture-") {
