@@ -270,6 +270,7 @@ Before boot, mask `steam`, `steamvr`, `steamvr-logs`,
 Omit the Steam and SteamVR service overrides. Keep the guest root-status
 override after `trial.conf` in lexical order, for example `zz-guest.conf`.
 
+Stage the [typed capture client and module](seat-capture.md) first.
 Build [seat_pointer.c](seat_pointer.c) for ARM64 with the matching
 guest headers and libraries. From `bringup/full`, with an ARM64 compiler
 and complete sysroot, stage the observers **instead of** `observe-seat`:

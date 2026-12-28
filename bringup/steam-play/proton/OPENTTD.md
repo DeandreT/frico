@@ -138,12 +138,14 @@ only an 800×600 output can use the native score directly.
 As the session user, obtain only `GAMESCOPE_WAYLAND_DISPLAY` from the
 user manager. Run a separate worker with one request outstanding:
 
-1. Create a private directory under `$XDG_RUNTIME_DIR` and a mode `0600`
-   FIFO ending in `.png`. Open it `O_RDWR | O_NONBLOCK` before running
-   `gamescopectl screenshot "$fifo" 3` with the absolute FIFO path.
-2. Bound the command separately (8 guest seconds). Record its result,
-   then allow 30 guest seconds on a monotonic clock for delivery. A zero
-   exit can precede the first byte by more than 12 seconds under TCG.
+1. Stage the [typed client](../../full/seat-capture.md). Create a private
+   directory under `$XDG_RUNTIME_DIR` and a mode `0600` FIFO ending in
+   `.png`. Open it `O_RDWR | O_NONBLOCK` before running
+   `/usr/libexec/seat-capture "$fifo"` with the absolute FIFO path.
+   Prior CLI samples used base capture despite the trailing `3`.
+2. Drain concurrently. Bound request dispatch and roundtrip to 8 guest
+   seconds and allow 30 guest seconds for delivery on a monotonic clock.
+   Require client success after the matching completion event.
    Read through the PNG `IEND` trailer with a 6,000,000-byte cap.
    Distinguish no bytes, partial delivery and decode failure. Close the
    descriptor and remove the FIFO and directory on every path.
