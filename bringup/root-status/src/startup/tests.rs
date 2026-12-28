@@ -123,6 +123,74 @@ fn packaged_steam_health_attempts_are_service_only() {
 }
 
 #[test]
+fn queued_steam_repair_preserves_requester_and_preparation() {
+    let request = "Frico: Steam repair requested";
+    let unpack = "Frico: unpacking Steam repair";
+    let notice = "Failed to find .install-complete sentinel file, requesting repair...";
+    let complete = "Frico: Steam repair complete";
+    let row = |unit: &str, ms: u32, body: &str| {
+        json!({"_SYSTEMD_USER_UNIT":unit,"_TRANSPORT":"stdout",
+               "__MONOTONIC_TIMESTAMP":(ms*1000).to_string(),"MESSAGE":body})
+        .to_string()
+    };
+    let steam = "steam.service";
+    let vr = "steamvr.service";
+    let records = [
+        row(vr, 10, request),
+        row(steam, 11, notice),
+        row(steam, 12, request),
+        row(steam, 13, unpack),
+        row(steam, 14, complete),
+        row(vr, 15, IPC),
+    ]
+    .join("\n");
+    assert_eq!(
+        system::events(records.as_bytes(), false).unwrap(),
+        "1-5-10/0-5-12/0-6-13"
+    );
+    assert_eq!(
+        system::events(records.as_bytes(), true).unwrap(),
+        "0-5-12/0-6-13/1-1307-15"
+    );
+    let absent =
+        |record: String| assert_eq!(system::events(record.as_bytes(), false).unwrap(), "0");
+    absent(row(vr, 1, unpack));
+    for body in [request, unpack] {
+        absent(row("gamescope-session.service", 1, body));
+        for source in ["steam", "vrstartup", "vrserver", "vrcompositor"] {
+            assert_eq!(logs::marker(source, body), None);
+            absent(
+                json!({"_SYSTEMD_USER_UNIT":"steamvr-logs.service","_TRANSPORT":"journal",
+                "SYSLOG_IDENTIFIER":source,"__MONOTONIC_TIMESTAMP":"1000","MESSAGE":body})
+                .to_string(),
+            );
+        }
+        for unit in [steam, vr] {
+            absent(row(unit, 1, body).replace("stdout", "journal"));
+            for wrong in [
+                format!(" {body}"),
+                format!("{body} "),
+                format!("{body}\n{complete}"),
+                format!("/synthetic/{body}.log"),
+                format!("{body} successfully"),
+            ] {
+                absent(row(unit, 1, &wrong));
+            }
+        }
+    }
+    for body in [
+        notice,
+        complete,
+        "Frico: Unpacking Steam repair",
+        "Frico: Steam repair request",
+    ] {
+        for unit in [steam, vr] {
+            absent(row(unit, 1, body));
+        }
+    }
+}
+
+#[test]
 fn previous_attempt_survives_rotation_without_path_escape() {
     let base = std::env::temp_dir().join(format!("frico-rotation-{}", std::process::id()));
     fs::create_dir(&base).unwrap();
