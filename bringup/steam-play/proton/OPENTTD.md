@@ -144,6 +144,10 @@ user manager. Run a separate worker with one request outstanding:
    Prior CLI samples used base capture despite the trailing `3`.
 2. Bound request dispatch and roundtrip to 8 guest
    seconds and allow 30 guest seconds for delivery on a monotonic clock.
+   The 38-second total alone cannot establish the 30-second interval
+   after dispatch. If the entire request through delivery fits within
+   30 seconds, that bounds the interval too. Otherwise require a separate
+   dispatch timestamp or report the interval as unverified.
    Require client success after the matching completion event.
    Read through the PNG `IEND` trailer with a 6,000,000-byte cap.
    Distinguish no bytes, partial delivery and decode failure. Leave
