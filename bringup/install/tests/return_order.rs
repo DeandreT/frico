@@ -89,6 +89,7 @@ fn captured(plan: &Plan, file: &mut File) -> io::Result<()> {
     plan.verify(file)
 }
 
+mod prefix;
 mod restart;
 
 struct Fixture {

@@ -50,3 +50,39 @@ An entirely lost arm can leave ordinary startup available before any
 header change. This experiment assumes exclusive access and an independently
 reachable restart environment. It cannot demonstrate those, physical
 persistence, Android startup or recovery from mixed boot bytes.
+
+## Reservation inside the generated prefix
+
+For a separate experiment use a **fresh** `WORK` and the same public
+kernel inputs. Follow the staging and build steps above with
+`prefix-init.patch` instead of `guarded-init.patch`. Add `--prefix` to
+the guest command. The generated prefix is still 64 MiB: 16,383 ext4
+blocks followed by one nonzero 4 KiB unit. The following MiB stays outside
+the prefix. Only the fixture variant consumes a mandatory third line in
+`state.spec`: `generated-prefix-v1 67108864 67104768 4096` (prefix length,
+guard offset and length in bytes). The unchanged init uses its legacy
+specification on the same torn volume.
+
+The host controls also need `mkbootimg`, `unpack_bootimg`, `cpio` and
+`img2simg`. Use the repository root:
+
+```bash
+PYTHONPATH=bringup/install:bringup/full:vm:native/src:board:system/src:src \
+  python3 -B -m unittest test_prefix test_interrupted_guest
+cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml \
+  --locked --offline --target-dir "$WORK/native" --test return_order \
+  --run-ignored all --test-threads 1
+```
+
+The host package uses dummy kernel and DT bytes. Pin the original
+specification independently in the model. Reject a stripped layout even
+if the remaining lines look valid. The current high-level inspector and
+reuse function require two lines. The fixture validates its own layout
+before exercising the ordinary chunk planner and receiver. Sparse decoding
+uses the existing peer on regular files without a transport or device.
+
+The return comparison invokes the existing paired planner and target
+preflight, then adds a complete ordinary-unit check for the versioned
+fixture only. No return payload is sent in that comparison. This extra
+condition cannot constrain older boot-only binaries or prove that an
+independent environment will be reachable after interruption.

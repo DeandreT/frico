@@ -19,6 +19,7 @@ NORMAL = b"G" * PAGE
 ARMED = b"X" * PAGE
 REPLAY = b"J" * PAGE
 STOP = "phoenix-root: stopped: generated return excluded"
+PREFIX_LAYOUT = b"generated-prefix-v1 67108864 67104768 4096\n"
 
 
 def pending(root: Path, clean: bytes, target: int, journal: set[int]) -> bytes:
@@ -34,7 +35,7 @@ def pending(root: Path, clean: bytes, target: int, journal: set[int]) -> bytes:
     )
     dirty = (root / "generated.ext4").read_bytes()
     require(
-        len(dirty) == SIZE
+        len(dirty) == len(clean)
         and dirty[1120] & 4 != 0
         and dirty[target * PAGE : (target + 1) * PAGE] == b"F" * PAGE
         and any(dirty[i * PAGE : (i + 1) * PAGE] == REPLAY for i in journal)
@@ -57,17 +58,34 @@ def excluded(console: str) -> bool:
     )
 
 
-def exercise(root: Path, kernel: Path, original: Path, variant: Path) -> None:
-    clean, journal, body, allocated = image(root, kernel, original)
+def exercise(
+    root: Path, kernel: Path, original: Path, variant: Path, *, prefix: bool = False
+) -> None:
+    offset = SIZE - PAGE if prefix else SIZE
+    clean, journal, body, allocated = image(root, kernel, original, fs_bytes=offset)
+    require(
+        int.from_bytes(clean[1028:1032], "little") * PAGE == offset
+        and int.from_bytes(clean[1048:1052], "little") == 2,
+        "wrong ext4 extent",
+    )
     identity = str(uuid.UUID(bytes=clean[1128:1144]))
     target = min(body)
     dirty = pending(root, clean, target, journal)
     base = root / "init.gz"
     guarded = root / "guarded.gz"
-    # Last newc member replaces only /init. Same prelude, state and specs.
-    entry = CpioEntry("init", stat.S_IFREG | 0o755, variant.read_bytes())
+    # The baseline keeps the legacy spec. Only the prefix variant gets
+    # the mandatory third line; both use the same UUID and measurement.
+    entries = [CpioEntry("init", stat.S_IFREG | 0o755, variant.read_bytes())]
+    if prefix:
+        entries.append(
+            CpioEntry(
+                "state.spec",
+                stat.S_IFREG | 0o400,
+                (root / "fixture.spec").read_bytes() + PREFIX_LAYOUT,
+            )
+        )
     guarded.write_bytes(
-        base.read_bytes() + gzip.compress(encode_cpio_newc([entry]), mtime=0)
+        base.read_bytes() + gzip.compress(encode_cpio_newc(entries), mtime=0)
     )
     print(
         "allocated/journal/body/witness",
@@ -92,14 +110,19 @@ def exercise(root: Path, kernel: Path, original: Path, variant: Path) -> None:
         print(name, flush=True)
         work = root / name
         work.mkdir()
-        paths = disks(work, state)
+        paths = disks(work, state + captured[offset:SIZE])
         with paths[0].open("r+b") as f:
-            f.seek(MIB + SIZE)
-            require(f.read(MIB) == captured[SIZE:], "wrong original reservation")
-            f.seek(MIB + SIZE)
+            f.seek(MIB + offset)
+            require(
+                f.read(PAGE) == captured[offset : offset + PAGE],
+                "wrong original reservation",
+            )
+            f.seek(MIB + offset)
             f.write(unit)
         before = [p.read_bytes() for p in paths]
-        require(before[0][MIB:-MIB] == state + unit + captured[SIZE + PAGE :], "layout")
+        require(
+            before[0][MIB:-MIB] == state + unit + captured[offset + PAGE :], "layout"
+        )
         shutdown = boot(work, kernel, paths, initrd)
         after = [p.read_bytes() for p in paths]
         diff = changes(before[0], after[0], journal, body, allocated)
@@ -122,7 +145,12 @@ def exercise(root: Path, kernel: Path, original: Path, variant: Path) -> None:
             "companions equal",
             before[1:] == after[1:],
         )
-        intact = before[1:] == after[1:] and not diff["guard"] and not diff["tail"]
+        intact = (
+            before[1:] == after[1:]
+            and not diff["guard"]
+            and not diff["tail"]
+            and after[0][MIB + offset : MIB + offset + PAGE] == unit
+        )
         if expected == "replay":
             start = MIB + target * PAGE
             ok = (
@@ -151,10 +179,15 @@ def exercise(root: Path, kernel: Path, original: Path, variant: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", action="store_true")
     for flag in ("work", "kernel", "original", "variant"):
         parser.add_argument("--" + flag, type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         exercise(
-            Path(tmp).resolve(), args.kernel.resolve(), args.original, args.variant
+            Path(tmp).resolve(),
+            args.kernel.resolve(),
+            args.original,
+            args.variant,
+            prefix=args.prefix,
         )
