@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: MIT AND Unlicense
+// Frico simulation support: MIT. Ported pico4-fan exchanges: Unlicense.
 //! GD32 subset from overpressure/packages a78867170d00, pico4-fan.
 use std::io;
 use std::time::Duration;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: MIT
 use phoenix_ram_cooling::{Controller, Fault, Link, PERIOD};
 use std::io;
 use std::time::Duration;

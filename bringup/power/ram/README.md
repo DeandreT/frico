@@ -1,10 +1,17 @@
 # Phoenix RAM cooling simulation
 
-This standalone Rust library ports the awake controller and GD32 fan exchanges
-from [pico4-fan](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-power/pico4-fan)
-under the [Unlicense](LICENSE). The [board contract](../../../system/power/power_contract.py)
-pins the script digest. The library always uses the conservative early table.
+This standalone Rust library always uses the conservative early table.
 It has no device adapter, factory lookup, executable, service or shutdown call.
+
+## Licensing
+
+Frico’s original Rust interfaces, reporting and simulation support, tests,
+`check.sh` and documentation use the repository’s [MIT license](../../../LICENSE).
+The awake control policy in `src/lib.rs` and GD32 exchanges in `src/wire.rs`
+ported from [overpressure/packages `pico4-fan`](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-power/pico4-fan)
+retain the [upstream Unlicense](LICENSE.pico4-fan). The crate’s
+`MIT AND Unlicense` expression reflects these separate contributions.
+The [board contract](../../../system/power/power_contract.py) pins the script digest.
 
 ## In-process contract
 

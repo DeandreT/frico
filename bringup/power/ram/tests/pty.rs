@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: MIT
 //! #616-style private PTY. Both ends belong to this process. No device path.
 use phoenix_ram_cooling::{Controller, Link, PERIOD};
 use std::fs::File;
