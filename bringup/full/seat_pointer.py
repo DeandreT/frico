@@ -6,6 +6,7 @@ from pathlib import Path
 import select
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -71,7 +72,7 @@ def verify() -> tuple[int, str, int]:
     return pid, invocation, info.st_ino
 
 
-def composition() -> None:
+def composition() -> str:
     with tempfile.TemporaryDirectory(dir=RUNTIME) as folder:
         fifo = Path(folder) / "frame.png"
         os.mkfifo(fifo, 0o600)
@@ -103,20 +104,27 @@ def composition() -> None:
             os.close(fd)
     result = subprocess.check_output([CONTROL, "png"], input=buf, timeout=10)
     print("composition", round(time.monotonic(), 2), result.decode().strip())
+    return result.decode().strip()
 
 
 def run(display: str, identity: tuple[int, str, int]) -> None:
     if verify() != identity:
         raise RuntimeError("compositor replaced")
-    print("display", display)
+    relative = display == "relative"
+    print("display", ":1 relative -4,+338" if relative else display)
     with subprocess.Popen(
         [CONTROL, display], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as child:
         assert child.stdout and child.stdin
         try:
             for marker, action in (("READY", "m"), ("DONE", "q")):
+                baseline = False
                 for line in child.stdout:
                     print(line.rstrip())
+                    if line.startswith("window "):
+                        baseline = (
+                            line.strip() == "window moved=0 ffff00:2304 0000ff:2304"
+                        )
                     if line.strip() == marker:
                         break
                 else:
@@ -126,9 +134,16 @@ def run(display: str, identity: tuple[int, str, int]) -> None:
                 if verify() != identity:
                     raise RuntimeError("compositor replaced")
                 try:
-                    composition()
+                    frame = composition()
                 except (TimeoutError, RuntimeError, subprocess.SubprocessError) as exc:
                     print("composition unavailable", type(exc).__name__, str(exc))
+                    frame = ""
+                if (
+                    relative
+                    and action == "m"
+                    and (not baseline or frame != "ffff00:2304 0000ff:2304")
+                ):
+                    raise RuntimeError("relative baseline mismatch")
                 if verify() != identity:
                     raise RuntimeError("compositor replaced")
                 child.stdin.write(action)
@@ -157,7 +172,9 @@ def main() -> None:
         if line.startswith("GAMESCOPE_WAYLAND_DISPLAY=")
     ]
     os.environ["GAMESCOPE_WAYLAND_DISPLAY"] = socket
-    for display in (":0", ":1"):
+    if sys.argv[1:] not in ([], ["--relative"]):
+        raise SystemExit("expected no arguments or --relative")
+    for display in ("relative",) if sys.argv[1:] else (":0", ":1"):
         run(display, identity)
     if verify() != identity:
         raise RuntimeError("compositor replaced")

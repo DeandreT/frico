@@ -10,6 +10,28 @@ import seat_pointer as seat
 
 
 class IdentityTests(unittest.TestCase):
+    def test_relative_baseline(self) -> None:
+        identity = (930, "a" * 32, 20)
+        good = "ffff00:2304 0000ff:2304"
+        for window, frame in (
+            (good, ""),
+            (good, "ffff00:2304 0000ff:2303"),
+            ("ff0000:2304 0000ff:2304", good),
+            ("ffff00:2304 00ff00:2304", good),
+        ):
+            with (
+                self.subTest(window=window, frame=frame),
+                patch.object(seat, "verify", return_value=identity),
+                patch.object(seat, "composition", return_value=frame),
+                patch.object(seat.time, "sleep"),
+                patch.object(seat.subprocess, "Popen") as launch,
+            ):
+                child = launch.return_value.__enter__.return_value
+                child.stdout = iter([f"window moved=0 {window}\n", "READY\n"])
+                with self.assertRaisesRegex(RuntimeError, "baseline mismatch"):
+                    seat.run("relative", identity)
+                child.stdin.write.assert_not_called()
+
     def test_guard(self) -> None:
         invocation = "a" * 32
         props = {
