@@ -8,7 +8,7 @@ has no restart or install target. Keep the system manager responsible for
 starting the PAM worker, retiring it and powering off. It never supplies a
 session ID or opens the worker's devices.
 
-Run `python3 -B -m unittest test_login test_ready` here for generated controls. They
+Run `python3 -B -m unittest test_login test_ready test_boot` here for generated controls. They
 replace the libsystemd calls, local session state and child launch boundary.
 The worker calls `sd_pid_get_session(0, …)` inside the same process that
 starts Gamescope. A missing inherited ID is allowed; an empty or conflicting
@@ -21,7 +21,7 @@ of each capture. Keep the first failing stage and operation or errno.
 Use `frico.drm-session=once` and the virtual-seat marker. Start with
 no input nodes, an empty temporary home and only loopback. Preserve
 the original seat isolation, stock device rules and service masks.
-Record `DRM1121` messages from this unit separately from compositor logs.
+Record `DRM1136` messages from this unit separately from compositor logs.
 `permission` records the account's access check only. `producer-ready`
 requires actual uinput creation, both bound identities and udev settlement.
 Keep udmabuf use unmeasured unless independently observed; neither access
@@ -55,3 +55,25 @@ unit allows 690 seconds plus 50 seconds for independent retirement. Verify
 the worker result, drained user slice and manager, empty session, input
 and X inventories, one guest-originated QMP shutdown, closed streams and
 QEMU exit zero within 900 host seconds. Stop on failure; no fallback.
+
+## Boot transaction
+
+Pack `idle-boot.service` and `idle-observe.service` into `/etc/systemd/system`
+and `boot` into `/opt/idle/boot`. Use `systemd.unit=idle-boot.service`.
+The boot unit starts independently, then asks PID 1 to start the worker.
+Only the worker pulls in the system bus socket and vendor broker through
+`dbus.service`, udev and its coldplug trigger, logind and user sessions.
+Keep their aliases, sockets, vendor drop-ins and executables available.
+The seat fixture's producer service is absent. Its idle user manager and
+isolation masks still apply. Leave `multi-user.target` masked.
+
+Use the stock `login` PAM chain. Let logind start `user-runtime-dir@1000`
+and the idle user manager. Never create the runtime directory or start
+these units from the controller. A PAM success alone cannot prove the
+calling session. `operation` identifies a fixed local check or sd-login
+function and `errno=-` denotes no reported OS error.
+
+The controller reads PID 1's unit state after the worker start job and
+again in `ExecStopPost` before cleanup. This also covers failed dependencies
+and a timed-out start. It never probes the login1 interface. These are
+snapshots at the named phases, not proof of the state during PAM login.

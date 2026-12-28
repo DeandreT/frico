@@ -1,0 +1,67 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -eu
+shopt -s nullglob
+
+# Ask PID 1 only. Never call a service's D-Bus interface to check readiness.
+report() {
+    local record rc=0 line fields=
+    record=$(timeout -k 1 3 systemctl --system show \
+        -p Id -p LoadState -p ActiveState -p SubState -p Result \
+        -p ConditionResult -p ExecMainStatus -p ExecMainCode \
+        dbus.socket dbus.service systemd-udevd.service systemd-udev-trigger.service \
+        systemd-logind.service systemd-user-sessions.service \
+        user-runtime-dir@1000.service user@1000.service idle-observe.service) || rc=$?
+    echo "DRMBOOT prerequisites phase=$1 query=$rc"
+    while IFS= read -r line; do
+        if [[ -n $line ]]; then
+            fields+=" $line"
+        elif [[ -n $fields ]]; then
+            echo "DRMBOOT state$fields"
+            fields=
+        fi
+    done <<<"$record"
+    [[ -z $fields ]] || echo "DRMBOOT state$fields"
+    [[ $rc == 0 && -n $record ]]
+}
+
+run() {
+    local rc=0 obs
+    systemctl start idle-observe.service || rc=$?
+    echo "DRMBOOT start=$rc"
+    report run || rc=1
+    obs=$(systemctl show idle-observe.service -p Result -p ExecMainCode \
+        -p ExecMainStatus -p ConditionResult -p SubState -p ExecMainStartTimestampMonotonic)
+    echo "DRMBOOT worker=$rc ${obs//$'\n'/ }"
+    [[ $rc == 0 && $'\n'$obs$'\n' == *$'\nConditionResult=yes\n'* &&
+        $'\n'$obs$'\n' == *$'\nSubState=exited\n'* &&
+        $'\n'$obs$'\n' == *$'\nResult=success\n'* &&
+        $'\n'$obs$'\n' == *$'\nExecMainCode=1\n'* &&
+        $'\n'$obs$'\n' == *$'\nExecMainStatus=0\n'* &&
+        $'\n'$obs$'\n' =~ $'\n'ExecMainStartTimestampMonotonic=[1-9][0-9]*$'\n' ]]
+}
+
+retire() {
+    local rc=0 unit st
+    report retire || rc=1
+    timeout -k 2 25 systemctl stop idle-observe.service user-1000.slice || rc=1
+    timeout -k 1 8 udevadm settle --timeout=6 || rc=1
+    for unit in idle-observe.service user-1000.slice user@1000.service; do
+        st=$(systemctl show "$unit" -p ActiveState --value) || rc=1
+        [[ $st == inactive || $st == failed ]] || rc=1
+    done
+    remain=(/sys/class/input/event* /dev/input/event* /run/systemd/sessions/* /tmp/.X11-unix/X*)
+    [[ ${#remain[@]} == 0 ]] || rc=1
+    if grep -Eq '^(gamescope|Xwayland|idle|steam|vrserver|vrcompositor)$' /proc/[0-9]*/comm 2>/dev/null; then rc=1; fi
+    echo "DRMBOOT retire=$rc worker=$SERVICE_RESULT residual=${#remain[@]}"
+    return "$rc"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    [[ $PPID == 1 && -f /run/seat-keys-virt ]]
+    case $1 in
+        run) run ;;
+        retire) retire ;;
+        *) exit 1 ;;
+    esac
+fi

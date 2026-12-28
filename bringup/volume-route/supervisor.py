@@ -24,7 +24,7 @@ ROOT = Path("/opt/idle")
 
 
 def log(*fields: object) -> None:
-    print("DRM1121", *fields, flush=True)
+    print("DRM1136", *fields, flush=True)
 
 
 def preflight() -> None:
@@ -313,12 +313,15 @@ def main() -> int:
                 scanout.Sample.parse(ack, state)
                 log(state)
         complete = True
+    except login.Failure as exc:
+        log(
+            "incomplete",
+            stage,
+            f"operation={exc.operation}",
+            f"errno={exc.number or '-'}",
+        )
     except (OSError, ValueError, sp.SubprocessError, IndexError, AttributeError) as exc:
         detail = exc.errno if isinstance(exc, OSError) else "-"
-        if isinstance(exc, OSError) and exc.strerror and exc.strerror.startswith("sd_"):
-            detail = f"{exc.strerror}:{exc.errno}"
-        elif isinstance(exc, ValueError) and re.fullmatch(r"[\w.-]+", str(exc)):
-            detail = str(exc)
         log("incomplete", stage, type(exc).__name__, detail)
     finally:
         signal.alarm(0)

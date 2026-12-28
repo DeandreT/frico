@@ -139,9 +139,52 @@ class Session(unittest.TestCase):
         self.api.sd_pid_get_session.assert_not_called()
 
     def test_missing_runtime(self) -> None:
-        self.node.lstat.side_effect = FileNotFoundError()
-        self.refuse()
+        self.node.lstat.side_effect = FileNotFoundError(errno.ENOENT, "private")
+        with self.assertRaises(login.Failure) as caught:
+            login.validate(self.sd, self.env)
+        self.assertEqual(
+            (caught.exception.operation, caught.exception.number),
+            ("local.runtime_lstat", errno.ENOENT),
+        )
+        self.assertFalse(self.env)
         self.api.sd_pid_get_session.assert_not_called()
+
+    def test_local_diagnostics(self) -> None:
+        for op, call, values in (
+            ("local.ttyname", login.os.ttyname, []),
+            ("local.foreground", self.node.read_text, []),
+            ("local.proc_status", self.node.read_text, ["tty1\n"]),
+            ("local.runtime_resolve", self.node.resolve, []),
+        ):
+            with self.subTest(op=op):
+                self.node.read_text.side_effect = [
+                    "tty1\n",
+                    "CapEff: 0\nCapPrm: 0\nCapAmb: 0\n",
+                ]
+                call.side_effect = [*values, PermissionError(errno.EACCES, "private")]
+                with self.assertRaises(login.Failure) as caught:
+                    login.validate(self.sd, self.env)
+                self.assertEqual(
+                    (caught.exception.operation, caught.exception.number),
+                    (op, errno.EACCES),
+                )
+                self.assertNotIn("private", str(caught.exception))
+                call.side_effect = None
+                self.assertFalse(self.env)
+
+    def test_session_errno(self) -> None:
+        for field, old in self.fields.items():
+            with self.subTest(field=field):
+                self.ids = [b"c3"]
+                self.fields[field] = -errno.ENOENT
+                with self.assertRaises(login.Failure) as caught:
+                    login.validate(self.sd, self.env)
+                self.assertEqual(
+                    (caught.exception.operation, caught.exception.number),
+                    ("sd_session_" + field, errno.ENOENT),
+                )
+                self.assertFalse(self.env)
+                self.fields[field] = old
 
     def test_worker_exports_only_verified_session(self) -> None:
         def access() -> None:
@@ -182,8 +225,8 @@ class Session(unittest.TestCase):
             log.assert_any_call(
                 "incomplete",
                 "session",
-                "OSError",
-                f"sd_pid_get_session:{errno.ENODATA}",
+                "operation=sd_pid_get_session",
+                f"errno={errno.ENODATA}",
             )
             access.assert_not_called()
             spawn.assert_not_called()
