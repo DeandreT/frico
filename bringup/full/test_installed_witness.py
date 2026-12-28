@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 from contextlib import redirect_stdout
+from dataclasses import replace
 from io import StringIO
 import json
 import os
@@ -122,6 +123,7 @@ class InstalledWitness(unittest.TestCase):
         )
         self.assertIsNone(release.marker(b"private", IDENTITY))
         argv = release.command(5)
+        self.assertEqual(argv.count("-S"), 1)
         self.assertEqual(argv[argv.index("-nic") + 1], "none")
         self.assertEqual(argv.count("-drive"), 1)
         self.assertIn(
@@ -140,7 +142,12 @@ class InstalledWitness(unittest.TestCase):
                 messages = [
                     {"QMP": {}},
                     {"id": "qmp_capabilities", "return": {}},
+                    {
+                        "id": "query-status",
+                        "return": {"running": False, "status": "prelaunch"},
+                    },
                     {"event": "RESUME"},
+                    {"id": "cont", "return": {}},
                     {"id": "query-status", "return": {"running": True}},
                     {
                         "id": "query-cpus-fast",
@@ -160,7 +167,9 @@ class InstalledWitness(unittest.TestCase):
                 )
                 right.shutdown(socket.SHUT_WR)
                 events: list[dict[str, object]] = []
-                self.assertEqual(release.monitor(stream, {4, 5}, events), expected)
+                self.assertEqual(
+                    release.monitor(stream, {4, 5}, events, lambda: True), expected
+                )
                 self.assertEqual(events, [{"event": "RESUME"}, RESET])
         for wrong in (
             [],
@@ -168,6 +177,92 @@ class InstalledWitness(unittest.TestCase):
             [{"event": "SHUTDOWN", "data": {"guest": False, "reason": "host-signal"}}],
         ):
             self.assertIn("shutdown-reason", witness.handback_errors(MARKERS, wrong, 0))
+
+    def test_prelaunch_failure_never_resumes(self) -> None:
+        for status in ("running", "paused", "prelaunch"):
+            left, right = socket.socketpair()
+            with left, right, left.makefile("rwb") as stream:
+                for msg in (
+                    {"QMP": {}},
+                    {"id": "qmp_capabilities", "return": {}},
+                    {
+                        "id": "query-status",
+                        "return": {"running": status == "running", "status": status},
+                    },
+                ):
+                    right.sendall(json.dumps(msg).encode() + b"\n")
+                right.shutdown(socket.SHUT_WR)
+                calls = []
+
+                def reject(calls: list[bool] = calls) -> bool:
+                    calls.append(True)
+                    return False
+
+                self.assertFalse(release.monitor(stream, {1}, [], reject))
+                self.assertEqual(calls, [True] if status == "prelaunch" else [])
+                left.shutdown(socket.SHUT_WR)
+                with right.makefile("rb") as sent:
+                    self.assertEqual(
+                        [json.loads(m)["execute"] for m in sent],
+                        ["qmp_capabilities", "query-status"],
+                    )
+
+    def test_strict_identity_and_counts(self) -> None:
+        argv = ["emulator", "private"]
+        for data, label, count, prefix in (
+            (b"emulator\0private\0", "match", 2, False),
+            (b"emulator\0", "argc", 1, True),
+            (b"other\0", "argc", 1, False),
+            (b"emulator\0private\0\0", "argc", 3, False),
+            (b"emulator\0changed\0", "argument-1", 2, False),
+            (b"emulator\0pri", "unterminated", None, True),
+            (b"", "empty", 0, False),
+        ):
+            with (
+                patch("pathlib.Path.read_bytes", return_value=data),
+                patch("os.sched_getaffinity", return_value={1}),
+            ):
+                result = witness.sample(1, argv, {1})
+            self.assertEqual(
+                result, witness.Sample(label, "match", 2, count, len(data), prefix)
+            )
+            self.assertNotIn("private", repr(result))
+            good = witness.Observation(MATCH, 10, 20, "match", "match")
+            point = replace(good, sample=result)
+            self.assertEqual(
+                bool(witness.boundary_errors(point, good)), label != "match"
+            )
+            self.assertEqual(
+                bool(witness.boundary_errors(good, point)), label != "match"
+            )
+        for bad in (
+            None,
+            replace(good, pid=11),
+            replace(good, start_ticks=21),
+            replace(good, child="wrong-parent"),
+            replace(good, image="mismatch"),
+            replace(good, sample=replace(MATCH, affinity="mismatch")),
+        ):
+            self.assertTrue(witness.boundary_errors(bad, good))
+            self.assertTrue(witness.boundary_errors(good, bad))
+        with (
+            patch(
+                "pathlib.Path.read_bytes", side_effect=PermissionError(13, "private")
+            ),
+            patch("os.sched_getaffinity", return_value={2}),
+        ):
+            error = witness.observe(os.getpid(), argv, {1}, os.stat(__file__))
+        self.assertEqual(
+            (
+                error.sample.argv,
+                error.sample.argc,
+                error.sample.affinity,
+                error.child,
+                error.image,
+            ),
+            ("read-errno-13", None, "mismatch", "read-errno-13", "mismatch"),
+        )
+        self.assertNotIn("private", repr(error))
 
     def test_spawn_and_ready(self) -> None:
         argv = ["emulator", "-append", "one two"]
