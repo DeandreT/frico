@@ -96,6 +96,11 @@ pub(crate) fn open_checked(p: &Partition, options: &mut fs::OpenOptions) -> io::
     let f = options
         .custom_flags(libc::O_NOFOLLOW | libc::O_EXCL)
         .open(Path::new("/dev").join(&p.node))?;
+    check_file(p, &f)?;
+    Ok(f)
+}
+
+pub(crate) fn check_file(p: &Partition, f: &File) -> io::Result<()> {
     let m = f.metadata()?;
     let id = m.rdev();
     let mut bytes = 0u64;
@@ -103,11 +108,11 @@ pub(crate) fn open_checked(p: &Partition, options: &mut fs::OpenOptions) -> io::
     if !m.file_type().is_block_device()
         || format!("{}:{}", libc::major(id), libc::minor(id)) != p.dev
         || unsafe { libc::ioctl(f.as_raw_fd(), 0x80081272u32 as _, &mut bytes) } != 0
-        || bytes != p.sectors * 512
+        || Some(bytes) != p.sectors.checked_mul(512)
     {
         return Err(invalid());
     }
-    Ok(f)
+    Ok(())
 }
 
 pub(crate) fn geometry(rows: &[Partition]) -> io::Result<Vec<u8>> {

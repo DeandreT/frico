@@ -81,6 +81,78 @@ state prefix should differ. This covers the storage layer below Phoenix
 controller selection. The separate wire tests cover authentication; the
 fixture has no external command channel, physical USB or firmware inputs.
 
+### Read-only userdata source lifetime
+
+For the source check, build `--example source_guest` in place of
+`--example lun_guest` above. Run only this variant with that helper:
+
+```sh
+python3 -B bringup/install/lun_guest.py --source-only --kernel "$KERNEL" --work "$WORK" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/source_guest"
+```
+
+Each 2 MiB partition has a different byte pattern in each half. The guest
+checks SCSI addresses and geometry, uses the fixed-role preservation
+selector and reads through the exporter's chunk and digest helper.
+Missing and duplicate roles, overlap, wrong node, short extent and a changed
+final inventory use altered in-memory observations. The opens and competing
+partition and whole-disk claims use real guest block devices.
+
+The guest checks the claim at each chunk, digest, inventory recheck and
+local completion, then reclaims after interruption, rejection and success.
+It also tries an ordinary writable open during an exclusive read claim and
+closes it without writing. An exclusive claim alone cannot ensure a stable
+snapshot. The host compares all six writable disks with their initial bytes
+after shutdown. This exercise covers neither physical storage nor transport.
+
+### Paced preservation on synthetic LUNs
+
+Build `--example preservation_guest` with the same cross-build above.
+Use the host Python paths above and the UFS receiver's `cryptography`
+dependency. The launcher creates its own disposable recipient and disks.
+
+```sh
+PYTHONPATH="bringup/install:$PYTHONPATH" python3 -B bringup/ufs/preservation_guest.py \
+  --kernel "$KERNEL" --work "$WORK" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/preservation_guest"
+```
+
+The module bootstrap execs the helper as PID 1. It checks virtual mounts,
+swap, other userspace processes, inherited block descriptors and storage
+holders. The final inspection runs with both monitors active and the fan
+sensor open. If a battery read closes a descriptor during enumeration,
+the fixture repeats the whole inspection once on `ENOENT`. It never skips
+a descriptor. These observations depend on the isolated guest. An ordinary
+writable open can coexist with the exclusive claim.
+
+The fixture substitutes only the 2 MiB expected capacity for the receiver
+call. Linux can assign disk letters asynchronously. The guest reads the
+letter-to-LUN permutation separately from SCSI addresses and reports it
+on PL011. Both sides build the six expected geometry rows from that mapping
+and fixed fixture roles, offsets and lengths. The receiver retains
+the space margin, exact extent check, pacing, record verification and local
+publication code. A dedicated virtio serial port carries the greeting,
+records, credits and terminal receipt through the bounded transport.
+PL011 carries diagnostics and synthetic temperature stimuli separately.
+
+The Linux cooling worker owns an emulated PCI UART. A private host peer
+checks duty and RPM requests and supplies generated replies. A credit
+stall spans a fan refresh. For the blocked emergency, the peer answers a
+boost request with F1 and observes repeated brightness-63 wake frames
+before the host raises the simulated battery temperature. No panel is
+connected. Ordinary teardown cancels and joins the worker. Battery
+shutdown goes directly to poweroff, independent of sender and cooling.
+
+Withholding a credit or changing the final inventory must prevent publication.
+The sender checks re-claim before waiting for the receipt. Only a received
+`.` confirms delivery to the sender. A disconnect prevents queueing the
+receipt; a late emergency holds the queued byte at the relay and waits
+for poweroff before local verification. Both cases still require complete
+host sync, readback and publication of the authenticated image.
+The host checks every backing byte after each guest exits. Local
+sync and readback do not establish power-loss durability, physical USB
+behavior, device identity or recoverability.
+
 ### Read-only prefix comparison
 
 For the [separate verifier](STATE-CHECK.md), first build its normal ARM64
@@ -176,6 +248,24 @@ runs compare the entire disk including the boot partition, zero extent,
 unwritten tail and GPT. The ready and acknowledgment diagnostics exist
 only in this fixture. PL011 cannot establish USB enumeration, ACM flow
 control, cable behavior or UFS compatibility.
+
+### Emergency shutdown on the small disk
+
+Append `--battery` to the small `wire_guest.py` invocation above. The
+QEMU-only wire build reads fixture files under `/battery`. A 59.0 °C
+reading with no capacity must allow the normal authenticated exchange.
+Other cases expose 59.1 °C or 0% with the other channel absent while
+waiting for the greeting, writing generated zeros or received data,
+rereading the synchronized extent, or waiting for the final acknowledgment.
+The disk cases pause inside the selected I/O call so the polling worker
+must shut down the guest independently. The relay withholds the greeting
+or acknowledgment in the corresponding serial cases.
+
+The host checks the guest emergency marker, poweroff, guard bytes and
+receipt ordering. Only the acknowledgment case can already have a valid
+receipt. Interrupted writes have no required durable prefix. These checks
+use a private synthetic disk and cannot establish physical power loss
+behavior, cooling or battery accuracy.
 
 ## Full-size RAM installer wire
 

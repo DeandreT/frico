@@ -16,7 +16,18 @@ static int64_t now(void) {
 int fixture_read(struct pico4_ssc *, int, struct pico4_ssc_sample *, int);
 int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *out, int count) {
     static FILE *log;
+#ifndef ALIGNED
+    // The next entry bounds processing of the preceding return on the IMU thread.
+    static int64_t previous_return;
+    int64_t entry = now();
+#endif
     int n = fixture_read(s, timeout, out, count);
+#ifndef ALIGNED
+    // This rotation source supplies exactly one complete accel then one gyro.
+    assert(n == 2 && out[0].suid.low == 1 && out[1].suid.low == 2 &&
+           !out[0].suid.high && !out[1].suid.high && !out[0].proximity && !out[1].proximity &&
+           out[0].count == 3 && out[1].count == 3 && out[0].ticks == out[1].ticks);
+#endif
     if (n > 0) {
         uint64_t ticks;
         int64_t before = now();
@@ -24,7 +35,12 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
         int64_t after = now();
         if (!log) log = fopen("/run/user/1000/imu.txt", "wx");
         assert(log);
+#ifdef ALIGNED
         fprintf(log, "%ld %lu %ld %lu\n", before, ticks, after, out[n-1].ticks);
+#else
+        fprintf(log, "%ld %lu %ld %lu %ld %ld\n", before, ticks, after, out[1].ticks,
+                entry, previous_return);
+#endif
         fflush(log);
 #ifdef MEASUREMENT_INPUT
         static unsigned pairs;
@@ -38,6 +54,9 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
         pairs += n/2;
 #endif
     }
+#ifndef ALIGNED
+    previous_return = now();
+#endif
     return n;
 }
 

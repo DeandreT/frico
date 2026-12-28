@@ -321,3 +321,31 @@ An unmatched entry has no observed return. No entry covers only the
 recorded interval at this driver boundary. None proves physical output.
 The host reports the trace before applying the normal lifecycle checks;
 an observed swapchain cannot turn a failed startup into success.
+
+### Interpret the bootstrapper logs
+
+`pico-trace` also records the launcher and conditional `-shutdown` command
+boundaries. After the existing four-second drain, it reads only the current
+`vrclient_vrstartup`, `vrstartup`, `vrserver` and `vrcompositor` text logs.
+Use a fresh guest home. Require `BOOT-END`; missing output is unknown.
+`BOOT-UNKNOWN` marks missing or ambiguous evidence, including rotation,
+unusable clock samples, incomplete files, more than 1 MiB or more than 96
+classified records per file. Unrecognized text contributes no event.
+
+Each `BOOT-CLOCK` gives monotonic, realtime and monotonic nanoseconds.
+`BOOT-EVENT` ends with the estimated monotonic interval for the runtime
+timestamp, allowing one timestamp unit and the observed clock offset
+range. The classifier rejects offset spreads above 5 ms. These samples
+cannot rule out transient clock changes or delays before logging.
+`BOOT-REAP` marks when the parent observed an exited child, after the
+kernel made its wait status available.
+
+The startup and stop clients share log names. Require a distinct role
+header inside the corresponding command window, with consistent process
+identity across available headers. A quit attributed to `vrstartup`
+has a known invocation only when the server's initiating process matches
+that header. A connect attempt is not a demonstrated start of a wait.
+Keep explicit response timeout, failed read, invalid response and success
+separate. A generic socket error alone cannot identify the peer. Compare
+the latest classified compositor progress, explicit failure and startup
+completion separately; a gap does not establish a stall or a deadline.

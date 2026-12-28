@@ -5,11 +5,113 @@ from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 
 class NativePoseTest(unittest.TestCase):
+    def test_rotation_inputs(self) -> None:
+        check = runpy.run_path(str(Path(__file__).with_name("native_pose.py")))[
+            "rotation_inputs"
+        ]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for camera in range(4):
+                with self.assertRaisesRegex(
+                    RuntimeError, "missing rotation calibration"
+                ):
+                    check(root)
+                path = (
+                    root
+                    / f"usr/share/qcom/pico4/calibration/pvr/mav0/cam{camera}/sensor.yaml"
+                )
+                path.parent.mkdir(parents=True)
+                path.write_text("placeholder")
+            check(root)
+            (root / "views").touch()
+            with self.assertRaisesRegex(RuntimeError, "camera input"):
+                check(root)
+
+    def rotation(
+        self,
+        states: list[tuple[int, int]],
+        *,
+        skip: range = range(0),
+        delay: int = 0,
+        fault: str | None = None,
+    ) -> str:
+        score = runpy.run_path(str(Path(__file__).with_name("native_pose.py")))["score"]
+        ms = 1_000_000
+        imu = []
+        for t in range(5, 13001, 5):
+            if t in skip:
+                continue
+            a = (t + delay) * ms
+            prev = imu[-1][2] + 20000 if imu else 0
+            imu.append([a, (t + delay) * 19200, a, t * 19200, prev + 10000, prev])
+        if fault == "drift":
+            imu[10][1] -= 2 * 19200
+        if fault == "order":
+            imu[199][3] = imu[198][3]
+        if fault == "return":
+            imu[200][5] = imu[200][4] + 1
+        native = []
+        for i, (t, valid) in enumerate(states):
+            native.append(
+                [
+                    t * ms,
+                    t * ms + ms,
+                    1,
+                    1,
+                    valid,
+                    200 if valid else 201,
+                    0,
+                    0,
+                    i / 10,
+                    *([0] * 15),
+                ]
+            )
+        output = io.StringIO()
+        with (
+            patch.dict(
+                score.__globals__, rows=lambda p: imu if p.name == "imu.txt" else native
+            ),
+            redirect_stdout(output),
+        ):
+            score(False)
+        return output.getvalue()
+
+    def test_rotation_episodes(self) -> None:
+        report = self.rotation(
+            [(300, 0), (310, 0), (1000, 0), (1010, 1), (1020, 0), (1030, 1), (12500, 0)]
+        )
+        self.assertIn("invalid initial 3", report)
+        self.assertEqual(report.count("invalid later 1"), 2)
+        self.assertIn("('ambiguous', 201): 1", report)
+        self.assertIn("fresh recovery True", report)
+        self.assertIn("fresh recovery False", report)
+        self.assertIn("startup fresh overlap True", report)
+
+    def test_rotation_coverage(self) -> None:
+        states = [(300, 0), (1200, 1), (12500, 1)]
+        report = self.rotation(states, skip=range(280, 320, 5))
+        self.assertIn("startup fresh overlap False", report)
+        self.assertIn("IMU coverage", report)
+        late = self.rotation([(1100, 1), (1120, 1), (13100, 1)])
+        self.assertIn("startup fresh overlap False", late)
+        self.assertNotIn("NATIVE invalid", late)
+        with self.assertRaisesRegex(RuntimeError, "no native rotation"):
+            self.rotation(states, delay=26)
+
+    def test_rotation_clocks(self) -> None:
+        for fault in ("drift", "order", "return"):
+            with (
+                self.subTest(fault=fault),
+                self.assertRaisesRegex(RuntimeError, "clock drift|gyro order"),
+            ):
+                self.rotation([(300, 0), (1200, 1), (12500, 1)], fault=fault)
+
     def score(self, second_fix: int, gap: bool = False) -> str:
         score = runpy.run_path(str(Path(__file__).with_name("native_pose.py")))["score"]
         ms = 1_000_000
@@ -105,6 +207,8 @@ class NativePoseTest(unittest.TestCase):
             check(fixes)
             with self.assertRaisesRegex(RuntimeError, "measurement count"):
                 check(fixes[:-1])
-            trace[3][-1] -= 1
+            timestamp = trace[3][-1]
+            assert isinstance(timestamp, int)
+            trace[3][-1] = timestamp - 1
             with self.assertRaisesRegex(RuntimeError, "scheduled timestamp"):
                 check(fixes)

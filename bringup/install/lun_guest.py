@@ -26,7 +26,12 @@ READINGS = {
 
 
 def archive(
-    kernel: Path, helper: Path, plan: bytes | None = None, case: str | None = None
+    kernel: Path,
+    helper: Path,
+    plan: bytes | None = None,
+    case: str | None = None,
+    *,
+    preservation: bytes | None = None,
 ) -> bytes:
     modules = kernel / "usr/lib/modules" / VERSION
     entries = [CpioEntry(p, stat.S_IFDIR | 0o755) for p in ("sys", "dev", "proc")]
@@ -55,13 +60,20 @@ def archive(
         (path,) = modules.rglob(name + ".ko.xz")
         files[name + ".ko"] = lzma.decompress(path.read_bytes())
         script.append(f"/busybox insmod /{name}.ko")
-    script.extend(
-        [
-            "if /check; then echo MULTILUN_PASS; else echo MULTILUN_FAIL; fi",
-            "/busybox poweroff -f",
-            "",
-        ]
-    )
+    if preservation is not None:
+        entries.append(CpioEntry("battery", stat.S_IFDIR | 0o755))
+        files.update(
+            {"recipient.der": preservation, "battery/temp": b"590", "hot": b"591"}
+        )
+        script.extend(["exec /check", ""])
+    else:
+        script.extend(
+            [
+                "if /check; then echo MULTILUN_PASS; else echo MULTILUN_FAIL; fi",
+                "/busybox poweroff -f",
+                "",
+            ]
+        )
     files["init"] = "\n".join(script).encode()
     entries.extend(
         CpioEntry(name, stat.S_IFREG | 0o755, data) for name, data in files.items()
@@ -121,32 +133,15 @@ def check_guest(
                 guest.kill()
 
 
-def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) -> None:
-    init = work / "init.gz"
-    raw = None
-    state = bytearray()
-    if case is not None:
-        from installer import plan
-
-        # Same ext4 identity in every case. Only a full prefix check can
-        # distinguish the interrupted transfer and the two corruptions.
-        state = bytearray(b"A" * (4 * MIB) + bytes(4 * MIB) + b"B" * 4096)
-        state[1080:1082] = b"\x53\xef"
-        state[1128:1144] = b"U" * 16
-        source = work / "state.ext4"
-        source.write_bytes(state)
-        rows = "".join(
-            f"sd{chr(97 + i)} 1 2048 {20480 if i == 0 else 4096} {'other' if role == 'bootbak' else role}\n"
-            for i, role in enumerate(ROLES)
-        )
-        raw = plan(source, False, rows.encode(), b"U" * 16)
-        if case == "partial":
-            state[2 * MIB :] = b"P" * (len(state) - 2 * MIB)
-        elif case == "zero":
-            state[5 * MIB] = 1
-        elif case == "data":
-            state[-1] ^= 1
-    init.write_bytes(archive(kernel, helper, raw, case))
+def machine(
+    work: Path,
+    kernel: Path,
+    init: Path,
+    *,
+    source_only: bool,
+    case: str | None = None,
+    state: bytes | bytearray = b"",
+) -> tuple[list[str], dict[Path, bytearray]]:
     command = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -202,11 +197,14 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
         with disk.open("r+b") as f:
             f.seek(MIB)
             f.write(bytes([lun + 1]) * (length * MIB))
+            if source_only:
+                f.seek(2 * MIB)
+                f.write(bytes([lun + 17]) * MIB)
             if case is not None and lun == 0:
                 f.seek(MIB)
                 f.write(state)
         image = bytearray(disk.read_bytes())
-        if role == "userdata" and case is None:
+        if role == "userdata" and case is None and not source_only:
             image[MIB : MIB + 4096] = b"\x33" * 4096
             image[MIB + 1080 : MIB + 1082] = b"\x53\xef"
             image[MIB + 1128 : MIB + 1144] = b"\x42" * 16
@@ -219,6 +217,45 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
                 f"ufs-lu,bus=ufs0,drive=d{lun},lun={lun}",
             ]
         )
+    return command, expected
+
+
+def exercise(
+    work: Path,
+    kernel: Path,
+    helper: Path,
+    case: str | None = None,
+    *,
+    source_only: bool = False,
+) -> None:
+    init = work / "init.gz"
+    raw = None
+    state = bytearray()
+    if case is not None:
+        from installer import plan
+
+        # Same ext4 identity in every case. Only a full prefix check can
+        # distinguish the interrupted transfer and the two corruptions.
+        state = bytearray(b"A" * (4 * MIB) + bytes(4 * MIB) + b"B" * 4096)
+        state[1080:1082] = b"\x53\xef"
+        state[1128:1144] = b"U" * 16
+        source = work / "state.ext4"
+        source.write_bytes(state)
+        rows = "".join(
+            f"sd{chr(97 + i)} 1 2048 {20480 if i == 0 else 4096} {'other' if role == 'bootbak' else role}\n"
+            for i, role in enumerate(ROLES)
+        )
+        raw = plan(source, False, rows.encode(), b"U" * 16)
+        if case == "partial":
+            state[2 * MIB :] = b"P" * (len(state) - 2 * MIB)
+        elif case == "zero":
+            state[5 * MIB] = 1
+        elif case == "data":
+            state[-1] ^= 1
+    init.write_bytes(archive(kernel, helper, raw, case))
+    command, expected = machine(
+        work, kernel, init, source_only=source_only, case=case, state=state
+    )
     if case is not None:
         check_guest(command, work, case)
         for disk, image in expected.items():
@@ -235,11 +272,15 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
         stderr=subprocess.STDOUT,
         timeout=90,
     )
-    if result.returncode or b"MULTILUN_PASS" not in result.stdout:
-        raise RuntimeError(result.stdout[-2400:].decode(errors="replace"))
     for disk, image in expected.items():
         if disk.read_bytes() != image:
             raise RuntimeError(f"unexpected change to {disk.name}")
+    if (
+        result.returncode
+        or b"MULTILUN_PASS" not in result.stdout
+        or (source_only and b"PCI UFS: userdata lifetime passed" not in result.stdout)
+    ):
+        raise RuntimeError(result.stdout[-2400:].decode(errors="replace"))
     for line in result.stdout.splitlines():
         if line.startswith(b"PCI UFS:"):
             print(line.decode())
@@ -249,6 +290,9 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--source-only", action="store_true", help="use the source_guest helper"
+    )
     mode.add_argument(
         "--state-battery", action="store_true", help="check verifier emergency poweroff"
     )
@@ -269,7 +313,11 @@ def main() -> None:
     for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
-                Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve(), case
+                Path(tmp).resolve(),
+                args.kernel.resolve(),
+                args.helper.resolve(),
+                case,
+                source_only=args.source_only,
             )
 
 

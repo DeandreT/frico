@@ -13,11 +13,17 @@ def sample(fields: list[str], start: int) -> Sample:
     return int(fields[0]), p
 
 
-def displacement(samples: list[Sample], start: int, name: str, scale: int) -> list[float]:
+def displacement(
+    samples: list[Sample], start: int, name: str, scale: int
+) -> list[float]:
     # Image timestamps advance at quarter speed. OpenVR asks for a prediction
     # at guest time, so only compare its distance to XRT, not to image time.
     windows = [
-        [p for t, p in samples if a <= round((t - start) / (1000 * scale)) < a + 480_000]
+        [
+            p
+            for t, p in samples
+            if a <= round((t - start) / (1000 * scale)) < a + 480_000
+        ]
         for a in (480_000, 1_320_000, 2_160_000)
     ]
     assert all(len(w) >= 2 for w in windows), (name, list(map(len, windows)))

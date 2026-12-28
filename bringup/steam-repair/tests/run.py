@@ -11,7 +11,7 @@ import shutil
 import subprocess as sp
 import tarfile
 import tempfile
-from typing import BinaryIO
+from typing import IO
 
 Members = list[tuple[str, str, str | None]]
 
@@ -27,7 +27,7 @@ PINS = {
 }
 
 
-def digest(stream: BinaryIO) -> str:
+def digest(stream: IO[bytes]) -> str:
     h = hashlib.sha256()
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         h.update(block)
@@ -55,6 +55,7 @@ def manifest(archive: Path) -> tuple[Members, int]:
     members: Members = []
     target = None
     with sp.Popen(["zstd", "-dcq", archive], stdout=sp.PIPE) as z:
+        assert z.stdout is not None
         with tarfile.open(fileobj=z.stdout, mode="r|", bufsize=262144) as tar:
             for m in tar:
                 name = m.name.removeprefix("./")
@@ -64,7 +65,9 @@ def manifest(archive: Path) -> tuple[Members, int]:
                 if m.isfile():
                     if m.size > 200_000_000 and target is None:
                         target = len(members)
-                    members.append((name, "file", digest(tar.extractfile(m))))
+                    stream = tar.extractfile(m)
+                    assert stream is not None
+                    members.append((name, "file", digest(stream)))
                 elif m.isdir():
                     members.append((name, "dir", None))
                 elif m.issym():
@@ -113,7 +116,7 @@ def ramdisk(
                     pins["/" + str(path.relative_to(layer))] = digest(f)
         assert (
             pins["/usr/libexec/frico/steam-repair"]
-            == "de40dcb094711f9a65e82967b471618abb1789f6f8e7eefded4c69c5c17c0364"
+            == "3279986d6594096d149b17201078d4ca82fe07279969f427cb0c3619b3894a17"
         )
         assert (
             pins["/usr/share/pico4/openvrpaths.vrpath"]
@@ -231,6 +234,7 @@ def boot(phase: str, members: Members, target: int, overlay: Path | None) -> Non
         ]
         done = False
         with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm:
+            assert vm.stdout is not None
             for raw in vm.stdout:
                 line = raw.decode(errors="replace").strip()
                 if "REPAIR725 " in line:

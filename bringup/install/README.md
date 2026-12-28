@@ -134,6 +134,28 @@ launch when appropriate. Repeating state staging **erases later Linux
 changes too**. A failed boot write may need independent loader recovery.
 Power loss during a write is not atomic and there is no automatic rollback.
 
+### Emergency battery shutdown
+
+Before setting up USB, the installer checks the same Phoenix compatible
+prefix as the UFS inventory and starts the [streamed root's battery
+monitor](../full/src/battery.rs). It samples immediately, then independently
+every five seconds through authentication, delivery, local zero writes,
+sync, readback and the receipt exchange. It checks once more on exit.
+A valid reading above 59.0 °C or 0% capacity requests immediate poweroff,
+even while charging. Missing or invalid readings neither block installation
+nor cancel a valid reading on the other channel. If the polling thread
+cannot start, only the initial and final checks remain. The kernel owns
+charging and caches temperature; the installer does not drive the blower.
+
+Emergency shutdown does not wait for a blocked transfer, flush or write
+to finish. It can leave **torn userdata or boot**, including during boot
+restoration. Checking a complete boot payload in RAM before writing does
+not make the write atomic. Independent loader recovery may be necessary.
+Without a verified receipt the result remains unknown, even if the write
+finished. A valid receipt already received before shutdown still confirms
+the completed readback; it does not confirm that the final acknowledgment
+arrived or that the system will boot.
+
 ## Offline verification
 
 Run `cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml

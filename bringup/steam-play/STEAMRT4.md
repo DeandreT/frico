@@ -121,6 +121,41 @@ Only a Steam-provisioned launch can establish the actual tool choice for
 a particular library. The shell check covers neither translation nor
 game graphics, controller support or a signed-in launch.
 
+### Inspect the supplied Linux launch files offline
+
+With Python 3.14 and its standard Zstandard support, point this optional
+reader at the same trusted, quiescent, unpacked Frame 0.3.0 base used for
+[repair staging](../steam-repair/README.md). Use an absolute physical path.
+The reader streams the pinned client archive without extracting or running
+anything. It never opens a user home or a Steam library.
+
+```sh
+python3 -IB bringup/full/linux_launch.py --base-root "$FRAME_ROOT"
+```
+
+Read the JSON fields. `bootstrap_aarch64_0755` maps the aliases that
+`RUNSTEAM.sh` creates under `~/.steam` to regular little-endian ELF64
+AArch64 files relative to the client root. Repair supplies
+`linuxarm64/steam-launch-wrapper` and `steamrtarm64/reaper` from
+`steam.tar.zst`. Matching basenames in x86 directories cannot satisfy
+these checks. The base supplies `/usr/bin/FEXBash`, a launcher script.
+`not_in_bootstrap` lists the three managed paths above relative to the
+client root. Their absence from this archive is expected. Let Steam
+provision dependencies for the selected title.
+
+`provider_layout` checks the pinned `graphics_provider_v0` descriptor
+under `/usr/share/guestos/fex-mesa`. Its `./` root makes `/usr/lib`
+(x86-64) and `/usr/lib32` (i386) relative to that tree. The reader checks
+each fallback directory, its `dri` and `gconv` subdirectories, and the
+corresponding Freedreno ICD path and ELF architecture.
+
+Missing or redirected supplied paths, unexpected pins, incompatible modes
+and wrong architectures fail the check. A denied source read reports
+unknown access. Even on success, `installed_access` remains unknown:
+archive permissions cannot establish installed aliases, mount flags,
+ACLs or access as `steamos`. `managed_launch` stays unverified. Neither
+the reader's exit status nor a wrapper's exit status proves child execution.
+
 ## Run an x86-64 probe with local FEX
 
 Valve documents **experimental** non-transparent emulation in

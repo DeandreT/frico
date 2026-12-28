@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 APP = "openvr.component.vrcompositor"
 GROUPS = {
@@ -19,7 +20,7 @@ TARGETS = {
 }
 
 
-def read(path: Path) -> dict:
+def read(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 

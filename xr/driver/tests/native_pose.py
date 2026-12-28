@@ -3,7 +3,7 @@
 
 import bisect
 from collections import Counter
-from itertools import pairwise
+from itertools import groupby, pairwise
 import math
 import os
 from pathlib import Path
@@ -133,17 +133,173 @@ def verify_episodes(
         print("NATIVE expiry/recovery ms", last + 500, (arrival - origin) // MS)
 
 
+def rotation_startup(
+    imu: list[list[int]], native: list[list[str]], offset: int, eligible: set[int]
+) -> None:
+    require(len(imu) > 200 and imu[0][5] == 0, "missing gyro boundary")
+    source = [r[3] * 10000 // 192 + offset for r in imu]
+    for i, (a, t, b, gyro, entry, prev) in enumerate(imu):
+        require(entry <= a <= b and gyro <= t, "gyro clock")
+        if i:
+            require(
+                imu[i - 1][2] <= prev <= entry
+                and imu[i - 1][1] < t
+                and source[i - 1] < source[i],
+                "gyro order",
+            )
+    # Record i+1 carries the last timestamp before return i and the next entry.
+    lower, upper = imu[200][5], imu[200][4]
+    origin = source[199]
+
+    def ms(ns: int) -> float:
+        return round((ns - origin) / MS, 3)
+
+    print(
+        "NATIVE gyros, source 1/200, return 200 earliest/next entry ns",
+        len(imu),
+        source[0],
+        origin,
+        lower,
+        upper,
+    )
+    calls = [tuple(map(int, row[:6])) for row in native]
+    require(bool(calls), "missing queries")
+    require(
+        all(c[2:] in ((1, 1, 0, 201), (1, 1, 1, 200)) for c in calls),
+        "unexpected rotation state",
+    )
+
+    def bounds(i: int) -> tuple[float, float]:
+        return ms(calls[i][0]), ms(calls[i][1])
+
+    split: Counter[tuple[str, int]] = Counter()
+    covered: Counter[tuple[str, int]] = Counter()
+    source_split: Counter[tuple[str, int]] = Counter()
+    # Preserve the original freshness score. Separately check the upper bound
+    # on delivery age, including any delay flushing the trace before return.
+    times = [r[2] for r in imu]
+    delivery = [r[4] for r in imu[1:]]
+    bounded = set()
+    for i, (a, b, _, _, _, result) in enumerate(calls):
+        side = "before" if b < lower else "after" if a > upper else "ambiguous"
+        split[side, result] += 1
+        source_split[
+            "before"
+            if b < origin - MS
+            else "after"
+            if a > origin + MS
+            else "ambiguous",
+            result,
+        ] += 1
+        if i in eligible:
+            window = interior(delivery, a - 100 * MS, b + 10 * MS)
+            if window and all(delivery[j] - source[j] <= 25 * MS for j in window):
+                bounded.add(i)
+                covered[side, result] += 1
+    print("NATIVE source split +/-1ms", dict(source_split))
+    print("NATIVE delivery split all/fresh", dict(split), dict(covered))
+    print(
+        "NATIVE observation ms",
+        ms(calls[-1][1]) - ms(calls[0][0]),
+        "gyro 200 bracket us",
+        round((imu[199][2] - imu[199][0]) / 1000, 3),
+    )
+    print(
+        "NATIVE max source gap/return bracket/age bound ms",
+        *[
+            round(v / MS, 3)
+            for v in (
+                max(b - a for a, b in pairwise(source)),
+                max(r[4] - r[5] for r in imu[1:]),
+                max(b - a for a, b in zip(source, delivery)),
+            )
+        ],
+    )
+    valid = [i for i, c in enumerate(calls) if c[4]]
+    invalid = [i for i, c in enumerate(calls) if not c[4]]
+    gaps = [b[0] - a[0] for a, b in pairwise(calls)]
+    print(
+        "NATIVE relative to gyro 200 source ms first query/first valid/first-last invalid",
+        bounds(0),
+        bounds(valid[0]) if valid else None,
+        [bounds(i) for i in invalid[:1] + invalid[-1:]],
+    )
+    print(
+        "NATIVE query gaps >25ms/max ms",
+        sum(g > 25 * MS for g in gaps),
+        round(max(gaps, default=0) / MS, 3),
+    )
+    good = [i for i in valid if i in bounded]
+    print(
+        "NATIVE first valid fresh",
+        bool(valid and valid[0] in bounded),
+        "first fresh valid ms",
+        bounds(good[0]) if good else None,
+    )
+    if good:
+        matrices = [
+            [float(native[i][6 + k]) for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)]
+            for i in good
+        ]
+        angles = [
+            math.degrees(
+                math.acos(
+                    max(
+                        -1, min(1, (sum(a * b for a, b in zip(matrices[0], m)) - 1) / 2)
+                    )
+                )
+            )
+            for m in matrices
+        ]
+        print("NATIVE max rotation from first fresh valid deg", round(max(angles), 3))
+    for ok, indices in groupby(range(len(calls)), key=lambda i: calls[i][4]):
+        if ok:
+            continue
+        run = list(indices)
+        start, end = run[0], run[-1]
+        lo = max(0, bisect.bisect_right(times, calls[start][0] - 100 * MS) - 1)
+        hi = bisect.bisect_left(times, calls[end][1] + 10 * MS) + 1
+        print(
+            "NATIVE invalid",
+            "initial" if not start else "later",
+            len(run),
+            "first/last/recovery ms",
+            bounds(start),
+            bounds(end),
+            bounds(end + 1) if end + 1 < len(calls) else None,
+            "fresh",
+            len(bounded.intersection(run)),
+            "fresh first/last",
+            start in bounded,
+            end in bounded,
+            "fresh recovery",
+            end + 1 in bounded,
+            "max query gap including edges ms",
+            round(max(gaps[max(0, start - 1) : end + 1], default=0) / MS, 3),
+            "max IMU gap/age ms",
+            round(max((b - a for a, b in pairwise(times[lo:hi])), default=0) / MS, 3),
+            round(max(((r[1] - r[3]) / 19200 for r in imu[lo:hi]), default=0), 3),
+        )
+    print(
+        "NATIVE startup fresh overlap",
+        all(any(k[0] == side for k in covered) for side in ("before", "after")),
+    )
+
+
 def score(moving: bool, synthetic: bool = False) -> None:
     imu = [list(map(int, r)) for r in rows(RUN / "imu.txt")]
     times = [r[2] for r in imu]
     require(times == sorted(times) and len(times) > 1, "IMU clock")
     # Translate architectural counter ticks to the guest's monotonic clock.
-    offsets = [a - t * 10000 // 192 for a, t, _, _ in imu]
+    offsets = [a - t * 10000 // 192 for a, t, *_ in imu]
     offset = max(offsets)
     require(
-        all(offset <= b - t * 10000 // 192 + MS for _, t, b, _ in imu), "clock drift"
+        all(offset <= b - t * 10000 // 192 + MS for _, t, b, *_ in imu), "clock drift"
     )
-    fresh = [0 <= t - newest <= 19200 * 25 and b - a <= MS for a, t, b, newest in imu]
+    fresh = [
+        0 <= t - newest <= 19200 * 25 and 0 <= b - a <= MS
+        for a, t, b, newest, *_ in imu
+    ]
     poses: list[list[str]] = []
     visual: list[list[str]] = []
     fixes: list[tuple[int, int]] = []
@@ -197,7 +353,8 @@ def score(moving: bool, synthetic: bool = False) -> None:
     positions = []
     held_z: dict[int, list[float]] = {}
     previous = 0
-    for row in native:
+    rotation_indices: set[int] = set()
+    for index, row in enumerate(native):
         begin, end, device, connected, valid, result = map(int, row[:6])
         require(previous <= begin <= end, "query clock")
         previous = end
@@ -241,6 +398,8 @@ def score(moving: bool, synthetic: bool = False) -> None:
                     "expiry boundary" if lo <= expiry <= hi else "relation flags"
                 ] += 1
                 continue
+        if not moving:
+            rotation_indices.add(index)
         counts[state, device, connected, valid, result] += 1
         eligible.setdefault((state, epoch), []).append(begin)
         periods.setdefault(state, set()).add(epoch)
@@ -266,6 +425,13 @@ def score(moving: bool, synthetic: bool = False) -> None:
     )
     print("NATIVE epochs", {k: len(v) for k, v in periods.items()})
     print("NATIVE first exclusion", dict(excluded))
+    if not moving:
+        rotation_startup(imu, native, offset, rotation_indices)
+        if rotation:
+            print(
+                "NATIVE fresh valid rotation m02 span",
+                round(max(rotation) - min(rotation), 6),
+            )
     require(
         sum(counts.values()) + sum(excluded.values()) == len(native), "query accounting"
     )
@@ -340,9 +506,26 @@ def mapped(pid: int, names: list[str]) -> bool:
         return False
 
 
+def rotation_inputs(root: Path) -> None:
+    calibration = root / "usr/share/qcom/pico4/calibration/pvr/mav0"
+    for camera in range(4):
+        path = calibration / f"cam{camera}/sensor.yaml"
+        require(
+            path.is_file() and path.stat().st_size > 0, "missing rotation calibration"
+        )
+    require(
+        not (root / "views").exists() and not (root / "moving").exists(), "camera input"
+    )
+
+
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-rotation":
+        rotation_inputs(Path(sys.argv[2]))
+        return
     require(os.getuid() == 1000 and Path("/run/pico-test").exists(), "guest")
     moving = Path("/moving").exists()
+    if not moving:
+        rotation_inputs(Path("/"))
     synthetic = sys.argv[1:] == ["--measurement-input"]
     env = dict(
         os.environ, LD_PRELOAD="/run/sensors.so", PICO4_FUSION_CSV=str(Path.cwd())
@@ -389,7 +572,13 @@ def main() -> None:
                     if synthetic:
                         require("libbasalt" not in p.read_text(), "unexpected Basalt")
                         print("NATIVE live measurement provider; no Basalt")
-                    paired = True
+                    paired = moving or (
+                        server.pid == int(p.parent.name)
+                        and os.path.samefile(
+                            f"/proc/{server.pid}/exe", runtime + "vrserver"
+                        )
+                        and os.path.samefile(f"/proc/{client.pid}/exe", "/run/native")
+                    )
                     break
         time.sleep(0.1)
     print("NATIVE live pair", paired, "client", client.wait(timeout=2), flush=True)
@@ -417,10 +606,6 @@ def main() -> None:
         and not LOG.with_name("vrcompositor.txt").exists(),
         "loss or compositor",
     )
-    # The driver labels the whole external VIT path "Basalt", regardless of provider.
-    require(
-        checks[:3] == [not moving, moving, not synthetic], "unexpected camera state"
-    )
     gone = (
         subprocess.run(
             ["pgrep", "-x", "vrserver|vrcompositor|vrstartup|vrcmd"],
@@ -430,7 +615,12 @@ def main() -> None:
         == 1
     )
     print("NATIVE runtime gone", gone)
+    # Keep setup failures fatal even when rotation diagnostics are available.
+    expected_camera = checks[:3] == [not moving, moving, not synthetic]
+    if moving:
+        require(expected_camera, "unexpected camera state")
     score(moving, synthetic)
+    require(expected_camera, "unexpected camera state")
     require(
         paired
         and gone

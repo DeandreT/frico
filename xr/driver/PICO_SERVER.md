@@ -86,7 +86,9 @@ script, omitting the action observer and its optional flags. Install
 only the direct server and a public ARM64 background client. Use a fresh
 tmpfs home and runtime directory per boot. Leave SLAM enabled in both.
 
-For the sparse input, export just `xr/driver/tests/camera_scene.rs`,
+Both arms need the same invented calibration. Without it the driver
+returns before camera startup and the rotation control is inconclusive.
+For both arms, export just `xr/driver/tests/camera_scene.rs`,
 `xr/driver/tests/camera_capture.c` and `rust/src/bin/vit/scene.rs` from
 `291c301c8ab3fdb25f7673404c0f8171d5d56be4` into a private directory
 `$sparse`, preserving paths. Use the existing SDK and absolute `$tests`
@@ -113,7 +115,25 @@ echo '{ global: pico4_cam_*; pico4_ssc_*; pico4_station_*; local: *; };' >export
 ```
 
 First install `rotation.so` as `$run/sensors.so` with no views or moving
-flag. Require actual camera startup failure and changing native rotation.
+flag. Before packing, run `python3 -IB "$tests/native_pose.py" --check-rotation "$T/add"`.
+This checks file presence only. Require actual camera startup failure
+and changing native rotation.
+For rotation, validate one accel followed by one gyro at the same tick
+on every successful return, including initialization. The driver enables
+both before its reader starts. Clock calibration samples the counter
+directly. The first 100 accepted gyros settle the sensor; the next 100
+accumulate gravity. The first possible history push is on gyro 200.
+The trace brackets its processing between the final clock read before
+return and the next reader entry. This bounds a potential publication;
+it cannot confirm acceptance or when the server exposed the pose.
+
+Report raw call intervals relative to the mapped source tick. Keep calls
+touching the processing bracket separate. Fresh overlap additionally
+requires the next-entry delivery bounds to cover the original IMU window
+with gaps and ages at most 25 ms. Missing overlap leaves startup
+inconclusive. An invalid run after a valid query is a separate episode;
+query gaps over 25 ms leave unobserved intervals even within a run.
+
 For the second boot replace the preload with `moving.so`, install
 `tree/views` as `$T/add/views` and create `$T/add/moving`. Keep all paths
 traversable by the guest user. Before packing each arm, extend

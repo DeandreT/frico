@@ -1,0 +1,241 @@
+--- a/client.py
++++ b/client.py
+@@ -31,10 +31,24 @@
+
+
++# Private, single-worker guest fixture. Drain only after the worker returns.
++progress: list[list[tuple[int, str, int]]] = []
++_start: int | None = None
++
++
++def _mark(stage: str, count: int = 0) -> None:
++    if _start is not None:
++        progress[-1].append((time.monotonic_ns() - _start, stage, count))
++
++
+ def _send(fd: int, data: bytes, deadline: float) -> None:
+     while data:
++        _mark("write-wait")
+         left = deadline - time.monotonic()
+         if left <= 0 or not select.select([], [fd], [], left)[1]:
++            _mark("write-timeout")
+             raise TimeoutError("Phoenix write timed out")
++        _mark("write")
+         written = os.write(fd, data)
++        _mark("written", written)
+         if not written:
+             raise OSError("Phoenix disconnected")
+@@ -60,6 +74,8 @@
+         while (now := time.monotonic()) < deadline:
+             if now >= retry:
++                _mark("retry" if retry else "request")
+                 # Finish any stale partial line on a re-opened transport.
+                 _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
++                _mark("sent")
+                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
+                 if kind.startswith(b"PAIR_") or kind in (
+@@ -69,7 +85,10 @@
+                 ):
+                     retry = deadline  # Never replay a radio operation or slow probe.
++            _mark("read-wait")
+             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                 continue
++            _mark("read")
+             data = os.read(fd, 512)
++            _mark("received", len(data))
+             if not data:
+                 raise OSError("Phoenix disconnected")
+@@ -77,4 +96,5 @@
+                 if byte == 10:
+                     match = response.fullmatch(bytes(line))
++                    _mark("match" if match else "reject")
+                     line.clear()
+                     if match:
+@@ -91,4 +111,5 @@
+                 else:
+                     line[0] = 0
++    _mark("reply-timeout", len(line))
+     raise TimeoutError("no matching Phoenix systemd status")
+
+@@ -177,6 +198,21 @@
+ def login(fd: int, timeout: float = 30) -> dict[str, object]:
+     """Observe the existing graphical login before probing user services."""
++    global _start
++    progress.append([])
++    _start = time.monotonic_ns()
++    try:
++        _mark("query")
++        data = _query(fd, timeout, False, b"LOGIN")
++        _mark("parse")
++        result = _login_summary(data)
++        _mark("parsed")
++        return result
++    finally:
++        _start = None
++
++
++def _login_summary(data: str) -> dict[str, object]:
+     return _summary(
+-        _query(fd, timeout, False, b"LOGIN"),
++        data,
+         "sddm user_manager logind gamescope",
+         "can_graphical sddm_session graphical_session graphical_active "
+--- a/src/login.rs
++++ b/src/login.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ //! Observe existing logins. Never open PAM, run a login helper or start a unit.
+-use crate::probes::{summarize, unit_data};
++use crate::probes::summarize;
++#[cfg(not(test))]
++use crate::probes::unit_data;
+ use std::fs;
+ use std::os::unix::fs::{FileTypeExt, MetadataExt};
+@@ -138,4 +140,9 @@
+
+ pub fn snapshot() -> String {
++    #[cfg(test)]
++    let unit_data = |_: &[&str], user: bool| {
++        assert!(!user);
++        String::new()
++    };
+     let names = [
+         "sddm.service",
+@@ -143,5 +150,7 @@
+         "systemd-logind.service",
+     ];
++    crate::mark("system-start");
+     let system = unit_data(&names, false);
++    crate::mark("system-return");
+     let states = summarize(&system, &names);
+     let mut records = states.split_whitespace();
+@@ -153,6 +162,10 @@
+         .is_some_and(|s| s.starts_with("active/running/"))
+     {
+-        seat_flags()
++        crate::mark("logind-start");
++        let flags = seat_flags();
++        crate::mark("logind-return");
++        flags
+     } else {
++        crate::mark("logind-skip");
+         "????".into()
+     };
+@@ -162,6 +175,10 @@
+             .is_ok_and(|m| m.file_type().is_socket() && m.uid() == 1000)
+     {
+-        unit_data(&unit, true)
++        crate::mark("user-start");
++        let data = unit_data(&unit, true);
++        crate::mark("user-return");
++        data
+     } else {
++        crate::mark("user-skip");
+         String::new()
+     };
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -218,5 +218,14 @@
+                     "FRICO_OS_LOGIN" => {
+                         pending = None;
+-                        writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
++                        mark("dispatch");
++                        let summary = login();
++                        mark("reply-start");
++                        let result = writeln!(tty, "FRICO_LOGIN_V1 {id} {}", summary);
++                        mark(if result.is_ok() {
++                            "reply-done"
++                        } else {
++                            "reply-error"
++                        });
++                        result?;
+                     }
+                     "FRICO_OS_AUDIO" => {
+@@ -264,4 +273,14 @@
+ }
+
++// No writes to the protocol tty. A lost console marker is inconclusive.
++static TRACE: std::sync::OnceLock<(File, std::time::Instant)> = std::sync::OnceLock::new();
++
++fn mark(stage: &str) {
++    if let Some((mut out, start)) = TRACE.get().map(|(f, t)| (f, t)) {
++        let line = format!("LOGIN_PROGRESS {} {stage}\n", start.elapsed().as_micros());
++        let _ = out.write(line.as_bytes());
++    }
++}
++
+ fn main() -> io::Result<()> {
+     let args: Vec<_> = std::env::args().skip(1).collect();
+@@ -270,5 +289,15 @@
+         rest => (false, rest),
+     };
++    if trial || port != ["--guest-tty", "/dev/ttyAMA1"] {
++        return Err(io::Error::other("isolated seat only"));
++    }
+     let path = endpoint(port)?;
++    if let Ok(out) = File::options()
++        .write(true)
++        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
++        .open("/dev/ttyAMA0")
++    {
++        let _ = TRACE.set((out, std::time::Instant::now()));
++    }
+     // The only alternate endpoint is the existing QEMU-only PL011 fixture.
+     let allow_bootloader = trial
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -22,4 +22,9 @@
+
+ fn session(trial: bool) {
++    let (mut read, write) = std::os::unix::net::UnixStream::pair().unwrap();
++    let fd: std::os::fd::OwnedFd = write.into();
++    TRACE
++        .set((File::from(fd), std::time::Instant::now()))
++        .unwrap();
+     let (mut master, mut slave) = (-1, -1);
+     // SAFETY: openpty initializes both descriptors, transferred once on success.
+@@ -66,4 +71,6 @@
+         || format!("{}1?", "unknown/unknown/unknown/? ".repeat(17)),
+         || {
++            // Empty generated manager data: no host service or bus access.
++            assert!(login::snapshot().starts_with("unknown/"));
+             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
+         },
+@@ -98,5 +105,37 @@
+     );
+     assert!(queries.get() >= 3);
++    let mut data = String::new();
++    read.set_read_timeout(Some(std::time::Duration::from_secs(1)))
++        .unwrap();
++    let mut buf = [0; 512];
++    while data.lines().count() < 7 || !data.ends_with('\n') {
++        let n = read.read(&mut buf).unwrap();
++        assert!(n > 0);
++        data.push_str(std::str::from_utf8(&buf[..n]).unwrap());
++    }
++    let stages: Vec<_> = data
++        .lines()
++        .map(|line| {
++            let mut parts = line.split_whitespace();
++            assert_eq!(parts.next(), Some("LOGIN_PROGRESS"));
++            assert!(parts.next().unwrap().parse::<u128>().is_ok());
++            let stage = parts.next().unwrap();
++            assert!(parts.next().is_none());
++            stage
++        })
++        .collect();
++    assert_eq!(
++        stages,
++        [
++            "dispatch",
++            "system-start",
++            "system-return",
++            "logind-skip",
++            "user-skip",
++            "reply-start",
++            "reply-done"
++        ]
++    );
+ }
+
+ #[test]

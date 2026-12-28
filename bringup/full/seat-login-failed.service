@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Only installed in the instrumented offline QEMU overlay.
+[Unit]
+ConditionKernelCommandLine=frico.seat_gate=once
+ConditionKernelCommandLine=rdinit=/guest-start
+ConditionKernelCommandLine=systemd.wants=seat-journal.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/test "${MONITOR_UNIT}" = seat-journal.service
+ExecStartPre=/usr/bin/test "${MONITOR_EXIT_CODE}" = exited
+ExecStartPre=/usr/bin/test "${MONITOR_EXIT_STATUS}" = 78
+ExecCondition=/usr/bin/grep -azFxq linux,dummy-virt /sys/firmware/devicetree/base/compatible
+ExecStart=/usr/bin/systemctl --no-block reboot

@@ -115,6 +115,87 @@ For [returning boot after paired installation](../install/RESTORE.md),
 preserve the complete original `images/` and record the `installed.json`
 digest separately **at capture time**. The exporter remains read-only.
 
+### Fixed-role preservation library
+
+`ufs_export::preserve(out, input, expected, recipient)` is a library call
+for quiet RAM PID 1. Neither UFS request can select `userdata`. No command,
+device entry point or transport setup invokes the library here.
+
+Supply the independently approved, complete canonical geometry as bytes.
+The Phoenix controller inventory must match before any output. The source
+must be the unique aligned `userdata` partition, exactly 222,432,912
+512-byte sectors. This includes 69,017,600 bytes beyond the 106 GiB prefix.
+The session checks aliases and overlap, opens read-only with an exclusive
+claim and retains that descriptor through the final record and flush.
+It compares the entire inventory again and checks the live block identity
+and size before emitting `complete`.
+
+The caller must isolate storage consumers throughout the operation. Startup
+checks cover virtual mounts (including the gadget's optional `nodev`
+configfs at `/sys/kernel/config`), swap, userspace processes, inherited
+block descriptors and holders. A successful exclusive claim still permits
+ordinary writable opens. Geometry cannot identify a physical unit or
+detect in-place changes.
+
+Pass a bounded `Write` and a `Read + AsRawFd` credit reader over the same
+raw duplex connection. Keep the original port. The session consumes only
+the existing 64 KiB window credits and drops its supplied handles on return.
+Success means local emission and flush. The caller owns the battery guard,
+overall watchdog, greeting and any separate terminal receipt. A credit
+timeout does not bound a blocked write or disk read.
+
+The [six-LUN examples](../install/GUEST.md#paced-preservation-on-synthetic-luns)
+compile the same source logic against a fixture-only extent and QEMU
+inventory. Only those examples substitute the 2 MiB partition length;
+the public library accepts no size, source path, offset or platform hook.
+
+### Preservation receiver and generated-file checks
+
+The host component in `preserve.py` takes an independently
+expected geometry and an existing record reader. It accepts one complete
+extent from byte zero. Discard an incomplete attempt and start a new stream;
+matching geometry cannot establish that a reopened source is unchanged.
+
+`receive_preservation` checks the private directory, exact expected extent
+and available space before acquiring a dedicated raw stream. It budgets
+113,885,650,944 uncompressed bytes plus 1 GiB of working margin. This
+snapshot reserves no space. Quotas, metadata or competing writes can still
+prevent completion.
+
+The caller supplies finite positive total and idle intervals in seconds.
+Only received bytes renew the idle interval, including partial records.
+The fixed monotonic deadline also bounds credit waits. Neither clock can
+interrupt a blocked filesystem call. The stream context must release its
+descriptor on exit; it exits on failure or immediately after authenticated
+completion, before local sync and verification. The helper sends no request.
+
+After the final record, the host syncs and rereads the entire staged file,
+including its partial last chunk. It syncs the metadata and publishes a
+private directory with Linux `RENAME_NOREPLACE`. A parent directory sync
+failure after rename leaves durability uncertain; preserve the destination
+and do not count the attempt as successful. Owner-only permissions do not
+encrypt the saved bytes.
+
+The manifest identifies the role, byte count, image digest and geometry
+digest. Its independently retained digest would still need a trusted link
+to the same unit, capture provenance, original boot references and later
+installation receipt. It does not establish source identity, a stable live
+snapshot, or a working restore.
+
+The small `indexed_partial_record` test exercises the same generator and
+independent comparison as `full_paced_preservation`. The latter is ignored
+and also requires `FRICO_FULL_PRESERVATION=113885650944`. Select only that
+ignored test in release mode after the small checks pass. Use a fresh
+private `TMPDIR` on admitted storage with room for the entire uncompressed
+image, filesystem metadata and working space. Verify cleanup on exit.
+
+Each generated 4 KiB page starts with its one-based index. The receiver
+reconstructs every page independently after publication and compares the
+manifest against the expected content. Wire bytes count the forward stream;
+ACKs are reported separately. Credit-write timing includes waiting for an
+ACK and writing the next bytes. Local socket timing cannot predict USB
+throughput or establish that a headset can remain powered throughout.
+
 Run `cargo +nightly nextest run --locked --offline` here with the host Python
 dependency available. The fixtures exercise internal versus external storage,
 missing and conflicting roles, short reads and the encrypted host round trip.

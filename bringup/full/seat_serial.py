@@ -34,6 +34,14 @@ def reserve_console(argv: Sequence[str]) -> list[str]:
     ):
         raise ValueError("offline guest required")
     args[index] += " systemd.mask=serial-getty@ttyAMA0.service"
+    if (
+        "-no-reboot" in args
+        and "-no-shutdown" not in args
+        and "-action" not in args
+        and "rdinit=/guest-start" in args[index].split()
+        and "systemd.wants=seat-journal.service" in args[index].split()
+    ):
+        args[index] += " frico.seat_gate=once"
     return args
 
 
@@ -55,6 +63,7 @@ def observe(
     finish = threading.Event()
     control_done = threading.Event()
     passed = threading.Event()
+    gate_failed = threading.Event()
     failures: list[str] = []
     worker = None
     port = None
@@ -65,14 +74,22 @@ def observe(
             fd = open_port(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
             try:
                 print("status", client["status"](fd, timeout=30), flush=True)
+                if gate_failed.is_set():
+                    return
                 print("login", client["login"](fd, timeout=40), flush=True)
+                if gate_failed.is_set():
+                    return
                 delay(30)
+                if gate_failed.is_set():
+                    return
                 print("login", client["login"](fd, timeout=40), flush=True)
                 if not finish.is_set():
                     writer.write(b"SEAT_LOGIN_OK\n")
                     writer.flush()
                 if not finish.wait(1490):
                     failures.append("guest observer deadline")
+                if gate_failed.is_set():
+                    return
                 print("final", client["login"](fd, timeout=30), flush=True)
                 print("reboot", client["reboot"](fd, timeout=30), flush=True)
                 control_done.set()
@@ -98,6 +115,7 @@ def observe(
             passed.set()
         if b"LOGIN_GATE_FAILED" in line:
             failures.append("login gate failed")
+            gate_failed.set()
             finish.set()
         if b"SEAT_FINISH" in line:
             finish.set()

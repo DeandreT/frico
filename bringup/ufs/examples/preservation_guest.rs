@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+//! Six-LUN RAM PID 1. Separate simulated fan UART, PL011 and data port.
+use phoenix_ram_cooling::Worker;
+use rsa::{RsaPublicKey, pkcs8::DecodePublicKey};
+use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
+
+#[path = "../../full/src/battery.rs"]
+mod battery;
+#[path = "../src/quiet.rs"]
+mod quiet;
+#[path = "../src/preservation_transport.rs"]
+mod transport;
+include!("lun/shared.rs");
+include!("lun/source.rs");
+
+struct CheckedWriter<'a>(transport::Port<'a>, &'a Partition);
+
+impl Write for CheckedWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        busy(claim(self.1))?;
+        let n = self.0.write(bytes)?;
+        busy(claim(self.1))?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        busy(claim(self.1))?;
+        self.0.flush()
+    }
+}
+
+const TEMP: &str = "/thermal/thermal_zone0/temp";
+
+fn cooling() -> io::Result<(Worker, Arc<AtomicUsize>)> {
+    fs::create_dir_all("/thermal/thermal_zone0")?;
+    fs::write("/thermal/thermal_zone0/type", "gpu-bottom-thermal\n")?;
+    fs::write(TEMP, "62000\n")?;
+    let uart = File::options().read(true).write(true).open("/dev/ttyS0")?;
+    let samples = Arc::new(AtomicUsize::new(0));
+    let count = samples.clone();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker = Worker::start(uart.into(), Path::new("/thermal"), move |r| {
+        let healthy = r.current_zones == 1
+            && r.hottest_now_mc == Some(62000)
+            && r.acknowledged.map(|v| v.0) == Some(30)
+            && r.rpm.map(|v| v.0) == Some(2317)
+            && r.fault.is_none()
+            && !r.request_power_off;
+        if healthy {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = tx.try_send(healthy);
+    })?;
+    require(
+        rx.recv_timeout(Duration::from_secs(4)) == Ok(true),
+        "fan duty/RPM",
+    )?;
+    println!("PRESERVE fan 30 2317");
+    Ok((worker, samples))
+}
+
+fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
+    // Worker has cached its sensor descriptor. No block fd is open yet.
+    quiet::holders(rows)?;
+    // Battery reads can close a transient fd between readdir and stat.
+    // Repeat the entire inspection once; never skip an unexamined entry.
+    match quiet::check() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => quiet::check()?,
+        result => result?,
+    }
+    let layout = fixture_layout(host)?;
+    let p =
+        source::select(rows, &layout).map_err(|_| io::Error::other("fixture layout mismatch"))?;
+    let recipient = RsaPublicKey::from_public_key_der(&fs::read("/recipient.der")?)
+        .map_err(|_| inventory::invalid())?;
+    // A dedicated virtio serial port has no line discipline or console traffic.
+    let port = File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/vport0p1")?;
+    if matches!(case, "blocked" | "late") {
+        let blocked = case == "blocked";
+        let mut console = File::open("/dev/ttyAMA0")?;
+        std::thread::spawn(move || {
+            let mut signal = [0; 4];
+            if blocked {
+                console.read_exact(&mut signal).unwrap();
+                assert_eq!(&signal, b"fan\n");
+                File::options()
+                    .write(true)
+                    .open(TEMP)
+                    .unwrap()
+                    .write_all_at(b"96000", 0)
+                    .unwrap();
+            }
+            console.read_exact(&mut signal).unwrap();
+            assert_eq!(&signal, b"hot\n");
+            fs::rename("/hot", "/battery/temp").unwrap();
+        });
+    }
+    println!("PRESERVE quiet");
+    let limits = transport::Limits {
+        greeting: Duration::from_secs(10),
+        total: Duration::from_secs(60),
+        idle: Duration::from_secs(22),
+        receipt: Duration::from_secs(12),
+    };
+    let result = transport::session(&port, limits, expired, |link| {
+        let result = source::session(
+            CheckedWriter(link, p),
+            link,
+            &layout,
+            &recipient,
+            rows,
+            || {
+                busy(claim(p))?;
+                let mut after = inventory::partitions(Path::new("/sys"), host)?;
+                if case == "changed" {
+                    let i = after
+                        .iter()
+                        .position(|q| q.role == "userdata")
+                        .ok_or_else(inventory::invalid)?;
+                    after[i].start += 8;
+                }
+                Ok(after)
+            },
+        );
+        drop(claim(p)?);
+        println!("PRESERVE reclaimed {case}");
+        result?;
+        println!("PRESERVE emitted");
+        Ok(())
+    });
+    use transport::Phase::{Receipt, Stream};
+    match (case, result) {
+        ("success", Ok(())) => println!("PRESERVE receipt confirmed"),
+        ("cut", Err((Stream, e))) if e.kind() == io::ErrorKind::TimedOut => (),
+        ("changed", Err((Stream, e))) if e.to_string() == "changed inventory" => (),
+        ("disconnect", Err((Receipt, e)))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            println!("PRESERVE receipt disconnected")
+        }
+        (_, other) => {
+            return Err(io::Error::other(format!(
+                "unexpected transport result: {other:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn halt(command: libc::c_int) -> ! {
+    // SAFETY: the fixture is PID 1 on the validated QEMU machine.
+    unsafe {
+        libc::reboot(command);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+// The battery worker goes directly to poweroff. No logging, lock, port or join.
+fn power_off(_: io::Result<()>) -> ! {
+    halt(libc::LINUX_REBOOT_CMD_POWER_OFF)
+}
+
+fn expired(_: transport::Phase) -> ! {
+    // -no-reboot: a reset cannot satisfy the host's poweroff assertion.
+    halt(libc::LINUX_REBOOT_CMD_RESTART)
+}
+
+fn main() -> io::Result<()> {
+    require(std::process::id() == 1, "requires PID 1")?;
+    let host = controller()?;
+    let case = fs::read_to_string("/proc/cmdline")?
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("preserve="))
+        .ok_or_else(inventory::invalid)?
+        .to_owned();
+    require(
+        matches!(
+            case.as_str(),
+            "success" | "cut" | "changed" | "blocked" | "late" | "disconnect"
+        ),
+        "unknown fixture",
+    )?;
+    quiet::check()?;
+    let monitor = battery::Monitor::start(Path::new("/battery"));
+    let result = (|| {
+        let rows = discover(&host, true)?;
+        let (worker, samples) = cooling()?;
+        let result = run(&host, &rows, &case);
+        let stop = Instant::now();
+        worker.stop().map_err(|_| io::Error::other("fan join"))?;
+        require(
+            stop.elapsed() < Duration::from_secs(2),
+            "slow fan cancellation",
+        )?;
+        println!(
+            "PRESERVE joined samples={} stop_ms={}",
+            samples.load(Ordering::Relaxed),
+            stop.elapsed().as_millis()
+        );
+        result
+    })();
+    println!("PRESERVE returned");
+    battery::finish(Some(monitor));
+    if let Err(error) = result {
+        println!("PRESERVE failed {error}");
+        halt(libc::LINUX_REBOOT_CMD_RESTART);
+    }
+    power_off(Ok(()))
+}

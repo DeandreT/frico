@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Use only the operator's existing, idle Phoenix full-root descriptor."""
 
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -88,40 +89,96 @@ def load_recipient(directory: Path) -> rsa.RSAPrivateKey:
     return key
 
 
-def receive(
-    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
-) -> str:
-    """Run once, after status succeeds. The caller retains descriptor ownership."""
-    key = load_recipient(directory)
-    deadline = time.monotonic() + timeout
+def _records(
+    fd: int,
+    key: rsa.RSAPrivateKey,
+    deadline: float,
+    *,
+    paced: bool,
+    idle: float | None = None,
+) -> Callable[[], bytes]:
+    """Read the existing reply format without issuing a request."""
     credit = WINDOW
+    progress = time.monotonic() + idle if idle is not None else deadline
+
+    def remaining() -> float:
+        return min(deadline, progress) - time.monotonic()
 
     def take(size: int) -> bytes:
-        nonlocal credit
+        nonlocal credit, progress
         data = bytearray()
         while len(data) < size:
-            left = deadline - time.monotonic()
+            left = remaining()
             count = size - len(data)
             if paced:
                 # Grant credit only when more bytes are actually required.
                 if credit == 0:
                     if left <= 0 or not select.select([], [fd], [], left)[1]:
                         raise TimeoutError("UFS acknowledgment timed out")
-                    if os.write(fd, b"\x06") != 1:
+                    if idle is not None and remaining() <= 0:
+                        raise TimeoutError("UFS acknowledgment timed out")
+                    try:
+                        written = os.write(fd, b"\x06")
+                    except BlockingIOError:
+                        if idle is None:
+                            raise
+                        continue
+                    if written != 1:
                         raise OSError("short UFS acknowledgment")
                     credit = WINDOW
-                    left = deadline - time.monotonic()
+                    left = remaining()
                 count = min(count, credit)
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 raise TimeoutError("UFS transfer timed out")
-            part = os.read(fd, count)
+            try:
+                part = os.read(fd, count)
+            except BlockingIOError:
+                if idle is None:
+                    raise
+                continue
             if not part:
                 raise EOFError("short UFS transfer")
+            if idle is not None:
+                now = time.monotonic()
+                if now >= min(progress, deadline):
+                    raise TimeoutError("UFS transfer timed out")
+                progress = now + idle
             data.extend(part)
             if paced:
                 credit -= len(part)
         return bytes(data)
 
+    reply = take(len(MAGIC))
+    if reply == b"FRICO_UFS_NO\n":
+        raise OSError("UFS export unavailable")
+    if reply != MAGIC:
+        raise ValueError("unexpected UFS reply")
+    cipher = AESGCM(
+        key.decrypt(
+            take(384),
+            padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None),
+        )
+    )
+    seq = 0
+
+    def record() -> bytes:
+        nonlocal seq
+        size = int.from_bytes(take(4), "big")
+        if not 16 <= size <= CHUNK + 16:
+            raise ValueError("invalid record size")
+        nonce = seq.to_bytes(12, "big")
+        seq += 1
+        return bytes(cipher.decrypt(nonce, take(size), None))
+
+    return record
+
+
+def receive(
+    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
+) -> str:
+    """Run once, after status succeeds. The caller retains descriptor ownership."""
+    key = load_recipient(directory)
+    deadline = time.monotonic() + timeout
     original = termios.tcgetattr(fd) if os.isatty(fd) else None
     blocking = os.get_blocking(fd)
     with tempfile.TemporaryDirectory(dir=directory) as temp:
@@ -133,28 +190,7 @@ def receive(
             request = b"FRICO_UFS_V2\n" if paced else MAGIC
             if os.write(fd, request) != len(request):
                 raise OSError("short UFS request")
-            reply = take(len(MAGIC))
-            if reply == b"FRICO_UFS_NO\n":
-                raise OSError("UFS export unavailable")
-            if reply != MAGIC:
-                raise ValueError("unexpected UFS reply")
-            cipher = AESGCM(
-                key.decrypt(
-                    take(384),
-                    padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None),
-                )
-            )
-            seq = 0
-
-            def record() -> bytes:
-                nonlocal seq
-                size = int.from_bytes(take(4), "big")
-                if not 16 <= size <= CHUNK + 16:
-                    raise ValueError("invalid record size")
-                nonce = seq.to_bytes(12, "big")
-                seq += 1
-                return bytes(cipher.decrypt(nonce, take(size), None))
-
+            record = _records(fd, key, deadline, paced=paced)
             geometry = record()
             sizes = _geometry(geometry)
             (stage / "geometry.txt").write_bytes(geometry)

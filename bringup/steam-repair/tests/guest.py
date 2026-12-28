@@ -84,8 +84,8 @@ def health(arg: str, target: Path | None = None) -> None:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         ) as proc:
+            size = target.stat().st_size if target else 0
             if target:
-                size = target.stat().st_size
                 deadline = time.monotonic() + 480
                 while proc.poll() is None and time.monotonic() < deadline:
                     try:

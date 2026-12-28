@@ -92,6 +92,19 @@ simulates a userdata return. A prefix comparison cannot detect a changed
 tail; the test also compares the whole volume to its pre-install contents.
 It does not test device access, a real filesystem or power loss.
 
+The [restart simulation](tests/restart/mod.rs) gives two generated targets
+identical contents, layout and Linux UUID. Both pass the paired preflight.
+Before staging, a separate simulated observer compares the four original
+extents with `images/installed.json` and records the full userdata result
+in the `preserved/manifest.json` format. It binds both manifests, geometry
+and all five lengths and digests to one fresh session. A separate in-memory
+key lets the fixture compare invented board and storage labels without
+recording them. Entry and restart check the independent record, even after
+the Linux header is gone. Identical manifests are interchangeable. Neither
+the session tag nor the stream proves origin or identifies the earlier
+capture's device. The test assumes trusted observation, stable labels,
+independent custody and a separate recovery environment.
+
 ## Disposable guest check
 
 Use the [serial guest build](GUEST.md#serial-session-with-a-small-disk)

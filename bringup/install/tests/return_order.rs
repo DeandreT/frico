@@ -101,6 +101,13 @@ struct Fixture {
 }
 
 fn installed_fixture() -> io::Result<Fixture> {
+    fixture_with_capture(None, |_, _| Ok(()))
+}
+
+fn fixture_with_capture(
+    twin: Option<&Fixture>,
+    retain: impl FnOnce(&Path, &[Partition]) -> io::Result<()>,
+) -> io::Result<Fixture> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().canonicalize()?;
     let images = dir.join("images");
@@ -109,7 +116,10 @@ fn installed_fixture() -> io::Result<Fixture> {
     let mut rows = Vec::new();
     let mut originals = Vec::new();
     for (i, role) in ROLES.into_iter().chain(["userdata"]).enumerate() {
-        let mut data = noise(if role == "userdata" { FULL } else { 16384 });
+        let mut data = twin.map_or_else(
+            || noise(if role == "userdata" { FULL } else { 16384 }),
+            |other| other.originals[i].clone(),
+        );
         if role == "boot" {
             data[..8].copy_from_slice(b"ANDROID!");
         } else if role == "userdata" {
@@ -138,15 +148,16 @@ fn installed_fixture() -> io::Result<Fixture> {
         originals.push(data);
     }
     fs::write(images.join("geometry.txt"), inventory::geometry(&rows)?)?;
-    let mut paired = noise(8192);
+    let mut paired = twin.map_or_else(|| noise(8192), |other| other.installed[..8192].to_vec());
     paired[..8].copy_from_slice(b"ANDROID!");
     fs::write(dir.join("boot.img"), &paired)?;
-    let mut linux = noise(PREFIX);
+    let mut linux = twin.map_or_else(|| noise(PREFIX), |other| other.linux.clone());
     linux[1080..1082].copy_from_slice(&[0x53, 0xef]);
     linux[1128..1144].fill(9);
     fs::write(dir.join("state.spec"), "09090909090909090909090909090909\n")?;
     fs::write(dir.join("linux"), &linux)?;
     assert!(host(&dir, "prepare").status()?.success());
+    retain(&dir, &rows)?;
     let load = |name: &str| Plan::parse(&fs::read(dir.join(format!("{name}.plan")))?);
     let (prefix, full, stage) = (load("prefix")?, load("full")?, load("linux")?);
     let mut state = File::options()

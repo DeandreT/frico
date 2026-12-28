@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A separate temporary PID 1. The wire cannot name a disk, length or offset.
+#[path = "../../full/src/battery.rs"]
+mod battery;
+#[cfg(feature = "wire-fixture")]
+mod battery_fixture;
 #[path = "../../ufs/src/inventory.rs"]
 #[cfg_attr(feature = "guest-fixture", allow(dead_code))]
 mod inventory;
@@ -18,6 +22,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn require(ok: bool, why: &'static str) -> io::Result<()> {
@@ -69,7 +74,10 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
     if plan.boot {
         plan.check_state(&open_checked(state, File::options().read(true))?)?;
     }
-    let mut disk = open_checked(target, File::options().read(true).write(true))?;
+    let disk = open_checked(target, File::options().read(true).write(true))?;
+    #[cfg(feature = "wire-fixture")]
+    let disk = battery_fixture::Io::Disk(disk);
+    let mut disk = disk;
     plan.check_context(&rows, &disk)?;
     require(scan()? == rows, "inventory changed")?;
     eprintln!("phoenix-install: writing paired {}", target.role);
@@ -85,6 +93,9 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
     eprintln!("phoenix-install: verifying written extent");
     plan.verify(&mut disk)?;
     require(scan()? == rows, "inventory changed during transfer")?;
+    // A worker requesting shutdown must not wait for a blocked disk. If
+    // the syscall stalls or returns, don't report the interrupted install.
+    require(!EMERGENCY.load(Ordering::Acquire), "battery shutdown")?;
     eprintln!("phoenix-install: verified {} {}", target.role, plan.bytes);
     Ok(())
 }
@@ -101,7 +112,6 @@ fn run() -> io::Result<()> {
     #[cfg(feature = "wire-fixture")]
     let mut tty = {
         use std::io::Write;
-        check_virt()?;
         // The full-size fixture uses a bulk virtual console instead of
         // emulating a UART interrupt for every few bytes.
         let mut port = transport::raw_tty(if Path::new("/bulk-wire").exists() {
@@ -110,7 +120,7 @@ fn run() -> io::Result<()> {
             "/dev/ttyAMA0"
         })?;
         port.write_all(b"READY\n")?;
-        port
+        battery_fixture::Io::Wire(port)
     };
     let result = protocol::session(&mut tty, &key, &raw, |stream| {
         install(&plan, |_, data| stream.read_exact(data))
@@ -139,7 +149,6 @@ fn check_virt() -> io::Result<()> {
 #[cfg(all(feature = "guest-fixture", not(feature = "wire-fixture")))]
 fn run() -> io::Result<()> {
     use std::os::unix::fs::FileExt;
-    check_virt()?;
     let plan = Plan::parse(&fs::read("/install.plan")?)?;
     let start = Instant::now();
     while !Path::new("/dev/sda").exists() {
@@ -154,18 +163,48 @@ fn run() -> io::Result<()> {
     install(&plan, |offset, data| source.read_exact_at(data, offset))
 }
 
+static EMERGENCY: AtomicBool = AtomicBool::new(false);
+
 fn main() {
     assert_eq!(std::process::id(), 1, "installer PID 1 only");
     let result = (|| {
         for (kind, path) in [("devtmpfs", "/dev"), ("sysfs", "/sys"), ("proc", "/proc")] {
             mount(kind, path, kind, 0, "")?;
         }
-        run()
+        #[cfg(not(feature = "guest-fixture"))]
+        let supply = {
+            // Same prefix as inventory::inventory, before waiting for USB.
+            require(
+                fs::read("/sys/firmware/devicetree/base/compatible")?
+                    .starts_with(b"pico,phoenix\0qcom,sm8250\0"),
+                "expected Phoenix",
+            )?;
+            Path::new("/sys/class/power_supply/battery")
+        };
+        #[cfg(feature = "guest-fixture")]
+        let supply = {
+            check_virt()?;
+            Path::new("/battery")
+        };
+        let monitor = battery::Monitor::start(supply);
+        let result = run();
+        battery::finish(Some(monitor));
+        result
     })();
     if let Err(error) = result {
         eprintln!("phoenix-install: stopped: {error}");
     }
-    // SAFETY: only the dedicated installer PID 1 reaches this point.
+    power_off(Ok(()))
+}
+
+fn power_off(result: io::Result<()>) -> ! {
+    if result.is_err() {
+        EMERGENCY.store(true, Ordering::Release);
+        #[cfg(feature = "wire-fixture")]
+        battery_fixture::emergency();
+    }
+    // SAFETY: installer PID 1 or its battery worker. Never wait for
+    // the transfer, a storage flush, or the peer before emergency poweroff.
     unsafe {
         libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
     }

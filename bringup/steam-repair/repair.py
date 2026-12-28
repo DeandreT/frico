@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """User-only admission and restartable repair for Frame's unpacked client."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import fcntl
 import os
@@ -25,7 +25,7 @@ def directory(path: Path) -> None:
 
 
 @contextmanager
-def opened(path: Path, lock: bool = False) -> Iterator[int]:
+def opened(path: Path, lock: bool = False) -> Generator[int, None, None]:
     fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if lock:

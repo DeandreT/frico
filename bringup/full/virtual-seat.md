@@ -173,6 +173,25 @@ Install [the gate](seat-login-gate.sh) there in the guest overlay.
 The observer waits for the host before inspecting the user manager.
 The two login samples can still show startup in progress.
 
+Before packing the instrumented guest only, add the failure handler to
+the private overlay. Use the same setup for the pointer observer below.
+
+```bash
+units=extra/private/etc/systemd/system
+install -Dm644 "$REPO/bringup/full/seat-login-failed.service" "$units/seat-login-failed.service"
+mkdir -p "$units/seat-journal.service.d"
+printf '[Unit]\nOnFailure=seat-login-failed.service\n' >"$units/seat-journal.service.d/gate.conf"
+```
+
+Keep `-nic none` and `-no-reboot`. The runner marks this disposable boot
+with `frico.seat_gate=once`. On a failed acknowledgment the gate emits
+`LOGIN_GATE_FAILED` and `SEAT_FINISH`, then exits with reserved status 78.
+The guest service checks the boot arguments, virtual machine model and
+failed unit's exit status before requesting normal reboot. QEMU exits on
+reset. Never send another command on a failed serial connection. Record
+the original failure even if shutdown completes, and check the console
+for detachment and reboot separately.
+
 From `bringup/full`, pass the QEMU argument list above (starting with
 `qemu-system-aarch64`, without the shell timeout or redirection) and a
 private binary output stream to [seat_serial.py](seat_serial.py):
@@ -189,6 +208,50 @@ the acknowledgment, masks its serial getty in this boot only, and drains
 the console while the second PTY handles status, login and reboot.
 It bounds QEMU at 1,800 host seconds. A completed serial exchange verifies
 transport only. Evaluate the service and visual evidence separately.
+
+### Check the login gate without a graphical session
+
+[seat_handback.py](seat_handback.py) runs two offline ARM64 controls
+with the real system manager. Use a fresh private `$WORK` with these
+independent inputs:
+
+- `kernel/`: the Debian kernel and static BusyBox from the virtual seat,
+  with the `virtio_blk` and `ext4` module closure in the original layout.
+- `client.py` and `root-status`: the matching normal ARM64 pair from
+  `7cf260f`. The runner checks both digests.
+- `runtime/usr/`: the minimal Frame systemd 257.7 runtime. Include
+  `lib/systemd/{systemd,systemd-executor,systemd-shutdown}`,
+  `bin/{systemctl,bash,grep,test,timeout}`, their loader and transitive
+  shared libraries, and just the boot and shutdown units listed in
+  `UNITS`. Copy resolved files under their requested names. Omit
+  graphical services, additional targets and smoke-test power actions.
+
+From the repository root, use the project Python and existing QEMU and
+ext4 tools:
+
+```bash
+export PYTHONPATH="$PWD/vm:$PWD/bringup/full"
+python3 -B bringup/full/seat_handback.py "$WORK" pack
+python3 -B bringup/full/seat_handback.py "$WORK" healthy
+python3 -B bringup/full/seat_handback.py "$WORK" timeout
+```
+
+Both boots use a fresh tmpfs root and the same read-only synthetic ext4
+disk. The healthy control requires status, two login replies, the gate
+acknowledgment, final login and serial reboot. Missing graphical units
+are expected. The timeout control raises `TimeoutError` at the first
+host login call before sending that query. It keeps the gate's normal
+wait, requires exit 78 and records the monitored unit and status after
+the guard checks. The serial observer must still report the original
+error. The timeout control passes only when that failure is preserved
+and the guest shuts down independently.
+
+Check the private console and QMP evidence for detachment, a single
+ordinary kernel reboot, guest-originated reset and zero process exit.
+Reject forced termination or a competing shutdown. Retire the private
+workspace after reviewing the aggregate evidence. This checks the
+serial exchange and failure handler only; it cannot diagnose a previous
+timeout or establish graphical login readiness.
 
 ## Isolate pointer motion without Steam
 
@@ -271,6 +334,38 @@ The [native preflight test](test_seat_pointer.c) substitutes focus and
 pointer queries. Build it with `-ffunction-sections -Wl,--gc-sections`
 to discard the unused guest entry point. The Python tests check that a
 missing or mismatched baseline withholds the motion command.
+
+## Observe automatic Steam recovery
+
+Use the [replay layer](../steam-repair/README.md) and matching STARTUP
+responder and client. Check the effective guest serial command: it must
+select `--guest-tty /dev/ttyAMA1` without a later trial override. Expose
+no ESP, EFI variables, alternate slot or physical storage. Keep packaged
+OpenVR, health hooks, restart policies and stop deadlines. Omit the
+client and retry overrides in the exit controls below.
+
+Provision a blank 6 GiB ext4 home using the checkpoint mount below. In a
+separate non-graphical boot, run first-init, `--track-started` and `prepare`
+as UID 1000 under the user manager. Verify the [synthetic probes and archive
+inventory](../steam-repair/tests/README.md), completion marker and absence
+of pending after normal shutdown. Use an independent writable clone for
+one cold boot so the final state survives QEMU exit. Under TCG allow 540 s
+for Steam startup and 120 s for Gamescope. Record the actual unit settings.
+
+After both login observations, sample STARTUP every five seconds. Match
+its bounded windows against current-boot unit, invocation, PID and monotonic
+journal records. Steam preparation can renew a SteamVR request. Trace the
+health process tree, extractor and selector execs and exits separately.
+Join the registered PID and start ticks to the native executable. Record
+the marker pair across service phases. A fallback command exit alone
+cannot establish a slot change or reboot.
+
+Report the last control PID, job age and reason sampling stopped before
+requesting normal reboot. A fixed cutoff can interrupt an active repair.
+After QEMU exits, check the detached clone with `e2fsck -fn` and compare
+all archive entries and probes. Check the OpenVR paths JSON separately
+from Steam's writable `registry.vdf`. A generic VDF root key cannot prove
+probe preservation. Final contents do not establish integrity at exec.
 
 ## Isolate a native Steam exit
 
