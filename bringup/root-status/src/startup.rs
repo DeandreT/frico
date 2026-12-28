@@ -13,7 +13,7 @@ mod system;
 mod tests;
 pub(crate) mod tracking;
 
-fn run(args: &[&str], limit: u64) -> Option<Vec<u8>> {
+pub(super) fn run(args: &[&str], limit: u64) -> Option<Vec<u8>> {
     let mut child = Command::new(args[0])
         .args(&args[1..])
         .env_clear()

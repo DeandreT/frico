@@ -375,6 +375,54 @@ transfer, `--return-on-unavailable` with an explicit bootloader return
 allows later samples after a display journal failure and preserves a
 nonzero result. A timeout or malformed reply still stops the transfer.
 
+## Optional Sharp panel history
+
+On a future matched responder, use `client.panel(fd)` or the standalone
+`client.py "$ACM" --sharp-panel` after transfer. Keep a single port reader.
+`FRICO_OS_PANEL <id>` cancels a pending return and takes no other arguments.
+There is no automatic query. A missing or malformed response fails the
+single request (4.5 s deadline).
+
+`FRICO_PANEL_V1 <id> <before> <after> <enabled> <journal> <prepare0> <prepare1> <wake0> <wake1>`
+reports the latest retained event of each kind independently per link.
+Each slot is `?` or `source_us/received_us/read|error|short`. The
+[Sharp driver](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/panel/panel-pico4-ls026b3sa.c#L128-L282)
+reports preparation after sending its initial sequence. A failed power-mode
+read still witnesses that stage. Wake reports come from a separate unblank
+path and may repeat. `read` on wake describes the final register read only;
+`short` means zero bytes on that read. Never pair independent slots into
+an assumed attempt or infer enable, delayed work, scanout or light.
+
+The query selects the current boot, kernel transport, kernel facility 0,
+priority 6 and the primary `mipi-dsi` device. The [DSI name](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/drm_mipi_dsi.c#L149-L156)
+uses the [DSI0 host](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250.dtsi#L4862-L4865)
+and [channel zero](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts#L705-L715).
+Require both `+mipi-dsi:ae94000.dsi.0` and the exact
+`panel-pico4-ls026b3sa ae94000.dsi.0:` [device prefix](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/base/core.c#L4946-L5023).
+No identifiers or messages leave the device.
+
+History covers a selected tail of at most 128 records and 128 KiB
+(1.5 s plus 0.2 s kill grace). `limited` means the record cap was reached,
+`tail` a shorter nonempty result, `empty` no returned records, `unavailable`
+failed or ambiguous evidence. The unique MSM DSI `enabled` read follows
+the query, bounded by device monotonic microseconds. A missing connector
+leaves that bit unknown; journal failure preserves the DSI sample. Events
+can arrive late, fall outside the tail or be lost. Silence cannot exclude
+preparation.
+
+[Journald](https://github.com/systemd/systemd/blob/v258/src/journal/journald-kmsg.c#L196-L285)
+preserves the printk stamp in `_SOURCE_MONOTONIC_TIMESTAMP` and may also
+label it `_SOURCE_BOOTTIME_TIMESTAMP`. `__MONOTONIC_TIMESTAMP` measures
+receipt. The [printk clock](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/kernel/printk/printk.c#L2296)
+uses `local_clock()`. Its name in the journal alone gives no skew guarantee.
+Only compare consecutive disabled samples from a known uninterrupted boot
+with a justified clock error bound. `client.intervening_prepare(a, b,
+same_boot_clock_error_us=bound)` returns positive link witnesses strictly
+inside the gap after allowing for that uncertainty, with receipt before
+the second observation. Without that bound, after reconnect or suspend,
+or for overlapping or missing evidence, leave ordering unknown. Never
+substitute host times or journal receipt alone.
+
 ## Early SteamVR and Steam evidence
 
 `--startup` requires `--display` on both host commands. Use the matched

@@ -633,6 +633,103 @@ def tracking(fd: int, previous_ms: int | None = None) -> Tracking:
     return {"sample_ms": sample, "head": head, "tail": tail, "events": events}
 
 
+class PanelEvent(TypedDict):
+    source_us: int
+    received_us: int
+    result: str
+
+
+class PanelSample(TypedDict):
+    before_us: int | None
+    after_us: int | None
+    dsi_enabled: bool | None
+    journal: str
+    latest: dict[str, PanelEvent | None]
+
+
+def panel(fd: int) -> PanelSample:
+    """One independent sample. Never infer an absent event from a missing slot."""
+    data = _query(fd, 4.5, False, b"PANEL", strict=True)
+    fields = data.split(" ")
+    if len(fields) != 8:
+        raise ValueError("invalid panel response")
+    start, end, enabled, coverage = fields[:4]
+
+    def stamp(value: str) -> int:
+        if not re.fullmatch("[1-9][0-9]{0,19}", value) or int(value) >= 2**64:
+            raise ValueError("invalid panel clock")
+        return int(value)
+
+    before = after = None
+    if (start, end) != ("?", "?"):
+        before, after = stamp(start), stamp(end)
+        if before > after:
+            raise ValueError("reversed panel sample")
+    if enabled not in ("0", "1", "?") or coverage not in (
+        "unavailable",
+        "empty",
+        "tail",
+        "limited",
+    ):
+        raise ValueError("invalid panel state")
+    latest: dict[str, PanelEvent | None] = {}
+    for name, token in zip(
+        ("prepare0", "prepare1", "wake0", "wake1"), fields[4:], strict=True
+    ):
+        latest[name] = None
+        if token == "?":
+            continue
+        parts = token.split("/")
+        if len(parts) != 3 or coverage not in ("tail", "limited") or before is None:
+            raise ValueError("invalid panel evidence")
+        source, received = stamp(parts[0]), stamp(parts[1])
+        if not source <= received <= before or not (
+            parts[2] in ("read", "error")
+            or (name.startswith("wake") and parts[2] == "short")
+        ):
+            raise ValueError("invalid panel event")
+        latest[name] = PanelEvent(
+            source_us=source, received_us=received, result=parts[2]
+        )
+    return PanelSample(
+        before_us=before,
+        after_us=after,
+        dsi_enabled=None if enabled == "?" else enabled == "1",
+        journal=coverage,
+        latest=latest,
+    )
+
+
+def intervening_prepare(
+    earlier: PanelSample,
+    later: PanelSample,
+    *,
+    same_boot_clock_error_us: int | None = None,
+) -> tuple[int, ...] | None:
+    """Positive link witnesses only. Require a known common boot and clock bound."""
+    end, start = earlier["after_us"], later["before_us"]
+    margin = same_boot_clock_error_us
+    if (
+        margin is None
+        or margin < 0
+        or end is None
+        or start is None
+        or earlier["dsi_enabled"] is not False
+        or later["dsi_enabled"] is not False
+    ):
+        return None
+    return (
+        tuple(
+            link
+            for link in (0, 1)
+            if (event := later["latest"][f"prepare{link}"]) is not None
+            and end + margin < event["source_us"] < start - margin
+            and event["received_us"] < start
+        )
+        or None
+    )
+
+
 class SteamVR(TypedDict):
     scope: Literal["boot-tail", "unavailable"]
     platform_rejection: bool | None
@@ -805,6 +902,7 @@ if __name__ == "__main__":
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--display", action="store_true")
+    parser.add_argument("--sharp-panel", action="store_true")
     parser.add_argument(
         "--startup",
         action="store_true",
@@ -833,6 +931,8 @@ if __name__ == "__main__":
             print(json.dumps(display(fd)), flush=True)
         if args.startup:
             print(json.dumps(startup(fd)), flush=True)
+        if args.sharp_panel:
+            print(json.dumps(panel(fd)), flush=True)
         if args.power:
             print(json.dumps(power(fd)), flush=True)
         if args.services:
