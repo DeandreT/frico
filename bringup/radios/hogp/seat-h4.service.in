@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+ConditionKernelCommandLine=frico.selection=once
+Requires=bluetooth.service
+After=bluetooth.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+PrivateTmp=yes
+ExecStart=/usr/bin/python3 -Bu /usr/libexec/seat_selection.py transport
+TimeoutStartSec=150
+RuntimeMaxSec=720
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console

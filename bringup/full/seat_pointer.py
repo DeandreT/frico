@@ -72,7 +72,7 @@ def verify() -> tuple[int, str, int]:
     return pid, invocation, info.st_ino
 
 
-def composition() -> str:
+def composition(control: str = CONTROL, phase: str = "png") -> str:
     with tempfile.TemporaryDirectory(dir=RUNTIME) as folder:
         fifo = Path(folder) / "frame.png"
         os.mkfifo(fifo, 0o600)
@@ -102,7 +102,7 @@ def composition() -> str:
                         cmd.kill()
         finally:
             os.close(fd)
-    result = subprocess.check_output([CONTROL, "png"], input=buf, timeout=10)
+    result = subprocess.check_output([control, phase], input=buf, timeout=10)
     print("composition", round(time.monotonic(), 2), result.decode().strip())
     return result.decode().strip()
 
