@@ -1,0 +1,140 @@
+# One installed standalone typed comparison
+
+Disposable offline ARM64 Phoenix test only. This reconstructs the
+[#1010 procedure](https://github.com/DeandreT/frico/issues/1010) from the
+[corrected receipt](https://github.com/DeandreT/frico/issues/1010#issuecomment-8155284415)
+and [precedence control](https://github.com/DeandreT/frico/issues/959).
+The earlier CLI images establish base capture only. Keep overlay qualification
+independent. This fixture cannot establish active WSI, scanout, gameplay,
+physical support or Steam-managed launch.
+
+## Public sources and generated controls
+
+Use a complete repository with the objects listed in [sources.py](sources.py).
+From the topic root, with `W` an empty absolute private directory:
+
+```bash
+set -eu
+umask 077
+R=$PWD
+P=$R/bringup/steam-play/proton/installed
+python3 -B "$P/sources.py" "$W/deps"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$W/deps:$R/bringup/full:$R/xr/session:$R/vm:$R/native/src:$R/system/src:$R/board:$R/target/src:$R/steamframe/src:$R/src:$R"
+cd "$P"
+timeout -k 2 45 python3 -B -m unittest -v test_comparison
+```
+
+These controls use generated files, including an inert client placeholder
+for pack readback. They neither boot nor repeat the [native typed peer
+comparison](https://github.com/DeandreT/frico/issues/1139#issuecomment-8164715011).
+The [original receipt readers](https://github.com/DeandreT/frico/tree/707d05c97d973d702567e7208df5b3e56e312029/bringup/steam-play/proton)
+and PE are retained through the pinned typed caller. The system observer
+uses the public welcome observer's account-free process, flag, mapping,
+paint-counter and seat functions. It never starts its visual worker.
+
+## Preparation for a separately approved comparison
+
+Bound the complete preparation through disk readback to 1,800 host seconds.
+Use the same working directory throughout. All files below are private
+inputs or disposable outputs. Stop on any missing pin or failed control.
+
+1. Follow [ordinary installed assembly](../../../full/STORAGE.md#ordinary-startup-and-shutdown-regression).
+   Supply `base/` (restored unpacked stock root), `frame.btrfs` and its
+   independently verified digest alone in `frame.sha256`. Keep the normal
+   init, root-status responder and session layers. Omit compressed home,
+   trial return, test poweroff and any other repair layer. `assemble.py`
+   invokes the separate pinned #755 stage. Its pinned unit, selector and
+   RUNSTEAM script must agree with the ordered `FLAGS` in the exported
+   observer after expansion. Check this against the actual packaged launcher
+   before admission; never print the invocation.
+2. Provide the [guest kernel and early modules](../../../full/virtual-seat.md#guest-only-early-boot)
+   as `Image`, `early/{busybox,guest-start,early/}`. Include NVMe, GPT,
+   Btrfs, loop, ext4 and fs-verity support. Supply `graphics/` rooted at
+   `usr/` and `etc/` with the verified software ICD and libraries and the
+   [native-size headless wrapper](../OPENTTD.md#check-native-size-presentation).
+   Preserve the stock launch, notification, onready and filter settings;
+   apply the wrapper via a distinct Gamescope ExecStart drop-in. Only the
+   backend and four dimensions change. The comparison layer supplies the
+   graphics environment, timeout overrides, single SteamVR attempt, late
+   Steam-only switches and paired serial gate. No other user overrides.
+3. Build `seat-capture` in `W` from `deps/seat_capture.c` with the
+   [pinned protocol and matching ARM64 sysroot](https://github.com/DeandreT/frico/blob/44987bc32d6a3ad7c9fe2ce61196cb685ca3a556/bringup/full/seat-capture.md#build-and-stage).
+   Verify ELF dependencies and source provenance. Keep the paired module in
+   `deps`; only the seat loads it. Never relax procfs or use a CLI fallback.
+4. Build and inspect `swap12.exe` from `deps/swap12.c` per
+   [installed GUI](../D3D12.md#standalone-gui-on-an-installed-gamescope-seat)
+   with `-mwindows -DFRICO_INSTALLED_SEAT`. Supply independently recorded
+   `pe.sha256` and `lavapipe.sha256` (digest only). Verify the
+   [archive pins](../README.md#private-staging), Valve checksum, UMU
+   release digests and SHA-512. Extract as UID 1000 preserving symlinks.
+   `payload/` contains exactly `SteamLinuxRuntime_4-arm64` build
+   `4.0.20261110.268882`, `UMU-Proton-11.0-2e-aarch64`, `sw/`, `swap12.exe`
+   and copies of `seat_swap.sh`, `seat_swap.py`, `seat_pixels.py`, `d3d12.py`
+   from `deps/`. No seeded Steam home, developer overrides, registration,
+   verifier warmup, prefix, account or additional application.
+
+Use absolute paths in the standard packer's `common` array, including
+`--root` as applicable to the [normal assembly](../../../full/ASSEMBLY.md).
+Use the same pinned Btrfs input and Python module paths above. From `W`:
+
+```bash
+python3 -B "$P/assemble.py" prepare
+python3 -B "$R/bringup/full/pack.py" "${common[@]}" \
+  --overlay "$W/repair" --overlay "$W/graphics" --overlay "$W/comparison" \
+  --state-spec "$W/state.spec" --output "$W/local"
+python3 -B "$P/assemble.py" finish
+python3 -B "$P/host.py" prepare-disk
+```
+
+The fresh 16 GiB partition holds a sibling of the absent user home.
+Require independent ext4 readback of all 16,656 entries, source and packed
+early/late controls, matched layer bytes/modes, UUID, verity spec and a
+byte-matched 1 MiB-offset disk. No separate payload disk. Keep the verified
+working set exclusive through handback.
+
+## Comparison and handback
+
+`host.py compare` is a separate single-use phase. Confirm the proposed
+[#1142 paused boundary](https://github.com/DeandreT/frico/pull/1142)
+before use. `graphical_command()` retains its `-S`, machine, inherited
+affinity and QMP channel, removes storage-only masks, forced target and seed
+marker, and adds the automatic seat observer, serial1 PTY and console gate.
+Require exact child/executable, argv, start ticks and affinity while paused
+and at first verity construction. Resume only after the paused check.
+Verify the live four vCPUs share one thread with inherited affinity, 7680 MiB,
+single-thread TCG, shift 1, sleep off and no NIC. No immediate post-spawn
+argument-count heuristic or retry.
+
+Placement after stock home creation and before sessions has 300 guest
+seconds. Require an active automatic login, notified Gamescope within 540,
+Steam startup within 760 (score 420 independently), one genuine repair
+unpack/completion, all nine ordered arguments, both helper switches,
+PerAppId and both 800×600 displays. Require fresh FirstPaint and the same
+main, direct helper and two jointly held and mapped objects for 90 seconds
+within 900 of Steam active-enter. Preserve the single standalone invocation
+limit of 1,800, unprimed verifier 90+5, entry 1,630+10 and application
+1,010+5. Keep the 75+5 bootstrap drain and 120+5 application drain separate.
+
+The [unchanged caller](../seat_swap.py) starts the seat at `.app-start`.
+Each observer waits independently for A (480 seconds) and B (100 after
+its A acknowledgment). Each ready phase allows seat sampling 127 seconds,
+runtime fallback 136 and PE polling 150 nominal seconds. The fence wait
+is separately 60. Preserve three attempts, four-second spacing, eight-second
+drawables, typed transfer 30 including setup and transfer plus decode 41
+clipped to the phase. An unmatched launch in either phase suppresses all
+later requests. Release every reached phase even on failure. Require both
+readers before each acknowledgment, fences 1/2, zero wrong RGBA and the
+same selected software adapter. Require natural focus, matching XID and
+exact independent window, pixmap and composition A/B scores: 60,000 cyan,
+420,000 red, 120,000 changed and 360,000 preserved per surface.
+
+Keep every stage status, Wine exits, pidfd, SteamVR, observer and application
+results separate. Stop Steam once with packaged 20-second timeout, command
+35 and drain 30. Require main, direct helper, stop-post and cgroup evidence.
+The host allows 14,400 seconds including 900 reserved for serial handback.
+Require both home unmounts, final loop release, normal guest reset and
+zero emulator exit. Within 900 detached seconds verify the copied partition,
+UUID, clean state, no recovery, original journal, read-only e2fsck and distinct
+single-link receipts and acknowledgments. Any missing proof remains a failure.
+Retain only sanitized aggregates. Never reuse a state or replay a failed arm.

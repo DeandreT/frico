@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: MIT
+"""Single installed comparison. Only aggregate milestones leave private scratch."""
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import threading
+from time import monotonic, sleep
+from uuid import UUID
+
+import client
+import installed_release as release
+import installed_witness as witness
+import seat_serial
+from evidence import receipts
+from placement import require
+
+
+def graphical_command(fd):
+    # Explicit #1142 proposal: inherit its paused, single-thread, offline machine.
+    args = release.command(fd)
+    ix = args.index("-append") + 1
+    tokens = args[ix].split()
+    for item in ("systemd.mask=sddm.service", "systemd.mask=user@1000.service",
+                 "systemd.unit=installed-release.service", "frico.fixture=seed"):
+        tokens.remove(item)
+    args[ix] = " ".join(tokens + ["systemd.wants=seat-journal.service", "frico.swap=once"])
+    args[ix+1:ix+1] = ["-serial", "pty"]
+    return seat_serial.reserve_console(args)
+
+
+def serial(vm, path, observe, finish, reserve, marks):
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), "r+b", buffering=0) as port:
+        fd = port.fileno()
+        try:
+            if not observe.wait(max(0, reserve - monotonic())):
+                marks.append("reserve")
+                return
+            if finish.is_set():
+                return
+            client.status(fd, timeout=30)
+            client.login(fd, timeout=40)
+            sleep(30)
+            client.login(fd, timeout=40)
+            if not finish.is_set() and monotonic() < reserve:
+                vm.stdin.write(b"SEAT_LOGIN_OK\n")
+                vm.stdin.flush()
+                marks.append("login")
+            if not finish.wait(max(0, reserve - monotonic())):
+                marks.append("reserve")
+            client.login(fd, timeout=30)
+            marks.append("final-login")
+        finally:
+            client.reboot(fd, timeout=30)
+            marks.append("requested")
+
+
+def boot(identity):
+    cpu = os.sched_getaffinity(0)
+    executable = shutil.which("qemu-system-aarch64")
+    image = os.stat(executable)
+    marks, events, adapters, codes = [], [], [], []
+    observe, finish = threading.Event(), threading.Event()
+    first = ready = None
+    start = monotonic()
+    control, peer = socket.socketpair()
+    argv = graphical_command(peer.fileno())
+    with (control, peer, sp.Popen(argv, executable=executable, pass_fds=(peer.fileno(),),
+                                 stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as vm):
+        peer.close()
+
+        def verify():
+            nonlocal first
+            first = witness.observe(vm.pid, argv, cpu, image)
+            print("paused", first, flush=True)
+            return first.valid()
+
+        def manage(path):
+            try:
+                serial(vm, path, observe, finish, start + 13500, marks)
+            except Exception:
+                marks.append("serial-failed")
+
+        def console():
+            nonlocal ready
+            path = worker = None
+            for line in vm.stdout:
+                port = re.search(rb"char device redirected to (/dev/pts/\d+) \(label serial1\)", line)
+                if port and worker is None:
+                    path = os.fsdecode(port[1])
+                    worker = threading.Thread(target=manage, args=(path,), daemon=True)
+                    worker.start()
+                tag = release.marker(line, identity)
+                if tag:
+                    marks.append(tag)
+                    if tag == "tree" and ready is None:
+                        ready = witness.observe(vm.pid, argv, cpu, image)
+                        print("verity", ready, flush=True)
+                    print(tag, round(monotonic()-start, 3), flush=True)
+                if b"SEAT_OBSERVE" in line:
+                    observe.set()
+                if b"LOGIN_GATE_PASSED" in line:
+                    marks.append("gate")
+                if b"SEAT_FINISH" in line:
+                    marks.append("finish")
+                    finish.set()
+                if re.fullmatch(rb"SWAP_RESULT \d+", line.strip()):
+                    codes.append(int(line.split()[1]))
+                if re.fullmatch(rb"SWAP_ADAPTER (llvmpipe|lavapipe)", line.strip()):
+                    adapters.append(line.split()[1].decode())
+                if line.startswith((b"OBS ", b"APP_EXIT ")):
+                    print(line.strip().decode(errors="replace"), flush=True)
+            finish.set()
+            observe.set()
+            if worker:
+                worker.join(5)
+
+        def expire():
+            marks.append("reserve")
+            vm.kill()
+
+        timer = threading.Timer(max(0, start + 14400 - monotonic()), expire)
+        reader = threading.Thread(target=console)
+        timer.start()
+        reader.start()
+        profile = False
+        try:
+            with control.makefile("rwb") as stream:
+                profile = release.monitor(stream, cpu, events, verify)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            profile = False
+        finally:
+            if not profile:
+                vm.kill()
+            status = vm.wait()
+            timer.cancel()
+            reader.join()
+    errors = witness.boundary_errors(first, ready) + witness.handback_errors(marks, events, status)
+    if not profile:
+        errors.append("qmp")
+    if codes != [0] or len(adapters) != 1 or "serial-failed" in marks:
+        errors.append("observer")
+    for key in ("tree", "measure", "login", "gate", "finish", "final-login", "requested"):
+        if marks.count(key) != 1:
+            errors.append(key)
+    if marks.count("binds") != 2 or marks.count("loop") != 2:
+        errors.append("state-references")
+    print("guest", codes, status, errors, flush=True)
+    return errors, adapters
+
+
+def detached_receipts(part, adapter):
+    prefix = "/home/steamos/compat/pfx/drive_c/"
+    with tempfile.TemporaryDirectory(dir=".") as temp:
+        dest = Path(temp)
+        inodes = set()
+        for name in ("seat.run", "first.present", "second.present", "seen", "checked"):
+            path = prefix + name
+            data = sp.check_output(["debugfs", "-R", "stat " + path, part],
+                                   stderr=sp.DEVNULL, text=True)
+            match = re.search(r"Inode:\s+(\d+)\s+Type:\s+regular\b", data)
+            require(match and re.search(r"Links:\s+1\b", data), "detached receipt type")
+            inodes.add(match[1])
+            sp.run(["debugfs", "-R", f"dump {path} {dest/name}", part],
+                   stderr=sp.DEVNULL, check=True)
+        require(len(inodes) == 5, "detached receipt alias")
+        receipts(dest, adapter)
+
+
+def prepare_disk():
+    identity = UUID(Path("state.spec").read_text().splitlines()[0])
+    seed, raw = map(Path, ("state.ext4", "one.raw"))
+    require(seed.stat().st_size == release.SIZE, "state size")
+    with raw.open("xb") as disk:
+        disk.truncate(release.SIZE + (8 << 20))
+    sp.run(["sgdisk", "-n", "1:2048:+16G", "-c", "1:frico-state", raw],
+           check=True, stdout=sp.DEVNULL)
+    release.copy_range(seed, raw, 0, release.OFFSET)
+    require(not witness.detached_errors(raw, seed, identity, release.SIZE), "preboot integrity")
+
+
+def main():
+    os.umask(0o077)
+    if sys.argv[1:] == ["prepare-disk"]:
+        prepare_disk()
+        return 0
+    require(sys.argv[1:] == ["compare"], "explicit phase required")
+    identity = UUID(Path("state.spec").read_text().splitlines()[0])
+    raw, copy = Path("one.raw"), Path("detached.ext4")
+    require(raw.is_file() and not raw.is_symlink() and raw.stat().st_size == release.SIZE + (8 << 20),
+            "prepared disk")
+    Path("attempted").touch(exist_ok=False)
+    errors, adapters = boot(identity)
+    signal.alarm(900)
+    copy.touch(exist_ok=False)
+    release.copy_range(raw, copy, release.OFFSET, 0)
+    storage = witness.detached_errors(raw, copy, identity, release.SIZE)
+    print("detached", storage, flush=True)
+    if not storage and len(adapters) == 1:
+        detached_receipts(copy, adapters[0])
+    return int(bool(storage or errors))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        sys.exit("comparison failed: " + type(exc).__name__)

@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: MIT
+"""Root observer for one automatic installed login, after the paired serial gate."""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess as sp
+import sys
+from time import monotonic as clock, sleep
+
+import seat_identity
+import state_refs
+import welcome_observer as base
+from evidence import Stable, accepted, outcomes, receipts, reported, wine_exits
+from placement import require
+from seat_memory import drained, shared_pair
+
+USER = base.USER
+HOME = base.HOME
+log = base.log
+
+
+def unit(name):
+    keys = ("MainPID Type ActiveState SubState Result NRestarts InvocationID ControlGroup "
+            "ExecMainCode ExecMainStatus TimeoutStopUSec InactiveExitTimestampMonotonic "
+            "ActiveEnterTimestampMonotonic").split()
+    raw = base.command(*USER, "systemctl", "--user", "show", name + ".service",
+                       *("--property=" + key for key in keys))
+    return dict(line.split("=", 1) for line in raw.splitlines())
+
+
+def active(u):
+    return u["ActiveState"] == "active" and u["SubState"] == "running"
+
+
+def startup(name, allowance):
+    end = clock() + allowance
+    generation = None
+    while clock() < end:
+        u = unit(name)
+        require(u["NRestarts"] == "0" and u["ActiveState"] != "failed", "startup failure")
+        origin = int(u["InactiveExitTimestampMonotonic"]) / 1e6
+        if origin:
+            require(generation in (None, origin), "startup generation changed")
+            generation = origin
+            end = origin + allowance
+        if active(u):
+            entered = int(u["ActiveEnterTimestampMonotonic"]) / 1e6
+            elapsed = entered - origin
+            log(name, "startup", elapsed, "within-420", elapsed <= 420)
+            require(0 < origin <= entered <= end, "startup bound")
+            return u, entered
+        sleep(5)
+    raise TimeoutError(name)
+
+
+def graphics(pid):
+    args = base.arguments(pid)
+    for flag, value in (("--backend", "headless"), ("--xwayland-count", "2"),
+                        ("--nested-width", "800"), ("--nested-height", "600"),
+                        ("--output-width", "800"), ("--output-height", "600")):
+        require(args.count(flag) == 1 and args[args.index(flag)+1:args.index(flag)+2] == [value],
+                "graphics profile")
+    require("PerAppId" in args, "connector strategy")
+    for display in (":0", ":1"):
+        info = base.command(*USER, "xdpyinfo", "-display", display)
+        require(re.findall(r"dimensions:\s+(\d+x\d+) pixels", info) == ["800x600"], "display")
+
+
+def direct(main, group):
+    found = []
+    for exe in Path("/proc").glob("[0-9]*/exe"):
+        pid = int(exe.parent.name)
+        try:
+            if (exe.parent.stat().st_uid == 1000 and exe.readlink().name == "steamwebhelper"
+                    and base.status(pid)[1] == str(main[0])):
+                found.append(base.identity(pid))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    if not found:
+        return None
+    helper, = found
+    base.verify_helper(helper, main, group)
+    return helper
+
+
+def check_provision(steam):
+    journal = base.command("journalctl", "-b", "--no-pager", "-o", "cat",
+                           "_SYSTEMD_USER_UNIT=steam.service", "_UID=1000")
+    start, done = "Frico: unpacking Steam repair", "Frico: Steam repair complete"
+    require(journal.count(start) == journal.count(done) == 1 and journal.index(start) < journal.index(done)
+            and (base.STEAM / ".install-complete").is_file()
+            and not (HOME / ".local/share/.frico-steam-repair/pending").exists(), "repair")
+    require(steam["TimeoutStopUSec"] == "20s", "packaged stop")
+    log("repair", 1, 1)
+
+
+def ready():
+    session = base.owner(None)
+    g, _ = startup("gamescope-session", 540)
+    game = int(g["MainPID"])
+    require(g["Type"] == "notify", "notification")
+    graphics(game)
+    u, entered = startup("steam", 760)
+    main = base.identity(int(u["MainPID"]))
+    group = u["ControlGroup"]
+    require(group.endswith("/steam.service") and
+            (base.process(main[0]) / "cgroup").read_text().strip() == "0::" + group, "group")
+    check_provision(u)
+    state = Stable(entered)
+    helper = None
+    while clock() <= state.end:
+        current, compositor = unit("steam"), unit("gamescope-session")
+        for old, new in ((g, compositor), (u, current)):
+            require(active(new) and new["NRestarts"] == "0" and len(old["InvocationID"]) == 32
+                    and all(old[k] == new[k] for k in ("MainPID", "InvocationID", "ControlGroup")),
+                    "unit changed")
+        require(base.identity(main[0]) == main, "main changed")
+        selected = direct(main, group)
+        require(helper is None or helper == selected, "helper changed")
+        if selected:
+            helper = selected
+            require(base.arguments(main[0])[1:] == base.FLAGS, "ordered native flags")
+            snapshot = seat_identity.snapshot(game, main[0], Path("/proc"), base.BIN / "steam",
+                                              Path("/usr/bin/gamescope"))
+            paint = base.markers()[1] > 0
+            pair = shared_pair(base.mapped(main[0]), base.mapped(helper[0]))
+            base.verify_helper(helper, main, group)
+            if state.sample(clock(), (main, helper, snapshot), paint, pair):
+                graphics(game)
+                base.owner(session)
+                require(clock() <= state.end, "late admission")
+                log("qualified", "flags", 9, "paint", paint, "stable", clock() - state.start)
+                return session, game, main, helper, group, snapshot
+        sleep(2)
+    raise TimeoutError("readiness")
+
+
+def stop(group, helper):
+    deadline = clock() + 35
+    command = sp.Popen([*USER, "systemctl", "--user", "stop", "steam.service"],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    wait = None
+    while command.poll() is None and clock() < deadline:
+        if helper and wait is None:
+            try:
+                fields = base.status(helper[0])
+                if fields[19] == helper[1] and fields[0] == "Z":
+                    wait = int(fields[49])
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        sleep(.02)
+    late = clock() > deadline
+    if command.poll() is None:
+        command.kill()
+    rc = command.wait()
+    log("stop-command", rc, "helper-wait", wait)
+    end = clock() + 30
+    while True:
+        u = unit("steam")
+        count = len(base.pids("steam|steamwebhelper"))
+        cg = Path("/sys/fs/cgroup") / group.lstrip("/")
+        empty = bool(group) and (not cg.exists() or
+                                 "populated 0" in (cg / "cgroup.events").read_text().splitlines())
+        if (empty and not count) or clock() >= end:
+            break
+        sleep(.25)
+    journal = base.command("journalctl", "-b", "--no-pager", "-o", "cat",
+                           "_SYSTEMD_USER_UNIT=steam.service", "_UID=1000")
+    post = [line for line in journal.splitlines() if line.startswith("SWAP_STOP ")]
+    log("stop-post", post == ["SWAP_STOP success exited 0"])
+    log("stop", u["ActiveState"], u["SubState"], u["Result"], u["ExecMainCode"],
+        u["ExecMainStatus"], u["NRestarts"], "survivors", count, "empty", empty)
+    require(not late and post == ["SWAP_STOP success exited 0"] and clock() <= end and u["NRestarts"] == "0" and
+            drained(rc, u, helper_status=wait, remaining=count, cgroup_empty=empty), "drain")
+
+
+def run():
+    app_rc = None
+    observer = 1
+    group, helper = "", None
+    try:
+        state_refs.main()
+        require((HOME / ".swap730").is_file(), "placement")
+        session, game, main, helper, group, before = ready()
+        env = base.command(*USER, "systemctl", "--user", "show-environment")
+        socket, = re.findall(r"^GAMESCOPE_WAYLAND_DISPLAY=[a-zA-Z0-9_.-]+$", env, re.M)
+        for key in ("ENABLE_GAMESCOPE_WSI", "DISABLE_GAMESCOPE_WSI"):
+            log("manager", key, re.findall(rf"^{key}=([01])$", env, re.M))
+        GUEST_MARKER.touch(exist_ok=False)
+        with sp.Popen([*USER, "DISPLAY=:1", socket, "bash", str(HOME / "seat_swap.sh")],
+                      stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True) as app:
+            try:
+                output, _ = app.communicate(timeout=1800)
+                app_rc = app.returncode
+            except sp.TimeoutExpired:
+                os.killpg(app.pid, signal.SIGKILL)
+                app.communicate()
+                raise
+        text = output.decode(errors="replace")
+        result = outcomes(text)
+        log("stages", result)
+        for row in text.splitlines():
+            switch = re.fullmatch(r"[\d.]+ (ENABLE_GAMESCOPE_WSI|DISABLE_GAMESCOPE_WSI|"
+                                  r"GAMESCOPE_WAYLAND_DISPLAY) (.*)", row)
+            if switch:
+                key, value = switch.groups()
+                state = "unset" if value == "unset" else "present"
+                if key != "GAMESCOPE_WAYLAND_DISPLAY" and value in (f"b'{key}=0'", f"b'{key}=1'"):
+                    state = value[-2]
+                log("renderer-setting", key, state)
+            if re.fullmatch(r"[\d.]+ (?:typed-transfer |(?:first|second) [0-2] (?:window|pixmap|full) |"
+                            r"(?:seat|runtime) PRESENT |ack |renderer \d+ gamescope-wsi-mapped ).{1,350}", row):
+                log(row)
+        wine = wine_exits(text.splitlines())
+        log("wine", wine)
+        state_refs.main()
+        base.owner(session)
+        graphics(game)
+        require(before == seat_identity.snapshot(game, main[0], Path("/proc"), base.BIN / "steam",
+                                                 Path("/usr/bin/gamescope")), "seat changed")
+        base.verify_helper(helper, main, group)
+        adapter = reported(text)
+        receipts(HOME / "compat/pfx/drive_c", adapter)
+        require(accepted(app_rc, result, wine), "application evidence")
+        print("SWAP_ADAPTER", adapter, flush=True)
+        observer = 0
+    except (Exception, SystemExit) as exc:
+        log("observer-failure", type(exc).__name__, exc.__traceback__.tb_lineno)
+    finally:
+        try:
+            vr = unit("steamvr")
+            log("steamvr", vr["ActiveState"], vr["Result"], vr["ExecMainStatus"], vr["NRestarts"])
+        except Exception:
+            observer = 1
+        try:
+            stop(group, helper)
+        except Exception as exc:
+            log("stop-failure", type(exc).__name__)
+            observer = 1
+    log("application-status", app_rc, "observer-status", observer)
+    return seat_identity.observation_status(app_rc, observer)
+
+
+GUEST_MARKER = Path("/run/frico-proton-guest")
+
+
+if __name__ == "__main__":
+    require(os.getuid() == 0 and "frico.swap=once" in Path("/proc/cmdline").read_text().split()
+            and b"linux,dummy-virt" in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"),
+            "guest only")
+    sys.exit(run())
