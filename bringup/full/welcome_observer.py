@@ -118,6 +118,23 @@ def pids(name: str) -> list[int]:
     return sorted(map(int, r.stdout.split()))
 
 
+def verify_session(session: str) -> None:
+    # loginctl 257 accepts one name per -p, unlike systemctl.
+    expected = {
+        "User": "1000",
+        "Seat": "seat0",
+        "Active": "yes",
+        "Remote": "no",
+        "Type": "wayland",
+    }
+    selectors = [arg for key in expected for arg in ("-p", key)]
+    props = command("loginctl", "show-session", session, *selectors).splitlines()
+    for key, value in expected.items():
+        rows = [row for row in props if row.startswith(key + "=")]
+        check(len(rows) == 1, "seat-missing-or-duplicate-" + key)
+        check(rows[0] == key + "=" + value, "seat-mismatch-" + key)
+
+
 def seat() -> tuple:
     g = unit("gamescope-session")
     pid = int(g["MainPID"])
@@ -131,14 +148,7 @@ def seat() -> tuple:
     session = command(
         "loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"
     )
-    props = command(
-        "loginctl", "show-session", session, "-p", "User,Seat,Active,Remote,Type"
-    ).splitlines()
-    check(
-        {"User=1000", "Seat=seat0", "Active=yes", "Remote=no", "Type=wayland"}
-        <= set(props),
-        "seat",
-    )
+    verify_session(session)
     servers = pids("Xwayland")
     check(len(servers) == 2, "xwaylands")
     manager = int(command("systemctl", "show", "user@1000", "-p", "MainPID", "--value"))
@@ -402,6 +412,14 @@ class Trial:
                 self.visual.kill()
             log("visual-status", self.visual.wait(5))
         log("stop-request")
+        if not self.group:
+            try:
+                before = unit("steam")
+                log("pre-stop", before["SubState"], before["MainPID"])
+                if before["ControlGroup"].endswith("/steam.service"):
+                    self.group = before["ControlGroup"]
+            except (OSError, sp.SubprocessError, KeyError):
+                log("pre-stop-unavailable")
         proc = sp.Popen(
             [*USER, "systemctl", "--user", "stop", "steam.service"],
             stdout=sp.DEVNULL,
@@ -422,9 +440,13 @@ class Trial:
         u = unit("steam")
         remaining = len(pids("steam|steamwebhelper"))
         group = Path("/sys/fs/cgroup" + self.group)
-        empty = bool(self.group) and (
-            not group.exists()
-            or "populated 0" in (group / "cgroup.events").read_text().splitlines()
+        empty = (
+            None
+            if not self.group
+            else (
+                not group.exists()
+                or "populated 0" in (group / "cgroup.events").read_text().splitlines()
+            )
         )
         log(
             "stop",

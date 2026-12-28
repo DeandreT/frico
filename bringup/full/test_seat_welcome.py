@@ -12,6 +12,34 @@ import welcome_observer as observer
 
 
 class Welcome(unittest.TestCase):
+    def test_session_selectors(self) -> None:
+        rows = "User=1000\nSeat=seat0\nActive=yes\nRemote=no\nType=wayland"
+        with patch.object(observer, "command", return_value=rows) as query:
+            observer.verify_session("session")
+            query.assert_called_once_with(
+                "loginctl",
+                "show-session",
+                "session",
+                "-p",
+                "User",
+                "-p",
+                "Seat",
+                "-p",
+                "Active",
+                "-p",
+                "Remote",
+                "-p",
+                "Type",
+            )
+            for invalid in (
+                "",
+                rows.replace("Remote=no", "Remote=yes"),
+                rows + "\nUser=1000",
+            ):
+                query.return_value = invalid
+                with self.assertRaisesRegex(RuntimeError, "seat-"):
+                    observer.verify_session("session")
+
     def setUp(self) -> None:
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
         self.left = bytes(range(218)) * 384
