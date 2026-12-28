@@ -27,6 +27,9 @@ def exercise_pty(trial: bool) -> None:
         feed(0, stream, "a" * 64)
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
+    if os.environ.get("FRICO_TEST_DIRECT2") == "1":
+        # The real responder is unarmed in this PTY fixture.
+        assert client._query(0, 3, False, b"DIRECT2", strict=True) == "unavailable"
     assert termios.tcgetattr(0) == original
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"

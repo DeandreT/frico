@@ -28,15 +28,25 @@ import client
 
 class TransferCliTests(unittest.TestCase):
     def test_direct_terminal_validation(self) -> None:
-        self.assertEqual(transfer._direct("passed 10 1 ? 90 3 1 2")["release"], 2)
-        self.assertEqual(transfer._direct("timeout 7 0 ? 90 1 1 1")["state"], "timeout")
+        for legacy in (1, 2):
+            report = transfer._direct(f"passed 10 1 ? 90 3 1 2 {legacy}")
+            self.assertEqual(report["release"], 2)
+            self.assertIs(report["legacy_fb"], legacy == 2)
+        self.assertEqual(
+            transfer._direct("timeout 7 0 ? 90 1 1 1 1")["state"], "timeout"
+        )
+        self.assertIsNone(transfer._direct("failed 6 9 ? 90 3 2 2 0")["legacy_fb"])
         for payload in (
             "failed",
-            "passed 10 1 ? 90 3 1 1",
+            "passed 10 1 ? 90 3 1 2",
+            "failed 6 9 ? 90 3 2 2",
+            "passed 10 1 ? 90 3 1 2 0",
+            "passed 10 1 ? 90 3 1 1 1",
+            "failed 6 9 ? 90 3 13 2 1",
             "unavailable extra",
-            "failed 10 1 ? 90 3 1 2",
-            "pending 7 0 -2147483649 90 1 1 1",
-            "failed 1 3 ? 0 0 0 0 extra",
+            "failed 10 1 ? 90 3 1 2 1",
+            "pending 7 0 -2147483649 90 1 1 1 2",
+            "failed 1 3 ? 0 0 0 0 0 extra",
         ):
             with self.assertRaises(ValueError):
                 transfer._direct(payload)
@@ -722,6 +732,8 @@ class RootAcmTests(RootAcmFixture):
 
     def direct_trial(self, result: bytes, malformed: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
+        saw_seven = result.startswith((b"passed", b"timeout"))
+        late = result.startswith(b"passed")
         args = self.command(
             "--direct", "--power", "--return-on-unavailable", "--reboot-bootloader"
         )
@@ -733,13 +745,22 @@ class RootAcmTests(RootAcmFixture):
                 + self.token(b"STATUS")
                 + b" pid1=systemd state=starting"
             )
-            for payload in (b"pending 7 0 ? 90 1 1 1", result):
-                self.reply(b"FRICO_DIRECT_V1 " + self.token(b"DIRECT") + b" " + payload)
+            reports = [b"pending 7 0 ? 90 1 1 1 1" if saw_seven else b"pending"]
+            if late:
+                # The helper starts black before the first DISPLAY read.
+                reports.append(b"pending 8 0 ? 90 1 1 1 1")
+            for payload in [*reports, result]:
+                self.reply(
+                    b"FRICO_DIRECT2_V1 " + self.token(b"DIRECT2") + b" " + payload
+                )
                 if malformed and payload == result:
                     return
+                if payload == b"pending" or payload.startswith(b"pending 8 "):
+                    continue
                 data = (
                     b"unknown/unknown/unknown/? " * 4
-                    + b"111?????? ? ? 123 456 77 2 "
+                    + (b"101" if late and payload != result else b"111")
+                    + b"?????? ? ? 123 456 77 2 "
                     + b"?/?/?/?/? " * 3
                     + b"boot-tail "
                     + b"?" * 38
@@ -769,24 +790,43 @@ class RootAcmTests(RootAcmFixture):
             )
             future.result()
             opened.assert_called_once()
-        self.assertIn("display hold", output.getvalue())
+        text = output.getvalue()
+        self.assertNotIn("display hold", text)
+        self.assertEqual(text.count("display after-stage-7 "), int(saw_seven))
+        self.assertEqual(text.count("display final "), int(not malformed))
+        if late:
+            first, black, complete, final = text.split("display after-stage-7 ")[
+                1
+            ].splitlines()[:4]
+            self.assertIs(json.loads(first)["dsi_enabled"], False)
+            self.assertIn('"stage": 8', black)
+            self.assertIn('"state": "passed"', complete)
+            self.assertIs(
+                json.loads(final.removeprefix("display final "))["dsi_enabled"], True
+            )
+        if result.startswith(b"failed 6 9"):
+            self.assertIn('"kms_result": "ambiguous"', output.getvalue())
+            self.assertIn('"legacy_fb": true', output.getvalue())
         self.assertEqual("root USB detached" in output.getvalue(), not malformed)
         self.assertFalse(select.select([self.master], [], [], 0)[0])
 
     def test_direct_failed_return(self) -> None:
-        self.direct_trial(b"failed 1 3 ? 0 0 0 0")
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0 0")
+
+    def test_direct_ambiguous_return(self) -> None:
+        self.direct_trial(b"failed 6 9 ? 90 3 8 2 2")
 
     def test_direct_unavailable_return(self) -> None:
         self.direct_trial(b"unavailable")
 
     def test_direct_timeout_return(self) -> None:
-        self.direct_trial(b"timeout 7 0 ? 90 1 1 1")
+        self.direct_trial(b"timeout 7 0 ? 90 1 1 1 1")
 
-    def test_direct_passed_return(self) -> None:
-        self.direct_trial(b"passed 10 1 ? 90 3 1 2")
+    def test_direct_late_stage_seven_then_black_and_passed_return(self) -> None:
+        self.direct_trial(b"passed 10 1 ? 90 3 1 2 1")
 
     def test_direct_malformed_stops(self) -> None:
-        self.direct_trial(b"failed 1 3 ? 0 0 0 0 extra", True)
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0 0 extra", True)
 
     def startup_trial(self, malformed: bool) -> None:
         (self.device / "devnum").write_text("17\n")

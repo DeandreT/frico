@@ -17,7 +17,7 @@ class FrameJobTests(unittest.TestCase):
             helper = Path(tmp) / "helper"
             helper.write_bytes(b"fixture")
             responder = Path(tmp) / "responder"
-            responder.write_bytes(b"--display-supervisor")
+            responder.write_bytes(b"--display-supervisor FRICO_DIRECT2_V1")
             status = Path(tmp) / "status"
             subprocess.run(
                 ["sh", bringup / "root-status/stage.sh", responder, status], check=True
@@ -36,6 +36,9 @@ class FrameJobTests(unittest.TestCase):
             ]:
                 with self.assertRaises(ValueError):
                     display_profile(archive, path, binary, ram)
+            with self.assertRaisesRegex(ValueError, "matching helper"):
+                display_profile(archive, helper, token, True)
+            helper.write_bytes(b"FRICO_PRESENT_V2")
             display_profile(archive, helper, token, True)
             tree = {e.path: e for e in archive}
             self.assertEqual(tree["display-test.spec"].data, token)

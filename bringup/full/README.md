@@ -97,20 +97,27 @@ summary. There is no serial start, retry, file selection or log command.
 
 For the matching transfer add `--direct --power --return-on-unavailable
 --reboot-bootloader`. This replaces the login sequence. Use the same
-exclusive descriptor for status, `DIRECT`, `DISPLAY`, power and a fresh
+exclusive descriptor for status, `DIRECT2`, `DISPLAY`, power and a fresh
 challenged return. The host waits up to 120 seconds for a terminal result,
-plus in-flight queries. It samples display state during the hold if seen
-and after the result. A missed hold cannot establish panel state during
-presentation. A failed, unavailable or timed-out check still permits
+plus in-flight queries. After the first pending stage 7 report, the host
+requests one optional `display after-stage-7` sample. The helper may have
+started black or finished by the time DISPLAY reads the state. This sample
+cannot establish overlap with the pattern hold. A terminal report triggers
+a separate `display final` sample even if the host missed stage 7.
+A failed, unavailable or timed-out check still permits
 the requested return with a nonzero host exit. Malformed replies and
 transport failures stop the sequence.
 
-`FRICO_OS_DIRECT <id>` reads `FRICO_DIRECT_V1 <id> <state>` with optional
-decimal `stage reason vk hz ack kms release` fields (`?` for unknown Vulkan
+Use a matched helper, responder and transfer kit. `FRICO_OS_DIRECT2 <id>`
+reads `FRICO_DIRECT2_V1 <id> <state>` with optional decimal
+`stage reason vk hz ack kms release legacy` fields (`?` for unknown Vulkan
 result). `pending` and `timeout` may include the last valid record.
-`unavailable` has none. `failed 1 3 ? 0 0 0 0` reports missing hardware;
-`failed 0 2 ? 0 0 0 0` reports a guard rejection. Only a successful exit
-and `passed 10 1 ? 90 3 1 2` establish both presentation acknowledgements,
+`unavailable` has none. `failed 1 3 ? 0 0 0 0 0` reports missing hardware;
+`failed 0 2 ? 0 0 0 0 0` reports a guard rejection. `kms_result` decodes
+the [routed primary check](../../graphics/README.md); `legacy_fb` reports
+whether the designated primary had a framebuffer (`null` if unknown).
+Older `DIRECT` records cannot establish this check. Only a successful exit
+and `passed 10 1 ? 90 3 1 2 L` (`L` = 1 or 2) establish both presentation acknowledgements,
 native active framebuffer verification and a reported clean release.
 Neither a timeout nor an early exit proves clean release.
 

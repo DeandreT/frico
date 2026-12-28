@@ -114,11 +114,15 @@ def display_profile(
     ):
         if path not in tree:
             raise ValueError(f"display-test needs {path}")
-    if b"--display-supervisor" not in tree["private/usr/lib/frico/root-status"].data:
+    responder = tree["private/usr/lib/frico/root-status"].data
+    if b"--display-supervisor" not in responder or b"FRICO_DIRECT2_V1" not in responder:
         raise ValueError("display-test requires the matching responder")
+    binary = helper.read_bytes()
+    if b"FRICO_PRESENT_V2" not in binary:
+        raise ValueError("display-test requires the matching helper")
     additions = [
         CpioEntry("display-test.spec", stat.S_IFREG | 0o400, b"FRICO_DISPLAY_RAM_V1\n"),
-        CpioEntry(exe, stat.S_IFREG | 0o755, helper.read_bytes()),
+        CpioEntry(exe, stat.S_IFREG | 0o755, binary),
         CpioEntry(
             units + "default.target", stat.S_IFLNK | 0o777, b"frico-display-test.target"
         ),
