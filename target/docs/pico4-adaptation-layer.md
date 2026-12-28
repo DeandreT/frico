@@ -103,7 +103,8 @@ The staged overlay expects an existing ARM64 Holo Core / Steam Frame OS rootfs p
 - **`/usr/lib/overpressure-spa-alsa/libspa-alsa.so`:** ABI-locked to `pipewire-audio=1:1.6.8` (Steam Frame `0.3.x` stream). Staged non-destructively so incompatible Holo Core PipeWire builds are not broken; copy over `/usr/lib/spa-0.2/alsa/libspa-alsa.so` only when PipeWire `1:1.6.8` is confirmed.
 - **`/etc/udev/rules.d/60-persistent-v4l.rules`:** Intentionally empty override masking systemd's rule to prevent `v4l_id` from opening OV7251 tracking cameras.
 - **`/usr/lib/systemd/zram-generator.conf.d/50-pico4.conf`:** Overrides `holo-zram-swap` half-RAM `lzo-rle` with full-RAM `zstd` for PICO 4's 8 GB RAM.
-- **`/usr/local/bin/vrdevice_path` & `/usr/bin/displays_turn_off_drm_master`:** Replace Steam Frame `deckard-hw-support` helpers for SM8250 Venus lookup and compositor DRM release.
+- **`/usr/local/bin/vrdevice_path`:** Replaces the Steam Frame `deckard-hw-support` helper for SM8250 Venus lookup.
+- **`/usr/bin/displays_turn_off_drm_master`:** The selected `pico4-session` overlay shadows Frame's `modetest` script with an executable no-op. It exits zero without changing display state or releasing DRM master.
 - **`sm8250-hexagonrpc`:** Replaces upstream Arch `hexagonrpc` (adds `audiopd` and read-only sensor registry write handling).
 - **Steam Frame drivers & kernel conflicts:** Disable Frame-only drivers (`driver_cv`, `driver_frame_hmd`, `driver_frame_controller` — already disabled in `/usr/share/pico4/steamvr.vrsettings`), omit `XrApiLayer_VALVE_fdm_injection.json` (no eye tracking on standard PICO 4), enable `CONFIG_VIDEO_QCOM_VENUS=y` with `CONFIG_VIDEO_QCOM_IRIS` disabled for optional Venus hardware decode, and pass `msm.dpu_use_planar_cac=0` on the kernel command line.
 
