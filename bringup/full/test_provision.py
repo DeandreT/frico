@@ -64,7 +64,7 @@ class ProvisionTests(unittest.TestCase):
             stream.truncate(5 * GIB)
         (self.work / "boot.img").write_bytes(b"boot")
         identity = "1" * 32
-        spec = f"{identity}\nmeasurement\n".encode()
+        spec = f"{identity}\n{'b' * 64}\n".encode()
         (self.work / "state.spec").write_bytes(spec)
         pin = hashlib.sha256(b"").hexdigest()
         argv = [
@@ -104,7 +104,7 @@ class ProvisionTests(unittest.TestCase):
                         side_effect=[spec, f"btrfs\n{5 * GIB}\n{pin}\n5\n".encode()],
                     ),
                     patch("provision.file_hash", return_value=pin),
-                    patch("provision.verity_digest", return_value="measurement"),
+                    patch("provision.verity_digest", return_value="b" * 64),
                     patch("provision.subprocess.run"),
                     patch("provision.subprocess.check_output", return_value=fields),
                     patch("provision.subprocess.Popen") as proc,

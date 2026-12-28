@@ -36,6 +36,44 @@ hide changes to lower layers. Replacing a populated
 state image with a fresh one loses saved changes. Keep private copies of
 important files before switching pairs. This format provides no encryption.
 
+### Guarded state (opt in)
+
+For fresh offline media, add `--guarded-state` to `--state-gib`. The
+default remains the two-line UUID and measurement pair. Guarded media
+require an init with the `FRICO_STATE_V2 guard verified` capability string.
+Use a trusted build: the string detects incompatible builds but cannot
+authenticate the executable.
+
+The declared prefix keeps its full length. Its final 4,096 bytes are
+ASCII `G` outside the smaller ext4 filesystem. Never extend ext4 over
+this page or place it in partition padding. The canonical `state.spec`
+is at most 256 ASCII bytes, with LF after every line:
+
+```text
+FRICO_STATE_V2
+<32 lowercase UUID hex digits>
+<64 lowercase Frame fs-verity hex digits>
+<prefix bytes> <prefix bytes minus 4096> 4096
+4f936eee8955a5e746d06143545f337bdc303a4b18b48220e3934c65e0c1c019
+```
+
+Use unsigned decimal byte counts without leading zeros. The final line
+is the ordinary page's SHA-256. Separately retain `state.spec.sha256`
+from generation: it covers **all** specification bytes including the final
+LF. For guarded repacks, supply `--state-spec PATH --state-spec-sha256 HEX`
+with that independently retained digest. The packer never takes the pin
+from adjacent media. Keep the pin with the pair's records: removing both
+the guarded fields and the independent evidence leaves an ordinary-looking
+legacy specification. Repacking does not establish installation completion.
+
+After unique UUID discovery, guarded startup checks the live ext4 extent
+and reads the complete page before mounting writable. A short read or
+mismatch stops startup. A matching page allows ordinary journal recovery.
+Only use a transport and boot return path that explicitly support guarded
+media. Direct flashing cannot provide an authenticated installation receipt.
+
+### Installed startup
+
 PID 1 looks for the ext4 UUID on partitions visible through sysfs and
 devtmpfs. It mounts the matching volume writable, then enables fs-verity on
 `frame.btrfs` on first use. This initial operation reads the whole file and

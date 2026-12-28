@@ -15,7 +15,14 @@ import subprocess
 import tempfile
 import uuid
 
-from storage import OPENVR_SHA256, OPENVR_SIZE, extract_layer, verity_digest
+from state_spec import GUARD, parse
+from storage import (
+    OPENVR_SHA256,
+    OPENVR_SIZE,
+    extract_layer,
+    require_guarded_init,
+    verity_digest,
+)
 
 GIB = 1 << 30
 MIB = 1 << 20
@@ -119,13 +126,28 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
     spec = embedded(media, "state.spec")
     if spec != (media / "state.spec").read_bytes():
         raise ValueError("boot and state specification differ")
-    identity, measurement = spec.decode("ascii").splitlines()
+    state = parse(spec)
+    extent = size
+    guarded = {}
+    if state.prefix is not None:
+        if state.prefix != size:
+            raise ValueError("guarded state prefix length mismatch")
+        require_guarded_init(embedded(media, "init"))
+        extent -= len(GUARD)
+        with disk.open("rb") as source:
+            source.seek(extent)
+            if source.read(len(GUARD)) != GUARD:
+                raise ValueError("unexpected state guard")
+        guarded = {
+            "state_spec_sha256": hashlib.sha256(spec).hexdigest(),
+            "filesystem_bytes": extent,
+            "guard_bytes": len(GUARD),
+        }
     root_bytes = root.stat().st_size
     pin = file_hash(root)
-    if embedded(
-        media, "root.spec"
-    ) != f"btrfs\n{root_bytes}\n{pin}\n5\n".encode() or measurement != verity_digest(
-        root
+    if (
+        embedded(media, "root.spec") != f"btrfs\n{root_bytes}\n{pin}\n5\n".encode()
+        or state.measurement != verity_digest(root)
     ):
         raise ValueError("boot does not match supplied root")
     subprocess.run(["e2fsck", "-fn", disk], check=True, stdout=subprocess.DEVNULL)
@@ -137,9 +159,9 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
         fields[key] = value.strip()
     block = int(fields["Block size"])
     if (
-        uuid.UUID(fields["Filesystem UUID"]).hex != identity
+        uuid.UUID(fields["Filesystem UUID"]).hex != state.identity
         or block != 4096
-        or int(fields["Block count"]) * block != size
+        or int(fields["Block count"]) * block != extent
         or "verity" not in fields["Filesystem features"].split()
     ):
         raise ValueError("ext4 UUID, extent or verity feature mismatch")
@@ -162,6 +184,7 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
     remaining = available - tree - MIB - reserve
     return {
         **asdict(target),
+        **guarded,
         "boot_image_bytes": boot_size,
         "volume_bytes": size,
         "unused_partition_bytes": target.state_bytes - size,
