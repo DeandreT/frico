@@ -346,7 +346,10 @@ def boot(
         if direct == "pico-trace":
             import runpy
 
-            runpy.run_path(str(HERE / "frame_trace.py"))["report"](lines)
+            trace = runpy.run_path(str(HERE / "frame_trace.py"))
+            trace["report"](lines)
+            if (inputs / "board/run/frame-prestop").exists():
+                trace["check_prestop"](lines)
         check_selection(lines)
         print(
             "Clean process exit; inspect display selection and presentation separately"

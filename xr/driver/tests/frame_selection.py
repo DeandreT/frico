@@ -20,6 +20,7 @@ RECORD = struct.Struct("<7Qq")
 MOTION = Path("/run/frame-motion")
 ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
 PACKAGE = Path("/run/frame-package")
+PRESTOP = Path("/run/frame-prestop")
 LOADER = r"|cannot open shared object|undefined symbol|not found|dlopen|error|failed|drivers/cv|perception"
 
 
@@ -182,6 +183,9 @@ def main(*, trace: bool = False) -> None:
     ):
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
+    observe = trace and PRESTOP.exists()
+    if observe and not (PACKAGE.is_file() and MOTION.read_bytes() == b"false\n"):
+        raise ValueError("Expected PICO selection and false control")
     motion = None
     if trace and MOTION.exists():
         motion = prepare_motion(HOME, MOTION.read_text().strip())
@@ -217,6 +221,9 @@ def main(*, trace: bool = False) -> None:
             time.monotonic_ns(),
             lead.is_file() and lead.read_bytes() == b"5000\n",
         )
+    if observe and launch.returncode == 0:
+        time.sleep(15)
+        print("FRAME-PRESTOP", time.monotonic_ns())
     if "vrserver" in running():
         mark("shutdown")
         stop = subprocess.run(

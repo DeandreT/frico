@@ -5,7 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from frame_trace import decode, report
+from frame_trace import check_prestop, decode, report
 
 
 def sample() -> list[bytes]:
@@ -38,7 +38,65 @@ def sample() -> list[bytes]:
     ]
 
 
+def observed() -> list[bytes]:
+    rows = sample()[:-1]
+    rows[3] = b"TRACE-SLOTS 18 21000000000 21000000100"
+    rows[-1] = rows[-1].replace(b"-4", b"0")
+    return [
+        *rows,
+        b"TRACE-SLOT 14 5 114 42 1 14 4 0 0",
+        b"TRACE-SLOT 15 6 115 42 1 14 1 0 0",
+        b"TRACE-SLOT 16 7 116 42 1 16 0 0 0",
+        b"TRACE-SLOT 17 8 117 42 1 16 0 0 0",
+        b"TRACE-SLOT 18 9 118 42 1 16 0 0 0",
+        b"TRACE-END 18",
+        b"BOOT-CLOCK launch 100 200 100",
+        b"BOOT-CLOCK returned 108 208 108",
+        b"FRAME-PRESTOP 15000000108",
+        b"BOOT-CLOCK shutdown 15000000200 15000000300 15000000201",
+        b"BOOT-CLOCK stopped 16000000000 16000000100 16000000000",
+        b"BOOT-CLOCK snapshot 20000000000 20000000100 20000000000",
+        b"BOOT-REAP vrserver 15900000000",
+        b"BOOT-REAP vrcompositor 15800000000",
+        b"FRAME-REAP vrserver code=1 status=0",
+        b"FRAME-REAP vrcompositor code=1 status=0",
+        b"FRAME-PACKAGE selected tools executable; cv absent or empty; settings false",
+        b"MOTION-VALUE before false",
+        b"MOTION-VALUE after false",
+        b"FRAME-STARTUP 0",
+        b"FRAME-SHUTDOWN 0",
+    ]
+
+
 class TraceTests(unittest.TestCase):
+    def test_pre_stop(self) -> None:
+        check_prestop(observed())
+        for old, new in (
+            (b"PRESTOP 15000000108", b"PRESTOP 15000000107"),
+            (b"18 9 118", b"18 9 15000000200"),
+            (b"18 9 118", b"18 9 15000000202"),
+            (b"17 8 117", b"17 8 119"),
+            (b"16 0 0 0", b"16 0 0 -4"),
+            (b"16 7 116 42 1 16 0", b"16 7 116 42 1 16 2"),
+            (b"vrcompositor code=1 status=0", b"vrcompositor code=2 status=6"),
+            (b"15800000000", b"14000000000"),
+            (b"after false", b"after true"),
+            (b"15000000300", b"17000000300"),
+        ):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check_prestop([line.replace(old, new) for line in observed()])
+
+    def test_incomplete_even_after_two_cycles(self) -> None:
+        for kind in (5, 7):
+            rows = observed()
+            rows[3] = rows[3].replace(b"SLOTS 18", b"SLOTS 19")
+            rows[22:23] = [
+                f"TRACE-SLOT 19 {kind} 119 42 1 19 0 0 0".encode(),
+                b"TRACE-END 19",
+            ]
+            with self.assertRaises(ValueError):
+                check_prestop(rows)
+
     def test_enumeration_retry_and_distinct_results(self) -> None:
         rows = decode(sample())
         self.assertEqual(
