@@ -21,7 +21,7 @@ NAMES = {WPA: "wpa", NM: "nm", SYSTEM: "manager"}
 MANAGER = "/org/freedesktop/systemd1"
 DAEMON = "/org/freedesktop/DBus"
 NETWORK = "/org/freedesktop/NetworkManager"
-RESULTS = "success exit-code signal core-dump timeout watchdog start-limit-hit oom-kill resources protocol condition assert"
+RESULTS = "success exit-code signal core-dump timeout watchdog start-limit-hit oom-kill resources protocol exec-condition"
 JOBS = "done canceled timeout failed dependency skipped invalid assert unsupported collected once frozen"
 FIELDS = (
     "Id,LoadState,ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,"
@@ -148,7 +148,7 @@ def snapshot(processes):
         override = False
     except OSError:
         override = None
-    emit(
+    return dict(
         start_ns=start,
         unit_end_ns=end,
         services=result,
@@ -233,22 +233,42 @@ class Bus:
             "",
             f"type='signal',sender='{NM}',interface='{NM}.Device',member='StateChanged'",
         )
+        self.daemon(
+            "AddMatch",
+            "",
+            f"type='signal',sender='{NM}',path='{NETWORK}',interface='{NM}',member='DeviceRemoved'",
+        )
         self.call(SYSTEM, MANAGER, SYSTEM + ".Manager", "Subscribe")
 
-    def next(self):
+    def ready(self):
+        # v257.7: require running, not just an open connection or dispatch progress.
+        if self.lib.sd_bus_is_ready(self.ptr) <= 0:
+            raise Disconnected("not-ready")
+
+    def next(self, *, draining=False):
         lib = self.lib
         m = c.c_void_p()
         try:
-            if not check(lib.sd_bus_process(self.ptr, c.byref(m))):
-                check(lib.sd_bus_wait(self.ptr, c.c_uint64(500_000)))
+            progress = check(lib.sd_bus_process(self.ptr, c.byref(m)))
+            if (
+                m
+                and lib.sd_bus_message_is_signal(m, b"org.freedesktop.DBus.Local", b"Disconnected")
+                > 0
+            ):
+                raise Disconnected("local-disconnect")
+            self.ready()
+            if not progress:
+                if not draining:
+                    check(lib.sd_bus_wait(self.ptr, c.c_uint64(500_000)))
                 return None
             if not m:
-                return None
+                return ()
             for interface, member, signature in (
                 (BUS, "NameOwnerChanged", "sss"),
                 (SYSTEM + ".Manager", "JobNew", "uos"),
                 (SYSTEM + ".Manager", "JobRemoved", "uoss"),
                 (NM + ".Device", "StateChanged", "uuu"),
+                (NM, "DeviceRemoved", "o"),
             ):
                 if lib.sd_bus_message_is_signal(m, interface.encode(), member.encode()) > 0:
                     return (
@@ -257,7 +277,7 @@ class Bus:
                         (lib.sd_bus_message_get_path(m) or b"").decode(),
                         fields(lib, m, signature),
                     )
-            return None
+            return ()
         finally:
             lib.sd_bus_message_unref(m)
 
@@ -304,6 +324,14 @@ class Watch:
         if sender == self.owners[NM] and path == self.device and member == "StateChanged":
             state, old, reason = args
             return {"station": [old, state, reason]}
+        if (
+            member == "DeviceRemoved"
+            and sender == self.owners[NM]
+            and path == NETWORK
+            and args == [self.device]
+        ):
+            self.device = None
+            return {"station_removed": True}
         if sender == self.owners[SYSTEM] and path == MANAGER and member in ("JobNew", "JobRemoved"):
             key, _, name, *result = args
             if name not in UNITS:
@@ -319,27 +347,60 @@ class Watch:
         return None
 
 
-def emit(**data):
-    print(json.dumps({"seen_ns": now(), **data}), flush=True)
+class Disconnected(Exception):
+    pass
+
+
+class Limit(Exception):
+    pass
+
+
+class Budget:
+    def __init__(self):
+        self.deadline = now() + 2_400_000_000_000
+        self.count = 0
+
+    def check(self):
+        stamp = now()
+        if self.count >= 512 or stamp >= self.deadline:
+            raise Limit
+        return stamp
+
+    def emit(self, *, observation=False, **data):
+        stamp = self.check()
+        if observation:
+            self.count += 1
+        print(json.dumps({"seen_ns": stamp, **data}), flush=True)
+
+    def sample(self, processes):
+        self.check()
+        self.emit(observation=True, **snapshot(processes))
+        self.check()
 
 
 def run(open_bus=Bus):
-    deadline = now() + 2_400_000_000_000
+    try:
+        return observe(open_bus, Budget())
+    except Limit:
+        print(json.dumps({"seen_ns": now(), "incomplete": "limit"}), flush=True)
+        return 1
+
+
+def observe(open_bus, budget):
     processes = {"nm": {}, "wpa": {}}
     buses = {}
-    count = 0
     for epoch in range(1, 4):
         bus = None
         stage = "connect"
         try:
-            start = now()
+            start = budget.check()
             bus = open_bus()
             (identity,) = bus.daemon("GetId", "s")
             stage = "subscribe"
             bus.subscribe()
             watch = Watch(bus)
             stage = "baseline"
-            emit(
+            budget.emit(
                 epoch=epoch,
                 bus=buses.setdefault(identity, len(buses) + 1),
                 start_ns=start,
@@ -348,37 +409,45 @@ def run(open_bus=Bus):
             stage = "stream"
             due = 0
             earliest = 0
-            while not select.select([sys.stdin], [], [], 0)[0]:
-                if count >= 512 or now() >= deadline:
-                    emit(incomplete="limit")
-                    return 1
-                if now() >= due:
-                    snapshot(processes)
-                    count += 1
+            draining = False
+            while True:
+                draining = draining or bool(select.select([sys.stdin], [], [], 0)[0])
+                if budget.check() >= due and not draining:
+                    budget.sample(processes)
                     due = now() + 20_000_000_000
                     earliest = now() + 2_000_000_000
-                message = bus.next()
+                # EOF requests a nonblocking drain. Only an idle, ready bus
+                # qualifies; progress without a delivered message is not idle.
+                message = bus.next(draining=draining)
+                budget.check()
+                if draining and message is None:
+                    if not due:
+                        budget.emit(incomplete="no-sample")
+                        return 1
+                    budget.emit(closed=True)
+                    return 0
                 event = watch.event(*message) if message else None
                 if event:
-                    emit(**event)
-                    count += 1
+                    budget.emit(observation=True, **event)
+                    if event.get("station_removed"):
+                        stage = "device-removed"
+                        break
                     if event.get("owner") in ("nm", "manager"):
                         stage = "rebind"
                         break
                     due = earliest
-            else:
-                emit(closed=True)
-                return 0
+        except Disconnected as exc:
+            stage = str(exc)
         except (OSError, ValueError):
             pass
         finally:
             if bus:
                 bus.close()
-        emit(gap=stage)
-        snapshot(processes)
+        budget.emit(gap=stage)
+        budget.sample(processes)
         if select.select([sys.stdin], [], [], 1)[0]:
             break
-    emit(incomplete="subscription")
+    budget.emit(incomplete="subscription")
     return 1
 
 

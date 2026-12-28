@@ -126,8 +126,11 @@ Require exit zero and a final `closed` record; report any gaps even then.
   name changes and NM device state signals. All method calls disable
   activation. Only the selected NM owner and station object count. A false
   `station_watch` leaves the original station samples as the only state
-  evidence. Loss or replacement of NM or the systemd owner needs a new
-  baseline. A `gap` breaks continuity even if the bus generation repeats.
+  evidence. Removal of the selected device invalidates its object path
+  even if the NM owner stays the same. It consumes the same bounded
+  reconnect budget as an NM or systemd owner change. Each new baseline
+  looks up `wlan0` once. A `gap` breaks continuity even if the bus
+  generation repeats.
   A changed bus generation means a different bus instance. Never join job
   pairs across connections. `JobRemoved` gives a result, not the requester
   or job type. `paired` means a corresponding `JobNew` was seen.
@@ -149,8 +152,13 @@ Require exit zero and a final `closed` record; report any gaps even then.
   of the Valve backend override does not identify an active backend.
   Differences in guest-wide OOM kills or memory PSI full-stall microseconds
   supply pressure context only. Neither identifies a victim.
-- Stop after three connection attempts, 512 stream observations or 2400
-  guest seconds. Preserve incomplete results. No service actions, network
+- Allow at most three connection attempts. Count events and snapshots
+  (including recovery snapshots) toward 512 observations. Baselines, gaps
+  and terminal markers are separate. Reaching 512 or 2400 guest seconds
+  marks the stream incomplete, including during handback. FIFO closure
+  drains pending bus messages without waiting. A local disconnect or a
+  bus leaving the running state interrupts coverage even when dispatch
+  reports progress. Preserve incomplete results. No service actions, network
   discovery, raw messages, journal capture or process identifiers.
 
 ### Paired stop controls for the generated caller

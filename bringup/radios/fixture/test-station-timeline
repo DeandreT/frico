@@ -45,8 +45,9 @@ def reply(pid="87134", start=100, extra=""):
 
 
 class FakeBus:
-    def __init__(self, *events, identity="private", owners=OWNERS):
+    def __init__(self, *events, identity="private", owners=OWNERS, device=DEVICE):
         self.identity = identity
+        self.device = device
         self.events = iter(events)
         self.owners = owners
         self.close = Mock()
@@ -64,9 +65,11 @@ class FakeBus:
     def call(self, *args):
         if args != (self.owners[NM], module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0"):
             raise AssertionError
-        return [DEVICE]
+        return [self.device]
 
-    def next(self):
+    def next(self, *, draining=False):
+        if draining:
+            return None
         event = next(self.events)
         if isinstance(event, Exception):
             raise event
@@ -93,12 +96,13 @@ class Timeline(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
 
-    def collect(self, *buses, steps, rc=0):
+    def collect(self, *buses, steps, rc=0, eof_on_gap=False):
         out = io.StringIO()
         reads = iter([False] * steps + [True])
 
         def ready(*args):
-            return ([1] if not args[-1] and next(reads) else [], [], [])
+            eof = eof_on_gap if args[-1] else next(reads)
+            return ([1] if eof else [], [], [])
 
         with patch("select.select", ready), redirect_stdout(out):
             self.assertEqual(run(Mock(side_effect=buses)), rc)
@@ -158,6 +162,117 @@ class Timeline(unittest.TestCase):
         rows = self.collect(FakeBus(*([None] * 3000)), steps=3000, rc=1)
         self.assertEqual(rows[-1]["incomplete"], "limit")
 
+    def test_closing_progress_and_local_disconnect_at_eof(self):
+        for signal, gap in ((False, "not-ready"), (True, "local-disconnect")):
+            with self.subTest(gap=gap):
+                bus = FakeBus()
+                raw = module["Bus"].__new__(module["Bus"])
+                raw.ptr = c.c_void_p()
+                raw.lib = lib = Mock()
+                bus.next = raw.next
+                lib.sd_bus_is_open.return_value = 1
+                lib.sd_bus_is_ready.return_value = 0
+                lib.sd_bus_process.side_effect = lambda ptr, out: (
+                    setattr(out._obj, "value", 1 if signal else None) or 1
+                )
+                lib.sd_bus_message_is_signal.side_effect = lambda m, iface, member: int(
+                    (iface, member) == (b"org.freedesktop.DBus.Local", b"Disconnected")
+                )
+                rows = self.collect(bus, steps=0, eof_on_gap=True, rc=1)
+                self.assertEqual([r["gap"] for r in rows if "gap" in r], [gap])
+                self.assertFalse(any("closed" in r for r in rows))
+                lib.sd_bus_wait.assert_not_called()
+                lib.sd_bus_message_unref.assert_called_once()
+
+    def test_eof_drains_progress_before_disconnection(self):
+        rows = self.collect(FakeBus(), steps=0, rc=1)
+        self.assertEqual(rows[-1]["incomplete"], "no-sample")
+        bus = FakeBus()
+        raw = module["Bus"].__new__(module["Bus"])
+        raw.ptr = c.c_void_p()
+        raw.lib = lib = Mock()
+        bus.next = raw.next
+        lib.sd_bus_process.side_effect = [1, 1]
+        lib.sd_bus_is_ready.side_effect = [1, 0]
+        rows = self.collect(bus, steps=1, eof_on_gap=True, rc=1)
+        self.assertEqual(rows[-3]["gap"], "not-ready")
+        self.assertEqual(lib.sd_bus_process.call_count, 2)
+        self.assertFalse(any("closed" in r for r in rows))
+
+    def test_station_removed_and_replaced_under_same_owner(self):
+        def removed(path):
+            return "DeviceRemoved", OWNERS[NM], module["NETWORK"], [path]
+
+        new = "/private/replacement"
+        replacement = "StateChanged", OWNERS[NM], new, [30, 20, 42]
+        rows = self.collect(
+            FakeBus(removed(new), STATE, removed(DEVICE)),
+            FakeBus(STATE, replacement, device=new),
+            steps=5,
+        )
+        self.assertEqual([r["gap"] for r in rows if "gap" in r], ["device-removed"])
+        self.assertEqual(
+            [r["station"] for r in rows if "station" in r], [[30, 20, 2], [20, 30, 42]]
+        )
+        self.assertEqual([r["bus"] for r in rows if "bus" in r], [1, 1])
+        self.assertEqual(sum("station_removed" in r for r in rows), 1)
+        self.assertFalse(any("owner" in r for r in rows))
+        rows = self.collect(*(FakeBus(removed(DEVICE)) for _ in range(3)), steps=3, rc=1)
+        self.assertEqual(rows[-1]["incomplete"], "subscription")
+
+    def test_due_sample_at_511_and_recovery_budget(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                self.clock = 0
+                bus = FakeBus()
+                calls = 0
+
+                def receive(*, draining):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 510:
+                        if not recovery:
+                            self.clock = 3_000_000_000
+                        return STATE
+                    if recovery and calls == 511:
+                        raise OSError
+                    return STATE
+
+                bus.next = receive
+                with patch.dict(run.__globals__, now=lambda: self.clock):
+                    rows = self.collect(bus, steps=512, rc=1)
+                self.assertEqual(calls, 511 if recovery else 510)
+                self.assertEqual(sum("station" in r for r in rows), 510)
+                self.assertEqual(sum("services" in r for r in rows), 2)
+                self.assertEqual(rows[-1]["incomplete"], "limit")
+
+    def test_deadline_during_read_then_eof(self):
+        for during in ("snapshot", "dispatch", "recovery"):
+            with self.subTest(during=during):
+                self.clock = 0
+                bus = FakeBus()
+
+                def receive(*, draining):
+                    if during == "recovery":
+                        raise OSError
+                    self.clock = 2_400_000_000_000
+                    return None
+
+                def sample(*args, **kwargs):
+                    if during == "snapshot" or (
+                        during == "recovery" and self.run_command.call_count == 2
+                    ):
+                        self.clock = 2_400_000_000_000
+                    return subprocess.CompletedProcess([], 0, reply())
+
+                self.run_command.reset_mock()
+                self.run_command.side_effect = sample
+                bus.next = receive
+                rows = self.collect(bus, steps=1, eof_on_gap=True, rc=1)
+                self.assertFalse(any("closed" in r for r in rows))
+                self.assertEqual(rows[-1]["incomplete"], "limit")
+                self.assertEqual(sum("services" in r for r in rows), int(during != "snapshot"))
+
     def test_clean_exit_failure_and_reused_pid(self):
         generations = {}
 
@@ -183,6 +298,9 @@ class Timeline(unittest.TestCase):
             self.assertEqual(record["result"], result)
         self.assertEqual(sample(reply(start=150))["process"], 2)
         self.assertEqual(sample("LoadState=not-found"), {"load": "not-found"})
+        skipped = sample(reply(0, extra="Result=exec-condition\n"))
+        self.assertEqual(skipped["result"], "exec-condition")
+        self.assertIsNone(skipped["exit"])
 
     def test_only_selected_sources(self):
         watch = module["Watch"](FakeBus())
@@ -206,11 +324,12 @@ class Timeline(unittest.TestCase):
         with self.assertRaises(OSError):
             bus.call(":1.715", module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0")
         methods = [item.args[5] for item in lib.sd_bus_message_new_method_call.call_args_list]
-        self.assertEqual(methods, [b"AddMatch"] * 8 + [b"Subscribe", b"GetDeviceByIpIface"])
+        self.assertEqual(methods, [b"AddMatch"] * 9 + [b"Subscribe", b"GetDeviceByIpIface"])
         self.assertEqual(
-            [item.args[1] for item in lib.sd_bus_message_set_auto_start.call_args_list], [0] * 10
+            [item.args[1] for item in lib.sd_bus_message_set_auto_start.call_args_list], [0] * 11
         )
-        self.assertEqual(lib.sd_bus_message_unref.call_count, 20)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 22)
+        lib.sd_bus_is_ready.return_value = 1
         lib.sd_bus_process.side_effect = lambda ptr, out: setattr(out._obj, "value", 1) or 1
         lib.sd_bus_message_is_signal.side_effect = lambda m, iface, member: int(
             member == b"StateChanged"
@@ -222,7 +341,7 @@ class Timeline(unittest.TestCase):
             setattr(out._obj, "value", next(values)) or 1
         )
         self.assertEqual(bus.next(), STATE)
-        self.assertEqual(lib.sd_bus_message_unref.call_count, 21)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 23)
 
     def test_radio_and_pressure(self):
         radio = module["radio"]
