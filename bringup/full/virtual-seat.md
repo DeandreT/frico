@@ -209,6 +209,50 @@ the console while the second PTY handles status, login and reboot.
 It bounds QEMU at 1,800 host seconds. A completed serial exchange verifies
 transport only. Evaluate the service and visual evidence separately.
 
+### Check the login gate without a graphical session
+
+[seat_handback.py](seat_handback.py) runs two offline ARM64 controls
+with the real system manager. Use a fresh private `$WORK` with these
+independent inputs:
+
+- `kernel/`: the Debian kernel and static BusyBox from the virtual seat,
+  with the `virtio_blk` and `ext4` module closure in the original layout.
+- `client.py` and `root-status`: the matching normal ARM64 pair from
+  `7cf260f`. The runner checks both digests.
+- `runtime/usr/`: the minimal Frame systemd 257.7 runtime. Include
+  `lib/systemd/{systemd,systemd-executor,systemd-shutdown}`,
+  `bin/{systemctl,bash,grep,test,timeout}`, their loader and transitive
+  shared libraries, and just the boot and shutdown units listed in
+  `UNITS`. Copy resolved files under their requested names. Omit
+  graphical services, additional targets and smoke-test power actions.
+
+From the repository root, use the project Python and existing QEMU and
+ext4 tools:
+
+```bash
+export PYTHONPATH="$PWD/vm:$PWD/bringup/full"
+python3 -B bringup/full/seat_handback.py "$WORK" pack
+python3 -B bringup/full/seat_handback.py "$WORK" healthy
+python3 -B bringup/full/seat_handback.py "$WORK" timeout
+```
+
+Both boots use a fresh tmpfs root and the same read-only synthetic ext4
+disk. The healthy control requires status, two login replies, the gate
+acknowledgment, final login and serial reboot. Missing graphical units
+are expected. The timeout control raises `TimeoutError` at the first
+host login call before sending that query. It keeps the gate's normal
+wait, requires exit 78 and records the monitored unit and status after
+the guard checks. The serial observer must still report the original
+error. The timeout control passes only when that failure is preserved
+and the guest shuts down independently.
+
+Check the private console and QMP evidence for detachment, a single
+ordinary kernel reboot, guest-originated reset and zero process exit.
+Reject forced termination or a competing shutdown. Retire the private
+workspace after reviewing the aggregate evidence. This checks the
+serial exchange and failure handler only; it cannot diagnose a previous
+timeout or establish graphical login readiness.
+
 ## Isolate pointer motion without Steam
 
 Use a fresh offline QEMU guest with the temporary profile and the
