@@ -1,0 +1,96 @@
+# Dedicated Phoenix RAM backup host
+
+`backup.py` prepares a private Android v2 image or receives one full userdata
+stream. It never boots the image, writes a partition or requests a return to
+Fastboot. Only use it with the matching dedicated `backup-init`. A successful
+backup establishes neither Android recovery nor permission to install or restore.
+
+Use a trusted Linux host with Python 3.12+, `cryptography`, the
+[full packer dependencies](../full/README.md#prepare), `mkbootimg`,
+`unpack_bootimg` and the paired `FRICO_RS_BIN` artifact verifier. From the
+checkout root, use a private shell with `umask 077` and these import roots:
+
+```sh
+export PYTHONPATH=bringup/ufs:bringup/full:bringup/root-status:vm:native/src:system/src:board:target/src:steamframe/src:src:.
+python3 -B bringup/ufs/backup.py prepare --help
+python3 -B bringup/ufs/backup.py receive --help
+```
+
+Keep paths, output, keys and all artifacts private. Use separate stable,
+owner-only physical directories outside the checkout. The saved images and
+private key are **unencrypted at rest**. Use protected local storage.
+
+## Inputs and preparation
+
+Both actions require:
+
+- `--root`: absolute path for this attempt under a trusted private parent.
+  It must be absent for `prepare`. Keep the resulting directory intact.
+- `--images`: original `images/` containing `geometry.txt`, `installed.json`
+  and `boot.img`, `recovery.img`, `dtbo.img`, `vbmeta.img`.
+- `--geometry-sha256` and `--installed-sha256`: independent lower-case
+  SHA-256 pins of the exact approved files. Confirm that the original geometry
+  is also the approved current geometry. Both actions rehash all four full
+  files including boot padding and check the exact manifest encoding.
+- `--init` and `--init-sha256`: independently approved static ARM64
+  `backup-init` release executable and digest. The profile marker and greeting
+  identify the expected build profile; provenance requires the separate pin.
+
+`prepare` also takes `--board`, the pinned bundle's `board/` directory.
+Record the verified `boot.img` SHA-256 separately after successful preparation.
+Only the kernel, DTB and dedicated ramdisk belong in the temporary image.
+The archive contains `/init`, `/usr/lib/frico/ufs-recipient.der`,
+`/geometry.txt`, `/backup.plan`, their directories, `/sys`, `/proc`, `/dev`
+and the empty character device `/dev/console` (5:1, mode 0600).
+The plan holds a fresh 16-byte tag followed by four little-endian
+`<Q32s` length and SHA-256 pairs in the order above. Keep `owner.pem` and
+the reference files on the host.
+
+## One attempt
+
+`receive` requires `--boot-sha256` from preparation and `--port` for the
+[direct connector](../full/README.md) with scoped access. It reconstructs
+the archive and checks the prepared image, recipient and plan before opening
+a port. Allow 113,885,650,944 bytes plus 1 GiB free. The check reserves no
+space. The `attempted` marker consumes this preparation even on discovery
+failure. Never remove it to retry.
+
+Arm before a separately authorized temporary boot. Wait for the transition
+message. Start with the port absent or in Fastboot. Stop other clients first.
+The host rejects a preexisting ACM device, waits up to 300 seconds for one
+`Frico Phoenix root` transition, checks the connection generation and opens
+the tty exclusively in raw mode. USB identity is shared; verify the actual
+selected boot image independently. The only request is `FRICO_CAPTURE_V1\n`.
+There is no fallback, reopen or test mode.
+
+The host starts its 16-hour limit after acquisition; the target starts at
+its greeting window. Each includes greeting (60 seconds) and terminal receipt
+(15 seconds). Stream idle is 300 seconds including pauses for source checks.
+The target also enforces 15 seconds per 64 KiB credit. These limits do not
+predict physical speed or bound blocking host filesystem operations.
+
+The receiver checks the protected geometry, userdata role, exact chunks,
+digest, one 226-byte `CAP1` observation and `complete`. It requires the tag,
+geometry digest, a permutation of LUNs 0–5 in canonical disk order, the four
+reference pairs and the full userdata length. The target checks live links
+and stability. This reports current observations only. There is no historical
+placement, device identity or continuity claim.
+
+## Results
+
+The terminal dot precedes local sync and full readback. Queuing it proves
+neither target receipt nor shutdown. Keep the verified manifest SHA-256
+separately. `preserved/` contains `userdata.img`, `geometry.txt` and
+`manifest.json`. `--publish-observation` separately saves `capture.bin`,
+`manifest.sha256` and the host receipt outcome under `observation/`.
+
+- Exit 0: the requested action succeeded. For reception the dot was queued.
+- Exit 1: verification or preparation failed. Preserve any existing output
+  for independent inspection; do not assume publication succeeded.
+- Exit 2 after a verified backup: dot send failed or optional publication
+  was unconfirmed. Retain `preserved/`. Argument errors also exit 2 and
+  print usage before any attempt.
+
+For offline controls, `python3 -B -m unittest test_backup` uses generated
+data, mock release pins and ELF validation, private sockets and a PTY.
+Only tests substitute a small capacity.
