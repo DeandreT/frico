@@ -17,6 +17,35 @@ def pose(degrees: float = 0, speed: float = 0) -> list[float]:
 
 
 class HandTest(unittest.TestCase):
+    def test_partial_and_missing_are_distinct(self) -> None:
+        fields = " ".join(["0"] * 18)
+        line = "100 200 1 2" + "".join(
+            f" | {i} 2 {i} 1 1 200 {fields}" for i in range(3)
+        )
+        short = line.rsplit(" | ", 1)[0]
+        failures: list[str] = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            accepted = score["complete_queries"](
+                [line + "\n", short + "\n", line[:-2] + "\n", short], 0, failures
+            )
+        self.assertEqual(len(accepted), 1)
+        self.assertCountEqual(
+            failures, ["missing slot", "malformed record", "unterminated record"]
+        )
+
+    def test_quit_labels(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            labels = guest["markers"](
+                "runtime",
+                "Shutting down server after 20 seconds waiting for a foreground app\nSending Quit event to secret\nKilling process secret\n",
+            )
+        self.assertEqual(
+            set(labels),
+            {"idle-shutdown", "foreground-wait", "sent-quit", "force-termination"},
+        )
+        self.assertNotIn("secret", out.getvalue())
+
     def test_pulse_labels(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

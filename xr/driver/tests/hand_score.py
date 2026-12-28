@@ -243,11 +243,53 @@ def phase_check(
     require(not failures, str(failures))
 
 
+def complete_queries(lines: list[str], origin: int, failures: list[str]) -> list[Query]:
+    # A partial last write is not evidence of an absent controller.
+    interrupted = malformed = missing = 0
+    queries = []
+    for line in lines:
+        if not line.endswith("\n"):
+            interrupted += 1
+            continue
+        try:
+            row = decode(line, origin)
+        except ValueError:
+            malformed += 1
+            continue
+        slots = row[3]
+        if len(slots) != line.count("|") or any(
+            len(status) != 5 or len(pose) != 18 for status, pose in slots.values()
+        ):
+            malformed += 1
+            continue
+        # The writer always emits slots 0..2 and every resolved controller.
+        if not {0, 1, 2, *(i for i in row[2] if i < 64)}.issubset(slots):
+            missing += 1
+            continue
+        queries.append(row)
+    print(
+        "HANDS records complete/unterminated/malformed/missing-slot",
+        len(queries),
+        interrupted,
+        malformed,
+        missing,
+    )
+    if interrupted:
+        failures.append("unterminated record")
+    if malformed:
+        failures.append("malformed record")
+    if missing:
+        failures.append("missing slot")
+    return queries
+
+
 def score() -> None:
-    header, *lines = Path("hands.txt").read_text().splitlines()
+    header, *lines = Path("hands.txt").read_text().splitlines(keepends=True)
+    require(header.endswith("\n"), "incomplete origin")
     a, tick, b = map(int, header.split())
     origin = (a + b) // 2 + 250 * MS
-    queries = [decode(line, origin) for line in lines]
+    failures: list[str] = []
+    queries = complete_queries(lines, origin, failures)
     groups = []
     for phase in range(9):
         rows = [q for q in queries if int(q[0] // 2000) == phase]
@@ -272,7 +314,6 @@ def score() -> None:
                 "class/role/connected/valid/result",
                 dict(Counter(q[3][i][0] for q in rows if i in q[3])),
             )
-    failures = []
     print("HANDS origin bracket ms", (b - a) / MS)
     if not (
         0 <= b - a <= 2 * MS and int((RUN / "start.tick").read_text()) == tick + HZ // 4

@@ -22,15 +22,88 @@ def executable(pid: int, path: str) -> bool:
         return False
 
 
+SERVER_EVENTS = {
+    "main": r"\b(?:entering|starting) (?:the )?(?:vrserver |server )?main (?:loop|thread)\b|\bVRServerMain\b",
+    "foreground-wait": r"waiting for (?:a |an )?foreground (?:app|application|process)",
+    "idle-shutdown": r"Shutting down server after",
+    "quit-all": r"has initiated a quit all",
+    "sent-quit": r"Sending Quit event",
+    "force-termination": r"\b(?:force[- ]?(?:kill|terminat)|forcibly (?:kill|terminat)|killing (?:client|process|application)|terminating (?:client|process|application))",
+    "pulse-init": r"\bInitializing Pulse Audio\b",
+    "pulse-ready": "AUDIO: Pulse context ready",
+    "pulse-uninit": "Uninitializing Pulse Audio",
+    "audio-clean": "Finished cleaning up audio defaults",
+    "graceful": "Graceful exit",
+}
+
+
+class ServerEvents:
+    def __init__(self, log: Path) -> None:
+        self.log = log
+        self.seen: set[str] = set()
+        self.offset = 0
+
+    def observe(self) -> None:
+        # Observation times are upper bounds. Only scan newly completed lines.
+        if not self.log.exists():
+            return
+        with self.log.open("rb") as stream:
+            stream.seek(self.offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                self.offset += len(line)
+                text = line.decode(errors="replace")
+                for name, pattern in SERVER_EVENTS.items():
+                    if name not in self.seen and re.search(
+                        pattern, text, re.IGNORECASE
+                    ):
+                        self.seen.add(name)
+                        print("HANDS server-marker-observed", name, time.monotonic_ns())
+
+
+def oom_count() -> int | None:
+    try:
+        for line in Path("/proc/vmstat").read_text().splitlines():
+            if line.startswith("oom_kill "):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def kernel_evidence(before: int | None, client: int, server: int) -> None:
+    after = oom_count()
+    delta = after - before if before is not None and after is not None else None
+    print("HANDS guest oom_kill delta", delta)
+    # Ordinary unprivileged guest ring access only. A wait status cannot identify a sender.
+    try:
+        result = subprocess.run(["dmesg"], capture_output=True, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is None or result.returncode:
+        print("HANDS kernel evidence unavailable; sender unknown")
+        return
+    matches = set()
+    for line in result.stdout.splitlines():
+        match = re.search(
+            rb"(?:out of memory|oom-kill).*?killed process (\d+)\b", line, re.IGNORECASE
+        )
+        if match and int(match[1]) in (client, server):
+            matches.add("client" if int(match[1]) == client else "server")
+    print(
+        "HANDS kernel OOM targets",
+        sorted(matches) or "no matching evidence",
+        "other sender unknown",
+    )
+
+
 def markers(source: str, text: str) -> dict[str, int]:
     # Whitelist labels only. Ordering is local to this stream, never across logs.
     patterns = {
         "pulse-defer-dead": r"assertion\s+['\"`]?!e->dead['\"`]?\s+failed.*\bmainloop\.c:.*\bmainloop_defer_enable\b",
         "pulse-mainloop-assert": r"assertion .*failed.*\bpulse/mainloop\.c:",
-        "pulse-init": r"\bInitializing Pulse Audio\b",
-        "pulse-ready": "AUDIO: Pulse context ready",
-        "pulse-uninit": "Uninitializing Pulse Audio",
-        "audio-clean": "Finished cleaning up audio defaults",
+        **SERVER_EVENTS,
         "fixture-radio-assert": r"hand_transport\.c:.*pico4_station_get_controller.*assert",
         "fixture-ssc-assert": r"hand_transport\.c:.*pico4_ssc_read.*assert",
         "fixture-epoch-assert": r"hand_transport\.c:.*epoch.*assert",
@@ -43,7 +116,6 @@ def markers(source: str, text: str) -> dict[str, int]:
         "hand-stop": "Stopping controller pose update thread",
         "station-close": "FIXTURE station close",
         "ssc-close": "FIXTURE SSC close",
-        "graceful": "Graceful exit",
     }
     events = []
     counts = {}
@@ -53,7 +125,8 @@ def markers(source: str, text: str) -> dict[str, int]:
                 counts[label] = counts.get(label, 0) + 1
                 if counts[label] <= 2:
                     events.append(label)
-                break
+                if label not in SERVER_EVENTS:
+                    break
     print("HANDS ordered markers", source, events, "counts", counts)
     return counts
 
@@ -177,18 +250,25 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
     )
     if any(k.startswith("PICO4_CONTROLLER_AXES") for k in env):
         raise RuntimeError("axis override")
+    before = oom_count()
+    events = ServerEvents(log)
     with Path("server.log").open("xb") as output:
+        launch = time.monotonic_ns()
+        print("HANDS server-launch", launch)
         server = subprocess.Popen(
             ["/usr/share/deckard/select_steamvr.sh", "bin/linuxarm64/vrserver"],
             env=env,
             stdout=output,
             stderr=subprocess.STDOUT,
         )
+    print("HANDS selector-started", time.monotonic_ns())
     for _ in range(150):
         if log.exists() and b"Initializing Pulse Audio" in log.read_bytes():
             break
         time.sleep(0.1)
+    events.observe()
     time.sleep(1)
+    print("HANDS client-launch", time.monotonic_ns())
     client = subprocess.Popen(["/run/raw_hands"])
     runtime = "/opt/steamvr/bin/linuxarm64/"
     server_pid = None
@@ -196,6 +276,7 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
     live_context = False
     deadline = time.monotonic() + 35
     while client.poll() is None and time.monotonic() < deadline:
+        events.observe()
         if server_pid is None and mapped(
             client.pid,
             [runtime + "libopenvr_api.so", runtime + "vrclient.so", "/run/raw_hands"],
@@ -213,12 +294,13 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
                 ):
                     server_pid = pid
                     server_exe = executable(pid, runtime + "vrserver")
+                    print("HANDS server-mapped", time.monotonic_ns())
                     break
         if (
             not live_context
             and confirmed(server.pid, server_pid, server_exe)
-            and log.exists()
-        ) and b"AUDIO: Pulse context ready" in log.read_bytes():
+            and "pulse-ready" in events.seen
+        ):
             live_context = (
                 server.poll() is None
                 and client.poll() is None
@@ -238,8 +320,12 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
         paired,
     )
     for name, process, limit in (("client", client, 2), ("selector child", server, 40)):
+        until = time.monotonic() + limit
+        while process.poll() is None and time.monotonic() < until:
+            events.observe()
+            time.sleep(0.1)
         try:
-            status = process.wait(timeout=limit)
+            status = process.wait(timeout=0)
         except subprocess.TimeoutExpired:
             status = None
         print(
@@ -250,7 +336,11 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
             status,
             "signal",
             -status if status is not None and status < 0 else None,
+            "observed-ns",
+            time.monotonic_ns(),
         )
+    events.observe()
+    kernel_evidence(before, client.pid, server.pid)
     audio_ok = daemon_state(children)
     streams = []
     faults = False

@@ -56,3 +56,12 @@ the native socket and `pactl info` before starting the server. Require
 Keep both daemons running through passive exit and check audio cleanup
 before releasing them. No WirePlumber or compositor is required. Compare
 the two exit statuses independently of whether input timing qualified.
+
+The background client polls for public Quit events during HMD acquisition,
+lead-in and observation. On Quit it acknowledges and shuts down immediately.
+An interrupted window fails even if its interior samples pass. Unterminated
+and malformed rows and complete rows missing required slots each fail
+independently and never enter timing coverage. The client writes lifecycle
+checkpoints in guest monotonic nanoseconds. Server log observation times
+are upper bounds; use each stream's own ordering. A wait signal does not
+identify its sender. A guest-wide OOM counter alone cannot identify a victim.
