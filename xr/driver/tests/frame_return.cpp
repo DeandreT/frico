@@ -35,18 +35,73 @@ void inputs() {
     puts("1181 staggered pairs; 944 independently reconstructed views");
 }
 
-// Generated processing and publication events, never derived from SDK flags.
+// Synthetic fits and hand lock, native fusion state. As in process_frame,
+// dispatch once from tracked_before, never again after report_init.
 struct Solve {
-    long processed;
-    bool locked, accepted;
+    long processed = 0;
+    bool body = false, before = false, after = false, locked = false;
+    bool init = false, failed = false, confirmation = false, reset = false;
+    bool ordinary = false, accepted = false;
+    int bodies = 0;
 };
+using Reports = std::array<std::vector<Solve>, 2>;
+Reports generate_reports() {
+    ControllerFusion left(kLeft), right(kRight);
+    left.set_other_hand(&right);
+    right.set_other_hand(&left);
+    Reports reports;
+    long next[2]{origin, origin + 250000};
+    for (int i = 0; i < sets; ++i) {
+        const long exposure = origin + i * frame + 36 * ms + 24;
+        for (int h : {1, 0}) {
+            auto &fusion = h ? right : left;
+            for (; next[h] <= exposure; next[h] += tick)
+                fusion.add_imu(stimulus(h, next[h]).sample);
+            Solve f;
+            f.processed = origin + i * frame + 38 * ms;
+            f.body = fusion.begin_frame(exposure, Pose{}).has_body;
+            f.before = fusion.tracked();
+            bool fit = h || i < 25 || i >= 101;
+            auto pose = stimulus(h, exposure).pose;
+            if (f.body && !f.before) {
+                f.init = true;
+                if (!fit) {
+                    f.failed = true;
+                    fusion.report_init_failure();
+                } else {
+                    f.confirmation = true;
+                    f.locked = fusion.report_init(pose);
+                }
+            } else if (f.body) {
+                f.ordinary = true;
+                f.locked = fit;
+                if (fit) {
+                    OpticalReport r;
+                    r.T_WM = pose;
+                    r.tracking_ok = true;
+                    r.residual_count = r.matched_leds = 16;
+                    r.residual_mean = .25;
+                    auto result = fusion.report_optical(r);
+                    f.accepted = result.accepted;
+                    f.reset = result.reset;
+                } else {
+                    f.reset = !fusion.report_no_optical({});
+                }
+            }
+            f.after = fusion.tracked();
+            f.bodies = fusion.window_size();
+            reports[h].push_back(f);
+        }
+    }
+    return reports;
+}
 struct Event {
     Selection selected;
     long published;
     Callback cb;
 };
 struct History {
-    std::vector<Solve> solves[2];
+    Reports solves;
     std::vector<Event> calls[2];
 };
 void pack(double *a, const Pose &p) {
@@ -59,6 +114,7 @@ void pack(double *a, const Pose &p) {
 
 History generate_history() {
     History history;
+    history.solves = generate_reports();
     static Trace data;
     trace = &data;
     Host host(nullptr);
@@ -76,11 +132,7 @@ History generate_history() {
         write.pvBuffer = &role;
         write.unBufferSize = sizeof role;
         record_role(index + 1, write);
-        for (int i = 0; i < sets; ++i) {
-            bool lock = i >= 3 && (h || i < 55 || i >= 101);
-            history.solves[h].push_back({origin + i * frame + 38 * ms, lock,
-                                         lock && i >= 4 && (h || i < 25 || i >= 102)});
-        }
+        int latest = 0;
         for (int n = 80; n < 1180; ++n) {
             Event e{};
             auto &r = e.selected.row;
@@ -94,9 +146,12 @@ History generate_history() {
             r.enter = r.request + 1000;
             r.leave = r.enter + 4000;
             control_time = r.request + 100000;
-            // No foresight: the first dark exposure is processed at 1038 ms.
-            bool six = h || n < 260 || n >= 1030;
-            bool held = !six && n < 560;
+            const auto &frames = history.solves[h];
+            while (latest + 1 < sets && frames[latest + 1].processed < r.sample)
+                ++latest;
+            const auto &selected = frames[latest];
+            bool six = selected.accepted;
+            bool held = !six && selected.after;
             r.valid = r.placed = six || held;
             r.three = !six;
             r.optical = six ? 1 : held ? 2 : 0;
@@ -164,7 +219,13 @@ History generate_history() {
 }
 
 using Failures = std::set<std::string>;
-Failures score(const History &history, bool report = false) {
+struct Diagnostics {
+    int grants = 0, opportunities = 0, accepted = 0;
+    int held = 0, inferred = 0, invalid = 0;
+    long first = 0;
+};
+Failures score(const History &history, Diagnostics &diag, bool report = false) {
+    diag = {};
     Failures bad;
     for (int h : {0, 1}) {
         const auto &frames = history.solves[h];
@@ -173,34 +234,66 @@ Failures score(const History &history, bool report = false) {
             continue;
         }
         long miss = 0, loss = 0, lock = 0, accept = 0, recovered = 0;
-        int lit[3]{};
+        int lit[3]{}, confirmations = 0, attempts = 0, failed = 0;
+        long identified = 0, opportunity = 0;
         for (int i = 0; i < sets; ++i) {
             auto f = frames[i];
             long exposure = origin + i * frame + 36 * ms + 24;
-            if (f.processed < exposure || (i && f.processed <= frames[i - 1].processed))
+            if (f.processed <= exposure || (i && f.processed <= frames[i - 1].processed))
                 bad.insert("order");
-            if (f.accepted && !f.locked)
+            if (!f.body || f.before != (i && frames[i - 1].after) ||
+                f.init != !f.before || f.ordinary != f.before ||
+                int(f.failed) + int(f.confirmation) != int(f.init))
+                bad.insert("dispatch");
+            if (f.init) {
+                attempts++;
+                failed += f.failed;
+                confirmations = f.failed ? 0 : confirmations + 1;
+                if (f.reset || f.bodies != confirmations || f.after != (confirmations == 3) ||
+                    f.locked != f.after || f.accepted)
+                    bad.insert("confirmation");
+            } else {
+                confirmations = 0;
+                if (f.after == f.reset || (f.accepted && (!f.after || !f.locked)))
+                    bad.insert("reset");
+            }
+            if (f.accepted && (!f.ordinary || !f.before || !f.locked || !f.after))
                 bad.insert("identity");
             if (i >= 8)
                 lit[i < 25 ? 0 : i < 101 ? 1 : 2] += f.accepted;
             if (!h && i >= 25 && i < 101) {
                 if (f.accepted)
                     bad.insert("dark accept");
-                else if (!miss)
+                if (f.locked || f.confirmation || (!f.before && f.after))
+                    bad.insert("dark identification");
+                if (!miss && f.ordinary && !f.accepted)
                     miss = f.processed;
-                if (!loss && !f.locked)
+                if (!loss && f.before && !f.after && f.reset)
                     loss = f.processed;
             }
-            if (!h && i >= 101 && f.locked) {
-                if (!lock)
+            if (!h && i >= 101) {
+                if (f.confirmation && !identified)
+                    identified = f.processed;
+                if (!lock && f.init && f.confirmation && f.after && confirmations == 3)
                     lock = f.processed;
-                if (f.accepted && !accept)
-                    accept = f.processed;
+                if (f.ordinary && f.before && !f.init) {
+                    ++diag.opportunities;
+                    if (!opportunity)
+                        opportunity = f.processed;
+                    if (f.accepted && f.after && f.locked) {
+                        ++diag.accepted;
+                        if (!accept)
+                            accept = f.processed;
+                    }
+                }
             }
         }
-        if (lit[0] < 16 || lit[2] < 16 || (h && lit[1] < 69))
+        if (lit[0] < 16 || (h && (lit[1] < 69 || lit[2] < 16)))
             bad.insert("lit acceptance");
-        if (!h && !(miss && miss <= loss && loss < origin + restore && loss < lock && lock <= accept))
+        if (!h && diag.accepted < 16)
+            bad.insert("restored acceptance");
+        if (!h && !(miss && miss <= loss && loss < origin + restore && loss < identified &&
+                    identified < lock && lock < opportunity && opportunity <= accept))
             bad.insert("loss/relock");
         Delivery d;
         Peak replay, request, source;
@@ -243,18 +336,29 @@ Failures score(const History &history, bool report = false) {
                 if (ok || (r.flags & 32))
                     bad.insert("physical");
             }
-            if (!h && miss && e.published >= miss && (!accept || e.published < accept) &&
-                (ok || (r.flags & 32)))
+            // No serial witness in this fixture: equality cannot establish order.
+            if (!h && std::any_of(frames.begin(), frames.end(), [&](const Solve &f) {
+                    return f.processed == e.published || f.processed == r.sample;
+                }))
+                bad.insert("ambiguous");
+            bool fresh = six && ok && age >= 0 && age <= 25 * ms && r.sample <= r.request &&
+                         accept && e.published > accept && r.sample > accept;
+            if (!h && miss && e.published > miss && !recovered && !fresh && (ok || (r.flags & 32))) {
+                ++diag.grants;
                 bad.insert("causal");
+            }
+            if (!h && t >= restore && !recovered && !fresh) {
+                diag.held += r.flags && !six;
+                diag.inferred += !r.flags;
+                diag.invalid += !(c.state & 2);
+            }
             if (h || t < dark || recovered) {
                 if (!six || !ok)
                     bad.insert("lit freshness");
             }
-            if (!h && t >= restore && (six || ok) &&
-                (!accept || e.published < accept || r.sample < accept))
+            if (!h && t >= restore && !recovered && (six || ok || (r.flags & 32)) && !fresh)
                 bad.insert("premature");
-            if (!six || !ok || hidden || (!h && t >= restore && (!accept || e.published < accept ||
-                                                                 r.sample < accept))) {
+            if (!six || !ok || hidden || (!h && t >= restore && !fresh)) {
                 if (!h && r.flags && (c.state & 2)) {
                     prior = unpack(c.pose);
                     last_pose = c.entry;
@@ -275,9 +379,8 @@ Failures score(const History &history, bool report = false) {
             replay.add(unpack(r.aim), signed_replay(o, r.request, arms[h], r.startup), true);
             source.add(aim_truth(unpack(r.unpredicted), arms[h]), target(r.sample));
             request.add(unpack(r.aim), target(r.request));
-            if (!h && t >= restore && !recovered && accept && e.published >= accept &&
-                r.sample >= accept && age <= 25 * ms && r.sample <= r.request) {
-                recovered = c.entry;
+            if (!h && t >= restore && !recovered && fresh) {
+                diag.first = recovered = c.entry;
                 if (report && last_pose) {
                     auto now = unpack(c.pose);
                     auto expected = target(c.entry);
@@ -335,7 +438,13 @@ Failures score(const History &history, bool report = false) {
                        "%d/%d/%d/%d/%d\n", (miss-origin)/ms, (loss-origin)/ms, (lock-origin)/ms,
                        (accept-origin)/ms, held, inferred, invalid, running, tracked);
             if (!h)
-                printf("dark max age=%ld ns; post-miss flags=%zu\n", dark_age, bad.count("causal"));
+                printf("dark max age=%ld ns; post-miss grants=%d; return until fresh held/inferred/invalid="
+                       "%d/%d/%d; init attempts/failed=%d/%d; accepted/ordinary=%d/%d\n"
+                       "restore to first confirmation=%ld ns; confirmation to lock=%ld ns; "
+                       "lock to first opportunity=%ld ns; opportunity to accept=%ld ns; accept to SDK=%ld ns\n",
+                       dark_age, diag.grants, diag.held, diag.inferred, diag.invalid, attempts, failed,
+                       diag.accepted, diag.opportunities, identified-origin-restore, lock-identified,
+                       opportunity-lock, accept-opportunity, recovered-accept);
             printf("velocity conversion %.8g m/s %.8g rad/s\n", d.velocity_error, d.angular_error);
             source.report(h, "source");
             request.report(h, "request");
@@ -351,7 +460,20 @@ Failures score(const History &history, bool report = false) {
 int main() {
     inputs();
     auto clean = generate_history();
-    assert(score(clean, true) == Failures{"physical"});
+    Diagnostics diag;
+    Failures expected{"physical", "restored acceptance", "return delay", "coverage"};
+    auto actual = score(clean, diag, true);
+    for (const auto &name : actual)
+        printf("strict failure: %s\n", name.c_str());
+    fflush(stdout);
+    assert(actual == expected);
+    assert(diag.first == origin + restore + 162100000 && !diag.grants);
+    assert(diag.accepted == 14 && diag.opportunities == 14);
+    assert(diag.inferred == 30 && diag.held == 10 && diag.invalid == 40);
+    for (int i = 101; i <= 103; ++i) {
+        auto f = clean.solves[0][i];
+        assert(f.init && f.confirmation && f.bodies == i - 100 && !f.ordinary && !f.accepted);
+    }
     // A separate invalid-output control must clear only the strict flags.
     for (int j = 170; j < 180; ++j) {
         auto &e = clean.calls[0][j];
@@ -361,18 +483,40 @@ int main() {
         e.selected.row.flags = 31;
         e.selected.row.three = 1;
     }
-    assert(score(clean).empty());
+    expected.erase("physical");
+    assert(score(clean, diag) == expected);
     auto reject = [&](const char *name, auto mutate) {
         auto history = clean;
         mutate(history);
-        assert(score(history).count(name));
+        assert(!expected.count(name) && score(history, diag).count(name));
         printf("rejected: %s\n", name);
     };
     reject("missing observation", [](auto &x) { x.solves[0].erase(x.solves[0].begin() + 25); });
     reject("dark accept", [](auto &x) { x.solves[0][26].accepted = true; });
-    reject("loss/relock", [](auto &x) {
-        for (auto &f : x.solves[0]) f.locked = true;
+    reject("dark identification", [](auto &x) { x.solves[0][25].locked = true; });
+    reject("dark identification", [](auto &x) {
+        auto &f = x.solves[0][100];
+        f.failed = false;
+        f.confirmation = true;
+        f.bodies = 1;
     });
+    reject("loss/relock", [](auto &x) {
+        for (auto &f : x.solves[0]) f.reset = false;
+    });
+    reject("dispatch", [](auto &x) { x.solves[0][102].before = true; });
+    reject("dispatch", [](auto &x) { x.solves[0][101].init = false; });
+    reject("confirmation", [](auto &x) { x.solves[0][101].bodies = 3; });
+    reject("confirmation", [](auto &x) {
+        auto &f = x.solves[0][102];
+        f.failed = true;
+        f.confirmation = false;
+        f.bodies = 0; // Third frame cannot reuse the first confirmation.
+    });
+    reject("confirmation", [](auto &x) { x.solves[0][103].accepted = true; });
+    reject("dispatch", [](auto &x) { x.solves[0][103].ordinary = true; });
+    reject("reset", [](auto &x) { x.solves[0][104].reset = true; });
+    reject("ambiguous", [](auto &x) { x.solves[0][25].processed = x.calls[0][179].published; });
+    reject("ambiguous", [](auto &x) { x.solves[0][104].processed = x.calls[0][970].published; });
     reject("lit acceptance", [](auto &x) {
         for (int i = 25; i < 33; ++i) x.solves[1][i].accepted = false;
     });
@@ -383,8 +527,13 @@ int main() {
     };
     auto early = clean;
     flag(early.calls[0][170]);
-    assert(score(early) == Failures{"physical"});
-    reject("causal", [&](auto &x) { flag(x.calls[0][180]); });
+    auto physical = expected;
+    physical.insert("physical");
+    assert(score(early, diag) == physical && !diag.grants);
+    reject("causal", [&](auto &x) {
+        for (int j : {180, 181, 960}) flag(x.calls[0][j]);
+    });
+    assert(diag.grants == 3);
     reject("premature", [&](auto &x) { flag(x.calls[0][940]); });
     reject("stream", [](auto &x) { x.calls[0][950].cb.role = 2; });
     reject("stream", [](auto &x) { x.calls[0].pop_back(); });
@@ -394,17 +543,28 @@ int main() {
         s.row.sample -= 6 * tick;
     });
     reject("lit freshness", [](auto &x) { x.calls[1][750].selected.row.three = 1; });
-    reject("return delay", [](auto &x) {
-        for (int j = 950; j < 960; ++j) x.calls[0][j].selected.row.three = 1;
+    reject("premature", [&](auto &x) {
+        flag(x.calls[0][950]); // Superseded 82.1 ms grant.
     });
-    reject("replay", [](auto &x) { x.calls[0][950].selected.row.stamp += 100 * ms; });
+    auto delayed = clean;
+    for (int j = 970; j < 980; ++j) {
+        auto &e = delayed.calls[0][j];
+        e.selected.row.three = 1;
+        e.selected.row.flags = 31;
+        e.cb.state = 1;
+        e.selected.row.pose_valid = 0;
+        e.cb.result = e.selected.row.result = 201;
+    }
+    assert(score(delayed, diag) == expected && diag.first == origin + restore + 202100000 &&
+           diag.held == 20 && diag.invalid == 50);
+    reject("replay", [](auto &x) { x.calls[0][970].selected.row.stamp += 100 * ms; });
     reject("conversion/age", [](auto &x) { x.calls[1][750].cb.angular[0] += .1; });
     reject("truth", [](auto &x) {
-        for (int j = 951; j < 1100; ++j) {
+        for (int j = 971; j < 1100; ++j) {
             auto &e = x.calls[0][j];
-            std::copy_n(x.calls[0][950].cb.pose, 7, e.cb.pose);
-            std::copy_n(x.calls[0][950].selected.row.aim, 7, e.selected.row.aim);
+            std::copy_n(x.calls[0][970].cb.pose, 7, e.cb.pose);
+            std::copy_n(x.calls[0][970].selected.row.aim, 7, e.selected.row.aim);
         }
     });
-    puts("Generated SDK loss/return controls passed");
+    puts("Controls passed; generated history fails original strict gates");
 }

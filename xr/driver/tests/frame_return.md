@@ -6,12 +6,19 @@ geometry and the real test host's `TrackedDevicePoseUpdated` method. The
 launcher takes no family inputs. It builds a temporary copy of the callback
 checker with only its upper time and tail counter bounds extended.
 
-This is a host oracle. The analytic IMU and image checks run independently
-of constructed optical reports, publication times and poses. The latter
-exercise prediction, the origin helper, `apply_pose`, role registration,
-thread-local pairing, callback capture, scalar export and scoring. The host
-supplies validity and result. It cannot establish estimator behavior,
-delivery, provider validity decisions, residency or application-visible pose.
+This host control feeds analytic IMUs and generated optical reports to
+the pinned `ControllerFusion`. It reads the native confirmation window,
+tracking state and update results. The images are checked independently;
+there is no image solver. The host models hand lock and frame dispatch,
+supplies publication times, poses, validity and result, and exercises
+prediction, the origin helper, `apply_pose`, role registration, thread-local
+pairing, callback capture, scalar export and scoring. It cannot establish
+Runner delivery, provider validity decisions, residency or application-visible pose.
+
+**A successful control run requires a failing strict history.** Once fusion
+has reset and the confirmation window is clear, the original 100 ms return
+and edge-gap limits and 16/17 restored acceptance requirement cannot be met
+without a dark identification. They remain failure detectors.
 
 ## Fixed protocol
 
@@ -27,17 +34,36 @@ of 1,000 and 4,040 ms to an observation or sample time.
 At 40 ms per frame the largest non-follow timeout checks 75 previous
 misses before incrementing. The 76th opportunity reaches that check.
 Variance or a strike can end tracking earlier; following can prevent
-timeout. Require explicit left negatives, loss of lock during darkness,
+timeout. Require explicit left negatives, fusion reset during darkness,
 restored identification, acceptance and a subsequent fresh publication.
 Retain an unmet transition as a failure. The final 17 sets preserve the
 original moving acceptance denominator. No extension or second schedule.
+
+`update_pose` can clear hand lock on a miss while fusion remains tracked.
+Use `tracked_before` and `tracked_after` around the dispatched operation.
+`reset_tracking` retains the body window; untracked `begin_frame` clears
+a full window, and `report_init_failure` clears partial confirmations.
+While untracked, each successful fit contributes one new body. Reject any
+dark identification, even if it produces no ordinary acceptance.
+
+With immediate successful fits after restoration, sets 101, 102 and 103
+contribute the three bodies. Their exposure offsets are 36, 76 and 116 ms
+plus the SOF rounding remainder. Set 103 can complete `report_init`.
+`process_frame` chooses the branch once, so the earliest ordinary update
+is set 104 at 156 ms plus rounding. Only 14 ordinary opportunities remain
+through set 117. Report acceptance per opportunity, confirmation latency,
+time to first ordinary acceptance and time to SDK separately for diagnosis.
+None replaces a strict denominator or moves the restoration edge.
 
 Require at least 16/17 per hand in each moving lit block and 69/76 right
 through darkness; any left dark acceptance fails. Count physical SDK
 flags at entry independently of the first negative report applied to
 the selected publication. Keep invalid, inferred, held, position tracked
 and valid Running_OK separate. A pre-miss flag still fails physical
-darkness. No held or pre-acceptance output earns recovery. Report time
+darkness. Count each post-miss grant until fresh recovery. Count held,
+inferred and invalid callbacks through the restored waiting period too.
+Without an independent ordering witness, tied processing and publication
+times fail. No held or pre-acceptance output earns recovery. Report time
 from restoration to first fresh callback, the last valid to first fresh
 change and elapsed interval, and residual to analytic truth. A long gap
 can include real motion; the change alone has no jump threshold.
