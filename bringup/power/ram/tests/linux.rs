@@ -133,6 +133,128 @@ fn stop(worker: Worker) {
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
+fn add_zone(f: &Fixture, suffix: &str, kind: &str, temp: i32) {
+    let path = f.root.join(format!("thermal_zone{suffix}"));
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("temp"), format!("{temp}\n")).unwrap();
+    fs::write(path.join("type"), format!("{kind}\n")).unwrap();
+}
+
+fn until(reports: &Receiver<Report>, ready: impl Fn(&Report) -> bool) -> Report {
+    let end = Instant::now() + LIMIT;
+    loop {
+        let r = reports
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .unwrap();
+        assert_eq!(r.fault, None);
+        if ready(&r) {
+            return r;
+        }
+    }
+}
+
+#[test]
+fn late_hot_zone_after_empty_start() {
+    let mut f = Fixture::new();
+    for id in [2, 12] {
+        fs::remove_dir_all(f.root.join(format!("thermal_zone{id}"))).unwrap();
+    }
+    let (worker, reports) = f.start();
+    f.answer(DUTY, 100, &[0x79]);
+    f.answer(RPM, 0, &SPEED);
+    let first = reports.recv_timeout(LIMIT).unwrap();
+    assert_eq!(
+        (first.current_zones, first.target, first.boosting),
+        (0, 100, false)
+    );
+    add_zone(&f, "87", "gpu-bottom-thermal", 96000);
+    let hot = until(&reports, |r| r.boosting);
+    assert_eq!((hot.current_zones, hot.hottest_mean_mc), (1, Some(96000)));
+    assert_eq!((hot.acknowledged, hot.rpm), (first.acknowledged, first.rpm));
+    stop(worker);
+}
+
+#[test]
+fn late_hot_zone_after_partial_start() {
+    let mut f = Fixture::new();
+    fs::remove_dir_all(f.root.join("thermal_zone12")).unwrap();
+    let (worker, reports) = f.start();
+    f.answer(DUTY, 30, &[0x79]);
+    f.answer(RPM, 0, &SPEED);
+    let first = reports.recv_timeout(LIMIT).unwrap();
+    assert_eq!(
+        (first.current_zones, first.hottest_mean_mc),
+        (1, Some(52000))
+    );
+    add_zone(&f, "87", "gpu-bottom-thermal", 96000);
+    f.answer(DUTY, 100, &[0x79]);
+    let hot = until(&reports, |r| r.boosting);
+    assert_eq!((hot.current_zones, hot.hottest_now_mc), (2, Some(96000)));
+    assert_eq!(hot.acknowledged.unwrap().0, 100);
+    assert_eq!(hot.rpm, first.rpm);
+    // More than two further discovery intervals must not duplicate a zone.
+    for _ in 0..12 {
+        let r = reports.recv_timeout(LIMIT).unwrap();
+        assert_eq!(
+            (r.current_zones, r.acknowledged, r.rpm),
+            (2, hot.acknowledged, hot.rpm)
+        );
+    }
+    for (i, kind) in [
+        "cpu0-thermal",
+        "cpu2-thermal",
+        "cpu3-thermal",
+        "gpu-top-thermal",
+        "cpu4-top-thermal",
+        "cpu5-top-thermal",
+        "cpu6-top-thermal",
+        "cpu7-top-thermal",
+        "cpu4-bottom-thermal",
+        "cpu5-bottom-thermal",
+        "cpu6-bottom-thermal",
+        "cpu7-bottom-thermal",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        add_zone(&f, &(i + 100).to_string(), kind, 54000);
+    }
+    let full = until(&reports, |r| r.current_zones == 14);
+    assert_eq!((full.acknowledged, full.rpm), (hot.acknowledged, hot.rpm));
+    stop(worker);
+}
+
+#[test]
+fn late_inventory_preserves_history_and_filters_aliases() {
+    let mut f = Fixture::new();
+    let (worker, reports) = f.start();
+    f.answer(DUTY, 30, &[0x79]);
+    f.answer(RPM, 0, &SPEED);
+    let first = reports.recv_timeout(LIMIT).unwrap();
+    fs::write(f.root.join("thermal_zone12/temp"), "invalid").unwrap();
+    add_zone(&f, "+8", "cpu0-thermal", 98000);
+    add_zone(&f, "08", "cpu0-thermal", 98000);
+    add_zone(&f, "8", "cpu0-thermal-extra", 98000);
+    add_zone(&f, "9", "gpuss-1-usr", 98000);
+    add_zone(&f, "10", "cpu-1-8-usr", 98000);
+    // More than a single tick's directory budget, including unrelated entries.
+    for i in 0..130 {
+        fs::create_dir(f.root.join(format!("cooling_device{i}"))).unwrap();
+    }
+    add_zone(&f, "134", "cpu6-top-thermal", 58000);
+    let r = until(&reports, |r| r.hottest_now_mc == Some(58000));
+    assert_eq!((r.current_zones, r.hottest_mean_mc), (2, Some(62000)));
+    assert_eq!((r.acknowledged, r.rpm), (first.acknowledged, first.rpm));
+    for _ in 0..10 {
+        let r = reports.recv_timeout(LIMIT).unwrap();
+        assert_eq!(
+            (r.current_zones, r.target, r.hottest_mean_mc),
+            (2, 30, Some(62000))
+        );
+    }
+    stop(worker);
+}
+
 #[test]
 fn refresh_and_sensor_recovery() {
     let mut f = Fixture::new();

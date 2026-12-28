@@ -24,8 +24,15 @@ It reapplies raw 115200 8N1 and flushes both queues before each six-byte
 write. It releases the lock after replies and errors. Unlike the Python
 helper, it never opens a serial path or reopens a disconnected port.
 
-The adapter discovers `thermal_zoneN/type` once and rewinds cached `temp`
-descriptors, reopening after read or parse failure. `Controller::cycle`
+The adapter starts cooling with the zones available on the first tick.
+While fewer than [14 CPU/GPU channels](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-power/pico4-fan#L95-L101)
+are known, it starts a `thermal_zoneN/type` scan at most once per second,
+continuing after 64 directory entries on the next tick. Each new channel
+joins the running controller with an empty history. Stock and mainline
+names identify the same channels. Discovery stops at a complete inventory;
+this covers late registration, not removal and renumbering. The worker
+rewinds cached `temp` descriptors, reopening after read or parse failure.
+`Controller::cycle`
 runs on monotonic time at `PERIOD` (200 ms), skipping missed ticks.
 `Worker::stop(self)` interrupts scheduled, lock, reply and wake waits and
 joins without sending a final duty. Dropping signals stop without joining.
