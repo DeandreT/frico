@@ -14,6 +14,7 @@ import struct
 import sys
 import termios
 import tty
+from typing import BinaryIO
 
 BLOCK = 4 << 20
 HEADER = struct.Struct("<8sBQ32s16s")
@@ -223,10 +224,26 @@ def feed(
         raise ValueError("installer operation or payload mismatch")
     if guarded:
         check_spec(spec, identity, None if boot else length)
+    with path.open("rb") as source:
+
+        def check() -> None:
+            if before_write is not None:
+                before_write()
+                if not os.path.samestat(os.fstat(source.fileno()), path.stat()):
+                    raise ValueError("staging source replaced")
+
+        _, receipt = authenticate(fd, key, raw, check)
+        send_chunks(fd, source, raw, length)
+    finish(fd, receipt)
+
+
+def authenticate(
+    fd: int, key: bytes, raw: bytes, check: Callable[[], None], timeout: int = 90
+) -> tuple[bytes, bytes]:
     host = os.urandom(32)
     send(fd, b"!" + host)
     expected = b"FRICO_INSTALL_V1\n" + sha(raw)
-    if read(fd, len(expected)) != expected:
+    if read(fd, len(expected), timeout) != expected:
         raise ValueError("wrong installer plan")
     challenge = read(fd, 32)
 
@@ -235,22 +252,25 @@ def feed(
 
     if not hmac.compare_digest(read(fd, 32), tag(b"hello")):
         raise ValueError("unauthenticated installer")
-    with path.open("rb") as source:
-        if before_write is not None:
-            before_write()
-            if not os.path.samestat(os.fstat(source.fileno()), path.stat()):
-                raise ValueError("staging source replaced")
-        send(fd, tag(b"write"))
-        for index, offset in enumerate(range(0, length, BLOCK)):
-            pos = HEADER.size + index * 32
-            digest = raw[pos : pos + 32]
-            if digest != bytes(32):
-                source.seek(offset)
-                data = source.read(BLOCK)
-                if sha(data) != digest:
-                    raise ValueError(f"payload changed at {offset}")
-                send(fd, data)
-    if not hmac.compare_digest(read(fd, 32, 7200), tag(b"verified")):
+    check()
+    send(fd, tag(b"write"))
+    return challenge, tag(b"verified")
+
+
+def send_chunks(fd: int, source: BinaryIO, raw: bytes, length: int) -> None:
+    for index, offset in enumerate(range(0, length, BLOCK)):
+        pos = HEADER.size + index * 32
+        digest = raw[pos : pos + 32]
+        if digest != bytes(32):
+            source.seek(offset)
+            data = source.read(BLOCK)
+            if sha(data) != digest:
+                raise ValueError(f"payload changed at {offset}")
+            send(fd, data)
+
+
+def finish(fd: int, receipt: bytes) -> None:
+    if not hmac.compare_digest(read(fd, 32, 7200), receipt):
         raise ValueError("invalid readback receipt")
     send(fd, b".")
 
