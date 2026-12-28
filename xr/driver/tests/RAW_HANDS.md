@@ -1,0 +1,36 @@
+# Raw controller orientation in the offline PICO guest
+
+Use a fresh [direct-server guest](../PICO_SERVER.md) with the approved
+driver, runtime, seed and resources. Use its stock `pico_server_init.sh`
+and `pico_server.sh` native dispatch. Omit the action client, camera
+inputs, Basalt, optional flags and other observers. Keep the pinned
+`openvr_capi.h`, SSC and station headers in the include path. With the
+same ARM64 `cc` array, export map and absolute paths as the native pose
+recipe, build in private storage:
+
+```bash
+"${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_hand \
+    -c "$tests/pico_sensors.c" -o base.o
+"${cc[@]}" -shared -Wl,--version-script=exports \
+    "$tests/hand_transport.c" base.o -o "$run/sensors.so"
+"${cc[@]}" "$tests/raw_hands.c" -ldl -o "$run/raw_hands"
+install -m644 "$tests/hand_guest.py" "$run/native_pose.py"
+install -m644 "$tests/native_pose.py" "$run/pose_support.py"
+install -m644 "$tests/hand_score.py" "$run/"
+```
+
+Verify the driver, stock server, loader, client library and these five
+guest files in `/run/driver.sha256`. Boot once with a 19.2 MHz counter.
+The client sets a common future tick after HMD acquisition. Each phase
+lasts two seconds: disconnected, connected without IMU, gravity warmup,
+left yaw, right yaw, opposing reversals, left silent, both silent and
+disconnected. The transport supplies 250 Hz per active hand. The scorer
+decodes outgoing records independently and checks signed yaw against
+their integral. It compares both hands and the HMD in the same raw
+zero-prediction query, using the connected indices across disconnect.
+
+Inspect `HANDS` distributions, missing roles, exclusions, timing,
+mapping and passive exits separately. Require `HANDS coverage and
+lifecycle complete`, `FINISH 0` and poweroff. Keep traces in guest RAM.
+The controller pose uses the driver's aim frame with inferred translation.
+This measures neither action binding nor optical or physical tracking.
