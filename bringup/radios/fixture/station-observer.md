@@ -89,3 +89,87 @@ identities in memory and emits only the fields described above.
 
 Run `python3 -IB test-observe-station` from this directory for generated
 files, clocks and command responses only. Never run the observer on the host.
+
+## Add a passive event timeline to the automatic seat
+
+The [long comparison](https://github.com/DeandreT/frico/issues/1110#issuecomment-8165499095)
+brackets overlapping changes in station availability and supplicant ownership.
+Keep the original samples. For finer evidence, install `station-timeline`
+mode 0755 alongside `observe-station` in the disposable guest only. It uses
+Python and the guest's stock `libsystemd.so.0`. Run `python3 -IB
+test-station-timeline` for generated controls only.
+
+Start the companion in the root station watcher after NetworkManager and the
+lab AP, before the initial sample and SDDM. Use a fresh private directory
+under guest `/run`. Keep the companion off the sample and UI request pipes:
+
+```bash
+mkfifo -m 600 "$work/end"
+exec {end}<>"$work/end"
+timeout -k 2s 2410s /usr/libexec/station-timeline \
+    <"$work/end" {end}>&- >"$work/timeline" 2>/dev/null &
+timeline=$!
+```
+
+Keep the writer in the watcher only (close it in any long-lived children).
+Check the initial subscription against the initial sample; missing coverage
+is a gap. Never delay login or block normal stop on observer readiness.
+Use the same 20 s station cadence plus ready, helper, paint, visual and final
+checkpoints. Take the final sample, acknowledge the teardown marker, then
+request stop. After the follow-up sample, close the station coprocess and
+`exec {end}>&-`. Reap `wait "$timeline"` within the watcher's remaining
+budget, including on failure. If that budget expires terminate the owned
+timeout process group and mark incomplete. Preserve independent handback.
+Require exit zero and a final `closed` record; report any gaps even then.
+
+- Each connection subscribes to the two units' systemd jobs, selected
+  name changes and NM device state signals. All method calls disable
+  activation. Only the selected NM owner and station object count. A false
+  `station_watch` leaves the original station samples as the only state
+  evidence. Loss or replacement of NM or the systemd owner needs a new
+  baseline. A `gap` breaks continuity even if the bus generation repeats.
+  A changed bus generation means a different bus instance. Never join job
+  pairs across connections. `JobRemoved` gives a result, not the requester
+  or job type. `paired` means a corresponding `JobNew` was seen.
+- `seen_ns` is guest monotonic **receipt** time, including any queue delay.
+  Station events give `[old, new, reason]`. Order received on one connection
+  cannot establish cause across senders. Use the original sample bounds
+  above; a timeout or overlapping intervals cannot order changes.
+- One bounded manager read covers both units every 20 s, also after events
+  (coalesced for 2 s). `start_ns` through `unit_end_ns` brackets that read.
+  Compare systemd monotonic `start_us` and `exit_us` after converting units.
+  `process` tracks a run-local main PID/start-time pair. `none` means the
+  manager reported no main PID. Check the start timestamp before attaching
+  an exit to an earlier process. A new process generation, a name change
+  and an exit are separate observations. A default `success` with no exit
+  proves no successful stop. Missing or stale records cannot exclude a fast
+  restart. Look for explicit timeout, watchdog, signal or OOM results.
+- `no-class`, `no-wlan` and `read-error` are distinct from readable sorted
+  WLAN block pairs. Compare the original NM switches separately. Presence
+  of the Valve backend override does not identify an active backend.
+  Differences in guest-wide OOM kills or memory PSI full-stall microseconds
+  supply pressure context only. Neither identifies a victim.
+- Stop after three connection attempts, 512 stream observations or 2400
+  guest seconds. Preserve incomplete results. No service actions, network
+  discovery, raw messages, journal capture or process identifiers.
+
+### Paired stop controls for the generated caller
+
+In the combined caller's `Trial.stop`, after visual-worker cleanup and
+`bridge.notify("stop", "mark")`, name the masked command return code
+`masked_rc`, including in the masked log and checks. Never bind `status`
+locally: the automatic path calls the module-level `status(self.helper[0])`
+after spawning the packaged stop. Check the **generated** method before use:
+`status` must be absent from `Trial.stop.__code__.co_varnames` and
+`co_cellvars`. Exercise both paths with stub commands, clocks and processes:
+
+1. Masked: require the stop return code and recheck masked/inactive units,
+   zero main PIDs and no client/helper. The process reader must not run.
+2. Automatic: require the reader to run after spawn. Match the original
+   helper start tick, zombie state and raw wait status (field 52). Check
+   the command result, original client exit, remaining processes and empty
+   cgroup separately. Reject a reused PID, missing exit or failed command.
+
+Keep `bridge.notify("after", "done")` in `finally` and handback independent
+of both branches. A follow-up after an exception proves at most that the
+request was issued if separately recorded. It cannot certify stop completion.

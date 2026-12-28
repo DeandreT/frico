@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Generated replies and files only. Never open a bus or invoke systemctl."""
+
+from contextlib import redirect_stdout
+import ctypes as c
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+module = runpy.run_path(str(Path(__file__).with_name("station-timeline")))
+run = module["run"]
+BUS, SYSTEM, NM, WPA = (module[k] for k in ("BUS", "SYSTEM", "NM", "WPA"))
+DEVICE = "/private/station"
+OWNERS = {SYSTEM: ":1.714", NM: ":1.715", WPA: ":1.716"}
+
+
+def change(name, old, new):
+    return "NameOwnerChanged", BUS, module["DAEMON"], [name, old, new]
+
+
+def job(result=None):
+    args = [98765, "/private/job", "wpa_supplicant.service"]
+    if result is not None:
+        args.append(result)
+    return "JobRemoved" if result else "JobNew", OWNERS[SYSTEM], module["MANAGER"], args
+
+
+STATE = "StateChanged", OWNERS[NM], DEVICE, [20, 30, 2]
+LOSS = change(WPA, OWNERS[WPA], "")
+
+
+def reply(pid="87134", start=100, extra=""):
+    return (
+        "Id=wpa_supplicant.service\nLoadState=loaded\n"
+        f"MainPID={pid}\nExecMainStartTimestampMonotonic={start}\n"
+        "ActiveState=active\nSubState=running\nResult=success\n"
+        "ExecMainCode=0\nExecMainStatus=0\n" + extra
+    )
+
+
+class FakeBus:
+    def __init__(self, *events, identity="private", owners=OWNERS):
+        self.identity = identity
+        self.events = iter(events)
+        self.owners = owners
+        self.close = Mock()
+        self.subscribe = Mock()
+
+    def daemon(self, method, signature, *args):
+        if method == "GetId":
+            return [self.identity]
+        if method == "NameHasOwner":
+            return [args[0] in self.owners]
+        if method == "GetNameOwner":
+            return [self.owners[args[0]]]
+        raise AssertionError
+
+    def call(self, *args):
+        if args != (self.owners[NM], module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0"):
+            raise AssertionError
+        return [DEVICE]
+
+    def next(self):
+        event = next(self.events)
+        if isinstance(event, Exception):
+            raise event
+        return event
+
+
+class Timeline(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.run_command = Mock(return_value=subprocess.CompletedProcess([], 0, reply()))
+        self.clock = 0
+
+        def tick():
+            self.clock += 1_000_000_000
+            return self.clock
+
+        for guard in (
+            patch.dict(run.__globals__, ROOT=self.root, now=tick),
+            patch("subprocess.run", self.run_command),
+            patch("ctypes.CDLL", side_effect=AssertionError("live library")),
+        ):
+            guard.start()
+            self.addCleanup(guard.stop)
+
+    def collect(self, *buses, steps, rc=0):
+        out = io.StringIO()
+        reads = iter([False] * steps + [True])
+
+        def ready(*args):
+            return ([1] if not args[-1] and next(reads) else [], [], [])
+
+        with patch("select.select", ready), redirect_stdout(out):
+            self.assertEqual(run(Mock(side_effect=buses)), rc)
+        for bus in buses:
+            bus.close.assert_called_once()
+        for call in self.run_command.call_args_list:
+            self.assertEqual(call.kwargs["timeout"], 3)
+            args = call.args[0]
+            self.assertEqual(
+                args[:5],
+                ["/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", "show"],
+            )
+            self.assertEqual(args[6:], list(module["UNITS"]))
+        self.assertNotRegex(out.getvalue(), r"private|87134|98765|:1\.71|secret|wlan0")
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_order_and_overlapping_snapshot(self):
+        rows = self.collect(FakeBus(job(), LOSS, STATE, job("done")), steps=4)
+        events = [r for r in rows if "job" in r or "owner" in r or "station" in r]
+        first, loss, station, last = events
+        self.assertTrue(first["new"])
+        self.assertEqual(loss["change"], "loss")
+        self.assertEqual(station["station"], [30, 20, 2])
+        self.assertTrue(last["paired"])
+        self.assertEqual(last["result"], "done")
+        self.assertTrue(rows[-1]["closed"])
+        self.assertEqual([r["seen_ns"] for r in rows], sorted(r["seen_ns"] for r in rows))
+        # A #1000 change interval can contain both receipts. Don't infer cause.
+        old_start, new_end = first["seen_ns"], last["seen_ns"]
+        for event in (loss, station):
+            self.assertTrue(old_start < event["seen_ns"] < new_end)
+        samples = [r["services"] for r in rows if "services" in r]
+        self.assertTrue(all(s["wpa"]["process"] == 1 for s in samples))
+        self.assertIsNone(samples[0]["wpa"]["exit"])
+        self.assertEqual(samples[0]["nm"], "unknown")
+
+    def test_replacement_disconnection_and_manager_rebind(self):
+        rows = self.collect(
+            FakeBus(change(WPA, OWNERS[WPA], ":1.717"), OSError()),
+            FakeBus(change(NM, OWNERS[NM], "")),
+            FakeBus(job("timeout"), identity="other", owners={SYSTEM: OWNERS[SYSTEM]}),
+            steps=4,
+        )
+        self.assertEqual([r["bus"] for r in rows if "bus" in r], [1, 1, 2])
+        self.assertEqual([r["gap"] for r in rows if "gap" in r], ["stream", "rebind"])
+        self.assertEqual([r["change"] for r in rows if "change" in r], ["replace", "loss"])
+        self.assertEqual([r["baseline"]["nm"] for r in rows if "baseline" in r][-1], "absent")
+        self.assertFalse(rows[-2]["paired"])
+        self.assertEqual(rows[-2]["result"], "timeout")
+
+    def test_gap_limits_and_unknowns(self):
+        self.run_command.side_effect = subprocess.TimeoutExpired("secret", 3)
+        rows = self.collect(*(FakeBus(OSError()) for _ in range(3)), steps=3, rc=1)
+        self.assertEqual(rows[-1]["incomplete"], "subscription")
+        self.assertTrue(all(r["services"] == "timeout" for r in rows if "services" in r))
+        self.assertFalse(any("change" in r for r in rows))
+        rows = self.collect(FakeBus(*([None] * 3000)), steps=3000, rc=1)
+        self.assertEqual(rows[-1]["incomplete"], "limit")
+
+    def test_clean_exit_failure_and_reused_pid(self):
+        generations = {}
+
+        def sample(text):
+            data = dict(line.split("=", 1) for line in text.splitlines())
+            return module["unit"](data, generations)
+
+        self.assertEqual(sample(reply())["process"], 1)
+        for result, code, status in (
+            ("success", 1, 0),
+            ("exit-code", 1, 2),
+            ("watchdog", 2, 9),
+            ("oom-kill", 2, 9),
+        ):
+            record = sample(
+                reply(
+                    0,
+                    extra=f"ExecMainExitTimestampMonotonic=120\nExecMainCode={code}\nExecMainStatus={status}\nResult={result}\n",
+                )
+            )
+            self.assertEqual(record["process"], "none")
+            self.assertEqual(record["exit"], ["exit" if code == 1 else "signal", status])
+            self.assertEqual(record["result"], result)
+        self.assertEqual(sample(reply(start=150))["process"], 2)
+        self.assertEqual(sample("LoadState=not-found"), {"load": "not-found"})
+
+    def test_only_selected_sources(self):
+        watch = module["Watch"](FakeBus())
+        watch.baseline()
+        self.assertIsNone(watch.event(STATE[0], STATE[1], "/private/other", STATE[3]))
+        self.assertIsNone(watch.event(LOSS[0], ":1.123", LOSS[2], LOSS[3]))
+        self.assertEqual(watch.event(*job("secret"))["result"], "unknown")
+        with self.assertRaises(ValueError):
+            watch.event(*change(WPA, ":1.111", ""))
+
+    def test_requests_never_activate_and_messages_are_released(self):
+        bus = module["Bus"].__new__(module["Bus"])
+        bus.ptr = c.c_void_p()
+        bus.lib = lib = Mock()
+        lib.sd_bus_message_new_method_call.return_value = 0
+        lib.sd_bus_message_set_auto_start.return_value = 0
+        lib.sd_bus_message_append_basic.return_value = 0
+        lib.sd_bus_call.return_value = 0
+        bus.subscribe()
+        lib.sd_bus_call.return_value = -1
+        with self.assertRaises(OSError):
+            bus.call(":1.715", module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0")
+        methods = [item.args[5] for item in lib.sd_bus_message_new_method_call.call_args_list]
+        self.assertEqual(methods, [b"AddMatch"] * 8 + [b"Subscribe", b"GetDeviceByIpIface"])
+        self.assertEqual(
+            [item.args[1] for item in lib.sd_bus_message_set_auto_start.call_args_list], [0] * 10
+        )
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 20)
+        lib.sd_bus_process.side_effect = lambda ptr, out: setattr(out._obj, "value", 1) or 1
+        lib.sd_bus_message_is_signal.side_effect = lambda m, iface, member: int(
+            member == b"StateChanged"
+        )
+        lib.sd_bus_message_get_sender.return_value = OWNERS[NM].encode()
+        lib.sd_bus_message_get_path.return_value = DEVICE.encode()
+        values = iter(STATE[3])
+        lib.sd_bus_message_read_basic.side_effect = lambda m, kind, out: (
+            setattr(out._obj, "value", next(values)) or 1
+        )
+        self.assertEqual(bus.next(), STATE)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 21)
+
+    def test_radio_and_pressure(self):
+        radio = module["radio"]
+        self.assertEqual(radio(), "no-class")
+        entry = self.root / "sys/class/rfkill/rfkill0"
+        entry.mkdir(parents=True)
+        (entry / "type").write_text("bluetooth")
+        self.assertEqual(radio(), "no-wlan")
+        (entry / "type").write_text("wlan")
+        self.assertEqual(radio(), "read-error")
+        (entry / "hard").write_text("0")
+        (entry / "soft").write_text("1")
+        self.assertEqual(radio(), [[True, False]])
+        (self.root / "proc/pressure").mkdir(parents=True)
+        (self.root / "proc/pressure/memory").write_text("full avg10=0.01 total=27\n")
+        (self.root / "proc/vmstat").write_text("oom_kill 1\n")
+        self.assertEqual(module["counters"](), {"oom_kill": 1, "memory_full_us": 27})
+
+
+if __name__ == "__main__":
+    unittest.main()
