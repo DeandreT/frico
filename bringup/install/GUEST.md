@@ -105,6 +105,38 @@ closes it without writing. An exclusive claim alone cannot ensure a stable
 snapshot. The host compares all six writable disks with their initial bytes
 after shutdown. This exercise covers neither physical storage nor transport.
 
+### Paced preservation on synthetic LUNs
+
+Build `--example preservation_guest` with the same cross-build above.
+Use the host Python paths above and the UFS receiver's `cryptography`
+dependency. The launcher creates its own disposable recipient and disks.
+
+```sh
+PYTHONPATH="bringup/install:$PYTHONPATH" python3 -B bringup/ufs/preservation_guest.py \
+  --kernel "$KERNEL" --work "$WORK" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/preservation_guest"
+```
+
+The module bootstrap execs the helper as PID 1. It checks virtual mounts,
+swap, other userspace processes, inherited block descriptors and storage
+holders. These observations depend on the isolated guest. An ordinary
+writable open can coexist with the exclusive claim.
+
+The fixture substitutes only the 2 MiB expected capacity for the receiver
+call. It supplies the six expected geometry rows independently and retains
+the space margin, exact extent check, pacing, record verification and local
+publication code. A virtio serial port carries the records and credits.
+PL011 carries diagnostics and the synthetic temperature stimulus separately.
+
+Withholding a credit or changing the final inventory must prevent publication.
+Ordinary returns check re-claim. A blocked emergency instead requires the
+normal battery worker to power off without waiting for the sender. For a
+late emergency the host closes the authenticated stream, triggers heat and
+waits for poweroff before local sync and readback. No final wire acknowledgment
+is added. The host checks every backing byte after each guest exits. Local
+sync and readback do not establish power-loss durability, physical USB
+behavior, device identity or recoverability.
+
 ### Read-only prefix comparison
 
 For the [separate verifier](STATE-CHECK.md), first build its normal ARM64

@@ -12,6 +12,20 @@ mod exporter {
         pub(crate) use super::inventory::*;
     }
 
+    pub fn paced<'a>(
+        port: &'a File,
+        recipient: &'a RsaPublicKey,
+    ) -> io::Result<impl FnMut(&[u8]) -> io::Result<()> + 'a> {
+        records(
+            Link {
+                out: port,
+                input: port.try_clone()?,
+                credit: Some(WINDOW),
+            },
+            recipient,
+        )
+    }
+
     pub fn chunks(
         file: &File,
         bytes: u64,
