@@ -35,6 +35,10 @@ chmod 1777 tmp tmp/.X11-unix dev/shm
 cp -a /add/* .
 chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000 /dev/uinput
 chmod 700 run/user/1000
+verified=run/user/1000/hand-manifest-verified
+if [ -f run/hand_recovery.py ]; then
+    [ ! -e "$verified" ] && [ ! -L "$verified" ] || exit 1
+fi
 chroot . /usr/bin/dbus-uuidgen >etc/machine-id
 mkdir -p run/dbus
 chroot . /usr/bin/dbus-daemon --system --fork --nopidfile
@@ -61,13 +65,15 @@ wait "$pid" || status=$?
 if [ -f run/hand_recovery.py ]; then
     read -r elapsed rest </proc/uptime
     echo "HANDS session-status $status uptime-s $elapsed"
-    if [ "$status" != 0 ]; then
+    if [ "$status" != 0 ] && [ -d "$verified" ] && [ ! -L "$verified" ]; then
         diagnostic=0
         chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos \
             /usr/bin/setpriv --reuid=steamos --regid=steamos --init-groups \
             /usr/bin/timeout -k 2 90 python3 -IBu /run/hand_recovery.py \
             || diagnostic=$?
         echo "HANDS provisional-status $diagnostic"
+    elif [ "$status" != 0 ]; then
+        echo "HANDS provisional unavailable: unverified manifest"
     fi
 fi
 exit "$status"

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+#include "hand_writer.h"
 
 static int64_t now(void) {
     struct timespec ts;
@@ -77,7 +78,10 @@ int main(void) {
     int64_t after = now(), start = (before + after) / 2 + 250000000;
     fprintf(out, "%ld %ld %ld\n", before, tick, after);
     fprintf(sync, "%ld\n", tick + 4800000);
-    assert(!fclose(sync));
+    if (hand_writer_failed(sync)) {
+        result = 7;
+        goto shutdown;
+    }
     assert(!rename("/run/user/1000/start.tmp", "/run/user/1000/start.tick"));
     while (now() < start) {
         if (quitting(vr))
@@ -121,7 +125,7 @@ int main(void) {
 shutdown:
     if (result == 6)
         mark("sampling-incomplete");
-    if (out && fclose(out))
+    if (out && hand_writer_failed(out))
         result = 7;
     mark("shutdown-enter");
     stop();

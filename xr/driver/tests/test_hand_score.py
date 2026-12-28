@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import contextlib
+import hashlib
 import io
 import math
 from pathlib import Path
@@ -266,30 +267,92 @@ class RecoveryTest(unittest.TestCase):
         self.assertIn("final PASS", output.getvalue())
         self.assertIn("provisional scoring complete", self.recover(0))
 
+    def check_manifest(self, mode: str) -> None:
+        session = (self.src / "pico_server.sh").read_text()
+        block = session[
+            session.index("if [[ -f /run/hand_recovery.py") : session.index(
+                "export DISPLAY="
+            )
+        ]
+        block = (
+            block.replace("/run/", "./run/")
+            .replace("/usr/", "./usr/")
+            .replace("/opt/", "./opt/")
+        )
+        files = [
+            "run/" + name
+            for name in (
+                "session",
+                "sensors.so",
+                "native_pose.py",
+                "hand_guest.py",
+                "hand_score.py",
+                "pose_support.py",
+                "raw_hands",
+                "raw_clock",
+                "hand_recovery.py",
+            )
+        ] + [
+            "usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
+            "opt/steamvr/bin/linuxarm64/vrserver",
+            "opt/steamvr/bin/linuxarm64/libopenvr_api.so",
+            "opt/steamvr/bin/linuxarm64/vrclient.so",
+        ]
+        entries = []
+        for name in files:
+            path = self.home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/sh\nexit 0\n")
+            if name == "run/raw_clock":
+                path.chmod(0o700)
+            if mode != "subset" or name != "run/hand_recovery.py":
+                entries.append(
+                    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{name}\n"
+                )
+        if mode == "bad":
+            (self.run_dir / "hand_recovery.py").write_text("modified")
+        if mode != "absent":
+            (self.run_dir / "driver.sha256").write_text("".join(entries))
+        result = subprocess.run(
+            ["bash", "-eu", "-c", "XDG_RUNTIME_DIR=run/user/1000\n" + block],
+            cwd=self.home,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode == 0, mode == "verified", result.stderr)
+
     def test_stalled_and_abnormal_server(self) -> None:
         # Run the PID 1 wait/exit path with a short-lived stand-in for the
         # session. A real timeout terminates the stalled synthetic child.
-        tail = (
-            (self.src / "pico_server_init.sh").read_text().split("\nstatus=0\n", 1)[1]
-        )
-        (self.run_dir / "hand_recovery.py").touch()
+        init = (self.src / "pico_server_init.sh").read_text()
+        tail = init.split("\nstatus=0\n", 1)[1]
+        setup = init[
+            init.index("verified=run/") : init.index("chroot . /usr/bin/dbus-uuidgen")
+        ]
+        runtime = self.run_dir / "user/1000"
+        runtime.mkdir(parents=True)
         (self.home / "diagnose.py").write_text(
             "from pathlib import Path\nimport runpy, sys\n"
             "recover = runpy.run_path(sys.argv[1])['recover']\n"
             "raise SystemExit(recover(Path('run'), Path('.')))\n"
         )
-        for command, status, diagnostic in (
-            ("timeout 0.1 sleep 10", 124, 0),
-            ("exit 139", 139, 0),
-            ("exit 1", 1, 124),
-            ("exit 0", 0, None),
+        for mode, command, status, diagnostic in (
+            ("absent", "exit 1", 1, None),
+            ("bad", "exit 1", 1, None),
+            ("subset", "exit 1", 1, None),
+            ("verified", "timeout 0.1 sleep 10", 124, 0),
+            ("verified", "exit 139", 139, 0),
+            ("verified", "exit 1", 1, 124),
+            ("verified", "exit 0", 0, None),
         ):
+            self.check_manifest(mode)
             shell = """
 set -e
 python=$1
 reader=$2
 chroot() { "$python" -IB diagnose.py "$reader"; }
 """
+            shell += setup.splitlines()[0] + "\n"
             if diagnostic == 124:
                 shell += "chroot() { return 124; }\n"
             shell += f"({command}) &\npid=$!\nstatus=0\n" + tail
@@ -317,13 +380,25 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
             if diagnostic == 0:
                 self.assertIn("provisional scoring complete", result.stdout)
                 self.assertNotIn("final PASS", result.stdout)
+            if mode == "verified":
+                stale = subprocess.run(["sh", "-ec", setup], cwd=self.home, check=False)
+                self.assertNotEqual(stale.returncode, 0)
+                (runtime / "hand-manifest-verified").rmdir()
+            else:
+                self.assertIn("unverified manifest", result.stdout)
         self.assertIn("lifecycle unqualified", self.recover(0))
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             guest["finish"](False, lambda: score["score"](self.run_dir, self.home))
 
     def test_missing_or_abnormal_client(self) -> None:
         (self.home / "client.closed").unlink()
-        for status, identified in ((None, True), (6, True), (-11, True), (0, False)):
+        for status, identified in (
+            (None, True),
+            (6, True),
+            (7, True),
+            (-11, True),
+            (0, False),
+        ):
             guest["client_receipt"](status, identified, self.home)
             self.assertIn("client missing", self.recover(2))
 

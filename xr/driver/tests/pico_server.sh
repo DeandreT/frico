@@ -12,7 +12,25 @@ for iface in /sys/class/net/*; do
 done
 [[ ! -e .config/openvr && ! -e .local/share/Steam ]]
 grep -aq linux,dummy-virt /sys/firmware/devicetree/base/compatible
-sha256sum -c /run/driver.sha256
+if [[ -f /run/hand_recovery.py ]]; then
+    # A valid subset is insufficient: require all staged executables and helpers.
+    required=(/run/{session,sensors.so,native_pose.py,hand_guest.py,hand_score.py,pose_support.py,raw_hands,raw_clock,hand_recovery.py}
+        /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
+        /opt/steamvr/bin/linuxarm64/{vrserver,libopenvr_api.so,vrclient.so})
+    mapfile -t manifest </run/driver.sha256
+    for file in "${required[@]}"; do
+        found=0
+        for line in "${manifest[@]}"; do
+            if [[ ${line:64} == "  $file" ]]; then found=1; break; fi
+        done
+        [[ $found == 1 ]] || exit 1
+    done
+    sha256sum --strict -c /run/driver.sha256
+    mkdir "$XDG_RUNTIME_DIR/hand-manifest-verified"
+    /run/raw_clock
+else
+    sha256sum -c /run/driver.sha256
+fi
 export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/auth"
 touch "$XAUTHORITY"
 xauth add :0 . "$(mcookie)"

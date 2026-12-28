@@ -121,9 +121,18 @@ scoring. Client completion alone cannot qualify any phase.
 For the fixed-clock no-daemon arm only, add `-DFRICO_HAND_SEAL` when
 compiling `hand_transport.c`. Stage `hand_recovery.py` beside
 `hand_score.py` in `/run` and include both in the guest checksum list.
-Use the matching init, session, passive wrapper and observer. Keep the
-same `raw_hands`, clock preflight, QMP barrier and 600 host-second limit
+Use the matching init, session, passive wrapper, observer and `raw_hands.c`
+with `hand_writer.h`. The recovery dispatch already calls `/run/raw_clock`
+after verification; omit the separate insertion above. Keep the same
+clock preflight, QMP barrier and 600 host-second limit
 through poweroff. Use fresh RAM filesystems; never reuse receipts.
+
+Use the standard `sha256sum` format (two spaces before each absolute path).
+Require all nine `/run` payloads, the driver and the three stock runtime
+files. The session checks the complete list with `--strict` before creating
+`hand-manifest-verified` in the fresh runtime directory. PID 1 rejects a
+pre-existing marker and skips recovery without the new directory. A
+checksum failure cannot dispatch the unverified reader.
 
 `timeout -k 2 95` starts around Python dispatch after X and environment
 setup. Compare the pre-exec uptime (centisecond resolution), passive Python
@@ -138,7 +147,11 @@ after initialization, 250 ms lead and 18 s window run inside the observer
 budget. Never restart a timer at selector launch or infer a server exit
 from the wrapper's status.
 
-`start.tick` is published by rename. A matched client wait of zero after
+The client checks both the stream error indicator and close result for
+the epoch and pose writers. A lost line can leave a sticky write error
+even when close succeeds. Pose write or close failure returns 7 and
+prevents the client receipt. `start.tick` is published by rename.
+A matched client wait of zero after
 identity checks records the closed `hands.txt` length in `client.closed`.
 The server can still hold both input streams open. Each sequential writer
 closes its log on its first callback at or beyond the exclusive end tick
