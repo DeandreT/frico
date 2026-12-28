@@ -210,7 +210,7 @@ def camera(h: Harness, phase: int, change: int) -> None:
             lines = 20 if i != 3 else 21
             sof = ns(tick) + offset
             slots[k] = sof - 185483 - 19069 * lines // 2
-            expected = (generation, winner, offset, sof, slots[k])
+            expected = (generation, winner, offset, sof, slots[k], k)
             if j == 3:
                 d = sum(slots) - 4 * slots[0]
                 expected += (slots[0] + (abs(d) // 4 if d >= 0 else -(abs(d) // 4)),)
@@ -325,21 +325,38 @@ def controls(expected: list[Pair], actual: list[Pair]) -> None:
 
 
 def camera_matches(expected: list[Row], actual: list[Row]) -> bool:
-    return len(expected) == len(actual) == 100 and all(
-        b[: len(a)] == a for a, b in zip(expected, actual, strict=True)
+    return (
+        len(expected) == len(actual) == 100
+        and all(
+            {row[5] for row in actual[i : i + 4]} == {0, 1, 2, 3}
+            for i in range(0, 100, 4)
+        )
+        and all(b[: len(a)] == a for a, b in zip(expected, actual, strict=True))
     )
 
 
 def camera_controls(expected: list[Row], actual: list[Row]) -> None:
     assert camera_matches(expected, actual)
     assert [r[0] for r in actual[40:44]] == [1, 1, 2, 2]
-    for index, field in ((42, 0), (42, 1), (42, 2), (42, 3), (42, 4), (43, 5)):
+    for index, field in ((42, 0), (42, 1), (42, 2), (42, 3), (42, 4), (43, 6)):
         bad = actual.copy()
         row = list(bad[index])
         row[field] += 1
         bad[index] = tuple(row)
         assert not camera_matches(expected, bad)
     assert not camera_matches(expected, actual[:-1])
+    # Equal SOF and exposure: duplicate slot zero in place of factory slot two.
+    assert actual[0][:5] == actual[1][:5]
+    assert not camera_matches(expected, [actual[0], actual[0], *actual[2:]])
+
+
+def filter_matches(row: Row, relative_now: int) -> bool:
+    survivors = {
+        -1000000: (),
+        -750000: (1, 1000),
+        -749999: (1, 1000, 2, 750),
+    }[relative_now]
+    return row[2:] == (len(survivors) // 2, *survivors)
 
 
 def main(repo: Path) -> None:
@@ -352,8 +369,10 @@ def main(repo: Path) -> None:
             camera(h, phase, change)
     drift(h)
     t = 5 * SECOND
+    filters = []
     for now, dropped in ((t - 1000000, 2), (t - 750000, 1), (t - 749999, 0)):
         for prev in (t - 1000001, t - 1000000, t - 999999):
+            filters.append((len(h.expected), now - t))
             h.add("F", (t, now, prev), (dropped, int(prev < t - 1000000)))
     crossing_start = len(h.expected)
     crossings = (
@@ -392,6 +411,12 @@ def main(repo: Path) -> None:
         )
         out = h.run(exe)
     assert not exe.parent.exists()
+    for index, relative_now in filters:
+        row = out[index]
+        assert filter_matches(row, relative_now)
+        if relative_now == -750000:
+            assert not filter_matches((*row[:3], 2, 750), relative_now)
+    print("Compacted device/offset boundaries and wrong survivor control passed")
     # Runner can stop waiting for stale/absent hands. A two-hand test still
     # requires both crossings, even if the pinned predicate returns true.
     ready = [bool(r[0]) for r in out[crossing_start:]]
@@ -413,6 +438,7 @@ def main(repo: Path) -> None:
         for _ in range(4):
             camera_controls(h.expected[start : start + 100], out[start : start + 100])
             start += 100
+    print("Factory slot identity and equal-time duplicate control passed")
     print("Pinned excerpts and synthetic controls passed:", len(out), "rows")
 
 

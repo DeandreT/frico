@@ -36,11 +36,15 @@ offset is `floor((before + after)/2) - floor(ticks * 10^9 / 19200000)`.
 Predict generation from the event schedule before comparing native results.
 For each slot, apply its own generation and exposure correction. Use
 factory slot zero plus the sum of differences divided by four with signed
-truncation toward zero. Check every corrected slot and each completed mean.
+truncation toward zero. Check each native write's factory index and require
+all four distinct slots even when timestamps coincide. Check the compacted
+future-filter count, device IDs and offsets: at packet time minus 750,000 ns
+only the left sample (1,000 µs) survives.
 
 Keep four radio outcomes:
 
-1. Raw: the emitted ledger matches the epoch and every 76,800-tick step.
+1. Raw: the synthetic ledger derives from the supplied schedule and checks
+   the epoch and every 76,800-tick step. It cannot verify live emission.
 2. Strict: each consecutive decoded packet advances exactly 4,000,000 ns,
    including the tail. This reproduces the existing packet-spacing test.
 3. Mapped: verify identity, generation, absolute offset, packet, both hand
@@ -60,6 +64,8 @@ calibrated camera at its actual exposure. Fix the head transform or supply
 independent timestamped head truth. Define frames, units, handedness,
 sample quantization and prediction horizon before measurement.
 
+Record actual emitted packet, hand and camera slot identities, source
+counters and monotonic clock observations independently of the schedule.
 Evaluate ground truth at each actual unpredicted sample and signed aim
 request time. Join counter, hand, generation, Runner input, pose source,
 prediction and callback exactly. Keep the tail for catch-up only. Preserve

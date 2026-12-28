@@ -63,7 +63,7 @@ int64_t mean() {
     return @mean@;
 }
 }
-struct pico4_blemcu_imu { int offset_us; };
+struct pico4_blemcu_imu { uint32_t offset_us; int device = 0; };
 struct pico4_blemcu_packet { pico4_blemcu_imu imu[2]; int imu_count; };
 struct pico4_blemcu_order { int64_t newest_ns, rejected; };
 @filters@
@@ -106,13 +106,16 @@ int main() {
             auto sof = camera::frame_sof_ns(&s,&f);
             s.leds.taken[k] = camera::exposure_middle(sof,&m);
             cout << generation << ' ' << winner << ' ' << s.qtimer_offset_ns
-                 << ' ' << sof << ' ' << s.leds.taken[k] << ' ' << camera::mean();
+                 << ' ' << sof << ' ' << s.leds.taken[k] << ' ' << k << ' ' << camera::mean();
         } else if (op == 'F') {
             cin >> t >> now >> prev;
-            pico4_blemcu_packet p{{{1000},{750}},2};
+            pico4_blemcu_packet p{{{1000,1},{750,2}},2};
             pico4_blemcu_order o{prev,0};
             cout << pico4_blemcu_drop_future(&p,t,now) << ' '
-                 << pico4_blemcu_order_accept(&o,hand(t,{1000}));
+                 << pico4_blemcu_order_accept(&o,hand(t,{1000})) << ' ' << p.imu_count;
+            assert(p.imu_count >= 0 && p.imu_count <= 2);
+            for (int i=0; i<p.imu_count; ++i)
+                cout << ' ' << p.imu[i].device << ' ' << p.imu[i].offset_us;
         } else {
             assert(op == 'T');
             Runner r{};
