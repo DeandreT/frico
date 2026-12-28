@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Only self-created regular files. The combined return policy lives here.
 use super::*;
+
+#[path = "cold.rs"]
+mod cold;
 use plan::hash;
 use std::io::Write;
 use std::net::Shutdown;
@@ -16,6 +19,42 @@ struct Rig {
     rows: Vec<Partition>,
     originals: Vec<Vec<u8>>,
     pins: Vec<String>,
+}
+
+fn row(path: &Path, i: usize, role: &str, len: usize) -> Partition {
+    Partition {
+        disk: format!("sd{}", char::from(b'a' + i as u8)),
+        index: 1,
+        start: 2048,
+        sectors: (len / 512) as u64,
+        dev: format!("8:{i}"),
+        node: path.to_str().unwrap().into(),
+        role: role.into(),
+    }
+}
+
+fn client(dir: &Path, phase: &str, pins: &[String]) -> Command {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let paths = [
+        ".",
+        "../ufs",
+        "../full",
+        "../root-status",
+        "../../vm",
+        "../../native/src",
+        "../../system/src",
+        "../../board",
+        "../../src",
+    ];
+    let mut cmd = Command::new("python3");
+    cmd.current_dir(dir)
+        .env(
+            "PYTHONPATH",
+            std::env::join_paths(paths.map(|p| root.join(p))).unwrap(),
+        )
+        .args(["-B", "-c", include_str!("authenticated.py"), phase])
+        .args(pins);
+    cmd
 }
 
 impl Rig {
@@ -35,15 +74,7 @@ impl Rig {
                 bytes[SIZE..].fill(b'T');
             }
             fs::write(&path, &bytes)?;
-            rows.push(Partition {
-                disk: format!("sd{}", char::from(b'a' + i as u8)),
-                index: 1,
-                start: 2048,
-                sectors: (bytes.len() / 512) as u64,
-                dev: format!("8:{i}"),
-                node: path.to_str().unwrap().into(),
-                role: role.into(),
-            });
+            rows.push(row(&path, i, role, bytes.len()));
             originals.push(bytes);
         }
         fs::write(
@@ -78,27 +109,7 @@ impl Rig {
     }
 
     fn client(&self, phase: &str) -> Command {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let paths = [
-            ".",
-            "../ufs",
-            "../full",
-            "../root-status",
-            "../../vm",
-            "../../native/src",
-            "../../system/src",
-            "../../board",
-            "../../src",
-        ];
-        let mut cmd = Command::new("python3");
-        cmd.current_dir(self.tmp.path())
-            .env(
-                "PYTHONPATH",
-                std::env::join_paths(paths.map(|p| root.join(p))).unwrap(),
-            )
-            .args(["-B", "-c", include_str!("authenticated.py"), phase])
-            .args(&self.pins);
-        cmd
+        client(self.tmp.path(), phase, &self.pins)
     }
 
     fn host(&self, phase: &str) -> io::Result<()> {
