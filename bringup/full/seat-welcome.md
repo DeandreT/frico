@@ -14,7 +14,14 @@ Use only the first 90,972 bytes of the approved green templates, controller
 then Continue. Add `ExecStartPost=/usr/libexec/observe-welcome.sh fresh`
 to `frico-compressed-home.service` before home initialization. Run
 `/usr/libexec/observe-welcome.sh` from the serial-gated seat journal unit.
-Use the ordinary paired serial reboot even on an observation failure.
+Also install `seat_foreground.py` beside the observer. Use the ordinary
+paired serial reboot even on an observation failure.
+
+Bracket the session read with seat0 ActiveSession. Require the same active
+local steamos session (UID 1000), user manager, notified Gamescope and
+Xwaylands through handback. Check both live screen sizes and the effective
+headless output arguments. Report the session's `Type` and its agreement
+with `wayland` independently of these ownership and graphical checks.
 
 The first probe verifies the empty mounted volume. The observer checks
 the visible mount, the live client root, arguments and packaged executable
