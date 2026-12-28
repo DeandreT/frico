@@ -49,8 +49,10 @@ def run(case: str, root: Path, recipient: Path) -> None:
     try:
         with patch.object(os, "fsync", fault if case == "readback" else sync):
             pin = preserve(root, GEOMETRY, record)
+    except (BrokenPipeError, ConnectionResetError):
+        assert case == "ack-cut"
     except EOFError:
-        assert case in ("interrupt", "truncated", "recheck")
+        assert case in ("ack-cut", "interrupt", "truncated", "recheck")
     except FileExistsError:
         assert case in ("empty", "existing")
     except ValueError as error:

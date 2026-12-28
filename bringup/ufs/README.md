@@ -137,6 +137,20 @@ to the same unit, capture provenance, original boot references and later
 installation receipt. It does not establish source identity, a stable live
 snapshot, or a working restore.
 
+The small `indexed_partial_record` test exercises the same generator and
+independent comparison as `full_paced_preservation`. The latter is ignored
+and also requires `FRICO_FULL_PRESERVATION=113885650944`. Select only that
+ignored test in release mode after the small checks pass. Use a fresh
+private `TMPDIR` on admitted storage with room for the entire uncompressed
+image, filesystem metadata and working space. Verify cleanup on exit.
+
+Each generated 4 KiB page starts with its one-based index. The receiver
+reconstructs every page independently after publication and compares the
+manifest against the expected content. Wire bytes count the forward stream;
+ACKs are reported separately. Credit-write timing includes waiting for an
+ACK and writing the next bytes. Local socket timing cannot predict USB
+throughput or establish that a headset can remain powered throughout.
+
 Run `cargo +nightly nextest run --locked --offline` here with the host Python
 dependency available. The fixtures exercise internal versus external storage,
 missing and conflicting roles, short reads and the encrypted host round trip.
