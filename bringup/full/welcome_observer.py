@@ -446,6 +446,17 @@ class Trial:
     main = helper = pair = visual = None
     group = ""
 
+    def visual_verdict(self, seconds: float, generation: int, deadline: float) -> bool:
+        if self.settled and generation > 1:
+            check(0 <= seconds <= 760, "visual-duration")
+            if seconds >= 90:
+                screens()
+                check(clock() <= deadline, "visual-deadline")
+                log("settled-pass", generation, round(seconds, 3))
+                raise RuntimeError("original-discontinuity")
+            return False
+        return original_pass(seconds, generation)
+
     def live(self) -> bool:
         u = unit("steam")
         main = int(u["MainPID"])
@@ -633,14 +644,7 @@ class Trial:
                 seat(original)
             log("interval", round(seconds, 3), "generation", generation)
             check(clock() <= deadline, "visual-deadline")
-            if self.settled and generation > 1:
-                check(0 <= seconds <= 760, "visual-duration")
-                if seconds >= 90:
-                    screens()
-                    check(clock() <= deadline, "visual-deadline")
-                    log("settled-pass", generation, round(seconds, 3))
-                    raise RuntimeError("original-discontinuity")
-            elif original_pass(seconds, generation):
+            if self.visual_verdict(seconds, generation, deadline):
                 seat(original)
                 screens()
                 if self.settled:

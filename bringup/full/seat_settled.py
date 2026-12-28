@@ -202,16 +202,20 @@ class Settled(Surfaces):
             return seq.sample(frames, clock())
         log("composition-request", seq.generation)
         composed = composition()
-        after = self.drawables(conn, win)
         same = self.candidates() == [self.watched]
         valid = self.geometry(conn, win)
-        changed = self.barrier("post-read")
+        changed = self.barrier("composition")
         check(same, "post-identity")
         check(valid, "post-geometry")
         if changed:
             seq.reset("configure-during-composition")
             return 0
+        after = self.drawables(conn, win)
+        changed = self.barrier("post-read")
         check(frames == after, "post-region-drift")
+        if changed:
+            seq.reset("configure-during-post-read")
+            return 0
         return seq.sample([*frames, composed], clock())
 
 
