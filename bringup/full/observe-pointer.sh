@@ -63,7 +63,7 @@ valid() {
 if valid && [[ ! -e $marker && ! -L $marker ]] && (set -C; umask 0222; printf '%s %s\n' "$pid" "$invocation" >"$marker"); then
   stamp=$(stat -c '%u:%a:%i' "$marker")
   echo "IDENTITY start $pid $stamp"
-  usr timeout -k 3 280 python3 -Bu /usr/libexec/seat_pointer.py || echo "OBSERVE-EXIT $?"
+  usr timeout -k 3 280 python3 -Bu /usr/libexec/seat_pointer.py "$@" || echo "OBSERVE-EXIT $?"
   if valid && [[ $stamp == 0:444:* && ! -L $marker && $(stat -c '%u:%a:%i' "$marker") == "$stamp" && $(cat "$marker") == "$pid $invocation" ]]; then
     echo "IDENTITY verified $pid /usr/bin/gamescope restarts=0"
   else echo IDENTITY-FAILED; fi

@@ -248,6 +248,30 @@ composition leaves presentation unresolved. Preserve aggregate values
 only. Compare the last passive radio sample with the teardown marker
 and require normal guest shutdown.
 
+### Compare relative motion
+
+For a separate motion-only comparison, set the observer service to
+`ExecStart=/usr/libexec/watch-seat --relative` before packing. This mode
+opens only `:1`. Keep the packaged sensitivity. Require an unobstructed
+window, the same verified compositor, and solid yellow and blue patches
+on the window and full composition. Immediately before motion, require
+natural focus on the owned window, the matching root child, no nested
+child, zero masks and `(640,400)` in both coordinate systems. A missing
+frame or failed precondition stops the comparison without input.
+
+The single relative request is `(-4,+338)`. Record the actual event and
+both pointer queries, including their masks, even if the final position
+differs. Require `(636,738)` at delivery and after settling, the same
+focus and child, zero masks, and the yellow and green patches on both
+surfaces. Do not retry or adjust sensitivity. Existing journal messages
+can show initialization or errors; an untyped libei message cannot
+identify the motion class.
+
+The [native preflight test](test_seat_pointer.c) substitutes focus and
+pointer queries. Build it with `-ffunction-sections -Wl,--gc-sections`
+to discard the unused guest entry point. The Python tests check that a
+missing or mismatched baseline withholds the motion command.
+
 ## Isolate a native Steam exit
 
 Keep the shipped client, offline loopback and normal login. Run the

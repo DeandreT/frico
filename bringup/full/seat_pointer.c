@@ -25,7 +25,7 @@ static int isolate(void) {
            !access("/run/frico-pointer-only", F_OK);
 }
 
-static int placement(void) {
+static int placement(int relative) {
     XWindowAttributes a;
     Window parent, r, *children, child;
     unsigned count;
@@ -39,8 +39,10 @@ static int placement(void) {
         XWindowAttributes attr;
         if (children[i] == target)
             seen++;
-        else if (XGetWindowAttributes(d, children[i], &attr) && attr.map_state == IsViewable &&
-                 attr.x <= X && attr.y <= Y && attr.x + attr.width > X && attr.y + attr.height > Y)
+        else if (!XGetWindowAttributes(d, children[i], &attr) ||
+                 (attr.map_state == IsViewable &&
+                  (relative || (attr.x <= X && attr.y <= Y && attr.x + attr.width > X &&
+                                attr.y + attr.height > Y))))
             other++;
     }
     if (children)
@@ -51,22 +53,28 @@ static int placement(void) {
            a.height == HEIGHT && a.visual->green_mask == 0xff00;
 }
 
-static void pointer(const char *phase) {
+static int pointer(const char *phase) {
     Window focus, r = 0, child = 0;
     int revert, rx = -1, ry = -1, wx = -1, wy = -1;
     unsigned mask = 0;
-    XGetInputFocus(d, &focus, &revert);
+    if (!XGetInputFocus(d, &focus, &revert))
+        return 0;
     Bool ok = XQueryPointer(d, root, &r, &child, &rx, &ry, &wx, &wy, &mask);
     printf("%s focus=%lu revert=%d query=%d root=%lu child=%lu rootXY=%d,%d "
            "mask=%#x old_gate=%d\n",
            phase, focus, revert, ok, r, child, rx, ry, mask,
            ok && child == target && rx == X && ry == Y && !mask);
+    int centered = ok && focus == target && r == root && child == target && !mask &&
+                   rx == WIDTH / 2 && ry == HEIGHT / 2;
     ok = XQueryPointer(d, target, &r, &child, &rx, &ry, &wx, &wy, &mask);
     printf("local query=%d child=%lu xy=%d,%d mask=%#x\n", ok, child, wx, wy, mask);
+    return centered && ok && r == root && child == None && !mask && rx == WIDTH / 2 &&
+           ry == HEIGHT / 2 && wx == rx && wy == ry;
 }
 
 // Read separated patches so that neither a cursor nor one stale patch passes.
-static void pixels(const unsigned char *rgb) {
+static int pixels(const unsigned char *rgb) {
+    int baseline = 1;
     for (int i = 0; i < 2; i++) {
         int x = i ? 936 : 296, y = 376;
         XImage *im = rgb ? NULL : XGetImage(d, target, x, y, 48, 48, AllPlanes, ZPixmap);
@@ -87,8 +95,10 @@ static void pixels(const unsigned char *rgb) {
         if (im)
             XDestroyImage(im);
         printf(" %06x:%u", first, equal);
+        baseline &= first == (i ? 0x0000ff : 0xffff00) && equal == 48 * 48;
     }
     puts("");
+    return baseline;
 }
 
 static void draw(int second, int moved) {
@@ -121,10 +131,11 @@ int main(int argc, char **argv) {
         pixels(rgb);
         return 0;
     }
-    int second = !strcmp(argv[1], ":1");
+    int relative = !strcmp(argv[1], "relative");
+    int second = relative || !strcmp(argv[1], ":1");
     if (!second && strcmp(argv[1], ":0"))
         return 5;
-    d = XOpenDisplay(argv[1]);
+    d = XOpenDisplay(second ? ":1" : ":0");
     if (!d)
         return 6;
     screen = DefaultScreen(d);
@@ -141,18 +152,25 @@ int main(int argc, char **argv) {
     XMapWindow(d, target);
     XEvent e;
     XWindowEvent(d, target, ExposureMask, &e);
-    if (!placement())
+    if (!placement(relative))
         return 9;
     draw(second, 0);
     pointer("mapped");
     puts("READY");
-    if (getchar() != 'm' || !placement())
+    if (getchar() != 'm' || !placement(relative))
         return 10;
+    if (relative) {
+        printf("window preflight");
+        if (!pixels(NULL))
+            return 13;
+    }
     XSync(d, False);
     while (XCheckWindowEvent(d, target, PointerMotionMask, &e)) {
     }
-    pointer("before");
-    int rc = XTestFakeMotionEvent(d, screen, X, Y, CurrentTime);
+    if (!pointer("before") && relative)
+        return 14;
+    int rc = relative ? XTestFakeRelativeMotionEvent(d, X - WIDTH / 2, Y - HEIGHT / 2, CurrentTime)
+                      : XTestFakeMotionEvent(d, screen, X, Y, CurrentTime);
     XSync(d, False);
     printf("motion request=%d destination=%d,%d\n", rc, X, Y);
     pointer("sync");
@@ -164,7 +182,8 @@ int main(int argc, char **argv) {
             printf("event window=%lu xy=%d,%d rootXY=%d,%d mask=%#x sent=%d\n", m->window, m->x,
                    m->y, m->x_root, m->y_root, m->state, m->send_event);
             count++;
-            if (rc && !m->send_event && m->window == target && m->root == root && m->x == X &&
+            if (rc && (!relative || (!m->state && m->same_screen && m->subwindow == None)) &&
+                !m->send_event && m->window == target && m->root == root && m->x == X &&
                 m->y == Y && m->x_root == X && m->y_root == Y)
                 moved = 1;
         }
