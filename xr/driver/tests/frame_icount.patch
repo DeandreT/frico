@@ -12,25 +12,12 @@
 +        printf("CLOCK %ld %ld %ld\n", before, tick, after);
 --- a/guest.sh
 +++ b/guest.sh
-@@ -26,4 +26,18 @@
+@@ -26,4 +26,5 @@
 -timeout 200 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200000 \
 -    -accel tcg,thread=multi -smp 4 -m 1536 -nodefaults -no-user-config -no-reboot \
-+timeout 200 python3 -IB - qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200000 \
++timeout 200 python3 -IB - --measure qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200000 \
 +    -accel tcg,thread=single -icount shift=0,align=off,sleep=off -smp 4 -m 1536 -nodefaults -no-user-config -no-reboot \
      -display none -monitor none -serial stdio -nic none -kernel "$kernel" -initrd initrd \
 -    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5' >"result.$sets" 2>&1
-+    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5' <<'PY'
-+import os, subprocess, sys
-+from pathlib import Path
-+argv = sys.argv[1:]
-+with open("result.25", "xb") as log:
-+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as guest:
-+        try:
-+            actual = Path(f"/proc/{guest.pid}/cmdline").read_bytes().split(b"\0")
-+            assert actual == [os.fsencode(v) for v in argv] + [b""]
-+            print("Verified QEMU", *argv[1:argv.index("-kernel")], flush=True)
-+        except BaseException:
-+            guest.kill()
-+            raise
-+        sys.exit(guest.wait())
-+PY
++    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5' \
++    -S -qmp unix:profile.sock <"$(dirname "$3")/frame_stopped.py"
