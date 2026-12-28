@@ -378,12 +378,42 @@ fn live_generations_and_exact_native_client() {
         .unwrap();
         symlink(format!("/usr/bin/{comm}"), dir.join("exe")).unwrap();
     }
+    let uid = root.metadata().unwrap().uid();
+    let live = || system::live(&root, uid).unwrap();
+    let mapped = "1000-2000 r-xp 00000000 00:01 1 /opt/steamvr/bin/linuxarm64/vrclient.so\n";
+    let other = "1000-2000 r-xp 00000000 00:01 2 /usr/bin/gamescope\n";
+    let maps = root.join("23/maps");
+    fs::write(&maps, mapped).unwrap();
+    let single = live();
+    assert!(single.starts_with("1??/24-") && single.contains("/33-"));
+    let unknown = format!("?{}", &single[1..]);
+    fs::write(&maps, "").unwrap();
+    let empty = live();
+
+    let second = root.join("42");
+    fs::create_dir(&second).unwrap();
     fs::write(
-        root.join("23/maps"),
-        "private /opt/steamvr/bin/linuxarm64/vrclient.so\n",
+        second.join("stat"),
+        format!("42 (gamescope-wl) R {}1400", "0 ".repeat(18)),
     )
     .unwrap();
-    let live = system::live(&root, root.metadata().unwrap().uid()).unwrap();
-    assert!(live.starts_with("1??/24-") && live.contains("/33-"));
+    symlink("/usr/bin/gamescope", second.join("exe")).unwrap();
+    // Swap mappings without depending on filesystem enumeration order.
+    let pairs = [
+        (mapped, other),
+        (other, mapped),
+        (mapped, mapped),
+        ("", mapped),
+        (mapped, ""),
+    ];
+    let ambiguous = pairs.map(|(a, b)| {
+        fs::write(&maps, a).unwrap();
+        fs::write(second.join("maps"), b).unwrap();
+        live()
+    });
     fs::remove_dir_all(root).unwrap();
+    assert_eq!(empty, unknown);
+    for (pair, result) in pairs.into_iter().zip(ambiguous) {
+        assert_eq!(result, unknown, "{pair:?}");
+    }
 }
