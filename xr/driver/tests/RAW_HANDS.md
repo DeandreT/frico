@@ -10,14 +10,22 @@ recipe, build in private storage:
 
 ```bash
 "${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_hand \
-    -c "$tests/pico_sensors.c" -o base.o
-"${cc[@]}" -shared -Wl,--version-script=exports \
+    -Dpico4_station_close=hand_base_close -c "$tests/pico_sensors.c" -o base.o
+"${cc[@]}" -shared -DFRICO_HAND_CLOSE -Wl,--version-script=exports \
     "$tests/hand_transport.c" base.o -o "$run/sensors.so"
 "${cc[@]}" "$tests/raw_hands.c" -ldl -o "$run/raw_hands"
 install -m644 "$tests/hand_guest.py" "$run/native_pose.py"
 install -m644 "$tests/native_pose.py" "$run/pose_support.py"
 install -m644 "$tests/hand_score.py" "$run/"
 ```
+
+The motor callback ignores all arguments and returns `-ENODEV`. The
+optional close wrapper reports one count per process at station close
+(65535 means at least that many). Missing or ambiguous reports are unknown.
+This diagnostic never gates qualification. To check the combined library
+without a server, link `hand_motor_control.c` against `sensors.so` and
+`-ldl`. Run it in fresh isolated ARM64 processes with `zero` and `both`;
+require exit zero and close counts of 0 and 2 respectively.
 
 Verify the driver, stock server, loader, client library and these five
 guest files in `/run/driver.sha256`. Boot once with a 19.2 MHz counter.

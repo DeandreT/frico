@@ -4,6 +4,8 @@
 #include "pico4_ssc.h"
 #include "pico4_station.h"
 #include <assert.h>
+#include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +13,24 @@
 
 #define RUN "/run/user/1000/"
 #define HZ 19200000LL
+
+// The station token has no motor, lock or transport. Retain only a capped count.
+static atomic_uint motor_calls;
+
+int pico4_station_motor(struct pico4_station *s, enum pico4_station_hand hand,
+                        unsigned level, unsigned duration_ms) {
+    unsigned n = atomic_load(&motor_calls);
+    while (n < 65535 && !atomic_compare_exchange_strong(&motor_calls, &n, n + 1)) {}
+    return -ENODEV;
+}
+
+#ifdef FRICO_HAND_CLOSE
+void hand_base_close(struct pico4_station *);
+void pico4_station_close(struct pico4_station *s) {
+    fprintf(stderr, "FIXTURE motor calls %u\n", atomic_load(&motor_calls));
+    hand_base_close(s);
+}
+#endif
 
 static int64_t ticks(void) {
     int64_t t;

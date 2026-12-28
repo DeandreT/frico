@@ -354,6 +354,8 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
             for k in labels
         )
         streams.append(stream)
+    counts = re.findall(r"^FIXTURE motor calls ([0-9]{1,5})$", streams[0], re.MULTILINE)
+    print("HANDS motor calls at close", counts[0] if len(counts) == 1 else "unknown")
     text = "\n".join(streams)
     if children:
         audio_ok &= live_context and "Finished cleaning up audio defaults" in text
