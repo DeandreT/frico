@@ -66,8 +66,14 @@ def extract() -> None:
     section(
         aim,
         'extern "C" bool\npico4_ctrack_get_aim(',
-        'extern "C" bool\npico4_ctrack_still',
+        'extern "C" void\npico4_ctrack_set_unit',
         "tracker.inc",
+    )
+    section(
+        (SRC / "pico4_hmd.c").read_text(),
+        "bool moving = !pico4_ctrack_still(",
+        "\n\t}\n}\n\nstatic void *\nstation_thread",
+        "station.inc",
     )
     section(
         controller,

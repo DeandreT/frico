@@ -10,8 +10,9 @@ exec bash -c "$setup
 fi
 "'
 export PYTHONPATH="$here:$repo/xr/driver:$repo/system/src:$repo/src:$repo/vm"
-git -C "$packages" archive "$pin:phoenix/pico4-monado" pico4_controller.c pico4_aimgrip.h |
+git -C "$packages" archive "$pin:phoenix/pico4-monado" pico4_controller.c pico4_aimgrip.h pico4_hmd.c |
     tar -xf - -C src
+sed "/^\\/\\/ Compare the wrapper/,\$d" "$here/frame_elapsed_combined.cpp" >src/quiet.inc
 python3 -B "$here/optical_validity.py" "$packages" "$archive"
 sed "/^enum Fault/,\$d" "$here/frame_handler.cpp" >fixture/tests/handler.inc
 cc -std=c11 -Isdk -Isrc -x c -c -o grip.o - <<EOF

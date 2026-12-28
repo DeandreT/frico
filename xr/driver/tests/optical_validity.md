@@ -47,6 +47,12 @@ connected, invalid, `Running_OutOfRange`. A consumer must ignore position
 and linear velocity without their validity bits. The candidate does not
 erase the filter history or replace the pose with a fabricated location.
 
+Stillness has a separate consumer. `pico4_ctrack_still` reads the published
+`kStill` status to decide whether the station should start or stop counting.
+Keep that status even when the position or the entire query is ineligible.
+The station control runs the original decision block against a recording
+station stub and checks that actual movement stops only the moving hand.
+
 ## Native comparison
 
 Run `bash xr/driver/tests/optical_validity.sh LOCAL_PACKAGES MONADO_TARBALL`

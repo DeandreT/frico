@@ -56,14 +56,14 @@
 +			o.valid = false;
 +			o.has_position = false;
 +			o.is_3dof = true;
-+			o.status = OutputStatus::kFallback;
++			if (o.status != OutputStatus::kStill) o.status = OutputStatus::kFallback;
 +			o.startup_seconds = 0;
 +		}
 @@ -149,0 +160,6 @@
 +			if (o[h].recovery_ns < 0) {
 +				o[h].has_position = false;
 +				o[h].is_3dof = true;
-+				o[h].status = OutputStatus::kFallback;
++				if (o[h].status != OutputStatus::kStill) o[h].status = OutputStatus::kFallback;
 +				o[h].startup_seconds = 0;
 +			}
 --- a/pico4_ctrack.h
