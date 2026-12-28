@@ -3,11 +3,8 @@
 import ctypes as c
 import os
 from pathlib import Path
-import select
 import struct
-import subprocess as sp
 import sys
-import tempfile
 import time
 import zlib
 
@@ -93,33 +90,6 @@ def event(*args: object) -> None:
     print(round(time.monotonic(), 3), *args, file=sys.stderr, flush=True)
 
 
-def composition() -> bytes:
-    with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as directory:
-        fifo = Path(directory) / "full.png"
-        os.mkfifo(fifo, 0o600)
-        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-        data = bytearray()
-        try:
-            event("request")
-            cmd = sp.run(["gamescopectl", "screenshot", fifo, "3"], timeout=8,
-                         stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-            event("command", cmd.returncode)
-            cmd.check_returncode()
-            end = time.monotonic() + 30
-            while time.monotonic() < end:
-                if not select.select([fd], [], [], max(0, end-time.monotonic()))[0]:
-                    break
-                data.extend(os.read(fd, 65536))
-                if len(data) > 6000000:
-                    raise ValueError("oversized PNG")
-                if data.endswith(b"IEND\xaeB`\x82") and complete(data):
-                    event("IEND", len(data))
-                    return decode(data)
-            raise TimeoutError(f"PNG bytes={len(data)}")
-        finally:
-            os.close(fd)
-
-
 class XImage(c.Structure):
     _fields_ = [(n, c.c_int) for n in ("w", "h", "offset", "format")] + [
         ("data", c.c_void_p)] + [(n, c.c_int) for n in (
@@ -197,7 +167,17 @@ def drawable(mode: str) -> bytes:
     return f"{window.value} {int(focus.value == window.value)}\n".encode() + rgb
 
 
+def worker(mode: str) -> None:
+    if mode == "full":
+        data = sys.stdin.buffer.read(6_000_001)
+        if len(data) > 6_000_000:
+            raise ValueError("oversized PNG")
+        sys.stdout.buffer.write(decode(bytearray(data)))
+    else:
+        sys.stdout.buffer.write(drawable(mode))
+
+
 if __name__ == "__main__":
     if os.getuid() != 1000 or not (Path.home() / ".swap730").is_file():
         raise SystemExit("private seat required")
-    sys.stdout.buffer.write(composition() if sys.argv[1] == "full" else drawable(sys.argv[1]))
+    worker(sys.argv[1])
