@@ -102,6 +102,10 @@ def report_late(lines: list[bytes]) -> None:
             print(line.decode("ascii", "replace"))
         elif line.startswith(b"FRAME-LIVE "):
             print(*line.decode().split()[:4])
+    for marker in (b"FRAME finish", b"FRAME-SELECTION-END"):
+        outcomes = [s for s in lines if s == marker or s.startswith(marker + b" ")]
+        for outcome in outcomes or [marker + b" missing"]:
+            print(outcome.decode("ascii", "replace"))
     slots = [line.split() for line in lines if line.startswith(b"TRACE-SLOTS ")]
     if len(slots) == 1 and slots[0][1] == b"0":
         print("Zero reservations; no recorded calls, recorder activity unconfirmed")
@@ -181,6 +185,8 @@ def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
         stop if b"shutdown" in clocks else "absent",
     )
     if late:
+        if lines.count(b"BOOT-END") != 1:
+            failures.append("missing or duplicate BOOT-END")
         quits = []
         for s in lines:
             if s.startswith(b"BOOT-EVENT vrserver runtime launcher-quit "):
@@ -212,6 +218,7 @@ def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
                     b"BOOT-UNKNOWN",
                     b"BOOT-EVENT vrstartup start ipc-307 ",
                     b"BOOT-EVENT vrclient_vrstartup start response-timeout ",
+                    b"BOOT-EVENT vrclient_vrstartup start response-read-failed ",
                     b"BOOT-EVENT vrclient_vrstartup start invalid-response ",
                 )
             )

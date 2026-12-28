@@ -81,6 +81,8 @@ def prepare_motion(home: Path, choice: str) -> Path:
 def identity(exe: Path) -> tuple[str, str]:
     # Field 22 follows a parenthesized comm which may itself contain ')'.
     fields = exe.with_name("stat").read_text().rsplit(")", 1)[1].split()
+    if fields[0] in ("Z", "X", "x"):
+        raise ProcessLookupError("Child exited during identity check")
     return exe.parent.name, fields[19]
 
 

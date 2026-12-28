@@ -29,6 +29,7 @@ def trial(code: int = 0) -> list[bytes]:
         b"FRAME-LIVE end vrcompositor live 42 2",
         b"BOOT-EVENT vrcompositor runtime startup-complete 107 108",
         b"BOOT-EVENT vrserver runtime launcher-quit 15000000300 15000000301 origin=stop",
+        b"BOOT-END",
     ]
 
 
@@ -89,6 +90,12 @@ class LateTests(unittest.TestCase):
                 (path / "exe").symlink_to("/opt/steamvr/bin/linuxarm64/" + name)
                 (path / "stat").write_text(f"{pid} (comm ) x) S " + "0 " * 18 + "1")
             self.assertTrue(frame_selection.child_snapshot(first, "begin", root))
+            for state in ("Z", "X", "x"):
+                (root / "42/stat").write_text(
+                    f"42 (comm ) x) {state} " + "0 " * 18 + "1"
+                )
+                self.assertTrue((root / "42/exe").is_symlink())
+                self.assertFalse(frame_selection.child_snapshot(first, "end", root))
             (root / "42/stat").write_text("42 (vrcompositor) S " + "0 " * 18 + "2")
             self.assertFalse(frame_selection.child_snapshot(first, "end", root))
             (root / "42/exe").unlink()
@@ -99,7 +106,8 @@ class LateTests(unittest.TestCase):
     def test_host_verdict(self) -> None:
         with redirect_stdout(StringIO()):
             transport(trial())
-        rows = trial(255) + [b"BOOT-EVENT vrstartup start ipc-307 105 106"]
+        rows = trial(255)
+        rows.insert(-1, b"BOOT-EVENT vrstartup start ipc-307 105 106")
         with (
             redirect_stdout(StringIO()) as out,
             self.assertRaisesRegex(ValueError, "startup 255"),
@@ -107,6 +115,37 @@ class LateTests(unittest.TestCase):
             transport(rows)
         self.assertIn("matched cycles: 2", out.getvalue())
         self.assertIn("ipc-307", out.getvalue())
+        self.assertIn("FRAME finish 0", out.getvalue())
+        self.assertIn("FRAME-SELECTION-END\n", out.getvalue())
+
+    def test_boot_evidence(self) -> None:
+        failed = b"BOOT-EVENT vrclient_vrstartup start response-read-failed 105 106"
+        for ending, reason in (
+            ([], "BOOT-END"),
+            ([b"BOOT-END", b"BOOT-END"], "BOOT-END"),
+            ([failed, b"BOOT-END"], "IPC failure"),
+        ):
+            with (
+                self.subTest(ending=ending),
+                redirect_stdout(StringIO()) as out,
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                transport(trial()[:-1] + ending)
+            self.assertIn("matched cycles: 2", out.getvalue())
+
+    def test_missing_guest_outcomes(self) -> None:
+        rows = [
+            s
+            for s in trial(255)
+            if s not in (b"FRAME finish 0", b"FRAME-SELECTION-END")
+        ]
+        with (
+            redirect_stdout(StringIO()) as out,
+            self.assertRaisesRegex(ValueError, "startup 255"),
+        ):
+            transport(rows)
+        self.assertIn("FRAME finish missing", out.getvalue())
+        self.assertIn("FRAME-SELECTION-END missing", out.getvalue())
 
     def test_missing_marker_and_transport_failure(self) -> None:
         with redirect_stdout(StringIO()) as out, self.assertRaises(RuntimeError):
@@ -150,7 +189,9 @@ class LateTests(unittest.TestCase):
                 )
             )
         ]
-        rows += [b"BOOT-EVENT vrserver runtime launcher-quit 200 210 origin=start"]
+        rows.insert(
+            -1, b"BOOT-EVENT vrserver runtime launcher-quit 200 210 origin=start"
+        )
         with (
             redirect_stdout(StringIO()) as out,
             self.assertRaisesRegex(ValueError, "early or unattributed quit"),
@@ -187,5 +228,7 @@ class LateTests(unittest.TestCase):
         ):
             transport(rows)
         self.assertIn("prefix 128 ", out.getvalue())
+        self.assertIn("FRAME finish 0", out.getvalue())
+        self.assertIn("FRAME-SELECTION-END\n", out.getvalue())
         self.assertIn("FRAME-STARTUP 255", out.getvalue())
         self.assertNotIn("matched cycles", out.getvalue())
