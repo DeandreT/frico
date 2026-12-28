@@ -27,6 +27,54 @@ import client
 _RETURN_SECONDS = 30.0
 # Full strict request budget in the paired client.hands().
 _HANDS_SECONDS = 12.0
+_PLATFORM_SECONDS = 8.0
+
+
+def _rejections(report: dict) -> set[int]:
+    # Only SteamVR service stdout can also be in PLATFORM's selection.
+    return {
+        event["ms"]
+        for key in ("journal_first", "journal_last")
+        for event in report.get(key) or []
+        if event["source"] == "steamvr" and event["event"] == "platform_rejection"
+    }
+
+
+def _early_window(markers: set[int], evidence: dict) -> dict:
+    """Compare window bounds only. A shared millisecond cannot identify a row."""
+    count = evidence["matches"]
+    first = evidence["first"]
+    last = evidence["last"]
+    if count is None:
+        timing = "unavailable"
+    elif not count:
+        timing = "missed"
+    else:
+        lo = first["monotonic_us"] // 1000
+        hi = last["monotonic_us"] // 1000
+        if (
+            not any(lo <= ms <= hi for ms in markers)
+            or count == 2
+            and lo not in markers
+            and hi not in markers
+        ):
+            timing = "unrelated"
+        elif len(markers) > 1 or count > 1:
+            timing = "ambiguous"
+        else:
+            timing = "same_ms"
+    return {
+        "marker_ms": sorted(markers),
+        "timing": timing,
+        "coverage": evidence["coverage"],
+        "rows": evidence["rows"],
+        "skipped": evidence["skipped"],
+        "matches": count,
+        "classes": evidence["classes"],
+        "first": first
+        and {"monotonic_us": first["monotonic_us"], "class": first["class"]},
+        "last": last and {"monotonic_us": last["monotonic_us"], "class": last["class"]},
+    }
 
 
 def _prepare_capture(directory: Path) -> Callable[[int], str]:
@@ -273,6 +321,14 @@ def main(argv: list[str] | None = None) -> int:
         help="classify platform evidence after --steamvr",
     )
     parser.add_argument(
+        "--early-platform",
+        action="store_true",
+        help="sample PLATFORM on new SteamVR journal rejection markers during --startup",
+    )
+    parser.add_argument(
+        "--aborts", action="store_true", help="request terminal compositor abort counts"
+    )
+    parser.add_argument(
         "--sharp-panel",
         action="store_true",
         help="read Sharp panel history once after other normal probes",
@@ -298,6 +354,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     strict = args.return_on_unavailable
+    if args.early_platform and (not args.startup or not hasattr(client, "platform")):
+        parser.error("--early-platform requires --startup and the matching client")
+    if args.aborts and not hasattr(client, "aborts"):
+        parser.error("--aborts requires the matching client")
     if args.platform and (not args.steamvr or not hasattr(client, "platform")):
         parser.error("--platform requires --steamvr and the matching client")
     if args.sharp_panel and not hasattr(client, "panel"):
@@ -306,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         args.reboot_bootloader
         and (
             args.direct
+            or args.aborts
             or args.display
             or args.steamvr
             or args.sharp_panel
@@ -315,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -356,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(
             (
                 args.feed_only,
+                args.aborts,
                 args.login,
                 args.login_samples is not None,
                 args.display,
@@ -372,7 +434,9 @@ def main(argv: list[str] | None = None) -> int:
         ):
             parser.error("--direct permits only power and return observations")
         login = False
-    if args.feed_only and (login or args.sharp_panel or args.reboot_bootloader):
+    if args.feed_only and (
+        login or args.sharp_panel or args.aborts or args.reboot_bootloader
+    ):
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
@@ -382,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.direct
         or args.display
         or args.platform
+        or args.aborts
         or args.sharp_panel
         or args.capture_ufs is not None
         else {}
@@ -461,7 +526,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             with opener as fd:
                 check = None
-                if strict or args.direct or args.display or capture is not None:
+                if (
+                    strict
+                    or args.direct
+                    or args.display
+                    or args.aborts
+                    or capture is not None
+                ):
                     connection = root_acm.connection(root_acm.direct_device(args.port))
                     endpoint = root_acm._endpoint(args.port, connection)
 
@@ -491,7 +562,10 @@ def main(argv: list[str] | None = None) -> int:
                     previous_ms: int | None = None
                     previous_sample = 0
                     count = args.login_samples or 2
+                    seen: set[int] = set()
+                    pending: set[int] = set()
                     for sample in range(1, count + 1):
+                        early_sent = False
                         if sample > 1:
                             time.sleep(delay)
                         stage = f"login {sample}"
@@ -548,6 +622,10 @@ def main(argv: list[str] | None = None) -> int:
                                     stage = f"startup {sample}.{slot}"
                                     report = client.startup(fd)
                                     print(stage, json.dumps(report), flush=True)
+                                    if args.early_platform:
+                                        new = _rejections(report) - seen
+                                        pending.update(new)
+                                        seen.update(new)
                                     if "unavailable" in (
                                         report["file_probe"],
                                         report["system_probe"],
@@ -587,7 +665,31 @@ def main(argv: list[str] | None = None) -> int:
                                             unavailable(
                                                 stage, "tracking journal incomplete"
                                             )
+                                    if (
+                                        pending
+                                        and not early_sent
+                                        and time.monotonic() + _PLATFORM_SECONDS
+                                        <= started + 30
+                                    ):
+                                        stage = f"early-platform {sample}.{slot}"
+                                        early_sent = True
+                                        window = _early_window(
+                                            pending, client.platform(fd)
+                                        )
+                                        pending.clear()
+                                        print(stage, json.dumps(window), flush=True)
+                                        if window["coverage"] == "unavailable":
+                                            unavailable(
+                                                stage,
+                                                "platform journal query unavailable",
+                                            )
                             delay = max(0.0, 30 - (time.monotonic() - started))
+                    if pending:
+                        print(
+                            "early-platform skipped_budget",
+                            json.dumps({"marker_ms": sorted(pending)}),
+                            flush=True,
+                        )
                 if args.power:
                     stage = "power"
                     print(stage, json.dumps(client.power(fd, **options)), flush=True)
@@ -635,6 +737,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(panel), flush=True)
                     if panel["journal"] == "unavailable":
                         unavailable(stage, "Sharp panel journal unavailable")
+                if args.aborts:
+                    stage = "aborts"
+                    counts = client.aborts(fd)
+                    print(stage, json.dumps(counts), flush=True)
+                    if counts is None:
+                        unavailable(stage, "abort counts unavailable")
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None

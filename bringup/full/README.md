@@ -235,6 +235,27 @@ Partial coverage retains usable evidence. Any unavailable window requires
 `--return-on-unavailable` to continue and leaves an incomplete result.
 A malformed reply, timeout or disconnect stops transfer before return.
 
+For a normal diagnostic with the matching PLATFORM responder, add
+`--early-platform` to `--display --startup`. Only new SteamVR service
+`platform_rejection` markers in the first or last STARTUP journal window
+trigger a read. File markers and forwarded messages do not. The host
+coalesces identical device milliseconds across the run, even after a miss.
+It sends at most one request per display window, after any eligible HANDS
+and TRACKING. The full eight-second deadline must fit within the original
+30 seconds. Late markers carry to the next fitting STARTUP slot; any still
+pending at the end print as `early-platform skipped_budget`. There is no
+extra wait or retry. Slow replies can consume later STARTUP slots.
+
+`early-platform N.S` identifies the request slot. `marker_ms` lists trigger
+times in device milliseconds. The separate PLATFORM window reports counts,
+classes and first/last endpoints in device microseconds. `same_ms` means one
+marker and one classified row share a millisecond. `ambiguous` means multiple
+markers or rows could overlap, `unrelated` means the observed times exclude
+overlap, `missed` means no classifiable row and `unavailable` means no usable
+window. Even a shared millisecond cannot identify a row, writer, launch or
+crash. The independent final `--steamvr --platform` query still runs when
+selected.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. By default, selected queries run in the order shown after
@@ -257,6 +278,12 @@ sample even if the journal is `unavailable`. `empty` means the query returned
 no records and succeeds. Neither result establishes illumination or scanout.
 Do not combine with `--direct` or `--feed-only`.
 
+With a matching [abort counts responder](../root-status/README.md#compositor-abort-callers-matched-images-only),
+`--aborts` requests anonymous counts once after other probes, before capture
+or return. It adds no login samples and excludes `--direct` and `--feed-only`.
+Allow eight additional seconds before the fresh return challenge. An all-zero
+reply is a successful empty window; `null` means unavailable.
+
 For a [prepared V2 UFS recipient](../ufs/README.md#receive-in-the-existing-operator-process),
 add `--capture-ufs "$CAPTURE"` to this same invocation. It implies login
 sampling, excludes `--feed-only` and runs once after the selected probes.
@@ -276,9 +303,10 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--display --steamvr --sharp-panel --turnip --vkd3d --hands`. A display journal
+more of `--display --steamvr --sharp-panel --aborts --turnip --vkd3d --hands`. A display journal
 `unavailable` or unavailable startup helper then permits later samples.
-After all login samples,
+An explicit early PLATFORM or terminal ABORTS `unavailable` also permits
+continuation under this policy. After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
 `unknown` or `unavailable` replies let later observations and the challenged
 return proceed. The command lists incomplete observations and exits 1 even

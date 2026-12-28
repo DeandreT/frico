@@ -27,6 +27,49 @@ import client
 
 
 class TransferCliTests(unittest.TestCase):
+    def test_early_platform_independent_windows(self) -> None:
+        marker = {"source": "steamvr", "event": "platform_rejection", "ms": 245852}
+        report = {
+            "journal_first": [marker, dict(marker, source="vrstartup")],
+            "journal_last": [marker, dict(marker, event="repair", ms=20)],
+            "vrcompositor": {"events": ["platform_rejection"]},
+        }
+        self.assertEqual(transfer._rejections(report), {245852})
+        report.update(
+            journal_first=None, journal_last=[dict(marker, source="vrserver")]
+        )
+        self.assertEqual(transfer._rejections(report), set())
+        for body, timing in (
+            ("limited 512 0 0 ? ? ?", "missed"),
+            ("unavailable ? ? ? ? ? ?", "unavailable"),
+            (
+                "tail 1 0 1 other 245852999/other/unknown 245852999/other/unknown",
+                "same_ms",
+            ),
+            (
+                "tail 1 0 1 other 245853000/other/unknown 245853000/other/unknown",
+                "unrelated",
+            ),
+            (
+                "tail 2 0 2 other 245851999/other/unknown 245853000/other/unknown",
+                "unrelated",
+            ),
+            (
+                "tail 3 0 3 other 245851999/other/unknown 245853000/other/unknown",
+                "ambiguous",
+            ),
+            (
+                "tail 2 0 2 other 245852001/other/unknown 245852001/other/unknown",
+                "ambiguous",
+            ),
+        ):
+            with patch.object(
+                client, "_query", return_value="virt virt virt virt " + body
+            ):
+                window = transfer._early_window({245852}, client.platform(1))
+            self.assertEqual(window["timing"], timing)
+            self.assertNotIn("journal_exe", json.dumps(window))
+
     def test_direct_terminal_validation(self) -> None:
         for legacy in (1, 2):
             report = transfer._direct(f"passed 10 1 ? 90 3 1 2 {legacy}")
@@ -155,6 +198,167 @@ class RootAcmFixture(unittest.TestCase):
                 + b"inactive/dead/success/? " * 4
                 + (b"111111" if count > 2 and index == 1 else b"0?????")
             )
+
+
+class EarlyPlatformTests(RootAcmFixture):
+    def test_generated_rejections_and_missing_terminal_tail(self) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--display",
+            "--startup",
+            "--early-platform",
+            "--login-samples",
+            "11",
+            "--hands",
+            "--hands-on-display",
+            "--tracking",
+            "--steamvr",
+            "--platform",
+            "--sharp-panel",
+            "--aborts",
+            "--return-on-unavailable",
+            "--reboot-bootloader",
+        )
+        now = [0.0]
+
+        def answer(kind: bytes, data: bytes, cost: float = 0) -> None:
+            token = self.token(kind)
+            now[0] += cost
+            self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + data)
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            for sample in range(1, 12):
+                self.login_samples([], 1)
+                start = (sample - 1) * 30
+                self.assertEqual(now[0], start)
+                answer(
+                    b"DISPLAY",
+                    b"unknown/unknown/unknown/? " * 4
+                    + (b"?????1011" if sample == 2 else b"?????????")
+                    + b" ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                    + b"boot-tail "
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?",
+                    23 if sample == 11 else 0,
+                )
+                for slot in range(1 if sample == 11 else 6):
+                    if (sample, slot) == (9, 3):
+                        continue  # Slow second classification consumed this slot.
+                    token = self.token(b"STARTUP")
+                    self.assertEqual(now[0], start + (23 if sample == 11 else slot * 5))
+                    head = b"1-7-245852" if sample > 1 else b"0"
+                    tail = b"0"
+                    if (sample, slot) == (1, 5):
+                        tail = b"1-7-245852"
+                    if (sample, slot) >= (9, 2):
+                        tail = b"1-7-471662"
+                    if sample == 11:
+                        tail = b"1-7-500000"
+                    self.reply(
+                        b"FRICO_STARTUP_V1 "
+                        + token
+                        + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? "
+                        + head
+                        + b" "
+                        + tail
+                    )
+                    if slot == 0:
+                        if sample == 2:
+                            answer(b"HANDS", b"unknown unknown", 1)
+                        answer(b"TRACKING", b"550000 ok ok", 1)
+                    if (sample, slot) == (2, 0):
+                        answer(
+                            b"PLATFORM",
+                            b"virt virt virt virt tail 1 0 1 other 245852123/other/vrserver 245852123/other/vrserver",
+                            1,
+                        )
+                    if (sample, slot) == (9, 2):
+                        answer(
+                            b"PLATFORM",
+                            b"virt virt virt virt unavailable ? ? ? ? ? ?",
+                            7,
+                        )
+            answer(b"STEAMVR", b"boot-tail ???????")
+            answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
+            answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
+            answer(b"ABORTS", b"6 1 1 1 1 2 3 1", 7)
+            self.challenge()
+
+        def pause(delay: float) -> None:
+            if delay <= 0.05:
+                time.sleep(delay)
+            else:
+                now[0] += delay
+
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.monotonic.side_effect = lambda: now[0]
+            clock.sleep.side_effect = pause
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+        self.assertEqual(code, 1)
+        self.assertIn("Incomplete observations: early-platform 9.2", errors.getvalue())
+        lines = output.getvalue().splitlines()
+        early = [s.split(" ", 2) for s in lines if s.startswith("early-platform ")]
+        self.assertEqual([s[1] for s in early], ["2.0", "9.2", "skipped_budget"])
+        first, second, skipped = [json.loads(s[2]) for s in early]
+        self.assertEqual(first["marker_ms"], [245852])
+        self.assertEqual(first["first"], {"monotonic_us": 245852123, "class": "other"})
+        self.assertEqual(second["marker_ms"], [471662])
+        self.assertEqual(second["timing"], "unavailable")
+        self.assertEqual(skipped["marker_ms"], [500000])
+        self.assertEqual(sum(s.startswith("startup ") for s in lines), 60)
+        self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        self.assertTrue(
+            any(s.startswith("platform ") and '"matches": 0' in s for s in lines)
+        )
+        self.assertTrue(
+            any(s.startswith("aborts ") and '"perception": 1' in s for s in lines)
+        )
+        self.assertIn("root USB detached", lines[-1])
+
+    def challenge(self) -> None:
+        token = self.token(b"STATUS_BOOTLOADER")
+        self.reply(b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running")
+        command = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+        self.assertEqual(self.read(len(command)), command)
+        self.link.unlink()
+
+    def test_independent_abort_counts_unavailable(self) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--aborts", "--return-on-unavailable", "--reboot-bootloader"
+        )
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_ABORTS_V1 " + self.token(b"ABORTS") + b" unavailable")
+            self.challenge()
+
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertIn("aborts null", out.getvalue())
+        self.assertIn("Incomplete observations: aborts", err.getvalue())
+        self.assertIn("root USB detached", out.getvalue())
 
 
 class HandsWindowTests(RootAcmFixture):
@@ -1281,6 +1485,13 @@ class RootAcmTests(RootAcmFixture):
                 transfer.main([*args[:4], "--login-samples", "2"])
             with self.assertRaises(SystemExit):
                 transfer.main([*args[:3], "--direct", "--sharp-panel"])
+            for extra in (
+                ["--early-platform"],
+                ["--direct", "--aborts"],
+                ["--feed-only", "--aborts"],
+            ):
+                with self.assertRaises(SystemExit):
+                    transfer.main([*args[:3], *extra])
             for extra in (
                 ["--display"],
                 ["--hands"],
