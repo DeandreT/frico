@@ -107,6 +107,44 @@ reference pairs and the full userdata length. The target checks live links
 and stability. This reports current observations only. There is no historical
 placement, device identity or continuity claim.
 
+## Supervising a split-volume attempt
+
+`backup_supervisor.supervise` runs the same `receive` CLI in a child with
+the import roots above. Its caller supplies the authorization boundary,
+an endpoint identity check and a single launch callback. The module has
+no launcher of its own. Hold the operator lock for the entire call.
+
+Pass a `Plan` with independently approved pins, an expected physical mount
+and filesystem device number, a fresh private evidence directory, and an
+**absent** output path below a private parent on that mount. The supervisor
+creates the directory for `--output`. Keep inputs and mounts stable. The
+receiver checks the reference files and prepared image before it creates
+`attempted`. Even a refusal or interruption after that claim consumes it.
+
+`ready_by` is an absolute host monotonic deadline for preflight and handoff.
+Only the exact dedicated backup transition line permits a launch. Recheck
+the selected endpoint and receiver immediately before dispatch. Report a
+confirmed refusal separately from an uncertain launch: an uncertain sender
+may still be active. The receiver retains its own transition and wire
+deadlines. Let it finish local publication even if the device disappears.
+
+Keep `events` (wall and monotonic nanoseconds) and the separately retained
+`manifest.sha256` private. The supervisor calls `verify_backup.verify` on
+the original images and published `preserved/` using the receiver's pin,
+including on exit 2 with a verified publication. `pin_error` means the
+private pin could not be saved and synced reliably. Verification still
+uses the value in memory. Never rely on a partial pin file or substitute
+the observation copy. `event_error` independently flags event log failures.
+
+Run on the main thread. A launch callback may raise `NotDispatched` only
+before dispatch. Other launch exceptions leave the attempt uncertain and
+the receiver running. On ordinary cancellation the supervisor reaps the
+receiver before releasing control, deferring signals during pin persistence.
+Keep any completed evidence and the one-use marker. Inspect each `Outcome`
+field separately. Neither a queued receipt nor a missing endpoint confirms
+poweroff. Independent file verification establishes no source quiescence,
+historical continuity, or Android recovery.
+
 ## Results
 
 The terminal dot precedes local sync and full readback. Queuing it proves
