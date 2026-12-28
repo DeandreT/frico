@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, fs::File, io::Read};
 
 const STEM: &str = "FATAL ERROR: Expecting only to run on either SM8650 or SM8250 but got platform";
+const ENDING: &str = ". Maybe a new device to be added to the supported list?";
 
 fn class(s: &str) -> &'static str {
     match s {
@@ -69,10 +70,12 @@ fn fatal(text: &str) -> Option<&'static str> {
         return Some("empty");
     }
     let suffix = rest.strip_prefix(' ')?;
-    Some(if suffix.contains(STEM) {
+    // Only the complete literal on this row delimits the formatted model.
+    let model = suffix.strip_suffix(ENDING).unwrap_or(suffix);
+    Some(if model.contains(STEM) || model.contains(ENDING) {
         "malformed"
     } else {
-        class(suffix)
+        class(model)
     })
 }
 
