@@ -90,32 +90,59 @@ def load_recipient(directory: Path) -> rsa.RSAPrivateKey:
 
 
 def _records(
-    fd: int, key: rsa.RSAPrivateKey, deadline: float, *, paced: bool
+    fd: int,
+    key: rsa.RSAPrivateKey,
+    deadline: float,
+    *,
+    paced: bool,
+    idle: float | None = None,
 ) -> Callable[[], bytes]:
     """Read the existing reply format without issuing a request."""
     credit = WINDOW
+    progress = time.monotonic() + idle if idle is not None else deadline
+
+    def remaining() -> float:
+        return min(deadline, progress) - time.monotonic()
 
     def take(size: int) -> bytes:
-        nonlocal credit
+        nonlocal credit, progress
         data = bytearray()
         while len(data) < size:
-            left = deadline - time.monotonic()
+            left = remaining()
             count = size - len(data)
             if paced:
                 # Grant credit only when more bytes are actually required.
                 if credit == 0:
                     if left <= 0 or not select.select([], [fd], [], left)[1]:
                         raise TimeoutError("UFS acknowledgment timed out")
-                    if os.write(fd, b"\x06") != 1:
+                    if idle is not None and remaining() <= 0:
+                        raise TimeoutError("UFS acknowledgment timed out")
+                    try:
+                        written = os.write(fd, b"\x06")
+                    except BlockingIOError:
+                        if idle is None:
+                            raise
+                        continue
+                    if written != 1:
                         raise OSError("short UFS acknowledgment")
                     credit = WINDOW
-                    left = deadline - time.monotonic()
+                    left = remaining()
                 count = min(count, credit)
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 raise TimeoutError("UFS transfer timed out")
-            part = os.read(fd, count)
+            try:
+                part = os.read(fd, count)
+            except BlockingIOError:
+                if idle is None:
+                    raise
+                continue
             if not part:
                 raise EOFError("short UFS transfer")
+            if idle is not None:
+                now = time.monotonic()
+                if now >= min(progress, deadline):
+                    raise TimeoutError("UFS transfer timed out")
+                progress = now + idle
             data.extend(part)
             if paced:
                 credit -= len(part)
