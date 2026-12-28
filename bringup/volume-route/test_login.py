@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MIT
+import ctypes as c
+import errno
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import login
+import supervisor
+
+
+class Session(unittest.TestCase):
+    def setUp(self) -> None:
+        self.env = {}
+        self.fields = {
+            "is_active": 1,
+            "is_remote": 0,
+            "get_uid": 1000,
+            "get_vt": 1,
+            "get_tty": b"tty1",
+            "get_class": b"user",
+            "get_type": b"tty",
+            "get_seat": b"seat0",
+        }
+        self.ids = [b"c3", b"c3"]
+        self.buffers = []
+        self.api = Mock()
+        self.enterContext(patch.object(login.c, "CDLL", return_value=self.api))
+        self.sd = login.Login()
+        self.api.sd_pid_get_session.side_effect = self.caller
+        for name in self.fields:
+            getattr(self.api, "sd_session_" + name).side_effect = (
+                lambda sid, *out, name=name: self.field(name, sid, *out)
+            )
+        self.enterContext(patch.object(login.os, "getuid", return_value=1000))
+        self.enterContext(patch.object(login.os, "geteuid", return_value=1000))
+        self.enterContext(patch.object(login.os, "ttyname", return_value="/dev/tty1"))
+        self.enterContext(patch.object(login.os, "access", return_value=True))
+        self.paths = self.enterContext(patch.object(login, "Path"))
+        self.node = self.paths.return_value
+        self.node.resolve.return_value = self.node
+        self.node.lstat.return_value = SimpleNamespace(st_uid=1000, st_mode=0o40700)
+        self.node.read_text.side_effect = [
+            "tty1\n",
+            "CapEff: 0\nCapPrm: 0\nCapAmb: 0\n",
+        ] * 40
+
+    def assign(self, out: object, value: int | bytes | None) -> int:
+        if isinstance(value, int) and value < 0:
+            return value
+        if isinstance(value, bytes):
+            buf = c.create_string_buffer(value)
+            self.buffers.append(buf)
+            c.cast(out, c.POINTER(c.c_char_p))[0] = c.cast(buf, c.c_char_p)
+        elif value is not None:
+            c.cast(out, c.POINTER(c.c_uint))[0] = value
+        return 0
+
+    def caller(self, pid: int, out: object) -> int:
+        self.assertEqual(pid, 0)
+        return self.assign(out, self.ids.pop(0))
+
+    def field(self, name: str, sid: bytes, *out: object) -> int:
+        self.assertEqual(sid, b"c3")
+        value = self.fields[name]
+        return self.assign(out[0], value) if out else value
+
+    def refuse(self, original: str | None = None) -> None:
+        before = self.env.copy()
+        with self.assertRaises((ValueError, OSError)):
+            login.validate(self.sd, self.env, original)
+        self.assertEqual(before, self.env)
+
+    def test_missing_or_matching_id(self) -> None:
+        for initial in (
+            {},
+            {"XDG_SESSION_ID": "c3", "XDG_RUNTIME_DIR": "/run/user/1000"},
+        ):
+            self.ids = [b"c3", b"c3"]
+            self.assertEqual(login.validate(self.sd, initial), "c3")
+            self.assertEqual(initial["XDG_SESSION_ID"], "c3")
+            self.assertEqual(initial["XDG_RUNTIME_DIR"], "/run/user/1000")
+            self.assertEqual(initial["XDG_SEAT"], "seat0")
+        self.assertEqual(self.api.free.call_count, 12)
+
+    def test_absent_or_changed_caller(self) -> None:
+        self.env["XDG_SESSION_ID"] = "c3"
+        for ids in (
+            [-errno.ENODATA],
+            [-errno.EACCES],
+            [None],
+            [b""],
+            [b"../other"],
+            [b"c3", b"c4"],
+        ):
+            self.ids = ids
+            self.refuse()
+        self.ids = [b"c3"]
+        self.refuse("c4")
+
+    def test_conflict(self) -> None:
+        for key, value in (
+            ("SESSION_ID", ""),
+            ("SESSION_ID", "c4"),
+            ("RUNTIME_DIR", "/tmp"),
+            ("VTNR", "2"),
+            ("SESSION_TYPE", "x11"),
+            ("SEAT", "seat1"),
+            ("SESSION_CLASS", "manager"),
+        ):
+            self.env = {"XDG_" + key: value}
+            self.ids = [b"c3"]
+            self.refuse()
+
+    def test_session_properties(self) -> None:
+        for key, old in self.fields.items():
+            for bad in (-errno.EIO, int(not old) if isinstance(old, int) else b"wrong"):
+                with self.subTest(key=key, bad=bad):
+                    self.ids = [b"c3"]
+                    self.fields[key] = bad
+                    self.refuse()
+            self.fields[key] = old
+
+    def test_local_and_runtime(self) -> None:
+        for uid, mode in ((0, 0o40700), (1000, 0o40755), (1000, 0o120700)):
+            self.node.lstat.return_value = SimpleNamespace(st_uid=uid, st_mode=mode)
+            self.refuse()
+        self.node.lstat.return_value = SimpleNamespace(st_uid=1000, st_mode=0o40700)
+        self.node.resolve.return_value = Path("/elsewhere")
+        self.refuse()
+        self.node.resolve.return_value = self.node
+        login.os.access.return_value = False
+        self.refuse()
+        login.os.access.return_value = True
+        self.node.read_text.side_effect = ["tty2\n", "tty1\n", "CapEff: 1\n"]
+        self.refuse()
+        self.refuse()
+        self.api.sd_pid_get_session.assert_not_called()
+
+    def test_missing_runtime(self) -> None:
+        self.node.lstat.side_effect = FileNotFoundError()
+        self.refuse()
+        self.api.sd_pid_get_session.assert_not_called()
+
+    def test_worker_exports_only_verified_session(self) -> None:
+        def access() -> None:
+            self.assertEqual(supervisor.os.environ["XDG_SESSION_ID"], "c3")
+            self.assertEqual(supervisor.os.environ["XDG_RUNTIME_DIR"], "/run/user/1000")
+            raise PermissionError(errno.EACCES, "generated")
+
+        with (
+            patch.object(supervisor.os, "environ", {}),
+            patch.object(supervisor.signal, "signal"),
+            patch.object(supervisor.signal, "alarm"),
+            patch.object(supervisor.time, "sleep"),
+            patch.object(supervisor, "processes", return_value={}),
+            patch.object(supervisor, "Path") as path,
+            patch.object(supervisor, "log") as log,
+            patch.object(supervisor, "preflight", side_effect=access),
+            patch.object(supervisor.sp, "Popen") as spawn,
+        ):
+            path.return_value.read_text.return_value = ""
+            self.assertEqual(supervisor.main(), 1)
+            log.assert_any_call("incomplete", "access", "PermissionError", errno.EACCES)
+            spawn.assert_not_called()
+
+    def test_worker_stops_before_access(self) -> None:
+        self.ids = [-errno.ENODATA]
+        with (
+            patch.object(supervisor.signal, "signal"),
+            patch.object(supervisor.signal, "alarm"),
+            patch.object(supervisor.time, "sleep"),
+            patch.object(supervisor, "processes", return_value={}),
+            patch.object(supervisor, "Path") as path,
+            patch.object(supervisor, "log") as log,
+            patch.object(supervisor, "preflight") as access,
+            patch.object(supervisor.sp, "Popen") as spawn,
+        ):
+            path.return_value.read_text.return_value = ""
+            self.assertEqual(supervisor.main(), 1)
+            log.assert_any_call(
+                "incomplete",
+                "session",
+                "OSError",
+                f"sd_pid_get_session:{errno.ENODATA}",
+            )
+            access.assert_not_called()
+            spawn.assert_not_called()
