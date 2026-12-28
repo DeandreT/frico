@@ -2,8 +2,8 @@
 """Full generated recovery only. No input media, device or saved-image arguments."""
 
 import argparse
-from collections.abc import Callable
-from contextlib import chdir
+from collections.abc import Callable, Generator
+from contextlib import chdir, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -59,18 +59,58 @@ class Timings:
     def __init__(self) -> None:
         self.longest = 0.0
         self.scans: list[float] = []
+        self.forward = installer.send
+        self.chunks = self.payload = 0
+
+    def send(self, fd: int, data: bytes) -> None:
+        self.forward(fd, data)
+        # Only page-aligned payloads reach this size. Exclude contact and ACK
+        # messages, and never count an interrupted send as a completed chunk.
+        if len(data) >= 4096:
+            self.chunks += 1
+            self.payload += len(data)
+
+    @contextmanager
+    def phase(self, name: str) -> Generator[None, None, None]:
+        start = time.monotonic()
+        print("starting", name, flush=True)
+        outcome = "failed"
+        try:
+            with (
+                patch.object(installer, "select", self),
+                patch.object(installer, "send", self.send),
+            ):
+                yield
+            outcome = "completed"
+        finally:
+            print(
+                "phase",
+                name,
+                outcome,
+                "elapsed",
+                time.monotonic() - start,
+                "max writable wait",
+                self.longest,
+                "7200s reads",
+                self.scans,
+                "completed installer chunks/bytes",
+                self.chunks,
+                self.payload,
+                flush=True,
+            )
 
     def select(
         self, reads: list[int], writes: list[int], errors: list[int], timeout: int
     ) -> tuple[list[int], list[int], list[int]]:
         started = time.monotonic()
-        result = select.select(reads, writes, errors, timeout)
-        elapsed = time.monotonic() - started
-        if writes:
-            self.longest = max(self.longest, elapsed)
-        if reads and timeout == 7200:
-            self.scans.append(round(elapsed, 3))
-        return result
+        try:
+            return select.select(reads, writes, errors, timeout)
+        finally:
+            elapsed = time.monotonic() - started
+            if writes:
+                self.longest = max(self.longest, elapsed)
+            if reads and timeout == 7200:
+                self.scans.append(round(elapsed, 3))
 
 
 def span(path: Path, offset: int, length: int) -> bytes:
@@ -256,24 +296,10 @@ def series(kernel: Path, helper: Path) -> None:
         exchange: Callable[[socket.socket], None] | None = None,
         public: bytes = b"",
     ) -> str:
-        start = time.monotonic()
-        print("starting", phase, flush=True)
-        waits = Timings()
-        with patch.object(installer, "select", waits):
-            log = guest.boot(
+        with Timings().phase(phase):
+            return guest.boot(
                 kernel, helper, phase, files, ids, exchange, public, full=True
             )
-        print(
-            phase,
-            "elapsed",
-            time.monotonic() - start,
-            "max writable wait",
-            waits.longest,
-            "long scan waits (including contacts)",
-            waits.scans,
-            flush=True,
-        )
-        return log
 
     tail = span(DATA, PREFIX, TOTAL - PREFIX)
     for phase in ("stage", "boot"):
@@ -315,9 +341,12 @@ def series(kernel: Path, helper: Path) -> None:
     reports = []
 
     def observe(peer: socket.socket) -> None:
-        reports.append(
-            measure.exchange(peer.fileno(), root, request, GEOMETRY.read_bytes())
-        )
+        geometry = GEOMETRY.read_bytes()
+        start = time.monotonic()
+        try:
+            reports.append(measure.exchange(peer.fileno(), root, request, geometry))
+        finally:
+            print("protected exchange elapsed", time.monotonic() - start, flush=True)
 
     run(
         "measure",
@@ -340,6 +369,7 @@ def series(kernel: Path, helper: Path) -> None:
     )
     boot_equal(True)
     guest.BASELINE.write_bytes(request + report)
+    print("verified detached MSR1", flush=True)
     baseline = sha(request + report)
     disk.retain()
     op = whole_return.Operation(
@@ -378,6 +408,7 @@ def series(kernel: Path, helper: Path) -> None:
     )
     require(span(DRIVES[0], MIB, TOTAL) == data.original, "detached userdata")
     boot_equal(True)
+    print("verified detached userdata", flush=True)
     final = final_boot.prepare(
         IMAGES.resolve(), SAVED.resolve(), Path.cwd(), FRAME, pins
     )
@@ -399,6 +430,7 @@ def series(kernel: Path, helper: Path) -> None:
             "cold partition comparison",
         )
         boot_equal(state == "Paired")
+        print("verified cold", state, flush=True)
 
     cold("Paired")
     fresh = os.urandom(32)
