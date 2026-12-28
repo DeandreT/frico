@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Supervise the isolated loader test independently of its start job
+DefaultDependencies=no
+ConditionKernelCommandLine=systemd.unit=displayless-control.service
+Conflicts=shutdown.target
+Before=shutdown.target
+SuccessAction=reboot
+FailureAction=reboot
+JobTimeoutSec=1240
+JobTimeoutAction=reboot
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1220
+TimeoutStopSec=10
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStart=/usr/bin/python3 -IBu /usr/libexec/displayless-control.py supervise
