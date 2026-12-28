@@ -1,0 +1,9 @@
+[package]
+name = "phoenix-ram-cooling"
+version = "0.1.0"
+edition = "2024"
+license = "MIT AND Unlicense"
+publish = false
+
+[dev-dependencies]
+libc = "=0.2.191"
