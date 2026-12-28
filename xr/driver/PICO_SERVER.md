@@ -77,6 +77,102 @@ Require `FINISH 0` as well as the appropriate pass marker. QEMU poweroff
 alone does not establish success. These two boots allow the server to exit
 on its own.
 
+## Native pose coverage without a compositor
+
+Use two separate private boots with the same approved driver, repaired
+Basalt, tuning and stock runtime. Use the setup above through the session
+script, omitting the action observer and its optional flags. Install
+`tests/native_pose.py` as `/run/native_pose.py`. The session then starts
+only the direct server and a public ARM64 background client. Use a fresh
+tmpfs home and runtime directory per boot. Leave SLAM enabled in both.
+
+For the sparse input, export just `xr/driver/tests/camera_scene.rs`,
+`xr/driver/tests/camera_capture.c` and `rust/src/bin/vit/scene.rs` from
+`291c301c8ab3fdb25f7673404c0f8171d5d56be4` into a private directory
+`$sparse`, preserving paths. Use the existing SDK and absolute `$tests`
+and `$run` paths. In a fresh private build directory:
+
+```bash
+mkdir -p tree/invented/mav0/cam{0,1,2,3}
+rustc +nightly -Zthreads=4 -C link-arg=-fuse-ld=mold --edition=2024 -O \
+    "$sparse/xr/driver/tests/camera_scene.rs" -o scene
+./scene aligned
+mkdir -p "$T/add/usr/share/qcom/pico4/calibration"
+mv tree/invented "$T/add/usr/share/qcom/pico4/calibration/pvr"
+cc=(zig cc -target aarch64-linux-gnu.2.39 -fPIC -O2 -I"$SDK/pico4-monado" -I"$SDK")
+"${cc[@]}" "$tests/native_pose.c" -ldl -o "$run/native"
+echo '{ global: pico4_cam_*; pico4_ssc_*; pico4_station_*; local: *; };' >exports
+"${cc[@]}" -Dpico4_ssc_read=fixture_read -c "$tests/pico_sensors.c" -o rotation.o
+"${cc[@]}" -shared -Wl,--version-script=exports "$tests/native_sensor_trace.c" \
+    rotation.o -o rotation.so
+"${cc[@]}" -Dpico4_ssc_read=unused_rotation_read -c "$tests/pico_sensors.c" -o station.o
+"${cc[@]}" -DALIGNED -Dpico4_ssc_read=fixture_read -Dpico4_cam_next=fixture_next \
+    -c "$sparse/xr/driver/tests/camera_capture.c" -o camera.o
+"${cc[@]}" -DALIGNED -shared -Wl,--version-script=exports \
+    "$tests/native_sensor_trace.c" station.o camera.o -o moving.so
+```
+
+First install `rotation.so` as `$run/sensors.so` with no views or moving
+flag. Require actual camera startup failure and changing native rotation.
+For the second boot replace the preload with `moving.so`, install
+`tree/views` as `$T/add/views` and create `$T/add/moving`. Keep all paths
+traversable by the guest user. Before packing each arm, extend
+`$run/driver.sha256` with verified absolute guest paths for the selected
+preload, `libbasalt.so.2.0.1`, tuning file, and the stock `vrserver`,
+`libopenvr_api.so` and `vrclient.so` under `/opt/steamvr/bin/linuxarm64`.
+
+Read the native tuple as class, connected, valid, tracking result. The
+client requests raw space at zero prediction. Keep complete matrices and
+velocities in guest memory only. The scorer checks the IMU clock and
+excludes queries near changes of state, stale IMU samples, missing data
+and long calls. `fusion_pose.csv` begins with the request and log times in
+monotonic nanoseconds. The prediction lead applies to the history lookup;
+the logged request remains unshifted. Position expires relative to the
+accepted image timestamp in `fusion_slam.csv`.
+
+Require both tracked and held observations following each of at least two
+distinct accepted updates. Missing overlap is inconclusive even if every
+native query returned the same result. Inspect the status distribution
+separately from `NATIVE coverage and lifecycle complete`, client and server
+exit codes, cleanup markers and `FINISH 0`. No inference about a rendered
+frame follows from this background client.
+
+### Optional synthetic VIT measurement input
+
+Use a separate moving guest for this discriminator. It exercises the
+driver's real fusion, pose adapter and native application path with known
+measurements. It cannot measure image estimation or Basalt performance.
+Keep the sparse camera and IMU transport as above, but omit Basalt, its
+links, tuning and corresponding checksum entries in this guest only.
+Use the [pinned public VIT header](BASALT_VIT.md) at `$SDK/vit_interface.h`.
+Compile `camera.o` and `station.o` as above, then:
+
+```bash
+"${cc[@]}" -DALIGNED -DMEASUREMENT_INPUT -shared -Wl,--version-script=exports \
+    "$tests/native_sensor_trace.c" station.o camera.o -o "$run/sensors.so"
+"${cc[@]}" -shared -pthread "$tests/measurement_vit.c" -o "$run/measurement_vit.so"
+python3 -IB "$tests/measurement_input.py" >"$run/measurements.txt"
+```
+
+Include both new inputs and the native observer in the guest checksum
+list. Only the presence of the test provider alongside the native fixture
+opts into this path. The server receives `VIT_SYSTEM_LIBRARY_PATH` pointing
+to the separate measurement library. The driver's external tracker banner
+still says Basalt; verify the mapped library and the provider's own trace.
+
+The provider reads an independent trajectory file. Its first received IMU
+timestamp anchors the measurement clock. It releases rows after 40 ms of
+sensor time, every 250 ms except for gaps from 5 to 6.5 s and 8.5 to 10 s.
+Translation starts at 6.5 s along raw Z at 0.03 m/s. The provider counts
+images but never derives pose from pixels. It has no application interface.
+
+Check the measurement sequence against the driver's accepted timestamps
+and transformed positions. Require repeated eligible queries before and
+after expiry and after each reacquisition. Exclusions count the first
+failed check per query. Invalid times are relative to the supplied 200th
+gyro sample, not proof that the driver processed that sample at that time.
+The fixed schedule does not change the runtime clock or the overlap gates.
+
 ## Explicit stop with a live background client
 
 Use another fresh synthetic hardware tree. Before packing it, run:
