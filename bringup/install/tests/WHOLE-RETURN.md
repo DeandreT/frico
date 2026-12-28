@@ -29,17 +29,40 @@ witness in the [ARM64 comparison](RETURN-READER.md) is absent from MSR1.
 The receiver expects independently provisioned hashes of the approved
 wire table, context and retained observation, the original whole digest,
 the exact capacity and expected links. These are local inputs, never
-chosen by the sender on the socket. The existing `FRICOI01` chunk table
-and fresh session key authenticate delivery of the original bytes. They
-do not authenticate the local evidence or grant permission to use it.
+chosen by the sender on the socket. `FRICOU01` uses the staging table
+layout with a distinct magic and role zero. Ordinary plan parsing and
+feeding reject it. Only the return receiver translates the checked table
+for the shared chunk decoder. Staging and boot tables cannot enter return.
 Keep all inputs private, stable and bound to the same operation.
+
+## Contact during long reads
+
+Both ends assemble `FRICOU01 || SHA256(table) || SHA256(boot context) ||
+SHA256(plan and MSR1) || original SHA256 || six links || LE64(capacity)`.
+The pinned measurement includes the five-pin binding and cut. The first
+ordinary challenge exchange authenticates this fixed record before any
+full scan. Subsequent exchanges append that first target nonce and one
+of `claim`, `exclude`, `body`, `release` to the record, in order. Each
+uses fresh host and target randomness and the existing hello/write tags.
+Only the release exchange supplies the terminal verified tag, sent after
+final readback. No intermediate exchange acknowledges persisted bytes.
+
+The host may queue a greeting during each scan. It waits up to 7,200
+seconds of silence for that phase's challenge and for final readback.
+It sends no body until the exclusion readback passes. The receiver
+rejects a phase taking 30 seconds or more from starting the exchange,
+including receipt and verification of the first chunk for displacement.
+The adapter must bound blocking I/O separately. Disconnect after a valid
+response can still race its write. Missing receipt remains unknown.
+Ordinary install and boot retain their original greeting, write and
+receipt deadlines.
 
 ## Receiver ordering
 
 The engine checks the live inventory and placement, holds read-only boot
 and companion descriptors, and compares their complete contents. It
 checks the guarded ext4 identity and remeasures all eight MSR1 fields
-before the session and again on the authenticated writable claim.
+after initial contact and again on the authenticated writable claim.
 Only userdata can be selected. A guarded header with a different body
 does not suffice.
 
@@ -69,31 +92,44 @@ availability, filesystem health or startup.
 ## Generated native check
 
 Use the [host prerequisites](RETURN-READER.md), including the paired
-offline verifier and absolute Python import roots, plus a private `WORK`.
+offline verifier and absolute Python import roots, plus a fresh private
+`WORK`. Run from the repository root. Build the adapter in a disposable
+copy of the #1071 UFS sources; its feature-independent example calls
+`measurement::Request` with regular files and substitutes the quiet checks.
 No guest kernel, firmware or device is used.
 
 ```bash
+git archive e8e0f470 bringup/ufs bringup/power/ram | tar -x -C "$WORK"
+cp bringup/install/tests/whole/observer.rs "$WORK/bringup/ufs/examples/return_observer.rs"
+cargo +nightly build --locked --offline --release --example return_observer \
+  --manifest-path "$WORK/bringup/ufs/Cargo.toml" --target-dir "$WORK/observer"
+export RETURN_OBSERVER="$WORK/observer/release/examples/return_observer"
+export PYTHONPATH="$PWD/bringup/install:$WORK/bringup/ufs:$PYTHONPATH"
 TMPDIR="$WORK" cargo +nightly nextest run --locked --offline --release \
   --manifest-path bringup/install/Cargo.toml --target-dir "$WORK/target" \
   --test return_order --run-ignored ignored-only -E 'test(=whole::first_return)'
 ```
 
 The test runs authenticated staging and final boot installation, writes
-a generated file through offline ext4 tools, then encodes an independent
-closed-file baseline. It uses the six roles and scaled 69,017,600-byte
-extent of the ARM64 comparison, with separate partition files and no GPT
-or controller. It checks an interruption after one transmitted chunk and
+a generated file through offline ext4 tools, then checks the real protected
+MSR1 exchange against a closed-file oracle. The generated request uses
+the fixture's authenticated installation receipt. The six files include
+a 64 MiB prefix followed by the full 69,017,600-byte tail (sixteen full
+chunks and a partial chunk). There is no GPT or controller. It checks
+contact loss at each transition, host expiry, a delayed valid response,
+an interruption after one transmitted chunk and
 one local zero chunk, readback faults, lost exclusion, reference drift,
 lost reply and acknowledged completion. Each fault starts from its own
 copy of the retained used bytes.
 
 Production integration still needs trusted operation provisioning,
-independent RAM entry, exclusive live claims across reopens, cache
-invalidation on the real storage path, power and cooling supervision,
-and compatible deadlines. In particular the initial scan precedes the
-greeting and further full scans precede payload consumption. The normal
-90-second greeting and 180-second writable waits are unqualified for
-those scans. A regular-file sync and reopen cannot establish power-loss
+independent RAM entry, power and cooling supervision and measured timing.
+A target must prevent other opens, writes, mounts and remapping throughout
+all scans and descriptor changes. Per-open exclusivity ends at close;
+the adapter needs continuous custody and must revalidate identity and
+extent on every reopen. After sync it must invalidate the relevant cache
+before close and ensure the new reader sees storage. Abort on any failure.
+A regular-file sync and reopen cannot establish power-loss
 durability. Restart after displacement, first-install loss, mixed boot and
 post-return boot transition need separate handling. The saved images
 exclude Android `metadata` and `persist`.

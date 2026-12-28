@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Only the generated, private directory created by whole_return.rs."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -9,12 +10,15 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 import installer
 from installer import sha
+import measure
 import preserve
 from provision import file_hash
+import receive
 import return_reader_guest as f
 from state_spec import parse
 from whole_return import Operation, Prepared, prepare
@@ -78,8 +82,7 @@ def baseline() -> None:
         file_hash(Path("state.spec")),
         Path("boot.receipt").read_text(),
     ]
-    # Encode the observer candidate's exact plan + MSR1, from independent
-    # closed-file reads. The tag identifies this measurement, not the unit.
+    # Compare the actual observer output against independent closed-file reads.
     refs = b"".join(
         struct.pack(
             "<Q32s", Path(role).stat().st_size, bytes.fromhex(file_hash(Path(role)))
@@ -112,7 +115,25 @@ def baseline() -> None:
         LINKS,
         f.TOTAL,
     )
-    REPORT.write_bytes(request + report + b"".join(map(sha, fields)))
+    Path("measure.plan").write_bytes(request)
+    recipient = Path("recipient")
+    recipient.mkdir(mode=0o700)
+    receive.prepare(recipient)
+    local, remote = socket.socketpair()
+    with (
+        local,
+        remote,
+        subprocess.Popen(
+            [os.environ["RETURN_OBSERVER"]], stdin=remote.fileno()
+        ) as child,
+    ):
+        remote.close()
+        observed = measure.exchange(
+            local.fileno(), recipient, request, GEOMETRY.read_bytes()
+        )
+        assert child.wait(timeout=10) == 0
+    assert observed == report + b"".join(map(sha, fields))
+    REPORT.write_bytes(request + observed)
     f.save(
         "retained",
         dict(
@@ -158,7 +179,16 @@ def baseline() -> None:
     assert prepared.wire[
         installer.HEADER.size + 32 : installer.HEADER.size + 64
     ] == bytes(32)
-    assert prepared.wire[-32:] == sha(used[f.SIZE :])
+    assert prepared.wire[-32:] == sha(used[-1_908_736:])
+    for boot, restore in ((False, False), (True, False), (True, True)):
+        try:
+            installer.feed(
+                -1, prepared.source, prepared.wire, bytes(32), boot, restore=restore
+            )
+        except ValueError as error:
+            assert str(error) == "installer operation or payload mismatch"
+        else:
+            raise AssertionError("return accepted for ordinary role")
     assert parse(Path("state.spec").read_bytes()).prefix == f.SIZE
 
 
@@ -183,20 +213,67 @@ def checked(op: Operation) -> Prepared:
 def stream(case: str) -> None:
     prepared = checked(operation())
     assert prepared.wire == Path("wire").read_bytes()
-    with socket.socket(fileno=0) as peer:
+    authenticate = installer.authenticate
+    if case == "mismatch":
+        prepared = replace(
+            prepared,
+            measurement=prepared.measurement[:-1]
+            + bytes([prepared.measurement[-1] ^ 1]),
+        )
+    release = None
+
+    def contact(
+        fd: int, key: bytes, raw: bytes, check: Callable[[], None], timeout: int = 90
+    ) -> tuple[bytes, bytes]:
+        nonlocal release
+
+        def respond() -> None:
+            check()
+            if case.startswith("drop-") and raw.endswith(case[5:].encode()):
+                raise ConnectionAbortedError
+            if case == "late" and raw.endswith(b"exclude"):
+                time.sleep(31)
+
+        assert timeout == (90 if len(raw) == 150 else 7200)
+        if raw.endswith(b"release"):
+            release = sha(raw)
+        if case == "expired" and raw.endswith(b"exclude"):
+            timeout = 0
+        return authenticate(fd, key, raw, respond, timeout)
+
+    with (
+        socket.socket(fileno=0) as peer,
+        patch.object(installer, "authenticate", contact),
+    ):
         try:
             prepared.send(peer, Path("return.key").read_bytes())
-        except (BrokenPipeError, ConnectionResetError, EOFError):
-            assert case != "success"
+        except TimeoutError:
+            assert case == "expired"
             return
-        assert case == "success"
-        Path("data.receipt").write_text(sha(prepared.wire).hex())
+        except ValueError as error:
+            assert case == "mismatch" and str(error) == "wrong installer plan"
+            return
+        except ConnectionAbortedError:
+            assert case.startswith("drop-")
+            return
+        except (BrokenPipeError, ConnectionResetError, EOFError):
+            assert case not in (
+                "success",
+                "expired",
+                "mismatch",
+            ) and not case.startswith("drop-")
+            return
+        assert case == "success" and release is not None
+        Path("data.receipt").write_text(release.hex())
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     assert Path("generated-only").is_file() and not HERE.stat().st_mode & 0o077
-    with patch.object(preserve, "CAPACITY", f.TOTAL):
+    with (
+        patch.object(f, "TOTAL", f.SIZE + 69_017_600),
+        patch.object(preserve, "CAPACITY", f.TOTAL),
+    ):
         match sys.argv[1]:
             case "setup":
                 setup()

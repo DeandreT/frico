@@ -47,14 +47,41 @@ class Prepared:
             raise ValueError("expected private socket")
         peer.setblocking(False)
         self.unchanged()
-        installer.feed(
-            peer.fileno(),
-            self.source,
-            self.wire,
-            key,
-            False,
-            before_write=self.unchanged,
+        fd = peer.fileno()
+        if not self.wire.startswith(b"FRICOU01\x00") or len(key) != 32:
+            raise ValueError("expected whole-userdata return")
+        total = self.stamp.st_size
+        operation = (
+            b"FRICOU01"
+            + installer.sha(self.wire)
+            + installer.sha(self.context)
+            + installer.sha(self.measurement)
+            + self.original
+            + self.measurement[292:298]
+            + struct.pack("<Q", total)
         )
+        with _regular(self.source, total) as source:
+
+            def check() -> None:
+                self.unchanged()
+                if not os.path.samestat(os.fstat(source.fileno()), self.stamp):
+                    raise ValueError("wrong saved userdata")
+
+            nonce, _ = installer.authenticate(fd, key, operation, check)
+
+            # Each request may sit queued during a scan. Only a response to
+            # the fresh target challenge can authorize the named transition.
+            def contact(phase: bytes) -> bytes:
+                return installer.authenticate(
+                    fd, key, operation + nonce + phase, check, 7200
+                )[1]
+
+            contact(b"claim")
+            contact(b"exclude")
+            contact(b"body")
+            installer.send_chunks(fd, source, self.wire, total)
+            receipt = contact(b"release")
+            installer.finish(fd, receipt)
 
     def unchanged(self) -> None:
         now = self.source.lstat()
@@ -153,7 +180,7 @@ def prepare(
     ):
         raise ValueError("ambiguous baseline or changed tail")
     # The existing raw table is only a transport. It cannot convey admission.
-    wire = installer.plan(source, False, geometry, identity)
+    wire = b"FRICOU01" + installer.plan(source, False, geometry, identity)[8:]
     result = Prepared(wire, context, raw, original, source, stamp)
     result.unchanged()
     return result

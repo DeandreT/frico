@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 const SIZE: usize = 64 << 20;
 const END: usize = SIZE - 4096;
-const TOTAL: usize = SIZE + 1_908_736;
+const TOTAL: usize = SIZE + 69_017_600;
 const CUT: usize = BLOCK * 2;
 const LINKS: [u8; 6] = [2, 0, 3, 1, 5, 4];
 const NAMES: [&str; 6] = ["userdata", "recovery", "dtbo", "vbmeta", "boot", "other"];
@@ -33,7 +33,7 @@ fn connect(
     let key = hash(&noise(32));
     fs::write(dir.join(format!("{name}.key")), key)?;
     let (socket, client) = UnixStream::pair()?;
-    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(45)))?;
     socket.set_write_timeout(Some(Duration::from_secs(30)))?;
     let child = peer(dir, phase)
         .stdin(Stdio::from(OwnedFd::from(client)))
@@ -141,7 +141,7 @@ struct Link<'a> {
 }
 impl Read for Link<'_> {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        if self.fault == "cut" && self.received == 33 + 32 + BLOCK {
+        if self.fault == "cut" && self.received == 4 * (33 + 32) + BLOCK {
             return Ok(0);
         }
         let n = self.socket.read(data)?;
@@ -151,7 +151,7 @@ impl Read for Link<'_> {
 }
 impl Write for Link<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.sent == b"FRICO_INSTALL_V1\n".len() + 96 {
+        if self.sent == 5 * (b"FRICO_INSTALL_V1\n".len() + 96) {
             self.reply_attempted = true;
             if self.fault == "lost" {
                 return Err(io::ErrorKind::BrokenPipe.into());
@@ -207,7 +207,7 @@ fn first_return() -> io::Result<()> {
     };
     assert_eq!(hash(&originals), pins.original);
     let physical = 113_885_650_944usize;
-    assert_eq!(physical - (106 << 30), TOTAL);
+    assert_eq!(physical - (106 << 30), TOTAL - SIZE);
     assert_eq!(physical.div_ceil(BLOCK), 27_153);
     assert_eq!(physical % BLOCK, TOTAL % BLOCK);
     assert_eq!(physical % (1 << 20), TOTAL % (1 << 20));
@@ -219,6 +219,26 @@ fn first_return() -> io::Result<()> {
         context: &context,
         measurement: &measurement,
     };
+    assert!(Plan::parse(&wire).is_err());
+    for raw in [read("userdata.plan"), read("boot.plan"), context.clone(), {
+        let mut staging = wire.clone();
+        staging[..8].copy_from_slice(b"FRICOI01");
+        staging
+    }] {
+        let ordinary = Pins {
+            wire: hash(&raw),
+            ..pins
+        };
+        let candidate = Return {
+            pins: &ordinary,
+            wire: &raw,
+            ..op
+        };
+        let err = candidate
+            .session(&make(""), &mut io::Cursor::new(Vec::new()), &[0; 32])
+            .unwrap_err();
+        assert_eq!(err.to_string(), "return purpose");
+    }
     let refuse = |files: &Files<'_>, expected: &str| {
         let error = op
             .session(files, &mut io::Cursor::new(Vec::new()), &[0; 32])
@@ -235,11 +255,33 @@ fn first_return() -> io::Result<()> {
         *damaged.last_mut().unwrap() ^= 1;
         fs::write(&original, damaged)?;
         fs::set_permissions(&original, fs::Permissions::from_mode(0o400))?;
-        refuse(&make(""), "boot or companion drift");
+        let (mut socket, mut child, key) = connect(dir, "drift", "return")?;
+        let files = make("");
+        let err = op.session(&files, &mut socket, &key).unwrap_err();
+        drop(socket);
+        assert!(child.wait()?.success());
+        assert_eq!(err.to_string(), "boot or companion drift");
+        assert_eq!(files.opens.get(), 0);
         fs::rename(held, original)?;
     }
     for case in [
-        "pins", "changed", "arm", "survivor", "cut", "sync", "body", "lost-arm", "final", "lost",
+        "mismatch",
+        "drop-claim",
+        "drop-exclude",
+        "drop-body",
+        "drop-release",
+        "expired",
+        "late",
+        "pins",
+        "changed",
+        "arm",
+        "survivor",
+        "cut",
+        "sync",
+        "body",
+        "lost-arm",
+        "final",
+        "lost",
         "success",
     ] {
         eprintln!("generated first return: {case}");
@@ -283,6 +325,25 @@ fn first_return() -> io::Result<()> {
             assert_eq!(hash(&read(name)), hash(expected));
         }
         match case {
+            "mismatch" | "drop-claim" | "drop-exclude" | "expired" | "late" => {
+                assert!(actual == before);
+                assert_eq!(files.flushes.get(), 0);
+                if case == "late" {
+                    assert_eq!(result.unwrap_err().to_string(), "stale return contact");
+                }
+            }
+            "drop-body" | "drop-release" => {
+                let expected = if case == "drop-body" {
+                    &baseline
+                } else {
+                    &originals
+                };
+                assert!(
+                    actual[..END] == expected[..END]
+                        && actual[END..SIZE] == [b'X'; 4096]
+                        && actual[SIZE..] == expected[SIZE..]
+                );
+            }
             "pins" | "changed" => {
                 assert_eq!(files.opens.get(), 0);
                 assert!(actual == before);

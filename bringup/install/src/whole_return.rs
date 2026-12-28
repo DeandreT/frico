@@ -8,10 +8,12 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
+use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
 const ARMED: [u8; PAGE] = [b'X'; PAGE];
 const CHUNK: u64 = BLOCK as u64;
+const CONTACT: Duration = Duration::from_secs(30);
 
 fn read_only(file: File) -> io::Result<File> {
     // SAFETY: F_GETFL takes only the live file descriptor.
@@ -31,6 +33,18 @@ pub struct Pins {
     pub original: Hash,
     pub links: [u8; 6],
     pub total: u64,
+}
+
+impl Pins {
+    fn operation(&self) -> Vec<u8> {
+        let mut raw = b"FRICOU01".to_vec();
+        for digest in [self.wire, self.context, self.measurement, self.original] {
+            raw.extend(digest);
+        }
+        raw.extend(self.links);
+        raw.extend(self.total.to_le_bytes());
+        raw
+    }
 }
 
 pub struct Return<'a> {
@@ -141,6 +155,7 @@ fn each_measurement_field_is_required() -> io::Result<()> {
 
 // One verified plan chunk per write. The withheld page can contain zeros.
 struct Body<'a> {
+    authorized: Instant,
     disk: &'a File,
     prefix: u64,
     at: u64,
@@ -149,6 +164,9 @@ struct Body<'a> {
 
 impl Write for Body<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.at == 0 {
+            require(self.authorized.elapsed() < CONTACT, "stale first chunk")?;
+        }
         let next = self.at + data.len() as u64;
         let bytes = if self.at < self.prefix && next > self.prefix - PAGE as u64 {
             require(next == self.prefix && data.len() == BLOCK, "split guard")?;
@@ -181,7 +199,11 @@ impl Return<'_> {
                 && hash(self.measurement) == pins.measurement,
             "operation mismatch",
         )?;
-        let plan = Plan::parse(self.wire)?;
+        require(self.wire.starts_with(b"FRICOU01\0"), "return purpose")?;
+        // Only the table layout is shared. Never authenticate this internal copy.
+        let mut table = self.wire.to_vec();
+        table[..8].copy_from_slice(b"FRICOI01");
+        let plan = Plan::parse(&table)?;
         let stock = Plan::parse(self.context)?;
         let (request, report) = self.measurement.split_at(224);
         let prefix = number(&request[176..184]);
@@ -193,8 +215,7 @@ impl Return<'_> {
         let mut order = links;
         order.sort();
         require(
-            self.wire.starts_with(b"FRICOI01")
-                && !plan.boot
+            !plan.boot
                 && plan.bytes == total
                 && data.sectors.checked_mul(512) == Some(total)
                 && self.context.starts_with(b"FRICOR02")
@@ -259,68 +280,81 @@ impl Return<'_> {
             drop(disk);
             open(false)
         };
-        stable()?;
         let initial = open(false)?;
         stock.check_state(&initial)?;
+        let mut operation = pins.operation();
+        let (nonce, _) = protocol::authenticate(wire, key, &operation)?;
+        operation.extend(nonce);
+        let contact = |stream: &mut _, phase: &[u8]| {
+            let start = Instant::now();
+            let (_, receipt) =
+                protocol::authenticate(stream, key, &[operation.as_slice(), phase].concat())?;
+            require(start.elapsed() < CONTACT, "stale return contact")?;
+            Ok::<_, io::Error>((start, receipt))
+        };
+        stable()?;
         used(&initial, total, prefix, cut, &report[82..])?;
         stable()?;
-        protocol::session(wire, key, self.wire, |stream| {
-            stable()?;
-            check_file(data, &initial)?;
-            drop(initial);
-            let disk = open(true)?;
-            stock.check_state(&disk)?;
-            used(&disk, total, prefix, cut, &report[82..])?;
-            stable()?;
-            let end = prefix - PAGE as u64;
-            disk.write_all_at(&ARMED, end)?;
-            let armed = synced(disk)?;
-            let mut page = [0; PAGE];
-            armed.read_exact_at(&mut page, end)?;
-            require(
-                page == ARMED
-                    && digest(&armed, total, Some((prefix, &state_spec::GUARD)))?
-                        == report[82..114],
-                "exclusion or surviving data readback",
-            )?;
-            stable()?;
-            drop(armed);
-            let disk = open(true)?;
-            disk.read_exact_at(&mut page, end)?;
-            require(page == ARMED, "exclusion lost before displacement")?;
-            let mut body = Body {
-                disk: &disk,
-                prefix,
-                at: 0,
-                page: None,
-            };
-            let delivery = plan.deliver_checked(
-                &mut body,
-                |_, buf| stream.read_exact(buf),
-                |_| unreachable!(),
-            );
-            let Body { at, page, .. } = body;
-            let readback = synced(disk)?;
-            delivery?;
-            require(at == total, "short body")?;
-            let page = page.ok_or_else(invalid)?;
-            require(
-                page != ARMED && digest(&readback, total, Some((prefix, &page)))? == pins.original,
-                "body readback",
-            )?;
-            stable()?;
-            drop(readback);
-            let disk = open(true)?;
-            let mut current = [0; PAGE];
-            disk.read_exact_at(&mut current, end)?;
-            require(current == ARMED, "late exclusion loss")?;
-            disk.write_all_at(&page, end)?;
-            let final_disk = synced(disk)?;
-            require(
-                digest(&final_disk, total, None)? == pins.original,
-                "whole readback",
-            )?;
-            stable()
-        })
+        let stream = wire;
+        contact(stream, b"claim")?;
+        check_file(data, &initial)?;
+        drop(initial);
+        let disk = open(true)?;
+        stock.check_state(&disk)?;
+        used(&disk, total, prefix, cut, &report[82..])?;
+        stable()?;
+        let end = prefix - PAGE as u64;
+        contact(stream, b"exclude")?;
+        disk.write_all_at(&ARMED, end)?;
+        let armed = synced(disk)?;
+        let mut page = [0; PAGE];
+        armed.read_exact_at(&mut page, end)?;
+        require(
+            page == ARMED
+                && digest(&armed, total, Some((prefix, &state_spec::GUARD)))? == report[82..114],
+            "exclusion or surviving data readback",
+        )?;
+        stable()?;
+        drop(armed);
+        let disk = open(true)?;
+        disk.read_exact_at(&mut page, end)?;
+        require(page == ARMED, "exclusion lost before displacement")?;
+        let (authorized, _) = contact(stream, b"body")?;
+        let mut body = Body {
+            authorized,
+            disk: &disk,
+            prefix,
+            at: 0,
+            page: None,
+        };
+        let delivery = plan.deliver_checked(
+            &mut body,
+            |_, buf| stream.read_exact(buf),
+            |_| unreachable!(),
+        );
+        let Body { at, page, .. } = body;
+        let readback = synced(disk)?;
+        delivery?;
+        require(at == total, "short body")?;
+        let page = page.ok_or_else(invalid)?;
+        require(
+            page != ARMED && digest(&readback, total, Some((prefix, &page)))? == pins.original,
+            "body readback",
+        )?;
+        stable()?;
+        drop(readback);
+        let disk = open(true)?;
+        let mut current = [0; PAGE];
+        disk.read_exact_at(&mut current, end)?;
+        require(current == ARMED, "late exclusion loss")?;
+        let (_, receipt) = contact(stream, b"release")?;
+        disk.write_all_at(&page, end)?;
+        let final_disk = synced(disk)?;
+        require(
+            digest(&final_disk, total, None)? == pins.original,
+            "whole readback",
+        )?;
+        stable()?;
+        protocol::finish(stream, &receipt)
     }
 }
