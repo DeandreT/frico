@@ -96,11 +96,29 @@ return_args=(--images "$IMAGES" --capture-sha256 "$CAPTURE_SHA256" \
 python3 "$R" prepare "${return_args[@]}" --bundle "$BUNDLE" --init "$INIT"
 ```
 
-The physical operator selects the intended bootloader endpoint and uses
-ordinary temporary `fastboot -s "$TARGET" boot "$WORK/return/boot.img"`.
-Never flash the installer. Have the following command ready for the sole
-new ACM endpoint on a trusted direct link. The payload travels in cleartext.
-**This command authorizes replacing boot.**
+After private preparation, keep the inputs unchanged. Guarded `feed` reads
+the whole Frame root twice. Finish that work **before** launching the
+temporary receiver: its first read allows only 25 seconds.
+
+1. Start the feeder in the preparation shell:
+
+   ```bash
+   python3 "$R" feed "${return_args[@]}" --acm -
+   ```
+
+2. Wait for `Ready for boot return: enter the new ACM path` on stdout.
+   If preflight fails, stop. Leave the feeder running.
+3. In another shell, temporarily launch the receiver on the selected
+   bootloader endpoint with `fastboot -s "$TARGET" boot "$WORK/return/boot.img"`.
+   Never flash the installer.
+4. On a trusted direct link, identify its new ACM endpoint. **Supplying
+   this path authorizes replacing boot.** Enter the path alone on one line
+   in the feeder shell, or send that line to its stdin from automation.
+   End the line with LF or CRLF. A blank line or EOF before the newline
+   stops the feeder without opening the port. The payload travels in cleartext.
+
+The existing direct form remains available when the selected path is
+known and preflight fits the receiver window:
 
 ```bash
 python3 "$R" feed "${return_args[@]}" --acm "$ACM"
