@@ -82,6 +82,13 @@ touch "$XDG_RUNTIME_DIR/done"
 launch=0
 wait "$server" || launch=$?
 echo "PICO lifecycle=$launch"
+if [[ -f /run/first_use.json ]]; then
+    read -r pid <"$XDG_RUNTIME_DIR/first-client"
+    [[ $pid =~ ^[1-9][0-9]*$ ]]
+    if grep -Fq "VRMsg_StartVRCompositor from $pid: observer " "$logs/vrserver.txt"; then
+        echo FIRST-CLIENT-REQUEST
+    fi
+fi
 grep -E 'VRMsg_StartVRCompositor|Compositor exited unexpectedly|AUDIO: Pulse context ready|Sending Quit event|Args: -shutdown|Shutting down server after' "$logs/vrserver.txt" || :
 sleep 2
 for log in server.log "$logs"/vr{server,client*,compositor}.txt; do
@@ -111,6 +118,16 @@ if [[ ! -e /run/sensors.so ]]; then
     grep -qx 'PICO init=108' observer.log
     grep -q 'No SNS client service' server.log
     echo PICO-ABSENT-PASS
+    exit 0
+fi
+if [[ -f /run/first_use.json ]]; then
+    [[ -f /run/audio && ! -e /run/request-shutdown && ! -e /run/waiter ]]
+    grep -q 'Stopping HMD pose update thread' "$logs/vrserver.txt"
+    if grep -Eq 'VRMsg_StartVRCompositor|Args: -shutdown' "$logs/vrserver.txt"; then exit 15; fi
+    echo FIRST-DRAIN-PASS
+    [[ $result == 0 ]]
+    grep -qx 'FIRST stopped digital=1' observer.log
+    echo FIRST-DIGITAL-PASS
     exit 0
 fi
 [[ $result == 0 ]]
