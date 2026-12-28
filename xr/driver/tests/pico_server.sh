@@ -30,6 +30,10 @@ while IFS= read -r line; do
 done < /usr/lib/systemd/user/steamvr.service.d/60-pico4-env.conf
 selector=/usr/share/deckard/select_steamvr.sh
 logs=.local/share/Steam/logs
+if [[ -f /run/native_pose.py ]]; then
+    [[ -f /run/sensors.so && ! -e /run/request-shutdown && ! -e /run/waiter ]]
+    exec timeout -k 2 95 python3 -IBu /run/native_pose.py
+fi
 if [[ -f /run/request-shutdown ]]; then [[ -f /run/sensors.so ]]; fi
 if [[ -f /run/hold-client || -f /run/waiter ]]; then
     [[ -f /run/request-shutdown && -f /run/sensors.so ]]
