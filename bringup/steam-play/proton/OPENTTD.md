@@ -158,3 +158,98 @@ Compare the same landscape region between independently delivered,
 matching compositions to distinguish changing scenery from a static
 logo. Report the native result separately from scaled output, physical
 display and Steam-managed launch checks.
+
+### Calibrate 1280×800 aspect fit
+
+Use a fresh copy of the installed offline seat. Leave both nested and
+output dimensions at 1280×800. Keep the Steam client running, the normal
+login gate, headless Gamescope, two Xwaylands and `PerAppId`. Record the
+running arguments, X dimensions, compositor identity and natural focus.
+Do not set an app ID or request focus. Use the private type-3 FIFO procedure
+above. With libpng's simplified API, keep the input buffer alive through
+`png_image_finish_read`. Check every PNG's dimensions. Keep all pixel data
+in memory and report every failed, stale or unavailable observation.
+
+#### Predict the samples before capture
+
+For [Gamescope ea3579ed](https://github.com/ValveSoftware/gamescope/tree/ea3579ed612151eaa005d526a2533e8932854f58),
+check `src/main.cpp` (AUTO and LINEAR defaults), `calc_scale_factor`,
+`paint_window_commit` and the full-composition screenshot branch in
+`src/steamcompmgr.cpp`. The window's committed buffer must be 800×600,
+with no zoom or overlay offset. At `--max-scale 2`, the smaller ratio is
+4/3. Gamescope assigns the centered offset to an integer, truncating
+106⅔ to **106**. `Layer_t::offsetPixelCenter` in `src/rendervulkan.hpp`
+adds half a source pixel expressed in output units. The layer shader
+multiplies by the reciprocal scale. Subtract half a texel to index pixel
+centres. For integer output coordinates `(x, y)` the resulting indices are:
+
+```text
+u = (x - 106) * 3/4
+v = y * 3/4
+```
+
+Check columns 0–105 and 1172–1279 for black. Compare the entire active
+rectangle, x=106–1171 and y=0–799 inclusive. Clamp the last tap to the
+source edge. In the SDR prediction, decode each channel from sRGB, mix
+the four neighbours using the fractional parts of `u` and `v`, then encode
+to sRGB and round to 8 bits. See `bind_all_layers` and `BlitPushData_t` in
+`src/rendervulkan.cpp` and `src/shaders/{composite,colorimetry}.h`. The
+view or shader can supply linear interpolation. The output alone does not
+identify which executed. A runtime selection can differ from the defaults.
+
+#### Independent control
+
+Draw an opaque, static X11 chart on the game Xwayland. First use a
+1280×800 drawable at 1:1, then an 800×600 drawable. Use zero-based
+coordinates, BGR channel indices `c = 0, 1, 2` and unsigned 32-bit wrapping
+arithmetic. The following defines the chart without a reference image:
+
+```text
+t = (x + 8191*y + 31) * 2654435761
+t = (t XOR (t >> 16)) * 2246822519
+t = t XOR (t >> 13)
+channel = (t >> (8*c)) AND 255
+if y < 100:        channel = ((x >> (c+1)) AND 1) * 255
+else if y < 200:   channel = (x + 67*c) mod 256
+else if y < 300:   channel = ((x + y + c) AND 1) * 255
+```
+
+Make the outer four pixels white on each side. For the second scaled
+phase invert each channel (`255 - channel`) only in `[320,480) × [400,500)`.
+Require both the window and named pixmap to match the entire source
+exactly at each phase. Allow up to three independent deliveries per phase
+for compositor latency. Require a focused matching composition for each.
+Between the two matching scaled images require changed pixels confined
+to x=532–746 and y=533–666 inclusive, including the filter footprint.
+
+Require ≥99% of compared pixels within 3 levels on **every** RGB channel
+and mean absolute channel error ≤1 on the 0–255 scale. Require the scaled
+chart to reject each alternative by the same criteria: horizontal stretch
+(`u = x * 5/8`), shifting the prediction one output pixel in either
+horizontal direction, nearest sampling and bilinear mixing of encoded
+values. Include the margins in the geometry check. Keep the criteria
+fixed if a control fails.
+
+#### Separate title comparison
+
+Only after calibration, use a fresh independent copy of the same installed
+fixture and the automatic standalone title. Keep the original 347-point
+score and 90% cutoff for both source drawables. For a separate exact
+projection, read output `(106 + round(4x/3), round(4y/3))` for source
+point `(x, y)`. Also predict the RGB at those output coordinates using
+the request-time source and the fixed interpolation above. Apply the
+same 347-point exact check to each. A one-level channel difference can
+change this count. Keep both counts separate from the filtered comparison
+and from any earlier projection using a different sampling rule.
+
+For each delivered composition, compare against the request-time window.
+Report the full rectangle `272 ≤ u < 335`, `62 ≤ v < 98`, then compare
+all pixels in that rectangle whose **every nonzero-weight tap** lands
+on an opaque O or P sprite pixel. Derive this mask from all decoded
+sprite indices before the every-third-position sampling step, without
+consulting the output. This excludes moving scenery behind transparent
+pixels. Require the chart's error limits on the entire opaque support,
+black margins and two matching compositions with changing landscape
+in output `[220,1060) × [620,760)`. Verify translation, focus, normal
+close, passive drain, Steam stop and detached state as for the native
+control. A filtered match qualifies only this separate presentation check.
