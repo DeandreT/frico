@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Use only the operator's existing, idle Phoenix full-root descriptor."""
 
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -88,12 +89,10 @@ def load_recipient(directory: Path) -> rsa.RSAPrivateKey:
     return key
 
 
-def receive(
-    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
-) -> str:
-    """Run once, after status succeeds. The caller retains descriptor ownership."""
-    key = load_recipient(directory)
-    deadline = time.monotonic() + timeout
+def _records(
+    fd: int, key: rsa.RSAPrivateKey, deadline: float, *, paced: bool
+) -> Callable[[], bytes]:
+    """Read the existing reply format without issuing a request."""
     credit = WINDOW
 
     def take(size: int) -> bytes:
@@ -122,6 +121,37 @@ def receive(
                 credit -= len(part)
         return bytes(data)
 
+    reply = take(len(MAGIC))
+    if reply == b"FRICO_UFS_NO\n":
+        raise OSError("UFS export unavailable")
+    if reply != MAGIC:
+        raise ValueError("unexpected UFS reply")
+    cipher = AESGCM(
+        key.decrypt(
+            take(384),
+            padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None),
+        )
+    )
+    seq = 0
+
+    def record() -> bytes:
+        nonlocal seq
+        size = int.from_bytes(take(4), "big")
+        if not 16 <= size <= CHUNK + 16:
+            raise ValueError("invalid record size")
+        nonce = seq.to_bytes(12, "big")
+        seq += 1
+        return bytes(cipher.decrypt(nonce, take(size), None))
+
+    return record
+
+
+def receive(
+    fd: int, directory: Path, timeout: float = 300, *, paced: bool = False
+) -> str:
+    """Run once, after status succeeds. The caller retains descriptor ownership."""
+    key = load_recipient(directory)
+    deadline = time.monotonic() + timeout
     original = termios.tcgetattr(fd) if os.isatty(fd) else None
     blocking = os.get_blocking(fd)
     with tempfile.TemporaryDirectory(dir=directory) as temp:
@@ -133,28 +163,7 @@ def receive(
             request = b"FRICO_UFS_V2\n" if paced else MAGIC
             if os.write(fd, request) != len(request):
                 raise OSError("short UFS request")
-            reply = take(len(MAGIC))
-            if reply == b"FRICO_UFS_NO\n":
-                raise OSError("UFS export unavailable")
-            if reply != MAGIC:
-                raise ValueError("unexpected UFS reply")
-            cipher = AESGCM(
-                key.decrypt(
-                    take(384),
-                    padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None),
-                )
-            )
-            seq = 0
-
-            def record() -> bytes:
-                nonlocal seq
-                size = int.from_bytes(take(4), "big")
-                if not 16 <= size <= CHUNK + 16:
-                    raise ValueError("invalid record size")
-                nonce = seq.to_bytes(12, "big")
-                seq += 1
-                return bytes(cipher.decrypt(nonce, take(size), None))
-
+            record = _records(fd, key, deadline, paced=paced)
             geometry = record()
             sizes = _geometry(geometry)
             (stage / "geometry.txt").write_bytes(geometry)

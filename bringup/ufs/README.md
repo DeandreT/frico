@@ -115,6 +115,28 @@ For [returning boot after paired installation](../install/RESTORE.md),
 preserve the complete original `images/` and record the `installed.json`
 digest separately **at capture time**. The exporter remains read-only.
 
+### Generated-file preservation check
+
+Only the Rust tests send the separate `userdata` record sequence. They use
+generated regular files and a local socket. Neither UFS request can select
+this role. The host component in `preserve.py` takes an independently
+expected geometry and an existing record reader. It accepts one complete
+extent from byte zero. Discard an incomplete attempt and start a new stream;
+matching geometry cannot establish that a reopened source is unchanged.
+
+After the final record, the host syncs and rereads the entire staged file,
+including its partial last chunk. It syncs the metadata and publishes a
+private directory with Linux `RENAME_NOREPLACE`. A parent directory sync
+failure after rename leaves durability uncertain; preserve the destination
+and do not count the attempt as successful. Owner-only permissions do not
+encrypt the saved bytes.
+
+The manifest identifies the role, byte count, image digest and geometry
+digest. Its independently retained digest would still need a trusted link
+to the same unit, capture provenance, original boot references and later
+installation receipt. It does not establish source identity, a stable live
+snapshot, or a working restore.
+
 Run `cargo +nightly nextest run --locked --offline` here with the host Python
 dependency available. The fixtures exercise internal versus external storage,
 missing and conflicting roles, short reads and the encrypted host round trip.

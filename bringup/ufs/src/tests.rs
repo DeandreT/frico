@@ -3,6 +3,8 @@ use super::*;
 use std::os::unix::fs::symlink;
 use std::process::Command;
 
+mod preservation;
+
 fn fixture(sys: &Path) -> io::Result<()> {
     let dt = sys.join("firmware/devicetree/base");
     let host = sys.join("devices/platform/1d84000.ufshc");
