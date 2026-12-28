@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
+import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import termios
@@ -175,6 +178,76 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_panel_cli_drains_delayed_status(self) -> None:
+        for extra in ([], ["--login"]):
+            with self.subTest(extra=extra):
+                master, slave = os.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                original = termios.tcgetattr(slave)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-B",
+                        client.__file__,
+                        os.ttyname(slave),
+                        "--timeout",
+                        "6",
+                        "--sharp-panel",
+                        *extra,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                pending = b""
+
+                def request(op: bytes, fd: int = master) -> bytes:
+                    nonlocal pending
+                    while pending.count(b"\n") < 2:
+                        self.assertTrue(select.select([fd], [], [], 4)[0], op)
+                        pending += os.read(fd, 512)
+                    empty, line, pending = pending.split(b"\n", 2)
+                    self.assertEqual(empty, b"")
+                    self.assertRegex(line, rb"^FRICO_OS_" + op + rb" [0-9a-f]{16}$")
+                    return line[-16:]
+
+                try:
+                    # Wait through the real discovery retry before replying to either ID.
+                    first, second = request(b"STATUS"), request(b"STATUS")
+                    self.assertNotEqual(first, second)
+                    os.write(
+                        master,
+                        b"".join(
+                            b"FRICO_OS_V1 " + token + b" pid1=systemd state=running\n"
+                            for token in (first, second)
+                        ),
+                    )
+                    if extra:
+                        token = request(b"LOGIN")
+                        os.write(
+                            master,
+                            b"FRICO_LOGIN_V1 "
+                            + token
+                            + b" "
+                            + b"active/running/success/? " * 4
+                            + b"111111\n",
+                        )
+                    token = request(b"PANEL")
+                    os.write(
+                        master, b"FRICO_PANEL_V1 " + token + b" 20 21 0 empty ? ? ? ?\n"
+                    )
+                    out, err = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0, err)
+                    self.assertEqual(len(out.splitlines()), 2 + len(extra))
+                    self.assertIs(
+                        json.loads(out.splitlines()[-1])["dsi_enabled"], False
+                    )
+                    self.assertEqual(termios.tcgetattr(slave), original)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
     def test_panel_strict_framing(self) -> None:
         host, guest = socket.socketpair()
         with (

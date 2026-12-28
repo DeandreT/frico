@@ -923,10 +923,11 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        state = status(fd, args.timeout, strict=args.display)
+        strict = args.display or args.sharp_panel
+        state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login or args.display:
-            print(json.dumps(login(fd, strict=args.display)), flush=True)
+            print(json.dumps(login(fd, strict=strict)), flush=True)
         if args.display:
             print(json.dumps(display(fd)), flush=True)
         if args.startup:
