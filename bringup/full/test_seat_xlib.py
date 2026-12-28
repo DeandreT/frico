@@ -4,12 +4,36 @@ import struct
 import unittest
 import zlib
 
-from seat_xlib import HEIGHT, PATCH, WIDTH, decode, expected, lineage, pixels, record
+from seat_xlib import (
+    HEIGHT,
+    PATCH,
+    WIDTH,
+    decode,
+    expected,
+    launch_history,
+    lineage,
+    pixels,
+    record,
+)
 
 TOKEN = "124568abcdef" + "0" * 20
 
 
 class SeatXlib(unittest.TestCase):
+    def test_early_return_keeps_history_without_live_identity(self) -> None:
+        trace = """sched_process_exec: filename=/wrapper pid=19 old_pid=19
+other-32 [001] ... sys_exit_execve: -13
+wrapper-19 [001] ... sys_exit_execve: 0xfffffffffffffffe
+wrapper-19 [001] ... sys_enter_exit_group: error_code: 0xffffffff
+sched_process_exit: comm=wrapper pid=19 prio=120"""
+        programs = ["/wrapper", "/reaper", "/runtime"]
+        self.assertEqual(
+            launch_history(trace, 19, programs),
+            ({}, 1, ["stage=1 exec errno=2", "stage=1 exit_group=255"]),
+        )
+        with self.assertRaises(ValueError):
+            lineage(trace, 19, 19, programs)
+
     def test_exec_chain(self) -> None:
         trace = """sched_process_exec: filename=/wrapper pid=19 old_pid=19
 sched_process_exec: filename=/reaper pid=19 old_pid=19

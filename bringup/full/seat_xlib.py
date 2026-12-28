@@ -16,9 +16,13 @@ PATCH = 48
 IEND = b"\0\0\0\0IEND\xaeB`\x82"
 
 
-def lineage(trace: str, initial: int, client: int, programs: list[str]) -> None:
+def launch_history(
+    trace: str, initial: int, programs: list[str]
+) -> tuple[dict[int, int], int, list[str]]:
     """Follow observed forks and successful execs, including same-PID exec."""
-    progress = {initial: 0}
+    progress: dict[int, int] = {initial: 0}
+    reached = 0
+    events = []
     for line in trace.splitlines():
         if "sched_process_fork:" in line:
             parent, child = (int(n) for n in re.findall(r"pid=(\d+)", line))
@@ -33,11 +37,34 @@ def lineage(trace: str, initial: int, client: int, programs: list[str]) -> None:
             if stage is not None:
                 if stage < len(programs) and path == programs[stage]:
                     stage += 1
+                    reached = max(reached, stage)
+                if int(old) != int(pid):
+                    progress.pop(int(old), None)
                 progress[int(pid)] = stage
+        elif "sys_exit_execve:" in line or "sys_enter_exit_group:" in line:
+            match = re.search(
+                r"-(\d+)\s+.*?(sys_exit_execve|sys_enter_exit_group):\s*(?:error_code:\s*)?(-?(?:0x)?[0-9a-f]+)",
+                line,
+            )
+            if match and int(match[1]) in progress:
+                value = int(match[3], 0)
+                depth = progress[int(match[1])]
+                if match[2] == "sys_exit_execve":
+                    if value >= 1 << 63:
+                        value -= 1 << 64
+                    if value < 0:
+                        events.append(f"stage={depth} exec errno={-value}")
+                else:
+                    events.append(f"stage={depth} exit_group={value & 255}")
         elif "sched_process_exit:" in line:
             match = re.search(r"pid=(\d+)", line)
             if match:
                 progress.pop(int(match[1]), None)
+    return progress, reached, events
+
+
+def lineage(trace: str, initial: int, client: int, programs: list[str]) -> None:
+    progress, _, _ = launch_history(trace, initial, programs)
     if progress.get(client) != len(programs):
         raise ValueError("incomplete launch chain")
 

@@ -79,10 +79,19 @@ for the descriptor, FEXServer, provider and runtime environment. With
 absolute paths, launch as UID 1000 from the x86 runtime directory:
 
 ```sh
+export STEAM_LAUNCH_WRAPPER_AUDIO_NAMESPACE=0
 "$wrapper" -- "$reaper" SteamLaunch -- \
   "$runtime/_v2-entry-point" --verb=waitforexitandrun -- \
   /usr/bin/bash -ec "$inner" probe "$challenge" "$outer_namespace"
 ```
+
+Verify the export against the ordinary unmasked Frame `steam.service`.
+The standalone wrapper pair does not include the default sibling
+`pw-audio-namespace`. Keep the original executables unchanged. On early
+return record the ordered successful exec prefix, available exec errors
+and exit requests for descendants, and the outer process return code
+(negative for a signal). A prefix alone cannot prove live client identity.
+Record the inner shell and client statuses independently.
 
 Inside, check the x86 platform, build, UID and changed mount namespace
 as in the shell probe. Run the client in the fresh private directory

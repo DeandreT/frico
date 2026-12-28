@@ -12,7 +12,7 @@ import sys
 import time
 
 from seat_foreground import foreground
-from seat_xlib import lineage, record
+from seat_xlib import launch_history, lineage, record
 
 HOME = Path("/home/steamos")
 WORK = HOME / "xlib813"
@@ -275,10 +275,21 @@ def trace_start() -> None:
     (TRACE / "buffer_size_kb").write_text("4096")
     for event in ("exec", "fork", "exit"):
         (TRACE / f"events/sched/sched_process_{event}/enable").write_text("1")
+    for event in ("sys_exit_execve", "sys_enter_exit_group"):
+        switch = TRACE / f"events/syscalls/{event}/enable"
+        if switch.exists():
+            switch.write_text("1")
+        else:
+            stage(event + " unavailable")
 
 
-def trace_check(initial: int, pid: int, programs: list[str]) -> None:
+def trace_check(initial: int, pid: int | None, programs: list[str]) -> None:
     (TRACE / "tracing_on").write_text("0")
+    trace = (TRACE / "trace").read_text()
+    _, reached, events = launch_history(trace, initial, programs)
+    stage("ordered exec prefix " + str(reached) + "/" + str(len(programs)))
+    for event in events[-24:]:
+        stage(event)
     stats = list((TRACE / "per_cpu").glob("cpu*/stats"))
     check(len(stats) == 4, "trace CPU count")
     for stat in stats:
@@ -289,13 +300,15 @@ def trace_check(initial: int, pid: int, programs: list[str]) -> None:
             if "overrun" in line or "dropped" in line
         ]
         check(bool(losses) and not any(losses), "trace loss or missing counters")
-    lineage((TRACE / "trace").read_text(), initial, pid, programs)
-    stage("lineage verified")
+    if pid is not None:
+        lineage(trace, initial, pid, programs)
+        stage("lineage verified")
 
 
 INNER = r"""
 set -eu
 cd "$HOME/xlib813"
+trap 'echo "$?" >inner-status' EXIT
 echo platform > inner-stage
 . /usr/lib/os-release
 [[ $HOSTTYPE:$EUID:$ID:$VERSION_ID == x86_64:1000:steamrt:4 ]]
@@ -339,6 +352,7 @@ def exercise(identity: Identity) -> None:
     ]
     launch_env = dict(
         ENV,
+        STEAM_LAUNCH_WRAPPER_AUDIO_NAMESPACE="0",
         STEAM_COMPAT_MACHINE_ARCHITECTURE="aarch64-linux-gnu",
         STEAM_COMPAT_EMULATOR=str(WORK / "local-fex/emulator.json"),
         STEAM_COMPAT_GRAPHICS_PROVIDER=PROVIDER + "/graphics_provider.json",
@@ -389,11 +403,17 @@ def exercise(identity: Identity) -> None:
         client = None
         for phase in (0, 1):
             stage(f"phase {phase} record")
-            window = record(wait_phase(phase, p), token, phase, window)
-            pid = int((WORK / "child").read_text())
+            try:
+                window = record(wait_phase(phase, p), token, phase, window)
+                pid = int((WORK / "child").read_text())
+            except Exception:
+                stage(f"launcher status {p.poll()} server status {server.poll()}")
+                if phase == 0:
+                    trace_check(p.pid, None, programs)
+                raise
             if phase == 0:
-                client = pid, translated(pid)
                 trace_check(p.pid, pid, programs)
+                client = pid, translated(pid)
             check((pid, translated(pid)) == client, "changed child before capture")
             foreground(identity[0])
             stage(f"phase {phase} capture")
@@ -416,6 +436,8 @@ def exercise(identity: Identity) -> None:
             release.rename(WORK / f"ack{phase}")
         stage("return")
         result = p.wait(timeout=120)
+        stage(f"launcher status {result}")
+        check((WORK / "inner-status").read_text().strip() == "0", "inner shell status")
         check(
             (WORK / "done").read_text() == token
             and (WORK / "exit-ok").read_text().strip() == token,
@@ -508,14 +530,18 @@ def main() -> None:
     try:
         exercise(identity)
     finally:
-        for name in ("inner-stage", "child-status"):
+        for name in ("inner-stage", "child-status", "inner-status"):
             path = WORK / name
             if path.is_file():
                 value = path.read_text().strip()
                 if (
                     name == "inner-stage"
                     and value in ("platform", "namespace", "client")
-                ) or (name == "child-status" and value.isdecimal() and len(value) <= 3):
+                ) or (
+                    name in ("child-status", "inner-status")
+                    and value.isdecimal()
+                    and len(value) <= 3
+                ):
                     print("X813", name, value)
 
 
