@@ -1,0 +1,21 @@
+[Unit]
+Description=Bound the disposable virt seat experiment
+DefaultDependencies=no
+ConditionArchitecture=arm64
+ConditionKernelCommandLine=frico.seat-keys=once
+ConditionKernelCommandLine=systemd.unit=seat-keys-boot.service
+ConditionPathExists=/run/seat-keys-virt
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+TTYPath=/dev/ttyAMA0
+ExecStart=/usr/bin/bash /usr/libexec/seat-keys-boot run
+ExecStopPost=/usr/bin/bash /usr/libexec/seat-keys-boot retire
+TimeoutStartSec=70
+TimeoutStartFailureMode=kill
+TimeoutStopSec=15
+TimeoutStopFailureMode=kill
+Restart=no
