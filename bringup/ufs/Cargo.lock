@@ -298,6 +298,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phoenix-ram-cooling"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "pkcs1"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -511,6 +518,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "libc",
+ "phoenix-ram-cooling",
  "rand",
  "rsa",
  "sha2",

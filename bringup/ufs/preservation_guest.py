@@ -15,12 +15,14 @@ import select
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from typing import IO
 from unittest.mock import patch
 
 # The launcher adds bringup/install to PYTHONPATH for this fixture only.
 import lun_guest  # ty: ignore[import-not-found]
+import preservation_transport as transport
 import preserve
 import receive
 
@@ -65,35 +67,92 @@ def check(ok: bool, what: str) -> None:
         raise RuntimeError(what)
 
 
-def heat(guest: subprocess.Popen[bytes]) -> None:
+def stimulus(guest: subprocess.Popen[bytes], data: bytes) -> None:
     # Synthetic supply stimulus over the console, never a preservation ACK.
     assert guest.stdin
-    guest.stdin.write(b"hot\n")
+    guest.stdin.write(data)
     guest.stdin.flush()
 
 
+def fan_peer(
+    fan: socket.socket, retry: threading.Event
+) -> list[tuple[int, int, float]]:
+    frames = []
+    fan.settimeout(50)
+    while True:
+        raw = fan.recv(6)
+        if not raw:
+            return frames
+        while len(raw) < 6:
+            part = fan.recv(6 - len(raw))
+            check(bool(part), "short UART frame")
+            raw += part
+        start, cmd, a, value, b, xor = raw
+        check((start, a, b, xor) == (160, 0, 0, 160 ^ cmd ^ value), "fan frame")
+        frames.append((cmd, value, time.monotonic()))
+        if (cmd, value) == (14, 30):
+            fan.sendall(b"\x79")
+        elif (cmd, value) == (16, 0):
+            fan.sendall(bytes([121, 13, 9, 121 ^ 13 ^ 9]))
+        elif (cmd, value) == (14, 100):
+            fan.sendall(b"\xf1")
+        else:
+            check(
+                (cmd, value) == (5, 63) and frames[-2][:2] in ((14, 100), (5, 63)),
+                "unexpected wake",
+            )
+            fan.sendall(b"\xf1")
+            if frames[-2][:2] == (5, 63):
+                retry.set()
+
+
 def relay(
-    wire: socket.socket, peer: socket.socket, guest: subprocess.Popen[bytes], case: str
+    wire: socket.socket,
+    peer: socket.socket,
+    guest: subprocess.Popen[bytes],
+    case: str,
+    retry: threading.Event,
+    waits: list[float],
 ) -> tuple[int, int]:
     """Forward fragments, checking the byte boundary of each reverse credit."""
     delivered = credits = 0
     withheld = case in ("blocked", "cut")
     end = time.monotonic() + 75
+    for byte in transport.START:
+        check(peer.recv(1) == bytes([byte]), "greeting")
+    wire.sendall(transport.START)
     while True:
         wire.settimeout(max(0, end - time.monotonic()))
         data = wire.recv(min(4093, WINDOW - delivered % WINDOW))
         if not data:
             break
         check(delivered + len(data) <= (WINDOW if withheld else FULL), "excess traffic")
+        if case == "disconnect" and delivered + len(data) == FULL:
+            peer.shutdown(socket.SHUT_RD)
         peer.sendall(data)
         delivered += len(data)
         if delivered % WINDOW == 0:
             check(peer.recv(1) == b"\x06", "missing credit")
             credits += 1
+            if withheld:
+                waits.append(time.monotonic())
             if not withheld:
                 wire.sendall(b"\x06")
             elif case == "blocked":
-                heat(guest)
+                stimulus(guest, b"fan\n")
+                check(retry.wait(4), "missing F1 retries")
+                waits.append(time.monotonic())
+                stimulus(guest, b"hot\n")
+        if delivered == FULL:
+            if case == "disconnect":
+                wire.close()
+                return delivered, credits
+            check(peer.recv(1) == b".", "terminal receipt")
+            if case == "late":
+                waits.append(time.monotonic())
+                stimulus(guest, b"hot\n")
+            else:
+                wire.sendall(b".")
     peer.shutdown(socket.SHUT_WR)
     check(peer.recv(1) == b"", "unexpected reverse traffic")
     return delivered, credits
@@ -106,7 +165,7 @@ def receive_case(
     case: str,
     layout: bytes,
 ) -> None:
-    expected = case in ("success", "late")
+    expected = case in ("success", "late", "disconnect")
     before = set(root.iterdir())
     events: list[str] = []
 
@@ -122,7 +181,6 @@ def receive_case(
             host.close()
             events.append("complete")
             if case == "late":
-                heat(guest)
                 check(guest.wait(timeout=12) == 0, "late shutdown")
 
     sync, digest = os.fsync, hashlib.file_digest
@@ -146,7 +204,10 @@ def receive_case(
         patch.object(hashlib, "file_digest", observe_digest),
     ):
         try:
-            pin = preserve.receive_preservation(root, layout, stream, total=70, idle=30)
+            pin, queued = transport.capture(
+                root, layout, stream, total=70, idle=30, greeting=10, receipt=8
+            )
+            check(queued == (case != "disconnect"), "local receipt queue")
         except EOFError:
             check(
                 not expected and events == ["abort"] and set(root.iterdir()) == before,
@@ -172,6 +233,7 @@ def receive_case(
         },
         "wrong manifest",
     )
+    print(f"{case}: verified readback, receipt queued={queued}", flush=True)
 
 
 def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
@@ -184,7 +246,15 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
     command, disks = lun_guest.machine(work, kernel, init, source_only=True)
     command[command.index("-append") + 1] += f" preserve={case} loglevel=7"
     diagnostics = bytearray()
-    with socket.socket(socket.AF_UNIX) as listener:
+    fan, uart = socket.socketpair()
+    retry = threading.Event()
+    waits: list[float] = []
+    with (
+        fan,
+        uart,
+        socket.socket(socket.AF_UNIX) as listener,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
         listener.bind(str(work / "wire"))
         listener.listen(1)
         listener.settimeout(15)
@@ -196,28 +266,42 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                 "virtio-serial-pci",
                 "-device",
                 "virtserialport,nr=1,chardev=wire,name=preservation",
+                "-chardev",
+                f"socket,id=fan,fd={uart.fileno()}",
+                "-device",
+                "pci-serial,chardev=fan",
             ]
         )
         try:
             with subprocess.Popen(
-                command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                command,
+                cwd=work,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                pass_fds=(uart.fileno(),),
             ) as guest:
+                uart.close()
                 assert guest.stdout
                 try:
                     wire, _ = listener.accept()
                     host, peer = socket.socketpair()
-                    with wire, host, peer, ThreadPoolExecutor(max_workers=1) as pool:
+                    with wire, host, peer:
+                        cooling = pool.submit(fan_peer, fan, retry)
                         peer.settimeout(35)
                         layout = startup(guest.stdout, diagnostics)
                         task = pool.submit(
                             receive_case, root, host, guest, case, layout
                         )
                         try:
-                            delivered, credits = relay(wire, peer, guest, case)
+                            delivered, credits = relay(
+                                wire, peer, guest, case, retry, waits
+                            )
                         finally:
                             peer.close()
                         task.result()
                     check(guest.wait(timeout=12) == 0, "guest exit")
+                    exited = time.monotonic()
+                    frames = cooling.result()
                 finally:
                     if guest.poll() is None:
                         guest.kill()
@@ -236,11 +320,35 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         and b"Power down" in diagnostics,
         "guest lifecycle",
     )
+    ordinary = case not in ("blocked", "late")
     check(
-        (b"PRESERVE emergency battery above 59 C" in diagnostics)
-        == (case in ("blocked", "late"))
-        and (b"PRESERVE returned" in diagnostics) == (case not in ("blocked", "late")),
+        (b"PRESERVE joined" in diagnostics) == ordinary
+        and (b"PRESERVE returned" in diagnostics) == ordinary
+        and b"battery polling unavailable" not in diagnostics,
         "emergency",
+    )
+    check(
+        b"PRESERVE fan 30 2317" in diagnostics
+        and [f[:2] for f in frames[:2]] == [(14, 30), (16, 0)],
+        "initial fan",
+    )
+    if case == "blocked":
+        check(retry.is_set() and frames[-1][:2] == (5, 63), "battery during wake retry")
+    if case == "cut":
+        check(
+            [f[:2] for f in frames if f[2] > waits[0]][:2] == [(14, 30), (16, 0)],
+            "no refresh during credit stall",
+        )
+    if waits:
+        print(
+            f"{case}: last stimulus or stall to observed exit {exited - waits[-1]:.3f}s",
+            flush=True,
+        )
+    check(
+        (b"PRESERVE emitted" in diagnostics) == (delivered == FULL)
+        and (b"PRESERVE receipt confirmed" in diagnostics) == (case == "success")
+        and (b"PRESERVE receipt disconnected" in diagnostics) == (case == "disconnect"),
+        "terminal state",
     )
     check(
         (f"PRESERVE reclaimed {case}".encode() in diagnostics) == (case != "blocked"),
@@ -253,7 +361,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         "wire totals",
     )
     print(
-        f"{case}: {delivered} bytes, {credits} credits ({int(withheld)} withheld), six disks unchanged",
+        f"{case}: {delivered} bytes, {credits} credits ({int(withheld)} withheld), {len(frames)} fan frames, six disks unchanged",
         flush=True,
     )
 
@@ -264,7 +372,7 @@ def main() -> None:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    for case in ("success", "cut", "changed", "blocked", "late"):
+    for case in ("success", "cut", "changed", "blocked", "late", "disconnect"):
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
                 Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve(), case
