@@ -2,6 +2,7 @@
 // Included only by the single-threaded raw client in the public action arm.
 #include <math.h>
 #include <stdlib.h>
+#include "aim_deadline.h"
 #include <string.h>
 
 #define MS 1000000L
@@ -155,6 +156,7 @@ static bool aim_step(struct VR_IVRSystem_FnTable *vr, long start, long epoch) {
     if (!pair && (!gate || !checks)) fprintf(stderr, "AIM update phase %d ordinal %d ns %ld\n", phase, ordinal, now());
     fprintf(trace, "update %d %d %ld\n", phase, ordinal, now());
     long a = now();
+    if (a >= limit) goto failed;
     int e = input->UpdateActionState(&point, sizeof(point), 1);
     fprintf(trace, "updated %ld %ld %d\n", a, now(), e);
     if (first) request_visible("after-update");
@@ -163,14 +165,18 @@ static bool aim_step(struct VR_IVRSystem_FnTable *vr, long start, long epoch) {
         if (!bracket(vr, epoch, floor, limit)) goto failed;
         checks++;
     } else {
+        const long deadline = a + 50 * MS;
         for (int i = 0; i < 2; i++) {
+            if (!aim_remaining(now(), deadline, limit)) goto failed;
             if (quitting(vr)) return true;
+            if (!aim_remaining(now(), deadline, limit)) goto failed;
             if (!bracket(vr, epoch, floor, limit)) goto failed;
+            if (!aim_remaining(now(), deadline, limit)) goto failed;
             InputPoseActionData_t p = {0};
             if (!pair) fprintf(stderr, "AIM first phase %d hand %d ns %ld\n", phase, i, now());
             fprintf(trace, "request %d %lu %lu %ld\n", i, aim, source[i], now());
             a = now();
-            if (a >= limit) goto failed;
+            if (!aim_remaining(a, deadline, limit)) goto failed;
             e = input->GetPoseActionDataRelativeToNow(aim, RAW, 0, &p, sizeof(p), source[i]);
             long b = now();
             fprintf(trace, "pose %ld %ld %d %d %lu %d %d %d", a, b, e, p.bActive,
@@ -178,17 +184,20 @@ static bool aim_step(struct VR_IVRSystem_FnTable *vr, long start, long epoch) {
                     p.pose.eTrackingResult);
             write_pose(trace, &p.pose);
             fputc('\n', trace);
+            // Always retain the returned pose and a fresh diagnostic bracket.
             bool post = bracket(vr, epoch, floor, limit);
+            bool timely = aim_remaining(now(), deadline, limit);
             if (first) request_visible(i ? "after-right-bracket" : "after-left-bracket");
-            if (!pair || !post || e || !p.bActive || !healthy(&p.pose))
+            if (!pair || !timely || !post || e || !p.bActive || !healthy(&p.pose))
                 fprintf(stderr, "AIM pose phase %d pair %d hand %d ns %ld %ld error %d active %d connected %d valid %d result %d post %d\n",
                         phase, pair, i, a, b, e, p.bActive, p.pose.bDeviceIsConnected,
                         p.pose.bPoseIsValid, p.pose.eTrackingResult, post);
             if (quitting(vr)) return true;
-            if (e || !p.activeOrigin) goto failed;
+            if (!timely || !aim_remaining(now(), deadline, limit) || e || !p.activeOrigin) goto failed;
             InputOriginInfo_t info = {0};
             fprintf(trace, "lookup %lu %ld\n", p.activeOrigin, now());
             a = now();
+            if (!aim_remaining(a, deadline, limit)) goto failed;
             int oe = input->GetOriginTrackedDeviceInfo(p.activeOrigin, &info, sizeof(info));
             long end = now();
             fprintf(trace, "origin %ld %ld %d %lu %u\n", a, end, oe, info.devicePath,
@@ -199,7 +208,7 @@ static bool aim_step(struct VR_IVRSystem_FnTable *vr, long start, long epoch) {
                         phase, pair, i, a, end, oe, !oe && info.devicePath == source[i],
                         !oe && info.trackedDeviceIndex == locked[i]);
             if (!post || !p.bActive || !healthy(&p.pose) || oe || info.devicePath != source[i] ||
-                info.trackedDeviceIndex != locked[i] || now() >= limit) goto failed;
+                info.trackedDeviceIndex != locked[i] || !aim_finished(end, deadline, limit)) goto failed;
         }
         if (++pair == 16) {
             phase++;

@@ -156,7 +156,7 @@ class Trace:
                 ph, ordinal, entry = map(int, self.row("update", 3))
                 require((ph, ordinal) == (phase, pair), "update ordinal")
                 require(
-                    entry >= base + (0 if phase == 5 else 500 * MS)
+                    entry >= base + (20 if phase == 5 else 500) * MS
                     and entry - self.previous >= 40 * MS,
                     "update cadence",
                 )
@@ -179,9 +179,11 @@ class Trace:
                     a, b, e, active, origin, on, valid, result = map(int, pose[:8])
                     self.time(request, a, b)
                     self.raw(phase)
+                    require(self.previous < begin + 50 * MS, "late pose or bracket")
                     token, lookup = map(int, self.row("lookup", 2))
                     x, y, oe, resolved, index = map(int, self.row("origin", 5))
                     self.time(lookup, x, y)
+                    require(x < begin + 50 * MS, "late lookup")
                     require(
                         (e, active, on, valid, result) == (0, 1, 1, 1, 200),
                         "action status",

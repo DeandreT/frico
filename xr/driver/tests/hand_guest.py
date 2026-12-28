@@ -45,7 +45,7 @@ SERVER_EVENTS = {
     "sent-quit": r"Sending Quit event",
     "compositor-request": r"VRMsg_StartVRCompositor",
     "compositor-loss": r"Compositor exited unexpectedly",
-    "force-termination": r"\b(?:force[- ]?(?:kill|terminat)|forcibly (?:kill|terminat)|killing (?:client|process|application)|terminating (?:client|process|application))",
+    "force-termination": r"\b(?:forced?[- ]?(?:kill|terminat)|forcibly (?:kill|terminat)|killing (?:client|process|application)|terminating (?:client|process|application))",
     "pulse-init": r"\bInitializing Pulse Audio\b",
     "pulse-ready": "AUDIO: Pulse context ready",
     "pulse-uninit": "Uninitializing Pulse Audio",
@@ -299,7 +299,12 @@ def action_lifetime(text: str, pid: int, launched: bool) -> bool:
         idle,
     )
     return idle and not (
-        count or launched or loss or quit_sent or "Args: -shutdown" in text
+        count
+        or launched
+        or loss
+        or quit_sent
+        or "Args: -shutdown" in text
+        or re.search(SERVER_EVENTS["force-termination"], text, re.IGNORECASE)
     )
 
 
@@ -511,8 +516,6 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
         or not gone
         or client.returncode != 0
         or server.returncode != 0
-        or missing
-        or unexpected
         or stops < 2
         or log.with_name("vrcompositor.txt").exists()
     )
@@ -521,12 +524,26 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
     ):
         print("HANDS unconfirmed writer exit; deferring to closed traces only")
         raise SystemExit(1)
+    score_closed(failed, missing, unexpected, text, client.pid, action_arm, log)
+
+
+def score_closed(
+    failed: bool,
+    missing: list[str],
+    unexpected: list[str],
+    text: str,
+    pid: int,
+    action_arm: bool,
+    log: Path,
+) -> None:
+    failed = failed or bool(missing or unexpected)
     actions = None
     if action_arm:
         launched = adopted_compositor() or log.with_name("vrcompositor.txt").exists()
-        failed |= not action_lifetime(text, client.pid, launched)
+        passive = action_lifetime(text, pid, launched)
+        failed = failed or not passive
         try:
-            runpy.run_path("/run/aim_score.py")["score"](client.pid)
+            runpy.run_path("/run/aim_score.py")["score"](pid)
         except Exception as exc:  # noqa: BLE001 - never export private rows
             print("AIM unavailable or failed", type(exc).__name__)
             actions = False

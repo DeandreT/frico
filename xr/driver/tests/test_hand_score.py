@@ -564,6 +564,110 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
         ):
             check(42, self.home, self.run_dir)
 
+    def test_aim_limits(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        rows = action_rows()
+        gate = next(i for i, r in enumerate(rows) if r.startswith("update 5 -5 "))
+        self.assertEqual(rows[gate], "update 5 -5 11020000000")
+        pair = next(i for i, r in enumerate(rows) if r.startswith("update 2 15 "))
+        origin = next(i for i, r in enumerate(rows) if r.startswith("update 3 0 ")) - 1
+        begin = int(rows[pair + 1].split()[1])
+        trace = runpy.run_path(str(self.src / "aim_score.py"))["Trace"](
+            "", 0, 0, {}, (1, 2)
+        )
+        for limit in (5800000000, 10800000000, 12000000000):
+            trace.limit = limit
+            trace.time(limit - 1)
+            with (
+                self.assertRaisesRegex(ValueError, "phase cutoff"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                trace.time(limit)
+        for index, column, stamp, failure in (
+            (gate, 3, 11019999999, "update cadence"),
+            (origin, 2, begin + 50000000, ""),
+            (origin, 2, begin + 50000001, "stale update"),
+        ):
+            with self.subTest(stamp=stamp), contextlib.redirect_stdout(io.StringIO()):
+                changed = rows.copy()
+                fields = changed[index].split()
+                fields[column] = str(stamp)
+                changed[index] = " ".join(fields)
+                (self.home / "aim.txt").write_text("\n".join(changed) + "\n")
+                with (
+                    self.assertRaisesRegex(ValueError, failure)
+                    if failure
+                    else contextlib.nullcontext()
+                ):
+                    check(42, self.home, self.run_dir)
+
+    def test_late_left_diagnostics(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        rows = action_rows()
+        i = next(i for i, r in enumerate(rows) if r.startswith("pose "))
+        fields = rows[i].split()
+        fields[2] = str(int(fields[1]) + 60000000)
+        # Use the next generated post-check, with its own fresh dual packet.
+        post = next(
+            r
+            for r in rows
+            if r.startswith("raw ") and int(r.split()[1]) > int(fields[2])
+        )
+        (self.home / "aim.txt").write_text(
+            "\n".join([*rows[:i], " ".join(fields), post, "stopped\n"])
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(ValueError, "late pose or bracket"):
+                check(42, self.home, self.run_dir)
+            score["score"](self.run_dir, self.home)
+        for marker in (
+            "('request', 1)",
+            "('pose', 1)",
+            "('lookup', 0)",
+            "60.0",
+            "continuous raw",
+        ):
+            self.assertIn(marker, output.getvalue())
+
+    def test_bad_markers_keep_both_scores(self) -> None:
+        aim = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        (self.home / "aim.txt").write_text("\n".join(action_rows()) + "\n")
+
+        def load(path: str) -> dict[str, object]:
+            if path == "/run/aim_score.py":
+                return {"score": lambda pid: aim(pid, self.home, self.run_dir)}
+            if path == "/run/hand_score.py":
+                return {"score": lambda: score["score"](self.run_dir, self.home)}
+            return original(path)
+
+        original = runpy.run_path
+        closed = guest["score_closed"]
+        for missing, unexpected, extra in (
+            (["Graceful exit"], [], ""),
+            ([], ["IMU stream lost"], ""),
+            ([], [], "Forced termination"),
+        ):
+            output = io.StringIO()
+            with (
+                self.subTest(missing=missing, unexpected=unexpected, extra=extra),
+                patch.dict(closed.__globals__, adopted_compositor=lambda: False),
+                patch.object(runpy, "run_path", load),
+                contextlib.redirect_stdout(output),
+                self.assertRaises(SystemExit),
+            ):
+                closed(
+                    False,
+                    missing,
+                    unexpected,
+                    "Shutting down server after 20 seconds\n" + extra,
+                    42,
+                    True,
+                    self.home / "vrserver.txt",
+                )
+            self.assertIn("AIM action score True", output.getvalue())
+            self.assertIn("UNQUALIFIED scoring True lifecycle False", output.getvalue())
+
     def test_public_lifetime(self) -> None:
         idle = "Shutting down server after 20 seconds"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -576,6 +680,8 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
                 "Sending Quit event",
                 "Compositor exited unexpectedly",
                 "Args: -shutdown",
+                "Force-killing client",
+                "Forced termination",
             ):
                 self.assertFalse(lifecycle(idle + "\n" + event, 42, False))
             for clean, actions in ((False, True), (True, False)):
@@ -592,7 +698,7 @@ def action_rows(frozen: bool = False) -> list[str]:
         rates = {2: (0, 0), 3: (31.25, 0), 4: (0, -31.25), 5: (-31.25, 31.25)}[phase]
         base = 1000 + phase * 2000
         for pair in range(-5 if phase == 5 else 0, 16):
-            ms = base + (304 if phase == 5 else 504) + pair * 60
+            ms = base + (320 if phase == 5 else 504) + pair * 60
             ns = ms * 1000000
             rows.extend(
                 (f"update {phase} {pair} {ns}", f"updated {ns + 1} {ns + 200000} 0")

@@ -59,7 +59,11 @@ also reject any raw timeline gap over 100 ms including the endpoints.
   Require active, connected, finite, valid/200 action poses and an
   `activeOrigin` resolving through `GetOriginTrackedDeviceInfo` to the
   requested path and locked index. Both calls and origin lookups must
-  finish within 50 ms of update entry. Sequential reads share an update;
+  finish within 50 ms of update entry. The final origin may return at
+  exactly 50 ms; phase ends are exclusive. A late pose still gets a
+  diagnostic raw post-check. Stop further lookups, requests and updates
+  when the budget runs out, leaving the ordinary raw loop running.
+  Sequential reads share an update;
   this is not an assertion of identical physical pose timestamps.
 - Require ≥600 ms of action coverage per hand per window, gaps ≤100 ms.
   Compare the world rotation change `R(t) R(0)ᵀ` against signed yaw
