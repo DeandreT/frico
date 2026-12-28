@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generated-only host comparison. No device, key, wire or restore interface."""
+"""Saved file measurements and a separate generated-only continuity comparison."""
 
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -160,22 +160,40 @@ def compare(
     if observed.geometry_sha256 != geometry_pin:
         raise ValueError("different observed geometry")
     _compare(expected.correlation, observed.correlation, disks)
+    saved = _contents(
+        images,
+        preserved,
+        lengths,
+        geometry_pin,
+        expected.installed_pin,
+        expected.preserved_pin,
+    )
+    if saved != observed.measured:
+        raise ValueError("different session measurements")
+    return saved
 
+
+def _contents(
+    images: Path,
+    preserved: Path,
+    lengths: dict[str, int],
+    geometry_pin: str,
+    installed_pin: str,
+    preserved_pin: str,
+) -> Measurements:
+    """Reconstruct both exact manifest encodings from the complete saved files."""
     refs = {role: _measure(images / f"{role}.img", lengths[role]) for role in LIMITS}
     installed = json.dumps({k: asdict(v) for k, v in refs.items()}, indent=2).encode()
-    _exact(images / "installed.json", installed, expected.installed_pin)
+    _exact(images / "installed.json", installed, installed_pin)
     data = _measure(preserved / "userdata.img", lengths["userdata"])
     manifest = json.dumps(
         {"role": "userdata", **asdict(data), "geometry_sha256": geometry_pin},
         sort_keys=True,
     ).encode()
-    _exact(preserved / "manifest.json", manifest, expected.preserved_pin)
-    saved = Measurements(
+    _exact(preserved / "manifest.json", manifest, preserved_pin)
+    return Measurements(
         refs["boot"], refs["recovery"], refs["dtbo"], refs["vbmeta"], data
     )
-    if saved != observed.measured:
-        raise ValueError("different session measurements")
-    return saved
 
 
 def publish(

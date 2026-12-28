@@ -35,6 +35,35 @@ original boot bytes and did not exercise this paired restore procedure.
    loader RAM trial](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer)
    used a different image and did not test the restore installer.
 
+## Verify the combined backup offline
+
+After transport ends, keep both owner-only directories unchanged. From the
+checkout root, use the [capture host environment](../ufs/README.md#prepare-on-the-trusted-host)
+and the original `images/` and `preserved/` paths. Retrieve the three
+lowercase SHA-256 digests from independent records: the original
+`installed.json` and `geometry.txt` pins approved before backup, and the
+`manifest.json` pin retained when preservation succeeded. If any pin is
+missing, stop. Never derive an expected pin from the copy under inspection.
+
+```bash
+python3 -B bringup/ufs/verify_backup.py \
+  --images "$IMAGES" --preserved "$PRESERVED" \
+  --installed-sha256 "$CAPTURE_SHA256" --geometry-sha256 "$GEOMETRY_SHA256" \
+  --manifest-sha256 "$MANIFEST_SHA256"
+```
+
+Wait for exit zero and the verification message. The command compares both
+exact geometry files and checks both manifest encodings against every byte
+of `boot`, `recovery`, `dtbo`, `vbmeta` and `userdata`, including boot
+padding and all 113,885,650,944 userdata bytes. On failure or interruption,
+preserve both copies and investigate before relying on them.
+
+No key, CAP1 observation or board/storage comparison is needed. Success
+establishes file contents only. It cannot establish device identity, common
+session, delivery receipt, Android readability or restorability. It does
+not replace `BOOT_RECEIPT`. The procedure below restores **boot only**;
+it never writes the saved userdata image.
+
 ## Prepare privately and return boot
 
 Use the [host setup and current production init](README.md#prepare-offline)
