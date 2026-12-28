@@ -3,18 +3,30 @@
 Use a fresh private [first-use guest](../FIRST_USE.md) with audio, its
 owned manifest and the pinned #472 driver. Replace the client with
 `imu_aim.c`, install `aim_guest.py` as `/run/aim_guest.py`, and replace
-the sensor build as below. The only #738 input is the public
-`xr/driver/tests/hand_transport.c` from `9d05add` (Git blob
-`b87295a1cf3fbb9544fd443fe313917f79f9c311`). Supply it explicitly as
-`$transport`; do not reuse a guest or copy it into this test.
+the sensor build as below. For future runs use the public #745
+`xr/driver/tests/hand_transport.c` from `824812caa1412901c7e0a05cbb4292859b8fdf38`.
+Supply it explicitly as `$transport`; do not reuse a guest or copy it
+into this test.
 
 ```bash
-test "$(git hash-object "$transport")" = b87295a1cf3fbb9544fd443fe313917f79f9c311 || exit 1
+test "$(git hash-object "$transport")" = d19c5c10c117a9120309fc83a800768770a12d15 || exit 1
 cc=(zig cc -target aarch64-linux-gnu.2.39 -O2 -fPIC -I"$SDK/pico4-monado")
-"${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_station \
-  -c "$tests/pico_sensors.c" -o base.o
-"${cc[@]}" -shared "$transport" base.o -o "$run/sensors.so"
+echo '{ global: pico4_cam_*; pico4_ssc_*; pico4_station_*; local: *; };' >exports
+"${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_hand \
+  -Dpico4_station_close=hand_base_close -c "$tests/pico_sensors.c" -o base.o
+"${cc[@]}" -shared -DFRICO_HAND_CLOSE -Wl,--version-script=exports \
+  "$transport" base.o -o "$run/sensors.so"
 ```
+
+The station token has no actuator. The inert motor returns `-ENODEV`;
+the optional station-close count is diagnostic only (65535 means at
+least that many). Require one export each for `pico4_station_motor`,
+`pico4_ssc_read`, `pico4_station_get_controller` and `pico4_station_close`,
+with `hand_base_close` hidden. See #745's `RAW_HANDS.md` for the isolated
+link controls. The [original observation](https://github.com/DeandreT/frico/issues/737#issuecomment-8138031700)
+used `85c8c3d4bb0909ff774f9247ea2f733a0151f9a4` and transport blob
+`b87295a1cf3fbb9544fd443fe313917f79f9c311` from `9d05add`, without that
+endpoint. The historical failure does not establish a haptic cause.
 
 ## Criteria fixed before boot
 
