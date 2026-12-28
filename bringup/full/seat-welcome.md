@@ -30,6 +30,20 @@ the new installation leave the guest. The factory marker and any route
 mentions do not tell us the result of the client's internal factory check
 or its current route. Do not attach to the browser.
 
+Read `cgroup.procs` from the native client's verified `steam.service`
+group. The direct helper must belong to that exact group. During one
+six-second inventory, require two observations to agree on a unique
+direct child with the expected UID, name, parent, installed executable,
+`-steampid` argument and both software CEF switches. Pin the PID and
+start time, then verify the same helper again after reading mappings
+and paint counters. A known helper cannot disappear or change.
+
+Before the first helper appears, an empty result can only wait within
+the original readiness limit. An incomplete inventory ends observation.
+Report its stage, elapsed guest time and number of process records checked.
+Keep the broader user-wide check for survivors after stop: a process
+that escaped the service group would be invisible to a group-only check.
+
 Read each approved rectangle independently. Results are in window,
 named pixmap, then Gamescope order. Request a fresh full PNG through a
 private FIFO only once both drawable controller regions match. Discard
