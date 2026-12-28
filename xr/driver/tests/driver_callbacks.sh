@@ -22,13 +22,19 @@ sha256sum -c <<EOF
 95e61d76603cb61e40f6ce73fb1fff716aa5dc0d8bbd586d849339e4913c2afc  $sdk/pico4-monado/pico4_ssc.h
 57c1085d120c69b379f37a9ee56929ebee76091d03317aab21de740e0758ecab  $sdk/pico4-monado/pico4_station.h
 EOF
-[[ $(git hash-object "$shared/hand_score.py") == e6bc43515efb680de0a02f66fc06425dfd0a217e ]]
 [[ $(git hash-object "$shared/hand_transport.c") == d19c5c10c117a9120309fc83a800768770a12d15 ]]
-cp "$shared/hand_score.py" tree/
-cp "$here/callback_score.py" tree/score.py
-cp "$here"/callback_{controls,score}.py .
-cp tree/hand_score.py ./hand_score.py
-python3 -IB callback_controls.py
+host=driver_callbacks
+if [[ ${7:-} == unload ]]; then
+    host=driver_unload
+else
+    [[ $# == 6 ]]
+    [[ $(git hash-object "$shared/hand_score.py") == e6bc43515efb680de0a02f66fc06425dfd0a217e ]]
+    cp "$shared/hand_score.py" tree/
+    cp "$here/callback_score.py" tree/score.py
+    cp "$here"/callback_{controls,score}.py .
+    cp tree/hand_score.py ./hand_score.py
+    python3 -IB callback_controls.py
+fi
 
 target=aarch64-linux-gnu.2.39
 cc=(zig cc -target "$target" -fPIC -O2 -I"$sdk/pico4-monado")
@@ -38,7 +44,7 @@ echo '{ global: pico4_cam_*; pico4_ssc_*; pico4_station_*; local: *; };' >symbol
 "${cc[@]}" -shared -DFRICO_HAND_CLOSE -Wl,--version-script=symbols \
     "$shared/hand_transport.c" base.o -o tree/lib/sensors.so
 zig c++ -target "$target" -O2 -std=c++17 -fno-exceptions -fno-rtti \
-    -isystem "$sdk" -c "$here/driver_callbacks.cpp" -o host.o
+    -isystem "$sdk" -c "$here/$host.cpp" -o host.o
 "${cc[@]}" host.o -Ltree/lib -Wl,--no-as-needed -l:sensors.so -ldl -lpthread -o tree/init
 nm -D --defined-only tree/lib/sensors.so >exports
 for symbol in pico4_station_motor pico4_station_get_controller pico4_ssc_read pico4_station_close; do
@@ -47,12 +53,16 @@ done
 if grep -q 'hand_base_close' exports; then exit 1; fi
 echo 'Verified motor, controller, SSC and close exports; base close hidden'
 
-cp "$frame/usr/bin/python3.12" tree/usr/bin/
-(cd "$frame/usr/lib" && tar --exclude=site-packages --exclude=__pycache__ -cf - python3.12) |
-    tar -xf - -C tree/usr/lib
+elfs=(tree/init tree/driver_monado.so)
+if [[ $host == driver_callbacks ]]; then
+    cp "$frame/usr/bin/python3.12" tree/usr/bin/
+    (cd "$frame/usr/lib" && tar --exclude=site-packages --exclude=__pycache__ -cf - python3.12) |
+        tar -xf - -C tree/usr/lib
+    elfs+=(tree/usr/bin/python3.12)
+fi
 loader=$frame/usr/lib/ld-linux-aarch64.so.1
 cp "$loader" tree/lib/
-for elf in tree/init tree/driver_monado.so tree/usr/bin/python3.12; do
+for elf in "${elfs[@]}"; do
     qemu-aarch64 "$loader" --library-path "$frame/usr/lib:$providers/usr/lib:tree/lib" --list "$elf" >deps
     while read -r name arrow path rest; do
         if [[ $arrow == '=>' && $path == /* && $name != */* ]]; then cp -L "$path" "tree/lib/$name"; fi
@@ -64,6 +74,14 @@ timeout 150 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=1920
     -accel tcg,thread=multi -smp 4 -m 1536 -nodefaults -no-user-config -no-reboot \
     -display none -monitor none -serial stdio -nic none -kernel "$kernel" -initrd initrd \
     -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' >result 2>&1
+if [[ $host == driver_unload ]]; then
+    tr -d '\r' <result | grep '^UNLOAD '
+    grep -q '^UNLOAD complete' result
+    [[ $(grep -c '^UNLOAD child=0' result) == 2 ]]
+    grep -q 'station_close=1 ssc_close=1' result
+    [[ $(grep -c '^UNLOAD absent' result) == 2 ]]
+    exit 0
+fi
 tr -d '\r' <result | grep -E '^(CALLBACK |DRIVER |HANDS |target/yaw/)'
 tr -d '\r' <result | grep -E '^FIXTURE motor calls [0-9]+$' || :
 grep -q '^CALLBACK PASS' result

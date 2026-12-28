@@ -112,7 +112,7 @@ uint64_t frico_lifecycle_input_create(const void *, uint64_t) {
 bool frico_lifecycle_input_update(const void *, uint64_t) { return true; }
 }
 
-static void exercise(const void *, void *context) {
+static void activate(void *context) {
     assert(frico_lifecycle_init(provider, context) == 0);
     assert(devices[0] && controllers == 2 && devices[1] != devices[2]);
     for (unsigned i = 0; i < 3; i++) {
@@ -124,6 +124,36 @@ static void exercise(const void *, void *context) {
         usleep(10000);
     }
     assert(__atomic_load_n(&trace->ready, __ATOMIC_ACQUIRE));
+}
+
+static void deactivate() {
+    for (int i = 2; i >= 0; i--) {
+        frico_lifecycle_deactivate(devices[i]);
+        __atomic_store_n(&trace->streams[i].closed, 1u, __ATOMIC_RELEASE);
+        ++trace->deactivated;
+    }
+    usleep(100000);
+    frico_lifecycle_cleanup(provider);
+    trace->cleanup = 1;
+}
+
+static void prepare() {
+    assert(!setenv("HOME", "/home", 1) && !setenv("PICO4_SLAM", "0", 1));
+    void *sensors = dlopen("sensors.so", RTLD_NOLOAD | RTLD_NOW);
+    assert(sensors);
+    const char *exports[] = {"pico4_station_motor", "pico4_station_get_controller",
+                             "pico4_ssc_read", "pico4_station_close"};
+    for (auto name : exports) {
+        void *symbol = dlsym(sensors, name);
+        assert(symbol && symbol == dlsym(RTLD_DEFAULT, name));
+    }
+    assert(!dlsym(sensors, "hand_base_close") && !dlclose(sensors));
+    puts("CALLBACK sensor exports resolved");
+}
+
+#ifndef FRICO_UNLOAD_CONTROL
+static void exercise(const void *, void *context) {
+    activate(context);
     FILE *f = fopen("start.tmp", "wx");
     assert(f);
     trace->before = now();
@@ -139,28 +169,11 @@ static void exercise(const void *, void *context) {
         usleep(10000);
     }
     trace->finish = now();
-    for (int i = 2; i >= 0; i--) {
-        frico_lifecycle_deactivate(devices[i]);
-        __atomic_store_n(&trace->streams[i].closed, 1u, __ATOMIC_RELEASE);
-        ++trace->deactivated;
-    }
-    usleep(100000);
-    frico_lifecycle_cleanup(provider);
-    trace->cleanup = 1;
+    deactivate();
 }
 
 static void run() {
-    assert(!setenv("HOME", "/home", 1) && !setenv("PICO4_SLAM", "0", 1));
-    void *sensors = dlopen("sensors.so", RTLD_NOLOAD | RTLD_NOW);
-    assert(sensors);
-    const char *exports[] = {"pico4_station_motor", "pico4_station_get_controller",
-                             "pico4_ssc_read", "pico4_station_close"};
-    for (auto name : exports) {
-        void *symbol = dlsym(sensors, name);
-        assert(symbol && symbol == dlsym(RTLD_DEFAULT, name));
-    }
-    assert(!dlsym(sensors, "hand_base_close") && !dlclose(sensors));
-    puts("CALLBACK sensor exports resolved");
+    prepare();
     void *plugin = dlopen("/driver_monado.so", RTLD_NOW | RTLD_LOCAL);
     assert(plugin && frico_lifecycle_abi_ok());
     int error = 0;
@@ -227,3 +240,4 @@ int main() {
     if (ok && !score) puts("CALLBACK PASS");
     reboot(RB_POWER_OFF);
 }
+#endif

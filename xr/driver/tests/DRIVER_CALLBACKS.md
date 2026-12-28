@@ -53,3 +53,26 @@ successful `dlclose`, disappearance of the mapping and normal child exit.
 Check the script exit status as well as the independent scorer and lifecycle
 results. Incomplete coverage is inconclusive. No optical, translation,
 application input, Valve shutdown or physical tracking claim follows.
+
+## Separate unload control
+
+Append `unload` to the command above in fresh scratch. This selects a
+different guest entry. Two fresh unprivileged children compare loading
+alone with activation, a healthy HMD, 60 frames, deactivation and cleanup.
+There is no motion schedule. Both use the same linked transport and Frame
+loader. Loader diagnostics (`LD_DEBUG=files,bindings`) stay in guest RAM;
+only aggregate decisions leave the guest.
+
+Require a complete maps read and stable device/inode against an open
+descriptor. Compare exact pathname and executable mappings with
+`dl_iterate_phdr` before loading, while loaded, before closing, immediately
+after `dlclose` and 250 ms later. An incomplete read is inconclusive.
+Require absence at both post-close observations, even when `dlclose`
+returns zero. A retained mapping alone establishes neither running code
+nor a leaked thread. Compare task counts and post-deactivation callback
+counts independently. `pinned_sources` counts direct reverse relocation
+dependencies whose referring objects also received an explicit loader
+NODELETE activation. `reverse_bindings` only counts binding text with
+the literal `/lib/` prefix; zero does not rule out relocation dependencies.
+The diagnostic does not reopen or force-unload the
+plugin. Check the script result separately from child exit.
