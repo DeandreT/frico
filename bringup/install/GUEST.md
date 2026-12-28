@@ -119,7 +119,10 @@ PYTHONPATH="bringup/install:$PYTHONPATH" python3 -B bringup/ufs/preservation_gue
 
 The module bootstrap execs the helper as PID 1. It checks virtual mounts,
 swap, other userspace processes, inherited block descriptors and storage
-holders. These observations depend on the isolated guest. An ordinary
+holders. The final inspection runs with both monitors active and the fan
+sensor open. If a battery read closes a descriptor during enumeration,
+the fixture repeats the whole inspection once on `ENOENT`. It never skips
+a descriptor. These observations depend on the isolated guest. An ordinary
 writable open can coexist with the exclusive claim.
 
 The fixture substitutes only the 2 MiB expected capacity for the receiver
@@ -128,15 +131,25 @@ letter-to-LUN permutation separately from SCSI addresses and reports it
 on PL011. Both sides build the six expected geometry rows from that mapping
 and fixed fixture roles, offsets and lengths. The receiver retains
 the space margin, exact extent check, pacing, record verification and local
-publication code. A virtio serial port carries the records and credits.
-PL011 carries diagnostics and the synthetic temperature stimulus separately.
+publication code. A dedicated virtio serial port carries the greeting,
+records, credits and terminal receipt through the bounded transport.
+PL011 carries diagnostics and synthetic temperature stimuli separately.
+
+The Linux cooling worker owns an emulated PCI UART. A private host peer
+checks duty and RPM requests and supplies generated replies. A credit
+stall spans a fan refresh. For the blocked emergency, the peer answers a
+boost request with F1 and observes repeated brightness-63 wake frames
+before the host raises the simulated battery temperature. No panel is
+connected. Ordinary teardown cancels and joins the worker. Battery
+shutdown goes directly to poweroff, independent of sender and cooling.
 
 Withholding a credit or changing the final inventory must prevent publication.
-Ordinary returns check re-claim. A blocked emergency instead requires the
-normal battery worker to power off without waiting for the sender. For a
-late emergency the host closes the authenticated stream, triggers heat and
-waits for poweroff before local sync and readback. No final wire acknowledgment
-is added. The host checks every backing byte after each guest exits. Local
+The sender checks re-claim before waiting for the receipt. Only a received
+`.` confirms delivery to the sender. A disconnect prevents queueing the
+receipt; a late emergency holds the queued byte at the relay and waits
+for poweroff before local verification. Both cases still require complete
+host sync, readback and publication of the authenticated image.
+The host checks every backing byte after each guest exits. Local
 sync and readback do not establish power-loss durability, physical USB
 behavior, device identity or recoverability.
 
