@@ -33,7 +33,7 @@ fn expectations(host: &Path) -> io::Result<Evidence> {
     require(pins.len() == 4 * 40, "reference count")?;
     let references = inventory::ROLES
         .into_iter()
-        .zip(pins.chunks_exact(40))
+        .zip(pins.as_chunks::<40>().0)
         .map(|(role, pin)| {
             (
                 role,
@@ -105,7 +105,7 @@ fn main() -> io::Result<()> {
     let mut wrong = expected.clone();
     wrong.references.get_mut("boot").unwrap().sha256[31] ^= 1;
     require(
-        observe(&wrong, scan, |_| panic!("premature emission")).is_err(),
+        observe(&wrong, scan, |_, _| panic!("premature emission")).is_err(),
         "accepted wrong boot",
     )?;
     for (cut, changed) in [(true, false), (false, true), (false, false)] {
@@ -121,7 +121,7 @@ fn main() -> io::Result<()> {
                 }
                 Ok(live)
             },
-            |bytes| {
+            |_, bytes| {
                 busy(claim(target))?;
                 require(bytes == pieces[sent], "unexpected source record")?;
                 sent += 1;

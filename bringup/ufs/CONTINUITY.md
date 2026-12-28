@@ -10,9 +10,9 @@ The four-image manifest does not pin geometry.
 tail, and checks both exact manifest encodings. The separate observation
 supplies a fresh 16-byte session tag, geometry SHA-256, four contemporary
 reference lengths and SHA-256 digests, and the userdata length and digest
-from a completed authenticated stream. The fixture supplies these values
-directly. Session freshness and authenticated completion are caller
-assumptions; this component cannot observe either on the wire.
+from a completed authenticated stream. Session freshness and authenticated
+completion are caller assumptions; the comparator cannot observe either
+on the wire.
 
 Both sides supply separate fictional 32-byte board and storage comparison
 values and a complete list of disk-to-LUN links in geometry order. No raw
@@ -33,3 +33,32 @@ Record a failed receipt send, local queuing or separately observed sender
 confirmation as distinct outcomes. A receipt covers stream delivery only.
 The comparison cannot replace original sign-off, the final installation
 boot receipt or recovery authorization.
+
+## Generated observation in one RAM boot
+
+Add `--generated-observation` to the [paced guest command](../install/GUEST.md#paced-preservation-on-synthetic-luns).
+Only the corresponding fixture cases accept `FRICO_TEST_OBS_1\n`. This
+uses the same protected records and credit boundaries as the ordinary
+preservation fixture. It requires one extra record after the userdata
+digest and before `complete`. There is no negotiation or fallback.
+
+The host generates a fresh tag and supplies it and four reference pins
+in the temporary RAM archive. The guest holds all five read-only claims,
+measures each reference twice and reads userdata once, checking each
+generated chunk before sending it. The terminal scan must still match the
+original rows and concrete links. Only then can the guest send the
+290-byte observation and authenticated completion.
+
+The observation contains `OBS1`, the 16-byte tag, two fictional 32-byte
+board and storage comparisons, the 32-byte SHA-256 of the exact geometry,
+six one-byte LUN numbers in `sda` through `sdf` order, four length and
+SHA-256 pairs (boot, recovery, dtbo, vbmeta), and the userdata length.
+Lengths are little-endian u64 bytes. The host takes the userdata digest
+from the preceding authenticated record and verifies it by file readback.
+
+Missing or malformed observations prevent completion. A well-formed
+observation can still disagree with the independent expectations. Compare
+only after the backup is published. A mismatch or a conflicting continuity
+destination leaves the backup intact. A failed terminal receipt is recorded
+separately. All comparisons are synthetic; the tag and fictional values
+do not establish sender identity or prove an immutable snapshot.
