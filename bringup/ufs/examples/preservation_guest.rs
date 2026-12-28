@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Six-LUN RAM PID 1. Separate simulated fan UART, PL011 and data port.
-use phoenix_ram_cooling::Worker;
+use phoenix_ram_cooling::{Worker, consume_reports};
 use rsa::{RsaPublicKey, pkcs8::DecodePublicKey};
 use std::io::Write;
 use std::os::unix::fs::FileExt;
@@ -12,6 +12,8 @@ use std::sync::{
 
 #[path = "../../full/src/battery.rs"]
 mod battery;
+#[path = "../src/capture.rs"]
+mod capture;
 #[path = "lun/observation.rs"]
 mod observation;
 #[path = "../src/quiet.rs"]
@@ -49,18 +51,25 @@ fn cooling() -> io::Result<(Worker, Arc<AtomicUsize>)> {
     let samples = Arc::new(AtomicUsize::new(0));
     let count = samples.clone();
     let (tx, rx) = mpsc::sync_channel(1);
-    let worker = Worker::start(uart.into(), Path::new("/thermal"), move |r| {
-        let healthy = r.current_zones == 1
-            && r.hottest_now_mc == Some(62000)
-            && r.acknowledged.map(|v| v.0) == Some(30)
-            && r.rpm.map(|v| v.0) == Some(2317)
-            && r.fault.is_none()
-            && !r.request_power_off;
-        if healthy {
-            count.fetch_add(1, Ordering::Relaxed);
-        }
-        let _ = tx.try_send(healthy);
-    })?;
+    let worker = Worker::start(
+        uart.into(),
+        Path::new("/thermal"),
+        consume_reports(
+            |_| power_off(Ok(())),
+            move |r, _| {
+                let healthy = r.current_zones == 1
+                    && r.hottest_now_mc == Some(62000)
+                    && r.acknowledged.map(|v| v.0) == Some(30)
+                    && r.rpm.map(|v| v.0) == Some(2317)
+                    && r.fault.is_none()
+                    && !r.request_power_off;
+                if healthy {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = tx.try_send(healthy);
+            },
+        ),
+    )?;
     require(
         rx.recv_timeout(Duration::from_secs(4)) == Ok(true),
         "fan duty/RPM",
@@ -88,8 +97,8 @@ fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
         .read(true)
         .write(true)
         .open("/dev/vport0p1")?;
-    if matches!(case, "blocked" | "late") {
-        let blocked = case == "blocked";
+    if matches!(case, "blocked" | "late" | "capture-blocked") {
+        let blocked = case != "late";
         let mut console = File::open("/dev/ttyAMA0")?;
         std::thread::spawn(move || {
             let mut signal = [0; 4];
@@ -109,6 +118,37 @@ fn run(host: &Path, rows: &[Partition], case: &str) -> io::Result<()> {
         });
     }
     println!("PRESERVE quiet");
+    if case.starts_with("capture-") {
+        let scan = || {
+            require(controller()? == host, "fixture controller changed")?;
+            let now = session_source::scan(Path::new("/sys"), host)?;
+            require(now.rows == rows, "fixture inventory changed")?;
+            Ok(now)
+        };
+        let initial = scan()?;
+        let request = capture::Request::new(
+            layout,
+            &fs::read("/state.plan")?,
+            &fs::read("/recipient.der")?,
+            &initial,
+        )?;
+        let outcome = request.run(&port, initial, scan, expired);
+        drop(claim(p)?);
+        println!("PRESERVE reclaimed {case}");
+        return match (case, outcome) {
+            ("capture-success" | "capture-interop", Ok(())) => {
+                println!("PRESERVE receipt confirmed");
+                Ok(())
+            }
+            ("capture-wrong", Err((transport::Phase::Stream, e)))
+                if e.to_string() == "invalid UFS reference set" =>
+            {
+                println!("PRESERVE bad pin rejected");
+                Ok(())
+            }
+            (_, other) => Err(io::Error::other(format!("capture: {other:?}"))),
+        };
+    }
     let limits = transport::Limits {
         greeting: Duration::from_secs(10),
         total: Duration::from_secs(60),
@@ -218,13 +258,17 @@ fn main() -> io::Result<()> {
                 | "observe-mismatch"
                 | "observe-drift"
                 | "observe-disconnect"
+                | "capture-success"
+                | "capture-interop"
+                | "capture-wrong"
+                | "capture-blocked"
         ),
         "unknown fixture",
     )?;
     quiet::check()?;
-    let monitor = battery::Monitor::start(Path::new("/battery"));
+    let monitor = battery::Monitor::try_start(Path::new("/battery"))?;
     let result = (|| {
-        let rows = if case.starts_with("observe-") {
+        let rows = if case.starts_with("observe-") || case.starts_with("capture-") {
             fixture_rows(&host)?
         } else {
             discover(&host, true)?

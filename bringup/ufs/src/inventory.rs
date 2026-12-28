@@ -29,6 +29,10 @@ pub(crate) struct Partition {
 }
 
 pub(crate) fn inventory(sys: &Path) -> io::Result<Vec<Partition>> {
+    partitions(sys, &phoenix_controller(sys)?)
+}
+
+pub(crate) fn phoenix_controller(sys: &Path) -> io::Result<std::path::PathBuf> {
     let dt = sys.join("firmware/devicetree/base");
     let host = sys
         .join("bus/platform/devices/1d84000.ufshc")
@@ -38,7 +42,7 @@ pub(crate) fn inventory(sys: &Path) -> io::Result<Vec<Partition>> {
     {
         return Err(invalid());
     }
-    partitions(sys, &host)
+    Ok(host)
 }
 
 pub(crate) fn partitions(sys: &Path, host: &Path) -> io::Result<Vec<Partition>> {
