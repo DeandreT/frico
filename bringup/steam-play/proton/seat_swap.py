@@ -3,7 +3,10 @@
 from concurrent import futures
 import os
 from pathlib import Path
+import re
+import secrets
 import select
+import stat
 import subprocess as sp
 import sys
 import time
@@ -16,6 +19,45 @@ DRIVE = HOME / "compat/pfx/drive_c"
 STAGES = (("first", "seen"), ("second", "checked"))
 FIRST_WAIT = 480
 SECOND_WAIT = 100
+
+
+def begin_exchange(drive: Path) -> bytes:
+    for ready, ack in STAGES:
+        for name in (ready, ack, ready + ".xid", ready + ".present"):
+            if os.path.lexists(drive / name):
+                raise RuntimeError("stale exchange: " + name)
+    run = secrets.token_hex(16).encode()
+    with (drive / "seat.run").open("xb") as stream:
+        stream.write(run)
+    return run
+
+
+def record(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128:
+            raise ValueError("invalid exchange file")
+        return os.read(fd, 129)
+    finally:
+        os.close(fd)
+
+
+def check_present(drive: Path, phase: int, run: bytes, previous: bytes | None, source: str) -> bytes:
+    ready, _ = STAGES[phase]
+    raw = record(drive / (ready + ".present"))
+    match = re.fullmatch(
+        rb"PRESENT fence=([12]) wrong=(0|[1-9][0-9]{0,5}) "
+        rb"adapter=(llvmpipe|lavapipe|other|unresolved) run=([0-9a-f]{32})\n", raw,
+    )
+    if not match or match[4] != run or int(match[1]) != phase + 1:
+        raise ValueError("invalid or stale " + ready + " receipt")
+    event(source, raw.split(b" run=")[0].decode())
+    if match[2] != b"0" or match[3] not in (b"llvmpipe", b"lavapipe"):
+        raise ValueError("readback or software adapter failed")
+    if previous is not None and match[3] != previous:
+        raise ValueError("adapter evidence changed")
+    return match[3]
 
 
 def launch(verifier: list[str], entry: list[str], observer: list[str], home: Path) -> int:
@@ -73,12 +115,14 @@ def sample(mode: str, timeout: float) -> bytes:
 def runtime(tool: Path, target: str) -> None:
     failed = False
     child = None
+    run = begin_exchange(DRIVE)
+    adapter = None
     with open("readback.log", "xb") as log:
         event("WRAPPER-START")
         (HOME / ".app-start").touch(exist_ok=False)
         app = sp.Popen([tool / "proton", "waitforexitandrun", target], stdout=log, stderr=log)
         deadline = time.monotonic() + FIRST_WAIT
-        for ready, ack in STAGES:
+        for phase, (ready, ack) in enumerate(STAGES):
             while not (DRIVE / ready).exists():
                 if app.poll() is not None or time.monotonic() >= deadline:
                     event("missing", ready)
@@ -90,6 +134,11 @@ def runtime(tool: Path, target: str) -> None:
             event("ready", ready)
             end = time.monotonic() + 136
             try:
+                try:
+                    adapter = check_present(DRIVE, phase, run, adapter, "runtime")
+                except (OSError, ValueError) as exc:
+                    event("runtime receipt failure", ready, exc)
+                    failed = True
                 try:
                     pid = verify(tool, HOME / "swap12.exe")
                     if child is None:
@@ -140,6 +189,8 @@ def seat() -> None:
     baseline: dict[str, bytes] = {}
     passed = True
     xid = None
+    run = record(DRIVE / "seat.run")
+    adapter = None
     with futures.ThreadPoolExecutor(max_workers=3) as pool:
         for phase, (ready, ack) in enumerate(STAGES):
             limit = time.monotonic() + (SECOND_WAIT if phase else FIRST_WAIT)
@@ -151,6 +202,11 @@ def seat() -> None:
             end = time.monotonic() + 127
             hits: set[str] = set()
             try:
+                try:
+                    adapter = check_present(DRIVE, phase, run, adapter, "seat")
+                except (OSError, ValueError) as exc:
+                    event("seat receipt failure", ready, exc)
+                    passed = False
                 for attempt in range(3):
                     if time.monotonic() + 5 >= end or (DRIVE / ack).exists():
                         break

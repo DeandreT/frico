@@ -24,6 +24,57 @@ static void fail(const char *what, HRESULT hr) {
 }
 #define CHECK(call) do { HRESULT hr = (call); if (hr != S_OK) fail(#call, hr); } while (0)
 
+#ifdef FRICO_INSTALLED_SEAT
+// Resolve the device actually created above the swap chain. Never enumerate
+// adapter zero as a substitute or export the LUID or full description.
+static const char *selected_adapter(ID3D12Device *dev, IDXGIFactory2 *factory) {
+    LUID id = ID3D12Device_GetAdapterLuid(dev);
+    IDXGIFactory4 *lookup;
+    IDXGIAdapter1 *adapter;
+    DXGI_ADAPTER_DESC1 desc;
+    if ((!id.HighPart && !id.LowPart) ||
+        FAILED(IDXGIFactory2_QueryInterface(factory, &IID_IDXGIFactory4, (void **)&lookup)))
+        return "unresolved";
+    HRESULT hr = IDXGIFactory4_EnumAdapterByLuid(lookup, id, &IID_IDXGIAdapter1, (void **)&adapter);
+    IDXGIFactory4_Release(lookup);
+    if (FAILED(hr)) return "unresolved";
+    hr = IDXGIAdapter1_GetDesc1(adapter, &desc);
+    IDXGIAdapter1_Release(adapter);
+    if (FAILED(hr) || id.HighPart != desc.AdapterLuid.HighPart ||
+        id.LowPart != desc.AdapterLuid.LowPart) return "unresolved";
+    const WCHAR *name = desc.Description;
+    if (CompareStringOrdinal(name, 8, L"llvmpipe", 8, TRUE) == CSTR_EQUAL &&
+        (!name[8] || name[8] == L' ')) return "llvmpipe";
+    if (CompareStringOrdinal(name, 8, L"lavapipe", 8, TRUE) == CSTR_EQUAL &&
+        (!name[8] || name[8] == L' ')) return "lavapipe";
+    return "other";
+}
+
+static void read_run(char run[33]) {
+    HANDLE file = CreateFileW(L"C:\\seat.run", GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, 0, NULL);
+    DWORD count;
+    if (file == INVALID_HANDLE_VALUE) ExitProcess(24);
+    BOOL ok = ReadFile(file, run, 33, &count, NULL);
+    if (!CloseHandle(file) || !ok || count != 32) ExitProcess(24);
+    run[32] = 0;
+}
+
+static void receipt(UINT phase, UINT completed, UINT wrong, const char *adapter, const char *run) {
+    char report[128];
+    DWORD written;
+    int len = wsprintfA(report, "PRESENT fence=%u wrong=%u adapter=%s run=%s\n",
+                        completed, wrong, adapter, run);
+    HANDLE file = CreateFileW(phase ? L"C:\\second.present" : L"C:\\first.present",
+                              GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) ExitProcess(25);
+    BOOL ok = WriteFile(file, report, len, &written, NULL) && written == (DWORD)len &&
+              FlushFileBuffers(file);
+    if (!CloseHandle(file)) ExitProcess(27);
+    if (!ok) ExitProcess(26);
+}
+#endif
+
 static void pump(void) {
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -87,6 +138,9 @@ void WINAPI swap_entry(void) {
     if (!done) ExitProcess(13);
     const float red[] = {1,0,0,1}, cyan[] = {0,1,1,1};
 #ifdef FRICO_INSTALLED_SEAT
+    char run[33];
+    read_run(run);
+    const char *adapter = selected_adapter(dev, factory);
     // Copy before flip-discard; examine only after the post-Present fence.
     enum { pitch = (width * 4 + 255) & ~255 };
     D3D12_HEAP_PROPERTIES hp = {.Type = D3D12_HEAP_TYPE_READBACK};
@@ -132,8 +186,9 @@ void WINAPI swap_entry(void) {
         CHECK(IDXGISwapChain3_Present(chain, 1, 0));
         CHECK(ID3D12CommandQueue_Signal(queue, fence, i + 1));
         CHECK(ID3D12Fence_SetEventOnCompletion(fence, i + 1, done));
-        if (WaitForSingleObject(done, 60000) != WAIT_OBJECT_0 ||
-            ID3D12Fence_GetCompletedValue(fence) != i + 1) ExitProcess(14);
+        if (WaitForSingleObject(done, 60000) != WAIT_OBJECT_0) ExitProcess(14);
+        UINT64 completed = ID3D12Fence_GetCompletedValue(fence);
+        if (completed != i + 1) ExitProcess(14);
         CHECK(ID3D12Device_GetDeviceRemovedReason(dev));
         ID3D12Resource_Release(back);
 #ifdef FRICO_INSTALLED_SEAT
@@ -150,10 +205,7 @@ void WINAPI swap_entry(void) {
         }
         ID3D12Resource_Unmap(copy, 0, NULL);
         failed |= wrong != 0;
-        char report[128];
-        DWORD written;
-        int len = wsprintfA(report, "PRESENT fence=%u wrong=%u\n", i + 1, wrong);
-        WriteFile(GetStdHandle(STD_ERROR_HANDLE), report, len, &written, NULL);
+        receipt(i, (UINT)completed, wrong, adapter, run);
 #endif
         if (!i) capture(L"C:\\first", L"C:\\seen");
         else capture(L"C:\\second", L"C:\\checked");
