@@ -300,14 +300,49 @@ def gates(
     }
 
 
-def query_lines(text: str) -> list[str]:
-    # Remove only this kernel insertion between two adjacent hex runs.
-    # Require a complete row, then check sequence and identity as usual.
-    suffix = r"\[ +\d+\.\d+\] platform gpio-keys: deferred probe pending: gpio-keys: failed to get gpio"
-    text = re.sub(
-        rf"^(Q [0-9a-f]+){suffix}\n([0-9a-f]+)$", r"\1\2", text, flags=re.MULTILINE
+PRIMER = "PRIMER isolated=1 acquired_candidates=2 joined=1 pristine=1"
+
+
+def observer(console: str) -> str:
+    require(
+        console.count("BEGIN OBSERVER\n") == console.count("END OBSERVER\n") == 1,
+        "record boundaries",
     )
-    pattern = re.compile(rf"Q ([0-9a-f]{{{2 * WIRE.size}}})(?:{suffix})?")
+    _, body = console.split("BEGIN OBSERVER\n")
+    text, marker, rest = body.partition("END OBSERVER\n")
+    require(bool(marker) and "Power down" in rest, "kernel shutdown")
+    require(
+        text.splitlines().count(PRIMER) == 1
+        and not re.search(r"\[\s*\d+\.\d+\]", text),
+        "primer or console interference",
+    )
+    return text
+
+
+def clocks(
+    epoch: int, raw: Rows, sof: Rows, records: Rows, frames: Rows
+) -> tuple[list[int], list[int]]:
+    require(
+        epoch > 0 and raw == [[n, epoch + 19200 + n * 76800] for n in range(251)],
+        "raw radio clock",
+    )
+    require(
+        sof == [[i, epoch + 691200 + i * 768000 + 7223] for i in range(25)],
+        "raw camera clock",
+    )
+    # The first is the applied offset inferred at packet entry. The second
+    # is an effective four-slot mean, not an individual calibration read.
+    radio = [records[2 * n][4] - t * 625 // 12 for n, t in raw]
+    camera = [frames[i][1] + 376173 - t * 625 // 12 for i, t in sof]
+    return radio, camera
+
+
+def changes(values: list[int]) -> Rows:
+    return [[i, v] for i, v in enumerate(values) if not i or v != values[i - 1]]
+
+
+def query_lines(text: str) -> list[str]:
+    pattern = re.compile(rf"Q ([0-9a-f]{{{2 * WIRE.size}}})")
     result = []
     for line in text.splitlines():
         if line.startswith("Q "):
@@ -343,9 +378,16 @@ def controls() -> None:
     ]
     payload = "a5" * WIRE.size
     suffix = "[   13.675916] platform gpio-keys: deferred probe pending: gpio-keys: failed to get gpio"
-    require(query_lines("Q " + payload + suffix) == [payload], "console suffix")
+    capture = (
+        f"{suffix}\nBEGIN OBSERVER\n{PRIMER}\nQ {payload}\nEND OBSERVER\nPower down\n"
+    )
+    require(query_lines(observer(capture)) == [payload], "separate console")
+    reject(lambda: observer(capture.replace(PRIMER, "")))
+    reject(lambda: observer(capture.replace("END OBSERVER", "")))
+    reject(lambda: observer(capture.replace("Q ", suffix + "\nQ ")))
+    reject(lambda: query_lines("Q " + payload + suffix))
     interrupted = "Q " + payload[:254] + suffix + "\n" + payload[254:]
-    require(query_lines(interrupted) == [payload], "console insertion")
+    reject(lambda: query_lines(interrupted))
     reject(lambda: query_lines(interrupted[:-1]))
     reject(lambda: query_lines(interrupted + "a"))
     reject(lambda: query_lines(interrupted.replace("gpio", "unknown")))
@@ -358,6 +400,17 @@ def controls() -> None:
     for r in shifted[366:]:
         r[4] -= 1
     require(cadence_errors(shifted) == [(183, 3999999)], "exact cadence failure")
+    raw = [[n, 19212 + n * 76800] for n in range(251)]
+    sof = [[i, 12 + 691200 + i * 768000 + 7223] for i in range(25)]
+    synthetic = [[i, t * 625 // 12 - 376173] for i, t in sof]
+    a, b = clocks(12, raw, sof, shifted, synthetic)
+    require(
+        changes(a) == [[0, -625], [183, -626]] and changes(b) == [[0, 0]],
+        "separate clock residuals",
+    )
+    reject(lambda: clocks(12, raw[:-1], sof, shifted, synthetic))
+    raw[183][1] -= 1
+    reject(lambda: clocks(12, raw, sof, shifted, synthetic))
     reject(lambda: ledger(rows[:-1], tail, 0))
     reject(lambda: ledger(rows[:1] + rows[:-1], tail, 0))
     reject(lambda: ledger(rows, tail[:1], 0))
@@ -442,7 +495,9 @@ def controls() -> None:
 
 
 def score(path: str, models: str) -> None:
-    text = Path(path).read_text(errors="replace").replace("\r", "")
+    console = Path(path).read_text(errors="replace").replace("\r", "")
+    text = observer(console)
+    print(PRIMER, "kernel power down verified")
 
     def rows(label: str) -> Rows:
         return [
@@ -458,9 +513,7 @@ def score(path: str, models: str) -> None:
         if line.startswith(("UNLOAD ", "AGE ", "SUMMARY ")) or "Power down" in line:
             print(line)
     require(
-        text.count("UNLOAD complete") == 1
-        and text.count("UNLOAD child=0") == 2
-        and "Power down" in text,
+        text.count("UNLOAD complete") == 1 and text.count("UNLOAD child=0") == 2,
         "guest exit",
     )
     workers = re.findall(
@@ -515,6 +568,13 @@ def score(path: str, models: str) -> None:
         [r[:4] + [v - origin for v in r[4:]] for r in tail],
     )
     frames = rows("LED")
+    (epoch,) = one("EPOCH")
+    offsets, centres = clocks(epoch, rows("RADIO"), rows("SOF"), records + tail, frames)
+    print(
+        "Raw clock verified; radio/camera residual transitions ns",
+        changes(offsets),
+        changes(centres),
+    )
     (summary,) = re.findall(
         r"Controller tracking: (\d+) LED frame sets, (\d+) solved, (\d+) replaced while waiting, (\d+) without a head pose, (\d+) solved without all IMU samples; IMU samples (\d+) left, (\d+) right",
         text,
@@ -558,6 +618,8 @@ def score(path: str, models: str) -> None:
     distinct = [set(), set()]
     replay = bytearray(struct.pack("<q", origin))
     costs, spans = [], []
+    initial = [0, 0]
+    stamped = [0, 0]
     for i, line in enumerate(queries):
         data = bytes.fromhex(line)
         h, q, s, flags, optical, status, cb, on, valid, result, cost, span, term = (
@@ -567,6 +629,14 @@ def score(path: str, models: str) -> None:
         spans.append(span)
         t = q - origin
         age = q - s
+        if not s:
+            require(not stamped[h] and not flags, "uninitialized publication order")
+            initial[h] += 1
+        else:
+            require(
+                initial[h] > 0 and s >= records[h][5], "missing pristine observation"
+            )
+            stamped[h] += 1
         if s and following(h, lookup[s][1]):
             counts[h]["tail"] += 1
             require(t >= 1000 * MS, "tail selected during scored input")
@@ -614,7 +684,8 @@ def score(path: str, models: str) -> None:
         statistics.median(costs),
         statistics.median(spans),
     )
-    passed = lifecycle and not errors
+    print("Initial unstamped / exact stamped", initial, stamped)
+    passed = lifecycle and not errors and all(initial) and all(stamped)
     for h in (0, 1):
 
         def gap(lo: int, h: int = h) -> int:
