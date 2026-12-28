@@ -58,11 +58,26 @@ def archive(
     root: Path, init: Path, init_pin: str, geometry: bytes, plan: bytes
 ) -> bytes:
     validate(geometry, plan)
+    return _ram_archive(
+        root, init, init_pin, geometry, "backup.plan", plan, MARKER, START
+    )
+
+
+def _ram_archive(
+    root: Path,
+    init: Path,
+    init_pin: str,
+    geometry: bytes,
+    name: str,
+    plan: bytes,
+    marker: bytes,
+    greeting: bytes,
+) -> bytes:
     binary = bounded(init, 4 << 20)
     if (
         sha256(binary).hexdigest() != init_pin
-        or MARKER not in binary
-        or START not in binary
+        or marker not in binary
+        or greeting not in binary
     ):
         raise ValueError("wrong backup init")
     pack.verify_static_aarch64_elf("exec_4m", binary)
@@ -83,7 +98,7 @@ def archive(
             CpioEntry("init", stat.S_IFREG | 0o755, binary),
             CpioEntry(DER, stat.S_IFREG | 0o400, public),
             CpioEntry("geometry.txt", stat.S_IFREG | 0o400, geometry),
-            CpioEntry("backup.plan", stat.S_IFREG | 0o400, plan),
+            CpioEntry(name, stat.S_IFREG | 0o400, plan),
         ]
     )
     return bytes(encode_cpio_newc(entries))
@@ -117,6 +132,11 @@ def verify(
     if plan[16:] != pins:
         raise ValueError("changed backup plan")
     raw = archive(root, init, init_pin, geometry, plan)
+    _verify_image(root, boot_pin, raw)
+    return plan
+
+
+def _verify_image(root: Path, boot_pin: str, raw: bytes) -> None:
     image = bounded(root / "boot.img", 64 << 20)
     if sha256(image).hexdigest() != boot_pin or image[:8] != b"ANDROID!":
         raise ValueError("wrong prepared boot image")
@@ -129,4 +149,3 @@ def verify(
         or gzip.decompress(ramdisk) != raw
     ):
         raise ValueError("prepared RAM archive mismatch")
-    return plan

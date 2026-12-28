@@ -27,11 +27,11 @@ pub(crate) fn inspect() -> io::Result<()> {
 
 pub(crate) struct Request {
     tag: [u8; 16],
-    expected: Evidence,
-    recipient: RsaPublicKey,
+    pub(super) expected: Evidence,
+    pub(super) recipient: RsaPublicKey,
 }
 
-fn placement(links: &Links) -> io::Result<[u8; 6]> {
+pub(super) fn placement(links: &Links) -> io::Result<[u8; 6]> {
     let mut result = [0; 6];
     let mut seen = 0u8;
     if links.len() != 6 {
