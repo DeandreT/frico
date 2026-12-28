@@ -150,17 +150,21 @@ def display_profile(
     archive.extend(additions)
 
 
-def frame_jobs(paths: set[str]) -> list[CpioEntry]:
-    """Keep Frame board programming out of the Phoenix boot transaction."""
+def frame_jobs(paths: set[str], *, cv_excluded: bool = False) -> list[CpioEntry]:
+    """Keep incompatible Frame jobs out of the Phoenix boot transaction."""
     guards = []
-    for unit in (
+    units = [
         # Even the programmer's pre-start step changes SPI bindings.
         "steamvr-program-ble.service",
         "deckard-fpga.service",
         "deckard-fpga-resume.service",
         # The Frame calibration and EFI boot partition are absent.
         "deckard-boot-images.service",
-    ):
+    ]
+    if cv_excluded:
+        # The Frame DSP manager lives under the omitted drivers/cv tree.
+        units.append("dsp_service.service")
+    for unit in units:
         name = f"private/etc/systemd/system/{unit}"
         if name in paths:
             raise ValueError(f"conflicting system unit {unit}")
@@ -299,6 +303,7 @@ def pack(
     wine_openvr: Path | None = None,
     display_test: Path | None = None,
     *,
+    cv_excluded: bool = False,
     guarded_state: bool = False,
     state_spec_sha256: str | None = None,
 ) -> None:
@@ -315,6 +320,8 @@ def pack(
     if wine_desktop is not None and state_gib is None:
         raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
+    if cv_excluded and (kind != "btrfs" or persistent or display_test is not None):
+        raise ValueError("--cv-excluded requires a graphical Frame RAM root")
     if persistent and kind != "btrfs":
         raise ValueError("persistent mode needs a Frame Btrfs root")
     output.mkdir(mode=0o700)
@@ -356,7 +363,7 @@ def pack(
         if home.path in paths:
             raise ValueError("conflicting system unit home.mount")
         archive.append(home)
-        archive.extend(frame_jobs(paths))
+        archive.extend(frame_jobs(paths, cv_excluded=cv_excluded))
         for unit in (
             "etc.mount",
             "esp.mount",
@@ -484,6 +491,11 @@ if __name__ == "__main__":
         "--display-test", type=Path, help="isolated RAM-only display helper"
     )
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
+    parser.add_argument(
+        "--cv-excluded",
+        action="store_true",
+        help="mask the Frame DSP service for a RAM root already built without drivers/cv payloads",
+    )
     parser.add_argument("--raw", action="store_true")
     parser.add_argument(
         "--wine-desktop",
@@ -544,6 +556,7 @@ if __name__ == "__main__":
         args.wine_d3d11,
         args.wine_openvr,
         args.display_test,
+        cv_excluded=args.cv_excluded,
         guarded_state=args.guarded_state,
         state_spec_sha256=args.state_spec_sha256,
     )
