@@ -6,6 +6,12 @@ exact length of the prepared `state.ext4`, including zeros. Extra partition
 padding is ignored. It opens the checked block node exclusively for reading,
 never mounts it and has no installation or repair command.
 
+For guarded media add `--state-spec-sha256 "$STATE_SPEC_SHA256"` to
+`prepare` using the original independent pin and matching guarded verifier.
+The full scan includes the final `G` page and checks the shorter ext4 extent,
+UUID and complete page before and after the scan. A pass cannot substitute
+for an authenticated boot installation receipt.
+
 ## Execution limits
 
 This requires a supported way to run a separate storage-enabled boot image

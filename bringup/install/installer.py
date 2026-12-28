@@ -12,7 +12,6 @@ import stat
 import struct
 import termios
 import tty
-import uuid
 
 BLOCK = 4 << 20
 HEADER = struct.Struct("<8sBQ32s16s")
@@ -26,7 +25,9 @@ def payload(media: Path, boot: bool) -> Path:
     return media / ("boot.img" if boot else "state.ext4")
 
 
-def plan(path: Path, boot: bool, geometry: bytes, identity: bytes) -> bytes:
+def plan(
+    path: Path, boot: bool, geometry: bytes, identity: bytes, *, spec: bytes = b""
+) -> bytes:
     size = path.stat().st_size
     if (
         not path.is_file()
@@ -34,7 +35,13 @@ def plan(path: Path, boot: bool, geometry: bytes, identity: bytes) -> bytes:
         or size % 4096
     ):
         raise ValueError("invalid installation extent")
-    result = bytearray(HEADER.pack(b"FRICOI01", boot, size, sha(geometry), identity))
+    if spec:
+        check_spec(spec, identity, None if boot else size)
+    result = bytearray(
+        HEADER.pack(
+            b"FRICOI02" if spec else b"FRICOI01", boot, size, sha(geometry), identity
+        )
+    )
     zero = bytes(BLOCK)
     with path.open("rb") as source:
         for offset in range(0, size, BLOCK):
@@ -42,7 +49,19 @@ def plan(path: Path, boot: bool, geometry: bytes, identity: bytes) -> bytes:
             if len(data) != min(size - offset, BLOCK):
                 raise ValueError("media length changed")
             result.extend(bytes(32) if data == zero else sha(data))
-    return bytes(result)
+    return bytes(result) + spec
+
+
+def check_spec(spec: bytes, identity: bytes, size: int | None) -> None:
+    from state_spec import parse
+
+    state = parse(spec)
+    if (
+        state.prefix is None
+        or bytes.fromhex(state.identity) != identity
+        or (size is not None and state.prefix != size)
+    ):
+        raise ValueError("guarded state identity or extent mismatch")
 
 
 def prepare(
@@ -53,12 +72,29 @@ def prepare(
     init: Path,
     output: Path,
     boot: bool,
+    *,
+    state_spec_sha256: str | None = None,
 ) -> None:
-    package(bundle, init, output, inspected_plan(media, root, geometry, boot))
+    package(
+        bundle,
+        init,
+        output,
+        inspected_plan(
+            media, root, geometry, boot, state_spec_sha256=state_spec_sha256
+        ),
+    )
 
 
-def inspected_plan(media: Path, root: Path, geometry: Path, boot: bool) -> bytes:
+def inspected_plan(
+    media: Path,
+    root: Path,
+    geometry: Path,
+    boot: bool,
+    *,
+    state_spec_sha256: str | None = None,
+) -> bytes:
     from provision import inspect, layout
+    from state_spec import parse
 
     files = [
         root,
@@ -80,11 +116,20 @@ def inspected_plan(media: Path, root: Path, geometry: Path, boot: bool) -> bytes
     rows = geometry.read_bytes()
     if not rows.endswith(b"\n"):
         raise ValueError("use the original geometry.txt")
-    inspect(media, root, target, 0)
-    identity = uuid.UUID(
-        (media / "state.spec").read_text("ascii").splitlines()[0]
-    ).bytes
-    raw = plan(payload(media, boot), boot, rows, identity)
+    spec = (media / "state.spec").read_bytes()
+    state = parse(spec)
+    expected = sha(spec).hex() if state.prefix is not None else None
+    if state_spec_sha256 != expected:
+        raise ValueError("expected independent guarded state specification pin")
+    if inspect(media, root, target, 0).get("state_spec_sha256") != expected:
+        raise ValueError("incompatible media inspector")
+    raw = plan(
+        payload(media, boot),
+        boot,
+        rows,
+        bytes.fromhex(state.identity),
+        spec=spec if expected else b"",
+    )
     if snapshot() != before:
         raise ValueError("inputs changed during preparation")
     return raw
@@ -98,6 +143,11 @@ def package(bundle: Path, init: Path, output: Path, raw: bytes) -> None:
 
     binary = init.read_bytes()
     verify_static_aarch64_elf("exec_4m", binary)
+    if (
+        raw[:8] in (b"FRICOI02", b"FRICOR02")
+        and b"FRICO_GUARDED_INSTALL_V2" not in binary
+    ):
+        raise ValueError("guarded plan requires a compatible installer")
     if (
         b"FRICO_INSTALL_V1\n" not in binary
         and b"fixture input must be read-only" not in binary
@@ -140,20 +190,32 @@ def read(fd: int, size: int, timeout: int = 90) -> bytes:
 
 
 def feed(
-    fd: int, path: Path, raw: bytes, key: bytes, boot: bool, *, restore: bool = False
+    fd: int,
+    path: Path,
+    raw: bytes,
+    key: bytes,
+    boot: bool,
+    *,
+    restore: bool = False,
+    state_spec_sha256: str | None = None,
 ) -> None:
-    magic, role, length, _, _ = HEADER.unpack_from(raw)
+    magic, role, length, _, identity = HEADER.unpack_from(raw)
+    end = HEADER.size + 32 * ((length + BLOCK - 1) // BLOCK) + (128 if restore else 0)
+    guarded = state_spec_sha256 is not None
+    spec = raw[end:]
     if (
-        magic != (b"FRICOR01" if restore else b"FRICOI01")
+        magic != (b"FRICOR0" if restore else b"FRICOI0") + (b"2" if guarded else b"1")
         or (restore and not boot)
         or role != int(boot)
         or len(key) != 32
-        or len(raw)
-        != HEADER.size + 32 * ((length + BLOCK - 1) // BLOCK) + (128 if restore else 0)
+        or len(raw) < end
+        or (sha(spec).hex() if spec else None) != state_spec_sha256
         or not path.is_file()
         or path.stat().st_size != length
     ):
         raise ValueError("installer operation or payload mismatch")
+    if guarded:
+        check_spec(spec, identity, None if boot else length)
     host = os.urandom(32)
     send(fd, b"!" + host)
     expected = b"FRICO_INSTALL_V1\n" + sha(raw)
@@ -189,6 +251,7 @@ def main() -> None:
     build = actions.add_parser("prepare")
     deliver = actions.add_parser("feed")
     for cmd in (build, deliver):
+        cmd.add_argument("--state-spec-sha256")
         cmd.add_argument("--media", type=Path, required=True)
         cmd.add_argument("--installer", type=Path, required=True)
         role = cmd.add_mutually_exclusive_group(required=True)
@@ -200,10 +263,23 @@ def main() -> None:
     a = cli.parse_args()
     if a.command == "prepare":
         prepare(
-            a.media, a.root, a.geometry, a.bundle, a.init, a.installer, a.replace_boot
+            a.media,
+            a.root,
+            a.geometry,
+            a.bundle,
+            a.init,
+            a.installer,
+            a.replace_boot,
+            state_spec_sha256=a.state_spec_sha256,
         )
         return
-    transfer(a.acm, a.installer, payload(a.media, a.replace_boot), a.replace_boot)
+    transfer(
+        a.acm,
+        a.installer,
+        payload(a.media, a.replace_boot),
+        a.replace_boot,
+        state_spec_sha256=a.state_spec_sha256,
+    )
 
 
 def transfer(
@@ -213,10 +289,25 @@ def transfer(
     boot: bool,
     *,
     restore_plan: bytes | None = None,
+    state_spec_sha256: str | None = None,
 ) -> None:
     raw = (directory / "install.plan").read_bytes()
     if restore_plan is not None and raw != restore_plan:
         raise ValueError("wrong restore installer")
+    if restore_plan is None:
+        spec_path = path.parent / "state.spec"
+        if state_spec_sha256 is not None or spec_path.exists():
+            from state_spec import MARKER
+
+            spec = spec_path.read_bytes()
+            if state_spec_sha256 is not None or spec.startswith(MARKER):
+                from provision import embedded
+
+                if (
+                    sha(spec).hex() != state_spec_sha256
+                    or embedded(path.parent, "state.spec") != spec
+                ):
+                    raise ValueError("guarded feed needs matching pinned media")
     key = (directory / "install.key").read_bytes()
     with acm.open("r+b", buffering=0) as port:
         fd = port.fileno()
@@ -224,7 +315,15 @@ def transfer(
         try:
             tty.setraw(fd)
             os.set_blocking(fd, False)
-            feed(fd, path, raw, key, boot, restore=restore_plan is not None)
+            feed(
+                fd,
+                path,
+                raw,
+                key,
+                boot,
+                restore=restore_plan is not None,
+                state_spec_sha256=state_spec_sha256,
+            )
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, old)
     print("Verified on target:", "boot" if boot else "userdata", sha(raw).hex())

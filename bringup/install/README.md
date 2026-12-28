@@ -56,6 +56,31 @@ it in any system overlay. Each build chooses a new key. The service handles
 one connection per temporary launch; an old installer can still be booted
 again with its matching key. Retire the files after use.
 
+### Guarded media
+
+The commands below default to the original two-line specification. For a
+[guarded pair](../full/STORAGE.md), add `--state-spec-sha256` with the
+independently retained lowercase digest of the complete `state.spec` to
+**both** `prepare` and `feed` for **each** operation. Include the final LF
+when hashing. Keep the pin separately from the generated sidecar.
+Preparation checks the installed init capability, embedded specification,
+measured root, fresh filesystem and complete guard. Packaging requires a
+guarded installer marker. Verify executable provenance separately.
+
+Both guarded plans use `FRICOI02`. The exact canonical specification follows
+the ordinary header and 4 MiB chunk entries. Older targets reject this
+version before writing state. The existing authenticated exchange covers
+the entire plan. The last 4096 bytes of the prefix are all `G`, outside
+ext4. The partition tail starts after that page. Staging verifies every
+prefix byte on readback and checks the UUID, actual ext4 extent and full
+guard before reporting success. Fresh destinations need no existing guard.
+
+Guarded final boot requires the same identity, extent and intact page at
+admission and again after buffering the verified boot payload. The mutable
+filesystem can change after first startup. Keep the final authenticated
+boot receipt for [boot-only return](RESTORE.md). A calculated plan digest,
+Fastboot transfer or separate state check cannot supply it.
+
 ## Operator sequence
 
 Use only a trusted direct link with the intended device. This procedure

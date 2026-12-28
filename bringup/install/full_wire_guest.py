@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Exercise an ordinary fresh 106 GiB state through the isolated wire fixture."""
+"""Exercise fresh state through the isolated wire fixture."""
 
 import argparse
 import gzip
@@ -24,12 +24,11 @@ from lun_guest import MIB, VERSION
 
 SIZE = 106 << 30
 START = 97 * MIB
-CAPACITY = USERDATA[SIZE]
-GEOMETRY = f"sda 1 2048 196608 boot\nsda 2 198656 {CAPACITY // 512} userdata\n".encode()
 
 
 def placement(raw: bytes) -> tuple[int, int, int, int]:
-    chunks = (len(raw) - installer.HEADER.size) // 32
+    length = int(installer.HEADER.unpack_from(raw)[2])
+    chunks = (length + installer.BLOCK - 1) // installer.BLOCK
     data = [
         i
         for i in range(chunks)
@@ -42,25 +41,26 @@ def placement(raw: bytes) -> tuple[int, int, int, int]:
     return len(data), longest, gaps.count(longest), chunks - data[-1] - 1
 
 
-def disk_image(disk: Path) -> None:
+def disk_image(disk: Path, capacity: int) -> None:
     with disk.open("xb") as f:
-        f.truncate(START + CAPACITY + MIB)
+        f.truncate(START + capacity + MIB)
     subprocess.run(
         ["sfdisk", "--no-reread", "--no-tell-kernel", disk],
-        input=f"label: gpt\nstart=2048,size=196608,name=boot\nstart=198656,size={CAPACITY // 512},name=userdata\n",
+        input=f"label: gpt\nstart=2048,size=196608,name=boot\nstart=198656,size={capacity // 512},name=userdata\n",
         text=True,
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    prefill(disk, 96 * MIB + CAPACITY)
+    prefill(disk, 96 * MIB + capacity)
 
 
-def guards(disk: Path) -> bytes:
+def guards(disk: Path, size: int) -> bytes:
     with disk.open("rb") as f:
         digest = hashlib.sha256(f.read(START))
-        f.seek(START + SIZE)
-        tail = f.read(CAPACITY - SIZE)
-        require(len(tail) == CAPACITY - SIZE and 0 not in tail, "invalid userdata tail")
+        f.seek(START + size)
+        length = USERDATA[size] - size
+        tail = f.read(length)
+        require(len(tail) == length and 0 not in tail, "invalid userdata tail")
         digest.update(tail)
         digest.update(f.read())
         return digest.digest()
@@ -121,7 +121,7 @@ class Waits:
         return ready
 
 
-def exchange(work: Path, kernel: Path, image: Path) -> None:
+def exchange(work: Path, kernel: Path, image: Path, pin: str | None) -> None:
     command = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -172,7 +172,13 @@ def exchange(work: Path, kernel: Path, image: Path) -> None:
                 )
                 waits.started = time.monotonic()
                 with patch.object(installer, "select", waits):
-                    installer.transfer(Path(os.ttyname(slave)), work, image, False)
+                    installer.transfer(
+                        Path(os.ttyname(slave)),
+                        work,
+                        image,
+                        False,
+                        state_spec_sha256=pin,
+                    )
                 require(
                     installer.read(slave, 6, 15) == b"ACKED\n",
                     "receipt not acknowledged",
@@ -193,8 +199,15 @@ def exchange(work: Path, kernel: Path, image: Path) -> None:
         )
 
 
-def exercise(work: Path, kernel: Path, init: Path, image: Path, raw: bytes) -> None:
-    require(image.is_file() and image.stat().st_size == SIZE, "expected 106 GiB state")
+def exercise(
+    work: Path, kernel: Path, init: Path, image: Path, raw: bytes, pin: str | None
+) -> None:
+    size = image.stat().st_size
+    require(image.is_file() and size in USERDATA, "expected fresh 16 or 106 GiB state")
+    if pin is not None:
+        require(
+            b"FRICO_GUARDED_INSTALL_V2" in init.read_bytes(), "incompatible installer"
+        )
     print(
         "4 MiB blocks: data, longest interior gap, occurrences, trailing zeros",
         placement(raw),
@@ -205,26 +218,52 @@ def exercise(work: Path, kernel: Path, init: Path, image: Path, raw: bytes) -> N
     (work / "install.plan").write_bytes(raw)
     (work / "init.gz").write_bytes(archive(kernel, init, raw, key))
     disk = work / "disk.raw"
-    disk_image(disk)
-    before = guards(disk)
+    disk_image(disk, USERDATA[size])
+    before = guards(disk, size)
     try:
-        exchange(work, kernel, image)
+        exchange(work, kernel, image, pin)
     finally:
-        require(guards(disk) == before, "changed GPT, boot or userdata tail")
+        require(guards(disk, size) == before, "changed GPT, boot or userdata tail")
     print("Full receipt, acknowledgment, poweroff and guards passed")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--state-spec-sha256")
     for name in ("work", "kernel", "init", "media"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     image = args.media / "state.ext4"
-    identity = uuid.UUID((args.media / "state.spec").read_text().splitlines()[0])
-    raw = installer.plan(image, False, GEOMETRY, identity.bytes)
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
-        exercise(Path(tmp), args.kernel.resolve(), args.init, image, raw)
+        work = Path(tmp)
+        size = image.stat().st_size
+        require(size in USERDATA, "expected fresh 16 or 106 GiB state")
+        geometry = work / "geometry.txt"
+        geometry.write_text(
+            f"sda 1 2048 196608 boot\nsda 2 198656 {USERDATA[size] // 512} userdata\n"
+        )
+        if args.root is not None:
+            raw = installer.inspected_plan(
+                args.media,
+                args.root,
+                geometry,
+                False,
+                state_spec_sha256=args.state_spec_sha256,
+            )
+        else:
+            require(
+                args.state_spec_sha256 is None and size == SIZE,
+                "supply --root for guarded or 16 GiB state",
+            )
+            identity = uuid.UUID(
+                (args.media / "state.spec").read_text().splitlines()[0]
+            )
+            raw = installer.plan(image, False, geometry.read_bytes(), identity.bytes)
+        exercise(
+            work, args.kernel.resolve(), args.init, image, raw, args.state_spec_sha256
+        )
 
 
 if __name__ == "__main__":

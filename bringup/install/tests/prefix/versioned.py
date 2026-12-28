@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""Host half of the private one-chunk version comparison."""
+"""Exercise the production plan and feeder on private generated files."""
 
-import hmac
 import json
-import os
 from pathlib import Path
 import re
 import sys
 from unittest import TestCase
 
-from installer import BLOCK, HEADER, plan, read, send, sha
-from provision import embedded
-from restore import LIMITS, chunks, restore_plan
+from installer import feed, inspected_plan, plan, sha
+from restore import LIMITS, restore_plan
 
 MEDIA = Path.cwd()
 IMAGES = MEDIA / "images"
@@ -20,6 +17,7 @@ BOOT = MEDIA / "boot.img"
 STOCK = IMAGES / "boot.img"
 MANIFEST = IMAGES / "installed.json"
 GEOMETRY = IMAGES / "geometry.txt"
+ROOT = MEDIA / "seed/frame.btrfs"
 MARKER = b"FRICO_STATE_V2\n"
 LAYOUT = b"67108864 67104768 4096\n" + sha(b"G" * 4096).hex().encode() + b"\n"
 check = TestCase()
@@ -33,34 +31,18 @@ def canonical(spec: bytes) -> bytes:
 
 
 def install(pin: bytes) -> bytes:
-    spec = SPEC.read_bytes()
-    identity = canonical(spec)
-    if embedded(MEDIA, "state.spec") != spec or sha(spec) != pin:
-        raise ValueError("pair mismatch")
-    raw = plan(BOOT, True, GEOMETRY.read_bytes(), identity)
-    return b"FRICOI02" + raw[8:] + spec
+    return inspected_plan(MEDIA, ROOT, GEOMETRY, True, state_spec_sha256=pin.hex())
 
 
 def returning(capture: bytes, pin: bytes, receipt: bytes) -> bytes:
-    final = install(pin)
-    if sha(final) != receipt:
-        raise ValueError("wrong completed installation")
-    if sha(MANIFEST.read_bytes()) != capture or MANIFEST.read_bytes() != manifest():
-        raise ValueError("wrong original capture")
-    paired, stock = BOOT.read_bytes(), STOCK.read_bytes()
-    if not stock.startswith(b"ANDROID!") or not len(paired) < len(stock):
-        raise ValueError("wrong generated boot")
-    context = sha(paired + stock[len(paired) :]) + b"".join(
-        sha((IMAGES / f"{role}.img").read_bytes()) for role in list(LIMITS)[1:]
+    return restore_plan(
+        IMAGES,
+        capture.hex(),
+        MEDIA,
+        receipt.hex(),
+        root=ROOT,
+        state_spec_sha256=pin.hex(),
     )
-    header = HEADER.pack(
-        b"FRICOR02",
-        1,
-        len(stock),
-        sha(GEOMETRY.read_bytes()),
-        canonical(SPEC.read_bytes()),
-    )
-    return header + chunks(stock) + context + SPEC.read_bytes()
 
 
 def manifest() -> bytes:
@@ -73,6 +55,7 @@ def manifest() -> bytes:
 
 
 def generate() -> None:
+    from state_spec import parse
     from test_prefix import PREFIX_LAYOUT, pair, wrap_fixture
 
     MANIFEST.write_bytes(manifest())
@@ -81,10 +64,26 @@ def generate() -> None:
     spec = MARKER + legacy + LAYOUT
     pin = sha(spec)
     SPEC.write_bytes(spec)
-    with check.assertRaisesRegex(ValueError, "pair mismatch"):
+    with check.assertRaises(ValueError):
         install(pin)  # still embeds the old third-line fixture
     wrap_fixture(MEDIA, spec)
     raw = install(pin)
+    for role in (False, True):
+        with check.assertRaises(ValueError):
+            inspected_plan(MEDIA, ROOT, GEOMETRY, role)
+    stage = inspected_plan(MEDIA, ROOT, GEOMETRY, False, state_spec_sha256=pin.hex())
+    Path("stage.plan").write_bytes(stage)
+    for wire, payload, boot in (
+        (stage, MEDIA / "state.ext4", False),
+        (raw, BOOT, True),
+    ):
+        for bad, supplied in (
+            (wire, None),
+            (wire, "0" * 64),
+            (b"FRICOI01" + wire[8:], pin.hex()),
+        ):
+            with check.assertRaises(ValueError):
+                feed(-1, payload, bad, bytes(32), boot, state_spec_sha256=supplied)
     wrap_fixture(MEDIA, spec)
     check.assertEqual(install(pin), raw)
     for bad in (
@@ -98,6 +97,9 @@ def generate() -> None:
     ):
         with check.assertRaises(ValueError):
             canonical(bad)
+        if bad != legacy:
+            with check.assertRaises(ValueError):
+                parse(bad)
     Path("final.plan").write_bytes(raw)
 
 
@@ -107,7 +109,7 @@ def compare(capture: bytes, pin: bytes, receipt: bytes) -> None:
     spec = SPEC.read_bytes()
     legacy = spec[len(MARKER) : -len(LAYOUT)]
     old = plan(BOOT, True, GEOMETRY.read_bytes(), canonical(spec))
-    with check.assertRaisesRegex(ValueError, "UUID"):
+    with check.assertRaises(ValueError):
         restore_plan(IMAGES, capture.hex(), MEDIA, receipt.hex())
     SPEC.write_bytes(legacy)
     with check.assertRaisesRegex(ValueError, "wrong final boot installation receipt"):
@@ -125,14 +127,14 @@ def compare(capture: bytes, pin: bytes, receipt: bytes) -> None:
             returning(*evidence)
     other = spec.replace(legacy[:32], b"0" * 32, 1)
     wrap_fixture(MEDIA, other)
-    with check.assertRaisesRegex(ValueError, "pair mismatch"):
+    with check.assertRaises(ValueError):
         returning(capture, pin, receipt)
     SPEC.write_bytes(other)
-    with check.assertRaisesRegex(ValueError, "pair mismatch"):
+    with check.assertRaises(ValueError):
         install(pin)
     SPEC.write_bytes(spec)
     wrap_fixture(MEDIA, spec)
-    for path in (BOOT, GEOMETRY, MANIFEST, STOCK, IMAGES / "dtbo.img"):
+    for path in (BOOT, GEOMETRY, MANIFEST, STOCK, ROOT, IMAGES / "dtbo.img"):
         data = path.read_bytes()
         path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
         with check.assertRaises(ValueError):
@@ -141,31 +143,24 @@ def compare(capture: bytes, pin: bytes, receipt: bytes) -> None:
     Path("guarded.plan").write_bytes(returning(capture, pin, receipt))
 
 
-def session(final: bool) -> None:
-    # Mirror installer.feed for a single nonzero chunk. Its V1 header and
-    # length gate intentionally cannot feed either extended plan.
-    raw = Path("final.plan" if final else "guarded.plan").read_bytes()
-    data = (BOOT if final else STOCK).read_bytes()
-    check.assertEqual(raw[:8], b"FRICOI02" if final else b"FRICOR02")
-    check.assertTrue(0 < len(data) < BLOCK)
-    check.assertEqual(sha(data), raw[HEADER.size : HEADER.size + 32])
-    nonce = os.urandom(32)
-    send(0, b"!" + nonce)
-    greeting = b"FRICO_INSTALL_V1\n" + sha(raw)
-    if read(0, len(greeting)) != greeting:
-        sys.exit(4)  # never authorize a different plan
-    challenge = read(0, 32)
-
-    def tag(label: bytes) -> bytes:
-        return hmac.digest(
-            bytes([11]) * 32, label + sha(raw) + nonce + challenge, "sha256"
+def session(action: str, pin: str) -> None:
+    raw = Path(f"{action}.plan").read_bytes()
+    path = {"stage": MEDIA / "state.ext4", "final": BOOT, "guarded": STOCK}[action]
+    try:
+        feed(
+            0,
+            path,
+            raw,
+            bytes([11]) * 32,
+            action != "stage",
+            restore=action == "guarded",
+            state_spec_sha256=pin,
         )
-
-    check.assertTrue(hmac.compare_digest(read(0, 32), tag(b"hello")))
-    send(0, tag(b"write") + data)
-    check.assertTrue(hmac.compare_digest(read(0, 32), tag(b"verified")))
-    send(0, b".")
-    if final:
+    except ValueError as exc:
+        if str(exc) == "wrong installer plan":
+            sys.exit(4)
+        raise
+    if action == "final":
         Path("completed").write_bytes(sha(raw))
 
 
@@ -175,8 +170,8 @@ if __name__ == "__main__" and Path("fixture-only").is_file():
         generate()
     elif action == "compare":
         compare(*(bytes.fromhex(value) for value in sys.argv[2:]))
-    elif action in ("final", "guarded"):
+    elif action in ("stage", "final", "guarded"):
         try:
-            session(action == "final")
+            session(action, sys.argv[2])
         except (EOFError, ConnectionResetError, BrokenPipeError):
             sys.exit(3)

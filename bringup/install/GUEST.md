@@ -10,6 +10,19 @@ its filesystem and storage modules, and Fastboot 37.0.0. Use a fresh
 private directory on a Linux filesystem supporting range reflinks and hole punching.
 Keep the pair, logs and guest files private.
 
+For guarded media add `--state-spec-sha256 "$STATE_SPEC_SHA256"` to
+`installed_guest.py` and use the matching guarded state verifier. The helper
+checks the whole prefix. Each installed start must report guard admission;
+the detached host checks the page separately from the shorter ext4 range.
+Fastboot loopback exercises transport only. It produces no authenticated
+final boot installation receipt and cannot authorize boot return.
+
+For `full_wire_guest.py` with a guarded 16 or 106 GiB pair, supply both
+`--root "$ROOT"` and `--state-spec-sha256 "$STATE_SPEC_SHA256"` with the
+guarded wire fixture. The 16 GiB profile uses its own 1 MiB partition tail.
+The authenticated state receipt covers the declared prefix, including its
+guard. Chunk statistics exclude the plan's specification suffix.
+
 The state length selects the fixture. Both use a 100,663,296-byte boot
 partition. The 16 GiB case leaves 1 MiB of userdata padding. The 106 GiB
 case uses a 113,885,650,944-byte partition and checks all 69,017,600 trailing

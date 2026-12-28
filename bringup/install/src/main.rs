@@ -71,17 +71,28 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
         }
     };
     let (target, state) = plan.select(&rows)?;
-    if plan.boot {
-        plan.check_state(&open_checked(state, File::options().read(true))?)?;
-    }
+    let staged = if plan.boot {
+        Some(open_checked(state, File::options().read(true))?)
+    } else {
+        None
+    };
     let disk = open_checked(target, File::options().read(true).write(true))?;
     #[cfg(feature = "wire-fixture")]
     let disk = battery_fixture::Io::Disk(disk);
     let mut disk = disk;
-    plan.check_context(&rows, &disk)?;
+    if let Some(data) = &staged {
+        plan.admit_boot(&rows, &disk, data)?;
+    }
     require(scan()? == rows, "inventory changed")?;
     eprintln!("phoenix-install: writing paired {}", target.role);
-    let delivered = plan.deliver(&mut disk, receive);
+    let delivered = plan.deliver_checked(&mut disk, receive, |disk| {
+        if plan.guarded() {
+            require(scan()? == rows, "inventory changed before boot commit")?;
+            plan.admit_boot(&rows, disk, staged.as_ref().ok_or_else(inventory::invalid)?)?;
+            require(!EMERGENCY.load(Ordering::Acquire), "battery shutdown")?;
+        }
+        Ok(())
+    });
     // Also flush a partially completed state transfer before poweroff.
     disk.sync_all()?;
     delivered?;
@@ -92,6 +103,12 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
     }
     eprintln!("phoenix-install: verifying written extent");
     plan.verify(&mut disk)?;
+    if plan.guarded() {
+        inventory::check_file(target, &disk)?;
+        if !plan.boot {
+            plan.check_state(&disk)?;
+        }
+    }
     require(scan()? == rows, "inventory changed during transfer")?;
     // A worker requesting shutdown must not wait for a blocked disk. If
     // the syscall stalls or returns, don't report the interrupted install.
@@ -102,6 +119,7 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
 
 #[cfg(any(not(feature = "guest-fixture"), feature = "wire-fixture"))]
 fn run() -> io::Result<()> {
+    eprintln!("FRICO_GUARDED_INSTALL_V2");
     let raw = fs::read("/install.plan")?;
     let plan = Plan::parse(&raw)?;
     let key = fs::read("/install.key")?

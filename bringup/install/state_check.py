@@ -17,7 +17,14 @@ from wait_root import wait_root
 
 
 def prepare(
-    media: Path, root: Path, geometry: Path, bundle: Path, init: Path, output: Path
+    media: Path,
+    root: Path,
+    geometry: Path,
+    bundle: Path,
+    init: Path,
+    output: Path,
+    *,
+    state_spec_sha256: str | None = None,
 ) -> None:
     from frico_vm.initramfs import CpioEntry, encode_cpio_newc
     from pack import entries, kernel_inputs, wrap_boot
@@ -34,7 +41,11 @@ def prepare(
         raise ValueError("expected the physical state verifier")
     kernel, dtb = kernel_inputs(bundle / "board", False)
     limit = layout(geometry, None).boot_bytes
-    plan = inspected_plan(media, root, geometry, False)
+    plan = inspected_plan(
+        media, root, geometry, False, state_spec_sha256=state_spec_sha256
+    )
+    if state_spec_sha256 is not None and b"FRICO_GUARDED_CHECK_V2" not in binary:
+        raise ValueError("expected guarded state verifier")
     ticket = os.urandom(16)
     archive = entries(None, [])
     archive.extend(
@@ -111,6 +122,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_cmd = commands.add_parser("prepare")
+    prepare_cmd.add_argument("--state-spec-sha256")
     for name in ("media", "root", "geometry", "bundle", "init", "output"):
         prepare_cmd.add_argument("--" + name, type=Path, required=True)
     watch = commands.add_parser("observe")
@@ -120,7 +132,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(
-            args.media, args.root, args.geometry, args.bundle, args.init, args.output
+            args.media,
+            args.root,
+            args.geometry,
+            args.bundle,
+            args.init,
+            args.output,
+            state_spec_sha256=args.state_spec_sha256,
         )
         return
     ticket = args.ticket.read_bytes()

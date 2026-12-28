@@ -6,6 +6,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 
+#[allow(dead_code)] // Measurement is bound by the plan; installed init measures the root.
+#[path = "../../full/src/state_spec.rs"]
+mod state_spec;
+
 pub const BLOCK: usize = 4 << 20;
 pub type Hash = [u8; 32];
 
@@ -21,37 +25,57 @@ pub struct Plan {
     chunks: Vec<Hash>,
     // Full post-install boot (including untouched tail), recovery, dtbo, vbmeta.
     context: Option<[Hash; 4]>,
+    spec: Option<Vec<u8>>,
 }
 
 impl Plan {
     pub fn parse(raw: &[u8]) -> io::Result<Self> {
-        let restore = raw.starts_with(b"FRICOR01");
+        let (restore, guarded) = match raw.get(..8) {
+            Some(b"FRICOI01") => (false, false),
+            Some(b"FRICOR01") => (true, false),
+            Some(b"FRICOI02") => (false, true),
+            Some(b"FRICOR02") => (true, true),
+            _ => return Err(io::Error::other("plan version")),
+        };
         require(
-            raw.len() >= 65
-                && if restore {
-                    raw[8] == 1
-                } else {
-                    raw.starts_with(b"FRICOI01") && raw[8] <= 1
-                },
+            raw.len() >= 65 && raw[8] <= 1 && (!restore || raw[8] == 1),
             "plan header",
         )?;
         let boot = raw[8] == 1;
         let bytes = u64::from_le_bytes(raw[9..17].try_into().unwrap());
         let end = 65 + bytes.div_ceil(BLOCK as u64) as usize * 32;
+        let core = end + if restore { 128 } else { 0 };
         require(
             bytes != 0
                 && bytes.is_multiple_of(4096)
                 && bytes <= if boot { 128 << 20 } else { 1 << 40 }
-                && raw.len() == end + if restore { 128 } else { 0 },
+                && raw.len() >= core
+                && (guarded || raw.len() == core),
             "plan extent",
         )?;
+        let spec = if guarded {
+            let parsed = state_spec::parse(&raw[core..])?;
+            require(
+                parsed.prefix.is_some_and(|size| boot || size == bytes)
+                    && parsed.identity
+                        == raw[49..65]
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>(),
+                "guarded plan identity or prefix",
+            )?;
+            Some(raw[core..].to_vec())
+        } else {
+            None
+        };
         Ok(Self {
             boot,
             bytes,
             layout: raw[17..49].try_into().unwrap(),
             uuid: raw[49..65].try_into().unwrap(),
             chunks: raw[65..end].as_chunks::<32>().0.to_vec(),
-            context: restore.then(|| raw[end..].as_chunks::<32>().0.try_into().unwrap()),
+            context: restore.then(|| raw[end..core].as_chunks::<32>().0.try_into().unwrap()),
+            spec,
         })
     }
 
@@ -77,6 +101,10 @@ impl Plan {
         };
         let state = unique("userdata")?;
         let boot = unique("boot")?;
+        if let Some(raw) = &self.spec {
+            let prefix = state_spec::parse(raw)?.prefix.unwrap();
+            require(prefix / 512 <= state.sectors, "guard outside userdata")?;
+        }
         if self.context.is_some() {
             require(self.bytes / 512 == boot.sectors, "partial boot restore")?;
             for (role, mib) in ROLES[1..].iter().zip([128, 32, 8]) {
@@ -121,12 +149,28 @@ impl Plan {
     }
 
     pub fn check_state(&self, file: &File) -> io::Result<()> {
+        if let Some(raw) = &self.spec {
+            return state_spec::parse(raw)?.check_guard(file);
+        }
         let mut sb = [0; 120];
         file.read_exact_at(&mut sb, 1024)?;
         require(
             sb[56..58] == [0x53, 0xef] && sb[104..120] == self.uuid,
             "wrong staged state",
         )
+    }
+
+    pub fn guarded(&self) -> bool {
+        self.spec.is_some()
+    }
+
+    pub fn admit_boot(&self, rows: &[Partition], disk: &File, state: &File) -> io::Result<()> {
+        require(self.boot, "expected boot plan")?;
+        let (target, data) = self.select(rows)?;
+        self.check_context(rows, disk)?;
+        crate::inventory::check_file(target, disk)?;
+        crate::inventory::check_file(data, state)?;
+        self.check_state(state)
     }
 
     fn valid(digest: &Hash, data: &[u8]) -> bool {
@@ -137,10 +181,21 @@ impl Plan {
         }
     }
 
+    #[allow(dead_code)] // Legacy regular-file and ACM controls.
     pub fn deliver(
         &self,
         disk: &mut (impl Write + Read + Seek),
+        receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        require(!self.guarded(), "guarded delivery needs live admission")?;
+        self.deliver_checked(disk, receive, |_| Ok(()))
+    }
+
+    pub fn deliver_checked<D: Write>(
+        &self,
+        disk: &mut D,
         mut receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+        before_boot: impl FnOnce(&D) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut buffer = vec![0; BLOCK];
         let mut boot = Vec::new();
@@ -161,6 +216,7 @@ impl Plan {
             }
         }
         if self.boot {
+            before_boot(disk)?;
             disk.write_all(&boot)?;
         }
         Ok(())

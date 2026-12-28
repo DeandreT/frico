@@ -63,6 +63,7 @@ fn select<'a>(plan: &Plan, rows: &'a [Partition]) -> io::Result<&'a Partition> {
 }
 
 fn verify() -> io::Result<()> {
+    eprintln!("FRICO_GUARDED_CHECK_V2");
     let plan = Plan::parse(&fs::read("/state.plan")?)?;
     let start = Instant::now();
     let rows = loop {
@@ -77,6 +78,10 @@ fn verify() -> io::Result<()> {
     let mut disk = open_checked(select(&plan, &rows)?, File::options().read(true))?;
     plan.check_state(&disk)?;
     plan.verify(&mut disk)?;
+    if plan.guarded() {
+        inventory::check_file(select(&plan, &rows)?, &disk)?;
+        plan.check_state(&disk)?;
+    }
     require(scan()? == rows, "inventory changed")
 }
 
