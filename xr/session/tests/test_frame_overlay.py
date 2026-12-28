@@ -72,6 +72,12 @@ class FrameOverlayTests(unittest.TestCase):
                 selected()
             alias.unlink()
             alias.symlink_to("../../systemd/user")
+            shadow = self.pico / "etc/xdg/systemd/user"
+            shadow.mkdir(parents=True)
+            with self.assertRaisesRegex(SessionAuditError, "Conflicting"):
+                selected()
+            self.assertFalse(self.out.exists())
+            shadow.rmdir()
             selected()
 
         def files(root: Path) -> dict[Path, bytes]:

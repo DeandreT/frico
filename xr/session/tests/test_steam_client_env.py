@@ -178,6 +178,9 @@ class SteamClientEnvironment(unittest.TestCase):
         shadow.symlink_to(stock)
         refused()
         shadow.unlink()
+        shadow.mkdir()
+        refused()
+        shadow.rmdir()
         conflict = units / "steam.service.d/disable_bootstrapper.conf"
         conflict.parent.mkdir()
         conflict.write_text("[Service]\nEnvironment=OWNER=keep\n")

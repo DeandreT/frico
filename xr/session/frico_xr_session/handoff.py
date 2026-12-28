@@ -119,15 +119,24 @@ def recovery_steam_args(root: TwoLayerRoot) -> bytes:
         "usr/lib",
     ):
         if prefix == "etc/xdg":
+            path = "etc/xdg/systemd/user"
+            layer = root.lstat_link_raw(path)[0]
+            # An empty overlay directory can hide the alias and all its children.
+            if layer == "target_overlay":
+                base = TwoLayerRoot(root.base_root, root.base_root, strict=True)
+                if base.lstat_link_raw(path)[2] == "symlink":
+                    raise _paths.SessionAuditError(
+                        "Conflicting Frame recovery Steam override"
+                    )
             # The stock XDG alias repeats the already checked /etc directory.
             # A missing child below a valid alias resolves as unresolved_symlink.
-            alias = root.resolve("etc/xdg/systemd/user")
+            alias = root.resolve(path)
             if (
                 alias.status == "dir"
                 and alias.resolved_vpath == "etc/systemd/user"
                 and alias.symlink_chain
                 == (("/etc/xdg/systemd/user", "../../systemd/user"),)
-                and root.lstat_link_raw("etc/xdg/systemd/user")[0] == "base_root"
+                and layer == "base_root"
             ):
                 continue
         unit = f"{prefix}/systemd/user/steam.service"
