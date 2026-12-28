@@ -441,6 +441,7 @@ def markers() -> list[int]:
 
 
 class Trial:
+    settled = False
     original = None
     main = helper = pair = visual = None
     group = ""
@@ -591,8 +592,9 @@ class Trial:
         )
         if not display:
             raise RuntimeError("wayland")
+        script = "seat_settled.py" if self.settled else "seat_welcome.py"
         self.visual = sp.Popen(
-            [*USER, display[0], "python3", "-Bu", "/usr/libexec/seat_welcome.py"],
+            [*USER, display[0], "python3", "-Bu", "/usr/libexec/" + script],
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             stderr=sp.DEVNULL,
@@ -602,6 +604,8 @@ class Trial:
         deadline = min(clock() + 760, 2100)
         generation = 1
         while clock() < deadline:
+            if self.settled:
+                seat(original)
             check(self.live(), "pre-capture")
             self.visual.stdin.write("sample\n")
             self.visual.stdin.flush()
@@ -609,6 +613,13 @@ class Trial:
                 if row.startswith("INTERVAL "):
                     _, duration, number = row.split()
                     seconds = float(duration)
+                    if self.settled and int(number) != generation:
+                        check(
+                            int(number) == generation + 1 and seconds == 0,
+                            "generation-transition",
+                        )
+                        if generation == 1:
+                            log("original-failed", "configuration")
                     check(int(number) >= generation, "generation-regressed")
                     generation = int(number)
                     break
@@ -618,13 +629,22 @@ class Trial:
                     raise TimeoutError("visual-sample-deadline")
                 raise RuntimeError("visual-exit")
             check(self.live(), "post-capture")
-            if generation != 1:
+            if generation != 1 or self.settled:
                 seat(original)
             log("interval", round(seconds, 3), "generation", generation)
             check(clock() <= deadline, "visual-deadline")
-            if original_pass(seconds, generation):
+            if self.settled and generation > 1:
+                check(0 <= seconds <= 760, "visual-duration")
+                if seconds >= 90:
+                    screens()
+                    check(clock() <= deadline, "visual-deadline")
+                    log("settled-pass", generation, round(seconds, 3))
+                    raise RuntimeError("original-discontinuity")
+            elif original_pass(seconds, generation):
                 seat(original)
                 screens()
+                if self.settled:
+                    check(clock() <= deadline, "visual-deadline")
                 log("visual-pass")
                 return
             time.sleep(3)
