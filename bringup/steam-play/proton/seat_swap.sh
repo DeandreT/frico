@@ -10,11 +10,14 @@ cd "$HOME"
 [[ ! -v PROTON_USE_WINED3D && ! -v FRICO_LOAD_ONLY ]]
 if [[ ${1:-} != inner ]]; then
     grep -qxF linux,dummy-virt < <(tr '\0' '\n' </sys/firmware/devicetree/base/compatible)
-    [[ -f /run/frico-proton-guest && ! -e compat && -S $XDG_RUNTIME_DIR/$GAMESCOPE_WAYLAND_DISPLAY ]]
+    socket=${GAMESCOPE_WAYLAND_DISPLAY:?}
+    [[ $socket == /* ]] || socket=$XDG_RUNTIME_DIR/$socket
+    [[ -f /run/frico-proton-guest && ! -e compat && -S $socket ]]
     mkdir compat
     export STEAM_COMPAT_DATA_PATH=$HOME/compat STEAM_COMPAT_INSTALL_PATH=$HOME
     export STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam
     export PROTONFIXES_DISABLE=1 PROTON_NO_FSYNC=1 PROTON_USE_XALIA=0
+    export LIBGL_ALWAYS_SOFTWARE=true
     export WINEDEBUG=-all,err+all,+timestamp,+loaddll
     python3 -Bu seat_swap.py &
     observer=$!
@@ -34,6 +37,15 @@ fi
 [[ $ID:$VERSION_ID:$EUID == steamrt:4:1000 && $VARIANT_ID == com.valvesoftware.steamruntime.platform-arm64-steamrt4 ]]
 [[ $BUILD_ID == 4.0.20261110.268882 && $(readlink /proc/self/ns/mnt) != "$2" ]]
 echo "CONTAINER $VARIANT_ID $BUILD_ID"
+timeout 12 python3 - <<'PY'
+import ctypes as c
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = c.c_void_p
+d = c.c_void_p(x.XOpenDisplay(None))
+if not d or (x.XDisplayWidth(d, 0), x.XDisplayHeight(d, 0)) != (800, 600):
+    raise SystemExit("SteamRT game display unavailable or wrong size")
+print("SteamRT game display 800x600")
+PY
 p=$HOME/UMU-Proton-11.0-2e-aarch64
 echo "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e  $p/proton" | sha256sum -c -
 for dep in libedit.so.0 libSPIRV-Tools.so libxcb-keysyms.so.1; do
@@ -58,5 +70,6 @@ else
     echo D3D12-DRAIN-FAILED
     rc=1
 fi
-grep -Ei 'Loaded .*\\(steam|swap12)\.exe|exit_code .*process_exiting 1|PRESENT fence|llvmpipe|vkd3d-proton - build|swapchain.*(format|color|present)|gamescope.wsi|err:|failed:' readback.log | tail -60 || :
+grep -Ei 'Loaded .*\\(steam|swap12)\.exe|exit_code .*process_exiting 1|PRESENT fence|desktop message loop' readback.log || :
+grep -Ei 'llvmpipe|vkd3d-proton - build|swapchain.*(format|color|present)|gamescope.wsi|err:|failed:' readback.log | tail -60 || :
 exit "$rc"

@@ -29,8 +29,12 @@ def runtime(tool: Path, target: str) -> None:
         for ready, ack in STAGES:
             while not (DRIVE / ready).exists():
                 if app.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError("missing " + ready)
+                    event("missing", ready)
+                    failed = True
+                    break
                 time.sleep(.1)
+            if not (DRIVE / ready).exists():
+                break
             event("ready", ready)
             end = time.monotonic() + 136
             try:
@@ -43,6 +47,10 @@ def runtime(tool: Path, target: str) -> None:
                     maps = Path(f"/proc/{pid}/maps").read_text()
                     event("renderer", pid, "gamescope-wsi-mapped",
                           "libVkLayer_FROG_gamescope_wsi" in maps)
+                    environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    for key in ("GAMESCOPE_WAYLAND_DISPLAY", "ENABLE_GAMESCOPE_WSI",
+                                "DISABLE_GAMESCOPE_WSI", "DXVK_HDR", "ENABLE_HDR_WSI"):
+                        event(key, next((v for v in environ if v.startswith(key.encode() + b"=")), "unset"))
                 except (Exception, SystemExit) as exc:
                     event("renderer failure", exc)
                     failed = True
@@ -60,6 +68,7 @@ def runtime(tool: Path, target: str) -> None:
             finally:
                 (DRIVE / ack).touch()
         if child is None or not select.select([child], [], [], 60)[0]:
+            event("child exit unverified")
             failed = True
         else:
             event("SWAP12-CHILD-EXITED")

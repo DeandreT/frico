@@ -5,35 +5,52 @@ from pathlib import Path
 import sys
 
 
-def snapshot(gamescope: int, steam: int, proc: Path, client: Path, compositor: Path) -> str:
+def snapshot(gamescope: int, steam: int, proc: Path, client: Path, compositor: Path,
+             uid: int = 1000) -> str:
+    errors = []
+
     def identity(pid: int, executable: Path, name: str) -> str:
         process = proc / str(pid)
-        if pid <= 1 or not (process / "exe").samefile(executable):
-            raise ValueError(f"{name}: unexpected MainPID executable")
-        # The command name can contain spaces or parentheses.
-        start = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
-        return f"{name}={pid}:{start}"
+        try:
+            actual = process / "exe"
+            owner = process.stat().st_uid
+            # The command name can contain spaces or parentheses.
+            start = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
+            print(name, pid, start, owner, actual.readlink(), file=sys.stderr)
+            if owner != uid:
+                errors.append(f"{name}: UID={owner}")
+            if pid <= 1 or not actual.samefile(executable):
+                errors.append(f"{name}: unexpected MainPID executable")
+            return f"{name}={pid}:{start}"
+        except (OSError, ValueError, IndexError) as exc:
+            errors.append(f"{name}: {exc}")
+            return ""
 
-    uid = client.stat().st_uid
     game = identity(gamescope, compositor, "gamescope")
     native = identity(steam, client, "steam")
     servers = []
     helper = False
-    for path in proc.glob("[0-9]*/comm"):
+    for exe in proc.glob("[0-9]*/exe"):
         try:
-            name = path.read_bytes().strip()
-            if name not in (b"Xwayland", b"steamwebhelper") or path.parent.stat().st_uid != uid:
+            if exe.parent.stat().st_uid != uid:
                 continue
-            if name == b"Xwayland":
-                servers.append(int(path.parent.name))
-            elif (path.parent / "exe").samefile(client.with_name("steamwebhelper")):
-                helper = True
-        except (FileNotFoundError, ProcessLookupError):
+            name = exe.readlink().name
+            if name == "Xwayland":
+                servers.append(int(exe.parent.name))
+            elif name == "steamwebhelper":
+                args = (exe.parent / "cmdline").read_bytes().split(b"\0")
+                if f"-steampid={steam}".encode() in args:
+                    print("linked helper", exe.parent.name, exe.readlink(), file=sys.stderr)
+                    helper |= exe.samefile(client.with_name("steamwebhelper"))
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
+    print("Xwayland", sorted(servers), "linked helper verified", helper, file=sys.stderr)
     if len(servers) != 2:
-        raise ValueError(f"Xwayland count={len(servers)}")
+        errors.append(f"Xwayland count={len(servers)}")
     if not helper:
-        raise ValueError("native web helper missing")
+        errors.append("native web helper missing or unverified")
+    if errors:
+        raise ValueError("; ".join(errors))
     return f"{game} {native} Xwayland={sorted(servers)}"
 
 

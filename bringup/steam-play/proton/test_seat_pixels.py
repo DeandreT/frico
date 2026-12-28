@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic source and PNG controls. Never connects to a display."""
 import struct
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -36,18 +37,19 @@ class SeatPixels(unittest.TestCase):
                 path.mkdir()
                 (proc / name).touch()
                 (path / "exe").symlink_to(proc / name)
-                (path / "comm").write_text(name)
+                (path / "comm").write_text("renamed" if name == "Xwayland" else name)
+                (path / "cmdline").write_bytes(b"steamwebhelper\0-steampid=11\0")
                 (path / "stat").write_text(f"{pid} ({name} main) S " + "0 " * 18 + "123")
-            self.assertEqual(snapshot(10, 11, proc, client, compositor),
+            self.assertEqual(snapshot(10, 11, proc, client, compositor, os.getuid()),
                              "gamescope=10:123 steam=11:123 Xwayland=[14, 15]")
             with self.assertRaisesRegex(ValueError, "steam: unexpected"):
-                snapshot(10, 13, proc, client, compositor)
+                snapshot(10, 13, proc, client, compositor, os.getuid())
             (proc / "13/exe").unlink()
             with self.assertRaisesRegex(ValueError, "helper missing"):
-                snapshot(10, 11, proc, client, compositor)
-            (proc / "14/comm").unlink()
-            with self.assertRaisesRegex(ValueError, "Xwayland count=1"):
-                snapshot(10, 11, proc, client, compositor)
+                snapshot(10, 11, proc, client, compositor, os.getuid())
+            (proc / "14/exe").unlink()
+            with self.assertRaisesRegex(ValueError, "gamescope: .*steam: .*Xwayland count=1.*helper missing"):
+                snapshot(0, 0, proc, client, compositor, os.getuid())
 
     def test_exact_transition(self) -> None:
         a, b = decode(png(100)), decode(png(500))
