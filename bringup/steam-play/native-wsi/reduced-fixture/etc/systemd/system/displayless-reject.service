@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Reject the reduced test job after verified runtime readiness
+Requires=home.mount steamos-create-homedir.service user-runtime-dir@1000.service
+After=home.mount steamos-create-homedir.service user-runtime-dir@1000.service
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStart=/usr/bin/python3 -IBu /usr/libexec/displayless-control.py ready
+ExecStart=/usr/bin/python3 -IBu /usr/lib/frico/state_refs.py
+ExecStart=/usr/bin/python3 -IBu /usr/libexec/displayless-proof.py reject
