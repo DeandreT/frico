@@ -62,6 +62,61 @@ fn separate_launches_and_journal_exe() {
 }
 
 #[test]
+fn exact_sentence_or_plain_model() {
+    let ending = ". Maybe a new device to be added to the supported list?";
+    for (model, expected) in [
+        ("PICO 4 (phoenix)", "pico4"),
+        ("linux,dummy-virt", "virt"),
+        ("", "empty"),
+        ("private", "other"),
+    ] {
+        for end in ["", ending] {
+            let mut r = row(7, "");
+            r["MESSAGE"] = json!(format!("\x1b[31m❌ {STEM} {model}{end}\x1b[0m").into_bytes());
+            assert_eq!(
+                tail(&[r]),
+                format!("tail 1 0 1 {expected} 7/{expected}/unknown 7/{expected}/unknown")
+            );
+        }
+    }
+    for extra in [
+        ". Maybe",
+        &ending[..ending.len() - 1],
+        &format!(" {ending}"),
+        &format!("{ending} "),
+        &format!("{ending}{ending}"),
+        &format!("{ending}private"),
+        &format!("private{ending}"),
+    ] {
+        assert!(matches!(
+            fatal(&format!("{STEM} PICO 4 (phoenix){extra}")),
+            Some("other" | "malformed")
+        ));
+    }
+}
+
+#[test]
+fn never_assemble_a_split_sentence() {
+    let mut continuation = row(2, "");
+    continuation["MESSAGE"] = json!(ENDING);
+    assert_eq!(
+        tail(&[row(1, "PICO 4 (phoenix)"), continuation.clone()]),
+        "tail 2 0 1 pico4 1/pico4/unknown 1/pico4/unknown"
+    );
+    continuation["MESSAGE"] = json!(&ENDING[7..]);
+    assert_eq!(
+        tail(&[row(1, "PICO 4 (phoenix). Maybe"), continuation]),
+        "tail 2 0 1 other 1/other/unknown 1/other/unknown"
+    );
+    let mut split = row(1, &format!("PICO 4 (phoenix){ENDING}"));
+    split["_LINE_BREAK"] = json!("nul");
+    assert_eq!(
+        tail(&[split, row(2, &format!("PICO 4 (phoenix)\n{ENDING}"))]),
+        "tail 2 2 0 ? ? ?"
+    );
+}
+
+#[test]
 fn stripped_and_colored_empty_require_exact_stem() {
     let mut stripped = row(1, "");
     stripped["MESSAGE"] = json!(STEM);

@@ -675,8 +675,14 @@ writer, originating PID, launch or association with a core.
 After removing terminal SGR colors and an optional leading `❌ `, the
 fixed fatal must start the line. The exact stem ending in `got platform`
 alone means `empty` (no visible payload): journald can strip trailing
-whitespace. A suffix requires a literal space after the stem. The full
-suffix and device-tree strings
+whitespace. A payload requires a literal space after the stem. The parser
+removes `. Maybe a new device to be added to the supported list?` only
+once, at the very end of that same message. Plain values still work.
+The model's terminating NUL ends the `%s` substitution without appearing
+in the output. A newline in the model can split stdout; the parser never
+joins rows. A plain value alone cannot distinguish those cases, and
+`empty` cannot distinguish an empty model from a read failure.
+The remaining text and device-tree strings
 use the same exact labels: `phoenix` (`pico,phoenix`), `pico4`
 (`PICO 4 (phoenix)`), `virt` (`linux,dummy-virt`), `deckard`
 (`valve,deckard`), `sm8250`, `sm8650`, `kona` and `kona-mtp` (each with
