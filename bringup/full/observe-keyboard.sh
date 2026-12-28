@@ -16,7 +16,7 @@ usr() {
 ctl() { usr timeout 10 systemctl --user "$@"; }
 
 identity() {
-    local session pid unit state x display inode start listener
+    local session pid unit state x display inode start listener path listeners=
     stage=seat
     [[ $(ls /sys/class/net) == lo ]] || return 1
     session=$(loginctl show-seat seat0 -p ActiveSession --value) || return 1
@@ -57,13 +57,17 @@ identity() {
     group=$(<"/proc/$x/cgroup") || return 1
     [[ -n $group && $group == "$(<"/proc/$pid/cgroup")" ]] || return 1
     stage=x-listener
-    listener=$(awk '$4=="00010000" && $8=="/tmp/.X11-unix/X0" {print $7}' /proc/net/unix)
-    [[ $listener =~ ^[0-9]+$ ]] || return 1
-    readlink /proc/"$x"/fd/* | grep -Fx "socket:[$listener]" >/dev/null || return 1
+    # wlroots passes both sockets to Xwayland. The creator can be Gamescope.
+    for path in /tmp/.X11-unix/X0 @/tmp/.X11-unix/X0; do
+        listener=$(awk -v path="$path" '$4=="00010000" && $8==path {print $7}' /proc/net/unix)
+        [[ $listener =~ ^[0-9]+$ ]] || return 1
+        readlink /proc/"$x"/fd/* | grep -Fx "socket:[$listener]" >/dev/null || return 1
+        listeners+=" $listener"
+    done
     stage=xwayland
     start=$(awk '{print $22}' "/proc/$x/stat") || return 1
     [[ $start =~ ^[0-9]+$ ]] || return 1
-    printf -v snapshot '%s-ei\n%s\n%s %s %s %s %s' "$display" "$state" "$session" "$x" "$start" "$inode" "$listener"
+    printf -v snapshot '%s-ei\n%s\n%s %s %s %s%s' "$display" "$state" "$session" "$x" "$start" "$inode" "$listeners"
     stage=marker
 }
 

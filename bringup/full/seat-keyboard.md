@@ -1,5 +1,9 @@
 # Native keyboard receipt on Gamescope :0
 
+**Hold before boot.** The client withholds every pair (exit 13 after
+otherwise successful preflight). Only generated tests supply affirmative
+global focus. There is no guest override.
+
 This control asks whether an inert ARM64 Xlib window receives three pairs
 from the compositor's emulated keyboard. It has no evdev reader, audio
 client, UI automation or forwarding bridge. The **codes** for Up and Down
@@ -32,6 +36,18 @@ that listener. No socket search, portal, secondary compositor or XTEST fallback.
 use [virtual keyboard focus](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/wlserver.cpp#L2489-L2503).
 They bypass the physical keyboard group's server-zero volume shortcut.
 
+### Why local focus cannot authorize a pair
+
+Gamescope [exports](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/steamcompmgr.cpp#L4970-L5023)
+`GAMESCOPE_FOCUSED_WINDOW` and `GAMESCOPE_FOCUS_DISPLAY` for the base
+window. `GAMESCOPE_KEYBOARD_FOCUS_DISPLAY` defaults to the root server
+even without a keyboard target. An overlay or override can take keyboard
+focus, and [entering the selected surface](https://github.com/ValveSoftware/gamescope/blob/ea3579ed/src/steamcompmgr.cpp#L4748-L4861)
+depends on its availability. Even agreement with X focus and a sole
+viewable child cannot attest the active Wayland seat surface. The debug
+dump describes selected windows and includes unrelated client information.
+Do not collect it or use an input event to discover the destination.
+
 ## Generated controls and build
 
 From `bringup/full`, run `bash test-seat-keyboard` with X11 and libei
@@ -46,7 +62,7 @@ For the ARM64 build, use the guest compiler and a complete public sysroot:
   -I"$SYSROOT/usr/include/libei-1.0" seat_keyboard.c -lX11 -lei -o seat-keyboard
 ```
 
-## One isolated comparison
+## Proposed isolated comparison (requires verified global focus)
 
 Use the [#751 seat](virtual-seat.md#isolate-pointer-motion-without-steam) with its six
 client masks, paired serial gate, normal login, both X servers, 1280×800
@@ -61,7 +77,9 @@ in `seat-journal.service` **instead of** the pointer observer.
 Require matching identity at handback, `exit=0`, the complete event
 record and ordinary shutdown. The observer brackets the active session,
 notified compositor invocation, EIS listener and `:0` Xwayland PID, start
-tick, cgroup and X socket. The application retains one X connection.
+tick, cgroup and both filesystem and abstract X0 listeners. [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/d783533489e1f75d6886c2ab5c5960090ef268f8/xwayland/server.c#L29-72)
+passes both descriptors to Xwayland. Gamescope can retain them too.
+The application retains one X connection.
 
 1. Require a normal FocusIn and exact focus on the sole viewable root
    child. Reject held keys, modifiers, pointer buttons and keymap mismatches.
@@ -69,14 +87,17 @@ tick, cgroup and X socket. The application retains one X connection.
    grab transitions or competing maps. Passive grabs cannot be enumerated
    by this control; a missing key alone cannot identify interception.
 2. Require EIS connect, keyboard seat bind and a resumed keyboard. Log
-   submission separately from receipt. After one quiet second send `A`
+   submission separately from receipt. Require positive global keyboard
+   focus on the owned surface immediately before each pair. After one quiet second send `A`
    (30 → 38 → `a`), Raise (115 → 123 → `XF86AudioRaiseVolume`) and
    Lower (114 → 122 → `XF86AudioLowerVolume`), in order. Frame each edge.
 3. For each pair require one press and release with matching window,
    X keycode and keysym, zero state and no XSendEvent flag within two
    seconds. Require a further full quiet second after each pair. Report
    guest monotonic milliseconds. Stop on the first missing or unexpected
-   edge. A withheld pair has no result.
+   edge. Equality with a deadline is expired. A withheld pair is unmeasured.
+   A submitted pair without a response establishes only missing receipt
+   within the observation interval.
 
 Exit 2–5 stops before EIS setup, 6–7 indicates setup or protocol failure,
 8–10 a target or event mismatch, 11 a missing pair and 12 the overall

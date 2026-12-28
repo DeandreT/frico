@@ -15,12 +15,15 @@ ln -s /usr/bin/gamescope "$work/proc/12/exe"
 ln -s /usr/bin/Xwayland "$work/proc/23/exe"
 ln -s 'socket:[42]' "$work/proc/12/fd/5"
 ln -s 'socket:[43]' "$work/proc/23/fd/6"
+ln -s 'socket:[44]' "$work/proc/23/fd/7"
+ln -s 'socket:[44]' "$work/proc/12/fd/8"
 printf 'gamescope\0--backend\0headless\0' >"$work/proc/12/cmdline"
 printf 'Xwayland\0:0\0' >"$work/proc/23/cmdline"
 for pid in 12 23; do echo '0::/seat' >"$work/proc/$pid/cgroup"; done
 touch "$work/gamescope-0-ei"
 printf '0 0 0 00010000 0 0 42 %s/gamescope-0-ei\n' "$work" >"$work/proc/net/unix"
 echo '0 0 0 00010000 0 0 43 /tmp/.X11-unix/X0' >>"$work/proc/net/unix"
+echo '0 0 0 00010000 0 0 44 @/tmp/.X11-unix/X0' >>"$work/proc/net/unix"
 # Extract only the guest identity and handback code. Replace the socket
 # predicate with a regular-file check; no socket is created.
 sed -n '/^identity()/,$p' observe-keyboard.sh |
@@ -60,18 +63,21 @@ usr() {
     return 0
 }
 echo '1 2' >"$work/proc/uptime"
-for scenario in stable replaced startup seat manager display x-listener eis-listener; do
+for scenario in stable replaced startup seat manager display x-listener abstract eis-listener; do
     printf '0 %.0s' {1..21} >"$work/proc/23/stat"
     echo 123 >>"$work/proc/23/stat"
     if [[ $scenario == x-listener ]]; then rm "$work/proc/23/fd/6"; fi
+    if [[ $scenario == abstract ]]; then ln -sfn 'socket:[99]' "$work/proc/23/fd/7"; fi
     if [[ $scenario == eis-listener ]]; then rm "$work/proc/12/fd/5"; fi
     output=$(set +e; source "$work/body")
     if [[ $scenario == x-listener ]]; then ln -s 'socket:[43]' "$work/proc/23/fd/6"; fi
+    if [[ $scenario == abstract ]]; then ln -sfn 'socket:[44]' "$work/proc/23/fd/7"; fi
     [[ ! -e $marker && $output == *SEAT_FINISH ]]
     case $scenario in
         stable) [[ $output == *called* && $output == *"identity verified exit=0"* ]] ;;
         replaced) [[ $output == *called* && $output == *"identity lost"* ]] ;;
         startup) [[ $output == *"stage=x-client"* && $output == *"x-client exit=127"* ]] ;;
+        abstract) [[ $output != *called* && $output == *"preflight failed stage=x-listener"* ]] ;;
         *) [[ $output != *called* && $output == *"preflight failed stage=$scenario"* ]] ;;
     esac
     echo "generated $scenario handback passed"

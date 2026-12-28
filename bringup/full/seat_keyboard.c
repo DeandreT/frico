@@ -41,9 +41,18 @@ static bool advance(struct trial *t, enum ei_event_type type)
     return true;
 }
 
-static bool ready(const struct trial *t, long now)
+enum target { UNVERIFIED, OTHER_DISPLAY, OWN_SURFACE };
+enum action { WAIT, EXPIRED, WITHHOLD, SEND, COMPLETE };
+
+static enum action decide(const struct trial *t, long now, long limit, enum target target)
 {
-    return t->stage == 4 && t->index < 3 && !t->sent && now - t->quiet >= 1000;
+    if (now >= limit)
+        return EXPIRED;
+    if (t->stage != 4 || t->sent || now - t->quiet < 1000)
+        return WAIT;
+    if (t->index == 3)
+        return COMPLETE;
+    return target == OWN_SURFACE ? SEND : WITHHOLD;
 }
 
 static bool isolated(Window own, Window focus, unsigned visible, unsigned state, bool map)
@@ -53,7 +62,7 @@ static bool isolated(Window own, Window focus, unsigned visible, unsigned state,
 
 static bool accept_key(struct trial *t, const XKeyEvent *e, Window own, KeySym sym, long now)
 {
-    if (!t->sent || t->index >= 3 || now - t->sent > 2000 ||
+    if (!t->sent || t->index >= 3 || now - t->sent >= 2000 ||
         e->window != own || e->send_event || e->state ||
         e->type != (t->pressed ? KeyRelease : KeyPress) ||
         e->keycode != keys[t->index].code + 8 || sym != keys[t->index].sym)
@@ -234,8 +243,12 @@ int main(int argc, char **argv)
         if (!focused)
             usleep(20000);
     }
-    if (!check(d, w, focused ? NULL : "focus-timeout"))
+    if (!check(d, w, focused && ms() < limit ? NULL : "focus-timeout"))
         return 5;
+    if (ms() >= limit) {
+        puts("X0 refused stage=focus-deadline");
+        return 5;
+    }
     puts("X0 isolated focus and map");
     struct ei *ei = ei_new_sender(NULL);
     struct ei_device *kbd = NULL;
@@ -247,9 +260,13 @@ int main(int argc, char **argv)
         struct pollfd fds[] = {{ConnectionNumber(d), POLLIN, 0}, {ei_get_fd(ei), POLLIN, 0}};
         if (poll(fds, 2, 25) < 0 || !dispatch(ei, &t, &kbd))
             return 7;
+        if (ms() >= limit)
+            return 12;
         if (!t.sent && !check(d, w, NULL))
             return 8;
         XSync(d, False);
+        if (ms() >= limit)
+            return 12;
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
@@ -258,23 +275,40 @@ int main(int argc, char **argv)
             KeySym sym;
             unsigned mods;
             unsigned i = t.index;
-            if (!XkbLookupKeySym(d, e.xkey.keycode, e.xkey.state, &mods, &sym) ||
-                !accept_key(&t, &e.xkey, w, sym, ms()))
+            if (!XkbLookupKeySym(d, e.xkey.keycode, e.xkey.state, &mods, &sym))
                 return 10;
-            printf("X0 %s %s %ld\n", keys[i].name, t.pressed ? "press" : "release", ms());
+            long received = ms();
+            if (received >= limit)
+                return 12;
+            if (!accept_key(&t, &e.xkey, w, sym, received))
+                return 10;
+            printf("X0 %s %s %ld\n", keys[i].name, t.pressed ? "press" : "release", received);
         }
+        // The pinned compositor exports no affirmative seat keyboard surface.
+        // Never promote local X focus or the default ":0" property to proof.
         long now = ms();
-        if (t.sent && now - t.sent > 2000)
-            return 11;
-        if (ready(&t, now)) {
+        switch (decide(&t, now, limit, UNVERIFIED)) {
+        case EXPIRED:
+            return 12;
+        case WITHHOLD:
+            puts("X0 withheld stage=global-focus-unverified");
+            return 13;
+        case WAIT:
+            if (t.sent && now - t.sent >= 2000)
+                return 11;
+            break;
+        case SEND:
             t.sent = now;
             submit(ei, kbd, t.index);
             printf("EIS submitted %s %ld quiet=%ld\n", keys[t.index].name, now, now-t.quiet);
-        } else if (t.index == 3 && now - t.quiet >= 1000) {
-            printf("X0 complete quiet=%ld\n", now-t.quiet);
+            break;
+        case COMPLETE:
             ei_device_unref(kbd);
             ei_unref(ei);
             XCloseDisplay(d);
+            if (ms() >= limit)
+                return 12;
+            printf("X0 complete quiet=%ld\n", now-t.quiet);
             return 0;
         }
     }

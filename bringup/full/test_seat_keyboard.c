@@ -42,12 +42,12 @@ void ei_device_stop_emulating(struct ei_device *d)
 int main(void)
 {
     struct trial t = {0};
-    assert(!ready(&t, 3000));
+    assert(decide(&t, 3000, 25000, OWN_SURFACE) == WAIT);
     assert(!advance(&t, EI_EVENT_DEVICE_RESUMED));
     assert(advance(&t, EI_EVENT_CONNECT));
     assert(advance(&t, EI_EVENT_SEAT_ADDED));
     assert(advance(&t, EI_EVENT_DEVICE_ADDED));
-    assert(!ready(&t, 3000));
+    assert(decide(&t, 3000, 25000, OWN_SURFACE) == WAIT);
     assert(advance(&t, EI_EVENT_DEVICE_RESUMED));
     assert(!advance(&t, EI_EVENT_DEVICE_PAUSED));
     assert(!advance(&t, EI_EVENT_DEVICE_REMOVED));
@@ -79,11 +79,15 @@ int main(void)
         long start = 3000 * (i + 1);
         XKeyEvent e = {.window = 7, .keycode = codes[i], .type = KeyPress};
         assert(!accept_key(&t, &e, 7, syms[i], start));
-        assert(ready(&t, start));
+        assert(decide(&t, start, 25000, UNVERIFIED) == WITHHOLD);
+        assert(decide(&t, start, 25000, OTHER_DISPLAY) == WITHHOLD);
+        assert(decide(&t, start, start, OWN_SURFACE) == EXPIRED);
+        assert(decide(&t, start + 1, start, OWN_SURFACE) == EXPIRED);
+        assert(decide(&t, start, 25000, OWN_SURFACE) == SEND);
         submit(NULL, NULL, t.index);
         assert(pair == i + 1);
         t.sent = start;
-        assert(!ready(&t, start + 2000));
+        assert(decide(&t, start + 2000, 25000, OWN_SURFACE) == WAIT);
         assert(!accept_key(&t, &e, 8, syms[i], start));
         assert(!accept_key(&t, &e, 7, NoSymbol, start));
         e.send_event = True;
@@ -98,10 +102,13 @@ int main(void)
         assert(accept_key(&t, &e, 7, syms[i], start));
         assert(!accept_key(&t, &e, 7, syms[i], start));
         e.type = KeyRelease;
+        assert(!accept_key(&t, &e, 7, syms[i], start + 2000));
         assert(!accept_key(&t, &e, 7, syms[i], start + 2001));
         assert(accept_key(&t, &e, 7, syms[i], start + 20));
-        assert(!ready(&t, start + 1019));
+        assert(decide(&t, start + 1019, 25000, OWN_SURFACE) == WAIT);
     }
-    assert(t.index == 3 && !ready(&t, 20000));
+    assert(t.index == 3 && decide(&t, 20000, 25000, OWN_SURFACE) == COMPLETE);
+    assert(decide(&t, 25000, 25000, OWN_SURFACE) == EXPIRED);
+    assert(decide(&t, 25001, 25000, OWN_SURFACE) == EXPIRED);
     puts("generated handshake, isolation, quiet and six key edges passed");
 }
