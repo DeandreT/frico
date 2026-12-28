@@ -9,6 +9,12 @@ default-run = "ufs-export"
 
 [features]
 backup-target = ["dep:phoenix-ram-cooling"]
+measure-target = ["dep:phoenix-ram-cooling"]
+
+[[bin]]
+name = "measure-init"
+path = "src/bin/measure.rs"
+required-features = ["measure-target"]
 
 [[bin]]
 name = "backup-init"
