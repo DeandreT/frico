@@ -33,7 +33,7 @@ def relay(source: int, dest: int) -> None:
             data = data[os.write(dest, data) :]
 
 
-def transport(phase: str) -> None:
+def attach() -> list[socket.socket]:
     if Path("/sys/class/bluetooth/hci0").exists():
         raise RuntimeError("expected isolated guest")
     # The check service owns all children and its own private /tmp.
@@ -72,6 +72,12 @@ def transport(phase: str) -> None:
             time.sleep(0.1)
         else:
             raise TimeoutError(f"hci{index} unavailable")
+    # The relay threads borrow raw descriptors. Keep their sockets alive.
+    return links
+
+
+def transport(phase: str) -> None:
+    _links = attach()
     result = subprocess.run(["systemctl", "start", "hogp-user"], check=False)
     output = Path("/run/hogp-result").read_text()
     print(output)
@@ -90,8 +96,10 @@ def uuid(short: str) -> str:
     return f"0000{short}-0000-1000-8000-00805f9b34fb"
 
 
-async def gamepad(phase: str) -> None:
+async def gamepad(phase: str, *, graphical: bool = False) -> None:
     proton = Path("/usr/libexec/gamepad.exe").is_file()
+    if graphical and (phase != "first" or proton):
+        raise RuntimeError("expected a fresh native seat")
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     peripheral = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
@@ -427,6 +435,26 @@ async def gamepad(phase: str) -> None:
                 ):
                     raise RuntimeError(f"client ended before {path.name}")
                 await asyncio.sleep(0.1)
+
+    if graphical:
+        selection = import_module("seat_selection")
+
+        async def disconnect() -> None:
+            try:
+                await call(
+                    PAD,
+                    "org.bluez.LEAdvertisingManager1",
+                    "UnregisterAdvertisement",
+                    "o",
+                    "/adv",
+                )
+            finally:
+                await call(device, DEVICE, "Disconnect")
+                if (await properties(device, DEVICE))["Connected"]:
+                    raise RuntimeError("still connected")
+
+        await selection.observe(node, peer, notify, disconnect)
+        return
 
     if hot:
         async with asyncio.TaskGroup() as readers:
