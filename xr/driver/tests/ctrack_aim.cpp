@@ -48,6 +48,8 @@ struct Result {
     Error conversion, motion, peak, fallback, unpredicted, lookup_delta, optical;
 };
 
+#include "ctrack_bound.hpp"
+
 struct Session {
     const Rig &rig;
     const Models &models;
@@ -166,6 +168,8 @@ struct Session {
                 s.conversion.add(actual, aim_truth(runner.pose_at(h, t).T_WM, xyz[h]));
                 if (score) {
                     auto target = aim_truth(poses[h], xyz[h]);
+                    if (bound::enabled && h == kLeft && std::string_view(name) == "restore" && i >= 8 && i <= 16)
+                        bound::capture(i, t, o, actual, target, flagged && st.accepted && st.tracked_after);
                     auto sample = aim_truth(o.T_WM_unpredicted, xyz[h]);
                     s.motion.add(actual, target);
                     s.unpredicted.add(sample, target);
@@ -209,14 +213,19 @@ struct Session {
                             "misses=%d first=%d last=%d\n",
                             s.optical.mm, s.optical.deg, s.unpredicted.mm, s.unpredicted.deg,
                             s.lookup_delta.mm, s.lookup_delta.deg, s.misses, s.first_miss, s.last_miss);
+            if (bound::enabled)
+                bound::record(s, pass, h == kLeft && std::string_view(name) == "restore");
             ok &= pass;
         }
     }
 };
 
 int main(int argc, char **argv) {
-    if (argc != 2)
+    bound::enabled = argc == 3 && std::string_view(argv[2]) == "--conditional-bound";
+    if (argc != 2 && !bound::enabled)
         return 2;
+    if (bound::enabled)
+        bound::controls();
     fs::path path(argv[1]);
     Models models;
     Levers lever;
@@ -240,5 +249,7 @@ int main(int argc, char **argv) {
     both.run("restore", 50, 3, 3, 1);
     std::printf("Delivered %llu sets, 10 IMU/hand/set, no drops, missing heads or timeouts\n",
                 (unsigned long long)(left.count + right.count + both.count));
+    if (bound::enabled)
+        return bound::report(xyz[kLeft], left.count == 50 && right.count == 50 && both.count == 350);
     return left.ok && right.ok && both.ok ? 0 : 1;
 }

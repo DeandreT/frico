@@ -19,4 +19,4 @@ for part in model solve init blob imu engine calib runner; do
     c++ "${flags[@]}" -c "pico4_ctrack_$part.cpp"
 done
 c++ "${flags[@]}" -Wall -Wextra -Werror "$here/ctrack_aim.cpp" ./*.o -Wl,--gc-sections -lcjson -o aim
-./aim "$models"
+./aim "$models" "${@:4}"
