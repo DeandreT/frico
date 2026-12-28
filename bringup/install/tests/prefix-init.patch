@@ -1,17 +1,16 @@
 --- a/src/storage.rs
 +++ b/src/storage.rs
-@@ -94,6 +94,7 @@
-     require(
-         uuid.len() == 32
-             && expected.len() == 64
-+            && lines.next() == Some("generated-prefix-v1 67108864 67104768 4096")
-             && lines.next().is_none()
-             && uuid
-                 .bytes()
-@@ -102,6 +103,22 @@
-         "invalid state specification",
-     )?;
-     let disk = partition(uuid)?;
+@@ -90,7 +90,9 @@
+ pub fn open(spec: &str, length: u64) -> io::Result<String> {
++    let spec = spec.strip_suffix("generated-prefix-v1 67108864 67104768 4096\n")
++        .ok_or_else(|| io::Error::other("missing fixture layout"))?;
+     let state = super::state_spec::parse(spec.as_bytes())?;
+     let disk = partition(state.identity)?;
+     if state.prefix.is_some() {
+         state.check_guard(&File::open(&disk)?)?;
+         eprintln!("FRICO_STATE_V2 guard verified");
+     }
+@@ -97,3 +99,19 @@
 +    // Private synthetic guest only. Check the declared 64 MiB prefix,
 +    // including the last page outside the one-group ext4 filesystem.
 +    require(

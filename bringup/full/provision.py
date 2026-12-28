@@ -128,7 +128,7 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
         raise ValueError("boot and state specification differ")
     state = parse(spec)
     extent = size
-    guarded = {}
+    guarded: dict[str, object] = {}
     if state.prefix is not None:
         if state.prefix != size:
             raise ValueError("guarded state prefix length mismatch")

@@ -1,9 +1,9 @@
 --- a/src/storage.rs
 +++ b/src/storage.rs
-@@ -102,6 +102,17 @@
-         "invalid state specification",
-     )?;
-     let disk = partition(uuid)?;
+@@ -94,6 +94,17 @@
+         state.check_guard(&File::open(&disk)?)?;
+         eprintln!("FRICO_STATE_V2 guard verified");
+     }
 +    // Synthetic 64 MiB ext4 + one reserved 4 KiB unit + nonzero tail.
 +    // Never package this variant for any other layout or a physical target.
 +    require(
