@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import uuid
 
 from installer import BLOCK, HEADER, package, sha, transfer
@@ -148,7 +149,12 @@ def main() -> None:
         cmd.add_argument("--root", type=Path)
     prepare.add_argument("--bundle", type=Path, required=True)
     prepare.add_argument("--init", type=Path, required=True)
-    feed.add_argument("--acm", type=Path, required=True)
+    feed.add_argument(
+        "--acm",
+        type=Path,
+        required=True,
+        help="selected path or - to read it after preflight",
+    )
     a = cli.parse_args()
     raw = restore_plan(
         a.images,
@@ -161,8 +167,15 @@ def main() -> None:
     if a.command == "prepare":
         package(a.bundle, a.init, a.installer, raw)
     else:
+        acm = a.acm
+        if acm == Path("-"):
+            print("Ready for boot return: enter the new ACM path", flush=True)
+            line = sys.stdin.readline().rstrip("\r\n")
+            if not line.strip() or line == "-" or "\0" in line:
+                cli.error("expected one ACM path on stdin")
+            acm = Path(line)
         transfer(
-            a.acm,
+            acm,
             a.installer,
             a.images / "boot.img",
             True,
