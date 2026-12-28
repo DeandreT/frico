@@ -173,6 +173,25 @@ Install [the gate](seat-login-gate.sh) there in the guest overlay.
 The observer waits for the host before inspecting the user manager.
 The two login samples can still show startup in progress.
 
+Before packing the instrumented guest only, add the failure handler to
+the private overlay. Use the same setup for the pointer observer below.
+
+```bash
+units=extra/private/etc/systemd/system
+install -Dm644 "$REPO/bringup/full/seat-login-failed.service" "$units/seat-login-failed.service"
+mkdir -p "$units/seat-journal.service.d"
+printf '[Unit]\nOnFailure=seat-login-failed.service\n' >"$units/seat-journal.service.d/gate.conf"
+```
+
+Keep `-nic none` and `-no-reboot`. The runner marks this disposable boot
+with `frico.seat_gate=once`. On a failed acknowledgment the gate emits
+`LOGIN_GATE_FAILED` and `SEAT_FINISH`, then exits with reserved status 78.
+The guest service checks the boot arguments, virtual machine model and
+failed unit's exit status before requesting normal reboot. QEMU exits on
+reset. Never send another command on a failed serial connection. Record
+the original failure even if shutdown completes, and check the console
+for detachment and reboot separately.
+
 From `bringup/full`, pass the QEMU argument list above (starting with
 `qemu-system-aarch64`, without the shell timeout or redirection) and a
 private binary output stream to [seat_serial.py](seat_serial.py):
