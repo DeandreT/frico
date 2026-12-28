@@ -15,28 +15,27 @@ the two Xwaylands and `PerAppId`. Set headless nested and output dimensions
 to 1280×800. Use the [client masks](virtual-seat.md#isolate-pointer-motion-without-steam)
 without the radio or motion fixture. Supply no NIC or host input.
 
-Use the virtual seat's separate decompression, alignment and append
-commands. Close the base writer before passing the file to `cpio`.
-A buffered writer can leave part of `board.ext4` pending and append
-that data after the guest archive. Before boot, check the complete
-uncompressed base prefix, zero padding and first guest header against
-the **finished** image. In the private working directory:
+Build the two archives independently. Close both writers before joining
+them so buffered data cannot land after the guest archive. In an empty
+private working directory with `extra` staged and `BASE` set to the
+packaged `initramfs.gz`:
 
 ```bash
-python3 -IB - "$BASE" ram <<'PY'
-import gzip, sys
-with gzip.open(sys.argv[1], "rb") as base, open(sys.argv[2], "rb") as ram:
-    while chunk := base.read(262144):
-        if ram.read(len(chunk)) != chunk:
-            raise SystemExit("base archive changed")
-    padding = -ram.tell() % 512
-    if ram.read(padding) != bytes(padding) or ram.read(6) != b"070701":
-        raise SystemExit("guest archive boundary mismatch")
-PY
+set -euo pipefail
+umask 077
+gzip -dc "$BASE" >base.cpio
+truncate -s %512 base.cpio
+(cd extra && find . -mindepth 1 -printf '%P\0' | LC_ALL=C sort -z |
+  cpio -0 -o -H newc --owner=0:0) >guest.cpio
+cat base.cpio guest.cpio >ram
+python3 -IB "$REPO/bringup/full/seat_archive.py" "$BASE" guest.cpio ram >inventory
 ```
 
-Also list the guest archive separately and verify the executable
-`guest-start`, BusyBox and observer entries. Use `panic=-1` with
+The guard compares both full inputs and zero alignment against the final
+uncompressed image and lists both newc inventories. Check names and modes
+against the staged files, including all modules in dependency order,
+the observer and its service. Verify static ARM64 init and BusyBox and
+the `/busybox sh` interpreter used by `guest-start`. Use `panic=-1` with
 `-no-reboot` so a boot panic terminates the run promptly. Preserve an
 independent host timeout and classify a panic as failure even if QEMU
 returns zero.
