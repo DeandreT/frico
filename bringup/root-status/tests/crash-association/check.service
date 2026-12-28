@@ -1,0 +1,14 @@
+[Unit]
+Wants=user@1000.service systemd-coredump.socket systemd-journald.service
+After=user@1000.service systemd-coredump.socket systemd-journald.service
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStartPre=/usr/bin/busybox echo ASSOC controller
+ExecStart=/usr/bin/python3.12 -IBu /fixture/guest.py
