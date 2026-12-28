@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: MIT
-"""Fixed-role host staging for verified records. No port or device interface."""
+"""Fixed-role host staging. No device selection or capture request."""
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack
 import ctypes
+import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
+import time
 
-from receive import CHUNK, _geometry, _private
+from receive import CHUNK, _geometry, _private, _records, load_recipient
 
 CAPACITY = 113_885_650_944
+MARGIN = 1 << 30
 
 
 def extent(geometry: bytes) -> int:
@@ -52,7 +57,47 @@ def _publish(stage: Path, dest: Path) -> None:
     _sync(dest.parent)
 
 
-def preserve(directory: Path, expected: bytes, record: Callable[[], bytes]) -> str:
+def receive_preservation(
+    directory: Path,
+    expected: bytes,
+    stream: Callable[[], AbstractContextManager[int]],
+    *,
+    total: float,
+    idle: float,
+) -> str:
+    """Borrow a dedicated raw stream. Its context releases it on all exits."""
+    _private(directory)
+    if not (0 < total < math.inf and 0 < idle < math.inf):
+        raise ValueError("invalid preservation deadlines")
+    if extent(expected) != CAPACITY:
+        raise ValueError("expected full userdata geometry")
+    if os.path.lexists(directory / "preserved"):
+        raise FileExistsError("preserved")
+    space = os.statvfs(directory)
+    if space.f_bavail * space.f_frsize < CAPACITY + MARGIN:
+        raise OSError(errno.ENOSPC, "insufficient preservation space")
+    key = load_recipient(directory)
+    deadline = time.monotonic() + total
+    with ExitStack() as stack:
+        fd = stack.enter_context(stream())
+        os.set_blocking(fd, False)
+        record = _records(fd, key, deadline, paced=True, idle=idle)
+
+        def release() -> None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("late preservation completion")
+            stack.close()
+
+        return preserve(directory, expected, record, release=release)
+
+
+def preserve(
+    directory: Path,
+    expected: bytes,
+    record: Callable[[], bytes],
+    *,
+    release: Callable[[], None] | None = None,
+) -> str:
     """Consume one fresh stream. The caller supplies the approved geometry."""
     _private(directory)
     length = extent(expected)
@@ -73,6 +118,8 @@ def preserve(directory: Path, expected: bytes, record: Callable[[], bytes]) -> s
             if len(digest) != 32 or record() != b"complete":
                 raise ValueError("incomplete userdata stream")
             # Finish all wire acknowledgments before host sync and readback.
+            if release is not None:
+                release()
             out.flush()
             os.fchmod(out.fileno(), 0o400)
             os.fsync(out.fileno())
