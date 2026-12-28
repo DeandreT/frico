@@ -53,6 +53,29 @@ ones: `/run/user/1000` is transient and only `/home` persists.
 Keep the inputs and images private. Retire consumed clones after recording
 aggregates and release the seed when its qualification consumer finishes.
 
+## Check login ordering in a disposable manager
+
+Use a fresh private directory with the same kernel and module indexes,
+the matching OpenVR template and Debian static ARM64 BusyBox (the
+`ordering` phase checks its own digest). Supply the composed PICO
+`session/{etc,usr/lib}/systemd/user` trees, including enablement links,
+with private overrides taking precedence over the board. Keep the repair
+layer separate.
+
+```sh
+python3 -IB "$REPLAY/stage.py" --early-pending --base-root "$FRAME_ROOT" --output "$REPAIR"
+python3 -IB "$TESTS/run.py" --overlay "$REPAIR" "$ARCHIVE" ordering
+```
+
+The guest inspects the effective login transaction and checks it for
+ordering cycles before replacing SteamVR with an inert probe. It never
+starts the graphical target. The probe pulls in the same oneshot for
+each controlled transaction. A FIFO supplies a small generated archive
+to the real extractor, so a health request can finish while extraction
+is blocked. Check the failed unit separately from the probe, then check
+recovery, healthy startup and a new request after commit. This measures
+ordering and admission only; it cannot establish full-client timing.
+
 ## Check the staged replay
 
 Use the same sealed stock `seed.img`, the untouched restored Frame root and
