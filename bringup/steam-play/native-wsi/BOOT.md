@@ -10,11 +10,18 @@ original runtime entry unchanged.
 Select `systemd.unit=displayless-control.service` instead of the workload
 target. Keep the existing login, getty, user manager and graphical masks.
 Do not pull in the root-status USB service, a user session or the desktop.
-Keep the external placement and system observer scripts at
-`/usr/libexec/place1068` and `/usr/libexec/observe1068.py`. Omit the old
+Install the no-replace placement script at `/usr/libexec/place1068` and
+the [installed mount witness](https://github.com/DeandreT/frico/blob/08bbe9cdeb150d589e2783e6aa1ac48e78e8d8e2/bringup/full/release-fixture/usr/lib/frico/state_refs.py)
+at `/usr/lib/frico/state_refs.py`. Generate the root-owned refusal pattern
+with `python3 -B full_evidence.py` in this directory, packing its stdout
+as `/usr/libexec/displayless-result.pattern`. Omit the old
 shell wrapper, its reboot trap and its serial reader. The supplied
-`displayless.service` runs the same bounded placement, creates the marker
-only after success, then runs the system observer.
+`displayless.service` checks both state binds and the read-only Frame loop,
+then runs bounded placement, creates the marker only after success and
+runs the system observer. Placement emits `PLACEMENT_START` before its
+checks and `QUALIFIED_PLACEMENT` with the verified entry count on success.
+Use only `boot-fixture/` for the full run. Do not install a rejection
+dependency, tripwires or a reduced audit.
 
 PID 1 starts the control unit without waiting for home, D-Bus, logind or
 the runtime directory. The controller opens the console first and requests
@@ -36,9 +43,35 @@ the original helper to run. Require a successful active/exited oneshot
 and a private UID/GID 1000 directory before placement. Never create the
 directory manually or use a session login to obtain it.
 
+## Full path deadlines
+
+The workload job includes prerequisites. Allow 300 guest seconds for
+placement (298 plus 2 kill grace), 720 for the diagnostic and 60 for
+passive drain. The two session checks each allow 3 seconds. That leaves
+104 seconds of the 1190-second job for prerequisites, mount checks,
+startup and reporting combined. The diagnostic guard sends TERM at 716
+and allows 3 seconds before KILL. The unprimed verifier and original
+entry consume at most 180 and 480 plus 5 respectively, leaving 51 seconds
+before TERM for the other diagnostic work. The 1130-second service
+timeout also covers the 1086-second execution allowance after prerequisites.
+
+The controller waits up to 1220 seconds, including the job and seven
+status queries of at most 3 seconds each. This leaves 9 seconds for
+controller overhead. The stop timestamp has 10 seconds, leaving another
+10 before PID 1's 1240-second job cap. Compare `CONTROL_END` in guest
+boot seconds with the kernel reboot timestamp (180 seconds maximum).
+Preserve a missed deadline even when shutdown succeeds.
+
+The observer reports only bounded labels, times and a validated result.
+Process samples can miss short-lived children. Use the pinned diagnostic's
+held child, symbol, mapping, policy and exit checks for qualification.
+Retain precise `STOP` fields even if a later drain or shutdown fails.
+Run `full_evidence.serial_errors` against the whole serial stream and
+the independent manifest count. Score the transport and journals separately.
+
 ## Verification
 
-Run `python3 -B -m unittest test_boot_checks` here for isolated transaction,
+Run `python3 -B -m unittest test_boot_checks test_full_evidence test_displayless` here for isolated transaction,
 readiness, serial and storage controls. The generated root uses simplified
 vendor units. Before boot, run `python3 -B boot_checks.py "$root"` on the
 offline merged system tree reconstructed from the actual packed inputs.
