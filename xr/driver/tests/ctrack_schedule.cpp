@@ -78,6 +78,7 @@ static Pose replay(const OutputPose &o, int64_t t, Vec3 lever) {
     }
     return aim_truth(p, lever);
 }
+static bool agrees(const Error &e) { return e.mm <= .01 && e.deg <= .001; }
 static bool covered(const std::vector<int64_t> &times, int64_t start, int64_t stop, int64_t &gap) {
     int64_t prev = start;
     for (auto t : times)
@@ -98,6 +99,9 @@ static void controls(pico4_ctrack &wrapper) {
         require(paired(q, h, 0) && !q.ok && !paired(q, h == kLeft ? kRight : kLeft, 0) && !paired(q, h, q.request),
                 "role or clock control");
         auto source = input(h, 0).sample, wrong = source;
+        wrong.accel.x() += 1;
+        require(!binding(h, h, epoch, source, wrong), "same-time payload control");
+        wrong = source;
         wrong.t_ns += tick;
         require(binding(h, h, epoch, source, source) && !binding(h, h, epoch, source, wrong) &&
                     !binding(h, h, epoch + tick, source, source) &&
@@ -129,7 +133,14 @@ static void controls(pico4_ctrack &wrapper) {
                     (a.t - b.t).norm() < 1e-10 && angle(a.q, b.q) < 1e-8,
                 "forwarding control");
     }
-    std::puts("Forwarding, replay, role, source, clock and gap controls passed");
+    Error divergence{};
+    Pose ref;
+    divergence.add(ref, Pose(ref.q, Vec3(.000011, 0, 0)));
+    require(!agrees(divergence), "position divergence");
+    divergence = {};
+    divergence.add(ref, Pose(Quat(Turn(.00002, Vec3::UnitX())), ref.t));
+    require(!agrees(divergence), "angular divergence");
+    std::puts("Forwarding, replay, divergence, role, source, clock and gap controls passed");
 }
 
 struct Summary {
@@ -160,6 +171,7 @@ static bool score(Hand h, Vec3 lever) {
     int64_t lag = 0, backlog = 0, step = 0;
     int64_t last_moving = 0, max_moving_gap = 0;
     int moving = 0, consecutive = 0;
+    int stationary = 0, repeated = 0;
     for (int n = 0; n < 3500; ++n) {
         auto src = input(h, n * tick).sample;
         src.t_ns = origin + n * tick;
@@ -172,6 +184,17 @@ static bool score(Hand h, Vec3 lever) {
         if (n)
             step = std::max(step, r.begin - obs::consumed[h][n - 1].begin);
         const auto &o = r.output;
+        if (h == kRight && n >= 950 && n <= 1010) {
+            bool current = o.valid && o.has_position && o.t_unpredicted_ns == converted(src.t_ns);
+            if (n > 950 && n < 1006) {
+                stationary += current && o.still && o.is_3dof && o.t_ns == o.t_unpredicted_ns;
+                repeated += current && (o.T_WM_unpredicted.t -
+                                        obs::consumed[h][n-1].output.T_WM_unpredicted.t).norm() < 1e-9;
+            } else {
+                std::printf("right source=%d current=%d still=%d 3dof=%d optical=%d lead_ns=%ld\n",
+                            n, current, o.still, o.is_3dof, int(o.optical_state), o.t_ns-o.t_unpredicted_ns);
+            }
+        }
         if (o.valid && o.t_unpredicted_ns == converted(src.t_ns) && o.t_ns - o.t_unpredicted_ns == 41 * ms) {
             ++moving;
             if (last_moving) {
@@ -182,6 +205,10 @@ static bool score(Hand h, Vec3 lever) {
         }
     }
     Summary total, phase[6], restore[50], equal[9];
+    Summary former, resume;
+    int held_window = 0, last_before = -1, first_after = -1;
+    int64_t before_time = 0, after_time = 0;
+    std::set<int> held_states;
     Error check;
     int unplaced = 0, hold = 0, lost = 0, dark = 0, acquisition = 0, stale = 0, future = 0, repeats = 0, last = -1;
     int64_t prev = origin, max_age = 0, caller_gap = 0, copy = 0, gap = 0;
@@ -217,6 +244,10 @@ static bool score(Hand h, Vec3 lever) {
         check.add(a, replay(o, q.request, lever));
         if (o.is_3dof) {
             ++hold;
+            if (h == kRight && n > 950 && n < 1006) {
+                ++held_window;
+                held_states.insert(n);
+            }
             continue;
         }
         if (o.optical_state != 1) {
@@ -245,9 +276,27 @@ static bool score(Hand h, Vec3 lever) {
         auto target = aim_truth(input(h, t).pose, lever);
         leads += o.t_ns - o.t_unpredicted_ns == 41 * ms;
         total.add(n, a, target, age);
+        if (h == kRight) {
+            if (n <= 950) {
+                last_before = n;
+                before_time = t;
+            } else if (n >= 1006) {
+                if (first_after < 0) {
+                    first_after = n;
+                    after_time = t;
+                    std::printf("first eligible resume age_ns=%ld flags=%d lead_ns=%ld mm=%.6f deg=%.6f\n",
+                                age, int(q.rel.relation_flags), o.t_ns-o.t_unpredicted_ns,
+                                (a.t-target.t).norm()*1000, angle(a.q,target.q));
+                }
+                if (n <= 1010)
+                    resume.add(n, a, target, age);
+            }
+        }
         int k = t < 4 * epoch ? t / epoch : t < 6 * epoch ? 4 : 5;
         phase[k].add(n, a, target, age);
         if (h == kLeft && k == 5) {
+            if (t < 6 * epoch + 17 * frame)
+                former.add(n, a, target, age);
             restore[(t - 6 * epoch) / frame].add(n, a, target, age);
             if (n % 10 == 9 && n / 10 >= 308 && n / 10 <= 316)
                 equal[n / 10 - 308].add(n, a, target, age);
@@ -273,13 +322,23 @@ static bool score(Hand h, Vec3 lever) {
     if (h == kLeft) {
         std::puts("Restored request-time bins");
         for (int k = 8; k < 50; ++k)
-            if (k <= 16 || restore[k].misses)
+            if (k <= 17 || restore[k].misses)
                 restore[k].print(k);
+        std::puts("Combined request bins 8-16");
+        former.print(-2);
         std::puts("Selected source exactly at restored exposure time");
         for (int k = 8; k <= 16; ++k)
             equal[k - 8].print(k);
+    } else {
+        std::printf("right stationary=%d repeated_origins=%d held_queries=%d held_states=%zu "
+                    "flanking_sources=%d/%d requests_ns=%ld/%ld\n",
+                    stationary, repeated, held_window, held_states.size(), last_before, first_after,
+                    before_time, after_time);
+        std::puts("Eligible right source indices 1006-1010");
+        resume.print(-3);
     }
-    bool sync = coverage && lag <= 25 * ms && !future && check.mm <= .01 && check.deg <= .001;
+    std::printf("independent_replay=%d\n", agrees(check));
+    bool sync = coverage && lag <= 25 * ms && !future && agrees(check);
     std::printf("hand=%d coverage=%d synchronized_replay=%d accuracy=%d\n", int(h), coverage, sync,
                 total.calls && !total.misses);
     return sync && total.calls && !total.misses;
