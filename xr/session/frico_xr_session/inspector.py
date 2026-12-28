@@ -540,6 +540,7 @@ def seed_user_config(
     verify_target_manifest: bool = True,
     redact_paths: bool = True,
     steam_client_env: bool = False,
+    frame_recovery_steam_client_env: bool = False,
 ) -> dict[str, Any]:
     """Generate a private owner-provisioning SteamVR user-config seed via upstream config API.
 
@@ -551,7 +552,8 @@ def seed_user_config(
     home, never reuses or chmods any pre-existing path, and rejects non-default ``user_home_rel``
     values that would conflict with upstream ``/home/steamos`` paths in ``openvrpaths.vrpath``.
     ``steam_client_env`` adds fixed steam.service assignments to this fresh seed.
-    Existing client options and unit overrides are neither read nor merged.
+    ``frame_recovery_steam_client_env`` checks the pinned recovery base instead.
+    Neither option reads or merges live owner settings.
     """
     if user_home_rel != DEFAULT_USER_HOME_REL:
         raise SessionAuditError(
@@ -589,6 +591,15 @@ def seed_user_config(
     if base_root is not None:
         protected.append(TwoLayerRoot._check_root_dir(base_root, "base_root"))
     out_res = _validate_fresh_seed_dir(output_dir, protected_roots=protected)
+    recovery_args = None
+    if frame_recovery_steam_client_env:
+        if steam_client_env or base_root is None:
+            raise SessionAuditError(
+                "Frame recovery requires --base-root and excludes --steam-client-env"
+            )
+        recovery_args = handoff.recovery_steam_args(
+            TwoLayerRoot(base_root, overlay_dir, strict=True)
+        )
 
     # Read-only lookup of the two validated reference configs
     layer = TwoLayerRoot(base_root=overlay_dir, overlay_root=overlay_dir)
@@ -644,9 +655,19 @@ def seed_user_config(
     gen_dropin = render_inert_steamvr_env_dropin()
     dropin_parts = home_parts + tuple(STEAMVR_USER_ENV_DROPIN_REL.split("/"))
     dropins = [(dropin_parts, gen_dropin)]
-    if steam_client_env:
+    if steam_client_env or recovery_args is not None:
         client_parts = home_parts + tuple(handoff.STEAM_USER_ENV_DROPIN_REL.split("/"))
-        dropins.append((client_parts, handoff.render_inert_steam_env_dropin()))
+        dropins.append(
+            (
+                client_parts,
+                handoff.render_inert_steam_env_dropin(
+                    separate_args=recovery_args is not None
+                ),
+            )
+        )
+    if recovery_args is not None:
+        args_parts = home_parts + tuple(handoff.STEAM_RECOVERY_ARGS_REL.split("/"))
+        dropins.append((args_parts, recovery_args))
     try:
         os.mkdir(out_res, 0o700)
     except FileExistsError as exc:
@@ -757,7 +778,11 @@ def seed_user_config(
             "auto_activation_staged": False,
         },
     }
-    if steam_client_env:
+    if recovery_args is not None:
+        result["files"]["steam_recovery_args_dropin"] = (
+            f"{DEFAULT_USER_HOME_REL}/{handoff.STEAM_RECOVERY_ARGS_REL}"
+        )
+    if steam_client_env or recovery_args is not None:
         result["files"]["steam_env_dropin"] = (
             f"{DEFAULT_USER_HOME_REL}/{handoff.STEAM_USER_ENV_DROPIN_REL}"
         )
@@ -791,6 +816,7 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
 
     if cmd == "seed-user-config":
         client = payload["files"].get("steam_env_dropin")
+        recovery = payload["files"].get("steam_recovery_args_dropin")
         return "\n".join(
             [
                 f"User Config Seed : OK ({payload['output_dir']}, mode {payload['output_mode']})",
@@ -800,6 +826,11 @@ def _render_text(cmd: str, payload: dict[str, Any]) -> str:
                 *(
                     [
                         f"  - {client} (inert Environment= only)",
+                        *(
+                            [f"  - {recovery} (shadows recovery bootstrap policy)"]
+                            if recovery
+                            else []
+                        ),
                         "Steam client settings replace earlier assignments including STEAM_EXTRA_ARGS; effective overrides unchecked.",
                     ]
                     if client
@@ -922,10 +953,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write validated SteamVR user-config seed into a brand-new private directory outside base/home/repo.",
     )
     for seed_parser in (p_seed, p_ins):
-        seed_parser.add_argument(
+        client = seed_parser.add_mutually_exclusive_group()
+        client.add_argument(
             "--steam-client-env",
             action="store_true",
             help="Include a private steam.service environment in a fresh seed. Replaces earlier values including STEAM_EXTRA_ARGS; no merge or effective override check.",
+        )
+        client.add_argument(
+            "--frame-recovery-steam-client-env",
+            action="store_true",
+            help="Seed the pinned Frame recovery client settings, preserving -skipinitialbootstrap alongside -cef-use-vulkan. Requires --base-root.",
         )
     p_seed.add_argument("--target-stage", type=Path, required=True)
     p_seed.add_argument("--output-dir", type=Path, required=True)
@@ -957,6 +994,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "seed-user-config":
             payload = seed_user_config(
                 steam_client_env=args.steam_client_env,
+                frame_recovery_steam_client_env=args.frame_recovery_steam_client_env,
                 target_stage=args.target_stage,
                 output_dir=args.output_dir,
                 user_home_rel=args.user_home_rel,
@@ -971,10 +1009,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "inspect":
-            if args.steam_client_env and args.seed_user_config_dir is None:
-                raise SessionAuditError(
-                    "--steam-client-env requires --seed-user-config-dir"
+            if (
+                args.steam_client_env or args.frame_recovery_steam_client_env
+            ) and args.seed_user_config_dir is None:
+                option = (
+                    "--steam-client-env"
+                    if args.steam_client_env
+                    else "--frame-recovery-steam-client-env"
                 )
+                raise SessionAuditError(f"{option} requires --seed-user-config-dir")
             payload = inspect_session_prerequisites(
                 base_root=args.base_root,
                 target_stage=args.target_stage,
@@ -986,6 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.seed_user_config_dir is not None:
                 payload["user_config_seed"] = seed_user_config(
                     steam_client_env=args.steam_client_env,
+                    frame_recovery_steam_client_env=args.frame_recovery_steam_client_env,
                     target_stage=args.target_stage,
                     output_dir=args.seed_user_config_dir,
                     user_home_rel=args.user_home_rel,

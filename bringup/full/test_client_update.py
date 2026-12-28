@@ -61,6 +61,15 @@ class ClientUpdate(unittest.TestCase):
         self.request()
         self.assertFalse(self.drop.exists())
 
+    def test_recovery_client_and_owner_options(self) -> None:
+        self.args = "-owner -skipinitialbootstrap -cef-use-vulkan -other=1"
+        self.request()
+        self.assertEqual(self.expected, ["-owner", "-cef-use-vulkan", "-other=1"])
+        self.assertFalse(self.drop.exists())
+        self.assertEqual(self.calls[-1], ("daemon-reload",))
+        with patch.object(self.command, "ctl", self.manager):
+            self.assertEqual(self.command.extra_args(), self.args.split())
+
     def test_temporary_home_cannot_restart_steam(self) -> None:
         with (
             patch("sys.argv", ["frico-steam-update"]),

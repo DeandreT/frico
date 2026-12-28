@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import hashlib
 import re
 import stat
 from typing import Any
@@ -83,9 +84,53 @@ _EXPECTED_MONADO_OPENXR_VPATH = "usr/share/openxr/1/openxr_monado.json"
 
 
 STEAM_USER_ENV_DROPIN_REL = ".config/systemd/user/steam.service.d/60-pico4-env.conf"
+STEAM_RECOVERY_ARGS_REL = (
+    ".config/systemd/user/steam.service.d/disable_bootstrapper.conf"
+)
+
+# Only the reviewed recovery fragment can be shadowed without dropping other
+# directives. Check the launcher and its unit inputs, never a live user home.
+_RECOVERY_INPUTS = {
+    "usr/lib/systemd/user/steam.service": "459558a34a695062cf4bc76e78e393e038ddf43921f9ae4be25bd7c10d7f7339",
+    "usr/lib/systemd/user/steam.service.d/disable_bootstrapper.conf": "51f9a9b1aecfc405b338ceaa98c28d3abdc1d164a698ad757f8d4db3b47e593b",
+    "usr/share/deckard/mesavars.sh": "4c642e067d933154c401b931665b5c64c8f4a1be1bed5975ea14424b65e18938",
+    "usr/share/deckard/select_steam.sh": "366640a91bc5595d8deec051d3516d03e22059e3b9c5e84bb0f86faeda705a35",
+    "usr/share/deckard/RUNSTEAM.sh": "4bbfbcafad27a886e7be17ba7e18d524fc989043d053146d5d5cfdd50464b01c",
+}
 
 
-def render_inert_steam_env_dropin() -> bytes:
+def recovery_steam_args(root: TwoLayerRoot) -> bytes:
+    """Keep the vendor basename so later owner and update overrides still win."""
+    for name, digest in _RECOVERY_INPUTS.items():
+        data, entry, _ = root.read_bytes(name, max_bytes=16384)
+        if (
+            data is None
+            or entry.resolved_vpath != name
+            or hashlib.sha256(data).hexdigest() != digest
+        ):
+            raise _paths.SessionAuditError("Unrecognized Frame recovery Steam inputs")
+    for prefix in (
+        "etc",
+        "etc/xdg",
+        "run",
+        "usr/local/lib",
+        "usr/local/share",
+        "usr/share",
+        "usr/lib",
+    ):
+        unit = f"{prefix}/systemd/user/steam.service"
+        paths = [unit + ".d/60-pico4-env.conf"]
+        if prefix != "usr/lib":
+            paths.extend((unit, unit + ".d/disable_bootstrapper.conf"))
+        for path in paths:
+            if root.resolve(path).status != "missing":
+                raise _paths.SessionAuditError(
+                    "Conflicting Frame recovery Steam override"
+                )
+    return b'[Service]\nEnvironment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-use-vulkan"\n'
+
+
+def render_inert_steam_env_dropin(*, separate_args: bool = False) -> bytes:
     """Select only the five PICO client assignments from pico4-session 2026.12.7-1."""
     # Steam is a sibling of Gamescope and SteamVR. Its launcher reads these
     # masks itself; CPUAffinity= would also constrain the client process.
@@ -94,8 +139,9 @@ def render_inert_steam_env_dropin() -> bytes:
         "STEAM_DESKTOP_APP_AFFINITY_LIST": "0xf0",
         "STEAM_ENABLE_VOLUME_HANDLER": "1",
         "MESA_LOADER_DRIVER_OVERRIDE": "zink",
-        "STEAM_EXTRA_ARGS": "-cef-use-vulkan",
     }
+    if not separate_args:
+        settings["STEAM_EXTRA_ARGS"] = "-cef-use-vulkan"
     text = "[Service]\n" + "".join(
         f"Environment={key}={value}\n" for key, value in settings.items()
     )

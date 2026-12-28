@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,9 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from frico_xr_session import handoff
 from frico_xr_session.handoff import (
     RECOMMENDED_STEAMVR_USER_ENV,
     STEAMVR_USER_ENV_DROPIN_REL,
@@ -31,6 +34,8 @@ EXPECTED = {
     "MESA_LOADER_DRIVER_OVERRIDE": "zink",
     "STEAM_EXTRA_ARGS": "-cef-use-vulkan",
 }
+RECOVERY = "home/steamos/.config/systemd/user/steam.service.d/disable_bootstrapper.conf"
+SKIP = "-skipinitialbootstrap"
 
 
 class SteamClientEnvironment(unittest.TestCase):
@@ -43,6 +48,180 @@ class SteamClientEnvironment(unittest.TestCase):
         self.seed = self.tmp / "seed"
         _populate_complete_two_layer_fixture(
             self.base, self.stage, include_owner_steamvr=False
+        )
+
+    def verify_unit(self, seed: Path, vendor: Path, name: str) -> list[str]:
+        """Load only fixture units. EnvironmentFile contents are not expanded."""
+        units = (seed / CLIENT).parent.parent
+        result = subprocess.run(
+            [
+                "systemd-analyze",
+                "--user",
+                "--man=no",
+                "--generators=no",
+                "verify",
+                name,
+            ],
+            env={
+                "HOME": str(self.tmp),
+                "XDG_RUNTIME_DIR": str(self.tmp),
+                "TMPDIR": str(self.tmp),
+                "SYSTEMD_UNIT_PATH": f"{units}:{vendor}",
+                "SYSTEMD_LOG_LEVEL": "debug",
+                "SYSTEMD_COLORS": "0",
+                "PATH": "/usr/bin",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        return [line.strip() for line in (result.stdout + result.stderr).splitlines()]
+
+    def recovery_fixture(self) -> Path:
+        vendor = self.base / "usr/lib/systemd/user"
+        vendor.mkdir(parents=True, exist_ok=True)
+        drop = vendor / "steam.service.d/disable_bootstrapper.conf"
+        drop.parent.mkdir(exist_ok=True)
+        drop.write_text(f'[Service]\nEnvironment=STEAM_EXTRA_ARGS="{SKIP}"\n')
+        (vendor / "steam.service").write_text(
+            "[Unit]\nDefaultDependencies=no\n[Service]\nType=oneshot\n"
+            "ExecStart=/usr/bin/true\nEnvironment=UNRELATED=keep\n"
+            "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf8\n"
+            "Environment=STEAM_DESKTOP_APP_AFFINITY_LIST=0xf8\n"
+            "Environment=STEAM_EXTRA_ARGS=\nEnvironmentFile=/usr/share/deckard/mesavars.sh\n"
+        )
+        pins = {}
+        for name in handoff._RECOVERY_INPUTS:
+            p = self.base / name
+            if not p.exists():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("# inert fixture\n")
+            pins[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+        mock = patch.object(handoff, "_RECOVERY_INPUTS", pins)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return vendor
+
+    def test_recovery_requires_reviewed_inputs(self) -> None:
+        def seed() -> None:
+            seed_user_config(
+                self.stage,
+                self.seed,
+                base_root=self.base,
+                frame_recovery_steam_client_env=True,
+            )
+
+        with self.assertRaises(SessionAuditError):
+            seed()
+        with self.assertRaises(SessionAuditError):
+            seed_user_config(
+                self.stage, self.seed, frame_recovery_steam_client_env=True
+            )
+        with self.assertRaises(SessionAuditError):
+            seed_user_config(
+                self.stage,
+                self.seed,
+                base_root=self.base,
+                steam_client_env=True,
+                frame_recovery_steam_client_env=True,
+            )
+        vendor = self.recovery_fixture()
+        drop = vendor / "steam.service.d/disable_bootstrapper.conf"
+        original = drop.read_bytes()
+        for extra in (
+            b"Environment=OTHER=1\n",
+            b'Environment="STEAM_EXTRA_ARGS=-other"\n',
+        ):
+            drop.write_bytes(original + extra)
+            with self.assertRaises(SessionAuditError):
+                seed()
+        drop.write_bytes(original)
+        for name in ("disable_bootstrapper.conf", "60-pico4-env.conf"):
+            shadow = self.base / "etc/systemd/user/steam.service.d" / name
+            shadow.parent.mkdir(parents=True, exist_ok=True)
+            shadow.write_text("[Service]\nEnvironment=OWNER=keep\n")
+            with self.assertRaises(SessionAuditError):
+                seed()
+            shadow.unlink()
+        self.assertFalse(self.seed.exists())
+
+    @unittest.skipUnless(
+        shutil.which("systemd-analyze"), "needs offline systemd verifier"
+    )
+    def test_recovery_order_and_owner_override(self) -> None:
+        vendor = self.recovery_fixture()
+        args = [
+            "--base-root",
+            str(self.base),
+            "--target-stage",
+            str(self.stage),
+            "--frame-recovery-steam-client-env",
+        ]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(
+                main(
+                    [
+                        "seed-user-config",
+                        *args,
+                        "--output-dir",
+                        str(self.seed),
+                        "--format",
+                        "json",
+                    ]
+                ),
+                0,
+            )
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["files"]["steam_recovery_args_dropin"], RECOVERY)
+        self.assertFalse(
+            report["scope_boundaries"]["steam_client_effective_env_verified"]
+        )
+        args_file = self.seed / RECOVERY
+        parsed = parse_systemd_env_dropin(
+            args_file.read_text(), require_inert_env_only=True
+        )
+        self.assertTrue(parsed["inert_env_only"])
+        self.assertEqual(parsed["env"], {"STEAM_EXTRA_ARGS": f"{SKIP} -cef-use-vulkan"})
+        generic = self.tmp / "generic"
+        seed_user_config(
+            self.stage, generic, steam_client_env=True, base_root=self.base
+        )
+        self.assertFalse((generic / RECOVERY).exists())
+
+        def observe(seed: Path) -> dict[str, str]:
+            lines = self.verify_unit(seed, vendor, "steam.service")
+            self.assertIn("EnvironmentFile: /usr/share/deckard/mesavars.sh", lines)
+            return dict(
+                line.removeprefix("Environment: ").split("=", 1)
+                for line in lines
+                if line.startswith("Environment: ")
+            )
+
+        self.assertEqual(
+            observe(self.tmp / "empty"),
+            {
+                "STEAM_LAUNCH_WRAPPER_AFFINITY_LIST": "0xf8",
+                "STEAM_DESKTOP_APP_AFFINITY_LIST": "0xf8",
+                "STEAM_EXTRA_ARGS": SKIP,
+                "UNRELATED": "keep",
+            },
+        )
+        expected = {**EXPECTED, "UNRELATED": "keep", "STEAM_EXTRA_ARGS": SKIP}
+        self.assertEqual(observe(generic), expected)
+        expected["STEAM_EXTRA_ARGS"] = f"{SKIP} -cef-use-vulkan"
+        self.assertEqual(observe(self.seed), expected)
+        owner = vendor / "steam.service.d/owner.conf"
+        owner.write_text(
+            '[Service]\nEnvironment="STEAM_EXTRA_ARGS=-owner -other"\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=0\n'
+        )
+        self.assertEqual(
+            observe(self.seed),
+            {
+                **expected,
+                "STEAM_EXTRA_ARGS": "-owner -other",
+                "STEAM_ENABLE_VOLUME_HANDLER": "0",
+            },
         )
 
     def test_explicit_client_seed_only(self) -> None:
@@ -123,7 +302,6 @@ class SteamClientEnvironment(unittest.TestCase):
         seed_user_config(
             self.stage, self.seed, base_root=self.base, steam_client_env=True
         )
-        units = (self.seed / CLIENT).parent.parent
         vendor = self.tmp / "vendor"
         vendor.mkdir()
 
@@ -140,35 +318,11 @@ class SteamClientEnvironment(unittest.TestCase):
                     else ""
                 )
             )
-            result = subprocess.run(
-                [
-                    "systemd-analyze",
-                    "--user",
-                    "--man=no",
-                    "--generators=no",
-                    "verify",
-                    str(unit),
-                ],
-                env={
-                    "HOME": str(self.tmp),
-                    "XDG_RUNTIME_DIR": str(self.tmp),
-                    "TMPDIR": str(self.tmp),
-                    "SYSTEMD_UNIT_PATH": f"{units}:{vendor}",
-                    "SYSTEMD_LOG_LEVEL": "debug",
-                    "SYSTEMD_COLORS": "0",
-                    "PATH": "/usr/bin",
-                },
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=15,
+            env = dict(
+                line.removeprefix("Environment: ").split("=", 1)
+                for line in self.verify_unit(self.seed, vendor, name)
+                if line.startswith("Environment: ")
             )
-            assignments = {
-                line.strip().removeprefix("Environment: ")
-                for line in (result.stdout + result.stderr).splitlines()
-                if line.strip().startswith("Environment: ")
-            }
-            env = dict(item.split("=", 1) for item in assignments)
             self.assertLessEqual(
                 set(env), set(EXPECTED) | set(RECOMMENDED_STEAMVR_USER_ENV)
             )
