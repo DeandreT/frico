@@ -424,7 +424,13 @@ later samples show a different process or successful startup.
   errors, repair, extraction and no-space markers are observations only.
   Both `steam.service` and `steamvr.service` can invoke the Steam health
   check. Journal source `steam` or `steamvr` identifies the emitting unit.
-  For either service, `repair` includes a missing install
+  With queued repairs, the exact stdout line `Frico: Steam repair requested`
+  records `repair` for either service. Only Steam pre-start preparation
+  emits `Frico: unpacking Steam repair` (`unpack`). The separate missing
+  sentinel notice and completion line consume no slots. The first and last
+  three events can miss intervening attempts; requests may coalesce or
+  precede an unpack in another boot. Neither marker proves success.
+  With the stock helper, `repair` includes a missing install
   sentinel or backup preparation. `unpack` includes an attempted **or
   failed** unpacked reset. First launch and recovery after repeated
   failures can produce the same pair. Neither proves success or a retry

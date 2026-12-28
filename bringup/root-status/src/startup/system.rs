@@ -115,8 +115,13 @@ pub(super) fn events(data: &[u8], last: bool) -> Option<String> {
         };
         // SteamVR stdout shares its VR marker parser with forwarded vrstartup,
         // but only the two service streams invoke the Steam health check.
-        let code = match id {
-            0 | 1 => logs::steam_health(&s).or_else(|| logs::marker(source, &s)),
+        let code = match (id, s.as_str()) {
+            // Both services can queue repair. Only Steam runs prepare.
+            (0 | 1, "Frico: Steam repair requested") => Some(5),
+            (0, "Frico: unpacking Steam repair") => Some(6),
+            // Reject lookalikes before the stock "Unpacking Steam" substring.
+            (0, text) if text.starts_with("Frico: Unpacking Steam") => None,
+            (0 | 1, _) => logs::steam_health(&s).or_else(|| logs::marker(source, &s)),
             _ => logs::marker(source, &s),
         };
         if let (Some(code), Some(t)) = (code, stamp(&row)) {
