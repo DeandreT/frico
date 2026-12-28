@@ -161,6 +161,7 @@ class PartialCapture(unittest.TestCase):
 
         @contextmanager
         def acquire() -> Generator[int, None, None]:
+            sender = pool.submit(transmit)
             try:
                 yield receiver.fileno()
             finally:
@@ -182,13 +183,13 @@ class PartialCapture(unittest.TestCase):
         with (
             ThreadPoolExecutor(max_workers=1) as pool,
             receiver,
+            peer,
             patch.object(preserve, "CAPACITY", len(payload)),
             patch.object(os, "read", track_read),
             patch.object(os, "write", track_write),
             patch.object(os, "fsync", track_sync),
             patch.object(hashlib, "file_digest", track_readback),
         ):
-            sender = pool.submit(transmit)
             if short:
                 with self.assertRaisesRegex(ValueError, "wrong userdata record length"):
                     host.capture(root, geometry, PLAN, acquire, output=output)
