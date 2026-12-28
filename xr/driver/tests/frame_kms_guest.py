@@ -151,6 +151,8 @@ def initramfs(
     if selection:
         if direct == "pico-trace":
             (tree / "trace-display").touch()
+            shutil.copyfile(HERE / "frame_bootstrap.py", tree / "bootstrap.py")
+            (tree / "bootstrap.py").chmod(0o644)
         shutil.copyfile(HERE / "frame_selection.py", tree / "selection.py")
         (tree / "selection.py").chmod(0o644)
         if not (tree / "board/run/sensors.so").is_file():
