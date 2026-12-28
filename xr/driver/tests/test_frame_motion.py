@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from frame_selection import motion_value, prepare_motion
+from frame_selection import check_package, motion_value, prepare_motion
 
 
 class Motion(unittest.TestCase):
@@ -34,6 +34,34 @@ class Motion(unittest.TestCase):
         self.assertEqual(motion_value(self.path), "true")
         with self.assertRaises(ValueError):
             prepare_motion(self.home, "true")
+
+    def test_package(self) -> None:
+        root = self.home.resolve()
+        bins = root / "bin/linuxarm64"
+        bins.mkdir(parents=True)
+        for name in ("vrstartup", "vrserver", "vrcompositor"):
+            (bins / name).touch(mode=0o755)
+        cv = root / "drivers/cv"
+        cv.parent.mkdir()
+        config = json.loads(self.seed)
+        config["driver_cv"] = {"enable": False}
+        self.path.write_text(json.dumps(config))
+        check_package(root, self.path)
+        cv.mkdir()
+        check_package(root, self.path)
+        (cv / "dangling").symlink_to("absent")
+        with self.assertRaises(ValueError):
+            check_package(root, self.path)
+        (cv / "dangling").unlink()
+        cv.rmdir()
+        cv.symlink_to("absent")
+        with self.assertRaises(ValueError):
+            check_package(root, self.path)
+        cv.unlink()
+        config["driver_cv"]["enable"] = True
+        self.path.write_text(json.dumps(config))
+        with self.assertRaises(ValueError):
+            check_package(root, self.path)
 
     def test_unknown(self) -> None:
         for data in (b"{", b"{}", b'{"steamvr":{"motionSmoothing":1}}'):

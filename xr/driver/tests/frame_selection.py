@@ -19,6 +19,31 @@ TRACE = Path("/run/user/1000/frame-wsi")
 RECORD = struct.Struct("<7Qq")
 MOTION = Path("/run/frame-motion")
 ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
+PACKAGE = Path("/run/frame-package")
+LOADER = r"|cannot open shared object|undefined symbol|not found|dlopen|error|failed|drivers/cv|perception"
+
+
+def check_package(root: Path, settings: Path) -> None:
+    config = json.loads(settings.read_bytes())
+    if config["driver_cv"]["enable"] is not False or motion_value(settings) != "false":
+        raise ValueError("Unexpected package control settings")
+    if root.resolve(strict=True) != root:
+        raise ValueError("Redirected runtime")
+    for name in ("vrstartup", "vrserver", "vrcompositor"):
+        tool = root / "bin/linuxarm64" / name
+        if (
+            tool.resolve(strict=True) != tool
+            or not tool.is_file()
+            or not os.access(tool, os.X_OK)
+        ):
+            raise ValueError("Unexpected runtime executable")
+    drivers = root / "drivers"
+    if drivers.resolve(strict=True) != drivers:
+        raise ValueError("Redirected drivers")
+    cv = drivers / "cv"
+    if "cv" in os.listdir(drivers) and (cv.is_symlink() or os.listdir(cv)):
+        raise ValueError("Unexpected CV package contents")
+    print("FRAME-PACKAGE selected tools executable; cv absent or empty; settings false")
 
 
 def motion_value(path: Path) -> str:
@@ -161,6 +186,8 @@ def main(*, trace: bool = False) -> None:
     if trace and MOTION.exists():
         motion = prepare_motion(HOME, MOTION.read_text().strip())
         print("MOTION-VALUE before", motion_value(motion))
+        if PACKAGE.exists():
+            check_package(Path("/opt/steamvr"), motion)
         done = threading.Event()
         observer = threading.Thread(target=sample_motion, args=(done,), daemon=True)
         observer.start()
@@ -217,7 +244,8 @@ def main(*, trace: bool = False) -> None:
         r"Invalid device|SM8650|SM8250|fatal|compositor.*(exit|connect)|"
         r"VR_Init error|IPC|307|Graceful exit|HmdNotFound|vrcompositor.*pid|"
         r"refresh rate|displayfrequency|platform|linux,dummy-virt|failed to load"
-        + extra,
+        + extra
+        + (LOADER if motion and PACKAGE.exists() else ""),
         re.IGNORECASE,
     )
     logs = STEAM / "logs"
