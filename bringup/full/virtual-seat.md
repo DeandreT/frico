@@ -248,6 +248,38 @@ composition leaves presentation unresolved. Preserve aggregate values
 only. Compare the last passive radio sample with the teardown marker
 and require normal guest shutdown.
 
+## Observe automatic Steam recovery
+
+Use the [replay layer](../steam-repair/README.md) and matching STARTUP
+responder and client. Check the effective guest serial command: it must
+select `--guest-tty /dev/ttyAMA1` without a later trial override. Expose
+no ESP, EFI variables, alternate slot or physical storage. Keep packaged
+OpenVR, health hooks, restart policies and stop deadlines. Omit the
+client and retry overrides in the exit controls below.
+
+Provision a blank 6 GiB ext4 home using the checkpoint mount below. In a
+separate non-graphical boot, run first-init, `--track-started` and `prepare`
+as UID 1000 under the user manager. Verify the [synthetic probes and archive
+inventory](../steam-repair/tests/README.md), completion marker and absence
+of pending after normal shutdown. Use an independent writable clone for
+one cold boot so the final state survives QEMU exit. Under TCG allow 540 s
+for Steam startup and 120 s for Gamescope. Record the actual unit settings.
+
+After both login observations, sample STARTUP every five seconds. Match
+its bounded windows against current-boot unit, invocation, PID and monotonic
+journal records. Steam preparation can renew a SteamVR request. Trace the
+health process tree, extractor and selector execs and exits separately.
+Join the registered PID and start ticks to the native executable. Record
+the marker pair across service phases. A fallback command exit alone
+cannot establish a slot change or reboot.
+
+Report the last control PID, job age and reason sampling stopped before
+requesting normal reboot. A fixed cutoff can interrupt an active repair.
+After QEMU exits, check the detached clone with `e2fsck -fn` and compare
+all archive entries and probes. Check the OpenVR paths JSON separately
+from Steam's writable `registry.vdf`. A generic VDF root key cannot prove
+probe preservation. Final contents do not establish integrity at exec.
+
 ## Isolate a native Steam exit
 
 Keep the shipped client, offline loopback and normal login. Run the
