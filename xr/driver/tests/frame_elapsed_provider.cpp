@@ -37,6 +37,21 @@ int main(int argc, char **argv) {
     provider = frico_lifecycle_factory(factory, &error);
     if (!provider || error)
         return 4;
+    if (std::strcmp(argv[2], "abi") == 0) {
+        const auto versions = static_cast<vr::IServerTrackedDeviceProvider *>(provider)->GetInterfaceVersions();
+        if (!versions)
+            return 7;
+        bool server = false;
+        int count = 0;
+        while (count < 128 && versions[count]) {
+            server |= std::strcmp(versions[count], vr::IServerTrackedDeviceProvider_Version) == 0;
+            ++count;
+        }
+        using Factory = void *(*)(const char *, int *);
+        auto unknown = reinterpret_cast<Factory>(factory)("IFricoUnsupported_999", &error);
+        std::printf("server=%d interfaces=%d unsupported=%d\n", server, count, error);
+        return server && count < 128 && !unknown && error == 105 && dlclose(lib) == 0 ? 0 : 8;
+    }
     const bool missing = std::strcmp(argv[2], "missing-settings") == 0;
     frico_lifecycle_with_context(nullptr, missing, [](const void *, void *context) {
         result = frico_lifecycle_init(provider, context);
