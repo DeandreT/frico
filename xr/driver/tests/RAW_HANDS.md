@@ -170,3 +170,14 @@ incomplete console report leaves the score unavailable. `FINISH` always
 retains the session status. No provisional outcome qualifies the session:
 require the matched server wait of zero, original cleanup and scoring
 success, `FINISH 0`, poweroff and clean QEMU exit together.
+
+### Early background dispatch
+
+For the fixed-clock no-daemon recovery arm, an empty `/run/hand-early-background`
+opts into skipping only the one-second sleep after a positive
+`Initializing Pulse Audio` poll. Check `HANDS early-background skipped-delay`
+alongside the ordinary marker and client-launch timestamps. If all 150 polls
+miss, retain the sleep even if the subsequent log scan observes the line.
+Without the flag the sleep always applies. The marker only controls when
+the client starts: public initialization and a connected, valid HMD/200
+must still precede the full 250 ms lead and 18 s observation.
