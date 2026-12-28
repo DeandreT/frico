@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: MIT
 from collections.abc import Sequence
+import hashlib
+from pathlib import Path
 import subprocess as sp
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from evidence import NAME, WSI, Pair, Trace
 from pixels import expected
-from seat import JSON_PIN, SO_PIN, inventory, launch
+from seat import JSON_PIN, SO_PIN, identity, inventory, launch, loader_provider, matched
 
 INSERT = f'INFO | LAYER: Insert instance layer "{NAME}" (/lib/test)'
 SURFACE = WSI + "Made gamescope surface for xid: 0x2a"
@@ -40,14 +43,53 @@ def images(phase: int) -> dict[str, bytes]:
 
 
 class Evidence(unittest.TestCase):
+    def test_loader(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            filename = "libvulkan.so.1.4.309"
+            frame = base / "run/host/usr/lib" / filename
+            runtime = base / "usr/lib/aarch64-linux-gnu" / filename
+            pins = {}
+            for path, name in ((frame, "frame"), (runtime, "steamrt4")):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(name.encode())
+                pins[hashlib.sha256(path.read_bytes()).hexdigest()] = name
+            link = base / "libvulkan.so.1"
+            link.symlink_to(frame)
+            trace = start(["PROBE xid 42", "PROBE loader " + identity(link)])
+            with patch("seat.LOADER_PINS", pins):
+                self.assertEqual(
+                    loader_provider({frame, base / "libvulkan_lvp.so"}, trace.loader),
+                    "frame",
+                )
+                self.assertEqual(
+                    loader_provider({runtime}, identity(runtime)), "steamrt4"
+                )
+                for paths in (
+                    set(),
+                    {frame, runtime},
+                    {runtime},
+                    {base / "libvulkan.so.1fake"},
+                ):
+                    with self.assertRaises(ValueError):
+                        loader_provider(paths, trace.loader)
+                frame.write_bytes(b"wrong")
+                with self.assertRaises(ValueError):
+                    loader_provider({frame}, trace.loader)
+        self.assertTrue(matched((True, "frame"), (True, "frame")))
+        with self.assertRaises(ValueError):
+            matched((True, "frame"), (True, "steamrt4"))
+
     def test_namespace(self) -> None:
         trace = Trace(300)
-        path = "/overrides/share/vulkan/implicit_layer.d/0-gamescope_wsi.json"
+        path = "/usr/lib/pressure-vessel/overrides/share/vulkan/implicit_layer.d/0-aarch64-linux-gnu.json"
         original = (
             '{"layer":{"name":"' + NAME + '","library_path":"/usr/lib/f.so",'
             '"enable_environment":{"ENABLE_GAMESCOPE_WSI":"1"}}}'
         )
-        runtime = original.replace("/usr/lib", "/overrides/lib")
+        runtime = original.replace("/usr/lib", "/overrides/lib").replace(
+            '"name":', '"library_arch":"64","name":'
+        )
         with (
             patch("seat.digest", side_effect=[JSON_PIN, SO_PIN]),
             patch("seat.Path.read_bytes", return_value=original.encode()),
@@ -57,6 +99,7 @@ class Evidence(unittest.TestCase):
         for pin, content in [
             (SO_PIN, runtime),
             ("bad", runtime),
+            (SO_PIN, runtime.replace('"64"', '"32"')),
             (SO_PIN, runtime.replace('"1"', '"0"')),
         ]:
             with (
@@ -150,7 +193,7 @@ class Evidence(unittest.TestCase):
         fixture = """
 import sys
 for phase in (1, 2):
-    print('FRAME', sys.argv[1], phase, 42, 9, 1, 1, 'true', flush=True)
+    print('FRAME', sys.argv[1], phase, 42, 9, 1, 1, 'true', 'frame', flush=True)
     assert input() == '300:' + str(phase)
 print('END 300 override-confirmed 1 2 1')
 """
@@ -186,7 +229,9 @@ print('END 300 override-confirmed 1 2 1')
                 patch("seat.time.sleep"),
                 patch("seat.sample", sample),
             ):
-                return launch(300, "inherited", "test", choice, "1:2")
+                passed, provider = launch(300, "inherited", "test", choice, "1:2")
+                self.assertEqual(provider, "frame")
+                return passed
 
         self.assertTrue(run(300, ""))
         self.assertFalse(run(300, "pixmap"))

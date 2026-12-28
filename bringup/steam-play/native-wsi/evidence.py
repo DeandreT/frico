@@ -20,6 +20,7 @@ def require(condition: object, reason: str) -> None:
 class Trace:
     tag: int
     xid: int = 0
+    loader: str = ""
     inserted: bool = False
     surface: bool = False
     flip: str = "unknown"
@@ -35,7 +36,7 @@ class Trace:
     def feed(self, line: str) -> bool:
         """Consume only this child's merged stream. True holds a fenced frame."""
         if match := re.search(r"Found manifest file (/[^ ]+) \(file version ", line):
-            if "gamescope_wsi" in match[1]:
+            if "/vulkan/implicit_layer.d/" in match[1]:
                 self.manifests.add(match[1])
         elif f'Insert instance layer "{NAME}" (' in line:
             require(
@@ -76,6 +77,16 @@ class Trace:
                 require(not self.xid and len(parts) == 3, "duplicate xid")
                 self.xid = int(parts[2])
                 require(0 < self.xid < 2**32, "invalid xid")
+            elif parts[1] == "loader":
+                require(
+                    self.xid
+                    and not self.loader
+                    and not self.chain
+                    and len(parts) == 3
+                    and re.fullmatch(r"\d+:[1-9]\d*", parts[2]),
+                    "loader identity",
+                )
+                self.loader = parts[2]
             elif parts[1] == "chain":
                 require(
                     self.xid

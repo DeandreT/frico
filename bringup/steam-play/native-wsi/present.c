@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Test client. Resolve the runtime's native libraries; never link host drivers.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define VK_USE_PLATFORM_XCB_KHR
 #include <dlfcn.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -29,6 +33,55 @@ static uint64_t now(void) {
     struct timespec ts;
     REQUIRE(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
     return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static void report_loader(PFN_vkCreateInstance create) {
+    Dl_info origin;
+    struct stat provider;
+    REQUIRE(dladdr((void *)create, &origin) && origin.dli_fname &&
+            stat(origin.dli_fname, &provider) == 0);
+    printf("PROBE loader %llu:%llu\n", (unsigned long long)provider.st_dev,
+           (unsigned long long)provider.st_ino);
+}
+
+static int has_timing(PFN_vkEnumerateDeviceExtensionProperties enumerate, VkPhysicalDevice gpu) {
+    // vkroots append can leave the input capacity unchanged even on success.
+    VkExtensionProperties ext[512] = {0};
+    uint32_t count = 0;
+    VK(enumerate(gpu, NULL, &count, NULL));
+    REQUIRE(count > 0 && count <= sizeof(ext) / sizeof(ext[0]));
+    uint32_t filled = count;
+    VK(enumerate(gpu, NULL, &filled, ext));
+    REQUIRE(filled == count);
+    int timing = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        REQUIRE(ext[i].extensionName[0] &&
+                memchr(ext[i].extensionName, 0, sizeof(ext[i].extensionName)));
+        timing |= !strcmp(ext[i].extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    }
+    return timing;
+}
+
+static uint64_t submit_present(PFN_vkQueueSubmit submit, PFN_vkQueuePresentKHR present,
+                               VkQueue queue, VkCommandBuffer cmd, VkFence fence, VkSemaphore ready,
+                               VkSwapchainKHR chain, uint32_t index,
+                               const VkPresentTimesInfoGOOGLE *times) {
+    VK(submit(queue, 1,
+              &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                              .commandBufferCount = 1,
+                              .pCommandBuffers = &cmd,
+                              .signalSemaphoreCount = 1,
+                              .pSignalSemaphores = &ready},
+              fence));
+    uint64_t before = now();
+    VK(present(queue, &(VkPresentInfoKHR){.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                                          .pNext = times,
+                                          .waitSemaphoreCount = 1,
+                                          .pWaitSemaphores = &ready,
+                                          .swapchainCount = 1,
+                                          .pSwapchains = &chain,
+                                          .pImageIndices = &index}));
+    return before;
 }
 
 static void feedback(PFN_vkGetPastPresentationTimingGOOGLE get, VkDevice device,
@@ -92,6 +145,7 @@ int main(int argc, char **argv) {
     printf("PROBE xid %u\n", window);
 
     V(vkCreateInstance);
+    report_loader(vkCreateInstance);
     V(vkCreateXcbSurfaceKHR);
     V(vkEnumeratePhysicalDevices);
     V(vkGetPhysicalDeviceProperties);
@@ -114,6 +168,8 @@ int main(int argc, char **argv) {
     V(vkCreateCommandPool);
     V(vkAllocateCommandBuffers);
     V(vkCreateFence);
+    V(vkCreateSemaphore);
+    V(vkDestroySemaphore);
     V(vkAcquireNextImageKHR);
     V(vkWaitForFences);
     V(vkResetFences);
@@ -185,12 +241,7 @@ int main(int argc, char **argv) {
             formats[f].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
             break;
     REQUIRE(f < n);
-    VkExtensionProperties ext[512];
-    n = 512;
-    VK(vkEnumerateDeviceExtensionProperties(gpu, NULL, &n, ext));
-    int timing = 0;
-    for (uint32_t i = 0; i < n; i++)
-        timing |= !strcmp(ext[i].extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    int timing = has_timing(vkEnumerateDeviceExtensionProperties, gpu);
     const char *de[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME};
     float priority = 1;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -278,6 +329,13 @@ int main(int argc, char **argv) {
     VkFence fence;
     VK(vkCreateFence(device, &(VkFenceCreateInfo){.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO},
                      NULL, &fence));
+    // Each binary semaphore is signalled and consumed exactly once. The host
+    // readback fence does not establish that presentation consumed its wait.
+    VkSemaphore ready[2];
+    for (unsigned i = 0; i < 2; i++)
+        VK(vkCreateSemaphore(
+            device, &(VkSemaphoreCreateInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO},
+            NULL, &ready[i]));
     unsigned failed = 0;
     for (unsigned phase = 0; phase < 2; phase++) {
         uint32_t index;
@@ -326,23 +384,12 @@ int main(int argc, char **argv) {
                              VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
                              1, &host, 0, NULL, 1, &b);
         VK(vkEndCommandBuffer(cmd));
-        VK(vkQueueSubmit(queue, 1,
-                         &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                                         .commandBufferCount = 1,
-                                         .pCommandBuffers = &cmd},
-                         fence));
         VkPresentTimeGOOGLE stamp = {tag + phase, 0};
         VkPresentTimesInfoGOOGLE times = {.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
                                           .swapchainCount = 1,
                                           .pTimes = &stamp};
-        uint64_t before = now();
-        VkResult result = vkQueuePresentKHR(
-            queue, &(VkPresentInfoKHR){.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-                                       .pNext = timing ? &times : NULL,
-                                       .swapchainCount = 1,
-                                       .pSwapchains = &chain,
-                                       .pImageIndices = &index});
-        VK(result);
+        uint64_t before = submit_present(vkQueueSubmit, vkQueuePresentKHR, queue, cmd, fence,
+                                         ready[phase], chain, index, timing ? &times : NULL);
         VK(vkWaitForFences(device, 1, &fence, VK_TRUE, 60000000000ULL));
         VK(vkResetFences(device, 1, &fence));
         unsigned wrong = 0;
@@ -355,6 +402,8 @@ int main(int argc, char **argv) {
         feedback(get, device, chain, stamp.presentID, before);
     }
     VK(vkDeviceWaitIdle(device));
+    for (unsigned i = 0; i < 2; i++)
+        vkDestroySemaphore(device, ready[i], NULL);
     vkDestroyFence(device, fence, NULL);
     vkDestroyCommandPool(device, pool, NULL);
     vkUnmapMemory(device, memory);

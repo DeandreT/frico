@@ -18,13 +18,51 @@ clang -Wall -Wextra -Werror present.c -ldl -o "$out/host"
 zig cc -target aarch64-linux-gnu.2.31 -idirafter /usr/include \
   -Wall -Wextra -Werror -O2 present.c -ldl -o "$out/present"
 readelf -h -d "$out/present"
+clang -Wall -Wextra -Werror -O2 test_present.c -ldl -o "$out/control"
+"$out/control" 0
+"$out/control" 1
+for case in 2 3 4 5 6; do
+  rc=0
+  "$out/control" "$case" || rc=$?
+  test "$rc" = 1 || exit 1
+done
 python3 -B -m unittest -v
 ruff check --no-cache .
 pyright *.py
 ```
 
 The generated controls use synthetic diagnostics, RGB arrays and pipes.
-They do not execute the graphics binaries.
+The C controls use the client's actual enumeration and submission helpers
+with fake Vulkan callbacks. They check exact count/fill, zero and excessive
+counts, short or incomplete fills, unwritten slots and the matching binary
+semaphore for each present. Cross-link `test_present.c` like `present.c`
+to run those controls under `qemu-aarch64` with disposable public libc.
+Its separate `loader` mode only opens the selected loader and identifies
+the file providing `vkCreateInstance`. It opens no display or Vulkan instance.
+
+## Native loader pins
+
+Both approved ARM64 providers use SONAME `libvulkan.so.1` and the same
+real filename `libvulkan.so.1.4.309`. `LOADER_PINS` records the SHA-256
+of each **uncompressed ELF**:
+
+* `frame`: [Deckard 0.3.x](https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/)
+  `vulkan-icd-loader-1.4.309.0-4-aarch64.pkg.tar.zst`, archive SHA-256
+  `fa166842cf0ae2ee61bdc6d65cb06f0dc786e5c82272ee0c8955f3d111553847`,
+  member `usr/lib/libvulkan.so.1.4.309`.
+* `steamrt4`: [Valve's ARM64 platform mtree](https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/com.valvesoftware.SteamRuntime.Platform-arm64-steamrt4-runtime.mtree.gz),
+  compressed SHA-256 `3d7c1d8e3230e2bcdf4c3f2cccc8d8e2653128272a44468cb5d303d5fac1cadb`,
+  member `files/lib/aarch64-linux-gnu/libvulkan.so.1.4.309` from
+  Debian `libvulkan1:arm64` `1.4.309.0-1`.
+
+The matching [pressure-vessel source](https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/sources/steam-runtime-tools_0.20261110.0.tar.xz)
+collects the loader by SONAME. Follow the executable mapping inside the
+renderer mount namespace, including resolved `/run/host` or runtime paths.
+Require one candidate, matching device/inode for the mapping, symbol owner
+and opened file, and the same approved bytes for all four observations.
+`runtime.c` also generates numbered implicit manifests such as
+`0-aarch64-linux-gnu.json` and can add `library_arch: "64"`. Match the
+layer name and policy from the JSON and verify its rewritten library path.
 
 ## Seat contract
 
@@ -67,9 +105,11 @@ format, unrecognizable runtime rewrite or missing manifest cannot qualify
 discovery. The observer never supplies a replacement search path.
 
 `FRAME` reports launch tag, phase, XID, PID, verified manifest/library
-availability, instance insertion and flip decision. It requires the
+availability, instance insertion, flip decision and loader provider. It requires the
 selected CPU llvmpipe device, pinned ICD mapping, successful Vulkan
-swapchain and present, completed fence and exact image readback.
+swapchain and present, completed fence and exact image readback. Each
+submission signals its own binary semaphore for that present to wait on.
+Keep both through device idle. The fence independently gates host readback.
 For an inserted layer require ordered [surface, decision and creation
 messages](https://github.com/ValveSoftware/gamescope/blob/ea3579ed612151eaa005d526a2533e8932854f58/layer/VkLayer_FROG_gamescope_wsi.cpp#L1060-L1348)
 for that XID. Insertion does not identify the negotiated interface version.

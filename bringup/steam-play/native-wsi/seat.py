@@ -55,6 +55,12 @@ def manager() -> dict[str, str]:
     return env
 
 
+LOADER_PINS = {
+    "aa5b75c7984d7d4169422ba7eab2fc013f2f186fb6fd627660c16225e23f60b6": "frame",
+    "22b6ce3145007566e3e47ce1f379135ba9b83e734cba2edc2d0c3e1b28ffeea7": "steamrt4",
+}
+
+
 def inventory(trace: Trace) -> Path | None:
     # Pressure-vessel may rewrite the absolute library path or rename the JSON.
     original = Path("/run/host") / MANIFEST
@@ -72,6 +78,8 @@ def inventory(trace: Trace) -> Path | None:
         layer = json.loads(manifest.read_bytes()).get("layer", {})
         if layer.get("name") != NAME:
             continue
+        # pressure-vessel can add this field while rewriting an absolute path.
+        require(layer.pop("library_arch", "64") == "64", "layer architecture")
         require(
             {**layer, "library_path": source["library_path"]} == source, "layer policy"
         )
@@ -82,7 +90,20 @@ def inventory(trace: Trace) -> Path | None:
     return found[0] if found else None
 
 
-def mapped(pid: int, trace: Trace, library: Path | None) -> None:
+def loader_provider(paths: set[Path], symbol: str) -> str:
+    loaders = [p for p in paths if p.name.startswith("libvulkan.so")]
+    require(len(loaders) == 1, "missing or ambiguous loader")
+    path = loaders[0]
+    require(path.name == "libvulkan.so.1.4.309", "unexpected loader")
+    with path.open("rb") as stream:
+        st = os.fstat(stream.fileno())
+        require(f"{st.st_dev}:{st.st_ino}" == symbol, "loader symbol owner")
+        pin = hashlib.file_digest(stream, "sha256").hexdigest()
+    require(pin in LOADER_PINS, "unapproved loader bytes")
+    return LOADER_PINS[pin]
+
+
+def mapped(pid: int, trace: Trace, library: Path | None) -> str:
     proc = Path("/proc") / str(pid)
     require(
         (proc / "exe").samefile(HERE / "present")
@@ -103,17 +124,14 @@ def mapped(pid: int, trace: Trace, library: Path | None) -> None:
                 "changed mapping",
             )
             paths.add(path)
-    require(
-        any(p.samefile(ICD) for p in paths)
-        and any(p.name.startswith("libvulkan.so.1") for p in paths),
-        "loader or ICD",
-    )
+    require(any(p.samefile(ICD) for p in paths), "ICD")
     layers = [p for p in paths if "gamescope_wsi" in p.name]
     require(
         len(layers) == int(trace.inserted)
         and (not layers or (library and layers[0].samefile(library))),
         "layer mapping",
     )
+    return loader_provider(paths, trace.loader)
 
 
 def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> None:
@@ -199,7 +217,7 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
                 if not trace.feed(line.decode(errors="replace").rstrip()):
                     continue
                 lib = inventory(trace)
-                mapped(child.pid, trace, lib)
+                provider = mapped(child.pid, trace, lib)
                 print(
                     "FRAME",
                     tag,
@@ -209,6 +227,7 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
                     int(lib is not None),
                     int(trace.inserted),
                     trace.flip,
+                    provider,
                     flush=True,
                 )
                 ack = f"{tag}:{trace.frames}\n"
@@ -261,7 +280,7 @@ def sample(mode: str) -> bytes:
 
 def launch(
     tag: int, mode: str, driver: str, choice: dict[str, str], seat_id: str
-) -> bool:
+) -> tuple[bool, str]:
     require(manager() == choice, "manager changed")
     env = {
         "HOME": str(HOME),
@@ -310,7 +329,7 @@ def launch(
             for phase in range(2):
                 line = wrapper.stdout.readline(160)
                 event = re.fullmatch(
-                    rf"FRAME {tag} {phase + 1} ([1-9]\d*) ([1-9]\d*) ([01]) ([01]) (true|false|unknown)\n",
+                    rf"FRAME {tag} {phase + 1} ([1-9]\d*) ([1-9]\d*) ([01]) ([01]) (true|false|unknown) (frame|steamrt4)\n",
                     line,
                 )
                 if not event:
@@ -344,7 +363,7 @@ def launch(
             )
             assert final and target
             require(identity(socket) == seat_id, "seat changed")
-            _, _, manifest, inserted, flip = target
+            _, _, manifest, inserted, flip, provider = target
             route, timing, count, refresh = final.groups()
             expected_route = {
                 ("0", "unknown"): "xcb",
@@ -370,11 +389,18 @@ def launch(
                 flush=True,
             )
             expected = route == "xcb" if mode == "clean" else route != "xcb"
-            return current and triple and expected and manifest == "1"
+            return current and triple and expected and manifest == "1", provider
         finally:
             if wrapper.poll() is None:
                 wrapper.stdin.close()
                 wrapper.terminate()
+
+
+def matched(clean: tuple[bool, str], inherited: tuple[bool, str]) -> bool:
+    require(
+        clean[1] == inherited[1] and clean[1] in LOADER_PINS.values(), "loader changed"
+    )
+    return clean[0] and inherited[0]
 
 
 def main() -> None:
@@ -409,7 +435,7 @@ def main() -> None:
         launch(tag + i * 2, mode, driver, choice, seat_id)
         for i, mode in enumerate(("clean", "inherited"))
     ]
-    raise SystemExit(int(not all(results)))
+    raise SystemExit(int(not matched(*results)))
 
 
 if __name__ == "__main__":
