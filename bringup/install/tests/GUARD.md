@@ -14,8 +14,9 @@ From the repository root:
 
 ```bash
 set -eu
-mkdir "$WORK/variant"
+mkdir -p "$WORK/variant" "$WORK/power/ram"
 cp -r bringup/full/{Cargo.toml,Cargo.lock,src} "$WORK/variant/"
+cp -r bringup/power/ram/{Cargo.toml,src} "$WORK/power/ram/"
 patch -d "$WORK/variant" -p1 --fuzz=0 < bringup/install/tests/guarded-init.patch
 build() {
   RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \

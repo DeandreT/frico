@@ -302,8 +302,19 @@ Either a temperature above 59.0 °C or a capacity of 0% triggers direct
 power-off, even while charging. Missing or malformed readings do not
 block startup or invalidate the other channel. The PM8150B driver owns
 charging and refreshes its temperature cache on a 30-second poll.
-The [system services](../power/README.md) take over after systemd starts;
-the loader does not drive the blower.
+
+Installed startup requires the battery polling thread before it opens
+storage. In parallel, the [RAM blower worker](../power/ram/README.md)
+checks the Phoenix device tree and waits for a validated `ttyHS1` without
+holding up storage. A missing UART or unavailable blower thread does not
+prevent boot. The worker can power off independently on sustained heat
+with a failed blower. **An F1-only reply can set panel brightness to 63**
+without restoring the previous setting.
+
+PID 1 stops and joins the blower worker before moving `/dev` and `/sys`.
+It sends no final zero duty. Battery monitoring continues through the join,
+with a final check after the root switch. The [system services](../power/README.md)
+take over after systemd starts. Streamed startup leaves the blower to them.
 
 On failure, discard the session. Check the selected image, gzip stream
 and raw filesystem digest before a fresh temporary boot. The receiver checks the
