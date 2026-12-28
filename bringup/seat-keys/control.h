@@ -7,6 +7,14 @@
 #include <sys/stat.h>
 
 enum { UP, DOWN, NODES };
+struct holders {
+    unsigned reader, manager, logind;
+};
+
+static inline bool isolated(struct holders h, bool extra)
+{
+    return h.reader == 2u + extra && h.manager == 1 && h.logind == 1;
+}
 static const struct {
     const char *name;
     struct input_id id;

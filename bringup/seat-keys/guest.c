@@ -2,6 +2,7 @@
 // One disposable ARM64 virt boot. No path or event supplied by the caller.
 #define _GNU_SOURCE
 #include "control.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -13,6 +14,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -60,18 +62,122 @@ static const struct sockaddr_un address = {
 };
 static char sysnames[NODES][32];
 
-static void peer(int fd, uid_t uid)
+static pid_t peer(int fd, uid_t uid)
 {
     struct ucred cred;
     socklen_t size = sizeof cred;
     REQUIRE(!getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) && cred.uid == uid);
+    return cred.pid;
+}
+
+static void inventory(const char *path, size_t expected)
+{
+    DIR *dir = opendir(path);
+    if (!dir) {
+        REQUIRE(!expected && errno == ENOENT);
+        return;
+    }
+    size_t count = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(dir)))
+        count += !strncmp(entry->d_name, "event", 5);
+    REQUIRE(!errno && count == expected);
+    closedir(dir);
+}
+
+static dev_t devices[NODES];
+
+// Arm before the census. Even a short-lived new open or a queue overflow
+// invalidates the observation; no further consumer opens are needed.
+static int arm(void)
+{
+    int watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    REQUIRE(watch >= 0 && inotify_add_watch(watch, "/dev/input",
+            IN_CREATE | IN_DELETE | IN_MOVE | IN_DELETE_SELF | IN_MOVE_SELF) >= 0);
+    for (int i = 0; i < NODES; i++) {
+        char pattern[128], path[128];
+        snprintf(pattern, sizeof pattern, "/sys/devices/virtual/input/%s/event*", sysnames[i]);
+        glob_t g = {0};
+        REQUIRE(!glob(pattern, GLOB_ERR, NULL, &g) && g.gl_pathc == 1);
+        REQUIRE(snprintf(path, sizeof path, "/dev/input%s", strrchr(g.gl_pathv[0], '/')) <
+                (int)sizeof path);
+        globfree(&g);
+        struct stat st;
+        REQUIRE(!lstat(path, &st) && S_ISCHR(st.st_mode));
+        devices[i] = st.st_rdev;
+        REQUIRE(inotify_add_watch(watch, path, IN_OPEN | IN_DELETE_SELF | IN_MOVE_SELF) >= 0);
+    }
+    return watch;
+}
+
+static void census(pid_t reader, int watch, bool initial)
+{
+    inventory("/sys/class/input", NODES);
+    inventory("/dev/input", NODES);
+    struct holders h[NODES] = {0};
+    glob_t procs = {0};
+    REQUIRE(!glob("/proc/[0-9]*", GLOB_ERR, NULL, &procs));
+    for (size_t j = 0; j < procs.gl_pathc; j++) {
+        const char *proc = procs.gl_pathv[j];
+        pid_t pid = atoi(proc + 6);
+        char path[128];
+        snprintf(path, sizeof path, "%s/fd", proc);
+        DIR *dir = opendir(path);
+        if (!dir) {
+            REQUIRE(errno == ENOENT);
+            continue;
+        }
+        for (;;) {
+            errno = 0;
+            struct dirent *entry = readdir(dir);
+            if (!entry) {
+                REQUIRE(!errno);
+                break;
+            }
+            if (entry->d_name[0] == '.')
+                continue;
+            struct stat st;
+            if (fstatat(dirfd(dir), entry->d_name, &st, 0)) {
+                REQUIRE(errno == ENOENT);
+                continue;
+            }
+            if (!S_ISCHR(st.st_mode))
+                continue;
+            for (int i = 0; i < NODES; i++) {
+                if (st.st_rdev != devices[i])
+                    continue;
+                if (pid == reader)
+                    h[i].reader++;
+                else if (pid == 1)
+                    h[i].manager++; // logind's fd store
+                else {
+                    snprintf(path, sizeof path, "%s/exe", proc);
+                    char exe[256] = {0};
+                    REQUIRE(readlink(path, exe, sizeof exe - 1) > 0 &&
+                            !strcmp(exe, "/usr/lib/systemd/systemd-logind"));
+                    h[i].logind++;
+                }
+            }
+        }
+        closedir(dir);
+    }
+    globfree(&procs);
+    for (int i = 0; i < NODES; i++) {
+        printf("KEYS holders node=%d reader=%u manager=%u logind=%u\n",
+               i, h[i].reader, h[i].manager, h[i].logind);
+        REQUIRE(isolated(h[i], initial && i == UP));
+    }
+    struct pollfd p = {watch, POLLIN, 0};
+    REQUIRE(poll(&p, 1, 0) == 0);
 }
 
 static void produce(int sock)
 {
     stage = "creation";
-    glob_t existing = {0};
-    REQUIRE(glob("/sys/class/input/event*", GLOB_ERR, NULL, &existing) == GLOB_NOMATCH);
+    inventory("/sys/class/input", 0);
+    inventory("/dev/input", 0);
+    puts("KEYS existing=0");
     int writer[NODES];
     for (int i = 0; i < NODES; i++) {
         struct uinput_setup setup = {.id = spec[i].id};
@@ -87,15 +193,22 @@ static void produce(int sock)
             sd_notify(0, "READY=1") > 0);
     int client = accept(sock, NULL, NULL);
     REQUIRE(client >= 0);
-    peer(client, 1000);
+    pid_t reader = peer(client, 1000);
     REQUIRE(!unlink(address.sun_path));
     close(sock);
     REQUIRE(send(client, sysnames, sizeof sysnames, MSG_NOSIGNAL) == sizeof sysnames);
     // A request advances exactly one fixed edge. No event data crosses the socket.
     stage = "producer";
+    unsigned char token;
+    REQUIRE(recv(client, &token, 1, MSG_TRUNC) == 1 && token == 'A');
+    int watch = arm();
+    census(reader, watch, true);
+    REQUIRE(send(client, "A", 1, MSG_NOSIGNAL) == 1);
     for (unsigned i = 0; i <= STEPS; i++) {
         unsigned char step;
         REQUIRE(recv(client, &step, 1, MSG_TRUNC) == 1 && step == i);
+        struct pollfd p = {watch, POLLIN, 0};
+        REQUIRE(poll(&p, 1, 0) == 0);
         if (i == STEPS)
             break;
         int n = script[i].node;
@@ -105,6 +218,10 @@ static void produce(int sock)
         };
         REQUIRE(write(writer[n], pair, sizeof pair) == sizeof pair);
     }
+    census(reader, watch, false);
+    close(watch);
+    REQUIRE(send(client, "Z", 1, MSG_NOSIGNAL) == 1 &&
+            recv(client, &token, 1, MSG_TRUNC) == 1 && token == 'D');
     for (int i = 0; i < NODES; i++) {
         REQUIRE(!ioctl(writer[i], UI_DEV_DESTROY));
         close(writer[i]);
@@ -127,6 +244,10 @@ static int grab = -1;
 
 static void session(void)
 {
+    FILE *current = fopen("/sys/class/tty/tty0/active", "r");
+    char tty[32];
+    REQUIRE(current && fgets(tty, sizeof tty, current) && !strcmp(tty, "tty1\n"));
+    fclose(current);
     char *id = NULL, *name = NULL, *class = NULL;
     uid_t uid;
     unsigned vt;
@@ -195,7 +316,7 @@ static void resolve(struct udev *udev, int i, gid_t group)
     REQUIRE(tags(input, key, full, physical, ignore));
     udev_device_unref(dev);
     n->raw = direct(i);
-    printf("KEYS node=%d group-open=ok\n", i);
+    printf("KEYS node=%d group-open=ok gid=%u\n", i, (unsigned)group);
 }
 
 static void enable(struct libseat *unused, void *data)
@@ -303,8 +424,13 @@ static void observe(int sock, unsigned char step)
     bool baseline = step == STEPS;
     struct sample s = {0};
     s.start = s.last = now();
+    struct sample shadow = s;
     if (!baseline) {
         s.edge = script[step];
+        if (step < 2) {
+            shadow.edge = s.edge;
+            shadow.edge.want = GRAB;
+        }
         REQUIRE(send(sock, &step, 1, MSG_NOSIGNAL) == 1);
     }
     for (;;) {
@@ -320,13 +446,13 @@ static void observe(int sock, unsigned char step)
         raw(&s, nodes[UP].raw, UP, RAW);
         raw(&s, nodes[DOWN].raw, DOWN, RAW);
         if (grab >= 0)
-            raw(&s, grab, UP, GRAB);
+            raw(step == 4 ? &s : &shadow, grab, UP, GRAB);
         uint64_t end = now();
-        if (outcome(&s, end) == MISSING) {
+        if (outcome(&s, end) == MISSING || outcome(&shadow, end) == MISSING) {
             printf("KEYS missing/late step=%u seen=%u\n", step, s.seen);
             REQUIRE(false);
         }
-        if (outcome(&s, end) == QUIET && poll(p, 5, 0) == 0) {
+        if (outcome(&s, end) == QUIET && outcome(&shadow, end) == QUIET && poll(p, 5, 0) == 0) {
             REQUIRE(outcome(&s, now()) == QUIET);
             printf("KEYS step=%u seen=%u quiet-us=%llu\n", step, s.seen,
                    (unsigned long long)(end - s.last));
@@ -350,7 +476,7 @@ static void consume(int sock)
     struct group *group = getgrnam("input");
     gid_t groups[128];
     int count = getgroups(128, groups);
-    REQUIRE(group && count > 0);
+    REQUIRE(group && group->gr_gid == 994 && count > 0);
     bool member = false;
     for (int i = 0; i < count; i++)
         member |= groups[i] == group->gr_gid;
@@ -382,10 +508,15 @@ static void consume(int sock)
     REQUIRE(nodes[UP].device && nodes[DOWN].device);
     stage = "edges";
     libinput_log_set_priority(li, LIBINPUT_LOG_PRIORITY_INFO);
+    grab = direct(UP);
+    unsigned char done;
+    REQUIRE(send(sock, "A", 1, MSG_NOSIGNAL) == 1 &&
+            recv(sock, &done, 1, MSG_TRUNC) == 1 && done == 'A');
+    puts("KEYS local uid=1000 seat=seat0 vt=1 backend=logind");
     observe(sock, STEPS);
     for (unsigned i = 0; i < STEPS; i++) {
+        session();
         if (i == 4) {
-            grab = direct(UP);
             REQUIRE(!ioctl(grab, EVIOCGRAB, 1));
         }
         if (i == 5) {
@@ -396,6 +527,9 @@ static void consume(int sock)
         observe(sock, i);
     }
     stage = "handback";
+    done = STEPS;
+    REQUIRE(send(sock, &done, 1, MSG_NOSIGNAL) == 1 &&
+            recv(sock, &done, 1, MSG_TRUNC) == 1 && done == 'Z');
     session();
     REQUIRE(libseat_dispatch(seat, 0) >= 0 && active);
     closing = true;
@@ -405,8 +539,7 @@ static void consume(int sock)
     udev_unref(udev);
     for (int i = 0; i < NODES; i++)
         close(nodes[i].raw);
-    unsigned char done = STEPS;
-    REQUIRE(send(sock, &done, 1, MSG_NOSIGNAL) == 1 &&
+    REQUIRE(send(sock, "D", 1, MSG_NOSIGNAL) == 1 &&
             recv(sock, &done, 1, MSG_TRUNC) == 1 && done == 'D');
     close(sock);
     puts("KEYS complete release-only raw=yes libinput=no recovery=both");

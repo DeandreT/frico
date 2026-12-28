@@ -6,6 +6,8 @@ After=systemd-udevd.service systemd-logind.service
 
 [Service]
 Type=notify
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=10
 ExecStart=/usr/libexec/seat-keys
 ExecStartPost=/usr/bin/udevadm settle --timeout=10
 StandardOutput=journal+console

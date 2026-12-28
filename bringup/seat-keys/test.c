@@ -6,6 +6,12 @@
 
 int main(void)
 {
+    assert(isolated((struct holders){3,1,1}, true));
+    assert(isolated((struct holders){2,1,1}, false));
+    assert(!isolated((struct holders){3,1,1}, false));
+    assert(!isolated((struct holders){2,2,1}, false));
+    assert(!isolated((struct holders){2,1,2}, false));
+    assert(!isolated((struct holders){2,1,0}, false));
     const unsigned codes[] = {115, 114};
     const struct input_id ids[] = {{0}, {BUS_HOST, 1, 1, 256}};
     const char *names[] = {"pm8941_resin", "gpio-keys"};
