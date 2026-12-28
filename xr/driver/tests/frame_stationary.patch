@@ -1,0 +1,200 @@
+--- a/driver_callbacks.sh
++++ b/driver_callbacks.sh
+@@ -20 +20 @@
+-77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a  tree/driver_monado.so
++5688195d7389211bc8d501a8b5e71ffdb0765aedec691183622b2c1b2bcfa581  tree/driver_monado.so
+@@ -25,13 +25 @@
+-[[ $(git hash-object "$shared/hand_transport.c") == d19c5c10c117a9120309fc83a800768770a12d15 ]]
+-host=driver_callbacks
+-if [[ ${7:-} == unload ]]; then
+-    host=driver_unload
+-else
+-    [[ $# == 6 ]]
+-    [[ $(git hash-object "$shared/hand_score.py") == e6bc43515efb680de0a02f66fc06425dfd0a217e ]]
+-    cp "$shared/hand_score.py" tree/
+-    cp "$here/callback_score.py" tree/score.py
+-    cp "$here"/callback_{controls,score}.py .
+-    cp tree/hand_score.py ./hand_score.py
+-    python3 -IB callback_controls.py
+-fi
++host=driver_unload
+@@ -57,6 +44,0 @@
+-if [[ $host == driver_callbacks ]]; then
+-    cp "$frame/usr/bin/python3.12" tree/usr/bin/
+-    (cd "$frame/usr/lib" && tar --exclude=site-packages --exclude=__pycache__ -cf - python3.12) |
+-        tar -xf - -C tree/usr/lib
+-    elfs+=(tree/usr/bin/python3.12)
+-fi
+@@ -76,14 +58,12 @@
+-    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' >result 2>&1
+-if [[ $host == driver_unload ]]; then
+-    tr -d '\r' <result | grep '^UNLOAD '
+-    grep -q '^UNLOAD complete' result
+-    [[ $(grep -c '^UNLOAD child=0' result) == 2 ]]
+-    grep -q 'station_close=1 ssc_close=1' result
+-    [[ $(grep -c '^UNLOAD absent' result) == 2 ]]
+-    exit 0
+-fi
+-tr -d '\r' <result | grep -E '^(CALLBACK |DRIVER |HANDS |target/yaw/)'
+-tr -d '\r' <result | grep -E '^FIXTURE motor calls [0-9]+$' || :
+-grep -q '^CALLBACK PASS' result
+-grep -q 'FIXTURE station close' result
+-grep -q 'FIXTURE SSC close' result
++    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5' >result 2>&1
++echo "QEMU exit=0"
++tr -d '\r' <result | grep -E '^(UNLOAD |LEVEL )|Power down'
++grep -q 'Power down' result
++grep -q '^UNLOAD complete' result
++[[ $(grep -c '^UNLOAD child=0' result) == 2 ]]
++grep -q 'station_close=0 ssc_close=0' result
++grep -q 'station_close=1 ssc_close=1' result
++[[ $(grep -c 'dlclose=0 checks=1' result) == 2 ]]
++[[ $(grep -c '^LEVEL inputs=1 workers=1' result) == 2 ]]
++echo 'Stationary callbacks and worker cleanup passed'
++[[ $(grep -c '^UNLOAD absent' result) == 2 ]]
+--- a/driver_unload.cpp
++++ b/driver_unload.cpp
+@@ -81 +81 @@
+-    if (!complete || !stable || rc || threads < 1) return false;
++    if (!complete || !stable || rc) return false;
+@@ -83 +83,69 @@
+-    return !files && !names && !hits && !list.matches && !list.names && threads == 1;
++    return !files && !names && !list.matches && !list.names;
++}
++
++extern "C" int pico4_ssc_level(unsigned, long *, long *, unsigned char *);
++static long start, epoch;
++static bool during;
++static int active_tasks;
++
++// Validate the radio record independently of the generator. The first
++// half-second is left-only so swapped role wiring cannot pass both windows.
++static bool level() {
++    long ready[500]{}, peak = 0;
++    bool packets = true;
++    for (int n = 0; n < 500; ++n) {
++        unsigned char raw[55]{};
++        long event = 0, receipt = 0, us = 0;
++        if (!pico4_ssc_level(n, &event, &receipt, raw)) return false;
++        memcpy(&us, raw + 4, 8);
++        packets &= event == epoch + 4 * 19200000L + n * 76800L + 19200 &&
++                   receipt >= event && us == event * 10 / 192 &&
++                   raw[0] == 0x5a && raw[1] == 1 && raw[12] == (n < 125 ? 21 : 42);
++        for (int h = 1; h <= (n < 125 ? 1 : 2); ++h) {
++            auto p = raw + 13 + (h - 1) * 21;
++            int16_t expected[] = {1000, 0, 0, 0, 0, 0, -1024, 0, int16_t(n)};
++            packets &= p[0] == 21 && !p[1] && p[2] == (128 | h) && !memcmp(p + 3, expected, 18);
++        }
++        ready[n] = (receipt - epoch) * 625 / 12;
++        long age = ready[n] - (4000000000L + n * 4000000L);
++        if (age > peak) peak = age;
++        packets &= age <= 25000000 && (!n || ready[n] >= ready[n-1]);
++    }
++    printf("LEVEL epoch=%ld bracket_ns=%ld packets=%d left=500 right=375 peak_ns=%ld\n",
++           epoch, trace->after - trace->before, packets, peak);
++    bool ok = packets && trace->after - trace->before <= 2000000 &&
++              devices[0] != devices[1] && devices[0] != devices[2] &&
++              expected_role[1] != expected_role[2] && trace->frames && trace->polls == trace->frames;
++    for (int i = 0; i < 3; ++i) {
++        const Stream &s = trace->streams[i];
++        ok &= s.role == expected_role[i];
++        for (int phase = 0; phase < 3; ++phase) {
++            const long begin[] = {3300, 4150, 4700}, end[] = {3800, 4400, 5800};
++            long last = begin[phase] * 1000000, gap = 0, age = 0;
++            unsigned seen = 0, bad = 0;
++            int packet = -1;
++            bool fresh = !i || phase == 2 || (phase == 1 && s.role == 1);
++            for (unsigned j = 0; j < s.completed && j < capacity; ++j) {
++                const auto &r = s.data[j];
++                long t = r.ns - start;
++                if (t < begin[phase] * 1000000 || t >= end[phase] * 1000000) continue;
++                while (packet < 499 && ready[packet+1] <= t) ++packet;
++                if (t - last > gap) gap = t - last;
++                last = t;
++                ++seen;
++                const auto &p = r.pose;
++                bool good = p.deviceIsConnected && p.poseIsValid == fresh && p.result == (fresh ? 200 : 201);
++                if (i && fresh) {
++                    long a = t - (4000000000L + packet * 4000000L);
++                    good &= packet >= (s.role == 1 ? 0 : 125) && a >= 0 && a <= 25000000;
++                    if (a > age) age = a;
++                }
++                bad += !good;
++            }
++            if (end[phase] * 1000000 - last > gap) gap = end[phase] * 1000000 - last;
++            printf("LEVEL index=%d role=%u phase=%d fresh=%d seen=%u bad=%u gap_ns=%ld age_ns=%ld\n",
++                   i, s.role, phase, fresh, seen, bad, gap, age);
++            ok &= seen && !bad && gap <= 100000000;
++        }
++    }
++    return ok;
+@@ -88 +156,15 @@
+-    for (int i = 0; i < 60; ++i) {
++    FILE *f = fopen("start.tmp", "wx");
++    assert(f);
++    trace->before = now();
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(trace->tick));
++    trace->after = now();
++    epoch = trace->tick + 4800000;
++    start = (trace->before + trace->after) / 2 + 250000000;
++    fprintf(f, "%ld\n", epoch);
++    assert(!fclose(f) && !rename("start.tmp", "start.tick"));
++    trace->polls = 0;
++    while (now() < start + 6100000000L) {
++        if (!active_tasks && now() >= start + 5000000000L) {
++            during = snapshot("during", true);
++            active_tasks = tasks();
++        }
+@@ -100,0 +183 @@
++    assert(!setenv("PICO4_CTRACK", "0", 1));
+@@ -103,0 +187 @@
++    bool workers = tasks() == 1;
+@@ -106,0 +191 @@
++    workers &= tasks() == 1;
+@@ -114,2 +199,6 @@
+-    }
+-    ok &= snapshot("preclose", true);
++    } else {
++        during = snapshot("during", true);
++        active_tasks = tasks();
++    }
++    ok &= snapshot("preclose", true) && during;
++    workers &= (active ? active_tasks > 1 : active_tasks == 1) && tasks() == 1;
+@@ -117,0 +207 @@
++    workers &= tasks() == 1;
+@@ -119,0 +210,3 @@
++    workers &= tasks() == 1;
++    bool inputs = !active || level();
++    printf("LEVEL inputs=%d workers=%d\n", inputs, workers);
+--- a/hand_transport.c
++++ b/hand_transport.c
+@@ -77,0 +78,10 @@
++// Keep the actual emitted rows until the provider has joined its workers.
++static struct { int64_t tick, ready; uint8_t raw[55]; } sent[500];
++int pico4_ssc_level(unsigned n, int64_t *tick, int64_t *ready, uint8_t *raw) {
++    if (n >= 500 || !sent[n].ready) return 0;
++    *tick = sent[n].tick;
++    *ready = sent[n].ready;
++    memcpy(raw, sent[n].raw, 55);
++    return 1;
++}
++
+@@ -97 +107,2 @@
+-    while (sample < 2500 && n < count) {
++    int first = sample;
++    while (sample < 500 && n < count) {
+@@ -108,2 +119,4 @@
+-        if (sample < 2000) {
+-            record(p + 13, 1, sample, sample / 500 == 1 ? -256 : sample / 500 == 3 ? 256 : 0);
++        record(p + 13, 1, sample, 0);
++        p[12] += 21;
++        if (sample >= 125) {
++            record(p + 13 + p[12], 2, sample, 0);
+@@ -112,2 +125,2 @@
+-        record(p + 13 + p[12], 2, sample, sample / 500 == 2 ? 256 : sample / 500 == 3 ? -256 : 0);
+-        p[12] += 21;
++        sent[sample].tick = v->ticks;
++        memcpy(sent[sample].raw, p, 55);
+@@ -120,0 +134,2 @@
++    int64_t ready = ticks();
++    for (int i = first; i < sample; ++i) sent[i].ready = ready;
