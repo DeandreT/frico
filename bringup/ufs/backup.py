@@ -87,6 +87,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     prepare.add_argument("--board", type=Path, required=True)
     receive.add_argument("--port", required=True)
     receive.add_argument("--boot-sha256", required=True)
+    receive.add_argument(
+        "--output",
+        type=Path,
+        help="separate existing private directory for received files",
+    )
     receive.add_argument("--publish-observation", action="store_true")
     args = cli.parse_args(argv)
     root: Path = args.root
@@ -109,7 +114,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         plan = backup_pack.verify(
             root, args.boot_sha256, args.init, args.init_sha256, geometry, pins
         )
-        result = capture(root, geometry, plan, lambda: transition(args.port))
+        output: Path | None = args.output
+        if output is not None:
+            images = args.images.resolve()
+            if output.is_relative_to(images) or images.is_relative_to(output):
+                raise ValueError("output overlaps reference images")
+        result = capture(
+            root, geometry, plan, lambda: transition(args.port), output=output
+        )
     except (
         OSError,
         EOFError,
@@ -131,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("Receipt:", "queued only" if result.receipt_queued else "send failed")
     if args.publish_observation:
         try:
-            publish(root, result)
+            publish(output if output is not None else root, result)
         except OSError:
             print(
                 "Observation publication unconfirmed; keep verified backup",

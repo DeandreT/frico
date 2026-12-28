@@ -68,13 +68,34 @@ def capture(
     geometry: bytes,
     plan: bytes,
     acquire: Callable[[], AbstractContextManager[int]],
+    *,
+    output: Path | None = None,
 ) -> Result:
     """Return after verified local publication. The terminal dot covers delivery only."""
     receive._private(root)
     validate(geometry, plan)
+    destination = root
+    if output is not None:
+        receive._private(output)
+        if (
+            not output.is_absolute()
+            or not output.is_dir()
+            or output.stat().st_mode & 0o700 != 0o700
+            or not os.access(output, os.W_OK | os.X_OK)
+        ):
+            raise ValueError("expected an absolute private writable output directory")
+        for path in (root.resolve(), Path(__file__).resolve().parents[2]):
+            if output.is_relative_to(path) or path.is_relative_to(output):
+                raise ValueError("output overlaps kit or checkout")
+        if any(
+            os.path.lexists(output / name)
+            for name in ("preserved", "observation", "attempted", "owner.pem")
+        ):
+            raise FileExistsError("backup output collision")
+        destination = output
     if os.path.lexists(root / "preserved"):
         raise FileExistsError("preserved")
-    space = os.statvfs(root)
+    space = os.statvfs(destination)
     if space.f_bavail * space.f_frsize < preserve.CAPACITY + preserve.MARGIN:
         raise OSError(errno.ENOSPC, "insufficient backup space")
     key = receive.load_recipient(root)
@@ -119,5 +140,5 @@ def capture(
                 # A disconnect after completion cannot invalidate local bytes.
                 pass
 
-        pin = preserve.preserve(root, geometry, record, release=release)
+        pin = preserve.preserve(destination, geometry, record, release=release)
         return Result(pin, queued, observation)

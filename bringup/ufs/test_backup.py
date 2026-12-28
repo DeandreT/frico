@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
+import errno
 import gzip
 from hashlib import sha256
 import json
@@ -24,6 +25,7 @@ import preserve
 import receive
 import root_acm
 import test_root_acm
+import verify_backup
 
 DATA = bytes(range(256)) * 272
 GEOMETRY = b"""sda 1 128 8 dtbo
@@ -79,7 +81,7 @@ class Records(unittest.TestCase):
         receive.prepare(self.root)
         self.enterContext(patch.object(preserve, "CAPACITY", len(DATA)))
 
-    def exchange(self, data: bytes) -> host.Result:
+    def exchange(self, data: bytes, output: Path | None = None) -> host.Result:
         fd, peer = socket.socketpair()
         with fd, peer:
             peer.settimeout(3)
@@ -87,7 +89,11 @@ class Records(unittest.TestCase):
             peer.shutdown(socket.SHUT_WR)
             try:
                 return host.capture(
-                    self.root, GEOMETRY, PLAN, lambda: nullcontext(fd.fileno())
+                    self.root,
+                    GEOMETRY,
+                    PLAN,
+                    lambda: nullcontext(fd.fileno()),
+                    output=output,
                 )
             finally:
                 self.assertEqual(peer.recv(128), b"FRICO_CAPTURE_V1\n\x06")
@@ -111,8 +117,13 @@ class Records(unittest.TestCase):
             self.exchange(protected(self.root, b"complete"))
 
     def test_interrupted(self) -> None:
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with self.assertRaises(EOFError):
-            self.exchange(protected(self.root, observation(PLAN), b"complete")[:-1])
+            self.exchange(
+                protected(self.root, observation(PLAN), b"complete")[:-1], output
+            )
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertTrue((self.root / "attempted").is_file())
         self.assertFalse((self.root / "preserved").exists())
         acquire = Mock()
         with self.assertRaises(FileExistsError):
@@ -120,21 +131,70 @@ class Records(unittest.TestCase):
         acquire.assert_not_called()
 
     def test_failed_dot_preserves_readback(self) -> None:
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
         def fail(fd: int, data: bytes, end: float) -> None:
             if data == b".":
                 raise BrokenPipeError
             os.write(fd, data)
 
         with patch.object(host, "send", fail):
-            result = self.exchange(protected(self.root, observation(PLAN), b"complete"))
+            result = self.exchange(
+                protected(self.root, observation(PLAN), b"complete"), output
+            )
         self.assertFalse(result.receipt_queued)
-        self.assertEqual((self.root / "preserved/userdata.img").read_bytes(), DATA)
+        self.assertEqual((output / "preserved/userdata.img").read_bytes(), DATA)
         self.assertEqual(result.observation, observation(PLAN))
-        (self.root / "observation").mkdir()
+        (output / "observation").mkdir()
         with self.assertRaises(FileExistsError):
-            backup.publish(self.root, result)
-        manifest = (self.root / "preserved/manifest.json").read_bytes()
+            backup.publish(output, result)
+        manifest = (output / "preserved/manifest.json").read_bytes()
         self.assertEqual(sha256(manifest).hexdigest(), result.manifest_pin)
+
+    def test_split_space_and_marker_failures(self) -> None:
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        acquire = Mock()
+        minimum = len(DATA) + preserve.MARGIN
+
+        def space(path: Path) -> SimpleNamespace:
+            return SimpleNamespace(
+                f_bavail=available if path == output else 1, f_frsize=1
+            )
+
+        available = minimum - 1
+        with patch.object(os, "statvfs", space), self.assertRaises(OSError) as low:
+            host.capture(self.root, GEOMETRY, PLAN, acquire, output=output)
+        self.assertEqual(low.exception.errno, errno.ENOSPC)
+        self.assertFalse((self.root / "attempted").exists())
+        available = minimum
+        with (
+            patch.object(os, "statvfs", space),
+            patch.object(
+                preserve, "_sync", side_effect=OSError(errno.ENOSPC, "kit full")
+            ) as sync,
+            self.assertRaises(OSError),
+        ):
+            host.capture(self.root, GEOMETRY, PLAN, acquire, output=output)
+        sync.assert_called_once_with(self.root)
+        self.assertTrue((self.root / "attempted").exists())
+        self.assertEqual(list(output.iterdir()), [])
+        acquire.assert_not_called()
+
+    def test_late_preserved_collision(self) -> None:
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def collide() -> AbstractContextManager[int]:
+            (output / "preserved").mkdir()
+            return nullcontext(fd.fileno())
+
+        fd, peer = socket.socketpair()
+        with fd, peer:
+            peer.sendall(protected(self.root, observation(PLAN), b"complete"))
+            peer.shutdown(socket.SHUT_WR)
+            with self.assertRaises(FileExistsError):
+                host.capture(self.root, GEOMETRY, PLAN, collide, output=output)
+        self.assertEqual(list(output.iterdir()), [output / "preserved"])
+        self.assertEqual(list((output / "preserved").iterdir()), [])
 
     def test_capacity_before_acquisition(self) -> None:
         acquire = Mock()
@@ -266,8 +326,84 @@ class BackupCLI(test_root_acm.RootAcmFixture):
                 path.write_bytes(data)
             acquire.assert_not_called()
 
-    def test_transition_and_paced_capture(self) -> None:
+    def test_split_output_refusals(self) -> None:
         args = self.packaged()
+        out = self.root / "out"
+        out.mkdir(mode=0o700)
+        link = self.root / "redirect"
+        link.symlink_to(out)
+        nested = self.images / "nested"
+        nested.mkdir(mode=0o700)
+        with patch.object(backup, "transition") as acquire:
+            for path in (
+                Path("relative"),
+                self.root / "missing",
+                self.root / "init",
+                self.capture,
+                self.capture / "overlay",
+                self.root,
+                self.images,
+                nested,
+                Path(__file__).resolve().parents[2],
+                link,
+                out / ".." / "out",
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(backup.main([*args, "--output", str(path)]), 1)
+            for mode in (0o755, 0o500):
+                out.chmod(mode)
+                self.assertEqual(backup.main([*args, "--output", str(out)]), 1)
+            out.chmod(0o700)
+            for name in ("preserved", "observation", "attempted", "owner.pem"):
+                (out / name).symlink_to(out / "missing")
+                self.assertEqual(backup.main([*args, "--output", str(out)]), 1)
+                (out / name).unlink()
+            acquire.assert_not_called()
+        self.assertFalse((self.capture / "attempted").exists())
+
+    def test_transition_and_paced_capture(self) -> None:
+        self.paced_capture(None)
+
+    def test_split_late_observation_and_dot_failure(self) -> None:
+        output = self.root / "output"
+        output.mkdir(mode=0o700)
+        args = [*self.packaged(), "--output", str(output)]
+        plan = (self.capture / "backup.plan").read_bytes()
+        fd, peer = socket.socketpair()
+        send = host.send
+
+        def fail_dot(port: int, data: bytes, end: float) -> None:
+            if data == b".":
+                (output / "observation").mkdir()
+                raise BrokenPipeError
+            send(port, data, end)
+
+        with (
+            fd,
+            peer,
+            patch.object(backup, "transition", return_value=nullcontext(fd.fileno())),
+            patch.object(host, "send", fail_dot),
+        ):
+            peer.sendall(protected(self.capture, observation(plan), b"complete"))
+            peer.shutdown(socket.SHUT_WR)
+            self.assertEqual(backup.main(args), 2)
+        self.assertEqual(list((output / "observation").iterdir()), [])
+        self.assertEqual((output / "preserved/userdata.img").read_bytes(), DATA)
+        self.assertTrue((self.capture / "attempted").is_file())
+
+    def test_split_transition_and_offline_verification(self) -> None:
+        parent = os.environ.get("FRICO_TEST_OUTPUT_PARENT")
+        output = Path(self.enterContext(tempfile.TemporaryDirectory(dir=parent)))
+        if parent:
+            self.assertNotEqual(output.stat().st_dev, self.root.stat().st_dev)
+        self.paced_capture(output)
+
+    def paced_capture(self, output: Path | None) -> None:
+        args = self.packaged()
+        destination = output or self.capture
+        original = {p: p.read_bytes() for p in self.capture.rglob("*") if p.is_file()}
+        if output is not None:
+            args.extend(["--output", str(output)])
         plan = (self.capture / "backup.plan").read_bytes()
         data = protected(self.capture, observation(plan), b"complete")
         self.link.unlink()
@@ -300,10 +436,43 @@ class BackupCLI(test_root_acm.RootAcmFixture):
             self.assertEqual(backup.main(args), 0)
             future.result()
             opened.assert_called_once()
-        self.assertEqual((self.capture / "preserved/userdata.img").read_bytes(), DATA)
+        self.assertEqual((destination / "preserved/userdata.img").read_bytes(), DATA)
         self.assertEqual(
-            (self.capture / "observation/capture.bin").read_bytes(), observation(plan)
+            (destination / "observation/capture.bin").read_bytes(), observation(plan)
         )
+        if output is None:
+            return
+        self.assertEqual(
+            {p.name for p in output.iterdir()}, {"preserved", "observation"}
+        )
+        self.assertTrue((self.capture / "attempted").is_file())
+        self.assertFalse((self.capture / "preserved").exists())
+        self.assertFalse((self.capture / "observation").exists())
+        for p, contents in original.items():
+            self.assertEqual(p.read_bytes(), contents)
+        for p in output.rglob("*"):
+            self.assertEqual(p.stat().st_mode & 0o077, 0)
+        expected = json.dumps(
+            {
+                "role": "userdata",
+                "bytes": len(DATA),
+                "sha256": sha256(DATA).hexdigest(),
+                "geometry_sha256": sha256(GEOMETRY).hexdigest(),
+            },
+            sort_keys=True,
+        ).encode()
+        verify_backup.verify(
+            self.images,
+            output / "preserved",
+            installed_sha256=self.common[self.common.index("--installed-sha256") + 1],
+            manifest_sha256=sha256(expected).hexdigest(),
+            geometry_sha256=sha256(GEOMETRY).hexdigest(),
+        )
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        with patch.object(backup, "transition") as acquire:
+            self.assertEqual(backup.main([*args[:-1], str(other)]), 1)
+            acquire.assert_not_called()
 
     def test_wrong_or_preexisting_endpoint(self) -> None:
         with patch.object(root_acm, "open_root") as opened:
