@@ -81,6 +81,30 @@ state prefix should differ. This covers the storage layer below Phoenix
 controller selection. The separate wire tests cover authentication; the
 fixture has no external command channel, physical USB or firmware inputs.
 
+### Read-only userdata source lifetime
+
+For the source check, build `--example source_guest` in place of
+`--example lun_guest` above. Run only this variant with that helper:
+
+```sh
+python3 -B bringup/install/lun_guest.py --source-only --kernel "$KERNEL" --work "$WORK" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/source_guest"
+```
+
+Each 2 MiB partition has a different byte pattern in each half. The guest
+checks SCSI addresses and geometry, uses the plan selector with locally
+generated layouts and reads through the exporter's chunk and digest helper.
+Missing and duplicate roles, overlap, wrong node, short extent and a changed
+final inventory use altered in-memory observations. The opens and competing
+partition and whole-disk claims use real guest block devices.
+
+The guest checks the claim at each chunk, digest, inventory recheck and
+local completion, then reclaims after interruption, rejection and success.
+It also tries an ordinary writable open during an exclusive read claim and
+closes it without writing. An exclusive claim alone cannot ensure a stable
+snapshot. The host compares all six writable disks with their initial bytes
+after shutdown. This exercise covers neither physical storage nor transport.
+
 ### Read-only prefix comparison
 
 For the [separate verifier](STATE-CHECK.md), first build its normal ARM64
