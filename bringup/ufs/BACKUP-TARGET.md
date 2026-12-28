@@ -58,8 +58,14 @@ success, refusal, timeout or emergency; there is no install or root dispatch.
 ## Generated checks
 
 Use the [six-LUN launcher](../install/GUEST.md#paced-preservation-on-synthetic-luns)
-with `--backup-target` for component checks or `--backup-interop` with the
-qualified host `backup_receive.py` on `PYTHONPATH`. Only the separate
+with `--backup-target` for component checks or `--backup-interop` for the
+merged host receiver. `--backup-thermal` adds a second synthetic CPU zone
+at 96 °C during the first credit wait. It checks acknowledged boost before
+resuming delivery, battery shutdown during F1 retries with credit withheld,
+and sustained hot stall shutdown while credits advance every six seconds.
+Allow the full two-minute hot interval. Each emergency requires its own
+guest callback marker and poweroff; a watchdog reset fails the check.
+Only the separate
 `preservation_guest` example substitutes QEMU admission, generated 2 MiB
 userdata, a private fan peer and virtio serial. The host harness scales its
 capacity check only for that fixture. Dummy ACM remains a separate test.

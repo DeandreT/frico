@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
 from io import BufferedReader
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import time
 from typing import IO
 from unittest.mock import patch
 
+import backup_receive
 from continuity import Receipt
 import generated_observation as observation
 
@@ -33,6 +35,8 @@ MIB = 1 << 20
 WINDOW = 65536
 PAYLOAD = b"\x01" * MIB + b"\x11" * MIB
 ROLES = ("userdata", "recovery", "dtbo", "vbmeta", "boot", "other")
+THERMAL = ("capture-boost", "capture-battery", "capture-stall")
+BOOST = b"PRESERVE late zone acknowledged 100"
 
 
 def geometry(order: str) -> bytes:
@@ -84,9 +88,10 @@ def stimulus(guest: subprocess.Popen[bytes], data: bytes) -> None:
 
 
 def fan_peer(
-    fan: socket.socket, retry: threading.Event
+    fan: socket.socket, retry: threading.Event, case: str
 ) -> list[tuple[int, int, float]]:
     frames = []
+    boosted = False
     fan.settimeout(50)
     while True:
         raw = fan.recv(6)
@@ -102,9 +107,15 @@ def fan_peer(
         if (cmd, value) == (14, 30):
             fan.sendall(b"\x79")
         elif (cmd, value) == (16, 0):
-            fan.sendall(bytes([121, 13, 9, 121 ^ 13 ^ 9]))
+            if boosted and case == "capture-stall":
+                fan.sendall(bytes([121, 0, 0, 121]))
+            else:
+                fan.sendall(bytes([121, 13, 9, 121 ^ 13 ^ 9]))
         elif (cmd, value) == (14, 100):
-            fan.sendall(b"\xf1")
+            boosted = True
+            fan.sendall(
+                b"\x79" if case in ("capture-boost", "capture-stall") else b"\xf1"
+            )
         else:
             check(
                 (cmd, value) == (5, 63) and frames[-2][:2] in ((14, 100), (5, 63)),
@@ -122,11 +133,12 @@ def relay(
     case: str,
     retry: threading.Event,
     waits: list[float],
+    diagnostics: bytearray,
 ) -> tuple[int, int]:
     """Forward fragments, checking the byte boundary of each reverse credit."""
     delivered = credits = 0
-    withheld = case in ("blocked", "cut", "capture-blocked")
-    end = time.monotonic() + 75
+    withheld = case in ("blocked", "cut", "capture-blocked", "capture-battery")
+    end = time.monotonic() + (180 if case == "capture-stall" else 75)
     full = full_size(case)
     greeting = observation.START if case.startswith("observe-") else transport.START
     if case.startswith("capture-"):
@@ -147,12 +159,44 @@ def relay(
         if delivered % WINDOW == 0:
             check(peer.recv(1) == b"\x06", "missing credit")
             credits += 1
+            if case in THERMAL and credits == 1:
+                stimulus(guest, b"add\n")
+                if case != "capture-battery":
+                    # Require worker acknowledgement before releasing credit.
+                    assert guest.stdout
+                    deadline = time.monotonic() + 8
+                    while BOOST not in diagnostics:
+                        check(
+                            bool(
+                                select.select(
+                                    [guest.stdout],
+                                    [],
+                                    [],
+                                    max(0, deadline - time.monotonic()),
+                                )[0]
+                            ),
+                            "late sensor timeout",
+                        )
+                        part = os.read(guest.stdout.fileno(), 4096)
+                        check(
+                            bool(part) and len(diagnostics) < 256 * 1024,
+                            "missing boost",
+                        )
+                        diagnostics.extend(part)
+            if case == "capture-stall":
+                # Stretch 32 windows beyond the worker's real 120 s threshold.
+                # A shutdown closes the wire during the pending credit.
+                waits.append(time.monotonic())
+                if select.select([wire], [], [], 6)[0]:
+                    check(wire.recv(1) == b"", "traffic before credit")
+                    break
             if withheld:
                 waits.append(time.monotonic())
             if not withheld:
                 wire.sendall(b"\x06")
-            elif case in ("blocked", "capture-blocked"):
-                stimulus(guest, b"fan\n")
+            elif case in ("blocked", "capture-blocked", "capture-battery"):
+                if case != "capture-battery":
+                    stimulus(guest, b"fan\n")
                 check(retry.wait(4), "missing F1 retries")
                 waits.append(time.monotonic())
                 stimulus(guest, b"hot\n")
@@ -185,11 +229,7 @@ def capture_case(
         + plan[16:]
         + len(PAYLOAD).to_bytes(8, "little")
     )
-    if case == "capture-interop":
-        # Present only when the independently qualified host is on PYTHONPATH.
-        from importlib import import_module
-
-        backup_receive = import_module("backup_receive")
+    if case == "capture-interop" or case in THERMAL:
 
         @contextmanager
         def acquire() -> Generator[int, None, None]:
@@ -197,7 +237,20 @@ def capture_case(
                 yield host.fileno()
 
         with patch.object(preserve, "CAPACITY", len(PAYLOAD)):
-            result = backup_receive.capture(root, layout, plan, acquire)
+            try:
+                result = backup_receive.capture(root, layout, plan, acquire)
+            except EOFError:
+                check(
+                    case in ("capture-battery", "capture-stall")
+                    and host.fileno() == -1
+                    and not (root / "preserved").exists(),
+                    "unexpected interrupted capture",
+                )
+                return
+        check(
+            case not in ("capture-battery", "capture-stall"),
+            "unexpected completed capture",
+        )
         check(
             host.fileno() == -1
             and result.receipt_queued
@@ -208,6 +261,13 @@ def capture_case(
         check(
             hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
             == result.manifest_pin
+            and json.loads((dest / "manifest.json").read_bytes())
+            == {
+                "role": "userdata",
+                "bytes": len(PAYLOAD),
+                "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
+                "geometry_sha256": hashlib.sha256(layout).hexdigest(),
+            }
             and (dest / "userdata.img").read_bytes() == PAYLOAD
             and (dest / "geometry.txt").read_bytes() == layout,
             "host publication",
@@ -407,7 +467,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                     wire, _ = listener.accept()
                     host, peer = socket.socketpair()
                     with wire, host, peer:
-                        cooling = pool.submit(fan_peer, fan, retry)
+                        cooling = pool.submit(fan_peer, fan, retry, case)
                         peer.settimeout(35)
                         layout = startup(guest.stdout, diagnostics)
                         if trial:
@@ -417,7 +477,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                         )
                         try:
                             delivered, credits = relay(
-                                wire, peer, guest, case, retry, waits
+                                wire, peer, guest, case, retry, waits, diagnostics
                             )
                         finally:
                             peer.close()
@@ -443,7 +503,13 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         and b"Power down" in diagnostics,
         "guest lifecycle",
     )
-    ordinary = case not in ("blocked", "late", "capture-blocked")
+    ordinary = case not in (
+        "blocked",
+        "late",
+        "capture-blocked",
+        "capture-battery",
+        "capture-stall",
+    )
     check(
         (b"PRESERVE joined" in diagnostics) == ordinary
         and (b"PRESERVE returned" in diagnostics) == ordinary
@@ -455,14 +521,38 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         and [f[:2] for f in frames[:2]] == [(14, 30), (16, 0)],
         "initial fan",
     )
-    if case in ("blocked", "capture-blocked"):
+    if case in THERMAL:
+        check(
+            b"PRESERVE watchdog timeout" not in diagnostics
+            and (b"PRESERVE battery shutdown" in diagnostics)
+            == (case == "capture-battery")
+            and (b"PRESERVE sustained hot stall shutdown" in diagnostics)
+            == (case == "capture-stall")
+            and (BOOST in diagnostics) == (case != "capture-battery")
+            and frames[2][:2] == (14, 100),
+            "thermal action",
+        )
+    if case in ("blocked", "capture-blocked", "capture-battery"):
         check(retry.is_set() and frames[-1][:2] == (5, 63), "battery during wake retry")
     if case == "cut":
         check(
             [f[:2] for f in frames if f[2] > waits[0]][:2] == [(14, 30), (16, 0)],
             "no refresh during credit stall",
         )
-    if waits:
+    if case == "capture-stall":
+        gaps = [b - a for a, b in pairwise(waits)]
+        check(
+            len(gaps) >= 3
+            and max(gaps) < 15
+            and delivered == credits * WINDOW
+            and delivered < full_size(case),
+            "stalled delivery progress",
+        )
+        print(
+            f"stall: {credits - 1} credits forwarded; longest window {max(gaps):.3f}s; boost confirmation to exit {exited - waits[0]:.3f}s",
+            flush=True,
+        )
+    elif waits:
         print(
             f"{case}: last stimulus or stall to observed exit {exited - waits[-1]:.3f}s",
             flush=True,
@@ -480,6 +570,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                 "observe-mismatch",
                 "capture-success",
                 "capture-interop",
+                "capture-boost",
             )
         )
         and (b"PRESERVE bad pin rejected" in diagnostics) == (case == "capture-wrong")
@@ -490,20 +581,30 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
     )
     check(
         (f"PRESERVE reclaimed {case}".encode() in diagnostics)
-        == (case not in ("blocked", "capture-blocked")),
+        == (
+            case
+            not in ("blocked", "capture-blocked", "capture-battery", "capture-stall")
+        ),
         "source release",
     )
-    withheld = case in ("blocked", "cut", "capture-blocked")
+    withheld = case in (
+        "blocked",
+        "cut",
+        "capture-blocked",
+        "capture-battery",
+        "capture-stall",
+    )
     size = WINDOW if withheld else full_size(case)
     if case in ("changed", "observe-drift"):
         size = FULL - 28
     if case == "capture-wrong":
         size = 0
-    check(
-        delivered == size
-        and credits == (1 if withheld else max(0, size - 1) // WINDOW),
-        "wire totals",
-    )
+    if case != "capture-stall":
+        check(
+            delivered == size
+            and credits == (1 if withheld else max(0, size - 1) // WINDOW),
+            "wire totals",
+        )
     if trial is not None and backup is not None:
         pin, queued = backup
         receipt = (
@@ -526,6 +627,7 @@ def main() -> None:
     mode.add_argument("--generated-observation", action="store_true")
     mode.add_argument("--backup-target", action="store_true")
     mode.add_argument("--backup-interop", action="store_true")
+    mode.add_argument("--backup-thermal", action="store_true")
     for name in ("kernel", "helper", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
@@ -539,6 +641,8 @@ def main() -> None:
         cases = ("capture-success", "capture-wrong", "capture-blocked")
     if args.backup_interop:
         cases = ("capture-interop",)
+    if args.backup_thermal:
+        cases = THERMAL
     for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
