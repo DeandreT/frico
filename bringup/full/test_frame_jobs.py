@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from pack import display_profile, entries, frame_jobs
+from pack import display_profile, entries, frame_jobs, pack
 
 
 class FrameJobTests(unittest.TestCase):
@@ -106,6 +106,44 @@ class FrameJobTests(unittest.TestCase):
             if e.path.startswith(units) and e.path.endswith(".service")
         }
         self.assertEqual(masks, {units + job: (0o120777, b"/dev/null") for job in jobs})
+
+    def test_cv_exclusion_adds_only_the_frame_dsp_mask(self) -> None:
+        name = "private/etc/systemd/system/dsp_service.service"
+        selected = frame_jobs(set(), cv_excluded=True)
+        self.assertEqual([e for e in selected if e.path != name], frame_jobs(set()))
+        self.assertEqual(
+            [(e.mode, e.data) for e in selected if e.path == name],
+            [(0o120777, b"/dev/null")],
+        )
+        with self.assertRaisesRegex(ValueError, "dsp_service"):
+            frame_jobs({name}, cv_excluded=True)
+
+    def test_cv_exclusion_requires_graphical_frame_ram(self) -> None:
+        path = Path("unused")
+        for kind, options in (
+            ("ext4", {}),
+            ("btrfs", {"state_gib": 8}),
+            ("btrfs", {"state_spec": path}),
+            ("btrfs", {"display_test": path}),
+        ):
+            with (
+                self.subTest(options=options),
+                self.assertRaisesRegex(ValueError, "graphical Frame RAM"),
+            ):
+                pack(
+                    path,
+                    path,
+                    "",
+                    path,
+                    None,
+                    path,
+                    kind,
+                    path,
+                    False,
+                    [],
+                    cv_excluded=True,
+                    **options,
+                )
 
     def test_trace_stop_uses_daemon_cleanup(self) -> None:
         directory = "private/etc/systemd/system/gpu-trace.service.d"
