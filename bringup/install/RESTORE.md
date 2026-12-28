@@ -92,6 +92,15 @@ simulates a userdata return. A prefix comparison cannot detect a changed
 tail; the test also compares the whole volume to its pre-install contents.
 It does not test device access, a real filesystem or power loss.
 
+The [restart simulation](tests/restart/mod.rs) gives two generated targets
+identical contents, layout and Linux UUID. Both pass the paired preflight.
+Before staging, the fixture independently records invented board and storage
+labels, a capture tag and digests of the backup and layout. It checks that
+record before creating the operation record and again on restart, including
+after the original data replaces the Linux header. The simulation assumes
+trusted records and stable labels. It cannot identify a physical headset or
+establish an independent recovery boot.
+
 ## Disposable guest check
 
 Use the [serial guest build](GUEST.md#serial-session-with-a-small-disk)
