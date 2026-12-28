@@ -6,6 +6,7 @@ umask 077
 ulimit -c 0
 here=$(dirname "$(realpath "$0")")
 w=$(realpath "${1:?private combined build with Image}")
+[[ $# == 1 || ( $# == 2 && $2 == --warmup ) ]] || exit 2
 export TMPDIR="$w" ZIG_GLOBAL_CACHE_DIR="$w/zig" ZIG_LOCAL_CACHE_DIR="$w/local"
 export PYTHONPATH="$here:${PYTHONPATH:?Frame recipe paths}"
 mkdir "$w/guest"
@@ -28,6 +29,12 @@ git -C "$here/../../.." archive "$host:xr/driver" src/frico_openvr_lifecycle.cpp
     tests/{driver_callbacks.cpp,driver_callbacks.sh,driver_unload.cpp,pico_sensors.c} | tar -x
 git -C "$here" show "$radio:xr/driver/tests/hand_transport.c" >tests/hand_transport.c
 patch --batch --fuzz=0 -p1 -d tests <"$here/frame_stationary.patch"
+if [[ ${2:-} == --warmup ]]; then
+    patch --batch --fuzz=0 -p1 -d tests <"$here/frame_warmup.patch"
+    cp "$here/frame_warmup.hpp" tests/
+    c++ -std=c++17 -O2 -UNDEBUG "$here/frame_warmup_controls.cpp" -o controls
+    ./controls
+fi
 mkdir -p sdk/pico4-monado
 # The independent host uses the original SDK, before the plugin recipe's edits.
 mkdir sdk/openvr
