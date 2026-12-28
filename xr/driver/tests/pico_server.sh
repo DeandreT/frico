@@ -17,6 +17,10 @@ if [[ -f /run/hand_recovery.py ]]; then
     required=(/run/{session,sensors.so,native_pose.py,hand_guest.py,hand_score.py,pose_support.py,raw_hands,raw_clock,hand_recovery.py}
         /usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so
         /opt/steamvr/bin/linuxarm64/{vrserver,libopenvr_api.so,vrclient.so})
+    if [[ -f /run/aim_score.py || -f /run/first_use.json ]]; then
+        [[ -f /run/aim_score.py && -f /run/hand-early-background ]]
+        required+=(/run/{aim_score.py,first_use.json,first_hmd.json,first_controller.json})
+    fi
     mapfile -t manifest </run/driver.sha256
     for file in "${required[@]}"; do
         found=0

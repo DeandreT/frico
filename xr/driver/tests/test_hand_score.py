@@ -343,6 +343,14 @@ class RecoveryTest(unittest.TestCase):
             "opt/steamvr/bin/linuxarm64/libopenvr_api.so",
             "opt/steamvr/bin/linuxarm64/vrclient.so",
         ]
+        if mode.startswith("aim-"):
+            (self.run_dir / "hand-early-background").touch()
+            files += [
+                "run/aim_score.py",
+                "run/first_use.json",
+                "run/first_hmd.json",
+                "run/first_controller.json",
+            ]
         entries = []
         for name in files:
             path = self.home / name
@@ -350,7 +358,9 @@ class RecoveryTest(unittest.TestCase):
             path.write_text("#!/bin/sh\nexit 0\n")
             if name == "run/raw_clock":
                 path.chmod(0o700)
-            if mode == "subset" and name == "run/hand_recovery.py":
+            if (mode == "subset" and name == "run/hand_recovery.py") or (
+                mode == "aim-subset" and name == "run/first_controller.json"
+            ):
                 # sha256sum ignores this comment despite the aligned filename.
                 entries.append("#" + "0" * 63 + f"  ./{name}\n")
             else:
@@ -367,7 +377,17 @@ class RecoveryTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
-        self.assertEqual(result.returncode == 0, mode == "verified", result.stderr)
+        self.assertEqual(
+            result.returncode == 0, mode in ("verified", "aim-verified"), result.stderr
+        )
+
+    def test_action_manifest(self) -> None:
+        runtime = self.run_dir / "user/1000"
+        runtime.mkdir(parents=True)
+        self.check_manifest("aim-subset")
+        self.assertFalse((runtime / "hand-manifest-verified").exists())
+        self.check_manifest("aim-verified")
+        self.assertTrue((runtime / "hand-manifest-verified").is_dir())
 
     def test_stalled_and_abnormal_server(self) -> None:
         # Run the PID 1 wait/exit path with a short-lived stand-in for the
@@ -477,3 +497,129 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
         data = transport.read_text().replace("1002000000", "1005000000", 1)
         transport.write_text(data)
         self.assertIn("clock skew", self.recover(1))
+
+    def test_public_aim(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        path = self.home / "aim.txt"
+        rows = action_rows()
+        path.write_text("\n".join(rows) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(42, self.home, self.run_dir)
+        first = next(i for i, line in enumerate(rows) if line.startswith("request "))
+        for name, prefix, column, value in (
+            ("failed update", "updated ", 3, "1"),
+            ("caller", "setup ", 1, "99"),
+            ("wrong restriction", "request ", 3, "102"),
+            ("stale origin", "lookup ", 1, "999"),
+            ("wrong path", "origin ", 4, "102"),
+            ("wrong index", "origin ", 5, "2"),
+            ("expired", "pose ", 8, "201"),
+            ("inactive", "pose ", 4, "0"),
+            ("invalid", "pose ", 7, "0"),
+            ("not finite", "pose ", 9, "nan"),
+            ("stale dual", "raw ", 4, str(5001 * 19200)),
+            ("invalid post-check", "raw ", 34, "0"),
+            ("missing gate", "update 5 -5 ", 2, "-4"),
+        ):
+            changed = rows.copy()
+            i = next(
+                i
+                for i, line in enumerate(rows)
+                if line.startswith(prefix)
+                and (name != "invalid post-check" or i > first)
+            )
+            fields = changed[i].split()
+            fields[column] = value
+            changed[i] = " ".join(fields)
+            with (
+                self.subTest(name=name),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(ValueError),
+            ):
+                path.write_text("\n".join(changed) + "\n")
+                check(42, self.home, self.run_dir)
+        blocked = rows.copy()
+        fields = blocked[first + 1].split()
+        fields[2] = str(int(fields[1]) + 3914225000)
+        blocked[first + 1] = " ".join(fields)
+        for name, bad in (
+            ("first pose never returned", rows[: first + 1]),
+            ("blocked first pose", blocked),
+            ("frozen moving actions", action_rows(frozen=True)),
+            ("interrupted", rows[:-1]),
+        ):
+            with (
+                self.subTest(name=name),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(ValueError),
+            ):
+                path.write_text("\n".join(bad) + "\n")
+                check(42, self.home, self.run_dir)
+        path.write_text("\n".join(rows) + "\n")
+        lines = self.hands.read_text().splitlines(keepends=True)
+        self.hands.write_text("".join(lines[:300] + lines[310:]))
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "timeline gap"),
+        ):
+            check(42, self.home, self.run_dir)
+
+    def test_public_lifetime(self) -> None:
+        idle = "Shutting down server after 20 seconds"
+        with contextlib.redirect_stdout(io.StringIO()):
+            lifecycle = guest["action_lifetime"]
+            self.assertTrue(lifecycle(idle, 42, False))
+            self.assertFalse(lifecycle(idle, 42, True))
+            for event in (
+                "VRMsg_StartVRCompositor from 42:",
+                "VRMsg_StartVRCompositor from 13:",
+                "Sending Quit event",
+                "Compositor exited unexpectedly",
+                "Args: -shutdown",
+            ):
+                self.assertFalse(lifecycle(idle + "\n" + event, 42, False))
+            for clean, actions in ((False, True), (True, False)):
+                with self.assertRaises(SystemExit):
+                    guest["finish"](
+                        clean, lambda: score["score"](self.run_dir, self.home), actions
+                    )
+
+
+def action_rows(frozen: bool = False) -> list[str]:
+    """Generated closed records only; no replacement API or client."""
+    rows = ["setup 42 0 31 32 101 102"]
+    for phase in range(2, 6):
+        rates = {2: (0, 0), 3: (31.25, 0), 4: (0, -31.25), 5: (-31.25, 31.25)}[phase]
+        base = 1000 + phase * 2000
+        for pair in range(-5 if phase == 5 else 0, 16):
+            ms = base + (304 if phase == 5 else 504) + pair * 60
+            ns = ms * 1000000
+            rows.extend(
+                (f"update {phase} {pair} {ns}", f"updated {ns + 1} {ns + 200000} 0")
+            )
+            for step in range(1 if pair < 0 else 4):
+                hand = step // 2
+                t = ms + 1 + hand * 5 + (step % 2) * 2
+                stamp = t * 1000000
+                event = (t - 2) // 4 * 4 + 1
+                row = f"raw {stamp} {stamp + 100000} {t * 19200 + 3840} {event * 19200} {stamp + 200000}"
+                for role, rate in enumerate((0, *rates)):
+                    row += f" {role} {2 if role else 1} {role} 1 1 200 "
+                    row += " ".join(map(str, pose(rate * (t - base) / 1000, rate)))
+                rows.append(row)
+                if pair < 0:
+                    continue
+                if step % 2 == 0:
+                    rate = rates[hand]
+                    p = pose(0 if frozen else rate * (t + 1 - base) / 1000, rate)
+                    rows.append(f"request {hand} 32 {101 + hand} {stamp + 900000}")
+                    rows.append(
+                        f"pose {stamp + 1000000} {stamp + 1100000} 0 1 {201 + hand} 1 1 200 "
+                        + " ".join(map(str, p))
+                    )
+                else:
+                    rows.append(f"lookup {201 + hand} {stamp + 900000}")
+                    rows.append(
+                        f"origin {stamp + 1000000} {stamp + 1100000} 0 {101 + hand} {1 + hand}"
+                    )
+    return [*rows, "complete"]

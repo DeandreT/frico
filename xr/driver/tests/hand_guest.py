@@ -3,6 +3,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,8 @@ SERVER_EVENTS = {
     "idle-shutdown": r"Shutting down server after",
     "quit-all": r"has initiated a quit all",
     "sent-quit": r"Sending Quit event",
+    "compositor-request": r"VRMsg_StartVRCompositor",
+    "compositor-loss": r"Compositor exited unexpectedly",
     "force-termination": r"\b(?:force[- ]?(?:kill|terminat)|forcibly (?:kill|terminat)|killing (?:client|process|application)|terminating (?:client|process|application))",
     "pulse-init": r"\bInitializing Pulse Audio\b",
     "pulse-ready": "AUDIO: Pulse context ready",
@@ -225,7 +228,7 @@ def audio(enabled: bool) -> Iterator[list[subprocess.Popen[bytes]]]:
             print("HANDS audio cleanup pid/status", p.pid, p.wait(timeout=3))
 
 
-def finish(lifecycle: bool, scorer: object) -> None:
+def finish(lifecycle: bool, scorer: object, actions: bool | None = None) -> None:
     print("HANDS lifecycle", lifecycle, "all aggregates diagnostic until final PASS")
     try:
         if not callable(scorer):
@@ -236,15 +239,18 @@ def finish(lifecycle: bool, scorer: object) -> None:
         scored = False
     else:
         scored = True
+    passed = scored and lifecycle and actions is not False
+    if actions is not None:
+        print("AIM action score", actions)
     print(
         "HANDS final",
-        "PASS" if scored and lifecycle else "UNQUALIFIED",
+        "PASS" if passed else "UNQUALIFIED",
         "scoring",
         scored,
         "lifecycle",
         lifecycle,
     )
-    if not (scored and lifecycle):
+    if not passed:
         raise SystemExit(1)
     print("HANDS coverage and lifecycle complete")
 
@@ -277,7 +283,55 @@ def launch_client(events: ServerEvents, early: bool) -> subprocess.Popen[bytes]:
     return client
 
 
+def action_lifetime(text: str, pid: int, launched: bool) -> bool:
+    requests = re.findall(r"VRMsg_StartVRCompositor from (\d+):", text)
+    count = text.count("VRMsg_StartVRCompositor")
+    loss = "Compositor exited unexpectedly" in text
+    quit_sent = "Sending Quit event" in text
+    idle = "Shutting down server after" in text
+    print(
+        "AIM requests/client-matches/launched/loss/quit/idle",
+        count,
+        requests.count(str(pid)),
+        launched,
+        loss,
+        quit_sent,
+        idle,
+    )
+    return idle and not (
+        count or launched or loss or quit_sent or "Args: -shutdown" in text
+    )
+
+
+def adopted_compositor() -> bool:
+    launched = False
+    while True:
+        try:
+            child = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except ChildProcessError:
+            return launched
+        if child is None:
+            return launched
+        pid = child.si_pid
+        name = Path(f"/proc/{pid}/comm").read_text().strip()
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        if name == "vrcompositor":
+            launched = True
+            print("AIM adopted compositor status", status)
+
+
 def observe(children: list[subprocess.Popen[bytes]]) -> None:
+    action_arm = Path("/run/aim_score.py").is_file()
+    if action_arm:
+        if (
+            children
+            or not Path("/run/hand-early-background").is_file()
+            or not Path("/run/hand_recovery.py").is_file()
+            or not Path("/run/user/1000/hand-manifest-verified").is_dir()
+        ):
+            raise RuntimeError("unexpected action arm")
+        if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+            raise RuntimeError("cannot observe adopted children")
     support = runpy.run_path("/run/pose_support.py")
     mapped, log = support["mapped"], support["LOG"]
     env = dict(
@@ -467,7 +521,18 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
     ):
         print("HANDS unconfirmed writer exit; deferring to closed traces only")
         raise SystemExit(1)
-    finish(not failed, runpy.run_path("/run/hand_score.py")["score"])
+    actions = None
+    if action_arm:
+        launched = adopted_compositor() or log.with_name("vrcompositor.txt").exists()
+        failed |= not action_lifetime(text, client.pid, launched)
+        try:
+            runpy.run_path("/run/aim_score.py")["score"](client.pid)
+        except Exception as exc:  # noqa: BLE001 - never export private rows
+            print("AIM unavailable or failed", type(exc).__name__)
+            actions = False
+        else:
+            actions = True
+    finish(not failed, runpy.run_path("/run/hand_score.py")["score"], actions)
 
 
 if __name__ == "__main__":
