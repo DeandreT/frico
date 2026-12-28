@@ -5,6 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import reduced_evidence as evidence
+
 fixture = Path(__file__).parent / "reduced-fixture"
 spec = importlib.util.spec_from_file_location(
     "proof", fixture / "usr/libexec/displayless-proof.py"
@@ -15,6 +17,40 @@ spec.loader.exec_module(proof)
 
 
 class Reduced(unittest.TestCase):
+    def test_serial(self) -> None:
+        lines: list[bytes] = list(evidence.EXPECTED)
+        lines[-1] = b"[ 123.456] reboot: Restarting system"
+        self.assertTrue(evidence.accepted(b"\r\n".join(lines)))
+        for i in (1, 2, 3):
+            prefixed = lines.copy()
+            prefixed[i] = b"python3[120]: " + lines[i]
+            self.assertFalse(evidence.accepted(b"\r\n".join(prefixed)))
+        for i, line in enumerate(lines):
+            for replacement in ([], [line, line], [line + b" extra"]):
+                self.assertFalse(
+                    evidence.accepted(
+                        b"\n".join(lines[:i] + replacement + lines[i + 1 :])
+                    )
+                )
+        for other in (
+            b"CONTROL_RESERVE",
+            b"CONTROL_ERROR",
+            b"PROOF_ERROR",
+            b"CONTROL_JOB success",
+            b"PROOF_REJECT 2",
+            b"RUNTIME_READY 0",
+            b"UNEXPECTED_PLACEMENT",
+            b"UNEXPECTED_OBSERVER",
+            b"CONTROL_UNIT displayless.service active",
+        ):
+            self.assertFalse(
+                evidence.accepted(b"\n".join([*lines[:-2], other, *lines[-2:]]))
+            )
+        for i in range(len(lines) - 1):
+            wrong = lines.copy()
+            wrong[i], wrong[i + 1] = wrong[i + 1], wrong[i]
+            self.assertFalse(evidence.accepted(b"\n".join(wrong)))
+
     def test_audit(self) -> None:
         good = {
             (proof.REJECT, "ActiveState"): "failed",
