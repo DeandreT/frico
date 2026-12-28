@@ -172,6 +172,7 @@ fn serve(
     controller: fn(&str) -> String,
     graphics: fn() -> String,
     mut vkd3d: impl FnMut() -> String,
+    mut dxvk: impl FnMut() -> String,
     startup: fn() -> String,
     display: fn() -> String,
     early: fn() -> String,
@@ -233,6 +234,10 @@ fn serve(
                     "FRICO_OS_TURNIP" => {
                         pending = None;
                         writeln!(tty, "FRICO_TURNIP_V1 {id} {}", graphics())?;
+                    }
+                    "FRICO_OS_DXVK" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_DXVK_V1 {id} {}", dxvk())?;
                     }
                     "FRICO_OS_VKD3D" => {
                         pending = None;
@@ -335,6 +340,7 @@ fn main() -> io::Result<()> {
         station,
         turnip::snapshot,
         turnip::vkd3d,
+        turnip::dxvk::snapshot,
         steamvr::snapshot,
         display::snapshot,
         startup::snapshot,
