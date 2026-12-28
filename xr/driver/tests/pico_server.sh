@@ -32,6 +32,9 @@ selector=/usr/share/deckard/select_steamvr.sh
 logs=.local/share/Steam/logs
 if [[ -f /run/native_pose.py ]]; then
     [[ -f /run/sensors.so && ! -e /run/request-shutdown && ! -e /run/waiter ]]
+    if [[ -f /run/measurement_vit.so ]]; then
+        exec timeout -k 2 95 python3 -IBu /run/native_pose.py --measurement-input
+    fi
     exec timeout -k 2 95 python3 -IBu /run/native_pose.py
 fi
 if [[ -f /run/request-shutdown ]]; then [[ -f /run/sensors.so ]]; fi

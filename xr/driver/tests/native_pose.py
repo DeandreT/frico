@@ -3,10 +3,12 @@
 
 import bisect
 from collections import Counter
+from itertools import pairwise
 import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 MS = 1_000_000
@@ -58,7 +60,80 @@ def interior(times: list[int], start: int, end: int) -> range:
     return range(i, j + 1)
 
 
-def score(moving: bool) -> None:
+def verify_schedule(visual: list[list[str]]) -> int:
+    trace = rows(RUN / "measurement.trace")
+    schedule = [
+        ms
+        for ms in range(750, 12501, 250)
+        if not (5000 < ms < 6500 or 8500 < ms < 10000)
+    ]
+    print("NATIVE VIT lifecycle", dict(Counter(r[0] for r in trace)))
+    require(
+        [r[0] for r in trace]
+        == ["create", "start", "epoch"] + ["pop"] * len(schedule) + ["stop", "destroy"],
+        "provider lifecycle",
+    )
+    origin = int(trace[2][2])
+    require(
+        int(trace[-2][2]) == len(schedule) and int(trace[-2][3]) > 0, "provider drain"
+    )
+    require(all(int(a[1]) <= int(b[1]) for a, b in pairwise(trace)), "provider clock")
+    print(
+        "NATIVE sensor origin, start, stop, images",
+        origin,
+        trace[1][1],
+        trace[-2][1],
+        trace[-2][3],
+    )
+    require(len(visual) == len(schedule), "measurement count")
+    print(
+        "NATIVE measurement age range ms",
+        [round(f(int(r[1]) - int(r[0]) for r in visual) / MS, 3) for f in (min, max)],
+    )
+    for ms, pop, fix in zip(schedule, trace[3:], visual):
+        image = origin + ms * MS
+        require(
+            int(pop[2]) == int(fix[0]) == image and int(pop[3]) >= image + 40 * MS,
+            "scheduled timestamp",
+        )
+        require(image <= int(pop[1]) <= int(fix[1]), "delivery clock")
+        require(
+            math.dist(tuple(map(float, fix[5:8])), (0, 0, max(0, ms - 6500) * 0.00003))
+            < 0.0002,
+            "measurement translation",
+        )
+    return origin
+
+
+def verify_episodes(
+    origin: int, visual: list[list[str]], eligible: dict[tuple[str, int], list[int]]
+) -> None:
+    require(all(int(r[2]) in (1, 2, 4) for r in visual), "unaccepted measurement")
+    by_ms = {(int(r[0]) - origin) // MS: i for i, r in enumerate(visual, 1)}
+    for last, resume in ((5000, 6500), (8500, 10000)):
+        before, after = by_ms[last], by_ms[resume]
+        expiry = origin + (last + 500) * MS
+        arrival = int(visual[after - 1][1])
+        require(
+            int(visual[after - 1][2]) == 4 and arrival > expiry,
+            "missing stale recovery",
+        )
+        for state, epoch in [("tracked", before), ("held", before), ("tracked", after)]:
+            queries = eligible.get((state, epoch), [])
+            print(
+                "NATIVE episode",
+                last,
+                state,
+                epoch,
+                len(queries),
+                "relative ms",
+                [(q - origin) // MS for q in queries[:1] + queries[-1:]],
+            )
+            require(len(queries) >= 2, "missing episode coverage")
+        print("NATIVE expiry/recovery ms", last + 500, (arrival - origin) // MS)
+
+
+def score(moving: bool, synthetic: bool = False) -> None:
     imu = [list(map(int, r)) for r in rows(RUN / "imu.txt")]
     times = [r[2] for r in imu]
     require(times == sorted(times) and len(times) > 1, "IMU clock")
@@ -70,6 +145,7 @@ def score(moving: bool) -> None:
     )
     fresh = [0 <= t - newest <= 19200 * 25 and b - a <= MS for a, t, b, newest in imu]
     poses: list[list[str]] = []
+    visual: list[list[str]] = []
     fixes: list[tuple[int, int]] = []
     if moving:
         check_frames()
@@ -87,11 +163,35 @@ def score(moving: bool) -> None:
     arrivals = [a for a, _ in fixes]
     require(at == sorted(at) and arrivals == sorted(arrivals), "unordered diagnostics")
     native = rows(Path("native.txt"))
+    if synthetic:
+        ticks, delivered = map(int, rows(RUN / "warmup.txt")[0])
+        warm = ticks * 10000 // 192 + offset
+        invalid = [int(r[0]) for r in native if int(r[4]) == 0]
+        invalid_201 = [int(r[0]) for r in native if int(r[4]) == 0 and int(r[5]) == 201]
+        print(
+            "NATIVE invalid 201 count and first/last relative ms",
+            len(invalid_201),
+            [(q - warm) // MS for q in invalid_201[:1] + invalid_201[-1:]],
+        )
+        print(
+            "NATIVE sensor 200th pair, delivery, first query ns",
+            warm,
+            delivered,
+            native[0][0],
+        )
+        print(
+            "NATIVE invalid count and first/last relative ms",
+            len(invalid),
+            [(q - warm) // MS for q in invalid[:1] + invalid[-1:]],
+        )
     print(
         "NATIVE all class/connected/valid/result",
         dict(Counter(tuple(map(int, r[2:6])) for r in native)),
     )
     counts: Counter[tuple[str, int, int, int, int]] = Counter()
+    excluded: Counter[str] = Counter()
+    eligible: dict[tuple[str, int], list[int]] = {}
+    motion: dict[str, list[list[float]]] = {}
     periods: dict[str, set[int]] = {}
     rotation = []
     positions = []
@@ -108,16 +208,27 @@ def score(moving: bool) -> None:
         # Exclude boundaries even if the application is reading an older pose.
         lo, hi = begin - 100 * MS, end + 10 * MS
         window = interior(times, lo, hi)
-        if end - begin > 10 * MS or not window or not all(fresh[i] for i in window):
+        if end - begin > 10 * MS:
+            excluded["query duration"] += 1
+            continue
+        if not window or not all(fresh[i] for i in window):
+            excluded["IMU coverage" if not window else "IMU freshness"] += 1
             continue
         state, epoch = "rotation", 0
         if moving:
             span = interior(at, lo, hi)
             epoch = bisect.bisect_right(arrivals, lo)
-            if not span or not epoch or epoch != bisect.bisect_right(arrivals, hi):
+            if not span:
+                excluded["pose coverage"] += 1
+                continue
+            if not epoch or epoch != bisect.bisect_right(arrivals, hi):
+                excluded[
+                    "before acquisition" if not epoch else "measurement boundary"
+                ] += 1
                 continue
             flags = {int(poses[i][9]) & 0x33 for i in span}
             if any(not 0 <= int(poses[i][1]) - at[i] <= 10 * MS for i in span):
+                excluded["request skew"] += 1
                 continue
             # Orientation valid/tracked (0x11); position valid (2), tracked (32).
             expiry = fixes[epoch - 1][1] + 500 * MS
@@ -126,12 +237,23 @@ def score(moving: bool) -> None:
             elif flags == {0x13} and lo > expiry:
                 state = "held"
             else:
+                excluded[
+                    "expiry boundary" if lo <= expiry <= hi else "relation flags"
+                ] += 1
                 continue
         counts[state, device, connected, valid, result] += 1
+        eligible.setdefault((state, epoch), []).append(begin)
         periods.setdefault(state, set()).add(epoch)
         if device == connected == valid == 1:
             rotation.append(values[2])
             positions.append(values[11])
+            if synthetic:
+                phase = (
+                    "stationary"
+                    if fixes[epoch - 1][1] - int(visual[0][0]) < 5750 * MS
+                    else "moving"
+                )
+                motion.setdefault(phase + " " + state, []).append(values)
             if state == "held":
                 held_z.setdefault(epoch, []).append(values[11])
     print(
@@ -143,6 +265,40 @@ def score(moving: bool) -> None:
         dict(counts),
     )
     print("NATIVE epochs", {k: len(v) for k, v in periods.items()})
+    print("NATIVE first exclusion", dict(excluded))
+    require(
+        sum(counts.values()) + sum(excluded.values()) == len(native), "query accounting"
+    )
+    if synthetic:
+        for phase, values in motion.items():
+            print(
+                "NATIVE",
+                phase,
+                "valid samples",
+                len(values),
+                "XYZ span mm",
+                [
+                    round(
+                        1000 * (max(v[i] for v in values) - min(v[i] for v in values)),
+                        3,
+                    )
+                    for i in (3, 7, 11)
+                ],
+                "Z velocity range mm/s",
+                [round(1000 * f(v[14] for v in values), 3) for f in (min, max)],
+                "max angular speed",
+                round(max(math.hypot(*v[15:]) for v in values), 5),
+                "rotation span",
+                round(
+                    max(
+                        max(v[i] for v in values) - min(v[i] for v in values)
+                        for i in (0, 1, 2, 4, 5, 6, 8, 9, 10)
+                    ),
+                    6,
+                ),
+            )
+        origin = verify_schedule(visual)
+        verify_episodes(origin, visual, eligible)
     require(
         bool(native) and int(native[-1][1]) - int(native[0][0]) >= 12_000 * MS,
         "short observation",
@@ -187,15 +343,22 @@ def mapped(pid: int, names: list[str]) -> bool:
 def main() -> None:
     require(os.getuid() == 1000 and Path("/run/pico-test").exists(), "guest")
     moving = Path("/moving").exists()
-    print("NATIVE arm", "moving" if moving else "rotation", flush=True)
+    synthetic = sys.argv[1:] == ["--measurement-input"]
+    env = dict(
+        os.environ, LD_PRELOAD="/run/sensors.so", PICO4_FUSION_CSV=str(Path.cwd())
+    )
+    if synthetic:
+        require(moving and Path("/run/measurements.txt").is_file(), "measurement input")
+        env["VIT_SYSTEM_LIBRARY_PATH"] = "/run/measurement_vit.so"
+    print(
+        "NATIVE arm",
+        "synthetic VIT" if synthetic else "moving" if moving else "rotation",
+        flush=True,
+    )
     with Path("server.log").open("xb") as log:
         server = subprocess.Popen(
             ["/usr/share/deckard/select_steamvr.sh", "bin/linuxarm64/vrserver"],
-            env=dict(
-                os.environ,
-                LD_PRELOAD="/run/sensors.so",
-                PICO4_FUSION_CSV=str(Path.cwd()),
-            ),
+            env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -212,17 +375,22 @@ def main() -> None:
         "/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
         "/run/sensors.so",
     ]
-    if moving:
+    if synthetic:
+        names.append("/run/measurement_vit.so")
+    elif moving:
         names.append("/usr/lib/libbasalt.so.2.0.1")
     deadline = time.monotonic() + 30
     while client.poll() is None and time.monotonic() < deadline:
         if not paired and mapped(
             client.pid, [runtime + "libopenvr_api.so", runtime + "vrclient.so"]
         ):
-            paired = any(
-                mapped(int(p.parent.name), names)
-                for p in Path("/proc").glob("[0-9]*/maps")
-            )
+            for p in Path("/proc").glob("[0-9]*/maps"):
+                if mapped(int(p.parent.name), names):
+                    if synthetic:
+                        require("libbasalt" not in p.read_text(), "unexpected Basalt")
+                        print("NATIVE live measurement provider; no Basalt")
+                    paired = True
+                    break
         time.sleep(0.1)
     print("NATIVE live pair", paired, "client", client.wait(timeout=2), flush=True)
     print("NATIVE passive server", server.wait(timeout=40), flush=True)
@@ -249,7 +417,10 @@ def main() -> None:
         and not LOG.with_name("vrcompositor.txt").exists(),
         "loss or compositor",
     )
-    require(checks[:3] == [not moving, moving, True], "unexpected camera state")
+    # The driver labels the whole external VIT path "Basalt", regardless of provider.
+    require(
+        checks[:3] == [not moving, moving, not synthetic], "unexpected camera state"
+    )
     gone = (
         subprocess.run(
             ["pgrep", "-x", "vrserver|vrcompositor|vrstartup|vrcmd"],
@@ -259,12 +430,14 @@ def main() -> None:
         == 1
     )
     print("NATIVE runtime gone", gone)
-    score(moving)
+    score(moving, synthetic)
     require(
         paired
         and gone
         and client.returncode == server.returncode == 0
-        and all(checks[5:]),
+        and checks[5]
+        and (synthetic or checks[6])
+        and all(checks[7:]),
         "mapping or lifecycle",
     )
     print("NATIVE coverage and lifecycle complete")

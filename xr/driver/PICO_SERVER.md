@@ -137,6 +137,42 @@ separately from `NATIVE coverage and lifecycle complete`, client and server
 exit codes, cleanup markers and `FINISH 0`. No inference about a rendered
 frame follows from this background client.
 
+### Optional synthetic VIT measurement input
+
+Use a separate moving guest for this discriminator. It exercises the
+driver's real fusion, pose adapter and native application path with known
+measurements. It cannot measure image estimation or Basalt performance.
+Keep the sparse camera and IMU transport as above, but omit Basalt, its
+links, tuning and corresponding checksum entries in this guest only.
+Use the [pinned public VIT header](BASALT_VIT.md) at `$SDK/vit_interface.h`.
+Compile `camera.o` and `station.o` as above, then:
+
+```bash
+"${cc[@]}" -DALIGNED -DMEASUREMENT_INPUT -shared -Wl,--version-script=exports \
+    "$tests/native_sensor_trace.c" station.o camera.o -o "$run/sensors.so"
+"${cc[@]}" -shared -pthread "$tests/measurement_vit.c" -o "$run/measurement_vit.so"
+python3 -IB "$tests/measurement_input.py" >"$run/measurements.txt"
+```
+
+Include both new inputs and the native observer in the guest checksum
+list. Only the presence of the test provider alongside the native fixture
+opts into this path. The server receives `VIT_SYSTEM_LIBRARY_PATH` pointing
+to the separate measurement library. The driver's external tracker banner
+still says Basalt; verify the mapped library and the provider's own trace.
+
+The provider reads an independent trajectory file. Its first received IMU
+timestamp anchors the measurement clock. It releases rows after 40 ms of
+sensor time, every 250 ms except for gaps from 5 to 6.5 s and 8.5 to 10 s.
+Translation starts at 6.5 s along raw Z at 0.03 m/s. The provider counts
+images but never derives pose from pixels. It has no application interface.
+
+Check the measurement sequence against the driver's accepted timestamps
+and transformed positions. Require repeated eligible queries before and
+after expiry and after each reacquisition. Exclusions count the first
+failed check per query. Invalid times are relative to the supplied 200th
+gyro sample, not proof that the driver processed that sample at that time.
+The fixed schedule does not change the runtime clock or the overlap gates.
+
 ## Explicit stop with a live background client
 
 Use another fresh synthetic hardware tree. Before packing it, run:

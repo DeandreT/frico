@@ -26,6 +26,17 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
         assert(log);
         fprintf(log, "%ld %lu %ld %lu\n", before, ticks, after, out[n-1].ticks);
         fflush(log);
+#ifdef MEASUREMENT_INPUT
+        static unsigned pairs;
+        assert(!(n % 2));
+        if (pairs < 200 && pairs + n/2 >= 200) {
+            FILE *warm = fopen("/run/user/1000/warmup.txt", "wx");
+            assert(warm);
+            fprintf(warm, "%lu %ld\n", out[2*(200-pairs)-1].ticks, now());
+            fclose(warm);
+        }
+        pairs += n/2;
+#endif
     }
     return n;
 }
