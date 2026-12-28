@@ -25,14 +25,27 @@ REPLY = len(HELLO) + 96
 CUTOFF = 33 + 32 + BLOCK + 12345
 
 
-def prepare(work: Path, init: Path) -> None:
+def prepare(work: Path, init: Path, phase: str = "") -> None:
     # Include every byte value, a hole between data blocks and a short tail.
     pattern = bytes(range(256)) * (BLOCK // 256)
     data = pattern + bytes(BLOCK) + pattern[::-1] + pattern[:4096]
+    if phase:
+        data = bytes(BLOCK) + b"x" * 4096
     image = work / "state.ext4"
     image.write_bytes(data)
     raw = plan(image, False, GEOMETRY, bytes(16))
     archive = entries(None, [])
+    if phase:
+        field, value = {
+            "battery": ("temp", b"590"),
+            "greeting": ("temp", b"591"),
+            "zero": ("capacity", b"0"),
+            "write": ("temp", b"591"),
+            "verify": ("capacity", b"0"),
+            "ack": ("temp", b"591"),
+        }[phase]
+        archive.append(CpioEntry(phase, stat.S_IFDIR | 0o755))
+        archive.append(CpioEntry(f"{phase}/{field}", stat.S_IFREG | 0o444, value))
     archive.append(CpioEntry("init", stat.S_IFREG | 0o755, init.read_bytes()))
     for name, value in (("install.key", os.urandom(32)), ("install.plan", raw)):
         (work / name).write_bytes(value)
@@ -63,7 +76,11 @@ def prepare(work: Path, init: Path) -> None:
 
 
 def relay(
-    master: int, guest: subprocess.Popen[bytes], cut: bool, reject: bool = False
+    master: int,
+    guest: subprocess.Popen[bytes],
+    cut: bool,
+    reject: bool = False,
+    phase: str = "",
 ) -> tuple[int, bytes]:
     """Fragment replies and interrupt the second transmitted data block on demand."""
     assert guest.stdin and guest.stdout
@@ -74,8 +91,9 @@ def relay(
     deadline = time.monotonic() + 180
     while True:
         # For preflight rejection, supply authentication but no payload.
-        limit = 65 if reject else CUTOFF
-        interrupted = (cut or reject) and sent == limit
+        limit = {"greeting": 0, "ack": 65 + 4096}.get(phase, 65 if reject else CUTOFF)
+        pause = cut or reject or phase in ("greeting", "ack")
+        interrupted = pause and sent == limit
         fds = [rx] if interrupted else [rx, master]
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not (ready := select.select(fds, [], [], remaining)[0]):
@@ -87,10 +105,12 @@ def relay(
             if not part:
                 break
             reply.extend(part)
-            if not interrupted and os.write(master, part) != len(part):
+            if (not interrupted or phase == "ack") and os.write(master, part) != len(
+                part
+            ):
                 raise OSError("short PTY reply")
         if master in ready:
-            part = os.read(master, min(4096, limit - sent) if cut or reject else 4096)
+            part = os.read(master, min(4096, limit - sent) if pause else 4096)
             # Linux reports a writable pipe when at least PIPE_BUF is free.
             if not select.select([], [tx], [], max(0, deadline - time.monotonic()))[1]:
                 raise TimeoutError("guest stopped consuming serial input")
@@ -106,6 +126,7 @@ def exchange(
     command: list[str],
     cut: bool = False,
     reject: bool = False,
+    phase: str = "",
 ) -> tuple[int, bytes, int, bytes, bytes]:
     disk = work / "disk.raw"
     vm = [
@@ -164,7 +185,7 @@ def exchange(
                     cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                 ) as host:
                     try:
-                        sent, reply = relay(master, guest, cut, reject)
+                        sent, reply = relay(master, guest, cut, reject, phase)
                         if guest.wait(timeout=10):
                             raise RuntimeError("guest did not power off normally")
                         os.close(master)
@@ -184,7 +205,7 @@ def exchange(
     return sent, reply, host.returncode, out, err
 
 
-def run(work: Path, kernel: Path, cut: bool) -> None:
+def run(work: Path, kernel: Path, cut: bool, phase: str = "") -> None:
     disk = work / "disk.raw"
     before = disk.read_bytes()
     data = (work / "state.ext4").read_bytes()
@@ -198,8 +219,33 @@ def run(work: Path, kernel: Path, cut: bool) -> None:
         str(work),
         "--erase-userdata",
     ]
-    sent, reply, code, out, err = exchange(work, kernel, command, cut)
+    sent, reply, code, out, err = exchange(work, kernel, command, cut, phase=phase)
     pin = sha((work / "install.plan").read_bytes())
+    if phase and phase != "battery":
+        prefix = 0 if phase == "greeting" else REPLY
+        if prefix and not reply.startswith(HELLO + pin):
+            raise RuntimeError("missing installer identity")
+        if phase == "ack":
+            prefix += 32
+            if (
+                code
+                or out != b"Verified on target: userdata " + pin.hex().encode() + b"\n"
+            ):
+                raise RuntimeError("missing valid receipt before emergency")
+        elif not code or out:
+            raise RuntimeError("accepted interrupted transfer")
+        if reply[prefix:] != b"EMERGENCY\n":
+            raise RuntimeError(f"unexpected receipt or missed emergency during {phase}")
+        after = disk.read_bytes()
+        end = START + len(data)
+        if after[:START] != before[:START] or after[end:] != before[end:]:
+            raise RuntimeError("changed guard bytes")
+        if phase == "greeting" and after != before:
+            raise RuntimeError("write before authentication")
+        if phase in ("verify", "ack") and after[START:end] != data:
+            raise RuntimeError("wrong synchronized extent")
+        print(f"{phase}: emergency poweroff, receipt={phase == 'ack'}", flush=True)
+        return
     if not reply.startswith(HELLO + pin):
         raise RuntimeError("missing installer identity")
     if cut:
@@ -231,7 +277,15 @@ def main() -> None:
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--init", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--battery", action="store_true")
     args = parser.parse_args()
+    if args.battery:
+        for phase in ("battery", "greeting", "zero", "write", "verify", "ack"):
+            with tempfile.TemporaryDirectory(dir=args.work) as directory:
+                work = Path(directory)
+                prepare(work, args.init, phase)
+                run(work, args.kernel, False, phase)
+        return
     for cut in (False, True):
         with tempfile.TemporaryDirectory(dir=args.work) as directory:
             work = Path(directory)

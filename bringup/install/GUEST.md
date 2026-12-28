@@ -177,6 +177,24 @@ unwritten tail and GPT. The ready and acknowledgment diagnostics exist
 only in this fixture. PL011 cannot establish USB enumeration, ACM flow
 control, cable behavior or UFS compatibility.
 
+### Emergency shutdown on the small disk
+
+Append `--battery` to the small `wire_guest.py` invocation above. The
+QEMU-only wire build reads fixture files under `/battery`. A 59.0 °C
+reading with no capacity must allow the normal authenticated exchange.
+Other cases expose 59.1 °C or 0% with the other channel absent while
+waiting for the greeting, writing generated zeros or received data,
+rereading the synchronized extent, or waiting for the final acknowledgment.
+The disk cases pause inside the selected I/O call so the polling worker
+must shut down the guest independently. The relay withholds the greeting
+or acknowledgment in the corresponding serial cases.
+
+The host checks the guest emergency marker, poweroff, guard bytes and
+receipt ordering. Only the acknowledgment case can already have a valid
+receipt. Interrupted writes have no required durable prefix. These checks
+use a private synthetic disk and cannot establish physical power loss
+behavior, cooling or battery accuracy.
+
 ## Full-size RAM installer wire
 
 Use the `wire-fixture` binary above with a fresh ordinary `storage.prepare`
