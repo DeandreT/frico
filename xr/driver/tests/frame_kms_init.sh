@@ -77,6 +77,7 @@ if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
 chroot . /usr/bin/chmod 700 /run/user/1000
 if [ -f /selection.py ]; then
     cp /selection.py run/
+    if [ -f /trace-display ]; then touch run/trace-display; fi
     rm -f run/scanout
     touch run/direct-compositor
 elif [ -x /direct ]; then

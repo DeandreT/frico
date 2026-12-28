@@ -1,0 +1,78 @@
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -255,1 +255,2 @@
++   uint64_t frame_chain;
+    uint32_t image_count;
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1422,2 +1422,4 @@
+-VKAPI_ATTR VkResult VKAPI_CALL
+-wsi_CreateSwapchainKHR(VkDevice _device,
++#include "frame_trace.h"
++
++static VkResult
++frame_create(VkDevice _device,
+@@ -1563,2 +1565,23 @@
++VKAPI_ATTR VkResult VKAPI_CALL
++wsi_CreateSwapchainKHR(VkDevice device,
++                       const VkSwapchainCreateInfoKHR *info,
++                       const VkAllocationCallbacks *alloc,
++                       VkSwapchainKHR *out)
++{
++   ICD_FROM_HANDLE(VkIcdSurfaceBase, surface, info->surface);
++   if (surface->platform != VK_ICD_WSI_PLATFORM_DISPLAY)
++      return frame_create(device, info, alloc, out);
++   uint64_t id = frame_event(1, 0, 0, info->minImageCount, info->presentMode, 0);
++   VkResult result = frame_create(device, info, alloc, out);
++   uint32_t count = 0;
++   if (result == VK_SUCCESS) {
++      VK_FROM_HANDLE(wsi_swapchain, chain, *out);
++      chain->frame_chain = id;
++      count = chain->image_count;
++   }
++   frame_event(2, id, id, count, 0, result);
++   return result;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ wsi_DestroySwapchainKHR(VkDevice _device,
+@@ -2180,1 +2203,3 @@
++   uint64_t call = frame_event(3, swapchain->frame_chain, 0, pSwapchainImages != NULL,
++                               pSwapchainImages ? *pSwapchainImageCount : 0, 0);
+    VK_OUTARRAY_MAKE_TYPED(VkImage, images, pSwapchainImages, pSwapchainImageCount);
+@@ -2188,1 +2213,3 @@
+-   return vk_outarray_status(&images);
++   VkResult result = vk_outarray_status(&images);
++   frame_event(4, swapchain->frame_chain, call, *pSwapchainImageCount, 0, result);
++   return result;
+@@ -2323,2 +2350,7 @@
+-   return wsi_common_acquire_next_image2(device->physical->wsi_device,
++   VK_FROM_HANDLE(wsi_swapchain, chain, pAcquireInfo->swapchain);
++   uint64_t call = frame_event(5, chain->frame_chain, 0, chain->image_count, 0, 0);
++   VkResult result = wsi_common_acquire_next_image2(device->physical->wsi_device,
+                                          _device, pAcquireInfo, pImageIndex);
++   bool valid = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
++   frame_event(6, chain->frame_chain, call, valid, valid ? *pImageIndex : 0, result);
++   return result;
+@@ -2443,2 +2475,10 @@
+    struct vk_device *dev = queue->base.device;
++   uint64_t call = 0;
++   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
++      VK_FROM_HANDLE(wsi_swapchain, chain, pPresentInfo->pSwapchains[i]);
++      uint64_t event = frame_event(7, chain->frame_chain, call,
++                                   pPresentInfo->pImageIndices[i], i, 0);
++      if (!call)
++         call = event;
++   }
+    uint32_t current_frame = p_atomic_fetch_add(&dev->current_frame, 1);
+@@ -2910,1 +2950,3 @@
++      VK_FROM_HANDLE(wsi_swapchain, chain, pPresentInfo->pSwapchains[i]);
++      frame_event(8, chain->frame_chain, call, i, 0, results[i]);
+       if (pPresentInfo->pResults != NULL)
+@@ -2922,2 +2964,6 @@
++   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
++      VK_FROM_HANDLE(wsi_swapchain, chain, pPresentInfo->pSwapchains[i]);
++      frame_event(9, chain->frame_chain, call, i, 0, final_result);
++   }
+    return final_result;
+ }

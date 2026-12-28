@@ -6,12 +6,25 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import time
 
 HOME = Path("/home/steamos")
 STEAM = HOME / ".local/share/Steam"
 SELECTOR = ["/usr/share/deckard/select_steamvr.sh", "bin/linuxarm64/vrstartup"]
+TRACE = Path("/run/user/1000/frame-wsi")
+RECORD = struct.Struct("<7Qq")
+
+
+def trace_snapshot() -> None:
+    data = TRACE.read_bytes()
+    attempts = int.from_bytes(data[:8], "little")
+    print("TRACE-SLOTS", attempts, time.monotonic_ns(), time.time_ns())
+    for index, record in enumerate(RECORD.iter_unpack(data[8:]), 1):
+        if index <= attempts:
+            print("TRACE-SLOT", index, *record)
+    print("TRACE-END", attempts, flush=True)
 
 
 def running() -> set[str]:
@@ -68,7 +81,7 @@ def inspect_display() -> None:
         raise RuntimeError("No matching DRM extent")
 
 
-def main() -> None:
+def main(*, trace: bool = False) -> None:
     if (
         os.getuid() != 1000
         or Path.cwd() != HOME
@@ -81,6 +94,14 @@ def main() -> None:
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
     env = dict(os.environ, LD_PRELOAD="/run/sensors.so", PICO4_SLAM="0")
+    lead = TRACE.with_name("pico4-display-lead-us")
+    if trace:
+        keys = ("PICO4_FRAMES_AHEAD", "PICO4_VSYNC_LEAD_US", "PICO4_LAZY_DEPTH_CLEAR")
+        if tuple(env[k] for k in keys) != ("1", "5000", "1"):
+            raise RuntimeError("Unexpected pacing settings")
+        if os.path.lexists(lead):
+            raise RuntimeError("Stale lead file")
+        print("TRACE-START", time.monotonic_ns(), time.time_ns())
     with open("startup.log", "xb") as out:
         launch = subprocess.run(
             ["timeout", "-k", "5", "110", *SELECTOR],
@@ -90,6 +111,12 @@ def main() -> None:
             stderr=subprocess.STDOUT,
         )
     print("FRAME-STARTUP", launch.returncode)
+    if trace:
+        print(
+            "TRACE-RETURN",
+            time.monotonic_ns(),
+            lead.is_file() and lead.read_bytes() == b"5000\n",
+        )
     if "vrserver" in running():
         stop = subprocess.run(
             ["timeout", "-k", "4", "40", *SELECTOR, "-shutdown"],
@@ -122,4 +149,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if Path("/run/trace-display").exists():
+        with TRACE.open("xb") as output:
+            output.truncate(8 + 128 * RECORD.size)
+        try:
+            main(trace=True)
+        finally:
+            trace_snapshot()
+    else:
+        main()
