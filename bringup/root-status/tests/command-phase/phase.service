@@ -1,0 +1,8 @@
+[Service]
+Type=exec
+TimeoutSec=40
+ExecStartPre=/usr/bin/true
+ExecStartPre=/usr/bin/sh /run/phase pre
+ExecStart=/usr/bin/sh /run/phase main
+ExecStop=/usr/bin/sh /run/phase stop
+ExecStopPost=/usr/bin/sh /run/phase post
