@@ -20,7 +20,9 @@ original Xwaylands in a fixed order. `group` is the exact Steam `ControlGroup`.
   the caller observes command completion. Keep all original time limits,
   launch arguments and verdicts, including the 20-second packaged stop.
 - In `finally`, even on failure, call `finish()` once after the last available
-  drain/exit observation. Preserve any caller exception. Only the returned
+  drain/exit observation. Every recorded request gets a final display sample
+  even when trace setup fails. Setup failure closes any open pidfds and
+  reports `pidfds: unavailable`. Preserve any caller exception. Only the returned
   aggregate belongs in a separate bounded receipt; reject an oversized
   envelope rather than truncating it. Keep command status, unit result,
   original main and helper statuses, health stop-post, restarts, process

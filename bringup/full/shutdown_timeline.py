@@ -272,7 +272,8 @@ class Timeline:
                     raise ValueError("reuse")
             self.data.update(coverage="armed", selected=len(self.roles) - 4)
         except (OSError, ValueError, IndexError):
-            self.data["coverage"] = "setup"
+            # Pinning may have failed before the post-open identity check.
+            self.data.update(coverage="setup", pidfds="unavailable")
             self._close()
 
     def request(self) -> None:
@@ -329,12 +330,13 @@ class Timeline:
 
     def finish(self) -> Report:
         try:
+            if self.origin is not None:
+                self.sample()
             if (
                 self.owned
                 and self.origin is not None
                 and self.data["coverage"] == "armed"
             ):
-                self.sample()
                 (self.path / "tracing_on").write_text("0")
                 end = now()
                 self.data["end"] = end - self.origin

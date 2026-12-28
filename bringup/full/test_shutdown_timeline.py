@@ -262,10 +262,68 @@ class Shutdown(unittest.TestCase):
 
     def test_unsupported(self) -> None:
         t = observer()
-        with patch.object(t, "_pin", side_effect=ValueError):
+        with (
+            patch.object(t, "_pin", side_effect=ValueError),
+            patch.object(timeline, "identity", side_effect=PermissionError),
+            patch.object(timeline, "now", return_value=100),
+        ):
             t.arm()
             t.request()
-            self.assertEqual(t.finish(), {"coverage": "setup", "request": 0})
+            report = t.finish()
+        self.assertEqual(report["coverage"], "setup")
+        self.assertEqual(report["display_gap"], 0)
+        self.assertNotIn("display_changed_by", report)
+
+    def test_missing_event_and_failed_stop(self) -> None:
+        t = observer()
+        t.roles = ROLES
+        t.fds = {"main": 41, "helper": 42}
+        failure = RuntimeError("native stop failed")
+        report: timeline.Report = {}
+        with TemporaryDirectory() as tmp:
+            t.path = Path(tmp) / "instance"
+            # No events directory: the first event filter cannot be installed.
+            with (
+                patch.object(t, "_pin"),
+                patch.object(Path, "read_text", return_value="[mono]"),
+                patch.object(Path, "rmdir") as remove,
+                patch.object(timeline.os, "close") as close,
+                patch.object(timeline, "now", side_effect=[100, 120, 135]),
+                patch.object(
+                    timeline,
+                    "identity",
+                    side_effect=[
+                        (4, 0, "S"),
+                        (5, 0, "S"),
+                        (6, 0, "S"),
+                        (4, 0, "S"),
+                        (999, 0, "S"),
+                        (6, 0, "S"),
+                    ],
+                ),
+                self.assertRaises(RuntimeError) as raised,
+            ):
+                t.arm()
+                t.request()
+                try:
+                    t.command()
+                    self.assertNotIn("display_changed_by", t.data)
+                    raise failure
+                finally:
+                    report = t.finish()
+            self.assertIs(raised.exception, failure)
+            self.assertEqual(report["coverage"], "setup")
+            self.assertEqual(report["unavailable"], "signal_generate")
+            self.assertEqual(report["pidfds"], "unavailable")
+            self.assertEqual(report["display_samples"], 2)
+            self.assertEqual(report["display_changed_by"], 35)
+            self.assertEqual(report["command"], 20)
+            self.assertEqual([c.args for c in close.call_args_list], [(41,), (42,)])
+            self.assertFalse(t.fds)
+            self.assertFalse(t.owned)
+            remove.assert_called_once_with()
+            self.assertEqual((t.path / "tracing_on").read_text(), "0")
+            self.assertNotIn("cleanup", report)
 
     def test_generated_instance(self) -> None:
         with TemporaryDirectory() as tmp:
