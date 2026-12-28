@@ -37,6 +37,7 @@ def install() -> None:
     raw = Path("boot.plan").read_bytes()
     feed(0, Path("boot.img"), raw, bytes([11]) * 32, True)
     receipt = sha(raw).hex()
+    Path("boot.receipt").write_text(receipt)
     for capture, result in ((pin, ""), ("", receipt)):
         try:
             restore_plan(images, capture, media, result)
@@ -49,6 +50,16 @@ def install() -> None:
 if __name__ == "__main__" and Path("fixture-only").is_file():
     if sys.argv[1:] == ["prepare"]:
         prepare()
+    elif sys.argv[1:] == ["entry"]:
+        assert (
+            restore_plan(
+                Path.cwd() / "images",
+                Path("capture.pin").read_text(),
+                Path.cwd(),
+                Path("boot.receipt").read_text(),
+            )
+            == Path("return.plan").read_bytes()
+        )
     elif sys.argv[1:] == ["install"]:
         install()
     elif sys.argv[1:] == ["return"]:
