@@ -110,13 +110,16 @@ impl<'a> Operation<'a> {
             "wrong placement or extent",
         )?;
         require(digest(target, data)? == self.data, "userdata differs")?;
-        for (role, expected) in ROLES[1..].iter().zip(self.context[32..].chunks_exact(32)) {
+        for (role, expected) in ROLES[1..]
+            .iter()
+            .zip(self.context[32..].as_chunks::<32>().0)
+        {
             let row = claim
                 .rows
                 .iter()
                 .find(|p| p.role == *role)
                 .ok_or_else(invalid)?;
-            require(digest(target, row)? == expected, "companion differs")?;
+            require(digest(target, row)? == *expected, "companion differs")?;
         }
         let current = digest(target, boot)?;
         require(target.claim()? == *claim, "changed during verification")?;
