@@ -210,6 +210,10 @@ struct Session {
                     &wrapper, h == kLeft ? PICO4_BLEMCU_LEFT : PICO4_BLEMCU_RIGHT, t, &rel);
                 const auto flags = rel.relation_flags;
                 bool flagged = flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+#ifdef CTRACK_CANDIDATE
+                if (valid && int(flags) != (o.is_3dof ? 31 : 63))
+                    ++s.bad;
+#endif
                 if (std::string(name) == "left" && h == kRight && i >= 45)
                     shadow::visibility(t, o, valid, flags, st);
                 s.valid += valid;
@@ -259,6 +263,13 @@ struct Session {
                 s.conversion.add(actual, aim_truth(runner.pose_at(h, t).T_WM, xyz[h]));
                 if (score) {
                     auto target = aim_truth(poses[h], xyz[h]);
+#ifdef CTRACK_CANDIDATE
+                    if ((h == kRight && std::string(name) == "right" && i < 5) ||
+                        (actual.t - target.t).norm() >= .005 || angle(actual.q, target.q) >= 2)
+                        std::printf("query %s %c set=%d mm=%.6f deg=%.6f flags=%d lead_ns=%ld\n",
+                                    name, h ? 'R' : 'L', i, 1000*(actual.t-target.t).norm(),
+                                    angle(actual.q,target.q),int(flags),o.t_ns-t);
+#endif
                     auto sample = aim_truth(o.T_WM_unpredicted, xyz[h]);
                     s.motion.add(actual, target);
                     s.unpredicted.add(sample, target);

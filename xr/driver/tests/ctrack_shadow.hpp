@@ -45,7 +45,7 @@ static void validate(const std::vector<Call> &calls) {
             return prior + gain * (measurement - prior);
         };
         for (int j = 0; j < 3; ++j) {
-            position[j] = step(2 * j, position[j] + .002 * velocity[j], c.input.t[j], .1, noise);
+            position[j] = step(2 * j, position[j] + c.step * velocity[j], c.input.t[j], .1, noise);
             velocity[j] = step(2 * j + 1, velocity[j], c.v[j], .1, 0);
             rotation[j] = step(6 + j, rotation[j], increment[j], .5, .8 * noise);
         }
@@ -57,6 +57,7 @@ static void validate(const std::vector<Call> &calls) {
     }
 }
 
+#ifndef CTRACK_CANDIDATE
 // Same original prior velocity, Kalman gain and ramped measurement.
 // Initialization always advances 2 ms, including after reset. No clamp
 // or interpolation across skipped calls within one generation.
@@ -134,6 +135,7 @@ static void reference(const Window &w, const Window &nine) {
                matches(w.adjusted, 7.174, .406, 9) && matches(w.converted, 7.174, .406, 9) &&
                std::abs(nine.smoothing_delta.mm - 2.783) < .0005;
 }
+#endif
 struct ExposureState {
     int index;
     int64_t t;
@@ -197,6 +199,9 @@ static void right_window(const timing::Log &log) {
                 queries, accepted, optical, valid_positions, tracked_positions);
 }
 
+#ifdef CTRACK_CANDIDATE
+#include "ctrack_candidate.hpp"
+#else
 static void report(const timing::Log &left, const timing::Log &right, const timing::Log &both, Vec3 lever) {
     check(aligned && scored == 660 && strict == 655 && fresh == 660 && misses == 9 && samples.size() == 42);
     for (auto log : {&left, &right, &both})
@@ -248,4 +253,5 @@ static void report(const timing::Log &left, const timing::Log &right, const timi
     std::printf("peak_shift_mm=%.6f signed_error_change_mm=%+.6f..%+.6f improved=%d new_misses=%d\n", shift,
                 min_change, max_change, improved, new_misses);
 }
+#endif
 } // namespace shadow

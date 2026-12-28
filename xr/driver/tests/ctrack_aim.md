@@ -1,5 +1,47 @@
 # Offline CTrack Runner to aim
 
+## Disposable native estimator candidate
+
+Choose one mode per history. For the candidate use the same private scratch,
+models and pinned sources as below, with the fourth argument:
+
+```bash
+bash xr/driver/tests/ctrack_aim.sh "$packages" "$monado/src/xrt" "$calibration/controllers" --candidate
+```
+
+`ctrack_candidate.py` changes the estimator in the disposable archive before
+compilation. The candidate runs the actual `ControllerFusion` and
+`HighFreqSmoother`. Its outputs become available to subsequent estimator
+steps, including `last_good_`, the plausibility check and initialization's
+near-known-position test. The three-argument mode retains the fixed reference
+and offline comparison below. Neither mode changes the packages checkout.
+
+For consecutive moving 6DoF updates, advance position by the prior velocity
+times the interval between unpredicted source timestamps. Consume the previous
+timestamp on entry to each IMU call. Only successful moving 6DoF updates
+leave one for the next call. This breaks continuity on rejected input,
+stillness, strike and fallback. A missing predecessor or a nonpositive
+interval gives zero velocity advance, while the measurement update still
+runs. The same applies beyond the existing `one_step` high-rate maximum
+(30 ms); `check_abnormal` independently rejects steps beyond the default
+35 ms IMU limit. No sample counter exists here to detect a silently missing
+record inside the accepted source-time interval.
+
+Initialization and resets retain the original 2 ms transition from the
+newly seeded state. A moving 3DoF fallback retains its original transition
+but cannot supply the next 6DoF predecessor. The measurement horizon,
+confidence, covariance, velocity update, rotation, flags and prediction
+stamp keep their original rules.
+
+Direct controls precede model loading. The independent recurrence checks
+all nine channels using the observed step. The source schedule separately
+checks each step against the actual preceding input and reset generation.
+Report the original scoring windows, continuous tracked-position count,
+restoration errors and right-hand return from stillness separately.
+A successful candidate exit covers the inherited deterministic gates only;
+the five stationary position-untracked queries remain visible. No inference
+about device cadence, scheduling or release suitability follows.
+
 ## Same-input timing comparison
 
 Use the command below once for both the reference and the shadow. The
