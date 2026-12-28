@@ -230,6 +230,27 @@ horizontal direction, nearest sampling and bilinear mixing of encoded
 values. Include the margins in the geometry check. Keep the criteria
 fixed if a control fails.
 
+Keep all three phases in one run. Discard every comparison from an invalid
+decoder, even when individual decodes appeared to succeed. A static match
+alone leaves freshness unqualified. Do not combine phases from different
+boots or use a moving title to stand in for the chart transition.
+
+To investigate a stale delivery, record guest monotonic times at
+`XPutImage`, `XSync` return, each drawable read, screenshot request,
+command return and PNG completion. Keep the four-second interval after
+each sync; redraw the same phase for each attempt. Compare every patch
+delivery directly to the previous phase in memory. Record X input focus
+separately from compositor selection. None of these clocks identifies
+the exact frame sampled by the screenshot worker.
+
+In the isolated guest only, Gamescope's GPUVis `damage_win` and
+`pushing wait for commit` markers carry XIDs. Check for a matching XID
+on the other Xwayland before attributing either. Join `commit … done`
+to a queued ID. Use the monotonic trace clock, check each CPU for losses
+and establish marker coverage before interpreting any gaps. Completion
+indicates availability; the marker does not identify the pixels actually
+composed. Keep only the reduced timing evidence.
+
 #### Separate title comparison
 
 Only after calibration, use a fresh independent copy of the same installed
