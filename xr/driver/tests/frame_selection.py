@@ -9,6 +9,7 @@ import re
 import runpy
 import struct
 import subprocess
+import threading
 import time
 
 HOME = Path("/home/steamos")
@@ -16,6 +17,62 @@ STEAM = HOME / ".local/share/Steam"
 SELECTOR = ["/usr/share/deckard/select_steamvr.sh", "bin/linuxarm64/vrstartup"]
 TRACE = Path("/run/user/1000/frame-wsi")
 RECORD = struct.Struct("<7Qq")
+MOTION = Path("/run/frame-motion")
+ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
+
+
+def motion_value(path: Path) -> str:
+    try:
+        value = json.loads(path.read_bytes())["steamvr"]["motionSmoothing"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    return str(value).lower() if type(value) is bool else "unknown"
+
+
+def prepare_motion(home: Path, choice: str) -> Path:
+    registry = json.loads((home / ".config/openvr/openvrpaths.vrpath").read_bytes())
+    config = home / ".local/share/Steam/config"
+    if registry["config"] != [str(config)] or registry["runtime"] != ["/opt/steamvr"]:
+        raise ValueError("Unexpected OpenVR paths")
+    path = config / "steamvr.vrsettings"
+    data = path.read_bytes()
+    key = b'"motionSmoothing" : false'
+    if (
+        choice not in ("false", "true")
+        or data.count(key) != 1
+        or motion_value(path) != "false"
+    ):
+        raise ValueError("Expected the original PICO motion setting")
+    if choice == "true":
+        path.write_bytes(data.replace(key, b'"motionSmoothing" : true'))
+    if motion_value(path) != choice:
+        raise ValueError("Motion setting mismatch")
+    return path
+
+
+def sample_motion(done: threading.Event) -> None:
+    # Sample only the actual compositor. An unreadable or short-lived mapping
+    # is not negative evidence. Keep reporting out of the command wait path.
+    samples = capped = 0
+    seen = set()
+    while not done.wait(0.1):
+        for exe in Path("/proc").glob("[0-9]*/exe"):
+            if exe.parent.name in seen:
+                continue
+            try:
+                if str(exe.readlink()) != "/opt/steamvr/bin/linuxarm64/vrcompositor":
+                    continue
+                with exe.with_name("maps").open("rb") as f:
+                    data = f.read(1024 * 1024)
+            except OSError:
+                continue
+            if len(data) == 1024 * 1024:
+                capped += 1
+            samples += 1
+            if ARCTURUS + b"\n" in data:
+                seen.add(exe.parent.name)
+                print("MOTION-MAPPED", exe.parent.name, time.monotonic_ns())
+    print("MOTION-SAMPLES", samples, "capped", capped)
 
 
 def trace_snapshot() -> None:
@@ -100,6 +157,13 @@ def main(*, trace: bool = False) -> None:
     ):
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
+    motion = None
+    if trace and MOTION.exists():
+        motion = prepare_motion(HOME, MOTION.read_text().strip())
+        print("MOTION-VALUE before", motion_value(motion))
+        done = threading.Event()
+        observer = threading.Thread(target=sample_motion, args=(done,), daemon=True)
+        observer.start()
     env = dict(os.environ, LD_PRELOAD="/run/sensors.so", PICO4_SLAM="0")
     lead = TRACE.with_name("pico4-display-lead-us")
     if trace:
@@ -138,12 +202,22 @@ def main(*, trace: bool = False) -> None:
         print("FRAME-SHUTDOWN", stop.returncode)
     time.sleep(4)
     mark("snapshot")
+    if motion:
+        done.set()
+        observer.join()
+        print("MOTION-VALUE after", motion_value(motion))
+    extra = (
+        r"|CVPMotion|Arcturus|motion.?smoothing|motion.?estimation|steamvr\.vrsettings"
+        if motion
+        else ""
+    )
     pattern = re.compile(
         r"DIRECT-WSI|FIXTURE SSC|Window Bounds|display frequency|4320|"
         r"direct (mode|display)|selected display|HMD swapchain|WSI|"
         r"Invalid device|SM8650|SM8250|fatal|compositor.*(exit|connect)|"
         r"VR_Init error|IPC|307|Graceful exit|HmdNotFound|vrcompositor.*pid|"
-        r"refresh rate|displayfrequency|platform|linux,dummy-virt|failed to load",
+        r"refresh rate|displayfrequency|platform|linux,dummy-virt|failed to load"
+        + extra,
         re.IGNORECASE,
     )
     logs = STEAM / "logs"
