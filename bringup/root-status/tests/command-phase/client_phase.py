@@ -110,7 +110,7 @@ def _stamp(date: str, fraction: str) -> tuple[int, int]:
     dt = datetime.strptime(date, "%a %b %d %Y %H:%M:%S").replace(tzinfo=timezone.utc)
     if dt.strftime("%a") != date[:3]:
         raise ValueError
-    quantum = 10 ** (6 - len(fraction))
+    quantum = {3: 1000, 4: 100, 5: 10, 6: 1}[len(fraction)]
     return int(dt.timestamp()) * 1_000_000 + int(fraction) * quantum, quantum
 
 
