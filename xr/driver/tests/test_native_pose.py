@@ -207,6 +207,8 @@ class NativePoseTest(unittest.TestCase):
             check(fixes)
             with self.assertRaisesRegex(RuntimeError, "measurement count"):
                 check(fixes[:-1])
-            trace[3][-1] -= 1
+            timestamp = trace[3][-1]
+            assert isinstance(timestamp, int)
+            trace[3][-1] = timestamp - 1
             with self.assertRaisesRegex(RuntimeError, "scheduled timestamp"):
                 check(fixes)
