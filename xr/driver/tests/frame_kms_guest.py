@@ -254,6 +254,7 @@ def boot(
         raise ValueError("Use a regular Frame Btrfs image and simple private path")
     if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
         raise ValueError("SteamRT needs a disposable server-only home image")
+    prestop = direct == "pico-trace" and (inputs / "board/run/frame-prestop").exists()
     archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico, haptics)
     cmd = [
         "qemu-system-aarch64",
@@ -348,7 +349,7 @@ def boot(
 
             trace = runpy.run_path(str(HERE / "frame_trace.py"))
             trace["report"](lines)
-            if (inputs / "board/run/frame-prestop").exists():
+            if prestop:
                 trace["check_prestop"](lines)
         check_selection(lines)
         print(

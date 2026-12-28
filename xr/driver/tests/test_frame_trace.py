@@ -3,8 +3,12 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+import frame_kms_guest
 from frame_trace import check_prestop, decode, report
 
 
@@ -69,6 +73,59 @@ def observed() -> list[bytes]:
 
 
 class TraceTests(unittest.TestCase):
+    def test_mode_survives_marker_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rootfs-A").touch()
+            marker = root / "board/run/frame-prestop"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            rows = [*observed(), b"FRAME finish 0", b"FRAME-SELECTION-END"]
+            rows[21] = rows[21].replace(b"9 118", b"9 15000000202")
+            with (
+                patch.object(
+                    frame_kms_guest, "initramfs", side_effect=lambda *_: marker.unlink()
+                ),
+                patch.object(frame_kms_guest.subprocess, "Popen") as process,
+                self.assertRaisesRegex(ValueError, "pre-stop trial"),
+            ):
+                guest = process.return_value.__enter__.return_value
+                guest.stdout = [line + b"\n" for line in rows]
+                guest.wait.return_value = 0
+                frame_kms_guest.boot(root, root, False, root / "serial", "pico-trace")
+
+    def test_single_chain(self) -> None:
+        rows = [s.replace(b"42 1 16 ", b"42 1 11 ") for s in observed()]
+        decode(rows)
+        with self.assertRaisesRegex(ValueError, "ordinal"):
+            check_prestop(rows)
+        for old, new in (
+            (b"14 5 114 42 1 14 4", b"14 5 114 42 1 14 5"),
+            (b"21000000000", b"19999999999"),
+        ):
+            with self.assertRaises(ValueError):
+                check_prestop([s.replace(old, new) for s in observed()])
+        check_prestop([s.replace(b"21000000000", b"20000000000") for s in observed()])
+
+    def test_empty_polls(self) -> None:
+        for result in (1, 2, -4):
+            rows = observed()
+            rows[3] = rows[3].replace(b"SLOTS 18", b"SLOTS 20")
+            rows[22:23] = [
+                b"TRACE-SLOT 19 5 119 42 1 19 4 0 0",
+                f"TRACE-SLOT 20 6 120 42 1 19 0 0 {result}".encode(),
+                b"TRACE-END 20",
+            ]
+            if result < 0:
+                with self.assertRaises(ValueError):
+                    check_prestop(rows)
+            else:
+                with redirect_stdout(StringIO()) as out:
+                    check_prestop(rows)
+                self.assertIn("successes: 2 2 matched cycles: 2", out.getvalue())
+                with self.assertRaisesRegex(ValueError, "Empty poll"):
+                    check_prestop([s.replace(b"1 19 0 0", b"1 19 1 0") for s in rows])
+
     def test_pre_stop(self) -> None:
         check_prestop(observed())
         for old, new in (

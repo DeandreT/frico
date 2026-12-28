@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from frame_selection import check_package, motion_value, prepare_motion
+from frame_selection import check_package, motion_choice, motion_value, prepare_motion
 
 
 class Motion(unittest.TestCase):
@@ -23,6 +23,18 @@ class Motion(unittest.TestCase):
         )
         self.seed = b'{"steamvr":{"motionSmoothing" : false,"other":false}}\n'
         self.path.write_bytes(self.seed)
+
+    def test_control_marker(self) -> None:
+        marker = self.home / "motion"
+        package = self.home / "package"
+        package.touch()
+        for data in ("false", "false\n"):
+            marker.write_text(data)
+            self.assertEqual(motion_choice(marker, package, observe=True), "false")
+        marker.write_text("true")
+        with self.assertRaises(ValueError):
+            motion_choice(marker, package, observe=True)
+        self.assertEqual(motion_choice(marker, package, observe=False), "true")
 
     def test_pair(self) -> None:
         self.assertEqual(prepare_motion(self.home, "false"), self.path)

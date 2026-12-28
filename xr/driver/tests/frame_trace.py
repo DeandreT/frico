@@ -97,6 +97,8 @@ def check_prestop(lines: list[bytes]) -> None:
     start = clocks[b"returned"][2]
     end = int(one(b"FRAME-PRESTOP")[1])
     stop = clocks.get(b"shutdown", (end,))[0]
+    if int(one(b"TRACE-SLOTS")[2]) < clocks[b"snapshot"][2]:
+        raise ValueError("Trace ends before snapshot")
     if not start + 15_000_000_000 <= end <= stop <= clocks[b"snapshot"][0]:
         raise ValueError("Short or misordered observation")
     print(
@@ -126,15 +128,27 @@ def check_prestop(lines: list[bytes]) -> None:
     acquisitions = presents = paired = 0
     chain_results = {}
     calls = {}
+    image_count = None
     for e in events:
         if e.chain != 1:
             raise ValueError("Unexpected swapchain")
         if e.kind in (1, 3, 5, 7):
+            if e.call != e.slot:
+                raise ValueError("Reused single-chain ordinal")
+            if e.kind == 5 and e.x != image_count:
+                raise ValueError("Acquire count differs from created swapchain")
             calls[e.call] = e
             continue
         entry = calls[e.call]
         if e.ns < entry.ns or (e.kind in (8, 9) and e.x != entry.y):
             raise ValueError("Misordered or mismatched result")
+        if e.kind == 2 and e.result == 0:
+            image_count = e.x
+        if e.kind == 6 and e.result in (1, 2):  # VK_NOT_READY, VK_TIMEOUT
+            if e.x or e.y:
+                raise ValueError("Empty poll reported an image")
+            del calls[e.call]
+            continue
         if e.result and not (e.kind == 4 and e.result == 5):
             failures.append(f"call {e.call} kind {e.kind} result {e.result}")
         if e.kind == 8:
@@ -142,7 +156,7 @@ def check_prestop(lines: list[bytes]) -> None:
             continue
         del calls[e.call]
         if e.kind == 6:
-            if e.x != 1 or e.y >= entry.x or e.y in acquired:
+            if e.x != 1 or not 0 <= e.y < entry.x or e.y in acquired:
                 failures.append("invalid acquisition")
             if e.result == 0 and e.x:
                 acquired[e.y] = (entry.ns, e.ns)

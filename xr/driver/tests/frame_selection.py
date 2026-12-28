@@ -165,6 +165,13 @@ def inspect_display() -> None:
         raise RuntimeError("No matching DRM extent")
 
 
+def motion_choice(marker: Path, package: Path, *, observe: bool) -> str | None:
+    choice = marker.read_text().strip() if marker.exists() else None
+    if observe and not (package.is_file() and choice == "false"):
+        raise ValueError("Expected PICO selection and false control")
+    return choice
+
+
 def main(*, trace: bool = False) -> None:
     clocks: dict[str, tuple[int, int, int]] = {}
 
@@ -184,11 +191,10 @@ def main(*, trace: bool = False) -> None:
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
     observe = trace and PRESTOP.exists()
-    if observe and not (PACKAGE.is_file() and MOTION.read_bytes() == b"false\n"):
-        raise ValueError("Expected PICO selection and false control")
+    choice = motion_choice(MOTION, PACKAGE, observe=observe) if trace else None
     motion = None
-    if trace and MOTION.exists():
-        motion = prepare_motion(HOME, MOTION.read_text().strip())
+    if choice is not None:
+        motion = prepare_motion(HOME, choice)
         print("MOTION-VALUE before", motion_value(motion))
         if PACKAGE.exists():
             check_package(Path("/opt/steamvr"), motion)
