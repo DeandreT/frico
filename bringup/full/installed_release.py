@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: MIT
 """One offline storage-only boot from a fresh private installed pair."""
 
+from collections.abc import Callable
 import fcntl
 from io import BufferedIOBase
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import struct
 import subprocess
 import threading
+from typing import Any
 from uuid import UUID
 
 import installed_witness as witness
@@ -39,6 +42,7 @@ MARKS = {
 def command(fd: int) -> list[str]:
     return [
         "qemu-system-aarch64",
+        "-S",
         "-no-user-config",
         "-nodefaults",
         "-machine",
@@ -115,36 +119,55 @@ def reference_errors(marks: list[str]) -> list[str]:
     return errors
 
 
-def monitor(
-    stream: BufferedIOBase, cpus: set[int], events: list[dict[str, object]]
-) -> bool:
-    """Keep interleaved events and read through EOF after the final response."""
+def request(
+    stream: BufferedIOBase, events: list[dict[str, object]], name: str
+) -> dict[str, Any] | list[dict[str, Any]]:
+    stream.write(json.dumps({"execute": name, "id": name}).encode() + b"\n")
+    stream.flush()
+    while True:
+        message = json.loads(stream.readline(65536))
+        if "event" in message:
+            events.append(message)
+            continue
+        if message.get("id") != name or "return" not in message:
+            raise ValueError("QMP response")
+        return message["return"]
+
+
+def prelaunch(stream: BufferedIOBase, events: list[dict[str, object]]) -> bool:
     if "QMP" not in json.loads(stream.readline(65536)):
         return False
-    results = {}
-    for name in (
-        "qmp_capabilities",
-        "query-status",
-        "query-cpus-fast",
-        "query-memory-size-summary",
-    ):
-        stream.write(json.dumps({"execute": name, "id": name}).encode() + b"\n")
-        stream.flush()
-        while True:
-            message = json.loads(stream.readline(65536))
-            if "event" in message:
-                events.append(message)
-                continue
-            if message.get("id") != name or "return" not in message:
-                return False
-            results[name] = message["return"]
-            break
-    vcpus = results["query-cpus-fast"]
+    if request(stream, events, "qmp_capabilities") != {}:
+        return False
+    status = request(stream, events, "query-status")
+    return (
+        isinstance(status, dict)
+        and status["status"] == "prelaunch"
+        and status["running"] is False
+    )
+
+
+def monitor(
+    stream: BufferedIOBase,
+    cpus: set[int],
+    events: list[dict[str, object]],
+    verify: Callable[[], bool],
+) -> bool:
+    """Resume only after a complete observation; retain events through EOF."""
+    if not prelaunch(stream, events) or not verify():
+        return False
+    if request(stream, events, "cont") != {}:
+        return False
+    status = request(stream, events, "query-status")
+    vcpus = request(stream, events, "query-cpus-fast")
+    if not isinstance(vcpus, list):
+        return False
     tids = {c["thread-id"] for c in vcpus}
-    memory = results["query-memory-size-summary"]
+    memory = request(stream, events, "query-memory-size-summary")
     valid = (
-        results["qmp_capabilities"] == {}
-        and results["query-status"]["running"] is True
+        isinstance(status, dict)
+        and isinstance(memory, dict)
+        and status["running"] is True
         and len(vcpus) == 4
         and {c["cpu-index"] for c in vcpus} == set(range(4))
         and len(tids) == 1
@@ -164,13 +187,19 @@ def boot(identity: UUID) -> list[str]:
     marks: list[str] = []
     events: list[dict[str, object]] = []
     ready = None
+    executable = shutil.which("qemu-system-aarch64")
+    if executable is None:
+        raise RuntimeError("emulator unavailable")
+    image = os.stat(executable)
     control, peer = socket.socketpair()
     argv = command(peer.fileno())
+    first = None
     with (
         control,
         peer,
         subprocess.Popen(
             argv,
+            executable=executable,
             pass_fds=(peer.fileno(),),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -178,8 +207,12 @@ def boot(identity: UUID) -> list[str]:
         ) as vm,
     ):
         peer.close()
-        spawn = witness.sample(vm.pid, argv, cpus)
-        print("spawn", spawn, flush=True)
+
+        def verify() -> bool:
+            nonlocal first
+            first = witness.observe(vm.pid, argv, cpus, image)
+            print("prelaunch", first, flush=True)
+            return first.valid()
 
         def expire() -> None:
             marks.append("reserve")
@@ -193,7 +226,7 @@ def boot(identity: UUID) -> list[str]:
                 if tag:
                     marks.append(tag)
                     if tag == "tree" and ready is None:
-                        ready = witness.sample(vm.pid, argv, cpus)
+                        ready = witness.observe(vm.pid, argv, cpus, image)
                         print("ready", ready, flush=True)
                     print(tag, flush=True)
 
@@ -201,16 +234,20 @@ def boot(identity: UUID) -> list[str]:
         reader = threading.Thread(target=console)
         timer.start()
         reader.start()
+        profile = False
         try:
             with control.makefile("rwb") as stream:
-                profile = monitor(stream, cpus, events)
+                profile = monitor(stream, cpus, events, verify)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             profile = False
         finally:
+            if not profile:
+                vm.kill()
             status = vm.wait()
             timer.cancel()
             reader.join()
-    errors = witness.launch_errors(spawn, ready)
+    errors = witness.boundary_errors(first, ready)
+    print("launch", errors, flush=True)
     if not profile:
         errors.append("qmp-profile-or-stream")
     errors += reference_errors(marks)

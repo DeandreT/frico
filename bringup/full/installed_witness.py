@@ -15,6 +15,10 @@ from uuid import UUID
 class Sample:
     argv: str
     affinity: str
+    expected: int = 0
+    argc: int | None = None
+    octets: int | None = None
+    prefix: bool | None = None
 
 
 def arguments(data: bytes, expected: list[str]) -> str:
@@ -33,15 +37,81 @@ def arguments(data: bytes, expected: list[str]) -> str:
 
 def sample(pid: int, expected: list[str], cpus: set[int]) -> Sample:
     """Use the unreaped child PID. Check affinity even if cmdline failed."""
+    argc = octets = prefix = None
     try:
-        argv = arguments((Path("/proc") / str(pid) / "cmdline").read_bytes(), expected)
+        data = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+        argv = arguments(data, expected)
+        octets = len(data)
+        if not data or data.endswith(b"\0"):
+            argc = data.count(b"\0")
+        wanted = b"".join(os.fsencode(arg) + b"\0" for arg in expected)
+        prefix = 0 < octets < len(wanted) and wanted.startswith(data)
     except OSError as exc:
         argv = f"read-errno-{exc.errno}"
     try:
         affinity = "match" if os.sched_getaffinity(pid) == cpus else "mismatch"
     except OSError as exc:
         affinity = f"read-errno-{exc.errno}"
-    return Sample(argv, affinity)
+    return Sample(argv, affinity, len(expected), argc, octets, prefix)
+
+
+@dataclass(frozen=True)
+class Observation:
+    sample: Sample
+    pid: int
+    start_ticks: int | None
+    child: str
+    image: str
+
+    def valid(self) -> bool:
+        return (
+            self.child
+            == self.image
+            == self.sample.argv
+            == self.sample.affinity
+            == "match"
+            and self.start_ticks is not None
+        )
+
+
+def observe(
+    pid: int, argv: list[str], cpus: set[int], image: os.stat_result
+) -> Observation:
+    """Keep the direct child unreaped through both samples. Never log proc data."""
+    result = sample(pid, argv, cpus)
+    proc = Path("/proc") / str(pid)
+    ticks = None
+    try:
+        # stat fields 4 and 22; comm may itself contain spaces and parentheses.
+        fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        ticks = int(fields[19])
+        child = "match" if int(fields[1]) == os.getpid() else "wrong-parent"
+    except OSError as exc:
+        child = f"read-errno-{exc.errno}"
+    except (IndexError, ValueError):
+        child = "invalid-stat"
+    try:
+        same = os.path.samestat(image, (proc / "exe").stat())
+        binary = "match" if same else "mismatch"
+    except OSError as exc:
+        binary = f"read-errno-{exc.errno}"
+    return Observation(result, pid, ticks, child, binary)
+
+
+def boundary_errors(first: Observation | None, ready: Observation | None) -> list[str]:
+    errors = []
+    for phase, point in (("prelaunch", first), ("ready", ready)):
+        if point is None:
+            errors.append(f"{phase}-missing")
+        elif not point.valid():
+            errors.append(f"{phase}-invalid")
+    if (
+        first
+        and ready
+        and (first.pid, first.start_ticks) != (ready.pid, ready.start_ticks)
+    ):
+        errors.append("child-changed")
+    return errors
 
 
 def launch_errors(spawn: Sample, ready: Sample | None) -> list[str]:

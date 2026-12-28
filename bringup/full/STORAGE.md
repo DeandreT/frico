@@ -270,10 +270,15 @@ from that workspace under the intended CPU affinity.
 
 The reduced service verifies both home binds and the read-only loop backing
 device around the existing user and overlay writes. It requests an ordinary
-reboot. The host samples the child at launch and at first verity construction,
-checks the QMP worker configuration and consumes events through disconnect.
-Only the early empty argument read can be superseded by the required complete
-sample. The target ext4 message marks entry to teardown. The host uses
+reboot. Start QEMU with `-S` and the inherited QMP socket. After capability
+negotiation, require a stopped `prelaunch` state. Check the direct child's
+executable against the resolved binary, its parent, exact argument vector
+and affinity before sending `cont`. Repeat at first verity construction,
+requiring the same PID and start ticks. Neither sample may be empty.
+Record counts and classifications only. A proper byte prefix describes the
+read, not its cause. A later match cannot clear a failed check.
+Verify running state and the worker configuration after resume and consume
+events through disconnect. The target ext4 message marks entry to teardown. The host uses
 `libext2fs.so.2` to read the internal journal directly at the disk partition
 offset, then checks the detached view with `dumpe2fs` and `e2fsck -fn`.
 Check both results even when console, reset or process observations fail.
