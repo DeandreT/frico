@@ -240,3 +240,25 @@ if grep -qw needs_recovery "$phase.header"; then exit 1; fi
 Do not repair the copy or count journal replay on the next start as a
 clean shutdown. `e2fsck -fn` can skip journal recovery and exit zero even
 when the superblock still advertises `needs_recovery`.
+
+### Reduced installed shutdown diagnostic
+
+Use `installed_release.py` only in a fresh private Linux guest workspace on a
+filesystem supporting range clones. Generate the 16 GiB `local/state.ext4`
+and `local/state.spec` pair above. Use the normal installed layers and the
+same state spec for the guest ramdisk. Add `release-fixture` and only
+`usr/lib/frico/check-storage` from `storage-fixture`; omit its forced poweroff
+unit. Supply the matching ARM64 `Image` and `ram` with the `/guest-start`
+module prelude. Run `python3 -B /path/to/bringup/full/installed_release.py`
+from that workspace under the intended CPU affinity.
+
+The reduced service verifies both home binds and the read-only loop backing
+device around the existing user and overlay writes. It requests an ordinary
+reboot. The host samples the child at launch and at first verity construction,
+checks the QMP worker configuration and consumes events through disconnect.
+Only the early empty argument read can be superseded by the required complete
+sample. The target ext4 message marks entry to teardown. The host uses
+`libext2fs.so.2` to read the internal journal directly at the disk partition
+offset, then checks the detached view with `dumpe2fs` and `e2fsck -fn`.
+Check both results even when console, reset or process observations fail.
+Never restart from the disk or replay its journal to qualify the result.
