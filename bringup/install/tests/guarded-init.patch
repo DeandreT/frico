@@ -1,0 +1,20 @@
+--- a/src/storage.rs
++++ b/src/storage.rs
+@@ -102,6 +102,17 @@
+         "invalid state specification",
+     )?;
+     let disk = partition(uuid)?;
++    // Synthetic 64 MiB ext4 + one reserved 4 KiB unit + nonzero tail.
++    // Never package this variant for any other layout or a physical target.
++    require(
++        fs::read_to_string("/proc/cmdline")?.split_whitespace()
++            .any(|arg| arg == "frico.fixture=interrupted"),
++        "guest fixture only",
++    )?;
++    let mut unit = [0; 4096];
++    File::open(&disk)?.read_exact_at(&mut unit, 64 << 20)?;
++    require(unit == [b'G'; 4096], "generated return excluded")?;
++    eprintln!("generated guard admitted");
+     mount(
+         &disk,
+         "/ram",

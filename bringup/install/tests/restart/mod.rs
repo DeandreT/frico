@@ -8,6 +8,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::io::Write;
 
+mod guard;
+
 #[derive(Clone, Copy)]
 struct Unit {
     board: u8,
