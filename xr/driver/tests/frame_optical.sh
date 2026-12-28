@@ -34,6 +34,7 @@ git -C "$repo" show "$old:xr/driver/tests/pico_sensors.c" >fixture/pico_sensors.
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_optical.patch"
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_tail.patch"
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_primer.patch"
+patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_icount.patch"
 python3 -B - <<'PY'
 from pathlib import Path
 import hashlib

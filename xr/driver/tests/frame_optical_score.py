@@ -319,6 +319,28 @@ def observer(console: str) -> str:
     return text
 
 
+def profile(
+    machine: list[int], samples: Rows, bracket: int, origin: int, epoch: int
+) -> tuple[int, int, int]:
+    require(machine == [19_200_000, 4], "guest counter frequency or CPU count")
+    (before, tick, after), (end_before, end_tick, end_after) = samples
+    require(
+        0 < before <= after < end_before <= end_after
+        and 0 < tick < end_tick
+        and after - before == bracket
+        and origin == (before + after) // 2 + 250 * MS
+        and epoch == tick + 4_800_000,
+        "epoch or counter brackets",
+    )
+    # Interval in which the two monotonic reads of the counter occurred.
+    # Compare integer conversions; do not use this diagnostic to retime input.
+    return (
+        end_before - after,
+        end_tick * 625 // 12 - tick * 625 // 12,
+        end_after - before,
+    )
+
+
 def clocks(
     epoch: int, raw: Rows, sof: Rows, records: Rows, frames: Rows
 ) -> tuple[list[int], list[int]]:
@@ -376,6 +398,13 @@ def controls() -> None:
         for i in range(251)
         for h in range(2)
     ]
+    sample = [[100, 12, 106], [1100, 31, 1107]]
+    args = (sample, 6, 250000103, 4800012)
+    require(profile([19200000, 4], *args) == (994, 989, 1007), "counter diagnostic")
+    reject(lambda: profile([24000000, 4], *args))
+    reject(lambda: profile([19200000, 2], *args))
+    reject(lambda: profile([19200000, 4], sample, 5, 250000103, 4800012))
+    reject(lambda: profile([19200000, 4], sample, 6, 250000103, 4800013))
     payload = "a5" * WIRE.size
     suffix = "[   13.675916] platform gpio-keys: deferred probe pending: gpio-keys: failed to get gpio"
     capture = (
@@ -569,6 +598,17 @@ def score(path: str, models: str) -> None:
     )
     frames = rows("LED")
     (epoch,) = one("EPOCH")
+    machine, samples = one("PROFILE"), rows("CLOCK")
+    bounds = profile(machine, samples, bracket, origin, epoch)
+    print(
+        "Guest Hz/CPUs",
+        machine,
+        "brackets ns",
+        bracket,
+        samples[1][2] - samples[1][0],
+        "elapsed lower/counter/upper ns",
+        bounds,
+    )
     offsets, centres = clocks(epoch, rows("RADIO"), rows("SOF"), records + tail, frames)
     print(
         "Raw clock verified; radio/camera residual transitions ns",
@@ -652,6 +692,8 @@ def score(path: str, models: str) -> None:
         if not 0 <= t < 1000 * MS:
             counts[h]["outside"] += 1
             continue
+        if s and lookup[s][1] == 1000 * h + 100:
+            times[h].setdefault("selected_101", t)
         if s and lookup[s][1] >= 1000 * h + 100:
             times[h].setdefault("selected_101_or_later", t)
         if 500 * MS + 250000 * h <= cb - origin < 1000 * MS:

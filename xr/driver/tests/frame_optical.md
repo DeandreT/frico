@@ -1,4 +1,4 @@
-# Stationary optical acquisition after an isolated code primer
+# Stationary optical acquisition on a fixed instruction clock
 
 Use an isolated private directory with the exact combined `driver_monado.so`,
 `Image`, `frame/usr/lib` from the verified Frame closure, the two pinned
@@ -25,6 +25,20 @@ The latter checks direct and forwarded prediction, including a nonzero
 startup term, before provider initialization. No loader binding trace
 is enabled; ignore the inherited debug-log counters for opens and bindings.
 Use the complete maps and loader snapshots for residency.
+
+This comparison keeps [the primed fixture](https://github.com/DeandreT/frico/pull/945)
+and uses `-accel tcg,thread=single -icount shift=0,align=off,sleep=off`.
+Keep four `max` CPUs, `cntfrq=19200000`, GICv3, 1536 MiB and no NIC.
+The launcher reads back the running QEMU argument vector. It bounds one
+boot through power-off at 200 host seconds. After the settled snapshot
+the guest reports its online CPU count, CNTFRQ, the original counter
+bracket and a second bracket. Compare elapsed converted counter time
+with the bounds from both monotonic read pairs. This diagnostic never
+changes a timestamp or the exact cadence gate.
+
+Interpret `WORK` elapsed values in guest virtual time. The thread CPU
+field records guest scheduler accounting only. It cannot measure host
+translation costs, establish cache reuse or predict physical throughput.
 
 The activated case forks while single-threaded, after resolving the
 plugin symbols and before opening the measured streams, creating the
