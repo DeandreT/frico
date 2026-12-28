@@ -219,7 +219,73 @@ def seat(prior: Seat | None = None) -> Seat:
     )
     check(prior is None or prior == current, "seat-generation")
     log("seat-verified", pid, "xwaylands", *servers)
+    for server in servers:
+        names = [a for a in arguments(server) if a in (":0", ":1")]
+        log("xwayland-display", server, names[0] if len(names) == 1 else "unknown")
     return current
+
+
+def original_pass(seconds: float, generation: int) -> bool:
+    check(0 <= seconds <= 760, "visual-duration")
+    if seconds < 90:
+        return False
+    if generation != 1:
+        log("diagnostic-only", generation, round(seconds, 3))
+        raise RuntimeError("original-discontinuity")
+    return True
+
+
+def survivors(group: Path) -> None:
+    """Sample only the stopped unit and its descendants; never emit command lines."""
+    roles = {
+        "steam",
+        "steamwebhelper",
+        "steam-runtime-launcher-service",
+        "pressure-vessel-wrap",
+        "bwrap",
+        "reaper",
+        "bash",
+        "sh",
+    }
+    todo = [group]
+    groups = tasks = 0
+    try:
+        while todo and groups < 16:
+            path = todo.pop()
+            groups += 1
+            with (path / "cgroup.procs").open() as stream:
+                for row in stream:
+                    if tasks >= 32:
+                        log("residual-limit")
+                        return
+                    tasks += 1
+                    pid = int(row)
+                    try:
+                        before = status(pid)
+                        exe = Path(os.readlink(process(pid) / "exe")).name
+                        after = status(pid)
+                        if before[19] == after[19] and (
+                            process(pid) / "cgroup"
+                        ).read_text().strip() == "0::/" + str(
+                            path.relative_to("/sys/fs/cgroup")
+                        ):
+                            log(
+                                "residual-role",
+                                exe if exe in roles else "other",
+                                after[0],
+                            )
+                        else:
+                            log("residual-changed")
+                    except OSError:
+                        log("residual-unavailable")
+            for child in path.iterdir():
+                if child.is_dir():
+                    todo.append(child)
+                    if len(todo) >= 16:
+                        break
+        log("residual-sample", groups, tasks, "more", bool(todo))
+    except (OSError, ValueError, IndexError):
+        log("residual-incomplete")
 
 
 def arguments(pid: int) -> list[str]:
@@ -463,13 +529,17 @@ class Trial:
         )
         assert self.visual.stdin is not None and self.visual.stdout is not None
         deadline = min(clock() + 760, 2100)
+        generation = 1
         while clock() < deadline:
             check(self.live(), "pre-capture")
             self.visual.stdin.write("sample\n")
             self.visual.stdin.flush()
             for row in self.visual.stdout:
                 if row.startswith("INTERVAL "):
-                    seconds = float(row.split()[1])
+                    _, duration, number = row.split()
+                    seconds = float(duration)
+                    check(int(number) >= generation, "generation-regressed")
+                    generation = int(number)
                     break
                 print(row, end="", flush=True)
             else:
@@ -477,8 +547,11 @@ class Trial:
                     raise TimeoutError("visual-sample-deadline")
                 raise RuntimeError("visual-exit")
             check(self.live(), "post-capture")
-            log("interval", round(seconds, 3))
-            if seconds >= 90:
+            if generation != 1:
+                seat(original)
+            log("interval", round(seconds, 3), "generation", generation)
+            check(clock() <= deadline, "visual-deadline")
+            if original_pass(seconds, generation):
                 seat(original)
                 screens()
                 log("visual-pass")
@@ -558,6 +631,8 @@ class Trial:
                 )
             ),
         )
+        if empty is False:
+            survivors(group)
         check(
             not rc
             and empty

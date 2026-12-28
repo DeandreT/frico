@@ -92,20 +92,22 @@ class Welcome(unittest.TestCase):
                     (bytes(len(self.frame[region])), "uniform"),
                     (bytes(v + 6 for v in self.frame[region]), "different"),
                 ]:
-                    frames = [list(self.frame) for _ in range(3)]
+                    frames: list[list[bytes | None]] = [
+                        list(self.frame) for _ in range(3)
+                    ]
                     frames[frame][region] = value
                     self.assertEqual(visual.score(value, self.frame[region])[0], state)
                     self.seq.sample([self.frame] * 3, 0)
-                    self.assertEqual(self.seq.sample(frames, 12), 0)
+                    self.assertEqual(self.seq.sample([tuple(f) for f in frames], 12), 0)
 
     def test_replacement(self) -> None:
-        for window, changed in [
-            ((":0", 42), False),
-            ((":1", 43), False),
-            ((":1", 42), True),
-        ]:
-            with self.assertRaisesRegex(RuntimeError, "surface-replaced"):
-                self.seq.bind(window, changed)
+        for n, window in enumerate([(":0", 42), (":0", 43)], 2):
+            self.seq.sample([self.frame] * 3, 0)
+            self.seq.bind(window)
+            self.assertEqual(self.seq.generation, n)
+            self.assertEqual(self.seq.sample([self.frame] * 3, 20), 0)
+            self.seq.bind(window)
+            self.assertEqual(self.seq.sample([self.frame] * 3, 40), 20)
         with (
             patch.object(
                 observer,

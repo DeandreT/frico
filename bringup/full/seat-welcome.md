@@ -36,7 +36,19 @@ private FIFO only once both drawable controller regions match. Discard
 the PNG after scoring. Compare earlier matching drawable bytes privately
 against later composition samples to identify stale art. A mismatch,
 incomplete sample, change during capture or gap over 30 guest seconds
-breaks the 90-second interval. A different window, structure event,
-client, helper or established shared pair ends the comparison. Report the
-last diagnostic and drainage independently. The test never activates
-Continue and cannot establish that a later page was reached.
+breaks the 90-second interval.
+
+Identify the window by its persistent display connection and XID. Check
+the root, class, viewability and geometry before reading. Synchronize
+both displays and drain events with `XNextEvent`. Record structure type,
+synthetic flag and configure geometry separately from other pending
+event types and asynchronous errors. Attribute errors by connection and
+request serial; an XID can be reused across servers. A configure event
+alone does not prove a new window.
+
+A lost or changed window, queued event or X error ends original eligibility.
+Only a unique verified surface in the same client, helper, seat and shared
+pair can begin a diagnostic interval from zero. Preserve stale-frame history
+and the original deadline. Stop on ambiguity or unattributed errors.
+Report the last diagnostic and drainage independently. The test never
+activates Continue and cannot establish that a later page was reached.
