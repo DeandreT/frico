@@ -291,3 +291,33 @@ guest shutdown and normal zero exits for every reaped VR child. If the
 server was still running, its shutdown command must also succeed. Review
 selection evidence separately even on failure. Neither selection nor
 swapchain creation proves a present or headset output.
+
+### Inspect the direct swapchain at the guest driver
+
+Use a fresh selection directory with the approved PICO implicit manifest
+and its matching library in `board`. Keep the original pacing settings,
+sensor transport and launcher. Build the X11 variant in its own directory:
+
+```bash
+bash "$tests/frame_direct_build.sh" "$I" "$SYS" "$MESA_TAR" "$LLVM_DEB" --trace-display
+python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/trace.log" --direct pico-trace
+```
+
+This uses the same 4320×2160 virtio connector with EDID off. The guest
+checks the 1/5000/1 launcher environment and samples the lead file on
+return. The optional Mesa patch observes direct surfaces only. Each
+entry reserves a slot in a fresh 128-record shared tmpfs file and
+commits its event type last. The snapshot includes guest monotonic
+nanoseconds and clock samples for comparison with wall-clock logs.
+Chain and call ordinals are the first corresponding slot numbers.
+The host requires a single matching reaped compositor and rejects an
+empty, over-limit, incomplete or mixed-writer snapshot.
+
+Read count-only queries (`array=0`, no input capacity) separately from
+array calls. Result 5 is `VK_INCOMPLETE`; follow any later calls for the
+same chain. Only `valid=1` supplies an acquired index. A present entry,
+Mesa's per-chain result and the final queue return are distinct events.
+An unmatched entry has no observed return. No entry covers only the
+recorded interval at this driver boundary. None proves physical output.
+The host reports the trace before applying the normal lifecycle checks;
+an observed swapchain cannot turn a failed startup into success.

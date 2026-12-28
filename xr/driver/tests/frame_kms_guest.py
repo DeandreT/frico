@@ -95,7 +95,7 @@ def initramfs(
     modules(inputs / "kernel", tree / "modules", steamrt, pico)
     (tree / "epoch").write_text(str(int(time.time())))
     (tree / "frico-virt-initrd").touch()
-    selection = direct == "pico-selection"
+    selection = direct in ("pico-selection", "pico-trace")
     for source, target in (
         (inputs / "busybox", "bin/busybox"),
         (HERE / "frame_kms_init.sh", "init"),
@@ -149,6 +149,8 @@ def initramfs(
             shutil.copyfile(HERE / name, tree / name)
             (tree / name).chmod(0o644)
     if selection:
+        if direct == "pico-trace":
+            (tree / "trace-display").touch()
         shutil.copyfile(HERE / "frame_selection.py", tree / "selection.py")
         (tree / "selection.py").chmod(0o644)
         if not (tree / "board/run/sensors.so").is_file():
@@ -257,7 +259,7 @@ def boot(
         "virt,gic-version=3",
         "-cpu",
         "cortex-a76,cntfrq=19200000"
-        if pico or direct in ("pico-selection", "multi-client")
+        if pico or direct in ("pico-selection", "pico-trace", "multi-client")
         else "cortex-a76"
         if steamrt
         else "max",
@@ -291,7 +293,9 @@ def boot(
         "-qmp",
         "unix:qmp,server=on,wait=off",
     ]
-    if direct == "pico-selection":
+    if direct == "pico-trace":
+        cmd.extend(["-device", "virtio-gpu-pci,xres=4320,yres=2160,edid=off"])
+    elif direct == "pico-selection":
         cmd.extend(["-device", "virtio-gpu-pci,xres=4320,yres=2160"])
     elif direct == "multi-client":
         cmd.extend(["-device", "virtio-gpu-pci,xres=1280,yres=720,edid=off"])
@@ -309,7 +313,7 @@ def boot(
             ]
         )
     colors = [] if server else ["red", "blue"]
-    if direct == "pico-selection":
+    if direct in ("pico-selection", "pico-trace"):
         colors = []
     elif direct:
         colors = ["tiles0", "tiles1", "tiles2"]
@@ -336,7 +340,11 @@ def boot(
             if child.poll() is None:
                 child.terminate()
     lines = log.read_bytes().splitlines()
-    if direct == "pico-selection":
+    if direct in ("pico-selection", "pico-trace"):
+        if direct == "pico-trace":
+            import runpy
+
+            runpy.run_path(str(HERE / "frame_trace.py"))["report"](lines)
         check_selection(lines)
         print(
             "Clean process exit; inspect display selection and presentation separately"
@@ -382,7 +390,13 @@ if __name__ == "__main__":
     modes.add_argument("--steamrt-pico-haptics", action="store_true")
     modes.add_argument(
         "--direct",
-        choices=["direct-only", "direct-compositor", "pico-selection", "multi-client"],
+        choices=[
+            "direct-only",
+            "direct-compositor",
+            "pico-selection",
+            "pico-trace",
+            "multi-client",
+        ],
     )
     args = parser.parse_args()
     pico = args.steamrt_pico or args.steamrt_pico_haptics

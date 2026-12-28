@@ -13,6 +13,7 @@ platforms=x11
 case ${5:-} in
     '') ;;
     --multi-client) platforms=x11,wayland ;;
+    --trace-display) ;;
     *) exit 2 ;;
 esac
 [[ $jobs =~ ^[1-9][0-9]*$ && $sys != / && $i != / ]]
@@ -30,6 +31,9 @@ tar -xf "$mesa" --strip-components=1
 patch -p1 --fuzz=0 <"$here/frame_direct.patch"
 if [[ $platforms == x11,wayland ]]; then
     patch -p1 --fuzz=0 <"$here/frame_multiclient.patch"
+elif [[ ${5:-} == --trace-display ]]; then
+    patch -p1 --fuzz=0 <"$here/frame_trace.patch"
+    cp "$here/frame_trace.h" src/vulkan/wsi/
 fi
 ar p "$llvm" data.tar.xz | tar -xJf - --wildcards './usr/include/llvm*'
 mkdir -p subprojects/llvm
