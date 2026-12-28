@@ -49,6 +49,11 @@ if [[ -f /run/audio ]]; then
     pactl info >audio.log
     echo 'PICO pulse connected'
 fi
+if [[ -f /run/aim_guest.py ]]; then
+    [[ -f /run/audio && -f /run/first_use.json && -f /run/sensors.so ]]
+    [[ ! -e /run/request-shutdown && ! -e /run/waiter && ! -e /run/overlay_guest.py ]]
+    exec timeout -k 2 95 python3 -IBu /run/aim_guest.py
+fi
 if [[ -f /run/overlay_guest.py ]]; then
     [[ -f /run/audio && -f /run/request-shutdown && -f /run/sensors.so ]]
     [[ ! -e /run/hold-client && ! -e /run/waiter ]]
