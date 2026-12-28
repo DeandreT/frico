@@ -1,0 +1,28 @@
+--- a/frame_return.cpp
++++ b/frame_return.cpp
+@@ -355,6 +355,8 @@
+             if (h || t < dark || recovered) {
+                 if (!six || !ok)
+                     bad.insert("lit freshness");
++                if (!h && recovered && six && ok && !fresh)
++                    bad.insert("source regression");
+             }
+             if (!h && t >= restore && !recovered && (six || ok || (r.flags & 32)) && !fresh)
+                 bad.insert("premature");
+@@ -450,6 +452,16 @@
+     auto actual = score(clean, diag, true);
++    // One callback after recovery, 4196 ms predates acceptance at 4198.
++    // The SDK entry at 4206.1 ms is still only 10.1 ms old.
++    auto regression = clean;
++    auto &old = regression.calls[0][971].selected;
++    old.counter -= 2;
++    old.row.sample -= 2 * tick;
++    assert(regression.calls[0][971].cb.entry - old.row.sample == 10100000);
++    auto extra = expected;
++    extra.insert("source regression");
++    assert(score(regression, diag) == extra);
+     for (const auto &name : actual)
+         printf("strict failure: %s\n", name.c_str());
+     fflush(stdout);
+     assert(actual == expected);
+     assert(diag.first == origin + restore + 162100000 && !diag.grants);
