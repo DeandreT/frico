@@ -24,25 +24,42 @@ probe out. Install `observe-station` mode 0755 in the disposable guest's
 Keep the existing UI verdict and stop path independent of sampling.
 
 In the guest's root Bash observer after lab startup, keep one process for
-the boot. Send one request at a time and read its flushed JSON reply:
+the boot. Pass the current observation cutoff in Bash `SECONDS` as the
+second argument. Reserve one second for clock granularity and handback.
 
 ```bash
 coproc RADIO { /usr/libexec/observe-station; }
+station_open=1
+station_close() {
+    (( station_open )) || return 0
+    local tx=${RADIO[1]-} rx=${RADIO[0]-}
+    station_open=0
+    if [[ -n $tx ]]; then exec {tx}>&-; fi
+    if [[ -n $rx ]]; then exec {rx}<&-; fi
+}
 station() {
-    local reply
-    printf '%s\n' "$1" >&"${RADIO[1]}" &&
-        IFS= read -r -t 25 reply <&"${RADIO[0]}" &&
+    (( station_open )) || return 0
+    local tx=${RADIO[1]-} rx=${RADIO[0]-} reply left
+    # Confine a broken pipe to the writer. Never consume a late reply.
+    if [[ -n $tx && -n $rx ]] && (( SECONDS + 1 < $2 )) &&
+        { (printf '%s\n' "$1"); } >&"$tx" &&
+        (( (left = $2 - SECONDS - 1) > 0 )) &&
+        IFS= read -r -t "$((left < 25 ? left : 25))" reply <&"$rx"; then
         printf 'STATION %s\n' "$reply"
+    else
+        station_close
+        echo STATION_INCOMPLETE
+    fi
 }
 ```
 
-Use `station sample` before client launch, at helper readiness, at existing
+Use `station sample "$deadline"` before client launch, at helper readiness, at existing
 setup checkpoints throughout the long wait, before navigation and immediately
-before teardown. Send `station teardown` and receive its timestamp **before**
-the first stop request. If time permits, sample again after client stop
-before reboot. Close the input pipe at handback (`fd=${RADIO[1]}` then
-`exec {fd}>&-`). On a missing reply, discard the incomplete comparison and
-continue normal cleanup. Never extend the UI or shutdown deadline for a sample.
+before teardown. Save the UI verdict separately. Call `station teardown "$deadline"`
+immediately before the first stop request. If observation time remains, sample
+again after client stop. Call `station_close` at handback. A missing reply or
+exhausted budget ends observation and invalidates the comparison. Always run
+normal stop and reboot independently of these calls and keep the original verdict.
 
 - `start_ns` and `end_ns` bracket sequential reads on the guest monotonic
   clock. For a changed value, bound the transition by the **start** of the
