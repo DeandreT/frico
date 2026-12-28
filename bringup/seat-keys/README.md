@@ -36,7 +36,7 @@ backend to be verified before use. An SDK link cannot establish those facts.
   -linput -lseat -ludev -lsystemd -o "$WORK/seat-keys"
 ```
 
-## Proposed single boot, after independent review and authorization
+## Single offline ARM64 boot
 
 Use an isolated ARM64 `virt` TCG boot with a read-only Frame root and fresh
 RAM overlay. Use `-nodefaults -no-user-config -no-reboot -nic none -display none`,
@@ -45,8 +45,33 @@ sockets. Require VT/tty1, evdev and uinput. Account for QEMU's own
 [GPIO power key](https://github.com/qemu/qemu/blob/v10.2.0/hw/arm/virt.c#L1070-L1088):
 pass only that machine's generated DT bytes to `virt.isolated_tree` and
 use the returned DT. It checks `linux,dummy-virt`, disables `/gpio-keys`
-if present and reads back the status on a disposable copy. No board DT edits. Before creation the
-fixture requires loopback alone and zero event nodes; stop if this is infeasible.
+if present and reads back the status on a disposable copy. Leave board DTs
+unchanged. Require loopback alone and zero event nodes before creation.
+
+For Phoenix `7.2-15`, attach a verified private copy of the Frame Btrfs
+image as a read-only raw NVMe namespace. Confirm the system tree is at the
+top level (ID 5) and record its filesystem ID privately. In the guest,
+set and verify the block read-only flag before mounting:
+
+```sh
+blockdev --setro /dev/nvme0n1
+test "$(blockdev --getro /dev/nvme0n1)" = 1 || exit 1
+mount -t btrfs -o ro,nodev,rescue=nologreplay,subvolid=5 /dev/nvme0n1 /lower
+```
+
+This kernel rejects standalone `nologreplay`. Before overlay setup, check
+`/proc/self/mountinfo` for `/lower` rooted at `/`, the expected Btrfs
+source, read-only mount and superblock, disabled log replay and tree 5.
+Use [the project identity checks](../../vm/compose-init/src/mounts.rs):
+require one device and the expected filesystem ID from `BTRFS_IOC_FS_INFO`,
+and tree 5 from `BTRFS_IOC_INO_LOOKUP` with object ID 256. Verify
+`/lower/usr/lib/systemd/systemd` is present. Stop on any mismatch.
+
+Copy the fixture layer to tmpfs before `switch_root`. Use the fixture
+above `/lower` with fresh RAM upper and work directories, `index=off` and
+`metacopy=off`. Follow the [Frame handoff](../full/src/main.rs): keep
+backing mounts outside the new root, use an empty tmpfs home, and move
+`/dev`, `/sys`, `/proc` and `/run` into the merged root before starting PID 1.
 
 Use the [local PAM tty1 pattern](../radios/uhid/uhid-user.service) with
 the stock Frame system manager, system bus, udevd and logind. In the RAM
