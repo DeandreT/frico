@@ -151,6 +151,72 @@ Keep only aggregate counts and KiB by process role and object class.
   filesystem reclamation and the guest reboot marker. An exit of zero
   does not establish that the guest has room to turn off swap.
 
+### Follow one replacement in the same login without reading pixels
+
+Use one fresh 7680 MiB temporary seat with compressed home, software CEF
+and the 1280 × 800 headless profile above. Use four vCPUs, single-thread
+TCG and `-icount shift=1,sleep=off`. Use the virtual seat's guest-only
+single-attempt settings and normal provisioning, allowing 540 seconds
+for Gamescope startup and 760 for Steam. Keep the packaged control-group
+stop and 20-second timeout. Leave IPC and login policy unchanged.
+Do not send input, trigger
+logout, delete objects or create pressure. Skip all image capture.
+
+The compressed home covers a tmpfs mount. Open `/home` as a directory,
+read `mnt_id` from `/proc/self/fdinfo/<fd>` and match that ID to the
+first field of exactly one `/proc/self/mountinfo` row. Require `/home`
+as its mountpoint and `btrfs /dev/zramN` after the ` - ` separator.
+Check Btrfs magic `0x9123683e` with `fstatfs` on the same descriptor.
+Mount listing order and the directory's `st_dev` cannot identify the
+backing block device. Close the descriptor before observation.
+
+1. After the serial login gate, inventory the shared mount. Record the
+   active session and the PID and start time of the user manager,
+   notify-ready Gamescope and both Xwaylands. Check both displays with
+   `xdpyinfo`. Let `start-pre` finish. Verify the UID 1000 `steam.service`
+   MainPID against `$HOME/.local/share/Steam/steamrtarm64/steam`. Match
+   its direct `steamwebhelper` by executable, parent, `-steampid` argument
+   and service cgroup. Track the unit invocation and both process start
+   times as the generation.
+2. Require a fresh `FirstPaint` entry and two jointly mapped 25 MiB + 16
+   byte files. Keep the full inventory, including any helper-only files.
+   Sample for at least 90 guest seconds after both conditions hold.
+   Require the same live generation and shared pair throughout. This
+   measures process and mapping continuity only.
+3. Continue sampling during
+   `systemctl --user stop steam.service` and again after it returns. Record
+   the command status, `MainPID`, `ExecMainCode`, `ExecMainStatus`, `Result`
+   and surviving helpers separately. Require normal client and direct
+   helper exits, an inactive unit, empty cgroup and no surviving client
+   or helpers. Sample the direct helper's `/proc/PID/stat` during the
+   stop. Check field 22 against its start time and read field 52 (wait
+   status) in state `Z`. Missing exit evidence blocks the start. Stop
+   on any failed prerequisite. Never overlap generations.
+4. Recheck the seat, inventory the gap and record log offsets by inode.
+   Exclude earlier paint lines even if logs rotate, truncate or copy.
+   Request one `systemctl --user start steam.service`. Require a new
+   invocation, client and helper. Repeat the first-paint and 90-second
+   checks. Measure the final drain and check the seat again before
+   ordinary serial reboot.
+
+Report how many originals remain named, disappear or survive unlinked
+with holders. Count which originals and new files the replacement client
+and helper actually map together. New mappings of surviving originals
+show reuse; a new pair alongside retained originals shows accumulation
+over one restart. Distinct identities after removal indicate replacement.
+Track device and inode together, checking birth time where available.
+Treat interrupted tracking or possible inode recycling as ambiguous.
+Report previously helper-only files separately from the original pair.
+Compare peak allocated blocks and minimum free blocks and inodes for
+each generation. Use [seat_memory.py](seat_memory.py) for the shared
+pair, identity classification and drain checks.
+Never hold an extra descriptor to preserve identity or publish object
+names, contents or identifiers.
+
+On a failed prerequisite or incomplete measurement, return nonzero after
+final sampling. Always signal the serial coordinator to request ordinary
+reboot. Check measurement status independently of serial completion.
+
 Keep the shared mount for qualification. A service-private tmpfs can have
 a different default quota and hide names from SteamVR, audio services and
 other clients. Its disappearance on exit cannot demonstrate that the
