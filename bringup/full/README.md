@@ -293,9 +293,11 @@ whole transfer. The sender allows 10 seconds for the greeting response,
 30 seconds without write progress and 120 seconds for verification after
 sending. Use one reader and keep the stream available throughout.
 
-On the temporary Phoenix USB path, PID 1 checks battery temperature and
-capacity before opening the gadget, every five seconds independently of
-USB progress, and again before systemd or transfer-failure recovery.
+Phoenix PID 1 checks battery temperature and capacity before opening the
+USB gadget or looking up installed state. It polls every five seconds
+independently of USB or storage progress, including while building the
+first fs-verity tree. It checks again before systemd or USB transfer-failure
+recovery. Installed failures still power off directly.
 Either a temperature above 59.0 °C or a capacity of 0% triggers direct
 power-off, even while charging. Missing or malformed readings do not
 block startup or invalidate the other channel. The PM8150B driver owns
