@@ -80,7 +80,7 @@ def _query(
                 if (
                     (strict and not discovery)
                     or kind.startswith(b"PAIR_")
-                    or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D")
+                    or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
             if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
@@ -810,6 +810,150 @@ def turnip(fd: int, timeout: float = 11, *, strict: bool = False) -> dict[str, o
     }
 
 
+_DXVK_REVISION = "a6764047e587178283fcde4073ae6e1410af594f"
+# FRICO_DXVK_V1 wire order. Never infer positions from the helper's JSON order.
+_DXVK_REQUIRED = [
+    "loaderVulkan1.3",
+    "deviceVulkan1.3",
+    "graphicsComputeQueue",
+    "pushConstantsWithoutHeap",
+    "depthBiasClamp",
+    "depthClamp",
+    "dualSrcBlend",
+    "fillModeNonSolid",
+    "fullDrawIndexUint32",
+    "geometryShader",
+    "imageCubeArray",
+    "independentBlend",
+    "multiDrawIndirect",
+    "multiViewport",
+    "occlusionQueryPrecise",
+    "robustBufferAccess",
+    "sampleRateShading",
+    "shaderClipDistance",
+    "shaderCullDistance",
+    "shaderImageGatherExtended",
+    "shaderInt64",
+    "shaderSampledImageArrayDynamicIndexing",
+    "textureCompressionBC",
+    "shaderDrawParameters",
+    "bufferDeviceAddress",
+    "descriptorIndexing",
+    "descriptorBindingSampledImageUpdateAfterBind",
+    "descriptorBindingUpdateUnusedWhilePending",
+    "descriptorBindingPartiallyBound",
+    "hostQueryReset",
+    "runtimeDescriptorArray",
+    "samplerMirrorClampToEdge",
+    "scalarBlockLayout",
+    "timelineSemaphore",
+    "uniformBufferStandardLayout",
+    "vulkanMemoryModel",
+    "computeFullSubgroups",
+    "dynamicRendering",
+    "maintenance4",
+    "shaderDemoteToHelperInvocation",
+    "shaderZeroInitializeWorkgroupMemory",
+    "subgroupSizeControl",
+    "synchronization2",
+    "VK_KHR_swapchain",
+    "VK_EXT_depth_clip_enable",
+    "VK_EXT_robustness2",
+    "VK_KHR_maintenance5",
+    "VK_KHR_maintenance6",
+    "depthClipEnable",
+    "robustBufferAccess2",
+    "nullDescriptor",
+    "maintenance5",
+    "maintenance6",
+]
+
+
+class DxvkRequired(TypedDict):
+    status: str
+    checks: dict[str, bool | None]
+    missing: list[str]
+    unavailable: list[str]
+
+
+class DxvkReport(TypedDict):
+    dxvk: str
+    revision: str | None
+    required: DxvkRequired
+    push_constants: dict[str, int | bool | None]
+    VK_EXT_descriptor_heap: bool | None
+    storageBuffer8BitAccess: bool | None
+
+
+def _dxvk_adapter(bits: str, limit: int, heap: str, storage: str) -> bool:
+    queried = bits.startswith("11")
+    return (
+        limit <= 0xFFFFFFFF
+        and (bits[3] == "1") == (limit >= 256)
+        and (bits[1] == "0" or storage != "?")
+        and all((bit != "?") == queried for bit in bits[4:43])
+        and all((bit != "?") == (heap != "?") for bit in bits[43:48])
+        and all(
+            (bit != "?") == (queried and bits[index] == "1")
+            for bit, index in zip(bits[48:], (44, 45, 45, 46, 47), strict=True)
+        )
+    )
+
+
+def dxvk(fd: int, timeout: float = 11, *, strict: bool = False) -> DxvkReport:
+    """Read the packaged DXVK default checks without forwarding helper text."""
+    try:
+        text = _query(fd, timeout, False, b"DXVK", strict=strict)
+    except TimeoutError:
+        if strict:
+            raise
+        text = ""
+    stage, bits, heap, storage = "unknown", "?" * 53, "?", "?"
+    limit = None
+    if re.fullmatch(rf"unavailable {_DXVK_REVISION} [01?]\?{{52}} \? \? \?", text):
+        stage, _, bits, _, _, _ = text.split(" ")
+    elif re.fullmatch(
+        rf"a650 {_DXVK_REVISION} [01]{{4}}[01?]{{49}} (0|[1-9][0-9]{{0,9}}) [01?] [01?]",
+        text,
+    ):
+        _, _, flags, number, advertised, access = text.split(" ")
+        if _dxvk_adapter(flags, int(number), advertised, access):
+            stage, bits, limit, heap, storage = (
+                "a650",
+                flags,
+                int(number),
+                advertised,
+                access,
+            )
+    if strict and stage == "unknown" and text != f"unknown ? {bits} ? ? ?":
+        raise ValueError("invalid DXVK reply")
+    decode: dict[str, bool | None] = {"1": True, "0": False, "?": None}
+    checks = dict(zip(_DXVK_REQUIRED, map(decode.__getitem__, bits), strict=True))
+    missing = sorted(k for k, v in checks.items() if v is False)
+    unavailable = sorted(k for k, v in checks.items() if v is None)
+    return {
+        "dxvk": stage,
+        "revision": None if stage == "unknown" else _DXVK_REVISION,
+        "required": {
+            "status": "missing"
+            if missing
+            else "unavailable"
+            if unavailable
+            else "observed",
+            "checks": checks,
+            "missing": missing,
+            "unavailable": unavailable,
+        },
+        "push_constants": {
+            "descriptorHeapDefault": False,
+            "minimumWithoutHeap": 256,
+            "maxPushConstantsSize": limit,
+        },
+        "VK_EXT_descriptor_heap": decode[heap],
+        "storageBuffer8BitAccess": decode[storage],
+    }
+
+
 _VKD3D_REQUIRED = (
     "loaderVulkan1.3",
     "deviceVulkan1.3",
@@ -915,6 +1059,7 @@ if __name__ == "__main__":
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
     parser.add_argument("--vkd3d", action="store_true")
+    parser.add_argument("--dxvk", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
     if args.startup and not args.display:
@@ -923,7 +1068,7 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        strict = args.display or args.sharp_panel
+        strict = args.display or args.sharp_panel or args.dxvk
         state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login or args.display:
@@ -944,6 +1089,8 @@ if __name__ == "__main__":
             print(json.dumps(turnip(fd)), flush=True)
         if args.vkd3d:
             print(json.dumps(vkd3d(fd)), flush=True)
+        if args.dxvk:
+            print(json.dumps(dxvk(fd)), flush=True)
         if args.audio:
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:

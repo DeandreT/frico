@@ -87,6 +87,36 @@ It creates no Vulkan device, acquires no display and performs no modeset.
   separately: cached DSI geometry does not establish refresh, Vulkan access,
   panel ownership, compositor connection or scanout.
 
+### Optional packaged DXVK prerequisites
+
+With a matching responder and [graphics helper](../../graphics/README.md#packaged-dxvk-prerequisites),
+run `python3 bringup/root-status/client.py "$ACM" --dxvk` or call
+`client.dxvk(fd)`. The CLI drains delayed STATUS replies before the
+single query. Only add `--login` if you also want the login observation.
+The responder clears any pending return challenge and runs only
+`gfx-check --dxvk-status` in default hardware mode with Turnip's
+unprivileged account, environment and eight-second deadline.
+
+`FRICO_OS_DXVK <id>` takes no other arguments. The reply is
+`FRICO_DXVK_V1 <id> <stage> <revision> <53 flags> <push bytes> <heap> <storage>`.
+The revision identifies the packaged rules. The flags follow the fixed
+`CHECKS` order in [dxvk.rs](src/turnip/dxvk.rs). `1`, `0` and `?` mean
+true, false and unavailable. The client names missing and unavailable
+checks separately. `a650` indicates a selected Turnip adapter;
+`unavailable` can retain the loader check alone. `unknown` covers
+helper failure, invalid output or an older responder timing out.
+
+The default disables descriptor heaps, so the 256-byte minimum applies
+even if the heap extension is advertised. Eight-bit storage is informational.
+Only the bounded fields cross ACM. This query cannot establish DXVK
+initialization, rendering or presentation.
+
+For offline tests, set `FRICO_DXVK_REPORTS` to a private directory
+containing `lavapipe-test.json` and `hardware.json` from the helper's
+`--dxvk-status --mode` queries with only Lavapipe visible. The tests
+check the genuine key set and hardware no-match, then use synthetic
+adapter evidence to exercise every named position across the PTY.
+
 ### Optional vkd3d-proton prerequisites
 
 On new combined images, after both login observations, use `client.vkd3d(fd)`

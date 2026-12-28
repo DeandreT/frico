@@ -52,6 +52,7 @@ fn session(trial: bool) {
     guest.write_all(b"FRICO_ROOT_VERIFIED\n").unwrap();
     let queries = std::cell::Cell::new(0);
     let mut graphics_queries = 0;
+    let mut dxvk_queries = 0;
     let result = serve(
         guest.try_clone().unwrap(),
         trial,
@@ -85,6 +86,11 @@ fn session(trial: bool) {
             graphics_queries += 1;
             turnip::fixture(graphics_queries)
         },
+        || {
+            let reply = turnip::dxvk::tests::fixture(dxvk_queries);
+            dxvk_queries += 1;
+            reply
+        },
         || "boot-tail 1?11??1".into(),
         || {
             format!(
@@ -102,6 +108,7 @@ fn session(trial: bool) {
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);
+    assert_eq!(dxvk_queries, 53 + usize::from(trial));
     assert_eq!(
         result.unwrap(),
         if trial {

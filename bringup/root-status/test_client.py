@@ -113,6 +113,26 @@ def exercise_pty(trial: bool) -> None:
         assert client.status(0, 3) == "degraded"
     assert client.vkd3d(0, 3)["vkd3d"] == "unknown"
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    os.write(0, b"FRICO_OS_DXVK 1234567890abcdef extra\nFRICO_OS_DXVK abc\n")
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    names = sorted(client._DXVK_REQUIRED)
+    assert len(set(names)) == len(names) == 53
+    if directory := os.getenv("FRICO_DXVK_REPORTS"):
+        actual = json.loads((Path(directory) / "lavapipe-test.json").read_bytes())
+        assert names == sorted(actual["required"]["checks"])
+        assert actual["revision"] == client._DXVK_REVISION
+    for name in names:
+        sample = client.dxvk(0, 3, strict=True)
+        assert sample["required"]["missing"] == [name]
+        assert sample["storageBuffer8BitAccess"] is False
+        assert sample["VK_EXT_descriptor_heap"] is True
+        assert sample["push_constants"]["maxPushConstantsSize"] == (
+            255 if name == "pushConstantsWithoutHeap" else 256
+        )
+        if name == names[0]:
+            os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
+    assert termios.tcgetattr(0) == original
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
     assert client.hands(0) == {"left": "unknown", "right": "away"}
@@ -152,6 +172,9 @@ def exercise_trial(fd: int) -> None:
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
     arm(a)
+    assert client.dxvk(fd, 3, strict=True)["dxvk"] == "unknown"
+    os.write(fd, request)
+    arm(a)
     assert client.panel(fd)["dsi_enabled"] is False
     os.write(fd, request)
     arm(a)
@@ -178,9 +201,14 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
-    def test_panel_cli_drains_delayed_status(self) -> None:
-        for extra in ([], ["--login"]):
-            with self.subTest(extra=extra):
+    def test_cli_drains_delayed_status(self) -> None:
+        for option, extra in (
+            ("--sharp-panel", []),
+            ("--sharp-panel", ["--login"]),
+            ("--dxvk", []),
+            ("--dxvk", ["--login"]),
+        ):
+            with self.subTest(option=option, extra=extra):
                 master, slave = os.openpty()
                 self.addCleanup(os.close, master)
                 self.addCleanup(os.close, slave)
@@ -193,7 +221,7 @@ class ClientTests(unittest.TestCase):
                         os.ttyname(slave),
                         "--timeout",
                         "6",
-                        "--sharp-panel",
+                        option,
                         *extra,
                     ],
                     stdout=subprocess.PIPE,
@@ -232,16 +260,30 @@ class ClientTests(unittest.TestCase):
                             + b"active/running/success/? " * 4
                             + b"111111\n",
                         )
-                    token = request(b"PANEL")
-                    os.write(
-                        master, b"FRICO_PANEL_V1 " + token + b" 20 21 0 empty ? ? ? ?\n"
-                    )
+                    if option == "--dxvk":
+                        token = request(b"DXVK")
+                        os.write(
+                            master,
+                            b"FRICO_DXVK_V1 "
+                            + token
+                            + b" unknown ? "
+                            + b"?" * 53
+                            + b" ? ? ?\n",
+                        )
+                    else:
+                        token = request(b"PANEL")
+                        os.write(
+                            master,
+                            b"FRICO_PANEL_V1 " + token + b" 20 21 0 empty ? ? ? ?\n",
+                        )
                     out, err = proc.communicate(timeout=5)
                     self.assertEqual(proc.returncode, 0, err)
                     self.assertEqual(len(out.splitlines()), 2 + len(extra))
-                    self.assertIs(
-                        json.loads(out.splitlines()[-1])["dsi_enabled"], False
-                    )
+                    last = json.loads(out.splitlines()[-1])
+                    if option == "--dxvk":
+                        self.assertEqual(last["dxvk"], "unknown")
+                    else:
+                        self.assertIs(last["dsi_enabled"], False)
                     self.assertEqual(termios.tcgetattr(slave), original)
                 finally:
                     if proc.poll() is None:
@@ -447,6 +489,61 @@ class ClientTests(unittest.TestCase):
                 query.return_value = invalid
                 with self.assertRaisesRegex(ValueError, "invalid power reply"):
                     client.power(0)
+
+    def test_dxvk(self) -> None:
+        revision = client._DXVK_REVISION
+        flags = "1" * 53
+        good = f"a650 {revision} {flags} 256 0 0"
+        with patch.object(client, "_query", return_value=good) as query:
+            sample = client.dxvk(7, strict=True)
+            query.assert_called_once_with(7, 11, False, b"DXVK", strict=True)
+            self.assertEqual(sample["required"]["status"], "observed")
+            self.assertFalse(sample["storageBuffer8BitAccess"])
+        with patch.object(
+            client, "_query", return_value=f"unavailable {revision} 1{'?' * 52} ? ? ?"
+        ):
+            required = client.dxvk(7, strict=True)["required"]
+            self.assertEqual(required["missing"], [])
+            self.assertTrue(required["checks"]["loaderVulkan1.3"])
+            self.assertEqual(len(required["unavailable"]), 52)
+        with patch.object(
+            client,
+            "_query",
+            return_value=f"a650 {revision} {'1' * 43}{'?' * 10} 256 ? 0",
+        ):
+            result = client.dxvk(7, strict=True)
+            self.assertIsNone(result["VK_EXT_descriptor_heap"])
+            self.assertEqual(result["required"]["status"], "unavailable")
+        for bad in (
+            good + " extra",
+            good.replace(revision, "a" * 40),
+            good.replace("a650", "other"),
+            good.replace(flags, flags[1:]),
+            good.replace(flags, "0" + flags[1:]),
+            good.replace(flags, flags[:45] + "0" + flags[46:]),
+            good.replace("256", "255"),
+            good.replace("256", "4294967296"),
+            good.replace("256", "0256"),
+            good[:-1] + "?",
+            good[:-3] + "? 0",
+            f"unavailable {revision} {flags} ? ? ?",
+            f"unknown ? {flags} ? ? ?",
+        ):
+            with patch.object(client, "_query", return_value=bad):
+                self.assertEqual(client.dxvk(7)["dxvk"], "unknown")
+                with self.assertRaises(ValueError):
+                    client.dxvk(7, strict=True)
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            guest.sendall(b"FRICO_DXVK_V1 bbbbbbbbbbbbbbbb " + good.encode() + b"\n")
+            self.assertEqual(client.dxvk(host.fileno(), 0.05)["dxvk"], "unknown")
+            self.assertEqual(guest.recv(512), b"\nFRICO_OS_DXVK aaaaaaaaaaaaaaaa\n")
+            with self.assertRaises(TimeoutError):
+                client.dxvk(host.fileno(), 0.05, strict=True)
 
     def test_vkd3d(self) -> None:
         for text in (
