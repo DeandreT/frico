@@ -1,0 +1,15 @@
+[Unit]
+Wants=systemd-logind.service systemd-user-sessions.service
+After=systemd-logind.service systemd-user-sessions.service systemd-tmpfiles-setup.service
+SuccessAction=reboot
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+TimeoutStartSec=140
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStartPre=/usr/bin/systemctl start user@1000.service
+ExecStartPre=/usr/bin/sh -ec 'systemctl show user@1000.service -p MainPID --value > /run/manager.pid; chmod 644 /run/manager.pid'
+ExecStart=/usr/bin/setpriv --reuid=1000 --regid=1000 --init-groups /usr/bin/env HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/systemd/private /usr/bin/python3 -IBu /run/guest.py

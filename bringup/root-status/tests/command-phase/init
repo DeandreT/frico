@@ -1,0 +1,36 @@
+#!/busybox sh
+# SPDX-License-Identifier: MIT
+set -eu
+[ "$$" = 1 ]
+/busybox mkdir /bin
+/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1 </dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+for module in /*.ko; do insmod "$module"; done
+mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda /base
+mkdir /run/upper /run/work
+mount -t overlay -o lowerdir=/base,upperdir=/run/upper,workdir=/run/work overlay /root
+mount -t tmpfs -o nodev,nosuid tmpfs /root/home
+mkdir /root/home/steamos
+chown 1000:1000 /root/home/steamos
+chmod 700 /root/home/steamos
+mkdir -p /run/systemd/system /root/etc/systemd/user
+for unit in etc.mount esp.mount efi.mount steamos-offload.target var-log.mount var-tmp.mount usb-gadget.target display-manager.service; do
+    ln -s /dev/null "/run/systemd/system/$unit"
+done
+for unit in steam steamvr gamescope-session; do
+    ln -sf /dev/null "/root/etc/systemd/user/$unit.service"
+done
+rm -f /root/etc/systemd/user/default.target
+printf '[Unit]\nDescription=Empty fixture target\n' >/root/etc/systemd/user/default.target
+cp /phase.service /root/etc/systemd/user/
+cp /check.service /run/systemd/system/
+cp /guest.py /phase /run/
+chmod 644 /run/guest.py /run/phase /root/etc/systemd/user/phase.service /run/systemd/system/check.service
+ip link set lo up
+for d in dev sys proc run; do mount -o move /$d /root/$d; done
+exec switch_root /root /usr/lib/systemd/systemd

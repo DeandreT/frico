@@ -1,0 +1,33 @@
+# Frame user command attribution
+
+Run `python3 -IB /absolute/path/to/run.py` unprivileged from a private
+mode 0700 directory under local guest admission. Use the read-only Frame
+`rootfs-A` and Debian ARM64 kernel from the
+[repair fixture](../../../steam-repair/tests/README.md) with the
+[virtual seat](../../../full/virtual-seat.md) static ARM64 `busybox`
+(`1:1.37.0-6+b9`). Pins cover extracted inputs. Name the pinned
+kernel `Image`. Supply only its required `.ko.xz` files in dependency
+order, named `003.ko.xz`, `004.ko.xz`, etc. Use the first occurrence of
+each `insmod` path from `modprobe --show-depends` against that kernel's
+module tree for `virtio_pci`, `virtio_blk`, `btrfs`, `overlay`, `autofs4`
+and `binfmt_misc`, in that order. Never run the guest programs on the host.
+
+The only disk is read-only. The overlay and empty home live in RAM.
+The fixture starts the ordinary user manager without logging in. A
+synthetic service holds each command at a socket barrier after `exec`.
+The checker compares kernel peer credentials, command-local clock
+samples and invocation identity with the manager's typed command records.
+The test controller alone requests service changes.
+
+The observer connects directly to the private user manager socket,
+verifies its peer against the system manager's reported user manager
+PID and uses the installed libsystemd with auto-start disabled. It reads
+only the four command properties and brackets them with `InvocationID`.
+Treat mismatched generations, missing or ambiguous commands, incomplete
+bounds and unavailable transport as unknown. A method timeout alone
+does not bound authentication. The parent limits each child independently.
+
+Require all phase checks and `done`. Durations include child startup and
+decoding. The barriers deliberately stabilize the sampled phases. This
+does not measure how often a periodic probe catches a real restart, prove
+client log attribution or establish a physical response budget.
