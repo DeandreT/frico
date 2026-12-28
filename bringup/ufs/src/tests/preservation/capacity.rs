@@ -16,7 +16,7 @@ impl Read for Pages {
         let start = (self.offset % CHUNK as u64) as usize;
         let n = buf.len().min(CHUNK - start);
         if n > 0 && start == 0 {
-            for (i, page) in self.tile.chunks_exact_mut(4096).enumerate() {
+            for (i, page) in self.tile.as_chunks_mut::<4096>().0.iter_mut().enumerate() {
                 page[..8].copy_from_slice(&(self.offset / 4096 + i as u64 + 1).to_le_bytes());
             }
         }
@@ -73,7 +73,7 @@ fn transfer(bytes: u64) -> io::Result<()> {
         tile: vec![0; CHUNK],
         offset: 0,
     };
-    for (i, word) in pages.tile.chunks_exact_mut(32).enumerate() {
+    for (i, word) in pages.tile.as_chunks_mut::<32>().0.iter_mut().enumerate() {
         word.copy_from_slice(&Sha256::digest((i as u64).to_le_bytes()));
     }
     let geometry = format!("sda 1 2048 {} userdata\n", bytes / 512);

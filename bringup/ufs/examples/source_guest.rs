@@ -1,41 +1,58 @@
 // SPDX-License-Identifier: MIT
 //! Synthetic PCI UFS only. No input channel or installation path.
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
 
 include!("lun/shared.rs");
 
 include!("lun/source.rs");
 
-fn controls(rows: &mut [Partition]) -> io::Result<()> {
+fn controls(rows: &mut [Partition], layout: &[u8]) -> io::Result<()> {
+    // Reach the selector even with an independently malformed layout.
+    let rejected = |rows: &[Partition]| -> io::Result<bool> {
+        Ok(source::select(rows, &inventory::geometry(rows)?).is_err())
+    };
+    require(
+        source::Source::acquire(rows, &layout[1..]).is_err(),
+        "stale geometry accepted",
+    )?;
     let i = rows.iter().position(|p| p.role == "userdata").unwrap();
     let j = rows.iter().position(|p| p.role == "other").unwrap();
     rows[i].role = "other".into();
-    require(select(rows).is_err(), "missing role accepted")?;
+    require(rejected(rows)?, "missing role accepted")?;
     rows[i].role = "userdata".into();
     rows[j].role = "userdata".into();
-    require(select(rows).is_err(), "duplicate role accepted")?;
+    require(rejected(rows)?, "duplicate role accepted")?;
     rows[j].role = "other".into();
     let target_disk = rows[i].disk.clone();
     let disk = std::mem::replace(&mut rows[j].disk, target_disk);
-    require(select(rows).is_err(), "overlap accepted")?;
+    rows[j].index = 2;
+    require(rejected(rows)?, "overlap accepted")?;
+    rows[j].index = 1;
     rows[j].disk = disk;
 
     let other_node = rows[j].node.clone();
     let node = std::mem::replace(&mut rows[i].node, other_node);
-    require(claim(select(rows)?).is_err(), "wrong device accepted")?;
+    require(
+        rejected(rows)? && claim(&rows[i]).is_err(),
+        "wrong device accepted",
+    )?;
     rows[i].node = node;
     rows[i].sectors -= 8;
-    require(claim(select(rows)?).is_err(), "short extent accepted")?;
+    require(
+        rejected(rows)? && claim(&rows[i]).is_err(),
+        "short extent accepted",
+    )?;
     rows[i].sectors += 8;
-    let p = select(rows)?;
+    let p = source::select(rows, layout)?;
     let whole = File::options()
         .read(true)
         .custom_flags(libc::O_EXCL)
         .open(Path::new("/dev").join(&p.disk))?;
-    busy(claim(p))?;
+    busy(source::Source::acquire(rows, layout))?;
     drop(whole);
     let held = claim(p)?;
-    busy(claim(p))?;
+    busy(source::Source::acquire(rows, layout))?;
     // Open only. This guest's exclusive holder does not bar ordinary writers.
     drop(
         File::options()
@@ -50,10 +67,11 @@ fn controls(rows: &mut [Partition]) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let host = controller()?;
     let mut rows = discover(&host, true)?;
-    controls(&mut rows)?;
-    let p = select(&rows)?;
+    let layout = fixture_layout(&host)?;
+    controls(&mut rows, &layout)?;
+    let p = source::select(&rows, &layout)?;
     let expected = [vec![1; MIB], vec![17; MIB]].concat();
-    let digest = hash(&expected);
+    let digest = Sha256::digest(&expected);
     let records = [&expected[..MIB], &expected[MIB..], &digest[..], b"complete"];
     for (limit, error) in [
         (1, Some("interrupt")),
@@ -61,8 +79,7 @@ fn main() -> io::Result<()> {
         (4, None),
     ] {
         let mut count = 0;
-        let result = capture(
-            &rows,
+        let result = source::Source::acquire(&rows, &layout)?.capture(
             || {
                 busy(claim(p))?;
                 let mut after = inventory::partitions(Path::new("/sys"), &host)?;

@@ -4,53 +4,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-mod exporter {
-    include!("../../src/main.rs");
-
-    pub(crate) mod shared {
-        pub(crate) use super::inventory::*;
-    }
-
-    pub fn paced<'a>(
-        port: &'a File,
-        recipient: &'a RsaPublicKey,
-    ) -> io::Result<impl FnMut(&[u8]) -> io::Result<()> + 'a> {
-        records(
-            Link {
-                out: port,
-                input: port.try_clone()?,
-                credit: Some(WINDOW),
-            },
-            recipient,
-        )
-    }
-
-    pub fn chunks(
-        file: &File,
-        bytes: u64,
-        mut check: impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        image(file, bytes, &mut vec![0; CHUNK], &mut check)
-    }
-
-    pub fn capture(rows: &[Partition]) -> io::Result<Vec<Vec<u8>>> {
-        select(rows)?
-            .into_iter()
-            .map(|p| {
-                let mut data = vec![0; p.sectors as usize * 512];
-                open_partition(p)?.read_exact(&mut data)?;
-                Ok(data)
-            })
-            .collect()
-    }
-}
-use exporter::shared as inventory;
-use inventory::{Partition, geometry, open_checked};
-#[allow(dead_code)]
-#[path = "../../../install/src/plan.rs"]
-mod plan;
-use plan::{Plan, hash};
+use inventory::{Partition, open_checked};
 
 const MIB: usize = 1 << 20;
 const ROLES: [&str; 6] = ["userdata", "recovery", "dtbo", "vbmeta", "boot", "other"];
@@ -134,30 +88,4 @@ fn discover(host: &Path, indexed: bool) -> io::Result<Vec<Partition>> {
         require(read(p)? == expected, "not a synthetic partition")?;
     }
     Ok(rows)
-}
-
-// Build local test vectors from the guest's actual disk letters. No transport
-// or authentication changes: the separate ACM fixture exercises those layers.
-fn vector(
-    rows: &[Partition],
-    boot: bool,
-    bytes: &[u8],
-    context: Option<&[Vec<u8>]>,
-) -> io::Result<Vec<u8>> {
-    let mut raw = if context.is_some() {
-        b"FRICOR01".to_vec()
-    } else {
-        b"FRICOI01".to_vec()
-    };
-    raw.push(boot as u8);
-    raw.extend((bytes.len() as u64).to_le_bytes());
-    raw.extend(hash(&geometry(rows)?));
-    raw.extend([0x42; 16]);
-    raw.extend(hash(bytes));
-    if let Some(images) = context {
-        for image in images {
-            raw.extend(hash(image));
-        }
-    }
-    Ok(raw)
 }

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
-use std::process::Command;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 mod preservation;
 
@@ -112,5 +116,37 @@ fn encrypted_roundtrip() -> io::Result<()> {
         .is_err()
     );
     run("verify");
+    fs::rename(base.join("images"), base.join("v1"))?;
+    fs::write(&source, vec![0x51; 2051 * 512])?;
+    let (mut peer, host) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(15)))?;
+    peer.set_write_timeout(Some(Duration::from_secs(15)))?;
+    let mut receiver = Command::new("python3")
+        .args(["-B", "-c", "import sys, pathlib, receive; assert receive.receive(0, pathlib.Path(sys.argv[1]), timeout=15, paced=True) == 'images'"])
+        .arg(base)
+        .stdin(Stdio::from(OwnedFd::from(host)))
+        .spawn()?;
+    let mut request = [0; 13];
+    peer.read_exact(&mut request)?;
+    assert_eq!(&request, b"FRICO_UFS_V2\n");
+    export(
+        Link {
+            out: peer.try_clone()?,
+            input: peer,
+            credit: Some(WINDOW),
+        },
+        &key,
+        &rows,
+        open,
+        || Ok(()),
+    )?;
+    assert!(receiver.wait()?.success());
+    for entry in fs::read_dir(base.join("v1"))? {
+        let entry = entry?;
+        assert_eq!(
+            fs::read(entry.path())?,
+            fs::read(base.join("images").join(entry.file_name()))?
+        );
+    }
     Ok(())
 }

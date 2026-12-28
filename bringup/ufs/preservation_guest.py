@@ -2,37 +2,61 @@
 """Only fresh synthetic PCI UFS images and one disposable recipient per guest."""
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
+from io import BufferedReader
 import json
 import os
 from pathlib import Path
+import re
+import select
 import socket
 import subprocess
 import tempfile
 import time
-from typing import BinaryIO
+from typing import IO
 from unittest.mock import patch
 
-import lun_guest
+# The launcher adds bringup/install to PYTHONPATH for this fixture only.
+import lun_guest  # ty: ignore[import-not-found]
 import preserve
 import receive
 
 MIB = 1 << 20
 WINDOW = 65536
 PAYLOAD = b"\x01" * MIB + b"\x11" * MIB
-GEOMETRY = "".join(
-    f"sd{letter} 1 2048 4096 {role}\n"
-    for letter, role in zip(
-        "abcdef",
-        ("userdata", "recovery", "dtbo", "vbmeta", "boot", "other"),
-        strict=True,
-    )
-).encode()
+ROLES = ("userdata", "recovery", "dtbo", "vbmeta", "boot", "other")
+
+
+def geometry(order: str) -> bytes:
+    if sorted(order) != list("012345"):
+        raise ValueError("invalid SCSI permutation")
+    return "".join(
+        f"sd{letter} 1 2048 4096 {ROLES[int(lun)]}\n"
+        for letter, lun in zip("abcdef", order, strict=True)
+    ).encode()
+
+
+def startup(console: IO[bytes], log: bytearray) -> bytes:
+    # Only the letter assignment comes from PL011, never the record stream.
+    end = time.monotonic() + 45
+    while len(log) < 256 * 1024:
+        if not select.select([console], [], [], max(0, end - time.monotonic()))[0]:
+            break
+        part = os.read(console.fileno(), 4096)
+        if not part:
+            break
+        log.extend(part)
+        match = re.search(rb"PRESERVE luns ([0-5]{6})\r?\n", log)
+        if match:
+            return geometry(match[1].decode())
+    raise RuntimeError("missing SCSI assignment")
+
+
 # Magic + wrapped key + length and authentication tag on every record.
-RECORDS = (len(GEOMETRY), 8, MIB, MIB, 32, 8)
+RECORDS = (len(geometry("012345")), 8, MIB, MIB, 32, 8)
 FULL = len(b"FRICO_UFS_V1\n") + 384 + sum(n + 4 + 16 for n in RECORDS)
 
 
@@ -41,7 +65,7 @@ def check(ok: bool, what: str) -> None:
         raise RuntimeError(what)
 
 
-def heat(guest: subprocess.Popen) -> None:
+def heat(guest: subprocess.Popen[bytes]) -> None:
     # Synthetic supply stimulus over the console, never a preservation ACK.
     assert guest.stdin
     guest.stdin.write(b"hot\n")
@@ -49,7 +73,7 @@ def heat(guest: subprocess.Popen) -> None:
 
 
 def relay(
-    wire: socket.socket, peer: socket.socket, guest: subprocess.Popen, case: str
+    wire: socket.socket, peer: socket.socket, guest: subprocess.Popen[bytes], case: str
 ) -> tuple[int, int]:
     """Forward fragments, checking the byte boundary of each reverse credit."""
     delivered = credits = 0
@@ -76,14 +100,18 @@ def relay(
 
 
 def receive_case(
-    root: Path, host: socket.socket, guest: subprocess.Popen, case: str
+    root: Path,
+    host: socket.socket,
+    guest: subprocess.Popen[bytes],
+    case: str,
+    layout: bytes,
 ) -> None:
     expected = case in ("success", "late")
     before = set(root.iterdir())
     events: list[str] = []
 
     @contextmanager
-    def stream() -> Iterator[int]:
+    def stream() -> Generator[int, None, None]:
         try:
             yield host.fileno()
         except BaseException:
@@ -104,7 +132,7 @@ def receive_case(
         sync(fd)
         events.append("sync")
 
-    def observe_digest(file: BinaryIO, name: str) -> object:
+    def observe_digest(file: BufferedReader, name: str) -> object:
         check(events == ["complete", "sync"], "readback ordering")
         result = digest(file, name)
         events.append("readback")
@@ -118,9 +146,7 @@ def receive_case(
         patch.object(hashlib, "file_digest", observe_digest),
     ):
         try:
-            pin = preserve.receive_preservation(
-                root, GEOMETRY, stream, total=70, idle=30
-            )
+            pin = preserve.receive_preservation(root, layout, stream, total=70, idle=30)
         except EOFError:
             check(
                 not expected and events == ["abort"] and set(root.iterdir()) == before,
@@ -134,7 +160,7 @@ def receive_case(
     dest = root / "preserved"
     raw = (dest / "manifest.json").read_bytes()
     check((dest / "userdata.img").read_bytes() == PAYLOAD, "wrong image")
-    check((dest / "geometry.txt").read_bytes() == GEOMETRY, "wrong geometry")
+    check((dest / "geometry.txt").read_bytes() == layout, "wrong geometry")
     check(
         hashlib.sha256(raw).hexdigest() == pin
         and json.loads(raw)
@@ -142,7 +168,7 @@ def receive_case(
             "role": "userdata",
             "bytes": len(PAYLOAD),
             "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
-            "geometry_sha256": hashlib.sha256(GEOMETRY).hexdigest(),
+            "geometry_sha256": hashlib.sha256(layout).hexdigest(),
         },
         "wrong manifest",
     )
@@ -157,8 +183,8 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
     init.write_bytes(lun_guest.archive(kernel, helper, preservation=public))
     command, disks = lun_guest.machine(work, kernel, init, source_only=True)
     command[command.index("-append") + 1] += f" preserve={case} loglevel=7"
-    log = work / "console"
-    with socket.socket(socket.AF_UNIX) as listener, log.open("xb") as console:
+    diagnostics = bytearray()
+    with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(work / "wire"))
         listener.listen(1)
         listener.settimeout(15)
@@ -174,14 +200,18 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         )
         try:
             with subprocess.Popen(
-                command, cwd=work, stdin=subprocess.PIPE, stdout=console
+                command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
             ) as guest:
+                assert guest.stdout
                 try:
                     wire, _ = listener.accept()
                     host, peer = socket.socketpair()
                     with wire, host, peer, ThreadPoolExecutor(max_workers=1) as pool:
                         peer.settimeout(35)
-                        task = pool.submit(receive_case, root, host, guest, case)
+                        layout = startup(guest.stdout, diagnostics)
+                        task = pool.submit(
+                            receive_case, root, host, guest, case, layout
+                        )
                         try:
                             delivered, credits = relay(wire, peer, guest, case)
                         finally:
@@ -191,15 +221,15 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
                 finally:
                     if guest.poll() is None:
                         guest.kill()
+                    diagnostics.extend(guest.stdout.read())
         finally:
             changed = [
                 p.name for p, original in disks.items() if p.read_bytes() != original
             ]
-            lines = log.read_bytes().splitlines()
+            lines = bytes(diagnostics).splitlines()
             markers = [line for line in lines if b"PRESERVE" in line]
             print(case, markers or lines[-8:], flush=True)
             check(len(disks) == 6 and not changed, f"disk change: {changed}")
-    diagnostics = log.read_bytes()
     check(
         b"PRESERVE quiet" in diagnostics
         and b"PRESERVE failed" not in diagnostics

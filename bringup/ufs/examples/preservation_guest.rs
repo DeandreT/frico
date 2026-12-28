@@ -1,65 +1,39 @@
 // SPDX-License-Identifier: MIT
 //! PID 1 for the isolated six-LUN guest. PL011 carries diagnostics only.
 use rsa::{RsaPublicKey, pkcs8::DecodePublicKey};
-use std::os::unix::fs::FileTypeExt;
+use std::io::Write;
 
 #[path = "../../full/src/battery.rs"]
 mod battery;
+#[path = "../src/quiet.rs"]
+mod quiet;
 include!("lun/shared.rs");
 include!("lun/source.rs");
 
-fn quiet() -> io::Result<()> {
-    for line in fs::read_to_string("/proc/mounts")?.lines() {
-        let mut fields = line.split_whitespace().skip(1);
-        require(
-            matches!(
-                (fields.next(), fields.next()),
-                (Some("/"), Some("rootfs" | "tmpfs" | "ramfs"))
-                    | (Some("/dev"), Some("devtmpfs"))
-                    | (Some("/sys"), Some("sysfs"))
-                    | (Some("/proc"), Some("proc"))
-            ),
-            "unexpected mount",
-        )?;
+struct CheckedWriter<'a>(&'a File, &'a Partition);
+
+impl Write for CheckedWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        busy(claim(self.1))?;
+        let n = self.0.write(bytes)?;
+        busy(claim(self.1))?;
+        Ok(n)
     }
-    require(
-        fs::read_to_string("/proc/swaps")?.lines().count() == 1,
-        "active swap",
-    )?;
-    for entry in fs::read_dir("/proc")? {
-        let entry = entry?;
-        if let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>()
-            && pid != 1
-        {
-            let status = fs::read_to_string(entry.path().join("status"))?;
-            require(
-                status
-                    .lines()
-                    .any(|line| line.split_whitespace().eq(["Kthread:", "1"])),
-                "other userspace process",
-            )?;
-        }
+
+    fn flush(&mut self) -> io::Result<()> {
+        busy(claim(self.1))?;
+        self.0.flush()
     }
-    for fd in fs::read_dir("/proc/1/fd")? {
-        require(
-            !fs::metadata(fd?.path())?.file_type().is_block_device(),
-            "inherited block fd",
-        )?;
-    }
-    Ok(())
 }
 
 fn run(host: &Path, case: &str) -> io::Result<()> {
-    quiet()?;
+    quiet::check()?;
     let rows = discover(host, true)?;
-    for p in &rows {
-        for node in [&p.disk, &p.node] {
-            let holders = Path::new("/sys/class/block").join(node).join("holders");
-            require(fs::read_dir(holders)?.next().is_none(), "block holder")?;
-        }
-    }
-    quiet()?;
-    let p = select(&rows)?;
+    quiet::holders(&rows)?;
+    quiet::check()?;
+    let layout = fixture_layout(host)?;
+    let p =
+        source::select(&rows, &layout).map_err(|_| io::Error::other("fixture layout mismatch"))?;
     let recipient = RsaPublicKey::from_public_key_der(&fs::read("/recipient.der")?)
         .map_err(|_| inventory::invalid())?;
     // A dedicated virtio serial port has no line discipline or console traffic.
@@ -79,11 +53,12 @@ fn run(host: &Path, case: &str) -> io::Result<()> {
         });
     }
     println!("PRESERVE quiet");
-    let mut send = exporter::paced(&port, &recipient)?;
-    send(&geometry(&rows)?)?;
-    send(b"userdata")?;
     let start = Instant::now();
-    let result = capture(
+    let result = source::session(
+        CheckedWriter(&port, p),
+        port.try_clone()?,
+        &layout,
+        &recipient,
         &rows,
         || {
             busy(claim(p))?;
@@ -97,16 +72,12 @@ fn run(host: &Path, case: &str) -> io::Result<()> {
             }
             Ok(after)
         },
-        |data| {
-            busy(claim(p))?;
-            send(data)?;
-            busy(claim(p))
-        },
     );
     drop(claim(p)?);
     match case {
         "cut" => require(
-            result.is_err() && start.elapsed() >= Duration::from_secs(14),
+            result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
+                && start.elapsed() >= Duration::from_secs(14),
             "credit timeout",
         )?,
         "changed" => require(

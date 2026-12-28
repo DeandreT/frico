@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! The only preservation sender. No command, path argument or device opener.
+//! Generated-file preservation sender. No command, path argument or device opener.
 use super::*;
+use rand::{RngCore, rngs::OsRng};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::io::Seek;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
