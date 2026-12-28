@@ -388,8 +388,17 @@ ExecStart=
 ExecStart=/usr/bin/bash -ec 'test "$(findmnt -n -M /home -o FSTYPE)" = tmpfs && test "$(blkid -s LABEL -o value /dev/vda)" = SEAT475 && mount -t ext4 -o nodev,nosuid /dev/vda /home'
 ```
 
-Confirm `/dev/vda` backs `/home` in the observer. Allow up to 480 seconds
-for Steam's start job under TCG. After the health check writes its marker,
+For the ext4 checkpoint, include [seat_home.py](seat_home.py) in the
+guest overlay as `/usr/libexec/seat_home.py`. Once SteamOS has created
+the UID 1000 home, run `python3 -IB /usr/libexec/seat_home.py` as root
+before seed provisioning and in the observer on each cold boot. Capture
+its check line on the console and stop on failure before writing to the
+home. It checks the visible mount ID, whole `/dev/vda` device, ext4 root
+and magic, and the account directory on that same mount. The earlier
+tmpfs check applies only before mounting the checkpoint.
+
+Allow up to 480 seconds for Steam's start job under TCG. After the health
+check writes its marker,
 reboot normally, wait for QEMU to exit and verify the filesystem is clean
 with `dumpe2fs -h home.img`. For every subsequent boot append `,snapshot=on`
 to the **home** drive and keep temporary files inside the private directory.
