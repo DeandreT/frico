@@ -83,7 +83,11 @@ reparenting, ambiguity, X errors or drift. Verify the seat and live
 client around each sample. Keep both original region thresholds and
 require all four drawable checks before requesting composition. Compare
 both regions again on the window and a freshly named pixmap. Keep prior
-region history across resets.
+region history across resets. Once the pre-read barrier clears, remember
+each readable, nonuniform region that agrees byte for byte on both
+drawables. That history can reject a stale composition even if configuration
+interrupts the request or post-read. It earns no time. Require exact
+drawable agreement as well as the existing template thresholds in this arm.
 
 The request has one 22-second budget including command completion.
 Report only reason, bytes, elapsed times to first byte, PNG end and

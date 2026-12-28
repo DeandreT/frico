@@ -143,6 +143,100 @@ class SettledFixture(unittest.TestCase):
         self.assertEqual(self.sample(20), 0)
         self.assertIn("earlier-composition True", self.output.getvalue())
 
+    def interrupted(self, phase: str, region: int) -> None:
+        # A differs from B in just one region and still meets the template.
+        old = list(self.frame)
+        old[region] = bytes(v + 1 for v in old[region])
+        a = tuple(old)
+        self.assertEqual(vis.score(a[region], self.frame[region]), ("match", 1.0))
+        self.assertEqual(
+            vis.score(self.frame[region], self.frame[region]), ("match", 0.0)
+        )
+        self.draw.return_value = [a, a]
+        self.request.return_value = a
+        barrier = self.x.barrier
+
+        def interrupt(stage: str) -> bool:
+            if stage == phase:
+                self.event(22, 1)
+                self.event(22)
+            return barrier(stage)
+
+        with patch.object(self.x, "barrier", side_effect=interrupt):
+            self.assertEqual(self.sample(0), 0)
+        self.assertEqual(self.seq.generation, 2)
+        self.assertIsNone(self.seq.start)
+        self.assertIsNone(self.seq.last)
+        self.assertEqual(self.draw.call_count, 1 if phase == "composition" else 2)
+
+        self.draw.return_value = [self.frame, self.frame]
+        stale = [self.sample(t) for t in (5, 35, 65, 95)]
+        self.assertEqual(stale, [0, 0, 0, 0])
+        self.assertIsNone(self.seq.start)
+        self.assertIn("earlier-composition True", self.output.getvalue())
+        self.request.return_value = self.frame
+        fresh = [self.sample(t) for t in (100, 130, 160, 190)]
+        self.assertEqual(fresh, [0, 30, 60, 90])
+        with (
+            patch.object(root, "screens"),
+            patch.object(root, "clock", return_value=190),
+            self.assertRaisesRegex(RuntimeError, "original-discontinuity"),
+        ):
+            arm.Passive().visual_verdict(fresh[-1], self.seq.generation, 300)
+        self.assertIn("settled-pass 2 90", self.output.getvalue())
+
+    def test_interrupted_composition(self) -> None:
+        self.interrupted("composition", 0)
+
+    def test_interrupted_post_read(self) -> None:
+        self.interrupted("post-read", 1)
+
+    def test_clean_history_precedes_request_without_credit(self) -> None:
+        def inspect() -> tuple[bytes, bytes]:
+            self.assertEqual(self.seq.previous, [{region} for region in self.frame])
+            self.assertIsNone(self.seq.start)
+            self.assertIsNone(self.seq.last)
+            return self.frame
+
+        self.request.side_effect = inspect
+        self.assertEqual(self.sample(9), 0)
+        self.assertEqual(self.seq.start, 9)
+
+    def test_unrounded_threshold(self) -> None:
+        left, right = self.frame
+        edge = bytes(v + 6 for v in left)
+        inside = bytes([edge[0] - 1]) + edge[1:]
+        self.assertEqual(vis.score(edge, left), ("different", 6.0))
+        self.assertEqual(vis.score(inside, left), ("match", 6.0))
+        self.draw.return_value = [(edge, right)] * 2
+        self.sample(1)
+        self.request.assert_not_called()
+        self.draw.return_value = [(inside, right)] * 2
+        self.request.return_value = (inside, right)
+        self.sample(2)
+        self.request.assert_called_once()
+        self.assertEqual(self.seq.start, 2)
+
+    def test_unpaired_or_unreadable_cannot_qualify(self) -> None:
+        for value in (None, b"", bytes(v + 1 for v in self.frame[1])):
+            self.draw.return_value = [self.frame, (self.frame[0], value)]
+            self.assertEqual(self.sample(0), 0)
+            self.assertIsNone(self.seq.start)
+            self.assertFalse(self.seq.previous[1])
+        self.request.assert_not_called()
+
+    def test_tainted_pre_read_is_not_history(self) -> None:
+        def error(conn: int, win: int) -> list[tuple[bytes, bytes]]:
+            self.x.errors.append((conn, 2, win, 3, 73, 0))
+            return [self.frame, self.frame]
+
+        self.draw.side_effect = error
+        with self.assertRaisesRegex(RuntimeError, "unattributed-x"):
+            self.sample(0)
+        self.assertEqual(self.seq.previous, [set(), set()])
+        self.assertIsNone(self.seq.start)
+        self.request.assert_not_called()
+
     def test_drift_and_post_read(self) -> None:
         self.origin = 1
         with self.assertRaisesRegex(RuntimeError, "geometry-drift"):

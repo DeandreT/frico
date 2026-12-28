@@ -192,13 +192,24 @@ class Settled(Surfaces):
         if self.barrier("images"):
             seq.reset("configure-during-read")
             return 0
-        matches = [
-            score(value, target)[0] == "match"
+        statuses = [
+            score(value, target)[0]
             for frame in frames
             for value, target in zip(frame, seq.targets, strict=True)
         ]
-        if not all(matches):
-            log("composition-skipped", *matches)
+        window, pixmap = frames
+        # A clean pair can disprove freshness even if configuration interrupts
+        # the request or post-read. Recording it must not advance either clock.
+        for i, value in enumerate(window):
+            if (
+                value is not None
+                and value == pixmap[i]
+                and statuses[i] in ("match", "different")
+            ):
+                seq.previous[i].add(value)
+        matches = [status == "match" for status in statuses]
+        if window != pixmap or not all(matches):
+            log("composition-skipped", *matches, "paired", window == pixmap)
             return seq.sample(frames, clock())
         log("composition-request", seq.generation)
         composed = composition()
