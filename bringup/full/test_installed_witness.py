@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -41,10 +43,25 @@ class InstalledWitness(unittest.TestCase):
             self.assertEqual(
                 check(bytes(sb), bytes(wrong), IDENTITY), ["source-journal-identity"]
             )
-        struct.pack_into(">II", block, 28, 12211, 5)
+        struct.pack_into(">Ii", block, 28, 12211, -5)
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(
+                check(bytes(sb), bytes(block), IDENTITY),
+                ["source-journal-start", "source-journal-error"],
+            )
+            witness.journal_errors(
+                HEADER.replace("start: 0", "start: 12211")
+                + "Journal errno: -5\nprivate\n",
+                IDENTITY,
+                0,
+            )
         self.assertEqual(
-            check(bytes(sb), bytes(block), IDENTITY),
-            ["source-journal-start", "source-journal-error"],
+            output.getvalue().splitlines(),
+            [
+                "original journal start 12211 errno -5",
+                "detached Journal start 12211",
+                "detached Journal errno -5",
+            ],
         )
         self.assertEqual(witness.journal_errors(HEADER, IDENTITY, 0), [])
 

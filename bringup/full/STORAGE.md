@@ -248,8 +248,24 @@ filesystem supporting range clones. Generate the 16 GiB `local/state.ext4`
 and `local/state.spec` pair above. Use the normal installed layers and the
 same state spec for the guest ramdisk. Add `release-fixture` and only
 `usr/lib/frico/check-storage` from `storage-fixture`; omit its forced poweroff
-unit. Supply the matching ARM64 `Image` and `ram` with the `/guest-start`
-module prelude. Run `python3 -B /path/to/bringup/full/installed_release.py`
+unit. Supply the uncompressed ARM64 `Image` and static BusyBox from the
+[Debian virtual seat](virtual-seat.md). For this **NVMe** disk, extend that
+guide's `modprobe --show-depends` loop with `nvme virtio_pci dm_verity
+sha256_generic` before deduplicating. The generic list alone omits NVMe.
+Keep the dependency order and load every resulting module under `set -e`
+before `exec /init` in `/guest-start`. The reference `6.12.117+deb13-arm64`
+closure has 44 modules, including `nvme-auth`, `nvme-core`, then `nvme`.
+PCI host support, GPT, virtio PCI, SHA-256 and fs-verity are built in.
+The installed root measures `frame.btrfs` with fs-verity, then uses a
+read-only loop; the profile's dm-verity module does not replace fs-verity.
+
+Append the prelude as an uncompressed newc archive after decompressing the
+guest initramfs and padding it to a 512-byte boundary. Inspect **both**
+archives in the resulting `ram`. Match `/init`, `/state.spec`, the guest
+unit and scripts, executable `/guest-start` and `/busybox`, and every
+`/early` module to their staged bytes. Check kernel release, configuration,
+module vermagic and dependency order against the same kernel tree.
+Run `python3 -B /path/to/bringup/full/installed_release.py`
 from that workspace under the intended CPU affinity.
 
 The reduced service verifies both home binds and the read-only loop backing

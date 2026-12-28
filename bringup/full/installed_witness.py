@@ -128,6 +128,12 @@ def journal_errors(header: str, expected: UUID, fsck: int | None) -> list[str]:
         errors.append("fsck-unobserved")
     elif fsck != 0:
         errors.append(f"fsck-status-{fsck}")
+    if errors:
+        for key in ("Journal start", "Journal errno"):
+            for value in re.findall(
+                rf"^{key}:[ \t]*(-?[0-9]{{1,10}})$", header, re.MULTILINE
+            ):
+                print("detached", key, int(value), flush=True)
     return errors
 
 
@@ -183,7 +189,8 @@ def source_journal_errors(sb: bytes, block: bytes, expected: UUID) -> list[str]:
         or block[48:64] != expected.bytes
     ):
         return ["source-journal-identity"]
-    start, error = struct.unpack_from(">II", block, 28)
+    start, error = struct.unpack_from(">Ii", block, 28)
+    print("original journal start", start, "errno", error, flush=True)
     errors = ["source-journal-start"] if start else []
     if error:
         errors.append("source-journal-error")
