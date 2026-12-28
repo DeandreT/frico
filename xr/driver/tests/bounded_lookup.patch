@@ -1,0 +1,66 @@
+--- a/pico4_ctrack_imu.hpp
++++ b/pico4_ctrack_imu.hpp
+@@ -461,1 +461,2 @@
+-	Vec3 v_unpredicted = Vec3::Zero();
++	Vec3 v_unpredicted = Vec3::Zero();
++	double startup_seconds = 0; // copied under the same Runner lock as this publication
+--- a/pico4_ctrack_imu.cpp
++++ b/pico4_ctrack_imu.cpp
+@@ -907,1 +907,2 @@
++	out_.startup_seconds = 0;
+-	// RESET_A/B/C of resetTrackingIfAbnormalState (spec 03 4/3.5).
++	// RESET_A/B/C of resetTrackingIfAbnormalState (spec 03 4/3.5).
+@@ -1097,1 +1098,2 @@
++	out_.startup_seconds = 0; // a dropped or failed replacement cannot reuse the term
+-	const auto prior = position_history_.take();
++	const auto prior = position_history_.take();
+@@ -1451,1 +1453,8 @@
+-		pose.t_ns += std::llround(T * 1e9);
++		pose.t_ns += std::llround(T * 1e9);
++		const auto age = pose.t_unpredicted_ns - std::llround(optical_.t * 1e9);
++		if (six && tracked_ && !lost_ && local_valid_ && optical_state_ == 1 && pose.optical_state == 1 &&
++		    pose.status == OutputStatus::kTracked && !optical_new_ && age >= 0 && age <= 40000000 &&
++		    have_prev_ && s.t > prev_.t && s.t - prev_.t <= kHighRateMaxDt) {
++			const double lead = (pose.t_ns - pose.t_unpredicted_ns) * 1e-9;
++			pose.startup_seconds = (1 - ramp) * std::min(lead, kV * pose.v_unpredicted.norm());
++		}
+@@ -1483,1 +1492,2 @@
+-		pose.v = last_good_.v;
++		pose.v = last_good_.v;
++		pose.startup_seconds = 0;
+@@ -1485,1 +1495,2 @@
+-		last_good_ = pose;
++		last_good_ = pose;
++		last_good_.startup_seconds = 0;
+@@ -1580,1 +1591,4 @@
+-	t_frame_ = t;
++	t_frame_ = t;
++	if (out_.startup_seconds && (t_image_ns < out_.t_unpredicted_ns || t - prev_.t > kHighRateMaxDt)) {
++		out_.startup_seconds = 0;
++	}
+@@ -1594,1 +1608,2 @@
+-	if (frame_samples_.empty()) {
++	if (frame_samples_.empty()) {
++		out_.startup_seconds = 0;
+@@ -1748,1 +1763,2 @@
+-	ssf_.rejects++;
++	ssf_.rejects++;
++	out_.startup_seconds = 0;
+@@ -1770,1 +1782,2 @@
++	out_.startup_seconds = 0;
+-	if (!tracked_) {
++	if (!tracked_) {
+@@ -1996,1 +2009,2 @@
++	out_.startup_seconds = 0;
+-	tracked_ = false;
++	tracked_ = false;
+@@ -2024,1 +2038,3 @@
++	const double startup = o.startup_seconds;
++	o.startup_seconds = 0; // consume only on the query copy, including early returns
+-	if (!o.valid) {
++	if (!o.valid) {
+@@ -2036,1 +2052,3 @@
+-	o.T_WM.t += o.v * dt;
++	const bool moving = o.has_position && !o.is_3dof && !o.still && o.optical_state == 1 &&
++	                    o.status == OutputStatus::kTracked && o.t_ns > o.t_unpredicted_ns;
++	o.T_WM.t += o.v * (dt + (moving ? startup : 0));

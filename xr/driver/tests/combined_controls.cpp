@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Reuse the stationary input and hold assertions, without changing the estimator.
 #include "quiet_helpers.hpp"
+#include "bounded_controls.hpp"
 
 static bool equal_pose(const Pose &a, const Pose &b) {
     return a.t == b.t && a.q.coeffs() == b.q.coeffs();
@@ -12,7 +13,7 @@ static bool identical(const OutputPose &a, const OutputPose &b) {
            a.is_3dof == b.is_3dof && a.has_position == b.has_position && a.still == b.still &&
            a.imu_only_steps == b.imu_only_steps && a.optical_state == b.optical_state &&
            a.t_unpredicted_ns == b.t_unpredicted_ns && equal_pose(a.T_WM_unpredicted, b.T_WM_unpredicted) &&
-           a.v_unpredicted == b.v_unpredicted;
+            a.v_unpredicted == b.v_unpredicted && a.startup_seconds == b.startup_seconds;
 }
 
 int main() {
@@ -26,6 +27,8 @@ int main() {
         for (auto f : {&lit, &dark})
             sample(*f, n);
         check(identical(lit.output(), dark.output()), "different output before divergent report");
+        if (n == 50)
+            bounded_controls(lit);
         if (n > 960)
             check(lit.output().still && !lit.output().is_3dof && lit.output().t_ns == time_at(n) &&
                       lit.position_history_.previous == -1,
@@ -67,6 +70,7 @@ int main() {
     int reset = 0;
     for (int n = 971; n <= 1370; ++n) {
         held(dark, n);
+        check(!dark.output().startup_seconds, "loss retained startup term");
         if (n % 10 == 0) {
             dark.begin_frame(time_at(n), Pose{});
             if (dark.tracked())
@@ -89,7 +93,8 @@ int main() {
             check(dark.report_optical(good).accepted, "fresh report after relock");
     }
     sample(dark, 1411);
-    check(!dark.output().is_3dof && dark.output().still && dark.position_history_.previous == -1,
+    check(!dark.output().is_3dof && dark.output().still && dark.position_history_.previous == -1 &&
+              !dark.output().startup_seconds,
           "quiet recovery");
     ImuSample turn;
     turn.t_ns = time_at(1412);
@@ -105,6 +110,16 @@ int main() {
     check(dark.position_history_.previous == turn.t_ns &&
               std::abs(PositionHistory::step(previous, turn.t_ns) - .004) < 1e-12,
           "elapsed step");
+    // After actual reset, relock and reacceptance, drive a known nonzero speed.
+    auto moving = dark.prev_;
+    moving.t = time_at(1414) * 1e-9;
+    ControllerFusion::PoseInfo state;
+    state.p = good.T_WM.t;
+    state.v.x() = .2;
+    dark.sample_output(moving, moving, state, true, turn.t_ns);
+    check(dark.output().t_unpredicted_ns == time_at(1414) &&
+              std::abs(dark.output().startup_seconds - (1 - dark.ramp_ / 50.) * .041) < 1e-12 &&
+              dark.output().startup_seconds > 0, "fresh bounded lookup after reset");
     std::printf("paired prefix=970 first held=971 reset=%d relock=1400 fresh=1411; "
                 "early absence/rejection, silent expiry, moving predecessor passed\n",
                 reset);
