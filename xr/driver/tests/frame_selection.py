@@ -21,6 +21,8 @@ MOTION = Path("/run/frame-motion")
 ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
 PACKAGE = Path("/run/frame-package")
 PRESTOP = Path("/run/frame-prestop")
+LATE = Path("/run/frame-late")
+CHILDREN = ("vrserver", "vrcompositor")
 LOADER = r"|cannot open shared object|undefined symbol|not found|dlopen|error|failed|drivers/cv|perception"
 
 
@@ -76,7 +78,57 @@ def prepare_motion(home: Path, choice: str) -> Path:
     return path
 
 
-def sample_motion(done: threading.Event) -> None:
+def identity(exe: Path) -> tuple[str, str]:
+    # Field 22 follows a parenthesized comm which may itself contain ')'.
+    fields = exe.with_name("stat").read_text().rsplit(")", 1)[1].split()
+    return exe.parent.name, fields[19]
+
+
+def child_snapshot(original: dict, phase: str, proc: Path = Path("/proc")) -> bool:
+    live = {name: [] for name in CHILDREN}
+    for exe in proc.glob("[0-9]*/exe"):
+        try:
+            target = exe.readlink()
+            if target.name in live and target.parent == Path(
+                "/opt/steamvr/bin/linuxarm64"
+            ):
+                live[target.name].append(identity(exe))
+        except OSError:
+            continue
+    ok = True
+    for name, current in live.items():
+        if len(current) == 1:
+            original.setdefault(name, current[0])
+        first = original.get(name)
+        if not current:
+            state = "gone" if first else "absent"
+        elif len(current) != 1:
+            state = "multiple"
+        else:
+            state = "live" if first == current[0] else "replaced"
+        print("FRAME-LIVE", phase, name, state, *(first or ("-", "-")))
+        ok &= state == "live"
+    return ok
+
+
+def observe_return(code: int, *, prestop: bool, original: dict | None) -> None:
+    if not prestop:
+        return
+    if original is not None:
+        live = child_snapshot(original, "begin")
+        print("FRAME-WINDOW", time.monotonic_ns(), code)
+        if code != 0 and not (code == 255 and live):
+            print("FRAME-SKIP", code)
+            return
+    elif code != 0:
+        return
+    time.sleep(15)
+    print("FRAME-PRESTOP", time.monotonic_ns())
+    if original is not None:
+        child_snapshot(original, "end")
+
+
+def sample_motion(done: threading.Event, original: dict | None = None) -> None:
     # Sample only the actual compositor. An unreadable or short-lived mapping
     # is not negative evidence. Keep reporting out of the command wait path.
     samples = capped = 0
@@ -86,7 +138,15 @@ def sample_motion(done: threading.Event) -> None:
             if exe.parent.name in seen:
                 continue
             try:
-                if str(exe.readlink()) != "/opt/steamvr/bin/linuxarm64/vrcompositor":
+                target = exe.readlink()
+                if (
+                    original is not None
+                    and target.name in CHILDREN
+                    and target.name not in original
+                    and target.parent == Path("/opt/steamvr/bin/linuxarm64")
+                ):
+                    original.setdefault(target.name, identity(exe))
+                if str(target) != "/opt/steamvr/bin/linuxarm64/vrcompositor":
                     continue
                 with exe.with_name("maps").open("rb") as f:
                     data = f.read(1024 * 1024)
@@ -191,6 +251,7 @@ def main(*, trace: bool = False) -> None:
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
     observe = trace and PRESTOP.exists()
+    original = {} if observe and LATE.is_file() else None
     choice = motion_choice(MOTION, PACKAGE, observe=observe) if trace else None
     motion = None
     if choice is not None:
@@ -199,7 +260,9 @@ def main(*, trace: bool = False) -> None:
         if PACKAGE.exists():
             check_package(Path("/opt/steamvr"), motion)
         done = threading.Event()
-        observer = threading.Thread(target=sample_motion, args=(done,), daemon=True)
+        observer = threading.Thread(
+            target=sample_motion, args=(done, original), daemon=True
+        )
         observer.start()
     env = dict(os.environ, LD_PRELOAD="/run/sensors.so", PICO4_SLAM="0")
     lead = TRACE.with_name("pico4-display-lead-us")
@@ -227,9 +290,7 @@ def main(*, trace: bool = False) -> None:
             time.monotonic_ns(),
             lead.is_file() and lead.read_bytes() == b"5000\n",
         )
-    if observe and launch.returncode == 0:
-        time.sleep(15)
-        print("FRAME-PRESTOP", time.monotonic_ns())
+    observe_return(launch.returncode, prestop=observe, original=original)
     if "vrserver" in running():
         mark("shutdown")
         stop = subprocess.run(

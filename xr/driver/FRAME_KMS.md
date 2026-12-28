@@ -368,6 +368,24 @@ exits. Keep the 128-slot recorder; overflow invalidates the trace.
 Returned queue calls alone do not establish visible scanout or continuous
 presentation throughout the interval.
 
+For the late-compositor diagnostic, also add `board/run/frame-late`.
+The motion sampler records the first observed server and compositor by
+executable, PID and process start time. On startup status 255 the fixture
+waits 15 guest seconds only if both original processes are live at the
+beginning. It checks their identities again after the wait. A missing,
+replaced or ambiguous process invalidates the observation. Sampling cannot
+identify a process that vanished before the first sample. The zero-status
+path keeps its full wait. Neither path starts a second session.
+
+Read `FRAME-WINDOW`, `FRAME-SKIP` and `FRAME-LIVE` with the paired clocks,
+startup-complete event, attributed quit and parent reaps. Elapsed time
+alone does not establish child survival. Count completed pairs from the
+startup return through the conservative stop boundary; without a stop,
+use the observation end for diagnostics only. A call open at stop can
+still return before the snapshot. Overflow leaves only a prefix with
+unknown terminal outcomes. Startup 255 always fails, even if later
+presentation progresses and shutdown succeeds.
+
 ### Interpret the bootstrapper logs
 
 `pico-trace` also records the launcher and conditional `-shutdown` command
