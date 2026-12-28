@@ -639,6 +639,44 @@ No ordering, latest attempt or live state is implied. All nulls can also
 mean an empty journal. Silence never establishes platform acceptance.
 Even a reported swapchain does not establish a present or panel scanout.
 
+### Compositor abort callers (matched images only)
+
+`client.aborts(fd)` or `client.py "$ACM" --aborts` requests one anonymous
+summary. Ordinary requests never run this query. The strict request
+`FRICO_OS_ABORTS <id>` clears a pending reboot challenge. Allow eight seconds.
+`FRICO_ABORTS_V1 <id>` carries `unavailable` (client `None`) or eight decimal
+counts: `reports missing truncated unusable ambiguous usable abort_chain perception`.
+
+The middle five partition the last 16 matching reports this boot. The query
+requires the native systemd core message ID, UID 1000, `steamvr.service`,
+SIGABRT, `vrcompositor` comm and the packaged ARM64 executable. The parser
+also checks the reporting system unit and matches the victim PID in the
+message. Missing means a selected report lacks a trace. An absent report
+cannot be counted. Zero reports cannot rule out a crash.
+
+- Truncated includes the core truncation flag, elision, a missing architecture
+  trailer, or reaching the first thread's frame cap. Unusable includes a
+  malformed sequence or no recognized abort chain. Ambiguous includes repeated
+  fields, conflicting evidence and an unresolved caller.
+- `abort_chain` requires ordered libc pthread kill, raise and abort symbols
+  starting at frame zero of the first dumping thread. `usable` additionally
+  requires a named immediate caller. `perception` counts only an adjacent
+  `oc_fatal_error` or `oc_assert_failure` in `libArcturusPerception.so`.
+  These local names may be unavailable. Other named callers may be wrappers;
+  no count identifies a platform check, another attempt or the underlying cause.
+
+This relies on Phoenix's [dumping thread first](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/fs/binfmt_elf.c#L1873-L1895),
+elfutils 0.191 note order and [systemd 257.7 formatting](https://github.com/systemd/systemd/blob/v257.7/src/shared/elf-util.c).
+Only the first thread contributes callers. Module inventories, offsets and
+other messages never supply evidence. A silently incomplete unwind can hide
+frames even in a well-formed report.
+
+The query uses `--all` with a fixed field list to avoid JSON's 4096-byte
+elision. It requests no dump or dump filename. The journal reader has a
+256 MiB address-space limit and a four-second timeout with one second to
+exit. Failed queries, incomplete JSON lines and output over 8 MiB discard
+the whole result. No journal text or identities cross the protocol.
+
 ### Platform rejection detail (matched images only)
 
 Use `client.platform(fd)` or `client.py "$ACM" --platform`. In `transfer.py`

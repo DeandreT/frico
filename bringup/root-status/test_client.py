@@ -27,6 +27,16 @@ def exercise_pty(trial: bool) -> None:
         feed(0, stream, "a" * 64)
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
+    assert client.aborts(0) == {
+        "reports": 6,
+        "missing": 1,
+        "truncated": 1,
+        "unusable": 1,
+        "ambiguous": 1,
+        "usable": 2,
+        "abort_chain": 3,
+        "perception": 1,
+    }
     if os.environ.get("FRICO_TEST_DIRECT2") == "1":
         # The real responder is unarmed in this PTY fixture.
         assert client._query(0, 3, False, b"DIRECT2", strict=True) == "unavailable"
@@ -209,8 +219,46 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_abort_counts(self) -> None:
+        with patch.object(client, "_query", return_value="unavailable") as query:
+            self.assertIsNone(client.aborts(7))
+            query.assert_called_once_with(7, 8, False, b"ABORTS", strict=True)
+        for bad in (
+            "private",
+            "1 0 0 0 0 1 1 2",
+            "1 0 0 0 0 1 0 0",
+            "1 1 0 0 0 0 1 0",
+            "0 0 0 0 0 1 1 1",
+            "17 17 0 0 0 0 0 0",
+            "01 1 0 0 0 0 0 0",
+            "0 0 0 0 0 0 0 0 private",
+        ):
+            with (
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaisesRegex(ValueError, "^invalid abort counts$"),
+            ):
+                client.aborts(7)
+
+    def test_abort_framing(self) -> None:
+        for token, extra in ((b"b" * 16, b""), (b"a" * 16, b"private\n")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    b"FRICO_ABORTS_V1 " + token + b" 0 0 0 0 0 0 0 0\n" + extra
+                )
+                with self.assertRaisesRegex(ValueError, "^unexpected trial reply$"):
+                    client.aborts(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_ABORTS aaaaaaaaaaaaaaaa\n"
+                )
+
     def test_cli_drains_delayed_status(self) -> None:
         for option, extra in (
+            ("--aborts", []),
             ("--sharp-panel", []),
             ("--sharp-panel", ["--login"]),
             ("--dxvk", []),
@@ -268,7 +316,12 @@ class ClientTests(unittest.TestCase):
                             + b"active/running/success/? " * 4
                             + b"111111\n",
                         )
-                    if option == "--dxvk":
+                    if option == "--aborts":
+                        token = request(b"ABORTS")
+                        os.write(
+                            master, b"FRICO_ABORTS_V1 " + token + b" 0 0 0 0 0 0 0 0\n"
+                        )
+                    elif option == "--dxvk":
                         token = request(b"DXVK")
                         os.write(
                             master,
@@ -288,7 +341,9 @@ class ClientTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, err)
                     self.assertEqual(len(out.splitlines()), 2 + len(extra))
                     last = json.loads(out.splitlines()[-1])
-                    if option == "--dxvk":
+                    if option == "--aborts":
+                        self.assertEqual(last["reports"], 0)
+                    elif option == "--dxvk":
                         self.assertEqual(last["dxvk"], "unknown")
                     else:
                         self.assertIs(last["dsi_enabled"], False)
