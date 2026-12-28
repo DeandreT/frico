@@ -1,0 +1,55 @@
+--- a/pico4_ctrack_imu.hpp
++++ b/pico4_ctrack_imu.hpp
+@@ -322,0 +323,11 @@
++struct PositionHistory
++{
++    int64_t previous = -1;
++    int64_t take() {
++        const auto t = previous;
++        previous = -1;
++        return t;
++    }
++    static double step(int64_t prior, int64_t now);
++};
++
+@@ -328 +339 @@
+-	update(Vec3 &p, Vec3 &v, Quat &q, double s, bool rate_flag);
++	update(Vec3 &p, Vec3 &v, Quat &q, double s, bool rate_flag, double position_dt = 0.002);
+@@ -758 +769 @@
+-	sample_output(const Sample &raw, const Sample &c, PoseInfo &out, bool six_dof);
++	sample_output(const Sample &raw, const Sample &c, PoseInfo &out, bool six_dof, int64_t prior);
+@@ -772,0 +784 @@
++	PositionHistory position_history_;
+--- a/pico4_ctrack_imu.cpp
++++ b/pico4_ctrack_imu.cpp
+@@ -714,0 +715,8 @@
++double
++PositionHistory::step(int64_t prior, int64_t now)
++{
++    if (prior < 0 || now <= prior) return 0;
++    const auto ns = now - prior;
++    return ns <= std::llround(kHighRateMaxDt * 1e9) ? double(ns) * 1e-9 : 0;
++}
++
+@@ -716 +724 @@
+-HighFreqSmoother::update(Vec3 &p, Vec3 &v, Quat &q, double s, bool rate_flag)
++HighFreqSmoother::update(Vec3 &p, Vec3 &v, Quat &q, double s, bool rate_flag, double position_dt)
+@@ -719,0 +728 @@
++		position_dt = 0.002; // original initialization, including resets
+@@ -747 +756 @@
+-		const double pred_p = x_[ip] + x_[iv] * 0.002;
++		const double pred_p = x_[ip] + x_[iv] * position_dt;
+@@ -1087,0 +1097 @@
++	const auto prior = position_history_.take();
+@@ -1243 +1253 @@
+-	sample_output(s, c, out, six);
++	sample_output(s, c, out, six, prior);
+@@ -1279 +1289 @@
+-ControllerFusion::sample_output(const Sample &s, const Sample &c, PoseInfo &out, bool six)
++ControllerFusion::sample_output(const Sample &s, const Sample &c, PoseInfo &out, bool six, int64_t prior)
+@@ -1416 +1426,2 @@
+-		if (!hfkf_.update(p, v, q, gain, params_.rate_flag)) {
++		const auto dt = six ? PositionHistory::step(prior, pose.t_ns) : 0.002;
++        if (!hfkf_.update(p, v, q, gain, params_.rate_flag, dt)) {
+@@ -1418,0 +1430 @@
++		if (six) position_history_.previous = pose.t_ns;
