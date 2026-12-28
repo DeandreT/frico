@@ -13,6 +13,7 @@ mod plan;
 mod transport;
 
 use inventory::{Partition, open_checked};
+use phoenix_ram_cooling::{Worker, consume_reports, open_phoenix_uart};
 use plan::Plan;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -145,7 +146,34 @@ fn run() -> io::Result<bool> {
     let supply = Path::new("/sys/class/power_supply/battery");
     #[cfg(feature = "guest-fixture")]
     let supply = Path::new("/battery");
-    let monitor = battery::Monitor::start(supply);
+    #[cfg(not(feature = "guest-fixture"))]
+    let (sys, node) = (Path::new("/sys"), Path::new("/dev/ttyHS1"));
+    #[cfg(feature = "guest-fixture")]
+    let (sys, node) = (Path::new("/fan"), Path::new("/dev/pts/0"));
+    monitored(supply, sys, node, || check_and_report(supply))
+}
+
+fn monitored(
+    supply: &'static Path,
+    sys: &'static Path,
+    node: &'static Path,
+    work: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let monitor = battery::Monitor::try_start(supply)?;
+    let fan = Worker::discover(
+        move || open_phoenix_uart(sys, node),
+        &sys.join("class/thermal"),
+        consume_reports(|_| power_off(Err(io::ErrorKind::Other.into())), |_, _| {}),
+    )
+    .ok();
+    let result = work();
+    // Keep the battery worker live through cancellation, including on errors.
+    let _ = fan.map(Worker::stop);
+    battery::finish(Some(monitor));
+    result
+}
+
+fn check_and_report(_supply: &Path) -> io::Result<bool> {
     let ticket = fs::read("/state.ticket")?;
     let passed = verify().is_ok();
     #[cfg(not(feature = "guest-fixture"))]
@@ -162,7 +190,7 @@ fn run() -> io::Result<bool> {
     let (mut tty, supported) = {
         let mut tty = transport::raw_tty("/dev/ttyAMA0")?;
         if Path::new("/late").exists() {
-            fs::rename("/late", supply)?;
+            fs::rename("/late", _supply)?;
         }
         tty.write_all(b"CHECK_READY\n")?;
         (tty, true)
@@ -172,12 +200,12 @@ fn run() -> io::Result<bool> {
     std::thread::sleep(Duration::from_millis(500));
     #[cfg(feature = "guest-fixture")]
     if Path::new("/final").exists() {
-        fs::rename("/final", supply)?;
+        fs::rename("/final", _supply)?;
     }
-    battery::finish(Some(monitor));
     Ok(reboot)
 }
 
+#[cfg(not(test))]
 fn power_off(_result: io::Result<()>) -> ! {
     #[cfg(feature = "guest-fixture")]
     eprintln!("CHECK_EMERGENCY");
@@ -189,6 +217,11 @@ fn power_off(_result: io::Result<()>) -> ! {
     loop {
         std::thread::park();
     }
+}
+
+#[cfg(test)]
+fn power_off(_: io::Result<()>) -> ! {
+    std::process::exit(86)
 }
 
 #[cfg(not(feature = "guest-fixture"))]
@@ -225,6 +258,28 @@ mod tests {
     use inventory::geometry;
     use plan::hash;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    #[ignore = "driven by tests/state_cooling.py with a private PTY and socket"]
+    fn cooling_peer() -> io::Result<()> {
+        let mut wire = UnixStream::connect("observer")?;
+        let node = Box::leak(fs::read_to_string("node")?.into_boxed_str());
+        let reboot = monitored(
+            Path::new("battery"),
+            Path::new("sys"),
+            Path::new(node),
+            || {
+                wire.write_all(b"scan")?;
+                // Stand in for a blocked scan. Only the private peer releases it.
+                let mut ready = [0];
+                wire.read_exact(&mut ready)?;
+                let reboot = report(&mut wire, true, true, &[1; 16])?;
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(reboot)
+            },
+        )?;
+        require(reboot, "expected loader request")
+    }
 
     fn plan(rows: &[Partition], boot: bool) -> io::Result<Plan> {
         let mut bytes = b"FRICOI01".to_vec();

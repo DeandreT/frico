@@ -77,8 +77,19 @@ requested action. Confirm the next mode separately: the acknowledgment
 precedes the restart syscall and cannot prove loader entry. If USB fails
 or the kernel hangs, use the independent recovery route.
 
-From Phoenix identification through observation, the early battery monitor
-checks immediately, every five seconds and again before loader return.
+After Phoenix identification the verifier requires an independent battery
+worker before scanning. It checks immediately, every five seconds through
+observation and cooling shutdown, and again before loader return.
 Zero capacity or a temperature above 59 °C requests emergency poweroff,
 even after a return acknowledgment. Missing readings do not block the check.
 Poweroff can interrupt observation; a missing verdict remains unverified.
+
+Blower control is optional. Discovery retries every 250 ms until it opens
+the Phoenix UART or the check ends. It checks the controller and device
+number before use. A missing UART never delays the scan for readiness.
+**An F1-only reply can set panel brightness to 63** to wake the controller.
+With the UART active, a sustained hot warning (mean at least 95.1 °C for
+120 seconds) together with stalled or silent fan feedback requests poweroff.
+Neither emergency waits for a blocked scan or observer. An acknowledged
+loader request cannot override it. Normal shutdown cancels and joins the
+blower worker without sending a final duty command.
