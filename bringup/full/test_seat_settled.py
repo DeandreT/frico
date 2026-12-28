@@ -389,6 +389,14 @@ class SettledFixture(unittest.TestCase):
         self.sample(62)
         self.assertEqual(self.output.getvalue().count("MISMATCH incomplete"), 2)
 
+    def test_unsupported_post_read_is_incomplete_before_changed(self) -> None:
+        a = self.mismatch()
+        self.draw.side_effect = [[a, a], [self.frame, (b"", a[1])]]
+        self.assertEqual(self.sample(0), 0)
+        self.assertIn("MISMATCH incomplete", self.output.getvalue())
+        self.assertNotIn("MISMATCH changed", self.output.getvalue())
+        self.assertIsNone(self.seq.start)
+
     def test_probe_interrupted_then_replaced(self) -> None:
         a = self.mismatch()
 

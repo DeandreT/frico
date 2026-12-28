@@ -163,7 +163,7 @@ class Comparison:
     ) -> str:
         if composed is None or end - start > 30 or end > self.cutoff:
             return "incomplete"
-        if any(v is None for frame in after for v in frame):
+        if any(v is None or v == b"" for frame in after for v in frame):
             return "incomplete"
         if after != frames:
             return "changed"
