@@ -75,38 +75,78 @@ static long ms(void)
     return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static bool check(Display *d, Window w)
+struct view {
+    bool complete, own, placed;
+    unsigned competitors;
+    XWindowAttributes first;
+    Window focus;
+};
+
+static void observe_child(struct view *v, bool own, const XWindowAttributes *a)
 {
-    Window root, parent, *children, focus;
-    unsigned count, visible = 0;
+    if (a->map_state != IsViewable)
+        return;
+    if (own) {
+        v->own = true;
+        v->placed = a->x == 0 && a->y == 0 && a->width == 1280 && a->height == 800;
+    } else if (v->competitors++ == 0) {
+        v->first = *a;
+    }
+}
+
+static bool refuse(const char *stage, const struct view *v, Window w, Window root)
+{
+    const char *focus = v->focus == None ? "unavailable" : v->focus == w ? "own" :
+                        (v->focus == root || v->focus == PointerRoot) ? "root/pointer" : "other";
+    printf("X0 refused stage=%s own_viewable=%d competitors=%d focus=%s", stage,
+           v->complete ? (int)v->own : -1, v->complete ? (int)v->competitors : -1, focus);
+    if (v->complete && v->competitors) {
+        const XWindowAttributes *a = &v->first;
+        printf(" first_class=%s override=%d geometry=%dx%d%+d%+d",
+               a->class == InputOnly ? "InputOnly" : "InputOutput",
+               !!a->override_redirect, a->width, a->height, a->x, a->y);
+    }
+    putchar('\n');
+    return false;
+}
+
+static bool check(Display *d, Window w, const char *stop)
+{
+    Window root = DefaultRootWindow(d), parent, *children;
+    unsigned count;
+    struct view v = {0};
     int revert;
     XkbStateRec state;
     char down[32];
-    if (!XQueryTree(d, DefaultRootWindow(d), &root, &parent, &children, &count))
-        return false;
-    bool own = false;
+    if (!XQueryTree(d, root, &root, &parent, &children, &count))
+        return refuse(stop ? stop : "tree", &v, w, root);
     for (unsigned i = 0; i < count; i++) {
         XWindowAttributes a;
         if (!XGetWindowAttributes(d, children[i], &a)) {
             XFree(children);
-            return false;
+            return refuse(stop ? stop : "attributes", &v, w, root);
         }
-        if (a.map_state == IsViewable) {
-            visible++;
-            if (children[i] == w)
-                own = a.x == 0 && a.y == 0 && a.width == 1280 && a.height == 800;
-        }
+        observe_child(&v, children[i] == w, &a);
     }
     XFree(children);
-    if (!own || !XGetInputFocus(d, &focus, &revert) ||
-        XkbGetState(d, XkbUseCoreKbd, &state) != Success ||
+    v.complete = true;
+    if (!XGetInputFocus(d, &v.focus, &revert))
+        v.focus = None;
+    if (stop)
+        return refuse(stop, &v, w, root);
+    if (!v.placed || !v.focus)
+        return refuse(!v.placed ? "placement" : "focus", &v, w, root);
+    if (XkbGetState(d, XkbUseCoreKbd, &state) != Success ||
         !XQueryKeymap(d, down) || memcmp(down, (char[32]){0}, sizeof down))
-        return false;
+        return refuse("keyboard-state", &v, w, root);
     bool map = true;
     for (unsigned i = 0; i < 3; i++)
         map &= XkbKeycodeToKeysym(d, keys[i].code + 8, 0, 0) == keys[i].sym &&
                XKeysymToKeycode(d, keys[i].sym) == keys[i].code + 8;
-    return isolated(w, focus, visible, state.mods | state.group | state.ptr_buttons, map);
+    if (!isolated(w, v.focus, 1 + v.competitors, state.mods | state.group | state.ptr_buttons, map))
+        return refuse(v.competitors ? "competitor" : v.focus != w ? "focus" :
+                      !map ? "keymap" : "modifiers", &v, w, root);
+    return true;
 }
 
 static bool dispatch(struct ei *ei, struct trial *t, struct ei_device **kbd)
@@ -167,8 +207,10 @@ int main(int argc, char **argv)
         return 2;
     setbuf(stdout, NULL);
     Display *d = XOpenDisplay(":0");
-    if (!d || DisplayWidth(d, 0) != 1280 || DisplayHeight(d, 0) != 800)
+    if (!d || DisplayWidth(d, 0) != 1280 || DisplayHeight(d, 0) != 800) {
+        puts(d ? "X0 refused stage=screen" : "X0 refused stage=open");
         return 3;
+    }
     Window root = DefaultRootWindow(d);
     Window w = XCreateSimpleWindow(d, root, 0, 0, 1280, 800, 0, 0, 0);
     XSelectInput(d, w, KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask);
@@ -181,8 +223,10 @@ int main(int argc, char **argv)
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
-            if (e.type == KeyPress || e.type == KeyRelease || e.type == FocusOut)
+            if (e.type == KeyPress || e.type == KeyRelease || e.type == FocusOut) {
+                check(d, w, e.type == FocusOut ? "focus-out" : "early-key");
                 return 4;
+            }
             if (e.type == FocusIn && !e.xfocus.send_event && e.xfocus.mode == NotifyNormal &&
                 e.xfocus.window == w)
                 focused = true;
@@ -190,7 +234,7 @@ int main(int argc, char **argv)
         if (!focused)
             usleep(20000);
     }
-    if (!focused || !check(d, w))
+    if (!check(d, w, focused ? NULL : "focus-timeout"))
         return 5;
     puts("X0 isolated focus and map");
     struct ei *ei = ei_new_sender(NULL);
@@ -203,7 +247,7 @@ int main(int argc, char **argv)
         struct pollfd fds[] = {{ConnectionNumber(d), POLLIN, 0}, {ei_get_fd(ei), POLLIN, 0}};
         if (poll(fds, 2, 25) < 0 || !dispatch(ei, &t, &kbd))
             return 7;
-        if (!t.sent && !check(d, w))
+        if (!t.sent && !check(d, w, NULL))
             return 8;
         XSync(d, False);
         while (XPending(d)) {

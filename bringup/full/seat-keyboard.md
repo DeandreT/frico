@@ -82,3 +82,13 @@ Exit 2–5 stops before EIS setup, 6–7 indicates setup or protocol failure,
 8–10 a target or event mismatch, 11 a missing pair and 12 the overall
 deadline. Connection and submission alone cannot establish delivery.
 Even complete receipt says nothing about a Steam handler or sink volume.
+
+`KEYBOARD preflight failed stage=…` identifies the last guest check before
+client launch. `stage=x-client` marks the launch attempt; `X0` records come
+from the application. On a focus timeout the application samples the tree
+and focus once for diagnosis and still exits. `own_viewable` describes
+visibility independently of placement. `competitors` counts all other
+viewable root children; only the first contributes its X window class,
+override-redirect flag and geometry. `-1` means enumeration was incomplete.
+`focus=root/pointer` covers the root window and PointerRoot. A competitor
+at timeout does not establish why focus was missing.

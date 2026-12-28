@@ -17,11 +17,13 @@ ctl() { usr timeout 10 systemctl --user "$@"; }
 
 identity() {
     local session pid unit state x display inode start listener
+    stage=seat
     [[ $(ls /sys/class/net) == lo ]] || return 1
     session=$(loginctl show-seat seat0 -p ActiveSession --value) || return 1
     [[ -n $session ]] || return 1
     state=$(loginctl show-session "$session" -p Name -p Active -p Remote) || return 1
     for unit in Name=steamos Active=yes Remote=no; do grep -Fxq "$unit" <<<"$state" || return 1; done
+    stage=manager
     for unit in steam steamvr steamvr-logs steamvr-proxmicmute steamvr-v4l2cam steam-notif-daemon; do
         state=$(ctl show "$unit.service" -p LoadState -p ActiveState) || return 1
         grep -Fxq LoadState=masked <<<"$state" && grep -Fxq ActiveState=inactive <<<"$state" || return 1
@@ -38,11 +40,15 @@ identity() {
     grep -Eq '^InvocationID=[0-9a-f]{32}$' <<<"$state" || return 1
     grep -zFxq headless "/proc/$pid/cmdline" || return 1
     display=$(ctl show-environment | sed -n 's/^GAMESCOPE_WAYLAND_DISPLAY=//p') || return 1
-    [[ $display =~ ^gamescope-[0-9]+$ && -S $rt/$display-ei ]] || return 1
+    stage=display
+    [[ $display =~ ^gamescope-[0-9]+$ ]] || return 1
+    stage=eis-listener
+    [[ -S $rt/$display-ei ]] || return 1
     inode=$(awk -v path="$rt/$display-ei" '$4=="00010000" && $8==path {print $7}' /proc/net/unix)
     [[ $inode =~ ^[0-9]+$ ]] || return 1
     # Gamescope must own the listening socket, even if a stale pathname exists.
     readlink /proc/"$pid"/fd/* | grep -Fx "socket:[$inode]" >/dev/null || return 1
+    stage=xwayland
     x=$(pgrep -u 1000 -x Xwayland | while read -r candidate; do
         if grep -zFxq :0 "/proc/$candidate/cmdline"; then echo "$candidate"; fi
     done) || return 1
@@ -50,32 +56,37 @@ identity() {
     local group
     group=$(<"/proc/$x/cgroup") || return 1
     [[ -n $group && $group == "$(<"/proc/$pid/cgroup")" ]] || return 1
+    stage=x-listener
     listener=$(awk '$4=="00010000" && $8=="/tmp/.X11-unix/X0" {print $7}' /proc/net/unix)
     [[ $listener =~ ^[0-9]+$ ]] || return 1
     readlink /proc/"$x"/fd/* | grep -Fx "socket:[$listener]" >/dev/null || return 1
+    stage=xwayland
     start=$(awk '{print $22}' "/proc/$x/stat") || return 1
     [[ $start =~ ^[0-9]+$ ]] || return 1
-    printf '%s-ei\n%s\n%s %s %s %s %s\n' "$display" "$state" "$session" "$x" "$start" "$inode" "$listener"
+    printf -v snapshot '%s-ei\n%s\n%s %s %s %s %s' "$display" "$state" "$session" "$x" "$start" "$inode" "$listener"
+    stage=marker
 }
 
 end=$((SECONDS+600))
 while ((SECONDS < end)); do
-    ctl is-active --quiet gamescope-session.service && break
+    ctl is-active --quiet gamescope-session.service 2>/dev/null && break
     sleep 5
 done
-if before=$(identity) && [[ ! -e $marker && ! -L $marker ]] &&
+if identity 2>/dev/null && [[ ! -e $marker && ! -L $marker ]] &&
     (set -C; umask 0222; echo keyboard >"$marker"); then
-    echo "KEYBOARD identity start"
-    usr timeout -k 3 45 /usr/libexec/seat-keyboard "${before%%$'\n'*}"
+    before=$snapshot
+    echo "KEYBOARD identity start stage=x-client"
+    usr timeout -k 3 45 /usr/libexec/seat-keyboard "${before%%$'\n'*}" 2>/dev/null
     result=$?
-    if after=$(identity) && [[ $before == "$after" ]]; then
+    echo "KEYBOARD x-client exit=$result"
+    if identity 2>/dev/null && [[ $before == "$snapshot" ]]; then
         echo "KEYBOARD identity verified exit=$result"
     else
         echo "KEYBOARD identity lost"
     fi
     rm -- "$marker"
 else
-    echo "KEYBOARD preflight failed"
+    echo "KEYBOARD preflight failed stage=$stage"
 fi
 echo "TEARDOWN $(cut -d' ' -f1 /proc/uptime)"
 echo SEAT_FINISH

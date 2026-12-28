@@ -6,7 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cc -std=gnu11 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
     $(pkg-config --cflags libei-1.0 x11) test_seat_keyboard.c -o "$work/check"
-"$work/check"
+"$work/check" | tee "$work/evidence"
+grep -Fxq 'X0 refused stage=focus-timeout own_viewable=1 competitors=0 focus=root/pointer' "$work/evidence"
+grep -Fxq 'X0 refused stage=competitor own_viewable=1 competitors=2 focus=own first_class=InputOnly override=1 geometry=42x16-3+0' "$work/evidence"
 
 mkdir -p "$work/proc/"{12/fd,23/fd,net} "$work/sys/class/net/lo"
 ln -s /usr/bin/gamescope "$work/proc/12/exe"
@@ -26,6 +28,7 @@ sed -n '/^identity()/,$p' observe-keyboard.sh |
 rt=$work
 marker=$work/marker
 loginctl() {
+    [[ $scenario != seat ]] || return 1
     if [[ $1 == show-seat ]]; then echo 1; else printf 'Name=steamos\nActive=yes\nRemote=no\n'; fi
 }
 pgrep() {
@@ -35,7 +38,10 @@ pgrep() {
 ctl() {
     case $1 in
         is-active) return 0 ;;
-        show-environment) echo GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 ;;
+        show-environment)
+            [[ $scenario != manager ]] || return 1
+            [[ $scenario != display ]] || return 0
+            echo GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 ;;
         show)
             if [[ $2 != gamescope-session.service ]]; then
                 printf 'LoadState=masked\nActiveState=inactive\n'
@@ -49,20 +55,24 @@ ctl() {
 usr() {
     [[ ${!#} == gamescope-0-ei && -f $marker ]] || return 99
     echo called
+    if [[ $scenario == startup ]]; then return 127; fi
     if [[ $scenario == replaced ]]; then sed -i 's/123$/456/' "$work/proc/23/stat"; fi
     return 0
 }
 echo '1 2' >"$work/proc/uptime"
-for scenario in stable replaced foreign; do
+for scenario in stable replaced startup seat manager display x-listener eis-listener; do
     printf '0 %.0s' {1..21} >"$work/proc/23/stat"
     echo 123 >>"$work/proc/23/stat"
-    if [[ $scenario == foreign ]]; then rm "$work/proc/12/fd/5"; fi
+    if [[ $scenario == x-listener ]]; then rm "$work/proc/23/fd/6"; fi
+    if [[ $scenario == eis-listener ]]; then rm "$work/proc/12/fd/5"; fi
     output=$(set +e; source "$work/body")
+    if [[ $scenario == x-listener ]]; then ln -s 'socket:[43]' "$work/proc/23/fd/6"; fi
     [[ ! -e $marker && $output == *SEAT_FINISH ]]
     case $scenario in
         stable) [[ $output == *called* && $output == *"identity verified exit=0"* ]] ;;
         replaced) [[ $output == *called* && $output == *"identity lost"* ]] ;;
-        foreign) [[ $output != *called* && $output == *"preflight failed"* ]] ;;
+        startup) [[ $output == *"stage=x-client"* && $output == *"x-client exit=127"* ]] ;;
+        *) [[ $output != *called* && $output == *"preflight failed stage=$scenario"* ]] ;;
     esac
     echo "generated $scenario handback passed"
 done

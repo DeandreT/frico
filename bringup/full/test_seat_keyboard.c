@@ -59,6 +59,20 @@ int main(void)
     assert(!isolated(7, 7, 1, 0, false));
     assert(isolated(7, 7, 1, 0, true));
 
+    struct view v = {.complete = true, .focus = PointerRoot};
+    XWindowAttributes a = {.map_state = IsViewable, .width = 1280, .height = 800};
+    observe_child(&v, true, &a);
+    assert(v.placed && !refuse("focus-timeout", &v, 7, 8));
+    a = (XWindowAttributes){.map_state = IsViewable, .class = InputOnly,
+                            .override_redirect = True, .width = 42, .height = 16, .x = -3};
+    observe_child(&v, false, &a);
+    a.width = 77;
+    observe_child(&v, false, &a);
+    a.map_state = IsUnmapped;
+    observe_child(&v, false, &a);
+    v.focus = 7;
+    assert(!refuse("competitor", &v, 7, 8));
+
     const unsigned codes[] = {38, 123, 122};
     const KeySym syms[] = {XK_a, XF86XK_AudioRaiseVolume, XF86XK_AudioLowerVolume};
     for (unsigned i = 0; i < 3; i++) {
