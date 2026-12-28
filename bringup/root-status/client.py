@@ -758,6 +758,37 @@ _PLATFORM = frozenset(
 )
 
 
+def aborts(fd: int) -> dict[str, int] | None:
+    """One anonymous tail of stock compositor reports. None means query failure."""
+    data = _query(fd, 8, False, b"ABORTS", strict=True)
+    if data == "unavailable":
+        return None
+    names = (
+        "reports",
+        "missing",
+        "truncated",
+        "unusable",
+        "ambiguous",
+        "usable",
+        "abort_chain",
+        "perception",
+    )
+    fields = data.split(" ")
+    invalid = "invalid abort counts"
+    if len(fields) != len(names) or not all(
+        re.fullmatch(r"0|[1-9]|1[0-6]", field) for field in fields
+    ):
+        raise ValueError(invalid)
+    counts = list(map(int, fields))
+    total, _, _, _, ambiguous, usable, chain, perception = counts
+    if (
+        total != sum(counts[1:6])
+        or not perception <= usable <= chain <= usable + ambiguous
+    ):
+        raise ValueError(invalid)
+    return dict(zip(names, counts, strict=True))
+
+
 def platform(fd: int) -> dict:
     """Independent responder views and bounded service stdout endpoints."""
     fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
@@ -1151,6 +1182,7 @@ if __name__ == "__main__":
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--platform", action="store_true")
+    parser.add_argument("--aborts", action="store_true")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
@@ -1164,7 +1196,13 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        strict = args.display or args.sharp_panel or args.dxvk or args.platform
+        strict = (
+            args.display
+            or args.sharp_panel
+            or args.dxvk
+            or args.platform
+            or args.aborts
+        )
         state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login or args.display:
@@ -1183,6 +1221,8 @@ if __name__ == "__main__":
             print(json.dumps(steamvr(fd)), flush=True)
         if args.platform:
             print(json.dumps(platform(fd)), flush=True)
+        if args.aborts:
+            print(json.dumps(aborts(fd)), flush=True)
         if args.turnip:
             print(json.dumps(turnip(fd)), flush=True)
         if args.vkd3d:

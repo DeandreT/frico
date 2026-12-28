@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
+mod aborts;
 #[cfg(feature = "display-test")]
 mod direct;
 mod display;
@@ -180,6 +181,7 @@ fn serve(
     tracking: fn() -> String,
     panel: fn() -> String,
     platform: fn() -> String,
+    aborts: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -212,6 +214,10 @@ fn serve(
                     "FRICO_OS_DIRECT2" => {
                         pending = None;
                         writeln!(tty, "FRICO_DIRECT2_V1 {id} {}", direct::snapshot())?;
+                    }
+                    "FRICO_OS_ABORTS" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_ABORTS_V1 {id} {}", aborts())?;
                     }
                     "FRICO_OS_PLATFORM" => {
                         pending = None;
@@ -353,6 +359,7 @@ fn main() -> io::Result<()> {
         startup::tracking::snapshot,
         panel::snapshot,
         platform::snapshot,
+        aborts::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");
