@@ -12,6 +12,17 @@ import virt
 
 
 class Controls(unittest.TestCase):
+    def test_disposable_cmdline(self) -> None:
+        self.assertEqual(
+            virt.SEAT_CMDLINE.split(),
+            [
+                "frico.seat-keys=once",
+                "systemd.unit=seat-keys-boot.service",
+                "systemd.getty_auto=no",
+                "sch_teql.max_equalizers=0",
+            ],
+        )
+
     def test_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for machine in ("linux,dummy-virt", "actual-board"):

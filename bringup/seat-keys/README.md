@@ -36,7 +36,7 @@ backend to be verified before use. An SDK link cannot establish those facts.
   -linput -lseat -ludev -lsystemd -o "$WORK/seat-keys"
 ```
 
-## Proposed single boot, after independent review and authorization
+## Single offline ARM64 boot
 
 Use an isolated ARM64 `virt` TCG boot with a read-only Frame root and fresh
 RAM overlay. Use `-nodefaults -no-user-config -no-reboot -nic none -display none`,
@@ -45,8 +45,33 @@ sockets. Require VT/tty1, evdev and uinput. Account for QEMU's own
 [GPIO power key](https://github.com/qemu/qemu/blob/v10.2.0/hw/arm/virt.c#L1070-L1088):
 pass only that machine's generated DT bytes to `virt.isolated_tree` and
 use the returned DT. It checks `linux,dummy-virt`, disables `/gpio-keys`
-if present and reads back the status on a disposable copy. No board DT edits. Before creation the
-fixture requires loopback alone and zero event nodes; stop if this is infeasible.
+if present and reads back the status on a disposable copy. Leave board DTs
+unchanged. Require loopback alone and zero event nodes before creation.
+
+For Phoenix `7.2-15`, attach a verified private copy of the Frame Btrfs
+image as a read-only raw NVMe namespace. Confirm the system tree is at the
+top level (ID 5) and record its filesystem ID privately. In the guest,
+set and verify the block read-only flag before mounting:
+
+```sh
+blockdev --setro /dev/nvme0n1
+test "$(blockdev --getro /dev/nvme0n1)" = 1 || exit 1
+mount -t btrfs -o ro,nodev,rescue=nologreplay,subvolid=5 /dev/nvme0n1 /lower
+```
+
+This kernel rejects standalone `nologreplay`. Before overlay setup, check
+`/proc/self/mountinfo` for `/lower` rooted at `/`, the expected Btrfs
+source, read-only mount and superblock, disabled log replay and tree 5.
+Use [the project identity checks](../../vm/compose-init/src/mounts.rs):
+require one device and the expected filesystem ID from `BTRFS_IOC_FS_INFO`,
+and tree 5 from `BTRFS_IOC_INO_LOOKUP` with object ID 256. Verify
+`/lower/usr/lib/systemd/systemd` is present. Stop on any mismatch.
+
+Copy the fixture layer to tmpfs before `switch_root`. Use the fixture
+above `/lower` with fresh RAM upper and work directories, `index=off` and
+`metacopy=off`. Follow the [Frame handoff](../full/src/main.rs): keep
+backing mounts outside the new root, use an empty tmpfs home, and move
+`/dev`, `/sys`, `/proc` and `/run` into the merged root before starting PID 1.
 
 Use the [local PAM tty1 pattern](../radios/uhid/uhid-user.service) with
 the stock Frame system manager, system bus, udevd and logind. In the RAM
@@ -60,8 +85,15 @@ vendor dump-info and migration jobs. Check for other activation paths,
 including user overrides, sockets and generators, before accepting the graph.
 Only the isolated virt initramfs creates `/run/seat-keys-virt` in the
 shared guest `/run` before switch-root. Preload uinput and evdev if modular.
-Use `frico.seat-keys=once systemd.unit=seat-keys-boot.service systemd.getty_auto=no`
-with the normal early boot and no graphical, getty, network, audio or other
+Append `virt.SEAT_CMDLINE` to this disposable guest's kernel arguments
+before any `--`. Keep `-nic none`. Phoenix builds the traffic equalizer
+into the kernel; [its default creates one virtual master even without a NIC](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/net/sched/sch_teql.c#L517-L549).
+`sch_teql.max_equalizers=0` prevents that registration for this boot.
+Keep both workers in the guest's network namespace. Neither a private
+service namespace nor an exception for a down interface establishes
+guest-wide loopback isolation.
+
+Use normal early boot and no graphical, getty, network, audio or other
 input clients. [Systemd 257](https://github.com/systemd/systemd/blob/v257.7/src/login/logind-session.h#L41-L65)
 permits device access for a regular `user` session and starts its user manager.
 Keep that manager idle with a guest-only empty user target selected through
@@ -91,6 +123,12 @@ lost session, missing handback, or incomplete observation invalidates the run.
 
 ## Evidence
 
+- Both workers must print `KEYS guest=ok` before their local socket setup.
+  A refusal prints `stage=guest reason=` with a fixed label for the virt
+  check, command-line access, missing opt-in, interface enumeration,
+  empty inventory, extra entries or a sole non-loopback entry. Do not log
+  raw arguments, interface names or network state. A refusal precedes
+  input discovery and cannot establish any delivery result.
 - Root owns the two uinput writers. It publishes only kernel sysnames to
   the local reader and accepts only successive step numbers. The fixed
   sequence never derives input from an observed event. `pm8941_resin` is
