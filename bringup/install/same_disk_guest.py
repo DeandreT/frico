@@ -277,6 +277,9 @@ def exchange(phase: str, kernel: Path, helper: Path) -> None:
         peer.close()
         try:
             if phase != "use":
+                # A ready socket may accept only part of a chunk. Return to
+                # installer.send's timed select instead of blocking in os.write.
+                host.setblocking(False)
                 fd = host.fileno()
                 require(installer.read(fd, 6, 60) == b"READY\n", "wire startup")
                 try:
