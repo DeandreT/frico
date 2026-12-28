@@ -30,6 +30,8 @@ rsa = "=0.9.10"
 sha2 = "=0.10.9"
 
 [dev-dependencies]
+getrandom = "=0.2.17"
+hmac = "=0.12.1"
 phoenix-ram-cooling = { path = "../power/ram" }
 tempfile = "=3.27.0"
 
