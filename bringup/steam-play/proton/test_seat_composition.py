@@ -90,7 +90,8 @@ class Typed(unittest.TestCase):
         self.assertEqual(helper.CLIENT, ("/usr/libexec/seat-capture",))
         helper.CLIENT = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
         self.enterContext(patch.object(swap, "load_capture", return_value=helper))
-        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(peer.runtime)))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(peer.runtime),
+                                     GAMESCOPE_WAYLAND_DISPLAY=peer.server.getsockname()))
         log = self.enterContext(redirect_stderr(io.StringIO()))
         check_output = subprocess.check_output
 
