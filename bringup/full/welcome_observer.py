@@ -2,6 +2,7 @@
 """Root observer in the single-use offline guest. Never print logs or argv."""
 
 import ctypes
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -327,39 +328,105 @@ def service_helper(main: Process, group: str, prior: Process | None) -> Process 
     outer, period = signal.getitimer(signal.ITIMER_REAL)
     budget = min(outer, HELPER_SECONDS) if outer else HELPER_SECONDS
     stage = "members"
+    role = "group"
     inspected = 0
     selected = None
+    established = False
+    complete = 0
+    discarded = 0
+    excluded: set[int] = set()
     # run() already raises TimeoutError on SIGALRM. Never extend the outer guard.
     try:
         signal.setitimer(signal.ITIMER_REAL, budget)
-        for attempt in range(2):
+        # One partial sweep can interrupt either of the two required sweeps.
+        # Keep identity evidence even when resetting the consecutive count.
+        while complete < 2:
             stage = "members"
+            role = "group"
             with members.open("rb") as stream:
                 data = stream.read(16385)
             check(len(data) <= 16384, "helper-inventory-limit")
             pids_here = set(map(int, data.splitlines()))
+            role = "main"
             check(main[0] in pids_here, "client-group-lost")
+            stage = "main"
+            check(identity(main[0]) == main, "client-replaced")
+            check(
+                (process(main[0]) / "cgroup").read_text().strip() == "0::" + group,
+                "client-group",
+            )
             candidate = None
+            partial = False
             for pid in pids_here - {main[0]}:
+                role = (
+                    "helper"
+                    if prior and pid == prior[0]
+                    else "candidate"
+                    if selected and pid == selected[0]
+                    else "unknown"
+                )
                 stage = "parent"
-                fields = status(pid)
-                inspected += 1
-                if fields[1] != str(main[0]):
-                    continue
-                stage = "name"
-                if (process(pid) / "comm").read_bytes() != b"steamwebhelper\n":
+                try:
+                    fields = status(pid)
+                    inspected += 1
+                    if fields[1] != str(main[0]):
+                        check(role == "unknown", "helper-lost")
+                        excluded.add(pid)
+                        continue
+                    stage = "name"
+                    if (process(pid) / "comm").read_bytes() != b"steamwebhelper\n":
+                        check(role == "unknown", "helper-name")
+                        excluded.add(pid)
+                        continue
+                except OSError as exc:
+                    if role != "unknown" or exc.errno not in (
+                        errno.ENOENT,
+                        errno.ESRCH,
+                    ):
+                        raise
+                    log(
+                        "helper-inventory-churn",
+                        stage,
+                        role,
+                        "inspected",
+                        inspected,
+                        "elapsed",
+                        round(clock() - start, 3),
+                        type(exc).__name__,
+                    )
+                    if discarded or partial:
+                        raise
+                    excluded.add(pid)
+                    partial = True
+                    # Still check the other members for independent failures.
                     continue
                 stage = "identity"
+                if role == "unknown":
+                    role = "candidate"
                 current = (pid, fields[19])
+                check(pid not in excluded, "helper-inventory-changed")
                 verify_helper(current, main, group)
                 check(candidate is None, "ambiguous-helper")
                 candidate = current
-            if attempt:
+            stage = "compare"
+            role = "helper" if prior else "candidate"
+            if established:
                 check(candidate == selected, "helper-inventory-changed")
             selected = candidate
+            established = established or not partial or candidate is not None
             if prior:
                 check(selected is not None, "helper-lost")
                 check(selected == prior, "helper-replaced")
+            stage = "main"
+            role = "main"
+            check(identity(main[0]) == main, "client-replaced")
+            if clock() - start >= budget:
+                raise TimeoutError
+            if partial:
+                discarded += 1
+                complete = 0
+            else:
+                complete += 1
         stage = "complete"
         if clock() - start >= budget:
             raise TimeoutError
@@ -372,6 +439,12 @@ def service_helper(main: Process, group: str, prior: Process | None) -> Process 
             "elapsed",
             round(clock() - start, 3),
             type(exc).__name__,
+            "role",
+            role,
+            "complete",
+            complete,
+            "discarded",
+            discarded,
         )
         if isinstance(exc, TimeoutError):
             raise TimeoutError("helper-inventory-" + stage) from exc
