@@ -7,11 +7,9 @@ const PAGE: usize = 4096;
 const END: usize = SIZE - PAGE;
 const TAIL: usize = 1 << 20;
 
-#[test]
-#[ignore = "requires the generated prefix packaging tools; see tests/GUARD.md"]
-fn compare_paired_return() -> io::Result<()> {
-    let scratch = tempfile::tempdir()?;
-    let dir = scratch.path();
+mod versioned;
+
+fn backings(dir: &Path) -> io::Result<Vec<Partition>> {
     let images = dir.join("images");
     fs::create_dir(&images)?;
     fs::write(dir.join("fixture-only"), [])?;
@@ -42,8 +40,12 @@ fn compare_paired_return() -> io::Result<()> {
         });
     }
     fs::write(images.join("geometry.txt"), inventory::geometry(&rows)?)?;
+    Ok(rows)
+}
+
+fn python_path() -> std::ffi::OsString {
     let install = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let python = std::env::join_paths(
+    std::env::join_paths(
         [
             ".",
             "../full",
@@ -55,10 +57,19 @@ fn compare_paired_return() -> io::Result<()> {
         ]
         .map(|p| install.join(p)),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires the generated prefix packaging tools; see tests/GUARD.md"]
+fn compare_paired_return() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let dir = scratch.path();
+    let rows = backings(dir)?;
+    let images = dir.join("images");
     let built = Command::new("python3")
         .current_dir(dir)
-        .env("PYTHONPATH", python)
+        .env("PYTHONPATH", python_path())
         .args([
             "-B",
             "-c",
