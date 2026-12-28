@@ -237,7 +237,9 @@ struct LockedEvent {
         ('struct.pack("<q", counter)', 'struct.pack("<qq", counter, dispatch[i][2])'),
         (
             "        last_gen[h] = gen",
-            """        kind = match.classify(selected[3], dispatch[i], q, s, state, flags, cb, (on, valid, result))
+            """        kind = match.classify(selected[3], dispatch[i], q, s, state, flags, cb)
+        if dispatch[i][1] < 0 and (on, valid, result) != (1, 0, 201):
+            fail.add("loss SDK state")
         counts[h][kind] += 1
         if dispatch[i][0] and s:
             counts[h]["guarded stale"] += not 0 <= q-s <= 25*MS
@@ -256,6 +258,70 @@ struct LockedEvent {
         (
             "    text = path.read_text()",
             "    match.controls()\n    text = path.read_text()",
+        ),
+    )
+    edit(
+        out / "frame_runner_cases.py",
+        (
+            "    loss = 0",
+            """    loss = 0
+    recovery = [0, 0]
+    anchor = zero + 4196 * MS + 24""",
+        ),
+        (
+            "        events.append(",
+            """        if not h and q < 0:
+            if frame and stats[1] and not stats[8]:
+                recovery[h] = -1
+            if not frame and n == 1050:
+                recovery[h] = anchor
+        if recovery[h] < 0:
+            state = 69
+        log.append(f"REC {len(events)} {recovery[h]}")
+        events.append(""",
+        ),
+        ("        six = bool(state & 1)", "        six = state == 43"),
+        (
+            '        if fault == "role"',
+            """        guarded = recovery[h]
+        if guarded and (source <= guarded or not 0 <= request-source <= 25*MS):
+            guarded, state, valid = -1, 76 if six else 68, False
+        flags = 25 if state == 69 else 63 if state == 43 else 0
+        handled = int(bool(flags) or guarded < 0)
+        log.append(f"DISPATCH {seq} {guarded} {handled} {flags}")
+        if fault == "loss grant" and not h and n == 500:
+            assert flags == 25
+            valid = True
+        if fault == "role" """.rstrip(),
+        ),
+        (
+            """                63 if six else 0,
+                int(six),
+                int(six),
+                0,
+                int(six),
+                int(six),""",
+            """                flags,
+                state & 1,
+                (state >> 1) & 1,
+                (state >> 2) & 1,
+                (state >> 3) & 3,
+                state >> 5,""",
+        ),
+        (
+            "    frames, picks = journal",
+            """    log.extend("LOCK " + " ".join(map(str, row)) for row in events)
+    frames, picks = journal""",
+        ),
+        (
+            "    return failures",
+            """    assert len(raw) == 24 + 352 * len(queries)
+    return failures""",
+        ),
+        (
+            '        assert example("peer")',
+            """        assert example("loss grant") == expected | {"loss SDK state", "causal"}
+        assert example("peer")""",
         ),
     )
     edit(

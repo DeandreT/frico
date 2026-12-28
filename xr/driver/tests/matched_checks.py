@@ -16,6 +16,7 @@ def provenance(
     check(len(events) == len(recovery), "recovery inventory")
     commits, selected = {}, {}
     pending = [False, False]
+    proven = [0, 0]
     anchors: list[dict[int, int]] = [{}, {}]
     for event, (serial, stamp) in zip(events, recovery, strict=True):
         i, gen, frame, q, h, sample, _, state = event[:8]
@@ -26,6 +27,7 @@ def provenance(
                     anchors[h][frame] = gen
                 else:
                     pending[h] = True
+                    proven[h] = -1
                     anchors[h].clear()
             if pending[h] and stamp > 0:
                 check(
@@ -33,10 +35,10 @@ def provenance(
                     "unconsumed optical correction",
                 )
                 pending[h] = False
+                proven[h] = stamp
             if pending[h]:
                 check(stamp == -1 and state & 6 == 4, "published position during loss")
-            elif stamp > 0:
-                check(stamp in anchors[h], "unknown optical exposure")
+            check(stamp == proven[h], "recovery stamp changed without a miss")
             commits[gen, h] = stamp
         else:
             check(stamp == commits.get((gen, h), 0), "locked recovery mismatch")
@@ -57,7 +59,6 @@ def classify(
     state: int,
     flags: int,
     callback: int,
-    sdk: tuple[int, int, int],
 ) -> str:
     recovery, guarded, handled, recorded = observed
     stale = recovery != 0 and (
@@ -73,7 +74,6 @@ def classify(
     if guarded < 0:
         check(handled and state & 6 == 4, "loss placement")
         check(flags == (25 if state & 1 else 0), "loss flags")
-        check(sdk == (1, 0, 201), "loss SDK state")
         return "orientation-only" if flags else "handled-invalid"
     check(handled == (state & 3 == 3), "aim handling")
     if not handled:
@@ -93,6 +93,13 @@ def controls() -> None:
     dispatch = [[0, 140, 1, 63]]
     stamps = [[0, -1], [1, -1], [2, 140], [3, 140]]
     assert provenance(events, stamps, dispatch, 1)[0] == (140, 140, 1, 63)
+    later = [4, 4, 180, -1, 0, 179, 179, 43, 1, 1, 1, 0, 1, -1, 1, 0, 1, 1]
+    for changed in (0, 180):
+        try:
+            provenance(events + [later], stamps + [[4, changed]], dispatch, 1)
+        except ValueError:
+            continue
+        raise AssertionError(changed)
     for i, stamp in enumerate((0, 140, 139, -1)):
         changed_stamps = [r.copy() for r in stamps]
         changed_stamps[i][1] = stamp
@@ -112,12 +119,11 @@ def controls() -> None:
                 locked - stale,
                 0 if stale else 25,
                 101 + age,
-                (1, 0, 201),
             ]
             assert classify(*args) == (
                 "handled-invalid" if stale else "orientation-only"
             )
-            for field, value in ((1, (-1, -1, 0, args[5])), (4, 7), (7, (1, 1, 200))):
+            for field, value in ((1, (-1, -1, 0, args[5])), (4, 7)):
                 changed = args.copy()
                 changed[field] = value
                 try:
@@ -130,9 +136,6 @@ def controls() -> None:
         (7, (0, 0, 1, 31), "handled inferred"),
         (3, (99, 99, 1, 63), "handled tracked"),
     ):
-        assert classify(state, obs, 101, 100, state, obs[-1], 102, (1, 1, 200)) == label
-    assert (
-        classify(35, (99, -1, 1, 0), 99, 100, 68, 0, 101, (1, 0, 201))
-        == "handled-invalid"
-    )
+        assert classify(state, obs, 101, 100, state, obs[-1], 102) == label
+    assert classify(35, (99, -1, 1, 0), 99, 100, 68, 0, 101) == "handled-invalid"
     print("Matched selection, guarded dispatch and SDK status controls passed")

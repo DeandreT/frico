@@ -5,6 +5,9 @@ directory. Run `bash OUT/frame_return.sh LOCAL_PACKAGES MONADO_TARBALL`
 with private `TMPDIR` for the public host controls. This uses the original
 generated histories and checks their expected strict failures. It also
 compiles the observer translation unit with both by-value interposers.
+Run `python3 -IB OUT/frame_runner_cases.py` for variable-rate ledger
+joins, including a bad SDK grant that must leave replay and callback
+records available for independent scoring.
 
 The generated `frame_elapsed.py` uses the combined transition, checks the
 original tree, applies the validity patch, then checks the corrected tree.
@@ -28,7 +31,8 @@ original source time. `DISPATCH` adds that copy's recovery stamp and the
 aim function's handled result and flags. The reader joins by query number
 and verifies the guard independently. A negative ordinary report revokes
 position; a later generation must carry a source newer than its accepted
-exposure. A stale request changes only the copy. Callback age uses SDK
+exposure. That recovery stamp must persist until the next ordinary miss.
+A stale request changes only the copy. Callback age uses SDK
 entry time, even when the request itself was timely.
 
 An unhandled aim enters the controller placeholder path. A handled aim
