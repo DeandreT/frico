@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Offline QEMU regression. Run in a private input directory under admission."""
 
+import argparse
 import hashlib
 import json
 import lzma
@@ -8,7 +9,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
-import sys
 import tarfile
 import tempfile
 from typing import BinaryIO
@@ -78,14 +78,51 @@ def manifest(archive: Path) -> tuple[Members, int]:
     return members, target
 
 
-def ramdisk(d: Path, phase: str, members: Members, target: int) -> None:
+ADAPTED = {
+    "break-replay": "seed",
+    "recover": "break-replay",
+    "admit": "recover",
+    "blocked": "break-replay",
+    "clean-repair": "seed",
+    "lost-marker": "seed",
+}
+
+
+def ramdisk(
+    d: Path, phase: str, members: Members, target: int, overlay: Path | None = None
+) -> None:
     for name in ("dev", "proc", "sys", "run", "base", "root"):
         (d / name).mkdir()
     shutil.copy("busybox", d)
     for name in ("guest.py", "init", "repair-test.service"):
         shutil.copy(HERE / name, d)
     (d / "init").chmod(0o755)
-    (d / "manifest").write_text(json.dumps([phase, members, target, PINS]))
+    pins = PINS.copy()
+    if overlay:
+        layer = d / "layer"
+        shutil.copytree(overlay, layer)
+        board = layer / "usr/share/pico4/openvrpaths.vrpath"
+        board.parent.mkdir(parents=True)
+        shutil.copy("openvrpaths.vrpath", board)
+        for path in layer.rglob("*"):
+            if path.is_dir():
+                path.chmod(0o755)
+            else:
+                path.chmod(path.stat().st_mode & 0o111 and 0o755 or 0o644)
+                with path.open("rb") as f:
+                    pins["/" + str(path.relative_to(layer))] = digest(f)
+        assert (
+            pins["/usr/libexec/frico/steam-repair"]
+            == "de40dcb094711f9a65e82967b471618abb1789f6f8e7eefded4c69c5c17c0364"
+        )
+        assert (
+            pins["/usr/share/pico4/openvrpaths.vrpath"]
+            == "93975c1d0aadb1c988c8b85c15ec7b3df3e4319f232058ab12b1fe0409aab945"
+        )
+        if phase in ("admit", "blocked"):
+            (d / "noexec").touch()
+            shutil.copy(HERE / "fixture.conf", d)
+    (d / "manifest").write_text(json.dumps([phase, members, target, pins]))
     mods = {}
     for driver in [
         "virtio_pci",
@@ -122,14 +159,16 @@ def ramdisk(d: Path, phase: str, members: Members, target: int) -> None:
             ["cpio", "-o", "-H", "newc", "--owner=0:0"],
             cwd=d,
             input="".join(
-                p.name + "\n" for p in d.iterdir() if p.name != "boot.cpio"
+                str(p.relative_to(d)) + "\n"
+                for p in d.rglob("*")
+                if p.name != "boot.cpio"
             ).encode(),
             stdout=out,
             check=True,
         )
 
 
-def boot(phase: str, members: Members, target: int) -> None:
+def boot(phase: str, members: Members, target: int, overlay: Path | None) -> None:
     disk = Path(phase + ".img")
     assert not disk.exists() and not disk.is_symlink()
     if phase == "seed":
@@ -138,13 +177,13 @@ def boot(phase: str, members: Members, target: int) -> None:
         )
     else:
         base = "interrupt" if phase in ("missing", "resume") else "seed"
-        source = Path(base + ".img")
+        source = Path(ADAPTED.get(phase, base) + ".img")
         assert source.stat().st_mode & 0o222 == 0
         sp.run(["cp", "--reflink=always", source, disk], check=True)
         disk.chmod(0o600)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         d = Path(tmp)
-        ramdisk(d, phase, members, target)
+        ramdisk(d, phase, members, target, overlay)
         cmd = [
             "timeout",
             "-k",
@@ -222,14 +261,23 @@ if __name__ == "__main__":
     os.umask(0o077)
     assert __debug__ and os.getuid() != 0
     assert Path.cwd().stat().st_mode & 0o077 == 0
-    phases = sys.argv[2:]
-    assert phases and set(phases) <= {
-        "seed",
-        "interrupt",
-        "resume",
-        "missing",
-        "complete",
-    }
-    data = manifest(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--overlay", type=Path)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("phases", nargs="+")
+    args = parser.parse_args()
+    phases = args.phases
+    assert set(phases) <= (
+        set(ADAPTED)
+        if args.overlay
+        else {
+            "seed",
+            "interrupt",
+            "resume",
+            "missing",
+            "complete",
+        }
+    )
+    data = manifest(args.archive)
     for phase in phases:
-        boot(phase, *data)
+        boot(phase, *data, args.overlay)

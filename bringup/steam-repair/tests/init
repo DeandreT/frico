@@ -13,8 +13,24 @@ mount -t tmpfs tmpfs /run
 while read -r path; do insmod "$path"; done </order
 mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda /base
 mkdir /run/upper /run/work
-mount -t overlay -o lowerdir=/base,upperdir=/run/upper,workdir=/run/work overlay /root
-mount -t ext4 -o nodev,nosuid /dev/vdb /root/home
+lower=/base
+if [ -d /layer ]; then
+    mkdir /run/layer
+    cp -a /layer/. /run/layer/
+    lower=/run/layer:/base
+    mkdir -p /root
+fi
+mount -t overlay -o lowerdir=$lower,upperdir=/run/upper,workdir=/run/work overlay /root
+opts=nodev,nosuid
+if [ -e /noexec ]; then
+    opts=$opts,noexec
+    units=/root/etc/systemd/user
+    mkdir -p "$units/steam.service.d"
+    ln -sf /dev/null "$units/steamvr.service"
+    cp /fixture.conf "$units/steam.service.d/zz-repair-test.conf"
+    chmod 644 "$units/steam.service.d/zz-repair-test.conf"
+fi
+mount -t ext4 -o "$opts" /dev/vdb /root/home
 mkdir -p /root/home/steamos
 chown 1000:1000 /root/home/steamos
 chmod 700 /root/home/steamos
