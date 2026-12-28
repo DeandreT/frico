@@ -305,7 +305,10 @@ class RecoveryTest(unittest.TestCase):
             path.write_text("#!/bin/sh\nexit 0\n")
             if name == "run/raw_clock":
                 path.chmod(0o700)
-            if mode != "subset" or name != "run/hand_recovery.py":
+            if mode == "subset" and name == "run/hand_recovery.py":
+                # sha256sum ignores this comment despite the aligned filename.
+                entries.append("#" + "0" * 63 + f"  ./{name}\n")
+            else:
                 entries.append(
                     f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{name}\n"
                 )

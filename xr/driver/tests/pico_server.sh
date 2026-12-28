@@ -21,7 +21,10 @@ if [[ -f /run/hand_recovery.py ]]; then
     for file in "${required[@]}"; do
         found=0
         for line in "${manifest[@]}"; do
-            if [[ ${line:64} == "  $file" ]]; then found=1; break; fi
+            if [[ ${line:0:64} =~ ^[0123456789abcdefABCDEF]{64}$ && ${line:64} == "  $file" ]]; then
+                found=1
+                break
+            fi
         done
         [[ $found == 1 ]] || exit 1
     done
