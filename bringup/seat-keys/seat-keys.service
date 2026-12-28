@@ -1,0 +1,19 @@
+[Unit]
+Description=Observe the split keys in a local Frame login
+ConditionKernelCommandLine=frico.seat-keys=once
+Requires=seat-keys-source.service systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=seat-keys-source.service systemd-user-sessions.service getty@tty1.service
+
+[Service]
+Type=oneshot
+User=steamos
+PAMName=login
+Environment=XDG_SESSION_CLASS=user
+StandardInput=tty-force
+TTYPath=/dev/tty1
+StandardOutput=journal+console
+ExecStart=/usr/libexec/seat-keys
+TimeoutStartSec=60
+TimeoutStopSec=3
+Restart=no

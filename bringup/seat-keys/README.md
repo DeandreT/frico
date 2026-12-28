@@ -1,0 +1,93 @@
+# Phoenix split keys on the Frame input seat
+
+Guest-only prerequisite check for [#1029](https://github.com/DeandreT/frico/issues/1029).
+Does stock libinput discover both one-key devices and report ordinary pairs
+through a real logind-controlled session? [#999](https://github.com/DeandreT/frico/issues/999#issuecomment-8153932625)
+measured independent evdev readers. This fixture has no VR driver, compositor,
+input bridge, Steam client, audio or volume observation. Its grab simulates
+the ownership boundary only.
+
+## Generated controls and public build
+
+Run from this directory with `WORK` pointing to an empty disposable directory.
+Only `test.c` runs on the host. It uses synthetic structures and clocks.
+
+```bash
+cc -std=gnu11 -Wall -Wextra -Werror test.c -o "$WORK/check"
+"$WORK/check"
+```
+
+Build `guest.c` for ARM64 with a complete public target sysroot. Do not
+execute the result on the host. The [Frame 0.3 channel](https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/)
+publishes `libinput-1.26.1-1.1-aarch64.pkg.tar.zst` (SHA-256
+`d483e29ccf56923824c8bc0d88f0f33e9308a9b8045281b3a371b459ddb1ea66`)
+and [systemd-libs 257.7-2.2](../../steamframe/manifests/steamframe_systemd_257_foss.json).
+Use the [seatd 0.9.1-1 SDK](../../system/gamescope/manifests/pico4_gamescope_delta.json)
+for libseat and the public mash-20251118.3 ARM64 libc and Linux headers.
+Retain the installed Frame libraries, udev rules and quirks in the guest.
+Require their versions, dynamic loader, dependency closure and the logind
+backend to be verified before use. An SDK link cannot establish those facts.
+
+```bash
+"$CC" --sysroot="$SYSROOT" -std=gnu11 -O2 -Wall -Wextra -Werror guest.c \
+  -linput -lseat -ludev -lsystemd -o "$WORK/seat-keys"
+```
+
+## Proposed single boot, after independent review and authorization
+
+Use an isolated ARM64 `virt` TCG boot with a read-only Frame root and fresh
+RAM overlay. Use `-nodefaults -no-user-config -no-reboot -nic none -display none`,
+serial output only, no emulated input peripherals, forwarding or shared
+sockets. Require VT/tty1, evdev and uinput. Account for QEMU's own
+[GPIO power key](https://github.com/qemu/qemu/blob/v10.2.0/hw/arm/virt.c#L1070-L1088):
+use a guest-only generated machine DT with `/gpio-keys` disabled if present.
+Verify the DT change before boot. No board DT edits. Before creation the
+fixture requires loopback alone and zero event nodes; stop if this is infeasible.
+
+Use the [local PAM tty1 pattern](../radios/uhid/uhid-user.service) with
+the stock Frame system manager, system bus, udevd and logind. Install only
+the guest binary as `/usr/libexec/seat-keys` (0755) and these two units under
+`/etc/systemd/system` (0644) in the RAM overlay. Preload uinput and evdev
+if modular. Use `frico.seat-keys=once systemd.unit=seat-keys.service`
+with the normal early boot and no graphical, getty, network, audio or other
+input clients. [Systemd 257](https://github.com/systemd/systemd/blob/v257.7/src/login/logind-session.h#L41-L65)
+permits device access for a regular `user` session and starts its user manager.
+Keep that manager idle with a guest-only empty user target selected through
+`user@1000.service`. Verify the effective guest dependency graph and masks
+offline. Require a real active local UID 1000 seat0 session on tty1;
+do not add groups, ACLs, seat rules, classification overrides or fallback
+backends. The only IPC outside the two helpers is guest-local system services.
+
+Arrange an independent guest supervisor with a 90 s deadline to record both
+unit results, require removal of both nodes and the local socket, close the
+session and power off on success or failure. Keep an outer boot timeout.
+No restart or second attempt. A timeout, skipped unit, unexpected device,
+lost session, missing handback, or incomplete observation invalidates the run.
+
+## Evidence
+
+- Root owns the two uinput writers. It publishes only kernel sysnames to
+  the local reader and accepts only successive step numbers. The fixed
+  sequence never derives input from an observed event. `pm8941_resin` is
+  bus zero, Up 115; `gpio-keys` is BUS_HOST, Down 114 with [vendor/product
+  1:1 and version 0x0100](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/input/keyboard/gpio_keys.c#L886-L895).
+  Neither synthetic device reproduces board ancestry or electrical timing.
+- Require distinct initialized virtual event nodes, parent seat tags,
+  default/explicit seat0, no ignore flag, `ID_INPUT=1`, `ID_INPUT_KEY=1`
+  and absent `ID_INPUT_KEYBOARD`. [Both key tags qualify](https://gitlab.freedesktop.org/libinput/libinput/-/blob/1.26.1/src/evdev.c#L76-78).
+  Check `root:input` 0660, actual membership and direct raw opens separately.
+  The libinput **udev** context assigns seat0. Its restricted opens go
+  exclusively through libseat `logind` for the bound paths and device numbers.
+  Require two keyboard additions with the corresponding single keys.
+- Require 300 ms quiet before input and after each expected set of observations.
+  Receipt must precede two seconds on the guest monotonic clock. Step 10 is
+  the initial quiet control. Steps 0–3 and 6–9 each cover Up press/release
+  then Down press/release. Require `seen=3` (raw 1 plus libinput 2) per edge.
+  Require the correct device, code, direction, synchronization and seat key count.
+- Step 4 holds Up with a separate exclusive reader (`seen=4`). Release the
+  grab while the key is down. Step 5 must yield raw Up release alone (`seen=1`).
+  [The fallback dispatcher skips orphan releases](https://gitlab.freedesktop.org/libinput/libinput/-/blob/1.26.1/src/evdev-fallback.c#L486-517).
+  Score silence only with the positive raw witness, unchanged consumers,
+  both recovery pairs, `KEYS complete`, `KEYS removed` and successful cleanup.
+  An extra library release is a mismatch. Missing raw data cannot establish
+  filtering. Even a pass establishes no downstream routing or physical behavior.

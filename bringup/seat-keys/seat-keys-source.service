@@ -1,0 +1,15 @@
+[Unit]
+Description=Create only the two disposable Phoenix input devices
+ConditionKernelCommandLine=frico.seat-keys=once
+Requires=systemd-udevd.service systemd-logind.service
+After=systemd-udevd.service systemd-logind.service
+
+[Service]
+Type=notify
+ExecStart=/usr/libexec/seat-keys
+ExecStartPost=/usr/bin/udevadm settle --timeout=10
+StandardOutput=journal+console
+TimeoutStartSec=20
+RuntimeMaxSec=65
+TimeoutStopSec=3
+Restart=no
