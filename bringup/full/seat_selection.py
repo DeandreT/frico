@@ -119,6 +119,18 @@ async def finish(child: asyncio.subprocess.Process) -> int:
     return result
 
 
+def application(child: asyncio.subprocess.Process) -> None:
+    binary = Path(CONTROL).lstat()
+    check(
+        child.returncode is None
+        and stat.S_ISREG(binary.st_mode)
+        and binary.st_uid == 0
+        and not binary.st_mode & 0o022
+        and os.path.samestat(binary, Path(f"/proc/{child.pid}/exe").stat()),
+        "application replaced",
+    )
+
+
 async def measure(node: Path, peer: str, fd: int, notify: NOTIFY) -> None:
     original = identity()
     device(node, peer, fd)
@@ -143,11 +155,13 @@ async def measure(node: Path, peer: str, fd: int, notify: NOTIFY) -> None:
             await asyncio.sleep(5)
             step = phase + "-identity"
             check(identity() == original, "seat changed")
+            application(child)
             step = phase + "-composition"
             await asyncio.to_thread(seat.composition, CONTROL, phase)
             step = phase + "-recheck"
             check(identity() == original, "seat changed during capture")
             device(node, peer, fd)
+            application(child)
             step = phase + "-verify"
             child.stdin.write(b"v")
             await child.stdin.drain()

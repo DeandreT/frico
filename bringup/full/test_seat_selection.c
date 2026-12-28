@@ -24,7 +24,50 @@ int fake_ioctl(int fd, unsigned long request, ...) {
     return 0;
 }
 
+static void sequences(void) {
+    root = 100;
+    target = 2;
+    struct history h = {.before = PointerRoot};
+    XEvent map = {.xmap = {.type = MapNotify, .event = target, .window = target}};
+    XEvent enter = {.xcrossing = {.type = EnterNotify, .window = target,
+                                  .x_root = W / 2, .y_root = H / 2}};
+    XEvent expose = {.xexpose = {.type = Expose, .window = target}};
+    XEvent departure = {.xfocus = {.type = FocusOut, .window = target, .detail = NotifyPointer}};
+    XEvent arrival = {.xfocus = {.type = FocusIn, .window = target, .detail = NotifyNonlinear}};
+    assert(transition(&h, &map) && transition(&h, &enter) && transition(&h, &expose));
+    assert(!acquired(&h, target));
+    assert(!transition(&h, &arrival));
+    assert(transition(&h, &departure));
+    assert(!acquired(&h, target) && !transition(&h, &departure));
+    assert(transition(&h, &arrival));
+    assert(!acquired(&h, PointerRoot) && !acquired(&h, None) && !acquired(&h, 3));
+    assert(acquired(&h, target));
+    assert(!transition(&h, &departure));
+    h.locked = true;
+    for (int mode = NotifyNormal; mode <= NotifyWhileGrabbed; ++mode) {
+        departure.xfocus.mode = mode;
+        assert(!transition(&h, &departure));
+    }
+    assert(!transition(&h, &arrival) && !transition(&h, &expose));
+    for (int type = 0; type < LASTEvent; ++type) {
+        XEvent changed = {.xany = {.type = type, .window = target}};
+        assert(!transition(&h, &changed));
+    }
+    map.xmap.event = root;
+    map.xmap.window = 3;
+    assert(!transition(&h, &map));
+    struct history startup = {.before = PointerRoot, .mapped = true};
+    departure.xfocus.mode = NotifyGrab;
+    assert(!transition(&startup, &departure));
+    departure.xfocus.mode = NotifyNormal;
+    departure.xfocus.detail = NotifyNonlinear;
+    assert(!transition(&startup, &departure));
+    arrival.xfocus.send_event = True;
+    assert(!transition(&startup, &arrival));
+}
+
 int main(void) {
+    sequences();
     axes[0] = axes[1] = (struct input_absinfo){.minimum = -127, .maximum = 127};
     assert(joystick(false));
     axes[0].value = 127;

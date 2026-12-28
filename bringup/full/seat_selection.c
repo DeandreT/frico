@@ -26,23 +26,122 @@ static void stage(const char *name) {
     printf("STAGE %s\n", name);
 }
 
+// The pointer path can leave this window immediately before the keyboard
+// acquires it (X11 FocusIn/FocusOut, PointerRoot -> window). Track the
+// ordered transition; neither the departure nor the arrival proves focus.
+struct history {
+    bool mapped, exposed, entered, pointer_in, pointer_out, direct, locked;
+    Window before;
+    unsigned sequence;
+};
+static struct history history;
+
+static bool transition(struct history *h, const XEvent *e) {
+    if (e->xany.send_event)
+        return false;
+    if (e->xany.window == root) {
+        // Only structure metadata. Even a transient competing map invalidates
+        // ownership. The target has its own StructureNotify subscription.
+        if (e->type == MapNotify)
+            return e->xmap.window == target;
+        return e->type != ReparentNotify && e->type != UnmapNotify;
+    }
+    if (e->xany.window != target)
+        return false;
+    switch (e->type) {
+    case MapNotify:
+        if (h->mapped || e->xmap.window != target)
+            return false;
+        h->mapped = true;
+        return true;
+    case Expose:
+        if (!h->mapped || h->locked)
+            return false;
+        h->exposed = e->xexpose.count == 0;
+        return true;
+    case EnterNotify:
+        if (h->locked || h->entered || e->xcrossing.mode != NotifyNormal ||
+            e->xcrossing.state || e->xcrossing.x_root != W / 2 || e->xcrossing.y_root != H / 2)
+            return false;
+        h->entered = true;
+        return true;
+    case FocusOut:
+        if (!h->mapped || h->locked || h->direct || h->pointer_out || h->before != PointerRoot ||
+            e->xfocus.mode != NotifyNormal || e->xfocus.detail != NotifyPointer)
+            return false;
+        h->pointer_out = true;
+        return true;
+    case FocusIn:
+        if (!h->mapped || h->locked || h->direct || e->xfocus.mode != NotifyNormal)
+            return false;
+        if (e->xfocus.detail == NotifyPointer) {
+            if (h->pointer_in || h->pointer_out || h->before != PointerRoot)
+                return false;
+            h->pointer_in = true;
+            return true;
+        }
+        if (h->before == PointerRoot && !h->pointer_out)
+            return false;
+        if (e->xfocus.detail != (h->before == root ? NotifyAncestor : NotifyNonlinear))
+            return false;
+        h->direct = true;
+        return true;
+    case VisibilityNotify:
+        return !h->locked && e->xvisibility.state == VisibilityUnobscured;
+    case ConfigureNotify:
+        return !h->locked && !e->xconfigure.x && !e->xconfigure.y &&
+               e->xconfigure.width == W && e->xconfigure.height == H && !e->xconfigure.border_width;
+    default:
+        // Includes LeaveNotify, MotionNotify, UnmapNotify, reparent and destroy.
+        return false;
+    }
+}
+
+static bool recorded(void) {
+    XEvent e;
+    XNextEvent(d, &e);
+    printf("event %u type=%d own=%d sent=%d locked=%d", ++history.sequence,
+           e.type, e.xany.window == target, e.xany.send_event, history.locked);
+    if (e.type == FocusIn || e.type == FocusOut)
+        printf(" focus=%s mode=%d detail=%d", e.type == FocusIn ? "in" : "out",
+               e.xfocus.mode, e.xfocus.detail);
+    if (e.type == EnterNotify || e.type == LeaveNotify)
+        printf(" crossing=%s mode=%d detail=%d xy=%d,%d", e.type == EnterNotify ? "in" : "out",
+               e.xcrossing.mode, e.xcrossing.detail, e.xcrossing.x_root, e.xcrossing.y_root);
+    if (e.type == MapNotify)
+        printf(" map-target=%d", e.xmap.window == target);
+    if (e.type == Expose)
+        printf(" expose-left=%d", e.xexpose.count);
+    puts("");
+    return transition(&history, &e);
+}
+
+static bool drain(void) {
+    XSync(d, False);
+    while (XPending(d))
+        if (!recorded())
+            return false;
+    return true;
+}
+
+static bool acquired(const struct history *h, Window focus) {
+    return h->mapped && h->exposed && h->entered && h->direct && focus == target;
+}
+
 static bool focused(void) {
     Window focus, r, parent, child, *children;
     int revert, x, y, wx, wy;
     unsigned count, mask;
-    XEvent event;
     XWindowAttributes a;
     stage("focus-history");
-    XSync(d, False);
-    if (XCheckTypedWindowEvent(d, target, FocusOut, &event)) {
-        printf("focus-out mode=%d detail=%d\n", event.xfocus.mode, event.xfocus.detail);
-        return false;
-    }
-    stage("unmap-history");
-    if (XCheckTypedWindowEvent(d, target, UnmapNotify, &event))
+    if (!drain())
         return false;
     stage("natural-focus");
-    if (!XGetInputFocus(d, &focus, &revert) || focus != target)
+    if (!XGetInputFocus(d, &focus, &revert))
+        return false;
+    printf("query target=%d direct=%d pointer-out=%d locked=%d\n",
+           focus == target, history.direct, history.pointer_out, history.locked);
+    if (!acquired(&history, focus))
         return false;
     stage("geometry");
     if (!XGetWindowAttributes(d, target, &a) || a.map_state != IsViewable ||
@@ -68,7 +167,7 @@ static bool focused(void) {
     stage("local-pointer");
     return XQueryPointer(d, target, &r, &child, &x, &y, &wx, &wy, &mask) &&
            r == root && child == None && x == W / 2 && y == H / 2 &&
-           wx == x && wy == y && !mask;
+           wx == x && wy == y && !mask && drain();
 }
 
 static void colors(unsigned *out, bool right, bool held) {
@@ -175,9 +274,14 @@ static void paint(const unsigned *expected, bool redraw) {
 }
 
 bool checkpoint(bool right, bool held, bool redraw) {
-    unsigned expected[4];
+    unsigned expected[4], prior[4];
     colors(expected, right, held);
     if (!stable(held))
+        return false;
+    colors(prior, right && !held, right && !held);
+    if (!right)
+        prior[3] = 0xffffff;
+    if (!surfaces(prior))
         return false;
     printf("axis x=%d y=0 range=-127..127 buttons=0 focus=%lu\n", held ? 127 : 0, target);
     stage("draw");
@@ -233,19 +337,43 @@ int main(int argc, char **argv) {
     root = RootWindow(d, screen);
     target = XCreateSimpleWindow(d, root, 0, 0, W, H, 0, 0, 0);
     XStoreName(d, target, "Frico selection control");
-    XSelectInput(d, target, ExposureMask | FocusChangeMask | StructureNotifyMask);
+    XSelectInput(d, root, SubstructureNotifyMask);
+    XSelectInput(d, target, ExposureMask | FocusChangeMask | StructureNotifyMask |
+                 EnterWindowMask | LeaveWindowMask | VisibilityChangeMask | PointerMotionMask);
+    int revert;
+    stage("before-map");
+    if (!XGetInputFocus(d, &history.before, &revert))
+        return 6;
+    printf("before pointer-root=%d root=%d none=%d\n", history.before == PointerRoot,
+           history.before == root, history.before == None);
+    if (history.before != PointerRoot && history.before != root && history.before != None)
+        return 6;
+    Window r, child;
+    int x, y, wx, wy;
+    unsigned mask;
+    stage("initial-pointer");
+    if (!XQueryPointer(d, root, &r, &child, &x, &y, &wx, &wy, &mask) ||
+        r != root || child != None || x != W / 2 || y != H / 2 || mask)
+        return 6;
     XMapWindow(d, target);
-    XEvent e;
     stage("exposure");
-    XWindowEvent(d, target, ExposureMask, &e);
+    while (!history.exposed)
+        if (!recorded())
+            return 6;
     // Present inert content before waiting for the compositor to assign focus.
     // This is not baseline evidence. Keep focus/unmap history from before map.
     stage("initial-paint");
     unsigned initial[4];
     colors(initial, false, false);
+    initial[3] = 0xffffff; // A stale startup frame cannot satisfy BASE.
     paint(initial, true);
     stage("settle");
     sleep(4);
+    if (!stable(false))
+        return 6;
+    history.locked = true;
+    stage("ownership-interval");
+    sleep(1);
     bool ok = selection();
     if (ok)
         stage("close-window");

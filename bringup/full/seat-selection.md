@@ -44,6 +44,25 @@ descriptor. The unprivileged application inherits only that input handle.
 On `:1` require natural focus, sole viewable window at the origin, the
 centered pointer and clear masks. A focus loss or unmap invalidates the run.
 
+Before mapping, record the current focus and check that the root pointer
+is centered. Consume events in order. When focus moves from `PointerRoot`
+to the window under the pointer, [X11](https://www.x.org/releases/current/doc/xproto/x11protocol.html)
+can deliver `FocusOut(NotifyPointer)` along the pointer path followed by
+`FocusIn(NotifyNonlinear)` on the new target. See also the
+[Xwayland implementation](https://gitlab.freedesktop.org/xorg/xserver/-/blob/xwayland-24.1.9/dix/enterleave.c#L1334-1394).
+Allow that departure only during acquisition from a sampled `PointerRoot`
+and require its direct arrival. Reject grabs, repeated departures, motion,
+competing maps and any loss after direct arrival. The root subscription
+observes structure only. All input event selections are on the owned window.
+
+Require the direct focus query, placement, centered pointer and neutral
+joystick to agree before and after a one-second ownership interval. Check
+the previous colors before each redraw. The startup witness is white.
+Verify the running child against the installed executable and repeat
+ownership checks around each composition. Missing or ambiguous evidence
+stops notifications. On failure, retain the last stage, child exit or
+signal and device removal outcome.
+
 Read the window and its newly named pixmap around every full 1280 × 800
 Gamescope PNG. Each of four 48 × 48 patches must match in all three views:
 yellow invariant, left and right selections (green/blue then blue/green),

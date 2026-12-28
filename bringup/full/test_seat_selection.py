@@ -16,7 +16,9 @@ import seat_selection as control
 
 
 class Selection(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, lines: bytes, failures: list[object]) -> AsyncMock:
+    async def exercise(
+        self, lines: bytes, failures: list[object], *, replaced: bool = False
+    ) -> AsyncMock:
         child = Mock()
         child.stdout = asyncio.StreamReader()
         child.stdout.feed_data(lines)
@@ -28,6 +30,13 @@ class Selection(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control, "identity", return_value=(1, "unit", 2, "session")),
             patch.object(control, "device"),
+            patch.object(
+                control,
+                "application",
+                side_effect=[None, RuntimeError("application replaced")]
+                if replaced
+                else None,
+            ),
             patch.object(control.seat, "composition", side_effect=failures),
             patch.object(asyncio, "create_subprocess_exec", return_value=child),
             patch.object(asyncio, "sleep"),
@@ -49,6 +58,8 @@ class Selection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(send.await_args_list, [call((0, 127, 0)), call((0, 0, 0))])
 
     async def test_missing_evidence(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "application replaced"):
+            await self.exercise(b"STAGE named-pixmap\nBASE\n", ["base"], replaced=True)
         with self.assertRaisesRegex(RuntimeError, "missing VERIFIED"):
             await self.exercise(b"STAGE named-pixmap\nBASE\n", ["base"])
         with self.assertRaisesRegex(RuntimeError, "bad frame"):

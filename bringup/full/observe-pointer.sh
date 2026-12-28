@@ -72,7 +72,8 @@ if valid && [[ ! -e $marker && ! -L $marker ]] && (set -C; umask 0222; printf '%
   echo "IDENTITY start $pid $stamp"
   if $selection; then
     if systemctl start seat-h4.service; then
-      usr timeout -k 3 480 python3 -Bu /usr/libexec/seat_selection.py user || echo "OBSERVE-EXIT $?"
+      usr timeout -k 3 480 python3 -Bu /usr/libexec/seat_selection.py user
+      echo "OBSERVE-EXIT $?"
     else
       echo ATTACH-FAILED
     fi
