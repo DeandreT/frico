@@ -561,16 +561,15 @@ class Trial:
         )
 
 
-if __name__ == "__main__":
+def run(trial: Trial, marker: str) -> int:
     check(
         os.getuid() == 0
-        and "frico.welcome=once" in Path("/proc/cmdline").read_text().split()
+        and marker in Path("/proc/cmdline").read_text().split()
         and b"linux,dummy-virt"
         in Path("/sys/firmware/devicetree/base/compatible").read_bytes().split(b"\0")
         and not Path("/proc/net/route").read_text().splitlines()[1:],
         "offline",
     )
-    trial = Trial()
     result = 0
 
     def expired(*args: object) -> Never:
@@ -590,4 +589,9 @@ if __name__ == "__main__":
                 e.__traceback__.tb_next.tb_lineno,
             )
             result = 1
-    sys.exit(result)
+    signal.alarm(0)
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(run(Trial(), "frico.welcome=once"))

@@ -2,6 +2,7 @@
 """Guest-only linked BlueZ controllers and a synthetic GATT gamepad."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from importlib import import_module
 import os
 from pathlib import Path
@@ -96,9 +97,16 @@ def uuid(short: str) -> str:
     return f"0000{short}-0000-1000-8000-00805f9b34fb"
 
 
-async def gamepad(phase: str, *, graphical: bool = False) -> None:
+async def gamepad(
+    phase: str,
+    *,
+    graphical: bool = False,
+    neutral: Callable[[Path, str], Awaitable[None]] | None = None,
+) -> None:
     proton = Path("/usr/libexec/gamepad.exe").is_file()
-    if graphical and (phase != "first" or proton):
+    if neutral and graphical:
+        raise RuntimeError("mixed seat modes")
+    if (graphical or neutral) and (phase != "first" or proton):
         raise RuntimeError("expected a fresh native seat")
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     peripheral = await MessageBus(bus_type=BusType.SYSTEM).connect()
@@ -174,8 +182,10 @@ async def gamepad(phase: str, *, graphical: bool = False) -> None:
     subscribed = asyncio.Event()
     reads: set[str] = set()
     confirmations: dict[str, Message] = {}
+    compared = False
 
     def serve(msg: Message) -> Message | bool | None:
+        nonlocal compared
         if msg.message_type != MessageType.METHOD_CALL:
             return None
         if msg.path == "/agent" and msg.interface == "org.bluez.Agent1":
@@ -199,6 +209,7 @@ async def gamepad(phase: str, *, graphical: bool = False) -> None:
             confirmations[adapter] = msg
             if len(confirmations) == 2:
                 match = confirmations[HOST].body[1] == confirmations[PAD].body[1]
+                compared = match
                 for side, prompt in confirmations.items():
                     owner = bus if side == HOST else peripheral
                     owner.send(
@@ -334,6 +345,42 @@ async def gamepad(phase: str, *, graphical: bool = False) -> None:
     if phase == "first" and not {REPORT, SERVICE + "/map", REPORT + "/ref"} <= reads:
         raise RuntimeError("missing HID reads")
     print("bonded and subscribed")
+
+    async def disconnect() -> None:
+        try:
+            await call(
+                PAD,
+                "org.bluez.LEAdvertisingManager1",
+                "UnregisterAdvertisement",
+                "o",
+                "/adv",
+            )
+        finally:
+            await call(device, DEVICE, "Disconnect")
+            if (await properties(device, DEVICE))["Connected"]:
+                raise RuntimeError("still connected")
+
+    if neutral is not None:
+        try:
+            if not compared or values[REPORT] != bytes(3):
+                raise RuntimeError("unverified neutral pairing")
+            node = await asyncio.to_thread(pad.device, peer)
+            await asyncio.to_thread(
+                subprocess.run, ["udevadm", "settle", "--timeout=15"], check=True
+            )
+            if not subscribed.is_set():
+                raise RuntimeError("lost subscription")
+            await neutral(node, peer)
+            if (
+                not subscribed.is_set()
+                or not (await properties(device, DEVICE))["Connected"]
+            ):
+                raise RuntimeError("lost neutral peer")
+        finally:
+            async with asyncio.timeout(35):
+                await disconnect()
+        return
+
     node = await asyncio.to_thread(pad.device, peer)
     await asyncio.to_thread(
         subprocess.run, ["udevadm", "settle", "--timeout=15"], check=True
@@ -438,20 +485,6 @@ async def gamepad(phase: str, *, graphical: bool = False) -> None:
 
     if graphical:
         selection = import_module("seat_selection")
-
-        async def disconnect() -> None:
-            try:
-                await call(
-                    PAD,
-                    "org.bluez.LEAdvertisingManager1",
-                    "UnregisterAdvertisement",
-                    "o",
-                    "/adv",
-                )
-            finally:
-                await call(device, DEVICE, "Disconnect")
-                if (await properties(device, DEVICE))["Connected"]:
-                    raise RuntimeError("still connected")
 
         await selection.observe(node, peer, notify, disconnect)
         return
